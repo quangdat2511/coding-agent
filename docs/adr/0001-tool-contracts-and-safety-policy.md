@@ -35,6 +35,27 @@ We establish the following tool contracts and safety guarantees across the archi
 
 Any tool may also fail with `TOOL_INTERNAL_ERROR` (§6).
 
+#### Edit batches ([CDA-154](https://datn-fit-hcmus.atlassian.net/browse/CDA-154))
+
+§5 states the matching and atomicity rules. The `edit` contract also fixes these details:
+
+- Each `oldText` is non-empty and an empty `newText` deletes its matched range. The forms
+  normalized before Schema Validation are the legacy `targetContent` and `replacementContent`
+  pair, the top-level `oldText` and `newText` pair, and a single edit object or a JSON string
+  containing an edit object or array. Mixed forms, incomplete pairs, malformed arguments, and
+  unpaired surrogates are schema violations.
+- Fuzzy matching trims each line's trailing whitespace and folds the quotes, dashes, and spaces
+  specified by the [Pi research](../research/pi-edit-diff.md). A fuzzy target that becomes empty
+  has no match. Matches map back to ranges of the original file.
+- Existing files are read as strict UTF-8. A leading BOM is preserved and excluded from matching.
+  Interior U+FEFF is text. LF, CRLF, and CR are equivalent during matching. Inserted line breaks
+  use the ending of the line at the start of each range, falling back to the preceding line ending
+  for an unterminated final line, then LF when the file has no endings. Bytes outside the ranges
+  are kept, and splices that merge line breaks or introduce a leading BOM are rejected.
+- Approval shows one summary line, for example `Apply 12 requested edits to "config.ts"`. A
+  successful edit reports the canonical absolute path and the count of ranges whose bytes
+  changed, for example `"/workspace/repo/config.ts" (1 replacement applied)`.
+
 ### 2. Repository-bound Path Jailing and Symlink Boundaries
 
 All filesystem operations must remain strictly bounded to the active repository root (`repoRoot`):
