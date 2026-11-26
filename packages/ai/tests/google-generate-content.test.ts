@@ -308,7 +308,6 @@ describe("stream finishReason and usage normalization", () => {
   });
 
   it("extracts cachedContentTokenCount into usage.cachedInputTokens and strips models/ prefix", async () => {
-    const { sseResponse, withFixtureFetch } = await import("./fixtures/fixture-fetch.ts");
     const rawSse =
       'data: {"candidates":[{"content":{"parts":[{"text":"Cached response"}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":20,"totalTokenCount":120,"cachedContentTokenCount":80}}\n\n';
     const fixture = sseResponse(rawSse);
@@ -324,9 +323,39 @@ describe("stream finishReason and usage normalization", () => {
       const msg = await ms.result();
 
       expect(msg.usage).toEqual({
-        inputTokens: 100,
+        inputTokens: 20,
         outputTokens: 20,
         cachedInputTokens: 80,
+      });
+    });
+  });
+
+  it("reports uncached inputTokens on Google usage-cached.txt fixture with cache hits", async () => {
+    const fixture = sseResponse(loadFixture("google/usage-cached.txt"));
+
+    await withFixtureFetch(fixture, async () => {
+      const ms = stream(TEST_MODEL, { messages: [] }, { apiKey: "test-key" });
+      const msg = await ms.result();
+
+      expect(msg.usage).toEqual({
+        inputTokens: 65,
+        outputTokens: 42,
+        cachedInputTokens: 35,
+        reasoningTokens: 12,
+      });
+    });
+  });
+
+  it("reports unchanged inputTokens on Google usage-totals.txt fixture without cache hits", async () => {
+    const fixture = sseResponse(loadFixture("google/usage-totals.txt"));
+
+    await withFixtureFetch(fixture, async () => {
+      const ms = stream(TEST_MODEL, { messages: [] }, { apiKey: "test-key" });
+      const msg = await ms.result();
+
+      expect(msg.usage).toEqual({
+        inputTokens: 100,
+        outputTokens: 42,
       });
     });
   });
@@ -344,6 +373,24 @@ describe("stream finishReason and usage normalization", () => {
         outputTokens: 50,
         reasoningTokens: 30,
       });
+    });
+  });
+
+  it("ignores null token counts in usageMetadata without leaking them into usage", async () => {
+    const rawSse =
+      'data: {"candidates":[{"content":{"parts":[{"text":"Null fields"}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":20,"thoughtsTokenCount":null,"cachedContentTokenCount":null}}\n\n';
+    const fixture = sseResponse(rawSse);
+
+    await withFixtureFetch(fixture, async () => {
+      const ms = stream(TEST_MODEL, { messages: [] }, { apiKey: "test-key" });
+      const msg = await ms.result();
+
+      expect(msg.usage).toEqual({
+        inputTokens: 50,
+        outputTokens: 20,
+      });
+      expect(msg.usage?.cachedInputTokens).toBeUndefined();
+      expect(msg.usage?.reasoningTokens).toBeUndefined();
     });
   });
 

@@ -83,15 +83,25 @@ interface GoogleGenerateContentResponse {
 
 function extractUsage(meta?: GoogleUsageMetadata): Usage | undefined {
   if (!meta) return undefined;
+  const promptTokens = typeof meta.promptTokenCount === "number" ? meta.promptTokenCount : 0;
+  const cachedInputTokens =
+    typeof meta.cachedContentTokenCount === "number" ? meta.cachedContentTokenCount : 0;
+  const inputTokens = Math.max(0, promptTokens - cachedInputTokens);
+
+  const candidatesTokens =
+    typeof meta.candidatesTokenCount === "number" ? meta.candidatesTokenCount : 0;
+  const thoughtsTokens = typeof meta.thoughtsTokenCount === "number" ? meta.thoughtsTokenCount : 0;
+  const outputTokens = candidatesTokens + thoughtsTokens;
+
   const usage: Usage = {
-    inputTokens: meta.promptTokenCount ?? 0,
+    inputTokens,
     // Gemini reports thinking tokens apart from candidatesTokenCount, but bills them as output.
-    outputTokens: (meta.candidatesTokenCount ?? 0) + (meta.thoughtsTokenCount ?? 0),
+    outputTokens,
   };
-  if (meta.cachedContentTokenCount !== undefined) {
+  if (typeof meta.cachedContentTokenCount === "number") {
     usage.cachedInputTokens = meta.cachedContentTokenCount;
   }
-  if (meta.thoughtsTokenCount !== undefined) {
+  if (typeof meta.thoughtsTokenCount === "number") {
     usage.reasoningTokens = meta.thoughtsTokenCount;
   }
   return usage;

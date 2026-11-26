@@ -8,6 +8,7 @@ import {
   stream,
 } from "../src/api/openai-responses.ts";
 import type { Context, Model, ToolDeclaration } from "../src/types.ts";
+import { loadFixture, sseResponse, withFixtureFetch } from "./fixtures/fixture-fetch.ts";
 import { collectTurnEndEvent } from "./test-utils.ts";
 
 type OpenAIStreamChunk = {
@@ -991,16 +992,18 @@ describe("OpenAI stream finishReason handling", () => {
         usage: {
           prompt_tokens: 120,
           completion_tokens: 45,
-          prompt_tokens_details: { cached_tokens: 30 },
+          prompt_tokens_details: { cached_tokens: 30, cache_write_tokens: 10 },
           completion_tokens_details: { reasoning_tokens: 15 },
         } as unknown as { prompt_tokens: number; completion_tokens: number },
       },
     ];
 
     const turnEndEvent = await collectTurnEndEvent(stream(model, context, { apiKey: "test-key" }));
-    expect(turnEndEvent.message.usage?.inputTokens).toBe(120);
+    // prompt_tokens (120) - cached_tokens (30) - cache_write_tokens (10) = 80 uncached input
+    expect(turnEndEvent.message.usage?.inputTokens).toBe(80);
     expect(turnEndEvent.message.usage?.outputTokens).toBe(45);
     expect(turnEndEvent.message.usage?.cachedInputTokens).toBe(30);
+    expect(turnEndEvent.message.usage?.cacheWriteTokens).toBe(10);
     expect(turnEndEvent.message.usage?.reasoningTokens).toBe(15);
     expect(turnEndEvent.message.usage?.raw).toBeDefined();
   });
@@ -1079,5 +1082,43 @@ describe("OpenAI stream finishReason handling", () => {
       expect(turnEndEvent.message.content[0].arguments).toBe("1+1");
       expect(turnEndEvent.message.content[0].toolCallId).toBeTruthy();
     }
+  });
+});
+
+describe("OpenAI fixture playback", () => {
+  const model: Model = { id: "gpt-4o-mini", name: "GPT-4o mini", provider: "openai" };
+  const context: Context = { messages: [{ role: "user", content: "Hello" }] };
+
+  it("reports uncached inputTokens on OpenAI usage-cached.txt fixture with cache hits", async () => {
+    const fixture = sseResponse(loadFixture("openai/usage-cached.txt"));
+
+    await withFixtureFetch(fixture, async () => {
+      const ms = stream(model, context, { apiKey: "test-key" });
+      const msg = await ms.result();
+
+      expect(msg.usage).toEqual({
+        inputTokens: 60,
+        outputTokens: 42,
+        cachedInputTokens: 30,
+        cacheWriteTokens: 10,
+        reasoningTokens: 15,
+        raw: expect.anything(),
+      });
+    });
+  });
+
+  it("reports unchanged inputTokens on OpenAI usage-totals.txt fixture without cache hits", async () => {
+    const fixture = sseResponse(loadFixture("openai/usage-totals.txt"));
+
+    await withFixtureFetch(fixture, async () => {
+      const ms = stream(model, context, { apiKey: "test-key" });
+      const msg = await ms.result();
+
+      expect(msg.usage).toEqual({
+        inputTokens: 100,
+        outputTokens: 42,
+        raw: expect.anything(),
+      });
+    });
   });
 });

@@ -438,3 +438,48 @@ for (const provider of PROVIDERS) {
     });
   });
 }
+
+// ---------------------------------------------------------------------------
+// Conformance: Cached token fixtures (OpenAI-style and Google)
+// ---------------------------------------------------------------------------
+
+describe("Conformance: cached token fixtures", () => {
+  it("reports uncached inputTokens on OpenAI-style fixture with cache hits", async () => {
+    const fixture = sseResponse(loadFixture("openai/usage-cached.txt"));
+    const openaiModel: Model = { id: "gpt-4o-mini", name: "GPT-4o mini", provider: "openai" };
+
+    await withFixtureFetch(fixture, async () => {
+      const ms = openaiStream(openaiModel, BASE_CONTEXT, { apiKey: "test-key" });
+      const events = await collectEvents(ms);
+
+      const turnEnd = events.find((e) => e.type === "turn_end");
+      expect(turnEnd).toBeDefined();
+      if (turnEnd?.type === "turn_end") {
+        expect(turnEnd.message.usage?.inputTokens).toBe(60);
+        expect(turnEnd.message.usage?.cachedInputTokens).toBe(30);
+        expect(turnEnd.message.usage?.cacheWriteTokens).toBe(10);
+      }
+    });
+  });
+
+  it("reports uncached inputTokens on Google fixture with cache hits", async () => {
+    const fixture = sseResponse(loadFixture("google/usage-cached.txt"));
+    const googleModel: Model = {
+      id: "gemini-2.0-flash-lite",
+      name: "Gemini 2.0 Flash Lite",
+      provider: "google",
+    };
+
+    await withFixtureFetch(fixture, async () => {
+      const ms = googleStream(googleModel, BASE_CONTEXT, { apiKey: "test-key" });
+      const events = await collectEvents(ms);
+
+      const turnEnd = events.find((e) => e.type === "turn_end");
+      expect(turnEnd).toBeDefined();
+      if (turnEnd?.type === "turn_end") {
+        expect(turnEnd.message.usage?.inputTokens).toBe(65);
+        expect(turnEnd.message.usage?.cachedInputTokens).toBe(35);
+      }
+    });
+  });
+});

@@ -17,8 +17,11 @@ from tests.support import (
     DEFAULT,
     OCCURRED_AT,
     RUN_ID,
+    agent_result,
     complete_events,
     failed_events,
+    result_record_data,
+    run_record_data,
     truncated_events,
     write_run_files,
 )
@@ -58,11 +61,19 @@ class PopulateTrialContextTest(unittest.TestCase):
     def test_fills_the_token_counts_from_the_agent_result(self) -> None:
         context = self.populate()
 
-        self.assertEqual(context.n_input_tokens, 2_700)
+        # n_input_tokens includes cached tokens (2,700 input + 1,000 cached = 3,700)
+        self.assertEqual(context.n_input_tokens, 3_700)
         self.assertEqual(context.n_output_tokens, 80)
         self.assertEqual(context.n_cache_tokens, 1_000)
-        # ADR 0005 §6 leaves the cost unset, because the provider contract carries no pricing.
+        # cost_usd is unset when costUsd is absent in result.json.
         self.assertIsNone(context.cost_usd)
+
+    def test_fills_cost_usd_when_present_in_result_record(self) -> None:
+        context = self.populate(
+            result=result_record_data(agent_result(), cost_usd=0.0421)
+        )
+
+        self.assertEqual(context.cost_usd, 0.0421)
 
     def test_fills_the_metadata_that_names_the_run(self) -> None:
         context = self.populate()
@@ -82,13 +93,78 @@ class PopulateTrialContextTest(unittest.TestCase):
     def test_a_truncated_log_takes_its_tokens_from_the_model_turns(self) -> None:
         context = self.populate(log=truncated_events(), result=None)
 
-        self.assertEqual(context.n_input_tokens, 1_200)
+        # 1,200 input + 1,000 cached = 2,200
+        self.assertEqual(context.n_input_tokens, 2_200)
         self.assertEqual(context.n_output_tokens, 48)
         self.assertEqual(context.n_cache_tokens, 1_000)
+        self.assertIsNone(context.cost_usd)
         assert context.metadata is not None
         self.assertTrue(context.metadata["truncated"])
         self.assertNotIn("outcome", context.metadata)
         self.assertNotIn("failure_code", context.metadata)
+
+    def test_a_truncated_log_with_result_file_sets_cost_usd(self) -> None:
+        context = self.populate(
+            log=truncated_events(),
+            result=result_record_data(agent_result(), cost_usd=0.015),
+        )
+
+        self.assertEqual(context.cost_usd, 0.015)
+
+    def test_run_sets_n_input_tokens_to_input_plus_cached_across_providers(self) -> None:
+        test_cases = (
+            (
+                "anthropic",
+                "claude-3-5-sonnet-20241022",
+                {"inputTokens": 1_500, "outputTokens": 60, "cachedInputTokens": 500},
+                0.035,
+                2_000,
+                500,
+                60,
+            ),
+            (
+                "openai",
+                "gpt-4o",
+                {"inputTokens": 2_000, "outputTokens": 90, "cachedInputTokens": 800},
+                0.025,
+                2_800,
+                800,
+                90,
+            ),
+        )
+        for (
+            provider,
+            model,
+            usage,
+            cost_usd,
+            expected_input,
+            expected_cache,
+            expected_output,
+        ) in test_cases:
+            with self.subTest(provider=provider):
+                record = run_record_data(provider=provider, model=model)
+                result = result_record_data(agent_result(usage=usage), cost_usd=cost_usd)
+                context = self.populate(record=record, result=result)
+
+                self.assertEqual(context.n_input_tokens, expected_input)
+                self.assertEqual(context.n_cache_tokens, expected_cache)
+                self.assertEqual(context.n_output_tokens, expected_output)
+                self.assertEqual(context.cost_usd, cost_usd)
+
+    def test_truncated_log_sets_n_input_tokens_to_input_plus_cached_across_providers(
+        self,
+    ) -> None:
+        for provider, model in (
+            ("anthropic", "claude-3-5-sonnet-20241022"),
+            ("openai", "gpt-4o"),
+        ):
+            with self.subTest(provider=provider):
+                record = run_record_data(provider=provider, model=model)
+                context = self.populate(record=record, log=truncated_events(), result=None)
+
+                self.assertEqual(context.n_input_tokens, 2_200)
+                self.assertEqual(context.n_cache_tokens, 1_000)
+                self.assertIsNone(context.cost_usd)
 
     def test_a_failed_run_names_its_failure_code(self) -> None:
         context = self.populate(log=failed_events(), result=None)

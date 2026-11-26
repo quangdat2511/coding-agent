@@ -302,21 +302,36 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         if (chunk.usage) {
           const rawUsage = chunk.usage as unknown as Record<string, unknown>;
           const promptDetails = rawUsage.prompt_tokens_details as
-            | { cached_tokens?: number }
+            | { cached_tokens?: number; cache_write_tokens?: number }
             | undefined;
           const completionDetails = rawUsage.completion_tokens_details as
             | { reasoning_tokens?: number }
             | undefined;
 
+          const cachedInputTokens =
+            typeof promptDetails?.cached_tokens === "number"
+              ? promptDetails.cached_tokens
+              : undefined;
+          const cacheWriteTokens =
+            typeof promptDetails?.cache_write_tokens === "number"
+              ? promptDetails.cache_write_tokens
+              : undefined;
+          const reasoningTokens =
+            typeof completionDetails?.reasoning_tokens === "number"
+              ? completionDetails.reasoning_tokens
+              : undefined;
+
+          const promptTokens = chunk.usage.prompt_tokens ?? 0;
+          const cacheRead = cachedInputTokens ?? 0;
+          const cacheWrite = cacheWriteTokens ?? 0;
+          const inputTokens = Math.max(0, promptTokens - cacheRead - cacheWrite);
+
           usage = {
-            inputTokens: chunk.usage.prompt_tokens ?? 0,
+            inputTokens,
             outputTokens: chunk.usage.completion_tokens ?? 0,
-            ...(typeof promptDetails?.cached_tokens === "number"
-              ? { cachedInputTokens: promptDetails.cached_tokens }
-              : {}),
-            ...(typeof completionDetails?.reasoning_tokens === "number"
-              ? { reasoningTokens: completionDetails.reasoning_tokens }
-              : {}),
+            ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+            ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+            ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
             raw: rawUsage,
           };
         }
