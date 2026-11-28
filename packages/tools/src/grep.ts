@@ -277,6 +277,8 @@ export function grepToolWith(deps: GrepToolDeps): ExecutableTool<typeof GrepPara
         handleJsonLine(pendingStdoutChunks.join(""));
       }
 
+      let partialStderrNotice: string | undefined;
+
       if (matchLimitReached === undefined) {
         const trimmedStderr = stderrCollector.finish(0).content.trim();
         if (exit.signalCode !== null) {
@@ -285,7 +287,9 @@ export function grepToolWith(deps: GrepToolDeps): ExecutableTool<typeof GrepPara
             message: trimmedStderr || `ripgrep terminated by ${exit.signalCode}`,
           });
         }
-        if (exit.exitCode !== 0 && exit.exitCode !== 1) {
+        if (exit.exitCode === 2 && outputLines.length > 0) {
+          partialStderrNotice = trimmedStderr || "ripgrep exited with code 2";
+        } else if (exit.exitCode !== 0 && exit.exitCode !== 1) {
           const code = exit.exitCode ?? 1;
           return toolError({
             code: "NON_ZERO_EXIT",
@@ -308,6 +312,9 @@ export function grepToolWith(deps: GrepToolDeps): ExecutableTool<typeof GrepPara
         notices.push(
           `Some lines truncated to ${MAX_LINE_CHARS} chars. Use read tool to see full lines`,
         );
+      }
+      if (partialStderrNotice !== undefined) {
+        notices.push(`Some paths could not be searched: ${partialStderrNotice}`);
       }
 
       const body = outputLines.join("\n");

@@ -845,6 +845,33 @@ describe("executing grep with recorded rg --json streams", () => {
     });
   });
 
+  it("returns matches with stderr notice when ripgrep exits 2 after emitting matches", async () => {
+    const partial = createFakeLauncher({
+      stdoutChunks: [rgMatch("src/a.ts", 3, "foo\n"), rgMatch("src/b.ts", 9, "foo bar\n")],
+      stderrChunks: ["rg: restricted/: Permission denied (os error 13)\n"],
+      exitCode: 2,
+    });
+    const tool = grepToolWith({
+      launcher: partial.launcher,
+      acquirer: fakeAcquirer(),
+      fs: fakeFs(),
+      killProcess: () => {
+        throw new Error("ESRCH");
+      },
+    });
+
+    const outcome = await runGrep({ pattern: "foo" }, tool);
+    expect(outcome).toEqual({
+      isError: false,
+      content: [
+        "src/a.ts:3: foo",
+        "src/b.ts:9: foo bar",
+        "",
+        "[Some paths could not be searched: rg: restricted/: Permission denied (os error 13)]",
+      ].join("\n"),
+    });
+  });
+
   it("maps acquirer failures and spawn errors to TOOL_INTERNAL_ERROR naming ripgrep", async () => {
     const offlineAcquirer: ToolAcquirer = {
       async acquire() {
