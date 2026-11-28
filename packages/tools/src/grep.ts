@@ -14,7 +14,7 @@ import type { ChildProcessLauncher } from "./child-process.ts";
 import { errnoOf } from "./errno.ts";
 import type { ToolAcquirer } from "./managed-tools.ts";
 import { displayPath, quote, toPortablePath } from "./messages.ts";
-import { boundToolOutput, MAX_TOOL_OUTPUT_BYTES } from "./output-budget.ts";
+import { boundToolOutput, createOutputCollector } from "./output-budget.ts";
 import { revalidatePreparedPath } from "./prepared-path.ts";
 import { type ProcessKillFn, runSupervised, type SupervisedExit } from "./process-run.ts";
 import { prepareFailure, toolError } from "./tool-outcome.ts";
@@ -60,7 +60,7 @@ export const GrepParams = Type.Object(
       Type.String({
         minLength: 1,
         description:
-          "Search only files whose path matches this glob, e.g. src/**/*.ts; a leading ! excludes",
+          'Search only files whose path (relative to the searched directory) matches this glob, e.g. "*.ts" or "src/**/*.ts"; a leading ! excludes',
       }),
     ),
     ignoreCase: Type.Optional(
@@ -170,13 +170,16 @@ export function grepToolWith(deps: GrepToolDeps): ExecutableTool<typeof GrepPara
       const cwd: RepoPath = isDirectory ? validated.path : workspace.repoRoot;
       const argv = buildRgArgv(acquired.path, prepared.input, isDirectory ? "." : validated.path);
       const limit = prepared.input.limit ?? DEFAULT_LIMIT;
+      const contextLines = prepared.input.context ?? 0;
 
       const outputLines: string[] = [];
       let matchCount = 0;
+      let nthMatchPath: string | undefined;
+      let nthMatchLine: number | undefined;
       let matchLimitReached: number | undefined;
       let linesTruncated = false;
-      let stdoutRemainder = "";
-      let stderrText = "";
+      const pendingStdoutChunks: string[] = [];
+      const stderrCollector = createOutputCollector();
 
       const runController = new AbortController();
       const onCallerAbort = () => runController.abort();
@@ -202,6 +205,19 @@ export function grepToolWith(deps: GrepToolDeps): ExecutableTool<typeof GrepPara
             return;
           }
           matchCount += 1;
+          if (matchCount === limit) {
+            nthMatchPath = event.path;
+            nthMatchLine = event.lineNumber;
+          }
+        } else if (matchCount >= limit) {
+          // Once the Nth match has been emitted, keep only context lines inside its trailing
+          // window so before-context of the (N+1)th match is not leaked before the cap kills rg.
+          const inTrailingWindow =
+            event.path === nthMatchPath &&
+            nthMatchLine !== undefined &&
+            event.lineNumber > nthMatchLine &&
+            event.lineNumber <= nthMatchLine + contextLines;
+          if (!inTrailingWindow) return;
         }
 
         const formattedPath = formatResultPath(workspace.repoRoot, cwd, event.path, platform);
@@ -222,23 +238,26 @@ export function grepToolWith(deps: GrepToolDeps): ExecutableTool<typeof GrepPara
           killProcess,
           onOutput: (_chunk, text) => {
             if (matchLimitReached !== undefined) return;
-            stdoutRemainder += text;
-            let newlineIndex = stdoutRemainder.indexOf("\n");
+            let start = 0;
+            let newlineIndex = text.indexOf("\n", start);
             while (newlineIndex !== -1) {
-              const line = stdoutRemainder.slice(0, newlineIndex);
-              stdoutRemainder = stdoutRemainder.slice(newlineIndex + 1);
+              const piece = text.slice(start, newlineIndex);
+              const line =
+                pendingStdoutChunks.length === 0
+                  ? piece
+                  : `${pendingStdoutChunks.join("")}${piece}`;
+              pendingStdoutChunks.length = 0;
               handleJsonLine(line);
-              if (matchLimitReached !== undefined) {
-                stdoutRemainder = "";
-                return;
-              }
-              newlineIndex = stdoutRemainder.indexOf("\n");
+              if (matchLimitReached !== undefined) return;
+              start = newlineIndex + 1;
+              newlineIndex = text.indexOf("\n", start);
+            }
+            if (start < text.length) {
+              pendingStdoutChunks.push(text.slice(start));
             }
           },
-          onStderr: (_chunk, text) => {
-            if (stderrText.length < MAX_TOOL_OUTPUT_BYTES) {
-              stderrText += text;
-            }
+          onStderr: (chunk) => {
+            stderrCollector.push(chunk);
           },
         });
       } catch (error) {
@@ -254,20 +273,19 @@ export function grepToolWith(deps: GrepToolDeps): ExecutableTool<typeof GrepPara
 
       if (signal.aborted) return cancelled();
 
-      if (matchLimitReached === undefined && stdoutRemainder.length > 0) {
-        handleJsonLine(stdoutRemainder);
+      if (matchLimitReached === undefined && pendingStdoutChunks.length > 0) {
+        handleJsonLine(pendingStdoutChunks.join(""));
       }
 
       if (matchLimitReached === undefined) {
+        const trimmedStderr = stderrCollector.finish(0).content.trim();
         if (exit.signalCode !== null) {
-          const trimmedStderr = stderrText.trim();
           return toolError({
             code: "SIGNAL",
             message: trimmedStderr || `ripgrep terminated by ${exit.signalCode}`,
           });
         }
         if (exit.exitCode !== 0 && exit.exitCode !== 1) {
-          const trimmedStderr = stderrText.trim();
           const code = exit.exitCode ?? 1;
           return toolError({
             code: "NON_ZERO_EXIT",

@@ -652,6 +652,70 @@ describe("executing grep with recorded rg --json streams", () => {
     expect(overflow.killSignals.length).toBeGreaterThanOrEqual(1);
   });
 
+  it("omits before-context of the (N+1)th match while keeping after-context of the Nth match", async () => {
+    const stream = [
+      rgMatch("a.ts", 2, "m1\n"),
+      rgMatch("a.ts", 5, "m2\n"),
+      rgContext("a.ts", 6, "after-m2-1\n"),
+      rgContext("a.ts", 7, "after-m2-2\n"),
+      rgContext("a.ts", 38, "before-m3-1\n"),
+      rgContext("a.ts", 39, "before-m3-2\n"),
+      rgMatch("a.ts", 40, "m3\n"),
+    ];
+    const { launcher, killSignals } = createFakeLauncher({
+      stdoutChunks: stream,
+      stayOpenUntilKilled: true,
+    });
+    const tool = grepToolWith({
+      launcher,
+      acquirer: fakeAcquirer(),
+      fs: fakeFs(),
+      killProcess: () => {
+        throw new Error("ESRCH");
+      },
+    });
+
+    const outcome = await runGrep({ pattern: "m", limit: 2, context: 2 }, tool);
+    expect(outcome).toEqual({
+      isError: false,
+      content: [
+        "a.ts:2: m1",
+        "a.ts:5: m2",
+        "a.ts-6- after-m2-1",
+        "a.ts-7- after-m2-2",
+        "",
+        "[2 matches limit reached. Use limit=4 for more, or refine pattern]",
+      ].join("\n"),
+      details: { matchLimitReached: 2 },
+    });
+    expect(killSignals.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("keeps the tail of oversized stderr on NON_ZERO_EXIT within the 40 KiB byte budget", async () => {
+    const filler = "w".repeat(50_000);
+    const tailError = "rg: regex parse error at end";
+    const { launcher } = createFakeLauncher({
+      stderrChunks: [`${filler}\n`, `${tailError}\n`],
+      exitCode: 2,
+    });
+    const tool = grepToolWith({
+      launcher,
+      acquirer: fakeAcquirer(),
+      fs: fakeFs(),
+      killProcess: () => {
+        throw new Error("ESRCH");
+      },
+    });
+
+    const outcome = await runGrep({ pattern: "(" }, tool);
+    expect(outcome.isError).toBe(true);
+    if (outcome.isError) {
+      expect(outcome.error.code).toBe("NON_ZERO_EXIT");
+      expect(Buffer.byteLength(outcome.content, "utf8")).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_BYTES);
+      expect(outcome.content).toContain(tailError);
+    }
+  });
+
   it("truncates lines over 500 UTF-16 code units without splitting surrogate pairs and combines both cap notices", async () => {
     const lineWithEmojiAtBoundary = `${"a".repeat(499)}😀tail`;
     const { launcher } = createFakeLauncher({
