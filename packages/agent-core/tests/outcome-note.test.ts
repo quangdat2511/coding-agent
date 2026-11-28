@@ -230,7 +230,12 @@ describe("a TranscriptWording that fails", () => {
     {
       problem: "a Closing Tool Result that is not text",
       wording: { ...fakeWording(), closingToolResult: () => 42 as unknown as string },
-      wordingFailure: "TranscriptWording.closingToolResult must return a string",
+      wordingFailure: "TranscriptWording.closingToolResult must return a non-empty string",
+    },
+    {
+      problem: "an empty Closing Tool Result",
+      wording: { ...fakeWording(), closingToolResult: () => "" },
+      wordingFailure: "TranscriptWording.closingToolResult must return a non-empty string",
     },
     {
       problem: "an empty Outcome Note",

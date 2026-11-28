@@ -1,5 +1,5 @@
 import type { UserMessage } from "@coding-agent/ai";
-import { messageOf } from "./guards.ts";
+import { isNonEmptyString, messageOf } from "./guards.ts";
 import type { AgentResult } from "./result.ts";
 import type { NormalizedToolCall } from "./state.ts";
 import type { ToolCallClosing, TranscriptWording } from "./transcript-wording.ts";
@@ -9,8 +9,6 @@ export interface GuardedWording {
   outcomeNote(result: AgentResult): UserMessage | undefined;
   readonly failure: string | undefined;
 }
-
-const isString = (value: unknown): value is string => typeof value === "string";
 
 const isNoteText = (value: unknown): value is string | undefined =>
   value === undefined || (typeof value === "string" && value !== "");
@@ -40,8 +38,8 @@ export function guardWording(wording: TranscriptWording): GuardedWording {
       ask(
         "closingToolResult",
         () => wording.closingToolResult(structuredClone(call), closing),
-        isString,
-        "a string",
+        isNonEmptyString,
+        "a non-empty string",
       ) ?? "",
     outcomeNote(result) {
       const text = ask(

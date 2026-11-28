@@ -16,6 +16,15 @@ const isUserBlock = (block: unknown): block is TextBlock | ToolResultBlock =>
       typeof block.content === "string" &&
       typeof block.isError === "boolean"));
 
+const BEFORE_RESULTS = "comes before the tool_result blocks it must follow";
+
+function unansweredCall(open: ReadonlyMap<string, string>): ConfigProblem | undefined {
+  for (const [id, field] of open) {
+    return problemAt(field, `is a tool_call that no tool_result answers: "${id}"`);
+  }
+  return undefined;
+}
+
 // No stricter than what a run appends itself, so a Transcript that a run wrote is never refused.
 export function findTranscriptProblem(transcript: unknown): ConfigProblem | undefined {
   if (transcript === undefined) return undefined;
@@ -26,6 +35,8 @@ export function findTranscriptProblem(transcript: unknown): ConfigProblem | unde
   for (const [index, message] of transcript.entries()) {
     const field = `transcript[${index}]`;
     if (isRecord(message) && message.role === "assistant") {
+      const unanswered = unansweredCall(open);
+      if (unanswered !== undefined) return unanswered;
       if (!isUsableMessage(message)) return problemAt(field, "is not a usable assistant message");
       for (const [blockIndex, block] of message.content.entries()) {
         if (block.type !== "tool_call") continue;
@@ -41,7 +52,10 @@ export function findTranscriptProblem(transcript: unknown): ConfigProblem | unde
       return problemAt(field, "must be a user or an assistant message");
     }
     const { content } = message;
-    if (typeof content === "string") continue;
+    if (typeof content === "string") {
+      if (open.size > 0) return problemAt(field, BEFORE_RESULTS);
+      continue;
+    }
     if (!Array.isArray(content)) {
       return problemAt(`${field}.content`, "must be text or a list of text and tool_result blocks");
     }
@@ -50,7 +64,10 @@ export function findTranscriptProblem(transcript: unknown): ConfigProblem | unde
       if (!isUserBlock(block)) {
         return problemAt(blockField, "must be a text or a tool_result block");
       }
-      if (block.type !== "tool_result") continue;
+      if (block.type !== "tool_result") {
+        if (open.size > 0) return problemAt(blockField, BEFORE_RESULTS);
+        continue;
+      }
       const id = block.toolCallId;
       if (open.delete(id)) {
         answered.add(id);
@@ -62,10 +79,7 @@ export function findTranscriptProblem(transcript: unknown): ConfigProblem | unde
     }
   }
 
-  for (const [id, field] of open) {
-    return problemAt(field, `is a tool_call that no tool_result answers: "${id}"`);
-  }
-  return undefined;
+  return unansweredCall(open);
 }
 
 export function copyTranscript(transcript: readonly Message[] = []): Message[] | ConfigProblem {

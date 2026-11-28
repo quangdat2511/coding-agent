@@ -16,6 +16,8 @@ const earlierTask: Message = { role: "user", content: "Add a sum function" };
 const call = (toolCallId: string): Message =>
   toolCallMessage({ toolCallId, name: "echo", input: {} });
 const answer = (toolCallId: string): Message => toolResultMessage(toolCallId, "ok", false);
+const result = (toolCallId: string) =>
+  ({ type: "tool_result", toolCallId, content: "ok", isError: false }) as const;
 
 describe("opening an Agent Run", () => {
   it("returns a ready Agent Run that has emitted no Run Event", () => {
@@ -110,6 +112,18 @@ describe("opening an Agent Run", () => {
         { role: "user", content: "Now add a test" },
         call("call_0"),
         answer("call_0"),
+      ],
+    });
+
+    expect(openAgentRun(config).ok).toBe(true);
+  });
+
+  it("accepts text after the Tool Results in the same message", () => {
+    const { config } = createTestKit({
+      transcript: [
+        earlierTask,
+        call("call-1"),
+        { role: "user", content: [result("call-1"), { type: "text", text: "Also add a test" }] },
       ],
     });
 
@@ -368,8 +382,27 @@ describe("refusing an invalid configuration", () => {
     },
     {
       problem: "a second Tool Call with the id of one still unanswered",
-      field: "transcript[2].content[0]",
+      field: "transcript[1].content[0]",
       transcript: [earlierTask, call("call-1"), call("call-1"), answer("call-1"), answer("call-1")],
+    },
+    {
+      problem: "a model message before every earlier Tool Call has its Tool Result",
+      field: "transcript[1].content[0]",
+      transcript: [earlierTask, call("call-1"), call("call-2"), answer("call-1"), answer("call-2")],
+    },
+    {
+      problem: "a user message before the Tool Results it must follow",
+      field: "transcript[2]",
+      transcript: [earlierTask, call("call-1"), { role: "user", content: "hi" }, answer("call-1")],
+    },
+    {
+      problem: "a text block before the Tool Results it must follow",
+      field: "transcript[2].content[0]",
+      transcript: [
+        earlierTask,
+        call("call-1"),
+        { role: "user", content: [{ type: "text", text: "hi" }, result("call-1")] },
+      ],
     },
     {
       problem: "a model message that calls the same id twice",
