@@ -62,7 +62,7 @@ the model how that Coding Task ended.
 _Avoid_: System message, interruption marker, status message
 
 **Run Limits**:
-The bounded runtime constraints (model turns, tool calls, active execution duration, and consecutive recoverable failures) enforced on an Agent Run to guarantee termination.
+The bounded runtime constraints (model turns, tool calls, active execution duration, cumulative cost, and consecutive recoverable failures) enforced on an Agent Run to guarantee termination.
 _Avoid_: Quotas, timeouts, guardrails
 
 **Repository Root**:

@@ -40,4 +40,5 @@ export interface RunLimits {
   readonly maxDurationMs: number;
   readonly maxConsecutiveRecoverableFailures: number;
   readonly cancellationGraceMs: number;
+  readonly maxCostUsd?: number;
 }

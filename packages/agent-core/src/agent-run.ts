@@ -19,6 +19,7 @@ import type {
 } from "./events.ts";
 import { guardWording } from "./guarded-wording.ts";
 import { isNonEmptyString, isRecord, messageOf } from "./guards.ts";
+import type { JsonValue } from "./json.ts";
 import { createLimitGuard, type LimitBreach } from "./limit-guard.ts";
 import { readModelResponse } from "./model-response.ts";
 import type { SteerSource } from "./ports.ts";
@@ -646,12 +647,28 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
   function breachLimit(breach: LimitBreach): "settled" {
     if (isTerminal()) return "settled";
     commitLimitReached(breach);
+    let message: string;
+    let details: Readonly<Record<string, JsonValue>>;
+    if (breach.kind === "maxCostUsd") {
+      message = `run limit maxCostUsd exhausted: observed $${breach.observed.toFixed(4)} (${breach.basis}), limit $${breach.limit.toFixed(4)}`;
+      details = {
+        kind: breach.kind,
+        limit: breach.limit,
+        observed: breach.observed,
+        basis: breach.basis,
+        catalogUsd: breach.catalogUsd,
+        ...(breach.providerUsd !== undefined ? { providerUsd: breach.providerUsd } : {}),
+      };
+    } else {
+      message = `run limit ${breach.kind} exhausted: observed ${breach.observed}, limit ${breach.limit}`;
+      details = { kind: breach.kind, limit: breach.limit, observed: breach.observed };
+    }
     closeActiveWork({
       kind: "failed",
       failure: {
         code: "LIMIT_EXCEEDED",
-        message: `run limit ${breach.kind} exhausted: observed ${breach.observed}, limit ${breach.limit}`,
-        details: { kind: breach.kind, limit: breach.limit, observed: breach.observed },
+        message,
+        details,
       },
     });
     return "settled";
@@ -1106,6 +1123,11 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     const toolCalls = message.content.filter((block) => block.type === "tool_call");
     if (toolCalls.length > 0) {
       const queued = queueToolCalls(modelTurn, draft, toolCalls);
+      const costBreach = guard.checkCost(addUsage(state.usage, usageOf(message)));
+      if (costBreach !== undefined) {
+        breachLimit(costBreach);
+        return "settled";
+      }
       const failure = await resolveToolCalls(modelTurn, draft, queued);
       if (failure === "settled" || settleIfCancelling()) {
         return "settled";
@@ -1241,12 +1263,15 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     return "taken";
   }
 
+  const nextTurnLimitBreach = (): LimitBreach | undefined =>
+    guard.checkBeforeModelTurn(state.counters) ?? guard.checkCost(state.usage);
+
   function steerCandidate(): "steered" | "verify" | "settled" {
     if (settleIfCancelling()) {
       return "settled";
     }
     // Checked before take, so a late Steer never turns a verifiable run into LIMIT_EXCEEDED.
-    if (config.steers === undefined || guard.checkBeforeModelTurn(state.counters) !== undefined) {
+    if (config.steers === undefined || nextTurnLimitBreach() !== undefined) {
       return "verify";
     }
     const steer = takeSteer();
@@ -1265,7 +1290,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
         if (settleIfCancelling()) {
           return;
         }
-        const breach = guard.checkBeforeModelTurn(state.counters);
+        const breach = nextTurnLimitBreach();
         if (breach !== undefined) {
           breachLimit(breach);
           return;

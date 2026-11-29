@@ -270,6 +270,10 @@ describe("injected ports", () => {
       maxConsecutiveRecoverableFailures: 3,
       cancellationGraceMs: 2_000,
     };
+    const withCost: RunLimits = {
+      ...limits,
+      maxCostUsd: 10,
+    };
     const withVerificationAttempts: RunLimits = {
       ...limits,
       // @ts-expect-error there is no separate verification-attempt limit
@@ -277,6 +281,7 @@ describe("injected ports", () => {
     };
 
     expect(Object.keys(limits)).toHaveLength(5);
+    expect(withCost.maxCostUsd).toBe(10);
     expect(withVerificationAttempts.maxModelTurns).toBe(20);
   });
 

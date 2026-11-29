@@ -1,12 +1,24 @@
 import type { LimitKind } from "./events.ts";
 import type { Clock, RunLimits } from "./ports.ts";
+import type { UsageTotals } from "./result.ts";
 import type { RunCounters } from "./state.ts";
 
-export interface LimitBreach {
-  readonly kind: LimitKind;
+export interface StandardLimitBreach {
+  readonly kind: Exclude<LimitKind, "maxCostUsd">;
   readonly limit: number;
   readonly observed: number;
 }
+
+export interface CostLimitBreach {
+  readonly kind: "maxCostUsd";
+  readonly limit: number;
+  readonly observed: number;
+  readonly basis: "catalog" | "provider";
+  readonly catalogUsd: number;
+  readonly providerUsd?: number;
+}
+
+export type LimitBreach = StandardLimitBreach | CostLimitBreach;
 
 export interface LimitGuard {
   resume(): void;
@@ -18,6 +30,7 @@ export interface LimitGuard {
   checkBeforeToolExecution(counters: RunCounters): LimitBreach | undefined;
   checkBeforeVerification(): LimitBreach | undefined;
   checkAfterToolResult(counters: RunCounters): LimitBreach | undefined;
+  checkCost(usage: UsageTotals): CostLimitBreach | undefined;
 }
 
 export function createLimitGuard(limits: RunLimits, clock: Clock): LimitGuard {
@@ -81,6 +94,23 @@ export function createLimitGuard(limits: RunLimits, clock: Clock): LimitGuard {
             observed: counters.consecutiveRecoverableFailures,
           }
         : undefined;
+    },
+    checkCost(usage) {
+      if (limits.maxCostUsd === undefined) return undefined;
+      const catalogUsd = usage.cost?.total ?? 0;
+      const providerUsd = usage.cost?.totalFromProvider;
+      const observed = Math.max(catalogUsd, providerUsd ?? 0);
+      if (observed < limits.maxCostUsd) return undefined;
+      const basis: "catalog" | "provider" =
+        providerUsd !== undefined && providerUsd >= catalogUsd ? "provider" : "catalog";
+      return {
+        kind: "maxCostUsd",
+        limit: limits.maxCostUsd,
+        observed,
+        basis,
+        catalogUsd,
+        ...(providerUsd !== undefined ? { providerUsd } : {}),
+      };
     },
   };
 }

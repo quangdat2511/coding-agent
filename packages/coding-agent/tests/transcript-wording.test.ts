@@ -152,6 +152,8 @@ describe("Outcome Notes", () => {
       limit: 1,
       named: "1 consecutive failed tool call",
     },
+    { kind: "maxCostUsd", limit: 0.5, named: "$0.5000" },
+    { kind: "maxCostUsd", limit: 10, named: "$10.0000" },
   ])("names a $kind limit of $limit as $named", ({ kind, limit, named }) => {
     expect(transcriptWording.outcomeNote(limitReached(kind, limit))).toBe(
       '<task_outcome status="limit_exceeded">This Coding Task stopped before it finished: it ' +
