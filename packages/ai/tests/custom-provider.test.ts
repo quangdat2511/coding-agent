@@ -7,13 +7,15 @@ import {
 } from "../src/capabilities.ts";
 import { ProviderDirectory } from "../src/models.ts";
 import {
+  type CustomModelConfig,
   CustomModelConfigSchema,
+  CustomModelCostSchema,
   CustomProviderConfigSchema,
   CustomProviderValidationError,
   CustomProviderVariantSchema,
   createCustomProvider,
 } from "../src/providers/custom.ts";
-import type { Context, Model, ModelStream, ModelStreamEvent } from "../src/types.ts";
+import type { Context, Model, ModelCost, ModelStream, ModelStreamEvent } from "../src/types.ts";
 
 type TurnEndEvent = Extract<ModelStreamEvent, { type: "turn_end" }>;
 
@@ -105,6 +107,7 @@ afterAll(() => {
 describe("Custom Provider Schema & Validation", () => {
   it("exports schemas and validator error class with discriminant code", () => {
     expect(CustomModelConfigSchema).toBeDefined();
+    expect(CustomModelCostSchema).toBeDefined();
     expect(CustomProviderConfigSchema).toBeDefined();
     expect(CustomProviderVariantSchema).toBeDefined();
     expect(CustomProviderValidationError).toBeDefined();
@@ -113,6 +116,14 @@ describe("Custom Provider Schema & Validation", () => {
     expect(err.code).toBe("INVALID_CUSTOM_PROVIDER_CONFIG");
     expect(err.name).toBe("CustomProviderValidationError");
     expect(err.errors).toEqual(["error 1"]);
+
+    // Compile-time guard verifying CustomModelConfig["cost"] stays identical to ModelCost.
+    type AssertExact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
+    const costMatchesModelCost: AssertExact<
+      NonNullable<CustomModelConfig["cost"]>,
+      ModelCost
+    > = true;
+    expect(costMatchesModelCost).toBe(true);
   });
 
   it("throws CustomProviderValidationError with code discriminant on invalid configuration", () => {
@@ -266,6 +277,96 @@ describe("Custom Provider Schema & Validation", () => {
         ],
       }),
     );
+
+    const expectInvalidCost = (cost: unknown): CustomProviderValidationError =>
+      expectValidationError(() =>
+        createCustomProvider({
+          id: "test",
+          variant: "chat_completions",
+          apiKey: "valid-key",
+          models: [
+            {
+              id: "m1",
+              // @ts-expect-error test invalid cost payloads at runtime
+              cost,
+            },
+          ],
+        }),
+      );
+
+    // Missing any required cost key
+    for (const invalidMissing of [
+      {},
+      { output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+      { input: 3, cacheRead: 0.3, cacheWrite: 3.75 },
+      { input: 3, output: 15, cacheWrite: 3.75 },
+      { input: 3, output: 15, cacheRead: 0.3 },
+    ]) {
+      const missingErr = expectInvalidCost(invalidMissing);
+      expect(missingErr.message).toStartWith("Invalid CustomProviderConfig:\n");
+      expect(missingErr.errors.some((e) => e.startsWith("/models/0/cost"))).toBe(true);
+    }
+
+    // Negative, non-finite, null, or non-number rates
+    for (const invalidRate of [
+      -1,
+      -0.0001,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      Number.NaN,
+      null,
+      "3",
+    ]) {
+      const rateErr = expectInvalidCost({
+        input: invalidRate,
+        output: 15,
+        cacheRead: 0.3,
+        cacheWrite: 3.75,
+      });
+      expect(rateErr.errors.some((e) => e.startsWith("/models/0/cost/input"))).toBe(true);
+    }
+
+    // Null cost object and unknown property rejected by strict schema
+    expect(expectInvalidCost(null).errors.some((e) => e.startsWith("/models/0/cost"))).toBe(true);
+    expect(
+      expectInvalidCost({
+        input: 3,
+        output: 15,
+        cacheRead: 0.3,
+        cacheWrite: 3.75,
+        reasoning: 10,
+      }).errors.some((e) => e.startsWith("/models/0/cost")),
+    ).toBe(true);
+  });
+
+  it("instantiates provider with valid model cost configuration including zero rates", () => {
+    const declaredCost = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
+    const provider = createCustomProvider({
+      id: "priced-provider",
+      variant: "chat_completions",
+      apiKey: "valid-key",
+      models: [
+        {
+          id: "m-priced",
+          cost: declaredCost,
+        },
+        {
+          id: "m-free",
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        },
+        {
+          id: "m-unpriced",
+        },
+      ],
+    });
+
+    // Mutating caller input afterwards must not affect the registered Model Cost.
+    declaredCost.input = 999;
+
+    const models = provider.getModels();
+    expect(models[0]?.cost).toEqual({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 });
+    expect(models[1]?.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+    expect(models[2]?.cost).toBeUndefined();
   });
 
   it("instantiates provider with valid minimal config with explicit key", () => {
@@ -502,6 +603,31 @@ describe("Model Capabilities & Directory Compatibility", () => {
     expect(directory.getModel("strict-provider", "known-model")).toBeDefined();
     expect(directory.getModel("strict-provider", "unknown-model")).toBeUndefined();
     expect(directory.getModel("unknown-provider", "known-model")).toBeUndefined();
+  });
+
+  it("preserves declared model cost through ProviderDirectory lookup", () => {
+    const directory = new ProviderDirectory();
+    const provider = createCustomProvider({
+      id: "cost-dir-provider",
+      variant: "chat_completions",
+      apiKey: "test-key",
+      models: [
+        {
+          id: "priced-model",
+          cost: { input: 1.5, output: 5.5, cacheRead: 0.2, cacheWrite: 1.25 },
+        },
+        {
+          id: "unpriced-model",
+        },
+      ],
+    });
+    directory.setProvider(provider);
+
+    const priced = directory.getModel("cost-dir-provider", "priced-model");
+    expect(priced?.cost).toEqual({ input: 1.5, output: 5.5, cacheRead: 0.2, cacheWrite: 1.25 });
+
+    const unpriced = directory.getModel("cost-dir-provider", "unpriced-model");
+    expect(unpriced?.cost).toBeUndefined();
   });
 });
 
@@ -766,5 +892,107 @@ describe("Wire Variant Mock Streaming", () => {
     const turnEnd = await collectTurnEndEvent(stream);
     expect(turnEnd.message.finishReason.reason).toBe("max_output_tokens");
     expect(turnEnd.message.finishReason.rawReason).toBe("max_tokens");
+  });
+
+  async function streamMessagesTurnThroughDirectory(options: {
+    providerId: string;
+    modelConfig: CustomModelConfig;
+    usageStart: {
+      input_tokens: number;
+      output_tokens: number;
+      cache_read_input_tokens?: number;
+      cache_creation_input_tokens?: number;
+    };
+    outputTokens: number;
+  }): Promise<TurnEndEvent> {
+    mockAnthropicEvents = [
+      {
+        type: "message_start",
+        message: {
+          id: `msg_${options.modelConfig.id}`,
+          role: "assistant",
+          content: [],
+          model: options.modelConfig.id,
+          usage: options.usageStart,
+        },
+      },
+      {
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "text", text: "Response" },
+      },
+      {
+        type: "content_block_stop",
+        index: 0,
+      },
+      {
+        type: "message_delta",
+        delta: { stop_reason: "end_turn", stop_sequence: null },
+        usage: { output_tokens: options.outputTokens },
+      },
+      {
+        type: "message_stop",
+      },
+    ];
+
+    const provider = createCustomProvider({
+      id: options.providerId,
+      variant: "messages",
+      baseUrl: "https://anthropic-proxy.local",
+      models: [options.modelConfig],
+    });
+
+    const directory = new ProviderDirectory();
+    directory.setProvider(provider);
+
+    const model = directory.getModel(options.providerId, options.modelConfig.id);
+    expect(model).toBeDefined();
+    if (!model) throw new Error(`Expected ${options.modelConfig.id} in ProviderDirectory`);
+    return collectTurnEndEvent(directory.stream(model, context));
+  }
+
+  it("prices model turn usage on messages stream when cost is configured", async () => {
+    const turnEnd = await streamMessagesTurnThroughDirectory({
+      providerId: "priced-anthropic-custom",
+      modelConfig: {
+        id: "claude-priced",
+        cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+      },
+      usageStart: {
+        input_tokens: 1000,
+        output_tokens: 0,
+        cache_read_input_tokens: 500,
+        cache_creation_input_tokens: 200,
+      },
+      outputTokens: 400,
+    });
+
+    expect(turnEnd.message.usage).toBeDefined();
+    // uncached input = 1000
+    // output = 400
+    // cacheRead = 500
+    // cacheWrite = 200
+    // input = 1000 * 3 / 1M = 0.003
+    // output = 400 * 15 / 1M = 0.006
+    // cacheRead = 500 * 0.3 / 1M = 0.00015
+    // cacheWrite = 200 * 3.75 / 1M = 0.00075
+    // total = 0.003 + 0.006 + 0.00015 + 0.00075 = 0.0099 (keeps full IEEE 754 precision)
+    expect(turnEnd.message.usage?.cost?.input).toBe(0.003);
+    expect(turnEnd.message.usage?.cost?.output).toBe(0.006);
+    expect(turnEnd.message.usage?.cost?.cacheRead).toBe(0.00015);
+    expect(turnEnd.message.usage?.cost?.cacheWrite).toBe(0.00075);
+    expect(turnEnd.message.usage?.cost?.total).toBe(0.003 + 0.006 + 0.00015 + 0.00075);
+  });
+
+  it("leaves usage.cost undefined on messages stream when model is unpriced", async () => {
+    const turnEnd = await streamMessagesTurnThroughDirectory({
+      providerId: "unpriced-anthropic-custom",
+      modelConfig: { id: "claude-unpriced" },
+      usageStart: { input_tokens: 50, output_tokens: 0 },
+      outputTokens: 25,
+    });
+
+    expect(turnEnd.message.usage).toBeDefined();
+    expect(turnEnd.message.usage?.cost).toBeUndefined();
   });
 });

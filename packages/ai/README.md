@@ -183,6 +183,21 @@ const customProvider = createCustomProvider({
   ],
 });
 
+// Or an Anthropic-compatible proxy with declared Model Cost (USD per 1M tokens)
+const anthropicProxy = createCustomProvider({
+  id: "anthropic-proxy",
+  variant: "messages",
+  baseUrl: "https://proxy.example.com",
+  apiKeyEnv: "PROXY_API_KEY",
+  models: [
+    {
+      id: "claude-sonnet-5",
+      // All four Model Cost keys are required when cost is present; omit cost to leave unpriced
+      cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
+    },
+  ],
+});
+
 // Or unauthenticated local runner (e.g. Ollama or vLLM)
 // If the local runner endpoint does not support parallel tool call control fields,
 // override capabilities: { parallelToolCallControl: false } on the model.
@@ -201,8 +216,16 @@ const localOllama = createCustomProvider({
 // Register into ProviderDirectory
 const directory = createProviderDirectory();
 directory.setProvider(customProvider);
+directory.setProvider(anthropicProxy);
 directory.setProvider(localOllama);
 ```
+
+Each model can optionally declare `cost` (`{ input, output, cacheRead, cacheWrite }` in USD per 1M
+tokens, finite numbers `>= 0`); omitting `cost` leaves the model unpriced (`model.cost === undefined`).
+Declared rates flow through `ProviderDirectory.getModel()` onto `Model.cost` (`messages` currently
+computes `usage.cost` from `Model.cost`; `chat_completions` carries `Model.cost` without computing
+`usage.cost` yet). `ProviderDirectory.setProvider` replaces any previously registered provider
+matching the same `id`; built-in provider catalogs have no separate Model Cost override option.
 
 The `variant` also decides whether a failed request records its HTTP status as `httpStatus` on the
 error event: a `chat_completions` Custom Provider records it, a `messages` one does not.
