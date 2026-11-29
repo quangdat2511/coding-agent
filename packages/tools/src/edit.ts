@@ -9,6 +9,7 @@ import type {
 } from "@coding-agent/agent-core";
 import { inspectTarget, replaceAtomically, type WriteFileSystem } from "./atomic-write.ts";
 import { applyEdits } from "./edit-content.ts";
+import { editDiffDetails } from "./edit-diff.ts";
 import {
   checkEditInput,
   type EditInput,
@@ -84,9 +85,11 @@ export function editToolWith(
         createMissing: false,
       });
       if (!written.ok) return toolError(asEditFileError(written.error));
-      const { changed } = replaced;
+      const { changed, changes } = replaced;
+      // The diff is only for display, so it is computed once the write has succeeded.
       return success(
         `${quote(validated.path)} (${changed} ${changed === 1 ? "replacement" : "replacements"} applied)`,
+        editDiffDetails(changes),
       );
     },
   };

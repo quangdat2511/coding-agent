@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@coding-agent/agent-core": "workspace:*",
+    "diff": "8.0.4",
     "typebox": "^1.0.0"
   }
 }
