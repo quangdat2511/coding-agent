@@ -720,7 +720,7 @@ describe("result limit, byte cap, and golden notices", () => {
   it("prints only the marker and reports zero outputResults when even the first line exceeds 40 KiB", async () => {
     const huge = "a".repeat(MAX_TOOL_OUTPUT_BYTES + 10);
     const { ops } = fakeOps(() => ({
-      stdout: `${REPO}/${huge}`,
+      stdout: `${REPO}/${huge}\0`,
       stderr: "",
       exitCode: 0,
     }));
@@ -837,6 +837,63 @@ describe("fd errors, partial failures, binary availability, and abort", () => {
       content: ["src/a.ts", "src/b.ts", "[... results may be incomplete]"].join("\n"),
       details: { incomplete: { exitCode: 1 } },
     });
+  });
+
+  it("drops an unterminated trailing fragment when fd exits mid-write", async () => {
+    const { ops } = fakeOps(() => ({
+      stdout: `${REPO}/src/a.ts\0${REPO}/src/trunc`,
+      stderr: "[fd error]: interrupted\n",
+      exitCode: 1,
+    }));
+    const tool = findToolWith({
+      acquirer: fakeAcquirer(),
+      ops,
+      platform: "linux",
+      fs: fakeFs({ entries: { ".": "dir", "src/a.ts": "file" } }),
+    });
+
+    expect(await runFind({ pattern: "*.ts" }, tool)).toEqual({
+      isError: false,
+      content: ["src/a.ts", "[... results may be incomplete]"].join("\n"),
+      details: { incomplete: { exitCode: 1 } },
+    });
+  });
+
+  it("bounds multi-byte stderr to 40 KiB UTF-8 bytes through the launcher", async () => {
+    const multiByte = Buffer.from("é".repeat(MAX_TOOL_OUTPUT_BYTES), "utf8");
+    const launcher: ChildProcessLauncher = {
+      launch(): ChildProcess {
+        return {
+          pid: 42425,
+          stdout: new ReadableStream({ start: (c) => c.close() }),
+          stderr: new ReadableStream({
+            start(controller) {
+              controller.enqueue(multiByte);
+              controller.close();
+            },
+          }),
+          exited: Promise.resolve(1),
+          exitCode: 1,
+          signalCode: null,
+          kill: () => undefined,
+        } as unknown as ChildProcess;
+      },
+    };
+    const tool = findToolWith({
+      launcher,
+      acquirer: fakeAcquirer(),
+      fs: fakeFs(),
+      platform: "linux",
+    });
+
+    const outcome = await runFind({ pattern: "*.ts" }, tool);
+    expect(outcome.isError).toBe(true);
+    if (!outcome.isError) return;
+    expect(outcome.error.code).toBe("NON_ZERO_EXIT");
+    expect(Buffer.from(outcome.content, "utf8").byteLength).toBeLessThanOrEqual(
+      MAX_TOOL_OUTPUT_BYTES,
+    );
+    expect(outcome.content).toContain("[...output truncated...]");
   });
 
   it("reports TOOL_INTERNAL_ERROR when spawning fd throws", async () => {

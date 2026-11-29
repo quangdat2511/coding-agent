@@ -429,11 +429,11 @@ function resolutionError(resolved: {
 
 function splitFdEntries(stdout: string): string[] {
   if (stdout.length === 0) return [];
-  const entries: string[] = [];
-  for (const entry of stdout.split("\0")) {
-    if (entry.length > 0) entries.push(entry);
-  }
-  return entries;
+  const parts = stdout.split("\0");
+  // Drop the trailing segment: for normal NUL-terminated output it is empty; if fd exited
+  // mid-write without a terminating NUL, the trailing fragment is an incomplete path.
+  parts.pop();
+  return parts.filter((entry) => entry.length > 0);
 }
 
 async function formatResultLines(
