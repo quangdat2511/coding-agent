@@ -160,6 +160,22 @@ describe("refusing an invalid configuration", () => {
     expect(kit.portCalls).toEqual([]);
   };
 
+  it("refuses a Steer source that is not a port without calling the optional field required", () => {
+    const kit = createTestKit();
+
+    const opened = openAgentRun({
+      ...kit.config,
+      steers: "the Prompt Queue",
+    } as unknown as OpenRunConfig);
+
+    expect(opened).toEqual({
+      ok: false,
+      code: "INVALID_CONFIGURATION",
+      field: "steers",
+      message: "steers must be a SteerSource",
+    });
+  });
+
   it("refuses a configuration that is not an object, naming no field", () => {
     const opened = openAgentRun(null as unknown as OpenRunConfig);
 
@@ -275,6 +291,11 @@ describe("refusing an invalid configuration", () => {
       problem: "a transcript that is not a list of messages",
       field: "transcript",
       change: () => ({ transcript: "Fix the failing test" }),
+    },
+    {
+      problem: "a Steer source that cannot take a Steer",
+      field: "steers.take",
+      change: () => ({ steers: { take: "next" } }),
     },
   ] satisfies { problem: string; field: string; change: Change }[])(
     "refuses $problem, naming $field",

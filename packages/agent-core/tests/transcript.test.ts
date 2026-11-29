@@ -4,6 +4,7 @@ import type { AgentRun, RunEvent } from "../src/index.ts";
 import {
   collect,
   continueWith,
+  fakeSteers,
   fakeTool,
   fakeWriteTool,
   openTestRun,
@@ -14,6 +15,7 @@ import {
   toolCallTurn,
   toolResultMessage,
   waitForEvent,
+  whileStreaming,
 } from "./kit/index.ts";
 
 const task = { objective: "Now add a test for sum" };
@@ -32,6 +34,8 @@ function appendedMessages(events: readonly RunEvent[]): Message[] {
     switch (event.type) {
       case "run_started":
         return [{ role: "user", content: event.data.task.objective }];
+      case "steer_taken":
+        return [event.data.message];
       case "assistant_message_completed":
         return event.data.outcome === "completed" ? [event.data.message] : [];
       case "tool_call_queued":
@@ -136,6 +140,37 @@ describe("carrying each appended message on one Run Event", () => {
         await run.dispatch({ type: "start", task });
         await waitForEvent(run, "approval_requested");
         await run.dispatch({ type: "cancel" });
+        await run.result();
+        return run;
+      },
+    },
+    {
+      name: "a run that takes a Steer at the start, after a batch, at a Candidate Completion and after a continue",
+      async play() {
+        const steers = fakeSteers();
+        steers.send("Keep the public API unchanged");
+        const { run } = openTestRun({
+          transcript: carried(),
+          steers,
+          model: {
+            turns: [
+              whileStreaming(
+                () => steers.send("Use the helper in utils.ts"),
+                toolCallTurn({ toolCallId: "call-1", name: "echo", input: {} }),
+              ),
+              whileStreaming(() => steers.send("Also handle negative numbers"), textTurn("Done.")),
+              textTurn("Negatives handled."),
+              textTurn("Done, with the test."),
+            ],
+          },
+          verification: [
+            async () => {
+              steers.send("Name the test after the bug");
+              return continueWith("Add the missing test.");
+            },
+          ],
+        });
+        await run.dispatch({ type: "start", task });
         await run.result();
         return run;
       },

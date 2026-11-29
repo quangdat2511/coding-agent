@@ -1,6 +1,13 @@
 import type { Message } from "@coding-agent/ai";
 import type { RunEvent } from "./events.ts";
-import type { ApprovalPolicy, Clock, IdSource, ModelPort, RunLimits } from "./ports.ts";
+import type {
+  ApprovalPolicy,
+  Clock,
+  IdSource,
+  ModelPort,
+  RunLimits,
+  SteerSource,
+} from "./ports.ts";
 import type { AgentResult } from "./result.ts";
 import type { AgentState } from "./state.ts";
 import type { CodingTask } from "./task.ts";
@@ -45,6 +52,7 @@ export interface OpenRunConfig {
   readonly clock: Clock;
   readonly ids: IdSource;
   readonly transcript?: readonly Message[];
+  readonly steers?: SteerSource;
   readonly wording: TranscriptWording;
 }
 

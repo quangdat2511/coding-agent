@@ -30,6 +30,10 @@ export interface IdSource {
   next(kind: IdKind): string;
 }
 
+export interface SteerSource {
+  take(): { readonly id: string; readonly text: string } | undefined;
+}
+
 export interface RunLimits {
   readonly maxModelTurns: number;
   readonly maxToolCalls: number;

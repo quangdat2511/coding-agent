@@ -18,9 +18,10 @@ import type {
   VerificationStartedEvent,
 } from "./events.ts";
 import { guardWording } from "./guarded-wording.ts";
-import { isRecord, messageOf } from "./guards.ts";
+import { isNonEmptyString, isRecord, messageOf } from "./guards.ts";
 import { createLimitGuard, type LimitBreach } from "./limit-guard.ts";
 import { readModelResponse } from "./model-response.ts";
+import type { SteerSource } from "./ports.ts";
 import type { AgentFailure, AgentResult, UsageTotals } from "./result.ts";
 import type { AgentRun, CommandResult, OpenRunConfig, RunCommand } from "./run.ts";
 import type {
@@ -130,6 +131,9 @@ const toolResultMessage = (providerId: string, { content, isError }: ToolResult)
 
 const withoutDetails = ({ details: _omitted, ...rest }: ToolResult) => rest;
 
+const isSteer = (value: unknown): value is NonNullable<ReturnType<SteerSource["take"]>> =>
+  isRecord(value) && typeof value.id === "string" && isNonEmptyString(value.text);
+
 function withoutPhase(state: AgentState): StateWithoutPhase {
   return {
     runId: state.runId,
@@ -193,7 +197,9 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
         next.phase === "cancelling" ||
         next.phase === "failed" ||
         event.type === "run_settled" ||
-        event.type === "runtime_limit_reached"
+        event.type === "runtime_limit_reached" ||
+        // A taken Steer has left the Prompt Queue, so dropping its event would lose its text.
+        event.type === "steer_taken"
       ) {
         occurredAt = lastOccurredAt ?? SAFE_FALLBACK_TIMESTAMP;
       } else {
@@ -1216,31 +1222,81 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     }
   }
 
+  // No await between take and commit: a Steer is either still queued or already in the Transcript.
+  function takeSteer(): "taken" | "none" | "settled" {
+    if (config.steers === undefined) return "none";
+    let taken: unknown;
+    try {
+      taken = config.steers.take();
+    } catch (error) {
+      return failInternal(`SteerSource.take threw: ${messageOf(error)}`);
+    }
+    if (taken === undefined) return "none";
+    if (!isSteer(taken)) {
+      return failInternal(
+        "SteerSource.take must return undefined or a Steer with a string id and non-empty text",
+      );
+    }
+    const message: UserMessage = { role: "user", content: taken.text };
+    commit(
+      { ...state, transcript: [...state.transcript, message] },
+      { type: "steer_taken", data: { steerId: taken.id, message } },
+    );
+    return "taken";
+  }
+
+  function steerCandidate(): "steered" | "verify" | "settled" {
+    if (settleIfCancelling()) {
+      return "settled";
+    }
+    // Checked before take, so a late Steer never turns a verifiable run into LIMIT_EXCEEDED.
+    if (config.steers === undefined || guard.checkBeforeModelTurn(state.counters) !== undefined) {
+      return "verify";
+    }
+    const steer = takeSteer();
+    if (steer === "taken") return "steered";
+    return steer === "none" ? "verify" : "settled";
+  }
+
   async function run(): Promise<void> {
+    let nextTurnSteered = false;
     for (;;) {
-      if (isTerminal()) {
-        return;
-      }
-      if (settleIfCancelling()) {
-        return;
-      }
-      const breach = guard.checkBeforeModelTurn(state.counters);
-      if (breach !== undefined) {
-        breachLimit(breach);
-        return;
+      // A Steer taken at a Candidate Completion goes straight into the Model Turn that carries it.
+      if (!nextTurnSteered) {
+        if (isTerminal()) {
+          return;
+        }
+        if (settleIfCancelling()) {
+          return;
+        }
+        const breach = guard.checkBeforeModelTurn(state.counters);
+        if (breach !== undefined) {
+          breachLimit(breach);
+          return;
+        }
+        if (takeSteer() === "settled") {
+          return;
+        }
       }
       const turn = await runModelTurn();
       if (turn === "settled" || isTerminal()) {
         return;
       }
-      if (turn !== "continue") {
-        if (settleIfCancelling()) {
-          return;
-        }
-        const verified = await verifyCandidate(turn);
-        if (verified === "settled" || isTerminal()) {
-          return;
-        }
+      nextTurnSteered = false;
+      if (turn === "continue") {
+        continue;
+      }
+      const next = steerCandidate();
+      if (next === "settled") {
+        return;
+      }
+      if (next === "steered") {
+        nextTurnSteered = true;
+        continue;
+      }
+      const verified = await verifyCandidate(turn);
+      if (verified === "settled" || isTerminal()) {
+        return;
       }
     }
   }

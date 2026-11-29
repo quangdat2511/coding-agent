@@ -27,6 +27,7 @@ import type {
   RunCommand,
   RunEvent,
   RunLimits,
+  SteerSource,
   ToolCallClosing,
   ToolErrorCode,
   ToolOutcome,
@@ -519,7 +520,7 @@ describe("agent result", () => {
 });
 
 describe("run construction", () => {
-  it("takes ten injected collaborators and an optional Transcript to start from", () => {
+  it("takes ten injected collaborators, an optional Transcript to start from and an optional Steer source", () => {
     const fields = {
       model: true,
       systemPrompt: true,
@@ -531,10 +532,20 @@ describe("run construction", () => {
       clock: true,
       ids: true,
       transcript: true,
+      steers: true,
       wording: true,
     } satisfies Record<keyof OpenRunConfig, true>;
 
-    expect(Object.keys(fields)).toHaveLength(11);
+    expect(Object.keys(fields)).toHaveLength(12);
+  });
+
+  it("takes a Steer synchronously, so it is either still queued or already taken (compile-time)", () => {
+    const empty: SteerSource = { take: () => undefined };
+    // @ts-expect-error take returns the Steer itself, not a promise of one
+    const later: SteerSource = { take: async () => undefined };
+
+    expect(empty.take()).toBeUndefined();
+    expect(later).toBeDefined();
   });
 
   it("closes a Tool Call as skipped, with a reason, or as stopped while running (compile-time)", () => {
@@ -753,6 +764,10 @@ describe("run events", () => {
         cancellation: { reason: "user" },
       },
     },
+    steer_taken: {
+      steerId: "queued-1",
+      message: { role: "user", content: "Run bun test before you finish" },
+    },
     model_turn_started: {
       modelTurnId: "turn-1",
       index: 0,
@@ -806,8 +821,8 @@ describe("run events", () => {
     },
   } satisfies EventData;
 
-  it("has nineteen event types, each with its payload", () => {
-    expect(Object.keys(payloads)).toHaveLength(19);
+  it("has twenty event types, each with its payload", () => {
+    expect(Object.keys(payloads)).toHaveLength(20);
   });
 
   it("declares tool and verification progress as events", () => {

@@ -4,7 +4,7 @@ import type {
   ToolResult,
   VerificationEvidence,
 } from "@coding-agent/agent-core";
-import type { AssistantMessage } from "@coding-agent/ai";
+import type { AssistantMessage, UserMessage } from "@coding-agent/ai";
 import type { TuiModel } from "@coding-agent/tui";
 
 // The projection of a Run Event onto TuiModel's Session view (ADR 0004 §6 and §10). It is
@@ -36,6 +36,13 @@ export function projectSessionLogEntry(event: RunEvent, prev: TuiModel): TuiMode
         kind: "user",
         id: entryId(event, "task"),
         text: event.data.task.objective,
+      });
+
+    case "steer_taken":
+      return append(prev, {
+        kind: "user",
+        id: entryId(event, "steer", event.data.steerId),
+        text: textOf(event.data.message),
       });
 
     case "model_turn_started":
@@ -257,8 +264,10 @@ function hasStarted(entry: Entry<"tool_call">): boolean {
   return entry.status !== "queued" && entry.status !== "awaiting_approval";
 }
 
-function textOf(message: AssistantMessage): string {
-  return message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
+function textOf({ content }: AssistantMessage | UserMessage): string {
+  return typeof content === "string"
+    ? content
+    : content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
 }
 
 function toolResultOf(result: ToolResult): NonNullable<Entry<"tool_call">["result"]> {

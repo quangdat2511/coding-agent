@@ -135,6 +135,12 @@ function checkWorkspace(value: unknown): ConfigProblem | undefined {
     : problem("workspace.repoRoot", "workspace.repoRoot must be an absolute path");
 }
 
+function checkSteers(value: unknown): ConfigProblem | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) return problem("steers", "steers must be a SteerSource");
+  return checkPort("steers", value, ["take"]);
+}
+
 function checkLimits(limits: unknown): ConfigProblem | undefined {
   if (!isRecord(limits)) return problem("limits", "limits is required");
   const invalid = Object.keys(limitNames).find((name) => {
@@ -163,6 +169,7 @@ const checks = {
   clock: (value) => checkPort("clock", value, ["now", "monotonicMs", "setTimer"]),
   ids: (value) => checkPort("ids", value, ["next"]),
   transcript: findTranscriptProblem,
+  steers: checkSteers,
   wording: (value) => checkPort("wording", value, ["closingToolResult", "outcomeNote"]),
 } satisfies Record<keyof OpenRunConfig, Check>;
 
