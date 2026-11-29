@@ -346,14 +346,14 @@ describe("path validation", () => {
 describe("finding paths and formatting output", () => {
   it("returns repository-relative paths in fd traversal order with / for dirs and unmarked symlinks", async () => {
     const { ops, requests } = fakeOps(() => ({
-      stdout: [
+      stdout: `${[
         `${REPO}/packages/tools/src/zeta.ts`,
         `${REPO}/packages/tools/src/sub`,
         `${REPO}/packages/tools/src/link-to-dir`,
         `${REPO}/packages/tools/.hidden-file`,
         `${REPO}/.git/HEAD`,
         `${REPO}/packages/tools/src/alpha.ts`,
-      ].join("\n"),
+      ].join("\0")}\0`,
       stderr: "",
       exitCode: 0,
     }));
@@ -395,6 +395,7 @@ describe("finding paths and formatting output", () => {
       "--color=never",
       "--hidden",
       "--glob",
+      "--print0",
       "--max-results",
       "1001",
       "--",
@@ -407,9 +408,9 @@ describe("finding paths and formatting output", () => {
     expect(requests[0]?.args).not.toContain("--type");
   });
 
-  it("escapes carriage returns inside POSIX paths and preserves trailing spaces", async () => {
+  it("escapes embedded newlines and carriage returns without forging lines or extra limit entries", async () => {
     const { ops } = fakeOps(() => ({
-      stdout: [`${REPO}/bad\rname.ts`, `${REPO}/trailing.txt `].join("\n"),
+      stdout: `${[`${REPO}/a.ts\nsecret.ts`, `${REPO}/bad\rname.ts`, `${REPO}/trailing.txt `].join("\0")}\0`,
       stderr: "",
       exitCode: 0,
     }));
@@ -420,15 +421,16 @@ describe("finding paths and formatting output", () => {
       fs: fakeFs({
         entries: {
           ".": "dir",
+          "a.ts\nsecret.ts": "file",
           "bad\rname.ts": "file",
           "trailing.txt ": "file",
         },
       }),
     });
 
-    expect(await runFind({ pattern: "*" }, tool)).toEqual({
+    expect(await runFind({ pattern: "*", limit: 3 }, tool)).toEqual({
       isError: false,
-      content: ["bad\\rname.ts", "trailing.txt "].join("\n"),
+      content: ["a.ts\\nsecret.ts", "bad\\rname.ts", "trailing.txt "].join("\n"),
     });
   });
 
@@ -510,6 +512,7 @@ describe("fd invocation flags: gitignore, pattern anchoring, smart case, and Win
       "--color=never",
       "--hidden",
       "--glob",
+      "--print0",
       "--max-results",
       "1001",
       "--full-path",
@@ -525,6 +528,7 @@ describe("fd invocation flags: gitignore, pattern anchoring, smart case, and Win
       "--color=never",
       "--hidden",
       "--glob",
+      "--print0",
       "--max-results",
       "1001",
       "--full-path",
@@ -539,6 +543,7 @@ describe("fd invocation flags: gitignore, pattern anchoring, smart case, and Win
       "--color=never",
       "--hidden",
       "--glob",
+      "--print0",
       "--max-results",
       "1001",
       "--",
@@ -547,27 +552,31 @@ describe("fd invocation flags: gitignore, pattern anchoring, smart case, and Win
     ]);
   });
 
-  it("converts backslashes in Windows patterns to / and outputs portable / paths", async () => {
-    const winRepo = "C:\\Users\\Dev\\repo" as RepoPath;
+  it("converts Windows pattern backslashes, escapes root glob chars via classes, and outputs portable / paths", async () => {
+    const winRepo = "C:\\Users\\Dev\\proj[1]{a}" as RepoPath;
     const { ops, requests } = fakeOps(() => ({
-      stdout: "C:\\Users\\Dev\\repo\\src\\a.ts\r\nC:\\Users\\Dev\\repo\\src\\sub\\\r\n",
+      stdout: "C:\\Users\\Dev\\proj[1]{a}\\src\\a.ts\0C:\\Users\\Dev\\proj[1]{a}\\src\\sub\\\0",
       stderr: "",
       exitCode: 0,
     }));
     const winFs: FindFileSystem = {
       async stat(path) {
-        if (path === winRepo || path === "C:\\Users\\Dev\\repo\\src\\sub") return makeStats("dir");
+        if (path === winRepo || path === "C:\\Users\\Dev\\proj[1]{a}\\src\\sub") {
+          return makeStats("dir");
+        }
         return makeStats("file");
       },
       async lstat(path) {
-        if (path === winRepo || path === "C:\\Users\\Dev\\repo\\src\\sub") return makeStats("dir");
+        if (path === winRepo || path === "C:\\Users\\Dev\\proj[1]{a}\\src\\sub") {
+          return makeStats("dir");
+        }
         return makeStats("file");
       },
       async access() {
         return;
       },
       async exists(path) {
-        return path === "C:\\Users\\Dev\\repo\\.git";
+        return path === "C:\\Users\\Dev\\proj[1]{a}\\.git";
       },
     };
     const ws = fakeWorkspace(
@@ -590,12 +599,13 @@ describe("fd invocation flags: gitignore, pattern anchoring, smart case, and Win
       "--color=never",
       "--hidden",
       "--glob",
+      "--print0",
       "--max-results",
       "1001",
       "--full-path",
       "--ignore-case",
       "--",
-      "C:/Users/Dev/repo/src/**/*.ts",
+      "C:/Users/Dev/proj[[]1[]][{]a[}]/src/**/*.ts",
       winRepo,
     ]);
     expect(outcome).toEqual({
@@ -615,7 +625,7 @@ describe("result limit, byte cap, and golden notices", () => {
       entries[name] = "file";
     }
     const { ops, requests } = fakeOps(() => ({
-      stdout: fdLines.join("\n"),
+      stdout: `${fdLines.join("\0")}\0`,
       stderr: "",
       exitCode: 0,
     }));
@@ -644,7 +654,7 @@ describe("result limit, byte cap, and golden notices", () => {
 
   it("does not emit a limit notice when fd returns exactly limit results", async () => {
     const { ops } = fakeOps(() => ({
-      stdout: [`${REPO}/a.ts`, `${REPO}/b.ts`].join("\n"),
+      stdout: `${[`${REPO}/a.ts`, `${REPO}/b.ts`].join("\0")}\0`,
       stderr: "",
       exitCode: 0,
     }));
@@ -673,7 +683,7 @@ describe("result limit, byte cap, and golden notices", () => {
       entries[name] = "file";
     }
     const { ops } = fakeOps(() => ({
-      stdout: fdLines.join("\n"),
+      stdout: `${fdLines.join("\0")}\0`,
       stderr: "",
       exitCode: 0,
     }));
@@ -745,7 +755,7 @@ describe("result limit, byte cap, and golden notices", () => {
       entries[name] = "file";
     }
     const { ops } = fakeOps(() => ({
-      stdout: fdLines.join("\n"),
+      stdout: `${fdLines.join("\0")}\0`,
       stderr: "",
       exitCode: 0,
     }));
@@ -811,7 +821,7 @@ describe("fd errors, partial failures, binary availability, and abort", () => {
 
   it("succeeds with the golden partial-failure notice and details.incomplete when fd returns partial results", async () => {
     const { ops } = fakeOps(() => ({
-      stdout: [`${REPO}/src/a.ts`, `${REPO}/src/b.ts`].join("\n"),
+      stdout: `${[`${REPO}/src/a.ts`, `${REPO}/src/b.ts`].join("\0")}\0`,
       stderr: "[fd error]: Permission denied (os error 13)\n",
       exitCode: 1,
     }));
@@ -988,7 +998,11 @@ describe("real fd integration", () => {
       await writeFile(join(repo, "ignored.ts"), "ignored");
       await writeFile(join(repo, "src", "keep.ts"), "keep");
       await writeFile(join(repo, "src", ".hidden.ts"), "hidden");
-      await symlink(join(repo, "src", "nested"), join(repo, "src", "link-dir"));
+      await symlink(
+        join(repo, "src", "nested"),
+        join(repo, "src", "link-dir"),
+        process.platform === "win32" ? "junction" : undefined,
+      );
 
       const created = await createWorkspaceResolver(repo);
       if (!created.ok) throw new Error(created.message);
@@ -1004,6 +1018,27 @@ describe("real fd integration", () => {
       expect(lines).toContain("src/.hidden.ts");
       expect(lines).toContain("src/link-dir");
       expect(lines).not.toContain("ignored.ts");
+    },
+  );
+
+  it.skipIf(!hasRealFd)(
+    "matches path patterns with '/' inside a directory whose name contains glob brackets",
+    async () => {
+      await mkdir(join(repo, "proj[1]", "src"), { recursive: true });
+      await writeFile(join(repo, "proj[1]", "src", "app.ts"), "export {};\n");
+      await writeFile(join(repo, "proj[1]", "src", "readme.md"), "hi\n");
+
+      const created = await createWorkspaceResolver(repo);
+      if (!created.ok) throw new Error(created.message);
+      const tool = findTool(realLauncher, offlineAcquirer);
+
+      const outcome = await runFind({ pattern: "src/*.ts", path: "proj[1]" }, tool, {
+        workspace: created.workspace,
+      });
+      expect(outcome).toEqual({
+        isError: false,
+        content: "proj[1]/src/app.ts",
+      });
     },
   );
 });

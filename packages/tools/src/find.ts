@@ -15,13 +15,18 @@ import type { ChildProcessLauncher } from "./child-process.ts";
 import { errnoOf } from "./errno.ts";
 import type { ToolAcquirer } from "./managed-tools.ts";
 import { displayPath, quote, toPortablePath } from "./messages.ts";
-import { MAX_TOOL_OUTPUT_BYTES, TOOL_OUTPUT_TRUNCATION_MARKER } from "./output-budget.ts";
+import {
+  createOutputCollector,
+  MAX_TOOL_OUTPUT_BYTES,
+  TOOL_OUTPUT_TRUNCATION_MARKER,
+} from "./output-budget.ts";
 import { revalidatePreparedPath } from "./prepared-path.ts";
 import { type ProcessKillFn, runSupervised, type SupervisedExit } from "./process-run.ts";
 import { prepareFailure, toolError } from "./tool-outcome.ts";
 
 const DEFAULT_LIMIT = 1000;
 const MIN_FD_VERSION = "10.5.1";
+const LSTAT_CONCURRENCY = 32;
 const LINE_TRUNCATION_MARKER = TOOL_OUTPUT_TRUNCATION_MARKER.trim();
 
 export interface FindStats {
@@ -127,7 +132,7 @@ export function createFindOperations(
   return {
     async run(request) {
       let stdout = "";
-      let stderr = "";
+      const stderrCollector = createOutputCollector();
       const exit: SupervisedExit = await runSupervised(launcher, {
         argv: [request.binary, ...request.args],
         cwd: request.cwd,
@@ -136,15 +141,13 @@ export function createFindOperations(
         onOutput: (_chunk, text) => {
           stdout += text;
         },
-        onStderr: (_chunk, text) => {
-          if (stderr.length < MAX_TOOL_OUTPUT_BYTES) {
-            stderr += text;
-          }
+        onStderr: (chunk) => {
+          stderrCollector.push(chunk);
         },
       });
       return {
         stdout,
-        stderr,
+        stderr: stderrCollector.finish(0).content,
         exitCode: exit.exitCode,
         signalCode: exit.signalCode,
         cancelled: exit.stopReason === "cancelled",
@@ -267,7 +270,7 @@ export function findToolWith(deps: FindToolDeps): ExecutableTool<typeof FindPara
 
       if (signal.aborted || runResult.cancelled) return cancelled();
 
-      const rawLines = splitFdLines(runResult.stdout, platform);
+      const rawLines = splitFdEntries(runResult.stdout);
       const shown = displayPath(workspace.repoRoot, validated.path, platform);
       const exitedNonZero =
         (runResult.exitCode !== null && runResult.exitCode !== 0) ||
@@ -352,7 +355,7 @@ function buildFdArgs(options: BuildFdArgsOptions): string[] {
     if (!isAbsolutePattern(effectivePattern, platform)) {
       const portableRoot = toPortablePath(searchRoot, platform);
       const trimmedRoot = portableRoot.length > 1 ? portableRoot.replace(/\/+$/, "") : portableRoot;
-      const escapedRoot = escapeGlobPrefix(trimmedRoot);
+      const escapedRoot = escapeGlobPrefix(trimmedRoot, platform);
       fdPattern =
         trimmedRoot === "/" ? `/${effectivePattern}` : `${escapedRoot}/${effectivePattern}`;
       if (!hasUppercase(effectivePattern)) {
@@ -365,6 +368,7 @@ function buildFdArgs(options: BuildFdArgsOptions): string[] {
     "--color=never",
     "--hidden",
     "--glob",
+    "--print0",
     "--max-results",
     String(limit + 1),
   ];
@@ -381,7 +385,12 @@ function isAbsolutePattern(pattern: string, platform: NodeJS.Platform): boolean 
   return false;
 }
 
-function escapeGlobPrefix(prefix: string): string {
+function escapeGlobPrefix(prefix: string, platform: NodeJS.Platform): string {
+  // On Windows, globset disables backslash escaping by default (treating `\` as a separator),
+  // so glob metacharacters in the search root must be escaped with character classes.
+  if (platform === "win32") {
+    return prefix.replace(/[[\]{}*?]/g, "[$&]");
+  }
   return prefix.replace(/[\\*?[\]{}]/g, "\\$&");
 }
 
@@ -418,15 +427,13 @@ function resolutionError(resolved: {
   };
 }
 
-function splitFdLines(stdout: string, platform: NodeJS.Platform): string[] {
+function splitFdEntries(stdout: string): string[] {
   if (stdout.length === 0) return [];
-  const raw = stdout.split("\n");
-  const lines: string[] = [];
-  for (const entry of raw) {
-    const line = platform === "win32" && entry.endsWith("\r") ? entry.slice(0, -1) : entry;
-    if (line.length > 0) lines.push(line);
+  const entries: string[] = [];
+  for (const entry of stdout.split("\0")) {
+    if (entry.length > 0) entries.push(entry);
   }
-  return lines;
+  return entries;
 }
 
 async function formatResultLines(
@@ -438,28 +445,36 @@ async function formatResultLines(
 ): Promise<string[]> {
   const pathLib = platform === "win32" ? win32 : posix;
   const formatted: string[] = [];
-  for (const rawLine of rawLines) {
+  for (let start = 0; start < rawLines.length; start += LSTAT_CONCURRENCY) {
     if (signal.aborted) break;
-    const hadTrailingSep =
-      rawLine.endsWith("/") || (platform === "win32" && rawLine.endsWith("\\"));
-    const stripped = hadTrailingSep
-      ? platform === "win32"
-        ? rawLine.replace(/[\\/]+$/, "")
-        : rawLine.replace(/\/+$/, "")
-      : rawLine;
-    const absPath = pathLib.isAbsolute(stripped) ? stripped : pathLib.resolve(repoRoot, stripped);
-    const rel = toPortablePath(pathLib.relative(repoRoot, absPath), platform) || ".";
+    const batch = rawLines.slice(start, start + LSTAT_CONCURRENCY);
+    const resolved = await Promise.all(
+      batch.map(async (rawLine) => {
+        const hadTrailingSep =
+          rawLine.endsWith("/") || (platform === "win32" && rawLine.endsWith("\\"));
+        const stripped = hadTrailingSep
+          ? platform === "win32"
+            ? rawLine.replace(/[\\/]+$/, "")
+            : rawLine.replace(/\/+$/, "")
+          : rawLine;
+        const absPath = pathLib.isAbsolute(stripped)
+          ? stripped
+          : pathLib.resolve(repoRoot, stripped);
+        const rel = toPortablePath(pathLib.relative(repoRoot, absPath), platform) || ".";
 
-    let isDirectory = hadTrailingSep;
-    try {
-      const stats = await fs.lstat(absPath);
-      isDirectory = !stats.isSymbolicLink() && stats.isDirectory();
-    } catch {
-      // Fall back to whether fd printed a trailing separator when lstat is unavailable.
-    }
+        let isDirectory = hadTrailingSep;
+        try {
+          const stats = await fs.lstat(absPath);
+          isDirectory = !stats.isSymbolicLink() && stats.isDirectory();
+        } catch {
+          // Fall back to whether fd printed a trailing separator when lstat is unavailable.
+        }
 
-    const escaped = escapePathLine(rel);
-    formatted.push(isDirectory ? `${escaped}/` : escaped);
+        const escaped = escapePathLine(rel);
+        return isDirectory ? `${escaped}/` : escaped;
+      }),
+    );
+    formatted.push(...resolved);
   }
   return formatted;
 }
