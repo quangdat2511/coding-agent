@@ -1,7 +1,8 @@
 name: Discord PR Post
 
-# pull_request_target, workflow_run and push run this workflow and its script from main, never from
-# the pull request, so no pull request can change what runs with the webhook secret. Reviews arrive
+# pull_request_target, workflow_run, push and schedule run this workflow and its script from main,
+# never from the pull request, so no pull request can change what runs with the webhook secret. A
+# run by hand (workflow_dispatch) uses the branch that is picked for it, so pick main. Reviews arrive
 # through workflow_run because pull_request_review runs with the pull request's code. A push to main
 # checks every open pull request for a new conflict, because GitHub starts no pull_request or
 # pull_request_review workflow while a pull request conflicts.
@@ -25,6 +26,13 @@ on:
   push:
     branches:
       - main
+  # Every hour, a reviewer who has not reviewed 24 hours after the request gets a reminder in the
+  # post, and another one every 24 hours after that. GitHub runs schedules from the default branch
+  # only, and may start them some minutes late. Run the workflow by hand to remind every late
+  # reviewer now. The minute must match SCHEDULE_MINUTE in scripts/notify-discord.ts.
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
 
 permissions:
   actions: read
@@ -39,7 +47,9 @@ jobs:
       (github.event_name == 'pull_request_target' &&
       !(github.event.action == 'synchronize' && github.event.pull_request.draft)) ||
       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
-      github.event_name == 'push'
+      github.event_name == 'push' ||
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
 
