@@ -4,12 +4,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateRawSync } from "node:zlib";
 import {
+  type BranchChange,
+  branchChange,
   type Config,
   type Dependencies,
+  type Git,
+  type GitResult,
+  missedReviews,
   type PullRequestEvent,
   parseRecord,
   parseUserIds,
   planEvent,
+  planLateReviews,
+  planMainPush,
   planPush,
   planReview,
   type Replies,
@@ -361,6 +368,222 @@ describe("planReview", () => {
   });
 });
 
+const LATE = "(báo trễ vì lúc đó PR đang conflict với `main`)";
+const OLD_HEAD = "0123456789abcdef";
+
+// A review of the head commit OLD_HEAD, submitted `seconds` after NOW.
+function onOldHead(id: number, state: string, login: string, seconds: number): Review {
+  const submittedAt = new Date(NOW + seconds * 1000).toISOString();
+  return { id, state, login, submittedAt, commitId: OLD_HEAD };
+}
+
+function at(seconds: number): string {
+  return new Date(NOW + seconds * 1000).toISOString();
+}
+
+describe("missedReviews", () => {
+  it("returns the reviews on the old head that no relay run reported", () => {
+    const history = [
+      onOldHead(1, "CHANGES_REQUESTED", "bob", 60),
+      onOldHead(2, "APPROVED", "carol", 120),
+      { ...onOldHead(3, "APPROVED", "dave", 180), commitId: "other" },
+    ];
+    const missed = missedReviews("Alice", OLD_HEAD, history, [at(123)], record());
+    expect(missed.map((review) => review.id)).toEqual([1]);
+  });
+
+  it("gives each relay run to one review only, including the author's own replies", () => {
+    // The author's reply got the only run, so the reviewer's comment 30 seconds later was missed.
+    const history = [onOldHead(1, "COMMENTED", "alice", 0), onOldHead(2, "COMMENTED", "bob", 30)];
+    const missed = missedReviews("Alice", OLD_HEAD, history, [at(3)], record());
+    expect(missed.map((review) => review.id)).toEqual([2]);
+  });
+
+  it("misses nothing when comments seconds apart each got a run", () => {
+    const history = [0, 2, 4].map((second) => onOldHead(second, "COMMENTED", "bob", second));
+    expect(missedReviews("Alice", OLD_HEAD, history, [at(3), at(5), at(7)], record())).toEqual([]);
+  });
+
+  it("ignores runs far from the review, and reviews by bots, the author, or before the post", () => {
+    const history = [
+      onOldHead(1, "APPROVED", "bob", 0),
+      onOldHead(2, "COMMENTED", "copilot[bot]", 10),
+      onOldHead(3, "COMMENTED", "alice", 20),
+      onOldHead(4, "APPROVED", "carol", -60),
+      onOldHead(5, "DISMISSED", "dave", 30),
+    ];
+    const missed = missedReviews("Alice", OLD_HEAD, history, [at(-3600)], record());
+    expect(missed.map((review) => review.id)).toEqual([1]);
+  });
+
+  it("leaves out a review submitted after the push, which the relay reports under the new head", () => {
+    const history = [onOldHead(1, "APPROVED", "bob", 0), onOldHead(2, "APPROVED", "carol", 90)];
+    const missed = missedReviews("Alice", OLD_HEAD, history, [], record(), at(60));
+    expect(missed.map((review) => review.id)).toEqual([1]);
+  });
+});
+
+describe("planLateReviews", () => {
+  function contents(missed: Review[], replies: Replies = {}): string[] {
+    return planLateReviews("Alice", missed, config, replies).map((plan) => {
+      if (plan.kind !== "note") throw new Error(`expected note, got ${plan.kind}`);
+      expect(plan.message.allowed_mentions.users).toEqual(["111"]);
+      return plan.message.content;
+    });
+  }
+
+  it("writes one note per reviewer with the latest verdict and the comment count", () => {
+    expect(
+      contents([
+        onOldHead(1, "COMMENTED", "bob", 0),
+        onOldHead(2, "COMMENTED", "carol", 10),
+        onOldHead(3, "COMMENTED", "Bob", 20),
+        onOldHead(4, "CHANGES_REQUESTED", "bob", 30),
+      ]),
+    ).toEqual([
+      `<@222> yêu cầu sửa, kèm 2 lần comment ${LATE}. <@111>`,
+      `@carol đã comment review ${LATE}. <@111>`,
+    ]);
+  });
+
+  it("keeps the later verdict and counts thread replies apart", () => {
+    const missed = [
+      onOldHead(1, "CHANGES_REQUESTED", "bob", 0),
+      onOldHead(2, "COMMENTED", "bob", 10),
+      onOldHead(3, "APPROVED", "bob", 20),
+    ];
+    expect(contents(missed, { 2: [701] })).toEqual([
+      `<@222> đã approve, kèm trả lời 1 thread ${LATE}. <@111>`,
+    ]);
+  });
+});
+
+describe("planMainPush", () => {
+  const AFTER = "abcdef1234567890";
+  const merged = { number: 98, login: "bob" };
+  const conflict: BranchChange = { kind: "conflicted" };
+
+  it("mentions the author of a pull request that now conflicts", () => {
+    const plan = planMainPush("Alice", conflict, merged, AFTER, config);
+    if (plan.kind !== "note") throw new Error(`expected note, got ${plan.kind}`);
+    expect(plan.message.content).toBe(
+      [
+        "<@111> PR đang conflict với `main` sau khi #98 của <@222> được merge.",
+        "Khi còn conflict, GitHub không chạy CI và không báo review mới vào post này. Rebase lên `main` để gỡ conflict. Review trong lúc conflict sẽ được báo bù ở lần push sau.",
+      ].join("\n"),
+    );
+    expect(plan.message.allowed_mentions.users).toEqual(["111"]);
+  });
+
+  it("names the commit when no pull request was merged", () => {
+    const plan = planMainPush("Alice", conflict, undefined, AFTER, config);
+    if (plan.kind !== "note") throw new Error(`expected note, got ${plan.kind}`);
+    const [first] = plan.message.content.split("\n");
+    expect(first).toBe("<@111> PR đang conflict với `main` sau commit `abcdef1` mới trên `main`.");
+  });
+
+  it("notes an out-of-date branch without a mention", () => {
+    const plan = planMainPush("Alice", { kind: "outdated" }, merged, AFTER, config);
+    if (plan.kind !== "note") throw new Error(`expected note, got ${plan.kind}`);
+    expect(plan.message.content).toBe(
+      "Branch đã cũ so với `main` sau khi #98 được merge. Nhớ rebase trước khi merge.",
+    );
+    expect(plan.message.allowed_mentions.users).toEqual([]);
+  });
+
+  it("skips a branch that the push did not change", () => {
+    const unchanged: BranchChange = { kind: "unchanged", reason: "The branch already conflicted." };
+    expect(planMainPush("Alice", unchanged, merged, AFTER, config)).toEqual({
+      kind: "skip",
+      reason: "The branch already conflicted.",
+    });
+  });
+});
+
+describe("branchChange", () => {
+  let directory = "";
+
+  afterEach(async () => {
+    if (directory) await rm(directory, { recursive: true, force: true });
+    directory = "";
+  });
+
+  // git in a fresh repository, without the user's configuration.
+  function gitIn(cwd: string): Git {
+    return async (args, env = {}) => {
+      const child = Bun.spawn(["git", "-c", "commit.gpgsign=false", ...args], {
+        cwd,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: {
+          ...process.env,
+          GIT_CONFIG_GLOBAL: join(cwd, "no-global-config"),
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+          ...env,
+        },
+      });
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      return { exitCode, stdout, stderr };
+    };
+  }
+
+  it("tells a new conflict and a new lag apart from the earlier state", async () => {
+    directory = await mkdtemp(join(tmpdir(), "notify-discord-git-"));
+    const git = gitIn(directory);
+    const commit = async (file: string, content: string): Promise<string> => {
+      await writeFile(join(directory, file), content);
+      await git(["add", "-A"]);
+      const committed = await git(["commit", "-q", "-m", `change ${file}`]);
+      if (committed.exitCode !== 0) throw new Error(committed.stderr);
+      return (await git(["rev-parse", "HEAD"])).stdout.trim();
+    };
+
+    await git(["init", "-q", "-b", "main"]);
+    const base = await commit("a.txt", "base\n");
+    const m1 = await commit("c.txt", "one\n");
+    const m2 = await commit("d.txt", "two\n");
+    const m3 = await commit("a.txt", "main\n");
+    const m4 = await commit("e.txt", "four\n");
+    await git(["switch", "-q", "-c", "feature", base]);
+    const feature = await commit("a.txt", "feature\n");
+    await git(["switch", "-q", "-c", "fresh", m1]);
+    const fresh = await commit("f.txt", "fresh\n");
+
+    expect(await branchChange(git, base, m1, feature)).toEqual({ kind: "outdated" });
+    expect(await branchChange(git, m1, m2, feature)).toEqual({
+      kind: "unchanged",
+      reason: "The branch was already out of date.",
+    });
+    expect(await branchChange(git, m2, m3, feature)).toEqual({
+      kind: "conflicted",
+    });
+    expect(await branchChange(git, m3, m4, feature)).toEqual({
+      kind: "unchanged",
+      reason: "The branch already conflicted.",
+    });
+    expect(await branchChange(git, base, m1, fresh)).toEqual({
+      kind: "unchanged",
+      reason: "The branch already has the new main.",
+    });
+    // About 25 git processes, which take more than the default 5 seconds on Windows.
+  }, 30_000);
+
+  it("reports a git failure instead of a clean merge", async () => {
+    const failing: Git = async () => ({ exitCode: 128, stdout: "", stderr: "fatal: bad object" });
+    await expect(branchChange(failing, "a", "b", "c")).rejects.toThrow(
+      "git merge-tree failed with 128: fatal: bad object",
+    );
+  });
+});
+
 describe("run", () => {
   const directories: string[] = [];
 
@@ -383,6 +606,8 @@ describe("run", () => {
     archiveError?: string;
     // The bot API's answers to GET requests, by path, as a status and a JSON body.
     botReads?: Record<string, [number, unknown]>;
+    // git's answers, by the arguments joined with spaces. Other commands succeed with no output.
+    git?: Record<string, Partial<GitResult>>;
   };
 
   const API = "https://api.github.test/repos/acme/repo";
@@ -402,6 +627,7 @@ describe("run", () => {
 
     const calls: Call[] = [];
     const sleeps: number[] = [];
+    const gitCalls: Array<{ args: string[]; env: Record<string, string> | undefined }> = [];
     const artifactListings = [...(fixture.artifacts ?? [])];
     const commentListings = [...(fixture.comments ?? [])];
     const dependencies: Dependencies = {
@@ -442,6 +668,10 @@ describe("run", () => {
         sleeps.push(ms);
       },
       now: () => NOW,
+      git: async (args, env) => {
+        gitCalls.push({ args, env });
+        return { exitCode: 0, stdout: "", stderr: "", ...fixture.git?.[args.join(" ")] };
+      },
     };
     const env = {
       DISCORD_WEBHOOK_URL: WEBHOOK,
@@ -454,7 +684,7 @@ describe("run", () => {
       GITHUB_TOKEN: "token",
       RUNNER_TEMP: directory,
     };
-    return { calls, sleeps, dependencies, env, directory };
+    return { calls, sleeps, gitCalls, dependencies, env, directory };
   }
 
   it("skips without calling anything when the webhook secret is missing", async () => {
@@ -707,11 +937,11 @@ describe("run", () => {
       blobs: { 7: zip(JSON.stringify(record()), 0) },
       responses: {
         [`${API}/commits/abcdef1234567890`]: { commit: { message: "fix the summary\n\nDetails." } },
-        [`${API}/pulls/7/reviews?per_page=100`]: [
-          { user: { login: "dave" } },
-          { user: { login: "Alice" } },
-          { user: { login: "bob" } },
-          { user: { login: "copilot[bot]" } },
+        [`${API}/pulls/7/reviews?per_page=100&page=1`]: [
+          oldHeadReview(1, "COMMENTED", "dave", 0),
+          oldHeadReview(2, "COMMENTED", "Alice", 10),
+          oldHeadReview(3, "APPROVED", "bob", 20),
+          oldHeadReview(4, "COMMENTED", "copilot[bot]", 30),
         ],
       },
     });
@@ -826,5 +1056,196 @@ describe("run", () => {
     const fixture = relay({ pull_request: { number: "7" }, review: { id: 55 } });
     const { dependencies, env } = await setup({ workflow_run: { id: 123 } }, fixture);
     await expect(run(env, dependencies)).rejects.toThrow("no pull request number or review ID");
+  });
+  it("warns the author on Discord when a push to main makes a pull request conflict", async () => {
+    const AFTER = "abcdef1234567890";
+    const BEFORE = "1234567890abcdef";
+    const conflictCheck = `merge-tree --write-tree --no-messages ${AFTER} refs/discord/pr-7`;
+    const { calls, gitCalls, dependencies, env } = await setup(
+      { before: BEFORE, after: AFTER },
+      {
+        eventName: "push",
+        artifacts: [[artifact(7, "2026-11-02T00:00:00Z")]],
+        blobs: { 7: zip(JSON.stringify(record()), 0) },
+        responses: {
+          [`${API}/pulls?state=open&base=main&per_page=100&page=1`]: [
+            { number: 7, draft: false, user: { login: "Alice" } },
+            { number: 8, draft: true, user: { login: "bob" } },
+            { number: 9, draft: false, user: { login: "bob" } },
+          ],
+          [`${API}/commits/${AFTER}/pulls`]: [
+            {
+              number: 98,
+              merged_at: "2026-11-02T09:59:00Z",
+              user: { login: "bob" },
+              base: { ref: "main" },
+            },
+          ],
+          [`${API}/actions/artifacts?name=discord-thread-pr-9&per_page=100`]: { artifacts: [] },
+          [`${API}/issues/9/comments?per_page=100`]: [],
+        },
+        git: { [conflictCheck]: { exitCode: 1, stdout: "tree\n" } },
+      },
+    );
+
+    expect(await run(env, dependencies)).toBe(
+      [
+        "PR #7: Posted to thread 999.",
+        "PR #8: Draft pull request.",
+        "PR #9: No post for this pull request.",
+      ].join("\n"),
+    );
+    const posts = calls.filter((call) => call.url.startsWith("https://discord.test/"));
+    expect(posts.map((call) => call.url)).toEqual([`${WEBHOOK}?thread_id=999`]);
+    expect(posts[0]?.body).toMatchObject({ allowed_mentions: { parse: [], users: ["111"] } });
+    const content = (posts[0]?.body as { content?: string } | undefined)?.content;
+    expect(content).toStartWith(
+      "<@111> PR đang conflict với `main` sau khi #98 của <@222> được merge.\nKhi còn conflict,",
+    );
+
+    expect(gitCalls.map((call) => call.args.join(" "))).toEqual([
+      "fetch --no-tags --quiet origin +refs/pull/7/head:refs/discord/pr-7",
+      conflictCheck,
+      `merge-tree --write-tree --no-messages ${BEFORE} refs/discord/pr-7`,
+    ]);
+    // The token reaches git through the environment, never through the arguments.
+    expect(gitCalls[0]?.env).toEqual({
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+      GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${btoa("x-access-token:token")}`,
+    });
+    expect(gitCalls.some((call) => call.args.join(" ").includes("token"))).toBe(false);
+  });
+
+  it("warns about a pull request it cannot check and goes on with the others", async () => {
+    const { dependencies, env } = await setup(
+      { before: "1234567890abcdef", after: "abcdef1234567890" },
+      {
+        eventName: "push",
+        artifacts: [[artifact(7, "2026-11-02T00:00:00Z")]],
+        blobs: { 7: zip(JSON.stringify(record()), 0) },
+        responses: {
+          [`${API}/pulls?state=open&base=main&per_page=100&page=1`]: [
+            { number: 7, draft: false, user: { login: "Alice" } },
+            { number: 8, draft: true, user: { login: "bob" } },
+          ],
+          [`${API}/commits/abcdef1234567890/pulls`]: [],
+        },
+        git: {
+          "fetch --no-tags --quiet origin +refs/pull/7/head:refs/discord/pr-7": {
+            exitCode: 128,
+            stderr: "fatal: couldn't find remote ref",
+          },
+        },
+      },
+    );
+    expect(await run(env, dependencies)).toBe(
+      "::warning::PR #7: git fetch failed with 128: fatal: couldn't find remote ref\nPR #8: Draft pull request.",
+    );
+  });
+
+  it("does nothing for a push to main without an earlier commit", async () => {
+    const { calls, dependencies, env } = await setup(
+      { before: "0".repeat(40), after: "abcdef1234567890" },
+      { eventName: "push" },
+    );
+    expect(await run(env, dependencies)).toBe("The push has no earlier main to compare with.");
+    expect(calls).toHaveLength(0);
+  });
+
+  function latePush(history: unknown[], relayRuns: string[]) {
+    const runs = `${API}/actions/workflows/discord-pr-review-relay.yml/runs?event=pull_request_review&head_sha=${OLD_HEAD}&per_page=100&page=1`;
+    return {
+      artifacts: [[artifact(7, "2026-11-02T00:00:00Z")]],
+      blobs: { 7: zip(JSON.stringify(record()), 0) },
+      responses: {
+        [`${API}/commits/abcdef1234567890`]: { commit: { message: "fix the conflict" } },
+        [`${API}/pulls/7/reviews?per_page=100&page=1`]: history,
+        [runs]: { workflow_runs: relayRuns.map((created_at) => ({ created_at })) },
+      },
+    };
+  }
+
+  // A GitHub review object of OLD_HEAD, `seconds` after NOW.
+  function oldHeadReview(id: number, state: string, login: string, seconds: number, body = "") {
+    return { id, state, user: { login }, submitted_at: at(seconds), commit_id: OLD_HEAD, body };
+  }
+
+  it("reports the reviews the relay missed before the push note", async () => {
+    const pushed = event({ action: "synchronize", before: OLD_HEAD, after: "abcdef1234567890" });
+    const fixture = latePush(
+      [
+        oldHeadReview(1, "CHANGES_REQUESTED", "bob", 60),
+        oldHeadReview(2, "COMMENTED", "carol", 120, "Có chỗ cần xem."),
+        oldHeadReview(3, "APPROVED", "dave", 180),
+      ],
+      [at(183)],
+    );
+    const { calls, dependencies, env } = await setup(pushed, fixture);
+
+    expect(await run(env, dependencies)).toBe(
+      [
+        "Posted a late review note to thread 999.",
+        "Posted a late review note to thread 999.",
+        "Posted to thread 999.",
+      ].join("\n"),
+    );
+    const posts = calls.filter((call) => call.url.startsWith("https://discord.test/"));
+    expect(posts.map((call) => (call.body as { content: string }).content)).toEqual([
+      `<@222> yêu cầu sửa ${LATE}. <@111>`,
+      `@carol đã comment review ${LATE}. <@111>`,
+      "Chủ PR vừa push code mới: `abcdef1` fix the conflict\nReviewer: <@222>, @carol, @dave",
+    ]);
+  });
+
+  it("still notes the push when the missed reviews cannot be read", async () => {
+    const pushed = event({ action: "synchronize", before: OLD_HEAD, after: "abcdef1234567890" });
+    const fixture = latePush([oldHeadReview(1, "CHANGES_REQUESTED", "bob", 60)], []);
+    const { responses } = fixture as { responses: Record<string, unknown> };
+    for (const url of Object.keys(responses)) {
+      if (url.includes("/actions/workflows/")) delete responses[url];
+    }
+    const { calls, dependencies, env } = await setup(pushed, fixture);
+
+    const [warning, posted] = (await run(env, dependencies)).split("\n");
+    expect(warning).toStartWith("::warning::Could not look for missed reviews: GitHub /actions/");
+    expect(posted).toBe("Posted to thread 999.");
+    const posts = calls.filter((call) => call.url.startsWith("https://discord.test/"));
+    expect(posts).toHaveLength(1);
+  });
+
+  it("reads every page of the open pull requests on a push to main", async () => {
+    const drafts = Array.from({ length: 100 }, (_, index) => ({
+      number: 100 + index,
+      draft: true,
+      user: { login: "bob" },
+    }));
+    const { dependencies, env } = await setup(
+      { before: "1234567890abcdef", after: "abcdef1234567890" },
+      {
+        eventName: "push",
+        responses: {
+          [`${API}/pulls?state=open&base=main&per_page=100&page=1`]: drafts,
+          [`${API}/pulls?state=open&base=main&per_page=100&page=2`]: [
+            { number: 9, draft: false, user: { login: "bob" } },
+          ],
+          [`${API}/commits/abcdef1234567890/pulls`]: [],
+          [`${API}/actions/artifacts?name=discord-thread-pr-9&per_page=100`]: { artifacts: [] },
+          [`${API}/issues/9/comments?per_page=100`]: [],
+        },
+      },
+    );
+    expect((await run(env, dependencies)).split("\n").at(-1)).toBe(
+      "PR #9: No post for this pull request.",
+    );
+  });
+
+  it("does not read the relay runs when nobody reviewed the old head", async () => {
+    const pushed = event({ action: "synchronize", before: OLD_HEAD, after: "abcdef1234567890" });
+    const fixture = latePush([oldHeadReview(1, "COMMENTED", "Alice", 60)], []);
+    const { calls, dependencies, env } = await setup(pushed, fixture);
+
+    expect(await run(env, dependencies)).toBe("Posted to thread 999.");
+    expect(calls.some((call) => call.url.includes("/actions/workflows/"))).toBe(false);
   });
 });

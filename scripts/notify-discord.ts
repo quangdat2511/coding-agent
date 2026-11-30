@@ -15,6 +15,12 @@ const COMMIT_TITLE_LIMIT = 150;
 const RECORD_FILE = "discord-thread.json";
 // The Discord PR Review Relay workflow uploads the submitted review under this name.
 const RELAY_ARTIFACT = "discord-review-event";
+const RELAY_WORKFLOW = "discord-pr-review-relay.yml";
+// GitHub starts the relay run a few seconds after the review. A review with no relay run in this
+// window around its submit time was missed, because the pull request conflicted with its base.
+// The small early margin only covers clock differences between the two timestamps.
+const RELAY_EARLY_MS = 5 * 1000;
+const RELAY_LATE_MS = 10 * 60 * 1000;
 const REVIEW_VERDICTS: Record<string, string> = {
   APPROVED: "đã approve",
   CHANGES_REQUESTED: "yêu cầu sửa",
@@ -43,7 +49,8 @@ export type PullRequestEvent = {
   action: string;
   number: number;
   requested_reviewer?: User;
-  // The head commit after a synchronize event.
+  // The head commits before and after a synchronize event.
+  before?: string;
   after?: string;
   pull_request: {
     title: string;
@@ -52,6 +59,8 @@ export type PullRequestEvent = {
     merged: boolean;
     user: User;
     requested_reviewers: User[];
+    // In a synchronize event, about the time of the push.
+    updated_at?: string;
   };
 };
 
@@ -80,7 +89,23 @@ export type Review = {
   login: string;
   submittedAt: string;
   body?: string;
+  // The head commit that the reviewer reviewed.
+  commitId?: string;
 };
+
+// What a push to main did to one open pull request.
+export type BranchChange =
+  | { kind: "conflicted" }
+  | { kind: "outdated" }
+  | { kind: "unchanged"; reason: string };
+
+// The pull request whose merge made the push to main.
+export type MergedPull = { number: number; login: string };
+
+export type GitResult = { exitCode: number; stdout: string; stderr: string };
+
+// Runs git in the checkout of main. `env` adds variables, such as the fetch credentials.
+export type Git = (args: string[], env?: Record<string, string>) => Promise<GitResult>;
 
 // For each review that only replies in existing threads, the IDs of the comments it answered.
 // A reply in the GitHub UI answers the first comment of its thread, so each ID is one thread.
@@ -346,18 +371,137 @@ export function planReview(
   return { kind: "note", message: message(content, [author], config) };
 }
 
+function isReviewer(login: string, author: string): boolean {
+  return login !== "" && login.toLowerCase() !== author.toLowerCase() && !login.endsWith("[bot]");
+}
+
+// The reviews on the head commit `before` that no relay run reported. GitHub starts no
+// pull_request_review workflow while the pull request conflicts with its base, so those reviews
+// never reached the post. Every review starts a relay run, also the ones the relay skips, so each
+// run is matched to one review close to it in time. Only reviews from a person other than the
+// author, made after the post was created, count as missed. A review submitted after the push, from
+// a page that still showed `before`, gets its relay run under the new head, so it is left out.
+export function missedReviews(
+  author: string,
+  before: string,
+  history: Review[],
+  relayRuns: string[],
+  record: ThreadRecord,
+  pushedAt?: string,
+): Review[] {
+  const pushed = pushedAt === undefined ? Number.POSITIVE_INFINITY : Date.parse(pushedAt);
+  const onHead = history
+    .filter((review) => review.commitId === before && Date.parse(review.submittedAt) <= pushed)
+    .sort((a, b) => Date.parse(a.submittedAt) - Date.parse(b.submittedAt));
+  const runs = relayRuns.map((createdAt) => Date.parse(createdAt)).sort((a, b) => a - b);
+  // A run starts just after its review, so it goes to the latest review before it that has no
+  // run yet.
+  const reported = new Set<number>();
+  for (const start of runs) {
+    let latest: Review | undefined;
+    for (const review of onHead) {
+      const at = Date.parse(review.submittedAt);
+      if (reported.has(review.id) || at > start + RELAY_EARLY_MS) continue;
+      if (at >= start - RELAY_LATE_MS) latest = review;
+    }
+    if (latest) reported.add(latest.id);
+  }
+  const posted = Date.parse(record.createdAt);
+  return onHead.filter(
+    (review) =>
+      !reported.has(review.id) &&
+      REVIEW_VERDICTS[review.state] !== undefined &&
+      isReviewer(review.login, author) &&
+      Date.parse(review.submittedAt) >= posted,
+  );
+}
+
+// One late note for each reviewer. It names the reviewer's latest verdict and counts the comments
+// as a burst does.
+export function planLateReviews(
+  author: string,
+  missed: Review[],
+  config: Config,
+  replies: Replies = {},
+): Plan[] {
+  const byReviewer = new Map<string, Review[]>();
+  for (const review of missed) {
+    const login = review.login.toLowerCase();
+    byReviewer.set(login, [...(byReviewer.get(login) ?? []), review]);
+  }
+  const plans: Plan[] = [];
+  for (const own of byReviewer.values()) {
+    let subject: Review | undefined;
+    for (const review of own) {
+      if (subject === undefined || review.state !== "COMMENTED" || subject.state === "COMMENTED") {
+        subject = review;
+      }
+    }
+    const verdict = subject && REVIEW_VERDICTS[subject.state];
+    if (subject === undefined || verdict === undefined) continue;
+    const burst = own.filter((review) => review.state === "COMMENTED");
+    const text = burstText(subject, verdict, burst, replies);
+    const content = `${mention(subject.login, config.userIds)} ${text} (báo trễ vì lúc đó PR đang conflict với \`main\`). ${mention(author, config.userIds)}`;
+    plans.push({ kind: "note", message: message(content, [author], config) });
+  }
+  return plans;
+}
+
+// The note for a pull request that a push to main made conflict or fall behind. A conflict
+// mentions the author. A branch that is only out of date mentions no one, because every merge into
+// main makes every open pull request out of date.
+export function planMainPush(
+  author: string,
+  change: BranchChange,
+  merged: MergedPull | undefined,
+  after: string,
+  config: Config,
+): Plan {
+  if (change.kind === "unchanged") return { kind: "skip", reason: change.reason };
+  const commit = `sau commit \`${after.slice(0, 7)}\` mới trên \`main\``;
+  if (change.kind === "outdated") {
+    const cause = merged ? `sau khi #${merged.number} được merge` : commit;
+    const content = `Branch đã cũ so với \`main\` ${cause}. Nhớ rebase trước khi merge.`;
+    return { kind: "note", message: message(content, [], config) };
+  }
+  const cause = merged
+    ? `sau khi #${merged.number} của ${mention(merged.login, config.userIds)} được merge`
+    : commit;
+  const lines = [
+    `${mention(author, config.userIds)} PR đang conflict với \`main\` ${cause}.`,
+    "Khi còn conflict, GitHub không chạy CI và không báo review mới vào post này. Rebase lên `main` để gỡ conflict. Review trong lúc conflict sẽ được báo bù ở lần push sau.",
+  ];
+  return { kind: "note", message: message(lines.join("\n"), [author], config) };
+}
+
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 export type Dependencies = {
   fetch: Fetch;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
+  git: Git;
 };
+
+async function runGit(args: string[], env: Record<string, string> = {}): Promise<GitResult> {
+  const child = Bun.spawn(["git", ...args], {
+    stdout: "pipe",
+    stderr: "pipe",
+    env: { ...process.env, ...env },
+  });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  return { exitCode, stdout, stderr };
+}
 
 const defaults: Dependencies = {
   fetch: (url, init) => fetch(url, init),
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   now: () => Date.now(),
+  git: runGit,
 };
 
 type GitHubContext = {
@@ -427,22 +571,20 @@ async function findRecord(context: GitHubContext): Promise<ThreadRecord | undefi
 }
 
 // The requested reviewers and everyone who already reviewed, without the author or bots.
-async function pushDetails(context: GitHubContext, event: PullRequestEvent): Promise<Push> {
+async function pushDetails(
+  context: GitHubContext,
+  event: PullRequestEvent,
+  history: Review[],
+): Promise<Push> {
   const sha = event.after;
   if (!sha) throw new Error("The synchronize event has no head commit.");
   const commit = (await github(context, `/commits/${sha}`)) as { commit?: { message?: string } };
   const [title = ""] = (commit.commit?.message ?? "").split("\n");
-  const reviews = (await github(
-    context,
-    `/pulls/${context.number}/reviews?per_page=100`,
-  )) as Array<{
-    user?: User | null;
-  }>;
   const author = event.pull_request.user.login.toLowerCase();
   const reviewers: string[] = [];
   const candidates = [
     ...event.pull_request.requested_reviewers.map((reviewer) => reviewer.login),
-    ...reviews.map((review) => review.user?.login),
+    ...history.map((review) => review.login),
   ];
   for (const login of candidates) {
     if (!login || login.toLowerCase() === author || login.endsWith("[bot]")) continue;
@@ -454,29 +596,51 @@ async function pushDetails(context: GitHubContext, event: PullRequestEvent): Pro
   return { sha, title: short, reviewers };
 }
 
+// Every item of a paged GitHub list. `items` takes the items out of the answer for one page.
+async function listPages<T>(
+  context: GitHubContext,
+  path: string,
+  items: (answer: unknown) => T[],
+): Promise<T[]> {
+  const all: T[] = [];
+  const separator = path.includes("?") ? "&" : "?";
+  for (let page = 1; ; page++) {
+    const batch = items(
+      await github(context, `${path}${separator}per_page=${PAGE_SIZE}&page=${page}`),
+    );
+    all.push(...batch);
+    if (batch.length < PAGE_SIZE) return all;
+  }
+}
+
+type ReviewItem = {
+  id?: unknown;
+  state?: unknown;
+  user?: User | null;
+  submitted_at?: unknown;
+  body?: unknown;
+  commit_id?: unknown;
+};
+
 // Every submitted review on the pull request, oldest first.
 async function listReviews(context: GitHubContext): Promise<Review[]> {
+  const items = await listPages(
+    context,
+    `/pulls/${context.number}/reviews`,
+    (answer) => answer as ReviewItem[],
+  );
   const reviews: Review[] = [];
-  for (let page = 1; ; page++) {
-    const batch = (await github(
-      context,
-      `/pulls/${context.number}/reviews?per_page=${PAGE_SIZE}&page=${page}`,
-    )) as Array<{
-      id?: unknown;
-      state?: unknown;
-      user?: User | null;
-      submitted_at?: unknown;
-      body?: unknown;
-    }>;
-    for (const item of batch) {
-      const { id, state, submitted_at: submittedAt } = item;
-      if (typeof id !== "number" || typeof state !== "string") continue;
-      if (typeof submittedAt !== "string") continue;
-      const body = typeof item.body === "string" ? item.body : "";
-      reviews.push({ id, state, login: item.user?.login ?? "", submittedAt, body });
-    }
-    if (batch.length < PAGE_SIZE) return reviews;
+  for (const item of items) {
+    const { id, state, submitted_at: submittedAt } = item;
+    if (typeof id !== "number" || typeof state !== "string") continue;
+    if (typeof submittedAt !== "string") continue;
+    const body = typeof item.body === "string" ? item.body : "";
+    const login = item.user?.login ?? "";
+    const review: Review = { id, state, login, submittedAt, body };
+    if (typeof item.commit_id === "string") review.commitId = item.commit_id;
+    reviews.push(review);
   }
+  return reviews;
 }
 
 // The comments a review answered, when every comment in it is a reply in an existing thread.
@@ -492,6 +656,221 @@ async function threadReplies(context: GitHubContext, reviewId: number): Promise<
     answered.push(comment.in_reply_to_id);
   }
   return answered;
+}
+
+// The thread replies of each comment in `burst` that has no body.
+async function burstReplies(context: GitHubContext, burst: Review[]): Promise<Replies> {
+  const replies: Replies = {};
+  for (const item of burst) {
+    if (!item.body) replies[item.id] = await threadReplies(context, item.id);
+  }
+  return replies;
+}
+
+// The late notes for the reviews on the previous head commit that the relay missed.
+async function lateReviewPlans(
+  context: GitHubContext,
+  event: PullRequestEvent,
+  record: ThreadRecord,
+  config: Config,
+  history: Review[],
+): Promise<Plan[]> {
+  const before = event.before;
+  if (!before) return [];
+  const author = event.pull_request.user.login;
+  // Most pushes follow no review on the old head, so the relay runs are read only when needed.
+  if (!history.some((review) => review.commitId === before && isReviewer(review.login, author))) {
+    return [];
+  }
+  const runs = await listPages(
+    context,
+    `/actions/workflows/${RELAY_WORKFLOW}/runs?event=pull_request_review&head_sha=${before}`,
+    (answer) => (answer as { workflow_runs: Array<{ created_at: string }> }).workflow_runs,
+  );
+  const missed = missedReviews(
+    author,
+    before,
+    history,
+    runs.map((run) => run.created_at),
+    record,
+    event.pull_request.updated_at,
+  );
+  if (missed.length === 0) return [];
+  const replies = await burstReplies(
+    context,
+    missed.filter((review) => review.state === "COMMENTED"),
+  );
+  return planLateReviews(author, missed, config, replies);
+}
+
+// A synchronize event: first the late notes for reviews the relay missed, then the push note.
+async function postPush(
+  context: GitHubContext,
+  dependencies: Dependencies,
+  webhook: string,
+  config: Config,
+  event: PullRequestEvent,
+  record: ThreadRecord | undefined,
+): Promise<string> {
+  const ready = record !== undefined && !event.pull_request.draft;
+  const lines: string[] = [];
+  let push: Push | undefined;
+  if (ready) {
+    const history = await listReviews(context);
+    let late: Plan[] = [];
+    try {
+      late = await lateReviewPlans(context, event, record, config, history);
+    } catch (error) {
+      // The late notes are extra, so a failure to find them must not cost the push note.
+      const reason = error instanceof Error ? oneLine(error.message) : "?";
+      lines.push(`::warning::Could not look for missed reviews: ${reason}`);
+    }
+    for (const note of late) {
+      if (note.kind !== "note") continue;
+      await postToDiscord(dependencies.fetch, webhook, { thread_id: record.id }, note.message);
+      lines.push(`Posted a late review note to thread ${record.id}.`);
+    }
+    push = await pushDetails(context, event, history);
+  }
+  const plan = planPush(event, record, config, push);
+  if (plan.kind === "note" && record) {
+    await postToDiscord(dependencies.fetch, webhook, { thread_id: record.id }, plan.message);
+    lines.push(`Posted to thread ${record.id}.`);
+  } else if (plan.kind === "skip") {
+    lines.push(plan.reason);
+  }
+  return lines.join("\n");
+}
+
+// Whether `head` merges into `base` without a conflict.
+async function mergesCleanly(git: Git, base: string, head: string): Promise<boolean> {
+  // --write-tree merges in memory, without a work tree, and runs no code of the pull request.
+  const result = await git(["merge-tree", "--write-tree", "--no-messages", base, head]);
+  if (result.exitCode !== 0 && result.exitCode !== 1) {
+    throw new Error(`git merge-tree failed with ${result.exitCode}: ${oneLine(result.stderr)}`);
+  }
+  return result.exitCode === 0;
+}
+
+async function isAncestor(git: Git, ancestor: string, head: string): Promise<boolean> {
+  const result = await git(["merge-base", "--is-ancestor", ancestor, head]);
+  if (result.exitCode !== 0 && result.exitCode !== 1) {
+    throw new Error(`git merge-base failed with ${result.exitCode}: ${oneLine(result.stderr)}`);
+  }
+  return result.exitCode === 0;
+}
+
+// Compares the pull request head with main before and after the push. A note is due only when the
+// push changed the state, so a pull request that already conflicted or was already out of date
+// gets no second note.
+export async function branchChange(
+  git: Git,
+  before: string,
+  after: string,
+  head: string,
+): Promise<BranchChange> {
+  if (!(await mergesCleanly(git, after, head))) {
+    return (await mergesCleanly(git, before, head))
+      ? { kind: "conflicted" }
+      : { kind: "unchanged", reason: "The branch already conflicted." };
+  }
+  if (await isAncestor(git, after, head)) {
+    return { kind: "unchanged", reason: "The branch already has the new main." };
+  }
+  if (!(await isAncestor(git, before, head))) {
+    return { kind: "unchanged", reason: "The branch was already out of date." };
+  }
+  return { kind: "outdated" };
+}
+
+type PushEvent = { before: string; after: string };
+
+// The credentials for git fetch, passed through the environment so they never reach the command
+// line or .git/config.
+function gitAuth(env: Record<string, string | undefined>): Record<string, string> {
+  const token = env.GITHUB_TOKEN;
+  if (!token) return {};
+  const server = env.GITHUB_SERVER_URL ?? "https://github.com";
+  return {
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: `http.${server}/.extraheader`,
+    GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${btoa(`x-access-token:${token}`)}`,
+  };
+}
+
+async function mergedPull(context: GitHubContext, sha: string): Promise<MergedPull | undefined> {
+  try {
+    const pulls = (await github(context, `/commits/${sha}/pulls`)) as Array<{
+      number?: unknown;
+      merged_at?: unknown;
+      user?: User | null;
+      base?: { ref?: unknown };
+    }>;
+    const pull = pulls.find((item) => item.merged_at && item.base?.ref === "main");
+    if (typeof pull?.number !== "number" || !pull.user?.login) return undefined;
+    return { number: pull.number, login: pull.user.login };
+  } catch {
+    // The merged pull request only names the cause in the note.
+    return undefined;
+  }
+}
+
+// A push to main: each open, ready pull request with a post gets a note when the push made it
+// conflict or fall behind. The workflow runs from main, so it also runs while a branch conflicts.
+async function postMainPush(
+  env: Record<string, string | undefined>,
+  dependencies: Dependencies,
+  webhook: string,
+  config: Config,
+  event: PushEvent,
+): Promise<string> {
+  const { before, after } = event;
+  if (!before || /^0+$/.test(before)) return "The push has no earlier main to compare with.";
+  const repository: GitHubContext = { env, fetch: dependencies.fetch, number: 0 };
+  const pulls = await listPages(
+    repository,
+    "/pulls?state=open&base=main",
+    (answer) => answer as Array<{ number: number; draft: boolean; user: User }>,
+  );
+  const merged = await mergedPull(repository, after);
+  const lines: string[] = [];
+  for (const pull of pulls) {
+    const label = `PR #${pull.number}:`;
+    if (pull.draft) {
+      lines.push(`${label} Draft pull request.`);
+      continue;
+    }
+    try {
+      const context: GitHubContext = { ...repository, number: pull.number };
+      const record = await findRecord(context);
+      if (!record) {
+        lines.push(`${label} No post for this pull request.`);
+        continue;
+      }
+      const head = `refs/discord/pr-${pull.number}`;
+      const fetched = await dependencies.git(
+        ["fetch", "--no-tags", "--quiet", "origin", `+refs/pull/${pull.number}/head:${head}`],
+        gitAuth(env),
+      );
+      if (fetched.exitCode !== 0) {
+        throw new Error(`git fetch failed with ${fetched.exitCode}: ${oneLine(fetched.stderr)}`);
+      }
+      const change = await branchChange(dependencies.git, before, after, head);
+      const plan = planMainPush(pull.user.login, change, merged, after, config);
+      if (plan.kind === "skip") {
+        lines.push(`${label} ${plan.reason}`);
+        continue;
+      }
+      if (plan.kind !== "note") continue;
+      await postToDiscord(dependencies.fetch, webhook, { thread_id: record.id }, plan.message);
+      lines.push(`${label} Posted to thread ${record.id}.`);
+    } catch (error) {
+      // One pull request that cannot be checked must not hide the notes of the others.
+      const reason = error instanceof Error ? oneLine(error.message) : "?";
+      lines.push(`::warning::${label} ${reason}`);
+    }
+  }
+  return lines.length > 0 ? lines.join("\n") : "No open pull request into main.";
 }
 
 type WorkflowRunEvent = { workflow_run: { id: number } };
@@ -532,10 +911,7 @@ async function postReview(
   const first = planReview(pr.user.login, review, history, record, config);
   if (first.kind === "skip") return first.reason;
   // Only a review that gets a note pays for reading the comments of its burst.
-  const replies: Replies = {};
-  for (const item of reviewBurst(review, history) ?? []) {
-    if (!item.body) replies[item.id] = await threadReplies(context, item.id);
-  }
+  const replies = await burstReplies(context, reviewBurst(review, history) ?? []);
   const plan = planReview(pr.user.login, review, history, record, config, replies);
   if (plan.kind !== "note" || !record) return "Nothing to post.";
   await postToDiscord(dependencies.fetch, webhook, { thread_id: record.id }, plan.message);
@@ -726,6 +1102,9 @@ export async function run(
   if (env.GITHUB_EVENT_NAME === "workflow_run") {
     return postReview(env, dependencies, webhook, config, payload as WorkflowRunEvent);
   }
+  if (env.GITHUB_EVENT_NAME === "push") {
+    return postMainPush(env, dependencies, webhook, config, payload as PushEvent);
+  }
 
   const event = payload as PullRequestEvent;
   const context: GitHubContext = { env, fetch: dependencies.fetch, number: event.number };
@@ -738,13 +1117,10 @@ export async function run(
     }
   }
 
-  let plan: Plan;
   if (event.action === "synchronize") {
-    const ready = record && !event.pull_request.draft;
-    plan = planPush(event, record, config, ready ? await pushDetails(context, event) : undefined);
-  } else {
-    plan = planEvent(event, record, config, dependencies.now());
+    return postPush(context, dependencies, webhook, config, event, record);
   }
+  const plan = planEvent(event, record, config, dependencies.now());
   if (plan.kind === "skip") return plan.reason;
   if (plan.kind === "note" && record) {
     await postToDiscord(dependencies.fetch, webhook, { thread_id: record.id }, plan.message);

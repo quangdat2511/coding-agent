@@ -258,6 +258,37 @@ the requested reviewers and everyone who already reviewed. A push to a draft get
 pull request title changes, the post keeps its first title, because a webhook cannot rename a
 thread.
 
+GitHub starts no `pull_request` or `pull_request_review` workflow while a pull request has a merge
+conflict with `main`. CI does not run, and the relay does not run for a review. Two parts of the
+script cover this gap.
+
+The workflow also runs on each push to `main`, from `main`, so it runs while other pull requests
+conflict. For each open, ready pull request with a post, the script fetches
+`refs/pull/<number>/head`. It then runs `git merge-tree` against `main` before the push and after
+it. `git merge-tree` merges in memory and runs no code from the pull request. The script adds a
+note in these cases:
+
+- The branch merged cleanly with the old `main` and conflicts with the new one. The note mentions
+  the author and names the merged pull request.
+- The old `main` was in the branch history, and the new `main` merges cleanly. The note says that
+  the branch is out of date and mentions no one, because each merge makes every open branch out of
+  date.
+
+A branch that already conflicted, or was already out of date, gets no second note. The checkout
+fetches the full history of `main`, because `git merge-tree` needs the merge base. The fetch of a
+pull request head gets the `GITHUB_TOKEN` through `GIT_CONFIG_*` environment variables, so the
+token never appears on the command line or in `.git/config`.
+
+When the author pushes to a pull request with a post, the script first reports the reviews that
+the relay missed, and then adds the push note. A missed review is on the previous head commit, is
+from a person other than the author, came after the post, and has no relay run near its submit
+time. Each relay run counts for the latest review before it. A review submitted after the push is
+not missed, because the relay reports it under the new head. If the script cannot read the reviews
+or the relay runs, it prints a warning and still adds the push note. The script reads the relay runs only
+when someone other than the author reviewed the previous head. It adds one note for each reviewer,
+such as `yêu cầu sửa (báo trễ vì lúc đó PR đang conflict với main)`. A review made on an older
+commit than the head at that time is not found.
+
 After the note for a merge or a close, the script closes the post. Discord calls this "archive":
 the post leaves the list of open posts in the forum. A webhook cannot archive a thread, so this
 step uses a Discord bot through `DISCORD_BOT_TOKEN`. The post is not locked. If a note comes later,
