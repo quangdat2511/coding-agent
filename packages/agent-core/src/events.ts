@@ -54,6 +54,11 @@ export type RunSettledEvent = RunEventEnvelope<
   { result: AgentResult; outcomeNote?: UserMessage; wordingFailure?: string }
 >;
 
+export type SteerTakenEvent = RunEventEnvelope<
+  "steer_taken",
+  { steerId: string; message: UserMessage }
+>;
+
 export type ModelTurnStartedEvent = RunEventEnvelope<
   "model_turn_started",
   ModelTurnRef & { model: Model }
@@ -161,6 +166,7 @@ export type RunEvent =
   | CancellationRequestedEvent
   | RuntimeLimitReachedEvent
   | RunSettledEvent
+  | SteerTakenEvent
   | ModelTurnStartedEvent
   | AssistantMessageStartedEvent
   | AssistantContentDeltaEvent

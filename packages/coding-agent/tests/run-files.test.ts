@@ -119,6 +119,23 @@ describe("the event log", () => {
     ]);
   });
 
+  it("writes a taken Steer as its event carries it", async () => {
+    const data = {
+      steerId: "queued-1",
+      message: { role: "user", content: "Run bun test before you finish" },
+    };
+    const text = await logged([event(2, "steer_taken", data)]);
+
+    expect(JSON.parse(text)).toEqual({
+      schemaVersion: 2,
+      runId: "run-1",
+      sequence: 2,
+      occurredAt: "2026-11-12T00:00:00.000Z",
+      type: "steer_taken",
+      data,
+    });
+  });
+
   it("writes the credential neither as a value nor as a property name", async () => {
     const text = await logged([
       event(1, "tool_call_completed", {

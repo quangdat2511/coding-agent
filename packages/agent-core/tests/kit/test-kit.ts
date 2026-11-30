@@ -4,6 +4,7 @@ import type {
   ExecutableTool,
   OpenRunConfig,
   RunLimits,
+  SteerSource,
   TranscriptWording,
   WorkspaceResolver,
 } from "../../src/index.ts";
@@ -23,6 +24,7 @@ export interface TestKitOptions {
   readonly verification?: readonly ScriptedDecision[];
   readonly limits?: Partial<RunLimits>;
   readonly transcript?: readonly Message[];
+  readonly steers?: SteerSource;
   readonly wording?: TranscriptWording;
 }
 
@@ -55,6 +57,7 @@ export function createTestKit(options: TestKitOptions = {}): TestKit {
   const clock = manualClock();
   const ids = sequentialIds();
   const wording = options.wording ?? fakeWording();
+  const { steers } = options;
   const tools = (options.tools ?? [fakeTool()]).map(
     (tool): ExecutableTool => ({
       ...tool,
@@ -99,6 +102,9 @@ export function createTestKit(options: TestKitOptions = {}): TestKit {
       },
       ids: { next: (kind) => record(`ids.next(${kind})`, () => ids.next(kind)) },
       ...(options.transcript === undefined ? {} : { transcript: options.transcript }),
+      ...(steers === undefined
+        ? {}
+        : { steers: { take: () => record("steers.take()", () => steers.take()) } }),
       wording: {
         closingToolResult: (call, closing) =>
           record("wording.closingToolResult()", () => wording.closingToolResult(call, closing)),

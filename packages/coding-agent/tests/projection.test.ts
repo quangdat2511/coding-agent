@@ -126,6 +126,28 @@ describe("projectSessionLogEntry", () => {
     expect(model.sessionView[2]).toEqual({ kind: "user", id: "s2/task", text: "Now add a test" });
   });
 
+  it("adds a taken Steer's text where the run took it", () => {
+    const model = project([
+      started,
+      messageStarted,
+      event("steer_taken", {
+        steerId: "queued-1",
+        message: { role: "user", content: "Run bun test before you finish" },
+      }),
+    ]);
+
+    expect(model.sessionView.map(({ kind, id }) => ({ kind, id }))).toEqual([
+      { kind: "user", id: "s1/task" },
+      { kind: "assistant", id: "s1/message/m1" },
+      { kind: "user", id: "s1/steer/queued-1" },
+    ]);
+    expect(model.sessionView[2]).toEqual({
+      kind: "user",
+      id: "s1/steer/queued-1",
+      text: "Run bun test before you finish",
+    });
+  });
+
   describe("Assistant Messages", () => {
     it("stream text and displayable reasoning as they arrive", () => {
       const model = project([

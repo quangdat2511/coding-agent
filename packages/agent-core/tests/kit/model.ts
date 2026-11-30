@@ -91,6 +91,14 @@ export function streamOf(source: () => AsyncIterable<ModelStreamEvent>): ModelSt
   };
 }
 
+/** Runs act when the run sends this turn's request, so after it took any Steer for the turn. */
+export function whileStreaming(act: () => void, turn: readonly ModelStreamEvent[]): ScriptedTurn {
+  return () => {
+    act();
+    return scriptedStream(turn);
+  };
+}
+
 export function throwingRequest(error: unknown): ScriptedTurn {
   return () => {
     throw error;
