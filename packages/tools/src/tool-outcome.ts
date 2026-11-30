@@ -1,17 +1,21 @@
-import type { PrepareOutcome, ToolError, ToolOutcome } from "@coding-agent/agent-core";
+import type { JsonValue, PrepareOutcome, ToolError, ToolOutcome } from "@coding-agent/agent-core";
 import type { TSchema } from "typebox";
 import { boundToolOutput } from "./output-budget.ts";
 
 // Every tool reports through these three, so a Tool Result is worded and shaped the same way
 // whichever tool produced it.
-export function success(content: string): ToolOutcome {
+export function success(
+  content: string,
+  details?: Readonly<Record<string, JsonValue>>,
+): ToolOutcome {
   // The shared budget (ADR 0001 §3) applies here, where every tool's successful content becomes a
   // Tool Outcome, so no successful result can flood the context window. Agent Core copies the flag
   // into the Tool Result's metadata.
   const bounded = boundToolOutput(content);
-  return bounded.truncated
-    ? { isError: false, content: bounded.content, truncated: true }
-    : { isError: false, content };
+  const outcome = bounded.truncated
+    ? ({ isError: false, content: bounded.content, truncated: true } as const)
+    : ({ isError: false, content } as const);
+  return details === undefined ? outcome : { ...outcome, details };
 }
 
 export function toolError(error: ToolError): ToolOutcome {

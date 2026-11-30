@@ -125,6 +125,7 @@ describe("editing a file", () => {
     expect(await edit({ path: "a.ts", edits: [{ oldText: "42", newText: "43" }] })).toEqual({
       isError: false,
       content: `${JSON.stringify(join(repo, "a.ts"))} (1 replacement applied)`,
+      details: expect.anything(),
     });
     expect((await readFile(join(repo, "a.ts"))).equals(Buffer.from("let answer = 43;\n"))).toBe(
       true,
@@ -145,6 +146,7 @@ describe("editing a file", () => {
     ).toEqual({
       isError: false,
       content: `${JSON.stringify(join(repo, "a.ts"))} (2 replacements applied)`,
+      details: expect.anything(),
     });
     expect(await readFile(join(repo, "a.ts"), "utf8")).toBe("bbc");
   });
@@ -161,7 +163,11 @@ describe("editing a file", () => {
           { oldText: "b", newText: "c" },
         ],
       }),
-    ).toEqual({ isError: false, content: `${JSON.stringify(file)} (1 replacement applied)` });
+    ).toEqual({
+      isError: false,
+      content: `${JSON.stringify(file)} (1 replacement applied)`,
+      details: expect.anything(),
+    });
     expect(await readFile(file, "utf8")).toBe("a\r\nc");
   });
 
@@ -239,6 +245,7 @@ describe("editing a file", () => {
     ).toEqual({
       isError: false,
       content: `${JSON.stringify(join(repo, "a.ts"))} (1 replacement applied)`,
+      details: expect.anything(),
     });
     expect(await readFile(join(repo, "a.ts"), "utf8")).toBe("new\n");
   });
@@ -251,6 +258,7 @@ describe("editing a file", () => {
     ).toEqual({
       isError: false,
       content: `${JSON.stringify(join(repo, "a.ts"))} (1 replacement applied)`,
+      details: expect.anything(),
     });
     expect(await readFile(join(repo, "a.ts"), "utf8")).toBe("keep\nkeep\n");
   });
@@ -261,6 +269,7 @@ describe("editing a file", () => {
     expect(await edit({ path: "a.ts", edits: [{ oldText: "héllo", newText: "😀" }] })).toEqual({
       isError: false,
       content: `${JSON.stringify(join(repo, "a.ts"))} (1 replacement applied)`,
+      details: expect.anything(),
     });
     expect(await readFile(join(repo, "a.ts"), "utf8")).toBe("😀\n");
   });
@@ -1084,5 +1093,129 @@ describe("the two phases", () => {
     ).rejects.toThrow();
     expect(await readFile(join(repo, "a.ts"), "utf8")).toBe("old\n");
     expect(await readdir(repo)).toEqual(["a.ts"]);
+  });
+});
+
+describe("the diff details", () => {
+  const row = (kind: "context" | "removal" | "addition", lineNumber: number, text: string) => ({
+    kind,
+    lineNumber,
+    text,
+  });
+
+  async function diffOf(
+    content: string,
+    edits: EditInput["edits"],
+  ): Promise<Extract<ToolOutcome, { isError: false }>> {
+    await writeFile(join(repo, "a.ts"), content);
+    const outcome = await edit({ path: "a.ts", edits });
+    if (outcome.isError) throw new Error(`expected success, got: ${outcome.content}`);
+    return outcome;
+  }
+
+  it("reports what changed beside the unchanged summary", async () => {
+    const outcome = await diffOf("one\ntwo\nthree\n", [{ oldText: "two", newText: "2" }]);
+
+    expect(outcome).toEqual({
+      isError: false,
+      content: `${JSON.stringify(join(repo, "a.ts"))} (1 replacement applied)`,
+      details: {
+        diff: [
+          row("context", 1, "one"),
+          row("removal", 2, "two"),
+          row("addition", 2, "2"),
+          row("context", 3, "three"),
+        ],
+      },
+    });
+  });
+
+  it("numbers several replacements by the old and the new file, in file order", async () => {
+    const outcome = await diffOf("a\r\nb\r\nc\r\nd\r\n", [
+      { oldText: "d", newText: "D" },
+      { oldText: "a\n", newText: "A\nA2\n" },
+    ]);
+
+    expect(outcome.details).toEqual({
+      diff: [
+        row("removal", 1, "a"),
+        row("addition", 1, "A"),
+        row("addition", 2, "A2"),
+        row("context", 3, "b"),
+        row("context", 4, "c"),
+        row("removal", 4, "d"),
+        row("addition", 5, "D"),
+      ],
+    });
+  });
+
+  it("leaves the leading BOM out of the comparison", async () => {
+    const outcome = await diffOf("﻿old\nkept\n", [{ oldText: "old", newText: "new" }]);
+
+    expect(outcome.details).toEqual({
+      diff: [row("removal", 1, "old"), row("addition", 1, "new"), row("context", 2, "kept")],
+    });
+  });
+
+  it("compares only around the replacements that changed something", async () => {
+    const lines = Array.from({ length: 200 }, (_, index) => `line${index + 1}\n`).join("");
+
+    const outcome = await diffOf(lines, [
+      { oldText: "line10\n", newText: "ten\n" },
+      { oldText: "line150\n", newText: "line150\n" },
+    ]);
+
+    expect(outcome.details?.diff).toEqual([
+      ...[6, 7, 8, 9].map((line) => row("context", line, `line${line}`)),
+      row("removal", 10, "line10"),
+      row("addition", 10, "ten"),
+      ...[11, 12, 13, 14].map((line) => row("context", line, `line${line}`)),
+    ]);
+  });
+
+  it("compares the file read at execution, not the one seen at preparation", async () => {
+    await writeFile(join(repo, "a.ts"), "old\n");
+    const tool = editTool();
+    const prepared = await prepare(
+      { path: "a.ts", edits: [{ oldText: "old", newText: "new" }] },
+      tool,
+    );
+    if (!prepared.ok) throw new Error(prepared.message);
+    await writeFile(join(repo, "a.ts"), "added\nold\n");
+
+    expect(await tool.execute(prepared.prepared, context())).toMatchObject({
+      details: {
+        diff: [row("context", 1, "added"), row("removal", 2, "old"), row("addition", 2, "new")],
+      },
+    });
+  });
+
+  it("writes the file and keeps the summary when the diff cannot be generated", async () => {
+    // Larger than the 1 MiB the comparison may read.
+    const huge = "y".repeat(1024 * 1024);
+
+    const outcome = await diffOf("old\n", [{ oldText: "old", newText: huge }]);
+
+    expect(outcome).toEqual({
+      isError: false,
+      content: `${JSON.stringify(join(repo, "a.ts"))} (1 replacement applied)`,
+    });
+    expect(await readFile(join(repo, "a.ts"), "utf8")).toBe(`${huge}\n`);
+  });
+
+  it("carries no details when the write fails", async () => {
+    await writeFile(join(repo, "a.ts"), "old\n");
+    const tool = editToolWith(fs, {
+      ...fs,
+      rename: async () => {
+        throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+      },
+    });
+
+    const outcome = await edit({ path: "a.ts", edits: [{ oldText: "old", newText: "new" }] }, tool);
+
+    expect(outcome.isError).toBe(true);
+    expect(outcome).not.toHaveProperty("details");
+    expect(await readFile(join(repo, "a.ts"), "utf8")).toBe("old\n");
   });
 });

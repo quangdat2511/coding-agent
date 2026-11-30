@@ -1,4 +1,5 @@
 import type { RepoPath, ToolError } from "@coding-agent/agent-core";
+import type { ChangedRegion, EditChanges } from "./edit-diff.ts";
 import type { EditInput } from "./edit-input.ts";
 import {
   type EditTextView,
@@ -11,7 +12,12 @@ import { quote } from "./messages.ts";
 import { boundToolOutput } from "./output-budget.ts";
 
 type EditResult =
-  | { readonly ok: true; readonly content: string; readonly changed: number }
+  | {
+      readonly ok: true;
+      readonly content: string;
+      readonly changed: number;
+      readonly changes: EditChanges;
+    }
   | { readonly ok: false; readonly error: ToolError };
 
 interface Replacement {
@@ -110,13 +116,19 @@ export function applyEdits(decoded: string, path: RepoPath, edits: EditInput["ed
     return undefined;
   };
   let cursor = 0;
-  let changed = 0;
+  // How much longer the new text is than the old one, up to the cursor.
+  let shift = 0;
+  const regions: ChangedRegion[] = [];
   for (const { start, end, text, index } of replacements) {
     const rangeChanged = current.slice(start, end) !== text;
     const failure =
       append(current.slice(cursor, start)) ?? append(text, rangeChanged ? index : undefined);
     if (failure !== undefined) return { ok: false, error: failure };
-    if (rangeChanged) changed += 1;
+    if (rangeChanged) {
+      const newStart = start + shift;
+      regions.push({ oldStart: start, oldEnd: end, newStart, newEnd: newStart + text.length });
+    }
+    shift += text.length - (end - start);
     cursor = end;
   }
   const tailError = append(current.slice(cursor));
@@ -131,7 +143,12 @@ export function applyEdits(decoded: string, path: RepoPath, edits: EditInput["ed
       },
     };
   }
-  return { ok: true, content: bom + content, changed };
+  return {
+    ok: true,
+    content: bom + content,
+    changed: regions.length,
+    changes: { before: current, after: content, regions },
+  };
 }
 
 function findMatches(content: string, target: string): { count: number; first: number } {
