@@ -21,6 +21,7 @@ const ALT_ENTER = "\u001b\r";
 const CTRL_J = "\n";
 // The Prompt's row on a terminal SCREEN_ROWS tall.
 const PROMPT_ROW = SCREEN_ROWS - 2;
+const RUN = { id: "run-1", modelTurn: 1, maxModelTurns: 30 };
 
 // `screenRows` is the height of the whole terminal. `streams` stands in for its stdin or stdout, as
 // when input or output is piped.
@@ -33,16 +34,20 @@ function mount(
   const terminal = createTestTerminal(columns, screenRows);
   const submitted: string[] = [];
   const cancelled = { count: 0 };
+  // A run is shown, so the cancel keys cancel it rather than ask to quit.
   const handlers: TuiHandlers = {
-    onSubmit(text) {
-      submitted.push(text);
+    onAction(id, args) {
+      if (id === "session.submit") {
+        submitted.push((args as { text: string }).text);
+      } else if (id === "run.cancel") {
+        cancelled.count += 1;
+      } else {
+        return unexpectedHandlerCall();
+      }
+      return Promise.resolve({ ok: true, runId: "run-1" }) as never;
     },
-    onCancel() {
-      cancelled.count += 1;
-    },
-    onApproval: unexpectedHandlerCall,
   };
-  const tui = mountOn(terminal, { sessionView }, handlers, streams);
+  const tui = mountOn(terminal, { sessionView, run: RUN }, handlers, streams);
   return { tui, terminal, submitted, cancelled };
 }
 

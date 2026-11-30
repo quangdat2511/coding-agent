@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChildProcessLauncher } from "@coding-agent/tools";
 import type { TuiModel } from "@coding-agent/tui";
-import type { AgentRunConfig } from "../src/agent-run-factory.ts";
+import type {
+  AgentRunRequest,
+  AgentRunsConfig,
+  PreparedAgentRuns,
+} from "../src/agent-run-factory.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import { type InteractiveOptions, runInteractive } from "../src/interactive.ts";
 import { type FakeTui, fakeTui, waitFor } from "./support/fake-tui.ts";
@@ -18,6 +22,7 @@ import { replayInOrder, withProvider } from "./support/recorded-provider.ts";
 import { scriptedAgent } from "./support/scripted-agent.ts";
 
 const secret = "sk-test-credential-value";
+const SESSION_ID = "0b8f7a2e-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
 
 let repoRoot: string;
 
@@ -38,17 +43,17 @@ const toolCalls = (model: TuiModel) =>
 const tasks = (model: TuiModel) =>
   model.sessionView.flatMap((entry) => (entry.kind === "user" ? [entry.text] : []));
 
+type Prepare = NonNullable<InteractiveOptions["prepareAgentRuns"]>;
+
 interface Setup {
   readonly tui?: FakeTui;
   // Left out, the scripted agent opens the Agent Runs; `undefined` leaves them to the real factory.
-  readonly openRun?: InteractiveOptions["openRun"];
+  readonly prepare?: Prepare | undefined;
   readonly isTerminal?: boolean;
-  readonly now?: () => number;
   readonly env?: Record<string, string>;
   readonly model?: string;
   readonly signal?: AbortSignal;
   readonly repoRoot?: string;
-  readonly openGraceMs?: number;
   readonly launcher?: ChildProcessLauncher;
 }
 
@@ -79,9 +84,12 @@ function start(setup: Setup = {}) {
     isTerminal: setup.isTerminal ?? true,
     launcher: setup.launcher ?? noLauncher,
     render: tui.render,
-    ...("openRun" in setup ? { openRun: setup.openRun } : { openRun: scriptedAgent() }),
-    ...(setup.now === undefined ? {} : { now: setup.now }),
-    ...(setup.openGraceMs === undefined ? {} : { openGraceMs: setup.openGraceMs }),
+    newSessionId: () => SESSION_ID,
+    ...("prepare" in setup
+      ? setup.prepare === undefined
+        ? {}
+        : { prepareAgentRuns: setup.prepare }
+      : { prepareAgentRuns: scriptedAgent().prepare }),
   });
   return { tui, stderr, controller, exited };
 }
@@ -92,7 +100,21 @@ const awaitApproval = (tui: FakeTui) =>
 const awaitOutcomes = (tui: FakeTui, count: number) =>
   waitFor(() => outcomes(tui.latest()).length >= count, `${count} settled Agent Run(s)`);
 
+const awaitIdle = (tui: FakeTui) =>
+  waitFor(() => tui.latest().run === undefined, "no Agent Run to be shown");
+
 const pendingId = (tui: FakeTui) => tui.latest().pendingApproval?.approvalId ?? "";
+const runId = (tui: FakeTui) => tui.latest().run?.id ?? "";
+
+const submit = (tui: FakeTui, text: string) => tui.act("session.submit", { text, kind: "steer" });
+const cancel = (tui: FakeTui) => tui.act("run.cancel", { runId: runId(tui) });
+const decide = (tui: FakeTui, decision: "allow" | "deny", reason?: string) =>
+  tui.act("run.resolveApproval", {
+    runId: runId(tui),
+    approvalId: pendingId(tui),
+    decision,
+    ...(reason === undefined ? {} : { reason }),
+  });
 
 // Ends a run whose Coding Task has settled.
 async function finish(run: ReturnType<typeof start>): Promise<void> {
@@ -100,21 +122,78 @@ async function finish(run: ReturnType<typeof start>): Promise<void> {
   await run.exited;
 }
 
-describe("starting a Coding Task", () => {
-  it("opens one Agent Run under the ask policy and streams it into the Session view", async () => {
-    const configs: AgentRunConfig[] = [];
-    const run = start({ openRun: scriptedAgent({ configs }) });
+describe("the Session", () => {
+  it("is prepared once under the ask policy, and the TUI shows its id, root and model", async () => {
+    const configs: AgentRunsConfig[] = [];
+    const run = start({ prepare: scriptedAgent({ configs }).prepare });
     await waitFor(() => run.tui.mounted(), "the TUI");
-
-    run.tui.handlers().onSubmit("Make the tests pass");
-    await awaitApproval(run.tui);
-    expect(run.tui.latest().pendingApproval?.summary).toBe("Run bun test");
-    run.tui.handlers().onApproval(pendingId(run.tui), "allow");
-    await awaitOutcomes(run.tui, 1);
 
     expect(configs).toHaveLength(1);
     expect(configs[0]?.approvalPolicy).toBe("ask");
-    expect(configs[0]?.limits.maxModelTurns).toBe(30);
+    expect(run.tui.latest().session).toEqual({
+      id: SESSION_ID,
+      name: "",
+      root: repoRoot,
+      model: { provider: "google", id: READ_ONLY_RUN.model },
+    });
+    expect(run.tui.latest().run).toBeUndefined();
+    await finish(run);
+  });
+
+  it("shows a skipped Project Instructions candidate as a Session notice", async () => {
+    const agent = scriptedAgent();
+    const prepare: Prepare = async (config) => {
+      const prepared = await agent.prepare(config);
+      if (!prepared.ok) return prepared;
+      return {
+        ...prepared,
+        skippedInstructions: [{ path: "AGENTS.md", reason: '"AGENTS.md" is empty' }],
+      };
+    };
+    const run = start({ prepare });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(notices(run.tui.latest())).toEqual([
+      'Project Instructions candidate AGENTS.md skipped: "AGENTS.md" is empty',
+    ]);
+    await finish(run);
+  });
+
+  it("exits 2 before the TUI draws when the Session cannot be prepared", async () => {
+    const run = start({
+      prepare: async (): Promise<PreparedAgentRuns> => ({
+        ok: false,
+        code: "INVALID_CONFIGURATION",
+        message: `the Project Instructions file AGENTS.md cannot be read: ${secret}`,
+      }),
+    });
+
+    expect(await run.exited).toBe(2);
+    expect(run.stderr.join("")).toBe(
+      "coding-agent: the Project Instructions file AGENTS.md cannot be read: [redacted]\n",
+    );
+    expect(run.tui.mounted()).toBe(false);
+  });
+});
+
+describe("a Coding Task", () => {
+  it("opens one Agent Run under the Run Limits and streams it into the Session view", async () => {
+    const requests: AgentRunRequest[] = [];
+    const run = start({ prepare: scriptedAgent({ requests }).prepare });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    const reply = await submit(run.tui, "Make the tests pass");
+    await awaitApproval(run.tui);
+    expect(reply).toEqual({ ok: true, runId: runId(run.tui) });
+    expect(run.tui.latest().run).toEqual({ id: runId(run.tui), modelTurn: 1, maxModelTurns: 30 });
+    expect(run.tui.latest().session.name).toBe("Make the tests pass");
+    expect(run.tui.latest().pendingApproval?.summary).toBe("Run bun test");
+    await decide(run.tui, "allow");
+    await awaitOutcomes(run.tui, 1);
+    await awaitIdle(run.tui);
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.limits.maxModelTurns).toBe(30);
     const model = run.tui.latest();
     expect(tasks(model)).toEqual(["Make the tests pass"]);
     expect(
@@ -128,81 +207,89 @@ describe("starting a Coding Task", () => {
 
   it("subscribes after the snapshot's last sequence before it dispatches start", async () => {
     const calls: string[] = [];
-    const run = start({ openRun: scriptedAgent({ calls }) });
+    const agent = scriptedAgent({ calls });
+    const run = start({ prepare: agent.prepare });
     await waitFor(() => run.tui.mounted(), "the TUI");
 
-    run.tui.handlers().onSubmit("Make the tests pass");
+    await submit(run.tui, "Make the tests pass");
     await awaitApproval(run.tui);
 
     expect(calls.slice(0, 2)).toEqual(["events(0)", "dispatch:start"]);
-    run.tui.handlers().onCancel();
+    await cancel(run.tui);
     await awaitOutcomes(run.tui, 1);
     await finish(run);
   });
 
-  it("can start another Coding Task once the first has settled", async () => {
-    const run = start();
+  it("runs the next Coding Task over the Session's Transcript once the first has settled", async () => {
+    const requests: AgentRunRequest[] = [];
+    const run = start({ prepare: scriptedAgent({ requests }).prepare });
     await waitFor(() => run.tui.mounted(), "the TUI");
 
-    run.tui.handlers().onSubmit("first");
+    await submit(run.tui, "first");
     await awaitApproval(run.tui);
-    run.tui.handlers().onCancel();
+    await cancel(run.tui);
     await awaitOutcomes(run.tui, 1);
-    run.tui.handlers().onSubmit("second");
-    await waitFor(() => tasks(run.tui.latest()).length === 2, "the second Coding Task");
+    await awaitIdle(run.tui);
+    await submit(run.tui, "second");
+    await awaitApproval(run.tui);
 
     expect(tasks(run.tui.latest())).toEqual(["first", "second"]);
     // The only notice is the first Agent Run's own cancellation, not a refusal.
     expect(notices(run.tui.latest())).toEqual(["cancellation requested"]);
-    await awaitApproval(run.tui);
-    run.tui.handlers().onCancel();
+    expect(requests[1]?.transcript?.[0]).toEqual({ role: "user", content: "first" });
+    expect(requests[1]?.systemPrompt).toBe(requests[0]?.systemPrompt);
+    // The Session keeps the name of its first Coding Task.
+    expect(run.tui.latest().session.name).toBe("first");
+    await cancel(run.tui);
     await awaitOutcomes(run.tui, 2);
     await finish(run);
   });
 
-  it("shows why a Coding Task could not start and accepts the next one", async () => {
-    const working = scriptedAgent();
+  it("is refused with the factory's message when its Agent Run cannot open", async () => {
+    const agent = scriptedAgent();
     let attempts = 0;
-    const run = start({
-      openRun: async (config) =>
-        ++attempts === 1
-          ? { ok: false, code: "INVALID_CONFIGURATION", message: "the repository is gone" }
-          : working(config),
-    });
+    const prepare: Prepare = async (config) => {
+      const prepared = await agent.prepare(config);
+      if (!prepared.ok) return prepared;
+      return {
+        ...prepared,
+        open: (request) =>
+          ++attempts === 1
+            ? { ok: false, code: "INVALID_CONFIGURATION", message: "the repository is gone" }
+            : prepared.open(request),
+      };
+    };
+    const run = start({ prepare });
     await waitFor(() => run.tui.mounted(), "the TUI");
 
-    run.tui.handlers().onSubmit("first");
-    await waitFor(() => notices(run.tui.latest()).length === 1, "a notice");
-    expect(notices(run.tui.latest())[0]).toBe(
-      "The Coding Task could not start: the repository is gone",
-    );
-    run.tui.handlers().onSubmit("second");
+    expect(await submit(run.tui, "first")).toEqual({
+      ok: false,
+      reason: { code: "failed", message: "the repository is gone" },
+    });
+    expect(notices(run.tui.latest())).toEqual([]);
+    await submit(run.tui, "second");
     await awaitApproval(run.tui);
 
     expect(tasks(run.tui.latest())).toEqual(["second"]);
-    run.tui.handlers().onCancel();
+    await cancel(run.tui);
     await awaitOutcomes(run.tui, 1);
     await finish(run);
   });
-});
 
-describe("a submission while an Agent Run is active", () => {
-  it("is refused with a notice, and no second Agent Run opens", async () => {
-    const configs: AgentRunConfig[] = [];
-    const run = start({ openRun: scriptedAgent({ configs }) });
+  it("is refused while an Agent Run is active, and no second Agent Run opens", async () => {
+    const requests: AgentRunRequest[] = [];
+    const run = start({ prepare: scriptedAgent({ requests }).prepare });
     await waitFor(() => run.tui.mounted(), "the TUI");
 
-    // The second arrives before the first Agent Run has opened.
-    run.tui.handlers().onSubmit("first");
-    run.tui.handlers().onSubmit("second");
+    const first = submit(run.tui, "first");
+    const second = await submit(run.tui, "second");
+    await first;
     await awaitApproval(run.tui);
-    run.tui.handlers().onSubmit("third");
 
-    expect(configs).toHaveLength(1);
-    expect(notices(run.tui.latest())).toHaveLength(2);
-    expect(notices(run.tui.latest())[0]).toContain("already running");
+    expect(second).toEqual({ ok: false, reason: { code: "run_active" } });
+    expect(requests).toHaveLength(1);
     expect(tasks(run.tui.latest())).toEqual(["first"]);
-    run.tui.handlers().onCancel();
+    await cancel(run.tui);
     await awaitOutcomes(run.tui, 1);
     await finish(run);
   });
@@ -212,10 +299,10 @@ describe("deciding an Approval", () => {
   it("allows the Tool Call, and the Session view shows its outcome", async () => {
     const run = start();
     await waitFor(() => run.tui.mounted(), "the TUI");
-    run.tui.handlers().onSubmit("Make the tests pass");
+    await submit(run.tui, "Make the tests pass");
     await awaitApproval(run.tui);
 
-    run.tui.handlers().onApproval(pendingId(run.tui), "allow");
+    expect(await decide(run.tui, "allow")).toEqual({ ok: true });
     await awaitOutcomes(run.tui, 1);
 
     expect(toolCalls(run.tui.latest())).toEqual(["succeeded"]);
@@ -226,10 +313,10 @@ describe("deciding an Approval", () => {
   it("denies the Tool Call with the reason, and the Session view shows it denied", async () => {
     const run = start();
     await waitFor(() => run.tui.mounted(), "the TUI");
-    run.tui.handlers().onSubmit("Make the tests pass");
+    await submit(run.tui, "Make the tests pass");
     await awaitApproval(run.tui);
 
-    run.tui.handlers().onApproval(pendingId(run.tui), "deny", "not on my machine");
+    await decide(run.tui, "deny", "not on my machine");
     await awaitOutcomes(run.tui, 1);
 
     expect(toolCalls(run.tui.latest())).toEqual(["denied"]);
@@ -237,32 +324,35 @@ describe("deciding an Approval", () => {
     await finish(run);
   });
 
-  it("says so when the Agent Run did not take a decision, and keeps the Approval that is pending", async () => {
+  it("is refused when the Agent Run does not take it, and the pending Approval stays", async () => {
     const run = start();
     await waitFor(() => run.tui.mounted(), "the TUI");
-    run.tui.handlers().onSubmit("Make the tests pass");
+    await submit(run.tui, "Make the tests pass");
     await awaitApproval(run.tui);
     const pending = pendingId(run.tui);
 
-    run.tui.handlers().onApproval("not-the-approval", "allow");
-    await waitFor(() => notices(run.tui.latest()).length === 1, "a notice");
+    const reply = await run.tui.act("run.resolveApproval", {
+      runId: runId(run.tui),
+      approvalId: "not-the-approval",
+      decision: "allow",
+    });
 
-    expect(notices(run.tui.latest())[0]).toStartWith("The decision was not applied:");
+    expect(reply.ok === false && reply.reason.code).toBe("failed");
     expect(run.tui.latest().pendingApproval?.approvalId).toBe(pending);
-    run.tui.handlers().onCancel();
+    await cancel(run.tui);
     await awaitOutcomes(run.tui, 1);
     await finish(run);
   });
 });
 
 describe("cancelling", () => {
-  it("cancels the running Agent Run with the cancel key and keeps the TUI up", async () => {
+  it("cancels the Agent Run that run.cancel names and keeps the TUI up", async () => {
     const run = start();
     await waitFor(() => run.tui.mounted(), "the TUI");
-    run.tui.handlers().onSubmit("Make the tests pass");
+    await submit(run.tui, "Make the tests pass");
     await awaitApproval(run.tui);
 
-    run.tui.handlers().onCancel();
+    expect(await cancel(run.tui)).toEqual({ ok: true });
     await awaitOutcomes(run.tui, 1);
 
     expect(outcomes(run.tui.latest())).toEqual(["cancelled"]);
@@ -274,7 +364,7 @@ describe("cancelling", () => {
   it("cancels on a signal, waits for the Agent Run to settle, and only then unmounts", async () => {
     const run = start();
     await waitFor(() => run.tui.mounted(), "the TUI");
-    run.tui.handlers().onSubmit("Make the tests pass");
+    await submit(run.tui, "Make the tests pass");
     await awaitApproval(run.tui);
 
     run.controller.abort("SIGINT");
@@ -294,61 +384,18 @@ describe("cancelling", () => {
     expect(run.tui.unmountedWith()).toBeDefined();
   });
 
-  it("cancels in place of starting when the signal comes while the Agent Run opens", async () => {
-    const calls: string[] = [];
-    const opening = scriptedAgent({ calls });
-    const run = start({
-      openRun: async (config) => {
-        run.controller.abort("SIGINT");
-        return opening(config);
-      },
-    });
-    await waitFor(() => run.tui.mounted(), "the TUI");
-
-    run.tui.handlers().onSubmit("Make the tests pass");
-
-    expect(await run.exited).toBe(130);
-    // The reason of the signal reaches the cancel that stands in for the start.
-    expect(calls).toEqual(["events(0)", "dispatch:cancel:SIGINT"]);
-    const atUnmount = run.tui.unmountedWith();
-    expect(atUnmount && outcomes(atUnmount)).toEqual(["cancelled"]);
-  });
-
-  it("ends the run on a signal even when the Agent Run never finishes opening", async () => {
-    let opened = 0;
-    const run = start({
-      // An open that never returns, and has no way to be cancelled.
-      openRun: () => {
-        opened++;
-        return new Promise(() => undefined);
-      },
-      openGraceMs: 30,
-    });
-    await waitFor(() => run.tui.mounted(), "the TUI");
-    run.tui.handlers().onSubmit("Make the tests pass");
-    await waitFor(() => opened === 1, "the Agent Run to start opening");
-
-    run.controller.abort("SIGINT");
-
-    expect(await run.exited).toBe(130);
-    const atUnmount = run.tui.unmountedWith();
-    expect(atUnmount && outcomes(atUnmount)).toEqual([]);
-  });
-
-  it("refuses a submission while the run waits for the Agent Run to settle", async () => {
+  it("refuses a submission with stopping while the run waits for the Agent Run to settle", async () => {
     const run = start();
     await waitFor(() => run.tui.mounted(), "the TUI");
-    run.tui.handlers().onSubmit("Make the tests pass");
+    await submit(run.tui, "Make the tests pass");
     await awaitApproval(run.tui);
 
     run.controller.abort("SIGINT");
-    run.tui.handlers().onSubmit("another");
+    const late = await submit(run.tui, "another");
 
+    expect(late).toEqual({ ok: false, reason: { code: "stopping" } });
     expect(await run.exited).toBe(130);
     const atUnmount = run.tui.unmountedWith();
-    expect(atUnmount && notices(atUnmount)).toContain(
-      "Coding Agent is stopping; this Coding Task was not started.",
-    );
     expect(atUnmount && tasks(atUnmount)).toEqual(["Make the tests pass"]);
   });
 
@@ -362,37 +409,49 @@ describe("cancelling", () => {
     expect(await run.exited).toBe(130);
     expect(tui.mounted()).toBe(false);
   });
+
+  it("ends the run without a TUI when the signal comes while the Session is prepared", async () => {
+    const tui = fakeTui();
+    const controller = new AbortController();
+    const agent = scriptedAgent();
+    const run = start({
+      tui,
+      signal: controller.signal,
+      prepare: async (config) => {
+        controller.abort("SIGINT");
+        return agent.prepare(config);
+      },
+    });
+
+    expect(await run.exited).toBe(130);
+    expect(tui.mounted()).toBe(false);
+  });
 });
 
 describe("quitting", () => {
-  it("quits on a second cancel key within a second, when no Coding Task runs", async () => {
-    let time = 10_000;
-    const run = start({ now: () => time });
+  it("exits 0 on app.quit and unmounts the TUI", async () => {
+    const run = start();
     await waitFor(() => run.tui.mounted(), "the TUI");
 
-    run.tui.handlers().onCancel();
-    expect(notices(run.tui.latest())).toEqual([
-      "Press Esc or Ctrl+C again within 1 second to quit.",
-    ]);
-    expect(await Promise.race([run.exited, Bun.sleep(20).then(() => "running")])).toBe("running");
-    time += 600;
-    run.tui.handlers().onCancel();
+    expect(run.tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
 
     expect(await run.exited).toBe(0);
     expect(run.tui.unmountedWith()).toBeDefined();
   });
 
-  it("does not quit on a second cancel key after more than a second", async () => {
-    let time = 10_000;
-    const run = start({ now: () => time });
+  it("refuses app.quit while an Agent Run is active", async () => {
+    const run = start();
     await waitFor(() => run.tui.mounted(), "the TUI");
+    await submit(run.tui, "Make the tests pass");
+    await awaitApproval(run.tui);
 
-    run.tui.handlers().onCancel();
-    time += 1_500;
-    run.tui.handlers().onCancel();
-
+    expect(run.tui.act("app.quit", { discard: 0 })).toEqual({
+      ok: false,
+      reason: { code: "run_active" },
+    });
     expect(await Promise.race([run.exited, Bun.sleep(20).then(() => "running")])).toBe("running");
-    expect(notices(run.tui.latest())).toHaveLength(2);
+    await cancel(run.tui);
+    await awaitOutcomes(run.tui, 1);
     await finish(run);
   });
 });
@@ -404,10 +463,10 @@ describe("a consumer error", () => {
     });
     const run = start({ tui });
     await waitFor(() => tui.mounted(), "the TUI");
-    tui.handlers().onSubmit("Make the tests pass");
+    await submit(tui, "Make the tests pass");
     await awaitApproval(tui);
 
-    tui.handlers().onApproval(pendingId(tui), "allow");
+    await decide(tui, "allow");
     await awaitOutcomes(tui, 1);
 
     expect(outcomes(tui.latest())).toEqual(["succeeded"]);
@@ -415,33 +474,39 @@ describe("a consumer error", () => {
   });
 
   it("loses only the event that could not be shown", async () => {
-    const opening = scriptedAgent();
-    const run = start({
-      openRun: async (config) => {
-        const opened = await opening(config);
-        if (!opened.ok) return opened;
-        const { run: agentRun } = opened;
-        return {
-          ...opened,
-          run: {
-            ...agentRun,
-            async *events(after) {
-              for await (const event of agentRun.events(after)) {
-                // One event the projection cannot read.
-                yield event.type === "assistant_message_started"
-                  ? ({ ...event, data: undefined } as unknown as typeof event)
-                  : event;
-              }
+    const agent = scriptedAgent();
+    const prepare: Prepare = async (config) => {
+      const prepared = await agent.prepare(config);
+      if (!prepared.ok) return prepared;
+      return {
+        ...prepared,
+        open: (request) => {
+          const opened = prepared.open(request);
+          if (!opened.ok) return opened;
+          const { run: agentRun } = opened;
+          return {
+            ok: true,
+            run: {
+              ...agentRun,
+              async *events(after) {
+                for await (const event of agentRun.events(after)) {
+                  // One event the projection cannot read.
+                  yield event.type === "assistant_message_started"
+                    ? ({ ...event, data: undefined } as unknown as typeof event)
+                    : event;
+                }
+              },
             },
-          },
-        };
-      },
-    });
+          };
+        },
+      };
+    };
+    const run = start({ prepare });
     await waitFor(() => run.tui.mounted(), "the TUI");
-    run.tui.handlers().onSubmit("Make the tests pass");
+    await submit(run.tui, "Make the tests pass");
     await awaitApproval(run.tui);
 
-    run.tui.handlers().onApproval(pendingId(run.tui), "allow");
+    await decide(run.tui, "allow");
     await awaitOutcomes(run.tui, 1);
 
     expect(notices(run.tui.latest())[0]).toContain("could not be shown");
@@ -449,58 +514,66 @@ describe("a consumer error", () => {
     await finish(run);
   });
 
-  it("keeps the Agent Run counted as running when the display can no longer follow it", async () => {
-    const configs: AgentRunConfig[] = [];
-    const opening = scriptedAgent({ configs });
-    const run = start({
-      openRun: async (config) => {
-        const opened = await opening(config);
-        if (!opened.ok) return opened;
-        // An event stream that fails at once, which Agent Core itself never does.
-        const events = () => {
-          throw new Error("the stream broke");
-        };
-        return { ...opened, run: { ...opened.run, events } };
-      },
-    });
+  it("keeps the Agent Run active when the display can no longer follow it", async () => {
+    const requests: AgentRunRequest[] = [];
+    const agent = scriptedAgent({ requests });
+    const prepare: Prepare = async (config) => {
+      const prepared = await agent.prepare(config);
+      if (!prepared.ok) return prepared;
+      return {
+        ...prepared,
+        open: (request) => {
+          const opened = prepared.open(request);
+          if (!opened.ok) return opened;
+          // An event stream that fails at once, which Agent Core itself never does.
+          const events = () => {
+            throw new Error("the stream broke");
+          };
+          return { ok: true, run: { ...opened.run, events } };
+        },
+      };
+    };
+    const run = start({ prepare });
     await waitFor(() => run.tui.mounted(), "the TUI");
 
-    run.tui.handlers().onSubmit("first");
+    await submit(run.tui, "first");
     await waitFor(
       () => notices(run.tui.latest()).some((text) => text.includes("event stream failed")),
       "the notice that the stream failed",
     );
     // The Agent Run was not settled by the failure, so a second Coding Task is still refused.
-    run.tui.handlers().onSubmit("second");
-    await waitFor(
-      () => notices(run.tui.latest()).some((text) => text.includes("already running")),
-      "the refusal of a second Coding Task",
-    );
-    expect(configs).toHaveLength(1);
+    expect(await submit(run.tui, "second")).toEqual({
+      ok: false,
+      reason: { code: "run_active" },
+    });
+    expect(requests).toHaveLength(1);
 
     // Once the Agent Run settles, the next Coding Task opens an Agent Run of its own.
-    run.tui.handlers().onCancel();
-    await waitFor(() => {
-      run.tui.handlers().onSubmit("third");
-      return configs.length === 2;
-    }, "the Agent Run to settle");
+    await cancel(run.tui);
+    await awaitIdle(run.tui);
+    await submit(run.tui, "third");
+    expect(requests).toHaveLength(2);
+    await cancel(run.tui);
+    await awaitIdle(run.tui);
     await finish(run);
   });
 });
 
 describe("the credential", () => {
   it("is replaced by [redacted] in everything the Session view shows", async () => {
-    const run = start({ openRun: scriptedAgent({ answer: `The key is ${secret}.` }) });
+    const agent = scriptedAgent({ answer: `The key is ${secret}.` });
+    const run = start({ prepare: agent.prepare });
     await waitFor(() => run.tui.mounted(), "the TUI");
-    run.tui.handlers().onSubmit("Make the tests pass");
+    await submit(run.tui, `Use ${secret}`);
     await awaitApproval(run.tui);
 
-    run.tui.handlers().onApproval(pendingId(run.tui), "allow");
+    await decide(run.tui, "allow");
     await awaitOutcomes(run.tui, 1);
 
     const shown = JSON.stringify(run.tui.latest());
     expect(shown).not.toContain(secret);
     expect(shown).toContain("The key is [redacted].");
+    expect(run.tui.latest().session.name).toBe("Use [redacted]");
     await finish(run);
   });
 });
@@ -541,14 +614,42 @@ describe("with the real Agent Run factory and a recorded provider", () => {
     const objective = await Bun.file(NAMED_TASK_FILE).text();
 
     await withProvider(replayInOrder(READ_ONLY_RUN.fixtures), async () => {
-      const run = start({ openRun: undefined, repoRoot: repo, launcher: realLauncher() });
+      const run = start({ prepare: undefined, repoRoot: repo, launcher: realLauncher() });
       await waitFor(() => run.tui.mounted(), "the TUI");
 
-      run.tui.handlers().onSubmit(objective);
+      await submit(run.tui, objective);
       await awaitOutcomes(run.tui, 1);
 
       expect(outcomes(run.tui.latest())).toEqual(["succeeded"]);
       expect(toolCalls(run.tui.latest()).length).toBeGreaterThan(0);
+      await finish(run);
+    });
+  });
+
+  it("sends the second Coding Task with the first one's messages and the same system prompt", async () => {
+    const repo = join(repoRoot, "repo");
+    await cp(NAMED_TASK_REPO, repo, { recursive: true });
+    const objective = await Bun.file(NAMED_TASK_FILE).text();
+    // The read-only run takes three Model Turns; the second task gets its last text answer again.
+    const answer = READ_ONLY_RUN.fixtures.at(-1) ?? "";
+
+    await withProvider(replayInOrder([...READ_ONLY_RUN.fixtures, answer]), async (sent) => {
+      const run = start({ prepare: undefined, repoRoot: repo, launcher: realLauncher() });
+      await waitFor(() => run.tui.mounted(), "the TUI");
+
+      await submit(run.tui, objective);
+      await awaitOutcomes(run.tui, 1);
+      await awaitIdle(run.tui);
+      await submit(run.tui, "Now say what you read.");
+      await awaitOutcomes(run.tui, 2);
+
+      expect(outcomes(run.tui.latest())).toEqual(["succeeded", "succeeded"]);
+      const first = sent[0]?.body;
+      const second = sent[READ_ONLY_RUN.fixtures.length]?.body;
+      expect(second?.systemInstruction).toEqual(first?.systemInstruction);
+      const contents = JSON.stringify(second?.contents);
+      expect(contents).toContain(JSON.stringify(objective.trim()).slice(1, 40));
+      expect(contents).toContain("Now say what you read.");
       await finish(run);
     });
   });
@@ -562,7 +663,7 @@ describe("with the four tools and the Verification Policy of a real Agent Run", 
 
     await withProvider(replayInOrder(NAMED_TASK_RUN.fixtures), async () => {
       const run = start({
-        openRun: undefined,
+        prepare: undefined,
         repoRoot: repo,
         launcher: realLauncher(),
         env: {
@@ -571,7 +672,7 @@ describe("with the four tools and the Verification Policy of a real Agent Run", 
         },
       });
       await waitFor(() => run.tui.mounted(), "the TUI");
-      run.tui.handlers().onSubmit(objective);
+      await submit(run.tui, objective);
 
       // Each Approval is allowed once, as the person would from the overlay.
       const allowed: string[] = [];
@@ -580,7 +681,7 @@ describe("with the four tools and the Verification Policy of a real Agent Run", 
           const pending = run.tui.latest().pendingApproval;
           if (pending !== undefined && !allowed.includes(pending.approvalId)) {
             allowed.push(pending.approvalId);
-            run.tui.handlers().onApproval(pending.approvalId, "allow");
+            void decide(run.tui, "allow");
           }
           return outcomes(run.tui.latest()).length >= 1;
         },

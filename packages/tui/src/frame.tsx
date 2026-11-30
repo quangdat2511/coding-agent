@@ -67,6 +67,7 @@ export function Frame({
   columns,
   prompt,
   mode,
+  notice,
   overlay,
   cursor,
   interactive,
@@ -81,6 +82,8 @@ export function Frame({
   // The rows of the Prompt in view.
   prompt: EditorView;
   mode: InputMode;
+  // A refusal or a confirmation, shown in place of the key hint.
+  notice: string | undefined;
   // Undefined while the Prompt has the keys.
   overlay: OverlayProps | undefined;
   // The cell, counted from the top of the frame, of the text that has the keys, where the next
@@ -99,10 +102,11 @@ export function Frame({
   const { setCursorPosition } = useCursor();
   setCursorPosition(cursor === undefined ? undefined : inkCursorPosition(cursor));
 
-  const hint =
+  const keyHint =
     mode === "approval" && overlay !== undefined && overlay.geometry.summaryRows === 0
       ? KEY_HINTS.denyOnly
       : KEY_HINTS[mode];
+  const hint = notice ?? keyHint;
   return (
     <Box flexDirection="column" height={layout.height}>
       <Box height={layout.sessionViewHeight}>

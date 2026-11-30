@@ -2,6 +2,7 @@
 // tested against the Agent Run it will drive, with a pending Approval and nothing from a provider.
 import {
   type AgentRun,
+  type ApprovalPolicy,
   type ExecutableTool,
   type ModelPort,
   openAgentRun,
@@ -16,7 +17,12 @@ import type {
   ToolCallBlock,
 } from "@coding-agent/ai";
 import { BashParams } from "@coding-agent/tools";
-import type { AgentRunConfig, AgentRunFactoryResult } from "../../src/agent-run-factory.ts";
+import type {
+  AgentRunRequest,
+  AgentRunsConfig,
+  OpenAgentRun,
+  PreparedAgentRuns,
+} from "../../src/agent-run-factory.ts";
 import { transcriptWording } from "../../src/transcript-wording.ts";
 
 const usage = { inputTokens: 1, outputTokens: 1 };
@@ -108,35 +114,45 @@ export interface ScriptedAgentOptions {
   readonly answer?: string;
   // Records "events(<after>)" and "dispatch:<type>" (plus ":<reason>" of a cancel) in order.
   readonly calls?: string[];
-  // The approval policy and limits the host asked for, one entry per opened Agent Run.
-  readonly configs?: AgentRunConfig[];
+  // The configuration the host prepared the Session's Agent Runs with.
+  readonly configs?: AgentRunsConfig[];
+  // What each opened Agent Run was asked to start from, in order.
+  readonly requests?: AgentRunRequest[];
 }
 
+export const SCRIPTED_SYSTEM_PROMPT = "Test.";
+
+// A fake Agent Run factory: `open` opens a real Agent Run over the scripted model, from the
+// Transcript and the system prompt it is given, and `prepare` stands in for prepareAgentRuns.
 export function scriptedAgent({
   answer = "All tests pass.",
   calls,
   configs,
+  requests,
 }: ScriptedAgentOptions = {}) {
   let ids = 0;
+  // The policy `prepare` was given; `open` alone runs under "ask", as the interactive path does.
+  let approvalPolicy: ApprovalPolicy = "ask";
   const repoRoot = "/repo" as RepoPath;
   const tools: ToolRegistry = {
     get: (name) => (name === "bash" ? (fakeBash as ExecutableTool) : undefined),
     list: () => [fakeBash as ExecutableTool],
   };
-  return async (config: AgentRunConfig): Promise<AgentRunFactoryResult> => {
-    configs?.push(config);
+  const open: OpenAgentRun = (request) => {
+    requests?.push(request);
     const opened = openAgentRun({
       model: scriptedModel(answer),
-      systemPrompt: "Test.",
+      systemPrompt: request.systemPrompt,
+      ...(request.transcript === undefined ? {} : { transcript: request.transcript }),
       tools,
       workspace: {
         repoRoot,
         resolveExisting: async () => ({ ok: true, path: repoRoot }),
         resolveForCreate: async () => ({ ok: true, path: repoRoot }),
       },
-      approvalPolicy: config.approvalPolicy,
+      approvalPolicy,
       verification: { verify: async () => ({ outcome: "succeeded", evidence: [] }) },
-      limits: { ...config.limits, maxDurationMs: 60_000 },
+      limits: { ...request.limits, maxDurationMs: 60_000 },
       clock: {
         now: () => "2026-11-18T00:00:00.000Z",
         monotonicMs: () => 0,
@@ -163,12 +179,18 @@ export function scriptedAgent({
       },
       result: () => run.result(),
     };
+    return { ok: true, run: observed };
+  };
+  const prepare = async (config: AgentRunsConfig): Promise<PreparedAgentRuns> => {
+    configs?.push(config);
+    approvalPolicy = config.approvalPolicy;
     return {
       ok: true,
-      run: observed,
-      systemPrompt: "Test.",
+      systemPrompt: SCRIPTED_SYSTEM_PROMPT,
       toolNames: ["bash"],
       skippedInstructions: [],
+      open,
     };
   };
+  return { open, prepare };
 }

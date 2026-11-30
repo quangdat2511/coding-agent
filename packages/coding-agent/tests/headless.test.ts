@@ -748,18 +748,20 @@ describe("a headless run of the named task on Google", () => {
   });
 
   it("leaves nothing of an earlier run in the output directory once the task starts", async () => {
+    // A word the system prompt never holds, unlike "earlier".
+    const EARLIER_RUN = "left-by-an-earlier-run";
     const atFirstRequest: { result: boolean; events: string }[] = [];
     await runNamedTask(
       replayInOrder(readOnlyRun),
       async ({ outputDir }) => {
         expect(atFirstRequest[0]?.result).toBe(false);
-        expect(atFirstRequest[0]?.events).not.toContain("earlier");
-        expect(await writtenText(outputDir)).not.toContain("earlier");
+        expect(atFirstRequest[0]?.events).not.toContain(EARLIER_RUN);
+        expect(await writtenText(outputDir)).not.toContain(EARLIER_RUN);
       },
       {
         prepare: async (_repoRoot, outputDir) => {
           for (const name of ["run.json", "events.jsonl", "result.json"]) {
-            await Bun.write(join(outputDir, name), '{"from":"earlier"}\n');
+            await Bun.write(join(outputDir, name), `{"from":"${EARLIER_RUN}"}\n`);
           }
         },
         onRequest: async (outputDir, sent) => {

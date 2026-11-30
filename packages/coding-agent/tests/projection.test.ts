@@ -22,7 +22,13 @@ import { transcriptWording } from "../src/transcript-wording.ts";
 type EventType = RunEvent["type"];
 type DataOf<Type extends EventType> = Extract<RunEvent, { type: Type }>["data"];
 
-const EMPTY: TuiModel = { sessionView: [] };
+const SESSION: TuiModel["session"] = {
+  id: "session-1",
+  name: "",
+  root: "/repo",
+  model: { provider: "google", id: "gemini-test" },
+};
+const EMPTY: TuiModel = { sessionView: [], session: SESSION };
 const usage = { inputTokens: 1, outputTokens: 1 };
 
 // Builds Run Events of one Agent Run with consecutive sequence numbers.
@@ -674,6 +680,25 @@ describe("projectSessionLogEntry", () => {
 
 // A recorded Agent Run: a real Agent Run driven by a scripted model and a fake bash tool, under
 // the ask Approval Policy, whose whole event sequence is projected.
+describe("a Session notice", () => {
+  it("adds a notice row with the controller's id and words, after the rows already there", () => {
+    const step = runEvents("run-1");
+    const started = project([
+      step("run_started", { task: { objective: "Fix it" }, carriedMessages: 0 }),
+    ]);
+    const model = projectSessionLogEntry(
+      { type: "session_notice", id: "coding-agent/notice-1", text: "A tool did not stop." },
+      deepFreeze(started),
+    );
+    expect(model.sessionView.map(({ kind }) => kind)).toEqual(["user", "notice"]);
+    expect(model.sessionView.at(-1)).toEqual({
+      kind: "notice",
+      id: "coding-agent/notice-1",
+      text: "A tool did not stop.",
+    });
+  });
+});
+
 describe("a recorded event sequence", () => {
   function streamOf(events: readonly ModelStreamEvent[], result: AssistantMessage): ModelStream {
     return {
@@ -848,6 +873,7 @@ describe("a recorded event sequence", () => {
       ),
     ).toBe(true);
     expect(model).toEqual({
+      session: SESSION,
       sessionView: [
         { kind: "user", id: "run-1/task", text: "Make the tests pass" },
         {

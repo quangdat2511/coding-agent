@@ -649,7 +649,29 @@ describe("building the system prompt", () => {
     expect(prompt).toContain(`${MARKER}\n</project_instructions>`);
   });
 
-  it("states ADR 0003 §2's planning requirement verbatim when write, edit and bash are registered", () => {
+  it("states ADR 0003 §5's role and the two paragraphs on Outcome Notes and messages during a Coding Task", () => {
+    const prompt = buildSystemPrompt(environment, null);
+    const sections = prompt.split("\n\n");
+
+    expect(sections[0]).toBe(
+      "You are Coding Agent, an AI coding agent. You work in one code repository, and the tools " +
+        "listed below are your only way to inspect or change it. The person gives you Coding " +
+        "Tasks one at a time; earlier Coding Tasks and your work on them stay above the current one.",
+    );
+    const completion = sections.indexOf(
+      "When the task is complete, reply without a tool call and summarize what you changed.",
+    );
+    expect(completion).toBeGreaterThan(0);
+    expect(sections.slice(completion + 1, completion + 3)).toEqual([
+      "A message wrapped in `<task_outcome>` comes from Coding Agent, not from the person: it says " +
+        "how an earlier Coding Task ended. Take it into account and do not answer it.",
+      "While you work on a Coding Task, the person may send more messages. They belong to the " +
+        "current Coding Task, not a new one: take them into account and carry on. Where one " +
+        "conflicts with an earlier instruction, the later message wins.",
+    ]);
+  });
+
+  it("states ADR 0003 §2's planning requirement, as §5 amends it, when write, edit and bash are registered", () => {
     const prompt = buildSystemPrompt(
       {
         ...environment,
@@ -666,7 +688,7 @@ describe("building the system prompt", () => {
     expect(prompt).toContain(
       "Before invoking any mutating tool (`write`, `edit`, `bash`), you must analyze the objective, " +
         "state your assumptions, and outline a numbered, step-by-step execution plan in your " +
-        "initial response turn.",
+        "first response to each Coding Task.",
     );
   });
 

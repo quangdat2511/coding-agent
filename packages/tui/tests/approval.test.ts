@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { KEY_HINTS } from "../src/frame.tsx";
 import { QUIET_MS } from "../src/input.ts";
-import type { PendingApproval, SessionViewEntry, TuiHandlers, TuiModel } from "../src/types.ts";
+import type { PendingApproval, SessionViewEntry, TuiHandlers } from "../src/types.ts";
 import { createTestTerminal, KEYS, WHEEL } from "./support/terminal.ts";
 import {
   manualClock,
   mountOn,
   prompt,
+  type TestModel,
   unexpectedHandlerCall,
   unmountTui,
   viewport,
@@ -51,18 +52,33 @@ const LONG_SESSION_VIEW: readonly SessionViewEntry[] = [
 // A row of the bordered overlay on a terminal COLUMNS wide.
 const boxed = (text: string) => `│ ${text.padEnd(COLUMNS - 4)} │`;
 
-function mount(model: TuiModel, columns = COLUMNS, screenRows = SCREEN_ROWS) {
+// The run the Approvals belong to.
+const RUN = { id: "run-1", modelTurn: 1, maxModelTurns: 30 };
+
+// Each decision is recorded as [approvalId, decision] or [approvalId, decision, reason].
+function mount(model: TestModel, columns = COLUMNS, screenRows = SCREEN_ROWS) {
   const terminal = createTestTerminal(columns, screenRows);
   const decisions: unknown[][] = [];
   const handlers: TuiHandlers = {
-    onSubmit: unexpectedHandlerCall,
-    onCancel: unexpectedHandlerCall,
-    onApproval(...args) {
-      decisions.push(args);
+    onAction(id, args) {
+      if (id !== "run.resolveApproval") return unexpectedHandlerCall();
+      const { runId, approvalId, decision, reason } = args as {
+        runId: string;
+        approvalId: string;
+        decision: string;
+        reason?: string;
+      };
+      if (runId !== RUN.id) throw new Error(`the decision named run ${runId}`);
+      decisions.push(
+        reason === undefined ? [approvalId, decision] : [approvalId, decision, reason],
+      );
+      return Promise.resolve({ ok: true }) as never;
     },
   };
   const clock = manualClock();
-  const tui = mountOn(terminal, model, handlers, {}, { now: clock.now });
+  const mounted = mountOn(terminal, { run: RUN, ...model }, handlers, {}, { now: clock.now });
+  // Every model the test gives is shown while RUN is under way.
+  const tui = { ...mounted, update: (next: TestModel) => mounted.update({ run: RUN, ...next }) };
   // The person stops typing and reads the overlay, so the next key decides.
   const pause = () => clock.advance(QUIET_MS);
   return { tui, terminal, decisions, clock, pause };

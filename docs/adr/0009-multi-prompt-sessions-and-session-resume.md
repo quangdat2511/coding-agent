@@ -755,7 +755,7 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 | `session.new` | `discard` | Promise | `sessionId` | `run_active`, `follow_ups_waiting {count}`, `failed {message}` |
 | `session.list` | none | Promise | `root`, `sessions` | `failed {message}` |
 | `session.resume` | `sessionId`, `discard` | Promise | nothing | `run_active`, `follow_ups_waiting {count}`, `current`, `held {pid, hostname?}`, `damaged`, `newer`, `not_found`, `failed {message}` |
-| `run.cancel` | `runId` | Promise | nothing | `settled` |
+| `run.cancel` | `runId` | Promise | nothing | `settled`, `failed {message}` |
 | `run.resolveApproval` | `runId`, `approvalId`, `decision`, `reason?` | Promise | nothing | `settled`, `failed {message}` |
 | `queue.sendNow` | `itemId` | sync | nothing | `already_taken`, `already_started`, `not_queued`, `not_follow_up`, `editing` |
 | `queue.edit` | `itemId` | sync | nothing | `already_taken`, `already_started`, `not_queued`, `editing` |
@@ -767,8 +767,10 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 - `session.submit`'s `kind`, `"steer"` or `"followUp"`, says what the text becomes during a run.
   With no run active, either kind opens a run at once (§3.8). A failed open is refused with `failed`
   and adds no Session notice.
-- `run.cancel` names its Agent Run (§3.9). `run.resolveApproval` mirrors ADR 0002's
-  `resolve_approval`.
+- `run.cancel` names its Agent Run (§3.9). It is refused with `failed` only when the cancel cannot
+  be dispatched or the Agent Run refuses it for a reason other than having settled. The reply is
+  the only report, and no Session notice repeats it (CDA-184). `run.resolveApproval` mirrors ADR
+  0002's `resolve_approval`.
 
 #### 7.4 Discarding waiting Follow-ups
 

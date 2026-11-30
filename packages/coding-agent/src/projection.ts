@@ -6,12 +6,13 @@ import type {
 } from "@coding-agent/agent-core";
 import type { AssistantMessage, UserMessage } from "@coding-agent/ai";
 import type { TuiModel } from "@coding-agent/tui";
+import type { SessionLogEntry, SessionNotice } from "./session-log.ts";
 
-// The projection of a Run Event onto TuiModel's Session view (ADR 0004 §6 and §10). It is
-// pure: it performs no I/O, never mutates prev, and returns prev itself when an event changes
+// The projection of a Session log entry onto TuiModel's Session view (ADR 0004 §6 and §10). It is
+// pure: it performs no I/O, never mutates prev, and returns prev itself when an entry changes
 // nothing the TUI shows. Only the entry an event changes is replaced, so the TUI keeps the layout
-// of every other entry. It still takes one Run Event: the Session Controller (CDA-184) widens it
-// to a SessionLogEntry.
+// of every other entry. It draws only the Session view and the pending Approval: the TUI adapter
+// maps the Session Controller's state onto `session` and `run`.
 
 type SessionViewEntry = TuiModel["sessionView"][number];
 type EntryKind = SessionViewEntry["kind"];
@@ -28,7 +29,17 @@ const SUMMARY_ARGUMENT: Readonly<Record<string, string>> = {
   bash: "command",
 };
 
-export function projectSessionLogEntry(event: RunEvent, prev: TuiModel): TuiModel {
+export function projectSessionLogEntry(entry: SessionLogEntry, prev: TuiModel): TuiModel {
+  return entry.type === "session_notice"
+    ? projectNotice(entry, prev)
+    : projectRunEvent(entry, prev);
+}
+
+function projectNotice(notice: SessionNotice, prev: TuiModel): TuiModel {
+  return append(prev, { kind: "notice", id: notice.id, text: notice.text });
+}
+
+function projectRunEvent(event: RunEvent, prev: TuiModel): TuiModel {
   switch (event.type) {
     case "run_started":
       // A TUI runs one Agent Run after another, so the Session view keeps earlier Agent Runs.
@@ -113,7 +124,7 @@ export function projectSessionLogEntry(event: RunEvent, prev: TuiModel): TuiMode
       );
       return {
         ...next,
-        // approvalId stays the Agent Run's own, because the overlay hands it back to onApproval.
+        // approvalId stays the Agent Run's own, because the TUI sends it back in run.resolveApproval.
         pendingApproval: {
           approvalId: event.data.approvalId,
           toolName: call?.toolName ?? "tool",
