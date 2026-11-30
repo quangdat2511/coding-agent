@@ -35,7 +35,8 @@ const MAX_ROW_BYTES = 4096;
 // A shorter text fits a row even if every unit of it is escaped to six bytes.
 const ALWAYS_FITS_LENGTH = 600;
 const TRUNCATED: EditDiffRow = { kind: "truncated" };
-const ENDING_LABELS: Record<string, string> = {
+type LineEnding = "\n" | "\r\n" | "\r" | "";
+const ENDING_LABELS: Record<LineEnding, string> = {
   "\n": "[LF]",
   "\r\n": "[CRLF]",
   "\r": "[CR]",
@@ -231,8 +232,13 @@ function endingOnlyChanges(
 }
 
 function namingEnding(line: string): string {
-  const body = bodyOf(line);
-  return `${body} ${ENDING_LABELS[line.slice(body.length)]}`;
+  return `${bodyOf(line)} ${ENDING_LABELS[endingOf(line)]}`;
+}
+
+function endingOf(line: string): LineEnding {
+  if (line.endsWith("\r\n")) return "\r\n";
+  if (line.endsWith("\n")) return "\n";
+  return line.endsWith("\r") ? "\r" : "";
 }
 
 // Looks at the last character only: bodyOf's pattern is for one line and is slow on a whole file.
