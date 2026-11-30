@@ -631,6 +631,16 @@ On 2026-11-28, [CDA-182](https://datn-fit-hcmus.atlassian.net/browse/CDA-182) am
   answer. This narrows "every settlement without success" in the 2026-11-26 amendment to runs that
   started.
 
+On 2026-11-29, [CDA-205](https://datn-fit-hcmus.atlassian.net/browse/CDA-205) amended this record:
+
+- **Usage Totals** (§1): `UsageTotals` gains `cacheWriteTokens?` and `cost?: UsageCost`, reusing
+  AI's Usage Cost. One shape serves the Turn Usage on `model_turn_completed` and the Usage Totals on
+  Agent State, the Agent Result and `run_settled`, so the event envelope is unchanged. Counts are
+  summed; an optional count or `cost` is absent only when no Model Turn reported it.
+- **Failed and cancelled turns** (§3): a Model Turn that fails before its stream opens reports no
+  usage. Usage a stream reported before it failed or was cancelled stays in that turn's Turn Usage,
+  so spend already incurred is counted.
+
 ## Consequences
 
 - TUI, headless evaluation, and tests consume the same ordered protocol without knowing provider

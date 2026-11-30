@@ -25,8 +25,8 @@ by that response.
 _Avoid_: Message, prompt, loop iteration
 
 **Turn Usage**:
-The tokens and cost incurred by exactly one Model Turn, reported on its completion event.
-_Avoid_: Turn tokens, step usage
+The tokens and cost of exactly one Model Turn.
+_Avoid_: Turn tokens, message usage, Usage Totals (all of an Agent Run's)
 
 **Steer**:
 A message the person sends to the running Coding Task. The Agent Run takes it just before a Model
@@ -54,7 +54,7 @@ _Avoid_: Exit code, final message, summary
 
 **Usage Totals**:
 The cumulative tokens and cost incurred across all Model Turns of an Agent Run, carried on Agent State and the Agent Result.
-_Avoid_: Session usage, run usage, total tokens
+_Avoid_: Run usage, total tokens, Session Usage (a Session's, across its Agent Runs)
 
 **Outcome Note**:
 The message Agent Core appends to the Transcript when an Agent Run settles without success, telling
