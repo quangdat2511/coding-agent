@@ -21,6 +21,13 @@ const RELAY_WORKFLOW = "discord-pr-review-relay.yml";
 // The small early margin only covers clock differences between the two timestamps.
 const RELAY_EARLY_MS = 5 * 1000;
 const RELAY_LATE_MS = 10 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+// CONTRIBUTING.md asks for a review within 24 hours of the request. A reviewer who has not
+// reviewed by then gets a reminder, and another one every 24 hours after it.
+const LATE_REVIEW_MS = DAY_MS;
+// The minute of each hour at which the hourly run starts, as in the cron of discord-pr-post.yml.
+export const SCHEDULE_MINUTE = 17;
 const REVIEW_VERDICTS: Record<string, string> = {
   APPROVED: "đã approve",
   CHANGES_REQUESTED: "yêu cầu sửa",
@@ -474,6 +481,82 @@ export function planMainPush(
   return { kind: "note", message: message(lines.join("\n"), [author], config) };
 }
 
+// One event of a pull request timeline. `reviewer` is set on a review_requested event for a user.
+export type TimelineEvent = { event: string; createdAt: string; reviewer?: string };
+
+// A pending reviewer and the time their wait started.
+export type Waiting = { login: string; since: string };
+
+// When the wait of each pending reviewer started: the latest request for them, or the latest ready
+// for review or reopen when that came later, because a draft or a closed pull request is not
+// waiting for anyone. A pending reviewer without a request event in the timeline is left out.
+export function waitingSince(pending: string[], timeline: TimelineEvent[]): Waiting[] {
+  let reviewable = Number.NEGATIVE_INFINITY;
+  const requested = new Map<string, number>();
+  for (const item of timeline) {
+    const at = Date.parse(item.createdAt);
+    if (Number.isNaN(at)) continue;
+    if (item.event === "ready_for_review" || item.event === "reopened") {
+      reviewable = Math.max(reviewable, at);
+    }
+    if (item.event === "review_requested" && item.reviewer) {
+      const login = item.reviewer.toLowerCase();
+      requested.set(login, Math.max(requested.get(login) ?? at, at));
+    }
+  }
+  const waiting: Waiting[] = [];
+  for (const login of pending) {
+    const at = requested.get(login.toLowerCase());
+    if (at === undefined) continue;
+    waiting.push({ login, since: new Date(Math.max(at, reviewable)).toISOString() });
+  }
+  return waiting;
+}
+
+// Whether the hourly run reminds a reviewer who has waited `wait` milliseconds, counted up to the
+// start of the hour of the run (scheduledHour). Exactly one hourly slot in each day of waiting
+// matches: the first hour after 24 hours, after 48 hours, and so on. A reviewer is reminded once a day without any record of earlier reminders.
+export function dueThisHour(wait: number): boolean {
+  return wait >= LATE_REVIEW_MS && (wait - LATE_REVIEW_MS) % DAY_MS < HOUR_MS;
+}
+
+// The start of the hour that the hourly run at `now` belongs to. GitHub can start a scheduled run
+// late, so the hour counts from SCHEDULE_MINUTE: a run up to 59 minutes late keeps its own hour.
+export function scheduledHour(now: number): number {
+  return Math.floor((now - SCHEDULE_MINUTE * 60 * 1000) / HOUR_MS) * HOUR_MS;
+}
+
+// One reminder for the late reviewers of the pull request. `waiting` holds only the reviewers who
+// owe a review, without the author or bots. With "due", as in the hourly run, only the reviewers
+// whose daily reminder falls in the hour of the run count. With "all", as in a run by hand, every
+// reviewer who waited longer than LATE_REVIEW_MS counts.
+export function planReminder(
+  waiting: Waiting[],
+  config: Config,
+  now: number,
+  mode: "due" | "all",
+): Plan {
+  const slot = mode === "due" ? scheduledHour(now) : now;
+  const late = waiting.filter((item) => {
+    const wait = slot - Date.parse(item.since);
+    return mode === "due" ? dueThisHour(wait) : wait >= LATE_REVIEW_MS;
+  });
+  if (late.length === 0) return { kind: "skip", reason: "No reviewer is due a reminder." };
+  const parts = late.map((item) => {
+    const days = Math.floor((slot - Date.parse(item.since)) / DAY_MS);
+    return `${mention(item.login, config.userIds)} chưa review sau ${days} ngày`;
+  });
+  const content = `Nhắc review: ${parts.join(", ")}.`;
+  return {
+    kind: "note",
+    message: message(
+      content,
+      late.map((item) => item.login),
+      config,
+    ),
+  };
+}
+
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 export type Dependencies = {
@@ -815,6 +898,50 @@ async function mergedPull(context: GitHubContext, sha: string): Promise<MergedPu
   }
 }
 
+type OpenPull = { number: number; draft: boolean; user: User; requested_reviewers?: User[] };
+
+// One log line for each open pull request into main. `check` handles each ready one and returns
+// its line. A pull request that cannot be checked gets a warning line, so that it does not hide
+// the notes of the others.
+async function checkReadyPulls(
+  repository: GitHubContext,
+  check: (pull: OpenPull, context: GitHubContext) => Promise<string>,
+): Promise<string> {
+  const pulls = await listPages(
+    repository,
+    "/pulls?state=open&base=main",
+    (answer) => answer as OpenPull[],
+  );
+  const lines: string[] = [];
+  for (const pull of pulls) {
+    const label = `PR #${pull.number}:`;
+    if (pull.draft) {
+      lines.push(`${label} Draft pull request.`);
+      continue;
+    }
+    try {
+      lines.push(`${label} ${await check(pull, { ...repository, number: pull.number })}`);
+    } catch (error) {
+      const reason = error instanceof Error ? oneLine(error.message) : "?";
+      lines.push(`::warning::${label} ${reason}`);
+    }
+  }
+  return lines.length > 0 ? lines.join("\n") : "No open pull request into main.";
+}
+
+// Posts the note of `plan` to the post, and returns the log line.
+async function postNote(
+  dependencies: Dependencies,
+  webhook: string,
+  record: ThreadRecord,
+  plan: Plan,
+): Promise<string> {
+  if (plan.kind === "skip") return plan.reason;
+  if (plan.kind !== "note") throw new Error(`A ${plan.kind} plan has no note to post.`);
+  await postToDiscord(dependencies.fetch, webhook, { thread_id: record.id }, plan.message);
+  return `Posted to thread ${record.id}.`;
+}
+
 // A push to main: each open, ready pull request with a post gets a note when the push made it
 // conflict or fall behind. The workflow runs from main, so it also runs while a branch conflicts.
 async function postMainPush(
@@ -827,50 +954,71 @@ async function postMainPush(
   const { before, after } = event;
   if (!before || /^0+$/.test(before)) return "The push has no earlier main to compare with.";
   const repository: GitHubContext = { env, fetch: dependencies.fetch, number: 0 };
-  const pulls = await listPages(
-    repository,
-    "/pulls?state=open&base=main",
-    (answer) => answer as Array<{ number: number; draft: boolean; user: User }>,
-  );
   const merged = await mergedPull(repository, after);
-  const lines: string[] = [];
-  for (const pull of pulls) {
-    const label = `PR #${pull.number}:`;
-    if (pull.draft) {
-      lines.push(`${label} Draft pull request.`);
-      continue;
+  return checkReadyPulls(repository, async (pull, context) => {
+    const record = await findRecord(context);
+    if (!record) return "No post for this pull request.";
+    const head = `refs/discord/pr-${pull.number}`;
+    const fetched = await dependencies.git(
+      ["fetch", "--no-tags", "--quiet", "origin", `+refs/pull/${pull.number}/head:${head}`],
+      gitAuth(env),
+    );
+    if (fetched.exitCode !== 0) {
+      throw new Error(`git fetch failed with ${fetched.exitCode}: ${oneLine(fetched.stderr)}`);
     }
-    try {
-      const context: GitHubContext = { ...repository, number: pull.number };
-      const record = await findRecord(context);
-      if (!record) {
-        lines.push(`${label} No post for this pull request.`);
-        continue;
-      }
-      const head = `refs/discord/pr-${pull.number}`;
-      const fetched = await dependencies.git(
-        ["fetch", "--no-tags", "--quiet", "origin", `+refs/pull/${pull.number}/head:${head}`],
-        gitAuth(env),
-      );
-      if (fetched.exitCode !== 0) {
-        throw new Error(`git fetch failed with ${fetched.exitCode}: ${oneLine(fetched.stderr)}`);
-      }
-      const change = await branchChange(dependencies.git, before, after, head);
-      const plan = planMainPush(pull.user.login, change, merged, after, config);
-      if (plan.kind === "skip") {
-        lines.push(`${label} ${plan.reason}`);
-        continue;
-      }
-      if (plan.kind !== "note") continue;
-      await postToDiscord(dependencies.fetch, webhook, { thread_id: record.id }, plan.message);
-      lines.push(`${label} Posted to thread ${record.id}.`);
-    } catch (error) {
-      // One pull request that cannot be checked must not hide the notes of the others.
-      const reason = error instanceof Error ? oneLine(error.message) : "?";
-      lines.push(`::warning::${label} ${reason}`);
-    }
+    const change = await branchChange(dependencies.git, before, after, head);
+    const plan = planMainPush(pull.user.login, change, merged, after, config);
+    return postNote(dependencies, webhook, record, plan);
+  });
+}
+
+type TimelineItem = {
+  event?: unknown;
+  created_at?: unknown;
+  requested_reviewer?: User | null;
+};
+
+async function listTimeline(context: GitHubContext): Promise<TimelineEvent[]> {
+  const items = await listPages(
+    context,
+    `/issues/${context.number}/timeline`,
+    (answer) => answer as TimelineItem[],
+  );
+  const events: TimelineEvent[] = [];
+  for (const item of items) {
+    if (typeof item.event !== "string" || typeof item.created_at !== "string") continue;
+    const event: TimelineEvent = { event: item.event, createdAt: item.created_at };
+    if (item.requested_reviewer?.login) event.reviewer = item.requested_reviewer.login;
+    events.push(event);
   }
-  return lines.length > 0 ? lines.join("\n") : "No open pull request into main.";
+  return events;
+}
+
+// The hourly run, or a run by hand: each open, ready pull request with a post gets one note that
+// mentions the requested reviewers who are late, as `mode` selects them. GitHub drops a reviewer
+// from requested_reviewers when they review and adds them again on a new request, so the list
+// holds only the reviews still owed. Team requests are in requested_teams and are not read. The
+// post is looked up only when a reminder is due, because most hourly runs have nothing to send.
+async function postReminders(
+  env: Record<string, string | undefined>,
+  dependencies: Dependencies,
+  webhook: string,
+  config: Config,
+  mode: "due" | "all",
+): Promise<string> {
+  const repository: GitHubContext = { env, fetch: dependencies.fetch, number: 0 };
+  return checkReadyPulls(repository, async (pull, context) => {
+    const pending = (pull.requested_reviewers ?? [])
+      .map((reviewer) => reviewer.login)
+      .filter((login) => isReviewer(login, pull.user.login));
+    if (pending.length === 0) return "No pending reviewer.";
+    const waiting = waitingSince(pending, await listTimeline(context));
+    const plan = planReminder(waiting, config, dependencies.now(), mode);
+    if (plan.kind === "skip") return plan.reason;
+    const record = await findRecord(context);
+    if (!record) return "No post for this pull request.";
+    return postNote(dependencies, webhook, record, plan);
+  });
 }
 
 type WorkflowRunEvent = { workflow_run: { id: number } };
@@ -1104,6 +1252,10 @@ export async function run(
   }
   if (env.GITHUB_EVENT_NAME === "push") {
     return postMainPush(env, dependencies, webhook, config, payload as PushEvent);
+  }
+  if (env.GITHUB_EVENT_NAME === "schedule" || env.GITHUB_EVENT_NAME === "workflow_dispatch") {
+    const mode = env.GITHUB_EVENT_NAME === "schedule" ? "due" : "all";
+    return postReminders(env, dependencies, webhook, config, mode);
   }
 
   const event = payload as PullRequestEvent;

@@ -226,7 +226,7 @@ Trong lúc chưa tự review xong, để PR ở trạng thái **Draft** để tr
 
 **Chỉ chủ PR** mới được chuyển qua lại giữa **Draft** và **Ready for review**. Người khác (kể cả reviewer) không tự ý chuyển trạng thái PR của người khác theo cả hai chiều, vì chỉ chủ PR mới biết PR đã thực sự sẵn sàng hay chưa.
 
-Khi PR được mở ở trạng thái **Ready for review**, hoặc chuyển từ **Draft** sang **Ready for review**, GitHub Actions tự tạo một post trong kênh `#ticket-forum` trên Discord, tag chủ PR và các reviewer đã được request. Reviewer được request sau, review mới (tag chủ PR; comment liên tiếp của cùng một reviewer được gộp thành một tin, gửi sau khi reviewer ngừng comment 2 phút), commit mới khi PR đang Ready (tag reviewer), PR chuyển về Draft, mở lại, merge hoặc đóng đều được báo vào cùng post đó. Khi PR được merge hoặc đóng, post tự được đóng (archive) sau tin báo. Nếu PR mở lại thì post cũng tự mở lại. Mỗi lần `main` có commit mới, bot gộp thử từng PR đang Ready với `main`: nếu PR vừa bị conflict thì bot tag chủ PR, nếu PR chỉ vừa bị cũ so với `main` thì bot nhắc rebase mà không tag ai. Khi PR còn conflict, GitHub không chạy CI và không báo review vào Discord. Review trong lúc đó được bot báo bù ở lần push kế tiếp của chủ PR. **Không tạo post cho PR bằng tay**, để tránh mỗi PR có hai post. Cấu hình xem [scripts/README.md](scripts/README.md#discord-pr-posts).
+Khi PR được mở ở trạng thái **Ready for review**, hoặc chuyển từ **Draft** sang **Ready for review**, GitHub Actions tự tạo một post trong kênh `#ticket-forum` trên Discord, tag chủ PR và các reviewer đã được request. Reviewer được request sau, review mới (tag chủ PR; comment liên tiếp của cùng một reviewer được gộp thành một tin, gửi sau khi reviewer ngừng comment 2 phút), commit mới khi PR đang Ready (tag reviewer), PR chuyển về Draft, mở lại, merge hoặc đóng đều được báo vào cùng post đó. Khi PR được merge hoặc đóng, post tự được đóng (archive) sau tin báo. Nếu PR mở lại thì post cũng tự mở lại. Mỗi lần `main` có commit mới, bot gộp thử từng PR đang Ready với `main`: nếu PR vừa bị conflict thì bot tag chủ PR, nếu PR chỉ vừa bị cũ so với `main` thì bot nhắc rebase mà không tag ai. Khi PR còn conflict, GitHub không chạy CI và không báo review vào Discord. Review trong lúc đó được bot báo bù ở lần push kế tiếp của chủ PR. Reviewer nào quá 24 giờ kể từ khi được request mà chưa review thì bot tag người đó trong giờ đầu tiên sau mốc 24 giờ, rồi cứ mỗi 24 giờ nhắc lại cho tới khi họ review. **Không tạo post cho PR bằng tay**, để tránh mỗi PR có hai post. Cấu hình xem [scripts/README.md](scripts/README.md#discord-pr-posts).
 
 Ngay khi PR được mở (kể cả Draft), ticket tự chuyển sang `In Review` ([Bước 1](#bước-1-nhận-ticket-trên-jira)).
 
@@ -249,12 +249,12 @@ Nếu trong lúc chờ review mà `main` đã tiến lên hoặc CI chuyển san
 - **Chọn reviewer hợp lý**. Lưu ý mọi reviewer đều phải approve thì PR mới được merge ([Bước 8](#bước-8-merge)).
 - Chủ động **request reviewer** ngay khi PR chuyển sang **Ready for review**, không chờ người khác tự vào xem.
 - Sửa theo góp ý thì push commit mới lên cùng branch (không cần tạo PR mới).
-- Nếu đã quá thời hạn review khuyến nghị (2 ngày) mà chưa nhận được phản hồi, chủ động **nhắc lại reviewer** để tránh PR bị treo quá lâu.
+- Nếu đã quá thời hạn review (24 giờ) mà chưa nhận được phản hồi, bot tự tag reviewer trong post Discord của PR. Chủ PR vẫn nên chủ động **nhắc lại reviewer** để tránh PR bị treo quá lâu.
 
 ### Với reviewer
 
 - **Bắt buộc review** PR khi được request. Nếu thấy việc mình được request review là không hợp lý, **nêu ý kiến** với chủ PR, không im lặng và bỏ qua không review.
-- Chủ động **sắp xếp thời gian review sớm nhất có thể** ngay khi được request, để branch không bị giữ lâu, đúng tinh thần short-lived branch và giúp PR được merge sớm. Nên review xong **trong vòng 2 ngày** kể từ khi được request.
+- Chủ động **sắp xếp thời gian review sớm nhất có thể** ngay khi được request, để branch không bị giữ lâu, đúng tinh thần short-lived branch và giúp PR được merge sớm. Phải review xong **trong vòng 24 giờ** kể từ khi được request (hoặc từ khi PR chuyển sang **Ready for review** hay được mở lại, nếu việc đó xảy ra sau).
 - Đọc **Tóm tắt** và **Ví dụ** trong mô tả PR trước. Nếu chỉ đọc hai mục này mà chưa trả lời được PR thay đổi hành vi gì, vì sao, và chưa làm gì, comment chỉ ra phần còn thiếu hoặc chưa rõ (Trước, Sau, Vì sao, Chưa làm hoặc Ví dụ), kèm câu hỏi cụ thể mà mình chưa trả lời được, để chủ PR sửa mô tả trước, chưa review code. Chủ PR trả lời bằng cách sửa mô tả, không chỉ trả lời trong comment.
 - Để lại comment cụ thể, gắn với dòng code cần góp ý.
 - Chỉ approve khi đã hiểu rõ chủ PR đang làm gì và đồng ý với thay đổi cũng như hướng triển khai đó.

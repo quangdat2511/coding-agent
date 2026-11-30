@@ -8,6 +8,7 @@ import {
   branchChange,
   type Config,
   type Dependencies,
+  dueThisHour,
   type Git,
   type GitResult,
   missedReviews,
@@ -18,13 +19,18 @@ import {
   planLateReviews,
   planMainPush,
   planPush,
+  planReminder,
   planReview,
   type Replies,
   type Review,
   readZipEntry,
   reviewBurst,
   run,
+  SCHEDULE_MINUTE,
+  scheduledHour,
   type ThreadRecord,
+  type TimelineEvent,
+  waitingSince,
 } from "../notify-discord.ts";
 
 const NOW = Date.parse("2026-11-02T10:00:00Z");
@@ -581,6 +587,106 @@ describe("branchChange", () => {
     await expect(branchChange(failing, "a", "b", "c")).rejects.toThrow(
       "git merge-tree failed with 128: fatal: bad object",
     );
+  });
+});
+
+const HOUR = 60 * 60 * 1000;
+
+// An ISO time `hours` before NOW.
+function hoursAgo(hours: number): string {
+  return new Date(NOW - hours * HOUR).toISOString();
+}
+
+describe("waitingSince", () => {
+  it("counts from the latest request, or from a later ready for review", () => {
+    const timeline: TimelineEvent[] = [
+      { event: "review_requested", createdAt: hoursAgo(80), reviewer: "Bob" },
+      { event: "review_requested", createdAt: hoursAgo(50), reviewer: "bob" },
+      { event: "review_requested", createdAt: hoursAgo(70), reviewer: "carol" },
+      { event: "ready_for_review", createdAt: hoursAgo(60) },
+      { event: "commented", createdAt: hoursAgo(10) },
+    ];
+    expect(waitingSince(["bob", "carol", "dave"], timeline)).toEqual([
+      { login: "bob", since: hoursAgo(50) },
+      { login: "carol", since: hoursAgo(60) },
+    ]);
+  });
+
+  it("counts from a later reopen, because a closed pull request waits for no one", () => {
+    const timeline: TimelineEvent[] = [
+      { event: "review_requested", createdAt: hoursAgo(130), reviewer: "bob" },
+      { event: "closed", createdAt: hoursAgo(128) },
+      { event: "reopened", createdAt: hoursAgo(5) },
+    ];
+    expect(waitingSince(["bob"], timeline)).toEqual([{ login: "bob", since: hoursAgo(5) }]);
+  });
+});
+
+describe("planReminder", () => {
+  it("mentions every reviewer who waited more than a day, with the days", () => {
+    const waiting = [
+      { login: "bob", since: hoursAgo(49) },
+      { login: "carol", since: hoursAgo(24) },
+      { login: "dave", since: hoursAgo(23) },
+    ];
+    const plan = planReminder(waiting, config, NOW, "all");
+    if (plan.kind !== "note") throw new Error(`expected note, got ${plan.kind}`);
+    expect(plan.message.content).toBe(
+      "Nhắc review: <@222> chưa review sau 2 ngày, @carol chưa review sau 1 ngày.",
+    );
+    expect(plan.message.allowed_mentions.users).toEqual(["222"]);
+  });
+
+  it("skips a pull request whose reviewers are all within a day", () => {
+    expect(planReminder([{ login: "bob", since: hoursAgo(5) }], config, NOW, "all")).toEqual({
+      kind: "skip",
+      reason: "No reviewer is due a reminder.",
+    });
+  });
+
+  it("reminds in the hourly run only in the first hour of each day of waiting", () => {
+    const waiting = [
+      { login: "bob", since: hoursAgo(24.5) },
+      { login: "carol", since: hoursAgo(30) },
+      { login: "dave", since: hoursAgo(48.2) },
+    ];
+    // The run starts 17 minutes into the hour and counts up to the start of the hour. A run that
+    // GitHub starts 50 minutes late still belongs to the same hour.
+    for (const late of [0, 50]) {
+      const plan = planReminder(waiting, config, NOW + (17 + late) * 60 * 1000, "due");
+      if (plan.kind !== "note") throw new Error(`expected note, got ${plan.kind}`);
+      expect(plan.message.content).toBe(
+        "Nhắc review: <@222> chưa review sau 1 ngày, @dave chưa review sau 2 ngày.",
+      );
+    }
+  });
+});
+
+describe("scheduledHour", () => {
+  it("gives the hour in which the run was due, for a run up to 59 minutes late", () => {
+    const minute = 60 * 1000;
+    expect(scheduledHour(NOW + SCHEDULE_MINUTE * minute)).toBe(NOW);
+    expect(scheduledHour(NOW + (SCHEDULE_MINUTE + 59) * minute)).toBe(NOW);
+    expect(scheduledHour(NOW + (SCHEDULE_MINUTE + 60) * minute)).toBe(NOW + HOUR);
+  });
+
+  it("uses the minute of the workflow cron", async () => {
+    const workflow = await readFile(
+      join(import.meta.dir, "../../.github/workflows/discord-pr-post.yml"),
+      "utf8",
+    );
+    expect(workflow).toContain(`- cron: "${SCHEDULE_MINUTE} * * * *"`);
+  });
+});
+
+describe("dueThisHour", () => {
+  it("matches one hourly slot in each day of waiting after the first 24 hours", () => {
+    const due = Array.from({ length: 72 }, (_, hour) => hour).filter((hour) =>
+      dueThisHour(hour * HOUR + 30 * 60 * 1000),
+    );
+    expect(due).toEqual([24, 48]);
+    expect(dueThisHour(24 * HOUR)).toBe(true);
+    expect(dueThisHour(24 * HOUR - 1)).toBe(false);
   });
 });
 
@@ -1247,5 +1353,126 @@ describe("run", () => {
 
     expect(await run(env, dependencies)).toBe("Posted to thread 999.");
     expect(calls.some((call) => call.url.includes("/actions/workflows/"))).toBe(false);
+  });
+
+  it("reminds in the hourly run the reviewers whose 24 hours just ended", async () => {
+    const { calls, dependencies, env } = await setup(
+      { schedule: "17 * * * *" },
+      {
+        eventName: "schedule",
+        artifacts: [[artifact(7, "2026-11-02T00:00:00Z")]],
+        blobs: { 7: zip(JSON.stringify(record()), 0) },
+        responses: {
+          [`${API}/pulls?state=open&base=main&per_page=100&page=1`]: [
+            {
+              number: 7,
+              draft: false,
+              user: { login: "Alice" },
+              requested_reviewers: [{ login: "bob" }, { login: "carol" }],
+            },
+            { number: 8, draft: true, user: { login: "bob" }, requested_reviewers: [] },
+            {
+              number: 9,
+              draft: false,
+              user: { login: "bob" },
+              requested_reviewers: [{ login: "Bob" }, { login: "copilot[bot]" }],
+            },
+            {
+              number: 10,
+              draft: false,
+              user: { login: "bob" },
+              requested_reviewers: [{ login: "carol" }],
+            },
+          ],
+          [`${API}/issues/10/timeline?per_page=100&page=1`]: [
+            {
+              event: "review_requested",
+              created_at: hoursAgo(30),
+              requested_reviewer: { login: "carol" },
+            },
+          ],
+          [`${API}/issues/7/timeline?per_page=100&page=1`]: [
+            {
+              event: "review_requested",
+              created_at: hoursAgo(24.5),
+              requested_reviewer: { login: "bob" },
+            },
+            {
+              event: "review_requested",
+              created_at: hoursAgo(3),
+              requested_reviewer: { login: "carol" },
+            },
+          ],
+        },
+      },
+    );
+
+    // The hourly run starts at minute 17 of the hour of NOW.
+    const scheduled = { ...dependencies, now: () => NOW + SCHEDULE_MINUTE * 60 * 1000 };
+    expect(await run(env, scheduled)).toBe(
+      [
+        "PR #7: Posted to thread 999.",
+        "PR #8: Draft pull request.",
+        "PR #9: No pending reviewer.",
+        "PR #10: No reviewer is due a reminder.",
+      ].join("\n"),
+    );
+    const posts = calls.filter((call) => call.url.startsWith("https://discord.test/"));
+    expect(posts.map((call) => call.url)).toEqual([`${WEBHOOK}?thread_id=999`]);
+    expect(posts[0]?.body).toMatchObject({
+      content: "Nhắc review: <@222> chưa review sau 1 ngày.",
+      allowed_mentions: { parse: [], users: ["222"] },
+    });
+    // The author and bots owe no review, so PR #9 costs no timeline read. PR #10 has nothing due
+    // in this hour, so its post is not looked up.
+    expect(calls.some((call) => call.url.includes("/issues/9/"))).toBe(false);
+    expect(calls.some((call) => call.url.includes("discord-thread-pr-10"))).toBe(false);
+  });
+
+  it("reminds every late reviewer when the workflow is run by hand", async () => {
+    const { calls, dependencies, env } = await setup(
+      {},
+      {
+        eventName: "workflow_dispatch",
+        artifacts: [[artifact(7, "2026-11-02T00:00:00Z")]],
+        blobs: { 7: zip(JSON.stringify(record()), 0) },
+        responses: {
+          [`${API}/pulls?state=open&base=main&per_page=100&page=1`]: [
+            {
+              number: 10,
+              draft: false,
+              user: { login: "Alice" },
+              requested_reviewers: [{ login: "carol" }],
+            },
+            {
+              number: 7,
+              draft: false,
+              user: { login: "Alice" },
+              requested_reviewers: [{ login: "bob" }],
+            },
+          ],
+          // Outside its hourly slot, which a run by hand does not wait for.
+          [`${API}/issues/7/timeline?per_page=100&page=1`]: [
+            {
+              event: "review_requested",
+              created_at: hoursAgo(30),
+              requested_reviewer: { login: "bob" },
+            },
+          ],
+        },
+      },
+    );
+
+    // The timeline of PR #10 cannot be read, which must not stop the reminder of PR #7.
+    expect(await run(env, dependencies)).toBe(
+      [
+        "::warning::PR #10: GitHub /issues/10/timeline?per_page=100&page=1 failed with 500.",
+        "PR #7: Posted to thread 999.",
+      ].join("\n"),
+    );
+    const posts = calls.filter((call) => call.url.startsWith("https://discord.test/"));
+    expect(posts[0]?.body).toMatchObject({
+      content: "Nhắc review: <@222> chưa review sau 1 ngày.",
+    });
   });
 });

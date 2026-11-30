@@ -289,6 +289,28 @@ when someone other than the author reviewed the previous head. It adds one note 
 such as `yêu cầu sửa (báo trễ vì lúc đó PR đang conflict với main)`. A review made on an older
 commit than the head at that time is not found.
 
+CONTRIBUTING.md asks a reviewer to review within 24 hours of the request. The workflow also runs
+every hour, at 17 minutes past the hour. For each open, ready pull request with a post, the script
+reads the pending reviewers from `requested_reviewers`. GitHub removes a reviewer from this list
+when they submit a review, and adds them again on a new request. The wait of a reviewer starts at
+the latest `review_requested` event for them in the pull request timeline. If the pull request
+became ready for review or was reopened later, the wait starts then.
+
+The hourly run counts up to the start of its hour. It reminds a reviewer in the first hour after
+the wait reaches 24 hours, then in the first hour after 48 hours, and so on. So each late reviewer
+gets one reminder a day, and the script keeps no record of earlier reminders. One note mentions all
+reviewers of the pull request that are due, such as `Nhắc review: <@222> chưa review sau 1 ngày.`
+Team requests, bots, drafts, and pull requests without a post get no reminder.
+
+A reminder comes at most about 1 hour and 17 minutes after the 24 hours end. GitHub runs a
+schedule from the default branch only, and can start it late. A run belongs to the hour in which
+it was due to start at minute 17, so a run that starts up to 59 minutes late still sends the
+reminders of its hour. If a run starts an hour late or more, or GitHub drops it, one reminder can
+come twice or not at all. The `SCHEDULE_MINUTE` constant in the script must match the minute of
+the cron. GitHub also turns off the schedule of a public repository after 60 days without
+activity. To remind every late reviewer at once, run the `Discord PR Post` workflow by hand from
+the Actions page, on the `main` branch.
+
 After the note for a merge or a close, the script closes the post. Discord calls this "archive":
 the post leaves the list of open posts in the forum. A webhook cannot archive a thread, so this
 step uses a Discord bot through `DISCORD_BOT_TOKEN`. The post is not locked. If a note comes later,
