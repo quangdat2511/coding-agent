@@ -1,14 +1,37 @@
 // Public types of the Full-screen TUI (ADR 0004 §5). This file imports nothing, so no public type
 // can name an Ink or React type.
 
-// tui owns TuiModel. Coding Agent's projection (CDA-82) builds it from Run Events. Later
-// tickets only add to it: new optional fields or new union members.
+// tui owns TuiModel. Coding Agent's TUI adapter builds it: its projection draws the Session view
+// from the Session's log, and `session` and `run` mirror the Session Controller's state (ADR 0009
+// §8.1).
 export interface TuiModel {
   // Oldest first. Each id is unique across the Session view and stays the same across updates.
   readonly sessionView: readonly SessionViewEntry[];
   // The Approval awaiting a decision, from approval_requested. The overlay shows it until the
-  // person decides, and the decision goes to onApproval with this approvalId.
+  // person decides, and the decision goes to run.resolveApproval with this approvalId.
   readonly pendingApproval?: PendingApproval;
+  readonly session: TuiSession;
+  // The Agent Run shown, from its start until it settles. The cancel keys name it.
+  readonly run?: TuiRun;
+}
+
+// Not exported from index.ts. Consumers derive it with TuiModel["session"].
+export interface TuiSession {
+  readonly id: string;
+  // The Session name, empty until the first Coding Task.
+  readonly name: string;
+  // The absolute Repository Root.
+  readonly root: string;
+  // The model the next Agent Run uses.
+  readonly model: { readonly provider: string; readonly id: string };
+}
+
+// Not exported from index.ts. Consumers derive it with NonNullable<TuiModel["run"]>.
+export interface TuiRun {
+  readonly id: string;
+  // The Model Turn under way, counted from 1; 0 before the first one starts.
+  readonly modelTurn: number;
+  readonly maxModelTurns: number;
 }
 
 // Not exported from index.ts, like SessionViewEntry. Consumers derive this type with
@@ -20,7 +43,7 @@ export interface PendingApproval {
   readonly summary: string;
 }
 
-// Not exported from index.ts: the public surface is exactly the four names of ADR 0004 §5.
+// Not exported from index.ts: the public surface is exactly the five names of ADR 0004 §5 and §10.
 // Consumers derive this type with TuiModel["sessionView"][number].
 //
 // Statuses mirror ADR 0002 §6 but are declared here, because tui imports no sibling package.
@@ -98,15 +121,58 @@ export type SessionViewEntry =
       readonly partialChangesPossible: boolean;
     };
 
-// Decisions the person makes in the TUI. onApproval mirrors ADR 0002's resolve_approval command.
+// The answer to an Action: what it carries when it succeeds, or why it was refused. A reason is a
+// code, with data where needed, and the TUI words it.
+export type TuiReply<Ok extends object, Refusal extends { readonly code: string }> =
+  | ({ readonly ok: true } & Ok)
+  | { readonly ok: false; readonly reason: Refusal };
+
+// After app.quit or a signal, every Action is refused with it.
+type Stopping = { readonly code: "stopping" };
+type Failed = { readonly code: "failed"; readonly message: string };
+// The Agent Run an Action names has settled, or was never the one active.
+type Settled = { readonly code: "settled" };
+type RunActive = { readonly code: "run_active" };
+
+// tui's own mirror of the Session Controller's Actions (ADR 0009 §7.3 and §8.1): their ids, args and
+// replies. tui imports nothing, so a type-level test in coding-agent checks that the controller's
+// Actions are assignable to these. Later tickets add the Session and Prompt Queue Actions.
+export interface TuiActions {
+  // Runs the text as a Coding Task. `kind` says what it becomes while a run is active.
+  readonly "session.submit": {
+    readonly args: { readonly text: string; readonly kind: "steer" | "followUp" };
+    readonly reply: Promise<
+      TuiReply<
+        { readonly runId: string },
+        { readonly code: "empty_text" } | RunActive | Failed | Stopping
+      >
+    >;
+  };
+  readonly "run.cancel": {
+    readonly args: { readonly runId: string };
+    readonly reply: Promise<TuiReply<object, Settled | Failed | Stopping>>;
+  };
+  // Mirrors ADR 0002's resolve_approval command.
+  readonly "run.resolveApproval": {
+    readonly args: {
+      readonly runId: string;
+      readonly approvalId: string;
+      readonly decision: "allow" | "deny";
+      readonly reason?: string;
+    };
+    readonly reply: Promise<TuiReply<object, Settled | Failed | Stopping>>;
+  };
+  // `discard` is the number of waiting Follow-ups the person agreed to discard.
+  readonly "app.quit": {
+    readonly args: { readonly discard: number };
+    readonly reply: TuiReply<object, RunActive | Stopping>;
+  };
+}
+
+// The one way the TUI asks for anything. The overlay closes as soon as the person decides and never
+// opens again for that approvalId, so one Approval is never decided twice.
 export type TuiHandlers = {
-  // The Coding Task typed in the Prompt, which may hold line breaks.
-  onSubmit(text: string): void;
-  onCancel(): void;
-  // The overlay closes as soon as the person decides and never opens again for this approvalId,
-  // so one Approval is never decided twice. The host takes the Approval out of the model, or sends
-  // one with a new approvalId when it needs another decision, as when resolve_approval fails.
-  onApproval(approvalId: string, decision: "allow" | "deny", reason?: string): void;
+  onAction<K extends keyof TuiActions>(id: K, args: TuiActions[K]["args"]): TuiActions[K]["reply"];
 };
 
 export interface TuiHandle {

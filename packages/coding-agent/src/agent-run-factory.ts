@@ -3,7 +3,9 @@ import {
   type ApprovalPolicy,
   type OpenRunResult,
   openAgentRun,
+  type RunLimits,
 } from "@coding-agent/agent-core";
+import type { Message } from "@coding-agent/ai";
 import {
   type ChildProcessLauncher,
   createDefaultTools,
@@ -28,6 +30,33 @@ export type AgentRunConfig = Pick<
   | "verification"
 > & { readonly approvalPolicy: ApprovalPolicy };
 
+// What stays the same across the Agent Runs of one Session: everything but the Run Limits.
+export type AgentRunsConfig = Omit<AgentRunConfig, "limits">;
+
+// What changes from one Agent Run of a Session to the next.
+export interface AgentRunRequest {
+  // The system prompt the Session was created with, reused by every Agent Run (ADR 0003 §5).
+  readonly systemPrompt: string;
+  // The Session's Transcript, which the run starts from. Headless passes none (ADR 0004 §10).
+  readonly transcript?: readonly Message[];
+  readonly limits: RunLimits;
+}
+
+// Opens one Agent Run. It is synchronous: everything that reads files ran when the Session was
+// prepared, so an Agent Run is never left opening.
+export type OpenAgentRun = (request: AgentRunRequest) => OpenRunResult;
+
+export type PreparedAgentRuns =
+  | {
+      readonly ok: true;
+      // Built from the files as they are now, once for the Session.
+      readonly systemPrompt: string;
+      readonly toolNames: readonly string[];
+      readonly skippedInstructions: readonly SkippedProjectInstructions[];
+      readonly open: OpenAgentRun;
+    }
+  | Extract<OpenRunResult, { ok: false }>;
+
 export type AgentRunFactoryResult =
   | {
       readonly ok: true;
@@ -38,10 +67,13 @@ export type AgentRunFactoryResult =
     }
   | Extract<OpenRunResult, { ok: false }>;
 
-export async function openRun(
-  config: AgentRunConfig,
+// Resolves the Repository Root, registers the tools and builds the system prompt, then returns a
+// function that opens each Agent Run of the Session over the same tools, workspace, model and
+// Verification Policy.
+export async function prepareAgentRuns(
+  config: AgentRunsConfig,
   launcher: ChildProcessLauncher,
-): Promise<AgentRunFactoryResult> {
+): Promise<PreparedAgentRuns> {
   const workspace = await createWorkspaceResolver(config.givenRepoRoot);
   if (!workspace.ok) return workspace;
   const tools = createDefaultTools(launcher);
@@ -53,26 +85,42 @@ export async function openRun(
   if (!prompt.ok) return prompt;
   const runner = createVerificationRunner({ launcher, workspace: workspace.workspace });
   if (!runner.ok) throw new Error(runner.message);
-  const opened = openAgentRun({
-    model: createModelPort(config),
-    systemPrompt: prompt.systemPrompt,
-    tools,
-    workspace: workspace.workspace,
-    approvalPolicy: config.approvalPolicy,
-    verification: createVerificationPolicy({
-      command: config.verification.command,
-      runner: runner.runner,
-    }),
-    limits: config.limits,
-    clock: systemClock,
-    ids: randomIds,
-    wording: transcriptWording,
+  const model = createModelPort(config);
+  const verification = createVerificationPolicy({
+    command: config.verification.command,
+    runner: runner.runner,
   });
-  if (!opened.ok) return opened;
   return {
-    ...opened,
+    ok: true,
     systemPrompt: prompt.systemPrompt,
     toolNames: tools.list().map(({ name }) => name),
     skippedInstructions: prompt.skipped,
+    open: ({ systemPrompt, transcript, limits }) =>
+      openAgentRun({
+        model,
+        systemPrompt,
+        tools,
+        workspace: workspace.workspace,
+        approvalPolicy: config.approvalPolicy,
+        verification,
+        limits,
+        clock: systemClock,
+        ids: randomIds,
+        ...(transcript === undefined ? {} : { transcript }),
+        wording: transcriptWording,
+      }),
   };
+}
+
+// The headless path's one Agent Run, which starts from an empty Transcript.
+export async function openRun(
+  config: AgentRunConfig,
+  launcher: ChildProcessLauncher,
+): Promise<AgentRunFactoryResult> {
+  const prepared = await prepareAgentRuns(config, launcher);
+  if (!prepared.ok) return prepared;
+  const { systemPrompt, toolNames, skippedInstructions } = prepared;
+  const opened = prepared.open({ systemPrompt, limits: config.limits });
+  if (!opened.ok) return opened;
+  return { ...opened, systemPrompt, toolNames, skippedInstructions };
 }

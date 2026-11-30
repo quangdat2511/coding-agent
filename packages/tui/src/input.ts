@@ -13,12 +13,17 @@ export type InputMode = "prompt" | "approval" | "reason";
 // Everything the keys change apart from the scroll position.
 export interface InputState {
   readonly prompt: Editor;
-  // The Approval the person last decided. The overlay closes at once, before the host takes the
-  // Approval out of the model, so a second key press cannot decide it again.
+  // The Approval the person last decided. The overlay closes at once, before run.resolveApproval
+  // replies, and stays closed for this approvalId, so a second key press cannot decide it again.
   readonly decided?: string;
   // The reason being typed after n, with the Approval it denies. A new Approval has a new
   // identifier, so it opens with no reason and asks for allow or deny again.
   readonly reason?: { readonly approvalId: string; readonly editor: Editor };
+  // A refusal or a confirmation, shown in place of the key hint until the next key (ADR 0009 §8.6).
+  // The frame ticket moves it to the bottom border.
+  readonly notice?: string;
+  // Set by a cancel press while no run is shown: the next key, if it is a cancel key too, quits.
+  readonly quitPending?: boolean;
 }
 
 export function inputMode(state: InputState, approval: PendingApproval | undefined): InputMode {
@@ -109,8 +114,9 @@ const MODES: Record<InputMode, ModePolicy> = {
 // `input` and `key` are what Ink's useInput passes: the typed text, empty for a named key such as
 // an arrow, and the flags that name the key.
 export function routeKey(mode: InputMode, input: string, key: KeyPress): readonly KeyAction[] {
-  // The cancel keys work the same in every mode, because a task can be running in any of them.
-  // Ctrl+C reaches the policy because mountTui turns off Ink's exitOnCtrlC.
+  // The cancel keys work the same in every mode, because a task can be running in any of them:
+  // they cancel the run shown, or with none they are a Quit press. Ctrl+C reaches the policy
+  // because mountTui turns off Ink's exitOnCtrlC.
   if (key.escape || (key.ctrl && input === "c")) {
     return [{ kind: "cancel" }];
   }

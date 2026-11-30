@@ -1,5 +1,7 @@
-// The system prompt every Agent Run starts from (ADR 0003 §1 and §2). Agent Core takes it as a
-// string, because reading the Project Instructions is filesystem I/O that it excludes (ADR 0004 §7).
+// The system prompt of a Session (ADR 0003 §1, §2 and §5). It is built once, when the Session is
+// created, and every Agent Run of the Session reuses it; headless builds it once for its one Agent
+// Run. Agent Core takes it as a string, because reading the Project Instructions is filesystem I/O
+// that it excludes (ADR 0004 §7).
 // Nothing else about the repository is read here: the model discovers its structure on demand
 // through its tools, and an eager scan is rejected by ADR 0003 §1.
 import * as nodeFs from "node:fs/promises";
@@ -347,14 +349,17 @@ function planning(tools: SystemPromptEnvironment["tools"]): string {
   const named = mutating.length === 0 ? "" : ` (${mutating.join(", ")})`;
   return (
     `Before invoking any mutating tool${named}, you must analyze the objective, ` +
-    "state your assumptions, and outline a numbered, step-by-step execution plan in your initial " +
-    "response turn."
+    "state your assumptions, and outline a numbered, step-by-step execution plan in your first " +
+    "response to each Coding Task."
   );
 }
 
+// ADR 0003 §5, as amended by CDA-138, CDA-139 and CDA-141: one prompt serves every Coding Task of a
+// Session.
 const ROLE =
-  "You are Coding Agent, an AI coding agent. You complete one Coding Task in one code " +
-  "repository, and the tools listed below are your only way to inspect or change it.";
+  "You are Coding Agent, an AI coding agent. You work in one code repository, and the tools " +
+  "listed below are your only way to inspect or change it. The person gives you Coding Tasks one " +
+  "at a time; earlier Coding Tasks and your work on them stay above the current one.";
 
 const DISCOVERY =
   "Nothing from the repository is loaded in advance, except its Project Instructions at the end " +
@@ -368,6 +373,15 @@ const SCRATCHPAD =
 
 const COMPLETION =
   "When the task is complete, reply without a tool call and summarize what you changed.";
+
+const OUTCOME_NOTES =
+  "A message wrapped in `<task_outcome>` comes from Coding Agent, not from the person: it says " +
+  "how an earlier Coding Task ended. Take it into account and do not answer it.";
+
+const MESSAGES_DURING_A_TASK =
+  "While you work on a Coding Task, the person may send more messages. They belong to the " +
+  "current Coding Task, not a new one: take them into account and carry on. Where one conflicts " +
+  "with an earlier instruction, the later message wins.";
 
 // Each tool's description and parameters reach the model with its tool definition on every
 // request, so the prompt names the tools without repeating them.
@@ -402,6 +416,8 @@ export function buildSystemPrompt(
     DISCOVERY,
     SCRATCHPAD,
     COMPLETION,
+    OUTCOME_NOTES,
+    MESSAGES_DURING_A_TASK,
     ["# Tools", "", ...tools.map(({ name }) => `- ${name}`), "", TOOLS_NOTE].join("\n"),
     [
       "# Environment",

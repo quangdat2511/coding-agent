@@ -11,6 +11,13 @@ import {
   routePaste,
 } from "./input.ts";
 import { canAllow, overlayGeometry } from "./overlay.tsx";
+import {
+  describeApprovalRefusal,
+  describeCancelRefusal,
+  describeQuitRefusal,
+  describeSubmitRefusal,
+  QUIT_CONFIRMATION,
+} from "./replies.ts";
 import { sessionViewRows, TASK_MARKER } from "./rows.ts";
 import type { TuiHandle, TuiHandlers, TuiModel } from "./types.ts";
 import { FOLLOWING, pageRows, positionAt, type ScrollPosition, topRow } from "./viewport.ts";
@@ -132,6 +139,7 @@ export function mountTui(
         columns={columns}
         prompt={prompt}
         mode={mode}
+        notice={input.notice}
         overlay={overlayProps}
         cursor={cursor}
         interactive={interactive}
@@ -151,6 +159,9 @@ export function mountTui(
   function perform(actions: readonly KeyAction[]) {
     const quiet = now() - lastActivity >= QUIET_MS;
     lastActivity = now();
+    // A notice and a pending Quit last until the next key, which this is.
+    const quitPending = input.quitPending === true;
+    input = { ...input, notice: undefined, quitPending: undefined };
     let scroll = 0;
     for (const action of actions) {
       const { promptLayout, frame, overlay, reasonLayout } = measure();
@@ -178,15 +189,14 @@ export function mountTui(
         case "scroll":
           scroll += action.direction * pageRows(frame.sessionViewHeight);
           break;
-        // Whether a task is running is the host's to know: it ignores a cancel with none. The
-        // Prompt keeps its text, which may be the next task.
+        // The Prompt keeps its text, which may be the next task.
         case "cancel":
-          handlers.onCancel();
+          cancelOrQuit(quitPending);
           break;
         case "allow":
           if (mode === "approval" && approval !== undefined && quiet && canAllow(overlay)) {
             input = { ...input, decided: approval.approvalId };
-            handlers.onApproval(approval.approvalId, "allow");
+            decide(approval.approvalId, "allow");
           }
           break;
         case "deny":
@@ -207,13 +217,78 @@ export function mountTui(
   // are not part of it, and a Prompt of only spaces has no Coding Task to start; Enter clears the
   // Prompt either way. Input methods may send a letter composed or as a base and combining marks;
   // NFC sends the same text in one form. The state changes before the handler runs, so a host
-  // that updates the model from inside it draws the cleared Prompt.
+  // that updates the model from inside it draws the cleared Prompt. A refused submission puts the
+  // text back at the start of the Prompt, ahead of anything typed since (ADR 0009 §8.6).
+  // Enter sends a Steer during a run, so its kind is "steer"; with no run active either kind runs.
   function submitTask() {
     const task = input.prompt.text.trim();
     input = { ...input, prompt: EMPTY_EDITOR };
-    if (task !== "") {
-      handlers.onSubmit(task.normalize("NFC"));
+    if (task === "") {
+      return;
     }
+    const text = task.normalize("NFC");
+    settle(handlers.onAction("session.submit", { text, kind: "steer" }), (reason) => {
+      restorePrompt(text);
+      return describeSubmitRefusal(reason);
+    });
+  }
+
+  function restorePrompt(text: string) {
+    const typed = input.prompt;
+    const prefix = typed.text === "" ? text : `${text}\n`;
+    input = {
+      ...input,
+      prompt: { text: prefix + typed.text, cursor: prefix.length + typed.cursor, start: 0 },
+    };
+  }
+
+  // The cancel keys cancel the run shown. With none, the first press asks to press again and the
+  // second, if it is the very next key, quits (ADR 0009 §8.6).
+  function cancelOrQuit(quitPending: boolean) {
+    const run = model.run;
+    if (run !== undefined) {
+      settle(handlers.onAction("run.cancel", { runId: run.id }), describeCancelRefusal);
+      return;
+    }
+    if (!quitPending) {
+      input = { ...input, quitPending: true, notice: QUIT_CONFIRMATION };
+      return;
+    }
+    // No Prompt Queue yet, so no Follow-up waits to be discarded.
+    const reply = handlers.onAction("app.quit", { discard: 0 });
+    if (!reply.ok) {
+      input = { ...input, notice: describeQuitRefusal(reply.reason) };
+    }
+  }
+
+  // An Approval belongs to the run shown. With no run shown the controller refuses it as settled.
+  function decide(approvalId: string, decision: "allow" | "deny", reason?: string) {
+    const runId = model.run?.id ?? "";
+    const args =
+      reason === undefined
+        ? { runId, approvalId, decision }
+        : { runId, approvalId, decision, reason };
+    settle(handlers.onAction("run.resolveApproval", args), describeApprovalRefusal);
+  }
+
+  // Shows the words of a refusal once its reply arrives, in place of the key hint.
+  function settle<Reason>(
+    reply: Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: Reason }>,
+    describe: (reason: Reason) => string,
+  ) {
+    reply.then(
+      (answer) => {
+        if (!answer.ok) {
+          showNotice(describe(answer.reason));
+        }
+      },
+      (error: unknown) => showNotice(`The request failed: ${messageOf(error)}`),
+    );
+  }
+
+  function showNotice(text: string) {
+    input = { ...input, notice: text };
+    draw();
   }
 
   // A reason of only spaces is no reason, so the denial goes without one.
@@ -224,11 +299,7 @@ export function mountTui(
     const { approvalId, editor } = input.reason;
     const reason = editor.text.trim().normalize("NFC");
     input = { ...input, decided: approvalId, reason: undefined };
-    if (reason === "") {
-      handlers.onApproval(approvalId, "deny");
-    } else {
-      handlers.onApproval(approvalId, "deny", reason);
-    }
+    decide(approvalId, "deny", reason === "" ? undefined : reason);
   }
 
   // Added before render() so that it runs before Ink's own resize listener, which redraws the
@@ -298,4 +369,8 @@ export function mountTui(
     },
     flush: () => mounted.waitUntilRenderFlush(),
   };
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

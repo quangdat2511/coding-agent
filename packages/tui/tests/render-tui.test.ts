@@ -407,8 +407,8 @@ describe("renderTui", () => {
         return Reflect.apply(write, stdout, [chunk, ...options]);
       };
       const tui = mountTui({
-        model: { sessionView: [] },
-        handlers: { onSubmit() {}, onCancel() {}, onApproval() {} },
+        model: { sessionView: [], session: { id: "s", name: "", root: "/repo", model: { provider: "p", id: "m" } } },
+        handlers: { onAction: async () => ({ ok: true }) },
       }, terminal.streams);
       await tui.flush();
       if (${JSON.stringify(ending)} === "exit") process.exit(0);

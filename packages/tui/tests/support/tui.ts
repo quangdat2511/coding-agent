@@ -1,6 +1,6 @@
 import { FOOTER_HEIGHT } from "../../src/frame.tsx";
 import { type MountedTui, mountTui, type TuiOptions, type TuiStreams } from "../../src/render.tsx";
-import type { TuiHandlers, TuiModel } from "../../src/types.ts";
+import type { TuiActions, TuiHandlers, TuiModel } from "../../src/types.ts";
 import type { TestTerminal } from "./terminal.ts";
 
 // A handler that the keys a test presses never reach.
@@ -8,11 +8,52 @@ export function unexpectedHandlerCall(): never {
   throw new Error("The TUI called a handler this test does not expect");
 }
 
-const UNEXPECTED_HANDLERS: TuiHandlers = {
-  onSubmit: unexpectedHandlerCall,
-  onCancel: unexpectedHandlerCall,
-  onApproval: unexpectedHandlerCall,
+const UNEXPECTED_HANDLERS: TuiHandlers = { onAction: unexpectedHandlerCall };
+
+// The Session every test model belongs to.
+export const SESSION: TuiModel["session"] = {
+  id: "session-1",
+  name: "",
+  root: "/repo",
+  model: { provider: "google", id: "gemini-test" },
 };
+
+// A model as a test writes it: the Session is SESSION unless the test gives one.
+export type TestModel = Omit<TuiModel, "session"> & Partial<Pick<TuiModel, "session">>;
+
+export function modelOf(fields: TestModel): TuiModel {
+  return { session: SESSION, ...fields };
+}
+
+// The mounted TUI, whose update takes a model as a test writes it.
+export type TestTui = Omit<MountedTui, "update"> & { update(model: TestModel): void };
+
+export type ActionCall = {
+  [K in keyof TuiActions]: { readonly id: K; readonly args: TuiActions[K]["args"] };
+}[keyof TuiActions];
+
+// Records every Action the TUI asks for, in order, and answers each with what `replies` gives for
+// its id, or with ok when it gives nothing. A test refuses an Action by giving its reply.
+export function recordingHandlers(
+  replies: {
+    [K in keyof TuiActions]?: (args: TuiActions[K]["args"]) => TuiActions[K]["reply"];
+  } = {},
+): { handlers: TuiHandlers; calls: ActionCall[] } {
+  const calls: ActionCall[] = [];
+  const onAction = <K extends keyof TuiActions>(
+    id: K,
+    args: TuiActions[K]["args"],
+  ): TuiActions[K]["reply"] => {
+    calls.push({ id, args } as ActionCall);
+    const reply = replies[id] as
+      | ((args: TuiActions[K]["args"]) => TuiActions[K]["reply"])
+      | undefined;
+    if (reply !== undefined) return reply(args);
+    const ok = { ok: true, runId: "run-1" } as const;
+    return (id === "app.quit" ? ok : Promise.resolve(ok)) as TuiActions[K]["reply"];
+  };
+  return { handlers: { onAction }, calls };
+}
 
 const mounted: { tui: MountedTui; terminal: TestTerminal }[] = [];
 
@@ -22,17 +63,21 @@ const mounted: { tui: MountedTui; terminal: TestTerminal }[] = [];
 // console is left without its methods after both unmount, which breaks the test files after it.
 export function mountOn(
   terminal: TestTerminal,
-  model: TuiModel,
+  model: TestModel,
   handlers: TuiHandlers = UNEXPECTED_HANDLERS,
   streams: Partial<TuiStreams> = {},
   options: TuiOptions = {},
-): MountedTui {
+): TestTui {
   if (mounted.length > 0) {
     throw new Error("A TUI is already mounted in this test");
   }
-  const tui = mountTui({ model, handlers }, { ...terminal.streams, ...streams }, options);
+  const tui = mountTui(
+    { model: modelOf(model), handlers },
+    { ...terminal.streams, ...streams },
+    options,
+  );
   mounted.push({ tui, terminal });
-  return tui;
+  return { ...tui, update: (next) => tui.update(modelOf(next)) };
 }
 
 // Unmounts the TUI a test mounted and disposes of its terminal. Each test file runs it after each

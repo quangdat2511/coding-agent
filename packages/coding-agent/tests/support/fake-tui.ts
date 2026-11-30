@@ -1,11 +1,16 @@
 // A stand-in for the Full-screen TUI: it records every model it is given and hands the test the
-// handlers the host registered, so a test presses keys by calling them.
-import type { TuiHandle, TuiHandlers, TuiModel } from "@coding-agent/tui";
+// handlers the host registered, so a test asks for Actions by calling them.
+import type { TuiActions, TuiHandle, TuiHandlers, TuiModel } from "@coding-agent/tui";
 
 export interface FakeTui {
   readonly render: (props: { model: TuiModel; handlers: TuiHandlers }) => TuiHandle;
   readonly mounted: () => boolean;
   readonly handlers: () => TuiHandlers;
+  // Asks for an Action, as a key would.
+  readonly act: <K extends keyof TuiActions>(
+    id: K,
+    args: TuiActions[K]["args"],
+  ) => TuiActions[K]["reply"];
   readonly latest: () => TuiModel;
   // The model at the moment of unmount, undefined while the TUI is up.
   readonly unmountedWith: () => TuiModel | undefined;
@@ -16,9 +21,13 @@ export interface FakeTui {
 export function fakeTui(onUpdate?: (model: TuiModel, count: number) => void): FakeTui {
   let registered: TuiHandlers | undefined;
   let mounted = false;
-  let latest: TuiModel = { sessionView: [] };
+  let latest: TuiModel | undefined;
   let atUnmount: TuiModel | undefined;
   let count = 0;
+  const handlers = () => {
+    if (registered === undefined) throw new Error("the TUI was never mounted");
+    return registered;
+  };
   return {
     render({ model, handlers }) {
       registered = handlers;
@@ -35,11 +44,12 @@ export function fakeTui(onUpdate?: (model: TuiModel, count: number) => void): Fa
       };
     },
     mounted: () => mounted,
-    handlers() {
-      if (registered === undefined) throw new Error("the TUI was never mounted");
-      return registered;
+    handlers,
+    act: (id, args) => handlers().onAction(id, args),
+    latest() {
+      if (latest === undefined) throw new Error("the TUI was never mounted");
+      return latest;
     },
-    latest: () => latest,
     unmountedWith: () => atUnmount,
     updates: () => count,
   };
