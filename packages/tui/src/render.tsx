@@ -1,7 +1,21 @@
+import { homedir } from "node:os";
 import { render } from "ink";
 import { type EditorLayout, EMPTY_EDITOR, edit, editorView } from "./editor.ts";
-import { Frame, frameLayout, maxPromptRows, type OverlayProps } from "./frame.tsx";
 import {
+  Frame,
+  frameLayout,
+  innerColumns,
+  maxPromptRows,
+  type OverlayProps,
+  promptCell,
+  runState,
+  SPINNER_MS,
+  sessionTitle,
+  sessionViewCell,
+} from "./frame.tsx";
+import { type HintMode, keyHints } from "./hints.ts";
+import {
+  type InputMode,
   type InputState,
   inputMode,
   type KeyAction,
@@ -10,6 +24,7 @@ import {
   routeKey,
   routePaste,
 } from "./input.ts";
+import { detectHintStyle, detectKeySet, type HintStyle, type KeySet, keyBindings } from "./keys.ts";
 import { canAllow, overlayGeometry } from "./overlay.tsx";
 import {
   describeApprovalRefusal,
@@ -37,6 +52,17 @@ export interface TuiOptions {
   // from Enter. Ink asks only a terminal on both streams, waits up to 200 ms for its answer, and
   // turns the protocol off again on unmount.
   readonly kittyKeyboard?: boolean;
+  // The home directory, from which the top border shows the Repository Root as "~/shop".
+  readonly home?: string;
+}
+
+// What the TUI shows and how it reads keys. renderTui fills in keySet and hints from the platform;
+// tests pass them.
+export interface TuiProps {
+  readonly model: TuiModel;
+  readonly handlers: TuiHandlers;
+  readonly keySet: KeySet;
+  readonly hints: HintStyle;
 }
 
 export interface MountedTui extends TuiHandle {
@@ -54,19 +80,39 @@ export interface MountedTui extends TuiHandle {
 const CURSOR_HOME = "\u001b[H";
 const WHEEL_ROWS = 3;
 
-export function renderTui(props: { model: TuiModel; handlers: TuiHandlers }): TuiHandle {
+// `keySet` defaults to the Windows set on Windows and under WSL, and `hints` to symbols on macOS and
+// words elsewhere (ADR 0009 §8.1).
+export function renderTui(props: {
+  model: TuiModel;
+  handlers: TuiHandlers;
+  keySet?: KeySet;
+  hints?: HintStyle;
+}): TuiHandle {
   const streams = { stdout: process.stdout, stdin: process.stdin };
-  const { update, unmount } = mountTui(props, streams, { kittyKeyboard: true });
+  const { update, unmount } = mountTui(
+    {
+      model: props.model,
+      handlers: props.handlers,
+      keySet: props.keySet ?? detectKeySet(process.platform, process.env),
+      hints: props.hints ?? detectHintStyle(process.platform),
+    },
+    streams,
+    { kittyKeyboard: true },
+  );
   return { update, unmount };
 }
 
 export function mountTui(
-  props: { model: TuiModel; handlers: TuiHandlers },
+  props: TuiProps,
   streams: TuiStreams,
   options: TuiOptions = {},
 ): MountedTui {
-  const { handlers } = props;
+  const { handlers, hints } = props;
+  const bindings = keyBindings(props.keySet);
   const now = options.now ?? Date.now;
+  const home = options.home ?? homedir();
+  // Turns the spinner of the top border while a run is shown.
+  let spinner: ReturnType<typeof setInterval> | undefined;
   let model = props.model;
   let position: ScrollPosition = FOLLOWING;
   // The text typed, kept here rather than in a component because the rows the Prompt takes decide
@@ -84,16 +130,48 @@ export function mountTui(
     // Ink also assumes 80x24 when the stream reports no size.
     const columns = streams.stdout.columns || 80;
     const screenRows = streams.stdout.rows || 24;
+    const inner = innerColumns(columns);
     const promptLayout: EditorLayout = {
       kind: "wrapped",
-      columns: Math.max(1, columns - TASK_MARKER.length),
+      columns: Math.max(1, inner - TASK_MARKER.length),
       rows: maxPromptRows(screenRows),
     };
     const prompt = editorView(input.prompt, promptLayout);
     const frame = frameLayout(screenRows, prompt.rows.length);
-    const overlay = overlayGeometry(columns, frame.sessionViewHeight);
+    const overlay = overlayGeometry(inner, frame.sessionViewHeight);
     const reasonLayout: EditorLayout = { kind: "row", columns: overlay.reasonColumns };
-    return { columns, promptLayout, prompt, frame, overlay, reasonLayout };
+    return { columns, inner, promptLayout, prompt, frame, overlay, reasonLayout };
+  }
+
+  // The spinner turns only while a run is shown. unmount stops it, and draw never starts it again.
+  function turnSpinner() {
+    if (model.run !== undefined) {
+      if (spinner === undefined) {
+        spinner = setInterval(() => draw(), SPINNER_MS);
+        spinner.unref?.();
+      }
+      return;
+    }
+    if (spinner !== undefined) {
+      clearInterval(spinner);
+      spinner = undefined;
+    }
+  }
+
+  // The hints of the mode that has the keys.
+  function hintMode(mode: InputMode, summaryRows: number): HintMode {
+    switch (mode) {
+      case "prompt":
+        return model.run === undefined ? "idle" : "prompt";
+      case "approval":
+        return summaryRows === 0 ? "denyOnly" : "approval";
+      case "reason":
+        return "reason";
+      default: {
+        const unhandled: never = mode;
+        throw new Error(`Unhandled input mode: ${JSON.stringify(unhandled)}`);
+      }
+    }
   }
 
   // Lays the Session view out for the current terminal size, moves the viewport by `scroll` rows
@@ -104,9 +182,10 @@ export function mountTui(
     if (unmounted !== undefined || instance === undefined) {
       return;
     }
-    const { columns, prompt, frame, overlay, reasonLayout } = measure();
+    turnSpinner();
+    const { columns, inner, prompt, frame, overlay, reasonLayout } = measure();
     const viewportHeight = frame.sessionViewHeight;
-    const rows = sessionViewRows(model.sessionView, columns);
+    const rows = sessionViewRows(model.sessionView, inner);
     // With no Session view row in view there is nothing to scroll. Moving would anchor the viewport
     // out of sight, and once the terminal grew it would not follow new rows.
     if (viewportHeight > 0) {
@@ -125,25 +204,30 @@ export function mountTui(
         : { approval, geometry: overlay, reason };
     let cursor: { x: number; y: number } | undefined;
     if (mode === "prompt") {
-      cursor = {
-        x: TASK_MARKER.length + prompt.cursor.column,
-        y: frame.sessionViewHeight + prompt.cursor.row,
-      };
+      cursor = promptCell(frame, prompt.cursor.row, prompt.cursor.column);
     } else if (reason !== undefined && overlay.height > 0) {
-      cursor = { x: overlay.reasonOrigin.x + reason.cursor.column, y: overlay.reasonOrigin.y };
+      cursor = sessionViewCell(
+        frame,
+        overlay.reasonOrigin.x + reason.cursor.column,
+        overlay.reasonOrigin.y,
+      );
     }
     instance.rerender(
       <Frame
         rows={rows.slice(top, top + viewportHeight)}
         layout={frame}
         columns={columns}
+        title={sessionTitle(model.session, home)}
+        state={runState(model.run, now())}
         prompt={prompt}
-        mode={mode}
+        hints={keyHints(hintMode(mode, overlay.summaryRows), bindings, hints)}
         notice={input.notice}
         overlay={overlayProps}
         cursor={cursor}
         interactive={interactive}
-        onKey={(text: string, key: KeyPress) => perform(routeKey(currentMode(), text, key))}
+        onKey={(text: string, key: KeyPress) =>
+          perform(routeKey(currentMode(), text, key, bindings))
+        }
         onPaste={(text: string) => perform(routePaste(currentMode(), text))}
         onWheel={(direction) => draw(direction * WHEEL_ROWS)}
       />,
@@ -334,6 +418,10 @@ export function mountTui(
     draw();
   } catch (error) {
     stdout.off("resize", redraw);
+    // The first frame can start the spinner before it throws. Marking the TUI unmounted stops any
+    // tick already queued from drawing on the instance unmounted below.
+    clearInterval(spinner);
+    unmounted = Promise.resolve();
     try {
       instance?.unmount();
     } finally {
@@ -360,6 +448,7 @@ export function mountTui(
     unmount() {
       unmounted ??= (async () => {
         streams.stdout.off("resize", redraw);
+        clearInterval(spinner);
         // waitUntilExit() adds a beforeExit listener that only unmount() removes, so it goes first.
         const exited = mounted.waitUntilExit();
         mounted.unmount();

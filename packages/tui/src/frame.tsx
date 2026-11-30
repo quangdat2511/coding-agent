@@ -1,27 +1,42 @@
 import { Box, Text, useCursor } from "ink";
+import type { ReactNode } from "react";
+import stringWidth from "string-width";
+import { AMBER, BLUE, GREEN } from "./colors.ts";
 import type { EditorView } from "./editor.ts";
-import { ALLOW_KEY, DENY_KEY, type InputMode, type KeyPress } from "./input.ts";
+import type { KeyPress } from "./input.ts";
 import { ApprovalOverlay, type OverlayGeometry } from "./overlay.tsx";
 import { type SessionViewRow, TASK_CONTINUATION, TASK_MARKER } from "./rows.ts";
 import { SessionView } from "./session-view.tsx";
 import { useTerminalInput, type WheelDirection } from "./terminal-input.ts";
-import type { PendingApproval } from "./types.ts";
+import type { PendingApproval, TuiRun, TuiSession } from "./types.ts";
 
-const HINT_HEIGHT = 1;
-// The rows under the Session view while the Prompt has one row: the Prompt, then the key hint.
-export const FOOTER_HEIGHT = 1 + HINT_HEIGHT;
+// The stage 1 frame (ADR 0009 §8.2): a border around the whole screen. The top border names the
+// Session, its Repository Root and its model, with the run state on the right. Inside, top to
+// bottom: the Session view, a separator and the Prompt. The bottom border holds the key hints of
+// the current mode, or a notice in their place.
+
+// The columns each side border takes with the space inside it: "│ " and " │".
+const SIDE = 2;
 // The share of the terminal's rows the Prompt grows to before it scrolls.
 const PROMPT_SHARE = 0.3;
+// The spinner of the running run state, one frame every SPINNER_MS.
+const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+export const SPINNER_MS = 80;
 
 // How the frame shares out the rows of the terminal.
 export interface FrameLayout {
+  // Whether each border and the separator show.
+  readonly top: boolean;
+  readonly separator: boolean;
+  readonly bottom: boolean;
   // The rows the Session view gets.
   readonly sessionViewHeight: number;
   // The rows the Prompt shows.
   readonly prompt: number;
-  // Whether the key hint fits under the Prompt.
-  readonly showHint: boolean;
-  // The rows of the whole frame: the Session view, the Prompt and, when it shows, the key hint.
+  // The frame row of the Session view's first row, and of the Prompt's.
+  readonly sessionViewTop: number;
+  readonly promptTop: number;
+  // The rows of the whole frame, always the terminal's rows.
   readonly height: number;
 }
 
@@ -30,26 +45,77 @@ export function maxPromptRows(screenRows: number): number {
   return Math.max(1, Math.floor(screenRows * PROMPT_SHARE));
 }
 
-// How a terminal `screenRows` tall is shared out when the Prompt shows `promptRows` rows. The
-// Prompt always shows; the key hint needs a row after it and the Session view one more, so a
-// shorter terminal drops the hint, then the Session view, and the frame is never taller than the
-// screen.
-export function frameLayout(screenRows: number, promptRows = 1): FrameLayout {
-  const prompt = Math.max(1, Math.min(promptRows, screenRows));
-  const showHint = screenRows > prompt + HINT_HEIGHT;
-  const footer = prompt + (showHint ? HINT_HEIGHT : 0);
-  const sessionViewHeight = Math.max(0, screenRows - footer);
-  return { sessionViewHeight, prompt, showHint, height: sessionViewHeight + footer };
+// The columns inside the side borders on a terminal `columns` wide, one at least.
+export function innerColumns(columns: number): number {
+  return Math.max(1, columns - 2 * SIDE);
 }
 
-// What each step's keys do, cancel keys first, so a narrow terminal cuts the hint after them.
-export const KEY_HINTS = {
-  prompt: "Esc/Ctrl+C cancel · Enter submit · Ctrl+J new line · PgUp/PgDn scroll",
-  approval: `Esc/Ctrl+C cancel · ${ALLOW_KEY} allow · ${DENY_KEY} deny · PgUp/PgDn scroll`,
-  // The overlay has no room to show what would be allowed.
-  denyOnly: `Esc/Ctrl+C cancel · ${DENY_KEY} deny · PgUp/PgDn scroll`,
-  reason: "Esc/Ctrl+C cancel · Enter deny · PgUp/PgDn scroll",
-} as const;
+// How a terminal `screenRows` tall is shared out when the Prompt shows `promptRows` rows. The
+// Prompt always shows. A shorter terminal drops the separator first, then the Session view, the top
+// border and the bottom border, so the frame always fills the screen and is never taller.
+export function frameLayout(screenRows: number, promptRows = 1): FrameLayout {
+  const prompt = Math.max(1, Math.min(promptRows, screenRows));
+  const spare = Math.max(0, screenRows - prompt);
+  const bottom = spare >= 1;
+  const top = spare >= 2;
+  const separator = spare >= 4;
+  const sessionViewHeight = Math.max(0, spare - 2 - (separator ? 1 : 0));
+  const sessionViewTop = top ? 1 : 0;
+  const promptTop = sessionViewTop + sessionViewHeight + (separator ? 1 : 0);
+  return {
+    top,
+    separator,
+    bottom,
+    sessionViewHeight,
+    prompt,
+    sessionViewTop,
+    promptTop,
+    height: promptTop + prompt + (bottom ? 1 : 0),
+  };
+}
+
+// The Repository Root as the top border shows it: under the home directory, from "~". A Windows
+// home, which starts with a drive letter, is matched without regard to case, as Windows matches
+// paths.
+export function formatRoot(root: string, home: string): string {
+  const windows = /^[A-Za-z]:[\\/]/.test(home);
+  const prefix = root.slice(0, home.length);
+  const under = windows ? prefix.toLowerCase() === home.toLowerCase() : prefix === home;
+  if (home === "" || !under) {
+    return root;
+  }
+  const rest = root.slice(home.length);
+  if (rest === "") {
+    return "~";
+  }
+  return rest.startsWith("/") || rest.startsWith("\\") ? `~${rest}` : root;
+}
+
+// The left of the top border: the Session name, empty until the first Coding Task, the Repository
+// Root and the Session's model.
+export function sessionTitle(session: TuiSession, home: string): string {
+  return [
+    session.name,
+    formatRoot(session.root, home),
+    `${session.model.provider}/${session.model.id}`,
+  ]
+    .filter((part) => part !== "")
+    .join(" · ");
+}
+
+// The right of the top border. During a run, a spinner with the Model Turn under way, which is 0
+// until the first one starts; otherwise idle. `now` turns the spinner.
+export function runState(
+  run: TuiRun | undefined,
+  now: number,
+): { readonly text: string; readonly color: string } {
+  if (run === undefined) {
+    return { text: "● idle", color: GREEN };
+  }
+  const spinner = SPINNER[Math.floor(now / SPINNER_MS) % SPINNER.length] ?? SPINNER[0];
+  const turn = run.modelTurn > 0 ? ` · turn ${run.modelTurn}/${run.maxModelTurns}` : "";
+  return { text: `${spinner} running${turn}`, color: BLUE };
+}
 
 // The overlay as it is drawn: the Approval, where its parts go, and the reason once one is typed.
 export interface OverlayProps {
@@ -58,15 +124,17 @@ export interface OverlayProps {
   readonly reason: EditorView | undefined;
 }
 
-// The whole frame: the Session view rows in view with the Approval overlay over them, the Prompt
-// and the key hint. mountTui decides everything on it and renders it again for each frame; this
+// The whole frame: the borders, the Session view rows in view with the Approval overlay over them,
+// and the Prompt. mountTui decides everything on it and renders it again for each frame; this
 // component draws it, places the terminal's cursor and hands keys, paste and wheel steps to mountTui.
 export function Frame({
   rows,
   layout,
   columns,
+  title,
+  state,
   prompt,
-  mode,
+  hints,
   notice,
   overlay,
   cursor,
@@ -79,15 +147,20 @@ export function Frame({
   layout: FrameLayout;
   // The width of the terminal.
   columns: number;
+  // The left and the right of the top border.
+  title: string;
+  state: { readonly text: string; readonly color: string };
   // The rows of the Prompt in view.
   prompt: EditorView;
-  mode: InputMode;
-  // A refusal or a confirmation, shown in place of the key hint.
+  // The key hints of the current mode.
+  hints: string;
+  // A refusal, a confirmation or the request to press again for Quit, shown in amber in place of
+  // the key hints.
   notice: string | undefined;
   // Undefined while the Prompt has the keys.
   overlay: OverlayProps | undefined;
-  // The cell, counted from the top of the frame, of the text that has the keys, where the next
-  // character goes. Undefined while allow or deny is chosen, when no text has the keys.
+  // The cell, counted from the top-left corner of the screen, of the text that has the keys, where
+  // the next character goes. Undefined while allow or deny is chosen, when no text has the keys.
   cursor: { readonly x: number; readonly y: number } | undefined;
   // Whether mountTui draws on a terminal.
   interactive: boolean;
@@ -102,33 +175,132 @@ export function Frame({
   const { setCursorPosition } = useCursor();
   setCursorPosition(cursor === undefined ? undefined : inkCursorPosition(cursor));
 
-  const keyHint =
-    mode === "approval" && overlay !== undefined && overlay.geometry.summaryRows === 0
-      ? KEY_HINTS.denyOnly
-      : KEY_HINTS[mode];
-  const hint = notice ?? keyHint;
+  const inner = innerColumns(columns);
   return (
-    <Box flexDirection="column" height={layout.height}>
-      <Box height={layout.sessionViewHeight}>
-        <SessionView rows={rows} height={layout.sessionViewHeight} />
-        {overlay === undefined ? null : (
-          <ApprovalOverlay
-            approval={overlay.approval}
-            geometry={overlay.geometry}
-            columns={columns}
-            reason={overlay.reason}
-          />
-        )}
-      </Box>
-      {prompt.rows.map((text, index) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: the rows are laid out again each frame
-        <Text key={index} wrap="truncate-end">
-          {(prompt.firstRow + index === 0 ? TASK_MARKER : TASK_CONTINUATION) + text}
+    <Box flexDirection="column" height={layout.height} width={columns}>
+      {layout.top ? (
+        <BorderRow
+          corners={["╭", "╮"]}
+          left={{ text: title }}
+          right={{ text: state.text, color: state.color }}
+          columns={columns}
+        />
+      ) : null}
+      {layout.sessionViewHeight > 0 ? (
+        <Sides height={layout.sessionViewHeight} inner={inner}>
+          <SessionView rows={rows} height={layout.sessionViewHeight} />
+          {overlay === undefined ? null : (
+            <ApprovalOverlay
+              approval={overlay.approval}
+              geometry={overlay.geometry}
+              columns={inner}
+              reason={overlay.reason}
+            />
+          )}
+        </Sides>
+      ) : null}
+      {layout.separator ? (
+        <Text dimColor wrap="truncate-end">
+          {`├${"─".repeat(Math.max(0, columns - 2))}┤`}
         </Text>
-      ))}
-      {layout.showHint ? <Text wrap="truncate-end">{hint}</Text> : null}
+      ) : null}
+      <Sides height={layout.prompt} inner={inner}>
+        {prompt.rows.map((text, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: the rows are laid out again each frame
+          <Text key={index} wrap="truncate-end">
+            {(prompt.firstRow + index === 0 ? TASK_MARKER : TASK_CONTINUATION) + text}
+          </Text>
+        ))}
+      </Sides>
+      {layout.bottom ? (
+        <BorderRow
+          corners={["╰", "╯"]}
+          left={notice === undefined ? { text: hints } : { text: notice, color: AMBER }}
+          columns={columns}
+        />
+      ) : null}
     </Box>
   );
+}
+
+// Rows `height` tall between the side borders, with a space inside each, so the content has
+// `inner` columns. A child placed absolutely, as the Approval overlay is, is placed within them.
+function Sides({
+  height,
+  inner,
+  children,
+}: {
+  height: number;
+  inner: number;
+  children: ReactNode;
+}) {
+  return (
+    <Box height={height} borderStyle="round" borderTop={false} borderBottom={false} borderDimColor>
+      <Box flexDirection="column" marginX={1} width={inner} height={height}>
+        {children}
+      </Box>
+    </Box>
+  );
+}
+
+interface Segment {
+  readonly text: string;
+  readonly color?: string;
+}
+
+// A border row: a corner and a dash, the left text, dashes to the right text, then a dash and the
+// other corner. The left text is cut to make room for the right one, and the right one is dropped
+// when nothing else fits.
+function BorderRow({
+  corners,
+  left,
+  right,
+  columns,
+}: {
+  corners: readonly [string, string];
+  left: Segment;
+  right?: Segment;
+  columns: number;
+}) {
+  const start = `${corners[0]}─`;
+  const end = `─${corners[1]}`;
+  // The space around each text.
+  const room = columns - start.length - end.length;
+  const rightText = right === undefined || right.text === "" ? "" : ` ${right.text} `;
+  const keepRight = rightText !== "" && stringWidth(rightText) + 1 <= room;
+  const rightWidth = keepRight ? stringWidth(rightText) : 0;
+  // The left text with a space each side, and at least one dash after it.
+  const leftRoom = room - rightWidth - 1 - 2;
+  const leftText =
+    left.text === "" || leftRoom < 1 ? "" : ` ${truncate(left.text, leftRoom).trimEnd()} `;
+  const dashes = Math.max(0, room - stringWidth(leftText) - rightWidth);
+  return (
+    <Text wrap="truncate-end">
+      <Text dimColor>{start}</Text>
+      {leftText === "" ? null : <Text color={left.color}>{leftText}</Text>}
+      <Text dimColor>{"─".repeat(dashes)}</Text>
+      {keepRight && right !== undefined ? <Text color={right.color}>{rightText}</Text> : null}
+      <Text dimColor>{end}</Text>
+    </Text>
+  );
+}
+
+// Text cut to `columns` columns, with an ellipsis in place of what is cut.
+function truncate(text: string, columns: number): string {
+  if (stringWidth(text) <= columns) {
+    return text;
+  }
+  let kept = "";
+  let width = 0;
+  for (const { segment } of new Intl.Segmenter().segment(text)) {
+    const next = stringWidth(segment);
+    if (width + next > columns - 1) {
+      break;
+    }
+    kept += segment;
+    width += next;
+  }
+  return `${kept}…`;
 }
 
 // The position to give Ink for the cell at column `x` of frame row `y`. Ink moves the cursor up
@@ -140,4 +312,23 @@ function inkCursorPosition(cell: { readonly x: number; readonly y: number }): {
   y: number;
 } {
   return { x: cell.x, y: cell.y + 1 };
+}
+
+// The cell of the Prompt's column `column` on its row `row`, counted from the top-left corner of
+// the screen.
+export function promptCell(
+  layout: FrameLayout,
+  row: number,
+  column: number,
+): { x: number; y: number } {
+  return { x: SIDE + TASK_MARKER.length + column, y: layout.promptTop + row };
+}
+
+// The cell of the Session view's column `x` on its row `y`.
+export function sessionViewCell(
+  layout: FrameLayout,
+  x: number,
+  y: number,
+): { x: number; y: number } {
+  return { x: SIDE + x, y: layout.sessionViewTop + y };
 }

@@ -85,10 +85,19 @@ a notice such as "Another Coding Agent is running in ~/shop (PID 4242)." When th
 written, for example in a read-only home folder, the Session opens with the notice "Sessions are
 not saved: <error>" and goes on in memory.
 
+A frame surrounds the Full-screen TUI. Its top border shows the Session name, the Repository Root
+(from `~` under your home directory) and the Session's model, with the run state on the right: a
+spinner with `running · turn 2/4` during an Agent Run, and `● idle` otherwise. Inside the frame,
+the Session view is above a separator and the Prompt, marked `›`. The bottom border shows the key
+hints of the current mode. On macOS the hints use key symbols (`⏎`, `⇧`, `⌃`). Elsewhere they use
+words. The TUI reads the Windows key set on Windows and under WSL, and the standard set elsewhere
+([ADR 0009](../../docs/adr/0009-multi-prompt-sessions-and-session-resume.md) §8.7).
+
 The Session Controller carries out what the Full-screen TUI asks for and refuses what it cannot do.
-The TUI shows each refusal in place of the key hint until the next key. A submission while an
-Agent Run is active is refused until the Prompt Queue exists. A Coding Task whose Agent Run cannot
-open is refused with the reason, and its text goes back to the start of the Prompt.
+The TUI shows each refusal in amber in the bottom border, in place of the key hints, until the
+next key. A submission while an Agent Run is active is refused until the Prompt Queue exists. A
+Coding Task whose Agent Run cannot open is refused with the reason, and its text goes back to the
+start of the Prompt.
 
 Use the mouse wheel or `PgUp` and `PgDn` to scroll the Session view. In Windows Terminal, hold
 `Shift` while dragging to select text. With the default key bindings, `Ctrl+C` and `Ctrl+Shift+C`
@@ -101,6 +110,8 @@ selecting already copies the text. Other terminals may use a different selection
 
 | Key or signal | While a Coding Task runs | With none |
 | --- | --- | --- |
+| `Enter` | sends the Prompt's text; it is refused until the Prompt Queue exists | runs the Prompt's text as a Coding Task |
+| `Shift+Enter` or `Ctrl+J` | starts a new line in the Prompt | starts a new line in the Prompt |
 | `Esc` or `Ctrl+C` | cancels the Agent Run shown | the first press asks to press again; a second press, as the next key, quits |
 | `SIGINT`, `SIGTERM` or `SIGHUP` | cancels the active Agent Run, waits for it to settle, then unmounts and releases the Session lock | unmounts and releases the Session lock |
 

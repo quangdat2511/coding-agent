@@ -8,8 +8,10 @@ type Refusal<K extends keyof TuiActions> = Extract<
   { readonly ok: false }
 >["reason"];
 
-// The confirmation the first cancel press asks for while no run is shown.
-export const QUIT_CONFIRMATION = "Press Esc or Ctrl+C again to quit.";
+// The confirmation the first cancel press asks for while no run is shown (ADR 0009 §8.6). Notices
+// name no key: the hints name the keys from the key table, and a notice replaces the hints only
+// until the next key.
+export const QUIT_CONFIRMATION = "Press again to quit.";
 
 const STOPPING = "Coding Agent is stopping.";
 
@@ -18,7 +20,7 @@ export function describeSubmitRefusal(reason: Refusal<"session.submit">): string
     case "empty_text":
       return "There is no Coding Task to run.";
     case "run_active":
-      return "A Coding Task is already running; press Esc or Ctrl+C to cancel it before submitting another.";
+      return "A Coding Task is already running; cancel it before submitting another.";
     case "failed":
       return `The Coding Task could not start: ${reason.message}`;
     case "stopping":
@@ -63,7 +65,7 @@ export function describeApprovalRefusal(reason: Refusal<"run.resolveApproval">):
 export function describeQuitRefusal(reason: Refusal<"app.quit">): string {
   switch (reason.code) {
     case "run_active":
-      return "A Coding Task is running; press Esc or Ctrl+C to cancel it before quitting.";
+      return "A Coding Task is running; cancel it before quitting.";
     case "stopping":
       return STOPPING;
     default: {

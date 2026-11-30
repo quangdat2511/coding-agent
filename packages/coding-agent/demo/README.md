@@ -102,7 +102,7 @@ recording:
 | 3 | Wait until the Approval overlay is drawn over the bottom of the Session view, and the footer reads `Esc/Ctrl+C cancel · y allow · n deny`. **Allow it:** press `y` | The overlay closes and the call goes from `[awaiting_approval]` to `[executing]` and `[succeeded]`, with its output under it. A quick command passes `[executing]` too fast to see |
 | 4 | Wait | The model states its plan, then asks to `write` `src/slugify.test.ts`: the **second overlay**. It can read files first (a `read` needs no Approval). The committed run reads nothing here, because it read `src/slugify.ts` before the first overlay |
 | 5 | **Cancel it:** press `Esc` while the second overlay is open | The overlay closes, the write never runs (`write src/slugify.test.ts [skipped, CANCELLED]`), `cancellation requested` appears, and the Session view ends with `run [cancelled]` and, under it, `workspace changed, partial changes possible` |
-| 6 | Press `Esc` twice, with no other key between | `Press Esc or Ctrl+C again to quit.` in place of the key hint after the first, and the Coding Agent exits 0 after the second. `record.sh` then takes over |
+| 6 | Press `Esc` twice, with no other key between | `Press again to quit.` in the bottom border after the first, and the Coding Agent exits 0 after the second. `record.sh` then takes over |
 
 If the model takes another path, keep the rule and not the order: allow the first overlay, cancel at
 the second one. The recording has to show an allowed call, because a cancelled Agent Run reports the

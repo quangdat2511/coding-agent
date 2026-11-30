@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { FOOTER_HEIGHT } from "../src/frame.tsx";
 import type { SessionViewEntry } from "../src/types.ts";
 import {
   createTestTerminal,
@@ -7,10 +6,18 @@ import {
   REDRAWS_IN_PLACE,
   type TestTerminal,
 } from "./support/terminal.ts";
-import { mountOn, prompt, unmountTui, viewport } from "./support/tui.ts";
+import {
+  FOOTER_HEIGHT,
+  FRAME_COLUMNS,
+  HEADER_HEIGHT,
+  mountOn,
+  prompt,
+  unmountTui,
+  viewport,
+} from "./support/tui.ts";
 
+// The width and height of the viewport. The terminal also has the frame around it.
 const COLUMNS = 40;
-// The height of the viewport. The terminal also has the Prompt and the key hint under it.
 const VIEWPORT_ROWS = 10;
 
 // ESC[2J clears the screen and ESC[3J the scrollback: Ink sends both whenever a frame is taller than
@@ -18,21 +25,24 @@ const VIEWPORT_ROWS = 10;
 const CLEAR_SCREEN = "\u001b[2J";
 const CLEAR_SCROLLBACK = "\u001b[3J";
 
-// `viewportRows` is the height of the viewport: the terminal also has the Prompt and the key hint
-// below it.
+// `columns` and `viewportRows` are the size of the viewport: the terminal also has the frame around
+// it, the Prompt and the separator above it.
 function mount(
   sessionView: readonly SessionViewEntry[],
   columns = COLUMNS,
   viewportRows = VIEWPORT_ROWS,
 ) {
-  const terminal = createTestTerminal(columns, viewportRows + FOOTER_HEIGHT);
+  const terminal = createTestTerminal(
+    columns + FRAME_COLUMNS,
+    viewportRows + HEADER_HEIGHT + FOOTER_HEIGHT,
+  );
   // No key these tests press reaches a handler.
   const tui = mountOn(terminal, { sessionView });
   return { tui, terminal };
 }
 
 function resize(terminal: TestTerminal, columns: number, viewportRows: number) {
-  terminal.resize(columns, viewportRows + FOOTER_HEIGHT);
+  terminal.resize(columns + FRAME_COLUMNS, viewportRows + HEADER_HEIGHT + FOOTER_HEIGHT);
 }
 
 afterEach(unmountTui);
@@ -119,13 +129,13 @@ describe("Session view viewport", () => {
     await terminal.press("abc");
     await tui.flush();
     expect(viewport(terminal)).toEqual(lines(12, 21));
-    expect(prompt(terminal)).toBe("> abc");
+    expect(prompt(terminal)).toBe("› abc");
 
     // A scroll key moves the viewport and leaves the Prompt as it was.
     await terminal.press(KEYS.pageDown);
     await tui.flush();
     expect(viewport(terminal)).toEqual(lines(21, 30));
-    expect(prompt(terminal)).toBe("> abc");
+    expect(prompt(terminal)).toBe("› abc");
   });
 
   it("neither scrolls nor types on the arrow keys", async () => {
@@ -137,7 +147,7 @@ describe("Session view viewport", () => {
     await terminal.press(KEYS.up, KEYS.down);
     await tui.flush();
     expect(viewport(terminal)).toEqual(lines(12, 21));
-    expect(prompt(terminal)).toBe(">");
+    expect(prompt(terminal)).toBe("›");
   });
 
   it("does not scroll a Session view that fits on the screen", async () => {
@@ -235,7 +245,7 @@ describe("Session view viewport", () => {
       4,
     );
     await tui.flush();
-    expect(viewport(terminal)).toEqual(["> Sửa test đang lỗi", "  trong src/math.ts", "", ""]);
+    expect(viewport(terminal)).toEqual(["› Sửa test đang lỗi", "  trong src/math.ts", "", ""]);
   });
 
   it("keeps the same entry at the top and the tail in view across a resize", async () => {
