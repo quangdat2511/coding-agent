@@ -94,26 +94,32 @@ the peak schedule.
 
 ## OpenRouter
 
-Source: `GET https://openrouter.ai/api/v1/models`, which returned 477 models (the catalog holds 273).
+Source: `GET https://openrouter.ai/api/v1/models`, read on **2026-11-30**, which returned 469 models,
+95 of them `:batch` variants. `bun run update:openrouter-models` writes the other models and their
+Model Cost to `openrouter.models.json` (see [the script notes](../../scripts/README.md#openrouter-catalog)),
+so the catalog, not this record, holds each rate.
 
 - **`pricing` values are decimal strings in USD per single token.** Multiply by 1,000,000 for Model Cost.
   - `prompt` → input, `completion` → output.
   - `input_cache_read` → cacheRead.
   - `input_cache_write` → cacheWrite. A separate `input_cache_write_1h` also exists.
   - Other keys (`image`, `audio`, `web_search`, `internal_reasoning`, …) do not fit Model Cost.
-- **`"0"`** marks free models (12 `:free` ids, plus `openrouter/free`).
-- **`"-1"`** marks routers whose price depends on the model they route to (8 ids, such as
+- **`"0"`** marks free models (13 ids, such as the `:free` variants and `openrouter/free`).
+- **`"-1"`** marks routers whose price depends on the model they route to (9 ids, such as
   `openrouter/auto` and `openrouter/fusion`). Their price is unknown, not free.
-- **`overrides`** carries time-of-day schedules by UTC day and hour. It is used by
-  `deepseek/deepseek-v4.1-flash-1017`.
-- **`deepseek/deepseek-v4-flash-0731`** costs 0.0434 / 0.30 / 0.035.
-- **The ADR 0007 fallback `deepseek/deepseek-v4.1-flash-1017` exists on OpenRouter but is missing from
-  `openrouter.models.json`.** Its base rates are the peak figures, 0.30 / 1.20 / 0.006.
+- **`overrides`** replaces the base rates in one of two cases:
+  - from a prompt length (`min_prompt_tokens`). The catalog leaves these tiers out.
+  - on a UTC schedule (`utc_days`, `utc_start`, `utc_end`). The catalog records the highest rate of
+    the base and the scheduled ones, field by field.
+- **The base rates are not always the peak ones.** The ADR 0007 fallback
+  `deepseek/deepseek-v4.1-flash-1017` had base rates of 0.15 / 0.60 / 0.003 on 2026-11-30, with the
+  peak 0.30 / 1.20 / 0.006 in its schedule. On 2026-11-23 its base rates were the peak ones.
 
 ## Known upcoming price changes
 
-The catalog records the price in force when it was read. These changes are already announced, and
-each needs a catalog update when it takes effect:
+The catalog records the price in force when it was read, or the peak rate where a time-of-day
+schedule applies. These changes are already announced, and each needs a catalog update when it takes
+effect:
 
 | Effective | Model id | Change |
 |---|---|---|
@@ -122,6 +128,9 @@ each needs a catalog update when it takes effect:
 
 ## Rates this record leaves out
 
-Model Cost records only the base tier. Prompt-length tiers (xAI from 200k, OpenAI above 272k,
-Gemini 3.1 Pro above 200k), time-of-day schedules and per-hour cache storage are not expressed.
-A long prompt on those models therefore costs up to twice what the catalog computes.
+Model Cost has one rate per token type. Prompt-length tiers (xAI from 200k, OpenAI above 272k,
+Gemini 3.1 Pro above 200k, and OpenRouter's `min_prompt_tokens` overrides), time-of-day schedules
+and per-hour cache storage are not expressed. A long prompt on those direct models therefore costs
+up to twice what the catalog computes. An OpenRouter tier can differ by more: on 2026-11-30,
+`qwen/qwen3.7-flash` cost over six times its recorded rates above 256k prompt tokens, and
+`anthropic/claude-haiku-5.5` five times above 100k.

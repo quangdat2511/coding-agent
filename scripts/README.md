@@ -403,3 +403,45 @@ After setup completes, the test suite itself runs with `CODING_AGENT_OFFLINE=1` 
 GitHub during a normal run. GitHub API calls (`/releases/latest`) happen only when running
 `scripts/update-managed-tools.ts` manually in a pull request, never in CI or during tests. Run
 `bun test scripts/tests/setup-ci-managed-tools.test.ts` for the offline unit tests.
+
+## OpenRouter catalog
+
+`packages/ai/src/providers/openrouter.models.json` is generated from OpenRouter's public model list.
+It holds both which OpenRouter models the Provider Directory offers and each model's Model Cost. The
+runtime reads only the committed file and fetches no prices. Do not edit the file by hand, because
+the next run overwrites it.
+
+`scripts/update-openrouter-models.ts` runs by hand in a pull request, never in CI or during tests.
+To regenerate the catalog:
+
+1. Create a branch from the latest `main`.
+2. Run the script from the repository root. It needs no API key.
+
+   ```sh
+   bun run update:openrouter-models
+   ```
+
+   The script fetches `https://openrouter.ai/api/v1/models` and rewrites the catalog. It exits 1
+   without rewriting it if the request fails, a model has no id, name, prompt price or completion
+   price, or a price that the catalog records is not a plain decimal or `-1`.
+3. Inspect `git diff packages/ai/src/providers/openrouter.models.json`. Models leave the catalog
+   when OpenRouter stops listing them. Check that the ADR 0007 fallback
+   `deepseek/deepseek-v4.1-flash-1017` is still there with a `cost`.
+4. Run the offline checks and tests:
+
+   ```sh
+   bun run check
+   bun run typecheck
+   bun test scripts/tests/update-openrouter-models.test.ts packages/ai/tests/providers.test.ts
+   ```
+
+5. Open a pull request.
+
+The script turns the list into catalog entries as follows:
+
+- A `:batch` variant is skipped.
+- OpenRouter's `prompt`, `completion`, `input_cache_read` and `input_cache_write` prices, in USD per
+  token, become the `input`, `output`, `cacheRead` and `cacheWrite` rates of Model Cost, in USD per
+  million tokens. A missing cache price becomes `0`.
+- A price of `-1`, which a router has, gives no Model Cost. A price of `0` gives a rate of `0`.
+- A time-of-day schedule is recorded at its peak rate. Prompt-length tiers are left out.
