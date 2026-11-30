@@ -24,10 +24,11 @@ The run prints the final assistant message on standard output. On standard error
 line with the outcome and whether the workspace changed, for example
 `coding-agent: succeeded; workspace changed: no`. A failed run adds a second line with the failure
 code and message. Every run that settles then prints the tokens and cost of its Model Turns, for
-example `coding-agent: usage: ↑12k ↓4.1k R8.0k W1.2k $0.042`: ↑ is uncached input, ↓ output, R
-cache reads and W cache writes, shown only when above zero. `$` is the cost recorded as `costUsd`
-in `result.json` and is left out when that cost is unknown. A run with no Model Turn prints
-`↑0 ↓0`. Both streams are diagnostic only
+example `coding-agent: usage: ↑12k ↓4.1k R8.0k W1.2k $0.042`: ↑ is input, ↓ output, R cache reads
+and W cache writes, shown only when above zero. Anthropic's ↑ leaves out cached tokens, while the
+other Model Providers still count cache reads in it. `$` is the cost recorded as `costUsd` in
+`result.json` and is left out when that cost is unknown. A run with no Model Turn prints `↑0 ↓0`,
+followed by `$0.00` when the model has a Model Cost. Both streams are diagnostic only
 ([ADR 0005 §3](../../docs/adr/0005-terminalbench-evaluation-protocol.md)), so a write that fails,
 for example because the reader of a pipe has gone, does not change the exit code. A provider error or a
 file that the model read can carry the credential, so the run replaces the credential value with
