@@ -1,8 +1,10 @@
 name: Discord PR Post
 
-# pull_request_target and workflow_run run this workflow and its script from main, never from the
-# pull request, so no pull request can change what runs with the webhook secret. Reviews arrive
-# through workflow_run because pull_request_review runs with the pull request's code.
+# pull_request_target, workflow_run and push run this workflow and its script from main, never from
+# the pull request, so no pull request can change what runs with the webhook secret. Reviews arrive
+# through workflow_run because pull_request_review runs with the pull request's code. A push to main
+# checks every open pull request for a new conflict, because GitHub starts no pull_request or
+# pull_request_review workflow while a pull request conflicts.
 on:
   pull_request_target:
     types:
@@ -20,6 +22,9 @@ on:
       - Discord PR Review Relay
     types:
       - completed
+  push:
+    branches:
+      - main
 
 permissions:
   actions: read
@@ -33,7 +38,8 @@ jobs:
     if: >-
       (github.event_name == 'pull_request_target' &&
       !(github.event.action == 'synchronize' && github.event.pull_request.draft)) ||
-      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
+      github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
 
@@ -42,6 +48,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # git merge-tree needs the history of main to find the merge base with each pull request.
+          # The depth is a string, because the number 0 is falsy and `&& 0 || 1` would always give 1.
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
