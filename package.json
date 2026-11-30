@@ -19,6 +19,7 @@
     "check:runtime-imports": "bun run scripts/check-runtime-imports.ts",
     "build:artifact": "bun run scripts/build-artifact.ts",
     "update:managed-tools": "bun run scripts/update-managed-tools.ts",
+    "update:openrouter-models": "bun run scripts/update-openrouter-models.ts",
     "check:fix": "biome check --write .",
     "format": "biome format --write ."
   },
