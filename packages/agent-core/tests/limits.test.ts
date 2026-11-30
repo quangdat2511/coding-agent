@@ -1,10 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import {
-  type AgentRun,
-  type ExecutableTool,
-  openAgentRun,
-  type VerificationCancelled,
-  type VerificationDecision,
+import type {
+  AgentRun,
+  ExecutableTool,
+  VerificationCancelled,
+  VerificationDecision,
 } from "../src/index.ts";
 import {
   abortIgnoringTool,
@@ -13,6 +12,7 @@ import {
   createTestKit,
   fakeTool,
   fakeWriteTool,
+  openRunWith,
   openTestRun,
   streamOf,
   textMessage,
@@ -487,7 +487,7 @@ describe("Run Limits", () => {
       model: { turns: [textTurn("Done.")] },
       limits: { maxDurationMs: 10 },
     });
-    const opened = openAgentRun({
+    const run = openRunWith({
       ...kit.config,
       verification: {
         verify(_candidate, { signal }) {
@@ -502,13 +502,12 @@ describe("Run Limits", () => {
         },
       },
     });
-    if (!opened.ok) throw new Error(`expected a run, got: ${opened.message}`);
 
-    await opened.run.dispatch({ type: "start", task });
-    await waitForEvent(opened.run, "verification_started");
+    await run.dispatch({ type: "start", task });
+    await waitForEvent(run, "verification_started");
     kit.clock.advance(10);
-    const result = await opened.run.result();
-    const events = await collect(opened.run.events());
+    const result = await run.result();
+    const events = await collect(run.events());
 
     expect(verificationSignal?.aborted).toBe(true);
     expect(events.find((event) => event.type === "runtime_limit_reached")).toMatchObject({
@@ -524,7 +523,7 @@ describe("Run Limits", () => {
       model: { turns: [textTurn("Done.")] },
       limits: { maxDurationMs: 10 },
     });
-    const opened = openAgentRun({
+    const run = openRunWith({
       ...kit.config,
       verification: {
         verify(_candidate, { signal }) {
@@ -536,13 +535,12 @@ describe("Run Limits", () => {
         },
       },
     });
-    if (!opened.ok) throw new Error(`expected a run, got: ${opened.message}`);
 
-    await opened.run.dispatch({ type: "start", task });
-    await waitForEvent(opened.run, "verification_started");
+    await run.dispatch({ type: "start", task });
+    await waitForEvent(run, "verification_started");
     kit.clock.advance(10);
 
-    expect(await opened.run.result()).toMatchObject({
+    expect(await run.result()).toMatchObject({
       outcome: "failed",
       failure: { code: "LIMIT_EXCEEDED" },
     });

@@ -24,6 +24,7 @@ import { readModelResponse } from "./model-response.ts";
 import type { SteerSource } from "./ports.ts";
 import type { AgentFailure, AgentResult, UsageTotals } from "./result.ts";
 import type { AgentRun, CommandResult, OpenRunConfig, RunCommand } from "./run.ts";
+import { taskMessage, toolResultMessage } from "./run-transcript.ts";
 import type {
   AgentPhase,
   AgentState,
@@ -123,11 +124,6 @@ const denialResult = ({ id, name }: QueuedToolCall, rawReason?: string): ToolRes
     },
   };
 };
-
-const toolResultMessage = (providerId: string, { content, isError }: ToolResult): UserMessage => ({
-  role: "user",
-  content: [{ type: "tool_result", toolCallId: providerId, content, isError }],
-});
 
 const withoutDetails = ({ details: _omitted, ...rest }: ToolResult) => rest;
 
@@ -1309,7 +1305,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     }
     const task: CodingTask = { objective };
     const sequence = commit(
-      { ...state, task, transcript: [...state.transcript, { role: "user", content: objective }] },
+      { ...state, task, transcript: [...state.transcript, taskMessage(task)] },
       { type: "run_started", data: { task, carriedMessages: state.carriedMessages } },
     );
     try {

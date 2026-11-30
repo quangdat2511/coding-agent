@@ -1,18 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import type { Message } from "@coding-agent/ai";
-import {
-  type AgentRun,
-  type ExecutableTool,
-  openAgentRun,
-  type RunEvent,
-  type ToolOutcome,
-} from "../src/index.ts";
+import type { AgentRun, ExecutableTool, RunEvent, ToolOutcome } from "../src/index.ts";
 import {
   abortIgnoringTool,
   collect,
   createTestKit,
   fakeTool,
   fakeWriteTool,
+  openRunWith,
   openTestRun,
   sequentialIds,
   toolCallTurn,
@@ -278,7 +273,7 @@ describe("closing the Tool Calls of an Assistant Message the run never queued", 
     });
     const ids = sequentialIds();
     let requests = 0;
-    const opened = openAgentRun({
+    return openRunWith({
       ...kit.config,
       ids: {
         next(kind) {
@@ -287,8 +282,6 @@ describe("closing the Tool Calls of an Assistant Message the run never queued", 
         },
       },
     });
-    if (!opened.ok) throw new Error(`expected a run, got: ${opened.message}`);
-    return opened.run;
   }
 
   const queued = (events: readonly RunEvent[]) =>
