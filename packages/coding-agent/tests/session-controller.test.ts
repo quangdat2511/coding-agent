@@ -245,6 +245,27 @@ describe("each Coding Task", () => {
     expect(started.log().at(-2)?.type).toBe("run_settled");
   });
 
+  it("redacts the credential in the property names of what it publishes", async () => {
+    const result = {
+      outcome: "failed",
+      failure: { code: "CANCELLATION_TIMEOUT", message: "a tool did not stop" },
+      usage: { inputTokens: 0, outputTokens: 0 },
+      workspaceChanged: false,
+      partialChangesPossible: false,
+      lastSequence: 1,
+      seen: { "sk-secret": "in a name" },
+    } as unknown as AgentResult;
+    const started = start({
+      redact: (text) => text.replaceAll("sk-secret", "[redacted]"),
+      openRun: () => ({ ok: true, run: settlingRun(result, []) }),
+    });
+    await started.controller.act("session.submit", { text: "first", kind: "steer" });
+    await started.controller.idle();
+    const shown = JSON.stringify(started.log());
+    expect(shown).not.toContain("sk-secret");
+    expect(shown).toContain('"[redacted]":"in a name"');
+  });
+
   it("adds the CANCELLATION_TIMEOUT notice from the run's result when its events fail", async () => {
     const result: AgentResult = {
       outcome: "failed",
@@ -348,17 +369,21 @@ describe("refusals", () => {
     });
   });
 
-  it("refuses a cancel the Agent Run does not take with its message", async () => {
+  it("refuses a cancel the Agent Run does not take or cannot get, with no Session notice", async () => {
     const agent = scriptedAgent();
-    let refusedOnce = false;
+    let cancels = 0;
     const openRun: OpenAgentRun = (request) => {
       const opened = agent.open(request);
       if (!opened.ok) return opened;
       const { run } = opened;
       const dispatch: AgentRun["dispatch"] = (command) => {
-        if (command.type !== "cancel" || refusedOnce) return run.dispatch(command);
-        refusedOnce = true;
-        return Promise.resolve({ accepted: false, code: "INVALID_STATE", message: "not now" });
+        if (command.type !== "cancel") return run.dispatch(command);
+        cancels++;
+        if (cancels === 1) {
+          return Promise.resolve({ accepted: false, code: "INVALID_STATE", message: "not now" });
+        }
+        if (cancels === 2) return Promise.reject(new Error("the run is unreachable"));
+        return run.dispatch(command);
       };
       return { ok: true, run: { ...run, dispatch } };
     };
@@ -369,6 +394,12 @@ describe("refusals", () => {
       ok: false,
       reason: { code: "failed", message: "not now" },
     });
+    expect(await started.controller.act("run.cancel", { runId: reply.runId })).toEqual({
+      ok: false,
+      reason: { code: "failed", message: "the run is unreachable" },
+    });
+    // The reply is the only report (ADR 0009 §7.3).
+    expect(notices(started.log())).toEqual([]);
     expect(await started.controller.act("run.cancel", { runId: reply.runId })).toEqual({
       ok: true,
     });

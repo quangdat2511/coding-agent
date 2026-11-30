@@ -9,6 +9,7 @@ import type {
 } from "@coding-agent/agent-core";
 import type { ModelCost } from "@coding-agent/ai";
 import type { BuildInfo } from "./build-info.ts";
+import { redactValue } from "./diagnostics.ts";
 import type { Profile } from "./run-args.ts";
 import type { SamplingSettings, VerificationConfig } from "./run-config.ts";
 
@@ -52,16 +53,6 @@ export interface RunFiles {
 
 type Redact = (text: string) => string;
 
-// Property names are redacted too: a provider error or a Tool Result can carry the value as one.
-function redacted(value: unknown, redact: Redact): unknown {
-  if (typeof value === "string") return redact(value);
-  if (Array.isArray(value)) return value.map((item) => redacted(item, redact));
-  if (value === null || typeof value !== "object") return value;
-  return Object.fromEntries(
-    Object.entries(value).map(([name, item]) => [redact(name), redacted(item, redact)]),
-  );
-}
-
 // Structured tool details are for interactive display only and stay out of events.jsonl.
 function withoutToolDetails(event: RunEvent): RunEvent {
   if (
@@ -83,7 +74,7 @@ export async function openRunFiles(
 ): Promise<RunFiles> {
   const serialize = (content: object, indent?: number): string => {
     const versioned = { schemaVersion: SCHEMA_VERSION, ...content };
-    return `${JSON.stringify(redacted(versioned, redact), null, indent)}\n`;
+    return `${JSON.stringify(redactValue(versioned, redact), null, indent)}\n`;
   };
   const remove = (name: string) => rm(join(outputDir, name), { force: true });
   // Renamed into place, so a reader never sees half a document, even after a kill.

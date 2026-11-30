@@ -10,3 +10,23 @@ export const messageOf = (error: unknown): string =>
 export function redactorOf(credential: { reveal(): string }): (text: string) => string {
   return (text) => text.replaceAll(credential.reveal(), "[redacted]");
 }
+
+// Replaces the credential through `redact` in every string and property name of `value` (ADR 0009
+// §4.4): a provider error or a Tool Result can carry it as either. It returns `value` itself when
+// nothing changed, so a value that carries no credential goes on as it came.
+export function redactValue<T>(value: T, redact: (text: string) => string): T {
+  if (typeof value === "string") return redact(value) as T;
+  if (Array.isArray(value)) {
+    const items = value.map((item) => redactValue(item, redact));
+    return (items.every((item, index) => item === value[index]) ? value : items) as T;
+  }
+  if (value === null || typeof value !== "object") return value;
+  const entries = Object.entries(value).map(
+    ([name, item]) => [redact(name), redactValue(item, redact)] as const,
+  );
+  const original = Object.entries(value);
+  const unchanged = entries.every(
+    ([name, item], index) => name === original[index]?.[0] && item === original[index]?.[1],
+  );
+  return (unchanged ? value : Object.fromEntries(entries)) as T;
+}

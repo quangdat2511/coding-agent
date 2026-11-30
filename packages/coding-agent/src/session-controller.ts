@@ -1,7 +1,7 @@
 import type { AgentResult, AgentRun, RunEvent, RunLimits } from "@coding-agent/agent-core";
 import type { Message } from "@coding-agent/ai";
 import type { OpenAgentRun } from "./agent-run-factory.ts";
-import { messageOf } from "./diagnostics.ts";
+import { messageOf, redactValue } from "./diagnostics.ts";
 import type { SessionLogEntry } from "./session-log.ts";
 
 // The Session Controller (ADR 0009 §7): it owns the current Session and its active Agent Run, and
@@ -146,24 +146,6 @@ const refused = <Code extends string>(code: Code) => ({ ok: false, reason: { cod
 const withReason = (reason: string | undefined): { reason?: string } =>
   reason === undefined ? {} : { reason };
 
-// Replaces the strings of `value` through `redact`, and returns `value` itself when none changed,
-// so an event that carries no credential is published as it came.
-function redactStrings<T>(value: T, redact: (text: string) => string): T {
-  if (typeof value === "string") return redact(value) as T;
-  if (Array.isArray(value)) {
-    const items = value.map((item) => redactStrings(item, redact));
-    return (items.every((item, index) => item === value[index]) ? value : items) as T;
-  }
-  if (typeof value === "object" && value !== null) {
-    const entries = Object.entries(value).map(([key, item]) => [key, redactStrings(item, redact)]);
-    const unchanged = entries.every(
-      ([key, item]) => item === (value as Record<string, unknown>)[key as string],
-    );
-    return (unchanged ? value : Object.fromEntries(entries)) as T;
-  }
-  return value;
-}
-
 export function createSessionController(options: SessionControllerOptions): SessionController {
   const redact = options.redact ?? ((text: string) => text);
   // A reply's message is shown like a published entry, so it is redacted too.
@@ -215,7 +197,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   function append(entry: SessionLogEntry): void {
-    const shown = redactStrings(entry, redact);
+    const shown = redactValue(entry, redact);
     log.push(shown);
     publish({ type: "appended", entry: shown });
   }
@@ -344,7 +326,6 @@ export function createSessionController(options: SessionControllerOptions): Sess
       if (result.accepted) return ok;
       return result.code === "ALREADY_SETTLED" ? refused("settled") : failed(result.message);
     } catch (error) {
-      notify(`Cancel was not dispatched: ${messageOf(error)}`);
       return failed(messageOf(error));
     }
   }
