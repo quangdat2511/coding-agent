@@ -228,6 +228,23 @@
           }
         }
       }
+    },
+    {
+      "includes": ["packages/coding-agent/src/cli.ts", "packages/coding-agent/src/headless.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@coding-agent/tui": "ADR 0004 §10: the headless path never loads Ink. Import the formatters from @coding-agent/tui/format."
+                }
+              }
+            }
+          }
+        }
+      }
     }
   ]
 }
