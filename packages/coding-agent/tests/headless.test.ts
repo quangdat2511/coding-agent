@@ -7,7 +7,13 @@ import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import type { ProviderId } from "../src/flags.ts";
 import { type HeadlessResult, runHeadless } from "../src/headless.ts";
 import { loggedEvents, verificationsOf } from "./support/event-log.ts";
-import { NAMED_TASK_FILE, NAMED_TASK_REPO, READ_ONLY_RUN } from "./support/named-task.ts";
+import {
+  NAMED_TASK_FILE,
+  NAMED_TASK_REPO,
+  NO_USAGE_LINE,
+  READ_ONLY_RUN,
+  READ_ONLY_RUN_USAGE_LINE,
+} from "./support/named-task.ts";
 import { noFullDevice } from "./support/platform.ts";
 import { withTemporaryDirectory } from "./support/process.ts";
 import {
@@ -25,11 +31,6 @@ import {
 const secret = "sk-test-credential-value";
 
 const readOnlyRun = READ_ONLY_RUN.fixtures;
-
-// The read-only Google run's Usage Totals: 3,543 input and 1,277 output tokens over three Model
-// Turns. Google models have no Model Cost, so the line shows no cost.
-const googleUsage = "coding-agent: usage: ↑3.5k ↓1.3k\n";
-const noUsage = "coding-agent: usage: ↑0 ↓0\n";
 
 const children = createConfiguredChildLauncher();
 if (!children.ok) throw new Error(children.message);
@@ -442,7 +443,7 @@ describe("a headless run of the named task on Anthropic", () => {
 
         const resultJson = await Bun.file(join(outputDir, "result.json")).json();
         expect("costUsd" in resultJson).toBe(false);
-        expect(stderr).toBe(`coding-agent: cancelled; workspace changed: no\n${noUsage}`);
+        expect(stderr).toBe(`coding-agent: cancelled; workspace changed: no\n${NO_USAGE_LINE}`);
       },
       { target: unpricedTarget, env: { ANTHROPIC_API_KEY: secret }, signal: cancellation.signal },
     );
@@ -490,7 +491,9 @@ describe("a headless run of the named task on Google", () => {
       expect(result.result?.workspaceChanged).toBe(false);
       expect(stdout).toStartWith("I have read `src/slugify.ts`. \n\nSince only the `read` tool is");
       expect(stdout).toEndWith("show me the test failing so I can proceed to step 2!\n");
-      expect(stderr).toBe(`coding-agent: succeeded; workspace changed: no\n${googleUsage}`);
+      expect(stderr).toBe(
+        `coding-agent: succeeded; workspace changed: no\n${READ_ONLY_RUN_USAGE_LINE}`,
+      );
     });
   });
 
@@ -504,7 +507,7 @@ describe("a headless run of the named task on Google", () => {
       expect(stderr).toContain("coding-agent: MODEL_FAILURE: ");
       expect(stderr).toContain("quota exhausted");
       // A request refused before its stream opened incurred no tokens.
-      expect(stderr).toEndWith(noUsage);
+      expect(stderr).toEndWith(NO_USAGE_LINE);
     });
   });
 
@@ -542,7 +545,9 @@ describe("a headless run of the named task on Google", () => {
       ({ result, stderr }) => {
         expect(result.exitCode).toBe(0);
         expect(result.result?.outcome).toBe("succeeded");
-        expect(stderr).toBe(`coding-agent: succeeded; workspace changed: no\n${googleUsage}`);
+        expect(stderr).toBe(
+          `coding-agent: succeeded; workspace changed: no\n${READ_ONLY_RUN_USAGE_LINE}`,
+        );
       },
       {
         stdout: () => {
@@ -560,7 +565,7 @@ describe("a headless run of the named task on Google", () => {
         expect(stderr).toBe(
           'coding-agent: Project Instructions candidate AGENTS.md skipped: "AGENTS.md" is empty\n' +
             "coding-agent: succeeded; workspace changed: no\n" +
-            googleUsage,
+            READ_ONLY_RUN_USAGE_LINE,
         );
       },
       { prepare: (repoRoot) => Bun.write(join(repoRoot, "AGENTS.md"), "").then(() => undefined) },
@@ -822,7 +827,7 @@ describe("a headless run of the named task on Google", () => {
           expect(result.result?.outcome).toBe("succeeded");
           expect(stdout).not.toBe("");
           expect(stderr).toContain(
-            `coding-agent: succeeded; workspace changed: no\n${googleUsage}`,
+            `coding-agent: succeeded; workspace changed: no\n${READ_ONLY_RUN_USAGE_LINE}`,
           );
           expect(stderr).toContain("coding-agent: internal error: ");
           const written = await Bun.file(join(outputDir, "result.json")).json();
@@ -905,7 +910,7 @@ describe("a headless run of the named task on Google", () => {
         });
         expect(sent).toHaveLength(1);
         expect(stdout).toBe("");
-        expect(stderr).toBe(`coding-agent: cancelled; workspace changed: no\n${noUsage}`);
+        expect(stderr).toBe(`coding-agent: cancelled; workspace changed: no\n${NO_USAGE_LINE}`);
 
         expect((await readdir(outputDir)).sort()).toEqual([
           "events.jsonl",
@@ -949,7 +954,7 @@ describe("a headless run of the named task on Google", () => {
           cancellation: { reason: "SIGTERM" },
         });
         expect(sent).toHaveLength(0);
-        expect(stderr).toBe(`coding-agent: cancelled; workspace changed: no\n${noUsage}`);
+        expect(stderr).toBe(`coding-agent: cancelled; workspace changed: no\n${NO_USAGE_LINE}`);
         expect((await readdir(outputDir)).sort()).toEqual([
           "events.jsonl",
           "result.json",
@@ -983,7 +988,7 @@ describe("a headless run of the named task on Google", () => {
         });
         expect(stderr).toStartWith("coding-agent: failed; workspace changed: no\n");
         expect(stderr).toContain("coding-agent: CANCELLATION_TIMEOUT: ");
-        expect(stderr).toEndWith(noUsage);
+        expect(stderr).toEndWith(NO_USAGE_LINE);
         expect((await readdir(outputDir)).sort()).toEqual([
           "events.jsonl",
           "result.json",

@@ -1,6 +1,6 @@
-// Formatters for usage figures, shared by the Full-screen TUI and the headless usage line. This
-// module is the `@coding-agent/tui/format` entry (ADR 0004 §10): it imports neither Ink nor React,
-// so the headless path can format its usage line without loading the renderer.
+// Formatters for usage figures (ADR 0004 §10), published as `@coding-agent/tui/format` and
+// re-exported by the main entry. This module imports neither Ink nor React, so the headless path
+// can format its usage line without loading the renderer.
 
 // The thresholds sit where rounding would otherwise show "10.0k" or "1000k" (CDA-129).
 export function formatTokens(count: number): string {

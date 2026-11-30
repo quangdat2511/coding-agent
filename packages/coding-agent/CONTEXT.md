@@ -36,7 +36,8 @@ _Avoid_: Restore, reload, replay
 **Turn Cost**:
 The USD one Model Turn cost: the total its Model Provider reported, or else the total from its Model
 Cost. It is unknown when the turn used tokens without either, and zero when it used no tokens and
-has neither.
+has neither. The cost shown for an Agent Run is the sum of its Turn Costs, not the Usage Cost total
+in its Usage Totals, and is unknown once any Turn Cost is unknown.
 _Avoid_: Charged cost, Usage Cost total
 
 **Session Usage**:

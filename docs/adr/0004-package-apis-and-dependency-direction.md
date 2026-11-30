@@ -1021,7 +1021,9 @@ following decision 6 of [CDA-180](https://datn-fit-hcmus.atlassian.net/browse/CD
   placement of formatting in the TUI. Any other deep import stays unreachable.
 - **Bundle check** (§9): `check:runtime-imports` also bundles `@coding-agent/tui/format` and fails
   when its output imports `ink`, `react` or a subpath of either, besides any `@coding-agent/*`
-  package.
+  package. It also bundles the headless path from `packages/coding-agent/src/headless.ts` and fails
+  when that bundle imports the main `@coding-agent/tui` entry, `ink`, `react` or a subpath of `ink`
+  or `react`.
 
 ## Consequences
 

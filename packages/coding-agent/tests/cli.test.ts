@@ -4,7 +4,13 @@ import { cp, mkdir, readdir, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { runnerChainIsClean } from "./support/ancestor-chain.ts";
 import { loggedEvents } from "./support/event-log.ts";
-import { NAMED_TASK_FILE, NAMED_TASK_REPO, READ_ONLY_RUN } from "./support/named-task.ts";
+import {
+  NAMED_TASK_FILE,
+  NAMED_TASK_REPO,
+  NO_USAGE_LINE,
+  READ_ONLY_RUN,
+  READ_ONLY_RUN_USAGE_LINE,
+} from "./support/named-task.ts";
 import { noModeBits, noSignalHandlers, onWindows } from "./support/platform.ts";
 import {
   bunLikeShebang,
@@ -20,13 +26,10 @@ import { HANG_QUIESCE_MS_ENV_VAR, REPLAY_FIXTURES_ENV_VAR } from "./support/reco
 // A run that gets past argument parsing meets the ancestor check first.
 const cleanChain = await runnerChainIsClean();
 
-// What a run prints on standard error: its outcome, then the usage line. The read-only Google run
-// uses 3,543 input and 1,277 output tokens; a run cancelled in its first Model Turn uses none.
-// Google models have no Model Cost, so neither line shows a cost.
-const succeededReadOnly =
-  "coding-agent: succeeded; workspace changed: no\ncoding-agent: usage: ↑3.5k ↓1.3k\n";
-const cancelledInFirstTurn =
-  "coding-agent: cancelled; workspace changed: no\ncoding-agent: usage: ↑0 ↓0\n";
+// What a run prints on standard error: its outcome, then the usage line. A run cancelled in its
+// first Model Turn uses no tokens.
+const succeededReadOnly = `coding-agent: succeeded; workspace changed: no\n${READ_ONLY_RUN_USAGE_LINE}`;
+const cancelledInFirstTurn = `coding-agent: cancelled; workspace changed: no\n${NO_USAGE_LINE}`;
 
 const packageRoot = join(import.meta.dir, "..");
 
