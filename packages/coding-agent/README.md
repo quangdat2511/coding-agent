@@ -67,6 +67,20 @@ The system prompt, with the Project Instructions, is built once when the Session
 to `AGENTS.md` therefore takes effect only after a restart. The Session name is the first
 non-empty line of the first Coding Task. Nothing is saved after Quit yet.
 
+From the moment it creates the Session, the interactive path holds a Session lock, so that only one
+process ever writes that Session (ADR 0009 §5). The lock is the file `<id>.lock` in the Repository
+Root's sessions folder, `<CODING_AGENT_HOME>/sessions/<folder>/`. `CODING_AGENT_HOME` defaults to
+`~/.coding-agent`. `<folder>` is the root's basename, cut to 40 characters, then `-` and 12 hex
+digits of the SHA-256 of the canonical root. The folder is created `0700` and the lock `0600`. The
+lock holds the process's PID, hostname and boot time, so a lock that a crash left is judged stale
+and taken over by the next opener. The lock is released after Quit, after a signal, and at exit.
+Headless `coding-agent run` takes no lock.
+
+When another Coding Agent already holds a lock on the same Repository Root, the Session opens with
+a notice such as "Another Coding Agent is running in ~/shop (PID 4242)." When the lock cannot be
+written, for example in a read-only home folder, the Session opens with the notice "Sessions are
+not saved: <error>" and goes on in memory.
+
 The Session Controller carries out what the Full-screen TUI asks for and refuses what it cannot do.
 The TUI shows each refusal in place of the key hint until the next key. A submission while an
 Agent Run is active is refused until the Prompt Queue exists. A Coding Task whose Agent Run cannot
@@ -84,12 +98,16 @@ selecting already copies the text. Other terminals may use a different selection
 | Key or signal | While a Coding Task runs | With none |
 | --- | --- | --- |
 | `Esc` or `Ctrl+C` | cancels the Agent Run shown | the first press asks to press again; a second press, as the next key, quits |
-| `SIGINT` or `SIGTERM` | cancels the active Agent Run, waits for it to settle, then unmounts | unmounts |
+| `SIGINT`, `SIGTERM` or `SIGHUP` | cancels the active Agent Run, waits for it to settle, then unmounts and releases the Session lock | unmounts and releases the Session lock |
+
+`SIGHUP` comes when the terminal closes. Windows ends the process about 10 s after its console
+closes. The default Cancellation Grace Period is 5 s, so a cancelled Agent Run usually settles and
+releases the lock in time. If it does not, the next opener judges the lock stale.
 
 | Exit code | Meaning |
 | --- | --- |
 | 0 | quit with two presses of the cancel key |
-| 130 | ended by `SIGINT` or `SIGTERM`; a running Agent Run settled first |
+| 130 | ended by `SIGINT`, `SIGTERM` or `SIGHUP`; a running Agent Run settled first |
 | 2 | invalid invocation or configuration, a system prompt that cannot be built, or no terminal; nothing was opened |
 | 70 | internal Coding Agent error |
 

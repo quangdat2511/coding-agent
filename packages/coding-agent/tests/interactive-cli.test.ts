@@ -24,6 +24,9 @@ const secret = "sk-test-credential-value";
 
 const provider = ["--provider", READ_ONLY_RUN.provider, "--model", READ_ONLY_RUN.model];
 
+// The Session lock goes into the test's temporary folder, never the developer's home.
+const agentHome = (cwd: string) => ({ CODING_AGENT_HOME: join(cwd, "agent-home") });
+
 const run = (args: readonly string[], env: Record<string, string> = {}) =>
   withTemporaryDirectory((cwd) => runProcess([...command, ...args], { cwd, env }));
 
@@ -112,7 +115,7 @@ describe("the coding-agent executable on the interactive path", () => {
         const decoder = new TextDecoder();
         const child = Bun.spawn([...command, ...provider], {
           cwd,
-          env: { PATH: process.env.PATH ?? "", GOOGLE_API_KEY: secret },
+          env: { PATH: process.env.PATH ?? "", GOOGLE_API_KEY: secret, ...agentHome(cwd) },
           terminal: {
             cols: 100,
             rows: 30,
@@ -193,7 +196,12 @@ describe("the coding-agent executable on the interactive path", () => {
         let answerBytesWritten: number | undefined;
         const child = Bun.spawn([...command, ...provider], {
           cwd,
-          env: { PATH: process.env.PATH ?? "", GOOGLE_API_KEY: secret, TERM: "xterm-256color" },
+          env: {
+            PATH: process.env.PATH ?? "",
+            GOOGLE_API_KEY: secret,
+            TERM: "xterm-256color",
+            ...agentHome(cwd),
+          },
           terminal: {
             cols,
             rows,

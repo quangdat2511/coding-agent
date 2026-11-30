@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import type { ChildProcessLauncher } from "@coding-agent/tools";
 import { renderTui } from "@coding-agent/tui";
 import {
@@ -9,13 +10,22 @@ import { diagnostic, redactorOf } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { RUN_LIMITS_BY_PROFILE, resolveAgentRunSettings } from "./run-config.ts";
-import { createSessionController } from "./session-controller.ts";
+import { createSessionController, type SessionController } from "./session-controller.ts";
+import {
+  createSessionLocks,
+  type HeldLock,
+  otherHoldersNotice,
+  shownPath,
+  unsavedSessionsNotice,
+} from "./session-lock.ts";
+import { codingAgentHome } from "./sessions-folder.ts";
 import { attachTui, type RenderTui } from "./tui-adapter.ts";
 
 // The interactive path (ADR 0009 §7): one Session, whose Coding Tasks each run as a new Agent Run
 // over the Session's Transcript, driven by the Full-screen TUI through the Session Controller. It
-// runs under the `ask` Approval Policy, writes no files yet, and applies the default Run Limits to
-// each Agent Run.
+// runs under the `ask` Approval Policy and applies the default Run Limits to each Agent Run. From
+// the Session's creation until it ends, it holds the Session lock in the Repository Root's
+// sessions folder under CODING_AGENT_HOME (ADR 0009 §5). It writes no Session file yet.
 
 export interface InteractiveOptions {
   readonly args: InteractiveArgs;
@@ -24,8 +34,8 @@ export interface InteractiveOptions {
   // Diagnostics before the TUI starts. Once it owns the screen, everything goes to the Session
   // view.
   readonly stderr: (text: string) => void;
-  // Aborting it cancels the active Agent Run, waits for it to settle, and ends the run with exit
-  // code 130.
+  // Aborting it cancels the active Agent Run, waits for it to settle, releases the Session lock,
+  // and ends the run with exit code 130. The command line aborts it on SIGINT, SIGTERM and SIGHUP.
   readonly signal: AbortSignal;
   // Whether standard input and output are both a terminal. The TUI cannot run on a pipe.
   readonly isTerminal: boolean;
@@ -39,7 +49,7 @@ export interface InteractiveOptions {
     config: AgentRunsConfig,
     launcher: ChildProcessLauncher,
   ) => Promise<PreparedAgentRuns>;
-  // Issues the Session id. Defaults to a UUIDv4.
+  // Issues the Session id, which also names its lock. Defaults to a UUIDv4.
   readonly newSessionId?: () => string;
 }
 
@@ -80,18 +90,73 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   }
   if (signal.aborted) return 130;
 
-  const controller = createSessionController({
-    root: settings.repoRoot,
-    model: { provider: settings.model.provider, id: settings.model.id },
-    systemPrompt: prepared.systemPrompt,
-    limits: RUN_LIMITS_BY_PROFILE.default,
-    openRun: prepared.open,
-    redact,
-    notices: prepared.skippedInstructions.map(
-      ({ path, reason }) => `Project Instructions candidate ${path} skipped: ${reason}`,
-    ),
-    ...(options.newSessionId === undefined ? {} : { newSessionId: options.newSessionId }),
-  });
+  // The Session takes its lock as it is created, before its file exists (ADR 0009 §5.1). The lock
+  // is released only once the Agent Run has settled and the TUI is gone, and in a synchronous
+  // `process.on("exit")` for an end that skips that.
+  const sessionId = (options.newSessionId ?? (() => crypto.randomUUID()))();
+  const taken = await takeSessionLock(
+    codingAgentHome(options.env, options.cwd),
+    settings.repoRoot,
+    sessionId,
+  );
+  const release = () => taken.lock?.release();
+  process.on("exit", release);
+  try {
+    if (signal.aborted) return 130;
+    const controller = createSessionController({
+      root: settings.repoRoot,
+      model: { provider: settings.model.provider, id: settings.model.id },
+      systemPrompt: prepared.systemPrompt,
+      limits: RUN_LIMITS_BY_PROFILE.default,
+      openRun: prepared.open,
+      redact,
+      notices: [
+        ...prepared.skippedInstructions.map(
+          ({ path, reason }) => `Project Instructions candidate ${path} skipped: ${reason}`,
+        ),
+        ...taken.notices,
+      ],
+      newSessionId: () => sessionId,
+    });
+    return await runSession(controller, options, render);
+  } finally {
+    release();
+    process.off("exit", release);
+  }
+}
+
+// Takes a new Session's lock and words the Session notices it brings: another Coding Agent on the
+// same Repository Root (ADR 0009 §5.8), or a lock that cannot be written (§5.9).
+async function takeSessionLock(
+  home: string,
+  repoRoot: string,
+  sessionId: string,
+): Promise<{ readonly lock?: HeldLock; readonly notices: readonly string[] }> {
+  const locks = createSessionLocks({ home, repoRoot });
+  const taken = await locks.acquire(sessionId);
+  if (!taken.ok) {
+    // A new Session's id is fresh, so a held lock is as unexpected as a failed write. Either way the
+    // Session goes on in memory: a Session file written without the lock would break the
+    // single-writer rule.
+    const reason =
+      taken.code === "failed" ? taken.message : `${taken.path} is held by another process`;
+    return { notices: [unsavedSessionsNotice(reason)] };
+  }
+  const others = locks.otherHolders();
+  const shown = shownPath(repoRoot, homedir());
+  return {
+    lock: taken.lock,
+    notices:
+      others === undefined ? [] : [otherHoldersNotice(others, shown, taken.lock.record.hostname)],
+  };
+}
+
+async function runSession(
+  controller: SessionController,
+  options: InteractiveOptions,
+  render: RenderTui,
+): Promise<ExitCode> {
+  const { signal } = options;
   const { handle, detach } = attachTui(controller, render);
 
   const { promise: exit, resolve: requestExit } = Promise.withResolvers<ExitCode>();

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { cp, mkdtemp, realpath, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { existsSync } from "node:fs";
+import { cp, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { homedir, hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChildProcessLauncher } from "@coding-agent/tools";
 import type { TuiModel } from "@coding-agent/tui";
@@ -11,6 +12,8 @@ import type {
 } from "../src/agent-run-factory.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import { type InteractiveOptions, runInteractive } from "../src/interactive.ts";
+import { nodeHostProbes, shownPath } from "../src/session-lock.ts";
+import { sessionsFolder } from "../src/sessions-folder.ts";
 import { type FakeTui, fakeTui, waitFor } from "./support/fake-tui.ts";
 import {
   NAMED_TASK_FILE,
@@ -25,13 +28,16 @@ const secret = "sk-test-credential-value";
 const SESSION_ID = "0b8f7a2e-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
 
 let repoRoot: string;
+let agentHome: string;
 
 beforeEach(async () => {
   repoRoot = await realpath(await mkdtemp(join(tmpdir(), "coding-agent-interactive-")));
+  agentHome = await realpath(await mkdtemp(join(tmpdir(), "coding-agent-home-")));
 });
 
 afterEach(async () => {
   await rm(repoRoot, { recursive: true, force: true });
+  await rm(agentHome, { recursive: true, force: true });
 });
 
 const notices = (model: TuiModel) =>
@@ -78,7 +84,8 @@ function start(setup: Setup = {}) {
       approvalPolicy: "ask",
     },
     cwd: repoRoot,
-    env: setup.env ?? { GOOGLE_API_KEY: secret },
+    // The Session lock goes to a temporary CODING_AGENT_HOME, never the developer's.
+    env: { CODING_AGENT_HOME: agentHome, ...(setup.env ?? { GOOGLE_API_KEY: secret }) },
     stderr: (text) => stderr.push(text),
     signal: setup.signal ?? controller.signal,
     isTerminal: setup.isTerminal ?? true,
@@ -451,6 +458,119 @@ describe("quitting", () => {
     });
     expect(await Promise.race([run.exited, Bun.sleep(20).then(() => "running")])).toBe("running");
     await cancel(run.tui);
+    await awaitOutcomes(run.tui, 1);
+    await finish(run);
+  });
+});
+
+describe("the Session lock", () => {
+  const lockPath = () => join(sessionsFolder(agentHome, repoRoot), `${SESSION_ID}.lock`);
+  const lockNames = async () => {
+    try {
+      return (await readdir(sessionsFolder(agentHome, repoRoot))).filter((name) =>
+        name.endsWith(".lock"),
+      );
+    } catch {
+      return [];
+    }
+  };
+
+  it("is held from the Session's creation and released after Quit", async () => {
+    const run = start();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    const record = JSON.parse(await Bun.file(lockPath()).text());
+    expect(record).toMatchObject({
+      schemaVersion: 1,
+      pid: process.pid,
+      repoRoot,
+      sessionId: SESSION_ID,
+    });
+    expect(notices(run.tui.latest())).toEqual([]);
+
+    expect(run.tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+    expect(await run.exited).toBe(0);
+    expect(await lockNames()).toEqual([]);
+  });
+
+  it("is released only once a cancelled Agent Run has settled, then exits 130", async () => {
+    // The TUI unmounts after the run settles. The lock must still be there at that moment.
+    const fake = fakeTui();
+    let heldAtUnmount: boolean | undefined;
+    const tui: FakeTui = {
+      ...fake,
+      render(props) {
+        const handle = fake.render(props);
+        return {
+          ...handle,
+          async unmount() {
+            heldAtUnmount = existsSync(lockPath());
+            await handle.unmount();
+          },
+        };
+      },
+    };
+    const run = start({ tui });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    await submit(run.tui, "Make the tests pass");
+    await awaitApproval(run.tui);
+
+    run.controller.abort("SIGHUP");
+
+    expect(await run.exited).toBe(130);
+    expect(outcomes(fake.unmountedWith() ?? run.tui.latest())).toEqual(["cancelled"]);
+    expect(heldAtUnmount).toBe(true);
+    expect(await lockNames()).toEqual([]);
+  });
+
+  it("is not taken when the run is refused before the Session is created", async () => {
+    const run = start({ model: "no-such-model" });
+
+    expect(await run.exited).toBe(2);
+    expect(await readdir(agentHome)).toEqual([]);
+  });
+
+  it("says once that another Coding Agent is running on the same Repository Root", async () => {
+    const folder = sessionsFolder(agentHome, repoRoot);
+    await mkdir(folder, { recursive: true });
+    // The test runner's parent stands in for the other Coding Agent: a live process on this host.
+    const other = {
+      schemaVersion: 1,
+      instanceId: crypto.randomUUID(),
+      pid: process.ppid,
+      hostname: hostname(),
+      bootTime: nodeHostProbes.bootTime(),
+      repoRoot,
+      sessionId: crypto.randomUUID(),
+      acquiredAt: Date.now(),
+    };
+    await writeFile(join(folder, `${other.sessionId}.lock`), JSON.stringify(other));
+
+    const run = start();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(notices(run.tui.latest())).toEqual([
+      `Another Coding Agent is running in ${shownPath(repoRoot, homedir())} (PID ${process.ppid}).`,
+    ]);
+    await finish(run);
+    // The other Coding Agent's lock is left alone.
+    expect(await lockNames()).toEqual([`${other.sessionId}.lock`]);
+  });
+
+  it("keeps the Session in memory when the lock cannot be written", async () => {
+    // A file where CODING_AGENT_HOME's sessions folder goes makes every lock fail with an error
+    // other than EEXIST.
+    await writeFile(join(agentHome, "sessions"), "not a folder");
+    const run = start();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    const shown = notices(run.tui.latest());
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toStartWith("Sessions are not saved: ");
+
+    await submit(run.tui, "Make the tests pass");
+    await awaitApproval(run.tui);
+    await decide(run.tui, "allow");
     await awaitOutcomes(run.tui, 1);
     await finish(run);
   });
