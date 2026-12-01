@@ -11,6 +11,7 @@ import {
   collect,
   continueWith,
   createTestKit,
+  fakeSteers,
   fakeTool,
   fakeWriteTool,
   openRunWith,
@@ -21,6 +22,7 @@ import {
   throwingTool,
   toolCallTurn,
   waitForEvent,
+  whileStreaming,
   withFinalMessage,
 } from "./kit/index.ts";
 
@@ -782,85 +784,84 @@ describe("Run Limits", () => {
     ).toBe(false);
   });
 
-  it("reports provider basis when totalFromProvider is larger than catalog total", async () => {
-    const cost: UsageCost = {
-      input: 0.1,
-      output: 0.1,
-      cacheRead: 0,
-      cacheWrite: 0,
-      total: 0.2,
-      totalFromProvider: 0.55,
-    };
-    const { run } = openTestRun({
-      tools: [fakeTool()],
+  it.each([
+    { label: "larger than", catalogTotal: 0.2, providerTotal: 0.55, formatted: "$0.5500" },
+    { label: "equal to", catalogTotal: 0.5, providerTotal: 0.5, formatted: "$0.5000" },
+  ])(
+    "reports provider basis when totalFromProvider is $label catalog total",
+    async ({ catalogTotal, providerTotal, formatted }) => {
+      const cost: UsageCost = {
+        input: catalogTotal / 2,
+        output: catalogTotal / 2,
+        cacheRead: 0,
+        cacheWrite: 0,
+        total: catalogTotal,
+        totalFromProvider: providerTotal,
+      };
+      const { run } = openTestRun({
+        tools: [fakeTool()],
+        model: {
+          turns: [
+            withFinalMessage(toolCallTurn({ toolCallId: "call-1", name: "echo", input: {} }), {
+              usage: { inputTokens: 10, outputTokens: 5, cost },
+            }),
+          ],
+        },
+        limits: { maxCostUsd: 0.5 },
+      });
+
+      await run.dispatch({ type: "start", task });
+      const result = await run.result();
+
+      expect(result).toMatchObject({
+        outcome: "failed",
+        failure: {
+          code: "LIMIT_EXCEEDED",
+          message: `run limit maxCostUsd exhausted: observed ${formatted} (provider), limit $0.5000`,
+          details: {
+            kind: "maxCostUsd",
+            limit: 0.5,
+            observed: providerTotal,
+            basis: "provider",
+            catalogUsd: catalogTotal,
+            providerUsd: providerTotal,
+          },
+        },
+      });
+    },
+  );
+
+  it("verifies without taking a late Steer when maxCostUsd is already exhausted", async () => {
+    const steers = fakeSteers();
+    const cost: UsageCost = { input: 0.25, output: 0.25, cacheRead: 0, cacheWrite: 0, total: 0.5 };
+    const { run, model, verification } = openTestRun({
+      steers,
       model: {
         turns: [
-          withFinalMessage(toolCallTurn({ toolCallId: "call-1", name: "echo", input: {} }), {
-            usage: { inputTokens: 10, outputTokens: 5, cost },
-          }),
+          whileStreaming(
+            () => steers.send("Also check edge cases"),
+            withFinalMessage(textTurn("Candidate."), {
+              usage: { inputTokens: 10, outputTokens: 5, cost },
+            }),
+          ),
         ],
       },
+      verification: [{ outcome: "succeeded", evidence: [] }],
       limits: { maxCostUsd: 0.5 },
     });
 
     await run.dispatch({ type: "start", task });
     const result = await run.result();
+    const events = await collect(run.events());
 
+    expect(model.requests).toHaveLength(1);
+    expect(verification.candidates).toHaveLength(1);
+    expect(events.map((event) => event.type)).not.toContain("steer_taken");
+    expect(steers.waiting).toEqual(["Also check edge cases"]);
     expect(result).toMatchObject({
-      outcome: "failed",
-      failure: {
-        code: "LIMIT_EXCEEDED",
-        message: "run limit maxCostUsd exhausted: observed $0.5500 (provider), limit $0.5000",
-        details: {
-          kind: "maxCostUsd",
-          limit: 0.5,
-          observed: 0.55,
-          basis: "provider",
-          catalogUsd: 0.2,
-          providerUsd: 0.55,
-        },
-      },
-    });
-  });
-
-  it("reports provider basis when totalFromProvider equals catalog total", async () => {
-    const cost: UsageCost = {
-      input: 0.25,
-      output: 0.25,
-      cacheRead: 0,
-      cacheWrite: 0,
-      total: 0.5,
-      totalFromProvider: 0.5,
-    };
-    const { run } = openTestRun({
-      tools: [fakeTool()],
-      model: {
-        turns: [
-          withFinalMessage(toolCallTurn({ toolCallId: "call-1", name: "echo", input: {} }), {
-            usage: { inputTokens: 10, outputTokens: 5, cost },
-          }),
-        ],
-      },
-      limits: { maxCostUsd: 0.5 },
-    });
-
-    await run.dispatch({ type: "start", task });
-    const result = await run.result();
-
-    expect(result).toMatchObject({
-      outcome: "failed",
-      failure: {
-        code: "LIMIT_EXCEEDED",
-        message: "run limit maxCostUsd exhausted: observed $0.5000 (provider), limit $0.5000",
-        details: {
-          kind: "maxCostUsd",
-          limit: 0.5,
-          observed: 0.5,
-          basis: "provider",
-          catalogUsd: 0.5,
-          providerUsd: 0.5,
-        },
-      },
+      outcome: "succeeded",
+      finalMessage: textMessage("Candidate."),
+      usage: { cost: { total: 0.5 } },
     });
   });
 

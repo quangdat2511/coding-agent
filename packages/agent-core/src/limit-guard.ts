@@ -1,6 +1,6 @@
 import type { LimitKind } from "./events.ts";
 import type { Clock, RunLimits } from "./ports.ts";
-import type { UsageTotals } from "./result.ts";
+import type { AgentFailure, UsageTotals } from "./result.ts";
 import type { RunCounters } from "./state.ts";
 
 export interface StandardLimitBreach {
@@ -112,5 +112,27 @@ export function createLimitGuard(limits: RunLimits, clock: Clock): LimitGuard {
         ...(providerUsd !== undefined ? { providerUsd } : {}),
       };
     },
+  };
+}
+
+export function limitBreachFailure(breach: LimitBreach): AgentFailure {
+  if (breach.kind === "maxCostUsd") {
+    return {
+      code: "LIMIT_EXCEEDED",
+      message: `run limit maxCostUsd exhausted: observed $${breach.observed.toFixed(4)} (${breach.basis}), limit $${breach.limit.toFixed(4)}`,
+      details: {
+        kind: breach.kind,
+        limit: breach.limit,
+        observed: breach.observed,
+        basis: breach.basis,
+        catalogUsd: breach.catalogUsd,
+        ...(breach.providerUsd !== undefined ? { providerUsd: breach.providerUsd } : {}),
+      },
+    };
+  }
+  return {
+    code: "LIMIT_EXCEEDED",
+    message: `run limit ${breach.kind} exhausted: observed ${breach.observed}, limit ${breach.limit}`,
+    details: { kind: breach.kind, limit: breach.limit, observed: breach.observed },
   };
 }

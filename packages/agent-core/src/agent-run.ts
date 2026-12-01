@@ -19,8 +19,7 @@ import type {
 } from "./events.ts";
 import { guardWording } from "./guarded-wording.ts";
 import { isNonEmptyString, isRecord, messageOf } from "./guards.ts";
-import type { JsonValue } from "./json.ts";
-import { createLimitGuard, type LimitBreach } from "./limit-guard.ts";
+import { createLimitGuard, type LimitBreach, limitBreachFailure } from "./limit-guard.ts";
 import { readModelResponse } from "./model-response.ts";
 import type { SteerSource } from "./ports.ts";
 import type { AgentFailure, AgentResult, UsageTotals } from "./result.ts";
@@ -647,29 +646,9 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
   function breachLimit(breach: LimitBreach): "settled" {
     if (isTerminal()) return "settled";
     commitLimitReached(breach);
-    let message: string;
-    let details: Readonly<Record<string, JsonValue>>;
-    if (breach.kind === "maxCostUsd") {
-      message = `run limit maxCostUsd exhausted: observed $${breach.observed.toFixed(4)} (${breach.basis}), limit $${breach.limit.toFixed(4)}`;
-      details = {
-        kind: breach.kind,
-        limit: breach.limit,
-        observed: breach.observed,
-        basis: breach.basis,
-        catalogUsd: breach.catalogUsd,
-        ...(breach.providerUsd !== undefined ? { providerUsd: breach.providerUsd } : {}),
-      };
-    } else {
-      message = `run limit ${breach.kind} exhausted: observed ${breach.observed}, limit ${breach.limit}`;
-      details = { kind: breach.kind, limit: breach.limit, observed: breach.observed };
-    }
     closeActiveWork({
       kind: "failed",
-      failure: {
-        code: "LIMIT_EXCEEDED",
-        message,
-        details,
-      },
+      failure: limitBreachFailure(breach),
     });
     return "settled";
   }
