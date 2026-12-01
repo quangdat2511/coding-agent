@@ -309,10 +309,13 @@ On 2026-11-25, [CDA-166](https://datn-fit-hcmus.atlassian.net/browse/CDA-166) am
   [Managed binary acquisition decision](https://datn-fit-hcmus.atlassian.net/browse/CDA-160?focusedCommentId=10373)
 
 On 2026-11-26, [CDA-207](https://datn-fit-hcmus.atlassian.net/browse/CDA-207) amended this record:
-§6 sets `n_input_tokens` as `inputTokens + cachedInputTokens` (Harbor's cached-included input count)
-and fills `cost_usd` from `result.json`'s `costUsd` (left unset when absent), on both the Agent
-Result path and the truncated-log path. This supersedes the previous statement that `cost_usd` stays
-unset.
+
+- Every Model Provider now reports `inputTokens` without cached tokens, as the Anthropic adapter
+  already did. The Harbor adapter (§6) therefore sets `n_input_tokens` to
+  `inputTokens + cachedInputTokens`, preserving Harbor's cached-included input count.
+- The Harbor adapter (§6) reads `cost_usd` from a valid `costUsd` field in `result.json`; it does
+  not infer cost from the truncated event log. When `result.json` or a valid `costUsd` value is
+  absent, `cost_usd` remains unset, including when a truncated run left no `result.json`.
 
 ### 2. Coding Agent artifact
 
