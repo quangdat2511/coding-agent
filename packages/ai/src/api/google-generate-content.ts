@@ -29,6 +29,7 @@ import type {
 } from "../types.ts";
 
 import { createModelEventStream } from "../utils/event-stream.ts";
+import { numberOrUndefined } from "../utils/number.ts";
 import { sanitizeMaxRetries } from "../utils/retry.ts";
 
 // ---------------------------------------------------------------------------
@@ -83,26 +84,23 @@ interface GoogleGenerateContentResponse {
 
 function extractUsage(meta?: GoogleUsageMetadata): Usage | undefined {
   if (!meta) return undefined;
-  const promptTokens = typeof meta.promptTokenCount === "number" ? meta.promptTokenCount : 0;
-  const cachedInputTokens =
-    typeof meta.cachedContentTokenCount === "number" ? meta.cachedContentTokenCount : 0;
-  const inputTokens = Math.max(0, promptTokens - cachedInputTokens);
-
-  const candidatesTokens =
-    typeof meta.candidatesTokenCount === "number" ? meta.candidatesTokenCount : 0;
-  const thoughtsTokens = typeof meta.thoughtsTokenCount === "number" ? meta.thoughtsTokenCount : 0;
-  const outputTokens = candidatesTokens + thoughtsTokens;
+  const promptTokens = numberOrUndefined(meta.promptTokenCount);
+  const cachedInputTokens = numberOrUndefined(meta.cachedContentTokenCount);
+  const candidatesTokens = numberOrUndefined(meta.candidatesTokenCount);
+  const thoughtsTokens = numberOrUndefined(meta.thoughtsTokenCount);
+  const inputTokens = Math.max(0, (promptTokens ?? 0) - (cachedInputTokens ?? 0));
+  const outputTokens = (candidatesTokens ?? 0) + (thoughtsTokens ?? 0);
 
   const usage: Usage = {
     inputTokens,
     // Gemini reports thinking tokens apart from candidatesTokenCount, but bills them as output.
     outputTokens,
   };
-  if (typeof meta.cachedContentTokenCount === "number") {
-    usage.cachedInputTokens = meta.cachedContentTokenCount;
+  if (cachedInputTokens !== undefined) {
+    usage.cachedInputTokens = cachedInputTokens;
   }
-  if (typeof meta.thoughtsTokenCount === "number") {
-    usage.reasoningTokens = meta.thoughtsTokenCount;
+  if (thoughtsTokens !== undefined) {
+    usage.reasoningTokens = thoughtsTokens;
   }
   return usage;
 }

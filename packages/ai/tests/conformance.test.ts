@@ -65,6 +65,12 @@ interface ProviderEntry {
     options?: { apiKey?: string; signal?: AbortSignal; maxRetries?: number; baseURL?: string },
   ) => ModelStream;
   fixtureFamily: AdapterFamily;
+  cachedUsageFixture?: {
+    path: string;
+    inputTokens: number;
+    cachedInputTokens: number;
+    cacheWriteTokens?: number;
+  };
 }
 
 // Imported at suite-load time so TypeScript can see them as typed imports.
@@ -95,6 +101,12 @@ const PROVIDERS: ProviderEntry[] = [
     capabilities: OPENAI_CHAT_COMPLETIONS_CAPABILITIES,
     streamFn: openaiStream,
     fixtureFamily: "openai",
+    cachedUsageFixture: {
+      path: "openai/usage-cached.txt",
+      inputTokens: 60,
+      cachedInputTokens: 30,
+      cacheWriteTokens: 10,
+    },
   },
   // --- OpenCode Go (Chat Completions-compatible, ADR 0007) ---
   {
@@ -131,6 +143,11 @@ const PROVIDERS: ProviderEntry[] = [
     capabilities: GOOGLE_GENERATE_CONTENT_CAPABILITIES,
     streamFn: googleStream,
     fixtureFamily: "google",
+    cachedUsageFixture: {
+      path: "google/usage-cached.txt",
+      inputTokens: 65,
+      cachedInputTokens: 35,
+    },
   },
 ];
 
@@ -159,7 +176,7 @@ async function collectEvents(ms: ModelStream) {
 // ---------------------------------------------------------------------------
 
 for (const provider of PROVIDERS) {
-  const { label, model, capabilities, streamFn, fixtureFamily } = provider;
+  const { label, model, capabilities, streamFn, fixtureFamily, cachedUsageFixture } = provider;
 
   describe(`Conformance: ${label}`, () => {
     // -----------------------------------------------------------------------
@@ -291,6 +308,31 @@ for (const provider of PROVIDERS) {
         }
       });
     });
+
+    if (cachedUsageFixture) {
+      it("reports uncached inputTokens when the fixture has cache hits", async () => {
+        const fixture = sseResponse(loadFixture(cachedUsageFixture.path));
+
+        await withFixtureFetch(fixture, async () => {
+          const ms = streamFn(model, BASE_CONTEXT, { apiKey: "test-key" });
+          const events = await collectEvents(ms);
+
+          const turnEnd = events.find((e) => e.type === "turn_end");
+          expect(turnEnd).toBeDefined();
+          if (turnEnd?.type === "turn_end") {
+            expect(turnEnd.message.usage?.inputTokens).toBe(cachedUsageFixture.inputTokens);
+            expect(turnEnd.message.usage?.cachedInputTokens).toBe(
+              cachedUsageFixture.cachedInputTokens,
+            );
+            if (cachedUsageFixture.cacheWriteTokens !== undefined) {
+              expect(turnEnd.message.usage?.cacheWriteTokens).toBe(
+                cachedUsageFixture.cacheWriteTokens,
+              );
+            }
+          }
+        });
+      });
+    }
 
     // -----------------------------------------------------------------------
     // Case 6: Abort — signal already aborted when stream() is called
@@ -438,48 +480,3 @@ for (const provider of PROVIDERS) {
     });
   });
 }
-
-// ---------------------------------------------------------------------------
-// Conformance: Cached token fixtures (OpenAI-style and Google)
-// ---------------------------------------------------------------------------
-
-describe("Conformance: cached token fixtures", () => {
-  it("reports uncached inputTokens on OpenAI-style fixture with cache hits", async () => {
-    const fixture = sseResponse(loadFixture("openai/usage-cached.txt"));
-    const openaiModel: Model = { id: "gpt-4o-mini", name: "GPT-4o mini", provider: "openai" };
-
-    await withFixtureFetch(fixture, async () => {
-      const ms = openaiStream(openaiModel, BASE_CONTEXT, { apiKey: "test-key" });
-      const events = await collectEvents(ms);
-
-      const turnEnd = events.find((e) => e.type === "turn_end");
-      expect(turnEnd).toBeDefined();
-      if (turnEnd?.type === "turn_end") {
-        expect(turnEnd.message.usage?.inputTokens).toBe(60);
-        expect(turnEnd.message.usage?.cachedInputTokens).toBe(30);
-        expect(turnEnd.message.usage?.cacheWriteTokens).toBe(10);
-      }
-    });
-  });
-
-  it("reports uncached inputTokens on Google fixture with cache hits", async () => {
-    const fixture = sseResponse(loadFixture("google/usage-cached.txt"));
-    const googleModel: Model = {
-      id: "gemini-2.0-flash-lite",
-      name: "Gemini 2.0 Flash Lite",
-      provider: "google",
-    };
-
-    await withFixtureFetch(fixture, async () => {
-      const ms = googleStream(googleModel, BASE_CONTEXT, { apiKey: "test-key" });
-      const events = await collectEvents(ms);
-
-      const turnEnd = events.find((e) => e.type === "turn_end");
-      expect(turnEnd).toBeDefined();
-      if (turnEnd?.type === "turn_end") {
-        expect(turnEnd.message.usage?.inputTokens).toBe(65);
-        expect(turnEnd.message.usage?.cachedInputTokens).toBe(35);
-      }
-    });
-  });
-});

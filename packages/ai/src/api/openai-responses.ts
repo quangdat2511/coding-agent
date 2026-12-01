@@ -13,6 +13,7 @@ import type {
 } from "../types.ts";
 
 import { createModelEventStream } from "../utils/event-stream.ts";
+import { numberOrUndefined } from "../utils/number.ts";
 import { sanitizeMaxRetries } from "../utils/retry.ts";
 
 export type OpenAIRawFinishReason =
@@ -308,23 +309,14 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
             | { reasoning_tokens?: number }
             | undefined;
 
-          const cachedInputTokens =
-            typeof promptDetails?.cached_tokens === "number"
-              ? promptDetails.cached_tokens
-              : undefined;
-          const cacheWriteTokens =
-            typeof promptDetails?.cache_write_tokens === "number"
-              ? promptDetails.cache_write_tokens
-              : undefined;
-          const reasoningTokens =
-            typeof completionDetails?.reasoning_tokens === "number"
-              ? completionDetails.reasoning_tokens
-              : undefined;
+          const cachedInputTokens = numberOrUndefined(promptDetails?.cached_tokens);
+          const cacheWriteTokens = numberOrUndefined(promptDetails?.cache_write_tokens);
+          const reasoningTokens = numberOrUndefined(completionDetails?.reasoning_tokens);
 
-          const promptTokens = chunk.usage.prompt_tokens ?? 0;
-          const cacheRead = cachedInputTokens ?? 0;
-          const cacheWrite = cacheWriteTokens ?? 0;
-          const inputTokens = Math.max(0, promptTokens - cacheRead - cacheWrite);
+          const inputTokens = Math.max(
+            0,
+            (chunk.usage.prompt_tokens ?? 0) - (cachedInputTokens ?? 0) - (cacheWriteTokens ?? 0),
+          );
 
           usage = {
             inputTokens,
