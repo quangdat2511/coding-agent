@@ -96,6 +96,12 @@ describe("buildOpenRouterCatalog", () => {
     expect(buildOpenRouterCatalog([model(pricing)])[0]?.cost).toBeUndefined();
   });
 
+  it("gives no Model Cost when only a cache rate is unknown", () => {
+    const pricing = { prompt: "0.000001", completion: "0.000002", input_cache_read: "-1" };
+
+    expect(buildOpenRouterCatalog([model(pricing)])[0]?.cost).toBeUndefined();
+  });
+
   it("rejects a price that is not a decimal string", () => {
     expect(() => buildOpenRouterCatalog([model({ prompt: "free", completion: "0" })])).toThrow(
       'vendor/model: invalid prompt price "free"',
