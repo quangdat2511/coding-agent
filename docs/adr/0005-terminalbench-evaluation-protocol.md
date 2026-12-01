@@ -323,8 +323,6 @@ On 2026-11-29, [CDA-205](https://datn-fit-hcmus.atlassian.net/browse/CDA-205) am
 provider-reported total, or its catalog total when the provider reported none; it is omitted, never
 `0`, once a turn used tokens without a known cost. It is read from the Run Events independently of
 the `events.jsonl` writer, so a failed log write leaves it intact. The schema version stays 2.
-This change does not implement §6's `cost_usd` rule: the Harbor adapter leaves `cost_usd` unset
-until [CDA-207](https://datn-fit-hcmus.atlassian.net/browse/CDA-207) connects it.
 
 ### 2. Coding Agent artifact
 
