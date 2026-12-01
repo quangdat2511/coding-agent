@@ -56,18 +56,21 @@ def populate_trial_context(
 
 
 def _fill_usage(context: AgentContext, log: RunLog) -> None:
-    """Harbor's three token fields, from what the Agent Result recorded.
+    """Harbor's token counts and cost from what the run recorded (ADR 0005 §6).
 
-    Harbor defines `n_input_tokens` as including cached tokens, and the providers of this
-    repository already count them there, except Anthropic: `packages/ai` reports its cache reads
-    beside `input_tokens`, so for that provider the trial's input count is the uncached one.
-    `n_cache_tokens` carries them either way, and cost stays unset because the provider contract
-    carries no pricing (ADR 0005 §6).
+    Harbor defines `n_input_tokens` as including cached tokens, so `n_input_tokens` is the sum of
+    uncached `inputTokens` and `cachedInputTokens`. `n_cache_tokens` carries `cachedInputTokens`.
+    `cost_usd` is set from result.json's `costUsd`, or left unset when absent.
     """
     tokens = log.usage
-    context.n_input_tokens = tokens.input
+    context.n_input_tokens = (
+        tokens.input + (tokens.cached if tokens.cached is not None else 0)
+        if tokens.input is not None
+        else None
+    )
     context.n_output_tokens = tokens.output
     context.n_cache_tokens = tokens.cached
+    context.cost_usd = log.cost_usd
 
 
 def _metadata(

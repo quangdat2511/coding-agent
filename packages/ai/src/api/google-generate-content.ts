@@ -29,6 +29,7 @@ import type {
 } from "../types.ts";
 
 import { createModelEventStream } from "../utils/event-stream.ts";
+import { numberOrUndefined } from "../utils/number.ts";
 import { sanitizeMaxRetries } from "../utils/retry.ts";
 
 // ---------------------------------------------------------------------------
@@ -83,16 +84,23 @@ interface GoogleGenerateContentResponse {
 
 function extractUsage(meta?: GoogleUsageMetadata): Usage | undefined {
   if (!meta) return undefined;
+  const promptTokens = numberOrUndefined(meta.promptTokenCount);
+  const cachedInputTokens = numberOrUndefined(meta.cachedContentTokenCount);
+  const candidatesTokens = numberOrUndefined(meta.candidatesTokenCount);
+  const thoughtsTokens = numberOrUndefined(meta.thoughtsTokenCount);
+  const inputTokens = Math.max(0, (promptTokens ?? 0) - (cachedInputTokens ?? 0));
+  const outputTokens = (candidatesTokens ?? 0) + (thoughtsTokens ?? 0);
+
   const usage: Usage = {
-    inputTokens: meta.promptTokenCount ?? 0,
+    inputTokens,
     // Gemini reports thinking tokens apart from candidatesTokenCount, but bills them as output.
-    outputTokens: (meta.candidatesTokenCount ?? 0) + (meta.thoughtsTokenCount ?? 0),
+    outputTokens,
   };
-  if (meta.cachedContentTokenCount !== undefined) {
-    usage.cachedInputTokens = meta.cachedContentTokenCount;
+  if (cachedInputTokens !== undefined) {
+    usage.cachedInputTokens = cachedInputTokens;
   }
-  if (meta.thoughtsTokenCount !== undefined) {
-    usage.reasoningTokens = meta.thoughtsTokenCount;
+  if (thoughtsTokens !== undefined) {
+    usage.reasoningTokens = thoughtsTokens;
   }
   return usage;
 }

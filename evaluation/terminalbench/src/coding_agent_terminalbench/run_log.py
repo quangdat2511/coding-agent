@@ -6,6 +6,7 @@ The three files are the external contract of `coding-agent run`, so this module 
 """
 
 import json
+import math
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -81,6 +82,7 @@ class RunLog:
     events: tuple[RunEvent, ...]
     # The Agent Result from result.json, or from the settled event when that file is missing.
     agent_result: Mapping[str, Any] | None
+    cost_usd: float | None = None
 
     @property
     def run_id(self) -> str | None:
@@ -126,10 +128,12 @@ def load_run_log(directory: Path) -> RunLog:
     """Reads the three files that `coding-agent run --output-dir` wrote into `directory`."""
     record = _read_record(directory / RUN_FILE)
     events = _read_events(directory / EVENTS_FILE)
-    agent_result = _read_result(directory / RESULT_FILE)
+    agent_result, cost_usd = _read_result(directory / RESULT_FILE)
     if agent_result is None:
         agent_result = _settled_result(events)
-    return RunLog(record=record, events=events, agent_result=agent_result)
+    return RunLog(
+        record=record, events=events, agent_result=agent_result, cost_usd=cost_usd
+    )
 
 
 def events_of_type(events: Iterable[RunEvent], type_name: str) -> Iterator[RunEvent]:
@@ -227,11 +231,11 @@ def _read_events(path: Path) -> tuple[RunEvent, ...]:
     return tuple(events)
 
 
-def _read_result(path: Path) -> Mapping[str, Any] | None:
+def _read_result(path: Path) -> tuple[Mapping[str, Any] | None, float | None]:
     raw = _read_optional(path)
     if raw is None:
         # A run settles before it writes result.json, so the file is missing when it was killed.
-        return None
+        return None, None
     data = _parse_json(_decode_utf8(raw, path), path)
     if not isinstance(data, Mapping):
         raise RunLogError(f"{path}: the result record must be a JSON object")
@@ -239,7 +243,19 @@ def _read_result(path: Path) -> Mapping[str, Any] | None:
     result = data.get("result")
     if not isinstance(result, Mapping):
         raise RunLogError(f"{path}: result must be a JSON object")
-    return result
+    return result, _cost_of(data)
+
+
+def _cost_of(data: Mapping[str, Any]) -> float | None:
+    raw_cost = data.get("costUsd")
+    if (
+        isinstance(raw_cost, (int, float))
+        and not isinstance(raw_cost, bool)
+        and math.isfinite(raw_cost)
+        and raw_cost >= 0
+    ):
+        return float(raw_cost)
+    return None
 
 
 def _read_optional(path: Path) -> bytes | None:

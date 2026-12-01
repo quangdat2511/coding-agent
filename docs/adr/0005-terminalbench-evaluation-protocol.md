@@ -308,6 +308,15 @@ On 2026-11-25, [CDA-166](https://datn-fit-hcmus.atlassian.net/browse/CDA-166) am
 - The headless agent (§5) acquires managed binaries on first use inside the task container.
   [Managed binary acquisition decision](https://datn-fit-hcmus.atlassian.net/browse/CDA-160?focusedCommentId=10373)
 
+On 2026-11-26, [CDA-207](https://datn-fit-hcmus.atlassian.net/browse/CDA-207) amended this record:
+
+- Every Model Provider now reports `inputTokens` without cached tokens, as the Anthropic adapter
+  already did. The Harbor adapter (§6) therefore sets `n_input_tokens` to
+  `inputTokens + cachedInputTokens`, preserving Harbor's cached-included input count.
+- The Harbor adapter (§6) reads `cost_usd` from a valid `costUsd` field in `result.json`; it does
+  not infer cost from the truncated event log. When `result.json` or a valid `costUsd` value is
+  absent, `cost_usd` remains unset, including when a truncated run left no `result.json`.
+
 ### 2. Coding Agent artifact
 
 A recorded job evaluates a standalone executable, not a source checkout. It is built from a commit
@@ -500,9 +509,10 @@ and declares `AgentCapabilities(atif=True)`.
 Because `run()` leaves the `AgentContext` empty, Harbor calls `populate_context_post_run`, which
 reads the downloaded `coding-agent/` files and:
 
-- sets `n_input_tokens` (cached tokens included, as Harbor defines it), `n_cache_tokens`, and
-  `n_output_tokens` from the Agent Result, or from `model_turn_completed` usage when the event log
-  is truncated. `cost_usd` is set from `costUsd` in `result.json` when present, and stays unset when the run has no known cost;
+- sets `n_input_tokens` (cached tokens included, as Harbor defines it:
+  `inputTokens + cachedInputTokens`), `n_cache_tokens`, and `n_output_tokens` from the Agent
+  Result, or from `model_turn_completed` usage when the event log is truncated. `cost_usd` is set
+  from `costUsd` in `result.json` when present, and stays unset when `costUsd` is absent;
 - sets `metadata` to the Agent Result outcome and failure code, any runtime limit reached, the
   Model Turn and Tool Call counts, the profile, and the artifact SHA-256;
 - writes `trajectory.json` beside the logs, converted from `events.jsonl` and validated with

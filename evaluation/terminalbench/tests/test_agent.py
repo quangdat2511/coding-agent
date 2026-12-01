@@ -217,7 +217,7 @@ class CodingAgentTest(unittest.TestCase):
 
         agent.populate_context_post_run(context)
 
-        self.assertEqual(context.n_input_tokens, 2_700)
+        self.assertEqual(context.n_input_tokens, 3_700)
         self.assertEqual(context.n_output_tokens, 80)
         self.assertEqual(context.n_cache_tokens, 1_000)
         self.assertIsNone(context.cost_usd)
@@ -245,7 +245,7 @@ class CodingAgentTest(unittest.TestCase):
 
         agent.populate_context_post_run(context)
 
-        self.assertEqual(context.n_input_tokens, 1_200)
+        self.assertEqual(context.n_input_tokens, 2_200)
         assert context.metadata is not None
         self.assertTrue(context.metadata["truncated"])
         self.assertNotIn("outcome", context.metadata)

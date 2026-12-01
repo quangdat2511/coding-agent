@@ -58,3 +58,7 @@ _Avoid_: Catalog pricing, price table, rate card, pricing config
 The USD cost of one model response's Usage, computed from its Model Cost, alongside any total the Model Provider reported for the same response.
 _Avoid_: Bill, charge, spend
 
+**Usage**:
+The normalized token counts (uncached input, output, cache read, cache write, and reasoning) and Usage Cost of one Model Interaction response.
+_Avoid_: Token usage, response stats, metrics
+

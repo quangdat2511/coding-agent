@@ -200,13 +200,12 @@ Harbor downloads the logs of a trial after its agent phase and calls `populate_c
 on the agent, but only while the `AgentContext` is empty. The adapter then reads the three files
 of ADR 0005 §4 from `coding-agent/` in the downloaded logs, and fills the trial context:
 
-- `n_input_tokens`, `n_cache_tokens` and `n_output_tokens` come from the Agent Result, or, when
-  the event log is truncated because a killed process lost its tail, from the usage that each
-  `model_turn_completed` event carries. They are written as the run recorded them: Harbor defines
-  its input count as including cached tokens, which is how the OpenAI- and Google-shaped providers
-  of this repository count theirs, while Anthropic's API reports cache reads beside its input
-  tokens, so for that provider `n_cache_tokens` holds the difference. `cost_usd` is left unset,
-  because the provider contract carries no pricing.
+- `n_input_tokens` (cached tokens included, as Harbor defines it:
+  `inputTokens + cachedInputTokens`), `n_cache_tokens`, and `n_output_tokens` come from the Agent
+  Result, or, when the event log is truncated because a killed process lost its tail, from the usage
+  that each `model_turn_completed` event carries. `cost_usd` is set from `result.json`'s `costUsd`
+  (and left unset when absent, such as when pricing is unknown or when `result.json` was not
+  written).
 - `metadata` names the Agent Result outcome and failure code, any runtime limit that ended the
   Agent Run, the Model Turn and Tool Call counts, the Evaluation Profile, the SHA-256 of every
   executable in the artifact, the file that `install()` put in the container

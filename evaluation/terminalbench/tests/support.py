@@ -162,14 +162,19 @@ def agent_result(*, drop: tuple[str, ...] = (), **overrides: Any) -> dict[str, A
     return data
 
 
-def result_record_data(result: dict[str, Any], *, exit_code: int = 0) -> dict[str, Any]:
+def result_record_data(
+    result: dict[str, Any], *, exit_code: int = 0, cost_usd: float | None = None
+) -> dict[str, Any]:
     """The `ResultRecord` that `run-files.ts` writes to result.json."""
-    return {
+    data: dict[str, Any] = {
         "schemaVersion": 2,
         "exitCode": exit_code,
         "result": result,
         "finishedAt": "2026-11-12T00:00:16.000Z",
     }
+    if cost_usd is not None:
+        data["costUsd"] = cost_usd
+    return data
 
 
 def event(sequence: int, type: str, data: dict[str, Any]) -> dict[str, Any]:

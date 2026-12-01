@@ -13,6 +13,7 @@ import type {
 } from "../types.ts";
 
 import { createModelEventStream } from "../utils/event-stream.ts";
+import { numberOrUndefined } from "../utils/number.ts";
 import { sanitizeMaxRetries } from "../utils/retry.ts";
 
 export type OpenAIRawFinishReason =
@@ -302,21 +303,27 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         if (chunk.usage) {
           const rawUsage = chunk.usage as unknown as Record<string, unknown>;
           const promptDetails = rawUsage.prompt_tokens_details as
-            | { cached_tokens?: number }
+            | { cached_tokens?: number; cache_write_tokens?: number }
             | undefined;
           const completionDetails = rawUsage.completion_tokens_details as
             | { reasoning_tokens?: number }
             | undefined;
 
+          const cachedInputTokens = numberOrUndefined(promptDetails?.cached_tokens);
+          const cacheWriteTokens = numberOrUndefined(promptDetails?.cache_write_tokens);
+          const reasoningTokens = numberOrUndefined(completionDetails?.reasoning_tokens);
+
+          const inputTokens = Math.max(
+            0,
+            (chunk.usage.prompt_tokens ?? 0) - (cachedInputTokens ?? 0) - (cacheWriteTokens ?? 0),
+          );
+
           usage = {
-            inputTokens: chunk.usage.prompt_tokens ?? 0,
+            inputTokens,
             outputTokens: chunk.usage.completion_tokens ?? 0,
-            ...(typeof promptDetails?.cached_tokens === "number"
-              ? { cachedInputTokens: promptDetails.cached_tokens }
-              : {}),
-            ...(typeof completionDetails?.reasoning_tokens === "number"
-              ? { reasoningTokens: completionDetails.reasoning_tokens }
-              : {}),
+            ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+            ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+            ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
             raw: rawUsage,
           };
         }
