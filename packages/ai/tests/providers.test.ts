@@ -486,5 +486,12 @@ describe("Built-in Providers & Registry", () => {
       const unpriced = directory.getModel("anthropic", "claude-opus-4-1");
       expect(unpriced?.cost).toBeUndefined();
     });
+
+    it("prices the OpenRouter fallback of ADR 0007", () => {
+      const directory = createProviderDirectory();
+      const fallback = directory.getModel("openrouter", "deepseek/deepseek-v4.1-flash-1017");
+      // The rates come from the generated catalog and move when it is regenerated.
+      expect(fallback?.cost).toBeDefined();
+    });
   });
 });
