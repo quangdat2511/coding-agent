@@ -7,8 +7,9 @@ import type { SessionLogEntry } from "./session-log.ts";
 // The Session Controller (ADR 0009 §7): it owns the current Session and its active Agent Run, and
 // carries out the Actions with every condition on them, so a client only asks and words the
 // replies. Its state, Actions and replies are JSON only, with times in epoch ms, and name no
-// modes, keys or cursor. The Prompt Queue, the Session file, the Session lock and the Session
-// Actions (session.new, session.list, session.resume) come in later tickets.
+// modes, keys or cursor. The interactive path takes the Session lock before it creates the
+// controller, since the controller never switches Session yet. The Prompt Queue, the Session file
+// and the Session Actions (session.new, session.list, session.resume) come in later tickets.
 
 export interface ControllerState {
   readonly session: {

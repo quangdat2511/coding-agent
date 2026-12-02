@@ -33,16 +33,17 @@ function trackedWriter(stream: NodeJS.WriteStream) {
 const stdout = trackedWriter(process.stdout);
 const stderr = trackedWriter(process.stderr);
 
-type CancellingSignal = "SIGINT" | "SIGTERM";
+type CancellingSignal = "SIGINT" | "SIGTERM" | "SIGHUP";
 
 // A first signal cancels, as soon as an Agent Run can take `cancel`. A repeated one while none
-// can ends the process, so a run stuck before its Agent Run opens can still be stopped.
-function listenForCancellation() {
+// can ends the process, so a run stuck before its Agent Run opens can still be stopped. The
+// interactive path adds SIGHUP, a closed terminal, so its Session lock is released as on the
+// other two (ADR 0009 §5.5); headless keeps SIGINT and SIGTERM.
+function listenForCancellation(signals: readonly CancellingSignal[]) {
   const cancellation = new AbortController();
   let runOpened = false;
   const stopListening = () => {
-    process.off("SIGINT", onSignal);
-    process.off("SIGTERM", onSignal);
+    for (const signal of signals) process.off(signal, onSignal);
   };
   function onSignal(signal: CancellingSignal) {
     if (cancellation.signal.aborted && !runOpened) {
@@ -52,8 +53,7 @@ function listenForCancellation() {
     }
     cancellation.abort(signal);
   }
-  process.on("SIGINT", onSignal);
-  process.on("SIGTERM", onSignal);
+  for (const signal of signals) process.on(signal, onSignal);
   return {
     signal: cancellation.signal,
     onRunOpened: () => {
@@ -124,7 +124,9 @@ async function main(
   // Bun reports a write to a closed pipe as an "error" event, which would end the run with exit 1.
   process.stdout.on("error", () => undefined);
   process.stderr.on("error", () => undefined);
-  const cancellation = listenForCancellation();
+  const cancellation = listenForCancellation(
+    parsed.command === "interactive" ? ["SIGINT", "SIGTERM", "SIGHUP"] : ["SIGINT", "SIGTERM"],
+  );
   try {
     // The interactive path goes straight on. The hardening above still applies to it.
     if (parsed.command === "interactive") {

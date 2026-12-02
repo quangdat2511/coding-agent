@@ -1,0 +1,526 @@
+import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
+import { hostname, uptime } from "node:os";
+import { join } from "node:path";
+import { errnoOf } from "@coding-agent/tools";
+import { messageOf } from "./diagnostics.ts";
+import { sameRepoRoot, sessionsFolder } from "./sessions-folder.ts";
+
+// The Session lock (ADR 0009 §5): one `<id>.lock` per open Session, created with `wx` and holding
+// an owner record, so only one process ever writes a Session. Liveness comes from
+// `process.kill(pid, 0)`, the hostname and the boot time, so a lock left by a crash can be judged
+// stale and taken over. Headless takes no lock.
+
+export const LOCK_SCHEMA_VERSION = 1;
+// A stepped wall clock moves the computed boot time, so a smaller difference is not a reboot.
+export const BOOT_TIME_TOLERANCE_MS = 60_000;
+// An empty or unparsable lock is one being written, until it is this old.
+export const UNWRITTEN_LOCK_GRACE_MS = 10_000;
+// A takeover waits for another reclaimer's guard this often, for this long.
+export const GUARD_RETRY_MS = 50;
+export const GUARD_WAIT_MS = 1_000;
+// A guard older than this is left by a crash and is deleted.
+export const GUARD_MAX_AGE_MS = 10_000;
+// On Windows a `wx` fails with EPERM while another process's delete of the same file is pending.
+export const WINDOWS_EPERM_RETRIES = 3;
+export const WINDOWS_EPERM_RETRY_MS = 33;
+
+// The owner record a lock file holds (ADR 0009 §5.2).
+export interface LockRecord {
+  readonly schemaVersion: number;
+  // A random UUID per process, so a reused PID is told apart from its previous owner.
+  readonly instanceId: string;
+  readonly pid: number;
+  readonly hostname: string;
+  // `Date.now() - os.uptime() * 1000` when the lock was taken.
+  readonly bootTime: number;
+  // The canonical Repository Root.
+  readonly repoRoot: string;
+  readonly sessionId: string;
+  // Epoch ms.
+  readonly acquiredAt: number;
+}
+
+// What `process.kill(pid, 0)` did: the process exists, it does not (`ESRCH`), it exists but
+// belongs to someone this process cannot signal (`EPERM`), or another error.
+export type KillResult = "signalled" | "ESRCH" | "EPERM" | "error";
+
+// What judging a lock needs to know about this process and this machine. Every value is injected,
+// so the decision is a pure function of them.
+export interface LockProbes {
+  readonly kill: (pid: number) => KillResult;
+  readonly hostname: string;
+  readonly bootTime: number;
+  readonly now: number;
+  // The lock file's modification time, in epoch ms.
+  readonly mtimeMs: number;
+  readonly pid: number;
+  readonly instanceId: string;
+}
+
+export type LockJudgement =
+  | {
+      readonly state: "held";
+      // Undefined when the lock is empty, unparsable or newer than this Coding Agent.
+      readonly owner?: LockRecord;
+    }
+  | { readonly state: "stale" };
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+// The owner record a lock holds, a newer record's version, or undefined when it is not a record.
+export function parseLockRecord(
+  text: string,
+): LockRecord | { readonly newerVersion: number } | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(value) || typeof value.schemaVersion !== "number") return undefined;
+  if (value.schemaVersion > LOCK_SCHEMA_VERSION) return { newerVersion: value.schemaVersion };
+  if (
+    value.schemaVersion !== LOCK_SCHEMA_VERSION ||
+    typeof value.instanceId !== "string" ||
+    typeof value.pid !== "number" ||
+    // `kill(0, 0)` and `kill(-1, 0)` signal a process group or every process and succeed, so
+    // such a PID would keep the lock held until a reboot.
+    !Number.isSafeInteger(value.pid) ||
+    value.pid <= 0 ||
+    typeof value.hostname !== "string" ||
+    typeof value.bootTime !== "number" ||
+    typeof value.repoRoot !== "string" ||
+    typeof value.sessionId !== "string" ||
+    typeof value.acquiredAt !== "number"
+  ) {
+    return undefined;
+  }
+  return {
+    schemaVersion: value.schemaVersion,
+    instanceId: value.instanceId,
+    pid: value.pid,
+    hostname: value.hostname,
+    bootTime: value.bootTime,
+    repoRoot: value.repoRoot,
+    sessionId: value.sessionId,
+    acquiredAt: value.acquiredAt,
+  };
+}
+
+// Held or stale (ADR 0009 §5.3). A lock is stale only when its hostname is this machine's and its
+// boot time differs from ours by more than 60 s, its PID is gone (`ESRCH`), or its PID is ours
+// under another instance id. An empty or unparsable lock is held while it is under 10 s old.
+// Every other lock is held: on EPERM, for another host, and with a higher schema version.
+export function judgeLock(text: string, probes: LockProbes): LockJudgement {
+  const parsed = parseLockRecord(text);
+  if (parsed === undefined) {
+    return probes.now - probes.mtimeMs < UNWRITTEN_LOCK_GRACE_MS
+      ? { state: "held" }
+      : { state: "stale" };
+  }
+  if ("newerVersion" in parsed) return { state: "held" };
+  const held = { state: "held", owner: parsed } as const;
+  if (parsed.hostname !== probes.hostname) return held;
+  if (Math.abs(parsed.bootTime - probes.bootTime) > BOOT_TIME_TOLERANCE_MS) {
+    return { state: "stale" };
+  }
+  if (parsed.pid === probes.pid) {
+    return parsed.instanceId === probes.instanceId ? held : { state: "stale" };
+  }
+  return probes.kill(parsed.pid) === "ESRCH" ? { state: "stale" } : held;
+}
+
+// The file operations a lock needs, all synchronous so a release can run in `process.on("exit")`.
+export interface LockFiles {
+  // Creates the folder, and any missing parent, with mode 0700.
+  makeFolder(path: string): void;
+  // Creates the file with `wx` and mode 0600, writes `text`, and closes it. Throws EEXIST when the
+  // file exists.
+  create(path: string, text: string): void;
+  // The file's text and modification time, or undefined when it does not exist.
+  read(path: string): { readonly text: string; readonly mtimeMs: number } | undefined;
+  // Deletes the file. A file that is already gone is no error.
+  remove(path: string): void;
+  // The names in the folder, or none when it does not exist.
+  list(path: string): readonly string[];
+}
+
+const ignoreMissing = (action: () => void): void => {
+  try {
+    action();
+  } catch (error) {
+    if (errnoOf(error) !== "ENOENT") throw error;
+  }
+};
+
+export const nodeLockFiles: LockFiles = {
+  makeFolder(path) {
+    mkdirSync(path, { recursive: true, mode: 0o700 });
+  },
+  create(path, text) {
+    const fd = openSync(path, "wx", 0o600);
+    try {
+      writeSync(fd, text);
+    } catch (error) {
+      // A lock that could not be written would read as unparsable to everyone for 10 s, so it is
+      // removed, and the write error is the one reported.
+      try {
+        closeSync(fd);
+      } catch {}
+      try {
+        ignoreMissing(() => unlinkSync(path));
+      } catch {}
+      throw error;
+    }
+    closeSync(fd);
+  },
+  read(path) {
+    try {
+      const text = readFileSync(path, "utf8");
+      return { text, mtimeMs: statSync(path).mtimeMs };
+    } catch (error) {
+      if (errnoOf(error) === "ENOENT") return undefined;
+      throw error;
+    }
+  },
+  remove(path) {
+    ignoreMissing(() => unlinkSync(path));
+  },
+  list(path) {
+    try {
+      return readdirSync(path);
+    } catch (error) {
+      if (errnoOf(error) === "ENOENT") return [];
+      throw error;
+    }
+  },
+};
+
+export function killProbe(pid: number): KillResult {
+  try {
+    process.kill(pid, 0);
+    return "signalled";
+  } catch (error) {
+    const code = errnoOf(error);
+    return code === "ESRCH" || code === "EPERM" ? code : "error";
+  }
+}
+
+// What this process and this machine are, read when a lock is judged.
+export interface HostProbes {
+  readonly kill: (pid: number) => KillResult;
+  readonly hostname: () => string;
+  readonly bootTime: () => number;
+  // Epoch ms.
+  readonly now: () => number;
+  readonly pid: number;
+}
+
+export const nodeHostProbes: HostProbes = {
+  kill: killProbe,
+  hostname: () => hostname(),
+  bootTime: () => Date.now() - uptime() * 1000,
+  now: () => Date.now(),
+  pid: process.pid,
+};
+
+// A lock this process holds.
+export interface HeldLock {
+  readonly path: string;
+  readonly record: LockRecord;
+  // Deletes the lock only if it still holds this process's instance id (ADR 0009 §5.5). It is
+  // synchronous, so `process.on("exit")` can call it, and a second call does nothing.
+  release(): void;
+}
+
+export type AcquireResult =
+  | { readonly ok: true; readonly lock: HeldLock }
+  // Another process holds the Session; `owner` is undefined when its record cannot be read.
+  | {
+      readonly ok: false;
+      readonly code: "held";
+      readonly path: string;
+      readonly owner?: LockRecord;
+    }
+  // The lock could not be written for a reason other than EEXIST, such as a read-only home.
+  | {
+      readonly ok: false;
+      readonly code: "failed";
+      readonly path: string;
+      readonly message: string;
+    };
+
+// The held locks of other Coding Agents on this Repository Root (ADR 0009 §5.8).
+export interface OtherHolders {
+  readonly count: number;
+  // The holder that took its lock last.
+  readonly newest: LockRecord;
+}
+
+export interface SessionLocks {
+  // The Repository Root's sessions folder, where the locks are.
+  readonly folder: string;
+  readonly instanceId: string;
+  // Takes `<sessionId>.lock`: with `wx` when there is none, and under `<sessionId>.guard` when the
+  // one there is stale. Creates the folder first.
+  acquire(sessionId: string): Promise<AcquireResult>;
+  // The held locks in the folder on the same Repository Root, minus this process's, or undefined
+  // when there are none. Unreadable entries are passed over.
+  otherHolders(): OtherHolders | undefined;
+}
+
+export interface SessionLocksOptions {
+  // CODING_AGENT_HOME.
+  readonly home: string;
+  // The canonical Repository Root.
+  readonly repoRoot: string;
+  readonly platform?: NodeJS.Platform;
+  readonly files?: LockFiles;
+  readonly probes?: HostProbes;
+  // This process's instance id by default. Tests pass another to stand for a second process.
+  readonly instanceId?: string;
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
+// The instance id of every lock this process takes (ADR 0009 §5.2: a random UUID per process).
+// One per process, not per createSessionLocks call: under a second id, this process would judge
+// its own held lock stale, since the PID is ours and the instance id is not.
+const PROCESS_INSTANCE_ID = randomUUID();
+
+const LOCK_SUFFIX = ".lock";
+// How often `wx` is tried again when the lock it lost to is gone by the time it is read.
+const VANISHED_LOCK_ATTEMPTS = 5;
+const GUARD_SUFFIX = ".guard";
+
+export function createSessionLocks(options: SessionLocksOptions): SessionLocks {
+  const platform = options.platform ?? process.platform;
+  const files = options.files ?? nodeLockFiles;
+  const host = options.probes ?? nodeHostProbes;
+  const instanceId = options.instanceId ?? PROCESS_INSTANCE_ID;
+  const sleep = options.sleep ?? ((ms: number) => Bun.sleep(ms));
+  const folder = sessionsFolder(options.home, options.repoRoot, platform);
+
+  const judge = (found: { readonly text: string; readonly mtimeMs: number }) =>
+    judgeLock(found.text, {
+      kill: host.kill,
+      hostname: host.hostname(),
+      bootTime: host.bootTime(),
+      now: host.now(),
+      mtimeMs: found.mtimeMs,
+      pid: host.pid,
+      instanceId,
+    });
+
+  // `wx`, retried on Windows while a released lock's delete is still pending.
+  async function create(path: string, text: string): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        files.create(path, text);
+        return;
+      } catch (error) {
+        const retry =
+          platform === "win32" && errnoOf(error) === "EPERM" && attempt < WINDOWS_EPERM_RETRIES;
+        if (!retry) throw error;
+        await sleep(WINDOWS_EPERM_RETRY_MS);
+      }
+    }
+  }
+
+  // The lock another process holds, read again to name its owner.
+  function heldBy(path: string): AcquireResult {
+    let owner: LockRecord | undefined;
+    try {
+      const found = files.read(path);
+      const judged = found === undefined ? undefined : judge(found);
+      if (judged?.state === "held") owner = judged.owner;
+    } catch {}
+    return { ok: false, code: "held", path, ...(owner === undefined ? {} : { owner }) };
+  }
+
+  // Takes the guard, waiting out another reclaimer's for up to 1 s. False when it stays held.
+  async function takeGuard(guard: string, text: string): Promise<boolean> {
+    const deadline = host.now() + GUARD_WAIT_MS;
+    for (;;) {
+      try {
+        await create(guard, text);
+        return true;
+      } catch (error) {
+        if (errnoOf(error) !== "EEXIST") throw error;
+      }
+      if (host.now() >= deadline) return false;
+      const found = files.read(guard);
+      if (found === undefined) continue;
+      if (judge(found).state === "stale" || host.now() - found.mtimeMs > GUARD_MAX_AGE_MS) {
+        files.remove(guard);
+        continue;
+      }
+      await sleep(GUARD_RETRY_MS);
+    }
+  }
+
+  // ADR 0009 §5.4, as git's `gc` does: under the guard, unlink the lock only if its bytes are the
+  // ones judged stale, then `wx` our own. The final `wx` can still lose to a fresh opener.
+  async function takeOver(
+    path: string,
+    staleText: string,
+    record: LockRecord,
+  ): Promise<AcquireResult> {
+    const text = JSON.stringify(record);
+    const guard = path.slice(0, -LOCK_SUFFIX.length) + GUARD_SUFFIX;
+    if (!(await takeGuard(guard, text))) return heldBy(path);
+    try {
+      if (files.read(path)?.text === staleText) files.remove(path);
+      try {
+        await create(path, text);
+      } catch (error) {
+        if (errnoOf(error) === "EEXIST") return heldBy(path);
+        throw error;
+      }
+    } finally {
+      try {
+        files.remove(guard);
+      } catch {}
+    }
+    return { ok: true, lock: holding(path, record) };
+  }
+
+  function holding(path: string, record: LockRecord): HeldLock {
+    let released = false;
+    return {
+      path,
+      record,
+      release() {
+        if (released) return;
+        released = true;
+        try {
+          const found = files.read(path);
+          if (found === undefined) return;
+          const owner = parseLockRecord(found.text);
+          if (owner !== undefined && "instanceId" in owner && owner.instanceId === instanceId) {
+            files.remove(path);
+          }
+        } catch {}
+      },
+    };
+  }
+
+  async function acquire(sessionId: string): Promise<AcquireResult> {
+    const path = join(folder, `${sessionId}${LOCK_SUFFIX}`);
+    const record: LockRecord = {
+      schemaVersion: LOCK_SCHEMA_VERSION,
+      instanceId,
+      pid: host.pid,
+      hostname: host.hostname(),
+      bootTime: host.bootTime(),
+      repoRoot: options.repoRoot,
+      sessionId,
+      acquiredAt: host.now(),
+    };
+    const text = JSON.stringify(record);
+    try {
+      files.makeFolder(folder);
+      // A lock that vanishes between EEXIST and the read was just released, so `wx` is tried
+      // again. Only a lock that keeps vanishing ends the loop, as a failure, since nothing was
+      // seen holding the Session.
+      for (let attempt = 0; attempt < VANISHED_LOCK_ATTEMPTS; attempt++) {
+        try {
+          await create(path, text);
+          return { ok: true, lock: holding(path, record) };
+        } catch (error) {
+          if (errnoOf(error) !== "EEXIST") throw error;
+        }
+        const found = files.read(path);
+        if (found === undefined) continue;
+        if (judge(found).state === "held") return heldBy(path);
+        return await takeOver(path, found.text, record);
+      }
+      return {
+        ok: false,
+        code: "failed",
+        path,
+        message: `the Session lock ${path} was removed ${VANISHED_LOCK_ATTEMPTS} times while it was taken`,
+      };
+    } catch (error) {
+      return { ok: false, code: "failed", path, message: messageOf(error) };
+    }
+  }
+
+  function otherHolders(): OtherHolders | undefined {
+    let names: readonly string[];
+    try {
+      names = files.list(folder);
+    } catch {
+      return undefined;
+    }
+    const holders: LockRecord[] = [];
+    for (const name of names) {
+      if (!name.endsWith(LOCK_SUFFIX)) continue;
+      try {
+        const found = files.read(join(folder, name));
+        if (found === undefined) continue;
+        const judged = judge(found);
+        if (judged.state !== "held" || judged.owner === undefined) continue;
+        const { owner } = judged;
+        if (owner.instanceId === instanceId) continue;
+        if (!sameRepoRoot(owner.repoRoot, options.repoRoot, platform)) continue;
+        holders.push(owner);
+      } catch {}
+    }
+    const newest = holders.reduce<LockRecord | undefined>(
+      (latest, holder) =>
+        latest === undefined || holder.acquiredAt > latest.acquiredAt ? holder : latest,
+      undefined,
+    );
+    return newest === undefined ? undefined : { count: holders.length, newest };
+  }
+
+  return { folder, instanceId, acquire, otherHolders };
+}
+
+// The Session notice §5.9 adds when a new Session's lock cannot be written.
+export function unsavedSessionsNotice(message: string): string {
+  return `Sessions are not saved: ${message}`;
+}
+
+// The path with the home folder spelled `~`, as the notice names the Repository Root.
+export function shownPath(
+  path: string,
+  home: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const separator = platform === "win32" ? "\\" : "/";
+  const key = (text: string) => (platform === "win32" ? text.toLowerCase() : text);
+  const trimmed = home.endsWith(separator) ? home.slice(0, -1) : home;
+  if (trimmed === "") return path;
+  if (key(path) === key(trimmed)) return "~";
+  if (key(path).startsWith(key(trimmed + separator))) return `~${path.slice(trimmed.length)}`;
+  return path;
+}
+
+// The Session notice §5.8 adds once per process start. It leaves out the holder's Session until
+// Session files can be read.
+export function otherHoldersNotice(
+  holders: OtherHolders,
+  shownRoot: string,
+  thisHostname: string,
+): string {
+  const { newest } = holders;
+  const pid =
+    newest.hostname === thisHostname
+      ? `PID ${newest.pid}`
+      : `PID ${newest.pid} on ${newest.hostname}`;
+  return holders.count === 1
+    ? `Another Coding Agent is running in ${shownRoot} (${pid}).`
+    : `${holders.count} other Coding Agents are running in ${shownRoot} (the newest is ${pid}).`;
+}
