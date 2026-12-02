@@ -1,9 +1,15 @@
 import { describe, expect, it } from "bun:test";
 import type { Message, UserMessage } from "@coding-agent/ai";
-import type { AgentRun, RunEvent } from "../src/index.ts";
+import {
+  type AgentRun,
+  type ExecutableTool,
+  type RunEventType,
+  transcriptFromRunEvents,
+} from "../src/index.ts";
 import {
   collect,
   continueWith,
+  expectTranscriptFromRunEvents,
   fakeSteers,
   fakeTool,
   fakeWriteTool,
@@ -27,34 +33,6 @@ const carried = (): Message[] => [
   toolResultMessage("call-0", "ok", false),
   textMessage("Added sum."),
 ];
-
-function appendedMessages(events: readonly RunEvent[]): Message[] {
-  const providerIds = new Map<string, string | undefined>();
-  return events.flatMap((event): Message[] => {
-    switch (event.type) {
-      case "run_started":
-        return [{ role: "user", content: event.data.task.objective }];
-      case "steer_taken":
-        return [event.data.message];
-      case "assistant_message_completed":
-        return event.data.outcome === "completed" ? [event.data.message] : [];
-      case "tool_call_queued":
-        providerIds.set(event.data.toolCall.id, event.data.toolCall.providerId);
-        return [];
-      case "tool_call_completed": {
-        const { content, isError } = event.data.result;
-        const toolCallId = providerIds.get(event.data.toolCallId) ?? "";
-        return [{ role: "user", content: [{ type: "tool_result", toolCallId, content, isError }] }];
-      }
-      case "verification_completed":
-        return event.data.feedback === undefined ? [] : [event.data.feedback];
-      case "run_settled":
-        return event.data.outcomeNote === undefined ? [] : [event.data.outcomeNote];
-      default:
-        return [];
-    }
-  });
-}
 
 describe("starting from a carried Transcript", () => {
   it("sends the carried Transcript before the Coding Task and counts it as carried", async () => {
@@ -98,7 +76,7 @@ describe("starting from a carried Transcript", () => {
   });
 });
 
-describe("carrying each appended message on one Run Event", () => {
+describe("deriving the messages a run appended from its Run Events", () => {
   const scenarios: { name: string; play: () => Promise<AgentRun> }[] = [
     {
       name: "a run that calls tools, is sent back by Verification and succeeds",
@@ -176,6 +154,26 @@ describe("carrying each appended message on one Run Event", () => {
       },
     },
     {
+      name: "a run whose provider names its Tool Calls by block index, repeating ids across Model Turns",
+      async play() {
+        const { run } = openTestRun({
+          model: {
+            turns: [
+              toolCallTurn(
+                { toolCallId: "call_0", name: "echo", input: {} },
+                { toolCallId: "call_1", name: "echo", input: {} },
+              ),
+              toolCallTurn({ toolCallId: "call_0", name: "echo", input: {} }),
+              textTurn("Done."),
+            ],
+          },
+        });
+        await run.dispatch({ type: "start", task });
+        await run.result();
+        return run;
+      },
+    },
+    {
       name: "a run that reaches its Tool Call limit",
       async play() {
         const { run } = openTestRun({
@@ -198,10 +196,56 @@ describe("carrying each appended message on one Run Event", () => {
 
   it.each(scenarios)("$name", async ({ play }) => {
     const run = await play();
-    const { transcript, carriedMessages } = run.snapshot();
 
-    expect(transcript.slice(carriedMessages)).toEqual(
-      appendedMessages(await collect(run.events())),
+    expectTranscriptFromRunEvents(run.snapshot(), await collect(run.events()));
+  });
+
+  it("derives the same messages without the delta and progress Run Events", async () => {
+    const deltasAndProgress = new Set<RunEventType>([
+      "assistant_content_delta",
+      "tool_execution_progress",
+      "verification_progress",
+    ]);
+    const reportingTool: ExecutableTool = {
+      ...fakeTool({ name: "build" }),
+      async execute(_prepared, { onProgress }) {
+        onProgress({ output: "compiling\n" });
+        return { isError: false, content: "built" };
+      },
+    };
+    const { run } = openTestRun({
+      tools: [reportingTool],
+      model: {
+        turns: [
+          toolCallTurn({ toolCallId: "call-1", name: "build", input: {} }),
+          textTurn("Do", "ne."),
+        ],
+      },
+    });
+    await run.dispatch({ type: "start", task });
+    await run.result();
+    const events = await collect(run.events());
+
+    expectTranscriptFromRunEvents(
+      run.snapshot(),
+      events.filter(({ type }) => !deltasAndProgress.has(type)),
+    );
+  });
+
+  it("throws for a Tool Result whose Tool Call was never queued, since no provider id answers it", async () => {
+    const { run } = openTestRun({
+      model: {
+        turns: [toolCallTurn({ toolCallId: "call-1", name: "echo", input: {} }), textTurn("Done.")],
+      },
+    });
+    await run.dispatch({ type: "start", task });
+    await run.result();
+    const unqueued = (await collect(run.events())).filter(
+      ({ type }) => type !== "tool_call_queued",
+    );
+
+    expect(() => transcriptFromRunEvents(unqueued)).toThrow(
+      "tool_call_completed for tool_call-1 follows no tool_call_queued with its provider id",
     );
   });
 });

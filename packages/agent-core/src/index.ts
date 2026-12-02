@@ -4,6 +4,7 @@ export { openAgentRun } from "./open-run.ts";
 export type * from "./ports.ts";
 export type * from "./result.ts";
 export type * from "./run.ts";
+export { transcriptFromRunEvents } from "./run-transcript.ts";
 export type * from "./state.ts";
 export type * from "./task.ts";
 export type * from "./tool.ts";

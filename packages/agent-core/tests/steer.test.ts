@@ -1,12 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import type { UserMessage } from "@coding-agent/ai";
-import {
-  type AgentResult,
-  type AgentRun,
-  openAgentRun,
-  type RunCounters,
-  type RunEvent,
-  type VerificationDecision,
+import type {
+  AgentResult,
+  AgentRun,
+  RunCounters,
+  RunEvent,
+  VerificationDecision,
 } from "../src/index.ts";
 import {
   abortIgnoringTool,
@@ -16,6 +15,7 @@ import {
   fakeSteers,
   fakeTool,
   fakeWriteTool,
+  openRunWith,
   openTestRun,
   textMessage,
   textTurn,
@@ -206,7 +206,7 @@ describe("taking a Steer just before a Model Turn", () => {
       },
       model: { turns: [textTurn("Done.")] },
     });
-    const opened = openAgentRun({
+    const run = openRunWith({
       ...kit.config,
       clock: {
         ...kit.config.clock,
@@ -216,8 +216,6 @@ describe("taking a Steer just before a Model Turn", () => {
         },
       },
     });
-    if (!opened.ok) throw new Error(opened.message);
-    const { run } = opened;
     steers.send("Run bun test before you finish");
 
     await run.dispatch({ type: "start", task });

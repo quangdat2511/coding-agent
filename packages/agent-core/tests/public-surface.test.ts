@@ -946,7 +946,7 @@ describe("run events", () => {
 });
 
 describe("public runtime surface", () => {
-  it("exports only openAgentRun, so the reducer and the tool call scheduler stay internal", () => {
-    expect(Object.keys(surface)).toEqual(["openAgentRun"]);
+  it("exports only openAgentRun and transcriptFromRunEvents, so the reducer and the tool call scheduler stay internal", () => {
+    expect(Object.keys(surface)).toEqual(["openAgentRun", "transcriptFromRunEvents"]);
   });
 });
