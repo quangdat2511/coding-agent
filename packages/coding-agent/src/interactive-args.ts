@@ -1,8 +1,9 @@
 // The options of the interactive path. Like run-args.ts, this decides usage errors before any file
 // or environment access: values stay verbatim and run-config.ts resolves them. It has no
 // --approval-policy (the interactive path always asks), no --task-file (the person types the
-// Coding Task) and no --output-dir or --profile (it writes no files and runs the default Run
-// Limits), so ADR 0005 §3's command line for `run` is untouched.
+// Coding Task) and no --output-dir or --profile (it saves only the Session file, under
+// CODING_AGENT_HOME, and runs the default Run Limits), so ADR 0005 §3's command line for `run` is
+// untouched.
 import {
   type AgentRunFlags,
   agentRunFlagHelp,

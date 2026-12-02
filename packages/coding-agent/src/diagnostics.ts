@@ -6,15 +6,17 @@ export const diagnostic = (message: string): string => `coding-agent: ${message}
 export const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+export type Redact = (text: string) => string;
+
 // A provider error or a file the model read can carry the credential into what is printed or shown.
-export function redactorOf(credential: { reveal(): string }): (text: string) => string {
+export function redactorOf(credential: { reveal(): string }): Redact {
   return (text) => text.replaceAll(credential.reveal(), "[redacted]");
 }
 
 // Replaces the credential through `redact` in every string and property name of `value` (ADR 0009
 // §4.4): a provider error or a Tool Result can carry it as either. It returns `value` itself when
 // nothing changed, so a value that carries no credential goes on as it came.
-export function redactValue<T>(value: T, redact: (text: string) => string): T {
+export function redactValue<T>(value: T, redact: Redact): T {
   if (typeof value === "string") return redact(value) as T;
   if (Array.isArray(value)) {
     const items = value.map((item) => redactValue(item, redact));

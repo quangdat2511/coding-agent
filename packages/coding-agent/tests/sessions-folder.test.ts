@@ -4,6 +4,7 @@ import {
   CODING_AGENT_HOME_ENV_VAR,
   codingAgentHome,
   sameRepoRoot,
+  sessionFileName,
   sessionsFolder,
   sessionsFolderName,
 } from "../src/sessions-folder.ts";
@@ -91,6 +92,14 @@ describe("the sessions folder of a Repository Root", () => {
     for (const spelling of ["/c/src/shop", "/cygdrive/c/src/shop", "/mnt/c/src/shop"]) {
       expect(sessionsFolderName(spelling, "win32")).toBe(expected);
     }
+  });
+});
+
+describe("the name of a Session file", () => {
+  it("is the creation time without the characters Windows forbids, then the Session id", () => {
+    expect(
+      sessionFileName("2026-12-02T10:43:07.910Z", "0b8f7a2e-4c1d-4e5f-9a6b-7c8d9e0f1a2b"),
+    ).toBe("2026-12-02T10-43-07-910Z_0b8f7a2e-4c1d-4e5f-9a6b-7c8d9e0f1a2b.jsonl");
   });
 });
 

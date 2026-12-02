@@ -1,11 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import type {
-  AgentResult,
-  AgentRun,
-  AgentState,
-  RunCommand,
-  RunEvent,
-  RunLimits,
+import {
+  type AgentResult,
+  type AgentRun,
+  type AgentState,
+  type RunCommand,
+  type RunEvent,
+  type RunLimits,
+  transcriptFromRunEvents,
 } from "@coding-agent/agent-core";
 import type { Message } from "@coding-agent/ai";
 import type { AgentRunRequest, OpenAgentRun } from "../src/agent-run-factory.ts";
@@ -18,9 +19,17 @@ import {
   type SessionController,
   type SessionControllerOptions,
 } from "../src/session-controller.ts";
+import { createSessionFile, type SessionFileSystem } from "../src/session-file.ts";
 import type { SessionLogEntry } from "../src/session-log.ts";
 import { waitFor } from "./support/fake-tui.ts";
+import { withTemporaryDirectory } from "./support/process.ts";
 import { scriptedAgent } from "./support/scripted-agent.ts";
+import {
+  SAVED_SESSION_ID,
+  savedLines,
+  sessionFileNames,
+  sessionFileOptions,
+} from "./support/session-file.ts";
 
 const LIMITS: RunLimits = { ...RUN_LIMITS_BY_PROFILE.default, maxModelTurns: 7 };
 const SYSTEM_PROMPT = "You are Coding Agent, built once for this Session.";
@@ -204,6 +213,32 @@ describe("each Coding Task", () => {
     expect(blocks.map((block) => block.type)).toEqual(["tool_result"]);
   });
 
+  it("is not idle while a run that a subscriber submitted as the last one settled is active", async () => {
+    const started = start();
+    let next: ReturnType<typeof submitNext> | undefined;
+    const submitNext = () =>
+      started.controller.act("session.submit", { text: "next", kind: "steer" });
+    const first = await started.controller.act("session.submit", { text: "first", kind: "steer" });
+    if (!first.ok) throw new Error("refused");
+    started.controller.subscribe((update) => {
+      if (update.type === "state" && update.state.run === undefined) next ??= submitNext();
+    });
+    await started.controller.act("run.cancel", { runId: first.runId });
+    await waitFor(() => next !== undefined, "the next submission");
+    const reply = await next;
+    if (!reply?.ok) throw new Error("refused");
+
+    let idle = false;
+    const settled = started.controller.idle().then(() => {
+      idle = true;
+    });
+    await approvalOf(started.log, reply.runId);
+    expect(idle).toBe(false);
+    await started.controller.act("run.cancel", { runId: reply.runId });
+    await settled;
+    expect(started.controller.state().run).toBeUndefined();
+  });
+
   it("applies the Run Limits to each run and shows its Model Turn", async () => {
     const started = start();
     const reply = await started.controller.act("session.submit", { text: "first", kind: "steer" });
@@ -304,6 +339,234 @@ describe("a notice from Coding Agent", () => {
       "Installed rg to /cache/[redacted]/rg.",
       "Using fd from PATH.",
     ]);
+  });
+});
+
+function changingFirstRun(change: (run: AgentRun) => Partial<AgentRun>): OpenAgentRun {
+  const agent = scriptedAgent();
+  let opens = 0;
+  return (request) => {
+    const opened = agent.open(request);
+    if (!opened.ok || ++opens > 1) return opened;
+    return { ok: true, run: { ...opened.run, ...change(opened.run) } };
+  };
+}
+
+describe("a Session with a Session file", () => {
+  it("saves a header, the system prompt and the Run Events of both Coding Tasks but their deltas", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const started = start({
+        sessionFile: createSessionFile(sessionFileOptions(folder, { systemPrompt: SYSTEM_PROMPT })),
+      });
+      const first = await runTask(started, "first", "allow");
+      const second = await runTask(started, "second", "cancel");
+
+      const [header, systemPrompt, ...events] = await savedLines(folder);
+      expect(header).toEqual({
+        schemaVersion: 1,
+        record: "header",
+        sessionId: SAVED_SESSION_ID,
+        createdAt: "2026-12-02T10:43:07.910Z",
+        repoRoot: "/repo",
+      });
+      expect(systemPrompt).toEqual({
+        schemaVersion: 1,
+        record: "system_prompt",
+        occurredAt: "2026-12-02T10:43:07.910Z",
+        text: SYSTEM_PROMPT,
+        codingAgent: { version: "0.3.0", commit: "abc1234" },
+        tools: ["bash", "read"],
+      });
+      const published = started.log().filter((entry) => entry.type !== "assistant_content_delta");
+      expect(events).toEqual(
+        published.map((event) => ({ schemaVersion: 1, record: "event", ...event })),
+      );
+      const typesOf = (runId: string) =>
+        events.filter((event) => event.runId === runId).map(({ type }) => type);
+      expect(typesOf(first.runId)).toEqual([
+        "run_started",
+        "model_turn_started",
+        "assistant_message_started",
+        "assistant_message_completed",
+        "tool_call_queued",
+        "approval_requested",
+        "approval_resolved",
+        "tool_execution_started",
+        "tool_call_completed",
+        "model_turn_completed",
+        "model_turn_started",
+        "assistant_message_started",
+        "assistant_message_completed",
+        "candidate_completion_detected",
+        "model_turn_completed",
+        "verification_started",
+        "verification_completed",
+        "run_settled",
+      ]);
+      expect(typesOf(second.runId)).toEqual([
+        "run_started",
+        "model_turn_started",
+        "assistant_message_started",
+        "assistant_message_completed",
+        "tool_call_queued",
+        "approval_requested",
+        "cancellation_requested",
+        "approval_resolved",
+        "tool_call_completed",
+        "model_turn_completed",
+        "run_settled",
+      ]);
+    });
+  });
+
+  it("holds the Transcript the next Agent Run starts from", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const started = start({ sessionFile: createSessionFile(sessionFileOptions(folder)) });
+      await runTask(started, "first", "allow");
+      await runTask(started, "second", "cancel");
+      const events = (await savedLines(folder)).slice(2) as unknown as RunEvent[];
+      await runTask(started, "third", "cancel");
+
+      const runs = Map.groupBy(events, ({ runId }) => runId);
+      const transcript = [...runs.values()].flatMap((run) => transcriptFromRunEvents(run));
+      expect(transcript.length).toBeGreaterThan(0);
+      expect(started.requests[2]?.transcript).toEqual(transcript);
+    });
+  });
+
+  it("creates the file only when a Coding Task starts, then writes what came before it too", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const started = start({
+        openRun: changingFirstRun((run) => ({
+          dispatch: (command) =>
+            command.type === "start"
+              ? Promise.resolve({ accepted: false, code: "INVALID_STATE", message: "not now" })
+              : run.dispatch(command),
+        })),
+        sessionFile: createSessionFile(sessionFileOptions(folder)),
+      });
+      expect(await sessionFileNames(folder)).toEqual([]);
+
+      const refused = await started.controller.act("session.submit", {
+        text: "first",
+        kind: "steer",
+      });
+      expect(refused).toEqual({ ok: false, reason: { code: "failed", message: "not now" } });
+      await started.controller.idle();
+      expect(started.log().map(({ type }) => type)).toEqual([
+        "cancellation_requested",
+        "run_settled",
+      ]);
+      expect(await sessionFileNames(folder)).toEqual([]);
+
+      await runTask(started, "second", "cancel");
+      const types = (await savedLines(folder)).map(({ record, type }) => type ?? record);
+      expect(types.slice(0, 6)).toEqual([
+        "header",
+        "system_prompt",
+        "cancellation_requested",
+        "run_settled",
+        "run_started",
+        "model_turn_started",
+      ]);
+    });
+  });
+
+  it.each([
+    { failing: "create", attempted: ["create"] },
+    { failing: "append", attempted: ["create", "append"] },
+  ] as const)(
+    "goes on in memory after a failed $failing, says so once and writes nothing more",
+    async ({ failing, attempted }) => {
+      const attempts: string[] = [];
+      const attempt = (write: "create" | "append") => () => {
+        attempts.push(write);
+        if (write === failing) throw new Error("ENOSPC: no space left on device, write");
+      };
+      const files: SessionFileSystem = { create: attempt("create"), append: attempt("append") };
+      const started = start({
+        sessionFile: createSessionFile(sessionFileOptions("/sessions", { files })),
+      });
+      const first = await runTask(started, "first", "allow");
+      const second = await runTask(started, "second", "cancel");
+
+      expect(attempts).toEqual([...attempted]);
+      expect(notices(started.log())).toEqual([
+        "This Session is no longer saved: ENOSPC: no space left on device, write",
+      ]);
+      expect(first.result?.outcome).toBe("succeeded");
+      expect(second.result?.outcome).toBe("cancelled");
+      expect(started.requests[1]?.transcript?.[0]).toEqual({ role: "user", content: "first" });
+    },
+  );
+
+  async function runTwoTasksWithFirstStreamEnding(
+    folder: string,
+    after: "tool_call_queued" | "run_settled",
+    end: "fails" | "stops",
+  ) {
+    let ended = false;
+    const started = start({
+      openRun: changingFirstRun((run) => ({
+        async *events(afterSequence) {
+          for await (const event of run.events(afterSequence)) {
+            yield event;
+            if (event.type !== after) continue;
+            ended = true;
+            if (end === "fails") throw new Error("the stream broke");
+            return;
+          }
+        },
+      })),
+      sessionFile: createSessionFile(sessionFileOptions(folder)),
+    });
+    const first = await started.controller.act("session.submit", { text: "first", kind: "steer" });
+    if (!first.ok) throw new Error("refused");
+    if (after === "tool_call_queued") await waitFor(() => ended, "the stream to end");
+    await started.controller.act("run.cancel", { runId: first.runId });
+    await started.controller.idle();
+    const second = await runTask(started, "second", "cancel");
+    return {
+      first,
+      second,
+      shown: notices(started.log()),
+      lastLine: (await savedLines(folder)).at(-1),
+    };
+  }
+
+  const STREAM_FAILED =
+    "The event stream failed (the stream broke); the display stops following this Agent Run.";
+  const NO_LONGER_SAVED =
+    "This Session is no longer saved: the event stream ended before the Agent Run settled";
+
+  it.each([
+    { end: "fails", expected: [STREAM_FAILED, NO_LONGER_SAVED] },
+    { end: "stops", expected: [NO_LONGER_SAVED] },
+  ] as const)(
+    "is no longer saved once an event stream $end before run_settled",
+    async ({ end, expected }) => {
+      await withTemporaryDirectory(async (folder) => {
+        const { first, shown, lastLine } = await runTwoTasksWithFirstStreamEnding(
+          folder,
+          "tool_call_queued",
+          end,
+        );
+        expect(shown).toEqual([...expected]);
+        expect(lastLine).toMatchObject({ runId: first.runId, type: "tool_call_queued" });
+      });
+    },
+  );
+
+  it("is still saved when an event stream fails after run_settled", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const { second, shown, lastLine } = await runTwoTasksWithFirstStreamEnding(
+        folder,
+        "run_settled",
+        "fails",
+      );
+      expect(shown).toEqual([STREAM_FAILED]);
+      expect(lastLine).toMatchObject({ runId: second.runId, type: "run_settled" });
+    });
   });
 });
 

@@ -1,0 +1,43 @@
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
+import type { SessionFileOptions } from "../../src/session-file.ts";
+
+export const SAVED_SESSION_ID = "0b8f7a2e-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+
+export const sessionFileOptions = (
+  folder: string,
+  overrides: Partial<SessionFileOptions> = {},
+): SessionFileOptions => ({
+  folder,
+  sessionId: SAVED_SESSION_ID,
+  createdAt: "2026-12-02T10:43:07.910Z",
+  repoRoot: "/repo",
+  systemPrompt: "Test.",
+  toolNames: ["read", "bash"],
+  codingAgent: { version: "0.3.0", commit: "abc1234" },
+  redact: (text) => text,
+  ...overrides,
+});
+
+export interface SavedLine {
+  readonly schemaVersion: number;
+  readonly record: string;
+  readonly [field: string]: unknown;
+}
+
+export async function sessionFileNames(folder: string): Promise<string[]> {
+  return (await readdir(folder)).filter((name) => name.endsWith(".jsonl"));
+}
+
+export async function savedLines(folder: string): Promise<SavedLine[]> {
+  const [name, ...others] = await sessionFileNames(folder);
+  if (name === undefined || others.length > 0) {
+    throw new Error(`expected one Session file, found ${[name, ...others].join(", ")}`);
+  }
+  const text = await Bun.file(join(folder, name)).text();
+  if (!text.endsWith("\n")) throw new Error(`the last line of ${name} is cut`);
+  return text
+    .slice(0, -1)
+    .split("\n")
+    .map((line) => JSON.parse(line));
+}

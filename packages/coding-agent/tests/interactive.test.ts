@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -26,8 +26,10 @@ import {
   NAMED_TASK_RUN,
   READ_ONLY_RUN,
 } from "./support/named-task.ts";
+import { noModeBits } from "./support/platform.ts";
 import { replayInOrder, withProvider } from "./support/recorded-provider.ts";
-import { scriptedAgent } from "./support/scripted-agent.ts";
+import { SCRIPTED_SYSTEM_PROMPT, scriptedAgent } from "./support/scripted-agent.ts";
+import { type SavedLine, savedLines, sessionFileNames } from "./support/session-file.ts";
 
 const secret = "sk-test-credential-value";
 const SESSION_ID = "0b8f7a2e-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
@@ -135,6 +137,27 @@ const decide = (tui: FakeTui, decision: "allow" | "deny", reason?: string) =>
     decision,
     ...(reason === undefined ? {} : { reason }),
   });
+
+// The test runner's parent stands in for another Coding Agent: a live process on this host.
+async function holdLockElsewhere(sessionId: string): Promise<string> {
+  const folder = sessionsFolder(agentHome, repoRoot);
+  const path = join(folder, `${sessionId}.lock`);
+  await mkdir(folder, { recursive: true });
+  await writeFile(
+    path,
+    JSON.stringify({
+      schemaVersion: 1,
+      instanceId: crypto.randomUUID(),
+      pid: process.ppid,
+      hostname: hostname(),
+      bootTime: nodeHostProbes.bootTime(),
+      repoRoot,
+      sessionId,
+      acquiredAt: Date.now(),
+    }),
+  );
+  return path;
+}
 
 // Ends a run whose Coding Task has settled.
 async function finish(run: ReturnType<typeof start>): Promise<void> {
@@ -506,10 +529,11 @@ describe("the Session lock", () => {
     expect(await lockNames()).toEqual([]);
   });
 
-  it("is released only once a cancelled Agent Run has settled, then exits 130", async () => {
+  it("is released only once a cancelled Agent Run has settled and is saved, then exits 130", async () => {
     // The TUI unmounts after the run settles. The lock must still be there at that moment.
     const fake = fakeTui();
     let heldAtUnmount: boolean | undefined;
+    let lastLineAtUnmount: SavedLine | undefined;
     const tui: FakeTui = {
       ...fake,
       render(props) {
@@ -518,6 +542,7 @@ describe("the Session lock", () => {
           ...handle,
           async unmount() {
             heldAtUnmount = existsSync(lockPath());
+            lastLineAtUnmount = (await savedLines(sessionsFolder(agentHome, repoRoot))).at(-1);
             await handle.unmount();
           },
         };
@@ -533,6 +558,7 @@ describe("the Session lock", () => {
     expect(await run.exited).toBe(130);
     expect(outcomes(fake.unmountedWith() ?? run.tui.latest())).toEqual(["cancelled"]);
     expect(heldAtUnmount).toBe(true);
+    expect(lastLineAtUnmount).toMatchObject({ type: "run_settled" });
     expect(await lockNames()).toEqual([]);
   });
 
@@ -560,20 +586,8 @@ describe("the Session lock", () => {
   });
 
   it("says once that another Coding Agent is running on the same Repository Root", async () => {
-    const folder = sessionsFolder(agentHome, repoRoot);
-    await mkdir(folder, { recursive: true });
-    // The test runner's parent stands in for the other Coding Agent: a live process on this host.
-    const other = {
-      schemaVersion: 1,
-      instanceId: crypto.randomUUID(),
-      pid: process.ppid,
-      hostname: hostname(),
-      bootTime: nodeHostProbes.bootTime(),
-      repoRoot,
-      sessionId: crypto.randomUUID(),
-      acquiredAt: Date.now(),
-    };
-    await writeFile(join(folder, `${other.sessionId}.lock`), JSON.stringify(other));
+    const sessionId = crypto.randomUUID();
+    await holdLockElsewhere(sessionId);
 
     const run = start();
     await waitFor(() => run.tui.mounted(), "the TUI");
@@ -583,7 +597,7 @@ describe("the Session lock", () => {
     ]);
     await finish(run);
     // The other Coding Agent's lock is left alone.
-    expect(await lockNames()).toEqual([`${other.sessionId}.lock`]);
+    expect(await lockNames()).toEqual([`${sessionId}.lock`]);
   });
 
   it("keeps the Session in memory when the lock cannot be written", async () => {
@@ -728,6 +742,116 @@ describe("fetching the Managed Binaries", () => {
       expect(run.tui.unmountedWith()).toBeDefined();
     },
   );
+});
+
+describe("the Session file", () => {
+  const folder = () => sessionsFolder(agentHome, repoRoot);
+
+  const runCodingTask = async (tui: FakeTui, text: string) => {
+    const settled = outcomes(tui.latest()).length;
+    await submit(tui, text);
+    await awaitApproval(tui);
+    await decide(tui, "allow");
+    await awaitOutcomes(tui, settled + 1);
+    await awaitIdle(tui);
+  };
+
+  it("holds the Session from its first Coding Task on, in the lock's folder", async () => {
+    const before = Date.now();
+    const run = start();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    expect(await sessionFileNames(folder())).toEqual([]);
+
+    await runCodingTask(run.tui, "Make the tests pass");
+
+    const [name] = await sessionFileNames(folder());
+    expect(name).toMatch(
+      /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z_0b8f7a2e-4c1d-4e5f-9a6b-7c8d9e0f1a2b\.jsonl$/,
+    );
+    const [header, systemPrompt, ...events] = await savedLines(folder());
+    expect(header).toEqual({
+      schemaVersion: 1,
+      record: "header",
+      sessionId: SESSION_ID,
+      createdAt: expect.any(String),
+      repoRoot,
+    });
+    expect(Date.parse(String(header?.createdAt))).toBeWithin(before, Date.now() + 1);
+    expect(systemPrompt).toEqual({
+      schemaVersion: 1,
+      record: "system_prompt",
+      occurredAt: header?.createdAt,
+      text: SCRIPTED_SYSTEM_PROMPT,
+      codingAgent: { version: "0.0.1", commit: null },
+      tools: ["bash"],
+    });
+    expect(events[0]).toMatchObject({ type: "run_started", sequence: 1 });
+    expect(events.at(-1)).toMatchObject({ type: "run_settled" });
+    await finish(run);
+  });
+
+  it.skipIf(noModeBits)("is created 0600 in a 0700 folder", async () => {
+    const run = start();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    await runCodingTask(run.tui, "Make the tests pass");
+
+    const [name = ""] = await sessionFileNames(folder());
+    expect((await stat(folder())).mode & 0o777).toBe(0o700);
+    expect((await stat(join(folder(), name))).mode & 0o777).toBe(0o600);
+    await finish(run);
+  });
+
+  it("is not left by a Session that ends before its first Coding Task", async () => {
+    const run = start();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(run.tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+    expect(await run.exited).toBe(0);
+
+    expect(await readdir(folder())).toEqual([]);
+  });
+
+  it("is not written without the Session lock", async () => {
+    const lock = await holdLockElsewhere(SESSION_ID);
+    const run = start();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    await runCodingTask(run.tui, "Make the tests pass");
+
+    expect(notices(run.tui.latest())).toEqual([
+      `Sessions are not saved: ${lock} is held by another process`,
+    ]);
+    expect(await sessionFileNames(folder())).toEqual([]);
+    await finish(run);
+  });
+
+  it("is not created again once it is deleted, and the Session keeps its lock", async () => {
+    const run = start();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    await runCodingTask(run.tui, "first");
+    const [name = ""] = await sessionFileNames(folder());
+    await rm(join(folder(), name));
+
+    await runCodingTask(run.tui, "second");
+
+    const shown = notices(run.tui.latest());
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toStartWith("This Session is no longer saved: ");
+    expect(await readdir(folder())).toEqual([`${SESSION_ID}.lock`]);
+    await finish(run);
+    expect(await readdir(folder())).toEqual([]);
+  });
+
+  it("never holds the credential", async () => {
+    const run = start({ prepare: scriptedAgent({ answer: `The key is ${secret}.` }).prepare });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    await runCodingTask(run.tui, `Use ${secret}`);
+
+    const saved = JSON.stringify(await savedLines(folder()));
+    expect(saved).not.toContain(secret);
+    expect(saved).toContain("Use [redacted]");
+    expect(saved).toContain("The key is [redacted].");
+    await finish(run);
+  });
 });
 
 describe("a consumer error", () => {
@@ -896,6 +1020,26 @@ describe("with the real Agent Run factory and a recorded provider", () => {
 
       expect(outcomes(run.tui.latest())).toEqual(["succeeded"]);
       expect(toolCalls(run.tui.latest()).length).toBeGreaterThan(0);
+      await finish(run);
+    });
+  });
+
+  it("saves the system prompt and the sorted names of the tools the model was given", async () => {
+    const repo = join(repoRoot, "repo");
+    await cp(NAMED_TASK_REPO, repo, { recursive: true });
+
+    await withProvider(replayInOrder(READ_ONLY_RUN.fixtures), async (sent) => {
+      const run = start({ prepare: undefined, repoRoot: repo, launcher: realLauncher() });
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      await submit(run.tui, "Say what slugify does.");
+      await awaitOutcomes(run.tui, 1);
+
+      const [request] = sent;
+      if (request === undefined) throw new Error("the provider was sent nothing");
+      const [given] = request.body.tools as [{ function_declarations: { name: string }[] }];
+      const saved = (await savedLines(sessionsFolder(agentHome, repo)))[1];
+      expect(request.body.system_instruction).toEqual({ parts: [{ text: String(saved?.text) }] });
+      expect(saved?.tools).toEqual(given.function_declarations.map(({ name }) => name).sort());
       await finish(run);
     });
   });

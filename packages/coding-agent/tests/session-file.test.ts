@@ -1,0 +1,255 @@
+import { describe, expect, it } from "bun:test";
+import { join } from "node:path";
+import type { RunEvent } from "@coding-agent/agent-core";
+import { createSessionFile, type SessionFileSystem } from "../src/session-file.ts";
+import { withTemporaryDirectory } from "./support/process.ts";
+import { savedLines, sessionFileNames, sessionFileOptions } from "./support/session-file.ts";
+
+const secret = "sk-test-credential-value";
+
+function event(sequence: number, type: RunEvent["type"], data: object): RunEvent {
+  return {
+    runId: "run-1",
+    sequence,
+    occurredAt: `2026-12-02T10:44:${String(sequence).padStart(2, "0")}.000Z`,
+    type,
+    data,
+  } as unknown as RunEvent;
+}
+
+const runStarted = event(1, "run_started", { task: { objective: "Fix it" }, carriedMessages: 0 });
+
+const delta = (sequence: number, messageId: string, kind: "text" | "reasoning", text: string) =>
+  event(sequence, "assistant_content_delta", { messageId, blockIndex: 0, kind, delta: text });
+
+const completed = (sequence: number, messageId: string, outcome: "completed" | "cancelled") =>
+  event(sequence, "assistant_message_completed", {
+    messageId,
+    outcome,
+    message: { role: "assistant", content: [{ type: "text", text: "Done." }] },
+  });
+
+const EVENT_DATA: Record<RunEvent["type"], object> = {
+  run_started: { task: { objective: "Fix it" }, carriedMessages: 0 },
+  steer_taken: { steerId: "queued-1", message: { role: "user", content: "Run the tests too" } },
+  model_turn_started: { modelTurnId: "turn-1", index: 0 },
+  assistant_message_started: { modelTurnId: "turn-1", messageId: "message-1" },
+  assistant_content_delta: { messageId: "message-1", blockIndex: 0, kind: "text", delta: "Do" },
+  assistant_message_completed: { messageId: "message-1", outcome: "completed" },
+  tool_call_queued: { modelTurnId: "turn-1", queueIndex: 0 },
+  approval_requested: { approvalId: "approval-1", toolCallId: "call-1" },
+  approval_resolved: { approvalId: "approval-1", toolCallId: "call-1", status: "allowed" },
+  tool_execution_started: { toolCallId: "call-1", mutation: "mutating" },
+  tool_execution_progress: { toolCallId: "call-1", update: { output: "1 pass" } },
+  tool_call_completed: { toolCallId: "call-1", outcome: "succeeded" },
+  model_turn_completed: { modelTurnId: "turn-1", outcome: "completed" },
+  candidate_completion_detected: { modelTurnId: "turn-2", messageId: "message-2" },
+  verification_started: { verificationId: "verification-1" },
+  verification_progress: { verificationId: "verification-1", update: { message: "running" } },
+  verification_completed: { verificationId: "verification-1", outcome: "succeeded" },
+  runtime_limit_reached: { kind: "maxModelTurns", limit: 30, observed: 31 },
+  cancellation_requested: { requestedFrom: "streaming_model" },
+  run_settled: { result: { outcome: "succeeded" } },
+};
+
+describe("the lines a Run Event adds", () => {
+  it("leaves out content deltas and both kinds of progress, so their sequences are gaps", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const file = createSessionFile(sessionFileOptions(folder));
+      const types = Object.keys(EVENT_DATA) as RunEvent["type"][];
+      for (const [index, type] of types.entries()) {
+        file.save(event(index + 1, type, EVENT_DATA[type]));
+      }
+
+      const saved = (await savedLines(folder)).slice(2);
+      expect(saved.map(({ sequence }) => sequence)).toEqual([
+        1, 2, 3, 4, 6, 7, 8, 9, 10, 12, 13, 14, 15, 17, 18, 19, 20,
+      ]);
+      expect(types.filter((type) => !saved.some((line) => line.type === type))).toEqual([
+        "assistant_content_delta",
+        "tool_execution_progress",
+        "verification_progress",
+      ]);
+    });
+  });
+
+  it("carries the event's own envelope after schemaVersion and record, details included", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const file = createSessionFile(sessionFileOptions(folder));
+      file.save(runStarted);
+      file.save(
+        event(2, "tool_call_completed", {
+          toolCallId: "call-1",
+          outcome: "succeeded",
+          result: {
+            toolCallId: "call-1",
+            toolName: "edit",
+            content: "Edited src/a.ts",
+            isError: false,
+            details: { diff: { rows: [{ kind: "addition", lineNumber: 1, text: "x" }] } },
+          },
+        }),
+      );
+
+      const [name = ""] = await sessionFileNames(folder);
+      const text = await Bun.file(join(folder, name)).text();
+      expect(text.split("\n").at(-2)).toBe(
+        '{"schemaVersion":1,"record":"event","runId":"run-1","sequence":2,' +
+          '"occurredAt":"2026-12-02T10:44:02.000Z","type":"tool_call_completed",' +
+          '"data":{"toolCallId":"call-1","outcome":"succeeded","result":{"toolCallId":"call-1",' +
+          '"toolName":"edit","content":"Edited src/a.ts","isError":false,' +
+          '"details":{"diff":{"rows":[{"kind":"addition","lineNumber":1,"text":"x"}]}}}}}',
+      );
+    });
+  });
+
+  it("replaces the credential in every value and property name of every record", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const file = createSessionFile(
+        sessionFileOptions(folder, {
+          repoRoot: `/repo/${secret}`,
+          systemPrompt: `Project Instructions: use ${secret}.`,
+          redact: (text) => text.replaceAll(secret, "[redacted]"),
+        }),
+      );
+      for (const saved of [
+        event(1, "run_started", { task: { objective: `Use ${secret}` }, carriedMessages: 0 }),
+        delta(2, "message-1", "reasoning", `The key is ${secret.slice(0, 9)}`),
+        delta(3, "message-1", "reasoning", secret.slice(9)),
+        completed(4, "message-1", "completed"),
+        event(5, "tool_call_completed", {
+          toolCallId: "call-1",
+          outcome: "succeeded",
+          result: { content: `key ${secret}`, details: { [secret]: [secret] } },
+        }),
+      ]) {
+        file.save(saved);
+      }
+
+      const lines = await savedLines(folder);
+      expect(JSON.stringify(lines)).not.toContain(secret);
+      expect(lines.map(({ repoRoot, text, data }) => repoRoot ?? text ?? data)).toEqual([
+        "/repo/[redacted]",
+        "Project Instructions: use [redacted].",
+        { task: { objective: "Use [redacted]" }, carriedMessages: 0 },
+        "The key is [redacted]",
+        expect.objectContaining({ messageId: "message-1" }),
+        {
+          toolCallId: "call-1",
+          outcome: "succeeded",
+          result: { content: "key [redacted]", details: { "[redacted]": ["[redacted]"] } },
+        },
+      ]);
+    });
+  });
+
+  it("puts a message's streamed reasoning just before its assistant_message_completed", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const file = createSessionFile(sessionFileOptions(folder));
+      for (const saved of [
+        runStarted,
+        delta(2, "message-1", "reasoning", "Read the "),
+        delta(3, "message-1", "text", "Do"),
+        delta(4, "message-1", "reasoning", "test first."),
+        completed(5, "message-1", "completed"),
+        delta(6, "message-2", "reasoning", ""),
+        completed(7, "message-2", "completed"),
+        delta(8, "message-3", "reasoning", "Stop"),
+        completed(9, "message-3", "cancelled"),
+        { ...completed(1, "message-1", "completed"), runId: "run-2" },
+      ]) {
+        file.save(saved);
+      }
+
+      const lines = (await savedLines(folder)).slice(2);
+      expect(lines.map(({ record, sequence }) => sequence ?? record)).toEqual([
+        1,
+        "reasoning",
+        5,
+        7,
+        "reasoning",
+        9,
+        1,
+      ]);
+      expect(lines.filter(({ record }) => record === "reasoning")).toEqual([
+        {
+          schemaVersion: 1,
+          record: "reasoning",
+          occurredAt: "2026-12-02T10:44:05.000Z",
+          assistantMessageId: "message-1",
+          text: "Read the test first.",
+        },
+        {
+          schemaVersion: 1,
+          record: "reasoning",
+          occurredAt: "2026-12-02T10:44:09.000Z",
+          assistantMessageId: "message-3",
+          text: "Stop",
+        },
+      ]);
+    });
+  });
+});
+
+describe("a write that fails", () => {
+  function failing(
+    operation: keyof SessionFileSystem,
+    times: number,
+    code: string,
+    platform: NodeJS.Platform,
+  ) {
+    const written: string[] = [];
+    const sleeps: number[] = [];
+    let attempts = 0;
+    const write = (name: keyof SessionFileSystem) => () => {
+      if (name === operation && ++attempts <= times) {
+        throw Object.assign(new Error(`${code}: held`), { code });
+      }
+      written.push(name);
+    };
+    const file = createSessionFile(
+      sessionFileOptions("/sessions", {
+        files: { create: write("create"), append: write("append") },
+        platform,
+        sleep: (ms) => sleeps.push(ms),
+      }),
+    );
+    const save = () => {
+      file.save(runStarted);
+      file.save(completed(2, "message-1", "completed"));
+    };
+    return { save, written, sleeps };
+  }
+
+  it.each([
+    { operation: "append", code: "EBUSY" },
+    { operation: "append", code: "EPERM" },
+    { operation: "create", code: "EBUSY" },
+    { operation: "create", code: "EPERM" },
+  ] as const)(
+    "is retried 3 times over about 100 ms on Windows: $operation, $code",
+    ({ operation, code }) => {
+      const recovers = failing(operation, 3, code, "win32");
+      recovers.save();
+      expect(recovers.written).toEqual(["create", "append"]);
+      expect(recovers.sleeps).toHaveLength(3);
+      expect(recovers.sleeps.reduce((total, ms) => total + ms, 0)).toBeWithin(90, 111);
+
+      const keepsFailing = failing(operation, 4, code, "win32");
+      expect(keepsFailing.save).toThrow(`${code}: held`);
+      expect(keepsFailing.written).not.toContain(operation);
+      expect(keepsFailing.sleeps).toHaveLength(3);
+    },
+  );
+
+  it.each([
+    { code: "ENOSPC", platform: "win32" },
+    { code: "EBUSY", platform: "linux" },
+    { code: "EPERM", platform: "darwin" },
+  ] as const)("is not retried for $code on $platform", ({ code, platform }) => {
+    const { save, written, sleeps } = failing("append", 1, code, platform);
+    expect(save).toThrow(`${code}: held`);
+    expect(written).toEqual(["create"]);
+    expect(sleeps).toEqual([]);
+  });
+});

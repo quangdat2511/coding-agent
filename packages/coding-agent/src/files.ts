@@ -1,4 +1,4 @@
-// File helpers shared by the steps that read the task file and the Project Instructions.
+import { closeSync, openSync, unlinkSync, writeFileSync } from "node:fs";
 
 // The one method of a node:fs/promises FileHandle that readAtMost needs, so tests can pass a fake.
 export interface ReadableHandle {
@@ -20,4 +20,21 @@ export async function readAtMost(handle: ReadableHandle, limit: number): Promise
     length += bytesRead;
   }
   return buffer.subarray(0, length);
+}
+
+export function createOwnerOnlyFile(path: string, text: string): void {
+  const fd = openSync(path, "wx", 0o600);
+  try {
+    writeFileSync(fd, text);
+  } catch (error) {
+    // A cut file would mislead its readers, so it goes, and the write error is the one thrown.
+    try {
+      closeSync(fd);
+    } catch {}
+    try {
+      unlinkSync(path);
+    } catch {}
+    throw error;
+  }
+  closeSync(fd);
 }

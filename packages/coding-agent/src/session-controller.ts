@@ -2,14 +2,15 @@ import type { AgentResult, AgentRun, RunEvent, RunLimits } from "@coding-agent/a
 import type { Message } from "@coding-agent/ai";
 import type { OpenAgentRun } from "./agent-run-factory.ts";
 import { messageOf, redactValue } from "./diagnostics.ts";
+import { noLongerSavedNotice, type SessionFile } from "./session-file.ts";
 import type { SessionLogEntry } from "./session-log.ts";
 
 // The Session Controller (ADR 0009 §7): it owns the current Session and its active Agent Run, and
 // carries out the Actions with every condition on them, so a client only asks and words the
 // replies. Its state, Actions and replies are JSON only, with times in epoch ms, and name no
-// modes, keys or cursor. The interactive path takes the Session lock before it creates the
-// controller, since the controller never switches Session yet. The Prompt Queue, the Session file
-// and the Session Actions (session.new, session.list, session.resume) come in later tickets.
+// modes, keys or cursor. The interactive path takes the Session lock and gives the controller the
+// Session file, since the controller never switches Session yet. The Prompt Queue and the Session
+// Actions (session.new, session.list, session.resume) come in later tickets.
 
 export interface ControllerState {
   readonly session: {
@@ -113,6 +114,7 @@ export interface SessionControllerOptions {
   // Applied to each Agent Run; nothing limits a whole Session.
   readonly limits: RunLimits;
   readonly openRun: OpenAgentRun;
+  readonly sessionFile?: SessionFile;
   // Replaces a credential in everything the controller publishes.
   readonly redact?: (text: string) => string;
   // Session notices the Session opens with, such as a skipped Project Instructions candidate.
@@ -166,6 +168,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   const log: SessionLogEntry[] = [];
   const listeners = new Set<(update: ControllerUpdate) => void>();
   let notices = 0;
+  let sessionFile = options.sessionFile;
   let active: ActiveRun | undefined;
   let stopping = false;
   let idle: PromiseWithResolvers<void> | undefined;
@@ -210,6 +213,20 @@ export function createSessionController(options: SessionControllerOptions): Sess
     append({ type: "session_notice", id: `coding-agent/notice-${++notices}`, text });
   }
 
+  function stopSaving(reason: string): void {
+    if (sessionFile === undefined) return;
+    sessionFile = undefined;
+    notify(noLongerSavedNotice(reason));
+  }
+
+  function save(event: RunEvent): void {
+    try {
+      sessionFile?.save(event);
+    } catch (error) {
+      stopSaving(messageOf(error));
+    }
+  }
+
   function publishState(): void {
     publish({ type: "state", state: state() });
   }
@@ -219,6 +236,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   function receive(current: ActiveRun, event: RunEvent): void {
     if (event.type === "model_turn_started") current.modelTurn = event.data.index + 1;
     append(event);
+    save(event);
     if (event.type === "model_turn_started") publishState();
     if (event.type === "run_settled") finish(current, event.data.result);
   }
@@ -233,9 +251,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
     if (current.adopt) session.transcript = current.run.snapshot().transcript;
     if (active === current) active = undefined;
-    publishState();
+    // Before the update, whose subscriber can submit the next Coding Task at once.
     idle?.resolve();
     idle = undefined;
+    publishState();
   }
 
   // Follows the run from the snapshot's last sequence, so nothing between the snapshot and the
@@ -261,6 +280,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     } catch (error) {
       notify(`Internal error: ${messageOf(error)}`);
     } finally {
+      // Without run_settled in the file, no Transcript could be derived across a later run's lines.
+      if (!current.settled) stopSaving("the event stream ended before the Agent Run settled");
       finish(current, result);
     }
   }
