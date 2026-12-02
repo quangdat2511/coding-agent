@@ -360,7 +360,10 @@ describe("projectSessionLogEntry", () => {
     it.each([
       ["read", { path: "src/math.ts", offset: 10 }, "src/math.ts"],
       ["bash", { command: "bun   test\n  --watch" }, "bun test --watch"],
-      ["grep", { pattern: "add", limit: 3 }, "pattern=add limit=3"],
+      ["grep", { pattern: "add", path: "src", limit: 3 }, "add"],
+      ["find", { pattern: "**/*.ts", path: "src" }, "**/*.ts"],
+      ["ls", { path: "src", limit: 3 }, "src"],
+      ["web_search", { query: "add", limit: 3 }, "query=add limit=3"],
     ])("summarize %s arguments on one line", (name, args, summary) => {
       const model = project([
         started,

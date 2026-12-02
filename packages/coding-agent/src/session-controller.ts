@@ -95,6 +95,9 @@ export interface SessionController {
   // A signal, which is not an Action: every later Action is refused with `stopping`, and the
   // active Agent Run, whichever it is, is cancelled with `reason`.
   stop(reason?: string): void;
+  // Adds a Session notice for something the host did outside any Agent Run, such as fetching a
+  // Managed Binary.
+  notice(text: string): void;
   // Resolves once app.quit has been accepted.
   readonly quitRequested: Promise<void>;
   // Resolves once no Agent Run is active.
@@ -394,6 +397,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         .dispatch({ type: "cancel", ...withReason(reason) })
         .catch((error: unknown) => notify(`Cancel was not dispatched: ${messageOf(error)}`));
     },
+    notice: notify,
     quitRequested: quit.promise,
     idle: () => idle?.promise ?? Promise.resolve(),
   };

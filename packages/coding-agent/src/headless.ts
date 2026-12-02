@@ -127,7 +127,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<HeadlessRes
   let files: RunFiles | undefined;
   let stopListening = (): void => undefined;
   try {
-    const opened = await openRun(config, options.launcher);
+    const opened = await openRun(config, options.launcher, options.env);
     if (!opened.ok) {
       await removeCreated(createdDirectories);
       return refuse(opened, stderr);

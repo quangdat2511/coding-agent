@@ -16,7 +16,7 @@ import type {
   ModelStreamEvent,
   ToolCallBlock,
 } from "@coding-agent/ai";
-import { BashParams } from "@coding-agent/tools";
+import { BashParams, type ToolAcquirer } from "@coding-agent/tools";
 import type {
   AgentRunRequest,
   AgentRunsConfig,
@@ -118,7 +118,14 @@ export interface ScriptedAgentOptions {
   readonly configs?: AgentRunsConfig[];
   // What each opened Agent Run was asked to start from, in order.
   readonly requests?: AgentRunRequest[];
+  // The acquirer the prepared Session hands out. Left out, rg and fd are already there.
+  readonly acquirer?: ToolAcquirer;
 }
+
+// Both binaries are cache hits, which carry no status, so nothing is added to the Session view.
+const installedTools: ToolAcquirer = {
+  acquire: async (name) => ({ ok: true, path: `/managed/${name}`, version: "99.0.0" }),
+};
 
 export const SCRIPTED_SYSTEM_PROMPT = "Test.";
 
@@ -129,6 +136,7 @@ export function scriptedAgent({
   calls,
   configs,
   requests,
+  acquirer = installedTools,
 }: ScriptedAgentOptions = {}) {
   let ids = 0;
   // The policy `prepare` was given; `open` alone runs under "ask", as the interactive path does.
@@ -190,6 +198,7 @@ export function scriptedAgent({
       toolNames: ["bash"],
       skippedInstructions: [],
       open,
+      acquirer,
     };
   };
   return { open, prepare };

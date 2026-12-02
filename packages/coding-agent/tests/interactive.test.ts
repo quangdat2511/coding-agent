@@ -3,7 +3,12 @@ import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir, hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ChildProcessLauncher } from "@coding-agent/tools";
+import type {
+  AcquireResult,
+  ChildProcessLauncher,
+  ManagedToolName,
+  ToolAcquirer,
+} from "@coding-agent/tools";
 import type { TuiModel } from "@coding-agent/tui";
 import type {
   AgentRunRequest,
@@ -85,7 +90,15 @@ function start(setup: Setup = {}) {
     },
     cwd: repoRoot,
     // The Session lock goes to a temporary CODING_AGENT_HOME, never the developer's.
-    env: { CODING_AGENT_HOME: agentHome, ...(setup.env ?? { GOOGLE_API_KEY: secret }) },
+    // Offline with an empty cache, so a real acquirer never reaches the network.
+    env: {
+      CODING_AGENT_HOME: agentHome,
+      ...(setup.env ?? {
+        GOOGLE_API_KEY: secret,
+        CODING_AGENT_OFFLINE: "1",
+        CODING_AGENT_CACHE_DIR: join(repoRoot, "cache"),
+      }),
+    },
     stderr: (text) => stderr.push(text),
     signal: setup.signal ?? controller.signal,
     isTerminal: setup.isTerminal ?? true,
@@ -592,6 +605,131 @@ describe("the Session lock", () => {
   });
 });
 
+// An acquirer whose fetches settle only when the test says so, like a download in flight.
+function heldAcquirer(tui: FakeTui) {
+  const fetches: {
+    readonly name: ManagedToolName;
+    readonly tuiMounted: boolean;
+    readonly signal: AbortSignal | undefined;
+    readonly settle: (result: AcquireResult) => void;
+  }[] = [];
+  const acquirer: ToolAcquirer = {
+    acquire: (name, options) => {
+      const { promise, resolve } = Promise.withResolvers<AcquireResult>();
+      fetches.push({ name, tuiMounted: tui.mounted(), signal: options?.signal, settle: resolve });
+      return promise;
+    },
+  };
+  const fetched = (name: ManagedToolName) => {
+    const found = fetches.find((fetch) => fetch.name === name);
+    if (found === undefined) throw new Error(`${name} was never fetched`);
+    return found;
+  };
+  return { acquirer, fetches, fetched };
+}
+
+const cancelledFetch: AcquireResult = { ok: false, reason: "cancelled", message: "cancelled" };
+
+async function startPrefetching() {
+  const tui = fakeTui();
+  const held = heldAcquirer(tui);
+  const run = start({ tui, prepare: scriptedAgent({ acquirer: held.acquirer }).prepare });
+  await waitFor(() => held.fetches.length === 2, "both fetches to start");
+  return { run, ...held };
+}
+
+describe("fetching the Managed Binaries", () => {
+  it("starts once the TUI is up and fetches rg and fd at the same time", async () => {
+    const { run, fetches, fetched } = await startPrefetching();
+
+    expect(fetches.map(({ name, tuiMounted }) => [name, tuiMounted])).toEqual([
+      ["rg", true],
+      ["fd", true],
+    ]);
+    fetched("rg").settle(cancelledFetch);
+    fetched("fd").settle(cancelledFetch);
+    await finish(run);
+  });
+
+  it("shows an info or a warning status as a Session notice as soon as it arrives", async () => {
+    const { run, fetched } = await startPrefetching();
+
+    fetched("fd").settle({
+      ok: true,
+      path: "/usr/bin/fd",
+      version: "10.5.1",
+      status: { level: "warning", message: "Using fd 10.5.1 from PATH." },
+    });
+    await waitFor(() => notices(run.tui.latest()).length === 1, "the first notice");
+    fetched("rg").settle({
+      ok: true,
+      path: `/cache/${secret}/rg`,
+      version: "16.0.0",
+      status: { level: "info", message: `Installed rg 16.0.0 to /cache/${secret}/rg.` },
+    });
+    await waitFor(() => notices(run.tui.latest()).length === 2, "the second notice");
+
+    expect(notices(run.tui.latest())).toEqual([
+      "Using fd 10.5.1 from PATH.",
+      "Installed rg 16.0.0 to /cache/[redacted]/rg.",
+    ]);
+    await finish(run);
+  });
+
+  it("adds no notice for a binary already there or for a fetch that failed", async () => {
+    const { run, fetched } = await startPrefetching();
+
+    fetched("rg").settle({ ok: true, path: "/cache/rg", version: "16.0.0" });
+    fetched("fd").settle({ ok: false, reason: "offline", message: "fd is not available" });
+    await finish(run);
+
+    const atUnmount = run.tui.unmountedWith();
+    expect(atUnmount && notices(atUnmount)).toEqual([]);
+  });
+
+  it("does not block the Prompt while the fetches are in flight", async () => {
+    const { run, fetched } = await startPrefetching();
+
+    expect((await submit(run.tui, "Make the tests pass")).ok).toBe(true);
+    await awaitApproval(run.tui);
+
+    await cancel(run.tui);
+    await awaitOutcomes(run.tui, 1);
+    fetched("rg").settle(cancelledFetch);
+    fetched("fd").settle(cancelledFetch);
+    await finish(run);
+  });
+
+  it.each([
+    {
+      name: "app.quit",
+      code: 0,
+      end: (run: ReturnType<typeof start>) => run.tui.act("app.quit", { discard: 0 }),
+    },
+    {
+      name: "a signal",
+      code: 130,
+      end: (run: ReturnType<typeof start>) => run.controller.abort("SIGINT"),
+    },
+  ])(
+    "aborts the fetches on $name and unmounts only once they have cleaned up",
+    async ({ code, end }) => {
+      const { run, fetches, fetched } = await startPrefetching();
+
+      end(run);
+      await waitFor(() => fetches.every(({ signal }) => signal?.aborted), "both fetches to abort");
+      // The acquirer is still removing its staging files.
+      fetched("rg").settle(cancelledFetch);
+      await Bun.sleep(20);
+      expect(run.tui.unmountedWith()).toBeUndefined();
+      fetched("fd").settle(cancelledFetch);
+
+      expect(await run.exited).toBe(code);
+      expect(run.tui.unmountedWith()).toBeDefined();
+    },
+  );
+});
+
 describe("a consumer error", () => {
   it("never fails the Coding Task: a draw that throws is repaired by the next one", async () => {
     const tui = fakeTui((_model, count) => {
@@ -791,7 +929,7 @@ describe("with the real Agent Run factory and a recorded provider", () => {
   });
 });
 
-describe("with the four tools and the Verification Policy of a real Agent Run", () => {
+describe("with the tools and the Verification Policy of a real Agent Run", () => {
   it("asks for an Approval before each change and finishes the named task once they are allowed", async () => {
     const repo = join(repoRoot, "repo");
     await cp(NAMED_TASK_REPO, repo, { recursive: true });

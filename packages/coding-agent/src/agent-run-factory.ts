@@ -9,9 +9,11 @@ import type { Message } from "@coding-agent/ai";
 import {
   type ChildProcessLauncher,
   createDefaultTools,
+  createToolAcquirer,
   createVerificationPolicy,
   createVerificationRunner,
   createWorkspaceResolver,
+  type ToolAcquirer,
 } from "@coding-agent/tools";
 import { randomIds, systemClock } from "./clock-and-ids.ts";
 import { createModelPort } from "./model-port.ts";
@@ -54,6 +56,9 @@ export type PreparedAgentRuns =
       readonly toolNames: readonly string[];
       readonly skippedInstructions: readonly SkippedProjectInstructions[];
       readonly open: OpenAgentRun;
+      // The one `grep` and `find` of the Session take rg and fd from, so the interactive path can
+      // fetch them early (ADR 0010 §6).
+      readonly acquirer: ToolAcquirer;
     }
   | Extract<OpenRunResult, { ok: false }>;
 
@@ -73,10 +78,12 @@ export type AgentRunFactoryResult =
 export async function prepareAgentRuns(
   config: AgentRunsConfig,
   launcher: ChildProcessLauncher,
+  env: Readonly<Record<string, string | undefined>>,
 ): Promise<PreparedAgentRuns> {
   const workspace = await createWorkspaceResolver(config.givenRepoRoot);
   if (!workspace.ok) return workspace;
-  const tools = createDefaultTools(launcher);
+  const acquirer = createToolAcquirer({ launcher, env });
+  const tools = createDefaultTools(launcher, acquirer);
   const prompt = await assembleSystemPrompt({
     workspace: workspace.workspace,
     tools,
@@ -95,6 +102,7 @@ export async function prepareAgentRuns(
     systemPrompt: prompt.systemPrompt,
     toolNames: tools.list().map(({ name }) => name),
     skippedInstructions: prompt.skipped,
+    acquirer,
     open: ({ systemPrompt, transcript, limits }) =>
       openAgentRun({
         model,
@@ -116,8 +124,9 @@ export async function prepareAgentRuns(
 export async function openRun(
   config: AgentRunConfig,
   launcher: ChildProcessLauncher,
+  env: Readonly<Record<string, string | undefined>>,
 ): Promise<AgentRunFactoryResult> {
-  const prepared = await prepareAgentRuns(config, launcher);
+  const prepared = await prepareAgentRuns(config, launcher, env);
   if (!prepared.ok) return prepared;
   const { systemPrompt, toolNames, skippedInstructions } = prepared;
   const opened = prepared.open({ systemPrompt, limits: config.limits });

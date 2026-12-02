@@ -143,9 +143,10 @@ stream that fails ends the display's following of that Agent Run with a notice, 
 still counts as running until it settles. The credential is replaced by `[redacted]` in everything
 the Session view shows.
 
-The interactive path registers the same four tools and the same Verification Policy as
+The interactive path registers the same seven tools and the same Verification Policy as
 `coding-agent run`. Under `ask`, every `write`, `edit` and `bash` Tool Call waits for an Approval in
-the overlay. The Verification command is the one of
+the overlay; `read`, `grep`, `find` and `ls` are read-only and never do. Once the TUI is up, it
+fetches the [Managed binaries](#managed-binaries) in the background. The Verification command is the one of
 [Verification command](#verification-command): `CODING_AGENT_VERIFICATION_COMMAND`, or none.
 
 The [demo](demo/README.md) runs the named task through this path against a live provider, with one
@@ -294,7 +295,11 @@ These rules apply to all three files:
 Resolver, the tool registry, the system prompt, the Verification Policy and the `ModelPort`, and it
 supplies the clock and the identifiers:
 
-- It registers `read`, `write`, `edit` and `bash` through `createDefaultTools`.
+- It registers `read`, `grep`, `find`, `ls`, `write`, `edit` and `bash`, in that order, through
+  `createDefaultTools`.
+- It builds one tool acquirer from the environment, which `grep` and `find` take their
+  [Managed binaries](#managed-binaries) from. `prepareAgentRuns` returns it, so the interactive
+  path can fetch them early.
 - It builds the Verification Policy with `createVerificationPolicy`, from the configured command or
   `null` when none is configured (see [Verification command](#verification-command)). The policy
   runs the command through a Verification Runner bound to the Agent Run's Workspace Resolver.
@@ -536,6 +541,72 @@ configuration error writes nothing.
 The [ancestor check](#ancestor-check) and then the
 [CAP_SYS_PTRACE drop](#dropping-cap_sys_ptrace) run before all of these. When the ancestor check finds a credential in an ancestor process, or the drop
 finds the capability still held, the run also exits 2 and writes nothing.
+
+## Managed binaries
+
+`grep` runs `rg` (ripgrep) and `find` runs `fd`. Coding Agent gets both itself, pinned to one
+version each ([ADR 0010](../../docs/adr/0010-managed-binary-acquisition-for-grep-and-find.md)).
+
+| Binary | Pinned version | Oldest version accepted from `PATH` |
+| --- | --- | --- |
+| `rg` | 16.0.0 | 13.0.0 |
+| `fd` | 10.5.2 | 10.5.1 |
+
+Each binary is looked for in this order:
+
+1. **The cache**, at `<cache>/bin/<tool>/<version>/<binary>`.
+2. **`PATH`** (`rg`, and `fd` or `fdfind`). The pinned version is used as it is. Another version at
+   or above the oldest accepted one is used only when the pinned one cannot be downloaded.
+3. **A download** of the pinned release from GitHub, checked against its recorded size and SHA-256
+   digest before it is unpacked into the cache. It needs no Approval. The proxy variables
+   `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` apply.
+
+Downloads exist for Linux, macOS and Windows on x64 and arm64. On any other platform, install `rg`
+and `fd` with the system package manager. `bash` Tool Calls do not get the cached binaries on their
+`PATH`.
+
+### Cache location
+
+| Platform | Default cache root |
+| --- | --- |
+| Linux | `$XDG_CACHE_HOME/coding-agent` when `XDG_CACHE_HOME` is an absolute path, otherwise `~/.cache/coding-agent` |
+| macOS | `~/Library/Caches/coding-agent` |
+| Windows | `%LOCALAPPDATA%\coding-agent` |
+
+When the default root cannot be created or written, a temporary directory is used for that process.
+Old version directories are not removed.
+
+### Environment variables
+
+| Variable | Effect |
+| --- | --- |
+| `CODING_AGENT_CACHE_DIR` | replaces the cache root. A relative path resolves against the working directory, and a blank value counts as unset. A directory set here that cannot be used is a failure, with no temporary fallback |
+| `CODING_AGENT_OFFLINE` | `1`, `true` or `yes`, in any letter case, stops downloads. The cache and `PATH` are still searched |
+
+### First use and prefetch
+
+The interactive path fetches `rg` and `fd` together in the background once the TUI is up. The Prompt
+takes input meanwhile, and a `grep` or `find` that needs a binary still on its way waits for that
+same fetch. A download that was installed, or a `PATH` binary of another version that had to be
+used, is reported as a notice in the Session view. A binary that was already there is not reported. Quit and
+`SIGINT` or `SIGTERM` abort the fetch and wait for it to remove its partial files before the TUI
+closes.
+
+`coding-agent run` fetches nothing in advance. The first `grep` or `find` Tool Call gets the binary,
+with no progress shown while it waits.
+
+### Failures
+
+A binary that cannot be had does not end the run. The `grep` or `find` Tool Call fails with
+`TOOL_INTERNAL_ERROR` and a message of the form `<name> <version> is not available: <cause>.
+<remedy>.`, and the model can use `bash` instead. A failed prefetch adds no notice, and the next
+Tool Call tries again.
+
+### Bumping a version
+
+The pinned versions, sizes and digests are in `packages/tools/src/managed-tools.json`. Follow
+[Updating pinned versions](../../scripts/README.md#updating-pinned-versions-scriptsupdate-managed-toolsts),
+then update the table above.
 
 ## Process hardening
 
