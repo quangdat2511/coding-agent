@@ -86,6 +86,26 @@ describe("session.submit", () => {
   });
 });
 
+describe("a refusal in the bottom border", () => {
+  it("stays on one row when the reason quotes a message of several lines", async () => {
+    const { tui, terminal, hint } = mount(
+      { sessionView: [] },
+      {
+        "session.submit": refuse({
+          code: "failed",
+          message: '401 Unauthorized\r\n{"error":\t"bad key"}\u0007',
+        }),
+      },
+    );
+    await terminal.press("first", KEYS.enter);
+    await settled(tui);
+    expect(hint()).toBe('The Coding Task could not start: 401 Unauthorized {"error": "bad key"}');
+    // The frame keeps its rows: the Prompt is still on the row above the bottom border.
+    expect(terminal.screen()).toHaveLength(SCREEN_ROWS);
+    expect(prompt(terminal)).toBe("› first");
+  });
+});
+
 describe("the cancel keys while a run is shown", () => {
   it("send run.cancel for that run from the Prompt and from the Approval overlay", async () => {
     const { tui, terminal, calls, clock } = mount({ sessionView: [], run: RUN });

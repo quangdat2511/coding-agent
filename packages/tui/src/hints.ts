@@ -1,4 +1,4 @@
-import { ALLOW_KEY, DENY_KEY, FIXED_CANCEL_KEY, FIXED_SUBMIT_KEY } from "./input.ts";
+import { ALLOW_KEY, DENY_KEY, FIXED_CANCEL_KEYS, FIXED_SUBMIT_KEY } from "./input.ts";
 import {
   type BindingId,
   firstKeyLabel,
@@ -47,14 +47,14 @@ export function keyHints(mode: HintMode, bindings: KeyBindings, style: HintStyle
       hints = [
         fixed(ALLOW_KEY, "allow"),
         fixed(DENY_KEY, "deny"),
-        fixed(FIXED_CANCEL_KEY, "cancel"),
+        fixed(FIXED_CANCEL_KEYS[0], "cancel"),
       ];
       break;
     case "denyOnly":
-      hints = [fixed(DENY_KEY, "deny"), fixed(FIXED_CANCEL_KEY, "cancel")];
+      hints = [fixed(DENY_KEY, "deny"), fixed(FIXED_CANCEL_KEYS[0], "cancel")];
       break;
     case "reason":
-      hints = [fixed(FIXED_SUBMIT_KEY, "deny"), fixed(FIXED_CANCEL_KEY, "cancel")];
+      hints = [fixed(FIXED_SUBMIT_KEY, "deny"), fixed(FIXED_CANCEL_KEYS[0], "cancel")];
       break;
     default: {
       const unhandled: never = mode;

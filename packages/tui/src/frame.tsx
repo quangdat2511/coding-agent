@@ -266,13 +266,14 @@ function BorderRow({
   const end = `─${corners[1]}`;
   // The space around each text.
   const room = columns - start.length - end.length;
-  const rightText = right === undefined || right.text === "" ? "" : ` ${right.text} `;
+  const rightLine = oneLine(right?.text ?? "");
+  const rightText = rightLine === "" ? "" : ` ${rightLine} `;
   const keepRight = rightText !== "" && stringWidth(rightText) + 1 <= room;
   const rightWidth = keepRight ? stringWidth(rightText) : 0;
   // The left text with a space each side, and at least one dash after it.
   const leftRoom = room - rightWidth - 1 - 2;
-  const leftText =
-    left.text === "" || leftRoom < 1 ? "" : ` ${truncate(left.text, leftRoom).trimEnd()} `;
+  const leftLine = oneLine(left.text);
+  const leftText = leftLine === "" || leftRoom < 1 ? "" : ` ${truncate(leftLine, leftRoom)} `;
   const dashes = Math.max(0, room - stringWidth(leftText) - rightWidth);
   return (
     <Text wrap="truncate-end">
@@ -283,6 +284,17 @@ function BorderRow({
       <Text dimColor>{end}</Text>
     </Text>
   );
+}
+
+// A border is one row, so the text in it is too: a line break or a tab, as in an error message
+// that a refusal quotes, would split the border across two rows and push the frame past the
+// screen. Each run of white space becomes one space, and other control characters, which would
+// move the cursor as they do in the Session view (rows.ts), are dropped.
+function oneLine(text: string): string {
+  return text
+    .replace(/\s+/g, " ")
+    .replace(/\p{Cc}/gu, "")
+    .trim();
 }
 
 // Text cut to `columns` columns, with an ellipsis in place of what is cut.

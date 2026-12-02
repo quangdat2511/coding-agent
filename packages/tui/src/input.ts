@@ -1,5 +1,5 @@
 import type { EditAction, Editor } from "./editor.ts";
-import { bindingOf, type KeyBindings } from "./keys.ts";
+import { bindingOf, type KeyBindings, matchesKey } from "./keys.ts";
 import type { PendingApproval } from "./types.ts";
 
 // The input policy: which mode has the keyboard and what each key press or paste means in it. It
@@ -76,10 +76,12 @@ export type KeyAction =
 // The keys that decide the pending Approval, as the overlay and the key hints name them.
 export const ALLOW_KEY = "y";
 export const DENY_KEY = "n";
-// The fixed keys of the Approval overlay and its deny reason, as key strings: the first cancel key
-// and the key that sends the reason. Ctrl+C cancels there too.
-export const FIXED_CANCEL_KEY = "escape";
+// The fixed keys of the Approval overlay and its deny reason, as key strings, which the hints name
+// and the policy matches: the cancel keys, first key first, and the key that sends the reason.
+export const FIXED_CANCEL_KEYS = ["escape", "ctrl+c"] as const;
 export const FIXED_SUBMIT_KEY = "enter";
+// A line feed, which starts a line in the Prompt and does nothing in the one-row deny reason.
+const LINE_FEED_KEY = "ctrl+j";
 
 // The terminal's answer when Ink asks for the kitty keyboard protocol, CSI ? flags u. Ink 7.1.1
 // reads it to turn the protocol on but also passes it to useInput, without its escape character,
@@ -161,7 +163,7 @@ function routePromptKey(input: string, key: KeyPress, bindings: KeyBindings): re
 // The fixed cancel keys of the Approval overlay and its deny reason. A run is shown while an
 // Approval is pending, so they cancel it.
 function isFixedCancelKey(input: string, key: KeyPress): boolean {
-  return key.escape === true || (key.ctrl === true && input === "c");
+  return FIXED_CANCEL_KEYS.some((keyString) => matchesKey(keyString, input, key));
 }
 
 // The deny reason is one row with fixed keys: Enter sends it, and the keys that start a line in the
@@ -170,10 +172,11 @@ function routeReasonKey(input: string, key: KeyPress): readonly KeyAction[] {
   if (isFixedCancelKey(input, key)) {
     return [CANCEL];
   }
-  if (key.return) {
-    return key.shift || key.meta || key.ctrl ? [] : [SUBMIT];
+  if (matchesKey(FIXED_SUBMIT_KEY, input, key)) {
+    return [SUBMIT];
   }
-  if (input === "\n" || (key.ctrl && input === "j")) {
+  // Enter with a modifier, and a line feed.
+  if (key.return || matchesKey(LINE_FEED_KEY, input, key)) {
     return [];
   }
   return routeTextKey(input, key, ONE_ROW);
