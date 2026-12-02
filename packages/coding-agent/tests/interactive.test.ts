@@ -523,6 +523,22 @@ describe("the Session lock", () => {
     expect(await lockNames()).toEqual([]);
   });
 
+  it("is released by the process exit listener when the run ends without its finally", async () => {
+    const before = process.listeners("exit");
+    const run = start();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    const added = process.listeners("exit").filter((listener) => !before.includes(listener));
+    expect(added).toHaveLength(1);
+    expect(existsSync(lockPath())).toBe(true);
+    added[0]?.(0);
+    expect(existsSync(lockPath())).toBe(false);
+
+    await finish(run);
+    // The listener goes with the run.
+    expect(process.listeners("exit")).toEqual(before);
+  });
+
   it("is not taken when the run is refused before the Session is created", async () => {
     const run = start({ model: "no-such-model" });
 

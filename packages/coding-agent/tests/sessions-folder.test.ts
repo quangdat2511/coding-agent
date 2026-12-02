@@ -18,9 +18,9 @@ describe("CODING_AGENT_HOME", () => {
     );
   });
 
-  it("treats an empty value as unset", () => {
+  it.each(["", "   ", "\t"])("treats the blank value %j as unset", (value) => {
     expect(
-      codingAgentHome({ [CODING_AGENT_HOME_ENV_VAR]: "" }, "/work", "/home/ana", "linux"),
+      codingAgentHome({ [CODING_AGENT_HOME_ENV_VAR]: value }, "/work", "/home/ana", "linux"),
     ).toBe("/home/ana/.coding-agent");
   });
 

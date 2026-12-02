@@ -288,10 +288,15 @@ export interface SessionLocksOptions {
   readonly platform?: NodeJS.Platform;
   readonly files?: LockFiles;
   readonly probes?: HostProbes;
-  // A random UUID per process by default.
+  // This process's instance id by default. Tests pass another to stand for a second process.
   readonly instanceId?: string;
   readonly sleep?: (ms: number) => Promise<void>;
 }
+
+// The instance id of every lock this process takes (ADR 0009 §5.2: a random UUID per process).
+// One per process, not per createSessionLocks call: under a second id, this process would judge
+// its own held lock stale, since the PID is ours and the instance id is not.
+const PROCESS_INSTANCE_ID = randomUUID();
 
 const LOCK_SUFFIX = ".lock";
 // How often `wx` is tried again when the lock it lost to is gone by the time it is read.
@@ -302,7 +307,7 @@ export function createSessionLocks(options: SessionLocksOptions): SessionLocks {
   const platform = options.platform ?? process.platform;
   const files = options.files ?? nodeLockFiles;
   const host = options.probes ?? nodeHostProbes;
-  const instanceId = options.instanceId ?? randomUUID();
+  const instanceId = options.instanceId ?? PROCESS_INSTANCE_ID;
   const sleep = options.sleep ?? ((ms: number) => Bun.sleep(ms));
   const folder = sessionsFolder(options.home, options.repoRoot, platform);
 

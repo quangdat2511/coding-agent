@@ -199,6 +199,17 @@ describe("taking and releasing a Session lock", () => {
     expect((await stat(lockPath(sessionId))).mode & 0o777).toBe(0o600);
   });
 
+  it("takes every lock of this process under one instance id", async () => {
+    // Two calls with no instanceId stand for one process taking a Session twice.
+    const first = await createSessionLocks({ home, repoRoot: root }).acquire(sessionId);
+    const second = createSessionLocks({ home, repoRoot: root });
+
+    expect(first.ok).toBe(true);
+    expect(await second.acquire(sessionId)).toMatchObject({ ok: false, code: "held" });
+    expect(first.ok && first.lock.record.instanceId).toBe(second.instanceId);
+    if (first.ok) first.lock.release();
+  });
+
   it("reports a live holder's lock as held and leaves it", async () => {
     nodeLockFiles.makeFolder(folder());
     const before = JSON.stringify(liveRecord());

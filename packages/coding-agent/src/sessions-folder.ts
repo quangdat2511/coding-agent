@@ -12,7 +12,7 @@ export const CODING_AGENT_HOME_ENV_VAR = "CODING_AGENT_HOME";
 const FOLDER_BASENAME_LENGTH = 40;
 const FOLDER_HASH_LENGTH = 12;
 
-// `CODING_AGENT_HOME`, or `~/.coding-agent` when it is unset or empty. A Git Bash, MSYS, Cygwin or
+// `CODING_AGENT_HOME`, or `~/.coding-agent` when it is unset or blank. A Git Bash, MSYS, Cygwin or
 // WSL drive path is accepted on Windows, and a relative one is resolved against `cwd`.
 export function codingAgentHome(
   env: Readonly<Record<string, string | undefined>>,
@@ -20,7 +20,8 @@ export function codingAgentHome(
   home: string = homedir(),
   platform: NodeJS.Platform = process.platform,
 ): string {
-  const given = env[CODING_AGENT_HOME_ENV_VAR];
+  // Blank counts as unset, as it does for CODING_AGENT_CACHE_DIR (ADR 0010 §3).
+  const given = env[CODING_AGENT_HOME_ENV_VAR]?.trim();
   const path = platform === "win32" ? win32 : posix;
   if (given === undefined || given === "") return path.join(home, ".coding-agent");
   return path.resolve(cwd, normalizeWindowsShellPath(given, platform));

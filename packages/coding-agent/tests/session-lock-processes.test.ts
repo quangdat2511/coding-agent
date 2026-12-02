@@ -175,10 +175,10 @@ describe("the Session lock across processes", () => {
 
   // Windows cannot raise SIGHUP in another process: Bun ends the child at once, so no handler
   // runs. The interactive path needs a terminal, which Bun opens for a child only on POSIX.
-  // The terminal stays open here, so this covers the signal, not a terminal that is gone when
-  // the TUI unmounts. The lock is released in a `finally` either way.
+  // Closing the terminal makes the kernel send SIGHUP, and the TUI then unmounts onto a terminal
+  // that is gone, as when a person closes the window.
   it.skipIf(noSignalHandlers || noPseudoTerminal)(
-    "releases the interactive path's lock on SIGHUP and exits 130",
+    "releases the interactive path's lock when its terminal closes (SIGHUP) and exits 130",
     async () => {
       await withTemporaryDirectory(async (cwd) => {
         const home = join(cwd, "agent-home");
@@ -220,7 +220,7 @@ describe("the Session lock across processes", () => {
           }
           expect(await locks()).toHaveLength(1);
 
-          child.kill("SIGHUP");
+          (child as unknown as { terminal?: { close(): void } }).terminal?.close();
 
           expect(await child.exited).toBe(130);
           expect(await locks()).toEqual([]);
