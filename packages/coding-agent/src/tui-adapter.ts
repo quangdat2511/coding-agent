@@ -17,15 +17,15 @@ export interface AttachedTui {
 
 // The model of a Session with nothing in its Session view yet.
 function emptyModel(state: ControllerState): TuiModel {
-  return withState({ sessionView: [], session: state.session }, state);
+  return withState({ sessionView: [], session: state.session, queue: state.queue }, state);
 }
 
-// Maps the controller's state onto `session` and `run`.
+// Maps the controller's state onto `session`, `run` and `queue`.
 function withState(model: TuiModel, state: ControllerState): TuiModel {
   const { run: _shown, ...rest } = model;
   return state.run === undefined
-    ? { ...rest, session: state.session }
-    : { ...rest, session: state.session, run: state.run };
+    ? { ...rest, session: state.session, queue: state.queue }
+    : { ...rest, session: state.session, run: state.run, queue: state.queue };
 }
 
 export function attachTui(controller: SessionController, render: RenderTui): AttachedTui {

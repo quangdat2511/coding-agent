@@ -13,8 +13,10 @@ import type { AgentRunRequest, OpenAgentRun } from "../src/agent-run-factory.ts"
 import { RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
 import {
   CANCELLATION_TIMEOUT_NOTICE,
+  type ControllerActions,
   type ControllerUpdate,
   createSessionController,
+  followUpRefusedNotice,
   provisionalSessionName,
   type SessionController,
   type SessionControllerOptions,
@@ -69,6 +71,21 @@ async function approvalOf(log: () => readonly SessionLogEntry[], runId: string):
   return approvalId ?? "";
 }
 
+type SubmitReply = Awaited<ControllerActions["session.submit"]["reply"]>;
+
+// The id of the run a submission opened.
+function runIdOf(reply: SubmitReply): string {
+  if (!reply.ok || !("runId" in reply)) throw new Error(`no run: ${JSON.stringify(reply)}`);
+  return reply.runId;
+}
+
+// The id of the item a submission queued.
+function itemIdOf(reply: SubmitReply): string {
+  if (!reply.ok || !("itemId" in reply))
+    throw new Error(`nothing queued: ${JSON.stringify(reply)}`);
+  return reply.itemId;
+}
+
 async function settledRun(controller: SessionController, log: () => readonly SessionLogEntry[]) {
   await controller.idle();
   return ofType(log(), "run_settled").at(-1)?.data.result;
@@ -83,18 +100,18 @@ async function runTask(
   const { controller, log } = started;
   const reply = await controller.act("session.submit", { text: objective, kind: "steer" });
   if (!reply.ok) throw new Error(`refused: ${JSON.stringify(reply.reason)}`);
-  const approvalId = await approvalOf(log, reply.runId);
+  const approvalId = await approvalOf(log, runIdOf(reply));
   if (end === "cancel") {
-    expect(await controller.act("run.cancel", { runId: reply.runId })).toEqual({ ok: true });
+    expect(await controller.act("run.cancel", { runId: runIdOf(reply) })).toEqual({ ok: true });
   } else {
     const decided = await controller.act("run.resolveApproval", {
-      runId: reply.runId,
+      runId: runIdOf(reply),
       approvalId,
       decision: "allow",
     });
     expect(decided).toEqual({ ok: true });
   }
-  return { runId: reply.runId, result: await settledRun(controller, log) };
+  return { runId: runIdOf(reply), result: await settledRun(controller, log) };
 }
 
 // An Agent Run that settles at once with `result`, for outcomes a scripted model cannot reach.
@@ -243,15 +260,15 @@ describe("each Coding Task", () => {
     const started = start();
     const reply = await started.controller.act("session.submit", { text: "first", kind: "steer" });
     if (!reply.ok) throw new Error("refused");
-    await approvalOf(started.log, reply.runId);
+    await approvalOf(started.log, runIdOf(reply));
 
     expect(started.requests[0]?.limits).toEqual(LIMITS);
     expect(started.controller.state().run).toEqual({
-      id: reply.runId,
+      id: runIdOf(reply),
       modelTurn: 1,
       maxModelTurns: 7,
     });
-    await started.controller.act("run.cancel", { runId: reply.runId });
+    await started.controller.act("run.cancel", { runId: runIdOf(reply) });
     await started.controller.idle();
     expect(started.controller.state().run).toBeUndefined();
   });
@@ -580,18 +597,18 @@ describe("refusals", () => {
     expect(requests).toHaveLength(0);
   });
 
-  it("refuses a submission while a run is active, until the Prompt Queue lands", async () => {
+  it("refuses empty text while a run is active, and queues nothing", async () => {
     const started = start();
     const first = await started.controller.act("session.submit", { text: "first", kind: "steer" });
-    if (!first.ok) throw new Error("refused");
     for (const kind of ["steer", "followUp"] as const) {
-      expect(await started.controller.act("session.submit", { text: "second", kind })).toEqual({
+      expect(await started.controller.act("session.submit", { text: " \n", kind })).toEqual({
         ok: false,
-        reason: { code: "run_active" },
+        reason: { code: "empty_text" },
       });
     }
+    expect(started.controller.state().queue).toEqual({ items: [] });
     expect(started.requests).toHaveLength(1);
-    await started.controller.act("run.cancel", { runId: first.runId });
+    await started.controller.act("run.cancel", { runId: runIdOf(first) });
     await started.controller.idle();
   });
 
@@ -667,17 +684,17 @@ describe("refusals", () => {
     const started = start({ openRun });
     const reply = await started.controller.act("session.submit", { text: "first", kind: "steer" });
     if (!reply.ok) throw new Error("refused");
-    expect(await started.controller.act("run.cancel", { runId: reply.runId })).toEqual({
+    expect(await started.controller.act("run.cancel", { runId: runIdOf(reply) })).toEqual({
       ok: false,
       reason: { code: "failed", message: "not now" },
     });
-    expect(await started.controller.act("run.cancel", { runId: reply.runId })).toEqual({
+    expect(await started.controller.act("run.cancel", { runId: runIdOf(reply) })).toEqual({
       ok: false,
       reason: { code: "failed", message: "the run is unreachable" },
     });
     // The reply is the only report (ADR 0009 §7.3).
     expect(notices(started.log())).toEqual([]);
-    expect(await started.controller.act("run.cancel", { runId: reply.runId })).toEqual({
+    expect(await started.controller.act("run.cancel", { runId: runIdOf(reply) })).toEqual({
       ok: true,
     });
     await started.controller.idle();
@@ -710,14 +727,14 @@ describe("refusals", () => {
       kind: "steer",
     });
     if (!second.ok) throw new Error("refused");
-    await approvalOf(started.log, second.runId);
+    await approvalOf(started.log, runIdOf(second));
 
     expect(await started.controller.act("run.cancel", { runId: "run-1" })).toEqual({
       ok: false,
       reason: { code: "settled" },
     });
-    expect(started.controller.state().run?.id).toBe(second.runId);
-    await started.controller.act("run.cancel", { runId: second.runId });
+    expect(started.controller.state().run?.id).toBe(runIdOf(second));
+    await started.controller.act("run.cancel", { runId: runIdOf(second) });
     await started.controller.idle();
   });
 
@@ -725,16 +742,16 @@ describe("refusals", () => {
     const started = start();
     const reply = await started.controller.act("session.submit", { text: "first", kind: "steer" });
     if (!reply.ok) throw new Error("refused");
-    await approvalOf(started.log, reply.runId);
+    await approvalOf(started.log, runIdOf(reply));
 
     const decided = await started.controller.act("run.resolveApproval", {
-      runId: reply.runId,
+      runId: runIdOf(reply),
       approvalId: "not-the-approval",
       decision: "allow",
     });
     expect(decided.ok).toBe(false);
     expect(!decided.ok && decided.reason.code).toBe("failed");
-    await started.controller.act("run.cancel", { runId: reply.runId });
+    await started.controller.act("run.cancel", { runId: runIdOf(reply) });
     await started.controller.idle();
   });
 
@@ -746,7 +763,7 @@ describe("refusals", () => {
       ok: false,
       reason: { code: "run_active" },
     });
-    await started.controller.act("run.cancel", { runId: reply.runId });
+    await started.controller.act("run.cancel", { runId: runIdOf(reply) });
     await started.controller.idle();
   });
 
@@ -779,7 +796,7 @@ describe("refusals", () => {
     const started = start();
     const reply = await started.controller.act("session.submit", { text: "first", kind: "steer" });
     if (!reply.ok) throw new Error("refused");
-    await approvalOf(started.log, reply.runId);
+    await approvalOf(started.log, runIdOf(reply));
 
     started.controller.stop("SIGINT");
     const result = await settledRun(started.controller, started.log);
@@ -792,6 +809,365 @@ describe("refusals", () => {
         reason: { code: "stopping" },
       },
     );
+  });
+});
+
+// Agent Runs the test settles by hand, with the outcome it gives. Each records the request it was
+// opened with and the Coding Task it started, and settles cancelled on a cancel.
+interface FakeRun {
+  readonly id: string;
+  readonly request: AgentRunRequest;
+  objective?: string;
+  settle(result: AgentResult): void;
+}
+
+const RESULT_BASE = {
+  usage: { inputTokens: 0, outputTokens: 0 },
+  workspaceChanged: false,
+  partialChangesPossible: false,
+  lastSequence: 2,
+};
+
+const SUCCEEDED = {
+  ...RESULT_BASE,
+  outcome: "succeeded",
+  finalMessage: { role: "assistant", content: [{ type: "text", text: "Done." }] },
+  verification: { status: "succeeded", evidence: [] },
+} as unknown as AgentResult;
+
+const failedWith = (code: string): AgentResult =>
+  ({
+    ...RESULT_BASE,
+    outcome: "failed",
+    failure: { code, message: `${code} happened` },
+  }) as unknown as AgentResult;
+
+const CANCELLED: AgentResult = { ...RESULT_BASE, outcome: "cancelled", cancellation: {} };
+
+// `refuse` says, by the run's place in the order opened, whether its open or its start is refused,
+// and with what message.
+function fakeRuns(
+  refuse: (index: number) =>
+    | {
+        readonly at: "open" | "start";
+        readonly message: string;
+        // The run does not settle on cancel, so the test settles it.
+        readonly hold?: boolean;
+      }
+    | undefined = () => undefined,
+) {
+  const runs: FakeRun[] = [];
+  let opened = 0;
+  const openRun: OpenAgentRun = (request) => {
+    const index = opened++;
+    const refusal = refuse(index);
+    if (refusal?.at === "open") {
+      return { ok: false, code: "INVALID_CONFIGURATION", message: refusal.message };
+    }
+    const id = `run-${index + 1}`;
+    const settled = Promise.withResolvers<AgentResult>();
+    const transcript: Message[] = [...(request.transcript ?? []), { role: "user", content: id }];
+    const fake: FakeRun = { id, request, settle: (result) => settled.resolve(result) };
+    runs.push(fake);
+    const run: AgentRun = {
+      dispatch: async (command: RunCommand) => {
+        if (command.type === "start") {
+          if (refusal?.at === "start") {
+            return { accepted: false, code: "INVALID_STATE", message: refusal.message };
+          }
+          fake.objective = command.task.objective;
+        }
+        if (command.type === "cancel" && refusal?.hold !== true) settled.resolve(CANCELLED);
+        return { accepted: true, sequence: 1 };
+      },
+      snapshot: () => ({ runId: id, lastSequence: 0, transcript }) as unknown as AgentState,
+      events: () => ({
+        async *[Symbol.asyncIterator]() {
+          const result = await settled.promise;
+          yield {
+            runId: id,
+            sequence: 2,
+            occurredAt: "2026-12-02T00:00:00.000Z",
+            type: "run_settled",
+            data: { result },
+          } satisfies RunEvent;
+        },
+      }),
+      result: () => settled.promise,
+    };
+    return { ok: true, run };
+  };
+  return { runs, openRun };
+}
+
+function startQueue(refuse?: Parameters<typeof fakeRuns>[0]) {
+  const fakes = fakeRuns(refuse);
+  let items = 0;
+  const started = start({ openRun: fakes.openRun, newItemId: () => `queued-${++items}` });
+  const submit = (text: string, kind: "steer" | "followUp") =>
+    started.controller.act("session.submit", { text, kind });
+  const queue = () => started.controller.state().queue;
+  const runOpened = (count: number) => waitFor(() => fakes.runs.length >= count, `run ${count}`);
+  return { ...started, ...fakes, submit, queue, runOpened };
+}
+
+describe("the Prompt Queue", () => {
+  it("queues Steers and Follow-ups during a run as items with queued ids, Steers first", async () => {
+    const started = startQueue();
+    runIdOf(await started.submit("first", "steer"));
+    expect(itemIdOf(await started.submit("next task", "followUp"))).toBe("queued-1");
+    expect(itemIdOf(await started.submit("use redis", "steer"))).toBe("queued-2");
+    expect(itemIdOf(await started.submit("then docs", "followUp"))).toBe("queued-3");
+
+    expect(started.queue()).toEqual({
+      items: [
+        { id: "queued-2", kind: "steer", text: "use redis" },
+        { id: "queued-1", kind: "followUp", text: "next task" },
+        { id: "queued-3", kind: "followUp", text: "then docs" },
+      ],
+    });
+    // Each queued item is published as it enters.
+    const last = started.updates.at(-1);
+    expect(last?.type === "state" && last.state.queue.items).toHaveLength(3);
+    started.controller.stop();
+    await started.controller.idle();
+  });
+
+  it("is the run's SteerSource: take removes and returns the head Steer, synchronously", async () => {
+    const started = startQueue();
+    runIdOf(await started.submit("first", "steer"));
+    await started.submit("a", "steer");
+    await started.submit("later", "followUp");
+    await started.submit("b", "steer");
+    const steers = started.runs[0]?.request.steers;
+
+    expect(steers?.take()).toEqual({ id: "queued-1", text: "a" });
+    expect(started.queue().items.map((item) => item.id)).toEqual(["queued-3", "queued-2"]);
+    expect(steers?.take()).toEqual({ id: "queued-3", text: "b" });
+    // A Follow-up is never taken as a Steer.
+    expect(steers?.take()).toBeUndefined();
+    started.controller.stop();
+    await started.controller.idle();
+  });
+
+  it("opens the head Follow-up's run right after a success, over the settled run's Transcript", async () => {
+    const started = startQueue();
+    runIdOf(await started.submit("first", "steer"));
+    await started.submit("second", "followUp");
+    await started.submit("third", "followUp");
+    const settledAt = started.updates.length;
+
+    started.runs[0]?.settle(SUCCEEDED);
+    await started.runOpened(2);
+    await waitFor(() => started.runs[1]?.objective !== undefined, "the second start");
+
+    expect(started.runs[1]?.objective).toBe("second");
+    expect(started.runs[1]?.request.transcript).toEqual([{ role: "user", content: "run-1" }]);
+    expect(started.queue()).toEqual({
+      items: [{ id: "queued-2", kind: "followUp", text: "third" }],
+    });
+    // No state between the two runs showed no run active: the Follow-up started with no delay.
+    const between = started.updates
+      .slice(settledAt)
+      .flatMap((update) => (update.type === "state" ? [update.state] : []));
+    expect(between.length).toBeGreaterThan(0);
+    expect(between.every((state) => state.run !== undefined)).toBe(true);
+
+    started.runs[1]?.settle(SUCCEEDED);
+    await started.runOpened(3);
+    await waitFor(() => started.runs[2]?.objective === "third", "the third start");
+    started.runs[2]?.settle(SUCCEEDED);
+    await started.controller.idle();
+    expect(started.queue()).toEqual({ items: [] });
+    expect(started.controller.state().run).toBeUndefined();
+  });
+
+  it.each([
+    ["a failure", failedWith("MODEL_FAILURE"), "failed"],
+    ["a Run Limit", failedWith("LIMIT_EXCEEDED"), "limit"],
+    ["a cancellation", CANCELLED, "cancelled"],
+    ["CANCELLATION_TIMEOUT", failedWith("CANCELLATION_TIMEOUT"), "cancelled"],
+  ] as const)(
+    "starts nothing after %s, and says why the Follow-ups wait",
+    async (_, result, why) => {
+      const started = startQueue();
+      runIdOf(await started.submit("first", "steer"));
+      await started.submit("second", "followUp");
+
+      started.runs[0]?.settle(result);
+      await started.controller.idle();
+
+      expect(started.runs).toHaveLength(1);
+      expect(started.queue()).toEqual({
+        items: [{ id: "queued-1", kind: "followUp", text: "second" }],
+        waiting: why,
+      });
+    },
+  );
+
+  it("waits after a cancel the person asked for", async () => {
+    const started = startQueue();
+    const runId = runIdOf(await started.submit("first", "steer"));
+    await started.submit("second", "followUp");
+    expect(await started.controller.act("run.cancel", { runId })).toEqual({ ok: true });
+    await started.controller.idle();
+    expect(started.runs).toHaveLength(1);
+    expect(started.queue().waiting).toBe("cancelled");
+  });
+
+  it("runs the person's own task first while Follow-ups wait, and moves on once it succeeds", async () => {
+    const started = startQueue();
+    runIdOf(await started.submit("first", "steer"));
+    await started.submit("waiting one", "followUp");
+    started.runs[0]?.settle(failedWith("MODEL_FAILURE"));
+    await started.controller.idle();
+
+    // Either submit kind opens a run at once while no run is active.
+    runIdOf(await started.submit("fix it first", "followUp"));
+    expect(started.runs[1]?.objective).toBe("fix it first");
+    // During a run, the Follow-ups no longer wait on the last outcome.
+    expect(started.queue()).toEqual({
+      items: [{ id: "queued-1", kind: "followUp", text: "waiting one" }],
+    });
+
+    started.runs[1]?.settle(SUCCEEDED);
+    await started.runOpened(3);
+    await waitFor(() => started.runs[2]?.objective !== undefined, "the Follow-up's start");
+    expect(started.runs[2]?.objective).toBe("waiting one");
+    started.runs[2]?.settle(SUCCEEDED);
+    await started.controller.idle();
+  });
+
+  it("turns the Steers left when a run settles into head Follow-ups, keeping id, text and order", async () => {
+    const started = startQueue();
+    runIdOf(await started.submit("first", "steer"));
+    await started.submit("queued follow-up", "followUp");
+    await started.submit("steer one", "steer");
+    await started.submit("steer two", "steer");
+
+    started.runs[0]?.settle(failedWith("VERIFICATION_FAILED"));
+    await started.controller.idle();
+
+    expect(started.queue()).toEqual({
+      items: [
+        { id: "queued-2", kind: "followUp", text: "steer one" },
+        { id: "queued-3", kind: "followUp", text: "steer two" },
+        { id: "queued-1", kind: "followUp", text: "queued follow-up" },
+      ],
+      waiting: "failed",
+    });
+  });
+
+  it("opens the next run with the first leftover Steer after a success", async () => {
+    const started = startQueue();
+    runIdOf(await started.submit("first", "steer"));
+    await started.submit("queued follow-up", "followUp");
+    await started.submit("late steer", "steer");
+
+    started.runs[0]?.settle(SUCCEEDED);
+    await started.runOpened(2);
+    await waitFor(() => started.runs[1]?.objective !== undefined, "the second start");
+
+    expect(started.runs[1]?.objective).toBe("late steer");
+    expect(started.queue().items).toEqual([
+      { id: "queued-1", kind: "followUp", text: "queued follow-up" },
+    ]);
+    started.controller.stop();
+    await started.controller.idle();
+  });
+
+  it.each([
+    ["open", "the repository is gone"],
+    ["start", "the run refused to start"],
+  ] as const)(
+    "puts a Follow-up whose run is refused at %s back at the head",
+    async (at, message) => {
+      const started = startQueue((index) => (index === 1 ? { at, message } : undefined));
+      runIdOf(await started.submit("first", "steer"));
+      await started.submit("second", "followUp");
+      await started.submit("third", "followUp");
+
+      started.runs[0]?.settle(SUCCEEDED);
+      await waitFor(
+        () => notices(started.log()).includes(followUpRefusedNotice(message)),
+        "the refusal notice",
+      );
+      await started.controller.idle();
+
+      expect(started.queue()).toEqual({
+        items: [
+          { id: "queued-1", kind: "followUp", text: "second" },
+          { id: "queued-2", kind: "followUp", text: "third" },
+        ],
+        waiting: "failed",
+      });
+      expect(notices(started.log())).toEqual([
+        `The next Follow-up could not start: ${message}. It is back at the head of the queue.`,
+      ]);
+      expect(started.controller.state().run).toBeUndefined();
+      // The refused run took nothing from the Session's Transcript.
+      runIdOf(await started.submit("mine", "steer"));
+      expect(started.runs.at(-1)?.request.transcript).toEqual([{ role: "user", content: "run-1" }]);
+      started.controller.stop();
+      await started.controller.idle();
+    },
+  );
+
+  it("keeps a Follow-up whose start is refused ahead of a Steer queued before its run settles", async () => {
+    const started = startQueue((index) =>
+      index === 1 ? { at: "start", message: "the run refused to start", hold: true } : undefined,
+    );
+    runIdOf(await started.submit("first", "steer"));
+    await started.submit("second", "followUp");
+
+    started.runs[0]?.settle(SUCCEEDED);
+    await waitFor(
+      () => notices(started.log()).includes(followUpRefusedNotice("the run refused to start")),
+      "the refusal notice",
+    );
+    // The refused run is still active, so the text waits as a Steer for it.
+    expect(itemIdOf(await started.submit("late steer", "steer"))).toBe("queued-2");
+    started.runs[1]?.settle(CANCELLED);
+    await started.controller.idle();
+
+    expect(started.queue()).toEqual({
+      items: [
+        { id: "queued-1", kind: "followUp", text: "second" },
+        { id: "queued-2", kind: "followUp", text: "late steer" },
+      ],
+      waiting: "failed",
+    });
+  });
+
+  it("refuses app.quit with the count of waiting Follow-ups until the person agrees to it", async () => {
+    const started = startQueue();
+    runIdOf(await started.submit("first", "steer"));
+    await started.submit("second", "followUp");
+    await started.submit("third", "followUp");
+    started.runs[0]?.settle(CANCELLED);
+    await started.controller.idle();
+
+    for (const discard of [0, 1, 3]) {
+      expect(started.controller.act("app.quit", { discard })).toEqual({
+        ok: false,
+        reason: { code: "follow_ups_waiting", count: 2 },
+      });
+    }
+    expect(started.controller.act("app.quit", { discard: 2 })).toEqual({ ok: true });
+    expect(started.queue()).toEqual({ items: [] });
+  });
+
+  it("discards the queue without asking on a signal, and starts nothing after it", async () => {
+    const started = startQueue();
+    runIdOf(await started.submit("first", "steer"));
+    await started.submit("second", "followUp");
+    await started.submit("a steer", "steer");
+
+    started.controller.stop("SIGTERM");
+    await started.controller.idle();
+
+    expect(started.runs).toHaveLength(1);
+    expect(started.queue()).toEqual({ items: [] });
   });
 });
 

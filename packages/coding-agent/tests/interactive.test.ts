@@ -319,22 +319,47 @@ describe("a Coding Task", () => {
     await finish(run);
   });
 
-  it("is refused while an Agent Run is active, and no second Agent Run opens", async () => {
+  it("is queued while an Agent Run is active, and waits once the run is cancelled", async () => {
     const requests: AgentRunRequest[] = [];
     const run = start({ prepare: scriptedAgent({ requests }).prepare });
     await waitFor(() => run.tui.mounted(), "the TUI");
 
     const first = submit(run.tui, "first");
     const second = await submit(run.tui, "second");
+    const third = await run.tui.act("session.submit", { text: "third", kind: "followUp" });
     await first;
     await awaitApproval(run.tui);
 
-    expect(second).toEqual({ ok: false, reason: { code: "run_active" } });
+    expect(second.ok && "itemId" in second && second.itemId).toMatch(/^queued-/);
+    expect(third.ok && "itemId" in third && third.itemId).toMatch(/^queued-/);
     expect(requests).toHaveLength(1);
-    expect(tasks(run.tui.latest())).toEqual(["first"]);
+    expect(run.tui.latest().queue.items.map(({ kind, text }) => ({ kind, text }))).toEqual([
+      { kind: "steer", text: "second" },
+      { kind: "followUp", text: "third" },
+    ]);
     await cancel(run.tui);
     await awaitOutcomes(run.tui, 1);
-    await finish(run);
+    await awaitIdle(run.tui);
+
+    // The Steer the run never took is a Follow-up now, and neither starts after a cancel.
+    expect(run.tui.latest().queue).toEqual({
+      items: [
+        {
+          id: second.ok && "itemId" in second ? second.itemId : "",
+          kind: "followUp",
+          text: "second",
+        },
+        { id: third.ok && "itemId" in third ? third.itemId : "", kind: "followUp", text: "third" },
+      ],
+      waiting: "cancelled",
+    });
+    expect(requests).toHaveLength(1);
+    expect(run.tui.act("app.quit", { discard: 0 })).toEqual({
+      ok: false,
+      reason: { code: "follow_ups_waiting", count: 2 },
+    });
+    expect(run.tui.act("app.quit", { discard: 2 })).toEqual({ ok: true });
+    expect(await run.exited).toBe(0);
   });
 });
 
@@ -939,11 +964,9 @@ describe("a consumer error", () => {
       () => notices(run.tui.latest()).some((text) => text.includes("event stream failed")),
       "the notice that the stream failed",
     );
-    // The Agent Run was not settled by the failure, so a second Coding Task is still refused.
-    expect(await submit(run.tui, "second")).toEqual({
-      ok: false,
-      reason: { code: "run_active" },
-    });
+    // The Agent Run was not settled by the failure, so a second Coding Task is still queued.
+    const second = await submit(run.tui, "second");
+    expect(second.ok && "itemId" in second).toBe(true);
     expect(requests).toHaveLength(1);
 
     // Once the Agent Run settles, the next Coding Task opens an Agent Run of its own.

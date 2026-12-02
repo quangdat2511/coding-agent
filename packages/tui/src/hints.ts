@@ -8,9 +8,9 @@ import {
 } from "./keys.ts";
 
 // The key hints of each mode, for the bottom border (ADR 0009 §8.8). Each hint shows a binding's
-// first key, so a second key such as Ctrl+J stays unlisted. The modes list their hints in §8.8's
-// order, for the bindings that exist; the Queue strip, the Session picker and Follow-ups add theirs
-// with their tickets.
+// first key, so a second key such as Ctrl+J, or Alt+Enter on Windows, stays unlisted. The modes list
+// their hints in §8.8's order, for the bindings that exist; the queue selection mode and the
+// Session picker add theirs with their tickets.
 
 // "prompt" with a run shown, "idle" with none. The Approval overlay and its deny reason keep fixed
 // keys outside the key table, and "denyOnly" is the overlay with no room to show what would be
@@ -30,6 +30,7 @@ export function keyHints(mode: HintMode, bindings: KeyBindings, style: HintStyle
     case "prompt":
       hints = [
         binding("prompt.submit", "steer"),
+        binding("prompt.followUp", "follow-up"),
         binding("run.cancel", "cancel"),
         binding("prompt.newLine", "new line"),
       ];

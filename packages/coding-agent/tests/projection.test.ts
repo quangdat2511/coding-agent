@@ -28,7 +28,7 @@ const SESSION: TuiModel["session"] = {
   root: "/repo",
   model: { provider: "google", id: "gemini-test" },
 };
-const EMPTY: TuiModel = { sessionView: [], session: SESSION };
+const EMPTY: TuiModel = { sessionView: [], session: SESSION, queue: { items: [] } };
 const usage = { inputTokens: 1, outputTokens: 1 };
 
 // Builds Run Events of one Agent Run with consecutive sequence numbers.
@@ -877,6 +877,7 @@ describe("a recorded event sequence", () => {
     ).toBe(true);
     expect(model).toEqual({
       session: SESSION,
+      queue: { items: [] },
       sessionView: [
         { kind: "user", id: "run-1/task", text: "Make the tests pass" },
         {

@@ -448,6 +448,33 @@ describe("Approval overlay", () => {
     expect(decisions).toEqual([["approval-1", "deny"]]);
   });
 
+  it("keeps the rows the overlay needs ahead of the Queue strip until the Approval is decided", async () => {
+    // Nine rows inside the frame, where six queued Steers would leave the Session view one row.
+    const queue = {
+      items: Array.from({ length: 6 }, (_, index) => ({
+        id: `queued-${index + 1}`,
+        kind: "steer" as const,
+        text: `steer ${index + 1}`,
+      })),
+    };
+    const { tui, terminal, decisions, pause } = mount(
+      { sessionView: SESSION_VIEW, run: RUN, pendingApproval: WRITE_APPROVAL, queue },
+      COLUMNS,
+      10,
+    );
+    await tui.flush();
+    expect(viewport(terminal)).toHaveLength(4);
+    expect(viewport(terminal).at(-2)).toBe(boxed("y allow · n deny"));
+    // The queue's counts take the right of the bottom border on this narrow terminal.
+    expect(hint(terminal)).toStartWith("y allow · n deny");
+    pause();
+    await terminal.press("y");
+    await tui.flush();
+    expect(decisions).toEqual([["approval-1", "allow"]]);
+    // Once decided, the strip takes its rows back.
+    expect(viewport(terminal)).toHaveLength(1);
+  });
+
   it("allows nothing when the terminal has no row for the overlay", async () => {
     const { tui, terminal, decisions, pause } = mount(
       { sessionView: SESSION_VIEW, pendingApproval: WRITE_APPROVAL },

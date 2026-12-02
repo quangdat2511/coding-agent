@@ -10,16 +10,18 @@ import {
 } from "../src/keys.ts";
 
 describe("the key table", () => {
-  it("holds this stage's Prompt rows in both key sets, and no Alt+Enter", () => {
-    for (const keySet of ["standard", "windows"] as const) {
-      expect(keyBindings(keySet)).toEqual({
-        prompt: {
-          "prompt.submit": ["enter"],
-          "prompt.newLine": ["shift+enter", "ctrl+j"],
-          "run.cancel": ["escape", "ctrl+c"],
-        },
-      });
-    }
+  it("holds this stage's Prompt rows in both key sets, with Alt+Enter only for Follow-ups", () => {
+    const rows = (followUp: readonly string[]) => ({
+      prompt: {
+        "prompt.submit": ["enter"],
+        "prompt.followUp": followUp,
+        "prompt.newLine": ["shift+enter", "ctrl+j"],
+        "run.cancel": ["escape", "ctrl+c"],
+      },
+    });
+    expect(keyBindings("standard")).toEqual(rows(["alt+enter"]));
+    // Windows Terminal takes Alt+Enter, so Ctrl+Q is listed and Alt+Enter kept second.
+    expect(keyBindings("windows")).toEqual(rows(["ctrl+q", "alt+enter"]));
   });
 
   it("names the binding a key press stands for", () => {
@@ -31,8 +33,21 @@ describe("the key table", () => {
     expect(bindingOf(bindings, "prompt", "\n", {})).toBe("prompt.newLine");
     expect(bindingOf(bindings, "prompt", "", { escape: true })).toBe("run.cancel");
     expect(bindingOf(bindings, "prompt", "c", { ctrl: true })).toBe("run.cancel");
-    expect(bindingOf(bindings, "prompt", "\r", { return: true, meta: true })).toBeUndefined();
+    expect(bindingOf(bindings, "prompt", "\r", { return: true, meta: true })).toBe(
+      "prompt.followUp",
+    );
+    expect(bindingOf(bindings, "prompt", "\r", { return: true, ctrl: true })).toBeUndefined();
+    expect(bindingOf(bindings, "prompt", "q", { ctrl: true })).toBeUndefined();
     expect(bindingOf(bindings, "prompt", "c", {})).toBeUndefined();
+  });
+
+  it("takes Ctrl+Q and Alt+Enter for a Follow-up in the Windows key set", () => {
+    const bindings = keyBindings("windows");
+    expect(bindingOf(bindings, "prompt", "q", { ctrl: true })).toBe("prompt.followUp");
+    expect(bindingOf(bindings, "prompt", "\r", { return: true, meta: true })).toBe(
+      "prompt.followUp",
+    );
+    expect(bindingOf(bindings, "prompt", "q", {})).toBeUndefined();
   });
 
   it("matches the modifiers of a key string exactly", () => {
@@ -93,9 +108,11 @@ describe("keyHints", () => {
 
   it("lists the Prompt's hints during a run in §8.8's order, first keys only", () => {
     expect(keyHints("prompt", bindings, "words")).toBe(
-      "Enter steer · Esc cancel · Shift+Enter new line",
+      "Enter steer · Alt+Enter follow-up · Esc cancel · Shift+Enter new line",
     );
-    expect(keyHints("prompt", bindings, "symbols")).toBe("⏎ steer · esc cancel · ⇧⏎ new line");
+    expect(keyHints("prompt", bindings, "symbols")).toBe(
+      "⏎ steer · ⌥⏎ follow-up · esc cancel · ⇧⏎ new line",
+    );
   });
 
   it("lists run and quit at the Prompt with no run", () => {
@@ -109,9 +126,10 @@ describe("keyHints", () => {
     expect(keyHints("reason", bindings, "symbols")).toBe("⏎ deny · esc cancel");
   });
 
-  it("shows the same hints with the Windows key set", () => {
+  it("lists Ctrl+Q for a Follow-up with the Windows key set, and leaves Alt+Enter unlisted", () => {
     expect(keyHints("prompt", keyBindings("windows"), "words")).toBe(
-      "Enter steer · Esc cancel · Shift+Enter new line",
+      "Enter steer · Ctrl+Q follow-up · Esc cancel · Shift+Enter new line",
     );
+    expect(keyHints("idle", keyBindings("windows"), "words")).toBe("Enter run · Esc Esc quit");
   });
 });

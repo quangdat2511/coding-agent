@@ -44,5 +44,31 @@ const colors: Record<string, number | null> = {
 await terminal.press(KEYS.escape);
 await tui.flush();
 colors.quitConfirmation = colorOf(terminal, QUIT_CONFIRMATION);
+// The Queue strip's badges during a run, then the WAIT badge and the waiting state after one.
+const session = { ...SESSION, root: `${HOME}/shop` };
+tui.update({
+  sessionView: [],
+  session,
+  run: { id: "run-1", modelTurn: 1, maxModelTurns: 4 },
+  queue: {
+    items: [
+      { id: "queued-1", kind: "steer", text: "use redis" },
+      { id: "queued-2", kind: "followUp", text: "add tests" },
+    ],
+  },
+});
+await tui.flush();
+colors.steer = colorOf(terminal, "STEER");
+colors.next = colorOf(terminal, "NEXT");
+colors.queuedText = colorOf(terminal, "use redis");
+tui.update({
+  sessionView: [],
+  session,
+  queue: { items: [{ id: "queued-2", kind: "followUp", text: "add tests" }], waiting: "failed" },
+});
+await tui.flush();
+colors.wait = colorOf(terminal, "WAIT");
+colors.waitingState = colorOf(terminal, "! waiting");
+colors.waitingReason = colorOf(terminal, "Follow-ups wait");
 await unmountTui();
 writeSync(1, `${JSON.stringify(colors)}\n`);

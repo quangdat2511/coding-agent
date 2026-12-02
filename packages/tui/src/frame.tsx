@@ -5,15 +5,17 @@ import { AMBER, BLUE, GREEN } from "./colors.ts";
 import type { EditorView } from "./editor.ts";
 import type { KeyPress } from "./input.ts";
 import { ApprovalOverlay, type OverlayGeometry } from "./overlay.tsx";
+import { BADGE_COLUMNS, type QueueStripRow } from "./queue-strip.ts";
 import { type SessionViewRow, TASK_CONTINUATION, TASK_MARKER } from "./rows.ts";
 import { SessionView } from "./session-view.tsx";
 import { useTerminalInput, type WheelDirection } from "./terminal-input.ts";
-import type { PendingApproval, TuiRun, TuiSession } from "./types.ts";
+import type { PendingApproval, TuiQueue, TuiRun, TuiSession } from "./types.ts";
 
 // The stage 1 frame (ADR 0009 §8.2): a border around the whole screen. The top border names the
 // Session, its Repository Root and its model, with the run state on the right. Inside, top to
-// bottom: the Session view, a separator and the Prompt. The bottom border holds the key hints of
-// the current mode, or a notice in their place.
+// bottom: the Session view, a separator, the Queue strip and a second separator while something
+// is queued, and the Prompt. The bottom border holds the key hints of the current mode, or a
+// notice in their place, with the queue's counts on the right.
 
 // The columns each side border takes with the space inside it: "│ " and " │".
 const SIDE = 2;
@@ -25,12 +27,16 @@ export const SPINNER_MS = 80;
 
 // How the frame shares out the rows of the terminal.
 export interface FrameLayout {
-  // Whether each border and the separator show.
+  // Whether each border and separator shows: `separator` under the Session view, and
+  // `queueSeparator` under the Queue strip.
   readonly top: boolean;
   readonly separator: boolean;
+  readonly queueSeparator: boolean;
   readonly bottom: boolean;
   // The rows the Session view gets.
   readonly sessionViewHeight: number;
+  // The rows the Queue strip gets, 0 while nothing is queued.
+  readonly queue: number;
   // The rows the Prompt shows.
   readonly prompt: number;
   // The frame row of the Session view's first row, and of the Prompt's.
@@ -50,23 +56,42 @@ export function innerColumns(columns: number): number {
   return Math.max(1, columns - 2 * SIDE);
 }
 
-// How a terminal `screenRows` tall is shared out when the Prompt shows `promptRows` rows. The
-// Prompt always shows. A shorter terminal drops the separator first, then the Session view, the top
-// border and the bottom border, so the frame always fills the screen and is never taller.
-export function frameLayout(screenRows: number, promptRows = 1): FrameLayout {
+// How a terminal `screenRows` tall is shared out when the Prompt shows `promptRows` rows and the
+// Queue strip asks for `queueRows`. The Prompt always shows, then the borders, then the Queue strip,
+// whose rows the person typed and which the Session view gives way to. A shorter terminal drops the
+// separator first, then the Session view, the strip's separator, the strip's rows, the top border
+// and the bottom border, so the frame always fills the screen and is never taller.
+//
+// `sessionViewFloor` is the rows the Session view keeps ahead of the strip, as the Approval overlay
+// drawn over it needs: the strip then gets only the rows left after them and both separators.
+export function frameLayout(
+  screenRows: number,
+  promptRows = 1,
+  queueRows = 0,
+  sessionViewFloor = 0,
+): FrameLayout {
   const prompt = Math.max(1, Math.min(promptRows, screenRows));
   const spare = Math.max(0, screenRows - prompt);
   const bottom = spare >= 1;
   const top = spare >= 2;
-  const separator = spare >= 4;
-  const sessionViewHeight = Math.max(0, spare - 2 - (separator ? 1 : 0));
+  const inside = Math.max(0, spare - (bottom ? 1 : 0) - (top ? 1 : 0));
+  const kept = sessionViewFloor > 0 ? sessionViewFloor + 2 : 0;
+  const queue = Math.min(Math.max(0, queueRows), Math.max(0, inside - kept));
+  const queueSeparator = queue > 0 && inside - queue >= 1;
+  const rest = inside - queue - (queueSeparator ? 1 : 0);
+  // The separator under the Session view shows only with a row of the Session view above it.
+  const separator = rest >= 2;
+  const sessionViewHeight = rest - (separator ? 1 : 0);
   const sessionViewTop = top ? 1 : 0;
-  const promptTop = sessionViewTop + sessionViewHeight + (separator ? 1 : 0);
+  const promptTop =
+    sessionViewTop + sessionViewHeight + (separator ? 1 : 0) + queue + (queueSeparator ? 1 : 0);
   return {
     top,
     separator,
+    queueSeparator,
     bottom,
     sessionViewHeight,
+    queue,
     prompt,
     sessionViewTop,
     promptTop,
@@ -106,13 +131,17 @@ export function sessionTitle(session: TuiSession, home: string): string {
 }
 
 // The right of the top border. During a run, a spinner with the Model Turn under way, which is 0
-// until the first one starts; otherwise idle. `now` turns the spinner.
+// until the first one starts; an amber "! waiting" while Follow-ups wait; otherwise idle. `now`
+// turns the spinner.
 export function runState(
   run: TuiRun | undefined,
   now: number,
+  waiting?: TuiQueue["waiting"],
 ): { readonly text: string; readonly color: string } {
   if (run === undefined) {
-    return { text: "● idle", color: GREEN };
+    return waiting === undefined
+      ? { text: "● idle", color: GREEN }
+      : { text: "! waiting", color: AMBER };
   }
   const spinner = SPINNER[Math.floor(now / SPINNER_MS) % SPINNER.length] ?? SPINNER[0];
   const turn = run.modelTurn > 0 ? ` · turn ${run.modelTurn}/${run.maxModelTurns}` : "";
@@ -135,8 +164,10 @@ export function Frame({
   columns,
   title,
   state,
+  queue,
   prompt,
   hints,
+  counts,
   notice,
   overlay,
   cursor,
@@ -152,10 +183,14 @@ export function Frame({
   // The left and the right of the top border.
   title: string;
   state: { readonly text: string; readonly color: string };
+  // The rows of the Queue strip, as many as the layout gives it.
+  queue: readonly QueueStripRow[];
   // The rows of the Prompt in view.
   prompt: EditorView;
   // The key hints of the current mode.
   hints: string;
+  // The queue's counts, on the right of the bottom border, or nothing.
+  counts: string;
   // A refusal, a confirmation or the request to press again for Quit, shown in amber in place of
   // the key hints.
   notice: string | undefined;
@@ -201,11 +236,15 @@ export function Frame({
           )}
         </Sides>
       ) : null}
-      {layout.separator ? (
-        <Text dimColor wrap="truncate-end">
-          {`├${"─".repeat(Math.max(0, columns - 2))}┤`}
-        </Text>
+      {layout.separator ? <Separator columns={columns} /> : null}
+      {layout.queue > 0 ? (
+        <Sides height={layout.queue} inner={inner}>
+          {queue.map((row, index) => (
+            <QueueRow key={row.kind === "item" ? row.id : `${row.kind}-${index}`} row={row} />
+          ))}
+        </Sides>
       ) : null}
+      {layout.queueSeparator ? <Separator columns={columns} /> : null}
       <Sides height={layout.prompt} inner={inner}>
         {prompt.rows.map((text, index) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: the rows are laid out again each frame
@@ -218,11 +257,50 @@ export function Frame({
         <BorderRow
           corners={["╰", "╯"]}
           left={notice === undefined ? { text: hints } : { text: notice, color: AMBER }}
+          right={{ text: counts }}
           columns={columns}
         />
       ) : null}
     </Box>
   );
+}
+
+function Separator({ columns }: { columns: number }) {
+  return (
+    <Text dimColor wrap="truncate-end">
+      {`├${"─".repeat(Math.max(0, columns - 2))}┤`}
+    </Text>
+  );
+}
+
+// One row of the Queue strip: an item with its badge and its first line dimmed, the row that says
+// why Follow-ups wait in amber, or the count of the items that do not show.
+function QueueRow({ row }: { row: QueueStripRow }) {
+  switch (row.kind) {
+    case "waiting":
+      return (
+        <Text color={AMBER} wrap="truncate-end">
+          {row.text}
+        </Text>
+      );
+    case "more":
+      return (
+        <Text dimColor wrap="truncate-end">
+          {`${" ".repeat(BADGE_COLUMNS + 1)}${row.text}`}
+        </Text>
+      );
+    case "item":
+      return (
+        <Text wrap="truncate-end">
+          <Text color={row.badge.color}>{row.badge.text.padEnd(BADGE_COLUMNS)}</Text>
+          <Text dimColor>{` ${row.text}`}</Text>
+        </Text>
+      );
+    default: {
+      const unhandled: never = row;
+      throw new Error(`Unhandled Queue strip row: ${JSON.stringify(unhandled)}`);
+    }
+  }
 }
 
 // Rows `height` tall between the side borders, with a space inside each, so the content has

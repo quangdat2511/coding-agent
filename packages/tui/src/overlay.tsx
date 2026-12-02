@@ -33,8 +33,12 @@ export interface OverlayGeometry {
 // The summary takes at most half the Session view's rows, so the choices always show and some of
 // the Session view stays in view. The border takes two rows, so it is drawn only when a summary row
 // and the choices fit inside it.
+// The fewest Session view rows that draw the overlay with its border, a summary row and the
+// choices, so the person can see what they allow.
+export const APPROVAL_ROWS = 2 * BORDER + 2;
+
 export function overlayGeometry(columns: number, height: number): OverlayGeometry {
-  const bordered = height >= 2 * BORDER + 2;
+  const bordered = height >= APPROVAL_ROWS;
   const border = bordered ? BORDER : 0;
   const inner = Math.max(1, columns - 2 * border);
   const textColumns = Math.max(1, inner - 2 * MARGIN.length);

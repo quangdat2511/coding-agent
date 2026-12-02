@@ -436,7 +436,7 @@ describe("renderTui", () => {
         return Reflect.apply(write, stdout, [chunk, ...options]);
       };
       const tui = mountTui({
-        model: { sessionView: [], session: { id: "s", name: "", root: "/repo", model: { provider: "p", id: "m" } } },
+        model: { sessionView: [], session: { id: "s", name: "", root: "/repo", model: { provider: "p", id: "m" } }, queue: { items: [] } },
         handlers: { onAction: async () => ({ ok: true }) },
         keySet: "standard",
         hints: "words",

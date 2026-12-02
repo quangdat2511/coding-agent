@@ -2,8 +2,8 @@ import type { KeyPress } from "./input.ts";
 
 // The key table (ADR 0009 §8.7): by context, Pi-style key strings for each binding, with a standard
 // and a Windows set. A binding is named by an Action id or by a TUI command id. The table is data,
-// and it is not exported from index.ts in stage 1. The bindings of the Queue strip, the Session
-// picker and Follow-ups come with their tickets.
+// and it is not exported from index.ts in stage 1. The bindings of the queue selection mode and
+// the Session picker come with their tickets.
 
 // Which set of keys the TUI reads: the Windows set on Windows and under WSL, where the terminal
 // takes some keys for itself, and the standard set elsewhere.
@@ -16,8 +16,10 @@ export type HintStyle = "symbols" | "words";
 // fixed keys, outside the table.
 export type KeyContext = "prompt";
 
-// A TUI command id or an Action id.
-export type BindingId = "prompt.submit" | "prompt.newLine" | "run.cancel";
+// A TUI command id or an Action id. `prompt.submit` runs a Coding Task with no run active and
+// sends a Steer during one; `prompt.followUp` queues a Follow-up, or runs the text when no run is
+// active.
+export type BindingId = "prompt.submit" | "prompt.followUp" | "prompt.newLine" | "run.cancel";
 
 // The keys of each binding in a context, first key first. The hints show only the first.
 export type KeyBindings = {
@@ -28,6 +30,7 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
   standard: {
     prompt: {
       "prompt.submit": ["enter"],
+      "prompt.followUp": ["alt+enter"],
       "prompt.newLine": ["shift+enter", "ctrl+j"],
       "run.cancel": ["escape", "ctrl+c"],
     },
@@ -35,6 +38,9 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
   windows: {
     prompt: {
       "prompt.submit": ["enter"],
+      // Windows Terminal takes Alt+Enter for full screen, so Ctrl+Q is the listed key and
+      // Alt+Enter stays as a second, unlisted one.
+      "prompt.followUp": ["ctrl+q", "alt+enter"],
       // Ctrl+Enter arrives on Windows as Ctrl+J.
       "prompt.newLine": ["shift+enter", "ctrl+j"],
       "run.cancel": ["escape", "ctrl+c"],
