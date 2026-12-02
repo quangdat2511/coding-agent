@@ -1,0 +1,78 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { prepareAgentRuns } from "../src/agent-run-factory.ts";
+import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
+import { resolveAgentRunSettings } from "../src/run-config.ts";
+import { READ_ONLY_RUN } from "./support/named-task.ts";
+import { onWindows } from "./support/platform.ts";
+
+let repoRoot: string;
+
+beforeEach(async () => {
+  repoRoot = await realpath(await mkdtemp(join(tmpdir(), "coding-agent-factory-")));
+});
+
+afterEach(async () => {
+  await rm(repoRoot, { recursive: true, force: true });
+});
+
+async function prepare(env: Record<string, string>, cwd = repoRoot) {
+  const settings = await resolveAgentRunSettings(
+    { provider: "google", model: READ_ONLY_RUN.model, repoRoot },
+    { cwd: repoRoot, env: { GOOGLE_API_KEY: "sk-test-credential-value", ...env } },
+  );
+  if (!settings.ok) throw new Error(settings.message);
+  const launcher = createConfiguredChildLauncher();
+  if (!launcher.ok) throw new Error(launcher.message);
+  const prepared = await prepareAgentRuns(
+    { ...settings.value, approvalPolicy: "ask" },
+    launcher.launcher,
+    env,
+    cwd,
+  );
+  if (!prepared.ok) throw new Error(prepared.message);
+  return prepared;
+}
+
+describe("preparing a Session's Agent Runs", () => {
+  it("registers the seven tools", async () => {
+    const prepared = await prepare({});
+
+    expect(prepared.toolNames).toEqual(["read", "grep", "find", "ls", "write", "edit", "bash"]);
+  });
+
+  it("builds the acquirer over the environment it is given", async () => {
+    // No PATH and an empty cache: offline mode leaves nothing to find, and nothing to download.
+    const prepared = await prepare({
+      CODING_AGENT_OFFLINE: "1",
+      CODING_AGENT_CACHE_DIR: join(repoRoot, "cache"),
+    });
+
+    expect(await prepared.acquirer.acquire("rg")).toMatchObject({ ok: false, reason: "offline" });
+  });
+
+  // A script stands in for the cached rg, so the lookup is visible only through its path.
+  it.skipIf(onWindows)(
+    "resolves a relative CODING_AGENT_CACHE_DIR against the working directory it is given",
+    async () => {
+      const elsewhere = join(repoRoot, "elsewhere");
+      const binary = join(elsewhere, "relative-cache", "bin", "rg", "16.0.0", "rg");
+      await mkdir(join(binary, ".."), { recursive: true });
+      await writeFile(binary, "#!/bin/sh\necho 'ripgrep 16.0.0'\n");
+      await chmod(binary, 0o755);
+
+      const prepared = await prepare(
+        { CODING_AGENT_OFFLINE: "1", CODING_AGENT_CACHE_DIR: "relative-cache" },
+        elsewhere,
+      );
+
+      expect(await prepared.acquirer.acquire("rg")).toEqual({
+        ok: true,
+        path: binary,
+        version: "16.0.0",
+      });
+    },
+  );
+});

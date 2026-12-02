@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import type { ChildProcessLauncher } from "@coding-agent/tools";
+import type { ChildProcessLauncher, ToolAcquirer } from "@coding-agent/tools";
 import { renderTui } from "@coding-agent/tui";
 import {
   type AgentRunsConfig,
@@ -9,6 +9,7 @@ import {
 import { diagnostic, redactorOf } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
+import { prefetchManagedBinaries } from "./prefetch.ts";
 import { RUN_LIMITS_BY_PROFILE, resolveAgentRunSettings } from "./run-config.ts";
 import { createSessionController, type SessionController } from "./session-controller.ts";
 import {
@@ -48,6 +49,8 @@ export interface InteractiveOptions {
   readonly prepareAgentRuns?: (
     config: AgentRunsConfig,
     launcher: ChildProcessLauncher,
+    env: Readonly<Record<string, string | undefined>>,
+    cwd: string,
   ) => Promise<PreparedAgentRuns>;
   // Issues the Session id, which also names its lock. Defaults to a UUIDv4.
   readonly newSessionId?: () => string;
@@ -83,6 +86,8 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   const prepared = await prepareAgentRuns(
     { ...settings, approvalPolicy: options.args.approvalPolicy },
     options.launcher,
+    options.env,
+    options.cwd,
   );
   if (!prepared.ok) {
     stderr(diagnostic(redact(prepared.message)));
@@ -118,7 +123,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       ],
       newSessionId: () => sessionId,
     });
-    return await runSession(controller, options, render);
+    return await runSession(controller, prepared.acquirer, options, render);
   } finally {
     release();
     process.off("exit", release);
@@ -153,11 +158,14 @@ async function takeSessionLock(
 
 async function runSession(
   controller: SessionController,
+  acquirer: ToolAcquirer,
   options: InteractiveOptions,
   render: RenderTui,
 ): Promise<ExitCode> {
   const { signal } = options;
   const { handle, detach } = attachTui(controller, render);
+  // After the TUI is up, and not awaited: the Prompt takes input while rg and fd download.
+  const prefetch = prefetchManagedBinaries(acquirer, controller.notice);
 
   const { promise: exit, resolve: requestExit } = Promise.withResolvers<ExitCode>();
   void controller.quitRequested.then(() => requestExit(0));
@@ -173,6 +181,8 @@ async function runSession(
 
   const code = await exit;
   signal.removeEventListener("abort", onAbort);
+  // An unfinished download removes its staging files before the TUI goes (ADR 0010 §6).
+  await prefetch.stop();
   // The Agent Run settles, and its outcome reaches the Session view, before the TUI goes.
   await controller.idle();
   detach();

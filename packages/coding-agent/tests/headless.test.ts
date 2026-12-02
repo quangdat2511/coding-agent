@@ -1,7 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
 import { chmod, cp, mkdir, readdir, realpath, symlink } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, delimiter, join } from "node:path";
+import type { ChildProcessLauncher } from "@coding-agent/tools";
 import { BUILD_INFO } from "../src/build-info.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import type { ProviderId } from "../src/flags.ts";
@@ -55,13 +56,15 @@ interface Scenario {
   readonly stdout?: (text: string) => void;
   readonly signal?: AbortSignal;
   readonly onRequest?: (outputDir: string, sent: readonly SentRequest[]) => void | Promise<void>;
+  readonly launcher?: ChildProcessLauncher;
 }
 
 async function runNamedTask(
   respond: Respond,
   inspect: (run: Run) => void | Promise<void>,
-  { target = READ_ONLY_RUN, env = {}, prepare, stdout, signal, onRequest }: Scenario = {},
+  scenario: Scenario = {},
 ): Promise<void> {
+  const { target = READ_ONLY_RUN, env = {}, prepare, stdout, signal, onRequest } = scenario;
   await withTemporaryDirectory(async (directory) => {
     const repoRoot = join(await realpath(directory), "repo");
     await cp(NAMED_TASK_REPO, repoRoot, { recursive: true });
@@ -96,7 +99,7 @@ async function runNamedTask(
         stderr: (text) => {
           output.stderr += text;
         },
-        launcher,
+        launcher: scenario.launcher ?? launcher,
       });
       await inspect({ result, ...output, sent, repoRoot, outputDir });
     });
@@ -127,6 +130,41 @@ const googleTurn =
       })}\n\n`,
       { headers: { "content-type": "text/event-stream" } },
     );
+
+describe("a headless run and the Managed Binaries", () => {
+  // An rg and an fd on PATH are probed as soon as anything acquires them, so a prefetch shows.
+  it("acquires neither rg nor fd when no Tool Call needs them", async () => {
+    await withTemporaryDirectory(async (bin) => {
+      for (const name of ["rg", "fd", "rg.exe", "fd.exe"]) {
+        await Bun.write(join(bin, name), "");
+        await chmod(join(bin, name), 0o755);
+      }
+      const launched: string[] = [];
+      const recording: ChildProcessLauncher = {
+        launch: (command, options) => {
+          launched.push(basename(command[0] ?? ""));
+          return launcher.launch(command, options);
+        },
+      };
+
+      await runNamedTask(
+        replayInOrder(readOnlyRun),
+        ({ result }) => {
+          expect(result.exitCode).toBe(0);
+          expect(launched.filter((name) => /^(rg|fd)(\.exe)?$/.test(name))).toEqual([]);
+        },
+        {
+          launcher: recording,
+          env: {
+            PATH: [bin, process.env.PATH ?? ""].join(delimiter),
+            CODING_AGENT_OFFLINE: "1",
+            CODING_AGENT_CACHE_DIR: join(bin, "cache"),
+          },
+        },
+      );
+    });
+  });
+});
 
 // ADR 0005 §7: a MODEL_FAILURE whose details record an HTTP 401, 403, 429 or 5xx from the provider
 // makes the trial rerun-eligible, so the status must reach the run files (CDA-83).
@@ -472,7 +510,7 @@ describe("a headless run of the named task on Google", () => {
     });
   });
 
-  it("offers the model read, write, edit and bash, with the Project Instructions in the prompt", async () => {
+  it("offers the model the seven tools, with the Project Instructions in the prompt", async () => {
     await runNamedTask(replayInOrder(readOnlyRun), async ({ sent }) => {
       const body = sent[0]?.body as {
         tools: { function_declarations: { name: string }[] }[];
@@ -480,7 +518,7 @@ describe("a headless run of the named task on Google", () => {
       };
       expect(
         body.tools.flatMap((tool) => tool.function_declarations.map(({ name }) => name)),
-      ).toEqual(["read", "write", "edit", "bash"]);
+      ).toEqual(["read", "grep", "find", "ls", "write", "edit", "bash"]);
       const instructions = await Bun.file(join(NAMED_TASK_REPO, "AGENTS.md")).text();
       expect(body.system_instruction.parts[0]?.text).toContain(instructions);
     });
@@ -633,7 +671,7 @@ describe("a headless run of the named task on Google", () => {
           },
           approvalPolicy: "auto-approve",
           verification: { command: null },
-          tools: ["read", "write", "edit", "bash"],
+          tools: ["read", "grep", "find", "ls", "write", "edit", "bash"],
           systemPrompt: systemInstruction.parts[0]?.text,
         });
       },
@@ -1085,7 +1123,7 @@ describe("a headless run with a verification command configured", () => {
         const written = await Bun.file(join(outputDir, "run.json")).json();
         expect(written).toMatchObject({
           verification: { command },
-          tools: ["read", "write", "edit", "bash"],
+          tools: ["read", "grep", "find", "ls", "write", "edit", "bash"],
         });
       },
       { env },

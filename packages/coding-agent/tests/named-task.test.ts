@@ -123,7 +123,7 @@ describe.skipIf(!cleanChain)("the named task, replayed end to end", () => {
     expect((await loggedEvents(first.outputDir)).at(-1)?.type).toBe("run_settled");
     expect(await Bun.file(join(first.outputDir, "run.json")).json()).toMatchObject({
       verification: { command: NAMED_TASK_RUN.verificationCommand },
-      tools: ["read", "write", "edit", "bash"],
+      tools: ["read", "grep", "find", "ls", "write", "edit", "bash"],
     });
     expect(first.stdout + first.stderr).not.toContain(credential);
   });

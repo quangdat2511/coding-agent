@@ -4,7 +4,12 @@ import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PathResolution, WorkspaceResolver } from "@coding-agent/agent-core";
-import { createDefaultTools, createWorkspaceResolver, readTool } from "@coding-agent/tools";
+import {
+  createDefaultTools,
+  createToolAcquirer,
+  createWorkspaceResolver,
+  readTool,
+} from "@coding-agent/tools";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import {
   assembleSystemPrompt,
@@ -21,7 +26,8 @@ import {
 function defaultTools() {
   const configured = createConfiguredChildLauncher();
   if (!configured.ok) throw new Error(configured.message);
-  return createDefaultTools(configured.launcher);
+  const { launcher } = configured;
+  return createDefaultTools(launcher, createToolAcquirer({ launcher, env: {} }));
 }
 
 const MAX = MAX_PROJECT_INSTRUCTIONS_BYTES;
@@ -736,7 +742,7 @@ describe("assembling the system prompt", () => {
     );
     expect(assembled.systemPrompt).toContain(`Working directory: ${workspace.repoRoot} `);
     expect(assembled.systemPrompt).toContain("Platform: win32");
-    expect(assembled.systemPrompt).toContain("- read\n- write\n");
+    expect(assembled.systemPrompt).toContain("- read\n- grep\n- find\n- ls\n- write\n");
     // The tool definitions carry the descriptions, so the prompt does not repeat them.
     expect(assembled.systemPrompt).not.toContain(readTool().description);
   });

@@ -397,7 +397,7 @@ describe("the coding-agent executable", () => {
           schemaVersion: 2,
           codingAgent: { commit: null },
           profile: "default",
-          tools: ["read", "write", "edit", "bash"],
+          tools: ["read", "grep", "find", "ls", "write", "edit", "bash"],
         });
         expect(await lastEventType(outputDir)).toBe("run_settled");
         expect(await Bun.file(join(outputDir, "result.json")).json()).toMatchObject({

@@ -115,7 +115,13 @@ describe("the coding-agent executable on the interactive path", () => {
         const decoder = new TextDecoder();
         const child = Bun.spawn([...command, ...provider], {
           cwd,
-          env: { PATH: process.env.PATH ?? "", GOOGLE_API_KEY: secret, ...agentHome(cwd) },
+          // Offline, so the prefetch of rg and fd never reaches the network.
+          env: {
+            PATH: process.env.PATH ?? "",
+            GOOGLE_API_KEY: secret,
+            CODING_AGENT_OFFLINE: "1",
+            ...agentHome(cwd),
+          },
           terminal: {
             cols: 100,
             rows: 30,

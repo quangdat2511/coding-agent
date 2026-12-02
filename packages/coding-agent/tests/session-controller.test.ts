@@ -293,6 +293,20 @@ describe("each Coding Task", () => {
   });
 });
 
+describe("a notice from Coding Agent", () => {
+  it("is published as a Session notice with the credential redacted", () => {
+    const started = start({ redact: (text) => text.replaceAll("sk-secret", "[redacted]") });
+
+    started.controller.notice("Installed rg to /cache/sk-secret/rg.");
+    started.controller.notice("Using fd from PATH.");
+
+    expect(notices(started.log())).toEqual([
+      "Installed rg to /cache/[redacted]/rg.",
+      "Using fd from PATH.",
+    ]);
+  });
+});
+
 describe("refusals", () => {
   it("refuses empty text", async () => {
     const { controller, requests } = start();
