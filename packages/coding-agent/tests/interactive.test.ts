@@ -56,6 +56,14 @@ const tasks = (model: TuiModel) =>
 
 type Prepare = NonNullable<InteractiveOptions["prepareAgentRuns"]>;
 
+// Offline with an empty cache, so the prefetch of a real acquirer never reaches the network.
+const offlineEnv = (extra: Record<string, string> = {}): Record<string, string> => ({
+  GOOGLE_API_KEY: secret,
+  CODING_AGENT_OFFLINE: "1",
+  CODING_AGENT_CACHE_DIR: join(repoRoot, "cache"),
+  ...extra,
+});
+
 interface Setup {
   readonly tui?: FakeTui;
   // Left out, the scripted agent opens the Agent Runs; `undefined` leaves them to the real factory.
@@ -90,15 +98,7 @@ function start(setup: Setup = {}) {
     },
     cwd: repoRoot,
     // The Session lock goes to a temporary CODING_AGENT_HOME, never the developer's.
-    // Offline with an empty cache, so a real acquirer never reaches the network.
-    env: {
-      CODING_AGENT_HOME: agentHome,
-      ...(setup.env ?? {
-        GOOGLE_API_KEY: secret,
-        CODING_AGENT_OFFLINE: "1",
-        CODING_AGENT_CACHE_DIR: join(repoRoot, "cache"),
-      }),
-    },
+    env: { CODING_AGENT_HOME: agentHome, ...(setup.env ?? offlineEnv()) },
     stderr: (text) => stderr.push(text),
     signal: setup.signal ?? controller.signal,
     isTerminal: setup.isTerminal ?? true,
@@ -940,10 +940,7 @@ describe("with the tools and the Verification Policy of a real Agent Run", () =>
         prepare: undefined,
         repoRoot: repo,
         launcher: realLauncher(),
-        env: {
-          GOOGLE_API_KEY: secret,
-          CODING_AGENT_VERIFICATION_COMMAND: NAMED_TASK_RUN.verificationCommand,
-        },
+        env: offlineEnv({ CODING_AGENT_VERIFICATION_COMMAND: NAMED_TASK_RUN.verificationCommand }),
       });
       await waitFor(() => run.tui.mounted(), "the TUI");
       await submit(run.tui, objective);
@@ -967,6 +964,10 @@ describe("with the tools and the Verification Policy of a real Agent Run", () =>
       const tools = model.sessionView.flatMap((entry) =>
         entry.kind === "tool_call" ? [entry.toolName] : [],
       );
+      // A failed Agent Run says why here, instead of only that it failed.
+      expect(
+        model.sessionView.flatMap((entry) => (entry.kind === "outcome" ? [entry.failure] : [])),
+      ).toEqual([undefined]);
       expect(outcomes(model)).toEqual(["succeeded"]);
       expect(allowed.length).toBeGreaterThan(0);
       expect(tools.some((name) => name === "write" || name === "edit")).toBe(true);
