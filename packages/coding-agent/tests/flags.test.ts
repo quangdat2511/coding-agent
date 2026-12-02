@@ -35,6 +35,19 @@ describe("readFlags", () => {
       problem: flag === undefined ? { message } : { flag, message },
     });
   });
+
+  it("reads a flag whose value is optional as empty when it stands alone", () => {
+    const optional = new Set(["--repo-root"]);
+
+    expect(readFlags(["--repo-root"], fieldOf, optional)).toEqual({ raw: { repoRoot: "" } });
+    expect(readFlags(["--repo-root", "--provider", "g"], fieldOf, optional)).toEqual({
+      raw: { repoRoot: "", provider: "g" },
+    });
+    expect(readFlags(["--repo-root", "r"], fieldOf, optional)).toEqual({ raw: { repoRoot: "r" } });
+    expect(readFlags(["--repo-root="], fieldOf, optional)).toEqual({
+      problem: { flag: "--repo-root", message: "--repo-root requires a value" },
+    });
+  });
 });
 
 describe("flagTable", () => {

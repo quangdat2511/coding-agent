@@ -15,11 +15,15 @@ import type {
   AgentRunsConfig,
   PreparedAgentRuns,
 } from "../src/agent-run-factory.ts";
+import { prepareAgentRuns as prepareRealAgentRuns } from "../src/agent-run-factory.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import { type InteractiveOptions, runInteractive } from "../src/interactive.ts";
+import type { WorktreeRequest } from "../src/interactive-args.ts";
 import { nodeHostProbes, shownPath } from "../src/session-lock.ts";
 import { sessionsFolder } from "../src/sessions-folder.ts";
+import { worktreeFolderName } from "../src/worktree.ts";
 import { type FakeTui, fakeTui, waitFor } from "./support/fake-tui.ts";
+import { git, initRepository } from "./support/git.ts";
 import {
   NAMED_TASK_FILE,
   NAMED_TASK_REPO,
@@ -76,6 +80,7 @@ interface Setup {
   readonly signal?: AbortSignal;
   readonly repoRoot?: string;
   readonly launcher?: ChildProcessLauncher;
+  readonly worktree?: WorktreeRequest;
 }
 
 // A scripted Agent Run starts no child, so it needs no launcher.
@@ -97,6 +102,7 @@ function start(setup: Setup = {}) {
       model: setup.model ?? READ_ONLY_RUN.model,
       repoRoot: setup.repoRoot ?? repoRoot,
       approvalPolicy: "ask",
+      ...(setup.worktree === undefined ? {} : { worktree: setup.worktree }),
     },
     cwd: repoRoot,
     // The Session lock goes to a temporary CODING_AGENT_HOME, never the developer's.
@@ -877,6 +883,120 @@ describe("the Session file", () => {
     expect(saved).toContain("The key is [redacted].");
     await finish(run);
   });
+});
+
+describe("a Session started with --worktree", () => {
+  const worktreePath = async () =>
+    join(
+      agentHome,
+      "worktrees",
+      worktreeFolderName(await realpath(join(repoRoot, ".git"))),
+      "fix-login",
+    );
+  const lockNamesIn = async (root: string) => {
+    try {
+      return (await readdir(sessionsFolder(agentHome, root))).filter((name) =>
+        name.endsWith(".lock"),
+      );
+    } catch {
+      return [];
+    }
+  };
+
+  beforeEach(async () => {
+    await initRepository(repoRoot);
+  });
+
+  it("runs in the Worktree, says so once, and holds its lock on the Worktree's root", async () => {
+    const configs: AgentRunsConfig[] = [];
+    const run = start({
+      prepare: scriptedAgent({ configs }).prepare,
+      launcher: realLauncher(),
+      worktree: { name: "fix-login" },
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    const path = await worktreePath();
+
+    expect(run.tui.latest().session.root).toBe(path);
+    expect(configs[0]?.givenRepoRoot).toBe(path);
+    expect(notices(run.tui.latest())).toEqual([
+      `Worktree fix-login at ${shownPath(path, homedir())}, branch coding-agent/fix-login from ${git(repoRoot, "rev-parse", "--short", "HEAD")}`,
+    ]);
+    expect(await lockNamesIn(path)).toEqual([`${SESSION_ID}.lock`]);
+    expect(await lockNamesIn(repoRoot)).toEqual([]);
+
+    expect(run.tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+    expect(await run.exited).toBe(0);
+    expect(await lockNamesIn(path)).toEqual([]);
+  }, 30_000);
+
+  it("saves its Session file in the sessions folder of the Worktree's root", async () => {
+    const run = start({
+      prepare: scriptedAgent().prepare,
+      launcher: realLauncher(),
+      worktree: { name: "fix-login" },
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    await submit(run.tui, "Make the tests pass");
+    await awaitApproval(run.tui);
+    await decide(run.tui, "allow");
+    await awaitOutcomes(run.tui, 1);
+    await awaitIdle(run.tui);
+    const path = await worktreePath();
+
+    const [header] = await savedLines(sessionsFolder(agentHome, path));
+    expect(header).toMatchObject({ record: "header", sessionId: SESSION_ID, repoRoot: path });
+    expect(existsSync(sessionsFolder(agentHome, repoRoot))).toBe(false);
+    await finish(run);
+  }, 30_000);
+
+  it("builds a system prompt that names the Worktree only as its working directory", async () => {
+    const prompts: string[] = [];
+    const prepare: Prepare = async (config, launcher, env, cwd) => {
+      const prepared = await prepareRealAgentRuns(config, launcher, env, cwd);
+      if (prepared.ok) prompts.push(prepared.systemPrompt);
+      return prepared;
+    };
+    const run = start({ prepare, launcher: realLauncher(), worktree: { name: "fix-login" } });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    await finish(run);
+
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain(await worktreePath());
+    expect(prompts[0]).not.toContain("coding-agent/fix-login");
+    // The main checkout is not named, and the Worktree is named only by its path.
+    expect(prompts[0]).not.toContain(repoRoot);
+    expect(prompts[0]?.replaceAll(await worktreePath(), "")).not.toMatch(/worktree/i);
+  }, 30_000);
+
+  it("exits 2 before the TUI draws and releases its lock when the Worktree is refused", async () => {
+    const untracked = join(repoRoot, "scratch-notes");
+    await mkdir(untracked);
+    const run = start({
+      repoRoot: untracked,
+      launcher: realLauncher(),
+      worktree: { name: "fix-login" },
+    });
+    const path = await worktreePath();
+
+    expect(await run.exited).toBe(2);
+    expect(run.stderr.join("")).toStartWith(
+      "coding-agent: --worktree: scratch-notes does not exist in worktree fix-login",
+    );
+    expect(run.tui.mounted()).toBe(false);
+    expect(await lockNamesIn(join(path, "scratch-notes"))).toEqual([]);
+  }, 30_000);
+
+  it("exits 2 before the TUI draws outside a git repository", async () => {
+    await rm(join(repoRoot, ".git"), { recursive: true, force: true });
+    const run = start({ launcher: realLauncher(), worktree: {} });
+
+    expect(await run.exited).toBe(2);
+    expect(run.stderr.join("")).toBe(
+      `coding-agent: --worktree needs a git repository: ${shownPath(repoRoot, homedir())} is not in one\n`,
+    );
+    expect(run.tui.mounted()).toBe(false);
+  }, 30_000);
 });
 
 describe("a consumer error", () => {

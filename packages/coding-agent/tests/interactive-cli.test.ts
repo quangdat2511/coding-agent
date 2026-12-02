@@ -64,6 +64,17 @@ describe("the coding-agent executable on the interactive path", () => {
       expected: 'unknown flag "--task-file"',
     },
     {
+      name: "a Worktree name outside the name rule",
+      args: [...provider, "--worktree", "Fix_Login"],
+      expected:
+        '--worktree "Fix_Login" must be lowercase letters, digits and -, and start and end with a letter or digit',
+    },
+    {
+      name: "--worktree on coding-agent run",
+      args: ["run", "--worktree"],
+      expected: 'unknown flag "--worktree"',
+    },
+    {
       name: "a bare word that is no command",
       args: ["serve"],
       expected: 'unknown command "serve"',

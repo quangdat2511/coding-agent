@@ -63,6 +63,21 @@ describe("choosing between the two entry points", () => {
     });
   });
 
+  it("refuses --worktree on a run line, since it belongs to the interactive path", () => {
+    for (const argv of [
+      [...run, "--worktree"],
+      [...run, "--worktree", "fix-login"],
+    ]) {
+      expect(parseCommandLine(argv, cwd)).toMatchObject({
+        ok: false,
+        code: "USAGE_ERROR",
+        flag: "--worktree",
+        message: 'unknown flag "--worktree"',
+        usage: USAGE,
+      });
+    }
+  });
+
   it("refuses the run-only flags on an interactive line", () => {
     expect(
       parseCommandLine(["--provider", "google", "--model", "m", "--approval-policy", "ask"], cwd),

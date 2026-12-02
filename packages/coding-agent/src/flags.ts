@@ -93,10 +93,13 @@ export function fieldsOf<Field extends string>(
   );
 }
 
-// Reads `--flag value` and `--flag=value` tokens into the field each flag names.
+// Reads `--flag value` and `--flag=value` tokens into the field each flag names. A flag in
+// `optionalValue` may also stand alone, as `--worktree` does, and then reads as the empty string;
+// `--flag=` with nothing after it still requires a value.
 export function readFlags<Field extends string>(
   tokens: readonly string[],
   fieldOf: ReadonlyMap<string, Field>,
+  optionalValue: ReadonlySet<string> = new Set(),
 ): { readonly raw: Partial<Record<Field, string>> } | { readonly problem: UsageProblem } {
   const raw: Partial<Record<Field, string>> = {};
   for (let index = 0; index < tokens.length; index++) {
@@ -121,6 +124,10 @@ export function readFlags<Field extends string>(
     if (separator === -1 && next !== undefined && !next.startsWith("-")) {
       value = next;
       index++;
+    }
+    if (value === undefined && optionalValue.has(flag)) {
+      raw[field] = "";
+      continue;
     }
     if (value === undefined || value.trim() === "") {
       return { problem: problem(flag, `${flag} requires a value`) };
