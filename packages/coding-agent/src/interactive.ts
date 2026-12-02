@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import type { ChildProcessLauncher } from "@coding-agent/tools";
+import type { ChildProcessLauncher, ToolAcquirer } from "@coding-agent/tools";
 import { renderTui } from "@coding-agent/tui";
 import {
   type AgentRunsConfig,
@@ -50,6 +50,7 @@ export interface InteractiveOptions {
     config: AgentRunsConfig,
     launcher: ChildProcessLauncher,
     env: Readonly<Record<string, string | undefined>>,
+    cwd: string,
   ) => Promise<PreparedAgentRuns>;
   // Issues the Session id, which also names its lock. Defaults to a UUIDv4.
   readonly newSessionId?: () => string;
@@ -86,6 +87,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
     { ...settings, approvalPolicy: options.args.approvalPolicy },
     options.launcher,
     options.env,
+    options.cwd,
   );
   if (!prepared.ok) {
     stderr(diagnostic(redact(prepared.message)));
@@ -121,7 +123,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       ],
       newSessionId: () => sessionId,
     });
-    return await runSession(controller, options, render);
+    return await runSession(controller, prepared.acquirer, options, render);
   } finally {
     release();
     process.off("exit", release);
@@ -156,13 +158,14 @@ async function takeSessionLock(
 
 async function runSession(
   controller: SessionController,
+  acquirer: ToolAcquirer,
   options: InteractiveOptions,
   render: RenderTui,
 ): Promise<ExitCode> {
   const { signal } = options;
   const { handle, detach } = attachTui(controller, render);
   // After the TUI is up, and not awaited: the Prompt takes input while rg and fd download.
-  const prefetch = prefetchManagedBinaries(prepared.acquirer, controller.notice);
+  const prefetch = prefetchManagedBinaries(acquirer, controller.notice);
 
   const { promise: exit, resolve: requestExit } = Promise.withResolvers<ExitCode>();
   void controller.quitRequested.then(() => requestExit(0));

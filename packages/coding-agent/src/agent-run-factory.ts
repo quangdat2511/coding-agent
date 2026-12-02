@@ -79,10 +79,11 @@ export async function prepareAgentRuns(
   config: AgentRunsConfig,
   launcher: ChildProcessLauncher,
   env: Readonly<Record<string, string | undefined>>,
+  cwd: string,
 ): Promise<PreparedAgentRuns> {
   const workspace = await createWorkspaceResolver(config.givenRepoRoot);
   if (!workspace.ok) return workspace;
-  const acquirer = createToolAcquirer({ launcher, env });
+  const acquirer = createToolAcquirer({ launcher, env, cwd });
   const tools = createDefaultTools(launcher, acquirer);
   const prompt = await assembleSystemPrompt({
     workspace: workspace.workspace,
@@ -125,8 +126,9 @@ export async function openRun(
   config: AgentRunConfig,
   launcher: ChildProcessLauncher,
   env: Readonly<Record<string, string | undefined>>,
+  cwd: string,
 ): Promise<AgentRunFactoryResult> {
-  const prepared = await prepareAgentRuns(config, launcher, env);
+  const prepared = await prepareAgentRuns(config, launcher, env, cwd);
   if (!prepared.ok) return prepared;
   const { systemPrompt, toolNames, skippedInstructions } = prepared;
   const opened = prepared.open({ systemPrompt, limits: config.limits });

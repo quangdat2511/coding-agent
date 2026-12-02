@@ -95,7 +95,7 @@ export interface SessionController {
   // A signal, which is not an Action: every later Action is refused with `stopping`, and the
   // active Agent Run, whichever it is, is cancelled with `reason`.
   stop(reason?: string): void;
-  // Adds a Session notice for something the host did outside any Agent Run, such as fetching a
+  // Adds a Session notice for something Coding Agent did outside any Agent Run, such as fetching a
   // Managed Binary.
   notice(text: string): void;
   // Resolves once app.quit has been accepted.

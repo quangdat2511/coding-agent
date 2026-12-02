@@ -293,7 +293,7 @@ describe("each Coding Task", () => {
   });
 });
 
-describe("a notice from the host", () => {
+describe("a notice from Coding Agent", () => {
   it("is published as a Session notice with the credential redacted", () => {
     const started = start({ redact: (text) => text.replaceAll("sk-secret", "[redacted]") });
 
