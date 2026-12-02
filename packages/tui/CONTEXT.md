@@ -58,16 +58,18 @@ _Avoid_: Approval dialog, popup, modal, confirmation prompt
 **Extension Dialog**:
 A question an Extension asks the person, shown in the overlay over the bottom of the Session view,
 one at a time and queued with Approvals in arrival order. It closes without an answer on Esc,
-timeout, cancellation of the run, Extension Reload or a Session switch.
+timeout, aborted signal, cancellation of the run, Extension Reload, `session_shutdown`, or a
+Session switch.
 _Avoid_: Popup, modal, custom component
 
 **Extension Status**:
-A short keyed text an Extension keeps on the footer row, right of the usage fields, dropped first
-on a narrow terminal.
+A short keyed text an Extension keeps on the right side of the bottom border alongside the queue
+counts (or on a dedicated footer row once introduced), dropped first on a narrow terminal.
 _Avoid_: Status bar, footer
 
 **Extension Widget**:
-A block of up to ten lines an Extension keeps directly above the Queue strip.
+A block of up to ten lines an Extension keeps directly above the Queue strip (or directly above the
+Prompt separator when the Queue strip is hidden).
 _Avoid_: Panel, header
 
 **Quit**:

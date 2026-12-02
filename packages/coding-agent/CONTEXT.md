@@ -107,7 +107,7 @@ _Avoid_: Internal plugin, core module, native extension
 The registration surface passed to an Extension's factory function when it loads, through which the
 Extension registers Extension Tools, Extension Hooks, UI contributions, and reserved downstream
 seams.
-_Avoid_: Plugin SDK, host API, extension context
+_Avoid_: Plugin SDK, host API
 
 **Extension Runner**:
 The runtime component inside Coding Agent that loads Extensions, enforces transactional

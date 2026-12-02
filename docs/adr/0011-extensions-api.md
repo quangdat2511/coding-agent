@@ -59,7 +59,7 @@ rather than in a sixth workspace package.
 - `packages/coding-agent/package.json` adds a dedicated subpath export:
   `"./extensions": "./src/extensions/public.ts"`.
 - The root `.` export of `@coding-agent/coding-agent` remains strictly the application entry point
-  (`runInteractive`, `runHeadless`, `projectRunEvent`).
+  (`runInteractive`, `runHeadless`, `projectSessionLogEntry`, and Session Controller/log types).
 - The five-package dependency allowlist of `ADR 0004 §1` (`coding-agent -> ai, agent-core, tools,
   tui` runtime; `tools -> agent-core` type-only; `agent-core -> ai` type-only; `ai -> none`;
   `tui -> none`), Biome's `noRestrictedImports`, and `check:runtime-imports` remain unchanged with
@@ -146,16 +146,19 @@ Per Bun `1.4.2` verification (`CDA-220`):
   that injects **only** `@coding-agent/coding-agent/extensions`, exposing
   `packages/coding-agent/src/extensions/public.ts`. All shared helpers and types (including `Type`
   from `typebox` 1.x) flow through this single subpath. Neither `react` nor `ink` is ever injected.
-- **Source mode shebang**: `packages/coding-agent/src/cli.ts` uses
-  `bun --no-env-file --config=/dev/null --no-install` so missing bare specifiers in an Extension
-  fail cleanly instead of triggering Bun's npm auto-install.
+- **Source mode shebang**: `CDA-235` will add `--no-install` to `packages/coding-agent/src/cli.ts`'s
+  shebang (`bun --no-env-file --config=/dev/null --no-install`) so missing bare specifiers in an
+  Extension fail cleanly instead of triggering Bun's npm auto-install.
 - **Compiled binary build flags**: compiled executables enable `--compile-autoload-package-json`
-  while keeping `--no-compile-autoload-dotenv --no-compile-autoload-bunfig`, so extension-local
-  `node_modules` resolve `package.json` `exports`, `main`, and `type`.
+  while keeping `--no-compile-autoload-dotenv --no-compile-autoload-bunfig` (`ADR 0005 §2`
+  amended accordingly), so extension-local `node_modules` resolve `package.json` `exports`, `main`,
+  and `type`. Because `--profile terminalbench` loads zero User Extensions (§2.5), this flag has
+  zero effect on `TerminalBench Evaluation`.
 
 #### 2.4 CLI flags, load order, deduplication, and path containment
 
-Coding Agent adds three `--kebab-case` flags (extending `readFlags` for repeatable flags):
+Coding Agent adds three `--kebab-case` flags (`CDA-235` extends `packages/coding-agent/src/flags.ts`
+`readFlags` to allow repeatable `--extension` while keeping all other flags single-occurrence):
 
 - `--extension <path>` (repeatable): loads a specific file or extension directory (normalized via
   `normalizeWindowsShellPath` on Windows). Accepted in both Interactive and Headless modes (except
@@ -213,12 +216,16 @@ and trust gating are therefore the primary security boundary:
   - Future `#16 Project trust` replaces the default `ExtensionTrustGate` implementation without
     changing discovery, loading, or reload.
 - **Defense-in-depth credential scrubbing (`ADR 0001 §8`)**:
-  - Immediately after `resolveAgentRunSettings` captures `ResolvedCredential` in its closure and
-    **before loading any User Extension**, Coding Agent deletes all `PROVIDER_CREDENTIAL_ENV_VARS`
-    from `process.env` (case-insensitively on Windows), preventing accidental `process.env` reads
-    or leakage into extension-spawned child processes.
+  - Immediately at startup, Coding Agent snapshots all present `PROVIDER_CREDENTIAL_ENV_VARS` into
+    an internal closure-held map (never exposed to Extensions) and uses that snapshot for
+    `resolveAgentRunSettings` and subsequent `ADR 0009 §9.5` model-switch credential checks (such
+    as `Ctrl+R` / `session.resume` onto a Session using another provider).
+  - Immediately after capturing that snapshot and **before loading any User Extension**, Coding
+    Agent deletes all `PROVIDER_CREDENTIAL_ENV_VARS` from `process.env` (case-insensitively on
+    Windows), preventing accidental `process.env` reads or leakage into extension-spawned child
+    processes.
   - All extension diagnostics, Session notices, and error messages pass through
-    `redactorOf(credential)`.
+    `redactorOf(credential)` (covering all snapshotted credentials).
 
 #### 2.7 Extension Reload lifecycle
 
@@ -333,15 +340,17 @@ into Agent Core's `ExecutableTool`:
 #### 3.5 Automatic `Output Budget`, `details`, and error normalization
 
 - The Extension Tool adapter automatically enforces the **40 KiB UTF-8** `Output Budget` on
-  returned `content` using `@coding-agent/tools`'s `boundToolOutput` (truncating with
-  `\n[...output truncated...]\n` and setting `truncated: true`).
+  returned `content` using `boundToolOutput` (exported from `@coding-agent/tools` per amended
+  `ADR 0004 §4`, truncating with `\n[...output truncated...]\n` and setting `truncated: true`).
 - Optional `details` on successful results continues to be validated and capped at 40 KiB UTF-8
   plain JSON by Agent Core's `snapshotDetails` (dropped if invalid or oversized without failing the
   Tool Call).
 - Stage 2 reuses Agent Core's existing 16 `ToolErrorCode` values without adding new codes. When
-  `execute` returns `isError: true` without an `errorCode`, or when `prepare` or `execute` throws,
-  the adapter normalizes the failure to `TOOL_INTERNAL_ERROR` with a sanitized, redacted message
-  (no raw stack traces, per `ADR 0001 §6`).
+  `execute` returns `isError: true` with a missing `error` or an `error.code` that is missing or
+  not one of the 16 `ToolErrorCode` values (runtime guard for JS extensions), or when `prepare` or
+  `execute` throws, the adapter normalizes the failure to
+  `{ isError: true, error: { code: "TOOL_INTERNAL_ERROR", message } }` with a sanitized, redacted
+  message (no raw stack traces, per `ADR 0001 §6`).
 
 #### 3.6 Tool name conflict resolution and post-load dynamic updates
 
@@ -375,7 +384,7 @@ Controller:
 | `api.on("session_start", fn)` | Observing | Session startup, new, resume, or reload (`reason: "startup" \| "resume" \| "new" \| "reload"`) | `void \| Promise<void>`; `10_000 ms` timeout |
 | `api.on("session_shutdown", fn)` | Observing | Quit, reload, new, or resume (`reason: "quit" \| "reload" \| "new" \| "resume"`) | `void \| Promise<void>`; `5_000 ms` timeout; cannot veto |
 | `api.on("run_event", fn)` | Observing | Every `RunEvent` from `ADR 0002` unchanged (including `verification_*` and `run_settled`) | `void \| Promise<void>`; delivered via per-extension observer queue |
-| `api.on("input", fn)` | Intercepting | `session.submit` (`kind: "task" \| "follow_up" \| "steer"`); Interactive only, **before** future `#8` slash-command dispatch | `{ action: "continue" }`, `{ action: "transform", text }` (chained), or `{ action: "handled" }` (first short-circuits; no run opens, nothing queued); `5_000 ms` timeout |
+| `api.on("input", fn)` | Intercepting | `session.submit` (`kind: "task" \| "followUp" \| "steer"`, where `"task"` is derived when `session.submit` runs with no active Agent Run per `ADR 0009 §3.8`); Interactive only, **before** future `#8` slash-command dispatch | `{ action: "continue" }`, `{ action: "transform", text }` (chained), or `{ action: "handled" }` (first short-circuits; no run opens, nothing queued); `5_000 ms` timeout |
 | `api.on("tool_call", fn)` | Intercepting | Outermost wrapper around `ExecutableTool.prepare` — after `Schema Validation`, before any `wrapTool` `prepare` and before `Approval` | `{ block: true, reason }` turns the call into a `ToolResult` with `PERMISSION_DENIED`; cannot patch input |
 | `api.registerSystemPromptSection(section)` | Intercepting (build-time) | Session system prompt build (new Session, `Extension Reload`, rebuild on Resume per `ADR 0009 §4.7`) | `render({ repoRoot, reason })` returns `string \| undefined` (sync or async); `5_000 ms` per-section timeout |
 
@@ -433,7 +442,7 @@ Every hook, shortcut handler, and `Extension Tool` `execute` receives `Extension
 
 - Read-only `sessionId`, `repoRoot` (`RepoPath`), `runId` (`string | undefined`), `signal`
   (`AbortSignal`), `hasUI` (`boolean`), `ui` (`ExtensionUIContext`), and `session`
-  (`ExtensionSessionView`).
+  (`ExtensionSessionStore`).
 - `cancelRun(): Promise<boolean>`: delegates to `SessionController`'s `run.cancel` Action (which
   rechecks every condition).
 - Notifications use the single surface `ctx.ui.notify(text, level?)` (no separate top-level
@@ -474,14 +483,19 @@ internal `RowSpan` (`ADR 0004 §5`).
 - **Notifications**: `ctx.ui.notify(text, level?)` (`level`: `"info"` default, `"warning"`,
   `"error"`), mapped to tones and shown as a Session view notice prefixed with the Extension id.
   Notifications are ephemeral (not written to the Session file; gone on Resume).
-- **Extension Status**: `ctx.ui.setStatus(key, spans | undefined)`. Displayed on the usage footer
-  row (`CDA-129`) to the right of usage fields, separated by `·`, ordered by Extension load order
-  then `key`. On narrow terminals, statuses are dropped before any usage field, and each status
-  truncates with `…`. With no statuses set, the footer row is identical to `CDA-129`.
+- **Extension Status**: `ctx.ui.setStatus(key, spans | undefined)`. Displayed on the right side of
+  the bottom border alongside the queue counts (or on the dedicated usage footer row once Group 3
+  `#17` introduces one), separated by `·`, ordered by Extension load order then `key`. On narrow
+  terminals, statuses are dropped before counts or usage fields, and each status truncates with
+  `…`. With no statuses set, the bottom border is unchanged.
 - **Extension Widget**: `ctx.ui.setWidget(key, lines | undefined)`. Placed directly above the
-  Queue strip (no `belowEditor` placement), ordered by Extension load order then `key`. Capped at
-  **10 lines per widget**; overflow is replaced by one `meta` line `… N more`. In `frameLayout`,
-  widgets drop after the key hint and before the Session view.
+  Queue strip when items are queued, or directly above the Prompt separator when the Queue strip
+  is hidden (no `belowEditor` placement), ordered by Extension load order then `key`. Capped at
+  **10 lines per widget**; overflow is replaced by one `meta` line `… N more`. In `frameLayout`
+  (`packages/tui/src/frame.tsx`), keeping the Prompt always visible, short terminals drop elements
+  in order: separators (the Prompt separator and the Queue strip's second separator) → Extension
+  Widgets → Queue strip → Session view → top border → bottom border (which holds key hints and
+  counts).
 - **UI state teardown**: an Extension's statuses and widgets are cleared, and its open Extension
   Dialogs closed with their no-answer values, on `Extension Reload` or `session_shutdown`.
 
@@ -503,6 +517,9 @@ executed in Coding Agent's projection:
 
 - `api.registerShortcut(name, { key, description, handler })` registers a named command
   `ext.<extension>.<name>` with a default key string, active in the **Prompt context only**.
+  Shortcut `name` must match `^[a-zA-Z0-9_-]{1,64}$` (forbidding `.`), so stripping the leading
+  `ext.` and splitting on the **last `.`** unambiguously recovers `(<extension>, <name>)` even
+  when `Extension id` contains `.`, `@`, or `/` (§6.2).
 - The TUI key table (`ADR 0009 §8.7`) binds the key; on any conflict, the **built-in binding wins**
   and the Session shows a notice.
 - Shortcut handlers receive `ExtensionContext` (including `ui`) and cannot submit Coding Tasks,
@@ -516,9 +533,62 @@ executed in Coding Agent's projection:
 
 - Per `ADR 0009 §7.1`, no functions cross the Session Controller boundary. `ControllerState` carries
   `pendingDialogs`, `statuses`, and `widgets` as JSON data; the TUI adapter projects them into
-  `TuiModel`.
-- User responses arrive via the async Action `dialog.resolve { dialogId, value }`, modeled on
-  `run.resolveApproval` and refused with `settled` if the dialog has already closed.
+  `TuiModel`:
+
+```ts
+export type PendingExtensionDialog =
+  | {
+      readonly dialogId: string;
+      readonly extensionId: string;
+      readonly kind: "select";
+      readonly title: string;
+      readonly options: readonly ExtensionSelectOption[];
+      readonly deadlineMs?: number;
+    }
+  | {
+      readonly dialogId: string;
+      readonly extensionId: string;
+      readonly kind: "confirm";
+      readonly title: string;
+      readonly message?: string;
+      readonly deadlineMs?: number;
+    }
+  | {
+      readonly dialogId: string;
+      readonly extensionId: string;
+      readonly kind: "input";
+      readonly title: string;
+      readonly placeholder?: string;
+      readonly deadlineMs?: number;
+    }
+  | {
+      readonly dialogId: string;
+      readonly extensionId: string;
+      readonly kind: "editor";
+      readonly title: string;
+      readonly prefill?: string;
+      readonly deadlineMs?: number;
+    };
+
+export interface ExtensionStatusEntry {
+  readonly extensionId: string;
+  readonly key: string;
+  readonly spans: ExtensionStyledLine;
+}
+
+export interface ExtensionWidgetEntry {
+  readonly extensionId: string;
+  readonly key: string;
+  readonly lines: readonly ExtensionStyledLine[];
+}
+```
+
+- User responses arrive via the async Action
+  `dialog.resolve { dialogId: string; value: string | boolean | null }`, modeled on
+  `run.resolveApproval` and refused with `{ code: "settled" }` if the dialog has already closed.
+  Because `undefined` cannot cross JSON, `value: null` represents user cancellation (Esc); the
+  Session Controller maps `null` to `false` for `confirm` and `undefined` for `select`, `input`,
+  and `editor`.
 - `@coding-agent/tui` declares its own mirror types (as with `TuiActions`), verified by a
   type-level assignability test in `packages/coding-agent`.
 - **Headless degradation**: `ctx.hasUI` is `false`; all dialog methods resolve immediately with
@@ -620,10 +690,12 @@ Stage 2 locks the following seams for Stage 3–6 without designing those featur
 
 ### 8. Public TypeScript SDK contract and Pi 1.7.0 export-name and MIT audit
 
-#### 8.1 Complete public contract (`packages/coding-agent/src/extensions/public.ts`)
+#### 8.1 Complete public contract (`packages/coding-agent/src/extensions/public.ts`, declaration view)
 
 Runtime value exports are **exactly 2**: `defineExtension` and `Type` (re-exported from `typebox`
-1.x). Internal runtime classes such as `ExtensionRunner` are not exported.
+1.x). Internal runtime classes such as `ExtensionRunner` are not exported. The listing below is the
+public declaration view; the implementation file imports the referenced types locally and provides
+the `defineExtension` function body.
 
 ```ts
 export { Type, type Static, type TObject, type TSchema } from "typebox";
@@ -671,6 +743,7 @@ export type ExtensionNotifyLevel = "info" | "warning" | "error";
 
 export interface ExtensionDialogOptions {
   readonly signal?: AbortSignal;
+  /** Timeout in milliseconds. */
   readonly timeout?: number;
 }
 
@@ -710,7 +783,7 @@ export interface ExtensionEntry<T extends JsonValue = JsonValue> {
   readonly occurredAt: string;
 }
 
-export interface ExtensionSessionView {
+export interface ExtensionSessionStore {
   getEntries(customType?: string): readonly ExtensionEntry[];
 }
 
@@ -723,7 +796,7 @@ export interface ExtensionContext {
   readonly signal: AbortSignal;
   readonly hasUI: boolean;
   readonly ui: ExtensionUIContext;
-  readonly session: ExtensionSessionView;
+  readonly session: ExtensionSessionStore;
   cancelRun(): Promise<boolean>;
 }
 
@@ -816,7 +889,7 @@ export interface SessionShutdownEvent {
   readonly reason: SessionShutdownReason;
 }
 
-export type InputKind = "task" | "follow_up" | "steer";
+export type InputKind = "task" | "followUp" | "steer";
 
 export interface InputEvent {
   readonly text: string;
@@ -879,36 +952,12 @@ export interface ExtensionAPI {
 
 Every public export of `@coding-agent/coding-agent/extensions` was audited against the 15 runtime
 values and 149 types exported from `@earendil-works/pi-coding-agent` `1.7.0`
-(`8bc3b1f06967d72bf3e03456e901bd9c7ae1f147`, `CDA-219`, `CDA-228`):
-
-- **Runtime values (0 collisions)**: `defineExtension` does not exist in Pi (Pi exports
-  `defineTool`); `Type` is re-exported from `typebox`.
-- **Distinct / renamed types (no collision)**: `ExtensionDefinition`, `ExtensionToolDefinition`
-  (Pi: `ToolDefinition`), `ExtensionEntry` (Pi: `CustomEntry`), `ExtensionDialogOptions` (Pi:
-  `ExtensionUIDialogOptions`), `ExtensionShortcutOptions` (Pi: `ExtensionShortcut`),
-  `ExtensionSessionView`, `ExtensionToolPrepareContext`, `ExtensionToolExecuteContext`,
-  `WrappedToolBase`, `ExtensionToolWrapper`, `ExtensionStyledSpan`, `ExtensionStyledLine`,
-  `ExtensionTone`, `ExtensionNotifyLevel`, `ExtensionSelectOption`,
-  `ExtensionToolRenderResultOptions`, `ExtensionSystemPromptSection`,
-  `ExtensionSystemPromptContext`, `ExtensionSystemPromptReason`, `SessionStartReason`,
-  `SessionShutdownReason`, `InputKind`.
-- **Intentionally kept Pi-matching names** (recorded in `ADR 0004 §8`):
-  - `ExtensionAPI`, `ExtensionFactory`, `ExtensionContext`, `ExtensionUIContext` — canonical domain
-    terms matching `packages/coding-agent/CONTEXT.md` with structurally divergent shapes (data-only
-    UI without Ink/React, no provider wire hooks, no `context` mutator, explicit `wrapTool`,
-    `registerSystemPromptSection`, and `run_event`).
-  - `SessionStartEvent`, `SessionShutdownEvent`, `InputEvent`, `InputEventResult`, `ToolCallEvent`,
-    `ToolCallEventResult` — standard `<HookName>Event` / `<HookName>EventResult` TypeScript naming
-    with divergent shapes (block-only `tool_call` returning `PERMISSION_DENIED`,
-    `InputKind = "task" | "follow_up" | "steer"`, no `session_before_*`).
-  - Method names `ctx.ui.{select, confirm, input, editor, notify, setStatus, setWidget}`,
-    `ctx.hasUI`, `api.registerShortcut`, `api.appendEntry` — kept for ergonomic familiarity over
-    our JSON-projected TUI and owner-scoped `extension_entry` records.
-- **MIT attribution (`ADR 0004 §8`)**: Pi `1.7.0` (`8bc3b1f0`) carries
-  `Copyright (c) 2026 Earendil Inc.` (MIT). Stage 2 Extensions API is designed from scratch over
-  our five-package architecture with zero copied Pi code, so no MIT notice is required in extension
-  source files unless a future implementation adapts Pi code (in which case that file must carry
-  `Copyright (c) 2026 Earendil Inc.`).
+(`8bc3b1f06967d72bf3e03456e901bd9c7ae1f147`, `CDA-219`, `CDA-228`). The authoritative export-name
+audit table and MIT attribution record (`Copyright (c) 2026 Earendil Inc.`) live in
+[ADR 0004 §8](./0004-package-apis-and-dependency-direction.md#8-relationship-to-pi) so there is a
+single source of truth: 0 runtime value collisions (`defineExtension`, `Type`), 22 distinct/renamed
+types, and intentionally kept Pi-matching domain/hook/UI names over structurally divergent shapes.
+Zero Pi code is copied; any future file adapting Pi code must carry the MIT notice recorded there.
 
 ## Considered options
 
@@ -930,20 +979,23 @@ values and 149 types exported from `@earendil-works/pi-coding-agent` `1.7.0`
 
 ## Consequences
 
-- **Targeted ADR amendments**: this decision amends `ADR 0001 §8` (in-process Extension trust
-  boundary and `PROVIDER_CREDENTIAL_ENV_VARS` scrubbing), `ADR 0004 §6, §8, §9, §10` (`coding-agent`
-  ownership of Extensions behind `./extensions`, internal boundary enforcement, and Pi `1.7.0`
-  audit), `ADR 0005 §5` (`--profile terminalbench` rejects `--extension` and loads zero User
-  Extensions), and `ADR 0009 §4.2, §7.2, §7.3, §8.1, §8.2, §8.7, §9.1, §12` (`extension_entry`,
-  Extension UI JSON state and Actions, TUI layout/shortcuts, and CLI flags).
-- **Domain glossaries**: `CONTEXT-MAP.md`, `packages/coding-agent/CONTEXT.md`, and
-  `packages/tui/CONTEXT.md` record the 13 finalized canonical Extension terms.
-- **Implementation handoff**: Stage 2 build tickets (`CDA-231`–`CDA-239`) implement the SDK
+- **Targeted ADR amendments**: this decision amends `ADR 0001 §7, §8` (in-process Extension trust
+  boundary and `PROVIDER_CREDENTIAL_ENV_VARS` scrubbing), `ADR 0004 §4, §5, §6, §8, §9, §10`
+  (`boundToolOutput` export, new TUI tones, `coding-agent` ownership of Extensions behind
+  `./extensions`, internal boundary enforcement, and Pi `1.7.0` audit), `ADR 0005 §2, §5`
+  (`--compile-autoload-package-json` build flag and `--profile terminalbench` rejecting
+  `--extension` and loading zero User Extensions), and `ADR 0009 §4.2, §7.2, §7.3, §8.1, §8.2,
+  §8.7, §9.1, §9.5, §12` (`extension_entry`, Extension UI JSON state/notices and Actions, TUI
+  layout/shortcuts, CLI flags, and snapshotted credentials for `Ctrl+R`).
+- **Domain glossaries**: `CONTEXT-MAP.md` notes Extensions under `Coding Agent`, while
+  `packages/coding-agent/CONTEXT.md` (10 terms) and `packages/tui/CONTEXT.md` (3 terms) record the
+  13 finalized canonical Extension terms.
+- **Implementation handoff**: Stage 2 build tickets (`CDA-231`–`CDA-241`) implement the SDK
   subpath, Bun module loading and trust gate, Extension Tool adapter, lifecycle runner, TUI
-  dialogs/statuses/widgets/shortcuts, and `extension_entry` persistence directly against this
-  specification with no open design decisions.
-- **Accepted Stage 2 boundaries**: Extensions run in-process (cooperative `Path Jail`); `Extension
-  Entry` is state-only; `select` list layout on very short terminals and narrow-terminal footer
-  truncation are verified by unit tests in the TUI build ticket; provider acceptance of a resumed
-  `Transcript` containing historical Tool Calls for a removed Extension Tool remains to be verified
-  against live providers when encountered.
+  dialogs/statuses/widgets/shortcuts, and `extension_entry` persistence against the settled Stage 2
+  design decisions in this record.
+- **Accepted Stage 2 boundaries and open verification items**: Extensions run in-process
+  (cooperative `Path Jail`); `Extension Entry` is state-only; `select` list layout on very short
+  terminals and narrow-terminal status truncation are verified by unit tests in `CDA-238` /
+  `CDA-240`; provider acceptance of a resumed `Transcript` containing historical Tool Calls for a
+  removed Extension Tool remains to be verified against live providers when encountered.
