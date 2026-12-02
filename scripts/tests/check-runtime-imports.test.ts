@@ -1,0 +1,169 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import {
+  findRuntimeImportViolations,
+  RUNTIME_IMPORT_ENTRIES,
+  type RuntimeImportEntry,
+} from "../check-runtime-imports.ts";
+
+const repositoryRoot = join(import.meta.dir, "..", "..");
+const roots: string[] = [];
+
+async function repository(files: Record<string, string>): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "runtime-imports-"));
+  roots.push(root);
+  for (const [path, content] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
+  }
+  return root;
+}
+
+function entryNamed(name: string): RuntimeImportEntry {
+  const entry = RUNTIME_IMPORT_ENTRIES.find((candidate) => candidate.name === name);
+  if (entry === undefined) throw new Error(`no runtime import entry named ${name}`);
+  return entry;
+}
+
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+
+describe("RUNTIME_IMPORT_ENTRIES", () => {
+  it("checks the leaf packages, the Ink-free TUI format entry and the headless path", () => {
+    expect(RUNTIME_IMPORT_ENTRIES.map(({ name, path }) => [name, path])).toEqual([
+      ["@coding-agent/ai", "packages/ai/src/index.ts"],
+      ["@coding-agent/agent-core", "packages/agent-core/src/index.ts"],
+      ["@coding-agent/tools", "packages/tools/src/index.ts"],
+      ["@coding-agent/tui", "packages/tui/src/index.ts"],
+      ["@coding-agent/tui/format", "packages/tui/src/format.ts"],
+      ["coding-agent headless path", "packages/coding-agent/src/headless.ts"],
+    ]);
+  });
+
+  it("finds no forbidden runtime import in this repository", async () => {
+    for (const entry of RUNTIME_IMPORT_ENTRIES) {
+      expect(await findRuntimeImportViolations(repositoryRoot, entry)).toEqual([]);
+    }
+  }, 60_000);
+});
+
+describe("the headless path", () => {
+  const headless = entryNamed("coding-agent headless path");
+
+  it("may import the TUI format entry", async () => {
+    const root = await repository({
+      "packages/coding-agent/src/headless.ts":
+        'import { formatTokens } from "@coding-agent/tui/format";\nexport const line = formatTokens;\n',
+    });
+
+    expect(await findRuntimeImportViolations(root, headless)).toEqual([]);
+  });
+
+  it("rejects the main TUI entry, even when another module of the path imports it", async () => {
+    const root = await repository({
+      "packages/coding-agent/src/headless.ts": 'export { formatTokens } from "./usage.ts";\n',
+      "packages/coding-agent/src/usage.ts":
+        'import { formatTokens } from "@coding-agent/tui";\nexport { formatTokens };\n',
+    });
+
+    const violations = await findRuntimeImportViolations(root, headless);
+
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toStartWith("coding-agent headless path: forbidden runtime import: ");
+    expect(violations[0]).toContain('"@coding-agent/tui"');
+  });
+});
+
+describe("findRuntimeImportViolations", () => {
+  const format = entryNamed("@coding-agent/tui/format");
+
+  it("rejects Ink imported by the format entry", async () => {
+    const root = await repository({
+      "packages/tui/src/format.ts": 'import { Text } from "ink";\nexport const label = Text;\n',
+    });
+
+    const violations = await findRuntimeImportViolations(root, format);
+
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toStartWith("@coding-agent/tui/format: forbidden runtime import: ");
+    expect(violations[0]).toContain('"ink"');
+  });
+
+  it("rejects React reached through a relative import of the format entry", async () => {
+    const root = await repository({
+      "packages/tui/src/format.ts": 'export { element } from "./element.ts";\n',
+      "packages/tui/src/element.ts":
+        'import { createElement } from "react";\nexport const element = createElement;\n',
+    });
+
+    const violations = await findRuntimeImportViolations(root, format);
+
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toContain('"react"');
+  });
+
+  it("rejects a React subpath such as the JSX runtime", async () => {
+    const root = await repository({
+      "packages/tui/src/format.ts":
+        'import { jsx } from "react/jsx-runtime";\nexport const render = jsx;\n',
+    });
+
+    expect(await findRuntimeImportViolations(root, format)).toHaveLength(1);
+  });
+
+  it("accepts a format entry with no imports", async () => {
+    const root = await repository({
+      "packages/tui/src/format.ts":
+        "export const formatTokens = (count: number) => String(count);\n",
+    });
+
+    expect(await findRuntimeImportViolations(root, format)).toEqual([]);
+  });
+
+  it("accepts Ink in the main TUI entry, which may import it", async () => {
+    const root = await repository({
+      "packages/tui/src/index.ts":
+        'import { render } from "ink";\nexport const renderTui = render;\n',
+    });
+
+    expect(await findRuntimeImportViolations(root, entryNamed("@coding-agent/tui"))).toEqual([]);
+  });
+
+  it("rejects a runtime import of a sibling package from a leaf package", async () => {
+    const root = await repository({
+      "packages/agent-core/src/index.ts":
+        'import { getModel } from "@coding-agent/ai";\nexport const model = getModel;\n',
+    });
+
+    const violations = await findRuntimeImportViolations(
+      root,
+      entryNamed("@coding-agent/agent-core"),
+    );
+
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toContain('"@coding-agent/ai"');
+  });
+
+  it("keeps a type-only sibling import, which Bun removes from the bundle", async () => {
+    const root = await repository({
+      "packages/agent-core/src/index.ts":
+        'import type { Model } from "@coding-agent/ai";\nexport const models: Model[] = [];\n',
+    });
+
+    expect(await findRuntimeImportViolations(root, entryNamed("@coding-agent/agent-core"))).toEqual(
+      [],
+    );
+  });
+
+  it("reports an entry that does not bundle", async () => {
+    const root = await repository({ "packages/tui/src/format.ts": "export const = ;\n" });
+
+    const violations = await findRuntimeImportViolations(root, format);
+
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toStartWith("@coding-agent/tui/format: failed to bundle");
+  });
+});

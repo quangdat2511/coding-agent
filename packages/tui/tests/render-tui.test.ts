@@ -511,7 +511,7 @@ describe("renderTui", () => {
     expect(process.listenerCount("beforeExit")).toBe(listeners);
   });
 
-  it("exports only renderTui at runtime", () => {
-    expect(Object.keys(publicApi)).toEqual(["renderTui"]);
+  it("exports only renderTui and the usage formatters at runtime", () => {
+    expect(Object.keys(publicApi)).toEqual(["formatCost", "formatTokens", "renderTui"]);
   });
 });

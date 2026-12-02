@@ -4,81 +4,127 @@ import { join } from "node:path";
 import { parse } from "acorn";
 import { simple } from "acorn-walk";
 
-const root = join(import.meta.dir, "..");
-const outputDirectory = await mkdtemp(join(tmpdir(), "coding-agent-imports-"));
-let failed = false;
+export interface RuntimeImportEntry {
+  // How a violation names the entry.
+  readonly name: string;
+  // The entry module, relative to the repository root.
+  readonly path: string;
+  // The module specifiers that the bundled entry must not import at runtime.
+  readonly forbidden: readonly RegExp[];
+}
 
-try {
-  for (const name of ["ai", "agent-core", "tools", "tui"]) {
-    const output = join(outputDirectory, `${name}.js`);
-    // Third-party packages stay unbundled: only the package's own code can import a sibling, and
-    // bundling dependencies fails on optional peers that are not installed, such as Ink's
-    // react-devtools-core. Relative imports are still bundled, so every package file is checked.
+const SIBLING_PACKAGE = /^@coding-agent\//;
+const RENDERER = /^(?:ink|react)(?:\/|$)/;
+const TUI_MAIN_ENTRY = /^@coding-agent\/tui$/;
+
+const leafPackage = (name: string): RuntimeImportEntry => ({
+  name: `@coding-agent/${name}`,
+  path: `packages/${name}/src/index.ts`,
+  forbidden: [SIBLING_PACKAGE],
+});
+
+// ADR 0004 §9: a leaf package imports its siblings for types only. ADR 0004 §10 (CDA-206): the
+// TUI's format entry and the headless path never load Ink or React.
+export const RUNTIME_IMPORT_ENTRIES: readonly RuntimeImportEntry[] = [
+  ...["ai", "agent-core", "tools", "tui"].map(leafPackage),
+  {
+    name: "@coding-agent/tui/format",
+    path: "packages/tui/src/format.ts",
+    forbidden: [SIBLING_PACKAGE, RENDERER],
+  },
+  {
+    name: "coding-agent headless path",
+    path: "packages/coding-agent/src/headless.ts",
+    forbidden: [TUI_MAIN_ENTRY, RENDERER],
+  },
+];
+
+interface RuntimeImport {
+  readonly specifier: string;
+  readonly text: string;
+}
+
+function runtimeImports(code: string): RuntimeImport[] {
+  const found: RuntimeImport[] = [];
+  const add = (value: unknown, start: number, end: number): void => {
+    if (typeof value === "string") found.push({ specifier: value, text: code.slice(start, end) });
+  };
+  simple(parse(code, { ecmaVersion: "latest", sourceType: "module" }), {
+    ImportDeclaration(node) {
+      add(node.source.value, node.start, node.end);
+    },
+    ExportNamedDeclaration(node) {
+      if (node.source) add(node.source.value, node.start, node.end);
+    },
+    ExportAllDeclaration(node) {
+      add(node.source.value, node.start, node.end);
+    },
+    ImportExpression(node) {
+      if (node.source.type === "Literal") add(node.source.value, node.start, node.end);
+    },
+    CallExpression(node) {
+      // Bun rewrites require() to an import.meta.require alias in Bun-target bundles.
+      const callee = code.slice(node.callee.start, node.callee.end);
+      const argument = node.arguments[0];
+      if (
+        /^(?:require|__require\d*|import\.meta\.require)$/.test(callee) &&
+        argument?.type === "Literal"
+      ) {
+        add(argument.value, node.start, node.end);
+      }
+    },
+  });
+  return found;
+}
+
+// Bundles the entry and lists each runtime import of a forbidden module, or the bundling failure.
+// Bun removes type-only imports, so any import left in the bundle is a runtime edge.
+export async function findRuntimeImportViolations(
+  root: string,
+  entry: RuntimeImportEntry,
+): Promise<string[]> {
+  const directory = await mkdtemp(join(tmpdir(), "coding-agent-imports-"));
+  try {
+    const output = join(directory, "entry.js");
+    // Third-party packages stay unbundled: only the entry's own code can import a forbidden module,
+    // and bundling dependencies fails on optional peers that are not installed, such as Ink's
+    // react-devtools-core. Relative imports are still bundled, so every module the entry reaches
+    // is checked.
     const build = Bun.spawnSync(
       [
         process.execPath,
         "build",
-        `packages/${name}/src/index.ts`,
+        entry.path,
         "--target",
         "bun",
         "--packages",
         "external",
-        "--external",
-        "@coding-agent/*",
         "--outfile",
         output,
       ],
       { cwd: root, stdout: "pipe", stderr: "pipe" },
     );
-
     if (build.exitCode !== 0) {
-      console.error(`Failed to bundle @coding-agent/${name}:`);
-      console.error(build.stdout.toString(), build.stderr.toString());
-      failed = true;
-      continue;
+      const reason = `${build.stdout.toString()}${build.stderr.toString()}`.trim();
+      return [`${entry.name}: failed to bundle ${entry.path}: ${reason}`];
     }
 
-    const code = await Bun.file(output).text();
-    const source = parse(code, { ecmaVersion: "latest", sourceType: "module" });
-    let hasSiblingImport = false;
-    function check(value: unknown, start: number, end: number): void {
-      if (typeof value === "string" && value.startsWith("@coding-agent/")) {
-        console.error(`@coding-agent/${name}: forbidden runtime import: ${code.slice(start, end)}`);
-        hasSiblingImport = true;
-        failed = true;
-      }
-    }
-    simple(source, {
-      ImportDeclaration(node) {
-        check(node.source.value, node.start, node.end);
-      },
-      ExportNamedDeclaration(node) {
-        if (node.source) check(node.source.value, node.start, node.end);
-      },
-      ExportAllDeclaration(node) {
-        check(node.source.value, node.start, node.end);
-      },
-      ImportExpression(node) {
-        if (node.source.type === "Literal") check(node.source.value, node.start, node.end);
-      },
-      CallExpression(node) {
-        // Bun rewrites require() to an import.meta.require alias in Bun-target bundles.
-        const callee = code.slice(node.callee.start, node.callee.end);
-        const argument = node.arguments[0];
-        if (
-          /^(?:require|__require\d*|import\.meta\.require)$/.test(callee) &&
-          argument?.type === "Literal"
-        ) {
-          check(argument.value, node.start, node.end);
-        }
-      },
-    });
-    if (!hasSiblingImport) {
-      console.log(`@coding-agent/${name}: no runtime sibling imports`);
-    }
+    return runtimeImports(await Bun.file(output).text())
+      .filter(({ specifier }) => entry.forbidden.some((pattern) => pattern.test(specifier)))
+      .map(({ text }) => `${entry.name}: forbidden runtime import: ${text}`);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
-} finally {
-  await rm(outputDirectory, { recursive: true, force: true });
 }
 
-if (failed) process.exitCode = 1;
+if (import.meta.main) {
+  const root = join(import.meta.dir, "..");
+  let failed = false;
+  for (const entry of RUNTIME_IMPORT_ENTRIES) {
+    const violations = await findRuntimeImportViolations(root, entry);
+    for (const violation of violations) console.error(violation);
+    if (violations.length > 0) failed = true;
+    else console.log(`${entry.name}: no forbidden runtime imports`);
+  }
+  if (failed) process.exitCode = 1;
+}

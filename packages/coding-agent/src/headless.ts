@@ -1,5 +1,6 @@
-import type { AgentResult } from "@coding-agent/agent-core";
+import type { AgentResult, UsageTotals } from "@coding-agent/agent-core";
 import type { ChildProcessLauncher } from "@coding-agent/tools";
+import { formatCost, formatTokens } from "@coding-agent/tui/format";
 import { openRun } from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
@@ -66,6 +67,17 @@ function describeOutcome(result: AgentResult): string {
   const outcome = diagnostic(`${result.outcome}; workspace changed: ${changed}`);
   if (result.outcome !== "failed") return outcome;
   return outcome + diagnostic(`${result.failure.code}: ${result.failure.message}`);
+}
+
+// The tokens of the Agent Run's Model Turns and their cost. R and W appear only above zero, and the
+// cost only when it is known, so an unpriced run never reads as free.
+function describeUsage(usage: UsageTotals, costUsd: number | undefined): string {
+  const { cachedInputTokens = 0, cacheWriteTokens = 0 } = usage;
+  const fields = [`↑${formatTokens(usage.inputTokens)}`, `↓${formatTokens(usage.outputTokens)}`];
+  if (cachedInputTokens > 0) fields.push(`R${formatTokens(cachedInputTokens)}`);
+  if (cacheWriteTokens > 0) fields.push(`W${formatTokens(cacheWriteTokens)}`);
+  if (costUsd !== undefined) fields.push(formatCost(costUsd));
+  return diagnostic(`usage: ${fields.join(" ")}`);
 }
 
 // The two streams are diagnostic only (ADR 0005 §3): a failed write must not change the exit code.
@@ -172,6 +184,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<HeadlessRes
     const text = finalText(result);
     if (text !== "") stdout(text.endsWith("\n") ? text : `${text}\n`);
     stderr(describeOutcome(result));
+    stderr(describeUsage(result.usage, costUsd));
     if (logFailure !== undefined)
       stderr(internalError(`events.jsonl is incomplete: ${logFailure}`));
     if (resultFailure !== undefined) {

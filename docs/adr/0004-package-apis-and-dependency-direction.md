@@ -991,6 +991,40 @@ On 2026-11-27, [CDA-174](https://datn-fit-hcmus.atlassian.net/browse/CDA-174) am
   as `ls` map that reason to `NOT_A_DIRECTORY`, while `PATH_OUTSIDE_REPO`, `PERMISSION_DENIED`, and
   existing tools keep their unchanged error codes.
 
+On 2026-11-30, [CDA-206](https://datn-fit-hcmus.atlassian.net/browse/CDA-206) amended this record,
+following decision 6 of [CDA-180](https://datn-fit-hcmus.atlassian.net/browse/CDA-180):
+
+- **Formatters** (§5): `tui` exports two pure functions with the thresholds of
+  [CDA-129](https://datn-fit-hcmus.atlassian.net/browse/CDA-129), from its main entry and from
+  `@coding-agent/tui/format`:
+
+  ```typescript
+  // Under 1,000 the number; under 9,950 one decimal and "k"; under 999,500 rounded "k";
+  // under 9,950,000 one decimal and "M"; otherwise rounded "M".
+  export function formatTokens(count: number): string;
+  // 0 → "$0.00"; under 0.0001 → "<$0.0001"; under 0.01 four decimals; under 1 three;
+  // under 100 two; otherwise whole dollars.
+  export function formatCost(usd: number): string;
+  ```
+
+  The token thresholds sit where rounding would otherwise show `10.0k` or `1000k`. Pi's
+  `formatTokens` (`pi_clone` @ `936aff009`,
+  `packages/coding-agent/src/modes/interactive/components/footer.ts`) switches at 10,000, 1,000,000
+  and 10,000,000 instead, so the name is shared and the behavior is not.
+- **Ink-free entry** (§9): a package may publish a named subpath beside `"."` when a caller must
+  not load the main entry's dependencies. `tui` publishes `"./format": "./src/format.ts"`, which
+  imports neither Ink nor React, so the headless path prints its usage line without loading Ink,
+  in Harbor included. Coding Agent's `cli.ts` and `headless.ts` import `tui` only through that
+  subpath; a Biome `noRestrictedImports` override rejects the main entry there. A lazy import of
+  the main entry would still load Ink at the end of every headless run, and moving the formatters
+  into Coding Agent would undo [CDA-130](https://datn-fit-hcmus.atlassian.net/browse/CDA-130)'s
+  placement of formatting in the TUI. Any other deep import stays unreachable.
+- **Bundle check** (§9): `check:runtime-imports` also bundles `@coding-agent/tui/format` and fails
+  when its output imports `ink`, `react` or a subpath of either, besides any `@coding-agent/*`
+  package. It also bundles the headless path from `packages/coding-agent/src/headless.ts` and fails
+  when that bundle imports the main `@coding-agent/tui` entry, `ink`, `react` or a subpath of `ink`
+  or `react`.
+
 ## Consequences
 
 - `ai` tests against recorded provider fixtures with no other package present. Agent Core tests use

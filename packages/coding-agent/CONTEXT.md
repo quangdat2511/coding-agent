@@ -33,9 +33,16 @@ Opening a saved Session so that the person's next Coding Task runs as a new Agen
 Transcript.
 _Avoid_: Restore, reload, replay
 
+**Turn Cost**:
+The USD one Model Turn cost: the total its Model Provider reported, or else the total from its Model
+Cost. It is unknown when the turn used tokens without either, and zero when it used no tokens and
+has neither. The cost shown for an Agent Run is the sum of its Turn Costs, not the Usage Cost total
+in its Usage Totals, and is unknown once any Turn Cost is unknown.
+_Avoid_: Charged cost, Usage Cost total
+
 **Session Usage**:
-The tokens and cost of every Model Turn in a Session, summed across its Agent Runs. Its cost is
-unknown, not zero, once a Model Turn used tokens without a known Usage Cost.
+The tokens and cost of every Model Turn in a Session, summed across its Agent Runs. Its cost is the
+sum of their Turn Costs, and is unknown, not zero, once any Turn Cost is unknown.
 _Avoid_: Run Usage, Usage Totals (one Agent Run's)
 
 **Session lock**:

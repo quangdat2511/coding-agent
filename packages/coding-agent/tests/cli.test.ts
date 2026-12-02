@@ -4,7 +4,13 @@ import { cp, mkdir, readdir, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { runnerChainIsClean } from "./support/ancestor-chain.ts";
 import { loggedEvents } from "./support/event-log.ts";
-import { NAMED_TASK_FILE, NAMED_TASK_REPO, READ_ONLY_RUN } from "./support/named-task.ts";
+import {
+  NAMED_TASK_FILE,
+  NAMED_TASK_REPO,
+  NO_USAGE_LINE,
+  READ_ONLY_RUN,
+  READ_ONLY_RUN_USAGE_LINE,
+} from "./support/named-task.ts";
 import { noModeBits, noSignalHandlers, onWindows } from "./support/platform.ts";
 import {
   bunLikeShebang,
@@ -19,6 +25,11 @@ import { HANG_QUIESCE_MS_ENV_VAR, REPLAY_FIXTURES_ENV_VAR } from "./support/reco
 
 // A run that gets past argument parsing meets the ancestor check first.
 const cleanChain = await runnerChainIsClean();
+
+// What a run prints on standard error: its outcome, then the usage line. A run cancelled in its
+// first Model Turn uses no tokens.
+const succeededReadOnly = `coding-agent: succeeded; workspace changed: no\n${READ_ONLY_RUN_USAGE_LINE}`;
+const cancelledInFirstTurn = `coding-agent: cancelled; workspace changed: no\n${NO_USAGE_LINE}`;
 
 const packageRoot = join(import.meta.dir, "..");
 
@@ -374,7 +385,7 @@ describe("the coding-agent executable", () => {
           env: replayEnv(READ_ONLY_RUN.fixtures),
         });
 
-        expect(stderr).toBe("coding-agent: succeeded; workspace changed: no\n");
+        expect(stderr).toBe(succeededReadOnly);
         expect(exitCode).toBe(0);
         expect(stdout).toStartWith("I have read `src/slugify.ts`.");
         expect(stdout).not.toContain(secret);
@@ -508,7 +519,7 @@ describe("the coding-agent executable", () => {
           env: { [REPLAY_FIXTURES_ENV_VAR]: READ_ONLY_RUN.fixtures.join(",") },
         });
 
-        expect(stderr).toBe("coding-agent: succeeded; workspace changed: no\nexit 0\n");
+        expect(stderr).toBe(`${succeededReadOnly}exit 0\n`);
       });
     },
   );
@@ -542,7 +553,7 @@ describe("the coding-agent executable", () => {
             [...replayedNamedTask, "--profile", profile],
             { cwd: directory, env: replayEnv(READ_ONLY_RUN.fixtures) },
           );
-          expect(stderr).toBe("coding-agent: succeeded; workspace changed: no\n");
+          expect(stderr).toBe(succeededReadOnly);
           expect(exitCode).toBe(0);
           const outputDir = join(directory, `out-${profile}`);
           await rename(join(directory, "out"), outputDir);
@@ -575,7 +586,7 @@ describe("the coding-agent executable", () => {
         run.signal(signal);
         const { exitCode, killedBy, stdout, stderr } = await run.finished;
 
-        expect(stderr).toBe("coding-agent: cancelled; workspace changed: no\n");
+        expect(stderr).toBe(cancelledInFirstTurn);
         expect(killedBy).toBeNull();
         expect(exitCode).toBe(130);
         expect(stdout).toBe("");
@@ -605,7 +616,7 @@ describe("the coding-agent executable", () => {
         run.signal("SIGTERM");
         const { exitCode, killedBy, stderr } = await run.finished;
 
-        expect(stderr).toBe("coding-agent: cancelled; workspace changed: no\n");
+        expect(stderr).toBe(cancelledInFirstTurn);
         expect(killedBy).toBeNull();
         expect(exitCode).toBe(130);
         expect((await readdir(outputDir)).sort()).toEqual(runFiles);

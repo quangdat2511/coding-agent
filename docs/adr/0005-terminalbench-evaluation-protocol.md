@@ -317,6 +317,13 @@ On 2026-11-26, [CDA-207](https://datn-fit-hcmus.atlassian.net/browse/CDA-207) am
   not infer cost from the truncated event log. When `result.json` or a valid `costUsd` value is
   absent, `cost_usd` remains unset, including when a truncated run left no `result.json`.
 
+On 2026-11-29, [CDA-205](https://datn-fit-hcmus.atlassian.net/browse/CDA-205) amended this record:
+`run.json` (§4) carries the selected model's catalog `pricing` (`ModelCost`) when it is priced, and
+`result.json` carries `costUsd` when the run's cost is known. `costUsd` sums each Model Turn's
+provider-reported total, or its catalog total when the provider reported none; it is omitted, never
+`0`, once a turn used tokens without a known cost. It is read from the Run Events independently of
+the `events.jsonl` writer, so a failed log write leaves it intact. The schema version stays 2.
+
 ### 2. Coding Agent artifact
 
 A recorded job evaluates a standalone executable, not a source checkout. It is built from a commit

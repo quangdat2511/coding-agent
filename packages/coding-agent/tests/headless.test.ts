@@ -7,7 +7,13 @@ import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import type { ProviderId } from "../src/flags.ts";
 import { type HeadlessResult, runHeadless } from "../src/headless.ts";
 import { loggedEvents, verificationsOf } from "./support/event-log.ts";
-import { NAMED_TASK_FILE, NAMED_TASK_REPO, READ_ONLY_RUN } from "./support/named-task.ts";
+import {
+  NAMED_TASK_FILE,
+  NAMED_TASK_REPO,
+  NO_USAGE_LINE,
+  READ_ONLY_RUN,
+  READ_ONLY_RUN_USAGE_LINE,
+} from "./support/named-task.ts";
 import { noFullDevice } from "./support/platform.ts";
 import { withTemporaryDirectory } from "./support/process.ts";
 import {
@@ -228,8 +234,107 @@ describe("a headless run of the named task on OpenCode Go", () => {
   });
 });
 
+interface AnthropicUsage {
+  readonly input_tokens: number;
+  readonly output_tokens: number;
+  readonly cache_read_input_tokens?: number;
+  readonly cache_creation_input_tokens?: number;
+}
+
+// One Anthropic text turn that answers "Done." and reports the given usage.
+const anthropicTurn =
+  ({ output_tokens, ...start }: AnthropicUsage): Respond =>
+  () =>
+    new Response(
+      [
+        {
+          type: "message_start",
+          message: {
+            id: "msg_0",
+            type: "message",
+            role: "assistant",
+            content: [],
+            model: "claude-haiku-4-5",
+            stop_reason: null,
+            stop_sequence: null,
+            usage: { ...start, output_tokens: 1 },
+          },
+        },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Done." } },
+        { type: "content_block_stop", index: 0 },
+        {
+          type: "message_delta",
+          delta: { stop_reason: "end_turn", stop_sequence: null },
+          usage: { output_tokens },
+        },
+        { type: "message_stop" },
+      ]
+        .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+        .join(""),
+      { headers: { "content-type": "text/event-stream" } },
+    );
+
 describe("a headless run of the named task on Anthropic", () => {
   const target = { provider: "anthropic", model: "claude-haiku-4-5" } as const;
+
+  // 25 input and 9 output tokens cost $0.00007, which is under the smallest shown amount.
+  const textTurnUsage = "coding-agent: usage: ↑25 ↓9 <$0.0001\n";
+
+  it("prints the usage line with the cost after the outcome", async () => {
+    await runNamedTask(
+      replay("anthropic/text-turn.txt"),
+      ({ result, stderr }) => {
+        expect(result.exitCode).toBe(0);
+        expect(stderr).toBe(`coding-agent: succeeded; workspace changed: no\n${textTurnUsage}`);
+      },
+      { target, env: { ANTHROPIC_API_KEY: secret } },
+    );
+  });
+
+  it("shows cache reads as R and cache writes as W when the Usage Totals report them", async () => {
+    await runNamedTask(
+      anthropicTurn({
+        input_tokens: 12_300,
+        output_tokens: 4_100,
+        cache_read_input_tokens: 8_000,
+        cache_creation_input_tokens: 1_200,
+      }),
+      ({ result, stderr }) => {
+        expect(result.exitCode).toBe(0);
+        // $0.0123 input + $0.0205 output + $0.0008 cache read + $0.0015 cache write = $0.0351
+        // 12,300 is at or above 9,950, so it rounds to whole thousands.
+        expect(stderr).toEndWith("coding-agent: usage: ↑12k ↓4.1k R8.0k W1.2k $0.035\n");
+      },
+      { target, env: { ANTHROPIC_API_KEY: secret } },
+    );
+  });
+
+  it("leaves out R and W when the Usage Totals report no cache reads or writes", async () => {
+    await runNamedTask(
+      anthropicTurn({
+        input_tokens: 25,
+        output_tokens: 9,
+        cache_read_input_tokens: 0,
+        cache_creation_input_tokens: 0,
+      }),
+      ({ stderr }) => {
+        expect(stderr).toEndWith(textTurnUsage);
+      },
+      { target, env: { ANTHROPIC_API_KEY: secret } },
+    );
+  });
+
+  it("redacts the usage line like every other diagnostic", async () => {
+    // A credential that happens to occur in the line shows that it goes through the redactor.
+    await runNamedTask(
+      replay("anthropic/text-turn.txt"),
+      ({ stderr }) => {
+        expect(stderr).toEndWith("coding-agent: [redacted]: ↑25 ↓9 <$0.0001\n");
+      },
+      { target, env: { ANTHROPIC_API_KEY: "usage" } },
+    );
+  });
 
   it("records pricing in run.json and costUsd in result.json", async () => {
     await runNamedTask(
@@ -259,12 +364,15 @@ describe("a headless run of the named task on Anthropic", () => {
     async () => {
       await runNamedTask(
         replay("anthropic/text-turn.txt"),
-        async ({ result, outputDir }) => {
+        async ({ result, stderr, outputDir }) => {
           expect(result.exitCode).toBe(70);
           expect(result.result?.outcome).toBe("succeeded");
 
           const resultJson = await Bun.file(join(outputDir, "result.json")).json();
           expect(resultJson.costUsd).toBe(0.00007);
+          expect(stderr).toContain(
+            `coding-agent: succeeded; workspace changed: no\n${textTurnUsage}`,
+          );
         },
         {
           target,
@@ -282,7 +390,7 @@ describe("a headless run of the named task on Anthropic", () => {
     const unpricedTarget = { provider: "anthropic", model: "claude-opus-4-1" } as const;
     await runNamedTask(
       replay("anthropic/text-turn.txt"),
-      async ({ result, outputDir }) => {
+      async ({ result, stderr, outputDir }) => {
         expect(result.exitCode).toBe(0);
         expect(result.result?.outcome).toBe("succeeded");
 
@@ -291,6 +399,8 @@ describe("a headless run of the named task on Anthropic", () => {
 
         const resultJson = await Bun.file(join(outputDir, "result.json")).json();
         expect("costUsd" in resultJson).toBe(false);
+        // An unknown cost is hidden, never shown as $0.00.
+        expect(stderr).toEndWith("coding-agent: usage: ↑25 ↓9\n");
       },
       { target: unpricedTarget, env: { ANTHROPIC_API_KEY: secret } },
     );
@@ -305,12 +415,13 @@ describe("a headless run of the named task on Anthropic", () => {
 
     await runNamedTask(
       noUsageTurn,
-      async ({ result, outputDir }) => {
+      async ({ result, stderr, outputDir }) => {
         expect(result.exitCode).toBe(0);
         expect(result.result?.outcome).toBe("succeeded");
 
         const resultJson = await Bun.file(join(outputDir, "result.json")).json();
         expect(resultJson.costUsd).toBe(0);
+        expect(stderr).toEndWith("coding-agent: usage: ↑0 ↓0 $0.00\n");
       },
       { target, env: { ANTHROPIC_API_KEY: secret } },
     );
@@ -323,7 +434,7 @@ describe("a headless run of the named task on Anthropic", () => {
 
     await runNamedTask(
       replay("anthropic/text-turn.txt"),
-      async ({ result, outputDir }) => {
+      async ({ result, stderr, outputDir }) => {
         expect(result.exitCode).toBe(130);
         expect(result.result?.outcome).toBe("cancelled");
 
@@ -332,6 +443,7 @@ describe("a headless run of the named task on Anthropic", () => {
 
         const resultJson = await Bun.file(join(outputDir, "result.json")).json();
         expect("costUsd" in resultJson).toBe(false);
+        expect(stderr).toBe(`coding-agent: cancelled; workspace changed: no\n${NO_USAGE_LINE}`);
       },
       { target: unpricedTarget, env: { ANTHROPIC_API_KEY: secret }, signal: cancellation.signal },
     );
@@ -379,7 +491,9 @@ describe("a headless run of the named task on Google", () => {
       expect(result.result?.workspaceChanged).toBe(false);
       expect(stdout).toStartWith("I have read `src/slugify.ts`. \n\nSince only the `read` tool is");
       expect(stdout).toEndWith("show me the test failing so I can proceed to step 2!\n");
-      expect(stderr).toBe("coding-agent: succeeded; workspace changed: no\n");
+      expect(stderr).toBe(
+        `coding-agent: succeeded; workspace changed: no\n${READ_ONLY_RUN_USAGE_LINE}`,
+      );
     });
   });
 
@@ -392,6 +506,8 @@ describe("a headless run of the named task on Google", () => {
       expect(stderr).toStartWith("coding-agent: failed; workspace changed: no\n");
       expect(stderr).toContain("coding-agent: MODEL_FAILURE: ");
       expect(stderr).toContain("quota exhausted");
+      // A request refused before its stream opened incurred no tokens.
+      expect(stderr).toEndWith(NO_USAGE_LINE);
     });
   });
 
@@ -429,7 +545,9 @@ describe("a headless run of the named task on Google", () => {
       ({ result, stderr }) => {
         expect(result.exitCode).toBe(0);
         expect(result.result?.outcome).toBe("succeeded");
-        expect(stderr).toBe("coding-agent: succeeded; workspace changed: no\n");
+        expect(stderr).toBe(
+          `coding-agent: succeeded; workspace changed: no\n${READ_ONLY_RUN_USAGE_LINE}`,
+        );
       },
       {
         stdout: () => {
@@ -446,7 +564,8 @@ describe("a headless run of the named task on Google", () => {
         expect(result.exitCode).toBe(0);
         expect(stderr).toBe(
           'coding-agent: Project Instructions candidate AGENTS.md skipped: "AGENTS.md" is empty\n' +
-            "coding-agent: succeeded; workspace changed: no\n",
+            "coding-agent: succeeded; workspace changed: no\n" +
+            READ_ONLY_RUN_USAGE_LINE,
         );
       },
       { prepare: (repoRoot) => Bun.write(join(repoRoot, "AGENTS.md"), "").then(() => undefined) },
@@ -707,7 +826,9 @@ describe("a headless run of the named task on Google", () => {
           expect(result.exitCode).toBe(70);
           expect(result.result?.outcome).toBe("succeeded");
           expect(stdout).not.toBe("");
-          expect(stderr).toContain("coding-agent: succeeded; workspace changed: no\n");
+          expect(stderr).toContain(
+            `coding-agent: succeeded; workspace changed: no\n${READ_ONLY_RUN_USAGE_LINE}`,
+          );
           expect(stderr).toContain("coding-agent: internal error: ");
           const written = await Bun.file(join(outputDir, "result.json")).json();
           expect(written).toMatchObject({ exitCode: 70, result: { outcome: "succeeded" } });
@@ -789,7 +910,7 @@ describe("a headless run of the named task on Google", () => {
         });
         expect(sent).toHaveLength(1);
         expect(stdout).toBe("");
-        expect(stderr).toBe("coding-agent: cancelled; workspace changed: no\n");
+        expect(stderr).toBe(`coding-agent: cancelled; workspace changed: no\n${NO_USAGE_LINE}`);
 
         expect((await readdir(outputDir)).sort()).toEqual([
           "events.jsonl",
@@ -833,7 +954,7 @@ describe("a headless run of the named task on Google", () => {
           cancellation: { reason: "SIGTERM" },
         });
         expect(sent).toHaveLength(0);
-        expect(stderr).toBe("coding-agent: cancelled; workspace changed: no\n");
+        expect(stderr).toBe(`coding-agent: cancelled; workspace changed: no\n${NO_USAGE_LINE}`);
         expect((await readdir(outputDir)).sort()).toEqual([
           "events.jsonl",
           "result.json",
@@ -867,6 +988,7 @@ describe("a headless run of the named task on Google", () => {
         });
         expect(stderr).toStartWith("coding-agent: failed; workspace changed: no\n");
         expect(stderr).toContain("coding-agent: CANCELLATION_TIMEOUT: ");
+        expect(stderr).toEndWith(NO_USAGE_LINE);
         expect((await readdir(outputDir)).sort()).toEqual([
           "events.jsonl",
           "result.json",

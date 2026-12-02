@@ -39,3 +39,9 @@ export const READ_ONLY_RUN = {
   model: "gemini-3.5-flash-lite",
   fixtures: [1, 2, 3].map((turn) => `google/named-task-read-only/turn-${turn}.txt`),
 } as const;
+
+// The usage lines a headless run prints on standard error. Google models have no Model Cost, so
+// neither shows a cost. READ_ONLY_RUN's Usage Totals are 3,543 input and 1,277 output tokens over
+// its three Model Turns, so a new recording changes the first line.
+export const READ_ONLY_RUN_USAGE_LINE = "coding-agent: usage: ↑3.5k ↓1.3k\n";
+export const NO_USAGE_LINE = "coding-agent: usage: ↑0 ↓0\n";
