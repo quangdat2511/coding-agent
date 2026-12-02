@@ -97,7 +97,7 @@ recording:
 
 | # | You do | You should see |
 | --- | --- | --- |
-| 1 | Paste the content of `packages/coding-agent/tests/fixtures/named-task/task.md` into the Prompt, then press Enter. Open the file in another terminal to copy it, never in the one being recorded | The task appears in the Session view after `> `, and the Agent Run starts |
+| 1 | Paste the content of `packages/coding-agent/tests/fixtures/named-task/task.md` into the Prompt, then press Enter. Open the file in another terminal to copy it, never in the one being recorded | The task appears in the Session view after `› `, and the Agent Run starts |
 | 2 | Wait | `assistant [streaming]`: the answer streams in. The model looks around the repository and asks for a `bash` call: `ls -la src/` in the committed run, after it read `src/slugify.ts`, and `bun test` in the Google responses that the named-task test replays ([fixture README](../tests/fixtures/named-task/README.md#recorded-responses)) |
 | 3 | Wait until the Approval overlay is drawn over the bottom of the Session view, and the bottom border starts with `y allow · n deny`. **Allow it:** press `y` | The overlay closes and the call goes from `[awaiting_approval]` to `[executing]` and `[succeeded]`, with its output under it. A quick command passes `[executing]` too fast to see |
 | 4 | Wait | The model states its plan, then asks to `write` `src/slugify.test.ts`: the **second overlay**. It can read files first (a `read` needs no Approval). The committed run reads nothing here, because it read `src/slugify.ts` before the first overlay |
