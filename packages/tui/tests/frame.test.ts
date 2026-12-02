@@ -212,6 +212,10 @@ describe("formatRoot", () => {
     expect(formatRoot("/home/dev/shop", "/home/dev")).toBe("~/shop");
     expect(formatRoot("/home/dev", "/home/dev")).toBe("~");
     expect(formatRoot("C:\\Users\\dev\\shop", "C:\\Users\\dev")).toBe("~\\shop");
+    // A home with a separator at its end, as HOME=/home/dev/ gives.
+    expect(formatRoot("/home/dev/shop", "/home/dev/")).toBe("~/shop");
+    expect(formatRoot("/home/dev", "/home/dev/")).toBe("~");
+    expect(formatRoot("C:\\Users\\dev\\shop", "C:\\Users\\dev\\")).toBe("~\\shop");
     // Windows paths match without regard to case.
     expect(formatRoot("c:\\users\\Dev\\shop", "C:\\Users\\dev")).toBe("~\\shop");
   });
@@ -220,6 +224,8 @@ describe("formatRoot", () => {
     expect(formatRoot("/home/devx/shop", "/home/dev")).toBe("/home/devx/shop");
     expect(formatRoot("/srv/shop", "/home/dev")).toBe("/srv/shop");
     expect(formatRoot("/srv/shop", "")).toBe("/srv/shop");
+    // A home of "/" alone is no home to shorten from.
+    expect(formatRoot("/srv/shop", "/")).toBe("/srv/shop");
     // Outside Windows, case matters.
     expect(formatRoot("/Home/dev/shop", "/home/dev")).toBe("/Home/dev/shop");
   });

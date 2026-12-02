@@ -76,9 +76,11 @@ export function frameLayout(screenRows: number, promptRows = 1): FrameLayout {
 
 // The Repository Root as the top border shows it: under the home directory, from "~". A Windows
 // home, which starts with a drive letter, is matched without regard to case, as Windows matches
-// paths.
-export function formatRoot(root: string, home: string): string {
-  const windows = /^[A-Za-z]:[\\/]/.test(home);
+// paths. A home that ends in a separator, as HOME=/home/dev/ gives, matches the same way, as in
+// Coding Agent's own notices (shownPath in session-lock.ts).
+export function formatRoot(root: string, homeDirectory: string): string {
+  const windows = /^[A-Za-z]:[\\/]/.test(homeDirectory);
+  const home = homeDirectory.replace(/[\\/]$/, "");
   const prefix = root.slice(0, home.length);
   const under = windows ? prefix.toLowerCase() === home.toLowerCase() : prefix === home;
   if (home === "" || !under) {
