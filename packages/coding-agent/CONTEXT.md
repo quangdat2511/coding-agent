@@ -85,6 +85,63 @@ _Avoid_: Command (an Agent Run's commands), event
 What drives the Session Controller for a person; in stage 1, only the Full-screen TUI.
 _Avoid_: Frontend, host
 
+### Extensions
+
+**Extension**:
+A loadable TypeScript or JavaScript module (or in-repo Built-in Extension) that registers tools,
+lifecycle hooks, UI contributions, and persistent entries with Coding Agent through the Extension
+API.
+_Avoid_: Plugin, addon, mod, script, middleware
+
+**User Extension**:
+An Extension discovered from user or project directories, CLI flags, or installed packages, loaded
+in-process at runtime.
+_Avoid_: External plugin, third-party script, custom module
+
+**Built-in Extension**:
+An Extension shipped inside Coding Agent that registers through the same Extension API as a User
+Extension (for example, future MCP support) and may be marked replaceable by a User Extension.
+_Avoid_: Internal plugin, core module, native extension
+
+**Extension API**:
+The registration surface passed to an Extension's factory function when it loads, through which the
+Extension registers Extension Tools, Extension Hooks, UI contributions, and reserved downstream
+seams.
+_Avoid_: Plugin SDK, host API, extension context
+
+**Extension Runner**:
+The runtime component inside Coding Agent that loads Extensions, enforces transactional
+registration and failure isolation, dispatches Extension Hooks in load order, and invalidates stale
+handles on Extension Reload.
+_Avoid_: Plugin manager, host, loader
+
+**Extension Hook**:
+A handler an Extension registers for a named point in a Session or Agent Run, either observing it
+(it cannot change the outcome) or intercepting it (`input`, `tool_call`, or system prompt sections
+registered through the Extension API).
+_Avoid_: Event, Run Event, listener, callback, middleware
+
+**Extension Tool**:
+A tool registered or wrapped by an Extension through the Extension API, participating in Agent
+Core's Schema Validation, Output Budget, and Approval Policy, and using Path Jail via the workspace
+resolver when accessing repository paths.
+_Avoid_: Custom tool, plugin tool, external tool
+
+**Extension Entry**:
+A JSON record an Extension appends to the Session file to keep its own state; the model never sees
+it and the Session view does not show it.
+_Avoid_: Custom record, custom message, plugin state, metadata line
+
+**Extension Reload**:
+The runtime operation that shuts down active Extensions, invalidates stale handles, clears module
+caches, and reloads Extensions into a fresh Extension Runner without ending the Session.
+_Avoid_: Resume, restart, refresh
+
+**Extension Shortcut**:
+A named command an Extension registers with a default key; the key table binds the key, and a
+built-in binding wins on a conflict.
+_Avoid_: Hotkey, keybinding
+
 ### Evaluation
 
 **TerminalBench Evaluation**:

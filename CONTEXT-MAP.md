@@ -6,7 +6,7 @@
 - [Agent Core](./packages/agent-core/CONTEXT.md) — coordinates one coding task and its controlled actions
 - [Tools](./packages/tools/CONTEXT.md) — performs the filesystem and process work behind Agent Core's tools
 - [Terminal UI](./packages/tui/CONTEXT.md) — presents and controls the full-screen terminal experience
-- [Coding Agent](./packages/coding-agent/CONTEXT.md) — composes the packages into the user-facing application
+- [Coding Agent](./packages/coding-agent/CONTEXT.md) — composes the packages into the user-facing application, including Sessions and Extensions
 
 ## Relationships
 

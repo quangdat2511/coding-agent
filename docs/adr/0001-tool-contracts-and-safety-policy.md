@@ -475,6 +475,10 @@ On 2026-11-26, [CDA-143](https://datn-fit-hcmus.atlassian.net/browse/CDA-143), r
   `post-checkout` hook, which is repository code. Under `"ask"` the person's shell already holds the
   key, so this closes no proven hole. It keeps one rule: nothing Coding Agent starts inherits a
   provider credential.
+- **In-process Extensions trust boundary and `process.env` scrubbing ([CDA-230](https://datn-fit-hcmus.atlassian.net/browse/CDA-230), [ADR 0011](./0011-extensions-api.md), 2026-12-02)** (§8):
+  documented the in-process trust boundary for User Extensions (`ExtensionTrustGate` as the primary
+  boundary) and added defense-in-depth scrubbing of `PROVIDER_CREDENTIAL_ENV_VARS` from
+  `process.env` immediately after credential resolution and before loading any User Extension.
 
 ### 8. Credential Isolation for Tool and Verification Processes
 
@@ -503,6 +507,8 @@ Two rules hold on every entry point and under both policies:
 Enforcement follows the package boundaries in [ADR 0004](./0004-package-apis-and-dependency-direction.md). `@coding-agent/ai` exports the credential variable names as the single source of truth. `@coding-agent/tools`, which implements the `bash` tool and the Verification Runner adapter, builds the scrubbed child environment. `@coding-agent/coding-agent`, the composition root that reads the credentials, applies the non-dumpable hardening, performs the `"auto-approve"` startup ancestor check, and supplies the credential-name set to strip. The Harbor adapter obligations that satisfy the launch contract are fixed by ADR 0005.
 
 An automated test enforces the `"auto-approve"` path: on each backend an evaluation uses, it runs inside a container as the user Harbor runs the agent as and confirms both that a Tool Call cannot recover a credential through inherited environment, `/proc/<pid>/environ`, `/proc/<pid>/mem`, or a credential-bearing ancestor, and that a launcher which does not `exec`-replace itself is rejected by the startup check. ADR 0005 §7 and §9 make that test a precondition for any evaluation job that carries a credential.
+
+**In-process Extensions trust boundary and `process.env` scrubbing ([ADR 0011](./0011-extensions-api.md) §2.6, [CDA-230](https://datn-fit-hcmus.atlassian.net/browse/CDA-230), 2026-12-02).** User Extensions execute in-process on Bun without VM, heap, or OS-sandbox isolation, so explicit opt-in and trust gating (`ExtensionTrustGate`, fail-closed for repository-local extensions) are the primary security boundary rather than process isolation. As defense-in-depth, immediately after `resolveAgentRunSettings` captures `ResolvedCredential` in its closure and **before loading any User Extension**, `@coding-agent/coding-agent` deletes every variable in `PROVIDER_CREDENTIAL_ENV_VARS` from `process.env` (case-insensitively on Windows), preventing accidental `process.env` reads or inheritance by child processes spawned by an Extension. All Extension diagnostics, notices, and errors pass through `redactorOf(credential)`. `TerminalBench Evaluation` loads zero User Extensions (`ADR 0005 §5`), so the `"auto-approve"` evaluation guarantee above is unaffected.
 
 ## Consequences
 

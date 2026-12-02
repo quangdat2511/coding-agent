@@ -456,6 +456,9 @@ Inside a task container:
   instruction, skill, or MCP configuration is passed, and task-declared MCP servers and skills
   directories are ignored, because MCP and skill loading are outside the MVP. The two affected
   tasks stay in the dataset.
+- **No User Extensions ([ADR 0011](./0011-extensions-api.md) §2.5, [CDA-230](https://datn-fit-hcmus.atlassian.net/browse/CDA-230), 2026-12-02)**:
+  `--profile terminalbench` rejects `--extension` with a usage error (exit code `2`) and loads
+  zero User Extensions, guaranteeing zero behavior change under evaluation.
 - The headless agent acquires `rg` on the first `grep` call and `fd` on the first `find` call
   inside the task container. It checks the per-trial cache and then `PATH` for the pinned version.
   When neither has that version and the agent is online, it downloads the pinned asset under the

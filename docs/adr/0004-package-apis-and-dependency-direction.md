@@ -597,8 +597,12 @@ notes that Ink provides `suspendTerminal()` for that case.
 ### 6. `@coding-agent/coding-agent`
 
 Coding Agent owns configuration, CLI parsing, Model Provider and model selection, the `ModelPort`
-adapter over `ai`, the TUI projection, wiring, process lifecycle, and exit codes. It is the only
-package with a `bin` entry and a build that produces an executable.
+adapter over `ai`, the TUI projection, wiring, process lifecycle, exit codes, and application-level
+orchestration contexts: `Session` ([ADR 0009](./0009-multi-prompt-sessions-and-session-resume.md))
+and `Extensions` ([ADR 0011](./0011-extensions-api.md)) exposed behind the dedicated
+`./extensions` subpath export (`packages/coding-agent/src/extensions/public.ts`) with a
+unidirectional internal boundary under `packages/coding-agent/src/extensions/`. It remains the sole
+composition root and the only package with a `bin` entry and a build that produces an executable.
 
 ```typescript
 export function runInteractive(opts: InteractiveOptions): Promise<ExitCode>;
@@ -725,11 +729,30 @@ A later public export that matches a Pi export is renamed, or kept with its reas
 decision that introduces it. The renamed symbols have no consumers outside `packages/ai`, so the
 change is mechanical today.
 
+**Stage 2 Extensions API audit against Pi `1.7.0` (`8bc3b1f06967d72bf3e03456e901bd9c7ae1f147`, [ADR 0011](./0011-extensions-api.md) §8.2, [CDA-228](https://datn-fit-hcmus.atlassian.net/browse/CDA-228), [CDA-230](https://datn-fit-hcmus.atlassian.net/browse/CDA-230)).**
+Pi `1.7.0` (`8bc3b1f0`) carries `Copyright (c) 2026 Earendil Inc.` (MIT). Stage 2 Extensions API is
+designed from scratch over this repository's five-package architecture with zero copied Pi code, so
+no MIT notice is required in extension source files unless a future implementation adapts Pi code
+(in which case that file must carry `Copyright (c) 2026 Earendil Inc.`).
+
+Every public export of `@coding-agent/coding-agent/extensions` (`packages/coding-agent/src/extensions/public.ts`)
+was checked against Pi `1.7.0`'s 15 runtime values and 149 types in `@earendil-works/pi-coding-agent`:
+
+| Export / surface | Decision |
+| --- | --- |
+| `defineExtension`, `Type` (runtime values) | no collision (`defineExtension` is not in Pi; `Type` is re-exported from `typebox`) |
+| `ExtensionDefinition`, `ExtensionToolDefinition`, `ExtensionEntry`, `ExtensionDialogOptions`, `ExtensionShortcutOptions`, `ExtensionSessionView`, `ExtensionToolPrepareContext`, `ExtensionToolExecuteContext`, `WrappedToolBase`, `ExtensionToolWrapper`, `ExtensionStyledSpan`, `ExtensionStyledLine`, `ExtensionTone`, `ExtensionNotifyLevel`, `ExtensionSelectOption`, `ExtensionToolRenderResultOptions`, `ExtensionSystemPromptSection`, `ExtensionSystemPromptContext`, `ExtensionSystemPromptReason`, `SessionStartReason`, `SessionShutdownReason`, `InputKind` | distinct / renamed; no collision with Pi |
+| `ExtensionAPI`, `ExtensionFactory`, `ExtensionContext`, `ExtensionUIContext` | kept: canonical domain terms (`packages/coding-agent/CONTEXT.md`) with structurally divergent shapes (data-only UI without Ink/React, no provider wire hooks, no `context` mutator, explicit `wrapTool`/`registerSystemPromptSection`/`run_event`) |
+| `SessionStartEvent`, `SessionShutdownEvent`, `InputEvent`, `InputEventResult`, `ToolCallEvent`, `ToolCallEventResult` | kept: standard `<HookName>Event`/`<HookName>EventResult` TypeScript naming with divergent shapes (block-only `tool_call` → `PERMISSION_DENIED`, `InputKind`, no `session_before_*`) |
+| `ctx.ui.{select, confirm, input, editor, notify, setStatus, setWidget}`, `ctx.hasUI`, `api.registerShortcut`, `api.appendEntry` | kept: ergonomic familiarity over data-only TUI projection and owner-scoped `extension_entry` records |
+
 ### 9. Enforcement
 
 Each new package gets a `package.json` that follows `packages/ai`: `private: true` and
-`exports: { ".": "./src/index.ts" }`, which makes deep imports unreachable. Each manifest lists the
-allowed edges from §1 in `dependencies` as `workspace:*`.
+`exports: { ".": "./src/index.ts" }`, which makes deep imports unreachable. `@coding-agent/coding-agent`
+additionally exports `"./extensions": "./src/extensions/public.ts"` for the public Extensions SDK
+([ADR 0011](./0011-extensions-api.md) §1.1). Each manifest lists the allowed edges from §1 in
+`dependencies` as `workspace:*`.
 
 Forbidden edges are enforced with Biome's `noRestrictedImports` rule in per-package `overrides`. The
 rule reports type imports, `export … from` re-exports, and dynamic `import()` of a restricted
@@ -751,7 +774,10 @@ packages that import it. A relative path can still reach into a sibling's `src/`
 names, and the bundle inlines the sibling's source. `bun run check:import-boundaries` resolves every
 relative specifier in workspace package sources, including dynamic `import()`, and fails when one
 lands outside the importing file's package; it also rejects `@/`, `@tests/` and `@examples/`
-aliases. Lefthook and CI both run it.
+aliases, and enforces the unidirectional internal boundary inside
+`packages/coding-agent/src/extensions/` (forbidding imports of `SessionController`, `SessionFile`,
+`TuiHandle`, or CLI parsing from `src/extensions/`, [ADR 0011](./0011-extensions-api.md) §1.2).
+Lefthook and CI both run it.
 
 ### 10. Amendments
 
@@ -1024,6 +1050,19 @@ following decision 6 of [CDA-180](https://datn-fit-hcmus.atlassian.net/browse/CD
   package. It also bundles the headless path from `packages/coding-agent/src/headless.ts` and fails
   when that bundle imports the main `@coding-agent/tui` entry, `ink`, `react` or a subpath of `ink`
   or `react`.
+
+On 2026-12-02, [CDA-230](https://datn-fit-hcmus.atlassian.net/browse/CDA-230) ([ADR 0011](./0011-extensions-api.md))
+amended this record:
+
+- **Coding Agent ownership and `./extensions` subpath** (§6, §9): `@coding-agent/coding-agent` owns
+  application-level orchestration contexts (`Session` per ADR 0009 and `Extensions` per ADR 0011
+  behind `"./extensions": "./src/extensions/public.ts"`) while remaining the sole composition root.
+  The five-package dependency graph (§1) is unchanged; `check:import-boundaries` (§9) additionally
+  enforces the unidirectional internal boundary forbidding `packages/coding-agent/src/extensions/`
+  from importing `SessionController`, `SessionFile`, `TuiHandle`, or CLI parsing.
+- **Pi `1.7.0` export audit and MIT attribution** (§8): recorded the export-name audit of
+  `@coding-agent/coding-agent/extensions` against Pi `1.7.0` (`8bc3b1f0`) and the
+  `Copyright (c) 2026 Earendil Inc.` MIT notice for Pi `1.7.0`.
 
 ## Consequences
 
