@@ -1,14 +1,24 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { PassThrough, Writable } from "node:stream";
-import { KEY_HINTS } from "../src/frame.tsx";
 import type { TuiStreams } from "../src/render.tsx";
 import type { SessionViewEntry, TuiHandlers } from "../src/types.ts";
 import { createTestTerminal, KEYS, REDRAWS_IN_PLACE, WHEEL } from "./support/terminal.ts";
-import { mountOn, prompt, unexpectedHandlerCall, unmountTui, viewport } from "./support/tui.ts";
+import {
+  FRAME_COLUMNS,
+  hint,
+  mountOn,
+  prompt,
+  promptRows,
+  unexpectedHandlerCall,
+  unframe,
+  unmountTui,
+  viewport,
+} from "./support/tui.ts";
 
+// The width inside the frame, and the height of the whole terminal: the top border, a Session view
+// of 4 rows, the separator, the Prompt and the bottom border.
 const COLUMNS = 40;
-// The height of the whole terminal: the Session view, the Prompt and the key hint.
-const SCREEN_ROWS = 6;
+const SCREEN_ROWS = 8;
 
 // Bracketed paste markers, which a terminal puts around pasted text once Ink asks for them.
 const PASTE_START = "\u001b[200~";
@@ -31,7 +41,7 @@ function mount(
   screenRows = SCREEN_ROWS,
   streams: Partial<TuiStreams> = {},
 ) {
-  const terminal = createTestTerminal(columns, screenRows);
+  const terminal = createTestTerminal(columns + FRAME_COLUMNS, screenRows);
   const submitted: string[] = [];
   const cancelled = { count: 0 };
   // A run is shown, so the cancel keys cancel it rather than ask to quit.
@@ -58,7 +68,7 @@ describe("Prompt", () => {
     const { tui, terminal } = mount();
     await terminal.press("Sửa testt", KEYS.backspace);
     await tui.flush();
-    expect(prompt(terminal)).toBe("> Sửa test");
+    expect(prompt(terminal)).toBe("› Sửa test");
   });
 
   it("deletes a letter typed as a base and combining marks with one Backspace", async () => {
@@ -66,23 +76,23 @@ describe("Prompt", () => {
     // "Sử" with ử written as u, a horn and a hook above.
     await terminal.press("Sử", KEYS.backspace);
     await tui.flush();
-    expect(prompt(terminal)).toBe("> S");
+    expect(prompt(terminal)).toBe("› S");
   });
 
   it("shows the cursor after the typed text", async () => {
     const { tui, terminal } = mount();
     await terminal.press("Sửa");
     await tui.flush();
-    expect(await terminal.cursorAt()).toEqual([PROMPT_ROW, 5]);
+    expect(await terminal.cursorAt()).toEqual([PROMPT_ROW, 7]);
   });
 
   it("inserts at the cursor and deletes on either side of it", async () => {
     const { tui, terminal, submitted } = mount();
     await terminal.press("Sửa test", KEYS.home, KEYS.right, KEYS.right, KEYS.right, " lại");
     await tui.flush();
-    expect(prompt(terminal)).toBe("> Sửa lại test");
+    expect(prompt(terminal)).toBe("› Sửa lại test");
     // The cursor is on the space before "test".
-    expect(await terminal.cursorAt()).toEqual([PROMPT_ROW, 9]);
+    expect(await terminal.cursorAt()).toEqual([PROMPT_ROW, 11]);
 
     // Delete takes the space after the cursor, Backspace the i before it.
     await terminal.press(KEYS.delete, KEYS.backspace, KEYS.end, "!", KEYS.enter);
@@ -106,14 +116,14 @@ describe("Prompt", () => {
     await tui.flush();
     const inView = ["line 14", "line 15", "line 16", "line 17"];
     expect(viewport(terminal)).toEqual(inView);
-    expect(await terminal.cursorAt()).toEqual([PROMPT_ROW, 4]);
+    expect(await terminal.cursorAt()).toEqual([PROMPT_ROW, 6]);
 
     await terminal.press(KEYS.up, KEYS.down, KEYS.home, KEYS.end, KEYS.delete, KEYS.backspace);
     await tui.flush();
     expect(viewport(terminal)).toEqual(inView);
     await terminal.press(KEYS.home, KEYS.pageDown);
     await tui.flush();
-    expect(await terminal.cursorAt()).toEqual([PROMPT_ROW, 2]);
+    expect(await terminal.cursorAt()).toEqual([PROMPT_ROW, 4]);
   });
 
   it("scrolls the Session view with the wheel while the arrows still move the Prompt cursor", async () => {
@@ -125,39 +135,39 @@ describe("Prompt", () => {
     );
     await terminal.press("first line", CTRL_J, "last");
     await tui.flush();
-    const draft = ["> first line", "  last"];
-    expect(terminal.screen().slice(7, 9)).toEqual(draft);
-    expect(await terminal.cursorAt()).toEqual([8, 6]);
-    expect(terminal.screen()[0]).toBe("line 14");
+    const draft = ["› first line", "  last"];
+    expect(promptRows(terminal)).toEqual(draft);
+    expect(await terminal.cursorAt()).toEqual([8, 8]);
+    expect(viewport(terminal)[0]).toBe("line 16");
 
     await terminal.press(WHEEL.up);
     await tui.flush();
-    expect(terminal.screen()[0]).toBe("line 11");
-    expect(terminal.screen().slice(7, 9)).toEqual(draft);
-    expect(await terminal.cursorAt()).toEqual([8, 6]);
+    expect(viewport(terminal)[0]).toBe("line 13");
+    expect(promptRows(terminal)).toEqual(draft);
+    expect(await terminal.cursorAt()).toEqual([8, 8]);
 
     await terminal.press(KEYS.up);
     await tui.flush();
-    expect(terminal.screen()[0]).toBe("line 11");
-    expect(await terminal.cursorAt()).toEqual([7, 6]);
+    expect(viewport(terminal)[0]).toBe("line 13");
+    expect(await terminal.cursorAt()).toEqual([7, 8]);
 
     await terminal.press(WHEEL.down);
     await tui.flush();
-    expect(terminal.screen()[0]).toBe("line 14");
-    expect(terminal.screen().slice(7, 9)).toEqual(draft);
-    expect(await terminal.cursorAt()).toEqual([7, 6]);
+    expect(viewport(terminal)[0]).toBe("line 16");
+    expect(promptRows(terminal)).toEqual(draft);
+    expect(await terminal.cursorAt()).toEqual([7, 8]);
 
     await terminal.press(KEYS.down);
     await tui.flush();
-    expect(terminal.screen()[0]).toBe("line 14");
-    expect(await terminal.cursorAt()).toEqual([8, 6]);
+    expect(viewport(terminal)[0]).toBe("line 16");
+    expect(await terminal.cursorAt()).toEqual([8, 8]);
   });
 
   it("ignores mouse clicks and keeps text that resembles a mouse report", async () => {
     const { tui, terminal } = mount();
     await terminal.press("\u001b[<0;4;2M\u001b[<0;4;2m[<64;4;2M");
     await tui.flush();
-    expect(prompt(terminal)).toBe("> [<64;4;2M");
+    expect(prompt(terminal)).toBe("› [<64;4;2M");
   });
 
   it.each([1, 7])("keeps a wheel report split after %i bytes out of the Prompt", async (split) => {
@@ -172,7 +182,7 @@ describe("Prompt", () => {
     await terminal.sendChunk(WHEEL.up.slice(split));
     await tui.flush();
     expect(cancelled.count).toBe(0);
-    expect(prompt(terminal)).toBe("> draft");
+    expect(prompt(terminal)).toBe("› draft");
     expect(viewport(terminal)[0]).toBe("line 14");
   });
 
@@ -181,7 +191,7 @@ describe("Prompt", () => {
     await terminal.press("Sửa test", KEYS.enter);
     await tui.flush();
     expect(submitted).toEqual(["Sửa test"]);
-    expect(prompt(terminal)).toBe(">");
+    expect(prompt(terminal)).toBe("›");
   });
 
   it("submits text that arrives in the same read as Enter", async () => {
@@ -190,7 +200,7 @@ describe("Prompt", () => {
     await terminal.press(`Sửa test${KEYS.enter}`);
     await tui.flush();
     expect(submitted).toEqual(["Sửa test"]);
-    expect(prompt(terminal)).toBe(">");
+    expect(prompt(terminal)).toBe("›");
   });
 
   it("submits keys typed ahead in one read at most once", async () => {
@@ -242,7 +252,7 @@ describe("Prompt", () => {
     await terminal.press(KEYS.enter, "   ", KEYS.enter);
     await tui.flush();
     expect(submitted).toEqual([]);
-    expect(prompt(terminal)).toBe(">");
+    expect(prompt(terminal)).toBe("›");
   });
 
   it("submits the task without the spaces and line breaks around it", async () => {
@@ -267,35 +277,51 @@ describe("Prompt", () => {
     const { tui, terminal } = mount();
     await tui.flush();
     terminal.takeOutput();
-    const task = "0123456789".repeat(6);
+    const task = "0123456789".repeat(10);
     await terminal.press(task);
     await tui.flush();
-    // The first 38 characters fill the row after the marker, and the Prompt of this terminal shows
-    // one row: the one the cursor is on, with the rest of the task.
-    expect(prompt(terminal)).toBe(`  ${task.slice(38)}`);
-    expect(await terminal.cursorAt()).toEqual([PROMPT_ROW, 24]);
+    // Each row after the marker holds 38 characters, and the Prompt of this terminal shows two
+    // rows: the one the cursor is on and the one above it.
+    expect(promptRows(terminal)).toEqual([`  ${task.slice(38, 76)}`, `  ${task.slice(76)}`]);
+    expect(await terminal.cursorAt()).toEqual([PROMPT_ROW, 28]);
     // Home shows the start of the task, with the cursor on its first character.
     await terminal.press(KEYS.home);
     await tui.flush();
-    expect(prompt(terminal)).toBe(`> ${task.slice(0, 38)}`);
-    expect(await terminal.cursorAt()).toEqual([PROMPT_ROW, 2]);
+    expect(promptRows(terminal)).toEqual([`› ${task.slice(0, 38)}`, `  ${task.slice(38, 76)}`]);
+    expect(await terminal.cursorAt()).toEqual([PROMPT_ROW - 1, 4]);
     if (REDRAWS_IN_PLACE) {
       expect(terminal.takeOutput()).not.toContain(CLEAR_SCREEN);
     }
   });
 
-  it("drops the key hint on a terminal of two rows", async () => {
-    const { tui, terminal } = mount([{ kind: "user", id: "task", text: "Sửa test" }], COLUMNS, 2);
+  it("drops the separator on a terminal of four rows", async () => {
+    const { tui, terminal } = mount([{ kind: "user", id: "task", text: "Sửa test" }], COLUMNS, 4);
     await terminal.press("abc");
     await tui.flush();
-    expect(terminal.screen()).toEqual(["> Sửa test", "> abc"]);
+    const screen = terminal.screen();
+    expect(screen[0]?.startsWith("╭─ /repo · ")).toBe(true);
+    expect(screen.slice(1, 3).map(unframe)).toEqual(["› Sửa test", "› abc"]);
+    expect(hint(terminal)).toStartWith("Enter steer · Esc cancel");
   });
 
-  it("drops the Session view too on a terminal of one row", async () => {
+  it("drops the Session view on a terminal of three rows, then the top border", async () => {
+    const { tui, terminal } = mount([{ kind: "user", id: "task", text: "Sửa test" }], COLUMNS, 3);
+    await terminal.press("abc");
+    await tui.flush();
+    expect(terminal.screen()[0]?.startsWith("╭─ /repo · ")).toBe(true);
+    expect(prompt(terminal)).toBe("› abc");
+
+    terminal.resize(COLUMNS + FRAME_COLUMNS, 2);
+    await tui.flush();
+    expect(unframe(terminal.screen()[0] ?? "")).toBe("› abc");
+    expect(hint(terminal)).toStartWith("Enter steer · Esc cancel");
+  });
+
+  it("keeps only the Prompt on a terminal of one row", async () => {
     const { tui, terminal } = mount([{ kind: "user", id: "task", text: "Sửa test" }], COLUMNS, 1);
     await terminal.press("abc");
     await tui.flush();
-    expect(terminal.screen()).toEqual(["> abc"]);
+    expect(terminal.screen().map(unframe)).toEqual(["› abc"]);
     // The frame fits the screen, so typing redraws it in place.
     if (REDRAWS_IN_PLACE) {
       expect(terminal.takeOutput()).not.toContain(CLEAR_SCREEN);
@@ -307,8 +333,8 @@ describe("Prompt", () => {
     await terminal.press("Sửa");
     tui.update({ sessionView: [{ kind: "user", id: "task", text: "Đang chạy" }] });
     await tui.flush();
-    expect(terminal.screen()[0]).toBe("> Đang chạy");
-    expect(prompt(terminal)).toBe("> Sửa");
+    expect(viewport(terminal)[0]).toBe("› Đang chạy");
+    expect(prompt(terminal)).toBe("› Sửa");
   });
 
   it("draws without taking input when stdin is not a terminal", async () => {
@@ -317,8 +343,8 @@ describe("Prompt", () => {
     const sessionView = [{ kind: "user", id: "task", text: "Sửa test" }] as const;
     const { tui, terminal } = mount(sessionView, COLUMNS, SCREEN_ROWS, { stdin });
     await tui.flush();
-    expect(terminal.screen()[0]).toBe("> Sửa test");
-    expect(prompt(terminal)).toBe(">");
+    expect(viewport(terminal)[0]).toBe("› Sửa test");
+    expect(prompt(terminal)).toBe("›");
     await tui.unmount();
     expect(terminal.terminal.buffer.active.type).toBe("normal");
   });
@@ -342,19 +368,18 @@ describe("Prompt", () => {
     expect(terminal.isRawMode()).toBe(false);
   });
 
-  it("shows the keys under the Prompt, both cancel keys first", async () => {
+  it("shows the keys of the Prompt during a run in the bottom border", async () => {
     const { tui, terminal } = mount([], 80);
     await tui.flush();
-    expect(terminal.screen().at(-1)).toBe(KEY_HINTS.prompt);
-    expect(KEY_HINTS.prompt).toBe(
-      "Esc/Ctrl+C cancel · Enter submit · Ctrl+J new line · PgUp/PgDn scroll",
+    expect(terminal.screen().at(-1)).toBe(
+      `╰─ Enter steer · Esc cancel · Shift+Enter new line ${"─".repeat(31)}─╯`,
     );
   });
 
-  it("cuts the key hint on a narrow terminal, but not before the cancel keys", async () => {
+  it("cuts the key hints on a narrow terminal with an ellipsis", async () => {
     const { tui, terminal } = mount([], 20);
     await tui.flush();
-    expect(terminal.screen().at(-1)).toBe("Esc/Ctrl+C cancel ·…");
+    expect(terminal.screen().at(-1)).toBe("╰─ Enter steer · Es… ──╯");
   });
 });
 
@@ -362,22 +387,22 @@ describe("Prompt of several lines", () => {
   // The Prompt takes up to 30% of the rows: 3 of these 10.
   const TALL = 10;
 
-  it("starts a line on Shift+Enter, Alt+Enter and Ctrl+J, and submits every line on Enter", async () => {
+  it("starts a line on Shift+Enter and Ctrl+J, not on Alt+Enter, and submits every line on Enter", async () => {
     const { tui, terminal, submitted } = mount([], COLUMNS, TALL);
-    await terminal.press("dong 1", SHIFT_ENTER, "dong 2", ALT_ENTER, "dong 3");
+    await terminal.press("dong 1", SHIFT_ENTER, "dong 2", ALT_ENTER, CTRL_J, "dong 3");
     await tui.flush();
-    expect(terminal.screen().slice(6, 9)).toEqual(["> dong 1", "  dong 2", "  dong 3"]);
-    expect(await terminal.cursorAt()).toEqual([8, 8]);
+    expect(promptRows(terminal)).toEqual(["› dong 1", "  dong 2", "  dong 3"]);
+    expect(await terminal.cursorAt()).toEqual([8, 10]);
 
     // A fourth line is more than the Prompt shows, so its rows move up to keep the cursor in view.
     await terminal.press(CTRL_J, "dong 4");
     await tui.flush();
-    expect(terminal.screen().slice(6, 9)).toEqual(["  dong 2", "  dong 3", "  dong 4"]);
+    expect(promptRows(terminal)).toEqual(["  dong 2", "  dong 3", "  dong 4"]);
 
     await terminal.press(KEYS.enter);
     await tui.flush();
     expect(submitted).toEqual(["dong 1\ndong 2\ndong 3\ndong 4"]);
-    expect(prompt(terminal)).toBe(">");
+    expect(prompt(terminal)).toBe("›");
   });
 
   it("takes rows from the Session view as it grows and gives them back once submitted", async () => {
@@ -389,23 +414,23 @@ describe("Prompt of several lines", () => {
     );
     await tui.flush();
     terminal.takeOutput();
-    expect(terminal.screen().slice(0, 8).at(-1)).toBe("line 20");
-    await terminal.press("a", CTRL_J, "b");
-    await tui.flush();
-    // The Session view keeps following its last row, now on the row above the Prompt.
-    expect(terminal.screen().slice(0, 8)).toEqual([
-      "line 14",
+    expect(viewport(terminal)).toEqual([
       "line 15",
       "line 16",
       "line 17",
       "line 18",
       "line 19",
       "line 20",
-      "> a",
     ]);
+    await terminal.press("a", CTRL_J, "b");
+    await tui.flush();
+    // The Session view keeps following its last row, now one row shorter.
+    expect(viewport(terminal)).toEqual(["line 16", "line 17", "line 18", "line 19", "line 20"]);
+    expect(promptRows(terminal)).toEqual(["› a", "  b"]);
     await terminal.press(KEYS.enter);
     await tui.flush();
-    expect(terminal.screen().slice(0, 8).at(-1)).toBe("line 20");
+    expect(viewport(terminal).at(-1)).toBe("line 20");
+    expect(viewport(terminal)).toHaveLength(6);
     if (REDRAWS_IN_PLACE) {
       expect(terminal.takeOutput()).not.toContain(CLEAR_SCREEN);
     }
@@ -415,8 +440,8 @@ describe("Prompt of several lines", () => {
     const { tui, terminal, submitted } = mount([], COLUMNS, TALL);
     await terminal.press("abc", CTRL_J, "de", KEYS.up, "X", KEYS.down, "Y");
     await tui.flush();
-    expect(terminal.screen().slice(7, 9)).toEqual(["> abXc", "  deY"]);
-    expect(await terminal.cursorAt()).toEqual([8, 5]);
+    expect(promptRows(terminal)).toEqual(["› abXc", "  deY"]);
+    expect(await terminal.cursorAt()).toEqual([8, 7]);
     await terminal.press(KEYS.enter);
     expect(submitted).toEqual(["abXc\ndeY"]);
   });
@@ -427,8 +452,8 @@ describe("Prompt of several lines", () => {
       `${PASTE_START}Sửa hàm login:\r1. kiểm tra email\r2. trả lỗi 400${PASTE_END}`,
     );
     await tui.flush();
-    expect(terminal.screen().slice(6, 9)).toEqual([
-      "> Sửa hàm login:",
+    expect(promptRows(terminal)).toEqual([
+      "› Sửa hàm login:",
       "  1. kiểm tra email",
       "  2. trả lỗi 400",
     ]);
@@ -438,7 +463,7 @@ describe("Prompt of several lines", () => {
     const { tui, terminal } = mount([], COLUMNS, TALL);
     tui.update({ sessionView: [{ kind: "user", id: "task", text: "dong 1\ndong 2" }] });
     await tui.flush();
-    expect(terminal.screen().slice(0, 2)).toEqual(["> dong 1", "  dong 2"]);
+    expect(viewport(terminal).slice(0, 2)).toEqual(["› dong 1", "  dong 2"]);
   });
 });
 
@@ -453,7 +478,7 @@ describe("kitty keyboard protocol", () => {
     await tui.flush();
     expect(terminal.takeOutput()).toContain("\u001b[>1u");
     // The answer is not a key: nothing reaches the Prompt.
-    expect(prompt(terminal)).toBe(">");
+    expect(prompt(terminal)).toBe("›");
     await tui.unmount();
     expect(terminal.takeOutput()).toContain("\u001b[<u");
   });
@@ -472,7 +497,7 @@ describe("cancel keys", () => {
     await terminal.press("abc", KEYS.escape);
     await tui.flush();
     expect(cancelled.count).toBe(1);
-    expect(prompt(terminal)).toBe("> abc");
+    expect(prompt(terminal)).toBe("› abc");
   });
 
   it("cancels and scrolls when Escape and a wheel report arrive in the same read", async () => {
@@ -484,7 +509,7 @@ describe("cancel keys", () => {
     await tui.flush();
     expect(cancelled.count).toBe(1);
     expect(viewport(terminal)[0]).toBe("line 14");
-    expect(prompt(terminal)).toBe("> draft");
+    expect(prompt(terminal)).toBe("› draft");
   });
 
   it("call onCancel on Ctrl+C and keep the TUI running", async () => {
@@ -494,7 +519,7 @@ describe("cancel keys", () => {
     expect(cancelled.count).toBe(1);
     // Ink's own Ctrl+C handling would have exited and restored the main screen.
     expect(terminal.terminal.buffer.active.type).toBe("alternate");
-    expect(prompt(terminal)).toBe("> abc");
+    expect(prompt(terminal)).toBe("› abc");
   });
 
   it("cancel while scrolled up without moving the viewport", async () => {

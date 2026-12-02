@@ -10,6 +10,17 @@ A terminal interface that owns and redraws the terminal screen while presenting 
 accepting user decisions.
 _Avoid_: CLI output, command prompt, terminal framework
 
+**Frame**:
+The border around the whole Full-screen TUI. Its top border shows the Session and the run state, and
+its bottom border shows the key hints of the current mode, or a refusal or confirmation in their
+place until the next key.
+_Avoid_: Status bar, footer, chrome
+
+**Key table**:
+The data in `tui` that maps the keys of each context to a binding, an Action id or a TUI command
+id, with a standard set and a Windows set. The hints show each binding's first key.
+_Avoid_: Keymap, shortcuts, key bindings file
+
 **Session view**:
 The area above the Prompt where the Full-screen TUI presents the Session: its Coding Tasks and
 Steers, the model's replies, Tool Calls, Verification, each Agent Run's outcome, and notices.

@@ -7,6 +7,8 @@ export interface SessionViewRow {
   readonly entryId: string;
   readonly offset: number;
   readonly text: string;
+  // Set on the rows of a notice, which the Session view draws in amber.
+  readonly notice?: true;
 }
 
 type Entry<Kind extends SessionViewEntry["kind"]> = Extract<SessionViewEntry, { kind: Kind }>;
@@ -20,7 +22,7 @@ export const PROGRESS_ROWS = 5;
 // The marker in front of a Coding Task: on a submitted task's first row here, and in the Prompt
 // while a task is typed, so a task keeps its look once it is submitted. The task's other rows start
 // under its text rather than under the marker.
-export const TASK_MARKER = "> ";
+export const TASK_MARKER = "› ";
 export const TASK_CONTINUATION = " ".repeat(TASK_MARKER.length);
 
 // TuiModel entries are readonly, so an entry object keeps its rows until the width changes and an
@@ -38,7 +40,11 @@ export function sessionViewRows(
     const lines = entryLines(entry, columns);
     const block = index === sessionView.length - 1 ? lines : [...lines, ""];
     for (const [offset, text] of block.entries()) {
-      rows.push({ entryId: entry.id, offset, text });
+      rows.push(
+        entry.kind === "notice" && offset < lines.length
+          ? { entryId: entry.id, offset, text, notice: true }
+          : { entryId: entry.id, offset, text },
+      );
     }
   }
   return rows;

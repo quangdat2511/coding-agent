@@ -1,19 +1,22 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { KEY_HINTS } from "../src/frame.tsx";
+
 import { QUIET_MS } from "../src/input.ts";
 import { QUIT_CONFIRMATION } from "../src/replies.ts";
 import type { TuiActions } from "../src/types.ts";
 import { createTestTerminal, KEYS } from "./support/terminal.ts";
 import {
+  hint as hintOf,
   manualClock,
   mountOn,
   prompt,
+  promptRows,
   recordingHandlers,
   type TestModel,
   unmountTui,
 } from "./support/tui.ts";
 
-const COLUMNS = 100;
+// Wide enough for the longest refusal in the bottom border.
+const COLUMNS = 120;
 // Tall enough for a Prompt of two rows.
 const SCREEN_ROWS = 10;
 const RUN = { id: "run-7", modelTurn: 2, maxModelTurns: 30 };
@@ -25,7 +28,7 @@ function mount(model: TestModel = { sessionView: [] }, replies: Replies = {}) {
   const { handlers, calls } = recordingHandlers(replies);
   const clock = manualClock();
   const tui = mountOn(terminal, model, handlers, {}, { now: clock.now });
-  const hint = () => terminal.screen().at(-1);
+  const hint = () => hintOf(terminal);
   return { tui, terminal, calls, clock, hint };
 }
 
@@ -47,7 +50,7 @@ describe("session.submit", () => {
     await terminal.press("  Sửa test  ", KEYS.enter);
     await settled(tui);
     expect(calls).toEqual([{ id: "session.submit", args: { text: "Sửa test", kind: "steer" } }]);
-    expect(prompt(terminal)).toBe(">");
+    expect(prompt(terminal)).toBe("›");
   });
 
   it("puts refused text back at the start of the Prompt and shows the reason", async () => {
@@ -64,10 +67,8 @@ describe("session.submit", () => {
     await terminal.press("first", KEYS.enter, "typed since");
     answer({ ok: false, reason: { code: "run_active" } });
     await settled(tui);
-    expect(terminal.screen().slice(-3, -1)).toEqual(["> first", "  typed since"]);
-    expect(hint()).toBe(
-      "A Coding Task is already running; press Esc or Ctrl+C to cancel it before submitting another.",
-    );
+    expect(promptRows(terminal)).toEqual(["› first", "  typed since"]);
+    expect(hint()).toBe("A Coding Task is already running; cancel it before submitting another.");
   });
 
   it("names the failure when the Coding Task could not start, and clears it at the next key", async () => {
@@ -77,11 +78,31 @@ describe("session.submit", () => {
     );
     await terminal.press("first", KEYS.enter);
     await settled(tui);
-    expect(prompt(terminal)).toBe("> first");
+    expect(prompt(terminal)).toBe("› first");
     expect(hint()).toBe("The Coding Task could not start: the repository is gone");
     await terminal.press("x");
     await tui.flush();
-    expect(hint()).toBe(KEY_HINTS.prompt);
+    expect(hint()).toBe("Enter run · Esc Esc quit");
+  });
+});
+
+describe("a refusal in the bottom border", () => {
+  it("stays on one row when the reason quotes a message of several lines", async () => {
+    const { tui, terminal, hint } = mount(
+      { sessionView: [] },
+      {
+        "session.submit": refuse({
+          code: "failed",
+          message: '401 Unauthorized\r\n{"error":\t"bad key"}\u0007',
+        }),
+      },
+    );
+    await terminal.press("first", KEYS.enter);
+    await settled(tui);
+    expect(hint()).toBe('The Coding Task could not start: 401 Unauthorized {"error": "bad key"}');
+    // The frame keeps its rows: the Prompt is still on the row above the bottom border.
+    expect(terminal.screen()).toHaveLength(SCREEN_ROWS);
+    expect(prompt(terminal)).toBe("› first");
   });
 });
 
@@ -141,9 +162,7 @@ describe("Quit", () => {
     );
     await terminal.press(KEYS.escape, KEYS.escape);
     await tui.flush();
-    expect(hint()).toBe(
-      "A Coding Task is running; press Esc or Ctrl+C to cancel it before quitting.",
-    );
+    expect(hint()).toBe("A Coding Task is running; cancel it before quitting.");
   });
 });
 

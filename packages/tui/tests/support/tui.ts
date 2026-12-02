@@ -1,4 +1,4 @@
-import { FOOTER_HEIGHT } from "../../src/frame.tsx";
+import type { HintStyle, KeySet } from "../../src/keys.ts";
 import { type MountedTui, mountTui, type TuiOptions, type TuiStreams } from "../../src/render.tsx";
 import type { TuiActions, TuiHandlers, TuiModel } from "../../src/types.ts";
 import type { TestTerminal } from "./terminal.ts";
@@ -57,6 +57,16 @@ export function recordingHandlers(
 
 const mounted: { tui: MountedTui; terminal: TestTerminal }[] = [];
 
+// The home directory the tests give the TUI, so the top border does not depend on the machine.
+export const HOME = "/home/dev";
+
+// The keys a test reads and the hints it sees, passed explicitly rather than detected from the
+// platform the test runs on. Unless a test says otherwise: the standard set, in words.
+export interface TestKeys {
+  readonly keySet?: KeySet;
+  readonly hints?: HintStyle;
+}
+
 // Mounts the TUI on `terminal`. `streams` stands in for its stdin or stdout, as when input or
 // output is piped. A test mounts one TUI: each Ink instance patches console, and patch-console
 // saves the methods it replaces in one place for every instance, so with two TUIs mounted at once
@@ -67,14 +77,20 @@ export function mountOn(
   handlers: TuiHandlers = UNEXPECTED_HANDLERS,
   streams: Partial<TuiStreams> = {},
   options: TuiOptions = {},
+  keys: TestKeys = {},
 ): TestTui {
   if (mounted.length > 0) {
     throw new Error("A TUI is already mounted in this test");
   }
   const tui = mountTui(
-    { model: modelOf(model), handlers },
+    {
+      model: modelOf(model),
+      handlers,
+      keySet: keys.keySet ?? "standard",
+      hints: keys.hints ?? "words",
+    },
     { ...terminal.streams, ...streams },
-    options,
+    { home: HOME, ...options },
   );
   mounted.push({ tui, terminal });
   return { ...tui, update: (next) => tui.update(modelOf(next)) };
@@ -100,12 +116,57 @@ export function manualClock(): { now(): number; advance(ms: number): void } {
   };
 }
 
-// The Prompt's row, the first of the rows under the Session view, while the Prompt has one row.
-export function prompt(terminal: TestTerminal): string | undefined {
-  return terminal.screen().at(-FOOTER_HEIGHT);
+// The frame columns beside the Session view and the Prompt: each side border and the space inside it.
+export const FRAME_COLUMNS = 4;
+// The frame rows above the Session view: the top border.
+export const HEADER_HEIGHT = 1;
+// The frame rows under the Session view while the Prompt has one row: the separator, the Prompt
+// and the bottom border.
+export const FOOTER_HEIGHT = 3;
+
+// A row inside the side borders, without them, the space inside each and trailing spaces.
+export function unframe(row: string): string {
+  if (!row.startsWith("│") || !row.endsWith("│")) {
+    throw new Error(`Not a row inside the frame: ${JSON.stringify(row)}`);
+  }
+  return row.slice(2, -2).trimEnd();
 }
 
-// The rows of the viewport, above the Prompt and the key hint, while the Prompt has one row.
+// The text of each Prompt row, from the row after the separator to the bottom border.
+export function promptRows(terminal: TestTerminal): string[] {
+  const screen = terminal.screen();
+  const separator = screen.findLastIndex((row) => row.startsWith("├"));
+  return screen.slice(separator + 1, -1).map(unframe);
+}
+
+// The Prompt's row while the Prompt has one row.
+export function prompt(terminal: TestTerminal): string | undefined {
+  const row = terminal.screen().at(-2);
+  return row === undefined ? undefined : unframe(row);
+}
+
+// The rows of the viewport, between the top border and the separator.
 export function viewport(terminal: TestTerminal): string[] {
-  return terminal.screen().slice(0, -FOOTER_HEIGHT);
+  const screen = terminal.screen();
+  const separator = screen.findLastIndex((row) => row.startsWith("├"));
+  return screen.slice(HEADER_HEIGHT, separator).map(unframe);
+}
+
+// The text of a border row: the left text and the right one, without the corners and dashes.
+export function borderText(row: string | undefined): { left: string; right: string } {
+  const match = /^[╭╰]─(?: (.*?) )?─*(?: (.*?) )?─[╮╯]$/.exec(row ?? "");
+  if (match === null) {
+    throw new Error(`Not a border row: ${JSON.stringify(row)}`);
+  }
+  return { left: match[1] ?? "", right: match[2] ?? "" };
+}
+
+// The key hints, or the notice in their place, in the bottom border.
+export function hint(terminal: TestTerminal): string {
+  return borderText(terminal.screen().at(-1)).left;
+}
+
+// The top border's Session title and run state.
+export function topBorder(terminal: TestTerminal): { left: string; right: string } {
+  return borderText(terminal.screen()[0]);
 }

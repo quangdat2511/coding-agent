@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { KEY_HINTS } from "../src/frame.tsx";
 import { QUIET_MS } from "../src/input.ts";
 import type { PendingApproval, SessionViewEntry, TuiHandlers } from "../src/types.ts";
 import { createTestTerminal, KEYS, WHEEL } from "./support/terminal.ts";
 import {
+  FRAME_COLUMNS,
+  hint,
   manualClock,
   mountOn,
   prompt,
@@ -13,12 +14,15 @@ import {
   viewport,
 } from "./support/tui.ts";
 
+// The width inside the frame, and the rows of the Session view, the Prompt and the bottom border:
+// the Session view gets 8 of them. The top border and the separator take FRAME_ROWS more.
 const COLUMNS = 40;
-// The Session view gets 8 of these rows, under them the Prompt and the key hint.
 const SCREEN_ROWS = 10;
-const PROMPT_ROW = SCREEN_ROWS - 2;
-// The reason's row in the overlay: above the bottom border, which is the Session view's last row.
-const REASON_ROW = PROMPT_ROW - 2;
+const FRAME_ROWS = 2;
+const PROMPT_ROW = SCREEN_ROWS + FRAME_ROWS - 2;
+// The reason's row in the overlay: above its bottom border, which is the Session view's last row,
+// above the separator.
+const REASON_ROW = PROMPT_ROW - 3;
 
 const WRITE_APPROVAL: PendingApproval = {
   approvalId: "approval-1",
@@ -57,7 +61,7 @@ const RUN = { id: "run-1", modelTurn: 1, maxModelTurns: 30 };
 
 // Each decision is recorded as [approvalId, decision] or [approvalId, decision, reason].
 function mount(model: TestModel, columns = COLUMNS, screenRows = SCREEN_ROWS) {
-  const terminal = createTestTerminal(columns, screenRows);
+  const terminal = createTestTerminal(columns + FRAME_COLUMNS, screenRows + FRAME_ROWS);
   const decisions: unknown[][] = [];
   const handlers: TuiHandlers = {
     onAction(id, args) {
@@ -117,7 +121,7 @@ describe("Approval overlay", () => {
 
     await terminal.press("abc");
     await tui.flush();
-    expect(prompt(terminal)).toBe("> abc");
+    expect(prompt(terminal)).toBe("› abc");
     expect(decisions).toHaveLength(1);
   });
 
@@ -140,7 +144,7 @@ describe("Approval overlay", () => {
     await terminal.press("y");
     expect(decisions).toEqual([["approval-1", "allow"]]);
     await tui.flush();
-    expect(prompt(terminal)).toBe("> bu");
+    expect(prompt(terminal)).toBe("› bu");
   });
 
   it("decides nothing on a key that comes right after the overlay opens", async () => {
@@ -191,7 +195,7 @@ describe("Approval overlay", () => {
     await tui.flush();
     expect(viewport(terminal).at(-2)).toBe(boxed("Reason:"));
     // The cursor waits in the reason, inside the border and after the label.
-    expect(await terminal.cursorAt()).toEqual([REASON_ROW, 10]);
+    expect(await terminal.cursorAt()).toEqual([REASON_ROW, 12]);
     expect(decisions).toEqual([]);
 
     // The reason is edited with the same keys as the Prompt.
@@ -205,7 +209,7 @@ describe("Approval overlay", () => {
 
     await terminal.press("abc");
     await tui.flush();
-    expect(prompt(terminal)).toBe("> abc");
+    expect(prompt(terminal)).toBe("› abc");
   });
 
   it("denies without a reason when none is typed", async () => {
@@ -230,11 +234,11 @@ describe("Approval overlay", () => {
     await tui.flush();
     // The 28 columns after the label hold the last 27 characters and the cursor after them.
     expect(viewport(terminal).at(-2)).toBe(boxed(`Reason: ${reason.slice(-27)}`));
-    expect(await terminal.cursorAt()).toEqual([REASON_ROW, 37]);
+    expect(await terminal.cursorAt()).toEqual([REASON_ROW, 39]);
     await terminal.press(KEYS.home);
     await tui.flush();
     expect(viewport(terminal).at(-2)).toBe(boxed(`Reason: ${reason.slice(0, 28)}`));
-    expect(await terminal.cursorAt()).toEqual([REASON_ROW, 10]);
+    expect(await terminal.cursorAt()).toEqual([REASON_ROW, 12]);
   });
 
   it("never moves the reason's cursor on scroll keys, nor the viewport on its editing keys", async () => {
@@ -246,12 +250,12 @@ describe("Approval overlay", () => {
     await terminal.press("n", "abc", KEYS.left);
     await tui.flush();
     const following = viewport(terminal)[0];
-    expect(await terminal.cursorAt()).toEqual([REASON_ROW, 12]);
+    expect(await terminal.cursorAt()).toEqual([REASON_ROW, 14]);
     await terminal.press(KEYS.pageUp);
     await tui.flush();
     const scrolled = viewport(terminal)[0];
     expect(scrolled).not.toBe(following);
-    expect(await terminal.cursorAt()).toEqual([REASON_ROW, 12]);
+    expect(await terminal.cursorAt()).toEqual([REASON_ROW, 14]);
     await terminal.press(KEYS.home, KEYS.end, KEYS.up, KEYS.down, KEYS.backspace);
     await tui.flush();
     expect(viewport(terminal)[0]).toBe(scrolled);
@@ -263,19 +267,19 @@ describe("Approval overlay", () => {
     await terminal.press("Sửa");
     tui.update({ sessionView: SESSION_VIEW, pendingApproval: WRITE_APPROVAL });
     await tui.flush();
-    expect(prompt(terminal)).toBe("> Sửa");
+    expect(prompt(terminal)).toBe("› Sửa");
     // Keys go to the overlay, not to the Prompt.
     await terminal.press("x", KEYS.backspace);
     await tui.flush();
-    expect(prompt(terminal)).toBe("> Sửa");
+    expect(prompt(terminal)).toBe("› Sửa");
 
     // y decides, and the text after it goes to the Prompt again.
     pause();
     await terminal.press("y", " test");
     await tui.flush();
     expect(decisions).toEqual([["approval-1", "allow"]]);
-    expect(prompt(terminal)).toBe("> Sửa test");
-    expect(await terminal.cursorAt()).toEqual([PROMPT_ROW, 10]);
+    expect(prompt(terminal)).toBe("› Sửa test");
+    expect(await terminal.cursorAt()).toEqual([PROMPT_ROW, 12]);
   });
 
   it("opens each Approval afresh, never with the previous one's state", async () => {
@@ -361,18 +365,17 @@ describe("Approval overlay", () => {
     expect(decisions).toEqual([["approval-1", "allow"]]);
   });
 
-  it("shows the keys of each step under the Prompt", async () => {
+  it("shows the keys of each step in the bottom border", async () => {
     const { tui, terminal, pause } = mount(
       { sessionView: SESSION_VIEW, pendingApproval: WRITE_APPROVAL },
       80,
     );
     await tui.flush();
-    expect(terminal.screen().at(-1)).toBe(KEY_HINTS.approval);
-    expect(KEY_HINTS.approval).toBe("Esc/Ctrl+C cancel · y allow · n deny · PgUp/PgDn scroll");
+    expect(hint(terminal)).toBe("y allow · n deny · Esc cancel");
     pause();
     await terminal.press("n");
     await tui.flush();
-    expect(terminal.screen().at(-1)).toBe("Esc/Ctrl+C cancel · Enter deny · PgUp/PgDn scroll");
+    expect(hint(terminal)).toBe("Enter deny · Esc cancel");
   });
 
   it("cuts a long summary at half the Session view so the choices always show", async () => {
@@ -392,7 +395,7 @@ describe("Approval overlay", () => {
   });
 
   it("drops the border but keeps the summary on a Session view of three rows", async () => {
-    // Three Session view rows, the Prompt and the key hint.
+    // Three Session view rows, the Prompt and the bottom border.
     const { tui, terminal, decisions, pause } = mount(
       { sessionView: SESSION_VIEW, pendingApproval: WRITE_APPROVAL },
       COLUMNS,
@@ -427,18 +430,16 @@ describe("Approval overlay", () => {
   });
 
   it("allows nothing on a Session view with no room for the summary, but still denies", async () => {
-    // One Session view row, the Prompt and the key hint.
+    // One Session view row, the Prompt and the bottom border.
     const { tui, terminal, decisions, pause } = mount(
       { sessionView: SESSION_VIEW, pendingApproval: WRITE_APPROVAL },
       80,
       3,
     );
     await tui.flush();
-    expect(terminal.screen()).toEqual([
-      " write · n deny · enlarge to allow",
-      ">",
-      KEY_HINTS.denyOnly,
-    ]);
+    expect(viewport(terminal)).toEqual([" write · n deny · enlarge to allow"]);
+    expect(prompt(terminal)).toBe("›");
+    expect(hint(terminal)).toBe("n deny · Esc cancel");
     pause();
     await terminal.press("y");
     expect(decisions).toEqual([]);
@@ -454,7 +455,9 @@ describe("Approval overlay", () => {
       1,
     );
     await tui.flush();
-    expect(terminal.screen()).toEqual([">"]);
+    // The top border, the Prompt and the bottom border.
+    expect(terminal.screen()).toHaveLength(3);
+    expect(prompt(terminal)).toBe("›");
     pause();
     await terminal.press("y");
     expect(decisions).toEqual([]);

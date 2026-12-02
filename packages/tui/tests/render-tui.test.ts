@@ -1,12 +1,21 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { FOOTER_HEIGHT, KEY_HINTS } from "../src/frame.tsx";
+import stringWidth from "string-width";
 import * as publicApi from "../src/index.ts";
 import { PROGRESS_ROWS } from "../src/rows.ts";
 import type { SessionViewEntry } from "../src/types.ts";
 import { createTestTerminal } from "./support/terminal.ts";
-import { mountOn, unmountTui } from "./support/tui.ts";
+import {
+  FOOTER_HEIGHT,
+  FRAME_COLUMNS,
+  HEADER_HEIGHT,
+  mountOn,
+  unmountTui,
+  viewport,
+} from "./support/tui.ts";
 
+// The width inside the frame, and the width and height of the terminal.
 const COLUMNS = 80;
+const WIDTH = COLUMNS + FRAME_COLUMNS;
 const ROWS = 24;
 
 const TASK = "Sửa test đang lỗi trong src/math.ts";
@@ -14,15 +23,35 @@ const TASK = "Sửa test đang lỗi trong src/math.ts";
 // These tests press no keys, so the TUI never calls a handler.
 function mount(
   sessionView: readonly SessionViewEntry[],
-  terminal = createTestTerminal(COLUMNS, ROWS),
+  terminal = createTestTerminal(WIDTH, ROWS),
 ) {
   return { tui: mountOn(terminal, { sessionView }), terminal };
 }
 
-// The whole visible screen while the TUI runs: the given Session view rows, empty rows down to the
-// Prompt, then the empty Prompt and the key hint.
+// A border row with its left and right text, as the frame draws it at WIDTH columns.
+function border(corners: string, left: string, right = ""): string {
+  const rightText = right === "" ? "" : ` ${right} `;
+  const dashes = WIDTH - 4 - stringWidth(left) - 2 - stringWidth(rightText);
+  return `${corners[0]}─ ${left} ${"─".repeat(dashes)}${rightText}─${corners[1]}`;
+}
+
+// A row inside the side borders.
+function framed(text: string): string {
+  return `│ ${text}${" ".repeat(COLUMNS - stringWidth(text))} │`;
+}
+
+// The whole visible screen while the TUI runs with no run shown: the top border, the given Session
+// view rows and empty rows down to the separator, then the empty Prompt and the bottom border with
+// the key hints.
 function screenOf(...rows: string[]): string[] {
-  return [...shellScreen(...rows).slice(0, ROWS - FOOTER_HEIGHT), ">", KEY_HINTS.prompt];
+  const sessionView = shellScreen(...rows).slice(0, ROWS - HEADER_HEIGHT - FOOTER_HEIGHT);
+  return [
+    border("╭╮", "/repo · google/gemini-test", "● idle"),
+    ...sessionView.map(framed),
+    `├${"─".repeat(WIDTH - 2)}┤`,
+    framed("›"),
+    border("╰╯", "Enter run · Esc Esc quit"),
+  ];
 }
 
 // The whole visible screen without the TUI: the given rows, then empty rows to the bottom.
@@ -59,7 +88,7 @@ describe("renderTui", () => {
 
     expect(terminal.screen()).toEqual(
       screenOf(
-        `> ${TASK}`,
+        `› ${TASK}`,
         "",
         "assistant [completed]",
         "I'll read the file first.",
@@ -270,7 +299,7 @@ describe("renderTui", () => {
     const task: SessionViewEntry = { kind: "user", id: "task", text: TASK };
     const { tui, terminal } = mount([task]);
     await tui.flush();
-    expect(terminal.screen()).toEqual(screenOf(`> ${TASK}`));
+    expect(terminal.screen()).toEqual(screenOf(`› ${TASK}`));
 
     // Updates between two frames collapse into one frame showing the latest model.
     for (const text of ["I'll", "I'll read", "I'll read the file first."]) {
@@ -280,7 +309,7 @@ describe("renderTui", () => {
     }
     await tui.flush();
     expect(terminal.screen()).toEqual(
-      screenOf(`> ${TASK}`, "", "assistant [streaming]", "I'll read the file first."),
+      screenOf(`› ${TASK}`, "", "assistant [streaming]", "I'll read the file first."),
     );
 
     const message: Extract<SessionViewEntry, { kind: "assistant" }> = {
@@ -299,7 +328,7 @@ describe("renderTui", () => {
       {
         sessionView: [task, message, { ...read, status: "queued" }],
         screen: screenOf(
-          `> ${TASK}`,
+          `› ${TASK}`,
           "",
           "assistant [completed]",
           "I'll read the file first.",
@@ -310,7 +339,7 @@ describe("renderTui", () => {
       {
         sessionView: [task, message, { ...read, status: "executing" }],
         screen: screenOf(
-          `> ${TASK}`,
+          `› ${TASK}`,
           "",
           "assistant [completed]",
           "I'll read the file first.",
@@ -329,7 +358,7 @@ describe("renderTui", () => {
           },
         ],
         screen: screenOf(
-          `> ${TASK}`,
+          `› ${TASK}`,
           "",
           "assistant [completed]",
           "I'll read the file first.",
@@ -341,7 +370,7 @@ describe("renderTui", () => {
       {
         // Shorter lines and fewer rows must not leave characters from the previous frame behind.
         sessionView: [task, { ...message, text: "Done.", status: "failed" }],
-        screen: screenOf(`> ${TASK}`, "", "assistant [failed]", "Done."),
+        screen: screenOf(`› ${TASK}`, "", "assistant [failed]", "Done."),
       },
     ];
     for (const step of steps) {
@@ -355,7 +384,7 @@ describe("renderTui", () => {
   });
 
   it("restores the main screen, cursor, and mouse mode after unmount", async () => {
-    const terminal = createTestTerminal(COLUMNS, ROWS);
+    const terminal = createTestTerminal(WIDTH, ROWS);
     await terminal.print("$ coding-agent\n");
     const crashMonitors = process.listenerCount("uncaughtExceptionMonitor");
     const { stdout } = terminal.streams;
@@ -375,7 +404,7 @@ describe("renderTui", () => {
     expect(terminal.terminal.modes.mouseTrackingMode).toBe("vt200");
     expect(await terminal.isDecModeSet(1006)).toBe(true);
     // While the TUI draws, the cursor sits in the empty Prompt, after its marker.
-    expect(await terminal.cursorAt()).toEqual([ROWS - FOOTER_HEIGHT, 2]);
+    expect(await terminal.cursorAt()).toEqual([ROWS - 2, 4]);
 
     await tui.unmount();
 
@@ -409,6 +438,8 @@ describe("renderTui", () => {
       const tui = mountTui({
         model: { sessionView: [], session: { id: "s", name: "", root: "/repo", model: { provider: "p", id: "m" } } },
         handlers: { onAction: async () => ({ ok: true }) },
+        keySet: "standard",
+        hints: "words",
       }, terminal.streams);
       await tui.flush();
       if (${JSON.stringify(ending)} === "exit") process.exit(0);
@@ -426,7 +457,7 @@ describe("renderTui", () => {
   });
 
   it("starts the Session view on the first row when the shell left the cursor lower", async () => {
-    const terminal = createTestTerminal(COLUMNS, ROWS);
+    const terminal = createTestTerminal(WIDTH, ROWS);
     const shellOutput = Array.from({ length: 10 }, (_, index) => `shell line ${index + 1}`);
     await terminal.print(`${shellOutput.join("\n")}\n`);
     expect(terminal.terminal.buffer.active.cursorY).toBe(10);
@@ -435,7 +466,7 @@ describe("renderTui", () => {
     await tui.flush();
 
     expect(terminal.terminal.buffer.active.type).toBe("alternate");
-    expect(terminal.screen()).toEqual(screenOf(`> ${TASK}`));
+    expect(terminal.screen()).toEqual(screenOf(`› ${TASK}`));
 
     await tui.unmount();
     expect(terminal.screen()).toEqual(shellScreen(...shellOutput));
@@ -459,16 +490,16 @@ describe("renderTui", () => {
     ]);
     await tui.flush();
 
-    expect(terminal.screen()[0]).toBe(`> ${TASK}`);
-    expect(terminal.cell(0, 2)).toBe("S");
-    expect(terminal.cell(0, 3)).toBe("ử");
-    expect(terminal.cell(0, 2 + TASK.length - 1)).toBe("s");
-    expect(terminal.cell(0, 2 + TASK.length)).toBe("");
+    expect(viewport(terminal)[0]).toBe(`› ${TASK}`);
+    expect(terminal.cell(1, 4)).toBe("S");
+    expect(terminal.cell(1, 5)).toBe("ử");
+    expect(terminal.cell(1, 4 + TASK.length - 1)).toBe("s");
+    expect(terminal.cell(1, 4 + TASK.length)).toBe(" ");
 
-    expect(terminal.screen()[3]).toBe(`  ${result}`);
-    expect(terminal.cell(3, 2)).toBe("Đ");
-    expect(terminal.cell(3, 3)).toBe("ã");
-    expect(terminal.cell(3, 2 + result.length - 1)).toBe("b");
+    expect(viewport(terminal)[3]).toBe(`  ${result}`);
+    expect(terminal.cell(4, 4)).toBe("Đ");
+    expect(terminal.cell(4, 5)).toBe("ã");
+    expect(terminal.cell(4, 4 + result.length - 1)).toBe("b");
   });
 
   it("replaces control characters that would move the cursor", async () => {
@@ -487,7 +518,7 @@ describe("renderTui", () => {
 
     tui.update({ sessionView: [call, { kind: "user", id: "next", text: "Thanks" }] });
     await tui.flush();
-    expect(terminal.screen()).toEqual(screenOf(...expected, "", "> Thanks"));
+    expect(terminal.screen()).toEqual(screenOf(...expected, "", "› Thanks"));
   });
 
   it("ignores updates after unmount and unmounts once", async () => {

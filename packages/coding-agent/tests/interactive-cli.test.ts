@@ -157,13 +157,13 @@ describe("the coding-agent executable on the interactive path", () => {
             );
           } catch {}
         };
-        const noticeShown = () => screen().includes("Press Esc or Ctrl+C again");
+        const noticeShown = () => screen().includes("Press again to quit");
 
         // Until Ink puts the terminal in raw mode, the terminal turns Ctrl+C into SIGINT, which
         // ends the run with 130 before the TUI can read the key. So no key is pressed before the
-        // first frame, with the footer under the Prompt, is on the screen, and a moment after it.
+        // first frame, with the idle state in its top border, is on the screen, and a moment after it.
         await waitUntil(
-          () => output.includes(altScreen) && screen().includes("Esc/Ctrl+C cancel"),
+          () => output.includes(altScreen) && screen().includes("● idle"),
           15_000,
           "first frame",
         );
@@ -244,7 +244,7 @@ describe("the coding-agent executable on the interactive path", () => {
           const before = visibleRows();
           await replay(output.slice(firstFrameStart, firstFrameEnd));
           const after = visibleRows();
-          expect(after.join("\n")).toContain("Esc/Ctrl+C cancel");
+          expect(after.join("\n")).toContain("● idle");
 
           expect({
             beforeFirstFrame: before.filter((row) => row.includes("^[[?")),

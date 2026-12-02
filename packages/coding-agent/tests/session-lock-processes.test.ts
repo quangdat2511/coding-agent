@@ -212,7 +212,8 @@ describe("the Session lock across processes", () => {
           }
         };
         try {
-          for (const end = Date.now() + 15_000; !output.includes("Esc/Ctrl+C cancel"); ) {
+          // The idle state in the top border shows on every platform; the key hints differ.
+          for (const end = Date.now() + 15_000; !output.includes("● idle"); ) {
             if (child.exitCode !== null || Date.now() > end) {
               throw new Error(`no first frame (exit code ${child.exitCode}):\n${output}`);
             }

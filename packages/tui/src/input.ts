@@ -1,9 +1,11 @@
 import type { EditAction, Editor } from "./editor.ts";
+import { bindingOf, type KeyBindings, matchesKey } from "./keys.ts";
 import type { PendingApproval } from "./types.ts";
 
 // The input policy: which mode has the keyboard and what each key press or paste means in it. It
 // decides which actions a key stands for, and mountTui carries them out, so a new mode adds an
-// entry to MODES here instead of key handling in a component.
+// entry to MODES here instead of key handling in a component. The Prompt reads its keys from the
+// key table (keys.ts); the Approval overlay and its deny reason keep fixed keys (ADR 0009 §8.7).
 
 // Which part of the TUI has the keyboard. The Session view shares every mode: Page Up and Page Down
 // scroll it in each. "prompt" types a Coding Task, "approval" decides the pending Approval and
@@ -19,8 +21,8 @@ export interface InputState {
   // The reason being typed after n, with the Approval it denies. A new Approval has a new
   // identifier, so it opens with no reason and asks for allow or deny again.
   readonly reason?: { readonly approvalId: string; readonly editor: Editor };
-  // A refusal or a confirmation, shown in place of the key hint until the next key (ADR 0009 §8.6).
-  // The frame ticket moves it to the bottom border.
+  // A refusal or a confirmation, shown in the bottom border in place of the key hints until the
+  // next key (ADR 0009 §8.6).
   readonly notice?: string;
   // Set by a cancel press while no run is shown: the next key, if it is a cancel key too, quits.
   readonly quitPending?: boolean;
@@ -71,9 +73,15 @@ export type KeyAction =
   | { readonly kind: "allow" }
   | { readonly kind: "deny" };
 
-// The keys that decide the pending Approval, as the overlay and the key hint name them.
+// The keys that decide the pending Approval, as the overlay and the key hints name them.
 export const ALLOW_KEY = "y";
 export const DENY_KEY = "n";
+// The fixed keys of the Approval overlay and its deny reason, as key strings, which the hints name
+// and the policy matches: the cancel keys, first key first, and the key that sends the reason.
+export const FIXED_CANCEL_KEYS = ["escape", "ctrl+c"] as const;
+export const FIXED_SUBMIT_KEY = "enter";
+// A line feed, which starts a line in the Prompt and does nothing in the one-row deny reason.
+const LINE_FEED_KEY = "ctrl+j";
 
 // The terminal's answer when Ink asks for the kitty keyboard protocol, CSI ? flags u. Ink 7.1.1
 // reads it to turn the protocol on but also passes it to useInput, without its escape character,
@@ -81,11 +89,12 @@ export const DENY_KEY = "n";
 const KITTY_QUERY_ANSWER = /^\[\?\d+u$/;
 
 const SUBMIT: KeyAction = { kind: "submit" };
+const CANCEL: KeyAction = { kind: "cancel" };
 const NEW_LINE: KeyAction = { kind: "insert", text: "\n" };
 
 // What one mode does with a key press and with pasted text.
 interface ModePolicy {
-  key(input: string, key: KeyPress): readonly KeyAction[];
+  key(input: string, key: KeyPress, bindings: KeyBindings): readonly KeyAction[];
   paste(text: string): readonly KeyAction[];
 }
 
@@ -100,30 +109,23 @@ const ONE_ROW: TextPolicy = { lines: false };
 // Every mode's rules, in one entry each. The record type makes the compiler ask for an entry for a
 // new mode, with both its key and its paste rules.
 const MODES: Record<InputMode, ModePolicy> = {
-  prompt: {
-    key: (input, key) => routeTextKey(input, key, LINES),
-    paste: (text) => insert(text, LINES),
-  },
+  prompt: { key: routePromptKey, paste: (text) => insert(text, LINES) },
   approval: { key: routeApprovalKey, paste: () => [] },
-  reason: {
-    key: (input, key) => routeTextKey(input, key, ONE_ROW),
-    paste: (text) => insert(text, ONE_ROW),
-  },
+  reason: { key: routeReasonKey, paste: (text) => insert(text, ONE_ROW) },
 };
 
 // `input` and `key` are what Ink's useInput passes: the typed text, empty for a named key such as
-// an arrow, and the flags that name the key.
-export function routeKey(mode: InputMode, input: string, key: KeyPress): readonly KeyAction[] {
-  // The cancel keys work the same in every mode, because a task can be running in any of them:
-  // they cancel the run shown, or with none they are a Quit press. Ctrl+C reaches the policy
-  // because mountTui turns off Ink's exitOnCtrlC.
-  if (key.escape || (key.ctrl && input === "c")) {
-    return [{ kind: "cancel" }];
-  }
+// an arrow, and the flags that name the key. `bindings` is the key set the TUI reads.
+export function routeKey(
+  mode: InputMode,
+  input: string,
+  key: KeyPress,
+  bindings: KeyBindings,
+): readonly KeyAction[] {
   if (KITTY_QUERY_ANSWER.test(input)) {
     return [];
   }
-  return MODES[mode].key(input, key);
+  return MODES[mode].key(input, key, bindings);
 }
 
 // Text the terminal marked as pasted. Ink delivers it in one piece through usePaste, however many
@@ -132,16 +134,57 @@ export function routePaste(mode: InputMode, text: string): readonly KeyAction[] 
   return MODES[mode].paste(text);
 }
 
-// The keys of the text being typed: Enter submits it, the new line keys start a line in text that
-// holds lines, and scroll keys go to the viewport and editing keys to the text, so neither reaches
-// the other.
-function routeTextKey(input: string, key: KeyPress, policy: TextPolicy): readonly KeyAction[] {
-  if (isNewLineKey(input, key)) {
-    return policy.lines ? [NEW_LINE] : [];
+// The Prompt's keys come from the key table. The cancel keys cancel the run shown, or with none
+// they are a Quit press; Ctrl+C reaches the policy because mountTui turns off Ink's exitOnCtrlC.
+function routePromptKey(input: string, key: KeyPress, bindings: KeyBindings): readonly KeyAction[] {
+  const binding = bindingOf(bindings, "prompt", input, key);
+  switch (binding) {
+    case "run.cancel":
+      return [CANCEL];
+    case "prompt.submit":
+      return [SUBMIT];
+    case "prompt.newLine":
+      return [NEW_LINE];
+    case undefined:
+      break;
+    default: {
+      const unhandled: never = binding;
+      throw new Error(`Unhandled binding: ${JSON.stringify(unhandled)}`);
+    }
   }
+  // Enter with a modifier that no binding takes does nothing: Alt+Enter no longer starts a line,
+  // and it never submits.
   if (key.return) {
+    return [];
+  }
+  return routeTextKey(input, key, LINES);
+}
+
+// The fixed cancel keys of the Approval overlay and its deny reason. A run is shown while an
+// Approval is pending, so they cancel it.
+function isFixedCancelKey(input: string, key: KeyPress): boolean {
+  return FIXED_CANCEL_KEYS.some((keyString) => matchesKey(keyString, input, key));
+}
+
+// The deny reason is one row with fixed keys: Enter sends it, and the keys that start a line in the
+// Prompt, as well as Alt+Enter and Ctrl+Enter, do nothing.
+function routeReasonKey(input: string, key: KeyPress): readonly KeyAction[] {
+  if (isFixedCancelKey(input, key)) {
+    return [CANCEL];
+  }
+  if (matchesKey(FIXED_SUBMIT_KEY, input, key)) {
     return [SUBMIT];
   }
+  // Enter with a modifier, and a line feed.
+  if (key.return || matchesKey(LINE_FEED_KEY, input, key)) {
+    return [];
+  }
+  return routeTextKey(input, key, ONE_ROW);
+}
+
+// The keys of the text being typed once its own keys are taken: scroll keys go to the viewport and
+// editing keys to the text, so neither reaches the other, and the rest is typed text.
+function routeTextKey(input: string, key: KeyPress, policy: TextPolicy): readonly KeyAction[] {
   const editing = routeEditingKey(key, policy);
   if (editing !== undefined) {
     return editing;
@@ -165,20 +208,13 @@ function routeTextKey(input: string, key: KeyPress, policy: TextPolicy): readonl
   return [...insert(input.slice(0, enter.index), policy), SUBMIT];
 }
 
-// Shift+Enter, which Ink tells from Enter only when the terminal speaks the kitty keyboard
-// protocol; Alt+Enter; and Ctrl+J, a line feed on its own in every terminal and Ctrl with J under
-// the kitty protocol.
-function isNewLineKey(input: string, key: KeyPress): boolean {
-  if (key.return) {
-    return key.shift === true || key.meta === true;
-  }
-  return input === "\n" || (key.ctrl === true && input === "j");
-}
-
 // A decision takes one key on its own. Enter decides nothing and neither does a chunk of several
 // characters. That a key comes after a pause, not while the person is still typing, is mountTui's
 // to check, because it depends on when the keys came.
 function routeApprovalKey(input: string, key: KeyPress): readonly KeyAction[] {
+  if (isFixedCancelKey(input, key)) {
+    return [CANCEL];
+  }
   const scroll = routeScroll(key);
   if (scroll !== undefined) {
     return [scroll];
