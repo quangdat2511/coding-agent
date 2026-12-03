@@ -26,7 +26,7 @@ export interface LimitGuard {
   elapsed(): number;
   remainingMs(): number;
   checkDuration(): LimitBreach | undefined;
-  checkBeforeModelTurn(counters: RunCounters): LimitBreach | undefined;
+  checkBeforeModelTurn(counters: RunCounters, usage: UsageTotals): LimitBreach | undefined;
   checkBeforeToolExecution(counters: RunCounters): LimitBreach | undefined;
   checkBeforeVerification(): LimitBreach | undefined;
   checkAfterToolResult(counters: RunCounters): LimitBreach | undefined;
@@ -47,6 +47,24 @@ export function createLimitGuard(limits: RunLimits, clock: Clock): LimitGuard {
       : undefined;
   };
 
+  const checkCost = (usage: UsageTotals): CostLimitBreach | undefined => {
+    if (limits.maxCostUsd === undefined) return undefined;
+    const catalogUsd = usage.cost?.total ?? 0;
+    const providerUsd = usage.cost?.totalFromProvider;
+    const observed = Math.max(catalogUsd, providerUsd ?? 0);
+    if (observed < limits.maxCostUsd) return undefined;
+    const basis: "catalog" | "provider" =
+      providerUsd !== undefined && providerUsd >= catalogUsd ? "provider" : "catalog";
+    return {
+      kind: "maxCostUsd",
+      limit: limits.maxCostUsd,
+      observed,
+      basis,
+      catalogUsd,
+      ...(providerUsd !== undefined ? { providerUsd } : {}),
+    };
+  };
+
   return {
     resume() {
       if (activeSince === undefined) activeSince = clock.monotonicMs();
@@ -65,7 +83,7 @@ export function createLimitGuard(limits: RunLimits, clock: Clock): LimitGuard {
     elapsed,
     remainingMs: () => Math.max(0, limits.maxDurationMs - elapsed()),
     checkDuration: durationBreach,
-    checkBeforeModelTurn(counters) {
+    checkBeforeModelTurn(counters, usage) {
       if (counters.modelTurns >= limits.maxModelTurns) {
         return {
           kind: "maxModelTurns",
@@ -73,7 +91,7 @@ export function createLimitGuard(limits: RunLimits, clock: Clock): LimitGuard {
           observed: counters.modelTurns,
         };
       }
-      return durationBreach();
+      return durationBreach() ?? checkCost(usage);
     },
     checkBeforeToolExecution(counters) {
       if (counters.toolCalls >= limits.maxToolCalls) {
@@ -95,44 +113,18 @@ export function createLimitGuard(limits: RunLimits, clock: Clock): LimitGuard {
           }
         : undefined;
     },
-    checkCost(usage) {
-      if (limits.maxCostUsd === undefined) return undefined;
-      const catalogUsd = usage.cost?.total ?? 0;
-      const providerUsd = usage.cost?.totalFromProvider;
-      const observed = Math.max(catalogUsd, providerUsd ?? 0);
-      if (observed < limits.maxCostUsd) return undefined;
-      const basis: "catalog" | "provider" =
-        providerUsd !== undefined && providerUsd >= catalogUsd ? "provider" : "catalog";
-      return {
-        kind: "maxCostUsd",
-        limit: limits.maxCostUsd,
-        observed,
-        basis,
-        catalogUsd,
-        ...(providerUsd !== undefined ? { providerUsd } : {}),
-      };
-    },
+    checkCost,
   };
 }
 
 export function limitBreachFailure(breach: LimitBreach): AgentFailure {
-  if (breach.kind === "maxCostUsd") {
-    return {
-      code: "LIMIT_EXCEEDED",
-      message: `run limit maxCostUsd exhausted: observed $${breach.observed.toFixed(4)} (${breach.basis}), limit $${breach.limit.toFixed(4)}`,
-      details: {
-        kind: breach.kind,
-        limit: breach.limit,
-        observed: breach.observed,
-        basis: breach.basis,
-        catalogUsd: breach.catalogUsd,
-        ...(breach.providerUsd !== undefined ? { providerUsd: breach.providerUsd } : {}),
-      },
-    };
-  }
+  const message =
+    breach.kind === "maxCostUsd"
+      ? `run limit maxCostUsd exhausted: observed $${breach.observed.toFixed(4)} (${breach.basis}), limit $${breach.limit.toFixed(4)}`
+      : `run limit ${breach.kind} exhausted: observed ${breach.observed}, limit ${breach.limit}`;
   return {
     code: "LIMIT_EXCEEDED",
-    message: `run limit ${breach.kind} exhausted: observed ${breach.observed}, limit ${breach.limit}`,
-    details: { kind: breach.kind, limit: breach.limit, observed: breach.observed },
+    message,
+    details: { ...breach },
   };
 }

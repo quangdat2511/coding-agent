@@ -1242,15 +1242,15 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     return "taken";
   }
 
-  const nextTurnLimitBreach = (): LimitBreach | undefined =>
-    guard.checkBeforeModelTurn(state.counters) ?? guard.checkCost(state.usage);
-
   function steerCandidate(): "steered" | "verify" | "settled" {
     if (settleIfCancelling()) {
       return "settled";
     }
     // Checked before take, so a late Steer never turns a verifiable run into LIMIT_EXCEEDED.
-    if (config.steers === undefined || nextTurnLimitBreach() !== undefined) {
+    if (
+      config.steers === undefined ||
+      guard.checkBeforeModelTurn(state.counters, state.usage) !== undefined
+    ) {
       return "verify";
     }
     const steer = takeSteer();
@@ -1269,7 +1269,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
         if (settleIfCancelling()) {
           return;
         }
-        const breach = nextTurnLimitBreach();
+        const breach = guard.checkBeforeModelTurn(state.counters, state.usage);
         if (breach !== undefined) {
           breachLimit(breach);
           return;
