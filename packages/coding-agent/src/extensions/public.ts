@@ -1,0 +1,271 @@
+import type {
+  ExecuteContext,
+  JsonValue,
+  PreparedCall,
+  PrepareOutcome,
+  RepoPath,
+  RunEvent,
+  ToolMutation,
+  ToolOutcome,
+  WorkspaceResolver,
+} from "@coding-agent/agent-core";
+import type { Static, TObject, TSchema } from "typebox";
+
+export type {
+  ExecuteContext,
+  JsonValue,
+  PathResolution,
+  PreparedCall,
+  PrepareOutcome,
+  RepoPath,
+  RunEvent,
+  ToolErrorCode,
+  ToolMutation,
+  ToolOutcome,
+  ToolProgress,
+  WorkspaceResolver,
+} from "@coding-agent/agent-core";
+export { type Static, type TObject, type TSchema, Type } from "typebox";
+
+// --- Entry point ---
+
+export type ExtensionFactory = (api: ExtensionAPI) => void | Promise<void>;
+
+export interface ExtensionDefinition {
+  readonly id?: string;
+  readonly replaces?: readonly string[];
+  setup(api: ExtensionAPI): void | Promise<void>;
+}
+
+export function defineExtension(factory: ExtensionFactory): ExtensionFactory;
+export function defineExtension(definition: ExtensionDefinition): ExtensionDefinition;
+export function defineExtension(
+  extension: ExtensionFactory | ExtensionDefinition,
+): ExtensionFactory | ExtensionDefinition {
+  return extension;
+}
+
+// --- UI data primitives (no Ink/React) ---
+
+export type ExtensionTone = "added" | "removed" | "meta" | "accent" | "warning" | "error";
+
+export interface ExtensionStyledSpan {
+  readonly text: string;
+  readonly tone?: ExtensionTone;
+}
+
+export type ExtensionStyledLine = readonly ExtensionStyledSpan[];
+
+export type ExtensionNotifyLevel = "info" | "warning" | "error";
+
+export interface ExtensionDialogOptions {
+  /** Aborts the dialog immediately (including while still queued, without showing it). */
+  readonly signal?: AbortSignal;
+  /** Timeout in milliseconds; starts when the dialog becomes active at the head of the shared queue, not when it is requested. */
+  readonly timeout?: number;
+}
+
+export interface ExtensionSelectOption {
+  readonly label: string;
+  readonly value: string;
+  readonly description?: string;
+}
+
+export interface ExtensionUIContext {
+  select(
+    title: string,
+    options: readonly (string | ExtensionSelectOption)[],
+    opts?: ExtensionDialogOptions,
+  ): Promise<string | undefined>;
+  confirm(title: string, message?: string, opts?: ExtensionDialogOptions): Promise<boolean>;
+  input(
+    title: string,
+    placeholder?: string,
+    opts?: ExtensionDialogOptions,
+  ): Promise<string | undefined>;
+  editor(
+    title: string,
+    prefill?: string,
+    opts?: ExtensionDialogOptions,
+  ): Promise<string | undefined>;
+  notify(text: string, level?: ExtensionNotifyLevel): void;
+  setStatus(key: string, spans: ExtensionStyledLine | undefined): void;
+  setWidget(key: string, lines: readonly ExtensionStyledLine[] | undefined): void;
+}
+
+// --- Session entries (owner-scoped, state-only) ---
+
+export interface ExtensionEntry<T extends JsonValue = JsonValue> {
+  readonly customType: string;
+  readonly data: T;
+  readonly occurredAt: string;
+}
+
+export interface ExtensionSessionStore {
+  getEntries(customType?: string): readonly ExtensionEntry[];
+}
+
+// --- Unified hook & execution context ---
+
+export interface ExtensionContext {
+  readonly sessionId: string;
+  readonly repoRoot: RepoPath;
+  readonly runId: string | undefined;
+  readonly signal: AbortSignal;
+  readonly hasUI: boolean;
+  readonly ui: ExtensionUIContext;
+  readonly session: ExtensionSessionStore;
+  cancelRun(): Promise<boolean>;
+}
+
+// --- Extension Tools & wrapping ---
+
+export interface ExtensionToolPrepareContext {
+  readonly workspace: WorkspaceResolver;
+  readonly signal: AbortSignal;
+}
+
+export interface ExtensionToolExecuteContext extends ExecuteContext, ExtensionContext {}
+
+export interface ExtensionToolRenderResultOptions {
+  readonly isError: boolean;
+}
+
+export interface ExtensionToolDefinition<S extends TObject = TObject> {
+  readonly name: string;
+  readonly description: string;
+  readonly parameters: S;
+  readonly mutation: ToolMutation;
+  readonly promptSnippet?: string;
+  readonly promptGuidelines?: readonly string[];
+  prepare?(input: Static<S>, ctx: ExtensionToolPrepareContext): Promise<PrepareOutcome<S>>;
+  execute(prepared: PreparedCall<S>, ctx: ExtensionToolExecuteContext): Promise<ToolOutcome>;
+  renderCall?(args: Static<S>): string;
+  renderResult?(
+    details: Readonly<Record<string, JsonValue>> | undefined,
+    options: ExtensionToolRenderResultOptions,
+  ): readonly ExtensionStyledLine[];
+}
+
+export interface WrappedToolBase {
+  readonly name: string;
+  readonly description: string;
+  readonly parameters: TSchema;
+  readonly mutation: ToolMutation;
+  prepare(input: unknown, ctx: ExtensionToolPrepareContext): Promise<PrepareOutcome<TSchema>>;
+  execute(prepared: PreparedCall<TSchema>, ctx: ExecuteContext): Promise<ToolOutcome>;
+}
+
+export interface ExtensionToolWrapper {
+  readonly description?: string;
+  readonly parameters?: TSchema;
+  readonly mutation?: ToolMutation; // cannot downgrade "mutating" -> "read_only"
+  readonly promptSnippet?: string;
+  readonly promptGuidelines?: readonly string[];
+  prepare?(input: unknown, ctx: ExtensionToolPrepareContext): Promise<PrepareOutcome<TSchema>>;
+  execute?(prepared: PreparedCall<TSchema>, ctx: ExtensionToolExecuteContext): Promise<ToolOutcome>;
+  renderCall?(args: unknown): string;
+  renderResult?(
+    details: Readonly<Record<string, JsonValue>> | undefined,
+    options: ExtensionToolRenderResultOptions,
+  ): readonly ExtensionStyledLine[];
+}
+
+// --- System prompt sections (#11 Skills seam) ---
+
+export type ExtensionSystemPromptReason = "startup" | "new" | "resume" | "reload";
+
+export interface ExtensionSystemPromptContext {
+  readonly repoRoot: RepoPath;
+  readonly reason: ExtensionSystemPromptReason;
+}
+
+export interface ExtensionSystemPromptSection {
+  readonly id: string;
+  readonly title?: string;
+  render(ctx: ExtensionSystemPromptContext): string | undefined | Promise<string | undefined>;
+}
+
+// --- Extension Shortcuts (#17 boundary) ---
+
+export interface ExtensionShortcutOptions {
+  readonly key: string;
+  readonly description: string;
+  handler(ctx: ExtensionContext): void | Promise<void>;
+}
+
+// --- Lifecycle hooks ---
+
+export type SessionStartReason = "startup" | "resume" | "new" | "reload";
+export type SessionShutdownReason = "quit" | "reload" | "new" | "resume";
+
+export interface SessionStartEvent {
+  readonly reason: SessionStartReason;
+}
+
+export interface SessionShutdownEvent {
+  readonly reason: SessionShutdownReason;
+}
+
+export type InputKind = "task" | "followUp" | "steer";
+
+export interface InputEvent {
+  readonly text: string;
+  readonly kind: InputKind;
+}
+
+export type InputEventResult =
+  | { readonly action: "continue" }
+  | { readonly action: "transform"; readonly text: string }
+  | { readonly action: "handled" };
+
+export interface ToolCallEvent {
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly input: Readonly<Record<string, JsonValue>>;
+}
+
+export interface ToolCallEventResult {
+  readonly block: true;
+  readonly reason: string;
+}
+
+// --- ExtensionAPI ---
+
+export interface ExtensionAPI {
+  on(
+    event: "session_start",
+    handler: (event: SessionStartEvent, ctx: ExtensionContext) => void | Promise<void>,
+  ): void;
+  on(
+    event: "session_shutdown",
+    handler: (event: SessionShutdownEvent, ctx: ExtensionContext) => void | Promise<void>,
+  ): void;
+  on(
+    event: "input",
+    handler: (
+      event: InputEvent,
+      ctx: ExtensionContext,
+      // biome-ignore lint/suspicious/noConfusingVoidType: ADR 0011 §8.1 contract allows async handlers to return without a value
+    ) => InputEventResult | void | Promise<InputEventResult | void>,
+  ): void;
+  on(
+    event: "tool_call",
+    handler: (
+      event: ToolCallEvent,
+      ctx: ExtensionContext,
+      // biome-ignore lint/suspicious/noConfusingVoidType: ADR 0011 §8.1 contract allows async handlers to return without a value
+    ) => ToolCallEventResult | void | Promise<ToolCallEventResult | void>,
+  ): void;
+  on(
+    event: "run_event",
+    handler: (event: RunEvent, ctx: ExtensionContext) => void | Promise<void>,
+  ): void;
+
+  registerTool<S extends TObject>(definition: ExtensionToolDefinition<S>): void;
+  wrapTool(name: string, wrapper: (base: WrappedToolBase) => ExtensionToolWrapper): void;
+  unregisterTool(name: string): void;
+  registerSystemPromptSection(section: ExtensionSystemPromptSection): void;
+  registerShortcut(name: string, options: ExtensionShortcutOptions): void;
+  appendEntry(customType: string, data: JsonValue): void;
+}

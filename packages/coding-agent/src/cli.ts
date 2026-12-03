@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
 // Exit 2 means no Agent Run was opened (ADR 0005 §3). Usage errors are decided before any file
 // or environment access, and configuration errors before any Agent Run opens; a run that opens
 // none removes the output directory it created. `coding-agent run` is the headless path; a command

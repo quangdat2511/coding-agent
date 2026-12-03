@@ -33,9 +33,14 @@ export const TARGETS = [
 
 export type Target = (typeof TARGETS)[number];
 
-// Autoloading stays off, so a `.env` or `bunfig.toml` in a task's working directory cannot
-// configure the agent.
-const AUTOLOAD_FLAGS = ["--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig"] as const;
+// Autoloading of `.env` and `bunfig.toml` stays off so a task's working directory cannot configure
+// the agent; `--compile-autoload-package-json` stays on so extension-local `node_modules` resolve
+// `package.json` `exports`/`main`/`type` (ADR 0005 §2, ADR 0011 §2.3).
+const AUTOLOAD_FLAGS = [
+  "--no-compile-autoload-dotenv",
+  "--no-compile-autoload-bunfig",
+  "--compile-autoload-package-json",
+] as const;
 
 const repoRoot = resolve(import.meta.dir, "..");
 const packageRoot = join(repoRoot, "packages", "coding-agent");

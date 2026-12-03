@@ -64,6 +64,7 @@ async function compileExecutable(
     "--compile",
     "--no-compile-autoload-dotenv",
     "--no-compile-autoload-bunfig",
+    "--compile-autoload-package-json",
     ...extraFlags,
     "--outfile",
     outfile,
@@ -183,7 +184,9 @@ describe("the coding-agent executable", () => {
   it("is declared as a bin entry whose shebang disables Bun's autoload", async () => {
     expect(existsSync(bin)).toBe(true);
     const source = await Bun.file(bin).text();
-    expect(source.split("\n")[0]).toBe("#!/usr/bin/env -S bun --no-env-file --config=/dev/null");
+    expect(source.split("\n")[0]).toBe(
+      "#!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install",
+    );
   });
 
   it.skipIf(noModeBits)("marks the bin entry executable", () => {

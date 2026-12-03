@@ -10,6 +10,7 @@ export const bunLikeShebang: readonly string[] = [
   process.execPath,
   "--no-env-file",
   `--config=${process.platform === "win32" ? join(import.meta.dir, "empty-bunfig.toml") : "/dev/null"}`,
+  "--no-install",
 ];
 
 export const firstLine = (text: string): string => text.split("\n")[0] ?? "";

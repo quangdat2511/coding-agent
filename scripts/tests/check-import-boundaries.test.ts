@@ -210,6 +210,67 @@ describe("findImportViolations", () => {
       'packages/tools/src/index.ts:1: "@/a" is a path alias; use a relative import',
     ]);
   });
+
+  it.each([
+    "session-controller.ts",
+    "session-file.ts",
+    "session-log.ts",
+    "tui-adapter.ts",
+    "interactive.ts",
+    "headless.ts",
+    "cli.ts",
+    "flags.ts",
+    "command-line.ts",
+    "interactive-args.ts",
+    "run-args.ts",
+    "index.ts",
+  ])(
+    "rejects packages/coding-agent/src/extensions/ importing forbidden host module %s",
+    async (forbidden) => {
+      const root = await repository({
+        "packages/coding-agent/package.json": "{}",
+        "packages/coding-agent/src/extensions/runner.ts": `import "../${forbidden}";\n`,
+        "packages/coding-agent/src/extensions/nested/helper.ts": `import type { X } from "../../${forbidden}";\n`,
+      });
+
+      expect((await findImportViolations(root)).sort()).toEqual([
+        `packages/coding-agent/src/extensions/nested/helper.ts:1: "../../${forbidden}" crosses the internal extensions boundary; files under packages/coding-agent/src/extensions/ must not import ${forbidden}`,
+        `packages/coding-agent/src/extensions/runner.ts:1: "../${forbidden}" crosses the internal extensions boundary; files under packages/coding-agent/src/extensions/ must not import ${forbidden}`,
+      ]);
+    },
+  );
+
+  it("rejects packages/coding-agent/src/extensions/ importing @coding-agent/tui or @coding-agent/coding-agent", async () => {
+    const root = await repository({
+      "packages/coding-agent/package.json": "{}",
+      "packages/coding-agent/src/extensions/ui.ts": [
+        'import type { TuiHandle } from "@coding-agent/tui";',
+        'import { runInteractive } from "@coding-agent/coding-agent";',
+        "",
+      ].join("\n"),
+    });
+
+    expect(await findImportViolations(root)).toEqual([
+      'packages/coding-agent/src/extensions/ui.ts:1: "@coding-agent/tui" crosses the internal extensions boundary; files under packages/coding-agent/src/extensions/ must not import @coding-agent/tui',
+      'packages/coding-agent/src/extensions/ui.ts:2: "@coding-agent/coding-agent" crosses the internal extensions boundary; files under packages/coding-agent/src/extensions/ must not import @coding-agent/coding-agent',
+    ]);
+  });
+
+  it("allows unidirectional imports from host modules into src/extensions/ and allowed imports within src/extensions/", async () => {
+    const root = await repository({
+      "packages/coding-agent/package.json": "{}",
+      "packages/coding-agent/src/session-controller.ts":
+        'import { registerExtensionHostPlugin } from "./extensions/host-plugin.ts";\n',
+      "packages/coding-agent/src/extensions/host-plugin.ts":
+        'import { defineExtension, Type } from "./public.ts";\n',
+      "packages/coding-agent/src/extensions/public.ts":
+        'import type { RunEvent } from "@coding-agent/agent-core";\nexport { Type } from "typebox";\n',
+      "packages/coding-agent/tests/extensions/public.test.ts":
+        'import * as rootEntry from "../../src/index.ts";\n',
+    });
+
+    expect(await findImportViolations(root)).toEqual([]);
+  });
 });
 
 describe("displayPath", () => {
