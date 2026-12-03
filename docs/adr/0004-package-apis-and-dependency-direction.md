@@ -1075,6 +1075,13 @@ amended this record:
   `@coding-agent/coding-agent/extensions` against Pi `1.7.0` (`8bc3b1f0`) and the
   `Copyright (c) 2026 Earendil Inc.` MIT notice for Pi `1.7.0`.
 
+On 2026-12-03, [CDA-212](https://datn-fit-hcmus.atlassian.net/browse/CDA-212) amended this record:
+
+- **Cost Run Limit** (§3): `RunLimits` gains optional `readonly maxCostUsd?: number` (validated
+  finite and `> 0` when present; omitted means no cost cap), and
+  `LimitKind = Exclude<keyof RunLimits, "cancellationGraceMs">` automatically includes
+  `"maxCostUsd"`. No new public symbol name is exported.
+
 ## Consequences
 
 - `ai` tests against recorded provider fixtures with no other package present. Agent Core tests use
