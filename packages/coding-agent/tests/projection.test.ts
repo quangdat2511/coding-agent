@@ -1,4 +1,7 @@
 import { describe, expect, it } from "bun:test";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   type AgentResult,
   type ExecutableTool,
@@ -14,7 +17,7 @@ import type {
   ModelStreamEvent,
   ToolCallBlock,
 } from "@coding-agent/ai";
-import { BashParams } from "@coding-agent/tools";
+import { BashParams, createWorkspaceResolver, editTool } from "@coding-agent/tools";
 import type { TuiModel } from "@coding-agent/tui";
 import { projectSessionLogEntry } from "../src/index.ts";
 import { transcriptWording } from "../src/transcript-wording.ts";
@@ -322,6 +325,50 @@ describe("projectSessionLogEntry", () => {
       expect(projected?.rows).not.toBe(diff);
       (diff[0] as { text: string }).text = "changed";
       expect(projected?.rows[0]).toEqual({ kind: "context", lineNumber: 1, text: "const a = 1;" });
+    });
+
+    it("projects the details the real edit tool produces", async () => {
+      // The producer and the projection each declare the row shape, so this keeps them in step.
+      const repo = await realpath(await mkdtemp(join(tmpdir(), "projection-edit-")));
+      try {
+        await writeFile(join(repo, "config.ts"), "a\nb\nport: 3000\nc\nd\n");
+        const created = await createWorkspaceResolver(repo);
+        if (!created.ok) throw new Error(`expected a resolver, got: ${created.message}`);
+        const tool = editTool();
+        const context = {
+          workspace: created.workspace,
+          signal: new AbortController().signal,
+          onProgress: () => undefined,
+        };
+        const prepared = await tool.prepare(
+          { path: "config.ts", edits: [{ oldText: "3000", newText: "8080" }] },
+          context,
+        );
+        if (!prepared.ok) throw new Error(prepared.message);
+        const outcome = await tool.execute(prepared.prepared, context);
+        if (outcome.isError) throw new Error(outcome.content);
+        expect(outcome.details).toBeDefined();
+
+        const entry = completedEdit("succeeded", {
+          content: outcome.content,
+          details: outcome.details,
+        });
+
+        expect(entry.result?.details).toEqual({
+          kind: "edit_diff",
+          rows: [
+            { kind: "context", lineNumber: 1, text: "a" },
+            { kind: "context", lineNumber: 2, text: "b" },
+            { kind: "removal", lineNumber: 3, text: "port: 3000" },
+            { kind: "addition", lineNumber: 3, text: "port: 8080" },
+            { kind: "context", lineNumber: 4, text: "c" },
+            { kind: "context", lineNumber: 5, text: "d" },
+          ],
+        });
+        expect(entry.result?.content).toBe(outcome.content);
+      } finally {
+        await rm(repo, { recursive: true, force: true });
+      }
     });
 
     it("replaces only the edit entry and leaves the previous model unchanged", () => {
