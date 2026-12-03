@@ -4,6 +4,14 @@ export type TurnCostResult =
   | { readonly known: true; readonly costUsd: number }
   | { readonly known: false };
 
+export interface SessionUsage {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheReadTokens?: number;
+  readonly cacheWriteTokens?: number;
+  readonly costUsd?: number;
+}
+
 /**
  * Evaluates the turn-cost rule on one Model Turn:
  * turnCost = cost.totalFromProvider ?? cost.total
@@ -44,6 +52,38 @@ export function accumulateTurnCost(
   const turn = calculateTurnCost(turnUsage);
   if (!turn.known) return undefined;
   return previousCost + turn.costUsd;
+}
+
+function sumOptionalTokens(
+  previous: number | undefined,
+  next: number | undefined,
+): number | undefined {
+  if (previous === undefined && next === undefined) return undefined;
+  return (previous ?? 0) + (next ?? 0);
+}
+
+/**
+ * Adds one Model Turn's Turn Usage (`UsageTotals`) into Session Usage (ADR 0009 §12).
+ * Cache fields appear once reported; costUsd starts from $0 on the first turn
+ * and becomes undefined forever once any turn with tokens lacks a cost.
+ */
+export function accumulateSessionUsage(
+  previous: SessionUsage | undefined,
+  turnUsage: UsageTotals,
+): SessionUsage {
+  const cacheReadTokens = sumOptionalTokens(previous?.cacheReadTokens, turnUsage.cachedInputTokens);
+  const cacheWriteTokens = sumOptionalTokens(
+    previous?.cacheWriteTokens,
+    turnUsage.cacheWriteTokens,
+  );
+  const costUsd = accumulateTurnCost(previous === undefined ? 0 : previous.costUsd, turnUsage);
+  return {
+    inputTokens: (previous?.inputTokens ?? 0) + turnUsage.inputTokens,
+    outputTokens: (previous?.outputTokens ?? 0) + turnUsage.outputTokens,
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    ...(costUsd !== undefined ? { costUsd } : {}),
+  };
 }
 
 /**

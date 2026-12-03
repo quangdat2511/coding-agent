@@ -1,7 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import type { RunEvent, UsageTotals } from "@coding-agent/agent-core";
 import type { UsageCost } from "@coding-agent/ai";
-import { accumulateTurnCost, calculateTurnCost, collectTurnCost } from "../src/turn-cost.ts";
+import {
+  accumulateSessionUsage,
+  accumulateTurnCost,
+  calculateTurnCost,
+  collectTurnCost,
+} from "../src/turn-cost.ts";
 
 describe("calculateTurnCost", () => {
   it("calculates turn cost using totalFromProvider when present", () => {
@@ -189,5 +194,81 @@ describe("collectTurnCost", () => {
       yield turnCompletedEvent(1, { inputTokens: 0, outputTokens: 0 });
     }
     expect(await collectTurnCost(noUsageEvents(), false)).toBeUndefined();
+  });
+});
+
+describe("accumulateSessionUsage", () => {
+  it("starts from $0 on the first turn, keeping cache fields absent until reported", () => {
+    const first = accumulateSessionUsage(undefined, {
+      inputTokens: 25,
+      outputTokens: 9,
+      cost: { input: 0.000025, output: 0.000045, cacheRead: 0, cacheWrite: 0, total: 0.00007 },
+    });
+    expect(first).toEqual({ inputTokens: 25, outputTokens: 9, costUsd: 0.00007 });
+    expect("cacheReadTokens" in first).toBe(false);
+    expect("cacheWriteTokens" in first).toBe(false);
+  });
+
+  it("treats a first noUsage turn as a known $0", () => {
+    const first = accumulateSessionUsage(undefined, { inputTokens: 0, outputTokens: 0 });
+    expect(first).toEqual({ inputTokens: 0, outputTokens: 0, costUsd: 0 });
+  });
+
+  it("keeps cache fields once reported (even as 0) and prefers totalFromProvider per turn", () => {
+    const turn1 = accumulateSessionUsage(undefined, {
+      inputTokens: 100,
+      outputTokens: 20,
+      cachedInputTokens: 0,
+      cost: {
+        input: 0.1,
+        output: 0.2,
+        cacheRead: 0,
+        cacheWrite: 0,
+        total: 0.3,
+        totalFromProvider: 0.05,
+      },
+    });
+    expect(turn1).toEqual({
+      inputTokens: 100,
+      outputTokens: 20,
+      cacheReadTokens: 0,
+      costUsd: 0.05,
+    });
+    expect("cacheWriteTokens" in turn1).toBe(false);
+
+    const turn2 = accumulateSessionUsage(turn1, {
+      inputTokens: 50,
+      outputTokens: 10,
+      cacheWriteTokens: 40,
+      cost: { input: 0.05, output: 0.05, cacheRead: 0, cacheWrite: 0.02, total: 0.12 },
+    });
+    expect(turn2.inputTokens).toBe(150);
+    expect(turn2.outputTokens).toBe(30);
+    expect(turn2.cacheReadTokens).toBe(0);
+    expect(turn2.cacheWriteTokens).toBe(40);
+    expect(turn2.costUsd).toBeCloseTo(0.17, 10);
+  });
+
+  it("makes costUsd unknown forever once any turn with tokens (including reasoning) has no cost", () => {
+    const priced = accumulateSessionUsage(undefined, {
+      inputTokens: 10,
+      outputTokens: 5,
+      cost: { input: 0.01, output: 0.02, cacheRead: 0, cacheWrite: 0, total: 0.03 },
+    });
+    const unknown = accumulateSessionUsage(priced, {
+      inputTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 25,
+    });
+    expect(unknown).toEqual({ inputTokens: 10, outputTokens: 5 });
+    expect("costUsd" in unknown).toBe(false);
+
+    const after = accumulateSessionUsage(unknown, {
+      inputTokens: 10,
+      outputTokens: 5,
+      cost: { input: 0.01, output: 0.02, cacheRead: 0, cacheWrite: 0, total: 0.03 },
+    });
+    expect(after).toEqual({ inputTokens: 20, outputTokens: 10 });
+    expect("costUsd" in after).toBe(false);
   });
 });

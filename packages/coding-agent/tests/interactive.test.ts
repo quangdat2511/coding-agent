@@ -76,6 +76,7 @@ interface Setup {
   readonly prepare?: Prepare | undefined;
   readonly isTerminal?: boolean;
   readonly env?: Record<string, string>;
+  readonly provider?: "google" | "anthropic" | "opencode";
   readonly model?: string;
   readonly signal?: AbortSignal;
   readonly repoRoot?: string;
@@ -99,7 +100,7 @@ function start(setup: Setup = {}) {
   const controller = new AbortController();
   const exited = runInteractive({
     args: {
-      provider: "google",
+      provider: setup.provider ?? "google",
       model: setup.model ?? READ_ONLY_RUN.model,
       repoRoot: setup.repoRoot ?? repoRoot,
       approvalPolicy: "ask",
@@ -1300,6 +1301,44 @@ describe("with the real Agent Run factory and a recorded provider", () => {
       expect(contents).toContain("Now say what you read.");
       await finish(run);
     });
+  });
+
+  it("accumulates Session Usage on TuiModel across recorded Anthropic turns", async () => {
+    const repo = join(repoRoot, "repo");
+    await cp(NAMED_TASK_REPO, repo, { recursive: true });
+
+    await withProvider(
+      replayInOrder(["anthropic/text-turn.txt", "anthropic/text-turn.txt"]),
+      async () => {
+        const run = start({
+          prepare: undefined,
+          repoRoot: repo,
+          launcher: realLauncher(),
+          provider: "anthropic",
+          model: "claude-haiku-4-5",
+          env: offlineEnv({ ANTHROPIC_API_KEY: secret }),
+        });
+        await waitFor(() => run.tui.mounted(), "the TUI");
+        expect("usage" in run.tui.latest().session).toBe(false);
+
+        await submit(run.tui, "First turn");
+        await awaitOutcomes(run.tui, 1);
+        await awaitIdle(run.tui);
+        expect(run.tui.latest().session.usage).toEqual({
+          inputTokens: 25,
+          outputTokens: 9,
+          costUsd: 0.00007,
+        });
+
+        await submit(run.tui, "Second turn");
+        await awaitOutcomes(run.tui, 2);
+        await awaitIdle(run.tui);
+        expect(run.tui.latest().session.usage?.inputTokens).toBe(50);
+        expect(run.tui.latest().session.usage?.outputTokens).toBe(18);
+        expect(run.tui.latest().session.usage?.costUsd).toBeCloseTo(0.00014, 10);
+        await finish(run);
+      },
+    );
   });
 });
 

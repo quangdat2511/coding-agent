@@ -1133,4 +1133,28 @@ describe("a recorded event sequence", () => {
       ],
     });
   });
+
+  it("leaves TuiModel.session.usage unchanged on model_turn_completed", () => {
+    const initial: TuiModel = deepFreeze({
+      sessionView: [],
+      session: {
+        ...SESSION,
+        usage: { inputTokens: 10, outputTokens: 5, costUsd: 0.002 },
+      },
+    });
+    const turnCompleted = event("model_turn_completed", {
+      modelTurnId: "t1",
+      outcome: "completed",
+      usage: {
+        inputTokens: 120,
+        outputTokens: 45,
+        cachedInputTokens: 30,
+        cacheWriteTokens: 10,
+        cost: { input: 0.01, output: 0.02, cacheRead: 0.001, cacheWrite: 0.002, total: 0.033 },
+      },
+    });
+
+    expect(projectSessionLogEntry(turnCompleted, EMPTY)).toBe(EMPTY);
+    expect(projectSessionLogEntry(turnCompleted, initial)).toBe(initial);
+  });
 });

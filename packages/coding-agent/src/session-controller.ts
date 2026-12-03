@@ -11,6 +11,9 @@ import {
 } from "./prompt-queue.ts";
 import { noLongerSavedNotice, type SessionFile } from "./session-file.ts";
 import type { SessionLogEntry } from "./session-log.ts";
+import { accumulateSessionUsage, type SessionUsage } from "./turn-cost.ts";
+
+export type { SessionUsage } from "./turn-cost.ts";
 
 // The Session Controller (ADR 0009 §7): it owns the current Session and its active Agent Run, and
 // carries out the Actions with every condition on them, so a client only asks and words the
@@ -31,6 +34,9 @@ export interface ControllerState {
     readonly root: string;
     // The model the next Agent Run uses.
     readonly model: { readonly provider: string; readonly id: string };
+    // Cumulative tokens and cost across completed Model Turns of this Session. Absent until the
+    // first Model Turn completes (ADR 0009 §7.2 and §12).
+    readonly usage?: SessionUsage;
   };
   // From the run's start until it settles.
   readonly run?: {
@@ -238,6 +244,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     systemPrompt: options.systemPrompt,
     name: "",
     transcript: [] as readonly Message[],
+    usage: undefined as SessionUsage | undefined,
   };
   const queue = createPromptQueue(options.newItemId);
   // Every run takes its Steers from the Prompt Queue. Agent Core receives only `take`.
@@ -263,6 +270,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         name: session.name,
         root: session.root,
         model: { ...session.model },
+        ...(session.usage === undefined ? {} : { usage: { ...session.usage } }),
       },
       ...(active === undefined
         ? {}
@@ -322,10 +330,20 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   function receive(current: ActiveRun, event: RunEvent): void {
     if (event.type === "model_turn_started") current.modelTurn = event.data.index + 1;
+    if (event.type === "model_turn_completed") {
+      session.usage = accumulateSessionUsage(session.usage, event.data.usage);
+    }
     append(event);
     save(event);
-    // A taken Steer has left the queue (ADR 0009 §3.2).
-    if (event.type === "model_turn_started" || event.type === "steer_taken") publishState();
+    // A taken Steer has left the queue (ADR 0009 §3.2), and a completed Model Turn updates the
+    // Session Usage.
+    if (
+      event.type === "model_turn_started" ||
+      event.type === "model_turn_completed" ||
+      event.type === "steer_taken"
+    ) {
+      publishState();
+    }
     if (event.type === "run_settled") finish(current, event.data.result);
   }
 
