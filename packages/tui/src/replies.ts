@@ -13,14 +13,21 @@ type Refusal<K extends keyof TuiActions> = Extract<
 // until the next key.
 export const QUIT_CONFIRMATION = "Press again to quit.";
 
+// The confirmation with the number of waiting Follow-ups that Quit discards.
+export function quitConfirmation(followUps: number): string {
+  if (followUps === 0) {
+    return QUIT_CONFIRMATION;
+  }
+  const noun = followUps === 1 ? "Follow-up" : "Follow-ups";
+  return `Quit discards ${followUps} waiting ${noun}. ${QUIT_CONFIRMATION}`;
+}
+
 const STOPPING = "Coding Agent is stopping.";
 
 export function describeSubmitRefusal(reason: Refusal<"session.submit">): string {
   switch (reason.code) {
     case "empty_text":
       return "There is no Coding Task to run.";
-    case "run_active":
-      return "A Coding Task is already running; cancel it before submitting another.";
     case "failed":
       return `The Coding Task could not start: ${reason.message}`;
     case "stopping":
@@ -62,10 +69,14 @@ export function describeApprovalRefusal(reason: Refusal<"run.resolveApproval">):
   }
 }
 
+// A count that changed since the first press is refused with the count that waits now, which the
+// TUI asks about again, as a first press would.
 export function describeQuitRefusal(reason: Refusal<"app.quit">): string {
   switch (reason.code) {
     case "run_active":
       return "A Coding Task is running; cancel it before quitting.";
+    case "follow_ups_waiting":
+      return quitConfirmation(reason.count);
     case "stopping":
       return STOPPING;
     default: {

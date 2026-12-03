@@ -54,9 +54,17 @@ describe("routeKey", () => {
     }
   });
 
-  it("does nothing on Alt+Enter or Ctrl+Enter, which no Prompt binding takes", () => {
+  it("queues a Follow-up on Alt+Enter, and on Ctrl+Q in the Windows key set", () => {
+    const followUp: KeyAction[] = [{ kind: "followUp" }];
     for (const keySet of ["standard", "windows"] as const) {
-      expect(route("prompt", "\r", { return: true, meta: true }, keySet)).toEqual([]);
+      expect(route("prompt", "\r", { return: true, meta: true }, keySet)).toEqual(followUp);
+    }
+    expect(route("prompt", "q", { ctrl: true }, "windows")).toEqual(followUp);
+    expect(route("prompt", "q", { ctrl: true }, "standard")).toEqual([]);
+  });
+
+  it("does nothing on Ctrl+Enter, which no Prompt binding takes", () => {
+    for (const keySet of ["standard", "windows"] as const) {
       expect(route("prompt", "\r", { return: true, ctrl: true }, keySet)).toEqual([]);
     }
   });

@@ -301,7 +301,7 @@ describe("Prompt", () => {
     const screen = terminal.screen();
     expect(screen[0]?.startsWith("╭─ /repo · ")).toBe(true);
     expect(screen.slice(1, 3).map(unframe)).toEqual(["› Sửa test", "› abc"]);
-    expect(hint(terminal)).toStartWith("Enter steer · Esc cancel");
+    expect(hint(terminal)).toStartWith("Enter steer · Alt+Enter");
   });
 
   it("drops the Session view on a terminal of three rows, then the top border", async () => {
@@ -314,7 +314,7 @@ describe("Prompt", () => {
     terminal.resize(COLUMNS + FRAME_COLUMNS, 2);
     await tui.flush();
     expect(unframe(terminal.screen()[0] ?? "")).toBe("› abc");
-    expect(hint(terminal)).toStartWith("Enter steer · Esc cancel");
+    expect(hint(terminal)).toStartWith("Enter steer · Alt+Enter");
   });
 
   it("keeps only the Prompt on a terminal of one row", async () => {
@@ -372,14 +372,14 @@ describe("Prompt", () => {
     const { tui, terminal } = mount([], 80);
     await tui.flush();
     expect(terminal.screen().at(-1)).toBe(
-      `╰─ Enter steer · Esc cancel · Shift+Enter new line ${"─".repeat(31)}─╯`,
+      `╰─ Enter steer · Alt+Enter follow-up · Esc cancel · Shift+Enter new line ${"─".repeat(9)}─╯`,
     );
   });
 
   it("cuts the key hints on a narrow terminal with an ellipsis", async () => {
     const { tui, terminal } = mount([], 20);
     await tui.flush();
-    expect(terminal.screen().at(-1)).toBe("╰─ Enter steer · Es… ──╯");
+    expect(terminal.screen().at(-1)).toBe("╰─ Enter steer · Al… ──╯");
   });
 });
 
@@ -387,9 +387,17 @@ describe("Prompt of several lines", () => {
   // The Prompt takes up to 30% of the rows: 3 of these 10.
   const TALL = 10;
 
-  it("starts a line on Shift+Enter and Ctrl+J, not on Alt+Enter, and submits every line on Enter", async () => {
+  it("sends every line typed so far on Alt+Enter, which starts no line", async () => {
     const { tui, terminal, submitted } = mount([], COLUMNS, TALL);
-    await terminal.press("dong 1", SHIFT_ENTER, "dong 2", ALT_ENTER, CTRL_J, "dong 3");
+    await terminal.press("dong 1", SHIFT_ENTER, "dong 2", ALT_ENTER);
+    await tui.flush();
+    expect(submitted).toEqual(["dong 1\ndong 2"]);
+    expect(promptRows(terminal)).toEqual(["›"]);
+  });
+
+  it("starts a line on Shift+Enter and Ctrl+J, and submits every line on Enter", async () => {
+    const { tui, terminal, submitted } = mount([], COLUMNS, TALL);
+    await terminal.press("dong 1", SHIFT_ENTER, "dong 2", CTRL_J, "dong 3");
     await tui.flush();
     expect(promptRows(terminal)).toEqual(["› dong 1", "  dong 2", "  dong 3"]);
     expect(await terminal.cursorAt()).toEqual([8, 10]);

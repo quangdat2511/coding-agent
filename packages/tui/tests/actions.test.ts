@@ -5,6 +5,7 @@ import { QUIT_CONFIRMATION } from "../src/replies.ts";
 import type { TuiActions } from "../src/types.ts";
 import { createTestTerminal, KEYS } from "./support/terminal.ts";
 import {
+  borderText,
   hint as hintOf,
   manualClock,
   mountOn,
@@ -45,6 +46,20 @@ async function settled(tui: { flush(): Promise<void> }) {
 afterEach(unmountTui);
 
 describe("session.submit", () => {
+  it("sends the typed text as a Follow-up on Alt+Enter, during a run or with none", async () => {
+    const { tui, terminal, calls } = mount({ sessionView: [], run: RUN });
+    await terminal.press("add tests", "\u001b\r");
+    tui.update({ sessionView: [] });
+    await terminal.press("run this", "\u001b\r");
+    await settled(tui);
+    // With no run shown the controller runs either kind at once, so the TUI sends the same kind.
+    expect(calls).toEqual([
+      { id: "session.submit", args: { text: "add tests", kind: "followUp" } },
+      { id: "session.submit", args: { text: "run this", kind: "followUp" } },
+    ]);
+    expect(prompt(terminal)).toBe("›");
+  });
+
   it("sends the typed text as a Steer and clears the Prompt", async () => {
     const { tui, terminal, calls } = mount();
     await terminal.press("  Sửa test  ", KEYS.enter);
@@ -65,10 +80,10 @@ describe("session.submit", () => {
       },
     );
     await terminal.press("first", KEYS.enter, "typed since");
-    answer({ ok: false, reason: { code: "run_active" } });
+    answer({ ok: false, reason: { code: "stopping" } });
     await settled(tui);
     expect(promptRows(terminal)).toEqual(["› first", "  typed since"]);
-    expect(hint()).toBe("A Coding Task is already running; cancel it before submitting another.");
+    expect(hint()).toBe("Coding Agent is stopping; this Coding Task was not started.");
   });
 
   it("names the failure when the Coding Task could not start, and clears it at the next key", async () => {
@@ -153,6 +168,80 @@ describe("Quit", () => {
     await tui.flush();
     expect(calls).toEqual([]);
     expect(hint()).toBe(QUIT_CONFIRMATION);
+  });
+
+  it("gives the number of waiting Follow-ups it discards, and sends that count", async () => {
+    const queue = {
+      items: [
+        { id: "queued-1", kind: "followUp", text: "add tests" },
+        { id: "queued-2", kind: "followUp", text: "update docs" },
+      ],
+      waiting: "failed",
+    } as const;
+    const { tui, terminal, calls, hint } = mount({ sessionView: [], queue });
+    await terminal.press(KEYS.escape);
+    await tui.flush();
+    expect(hint()).toBe("Quit discards 2 waiting Follow-ups. Press again to quit.");
+    await terminal.press(KEYS.escape);
+    await tui.flush();
+    expect(calls).toEqual([{ id: "app.quit", args: { discard: 2 } }]);
+  });
+
+  it("shows the whole confirmation on an 80-column terminal, with the counts hidden behind it", async () => {
+    const queue = {
+      items: [
+        { id: "queued-1", kind: "followUp", text: "add tests" },
+        { id: "queued-2", kind: "followUp", text: "update docs" },
+      ],
+      waiting: "failed",
+    } as const;
+    const terminal = createTestTerminal(80, SCREEN_ROWS);
+    const tui = mountOn(
+      terminal,
+      { sessionView: [], queue },
+      recordingHandlers().handlers,
+      {},
+      {
+        now: manualClock().now,
+      },
+    );
+    await tui.flush();
+    expect(borderText(terminal.screen().at(-1)).right).toBe("0 steer · 2 next");
+    await terminal.press(KEYS.escape);
+    await tui.flush();
+    expect(borderText(terminal.screen().at(-1))).toEqual({
+      left: "Quit discards 2 waiting Follow-ups. Press again to quit.",
+      right: "",
+    });
+  });
+
+  it("asks again with the new count when the count changed between the presses", async () => {
+    const queue = {
+      items: [{ id: "queued-1", kind: "followUp", text: "add tests" }],
+      waiting: "cancelled",
+    } as const;
+    let replies = 0;
+    const { tui, terminal, calls, hint } = mount(
+      { sessionView: [], queue },
+      {
+        "app.quit": () =>
+          ++replies === 1
+            ? { ok: false, reason: { code: "follow_ups_waiting", count: 3 } }
+            : { ok: true },
+      },
+    );
+    await terminal.press(KEYS.escape);
+    await tui.flush();
+    expect(hint()).toBe("Quit discards 1 waiting Follow-up. Press again to quit.");
+    await terminal.press(KEYS.escape);
+    await tui.flush();
+    expect(hint()).toBe("Quit discards 3 waiting Follow-ups. Press again to quit.");
+    await terminal.press(KEYS.escape);
+    await tui.flush();
+    expect(calls).toEqual([
+      { id: "app.quit", args: { discard: 1 } },
+      { id: "app.quit", args: { discard: 3 } },
+    ]);
   });
 
   it("shows why the quit was refused", async () => {

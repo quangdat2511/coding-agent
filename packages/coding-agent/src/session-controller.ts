@@ -2,6 +2,13 @@ import type { AgentResult, AgentRun, RunEvent, RunLimits } from "@coding-agent/a
 import type { Message } from "@coding-agent/ai";
 import type { OpenAgentRun } from "./agent-run-factory.ts";
 import { messageOf, redactValue } from "./diagnostics.ts";
+import {
+  createPromptQueue,
+  type QueuedItem,
+  type QueuedKind,
+  type WaitingReason,
+  waitingAfter,
+} from "./prompt-queue.ts";
 import { noLongerSavedNotice, type SessionFile } from "./session-file.ts";
 import type { SessionLogEntry } from "./session-log.ts";
 
@@ -9,8 +16,10 @@ import type { SessionLogEntry } from "./session-log.ts";
 // carries out the Actions with every condition on them, so a client only asks and words the
 // replies. Its state, Actions and replies are JSON only, with times in epoch ms, and name no
 // modes, keys or cursor. The interactive path takes the Session lock and gives the controller the
-// Session file, since the controller never switches Session yet. The Prompt Queue and the Session
-// Actions (session.new, session.list, session.resume) come in later tickets.
+// Session file, since the controller never switches Session yet. The Session owns a Prompt Queue
+// (ADR 0009 §3): it is every run's SteerSource, and the controller opens each Follow-up's run from
+// it. Send now, edit and delete, and the Session Actions (session.new, session.list,
+// session.resume) come in later tickets.
 
 export interface ControllerState {
   readonly session: {
@@ -29,6 +38,16 @@ export interface ControllerState {
     readonly modelTurn: number;
     // From the Run Limits the run was opened with, since run_started carries only the task.
     readonly maxModelTurns: number;
+  };
+  readonly queue: {
+    // Steers, then Follow-ups, each first in, first out.
+    readonly items: readonly {
+      readonly id: string;
+      readonly kind: QueuedKind;
+      readonly text: string;
+    }[];
+    // Why the Follow-ups do not start. Present only while Follow-ups wait and no run is active.
+    readonly waiting?: WaitingReason;
   };
 }
 
@@ -49,17 +68,20 @@ type Stopping = { readonly code: "stopping" };
 type Failed = { readonly code: "failed"; readonly message: string };
 type Settled = { readonly code: "settled" };
 type RunActive = { readonly code: "run_active" };
+type FollowUpsWaiting = { readonly code: "follow_ups_waiting"; readonly count: number };
 
 // The Actions this controller carries out, with their args and replies (ADR 0009 §7.3). The TUI's
 // TuiActions mirrors them, and a type-level test checks that these are assignable to it.
 export interface ControllerActions {
   readonly "session.submit": {
-    readonly args: { readonly text: string; readonly kind: "steer" | "followUp" };
-    // Until the Prompt Queue lands, a submission while a run is active is refused with run_active.
+    // `kind` says what the text becomes during a run: a Steer for the running Coding Task, or a
+    // Follow-up. With no run active, either kind opens a run with the text at once (ADR 0009 §3.8)
+    // and the reply carries its runId; during a run, the reply carries the queued item's id.
+    readonly args: { readonly text: string; readonly kind: QueuedKind };
     readonly reply: Promise<
       Reply<
-        { readonly runId: string },
-        { readonly code: "empty_text" } | RunActive | Failed | Stopping
+        { readonly runId: string } | { readonly itemId: string },
+        { readonly code: "empty_text" } | Failed | Stopping
       >
     >;
   };
@@ -78,10 +100,11 @@ export interface ControllerActions {
     readonly reply: Promise<Reply<object, Settled | Failed | Stopping>>;
   };
   readonly "app.quit": {
-    // The number of waiting Follow-ups the person agreed to discard. Nothing waits until the
-    // Prompt Queue lands, so it is not checked yet.
+    // The number of waiting Follow-ups the person agreed to discard, 0 when nothing waits. While
+    // Follow-ups wait and it differs from their count, the quit is refused with that count, so a
+    // stale count never discards more than the person agreed to (ADR 0009 §7.4).
     readonly args: { readonly discard: number };
-    readonly reply: Reply<object, RunActive | Stopping>;
+    readonly reply: Reply<object, RunActive | FollowUpsWaiting | Stopping>;
   };
 }
 
@@ -93,15 +116,17 @@ export interface SessionController {
   // function that stops the updates.
   subscribe(listener: (update: ControllerUpdate) => void): () => void;
   act<K extends ActionId>(id: K, args: ControllerActions[K]["args"]): ControllerActions[K]["reply"];
-  // A signal, which is not an Action: every later Action is refused with `stopping`, and the
-  // active Agent Run, whichever it is, is cancelled with `reason`.
+  // A signal, which is not an Action: every later Action is refused with `stopping`, the Prompt
+  // Queue is discarded without asking (ADR 0009 §3.10), and the active Agent Run, whichever it is,
+  // is cancelled with `reason`.
   stop(reason?: string): void;
   // Adds a Session notice for something Coding Agent did outside any Agent Run, such as fetching a
   // Managed Binary.
   notice(text: string): void;
   // Resolves once app.quit has been accepted.
   readonly quitRequested: Promise<void>;
-  // Resolves once no Agent Run is active.
+  // Resolves once no Agent Run is active. A Follow-up that opens its run as the last one settles
+  // keeps it pending.
   idle(): Promise<void>;
 }
 
@@ -121,11 +146,18 @@ export interface SessionControllerOptions {
   readonly notices?: readonly string[];
   // Issues the Session id. Defaults to a UUIDv4 with no kind prefix.
   readonly newSessionId?: () => string;
+  // Issues the id of each queued item. Defaults to `queued-<uuid>`.
+  readonly newItemId?: () => string;
 }
 
 // The Session notice a run that settles CANCELLATION_TIMEOUT adds (ADR 0009 §7.2).
 export const CANCELLATION_TIMEOUT_NOTICE =
   "A tool did not stop when the Coding Task was cancelled and may still be changing the repository.";
+
+// The Session notice a Follow-up adds when its run could not start (ADR 0009 §7.2).
+export function followUpRefusedNotice(message: string): string {
+  return `The next Follow-up could not start: ${message}. It is back at the head of the queue.`;
+}
 
 // Until the naming request lands (ADR 0009 §4.10), the Session name is the first non-empty line of
 // its first Coding Task with whitespace collapsed. The TUI cuts it to the row width.
@@ -139,11 +171,16 @@ interface ActiveRun {
   readonly run: AgentRun;
   readonly maxModelTurns: number;
   modelTurn: number;
-  // Whether the Session takes the run's Transcript once it settles. A run whose start was refused
-  // ran no Coding Task, so it leaves the Session's Transcript as it was.
+  // Whether the Session takes the run's Transcript once it settles, and the run's outcome decides
+  // whether Follow-ups start. A run whose start was refused ran no Coding Task, so it does neither.
   adopt: boolean;
   settled: boolean;
+  // The Follow-up this run was opened for. When its start is refused, the Follow-up goes back to
+  // the head of the queue once the run settles.
+  followUp?: QueuedItem;
 }
+
+type Started = { readonly ok: true } | { readonly ok: false; readonly message: string };
 
 const ok = { ok: true } as const;
 
@@ -165,16 +202,23 @@ export function createSessionController(options: SessionControllerOptions): Sess
     name: "",
     transcript: [] as readonly Message[],
   };
+  const queue = createPromptQueue(options.newItemId);
+  // Every run takes its Steers from the Prompt Queue. Agent Core receives only `take`.
+  const steers = { take: () => queue.take() };
   const log: SessionLogEntry[] = [];
   const listeners = new Set<(update: ControllerUpdate) => void>();
   let notices = 0;
   let sessionFile = options.sessionFile;
   let active: ActiveRun | undefined;
+  // Why the Follow-ups wait, from the last run that ran a Coding Task, or "failed" after a
+  // Follow-up's run was refused at open. Undefined after a success.
+  let waiting: WaitingReason | undefined;
   let stopping = false;
   let idle: PromiseWithResolvers<void> | undefined;
   const quit = Promise.withResolvers<void>();
 
   function state(): ControllerState {
+    const shownWaiting = active === undefined && queue.followUps() > 0 ? waiting : undefined;
     return {
       session: {
         id: session.id,
@@ -191,6 +235,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
               maxModelTurns: active.maxModelTurns,
             },
           }),
+      queue: {
+        items: queue.items().map((item) => ({ ...item, text: redact(item.text) })),
+        ...(shownWaiting === undefined ? {} : { waiting: shownWaiting }),
+      },
     };
   }
 
@@ -237,12 +285,14 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (event.type === "model_turn_started") current.modelTurn = event.data.index + 1;
     append(event);
     save(event);
-    if (event.type === "model_turn_started") publishState();
+    // A taken Steer has left the queue (ADR 0009 §3.2).
+    if (event.type === "model_turn_started" || event.type === "steer_taken") publishState();
     if (event.type === "run_settled") finish(current, event.data.result);
   }
 
-  // The run has settled: the Session takes its Transcript, Outcome Note included, and the next
-  // Coding Task can start. `result` is undefined only when the run's result could not be read.
+  // The run has settled: the Session takes its Transcript, Outcome Note included, its leftover
+  // Steers become head Follow-ups, and after a success the head Follow-up opens its run at once
+  // (ADR 0009 §3.3 and §3.4). `result` is undefined only when the run's result could not be read.
   function finish(current: ActiveRun, result: AgentResult | undefined): void {
     if (current.settled) return;
     current.settled = true;
@@ -251,9 +301,25 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
     if (current.adopt) session.transcript = current.run.snapshot().transcript;
     if (active === current) active = undefined;
-    // Before the update, whose subscriber can submit the next Coding Task at once.
-    idle?.resolve();
-    idle = undefined;
+    // Only one run is active at a time, so the Steers waiting now were queued for this one.
+    queue.settle();
+    if (current.adopt) {
+      waiting = waitingAfter(result);
+      if (waiting === undefined) startFollowUp();
+    } else if (current.followUp !== undefined) {
+      // Put back after the leftover Steers became Follow-ups, so it is the head (ADR 0009 §3.3).
+      restoreFollowUp(current.followUp);
+      current.followUp = undefined;
+    } else if (waiting === undefined && queue.followUps() > 0) {
+      // A run refused at open does not move the queue on (ADR 0009 §3.3).
+      waiting = "failed";
+    }
+    // Before the update, whose subscriber can submit the next Coding Task at once. A Follow-up that
+    // opened its run keeps idle pending.
+    if (active === undefined) {
+      idle?.resolve();
+      idle = undefined;
+    }
     publishState();
   }
 
@@ -286,24 +352,25 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
   }
 
-  async function submit({
-    text,
-  }: ControllerActions["session.submit"]["args"]): ControllerActions["session.submit"]["reply"] {
-    if (stopping) return refused("stopping");
-    if (text.trim() === "") return refused("empty_text");
-    if (active !== undefined) return refused("run_active");
+  // Opens an Agent Run over the Session's Transcript and makes it the active one, synchronously, so
+  // nothing else can open a run in between. `followUp` is the Follow-up the run is opened for.
+  function open(
+    followUp?: QueuedItem,
+  ):
+    | { readonly ok: true; readonly current: ActiveRun }
+    | { readonly ok: false; readonly message: string } {
     let opened: ReturnType<OpenAgentRun>;
     try {
       opened = options.openRun({
         systemPrompt: session.systemPrompt,
         transcript: session.transcript,
         limits: options.limits,
+        steers,
       });
     } catch (error) {
-      return failed(messageOf(error));
+      return { ok: false, message: messageOf(error) };
     }
-    // A failed open adds no Session notice: the reply says why.
-    if (!opened.ok) return failed(opened.message);
+    if (!opened.ok) return { ok: false, message: opened.message };
     const current: ActiveRun = {
       id: opened.run.snapshot().runId,
       run: opened.run,
@@ -311,11 +378,18 @@ export function createSessionController(options: SessionControllerOptions): Sess
       modelTurn: 0,
       adopt: true,
       settled: false,
+      ...(followUp === undefined ? {} : { followUp }),
     };
     active = current;
     idle ??= Promise.withResolvers<void>();
     void track(current, follow(current));
     publishState();
+    return { ok: true, current };
+  }
+
+  // Starts the opened run's Coding Task. A refused start cancels the run, which then settles
+  // without changing the Session's Transcript.
+  async function start(current: ActiveRun, text: string): Promise<Started> {
     let started: Awaited<ReturnType<AgentRun["dispatch"]>>;
     try {
       started = await current.run.dispatch({ type: "start", task: { objective: text } });
@@ -325,13 +399,69 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (!started.accepted) {
       current.adopt = false;
       await current.run.dispatch({ type: "cancel" }).catch(() => undefined);
-      return failed(started.message);
+      return { ok: false, message: started.message };
     }
     if (session.name === "") {
       session.name = redact(provisionalSessionName(text));
       publishState();
     }
-    return { ok: true, runId: current.id };
+    return ok;
+  }
+
+  // Opens the head Follow-up's run, right after a run settled `succeeded` (ADR 0009 §3.3). Nothing
+  // starts once the controller is stopping.
+  function startFollowUp(): void {
+    if (stopping) return;
+    const item = queue.startNext();
+    if (item === undefined) return;
+    const opened = open(item);
+    if (!opened.ok) {
+      restoreFollowUp(item);
+      notify(followUpRefusedNotice(opened.message));
+      publishState();
+      return;
+    }
+    const current = opened.current;
+    void start(current, item.text).then((started) => {
+      if (started.ok) return;
+      // The refused run is active until it settles, and Steers typed meanwhile wait for it, so
+      // finish puts the Follow-up back once they became Follow-ups. A run that settled before
+      // its start was refused has no finish left to do it.
+      if (current.settled && current.followUp !== undefined) {
+        restoreFollowUp(current.followUp);
+        current.followUp = undefined;
+      }
+      notify(followUpRefusedNotice(started.message));
+      publishState();
+    });
+  }
+
+  // A Follow-up whose run was refused goes back to the head with the same id, and the queue does
+  // not move on (ADR 0009 §3.3).
+  function restoreFollowUp(item: QueuedItem): void {
+    queue.putBack(item);
+    waiting = "failed";
+  }
+
+  async function submit({
+    text,
+    kind,
+  }: ControllerActions["session.submit"]["args"]): ControllerActions["session.submit"]["reply"] {
+    if (stopping) return refused("stopping");
+    if (text.trim() === "") return refused("empty_text");
+    if (active !== undefined) {
+      const itemId = queue.enqueue(kind, text);
+      if (itemId === undefined) return refused("empty_text");
+      publishState();
+      return { ok: true, itemId };
+    }
+    // With no run active, either kind runs at once, whatever waits (ADR 0009 §3.8). A failed open
+    // adds no Session notice: the reply says why.
+    const opened = open();
+    if (!opened.ok) return failed(opened.message);
+    const started = await start(opened.current, text);
+    if (!started.ok) return failed(started.message);
+    return { ok: true, runId: opened.current.id };
   }
 
   // The run the Action names, or a `settled` refusal when it is not the one active.
@@ -378,13 +508,19 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
   }
 
-  function quitApp(
-    _args: ControllerActions["app.quit"]["args"],
-  ): ControllerActions["app.quit"]["reply"] {
+  function quitApp({
+    discard,
+  }: ControllerActions["app.quit"]["args"]): ControllerActions["app.quit"]["reply"] {
     if (stopping) return refused("stopping");
     // To quit during a run, cancel first; a signal still ends the process at once (ADR 0009 §7.4).
     if (active !== undefined) return refused("run_active");
+    // With no run active, the Prompt Queue holds only Follow-ups (ADR 0009 §3.4).
+    const count = queue.followUps();
+    if (count > 0 && discard !== count) {
+      return { ok: false, reason: { code: "follow_ups_waiting", count } };
+    }
     stopping = true;
+    queue.discard();
     quit.resolve();
     return ok;
   }
@@ -412,6 +548,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     },
     stop(reason) {
       stopping = true;
+      queue.discard();
+      publishState();
       const current = active;
       if (current === undefined) return;
       current.run

@@ -4,6 +4,7 @@ import {
   type OpenRunResult,
   openAgentRun,
   type RunLimits,
+  type SteerSource,
 } from "@coding-agent/agent-core";
 import type { Message } from "@coding-agent/ai";
 import {
@@ -42,6 +43,8 @@ export interface AgentRunRequest {
   // The Session's Transcript, which the run starts from. Headless passes none (ADR 0004 §10).
   readonly transcript?: readonly Message[];
   readonly limits: RunLimits;
+  // The Session's Prompt Queue, from which the run takes Steers. Headless passes none.
+  readonly steers?: SteerSource;
 }
 
 // Opens one Agent Run. It is synchronous: everything that reads files ran when the Session was
@@ -104,7 +107,7 @@ export async function prepareAgentRuns(
     toolNames: tools.list().map(({ name }) => name),
     skippedInstructions: prompt.skipped,
     acquirer,
-    open: ({ systemPrompt, transcript, limits }) =>
+    open: ({ systemPrompt, transcript, limits, steers }) =>
       openAgentRun({
         model,
         systemPrompt,
@@ -116,6 +119,7 @@ export async function prepareAgentRuns(
         clock: systemClock,
         ids: randomIds,
         ...(transcript === undefined ? {} : { transcript }),
+        ...(steers === undefined ? {} : { steers }),
         wording: transcriptWording,
       }),
   };

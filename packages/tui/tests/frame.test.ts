@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { formatRoot, frameLayout, SPINNER_MS } from "../src/frame.tsx";
+import { queueCounts, queueStripHeight, queueStripRows } from "../src/queue-strip.ts";
 import { mountTui } from "../src/render.tsx";
 import { QUIT_CONFIRMATION } from "../src/replies.ts";
 import type { SessionViewEntry } from "../src/types.ts";
 import { createTestTerminal, KEYS } from "./support/terminal.ts";
 import {
+  borderText,
+  EMPTY_QUEUE,
   HOME,
   hint,
   manualClock,
@@ -36,7 +39,7 @@ function mount(model: TestModel, keys: TestKeys = {}) {
 afterEach(unmountTui);
 
 describe("colors", () => {
-  it("draws idle in green, and Session notices and the bottom border's notice in amber", async () => {
+  it("draws idle in green, notices and waiting in amber, and the badges in their colors", async () => {
     // Ink colors text only when chalk decided, as it loaded, that the output takes colors.
     const probe = fileURLToPath(import.meta.resolve("./support/color-probe.ts"));
     const child = Bun.spawn([process.execPath, probe], {
@@ -51,7 +54,20 @@ describe("colors", () => {
     ]);
     expect({ code, diagnostic: code === 0 ? "" : diagnostic }).toEqual({ code: 0, diagnostic: "" });
     // The xterm palette: 2 is green and 3 is yellow, the terminal's amber.
-    expect(JSON.parse(output)).toEqual({ idle: 2, notice: 3, task: null, quitConfirmation: 3 });
+    // 5 is magenta, the violet STEER badge, and 6 is cyan, the aqua NEXT badge. Queued text is
+    // dimmed, in the default color.
+    expect(JSON.parse(output)).toEqual({
+      idle: 2,
+      notice: 3,
+      task: null,
+      quitConfirmation: 3,
+      steer: 5,
+      next: 6,
+      queuedText: null,
+      wait: 3,
+      waitingState: 3,
+      waitingReason: 3,
+    });
   });
 });
 
@@ -98,7 +114,7 @@ describe("the top border", () => {
     // started.
     const broken = { kind: "unknown", id: "x" } as unknown as SessionViewEntry;
     const props = {
-      model: { sessionView: [broken], session: SESSION, run: RUN },
+      model: { sessionView: [broken], session: SESSION, run: RUN, queue: EMPTY_QUEUE },
       handlers: recordingHandlers().handlers,
       keySet: "standard",
       hints: "words",
@@ -158,23 +174,31 @@ describe("the bottom border", () => {
     expect(hint(terminal)).toBe("Enter run · Esc Esc quit");
     tui.update({ sessionView: [], run: RUN });
     await tui.flush();
-    expect(hint(terminal)).toBe("Enter steer · Esc cancel · Shift+Enter new line");
+    expect(hint(terminal)).toBe(
+      "Enter steer · Alt+Enter follow-up · Esc cancel · Shift+Enter new line",
+    );
   });
 
   it("shows macOS symbols when asked for them", async () => {
     const { tui, terminal } = mount({ sessionView: [], run: RUN }, { hints: "symbols" });
     await tui.flush();
-    expect(hint(terminal)).toBe("⏎ steer · esc cancel · ⇧⏎ new line");
+    expect(hint(terminal)).toBe("⏎ steer · ⌥⏎ follow-up · esc cancel · ⇧⏎ new line");
   });
 
   it("reads the Windows key set when given it", async () => {
     const { tui, terminal, calls } = mount({ sessionView: [], run: RUN }, { keySet: "windows" });
     await tui.flush();
-    expect(hint(terminal)).toBe("Enter steer · Esc cancel · Shift+Enter new line");
-    // Alt+Enter starts no line and submits nothing; Ctrl+J starts a line.
-    await terminal.press("a", "\u001b\r", "\n", "b", KEYS.enter);
+    expect(hint(terminal)).toBe(
+      "Enter steer · Ctrl+Q follow-up · Esc cancel · Shift+Enter new line",
+    );
+    // Ctrl+J starts a line, and Ctrl+Q and the unlisted Alt+Enter each queue a Follow-up.
+    await terminal.press("a", "\n", "b", "\u0011", "c", "\u001b\r", "d", KEYS.enter);
     await tui.flush();
-    expect(calls).toEqual([{ id: "session.submit", args: { text: "a\nb", kind: "steer" } }]);
+    expect(calls).toEqual([
+      { id: "session.submit", args: { text: "a\nb", kind: "followUp" } },
+      { id: "session.submit", args: { text: "c", kind: "followUp" } },
+      { id: "session.submit", args: { text: "d", kind: "steer" } },
+    ]);
   });
 
   it("shows the request to press again for Quit in place of the hints, until the next key", async () => {
@@ -190,7 +214,172 @@ describe("the bottom border", () => {
   });
 });
 
+describe("the Queue strip", () => {
+  const TALL = 16;
+  const STRIP_ROWS = (terminal: ReturnType<typeof createTestTerminal>) => {
+    const screen = terminal.screen();
+    // The strip sits between the last two separators.
+    const separators = screen.flatMap((row, index) => (row.startsWith("├") ? [index] : []));
+    const [above, below] = separators.slice(-2);
+    return screen.slice((above ?? 0) + 1, below).map((row) => row.slice(2, -2).trimEnd());
+  };
+
+  function mountTall(model: TestModel) {
+    const terminal = createTestTerminal(COLUMNS, TALL);
+    const tui = mountOn(terminal, model, recordingHandlers().handlers, {}, { home: HOME });
+    return { tui, terminal };
+  }
+
+  it("shows a row per item above the Prompt, Steers first, with the counts on the bottom border", async () => {
+    const { tui, terminal } = mountTall({
+      sessionView: [{ kind: "user", id: "task", text: "add rate limiting" }],
+      run: RUN,
+      queue: {
+        items: [
+          { id: "queued-2", kind: "steer", text: "reuse the redis client" },
+          { id: "queued-4", kind: "steer", text: "keep the 429 message short" },
+          { id: "queued-1", kind: "followUp", text: "add tests\nfor the window edge" },
+          { id: "queued-3", kind: "followUp", text: "update the README" },
+        ],
+      },
+    });
+    await tui.flush();
+    expect(STRIP_ROWS(terminal)).toEqual([
+      "STEER reuse the redis client",
+      "STEER keep the 429 message short",
+      "NEXT  add tests",
+      "NEXT  update the README",
+    ]);
+    expect(prompt(terminal)).toBe("›");
+    expect(borderText(terminal.screen().at(-1)).right).toBe("2 steer · 2 next");
+  });
+
+  it("says why Follow-ups wait above their WAIT rows, with an amber waiting state", async () => {
+    const { tui, terminal } = mountTall({
+      sessionView: [],
+      queue: {
+        items: [
+          { id: "queued-1", kind: "followUp", text: "read the limit from config" },
+          { id: "queued-2", kind: "followUp", text: "add tests" },
+        ],
+        waiting: "failed",
+      },
+    });
+    await tui.flush();
+    expect(topBorder(terminal).right).toBe("! waiting");
+    expect(STRIP_ROWS(terminal)).toEqual([
+      "Follow-ups wait: the last run failed.",
+      "WAIT  read the limit from config",
+      "WAIT  add tests",
+    ]);
+    expect(borderText(terminal.screen().at(-1)).right).toBe("0 steer · 2 next");
+  });
+
+  it("shows at most 6 items, the ones nearest the Prompt, and counts the rest above", async () => {
+    const items = Array.from({ length: 9 }, (_, index) => ({
+      id: `queued-${index + 1}`,
+      kind: index < 2 ? ("steer" as const) : ("followUp" as const),
+      text: `item ${index + 1}`,
+    }));
+    const { tui, terminal } = mountTall({ sessionView: [], run: RUN, queue: { items } });
+    await tui.flush();
+    expect(STRIP_ROWS(terminal)).toEqual([
+      "      3 more above",
+      "NEXT  item 4",
+      "NEXT  item 5",
+      "NEXT  item 6",
+      "NEXT  item 7",
+      "NEXT  item 8",
+      "NEXT  item 9",
+    ]);
+  });
+
+  it("goes away once nothing is queued, giving the rows back to the Session view", async () => {
+    const queue = { items: [{ id: "queued-1", kind: "steer", text: "a" }] } as const;
+    const { tui, terminal } = mountTall({ sessionView: [], run: RUN, queue });
+    await tui.flush();
+    expect(terminal.screen().filter((row) => row.startsWith("├"))).toHaveLength(2);
+    tui.update({ sessionView: [], run: RUN });
+    await tui.flush();
+    expect(terminal.screen().filter((row) => row.startsWith("├"))).toHaveLength(1);
+    expect(borderText(terminal.screen().at(-1)).right).toBe("");
+  });
+});
+
+describe("queueStripRows", () => {
+  const followUps = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      id: `queued-${index + 1}`,
+      kind: "followUp" as const,
+      text: `f${index + 1}`,
+    }));
+
+  it("asks for the reason row, up to 6 items and the count row", () => {
+    expect(queueStripHeight({ items: [] })).toBe(0);
+    expect(queueStripHeight({ items: followUps(2) })).toBe(2);
+    expect(queueStripHeight({ items: followUps(2), waiting: "limit" })).toBe(3);
+    expect(queueStripHeight({ items: followUps(9), waiting: "cancelled" })).toBe(8);
+  });
+
+  it("keeps the reason row and the count when the frame gives fewer rows", () => {
+    const rows = queueStripRows({ items: followUps(4), waiting: "limit" }, 3);
+    expect(
+      rows.map((row) => (row.kind === "item" ? `${row.badge.text} ${row.text}` : row.text)),
+    ).toEqual(["Follow-ups wait: the last run hit a Run Limit.", "3 more above", "WAIT f4"]);
+    expect(queueStripRows({ items: followUps(4) }, 1)).toEqual([
+      { kind: "more", text: "4 queued" },
+    ]);
+    expect(queueStripRows({ items: followUps(4) }, 0)).toEqual([]);
+  });
+
+  it("shows the first line that holds text, without control characters", () => {
+    const [row] = queueStripRows(
+      { items: [{ id: "queued-1", kind: "steer", text: "\n  \tfix\u0007 it\nthen more" }] },
+      1,
+    );
+    expect(row).toEqual({
+      kind: "item",
+      id: "queued-1",
+      badge: { text: "STEER", color: "magenta" },
+      text: "fix it",
+    });
+  });
+
+  it("counts Steers and Follow-ups for the bottom border", () => {
+    expect(queueCounts({ items: [] })).toBe("");
+    expect(
+      queueCounts({ items: [{ id: "queued-1", kind: "steer", text: "a" }, ...followUps(2)] }),
+    ).toBe("1 steer · 2 next");
+  });
+});
+
 describe("frameLayout", () => {
+  it("gives the Queue strip its rows ahead of the Session view, with a separator under it", () => {
+    expect(frameLayout(16, 1, 4)).toMatchObject({
+      separator: true,
+      queueSeparator: true,
+      queue: 4,
+      sessionViewHeight: 7,
+      promptTop: 14,
+      height: 16,
+    });
+    // A short terminal drops the Session view and the strip's separator before the strip.
+    expect(frameLayout(6, 1, 4)).toMatchObject({
+      separator: false,
+      queueSeparator: false,
+      queue: 3,
+      sessionViewHeight: 0,
+      height: 6,
+    });
+    expect(frameLayout(8, 1, 4)).toMatchObject({
+      separator: false,
+      queueSeparator: true,
+      queue: 4,
+      sessionViewHeight: 0,
+      promptTop: 6,
+    });
+  });
+
   it("fills the screen, dropping the separator, the Session view and the borders in turn", () => {
     expect(frameLayout(10, 1)).toMatchObject({
       top: true,

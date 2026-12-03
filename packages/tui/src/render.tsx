@@ -26,12 +26,13 @@ import {
 } from "./input.ts";
 import { detectHintStyle, detectKeySet, type HintStyle, type KeySet, keyBindings } from "./keys.ts";
 import { canAllow, overlayGeometry } from "./overlay.tsx";
+import { queueCounts, queueStripHeight, queueStripRows } from "./queue-strip.ts";
 import {
   describeApprovalRefusal,
   describeCancelRefusal,
   describeQuitRefusal,
   describeSubmitRefusal,
-  QUIT_CONFIRMATION,
+  quitConfirmation,
 } from "./replies.ts";
 import { sessionViewRows, TASK_MARKER } from "./rows.ts";
 import type { TuiHandle, TuiHandlers, TuiModel } from "./types.ts";
@@ -137,7 +138,15 @@ export function mountTui(
       rows: maxPromptRows(screenRows),
     };
     const prompt = editorView(input.prompt, promptLayout);
-    const frame = frameLayout(screenRows, prompt.rows.length);
+    // The Queue strip hides while the Approval overlay is open, so the overlay gets every row of
+    // the Session view and shows what the person allows in full. The counts stay in the bottom
+    // border.
+    const approvalOpen = inputMode(input, model.pendingApproval) !== "prompt";
+    const frame = frameLayout(
+      screenRows,
+      prompt.rows.length,
+      approvalOpen ? 0 : queueStripHeight(model.queue),
+    );
     const overlay = overlayGeometry(inner, frame.sessionViewHeight);
     const reasonLayout: EditorLayout = { kind: "row", columns: overlay.reasonColumns };
     return { columns, inner, promptLayout, prompt, frame, overlay, reasonLayout };
@@ -218,9 +227,12 @@ export function mountTui(
         layout={frame}
         columns={columns}
         title={sessionTitle(model.session, home)}
-        state={runState(model.run, now())}
+        state={runState(model.run, now(), model.queue.waiting)}
+        queue={queueStripRows(model.queue, frame.queue)}
         prompt={prompt}
         hints={keyHints(hintMode(mode, overlay.summaryRows), bindings, hints)}
+        // A notice takes the whole bottom border, so a confirmation is never cut for the counts.
+        counts={input.notice === undefined ? queueCounts(model.queue) : ""}
         notice={input.notice}
         overlay={overlayProps}
         cursor={cursor}
@@ -244,7 +256,7 @@ export function mountTui(
     const quiet = now() - lastActivity >= QUIET_MS;
     lastActivity = now();
     // A notice and a pending Quit last until the next key, which this is.
-    const quitPending = input.quitPending === true;
+    const quitPending = input.quitPending;
     input = { ...input, notice: undefined, quitPending: undefined };
     let scroll = 0;
     for (const action of actions) {
@@ -267,7 +279,12 @@ export function mountTui(
           if (mode === "reason") {
             denyWithReason();
           } else if (mode === "prompt") {
-            submitTask();
+            submitTask("steer");
+          }
+          break;
+        case "followUp":
+          if (mode === "prompt") {
+            submitTask("followUp");
           }
           break;
         case "scroll":
@@ -303,15 +320,16 @@ export function mountTui(
   // NFC sends the same text in one form. The state changes before the handler runs, so a host
   // that updates the model from inside it draws the cleared Prompt. A refused submission puts the
   // text back at the start of the Prompt, ahead of anything typed since (ADR 0009 §8.6).
-  // Enter sends a Steer during a run, so its kind is "steer"; with no run active either kind runs.
-  function submitTask() {
+  // `kind` says what the text becomes during a run: Enter sends a Steer and the Follow-up key
+  // queues a Follow-up. With no run active either kind runs (ADR 0009 §3.8).
+  function submitTask(kind: "steer" | "followUp") {
     const task = input.prompt.text.trim();
     input = { ...input, prompt: EMPTY_EDITOR };
     if (task === "") {
       return;
     }
     const text = task.normalize("NFC");
-    settle(handlers.onAction("session.submit", { text, kind: "steer" }), (reason) => {
+    settle(handlers.onAction("session.submit", { text, kind }), (reason) => {
       restorePrompt(text);
       return describeSubmitRefusal(reason);
     });
@@ -326,22 +344,28 @@ export function mountTui(
     };
   }
 
-  // The cancel keys cancel the run shown. With none, the first press asks to press again and the
-  // second, if it is the very next key, quits (ADR 0009 §8.6).
-  function cancelOrQuit(quitPending: boolean) {
+  // The cancel keys cancel the run shown. With none, the first press asks to press again, giving
+  // the number of waiting Follow-ups Quit discards, and the second, if it is the very next key,
+  // quits with that number (ADR 0009 §8.6). When the number changed in between, the refusal gives
+  // the new one and asks again.
+  function cancelOrQuit(quitPending: number | undefined) {
     const run = model.run;
     if (run !== undefined) {
       settle(handlers.onAction("run.cancel", { runId: run.id }), describeCancelRefusal);
       return;
     }
-    if (!quitPending) {
-      input = { ...input, quitPending: true, notice: QUIT_CONFIRMATION };
+    if (quitPending === undefined) {
+      const followUps = model.queue.items.filter((item) => item.kind === "followUp").length;
+      input = { ...input, quitPending: followUps, notice: quitConfirmation(followUps) };
       return;
     }
-    // No Prompt Queue yet, so no Follow-up waits to be discarded.
-    const reply = handlers.onAction("app.quit", { discard: 0 });
+    const reply = handlers.onAction("app.quit", { discard: quitPending });
     if (!reply.ok) {
-      input = { ...input, notice: describeQuitRefusal(reply.reason) };
+      input = {
+        ...input,
+        notice: describeQuitRefusal(reply.reason),
+        ...(reply.reason.code === "follow_ups_waiting" ? { quitPending: reply.reason.count } : {}),
+      };
     }
   }
 

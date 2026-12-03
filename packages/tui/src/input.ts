@@ -24,8 +24,9 @@ export interface InputState {
   // A refusal or a confirmation, shown in the bottom border in place of the key hints until the
   // next key (ADR 0009 §8.6).
   readonly notice?: string;
-  // Set by a cancel press while no run is shown: the next key, if it is a cancel key too, quits.
-  readonly quitPending?: boolean;
+  // Set by a cancel press while no run is shown, to the number of waiting Follow-ups its
+  // confirmation gave: the next key, if it is a cancel key too, quits and discards that many.
+  readonly quitPending?: number;
 }
 
 export function inputMode(state: InputState, approval: PendingApproval | undefined): InputMode {
@@ -67,6 +68,8 @@ export interface KeyPress {
 export type KeyAction =
   | EditAction
   | { readonly kind: "submit" }
+  // The Follow-up key: queues the Prompt's text as a Follow-up during a run, and runs it with none.
+  | { readonly kind: "followUp" }
   // -1 moves the viewport a page toward older entries, 1 a page toward the newest.
   | { readonly kind: "scroll"; readonly direction: -1 | 1 }
   | { readonly kind: "cancel" }
@@ -89,6 +92,7 @@ const LINE_FEED_KEY = "ctrl+j";
 const KITTY_QUERY_ANSWER = /^\[\?\d+u$/;
 
 const SUBMIT: KeyAction = { kind: "submit" };
+const FOLLOW_UP: KeyAction = { kind: "followUp" };
 const CANCEL: KeyAction = { kind: "cancel" };
 const NEW_LINE: KeyAction = { kind: "insert", text: "\n" };
 
@@ -143,6 +147,8 @@ function routePromptKey(input: string, key: KeyPress, bindings: KeyBindings): re
       return [CANCEL];
     case "prompt.submit":
       return [SUBMIT];
+    case "prompt.followUp":
+      return [FOLLOW_UP];
     case "prompt.newLine":
       return [NEW_LINE];
     case undefined:
@@ -153,7 +159,7 @@ function routePromptKey(input: string, key: KeyPress, bindings: KeyBindings): re
     }
   }
   // Enter with a modifier that no binding takes does nothing: Alt+Enter no longer starts a line,
-  // and it never submits.
+  // and Ctrl+Enter never submits.
   if (key.return) {
     return [];
   }

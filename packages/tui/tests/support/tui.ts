@@ -18,11 +18,16 @@ export const SESSION: TuiModel["session"] = {
   model: { provider: "google", id: "gemini-test" },
 };
 
-// A model as a test writes it: the Session is SESSION unless the test gives one.
-export type TestModel = Omit<TuiModel, "session"> & Partial<Pick<TuiModel, "session">>;
+// The Prompt Queue with nothing queued.
+export const EMPTY_QUEUE: TuiModel["queue"] = { items: [] };
+
+// A model as a test writes it: the Session is SESSION and the queue is empty unless the test gives
+// them.
+export type TestModel = Omit<TuiModel, "session" | "queue"> &
+  Partial<Pick<TuiModel, "session" | "queue">>;
 
 export function modelOf(fields: TestModel): TuiModel {
-  return { session: SESSION, ...fields };
+  return { session: SESSION, queue: EMPTY_QUEUE, ...fields };
 }
 
 // The mounted TUI, whose update takes a model as a test writes it.
@@ -145,10 +150,11 @@ export function prompt(terminal: TestTerminal): string | undefined {
   return row === undefined ? undefined : unframe(row);
 }
 
-// The rows of the viewport, between the top border and the separator.
+// The rows of the viewport, between the top border and the first separator, which is above the
+// Queue strip when one shows.
 export function viewport(terminal: TestTerminal): string[] {
   const screen = terminal.screen();
-  const separator = screen.findLastIndex((row) => row.startsWith("├"));
+  const separator = screen.findIndex((row) => row.startsWith("├"));
   return screen.slice(HEADER_HEIGHT, separator).map(unframe);
 }
 

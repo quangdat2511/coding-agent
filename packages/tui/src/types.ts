@@ -2,8 +2,8 @@
 // can name an Ink or React type.
 
 // tui owns TuiModel. Coding Agent's TUI adapter builds it: its projection draws the Session view
-// from the Session's log, and `session` and `run` mirror the Session Controller's state (ADR 0009
-// §8.1).
+// from the Session's log, and `session`, `run` and `queue` mirror the Session Controller's state
+// (ADR 0009 §8.1).
 export interface TuiModel {
   // Oldest first. Each id is unique across the Session view and stays the same across updates.
   readonly sessionView: readonly SessionViewEntry[];
@@ -13,6 +13,25 @@ export interface TuiModel {
   readonly session: TuiSession;
   // The Agent Run shown, from its start until it settles. The cancel keys name it.
   readonly run?: TuiRun;
+  // The Prompt Queue, which the Queue strip shows above the Prompt.
+  readonly queue: TuiQueue;
+}
+
+// Not exported from index.ts. Consumers derive it with TuiModel["queue"].
+export interface TuiQueue {
+  // Steers, then Follow-ups, each first in, first out.
+  readonly items: readonly QueuedItem[];
+  // Why the Follow-ups do not start: the last run failed, was cancelled or hit a Run Limit.
+  // Present only while Follow-ups wait and no run is active.
+  readonly waiting?: "failed" | "cancelled" | "limit";
+}
+
+// Not exported from index.ts. Consumers derive it with TuiModel["queue"]["items"][number].
+export interface QueuedItem {
+  // Kept when the item changes kind.
+  readonly id: string;
+  readonly kind: "steer" | "followUp";
+  readonly text: string;
 }
 
 // Not exported from index.ts. Consumers derive it with TuiModel["session"].
@@ -136,15 +155,17 @@ type RunActive = { readonly code: "run_active" };
 
 // tui's own mirror of the Session Controller's Actions (ADR 0009 §7.3 and §8.1): their ids, args and
 // replies. tui imports nothing, so a type-level test in coding-agent checks that the controller's
-// Actions are assignable to these. Later tickets add the Session and Prompt Queue Actions.
+// Actions are assignable to these. Later tickets add the Session Actions and the Prompt Queue's
+// send now, edit and delete.
 export interface TuiActions {
-  // Runs the text as a Coding Task. `kind` says what it becomes while a run is active.
+  // Runs the text as a Coding Task with no run active, and carries the run's id. During a run,
+  // `kind` says what the text becomes, a Steer or a Follow-up, and the reply carries the item's id.
   readonly "session.submit": {
     readonly args: { readonly text: string; readonly kind: "steer" | "followUp" };
     readonly reply: Promise<
       TuiReply<
-        { readonly runId: string },
-        { readonly code: "empty_text" } | RunActive | Failed | Stopping
+        { readonly runId: string } | { readonly itemId: string },
+        { readonly code: "empty_text" } | Failed | Stopping
       >
     >;
   };
@@ -162,10 +183,14 @@ export interface TuiActions {
     };
     readonly reply: Promise<TuiReply<object, Settled | Failed | Stopping>>;
   };
-  // `discard` is the number of waiting Follow-ups the person agreed to discard.
+  // `discard` is the number of waiting Follow-ups the person agreed to discard. A different count
+  // is refused with the count that waits.
   readonly "app.quit": {
     readonly args: { readonly discard: number };
-    readonly reply: TuiReply<object, RunActive | Stopping>;
+    readonly reply: TuiReply<
+      object,
+      RunActive | { readonly code: "follow_ups_waiting"; readonly count: number } | Stopping
+    >;
   };
 }
 

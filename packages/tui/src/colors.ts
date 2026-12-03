@@ -7,8 +7,13 @@
 // chalk already turns them off for TERM=dumb. CDA-179 adds the gate, which every color here must
 // pass.
 
-// Notices in the Session view and in the bottom border.
+// Notices in the Session view and in the bottom border, the waiting run state, and the WAIT badge
+// of the Queue strip.
 export const AMBER = "yellow";
+// The STEER badge of the Queue strip.
+export const VIOLET = "magenta";
+// The NEXT badge of the Queue strip.
+export const AQUA = "cyan";
 // The idle run state.
 export const GREEN = "green";
 // The running run state.
