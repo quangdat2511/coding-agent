@@ -1,4 +1,4 @@
-import { type Static, Type } from "typebox";
+import { type Static, type TSchema, Type } from "typebox";
 import { Value } from "typebox/value";
 import { stream as anthropicStream } from "../api/anthropic-responses.ts";
 import { stream as openaiStream } from "../api/openai-responses.ts";
@@ -10,7 +10,7 @@ import {
   withModelOverrides,
 } from "../capabilities.ts";
 import { defineProvider, type Provider, type ProviderApi } from "../models.ts";
-import type { Model, ModelCapabilities } from "../types.ts";
+import type { Model, ModelCapabilities, ModelCost } from "../types.ts";
 
 /** Fallback credential for unauthenticated local endpoints (Ollama, vLLM). */
 const LOCAL_RUNNER_NO_AUTH_KEY = "no-key";
@@ -38,10 +38,24 @@ const CUSTOM_VARIANT_DEFINITIONS: Record<CustomProviderVariant, CustomVariantDef
   },
 };
 
+export const CustomModelCostSchema = Type.Object(
+  {
+    input: Type.Number({ minimum: 0 }),
+    output: Type.Number({ minimum: 0 }),
+    cacheRead: Type.Number({ minimum: 0 }),
+    cacheWrite: Type.Number({ minimum: 0 }),
+  } satisfies Record<keyof ModelCost, TSchema>,
+  { additionalProperties: false },
+);
+
+// Bidirectionally locks CustomModelCostSchema to ModelCost so optional or renamed keys cannot drift silently.
+type ExactModelCost<T extends ModelCost> = [ModelCost] extends [T] ? T : never;
+
 export const CustomModelConfigSchema = Type.Object(
   {
     id: Type.String({ minLength: 1, pattern: "^\\S(?:.*\\S)?$" }),
     name: Type.Optional(Type.String({ minLength: 1 })),
+    cost: Type.Optional(CustomModelCostSchema),
     capabilities: Type.Optional(
       Type.Partial(
         Type.Object(
@@ -125,12 +139,17 @@ export function createCustomProvider(config: CustomProviderConfig): Provider {
     const capabilities = modelConfig.capabilities
       ? withModelOverrides(variantDefinition.defaultCapabilities, modelConfig.capabilities)
       : variantDefinition.defaultCapabilities;
+    const cost: ModelCost | undefined =
+      modelConfig.cost !== undefined
+        ? ({ ...modelConfig.cost } satisfies ExactModelCost<Static<typeof CustomModelCostSchema>>)
+        : undefined;
 
     return {
       id: modelConfig.id,
       name: modelConfig.name ?? modelConfig.id,
       provider: config.id,
       capabilities,
+      ...(cost !== undefined ? { cost } : {}),
     };
   });
 
