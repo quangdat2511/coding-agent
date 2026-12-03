@@ -37,6 +37,16 @@ The rows above the Prompt showing each waiting Steer and Follow-up with its badg
 Follow-ups wait.
 _Avoid_: Queue bar, pending list
 
+**Session separator**:
+The horizontal rule directly below the Session view, separating it from any Extension Widgets, the
+Queue strip, or the Prompt.
+_Avoid_: Top divider, transcript border
+
+**Prompt separator**:
+The horizontal rule directly above the Prompt when the Queue strip or any Extension Widget is
+shown. It is omitted when neither is active, leaving only the Session separator above the Prompt.
+_Avoid_: Queue separator, bottom divider
+
 **Queue selection mode**:
 The mode, entered with Shift+Up, in which the person selects an item in the Queue strip to send
 now, edit or delete.
@@ -54,6 +64,23 @@ reason and presses Enter. `y` and `n` count only after the keyboard has been qui
 and `y` only while the summary is in view. The Session view underneath keeps its content and scroll
 position.
 _Avoid_: Approval dialog, popup, modal, confirmation prompt
+
+**Extension Dialog**:
+A question an Extension asks the person, shown in the overlay over the bottom of the Session view,
+one at a time and queued with Approvals in arrival order. It closes without an answer on Esc,
+timeout, aborted signal, cancellation of the run, Extension Reload, `session_shutdown`, or a
+Session switch.
+_Avoid_: Popup, modal, custom component
+
+**Extension Status**:
+A short keyed text an Extension keeps on the right side of the bottom border alongside the queue
+counts (or on a dedicated footer row once introduced), dropped first on a narrow terminal.
+_Avoid_: Status bar, footer
+
+**Extension Widget**:
+A block of up to ten lines an Extension keeps between the Session separator and the Queue strip
+(or between the Session separator and the Prompt separator when the Queue strip is hidden).
+_Avoid_: Panel, header
 
 **Quit**:
 The person's own ending of the Full-screen TUI, made while no run is active by pressing the cancel

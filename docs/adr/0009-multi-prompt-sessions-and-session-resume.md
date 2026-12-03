@@ -216,6 +216,7 @@ Every line is a JSON object with `schemaVersion: 1` and `record`:
 | `name` | `occurredAt`, `name`, `usage` (the naming request's) | when the model names the Session (§4.10) |
 | `interrupted` | `occurredAt`, `runId`, `toolResults` (one `{ providerToolCallId, message }` per call it closes), `outcomeNote` | once for each run a crash cut off (§4.8) |
 | `reasoning` | `occurredAt`, `assistantMessageId`, `text` | just before the `assistant_message_completed` of a message whose reasoning streamed (§4.9) |
+| `extension_entry` | `occurredAt`, `extension`, `customType`, `data` | when an Extension appends state via `api.appendEntry` ([ADR 0011](./0011-extensions-api.md) §6); never shown to the model or in the Session view |
 
 - Times are ISO-8601 strings, as `occurredAt` is, so every line has a time.
 - The file is linear, with no `id` and `parentId` tree. Branching is not in stage 1; a tree would be
@@ -706,6 +707,10 @@ interface ControllerState {
     editing?: string; // the item locked for an edit
     waiting?: "failed" | "cancelled" | "limit"; // why Follow-ups do not start
   };
+  // Extension UI JSON state (ADR 0011 §5.5); omitted or empty when no extensions are loaded.
+  pendingDialogs?: readonly PendingExtensionDialog[];
+  statuses?: readonly ExtensionStatusEntry[];
+  widgets?: readonly ExtensionWidgetEntry[];
 }
 
 type ControllerUpdate =
@@ -723,8 +728,9 @@ type ControllerUpdate =
 - `maxModelTurns` comes from the Run Limits the run was opened with, since `run_started` carries
   only the task.
 - The adapter redraws on `opened` from an empty `TuiModel`, projects each `appended` entry with
-  `projectSessionLogEntry` (ADR 0004 §10), and maps each `state` onto `TuiModel`'s `session`, `run`
-  and `queue`.
+  `projectSessionLogEntry` (ADR 0004 §10), and maps each `state` onto `TuiModel`'s `session`, `run`,
+  `queue`, `pendingDialogs`, `statuses`, and `widgets` (the last three shaped in
+  [ADR 0011](./0011-extensions-api.md) §5.5).
 - Session notices belong to the Session's history and show as rows of the Session view, as text the
   controller writes:
 
@@ -739,6 +745,10 @@ type ControllerUpdate =
 | a run settles `CANCELLATION_TIMEOUT` (§3.5) | A tool did not stop when the Coding Task was cancelled and may still be changing the repository. |
 | a Follow-up the controller opened could not start (§3.3) | The next Follow-up could not start: <message>. It is back at the head of the queue. |
 | Ctrl+R picks a Session whose model is missing or fails the checks (§9.5) | Kept anthropic/claude-x: the resumed Session has no model. With a failed check it names the reason, as §9.5's exit message does. |
+| repository-local Extensions are skipped by `ExtensionTrustGate` (ADR 0011 §2.6) | Lists the skipped extensions under `<repoRoot>/.coding-agent/extensions/` and how to opt in (`--trust-repo-extensions` or explicit `--extension <path>`). |
+| an Extension's `run_event` observer queue overflows advisory events (ADR 0011 §4.2) | At most once per Agent Run, names the lagging Extension id. |
+| a resumed Session file holds `extension_entry` records whose owning Extension is not loaded (ADR 0011 §6.3) | Lists the unloaded Extension ids whose entries were preserved untouched in the Session file. |
+| an Extension Shortcut default key conflicts with a built-in binding (ADR 0011 §5.4) | Names the conflicting `ext.<extension>.<name>` command and notes that the built-in binding won. |
 
 Only the crash and rebuild notices come back after a resume (§4.9).
 
@@ -764,6 +774,8 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 | `queue.editEnd` | `itemId`, `text?` | sync | nothing | `not_editing`, `empty_text` |
 | `queue.delete` | `itemId` | sync | nothing | `already_taken`, `already_started`, `not_queued` |
 | `queue.dequeue` | none | sync | `texts`, Steers then Follow-ups | `editing` |
+| `extensions.reload` | none | Promise | `loaded`, `failed`, `skipped` ([ADR 0011](./0011-extensions-api.md) §2.7) | `run_active`, `stopping`, `failed {message}` |
+| `dialog.resolve` | `dialogId`, `value` (`confirm`: `boolean \| null`; `select`/`input`/`editor`: `string \| null`) | Promise | nothing ([ADR 0011](./0011-extensions-api.md) §5.5) | `settled`, `stopping`, `failed {message}` (includes type mismatch for `kind`) |
 | `app.quit` | `discard` | sync | nothing | `run_active`, `follow_ups_waiting {count}` |
 
 - `session.submit`'s `kind`, `"steer"` or `"followUp"`, says what the text becomes during a run.
@@ -846,6 +858,9 @@ export interface TuiModel {
     editing?: string;
     waiting?: "failed" | "cancelled" | "limit";
   };
+  pendingDialogs?: readonly PendingExtensionDialog[];
+  statuses?: readonly ExtensionStatusEntry[];
+  widgets?: readonly ExtensionWidgetEntry[];
 }
 ```
 
@@ -867,11 +882,27 @@ export interface TuiModel {
 - A frame surrounds the whole screen. The top border shows the Session name, the Repository Root and
   the Session's model, with the run state on the right: a spinner with `running · turn 2/4` during
   a run, an amber `! waiting` while Follow-ups wait (§3.3), and a green `● idle` otherwise.
-- Inside, top to bottom: the Session view, or the Session picker in its place (§8.5); a separator;
-  the Queue strip and a second separator, only while something is queued; and the Prompt, marked
-  `›`.
+- Inside, top to bottom, using **Session separator** (below the Session view) and **Prompt
+  separator** (directly above the Prompt when widgets or queued items are shown):
+  - **With Queue strip (items queued):** the Session view (or Session picker, §8.5) → Session
+    separator → any active **Extension Widgets** (up to 10 lines each) → Queue strip → Prompt
+    separator → the Prompt, marked `›`.
+  - **Without Queue strip (nothing queued):** the Session view (or Session picker, §8.5) → Session
+    separator → any active **Extension Widgets** (up to 10 lines each) → Prompt separator (omitted
+    when no widgets are active, leaving only Session separator above Prompt) → the Prompt, marked
+    `›`.
+  On short terminals (`frameLayout` extended in `CDA-238`, [ADR 0011](./0011-extensions-api.md)
+  §5.2), keeping the Prompt visible, elements drop in order: Prompt separator → Session separator →
+  Extension Widgets → Queue strip → Session view → top border → bottom border.
+- **Extension Dialogs** share the overlay slot over the bottom of the Session view with the
+  Approval overlay, rendered one at a time from a single FIFO queue ordered by arrival
+  ([ADR 0011](./0011-extensions-api.md) §5.2).
 - The bottom border holds the key hints for the current mode, or a notice in amber in their place,
-  and on the right the counts, such as `2 steer · 2 next`.
+  and on the right the counts, such as `2 steer · 2 next`. **Extension Statuses** appear on the
+  right side of the bottom border alongside the counts (or on a dedicated usage footer row once
+  Group 3 `#17` introduces one), separated by `·` and ordered by extension load order then key,
+  dropped before counts or usage fields on narrow terminals ([ADR 0011](./0011-extensions-api.md)
+  §5.2).
 - Session notices are rows of the Session view, in amber.
 
 #### 8.3 Queue strip
@@ -966,6 +997,11 @@ set. Each binding is named by an Action id or by a TUI command id: `prompt.submi
   and the Approval overlay with its deny reason, which keep their keys.
 - The table is not exported in stage 1. Group 3's item 17 adds a `renderTui` parameter for a
   configured table, which Coding Agent reads from the configuration file.
+- **Extension Shortcuts ([ADR 0011](./0011-extensions-api.md) §5.4)**: an Extension may register
+  a named command `ext.<extension>.<name>` (where `name` matches `^[a-zA-Z0-9_-]{1,64}$`,
+  forbidding `.`, so splitting on the last `.` is unambiguous) with a default key in the Prompt
+  context only. On a key conflict, the built-in binding wins and the Session displays a notice.
+  Group 3's item 17 owns user-configured rebinding of extension commands and its conflict policy.
 - Unmeasured: what macOS Terminal, and iTerm2 and kitty with Option left as typed characters, send
   for Option+Return and Option+Up, so Alt+Enter and Alt+Up may not arrive there; and whether the
   kitty keyboard protocol reaches a native Windows process behind ConPTY, which decides whether
@@ -992,6 +1028,7 @@ set. Each binding is named by an Action id or by a TUI command id: `prompt.submi
 coding-agent [--repo-root <dir>] [--worktree [name]]
              [-c | --continue | -r | --resume | --session <id>]
              [--provider <provider> --model <model-id>]
+             [--extension <path>]... [--no-extensions] [--trust-repo-extensions]
 coding-agent sessions [--repo-root <dir>] [--worktree <name>] [--json]
 ```
 
@@ -1005,7 +1042,13 @@ coding-agent sessions [--repo-root <dir>] [--worktree <name>] [--json]
 - `-c` and `-r` are the only short flags, as in Pi and Claude Code. The parser gains valueless flags
   and `--worktree`'s optional value.
 - `coding-agent run` takes none of these: it still answers "unknown flag", and its `--provider` and
-  `--model` stay required (ADR 0005 §3).
+  `--model` stay required (ADR 0005 §3), except `--extension <path>` (repeatable) which is
+  accepted in Headless mode unless `--profile terminalbench` is set ([ADR 0011](./0011-extensions-api.md)
+  §2.4–§2.5).
+- Extension flags ([ADR 0011](./0011-extensions-api.md) §2.4): `--extension <path>` is repeatable
+  and loads a specific file or extension directory; `--no-extensions` disables auto-discovery while
+  still loading explicit `--extension <path>` entries; `--trust-repo-extensions` opts in to loading
+  repository-local extensions under `<repoRoot>/.coding-agent/extensions/` in Interactive mode.
 - There is no `--no-session` in stage 1.
 
 #### 9.2 `--session <id>`
@@ -1049,9 +1092,10 @@ coding-agent sessions [--repo-root <dir>] [--worktree <name>] [--json]
   - otherwise Coding Agent exits 2: "No model: pass --provider and --model". A default model from a
     later configuration file slots in before this step.
 - Wherever it came from, the model passes today's checks: it is known to the Provider Directory
-  (Group 3's registry once it exists) and its credential is set. A failure exits 2 and says where
-  the model came from: "anthropic/claude-x, the model of Session "fix login redirect", is not a
-  known model".
+  (Group 3's registry once it exists) and its credential is set (checked against Coding Agent's
+  startup credential snapshot per [ADR 0001 §8](./0001-tool-contracts-and-safety-policy.md#8-credential-isolation-for-tool-and-verification-processes)).
+  A failure exits 2 and says where the model came from: "anthropic/claude-x, the model of Session
+  "fix login redirect", is not a known model".
 - Order: pick the root, take the lock, read the file, then resolve and check the model. A failed
   check releases the lock before exit 2.
 - An empty command line therefore starts the interactive path when a model is found.
@@ -1176,6 +1220,27 @@ On 2026-11-26, [CDA-130](https://datn-fit-hcmus.atlassian.net/browse/CDA-130) am
   (§4.10) is not counted.
 - **TUI** (§8.1): `TuiModel.session` mirrors the field. The adapter maps it with the other
   `session` fields, and `projectSessionLogEntry` does not sum usage.
+
+On 2026-12-02, [CDA-230](https://datn-fit-hcmus.atlassian.net/browse/CDA-230) ([ADR 0011](./0011-extensions-api.md))
+amended this record:
+
+- **Session file `extension_entry` record** (§4.2): added `{ schemaVersion: 1, record: "extension_entry", occurredAt, extension, customType, data }` for non-LLM Extension state persistence without bumping `schemaVersion`.
+- **Session Controller Extension state, notices, and Actions** (§7.2, §7.3): `ControllerState`
+  carries `pendingDialogs`, `statuses`, and `widgets` as JSON data (defined in ADR 0011 §5.5),
+  mapped onto `TuiModel` by the adapter; added Session notices for skipped repo extensions, lagging
+  observers, unloaded Resume entry owners, and shortcut conflicts; `ControllerActions` adds async
+  `extensions.reload` and `dialog.resolve { dialogId, value }` (per-`kind`, see §7.3).
+- **TUI Extension surfaces and shortcuts** (§8.1, §8.2, §8.7): `TuiModel` mirrors
+  `pendingDialogs`, `statuses`, and `widgets`, and `TuiActions` mirrors `dialog.resolve`. Extension
+  Dialogs share the Approval overlay slot in a single FIFO arrival queue; Extension Statuses appear
+  on the right side of the bottom border alongside counts (or on a dedicated footer row once `#17`
+  adds one, dropped first on narrow terminals); Extension Widgets sit between the Session separator
+  and the Queue strip or Prompt separator (see §8.2 for layout and drop order); and Extension
+  Shortcuts register `ext.<extension>.<name>` (`name` forbids `.`) in Prompt context with
+  built-in-wins conflict resolution.
+- **Extension CLI flags and credential snapshot** (§9.1, §9.5): added repeatable
+  `--extension <path>`, `--no-extensions`, and `--trust-repo-extensions`; §9.5 credential checks
+  (including `Ctrl+R`) read the startup credential snapshot defined in ADR 0001 §8.
 
 ## Considered options
 
