@@ -645,106 +645,65 @@ describe("Run Limits", () => {
     expect(result.outcome).toBe("succeeded");
   });
 
-  it("stops before starting a Model Turn when maxCostUsd is exhausted", async () => {
-    const cost: UsageCost = { input: 0.2, output: 0.4, cacheRead: 0, cacheWrite: 0, total: 0.6 };
-    const { run, model } = openTestRun({
-      model: {
-        turns: [
-          withFinalMessage(textTurn("Candidate 1."), {
-            usage: { inputTokens: 10, outputTokens: 5, cost },
-          }),
-          textTurn("Candidate 2."),
-        ],
-      },
-      verification: [continueWith("Revise.")],
-      limits: { maxCostUsd: 0.5 },
-    });
-
-    await run.dispatch({ type: "start", task });
-    const result = await run.result();
-    const events = await collect(run.events());
-
-    expect(model.requests).toHaveLength(1);
-    expect(events.some((event) => event.type === "candidate_completion_detected")).toBe(true);
-    expect(events.find((event) => event.type === "verification_completed")?.data).toMatchObject({
-      outcome: "continue",
-    });
-    expect(events.find((event) => event.type === "runtime_limit_reached")).toMatchObject({
-      type: "runtime_limit_reached",
-      data: { kind: "maxCostUsd", limit: 0.5, observed: 0.6 },
-    });
-    expect(result).toMatchObject({
-      outcome: "failed",
-      failure: {
-        code: "LIMIT_EXCEEDED",
-        message: "run limit maxCostUsd exhausted: observed $0.6000 (catalog), limit $0.5000",
-        details: {
-          kind: "maxCostUsd",
-          limit: 0.5,
-          observed: 0.6,
-          basis: "catalog",
-          catalogUsd: 0.6,
+  it.each([
+    { label: "exceeds", output: 0.4, total: 0.6, formatted: "$0.6000" },
+    { label: "hits", output: 0.3, total: 0.5, formatted: "$0.5000" },
+  ])(
+    "stops before starting a second Model Turn when a Candidate Completion $label maxCostUsd and Verification continues",
+    async ({ output, total, formatted }) => {
+      const cost: UsageCost = { input: 0.2, output, cacheRead: 0, cacheWrite: 0, total };
+      const { run, model, verification } = openTestRun({
+        model: {
+          turns: [
+            withFinalMessage(textTurn("Candidate 1."), {
+              usage: { inputTokens: 10, outputTokens: 5, cost },
+            }),
+            textTurn("Candidate 2."),
+          ],
         },
-      },
-      usage: {
-        inputTokens: 10,
-        outputTokens: 5,
-        cost,
-      },
-    });
-  });
+        verification: [continueWith("Revise.")],
+        limits: { maxCostUsd: 0.5 },
+      });
 
-  it("stops at Checkpoint 1 when a Candidate Completion hits maxCostUsd and Verification continues", async () => {
-    const cost: UsageCost = { input: 0.2, output: 0.3, cacheRead: 0, cacheWrite: 0, total: 0.5 };
-    const { run, model, verification } = openTestRun({
-      model: {
-        turns: [
-          withFinalMessage(textTurn("Candidate 1."), {
-            usage: { inputTokens: 10, outputTokens: 5, cost },
-          }),
-          textTurn("Candidate 2."),
-        ],
-      },
-      verification: [continueWith("Revise.")],
-      limits: { maxCostUsd: 0.5 },
-    });
+      await run.dispatch({ type: "start", task });
+      const result = await run.result();
+      const events = await collect(run.events());
+      const verificationCompletedIndex = events.findIndex(
+        (event) => event.type === "verification_completed",
+      );
+      const limitReachedIndex = events.findIndex((event) => event.type === "runtime_limit_reached");
 
-    await run.dispatch({ type: "start", task });
-    const result = await run.result();
-    const events = await collect(run.events());
-    const verificationCompletedIndex = events.findIndex(
-      (event) => event.type === "verification_completed",
-    );
-    const limitReachedIndex = events.findIndex((event) => event.type === "runtime_limit_reached");
-
-    expect(model.requests).toHaveLength(1);
-    expect(verification.candidates).toHaveLength(1);
-    expect(verificationCompletedIndex).toBeGreaterThanOrEqual(0);
-    expect(limitReachedIndex).toBeGreaterThan(verificationCompletedIndex);
-    expect(events[limitReachedIndex]).toMatchObject({
-      type: "runtime_limit_reached",
-      data: { kind: "maxCostUsd", limit: 0.5, observed: 0.5 },
-    });
-    expect(result).toMatchObject({
-      outcome: "failed",
-      failure: {
-        code: "LIMIT_EXCEEDED",
-        message: "run limit maxCostUsd exhausted: observed $0.5000 (catalog), limit $0.5000",
-        details: {
-          kind: "maxCostUsd",
-          limit: 0.5,
-          observed: 0.5,
-          basis: "catalog",
-          catalogUsd: 0.5,
+      expect(model.requests).toHaveLength(1);
+      expect(verification.candidates).toHaveLength(1);
+      expect(events.some((event) => event.type === "candidate_completion_detected")).toBe(true);
+      expect(verificationCompletedIndex).toBeGreaterThanOrEqual(0);
+      expect(events[verificationCompletedIndex]?.data).toMatchObject({ outcome: "continue" });
+      expect(limitReachedIndex).toBeGreaterThan(verificationCompletedIndex);
+      expect(events[limitReachedIndex]).toMatchObject({
+        type: "runtime_limit_reached",
+        data: { kind: "maxCostUsd", limit: 0.5, observed: total },
+      });
+      expect(result).toMatchObject({
+        outcome: "failed",
+        failure: {
+          code: "LIMIT_EXCEEDED",
+          message: `run limit maxCostUsd exhausted: observed ${formatted} (catalog), limit $0.5000`,
+          details: {
+            kind: "maxCostUsd",
+            limit: 0.5,
+            observed: total,
+            basis: "catalog",
+            catalogUsd: total,
+          },
         },
-      },
-      usage: {
-        inputTokens: 10,
-        outputTokens: 5,
-        cost,
-      },
-    });
-  });
+        usage: {
+          inputTokens: 10,
+          outputTokens: 5,
+          cost,
+        },
+      });
+    },
+  );
 
   it("accumulates cost across Model Turns and skips queued Tool Calls when maxCostUsd is exhausted", async () => {
     const turn1Cost: UsageCost = {
@@ -883,6 +842,10 @@ describe("Run Limits", () => {
     expect(events[limitIndex]).toMatchObject({
       type: "runtime_limit_reached",
       data: { kind: "maxCostUsd", limit: 0.5, observed: 0.5012 },
+    });
+    expect(events[turnCompletedIndex]?.data).toMatchObject({
+      outcome: "failed",
+      usage: { inputTokens: 10, outputTokens: 5, cost },
     });
     expect(result).toMatchObject({
       outcome: "failed",
@@ -1029,7 +992,7 @@ describe("Run Limits", () => {
     },
   );
 
-  it("leaves a late Steer waiting when Checkpoint 1 stops the next Model Turn after Verification continues at maxCostUsd", async () => {
+  it("leaves a late Steer waiting when stopping before a second Model Turn after Verification continues at maxCostUsd", async () => {
     const steers = fakeSteers();
     const cost: UsageCost = { input: 0.25, output: 0.25, cacheRead: 0, cacheWrite: 0, total: 0.5 };
     const { run, model } = openTestRun({
