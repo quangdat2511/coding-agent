@@ -146,10 +146,10 @@ Per Bun `1.4.2` verification (`CDA-220`):
   that injects **only** `@coding-agent/coding-agent/extensions`, exposing
   `packages/coding-agent/src/extensions/public.ts`. All shared helpers and types (including `Type`
   from `typebox` 1.x) flow through this single subpath. Neither `react` nor `ink` is ever injected.
-- **Source mode shebang**: `CDA-235` will add `--no-install` to `packages/coding-agent/src/cli.ts`'s
+- **Source mode shebang**: `CDA-231` adds `--no-install` to `packages/coding-agent/src/cli.ts`'s
   shebang (`bun --no-env-file --config=/dev/null --no-install`) so missing bare specifiers in an
   Extension fail cleanly instead of triggering Bun's npm auto-install.
-- **Compiled binary build flags**: `CDA-235` will enable `--compile-autoload-package-json` for
+- **Compiled binary build flags**: `CDA-231` enables `--compile-autoload-package-json` for
   compiled executables (updating `scripts/build-artifact.ts`, `AGENTS.md`, `scripts/README.md`, and
   `packages/coding-agent/README.md`, while keeping `--no-compile-autoload-dotenv` and
   `--no-compile-autoload-bunfig`, per amended `ADR 0005 §2`), so extension-local `node_modules`

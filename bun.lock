@@ -40,6 +40,7 @@
         "@coding-agent/ai": "workspace:*",
         "@coding-agent/tools": "workspace:*",
         "@coding-agent/tui": "workspace:*",
+        "typebox": "^1.0.0",
       },
       "devDependencies": {
         "@xterm/headless": "6.0.0",

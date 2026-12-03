@@ -148,8 +148,10 @@ repository must be a path that git ignores.
 | `artifact-manifest.json` | the manifest that the adapter checks before each trial |
 
 Each executable needs glibc 2.17 or newer and no other runtime. Both builds use
-`--no-compile-autoload-dotenv` and `--no-compile-autoload-bunfig`. A `.env` or `bunfig.toml` file
-in the working directory of a task therefore cannot configure the agent. The build sets the commit
+`--no-compile-autoload-dotenv`, `--no-compile-autoload-bunfig`, and
+`--compile-autoload-package-json`. A `.env` or `bunfig.toml` file
+in the working directory of a task therefore cannot configure the agent, while extension-local
+`node_modules` still resolve `package.json` `exports`, `main`, and `type`. The build sets the commit
 with `--define CODING_AGENT_COMMIT`, so `run.json` and `--version` both name it.
 
 `artifact-manifest.json` has this shape:

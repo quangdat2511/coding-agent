@@ -11,6 +11,23 @@ const SPECIFIERS = [
 ];
 const PATH_ALIAS = /^@(?:tests|examples)?\//;
 const SKIPPED_DIRECTORIES = new Set(["node_modules", "dist"]);
+const EXTENSIONS_SRC_PREFIX = "packages/coding-agent/src/extensions/";
+// ADR 0011 §1.2 & ADR 0004 §9: unidirectional internal boundary for packages/coding-agent/src/extensions/.
+// Relative imports from src/extensions/ must stay inside src/extensions/ (allowlist), and bare
+// imports must not pull in @coding-agent/tui or the @coding-agent/coding-agent root entry.
+const EXTENSIONS_FORBIDDEN_BARE_SPECIFIERS = new Set([
+  "@coding-agent/tui",
+  "@coding-agent/coding-agent",
+]);
+
+function extensionsBoundaryViolation(
+  shown: string,
+  line: number,
+  specifier: string,
+  forbiddenTarget: string,
+): string {
+  return `${shown}:${line}: "${specifier}" crosses the internal extensions boundary; files under ${EXTENSIONS_SRC_PREFIX} must not import ${forbiddenTarget}`;
+}
 const transpilers = {
   ts: new Bun.Transpiler({ loader: "ts", target: "bun" }),
   tsx: new Bun.Transpiler({ loader: "tsx", target: "bun" }),
@@ -123,6 +140,7 @@ function violations(
 ): string[] {
   const found: string[] = [];
   const shown = displayPath(file);
+  const inExtensionsSrc = shown.startsWith(EXTENSIONS_SRC_PREFIX);
   const matches = SPECIFIERS.flatMap((pattern) => [...source.matchAll(pattern)]);
   for (const match of matches.sort((a, b) => a.index - b.index)) {
     const specifier = match[1] ?? "";
@@ -131,12 +149,36 @@ function violations(
       found.push(`${shown}:${line}: "${specifier}" is a path alias; use a relative import`);
       continue;
     }
+    if (
+      inExtensionsSrc &&
+      (EXTENSIONS_FORBIDDEN_BARE_SPECIFIERS.has(specifier) ||
+        specifier.startsWith("@coding-agent/tui/"))
+    ) {
+      found.push(extensionsBoundaryViolation(shown, line, specifier, specifier));
+      continue;
+    }
     if (!specifier.startsWith(".") || specifier.includes("${")) continue;
-    const target = relative(join(root, packageDirectory), resolve(root, dirname(file), specifier));
+    const resolvedPath = resolve(root, dirname(file), specifier);
+    const target = relative(join(root, packageDirectory), resolvedPath);
     if (target === ".." || target.startsWith(`..${sep}`)) {
       found.push(
         `${shown}:${line}: "${specifier}" resolves outside ${displayPath(packageDirectory)}; import that package by name`,
       );
+      continue;
+    }
+    if (inExtensionsSrc) {
+      const extensionsRoot = join(root, "packages", "coding-agent", "src", "extensions");
+      const relativeToExtensions = relative(extensionsRoot, resolvedPath);
+      if (relativeToExtensions === ".." || relativeToExtensions.startsWith(`..${sep}`)) {
+        found.push(
+          extensionsBoundaryViolation(
+            shown,
+            line,
+            specifier,
+            displayPath(relative(root, resolvedPath)),
+          ),
+        );
+      }
     }
   }
   return found;

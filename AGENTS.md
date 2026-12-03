@@ -68,7 +68,7 @@ the package's `platform.ts` (`packages/tools/tests/platform.ts`,
 `packages/coding-agent/tests/support/platform.ts`). The `coding-agent` bin
 entry does not start on Windows: Bun's Windows bin shim cannot run its `env -S` shebang, and Bun
 there accepts no empty device as `--config`. On Windows, run the executable compiled with
-`--no-compile-autoload-dotenv --no-compile-autoload-bunfig` instead (see
+`--no-compile-autoload-dotenv --no-compile-autoload-bunfig --compile-autoload-package-json` instead (see
 `packages/coding-agent/README.md`).
 
 ## Architecture
