@@ -37,6 +37,34 @@ describe("parsing the interactive options", () => {
     }
   });
 
+  it("takes no Worktree without --worktree", () => {
+    const parsed = parseInteractiveArgs(valid, cwd);
+    expect(parsed.ok && "worktree" in parsed.args).toBe(false);
+  });
+
+  it("accepts --worktree alone, so that a name is generated, wherever it stands", () => {
+    for (const argv of [
+      [...valid, "--worktree"],
+      ["--worktree", ...valid],
+      ["--worktree", "--repo-root", "/elsewhere", ...valid],
+    ]) {
+      expect(parseInteractiveArgs(argv, cwd)).toMatchObject({ ok: true, args: { worktree: {} } });
+    }
+  });
+
+  it("accepts --worktree with a name, in either spelling", () => {
+    for (const argv of [
+      [...valid, "--worktree", "fix-login"],
+      [...valid, "--worktree=fix-login"],
+      ["--worktree", "fix-login", ...valid],
+    ]) {
+      expect(parseInteractiveArgs(argv, cwd)).toMatchObject({
+        ok: true,
+        args: { worktree: { name: "fix-login" } },
+      });
+    }
+  });
+
   it("accepts the flags in any order", () => {
     expect(parseInteractiveArgs(["--model=m", "--provider=google"], cwd)).toMatchObject({
       ok: true,
@@ -78,6 +106,37 @@ describe("refusing a bad interactive invocation", () => {
       argv: [...valid, "task.md"],
       message: 'unexpected argument "task.md"',
     },
+    {
+      name: "a Worktree name outside the name rule",
+      argv: [...valid, "--worktree", "Fix_Login"],
+      flag: "--worktree",
+      message:
+        '--worktree "Fix_Login" must be lowercase letters, digits and -, and start and end with a letter or digit',
+    },
+    {
+      name: "a Worktree name that Windows reserves",
+      argv: [...valid, "--worktree=nul"],
+      flag: "--worktree",
+      message: '--worktree "nul" is a Windows device name',
+    },
+    {
+      name: "a Worktree name over 40 characters",
+      argv: [...valid, "--worktree", "x".repeat(41)],
+      flag: "--worktree",
+      message: `--worktree "${"x".repeat(41)}" must be 1 to 40 characters long`,
+    },
+    {
+      name: "an empty --worktree=",
+      argv: [...valid, "--worktree="],
+      flag: "--worktree",
+      message: "--worktree requires a value",
+    },
+    {
+      name: "a repeated --worktree",
+      argv: [...valid, "--worktree", "--worktree", "a"],
+      flag: "--worktree",
+      message: "--worktree was given more than once",
+    },
     ...["--task-file", "--output-dir", "--profile", "--approval-policy"].map((flag) => ({
       name: `${flag}, which belongs to coding-agent run`,
       argv: [...valid, flag, "x"],
@@ -94,7 +153,7 @@ describe("refusing a bad interactive invocation", () => {
 
 describe("the interactive usage text", () => {
   it("documents every flag it accepts and none that only run accepts", () => {
-    for (const flag of ["--provider", "--model", "--repo-root"]) {
+    for (const flag of ["--provider", "--model", "--repo-root", "--worktree [name]"]) {
       expect(INTERACTIVE_USAGE).toContain(flag);
     }
     for (const flag of ["--task-file", "--output-dir", "--profile", "--approval-policy"]) {

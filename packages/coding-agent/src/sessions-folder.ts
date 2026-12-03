@@ -53,14 +53,25 @@ export function sessionsFolderName(
   const base = (platform === "win32" ? win32 : posix).basename(
     normalizeWindowsShellPath(root, platform),
   );
+  return keyedFolderName(base, root, platform);
+}
+
+// §4.3's form for any canonical path: `readable`, sanitized and cut to 40 characters, then `-` and
+// the first 12 hex digits of the SHA-256 of the path's key. A Worktree's folder (§6.1) takes it
+// with a readable part of its own.
+export function keyedFolderName(
+  readable: string,
+  path: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
   // A filesystem or drive root has no basename, and a name that starts with `-` reads as an option.
-  const sanitized = Array.from(base === "" ? "root" : base, (character) =>
+  const sanitized = Array.from(readable === "" ? "root" : readable, (character) =>
     /^[A-Za-z0-9._-]$/.test(character) ? character : "_",
   )
     .slice(0, FOLDER_BASENAME_LENGTH)
     .join("");
   const hash = createHash("sha256")
-    .update(repoRootKey(root, platform))
+    .update(repoRootKey(path, platform))
     .digest("hex")
     .slice(0, FOLDER_HASH_LENGTH);
   return `${sanitized}-${hash}`;

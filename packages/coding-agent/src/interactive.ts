@@ -25,13 +25,15 @@ import {
 } from "./session-lock.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
 import { attachTui, type RenderTui } from "./tui-adapter.ts";
+import { gitThrough, openWorktree } from "./worktree.ts";
 
 // The interactive path (ADR 0009 §7): one Session, whose Coding Tasks each run as a new Agent Run
 // over the Session's Transcript, driven by the Full-screen TUI through the Session Controller. It
 // runs under the `ask` Approval Policy and applies the default Run Limits to each Agent Run. From
 // the Session's creation until it ends, it holds the Session lock in the Repository Root's
 // sessions folder under CODING_AGENT_HOME (ADR 0009 §5), and saves the Session to its Session file
-// there from its first Coding Task on.
+// there from its first Coding Task on. With `--worktree`, that root is inside a Worktree of its own
+// (ADR 0009 §6).
 
 export interface InteractiveOptions {
   readonly args: InteractiveArgs;
@@ -84,41 +86,78 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   }
   if (signal.aborted) return 130;
 
-  const settings = resolved.value;
-  const redact = redactorOf(settings.credential);
-  // The Session is created here: its tools, workspace and system prompt are built once and reused
-  // by every Agent Run in it. A failure exits 2 before the TUI draws (ADR 0009 §7.7).
-  const prepared = await prepareAgentRuns(
-    { ...settings, approvalPolicy: options.args.approvalPolicy },
-    options.launcher,
-    options.env,
-    options.cwd,
-  );
-  if (!prepared.ok) {
-    stderr(diagnostic(redact(prepared.message)));
-    return 2;
-  }
-  if (signal.aborted) return 130;
-
+  const redact = redactorOf(resolved.value.credential);
+  const home = codingAgentHome(options.env, options.cwd);
   // The Session takes its lock as it is created, before its file exists (ADR 0009 §5.1). The lock
   // is released only once the Agent Run has settled and the TUI is gone, and in a synchronous
   // `process.on("exit")` for an end that skips that.
   const sessionId = (options.newSessionId ?? (() => crypto.randomUUID()))();
   const createdAt = systemClock.now();
-  const locks = createSessionLocks({
-    home: codingAgentHome(options.env, options.cwd),
-    repoRoot: settings.repoRoot,
-  });
-  const taken = await takeSessionLock(locks, settings.repoRoot, sessionId);
-  const release = () => taken.lock?.release();
+  const lock: { taken?: TakenLock } = {};
+  const takeLock = async (root: string) => {
+    lock.taken?.lock?.release();
+    lock.taken = await takeSessionLock(
+      createSessionLocks({ home, repoRoot: root }),
+      root,
+      sessionId,
+    );
+  };
+  // A start that lost the race to create its Worktree looks again for the winner's lock (§5.8).
+  const lookAgainForOthers = () => {
+    if (lock.taken !== undefined) lock.taken = { ...lock.taken, notices: lock.taken.recheck() };
+  };
+  const release = () => lock.taken?.lock?.release();
   process.on("exit", release);
   try {
+    let settings = resolved.value;
+    const startupNotices: string[] = [];
+    // `--worktree` moves the Repository Root into a Worktree of its own (ADR 0009 §6). The first
+    // Session lock is taken on that root before the Worktree is looked at, and a refusal releases
+    // it before exit 2.
+    if (options.args.worktree !== undefined) {
+      const { name } = options.args.worktree;
+      const opened = await openWorktree({
+        git: gitThrough(options.launcher),
+        home,
+        repoRoot: settings.repoRoot,
+        ...(name === undefined ? {} : { name }),
+        takeLock,
+        afterLostRace: lookAgainForOthers,
+        signal,
+      });
+      if (!opened.ok) {
+        if (opened.cancelled === true || signal.aborted) return 130;
+        stderr(diagnostic(redact(opened.message)));
+        return 2;
+      }
+      const root = opened.worktree.sessionRoot;
+      settings = { ...settings, repoRoot: root, givenRepoRoot: root };
+      startupNotices.push(opened.worktree.notice);
+      if (signal.aborted) return 130;
+    }
+
+    // The Session is created here: its tools, workspace and system prompt are built once and
+    // reused by every Agent Run in it. A failure exits 2 before the TUI draws (ADR 0009 §7.7).
+    const prepared = await prepareAgentRuns(
+      { ...settings, approvalPolicy: options.args.approvalPolicy },
+      options.launcher,
+      options.env,
+      options.cwd,
+    );
+    if (!prepared.ok) {
+      stderr(diagnostic(redact(prepared.message)));
+      return 2;
+    }
     if (signal.aborted) return 130;
+
+    if (lock.taken === undefined) await takeLock(settings.repoRoot);
+    if (signal.aborted) return 130;
+    const taken = lock.taken;
     const sessionFile =
-      taken.lock === undefined
+      taken?.lock === undefined
         ? undefined
         : createSessionFile({
-            folder: locks.folder,
+            folder: taken.folder,
             sessionId,
             createdAt,
             repoRoot: settings.repoRoot,
@@ -136,10 +175,11 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       sessionFile,
       redact,
       notices: [
+        ...startupNotices,
         ...prepared.skippedInstructions.map(
           ({ path, reason }) => `Project Instructions candidate ${path} skipped: ${reason}`,
         ),
-        ...taken.notices,
+        ...(taken?.notices ?? []),
       ],
       newSessionId: () => sessionId,
     });
@@ -150,13 +190,22 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   }
 }
 
+interface TakenLock {
+  readonly lock?: HeldLock;
+  // The sessions folder of the locked root, where the Session file goes.
+  readonly folder: string;
+  readonly notices: readonly string[];
+  // The notices again, with the other holders of the lock as they are now.
+  readonly recheck: () => readonly string[];
+}
+
 // Takes a new Session's lock and words the Session notices it brings: another Coding Agent on the
 // same Repository Root (ADR 0009 §5.8), or a lock that cannot be written (§5.9).
 async function takeSessionLock(
   locks: SessionLocks,
   repoRoot: string,
   sessionId: string,
-): Promise<{ readonly lock?: HeldLock; readonly notices: readonly string[] }> {
+): Promise<TakenLock> {
   const taken = await locks.acquire(sessionId);
   if (!taken.ok) {
     // A new Session's id is fresh, so a held lock is as unexpected as a failed write. Either way the
@@ -164,14 +213,21 @@ async function takeSessionLock(
     // single-writer rule.
     const reason =
       taken.code === "failed" ? taken.message : `${taken.path} is held by another process`;
-    return { notices: [unsavedSessionsNotice(reason)] };
+    const notices = [unsavedSessionsNotice(reason)];
+    return { folder: locks.folder, notices, recheck: () => notices };
   }
-  const others = locks.otherHolders();
-  const shown = shownPath(repoRoot, homedir());
+  const { hostname } = taken.lock.record;
+  const othersNotices = () => {
+    const others = locks.otherHolders();
+    return others === undefined
+      ? []
+      : [otherHoldersNotice(others, shownPath(repoRoot, homedir()), hostname)];
+  };
   return {
     lock: taken.lock,
-    notices:
-      others === undefined ? [] : [otherHoldersNotice(others, shown, taken.lock.record.hostname)],
+    folder: locks.folder,
+    notices: othersNotices(),
+    recheck: othersNotices,
   };
 }
 

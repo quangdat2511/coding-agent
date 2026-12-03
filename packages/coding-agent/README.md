@@ -40,7 +40,7 @@ in the Prompt, watches the Agent Run stream, decides each Approval in the Approv
 cancels with one key. `runInteractive` in `src/interactive.ts` implements this.
 
 ```text
-coding-agent --provider <provider> --model <model-id> [--repo-root <dir>]
+coding-agent --provider <provider> --model <model-id> [--repo-root <dir>] [--worktree [name]]
 ```
 
 | Option | | |
@@ -48,11 +48,12 @@ coding-agent --provider <provider> --model <model-id> [--repo-root <dir>]
 | `--provider <provider>` | required | `anthropic`, `openrouter`, `openai`, `google`, `xai` or `opencode` |
 | `--model <model-id>` | required | a model identifier of that provider |
 | `--repo-root <dir>` | optional | the Repository Root; defaults to the working directory |
+| `--worktree [name]` | optional | work in a git worktree of its own, created or reopened by name |
 
 The provider credential is read from the environment, as for `coding-agent run`. The options are
-the three of `run` that make sense without a task file, and nothing else is accepted: the
-[ADR 0005 §3](../../docs/adr/0005-terminalbench-evaluation-protocol.md) command line of
-`coding-agent run` is unchanged.
+the three of `run` that make sense without a task file, plus `--worktree`, and nothing else is
+accepted: the [ADR 0005 §3](../../docs/adr/0005-terminalbench-evaluation-protocol.md) command line
+of `coding-agent run` is unchanged, so `coding-agent run --worktree` is an unknown flag.
 
 - **No `--approval-policy`.** The interactive path always runs under `ask`, because ADR 0004 §6
   selects `auto-approve` only on the headless path. The ancestor check of ADR 0001 §8 applies to
@@ -85,6 +86,41 @@ When another Coding Agent already holds a lock on the same Repository Root, the 
 a notice such as "Another Coding Agent is running in ~/shop (PID 4242)." When the lock cannot be
 written, for example in a read-only home folder, the Session opens with the notice "Sessions are
 not saved: <error>" and goes on in memory.
+
+### Worktrees
+
+`--worktree [name]` starts the Session in a Worktree: a git worktree that Coding Agent creates on a
+branch of its own, so the agent's work stays apart from your checkout
+([ADR 0009](../../docs/adr/0009-multi-prompt-sessions-and-session-resume.md) §6). The Worktree is
+`<CODING_AGENT_HOME>/worktrees/<folder>/<name>/`, on the branch `coding-agent/<name>`. `<folder>`
+is keyed by the repository's shared git directory (`git rev-parse --git-common-dir`), so the main
+checkout and every linked worktree of one repository share it. Coding Agent creates `worktrees/`
+and `<folder>` `0700`, and git creates the Worktree folder.
+
+- A name is 1 to 40 lowercase letters, digits and `-`, and starts and ends with a letter or digit.
+  Windows device names such as `con` and `nul` are refused. Without a name, Coding Agent generates
+  one such as `bold-oak-a3f2`.
+- If the Worktree exists, Coding Agent reopens it as it is. If only its branch exists, Coding Agent
+  recreates the Worktree on that branch. Otherwise it creates both from the HEAD of the checkout it
+  started in, with no fetch. Uncommitted changes in that checkout are not in the new Worktree.
+- The Session's Repository Root is the given `--repo-root` at the same place inside the Worktree:
+  `--repo-root packages/ai --worktree` works in `<worktree>/packages/ai`. If that folder does not
+  exist in the Worktree, because it is untracked or ignored, Coding Agent removes what this start
+  created and exits 2.
+- Outside a git working tree, in a bare repository, in a repository with no commits, without git
+  on `PATH`, or with git older than 2.31, Coding Agent exits 2 before the TUI draws.
+- The Session view opens with a notice that says whether the Worktree was created, recreated or
+  reopened. The system prompt names the Worktree only as its working directory.
+- Coding Agent runs every git command for a Worktree without the provider credentials, so a
+  `post-checkout` hook cannot read them. If the hook fails, git still created the Worktree, so
+  Coding Agent opens it and adds the hook's exit code to the notice.
+- If two starts create one name at once, the one that loses reopens the other's Worktree. A start
+  that finds a Worktree that another start is still checking out waits, for up to 60 seconds, until
+  the checkout is done. A signal during `git worktree add` ends the start there.
+
+`src/worktree.ts` implements this. Copying `.worktreeinclude` files, removing a Worktree at Quit,
+and resuming a Worktree's Sessions are not built yet, so a Worktree stays until you remove it with
+`git worktree remove`.
 
 A frame surrounds the Full-screen TUI. Its top border shows the Session name, the Repository Root
 (from `~` under your home directory) and the Session's model, with the run state on the right: a
