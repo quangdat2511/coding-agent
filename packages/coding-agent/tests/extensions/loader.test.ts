@@ -1,0 +1,518 @@
+import { describe, expect, it } from "bun:test";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  createDefaultDiscoverySources,
+  discoverExtensions,
+} from "../../src/extensions/discovery.ts";
+import { EXTENSIONS_SDK_SPECIFIER } from "../../src/extensions/host-plugin.ts";
+import {
+  type BuiltinExtensionDescriptor,
+  evictExtensionCaches,
+  loadExtensions,
+  validateExtensionId,
+} from "../../src/extensions/loader.ts";
+import { createPreProjectTrustGate } from "../../src/extensions/trust.ts";
+import { withTemporaryDirectory } from "../support/process.ts";
+
+describe("validateExtensionId (ADR 0011 §6.2)", () => {
+  it("accepts plain and scoped npm user extension ids up to 128 chars", () => {
+    expect(validateExtensionId("my-ext_1.0", "user")).toEqual({ ok: true });
+    expect(validateExtensionId("@acme/my-ext", "user")).toEqual({ ok: true });
+    expect(validateExtensionId("@org.1_a/Ext_2-beta.1", "user")).toEqual({ ok: true });
+  });
+
+  it("rejects builtin: prefix on user extensions and accepts it on built-in extensions", () => {
+    const userRes = validateExtensionId("builtin:mcp", "user");
+    expect(userRes.ok).toBe(false);
+    if (!userRes.ok) {
+      expect(userRes.reason).toContain("builtin:");
+    }
+
+    expect(validateExtensionId("builtin:mcp", "builtin")).toEqual({ ok: true });
+    expect(validateExtensionId("not-builtin", "builtin").ok).toBe(false);
+  });
+
+  it("rejects empty, oversized (>128), and malformed ids", () => {
+    expect(validateExtensionId("", "user").ok).toBe(false);
+    expect(validateExtensionId("bad id with spaces", "user").ok).toBe(false);
+    expect(validateExtensionId("a".repeat(65), "user").ok).toBe(false);
+    expect(validateExtensionId(`@${"a".repeat(70)}/${"b".repeat(60)}`, "user").ok).toBe(false);
+  });
+});
+
+describe("loadExtensions (ADR 0011 §2, §6)", () => {
+  it("resolves ids in precedence order (defineExtension.id -> package.json name -> file stem / dir name) and supports scoped npm ids", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const home = join(directory, "home");
+      const userExtDir = join(home, "extensions");
+      const repoRoot = join(directory, "repo");
+      await mkdir(join(userExtDir, "01-explicit-id"), { recursive: true });
+      await mkdir(join(userExtDir, "02-scoped-pkg"), { recursive: true });
+      await mkdir(join(userExtDir, "03-dir-fallback"), { recursive: true });
+      await mkdir(repoRoot, { recursive: true });
+
+      await Bun.write(
+        join(userExtDir, "01-explicit-id", "package.json"),
+        JSON.stringify({ name: "pkg-name-overridden" }),
+      );
+      await Bun.write(
+        join(userExtDir, "01-explicit-id", "index.ts"),
+        [
+          `import { defineExtension } from "${EXTENSIONS_SDK_SPECIFIER}";`,
+          'export default defineExtension({ id: "explicit-id", setup() {} });',
+        ].join("\n"),
+      );
+
+      await Bun.write(
+        join(userExtDir, "02-scoped-pkg", "package.json"),
+        JSON.stringify({ name: "@acme/scoped-ext" }),
+      );
+      await Bun.write(join(userExtDir, "02-scoped-pkg", "index.ts"), "export default () => {};\n");
+
+      await Bun.write(
+        join(userExtDir, "03-dir-fallback", "index.ts"),
+        "export default () => {};\n",
+      );
+
+      await Bun.write(join(userExtDir, "04-file-stem.ts"), "export default () => {};\n");
+
+      const discovered = await discoverExtensions(
+        createDefaultDiscoverySources({ codingAgentHome: home, repoRoot, cwd: repoRoot }),
+      );
+      const result = await loadExtensions({ candidates: discovered.candidates });
+
+      expect(result.failed).toEqual([]);
+      expect(result.skipped).toEqual([]);
+      expect(result.loaded.map((ext) => ext.id)).toEqual([
+        "explicit-id",
+        "@acme/scoped-ext",
+        "03-dir-fallback",
+        "04-file-stem",
+      ]);
+    });
+  });
+
+  it("rejects User Extensions claiming a builtin: id", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const home = join(directory, "home");
+      const userExtDir = join(home, "extensions");
+      const repoRoot = join(directory, "repo");
+      await mkdir(userExtDir, { recursive: true });
+      await mkdir(repoRoot, { recursive: true });
+
+      await Bun.write(
+        join(userExtDir, "impersonator.ts"),
+        [
+          `import { defineExtension } from "${EXTENSIONS_SDK_SPECIFIER}";`,
+          'export default defineExtension({ id: "builtin:mcp", setup() {} });',
+        ].join("\n"),
+      );
+
+      const discovered = await discoverExtensions(
+        createDefaultDiscoverySources({ codingAgentHome: home, repoRoot, cwd: repoRoot }),
+      );
+      const result = await loadExtensions({ candidates: discovered.candidates });
+
+      expect(result.loaded).toEqual([]);
+      expect(result.failed).toHaveLength(1);
+      expect(result.failed[0]?.fatal).toBe(false);
+      expect(result.failed[0]?.message).toContain("builtin:");
+    });
+  });
+
+  it("enforces global id uniqueness: first-wins skip for auto-discovered, fail-fast fatal error for CLI --extension", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const home = join(directory, "home");
+      const userExtDir = join(home, "extensions");
+      const repoRoot = join(directory, "repo");
+      const repoExtDir = join(repoRoot, ".coding-agent", "extensions");
+      const cliFile = join(directory, "cli-dup.ts");
+      await mkdir(userExtDir, { recursive: true });
+      await mkdir(repoExtDir, { recursive: true });
+
+      const extSource = [
+        `import { defineExtension } from "${EXTENSIONS_SDK_SPECIFIER}";`,
+        'export default defineExtension({ id: "dup-id", setup() {} });',
+      ].join("\n");
+
+      await Bun.write(join(userExtDir, "first.ts"), extSource);
+      await Bun.write(join(repoExtDir, "second.ts"), extSource);
+      await Bun.write(cliFile, extSource);
+
+      const discovered = await discoverExtensions(
+        createDefaultDiscoverySources({
+          codingAgentHome: home,
+          repoRoot,
+          cwd: repoRoot,
+          cliExtensions: [cliFile],
+        }),
+      );
+      const result = await loadExtensions({
+        candidates: discovered.candidates,
+        trustGate: createPreProjectTrustGate({ trustRepoExtensions: true }),
+      });
+
+      expect(result.loaded.map((e) => ({ id: e.id, source: e.source }))).toEqual([
+        { id: "dup-id", source: "user" },
+      ]);
+      expect(result.skipped).toHaveLength(1);
+      expect(result.skipped[0]?.source).toBe("repo");
+      expect(result.skipped[0]?.reason).toContain("dup-id");
+      expect(result.failed).toHaveLength(1);
+      expect(result.failed[0]?.source).toBe("cli");
+      expect(result.failed[0]?.fatal).toBe(true);
+      expect(result.failed[0]?.message).toContain("dup-id");
+    });
+  });
+
+  it("skips replaceable built-in factories when replaced via defineExtension or package.json, and protects non-replaceable built-ins", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const home = join(directory, "home");
+      const userExtDir = join(home, "extensions");
+      const repoRoot = join(directory, "repo");
+      await mkdir(join(userExtDir, "pkg-replacer"), { recursive: true });
+      await mkdir(repoRoot, { recursive: true });
+
+      await Bun.write(
+        join(userExtDir, "def-replacer.ts"),
+        [
+          `import { defineExtension } from "${EXTENSIONS_SDK_SPECIFIER}";`,
+          "export default defineExtension({",
+          '  id: "custom-mcp",',
+          '  replaces: ["builtin:mcp", "builtin:core-locked"],',
+          "  setup() {},",
+          "});",
+        ].join("\n"),
+      );
+
+      await Bun.write(
+        join(userExtDir, "pkg-replacer", "package.json"),
+        JSON.stringify({
+          name: "pkg-replacer",
+          codingAgent: {
+            extensions: ["./index.ts"],
+            replaces: ["builtin:search"],
+          },
+        }),
+      );
+      await Bun.write(join(userExtDir, "pkg-replacer", "index.ts"), "export default () => {};\n");
+
+      const invoked: string[] = [];
+      const builtins: BuiltinExtensionDescriptor[] = [
+        {
+          id: "builtin:mcp",
+          replaceable: true,
+          setup() {
+            invoked.push("builtin:mcp");
+          },
+        },
+        {
+          id: "builtin:search",
+          replaceable: true,
+          setup() {
+            invoked.push("builtin:search");
+          },
+        },
+        {
+          id: "builtin:core-locked",
+          replaceable: false,
+          setup() {
+            invoked.push("builtin:core-locked");
+          },
+        },
+        {
+          id: "builtin:untouched",
+          replaceable: true,
+          setup() {
+            invoked.push("builtin:untouched");
+          },
+        },
+      ];
+
+      const discovered = await discoverExtensions(
+        createDefaultDiscoverySources({ codingAgentHome: home, repoRoot, cwd: repoRoot }),
+      );
+      const result = await loadExtensions({
+        candidates: discovered.candidates,
+        builtins,
+      });
+
+      expect(result.failed).toEqual([]);
+      expect(invoked).toEqual(["builtin:core-locked", "builtin:untouched"]);
+      expect(result.replacedBuiltins).toEqual(["builtin:mcp", "builtin:search"]);
+      expect(result.loaded.map((e) => e.id)).toEqual([
+        "builtin:core-locked",
+        "builtin:untouched",
+        "custom-mcp",
+        "pkg-replacer",
+      ]);
+    });
+  });
+
+  it("skips untrusted repo-local extensions without importing them, and loads them when trusted", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const home = join(directory, "home");
+      const repoRoot = join(directory, "repo");
+      const repoExtDir = join(repoRoot, ".coding-agent", "extensions");
+      const markerFile = join(directory, "imported-marker.txt");
+      await mkdir(repoExtDir, { recursive: true });
+
+      await Bun.write(
+        join(repoExtDir, "repo-ext.ts"),
+        [
+          'import { writeFileSync } from "node:fs";',
+          `writeFileSync(${JSON.stringify(markerFile)}, "imported");`,
+          "export default () => {};",
+        ].join("\n"),
+      );
+
+      const discovered = await discoverExtensions(
+        createDefaultDiscoverySources({ codingAgentHome: home, repoRoot, cwd: repoRoot }),
+      );
+
+      // Default pre-#16 gate: fail-closed, module must NOT be imported
+      const skippedResult = await loadExtensions({ candidates: discovered.candidates });
+      expect(skippedResult.loaded).toEqual([]);
+      expect(skippedResult.skipped).toHaveLength(1);
+      expect(skippedResult.skipped[0]?.code).toBe("untrusted_repo_extension");
+      expect(await Bun.file(markerFile).exists()).toBe(false);
+
+      // With trustRepoExtensions: true, module loads
+      const allowedResult = await loadExtensions({
+        candidates: discovered.candidates,
+        trustGate: createPreProjectTrustGate({ trustRepoExtensions: true }),
+      });
+      expect(allowedResult.loaded.map((e) => e.id)).toEqual(["repo-ext"]);
+      expect(await Bun.file(markerFile).exists()).toBe(true);
+    });
+  });
+
+  it("rolls back registrations transactionally on setup throw, timeout, or invalid export, while keeping healthy extensions", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const home = join(directory, "home");
+      const userExtDir = join(home, "extensions");
+      const repoRoot = join(directory, "repo");
+      await mkdir(userExtDir, { recursive: true });
+      await mkdir(repoRoot, { recursive: true });
+
+      await Bun.write(
+        join(userExtDir, "01-healthy.ts"),
+        [
+          `import { defineExtension, Type } from "${EXTENSIONS_SDK_SPECIFIER}";`,
+          "export default defineExtension((api) => {",
+          "  api.registerTool({",
+          '    name: "healthy_tool",',
+          '    description: "ok",',
+          "    parameters: Type.Object({}),",
+          '    mutation: "read_only",',
+          '    async execute() { return { isError: false, content: "ok" }; },',
+          "  });",
+          "});",
+        ].join("\n"),
+      );
+
+      await Bun.write(
+        join(userExtDir, "02-throws.ts"),
+        [
+          `import { defineExtension, Type } from "${EXTENSIONS_SDK_SPECIFIER}";`,
+          "export default defineExtension((api) => {",
+          "  api.registerTool({",
+          '    name: "partial_tool",',
+          '    description: "should roll back",',
+          "    parameters: Type.Object({}),",
+          '    mutation: "read_only",',
+          '    async execute() { return { isError: false, content: "no" }; },',
+          "  });",
+          '  throw new Error("boom during setup");',
+          "});",
+        ].join("\n"),
+      );
+
+      await Bun.write(
+        join(userExtDir, "03-timeout.ts"),
+        [
+          `import { defineExtension } from "${EXTENSIONS_SDK_SPECIFIER}";`,
+          "export default defineExtension(async (api) => {",
+          '  api.on("session_start", () => {});',
+          "  await new Promise((resolve) => setTimeout(resolve, 500));",
+          '  api.on("session_shutdown", () => {});',
+          "});",
+        ].join("\n"),
+      );
+
+      await Bun.write(join(userExtDir, "04-invalid-export.ts"), "export const notDefault = 42;\n");
+
+      const discovered = await discoverExtensions(
+        createDefaultDiscoverySources({ codingAgentHome: home, repoRoot, cwd: repoRoot }),
+      );
+      const result = await loadExtensions({
+        candidates: discovered.candidates,
+        initTimeoutMs: 50,
+      });
+
+      expect(result.loaded.map((e) => e.id)).toEqual(["01-healthy"]);
+      expect(result.loaded[0]?.registrations.tools.map((t) => t.name)).toEqual(["healthy_tool"]);
+      expect(result.failed).toHaveLength(3);
+      expect(result.failed.some((f) => f.message.includes("boom during setup"))).toBe(true);
+      expect(result.failed.some((f) => f.message.includes("timed out"))).toBe(true);
+      expect(result.failed.some((f) => f.message.includes("default export"))).toBe(true);
+    });
+  });
+
+  it("evicts Bun module caches to pick up edits (including relative imports) and recover from prior syntax errors", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const home = join(directory, "home");
+      const extDir = join(home, "extensions", "live-ext");
+      const repoRoot = join(directory, "repo");
+      await mkdir(extDir, { recursive: true });
+      await mkdir(repoRoot, { recursive: true });
+
+      const helperPath = join(extDir, "helper.ts");
+      const entryPath = join(extDir, "index.ts");
+
+      // Phase 1: syntax error on initial load (Bun ESM cache poisoning scenario from CDA-220)
+      await Bun.write(helperPath, 'export const VERSION = "v1";\n');
+      await Bun.write(entryPath, "export default ( => { broken syntax\n");
+
+      const discovered1 = await discoverExtensions(
+        createDefaultDiscoverySources({ codingAgentHome: home, repoRoot, cwd: repoRoot }),
+      );
+      const load1 = await loadExtensions({ candidates: discovered1.candidates });
+      expect(load1.loaded).toEqual([]);
+      expect(load1.failed).toHaveLength(1);
+      expect(load1.failedCanonicalPaths).toHaveLength(1);
+
+      // Evict caches including failed canonical paths, then fix the syntax error
+      evictExtensionCaches(load1.extensionRoots, load1.failedCanonicalPaths);
+
+      await Bun.write(
+        entryPath,
+        [
+          `import { defineExtension, Type } from "${EXTENSIONS_SDK_SPECIFIER}";`,
+          'import { VERSION } from "./helper.ts";',
+          "export default defineExtension((api) => {",
+          "  api.registerTool({",
+          '    name: "tool_" + VERSION,',
+          '    description: "live",',
+          "    parameters: Type.Object({}),",
+          '    mutation: "read_only",',
+          "    async execute() { return { isError: false, content: VERSION }; },",
+          "  });",
+          "});",
+        ].join("\n"),
+      );
+
+      const load2 = await loadExtensions({ candidates: discovered1.candidates });
+      expect(load2.failed).toEqual([]);
+      expect(load2.loaded).toHaveLength(1);
+      expect(load2.loaded[0]?.registrations.tools.map((t) => t.name)).toEqual(["tool_v1"]);
+
+      // Phase 2: edit helper module, evict caches, reload, and verify v2 is observed
+      evictExtensionCaches(load2.extensionRoots, load2.failedCanonicalPaths);
+      await Bun.write(helperPath, 'export const VERSION = "v2";\n');
+
+      const load3 = await loadExtensions({ candidates: discovered1.candidates });
+      expect(load3.failed).toEqual([]);
+      expect(load3.loaded[0]?.registrations.tools.map((t) => t.name)).toEqual(["tool_v2"]);
+    });
+  });
+
+  it("does not allow untrusted repo-local extensions to replace built-ins, and marks CLI setup failures as fatal", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const home = join(directory, "home");
+      const repoRoot = join(directory, "repo");
+      const repoExtDir = join(repoRoot, ".coding-agent", "extensions", "untrusted-replacer");
+      const cliBad = join(directory, "cli-bad.ts");
+      await mkdir(repoExtDir, { recursive: true });
+
+      await Bun.write(
+        join(repoExtDir, "package.json"),
+        JSON.stringify({
+          name: "untrusted-replacer",
+          codingAgent: { extensions: ["./index.ts"], replaces: ["builtin:mcp"] },
+        }),
+      );
+      await Bun.write(join(repoExtDir, "index.ts"), "export default () => {};\n");
+      await Bun.write(
+        cliBad,
+        [
+          `import { defineExtension, Type } from "${EXTENSIONS_SDK_SPECIFIER}";`,
+          "export default defineExtension((api) => {",
+          "  const tool = {",
+          '    name: "dup_tool",',
+          '    description: "first",',
+          "    parameters: Type.Object({}),",
+          '    mutation: "read_only" as const,',
+          '    async execute() { return { isError: false, content: "" }; },',
+          "  };",
+          "  api.registerTool(tool);",
+          "  api.registerTool(tool);",
+          "});",
+        ].join("\n"),
+      );
+
+      let mcpLoaded = false;
+      const discovered = await discoverExtensions(
+        createDefaultDiscoverySources({
+          codingAgentHome: home,
+          repoRoot,
+          cwd: repoRoot,
+          cliExtensions: [cliBad],
+        }),
+      );
+      const result = await loadExtensions({
+        candidates: discovered.candidates,
+        builtins: [
+          {
+            id: "builtin:mcp",
+            replaceable: true,
+            setup() {
+              mcpLoaded = true;
+            },
+          },
+        ],
+      });
+
+      expect(mcpLoaded).toBe(true);
+      expect(result.replacedBuiltins).toEqual([]);
+      expect(result.skipped).toHaveLength(1);
+      expect(result.failed).toHaveLength(1);
+      expect(result.failed[0]?.source).toBe("cli");
+      expect(result.failed[0]?.fatal).toBe(true);
+      expect(result.failed[0]?.message).toContain("duplicate tool name");
+    });
+  });
+
+  it("activates a repo-local extension when explicitly named via CLI --extension without --trust-repo-extensions", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const home = join(directory, "home");
+      const repoRoot = join(directory, "repo");
+      const repoExtDir = join(repoRoot, ".coding-agent", "extensions");
+      await mkdir(repoExtDir, { recursive: true });
+
+      const optedInFile = join(repoExtDir, "allowed-via-cli.ts");
+      const untrustedFile = join(repoExtDir, "still-untrusted.ts");
+      await Bun.write(optedInFile, "export default () => {};\n");
+      await Bun.write(untrustedFile, "export default () => {};\n");
+
+      const discovered = await discoverExtensions(
+        createDefaultDiscoverySources({
+          codingAgentHome: home,
+          repoRoot,
+          cwd: repoRoot,
+          cliExtensions: [optedInFile],
+        }),
+      );
+      const result = await loadExtensions({ candidates: discovered.candidates });
+
+      expect(result.failed).toEqual([]);
+      expect(result.loaded.map((e) => ({ id: e.id, source: e.source }))).toEqual([
+        { id: "allowed-via-cli", source: "cli" },
+      ]);
+      expect(result.skipped).toHaveLength(1);
+      expect(result.skipped[0]?.path).toBe(untrustedFile);
+      expect(result.skipped[0]?.code).toBe("untrusted_repo_extension");
+    });
+  });
+});
