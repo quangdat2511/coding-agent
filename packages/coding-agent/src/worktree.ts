@@ -19,15 +19,16 @@ export const WORKTREE_BRANCH_PREFIX = "coding-agent/";
 // this means something else is wrong.
 const MAX_GENERATED_NAMES = 20;
 
-// A start that lost the race to create its Worktree waits this long, polling, for the winner's
-// `git worktree add` to finish its checkout, which git marks by locking the entry.
+// A start that finds a Worktree that another start's `git worktree add` is still checking out
+// waits this long, polling, before it reopens it.
 const CHECKOUT_WAIT_MS = 60_000;
 const CHECKOUT_POLL_MS = 100;
 
-// `git worktree add` exits 128 (`die`) or 255 (`error`) when it creates nothing, as when another
-// start won the race. Any other failing exit code is the `post-checkout` hook's, which git runs
-// after the Worktree exists.
-const GIT_FAILURE_EXIT_CODES: ReadonlySet<number> = new Set([128, 255]);
+// `git worktree add` exits 255 when creating the branch failed, as when another start created it
+// first, and 128 when it died, as on a path that exists or a checkout that failed. Any other
+// failing exit code is the `post-checkout` hook's, which git runs after the Worktree exists.
+const BRANCH_FAILED_EXIT_CODE = 255;
+const GIT_FAILURE_EXIT_CODES: ReadonlySet<number> = new Set([128, BRANCH_FAILED_EXIT_CODE]);
 
 export interface GitResult {
   readonly exitCode: number;
@@ -329,8 +330,6 @@ async function open(options: OpenWorktreeOptions): Promise<OpenWorktreeResult> {
       path,
       branchExists,
       shown,
-      // The winner of a lost race with this name may still be checking its files out.
-      afterLostRace: retried && options.name !== undefined,
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
     if (opened.kind === "cancelled") {
@@ -402,8 +401,6 @@ interface CaseContext {
   readonly path: string;
   readonly branchExists: (name: string) => Promise<boolean>;
   readonly shown: (path: string) => string;
-  // Wait for a locked Worktree to be unlocked before reopening it.
-  readonly afterLostRace: boolean;
   readonly signal?: AbortSignal;
 }
 
@@ -414,6 +411,9 @@ async function applyCase(context: CaseContext): Promise<CaseResult> {
   const key = (listedPath: string) => repoRootKey(listedPath);
 
   const facts = async () => {
+    // The folder is looked at before the list, so a Worktree that another start creates in between
+    // reads as registered rather than as a folder that is no worktree.
+    const folderExists = await exists(path);
     const list = await git(["worktree", "list", "--porcelain"], topLevel);
     if (list.exitCode !== 0) {
       throw new WorktreeRefusal(
@@ -424,7 +424,7 @@ async function applyCase(context: CaseContext): Promise<CaseResult> {
     return {
       listed,
       found: {
-        folderExists: await exists(path),
+        folderExists,
         // A folder that lost its `.git` file is listed as prunable, and is no worktree any more.
         registered: listed.some((entry) => !entry.prunable && key(entry.path) === key(path)),
         branchExists: await context.branchExists(name),
@@ -432,16 +432,33 @@ async function applyCase(context: CaseContext): Promise<CaseResult> {
     };
   };
 
+  // `git worktree add` keeps the entry locked while it checks the files out, and writes the
+  // Worktree's index when the checkout is done. A Worktree that the person locked has its index,
+  // so only one that another start is still creating has neither. The lock reason is not compared,
+  // because git translates it.
+  const checkingOut = async (entries: readonly ListedWorktree[]) => {
+    if (!entries.some((entry) => entry.locked && key(entry.path) === key(path))) return false;
+    // Without its `.git` file git would look for a repository above the folder.
+    if (!(await exists(join(path, ".git")))) return true;
+    const where = await git(["rev-parse", "--path-format=absolute", "--git-path", "index"], path);
+    const index = firstLineOf(where.stdout);
+    return where.exitCode !== 0 || index === "" || !(await exists(index));
+  };
+
   let { listed, found } = await facts();
-  // The loser of a race reopens the winner's Worktree only once git has checked it out, or the
-  // Session's Repository Root inside it may not exist yet (§6.6).
-  const lockedAt = () => listed.some((entry) => entry.locked && key(entry.path) === key(path));
-  if (context.afterLostRace && worktreeCase(found) === "reopen" && lockedAt()) {
+  // A Worktree is reopened only once git has checked it out, or the Session's Repository Root
+  // inside it may not exist yet (§6.6), as for the loser of a race or a start a moment later.
+  if (worktreeCase(found) === "reopen" && (await checkingOut(listed))) {
     const deadline = Date.now() + CHECKOUT_WAIT_MS;
-    while (lockedAt() && Date.now() < deadline && context.signal?.aborted !== true) {
+    do {
+      if (context.signal?.aborted === true) return { kind: "cancelled" };
       await Bun.sleep(CHECKOUT_POLL_MS);
       ({ listed, found } = await facts());
-    }
+    } while (
+      Date.now() < deadline &&
+      worktreeCase(found) === "reopen" &&
+      (await checkingOut(listed))
+    );
   }
   const which = worktreeCase(found);
   if (which === "reopen") return { kind: "opened", outcome: "reopened" };
@@ -489,10 +506,11 @@ async function applyCase(context: CaseContext): Promise<CaseResult> {
   ) {
     return { kind: "opened", outcome, hookExitCode: added.exitCode };
   }
-  // Something now at the folder or on the branch was made by another start in between.
+  // Something now at the folder or on the branch was made by another start in between. A branch
+  // counts only when creating it failed: a checkout that failed leaves this start's own branch.
   const raced =
     (after.found.folderExists && after.found.registered) ||
-    (which === "create" && after.found.branchExists);
+    (which === "create" && added.exitCode === BRANCH_FAILED_EXIT_CODE && after.found.branchExists);
   return raced ? { kind: "lost", message } : { kind: "refused", message };
 }
 

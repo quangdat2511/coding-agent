@@ -114,8 +114,9 @@ and `<folder>` `0700`, and git creates the Worktree folder.
 - Coding Agent runs every git command for a Worktree without the provider credentials, so a
   `post-checkout` hook cannot read them. If the hook fails, git still created the Worktree, so
   Coding Agent opens it and adds the hook's exit code to the notice.
-- If two starts create one name at once, the one that loses waits for the other's checkout to
-  finish and then reopens that Worktree. A signal during `git worktree add` ends the start there.
+- If two starts create one name at once, the one that loses reopens the other's Worktree. A start
+  that finds a Worktree that another start is still checking out waits, for up to 60 seconds, until
+  the checkout is done. A signal during `git worktree add` ends the start there.
 
 `src/worktree.ts` implements this. Copying `.worktreeinclude` files, removing a Worktree at Quit,
 and resuming a Worktree's Sessions are not built yet, so a Worktree stays until you remove it with

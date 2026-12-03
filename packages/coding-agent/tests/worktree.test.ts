@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from "
 import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { ChildProcessLauncher } from "@coding-agent/tools";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import {
@@ -254,6 +254,78 @@ describe("creating a Worktree", () => {
     expect(worktree.sessionRoot).toBe(await realpath(join(path, "packages", "ai")));
     expect(listsSinceWinner).toBeGreaterThanOrEqual(4);
     expect(lookedAgain).toBe(1);
+  });
+
+  it("reopens a Worktree that another start is still checking out only once its checkout is done", async () => {
+    // A start a moment after the winner finds the Worktree through case 1, with no lost race: the
+    // Worktree is locked and has no index until the winner's checkout is done.
+    const path = join(await folderOf(), "fix-login");
+    await mkdir(dirname(path), { recursive: true });
+    git(
+      repository,
+      "worktree",
+      "add",
+      "--quiet",
+      "--no-checkout",
+      "--lock",
+      "-b",
+      `${WORKTREE_BRANCH_PREFIX}fix-login`,
+      path,
+      head,
+    );
+    const real = gitThrough(launcher);
+    let lists = 0;
+    const late: Git = async (args, cwd) => {
+      if (args[0] === "worktree" && args[1] === "list" && ++lists === 3) {
+        git(path, "reset", "--hard", "--quiet");
+        git(repository, "worktree", "unlock", path);
+      }
+      return real(args, cwd);
+    };
+    let lookedAgain = 0;
+
+    const worktree = await opened(join(repository, "packages", "ai"), "fix-login", {
+      git: late,
+      afterLostRace: () => {
+        lookedAgain++;
+      },
+    });
+
+    expect(worktree).toMatchObject({ path, outcome: "reopened" });
+    expect(worktree.sessionRoot).toBe(await realpath(join(path, "packages", "ai")));
+    expect(lists).toBeGreaterThanOrEqual(3);
+    expect(lookedAgain).toBe(0);
+  });
+
+  it("reopens a Worktree that the person locked at once", async () => {
+    const first = await opened(repository, "fix-login");
+    git(repository, "worktree", "lock", first.path);
+    const real = gitThrough(launcher);
+    let lists = 0;
+    const counting: Git = async (args, cwd) => {
+      if (args[0] === "worktree" && args[1] === "list") lists++;
+      return real(args, cwd);
+    };
+
+    const again = await opened(repository, "fix-login", { git: counting });
+
+    expect(again.outcome).toBe("reopened");
+    expect(lists).toBe(1);
+  });
+
+  it("does not take a checkout that failed for a lost race", async () => {
+    // The checkout fails after git created the branch, and git exits 128, not 255.
+    await writeFile(join(repository, ".gitattributes"), "* filter=broken\n");
+    git(repository, "add", ".gitattributes");
+    git(repository, "commit", "--quiet", "-m", "attributes");
+    git(repository, "config", "filter.broken.smudge", "exit 1");
+    git(repository, "config", "filter.broken.required", "true");
+    const { locked, opened: result } = openIn(repository);
+    const found = await result;
+
+    expect(found.ok).toBe(false);
+    expect(found.ok ? "" : found.message).toContain("git worktree add failed: ");
+    expect(locked).toHaveLength(1);
   });
 });
 
