@@ -152,6 +152,7 @@ export function scriptedAgent({
       model: scriptedModel(answer),
       systemPrompt: request.systemPrompt,
       ...(request.transcript === undefined ? {} : { transcript: request.transcript }),
+      ...(request.steers === undefined ? {} : { steers: request.steers }),
       tools,
       workspace: {
         repoRoot,

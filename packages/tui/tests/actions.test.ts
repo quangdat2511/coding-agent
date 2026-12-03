@@ -5,6 +5,7 @@ import { QUIT_CONFIRMATION } from "../src/replies.ts";
 import type { TuiActions } from "../src/types.ts";
 import { createTestTerminal, KEYS } from "./support/terminal.ts";
 import {
+  borderText,
   hint as hintOf,
   manualClock,
   mountOn,
@@ -184,6 +185,34 @@ describe("Quit", () => {
     await terminal.press(KEYS.escape);
     await tui.flush();
     expect(calls).toEqual([{ id: "app.quit", args: { discard: 2 } }]);
+  });
+
+  it("shows the whole confirmation on an 80-column terminal, with the counts hidden behind it", async () => {
+    const queue = {
+      items: [
+        { id: "queued-1", kind: "followUp", text: "add tests" },
+        { id: "queued-2", kind: "followUp", text: "update docs" },
+      ],
+      waiting: "failed",
+    } as const;
+    const terminal = createTestTerminal(80, SCREEN_ROWS);
+    const tui = mountOn(
+      terminal,
+      { sessionView: [], queue },
+      recordingHandlers().handlers,
+      {},
+      {
+        now: manualClock().now,
+      },
+    );
+    await tui.flush();
+    expect(borderText(terminal.screen().at(-1)).right).toBe("0 steer · 2 next");
+    await terminal.press(KEYS.escape);
+    await tui.flush();
+    expect(borderText(terminal.screen().at(-1))).toEqual({
+      left: "Quit discards 2 waiting Follow-ups. Press again to quit.",
+      right: "",
+    });
   });
 
   it("asks again with the new count when the count changed between the presses", async () => {

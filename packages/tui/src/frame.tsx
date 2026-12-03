@@ -61,22 +61,13 @@ export function innerColumns(columns: number): number {
 // whose rows the person typed and which the Session view gives way to. A shorter terminal drops the
 // separator first, then the Session view, the strip's separator, the strip's rows, the top border
 // and the bottom border, so the frame always fills the screen and is never taller.
-//
-// `sessionViewFloor` is the rows the Session view keeps ahead of the strip, as the Approval overlay
-// drawn over it needs: the strip then gets only the rows left after them and both separators.
-export function frameLayout(
-  screenRows: number,
-  promptRows = 1,
-  queueRows = 0,
-  sessionViewFloor = 0,
-): FrameLayout {
+export function frameLayout(screenRows: number, promptRows = 1, queueRows = 0): FrameLayout {
   const prompt = Math.max(1, Math.min(promptRows, screenRows));
   const spare = Math.max(0, screenRows - prompt);
   const bottom = spare >= 1;
   const top = spare >= 2;
   const inside = Math.max(0, spare - (bottom ? 1 : 0) - (top ? 1 : 0));
-  const kept = sessionViewFloor > 0 ? sessionViewFloor + 2 : 0;
-  const queue = Math.min(Math.max(0, queueRows), Math.max(0, inside - kept));
+  const queue = Math.min(Math.max(0, queueRows), inside);
   const queueSeparator = queue > 0 && inside - queue >= 1;
   const rest = inside - queue - (queueSeparator ? 1 : 0);
   // The separator under the Session view shows only with a row of the Session view above it.

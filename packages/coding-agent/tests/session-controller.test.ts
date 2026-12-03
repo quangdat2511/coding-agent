@@ -235,15 +235,15 @@ describe("each Coding Task", () => {
     let next: ReturnType<typeof submitNext> | undefined;
     const submitNext = () =>
       started.controller.act("session.submit", { text: "next", kind: "steer" });
-    const first = await started.controller.act("session.submit", { text: "first", kind: "steer" });
-    if (!first.ok) throw new Error("refused");
+    const firstRunId = runIdOf(
+      await started.controller.act("session.submit", { text: "first", kind: "steer" }),
+    );
     started.controller.subscribe((update) => {
       if (update.type === "state" && update.state.run === undefined) next ??= submitNext();
     });
-    await started.controller.act("run.cancel", { runId: first.runId });
+    await started.controller.act("run.cancel", { runId: firstRunId });
     await waitFor(() => next !== undefined, "the next submission");
-    const reply = await next;
-    if (!reply?.ok) throw new Error("refused");
+    const reply = { runId: runIdOf(await (next ?? submitNext())) };
 
     let idle = false;
     const settled = started.controller.idle().then(() => {
@@ -537,8 +537,11 @@ describe("a Session with a Session file", () => {
       })),
       sessionFile: createSessionFile(sessionFileOptions(folder)),
     });
-    const first = await started.controller.act("session.submit", { text: "first", kind: "steer" });
-    if (!first.ok) throw new Error("refused");
+    const first = {
+      runId: runIdOf(
+        await started.controller.act("session.submit", { text: "first", kind: "steer" }),
+      ),
+    };
     if (after === "tool_call_queued") await waitFor(() => ended, "the stream to end");
     await started.controller.act("run.cancel", { runId: first.runId });
     await started.controller.idle();
@@ -931,6 +934,35 @@ describe("the Prompt Queue", () => {
     expect(last?.type === "state" && last.state.queue.items).toHaveLength(3);
     started.controller.stop();
     await started.controller.idle();
+  });
+
+  it("hands a Steer queued at an Approval to the real Agent Run, and publishes it taken", async () => {
+    const started = start({ newItemId: () => "queued-1" });
+    const { controller, log, updates } = started;
+    const runId = runIdOf(
+      await controller.act("session.submit", { text: "run the tests", kind: "steer" }),
+    );
+    const approvalId = await approvalOf(log, runId);
+    expect(
+      itemIdOf(await controller.act("session.submit", { text: "use bun", kind: "steer" })),
+    ).toBe("queued-1");
+
+    expect(
+      await controller.act("run.resolveApproval", { runId, approvalId, decision: "allow" }),
+    ).toEqual({ ok: true });
+    await waitFor(() => ofType(log(), "steer_taken").length > 0, "the Steer taken");
+
+    expect(ofType(log(), "steer_taken")[0]?.data).toMatchObject({
+      steerId: "queued-1",
+      message: { role: "user", content: "use bun" },
+    });
+    // The state published right after steer_taken shows the Steer gone from the queue.
+    const taken = updates.findIndex(
+      (update) => update.type === "appended" && update.entry.type === "steer_taken",
+    );
+    const next = updates[taken + 1];
+    expect(next?.type === "state" ? next.state.queue : undefined).toEqual({ items: [] });
+    expect(await settledRun(controller, log)).toMatchObject({ outcome: "succeeded" });
   });
 
   it("is the run's SteerSource: take removes and returns the head Steer, synchronously", async () => {

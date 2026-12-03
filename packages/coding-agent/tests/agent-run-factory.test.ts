@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { prepareAgentRuns } from "../src/agent-run-factory.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
-import { resolveAgentRunSettings } from "../src/run-config.ts";
+import { RUN_LIMITS_BY_PROFILE, resolveAgentRunSettings } from "../src/run-config.ts";
 import { READ_ONLY_RUN } from "./support/named-task.ts";
 import { onWindows } from "./support/platform.ts";
 
@@ -51,6 +51,30 @@ describe("preparing a Session's Agent Runs", () => {
     });
 
     expect(await prepared.acquirer.acquire("rg")).toMatchObject({ ok: false, reason: "offline" });
+  });
+
+  // Agent Core takes a Steer before the first Model Turn, so the run fails before the provider is
+  // called.
+  it("gives each run the SteerSource it is opened with", async () => {
+    const prepared = await prepare({});
+    const opened = prepared.open({
+      systemPrompt: prepared.systemPrompt,
+      limits: RUN_LIMITS_BY_PROFILE.default,
+      steers: {
+        take: () => {
+          throw new Error("the queue is gone");
+        },
+      },
+    });
+    if (!opened.ok) throw new Error(opened.message);
+
+    expect(
+      await opened.run.dispatch({ type: "start", task: { objective: "read the README" } }),
+    ).toMatchObject({ accepted: true });
+    expect(await opened.run.result()).toMatchObject({
+      outcome: "failed",
+      failure: { code: "INTERNAL_ERROR", message: "SteerSource.take threw: the queue is gone" },
+    });
   });
 
   // A script stands in for the cached rg, so the lookup is visible only through its path.

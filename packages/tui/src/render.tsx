@@ -25,7 +25,7 @@ import {
   routePaste,
 } from "./input.ts";
 import { detectHintStyle, detectKeySet, type HintStyle, type KeySet, keyBindings } from "./keys.ts";
-import { APPROVAL_ROWS, canAllow, overlayGeometry } from "./overlay.tsx";
+import { canAllow, overlayGeometry } from "./overlay.tsx";
 import { queueCounts, queueStripHeight, queueStripRows } from "./queue-strip.ts";
 import {
   describeApprovalRefusal,
@@ -138,13 +138,14 @@ export function mountTui(
       rows: maxPromptRows(screenRows),
     };
     const prompt = editorView(input.prompt, promptLayout);
-    // An open Approval overlay keeps the Session view rows it needs ahead of the Queue strip.
+    // The Queue strip hides while the Approval overlay is open, so the overlay gets every row of
+    // the Session view and shows what the person allows in full. The counts stay in the bottom
+    // border.
     const approvalOpen = inputMode(input, model.pendingApproval) !== "prompt";
     const frame = frameLayout(
       screenRows,
       prompt.rows.length,
-      queueStripHeight(model.queue),
-      approvalOpen ? APPROVAL_ROWS : 0,
+      approvalOpen ? 0 : queueStripHeight(model.queue),
     );
     const overlay = overlayGeometry(inner, frame.sessionViewHeight);
     const reasonLayout: EditorLayout = { kind: "row", columns: overlay.reasonColumns };
@@ -230,7 +231,8 @@ export function mountTui(
         queue={queueStripRows(model.queue, frame.queue)}
         prompt={prompt}
         hints={keyHints(hintMode(mode, overlay.summaryRows), bindings, hints)}
-        counts={queueCounts(model.queue)}
+        // A notice takes the whole bottom border, so a confirmation is never cut for the counts.
+        counts={input.notice === undefined ? queueCounts(model.queue) : ""}
         notice={input.notice}
         overlay={overlayProps}
         cursor={cursor}

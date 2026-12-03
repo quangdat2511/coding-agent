@@ -324,11 +324,11 @@ describe("a Coding Task", () => {
     const run = start({ prepare: scriptedAgent({ requests }).prepare });
     await waitFor(() => run.tui.mounted(), "the TUI");
 
-    const first = submit(run.tui, "first");
+    await submit(run.tui, "first");
+    // The run waits at its Approval, so it takes no Steer before the cancel.
+    await awaitApproval(run.tui);
     const second = await submit(run.tui, "second");
     const third = await run.tui.act("session.submit", { text: "third", kind: "followUp" });
-    await first;
-    await awaitApproval(run.tui);
 
     expect(second.ok && "itemId" in second && second.itemId).toMatch(/^queued-/);
     expect(third.ok && "itemId" in third && third.itemId).toMatch(/^queued-/);

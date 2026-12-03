@@ -380,18 +380,6 @@ describe("frameLayout", () => {
     });
   });
 
-  it("keeps the Session view's floor ahead of the strip, with both separators", () => {
-    expect(frameLayout(12, 1, 6, 4)).toMatchObject({
-      separator: true,
-      queueSeparator: true,
-      queue: 3,
-      sessionViewHeight: 4,
-      height: 12,
-    });
-    // With no room left for the strip, the Session view takes every row.
-    expect(frameLayout(8, 1, 6, 4)).toMatchObject({ queue: 0, sessionViewHeight: 4, height: 8 });
-  });
-
   it("fills the screen, dropping the separator, the Session view and the borders in turn", () => {
     expect(frameLayout(10, 1)).toMatchObject({
       top: true,

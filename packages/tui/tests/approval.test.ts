@@ -448,7 +448,7 @@ describe("Approval overlay", () => {
     expect(decisions).toEqual([["approval-1", "deny"]]);
   });
 
-  it("keeps the rows the overlay needs ahead of the Queue strip until the Approval is decided", async () => {
+  it("hides the Queue strip while the overlay is open, and shows it again once decided", async () => {
     // Nine rows inside the frame, where six queued Steers would leave the Session view one row.
     const queue = {
       items: Array.from({ length: 6 }, (_, index) => ({
@@ -462,16 +462,17 @@ describe("Approval overlay", () => {
       COLUMNS,
       10,
     );
+    const stripRows = () => terminal.screen().filter((row) => row.includes("STEER"));
     await tui.flush();
-    expect(viewport(terminal)).toHaveLength(4);
+    // The overlay has the whole Session view, as with nothing queued.
+    expect(viewport(terminal)).toHaveLength(SCREEN_ROWS - 2);
     expect(viewport(terminal).at(-2)).toBe(boxed("y allow · n deny"));
-    // The queue's counts take the right of the bottom border on this narrow terminal.
-    expect(hint(terminal)).toStartWith("y allow · n deny");
+    expect(stripRows()).toEqual([]);
     pause();
     await terminal.press("y");
     await tui.flush();
     expect(decisions).toEqual([["approval-1", "allow"]]);
-    // Once decided, the strip takes its rows back.
+    expect(stripRows()).toHaveLength(6);
     expect(viewport(terminal)).toHaveLength(1);
   });
 
