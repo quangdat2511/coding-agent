@@ -1,4 +1,5 @@
-// Builds the evaluation artifact of ADR 0005 §2: both Linux executables and artifact-manifest.json.
+// Builds the evaluation artifact of ADR 0005 §2: both Linux executables, artifact-manifest.json, and
+// THIRD_PARTY_NOTICES.md.
 // See scripts/README.md, "Evaluation artifact build", for the procedure.
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
@@ -11,6 +12,10 @@ import { checkAncestorCredentials } from "../packages/coding-agent/src/ancestor-
 import { formatVersion } from "../packages/coding-agent/src/build-info.ts";
 
 export const MANIFEST_FILE = "artifact-manifest.json";
+
+// The artifact carries the notices that the licenses of the bundled packages require (ADR 0005 §2).
+// The manifest does not list this file, so the adapter does not read it.
+export const NOTICES_FILE = "THIRD_PARTY_NOTICES.md";
 
 // `loader` is the glibc dynamic loader that each executable names. A musl host has none, so it
 // cannot run the executable.
@@ -177,6 +182,19 @@ async function git(args: readonly string[]): Promise<string> {
   const result = await spawnAndCollect(["git", ...args], repoRoot);
   if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed:\n${result.stderr}`);
   return result.stdout;
+}
+
+// Copies the notice file of the repository root into `outDir`. It throws when the root has none, so
+// an artifact never ships without the notices.
+export async function copyNotices(outDir: string, root = repoRoot): Promise<string> {
+  const sourcePath = join(root, NOTICES_FILE);
+  const source = Bun.file(sourcePath);
+  if (!(await source.exists())) {
+    throw new Error(`${sourcePath} does not exist, so the artifact has no notices`);
+  }
+  const destination = join(outDir, NOTICES_FILE);
+  await Bun.write(destination, source);
+  return destination;
 }
 
 async function sha256(path: string): Promise<string> {
@@ -354,6 +372,8 @@ async function main(argv: readonly string[]): Promise<number> {
     }
     executables.push({ file, target, sha256: await sha256(outfile) });
   }
+
+  process.stderr.write(`build-artifact: wrote ${await copyNotices(outDir)}\n`);
 
   const manifest: ArtifactManifest = {
     schemaVersion: 1,

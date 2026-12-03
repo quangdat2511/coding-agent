@@ -115,7 +115,7 @@ pre-commit check. Remove the probe afterwards; `child-process.ts` itself passes 
 A recorded TerminalBench job runs a standalone executable, not a source checkout
 ([ADR 0005 §2](../docs/adr/0005-terminalbench-evaluation-protocol.md)).
 `scripts/build-artifact.ts` builds that executable for both Linux targets and writes the manifest
-that identifies the build.
+that identifies the build, with the third-party notices that the executables must carry.
 
 To build the artifact for a recorded job:
 
@@ -137,7 +137,7 @@ To build the artifact for a recorded job:
 
 7. Give the Harbor adapter the directory `dist/artifact`.
 
-The build writes three files into `dist/artifact`, or into the directory that `--out-dir <dir>`
+The build writes four files into `dist/artifact`, or into the directory that `--out-dir <dir>`
 names. A relative `--out-dir` resolves against the working directory. An `--out-dir` in the
 repository must be a path that git ignores.
 
@@ -146,6 +146,11 @@ repository must be a path that git ignores.
 | `coding-agent-linux-x64` | the executable for the `bun-linux-x64-baseline` target, which needs no AVX2 |
 | `coding-agent-linux-arm64` | the executable for the `bun-linux-arm64` target |
 | `artifact-manifest.json` | the manifest that the adapter checks before each trial |
+| `THIRD_PARTY_NOTICES.md` | a copy of the file of the same name at the repository root: the BSD-3-Clause notice of `diff`, which the executables bundle |
+
+The manifest does not list `THIRD_PARTY_NOTICES.md`, and the adapter does not read it. Add each
+bundled package whose license requires a notice to the file at the repository root, not to the
+build.
 
 Each executable needs glibc 2.17 or newer and no other runtime. Both builds use
 `--no-compile-autoload-dotenv`, `--no-compile-autoload-bunfig`, and
@@ -184,6 +189,7 @@ The build stops with exit code 1 in these cases:
 - `packages/coding-agent/package.json` has no `coding-agent` bin entry. The build compiles that
   entry.
 - `bun build` fails for a target.
+- `THIRD_PARTY_NOTICES.md` is missing from the repository root.
 - The executable that this host can run fails a check, or a check runs longer than 30 seconds.
 
 Linux on x86-64 or on arm64 can run one of the executables. On such a host, the build runs that
