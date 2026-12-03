@@ -3,19 +3,20 @@ import type { ReactNode } from "react";
 import stringWidth from "string-width";
 import { AMBER, BLUE, GREEN } from "./colors.ts";
 import type { EditorView } from "./editor.ts";
+import { formatCost, formatTokens } from "./format.ts";
 import type { KeyPress } from "./input.ts";
 import { ApprovalOverlay, type OverlayGeometry } from "./overlay.tsx";
 import { BADGE_COLUMNS, EDIT_MARKER, type QueueStripRow, textColumn } from "./queue-strip.ts";
 import { type SessionViewRow, TASK_CONTINUATION, TASK_MARKER } from "./rows.ts";
 import { SessionView } from "./session-view.tsx";
 import { useTerminalInput, type WheelDirection } from "./terminal-input.ts";
-import type { PendingApproval, TuiQueue, TuiRun, TuiSession } from "./types.ts";
+import type { PendingApproval, SessionUsage, TuiQueue, TuiRun, TuiSession } from "./types.ts";
 
 // The stage 1 frame (ADR 0009 §8.2): a border around the whole screen. The top border names the
 // Session, its Repository Root and its model, with the run state on the right. Inside, top to
 // bottom: the Session view, a separator, the Queue strip and a second separator while something
-// is queued, and the Prompt. The bottom border holds the key hints of the current mode, or a
-// notice in their place, with the queue's counts on the right.
+// is queued, the Prompt, and the Session Usage row directly under it. The bottom border holds the
+// key hints of the current mode, or a notice in their place, with the queue's counts on the right.
 
 // The columns each side border takes with the space inside it: "│ " and " │".
 const SIDE = 2;
@@ -27,11 +28,12 @@ export const SPINNER_MS = 80;
 
 // How the frame shares out the rows of the terminal.
 export interface FrameLayout {
-  // Whether each border and separator shows: `separator` under the Session view, and
-  // `queueSeparator` under the Queue strip.
+  // Whether each border, the separator, the Queue strip's separator and the Session Usage row
+  // show.
   readonly top: boolean;
   readonly separator: boolean;
   readonly queueSeparator: boolean;
+  readonly usage: boolean;
   readonly bottom: boolean;
   // The rows the Session view gets.
   readonly sessionViewHeight: number;
@@ -59,9 +61,10 @@ export function innerColumns(columns: number): number {
 
 // How a terminal `screenRows` tall is shared out when the Prompt shows `promptRows` rows and the
 // Queue strip asks for `queueRows`. The Prompt always shows, then the borders, then the Queue strip,
-// whose rows the person typed and which the Session view gives way to. A shorter terminal drops the
-// separator first, then the Session view, the strip's separator, the strip's rows, the top border
-// and the bottom border, so the frame always fills the screen and is never taller.
+// whose rows the person typed and which the Session view gives way to, then the Session Usage row,
+// then the Session view and its separator. A shorter terminal drops the separator first, then the
+// Session view, the Session Usage row, the strip's separator, the strip's rows, the top border and
+// the bottom border, so the frame always fills the screen and is never taller.
 export function frameLayout(screenRows: number, promptRows = 1, queueRows = 0): FrameLayout {
   const prompt = Math.max(1, Math.min(promptRows, screenRows));
   const spare = Math.max(0, screenRows - prompt);
@@ -70,10 +73,12 @@ export function frameLayout(screenRows: number, promptRows = 1, queueRows = 0): 
   const inside = Math.max(0, spare - (bottom ? 1 : 0) - (top ? 1 : 0));
   const queue = Math.min(Math.max(0, queueRows), inside);
   const queueSeparator = queue > 0 && inside - queue >= 1;
-  const rest = inside - queue - (queueSeparator ? 1 : 0);
+  const afterQueue = inside - queue - (queueSeparator ? 1 : 0);
+  const usage = afterQueue >= 1;
+  const viewAndSeparator = afterQueue - (usage ? 1 : 0);
   // The separator under the Session view shows only with a row of the Session view above it.
-  const separator = rest >= 2;
-  const sessionViewHeight = rest - (separator ? 1 : 0);
+  const separator = viewAndSeparator >= 2;
+  const sessionViewHeight = viewAndSeparator - (separator ? 1 : 0);
   const sessionViewTop = top ? 1 : 0;
   const queueTop = sessionViewTop + sessionViewHeight + (separator ? 1 : 0);
   const promptTop = queueTop + queue + (queueSeparator ? 1 : 0);
@@ -81,6 +86,7 @@ export function frameLayout(screenRows: number, promptRows = 1, queueRows = 0): 
     top,
     separator,
     queueSeparator,
+    usage,
     bottom,
     sessionViewHeight,
     queue,
@@ -88,7 +94,7 @@ export function frameLayout(screenRows: number, promptRows = 1, queueRows = 0): 
     sessionViewTop,
     queueTop,
     promptTop,
-    height: promptTop + prompt + (bottom ? 1 : 0),
+    height: promptTop + prompt + (usage ? 1 : 0) + (bottom ? 1 : 0),
   };
 }
 
@@ -141,6 +147,37 @@ export function runState(
   return { text: `${spinner} running${turn}`, color: BLUE };
 }
 
+// The Session Usage row inside the frame, directly under the Prompt: ↑ ↓ R W $ in order, narrowed
+// by dropping W, then R, then ↑↓, then truncating with "…" so "$" stays while cost is known (and
+// ↑↓ stay last when cost is unknown).
+export function sessionUsageLine(usage: SessionUsage | undefined, columns: number): string {
+  const input = `↑${formatTokens(usage?.inputTokens ?? 0)}`;
+  const output = `↓${formatTokens(usage?.outputTokens ?? 0)}`;
+  const cacheRead =
+    usage?.cacheReadTokens !== undefined && usage.cacheReadTokens > 0
+      ? `R${formatTokens(usage.cacheReadTokens)}`
+      : undefined;
+  const cacheWrite =
+    usage?.cacheWriteTokens !== undefined && usage.cacheWriteTokens > 0
+      ? `W${formatTokens(usage.cacheWriteTokens)}`
+      : undefined;
+  const cost = usage?.costUsd !== undefined ? formatCost(usage.costUsd) : undefined;
+
+  const candidates = [
+    [input, output, cacheRead, cacheWrite, cost],
+    [input, output, cacheRead, cost],
+    [input, output, cost],
+    ...(cost === undefined ? [] : [[cost]]),
+  ].map((parts) => parts.filter((part) => part !== undefined).join(" "));
+
+  for (const candidate of candidates) {
+    if (stringWidth(candidate) <= columns) {
+      return candidate;
+    }
+  }
+  return truncate(candidates.at(-1) ?? "", columns);
+}
+
 // The overlay as it is drawn: the Approval, where its parts go, and the reason once one is typed.
 export interface OverlayProps {
   readonly approval: PendingApproval;
@@ -149,8 +186,9 @@ export interface OverlayProps {
 }
 
 // The whole frame: the borders, the Session view rows in view with the Approval overlay over them,
-// and the Prompt. mountTui decides everything on it and renders it again for each frame; this
-// component draws it, places the terminal's cursor and hands keys, paste and wheel steps to mountTui.
+// the Prompt, and the Session Usage row. mountTui decides everything on it and renders it again for
+// each frame; this component draws it, places the terminal's cursor and hands keys, paste and wheel
+// steps to mountTui.
 export function Frame({
   rows,
   layout,
@@ -159,6 +197,7 @@ export function Frame({
   state,
   queue,
   prompt,
+  usage,
   hints,
   counts,
   notice,
@@ -180,6 +219,8 @@ export function Frame({
   queue: readonly QueueStripRow[];
   // The rows of the Prompt in view.
   prompt: EditorView;
+  // The formatted Session Usage line, already bounded to `inner` columns.
+  usage: string;
   // The key hints of the current mode.
   hints: string;
   // The queue's counts, on the right of the bottom border, or nothing.
@@ -249,6 +290,13 @@ export function Frame({
           </Text>
         ))}
       </Sides>
+      {layout.usage ? (
+        <Sides height={1} inner={inner}>
+          <Text dimColor wrap="truncate-end">
+            {usage}
+          </Text>
+        </Sides>
+      ) : null}
       {layout.bottom ? (
         <BorderRow
           corners={["╰", "╯"]}
@@ -390,6 +438,9 @@ function oneLine(text: string): string {
 
 // Text cut to `columns` columns, with an ellipsis in place of what is cut.
 function truncate(text: string, columns: number): string {
+  if (columns <= 0) {
+    return "";
+  }
   if (stringWidth(text) <= columns) {
     return text;
   }

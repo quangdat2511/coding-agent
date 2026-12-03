@@ -9,7 +9,9 @@ import {
   FRAME_COLUMNS,
   HEADER_HEIGHT,
   mountOn,
+  SESSION,
   unmountTui,
+  usageRow,
   viewport,
 } from "./support/tui.ts";
 
@@ -41,8 +43,8 @@ function framed(text: string): string {
 }
 
 // The whole visible screen while the TUI runs with no run shown: the top border, the given Session
-// view rows and empty rows down to the separator, then the empty Prompt and the bottom border with
-// the key hints.
+// view rows and empty rows down to the separator, then the empty Prompt, Session Usage and the
+// bottom border with the key hints.
 function screenOf(...rows: string[]): string[] {
   const sessionView = shellScreen(...rows).slice(0, ROWS - HEADER_HEIGHT - FOOTER_HEIGHT);
   return [
@@ -50,6 +52,7 @@ function screenOf(...rows: string[]): string[] {
     ...sessionView.map(framed),
     `├${"─".repeat(WIDTH - 2)}┤`,
     framed("›"),
+    framed("↑0 ↓0"),
     border("╰╯", "Enter run · Esc Esc quit"),
   ];
 }
@@ -103,7 +106,7 @@ describe("renderTui", () => {
 
   it("shows every status, Tool Result, error code and truncation as text", async () => {
     const { tui, terminal } = mount([
-      { kind: "assistant", id: "a-1", text: "Reading", status: "streaming" },
+      { kind: "assistant", id: "a-1", text: "", status: "streaming" },
       { kind: "assistant", id: "a-2", text: "Stopped", status: "cancelled" },
       { kind: "assistant", id: "a-3", text: "Provider error", status: "failed" },
       { kind: "tool_call", id: "t-1", toolName: "bash", summary: "bun test", status: "executing" },
@@ -138,7 +141,6 @@ describe("renderTui", () => {
     expect(terminal.screen()).toEqual(
       screenOf(
         "assistant [streaming]",
-        "Reading",
         "",
         "assistant [cancelled]",
         "Stopped",
@@ -404,7 +406,7 @@ describe("renderTui", () => {
     expect(terminal.terminal.modes.mouseTrackingMode).toBe("vt200");
     expect(await terminal.isDecModeSet(1006)).toBe(true);
     // While the TUI draws, the cursor sits in the empty Prompt, after its marker.
-    expect(await terminal.cursorAt()).toEqual([ROWS - 2, 4]);
+    expect(await terminal.cursorAt()).toEqual([ROWS - 3, 4]);
 
     await tui.unmount();
 
@@ -544,5 +546,140 @@ describe("renderTui", () => {
 
   it("exports only renderTui and the usage formatters at runtime", () => {
     expect(Object.keys(publicApi)).toEqual(["formatCost", "formatTokens", "renderTui"]);
+  });
+
+  describe("Session Usage row", () => {
+    const FULL_USAGE = {
+      inputTokens: 12_345,
+      outputTokens: 4_600,
+      cacheReadTokens: 98_000,
+      cacheWriteTokens: 2_100,
+      costUsd: 0.012,
+    };
+
+    it("shows ↑0 ↓0 in the empty state and updates live when session.usage changes in a 24-row frame", async () => {
+      const { tui, terminal } = mount([
+        {
+          kind: "notice",
+          id: "n-1",
+          text: Array.from({ length: 20 }, (_, index) => `line ${index + 1}`).join("\n"),
+        },
+      ]);
+      await tui.flush();
+
+      const screen = terminal.screen();
+      expect(screen).toHaveLength(24);
+      // 24 rows = top(1) + sessionView(19) + separator(1) + prompt(1) + usage(1) + bottom(1).
+      expect(viewport(terminal)).toHaveLength(19);
+      expect(viewport(terminal)[0]).toBe("line 2");
+      expect(usageRow(terminal)).toBe("↑0 ↓0");
+      expect(screen[22]).toBe(framed("↑0 ↓0"));
+
+      tui.update({ sessionView: [], session: { ...SESSION, usage: FULL_USAGE } });
+      await tui.flush();
+      expect(usageRow(terminal)).toBe("↑12k ↓4.6k R98k W2.1k $0.012");
+    });
+
+    it("hides R and W when 0 and hides $ when costUsd is absent", async () => {
+      const terminal = createTestTerminal(80, ROWS);
+      const tui = mountOn(terminal, {
+        sessionView: [],
+        session: {
+          ...SESSION,
+          usage: {
+            inputTokens: 999,
+            outputTokens: 50,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+          },
+        },
+      });
+      await tui.flush();
+      expect(usageRow(terminal)).toBe("↑999 ↓50");
+    });
+
+    it("narrows in order W → R → ↑↓ → … across widths 120 down to 28 and below", async () => {
+      const terminal = createTestTerminal(120, ROWS);
+      const tui = mountOn(terminal, {
+        sessionView: [],
+        session: { ...SESSION, usage: FULL_USAGE },
+      });
+      await tui.flush();
+      expect(usageRow(terminal)).toBe("↑12k ↓4.6k R98k W2.1k $0.012");
+
+      // inner = 28: exact fit for full row (28 cells).
+      terminal.resize(32, ROWS);
+      await tui.flush();
+      expect(usageRow(terminal)).toBe("↑12k ↓4.6k R98k W2.1k $0.012");
+
+      // Width 28 (inner = 24): drops W first.
+      terminal.resize(28, ROWS);
+      await tui.flush();
+      expect(usageRow(terminal)).toBe("↑12k ↓4.6k R98k $0.012");
+
+      // inner = 20: drops R next.
+      terminal.resize(24, ROWS);
+      await tui.flush();
+      expect(usageRow(terminal)).toBe("↑12k ↓4.6k $0.012");
+
+      // inner = 14: drops ↑↓, keeping $ while cost is known.
+      terminal.resize(18, ROWS);
+      await tui.flush();
+      expect(usageRow(terminal)).toBe("$0.012");
+
+      // inner = 5: truncates $ with … when even $ no longer fits.
+      terminal.resize(9, ROWS);
+      await tui.flush();
+      expect(usageRow(terminal)).toBe("$0.0…");
+    });
+
+    it("keeps ↑↓ as the last fields to truncate with … when costUsd is absent", async () => {
+      const terminal = createTestTerminal(40, ROWS);
+      const { costUsd: _unknown, ...unknownCostUsage } = FULL_USAGE;
+      const tui = mountOn(terminal, {
+        sessionView: [],
+        session: { ...SESSION, usage: unknownCostUsage },
+      });
+      await tui.flush();
+      expect(usageRow(terminal)).toBe("↑12k ↓4.6k R98k W2.1k");
+
+      // Width 28 (inner = 24): still fits without $.
+      terminal.resize(28, ROWS);
+      await tui.flush();
+      expect(usageRow(terminal)).toBe("↑12k ↓4.6k R98k W2.1k");
+
+      // inner = 18: drops W.
+      terminal.resize(22, ROWS);
+      await tui.flush();
+      expect(usageRow(terminal)).toBe("↑12k ↓4.6k R98k");
+
+      // inner = 12: drops R.
+      terminal.resize(16, ROWS);
+      await tui.flush();
+      expect(usageRow(terminal)).toBe("↑12k ↓4.6k");
+
+      // inner = 8: truncates ↑↓ with … rather than dropping them.
+      terminal.resize(12, ROWS);
+      await tui.flush();
+      expect(usageRow(terminal)).toBe("↑12k ↓4…");
+    });
+
+    it("shows $0.00 when costUsd is known zero and stays directly under a multi-line Prompt", async () => {
+      const terminal = createTestTerminal(40, ROWS);
+      const tui = mountOn(terminal, {
+        sessionView: [],
+        session: {
+          ...SESSION,
+          usage: { inputTokens: 200, outputTokens: 50, costUsd: 0 },
+        },
+      });
+      await terminal.press("line 1\nline 2");
+      await tui.flush();
+
+      const screen = terminal.screen();
+      expect(screen.at(-4)).toBe(`│ › line 1${" ".repeat(28)} │`);
+      expect(screen.at(-3)).toBe(`│   line 2${" ".repeat(28)} │`);
+      expect(usageRow(terminal)).toBe("↑200 ↓50 $0.00");
+    });
   });
 });

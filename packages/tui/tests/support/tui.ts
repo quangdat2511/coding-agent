@@ -136,9 +136,9 @@ export function manualClock(): { now(): number; advance(ms: number): void } {
 export const FRAME_COLUMNS = 4;
 // The frame rows above the Session view: the top border.
 export const HEADER_HEIGHT = 1;
-// The frame rows under the Session view while the Prompt has one row: the separator, the Prompt
-// and the bottom border.
-export const FOOTER_HEIGHT = 3;
+// The frame rows under the Session view while the Prompt has one row: the separator, the Prompt,
+// the Session Usage row and the bottom border.
+export const FOOTER_HEIGHT = 4;
 
 // A row inside the side borders, without them, the space inside each and trailing spaces.
 export function unframe(row: string): string {
@@ -148,17 +148,24 @@ export function unframe(row: string): string {
   return row.slice(2, -2).trimEnd();
 }
 
-// The text of each Prompt row, from the row after the separator to the bottom border.
+// The text of each Prompt row, from the row after the separator to the Session Usage row.
 export function promptRows(terminal: TestTerminal): string[] {
   const screen = terminal.screen();
   const separator = screen.findLastIndex((row) => row.startsWith("├"));
-  return screen.slice(separator + 1, -1).map(unframe);
+  return screen.slice(separator + 1, -2).map(unframe);
 }
 
-// The Prompt's row while the Prompt has one row.
+// The Prompt's row while the Prompt has one row and both the Session Usage row and bottom border
+// show.
 export function prompt(terminal: TestTerminal): string | undefined {
-  const row = terminal.screen().at(-2);
+  const row = terminal.screen().at(-3);
   return row === undefined ? undefined : unframe(row);
+}
+
+// The Session Usage row inside the frame, directly above the bottom border.
+export function usageRow(terminal: TestTerminal): string {
+  const row = terminal.screen().at(-2);
+  return row === undefined ? "" : unframe(row);
 }
 
 // The rows of the viewport, between the top border and the first separator, which is above the
