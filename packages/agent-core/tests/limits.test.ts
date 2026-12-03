@@ -645,13 +645,22 @@ describe("Run Limits", () => {
     expect(result.outcome).toBe("succeeded");
   });
 
+  const costOf = (total: number, totalFromProvider?: number): UsageCost => ({
+    input: 0,
+    output: total,
+    cacheRead: 0,
+    cacheWrite: 0,
+    total,
+    ...(totalFromProvider !== undefined ? { totalFromProvider } : {}),
+  });
+
   it.each([
-    { label: "exceeds", output: 0.4, total: 0.6, formatted: "$0.6000" },
-    { label: "hits", output: 0.3, total: 0.5, formatted: "$0.5000" },
+    { label: "exceeds", total: 0.6, formatted: "$0.6000" },
+    { label: "hits", total: 0.5, formatted: "$0.5000" },
   ])(
     "stops before starting a second Model Turn when a Candidate Completion $label maxCostUsd and Verification continues",
-    async ({ output, total, formatted }) => {
-      const cost: UsageCost = { input: 0.2, output, cacheRead: 0, cacheWrite: 0, total };
+    async ({ total, formatted }) => {
+      const cost = costOf(total);
       const { run, model, verification } = openTestRun({
         model: {
           turns: [
@@ -706,29 +715,16 @@ describe("Run Limits", () => {
   );
 
   it("accumulates cost across Model Turns and skips queued Tool Calls when maxCostUsd is exhausted", async () => {
-    const turn1Cost: UsageCost = {
-      input: 0.1,
-      output: 0.15,
-      cacheRead: 0,
-      cacheWrite: 0,
-      total: 0.25,
-    };
-    const turn2Cost: UsageCost = {
-      input: 0.1,
-      output: 0.15,
-      cacheRead: 0,
-      cacheWrite: 0,
-      total: 0.25,
-    };
+    const turnCost = costOf(0.25);
     const { run, portCalls } = openTestRun({
       tools: [fakeTool()],
       model: {
         turns: [
           withFinalMessage(toolCallTurn({ toolCallId: "call-1", name: "echo", input: {} }), {
-            usage: { inputTokens: 10, outputTokens: 5, cost: turn1Cost },
+            usage: { inputTokens: 10, outputTokens: 5, cost: turnCost },
           }),
           withFinalMessage(toolCallTurn({ toolCallId: "call-2", name: "echo", input: {} }), {
-            usage: { inputTokens: 20, outputTokens: 10, cost: turn2Cost },
+            usage: { inputTokens: 20, outputTokens: 10, cost: turnCost },
           }),
         ],
       },
@@ -768,13 +764,13 @@ describe("Run Limits", () => {
       usage: {
         inputTokens: 30,
         outputTokens: 15,
-        cost: { input: 0.2, output: 0.3, cacheRead: 0, cacheWrite: 0, total: 0.5 },
+        cost: costOf(0.5),
       },
     });
   });
 
   it("skips queued Tool Calls when maxCostUsd is exhausted on assistant message completion", async () => {
-    const cost: UsageCost = { input: 0.2, output: 0.3, cacheRead: 0, cacheWrite: 0, total: 0.5012 };
+    const cost = costOf(0.5012);
     const { run, portCalls } = openTestRun({
       tools: [fakeTool()],
       model: {
@@ -895,14 +891,7 @@ describe("Run Limits", () => {
       formatted: "$0.6000",
     },
   ])("reports $label", async ({ catalogTotal, providerTotal, basis, observed, formatted }) => {
-    const cost: UsageCost = {
-      input: catalogTotal / 2,
-      output: catalogTotal / 2,
-      cacheRead: 0,
-      cacheWrite: 0,
-      total: catalogTotal,
-      totalFromProvider: providerTotal,
-    };
+    const cost = costOf(catalogTotal, providerTotal);
     const { run } = openTestRun({
       tools: [fakeTool()],
       model: {
@@ -954,13 +943,7 @@ describe("Run Limits", () => {
     "verifies without taking a late Steer when maxCostUsd is already exhausted and settles $outcome",
     async ({ decision, expectedResult }) => {
       const steers = fakeSteers();
-      const cost: UsageCost = {
-        input: 0.25,
-        output: 0.25,
-        cacheRead: 0,
-        cacheWrite: 0,
-        total: 0.5,
-      };
+      const cost = costOf(0.5);
       const { run, model, verification } = openTestRun({
         steers,
         model: {
@@ -994,7 +977,7 @@ describe("Run Limits", () => {
 
   it("leaves a late Steer waiting when stopping before a second Model Turn after Verification continues at maxCostUsd", async () => {
     const steers = fakeSteers();
-    const cost: UsageCost = { input: 0.25, output: 0.25, cacheRead: 0, cacheWrite: 0, total: 0.5 };
+    const cost = costOf(0.5);
     const { run, model } = openTestRun({
       steers,
       model: {
@@ -1029,13 +1012,7 @@ describe("Run Limits", () => {
   });
 
   it("applies no cost cap when maxCostUsd is omitted", async () => {
-    const cost: UsageCost = {
-      input: 5,
-      output: 5,
-      cacheRead: 0,
-      cacheWrite: 0,
-      total: 10,
-    };
+    const cost = costOf(10);
     const { run } = openTestRun({
       model: {
         turns: [
