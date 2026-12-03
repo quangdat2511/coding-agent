@@ -476,12 +476,9 @@ On 2026-11-26, [CDA-143](https://datn-fit-hcmus.atlassian.net/browse/CDA-143), r
   key, so this closes no proven hole. It keeps one rule: nothing Coding Agent starts inherits a
   provider credential.
 
-On 2026-12-02, [CDA-230](https://datn-fit-hcmus.atlassian.net/browse/CDA-230) ([ADR 0011](./0011-extensions-api.md) §2.6)
-amended §8 of this record: User Extensions run in-process on Bun with `ExtensionTrustGate` as the
-primary trust boundary; as defense-in-depth, Coding Agent snapshots all present
-`PROVIDER_CREDENTIAL_ENV_VARS` into a closure-held map (used by credential resolution and
-`ADR 0009 §9.5` session-switch checks) and deletes them from `process.env` before loading any User
-Extension.
+On 2026-12-02, [CDA-230](https://datn-fit-hcmus.atlassian.net/browse/CDA-230) ([ADR 0011](./0011-extensions-api.md))
+amended §8 to define the in-process Extension trust boundary, startup credential snapshot,
+`process.env` scrubbing, and multi-credential redaction.
 
 ### 8. Credential Isolation for Tool and Verification Processes
 
@@ -511,7 +508,7 @@ Enforcement follows the package boundaries in [ADR 0004](./0004-package-apis-and
 
 An automated test enforces the `"auto-approve"` path: on each backend an evaluation uses, it runs inside a container as the user Harbor runs the agent as and confirms both that a Tool Call cannot recover a credential through inherited environment, `/proc/<pid>/environ`, `/proc/<pid>/mem`, or a credential-bearing ancestor, and that a launcher which does not `exec`-replace itself is rejected by the startup check. ADR 0005 §7 and §9 make that test a precondition for any evaluation job that carries a credential.
 
-**In-process Extensions ([ADR 0011](./0011-extensions-api.md) §2.6).** User Extensions execute in-process on Bun behind `ExtensionTrustGate`; Coding Agent snapshots `PROVIDER_CREDENTIAL_ENV_VARS` into a closure and scrubs them from `process.env` before loading any User Extension (see §7 and ADR 0011 §2.6). `TerminalBench Evaluation` loads zero User Extensions (`ADR 0005 §5`), leaving the `"auto-approve"` evaluation guarantee unaffected.
+**In-process Extensions ([ADR 0011](./0011-extensions-api.md) §2.6, [CDA-230](https://datn-fit-hcmus.atlassian.net/browse/CDA-230)).** User Extensions execute in-process on Bun without VM, heap, or OS-sandbox isolation, so explicit opt-in and trust gating (`ExtensionTrustGate`, fail-closed for repository-local extensions) are the primary security boundary rather than process isolation. As defense-in-depth, immediately at startup Coding Agent snapshots every present variable in `PROVIDER_CREDENTIAL_ENV_VARS` into an internal closure-held map (never exposed to Extensions, used by `resolveAgentRunSettings` and `ADR 0009 §9.5` session-switch checks such as `Ctrl+R`) and deletes all `PROVIDER_CREDENTIAL_ENV_VARS` from `process.env` (case-insensitively on Windows) **before loading any User Extension**, preventing accidental `process.env` reads or inheritance by extension-spawned child processes. All Extension diagnostics, Session notices, and error messages pass through a composed multi-credential redactor over the entire snapshot (e.g., `redactorOfAll(snapshot)`, implemented in `CDA-235`, since `redactorOf` in `packages/coding-agent/src/diagnostics.ts` accepts only a single credential). `TerminalBench Evaluation` loads zero User Extensions (`ADR 0005 §5`), leaving the `"auto-approve"` evaluation guarantee above unaffected.
 
 ## Consequences
 

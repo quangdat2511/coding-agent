@@ -68,8 +68,8 @@ counts (or on a dedicated footer row once introduced), dropped first on a narrow
 _Avoid_: Status bar, footer
 
 **Extension Widget**:
-A block of up to ten lines an Extension keeps directly above the Queue strip (or directly above the
-Prompt separator when the Queue strip is hidden).
+A block of up to ten lines an Extension keeps directly above the Queue strip (or between the
+Session separator and the Prompt when the Queue strip is hidden).
 _Avoid_: Panel, header
 
 **Quit**:

@@ -572,7 +572,8 @@ separator has an empty span list. A diff line has a `meta` span for the gutter a
 marker and text. The transcript and TUI status areas share one TUI-owned tone-to-Ink mapping and
 one color gate evaluated at mount. At every supported color depth, the mapping uses named ANSI
 colors `green` for `added`, `red` for `removed`, `gray` for `meta`, `blue` for `accent`, `yellow`
-for `warning`, and `red` for `error`. Context text and the Tool Call
+for `warning`, and `redBright` for `error` (distinct from `removed`'s `red` so Extension errors do
+not look like deleted diff lines). Context text and the Tool Call
 header use the terminal's default foreground. The gate disables styling for non-TTY stdout,
 nonempty `NO_COLOR`, `TERM=dumb`, or active CI. `FORCE_COLOR` participates in Ink's color detection
 only when the gate permits styling. The plain view carries the same text, numbers, and markers.
@@ -746,7 +747,7 @@ was checked against Pi `1.7.0`'s 15 runtime values and 149 types in `@earendil-w
 | --- | --- |
 | `defineExtension`, `Type` (runtime values) | no collision (`defineExtension` is not in Pi; `Type` is re-exported from `typebox`) |
 | `ExtensionDefinition`, `ExtensionToolDefinition`, `ExtensionEntry`, `ExtensionDialogOptions`, `ExtensionShortcutOptions`, `ExtensionSessionStore`, `ExtensionToolPrepareContext`, `ExtensionToolExecuteContext`, `WrappedToolBase`, `ExtensionToolWrapper`, `ExtensionStyledSpan`, `ExtensionStyledLine`, `ExtensionTone`, `ExtensionNotifyLevel`, `ExtensionSelectOption`, `ExtensionToolRenderResultOptions`, `ExtensionSystemPromptSection`, `ExtensionSystemPromptContext`, `ExtensionSystemPromptReason`, `SessionStartReason`, `SessionShutdownReason`, `InputKind` | distinct / renamed; no collision with Pi |
-| `ExtensionAPI`, `ExtensionFactory`, `ExtensionContext`, `ExtensionUIContext` | kept: canonical domain terms (`packages/coding-agent/CONTEXT.md`) with structurally divergent shapes (data-only UI without Ink/React, no provider wire hooks, no `context` mutator, explicit `wrapTool`/`registerSystemPromptSection`/`run_event`) |
+| `ExtensionAPI`, `ExtensionFactory`, `ExtensionContext`, `ExtensionUIContext` | kept: `ExtensionAPI` mirrors the canonical domain term **Extension API** (`packages/coding-agent/CONTEXT.md`), and all four are standard SDK contract names with structurally divergent shapes from Pi (data-only UI without Ink/React, no provider wire hooks, no `context` mutator, explicit `wrapTool`/`registerSystemPromptSection`/`run_event`) |
 | `SessionStartEvent`, `SessionShutdownEvent`, `InputEvent`, `InputEventResult`, `ToolCallEvent`, `ToolCallEventResult` | kept: standard `<HookName>Event`/`<HookName>EventResult` TypeScript naming with divergent shapes (block-only `tool_call` → `PERMISSION_DENIED`, `InputKind`, no `session_before_*`) |
 | `ctx.ui.{select, confirm, input, editor, notify, setStatus, setWidget}`, `ctx.hasUI`, `api.registerShortcut`, `api.appendEntry` | kept: ergonomic familiarity over data-only TUI projection and owner-scoped `extension_entry` records |
 
@@ -1062,7 +1063,8 @@ amended this record:
   `@coding-agent/coding-agent`'s Extension Tool adapter enforces the 40 KiB UTF-8 Output Budget
   without duplicating truncation logic.
 - **TUI Extension tones** (§5): `RowSpan.tone` adds `accent` (`blue`), `warning` (`yellow`), and
-  `error` (`red`) under the same TUI-owned tone-to-Ink mapping and color gate.
+  `error` (`redBright`, distinct from `removed`'s `red`) under the same TUI-owned tone-to-Ink
+  mapping and color gate.
 - **Coding Agent ownership and `./extensions` subpath** (§6, §9): `@coding-agent/coding-agent` owns
   application-level orchestration contexts (`Session` per ADR 0009 and `Extensions` per ADR 0011
   behind `"./extensions": "./src/extensions/public.ts"`) while remaining the sole composition root.

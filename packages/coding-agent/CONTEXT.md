@@ -103,6 +103,11 @@ An Extension shipped inside Coding Agent that registers through the same Extensi
 Extension (for example, future MCP support) and may be marked replaceable by a User Extension.
 _Avoid_: Internal plugin, core module, native extension
 
+**Extension id**:
+The unique identifier of a loaded Extension, used to scope its Extension Entries, Extension
+Shortcuts, and notices (with the `builtin:` prefix reserved for Built-in Extensions).
+_Avoid_: Plugin id, module name, slug
+
 **Extension API**:
 The registration surface passed to an Extension's factory function when it loads, through which the
 Extension registers Extension Tools, Extension Hooks, UI contributions, and reserved downstream

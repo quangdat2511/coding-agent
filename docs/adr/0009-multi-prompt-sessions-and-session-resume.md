@@ -775,7 +775,7 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 | `queue.delete` | `itemId` | sync | nothing | `already_taken`, `already_started`, `not_queued` |
 | `queue.dequeue` | none | sync | `texts`, Steers then Follow-ups | `editing` |
 | `extensions.reload` | none | Promise | `loaded`, `failed`, `skipped` ([ADR 0011](./0011-extensions-api.md) §2.7) | `run_active`, `stopping`, `failed {message}` |
-| `dialog.resolve` | `dialogId`, `value` (`string \| boolean \| null`, `null` = Esc) | Promise | nothing ([ADR 0011](./0011-extensions-api.md) §5.5) | `settled`, `stopping`, `failed {message}` |
+| `dialog.resolve` | `dialogId`, `value` (`confirm`: `boolean \| null`; `select`/`input`/`editor`: `string \| null`) | Promise | nothing ([ADR 0011](./0011-extensions-api.md) §5.5) | `settled`, `stopping`, `failed {message}` (includes type mismatch for `kind`) |
 | `app.quit` | `discard` | sync | nothing | `run_active`, `follow_ups_waiting {count}` |
 
 - `session.submit`'s `kind`, `"steer"` or `"followUp"`, says what the text becomes during a run.
@@ -882,13 +882,18 @@ export interface TuiModel {
 - A frame surrounds the whole screen. The top border shows the Session name, the Repository Root and
   the Session's model, with the run state on the right: a spinner with `running · turn 2/4` during
   a run, an amber `! waiting` while Follow-ups wait (§3.3), and a green `● idle` otherwise.
-- Inside, top to bottom: the Session view, or the Session picker in its place (§8.5); a separator;
-  any active **Extension Widgets** directly above the Queue strip when items are queued, or
-  directly above the Prompt separator when the Queue strip is hidden (up to 10 lines each; on short
-  terminals `frameLayout` drops separators → Extension Widgets → Queue strip → Session view → top
-  border → bottom border while keeping the Prompt visible, [ADR 0011](./0011-extensions-api.md)
-  §5.2); the Queue strip and a second separator, only while something is queued; and the Prompt,
-  marked `›`.
+- Inside, top to bottom, using **Session separator** (below the Session view) and **Queue
+  separator** (above the Prompt when widgets or queued items are shown):
+  - **With Queue strip (items queued):** the Session view (or Session picker, §8.5) → Session
+    separator → any active **Extension Widgets** (up to 10 lines each) → Queue strip → Queue
+    separator → the Prompt, marked `›`.
+  - **Without Queue strip (nothing queued):** the Session view (or Session picker, §8.5) → Session
+    separator → any active **Extension Widgets** (up to 10 lines each) → Queue separator (omitted
+    when no widgets are active, leaving only Session separator above Prompt) → the Prompt, marked
+    `›`.
+  On short terminals (`frameLayout` extended in `CDA-238`, [ADR 0011](./0011-extensions-api.md)
+  §5.2), keeping the Prompt visible, elements drop in order: Queue separator → Session separator →
+  Extension Widgets → Queue strip → Session view → top border → bottom border.
 - **Extension Dialogs** share the overlay slot over the bottom of the Session view with the
   Approval overlay, rendered one at a time from a single FIFO queue ordered by arrival
   ([ADR 0011](./0011-extensions-api.md) §5.2).
@@ -1088,10 +1093,9 @@ coding-agent sessions [--repo-root <dir>] [--worktree <name>] [--json]
     later configuration file slots in before this step.
 - Wherever it came from, the model passes today's checks: it is known to the Provider Directory
   (Group 3's registry once it exists) and its credential is set (checked against Coding Agent's
-  startup credential snapshot rather than `process.env` once `PROVIDER_CREDENTIAL_ENV_VARS` are
-  scrubbed before loading User Extensions, [ADR 0011](./0011-extensions-api.md) §2.6). A failure
-  exits 2 and says where the model came from: "anthropic/claude-x, the model of Session "fix login
-  redirect", is not a known model".
+  startup credential snapshot per [ADR 0001 §8](./0001-tool-contracts-and-safety-policy.md#8-credential-isolation-for-tool-and-verification-processes)).
+  A failure exits 2 and says where the model came from: "anthropic/claude-x, the model of Session
+  "fix login redirect", is not a known model".
 - Order: pick the root, take the lock, read the file, then resolve and check the model. A failed
   check releases the lock before exit 2.
 - An empty command line therefore starts the interactive path when a model is found.
@@ -1237,8 +1241,7 @@ amended this record:
   resolution.
 - **Extension CLI flags and credential snapshot** (§9.1, §9.5): added repeatable
   `--extension <path>`, `--no-extensions`, and `--trust-repo-extensions`; §9.5 credential checks
-  (including `Ctrl+R`) read Coding Agent's startup credential snapshot after `process.env` is
-  scrubbed.
+  (including `Ctrl+R`) read the startup credential snapshot defined in ADR 0001 §8.
 
 ## Considered options
 

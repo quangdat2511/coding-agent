@@ -215,17 +215,11 @@ and trust gating are therefore the primary security boundary:
     explicitly via `--extension <path>`.
   - Future `#16 Project trust` replaces the default `ExtensionTrustGate` implementation without
     changing discovery, loading, or reload.
-- **Defense-in-depth credential scrubbing (`ADR 0001 §8`)**:
-  - Immediately at startup, Coding Agent snapshots all present `PROVIDER_CREDENTIAL_ENV_VARS` into
-    an internal closure-held map (never exposed to Extensions) and uses that snapshot for
-    `resolveAgentRunSettings` and subsequent `ADR 0009 §9.5` model-switch credential checks (such
-    as `Ctrl+R` / `session.resume` onto a Session using another provider).
-  - Immediately after capturing that snapshot and **before loading any User Extension**, Coding
-    Agent deletes all `PROVIDER_CREDENTIAL_ENV_VARS` from `process.env` (case-insensitively on
-    Windows), preventing accidental `process.env` reads or leakage into extension-spawned child
-    processes.
-  - All extension diagnostics, Session notices, and error messages pass through
-    `redactorOf(credential)` (covering all snapshotted credentials).
+- **Defense-in-depth credential scrubbing and multi-credential redaction**: governed authoritatively
+  by [ADR 0001 §8](./0001-tool-contracts-and-safety-policy.md#8-credential-isolation-for-tool-and-verification-processes)
+  (startup closure snapshot of `PROVIDER_CREDENTIAL_ENV_VARS`, deletion from `process.env` before
+  loading any User Extension, and multi-credential redaction via `redactorOfAll(snapshot)` in
+  `CDA-235`).
 
 #### 2.7 Extension Reload lifecycle
 
@@ -488,14 +482,20 @@ internal `RowSpan` (`ADR 0004 §5`).
   `#17` introduces one), separated by `·`, ordered by Extension load order then `key`. On narrow
   terminals, statuses are dropped before counts or usage fields, and each status truncates with
   `…`. With no statuses set, the bottom border is unchanged.
-- **Extension Widget**: `ctx.ui.setWidget(key, lines | undefined)`. Placed directly above the
-  Queue strip when items are queued, or directly above the Prompt separator when the Queue strip
-  is hidden (no `belowEditor` placement), ordered by Extension load order then `key`. Capped at
-  **10 lines per widget**; overflow is replaced by one `meta` line `… N more`. In `frameLayout`
-  (`packages/tui/src/frame.tsx`), keeping the Prompt always visible, short terminals drop elements
-  in order: separators (the Prompt separator and the Queue strip's second separator) → Extension
-  Widgets → Queue strip → Session view → top border → bottom border (which holds key hints and
-  counts).
+- **Extension Widget**: `ctx.ui.setWidget(key, lines | undefined)`. Capped at **10 lines per
+  widget** (overflow replaced by one `meta` line `… N more`), ordered by Extension load order then
+  `key`, with no `belowEditor` placement. Using **Session separator** (below the Session view) and
+  **Queue separator** (above the Prompt when widgets or queued items are shown):
+  - **With Queue strip (items queued):** Session view → Session separator → Extension Widgets (if
+    any) → Queue strip → Queue separator → Prompt.
+  - **Without Queue strip (nothing queued):** Session view → Session separator → Extension Widgets
+    (if any) → Queue separator (omitted when no widgets are active, leaving only Session separator
+    above Prompt) → Prompt.
+  `CDA-238` extends `frameLayout` (`packages/tui/src/frame.tsx`, which currently has only a single
+  `separator` flag) to model Extension Widgets, the Queue strip, and both separators. Keeping the
+  Prompt always visible, short terminals drop elements in order: Queue separator → Session
+  separator → Extension Widgets → Queue strip → Session view → top border → bottom border (which
+  holds key hints and counts).
 - **UI state teardown**: an Extension's statuses and widgets are cleared, and its open Extension
   Dialogs closed with their no-answer values, on `Extension Reload` or `session_shutdown`.
 
@@ -519,7 +519,8 @@ executed in Coding Agent's projection:
   `ext.<extension>.<name>` with a default key string, active in the **Prompt context only**.
   Shortcut `name` must match `^[a-zA-Z0-9_-]{1,64}$` (forbidding `.`), so stripping the leading
   `ext.` and splitting on the **last `.`** unambiguously recovers `(<extension>, <name>)` even
-  when `Extension id` contains `.`, `@`, or `/` (§6.2).
+  when `Extension id` contains `.`, `@`, or `/` (§6.2). An invalid `name` fails that Extension's
+  transactional load (consistent with invalid tool names in §3.2).
 - The TUI key table (`ADR 0009 §8.7`) binds the key; on any conflict, the **built-in binding wins**
   and the Session shows a notice.
 - Shortcut handlers receive `ExtensionContext` (including `ui`) and cannot submit Coding Tasks,
@@ -583,12 +584,22 @@ export interface ExtensionWidgetEntry {
 }
 ```
 
+- `deadlineMs?: number` on `PendingExtensionDialog` is the absolute UTC epoch timestamp in
+  milliseconds (`Date.now() + opts.timeout`), computed by the Session Controller when the dialog
+  becomes active at the head of the FIFO queue if `ExtensionDialogOptions.timeout` was provided
+  (omitted when no `timeout` was passed). The TUI may render a countdown from
+  `deadlineMs - Date.now()`, while the Session Controller remains the authority that times out and
+  settles the dialog.
 - User responses arrive via the async Action
   `dialog.resolve { dialogId: string; value: string | boolean | null }`, modeled on
   `run.resolveApproval` and refused with `{ code: "settled" }` if the dialog has already closed.
-  Because `undefined` cannot cross JSON, `value: null` represents user cancellation (Esc); the
-  Session Controller maps `null` to `false` for `confirm` and `undefined` for `select`, `input`,
-  and `editor`.
+  The expected `value` type is coupled to the active dialog's `kind` (because `undefined` cannot
+  cross JSON, `null` represents user cancellation via Esc):
+  - `confirm`: `boolean | null` (`null` → `false`);
+  - `select`, `input`, `editor`: `string | null` (`null` → `undefined`).
+  If a client passes a `value` whose runtime type does not match the active dialog's `kind` (for
+  example, `true` for a `select` dialog), the Session Controller refuses with
+  `{ code: "failed", message }` without closing the dialog.
 - `@coding-agent/tui` declares its own mirror types (as with `TuiActions`), verified by a
   type-level assignability test in `packages/coding-agent`.
 - **Headless degradation**: `ctx.hasUI` is `false`; all dialog methods resolve immediately with
@@ -988,8 +999,8 @@ Zero Pi code is copied; any future file adapting Pi code must carry the MIT noti
   §8.7, §9.1, §9.5, §12` (`extension_entry`, Extension UI JSON state/notices and Actions, TUI
   layout/shortcuts, CLI flags, and snapshotted credentials for `Ctrl+R`).
 - **Domain glossaries**: `CONTEXT-MAP.md` notes Extensions under `Coding Agent`, while
-  `packages/coding-agent/CONTEXT.md` (10 terms) and `packages/tui/CONTEXT.md` (3 terms) record the
-  13 finalized canonical Extension terms.
+  `packages/coding-agent/CONTEXT.md` (11 terms) and `packages/tui/CONTEXT.md` (3 terms) record the
+  14 finalized canonical Extension terms.
 - **Implementation handoff**: Stage 2 build tickets (`CDA-231`–`CDA-241`) implement the SDK
   subpath, Bun module loading and trust gate, Extension Tool adapter, lifecycle runner, TUI
   dialogs/statuses/widgets/shortcuts, and `extension_entry` persistence against the settled Stage 2
