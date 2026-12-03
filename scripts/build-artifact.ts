@@ -187,9 +187,10 @@ async function git(args: readonly string[]): Promise<string> {
 // Copies the notice file of the repository root into `outDir`. It throws when the root has none, so
 // an artifact never ships without the notices.
 export async function copyNotices(outDir: string, root = repoRoot): Promise<string> {
-  const source = Bun.file(join(root, NOTICES_FILE));
+  const sourcePath = join(root, NOTICES_FILE);
+  const source = Bun.file(sourcePath);
   if (!(await source.exists())) {
-    throw new Error(`${join(root, NOTICES_FILE)} does not exist, so the artifact has no notices`);
+    throw new Error(`${sourcePath} does not exist, so the artifact has no notices`);
   }
   const destination = join(outDir, NOTICES_FILE);
   await Bun.write(destination, source);

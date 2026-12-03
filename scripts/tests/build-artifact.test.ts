@@ -15,6 +15,7 @@ import {
 } from "../build-artifact.ts";
 
 const head = "1c0f27d4b1e2a3c4d5e6f708192a3b4c5d6e7f80";
+const root = join(import.meta.dir, "..", "..");
 
 describe("TARGETS", () => {
   it("builds exactly the two ADR 0005 §2 targets under their file names", () => {
@@ -109,8 +110,6 @@ describe("heldProviderCredential", () => {
 });
 
 describe("outDirProblem", () => {
-  const root = join(import.meta.dir, "..", "..");
-
   it("accepts an ignored directory that does not exist yet, and does not create it", async () => {
     const outDir = join(root, "dist", "never-built");
     expect(await outDirProblem(outDir, root)).toBeUndefined();
@@ -132,7 +131,6 @@ describe("outDirProblem", () => {
 });
 
 describe("copyNotices", () => {
-  const root = join(import.meta.dir, "..", "..");
   const directories: string[] = [];
   const tempDirectory = async () => {
     const directory = await mkdtemp(join(tmpdir(), "coding-agent-notices-"));
