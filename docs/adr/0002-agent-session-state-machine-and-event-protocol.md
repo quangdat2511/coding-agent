@@ -650,7 +650,7 @@ following [CDA-180](https://datn-fit-hcmus.atlassian.net/browse/CDA-180) decisio
   observed cost is `>= limit`. It is checked at two points: (1) before each Model Turn is
   dispatched (against Usage Totals, before taking any Steer), and (2) after
   `assistant_message_completed` when that response queues Tool Calls (against Usage Totals plus that
-  message's usage, before any queued Tool Call starts). A Candidate Completion has no Tool Calls and
+  turn's Turn Usage, before any queued Tool Call starts). A Candidate Completion has no Tool Calls and
   commits its Turn Usage before returning to Verification; because Verification runs no model
   requests and a late Steer must not turn a verifiable run into `LIMIT_EXCEEDED` (2026-11-26
   amendment above), it proceeds to Verification without taking any waiting Steer. If Verification
