@@ -333,6 +333,9 @@ so extension-local `node_modules` resolve `package.json` `exports`/`main`/`type`
 `--profile terminalbench` (§5) rejects `--extension` with exit code `2` and loads zero User
 Extensions, so `--compile-autoload-package-json` has zero effect during `TerminalBench Evaluation`.
 
+On 2026-12-03, [CDA-215](https://datn-fit-hcmus.atlassian.net/browse/CDA-215) amended §2 and §9
+criterion 2: the artifact directory also holds `THIRD_PARTY_NOTICES.md` next to the executables.
+
 ### 2. Coding Agent artifact
 
 A recorded job evaluates a standalone executable, not a source checkout. It is built from a commit
@@ -360,6 +363,13 @@ bun build <coding-agent bin entry> --compile --target=bun-linux-arm64 \
 - The build writes `artifact-manifest.json` with the source commit, the Coding Agent version, the
   Bun version, and each executable's target and SHA-256. `coding-agent --version` prints the same
   version and commit.
+- The artifact directory also holds `THIRD_PARTY_NOTICES.md`, a copy of the file of the same name at
+  the repository root, next to the executables. It carries the BSD-3-Clause notice of `diff@8.0.4`,
+  which the executables bundle, so a distributed copy keeps the notice that the license requires
+  ([CDA-215](https://datn-fit-hcmus.atlassian.net/browse/CDA-215)). The build fails when the root
+  has no such file. The manifest does not list it and the adapter (§6) does not read it, so the
+  manifest schema stays at 1. The notices of other bundled dependencies are not part of this
+  decision.
 
 ### 3. Headless command line
 
@@ -772,8 +782,8 @@ TerminalBench evaluation is complete as an MVP capability when:
 
 1. `coding-agent run` implements §3 and §4, with a smoke test for exit codes 0, 1, and 2 and the
    files each writes.
-2. The artifact build produces both executables and `artifact-manifest.json`, and `--version`
-   matches the manifest.
+2. The artifact build produces both executables, `artifact-manifest.json`, and
+   `THIRD_PARTY_NOTICES.md`, and `--version` matches the manifest.
 3. The adapter's tests cover command construction, exit-code mapping, forwarding of exactly one
    provider key, and ATIF conversion of a complete and a truncated event log, each validated
    against Harbor's `Trajectory` model.

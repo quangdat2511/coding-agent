@@ -1,9 +1,13 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  copyNotices,
   heldProviderCredential,
   hostTarget,
+  NOTICES_FILE,
   outDirProblem,
   parseBuildArgs,
   resolveCommit,
@@ -124,5 +128,48 @@ describe("outDirProblem", () => {
     const outDir = resolve(root, path);
     expect(await outDirProblem(outDir, root)).toContain("git does not ignore it");
     if (path !== ".") expect(existsSync(outDir)).toBe(false);
+  });
+});
+
+describe("copyNotices", () => {
+  const root = join(import.meta.dir, "..", "..");
+  const directories: string[] = [];
+  const tempDirectory = async () => {
+    const directory = await mkdtemp(join(tmpdir(), "coding-agent-notices-"));
+    directories.push(directory);
+    return directory;
+  };
+
+  afterEach(async () => {
+    await Promise.all(directories.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+  });
+
+  it("holds the BSD-3-Clause notice of diff in the file of the repository root", async () => {
+    const text = await Bun.file(join(root, NOTICES_FILE)).text();
+    expect(text).toContain("diff 8.0.4");
+    expect(text).toContain("BSD-3-Clause");
+  });
+
+  it("writes a byte-identical copy of the file of the root into the output directory", async () => {
+    const outDir = await tempDirectory();
+    const destination = await copyNotices(outDir, root);
+    expect(destination).toBe(join(outDir, NOTICES_FILE));
+    expect(await Bun.file(destination).text()).toBe(
+      await Bun.file(join(root, NOTICES_FILE)).text(),
+    );
+  });
+
+  it("replaces the file of an earlier build", async () => {
+    const outDir = await tempDirectory();
+    await Bun.write(join(outDir, NOTICES_FILE), "stale\n");
+    await copyNotices(outDir, root);
+    expect(await Bun.file(join(outDir, NOTICES_FILE)).text()).not.toBe("stale\n");
+  });
+
+  it("throws when the root has no notice file, and writes nothing", async () => {
+    const emptyRoot = await tempDirectory();
+    const outDir = await tempDirectory();
+    await expect(copyNotices(outDir, emptyRoot)).rejects.toThrow("the artifact has no notices");
+    expect(existsSync(join(outDir, NOTICES_FILE))).toBe(false);
   });
 });
