@@ -262,9 +262,11 @@ Every line is a JSON object with `schemaVersion: 1` and `record`:
 - Each line is appended synchronously as Coding Agent receives it, with no fsync, so a kill loses at
   most the line being written. Only the holder of the Session lock writes (§5).
 - On Windows an append that fails with `EBUSY` or `EPERM`, as when an antivirus or indexer holds the
-  file, is retried up to 3 times over about 100 ms.
+  file, is retried up to 3 times over about 100 ms, and so is the creation (CDA-191).
 - A write that still fails stops writing that file for the rest of the process and adds a Session
-  notice. The Session goes on in memory, and the file reads like a crash at that point (§4.8).
+  notice. The Session goes on in memory, and the file reads like a crash at that point (§4.8). An
+  Agent Run whose event stream ends without `run_settled` stops the file in the same way, since no
+  Transcript could be derived from a file in which a later run follows it (CDA-191).
 
 #### 4.6 Deriving the Transcript
 
@@ -286,12 +288,12 @@ Note.
 #### 4.8 After a crash
 
 - On load, a run with `run_started` but neither `run_settled` nor an `interrupted` record was cut
-  off, by a crash or by a failed write. Coding Agent appends one `interrupted` record for it. The
-  record holds a Closing Tool Result in §2's wording for each `tool_call` block of the run's
-  derived Transcript (§4.6) that has no `tool_result`, keyed by the block's provider Tool Call id,
-  and the Outcome Note with `status="interrupted"`. A crash can fall between
-  `assistant_message_completed` and its `tool_call_queued` lines, so queued calls alone are not
-  enough, and a call that was never queued has no Agent Core id.
+  off, by a crash, a failed write or an event stream that ended early (§4.5). Coding Agent appends
+  one `interrupted` record for it. The record holds a Closing Tool Result in §2's wording for each
+  `tool_call` block of the run's derived Transcript (§4.6) that has no `tool_result`, keyed by the
+  block's provider Tool Call id, and the Outcome Note with `status="interrupted"`. A crash can fall
+  between `assistant_message_completed` and its `tool_call_queued` lines, so queued calls alone are
+  not enough, and a call that was never queued has no Agent Core id.
 - Coding Agent writes the record before the first new Agent Run, because `openAgentRun` refuses a
   Transcript with an unanswered Tool Call (ADR 0002 §8), and adds a Session notice.
 - Coding Agent never writes Agent Core's events itself: their `sequence` and payloads belong to
@@ -732,7 +734,7 @@ type ControllerUpdate =
 | the system prompt is rebuilt on resume (§4.7) | System prompt rebuilt: Coding Agent changed from 0.3.0 (abc1234) to 0.4.0 (def5678). The other reasons read "the tools changed" and "the Session file had none". |
 | another Coding Agent runs on the same Repository Root (§5.8) | Another Coding Agent is running in ~/shop (PID 4242, Session "fix login redirect"). |
 | the Session lock cannot be written (§5.9) | Sessions are not saved: <error> |
-| a Session file write fails (§4.5) | This Session is no longer saved: <error> |
+| a Session file write fails or a run's event stream ends early (§4.5) | This Session is no longer saved: <error> |
 | a Worktree is created, recreated or reopened (§6.11) | the texts of §6.11 |
 | a run settles `CANCELLATION_TIMEOUT` (§3.5) | A tool did not stop when the Coding Task was cancelled and may still be changing the repository. |
 | a Follow-up the controller opened could not start (§3.3) | The next Follow-up could not start: <message>. It is back at the head of the queue. |

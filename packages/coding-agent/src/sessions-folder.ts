@@ -3,9 +3,8 @@ import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 import { normalizeWindowsShellPath } from "@coding-agent/tools";
 
-// Where a Repository Root's Sessions live (ADR 0009 §4.3): its Session locks now, its Session
-// files once they are written. Every Coding Agent that shares a CODING_AGENT_HOME finds the same
-// folder for the same root.
+// Where a Repository Root's Sessions live (ADR 0009 §4.3): its Session locks and its Session files.
+// Every Coding Agent that shares a CODING_AGENT_HOME finds the same folder for the same root.
 
 export const CODING_AGENT_HOME_ENV_VAR = "CODING_AGENT_HOME";
 
@@ -78,4 +77,8 @@ export function sessionsFolder(
     "sessions",
     sessionsFolderName(root, platform),
   );
+}
+
+export function sessionFileName(createdAt: string, sessionId: string): string {
+  return `${createdAt.replace(/[:.]/g, "-")}_${sessionId}.jsonl`;
 }

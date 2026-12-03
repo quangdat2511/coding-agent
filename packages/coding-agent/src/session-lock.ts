@@ -1,18 +1,10 @@
 import { randomUUID } from "node:crypto";
-import {
-  closeSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-  unlinkSync,
-  writeSync,
-} from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { hostname, uptime } from "node:os";
 import { join } from "node:path";
 import { errnoOf } from "@coding-agent/tools";
 import { messageOf } from "./diagnostics.ts";
+import { createOwnerOnlyFile } from "./files.ts";
 import { sameRepoRoot, sessionsFolder } from "./sessions-folder.ts";
 
 // The Session lock (ADR 0009 §5): one `<id>.lock` per open Session, created with `wx` and holding
@@ -168,23 +160,7 @@ export const nodeLockFiles: LockFiles = {
   makeFolder(path) {
     mkdirSync(path, { recursive: true, mode: 0o700 });
   },
-  create(path, text) {
-    const fd = openSync(path, "wx", 0o600);
-    try {
-      writeSync(fd, text);
-    } catch (error) {
-      // A lock that could not be written would read as unparsable to everyone for 10 s, so it is
-      // removed, and the write error is the one reported.
-      try {
-        closeSync(fd);
-      } catch {}
-      try {
-        ignoreMissing(() => unlinkSync(path));
-      } catch {}
-      throw error;
-    }
-    closeSync(fd);
-  },
+  create: createOwnerOnlyFile,
   read(path) {
     try {
       const text = readFileSync(path, "utf8");

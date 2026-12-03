@@ -58,7 +58,7 @@ the three of `run` that make sense without a task file, and nothing else is acce
   selects `auto-approve` only on the headless path. The ancestor check of ADR 0001 §8 applies to
   `auto-approve` only, so this path does not run it. The process is still marked non-dumpable.
 - **No `--task-file` and no `--output-dir`.** The Coding Task is typed, and this path writes none of
-  `run.json`, `events.jsonl` or `result.json`.
+  `run.json`, `events.jsonl` or `result.json`. It saves a [Session file](#session-files) instead.
 - **No `--profile`.** It runs the `default` Run Limits.
 - **A terminal is required.** Without one on both standard input and output it exits 2 and points to
   `coding-agent run`.
@@ -69,7 +69,8 @@ how each one ended ([ADR 0009](../../docs/adr/0009-multi-prompt-sessions-and-ses
 §1). Run Limits and Verification apply to each Agent Run, and nothing limits the whole Session.
 The system prompt, with the Project Instructions, is built once when the Session starts. An edit
 to `AGENTS.md` therefore takes effect only after a restart. The Session name is the first
-non-empty line of the first Coding Task. Nothing is saved after Quit yet.
+non-empty line of the first Coding Task. From that Coding Task on, the Session is saved in a
+[Session file](#session-files). No command opens a saved Session again yet.
 
 From the moment it creates the Session, the interactive path holds a Session lock, so that only one
 process ever writes that Session (ADR 0009 §5). The lock is the file `<id>.lock` in the Repository
@@ -140,8 +141,9 @@ snapshot's last sequence, before it dispatches `start`, so no event is lost in b
 display, with a notice. A draw that fails gets no notice, because a terminal that cannot draw the
 Session view cannot draw a notice either, and the next draw shows the whole model again. An event
 stream that fails ends the display's following of that Agent Run with a notice, but the Agent Run
-still counts as running until it settles. The credential is replaced by `[redacted]` in everything
-the Session view shows.
+still counts as running until it settles. The Session is then no longer saved, because its Session
+file lacks events that the Transcript needs. The credential is replaced by `[redacted]` in
+everything the Session view shows.
 
 The interactive path registers the same seven tools and the same Verification Policy as
 `coding-agent run`. Under `ask`, every `write`, `edit` and `bash` Tool Call waits for an Approval in
@@ -153,6 +155,37 @@ The [demo](demo/README.md) runs the named task through this path against a live 
 Approval allowed in the overlay and one cancellation, and `demo/interactive-path.cast` is the
 terminal recording of that run (ADR 0006 §6 item 6). The recording is checked by
 `tests/demo-recording.test.ts`, and it is made again only by a person with a provider key.
+
+### Session files
+
+Each Session of the interactive path is saved in one file, beside its lock in the Repository Root's
+sessions folder: `~/.coding-agent/sessions/<folder>/<time>_<id>.jsonl`, or under `CODING_AGENT_HOME`
+when it is set. `<time>` is when the Session was created, in UTC, with `:` and `.` replaced by `-`.
+The file is created when the first Coding Task starts, so a Session that ends before one leaves no
+file.
+
+**To delete a Session, delete its file.** Nothing else deletes a Session file. The file holds what
+the model read and wrote, so it is created `0600`. Windows has no such modes, so there the
+permissions of your user profile protect it. The credential value is never written: it appears as
+`[redacted]`, as in the files of `coding-agent run`.
+
+Each line is a JSON object with `"schemaVersion": 1`, a `record` and an ISO 8601 time
+([ADR 0009 §4](../../docs/adr/0009-multi-prompt-sessions-and-session-resume.md)). `src/session-file.ts`
+writes them:
+
+| `record` | Content |
+| --- | --- |
+| `header` | the first line: `sessionId`, `createdAt` and the canonical `repoRoot` |
+| `system_prompt` | `text`, which every Agent Run of the Session starts from, the `version` and `commit` of the Coding Agent that built it, and the sorted names of its `tools` |
+| `event` | one Run Event, in the envelope of [`events.jsonl`](#files-written) and without the same three types. Unlike there, a Tool Result keeps its `details`, from which an edit's diff can be drawn again |
+| `reasoning` | the reasoning that streamed for one Assistant Message, just before its `assistant_message_completed` |
+
+Each line is appended as its event arrives, without an fsync, so a killed process loses at most the
+line being written. On Windows, where an antivirus or an indexer can hold the file for a moment, a
+write is tried again up to 3 times over about 100 ms. When a write still fails, for example on a
+full disk or because the file was deleted, the Session view shows the notice "This Session is no
+longer saved: <error>". The Session then goes on in memory, keeps its lock, and writes nothing more
+to the file. A Session that could not take its lock writes no file at all.
 
 ## Version
 
@@ -353,9 +386,9 @@ ADR 0005 §3 has no flag for that. The injection uses Bun, not Coding Agent:
   starts Coding Agent sets its environment, so a Tool Call cannot redirect the key. The credential
   isolation test in `evaluation/terminalbench` uses this variable to reach its fake model server.
 - The end-to-end test also preloads `tests/support/fixed-clock-and-ids.ts`. It replaces
-  `src/clock-and-ids.ts`, which supplies the Agent Run's clock and identifiers and the time in
-  `result.json`, with a clock that never moves and identifiers that count from 1. Two replays then
-  log the same times and identifiers.
+  `src/clock-and-ids.ts`, which supplies the Agent Run's clock and identifiers, the time in
+  `result.json` and a Session's creation time, with a clock that never moves and identifiers that
+  count from 1. Two replays then log the same times and identifiers.
 
 A `BUN_OPTIONS` variable would remove even the Bun flag. It was rejected, because its quoting is
 fragile. Bun 1.3.14 silently skips a quoted preload path that contains a space, and only a
