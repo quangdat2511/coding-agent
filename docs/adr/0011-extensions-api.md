@@ -149,11 +149,12 @@ Per Bun `1.4.2` verification (`CDA-220`):
 - **Source mode shebang**: `CDA-235` will add `--no-install` to `packages/coding-agent/src/cli.ts`'s
   shebang (`bun --no-env-file --config=/dev/null --no-install`) so missing bare specifiers in an
   Extension fail cleanly instead of triggering Bun's npm auto-install.
-- **Compiled binary build flags**: compiled executables enable `--compile-autoload-package-json`
-  while keeping `--no-compile-autoload-dotenv --no-compile-autoload-bunfig` (`ADR 0005 §2`
-  amended accordingly), so extension-local `node_modules` resolve `package.json` `exports`, `main`,
-  and `type`. Because `--profile terminalbench` loads zero User Extensions (§2.5), this flag has
-  zero effect on `TerminalBench Evaluation`.
+- **Compiled binary build flags**: `CDA-235` will enable `--compile-autoload-package-json` for
+  compiled executables (updating `scripts/build-artifact.ts`, `AGENTS.md`, `scripts/README.md`, and
+  `packages/coding-agent/README.md`, while keeping `--no-compile-autoload-dotenv` and
+  `--no-compile-autoload-bunfig`, per amended `ADR 0005 §2`), so extension-local `node_modules`
+  resolve `package.json` `exports`, `main`, and `type`. Because `--profile terminalbench` loads
+  zero User Extensions (§2.5), this flag has zero effect on `TerminalBench Evaluation`.
 
 #### 2.4 CLI flags, load order, deduplication, and path containment
 
@@ -466,7 +467,11 @@ internal `RowSpan` (`ADR 0004 §5`).
   (multi-line).
   - Rendered one at a time in the overlay slot over the bottom of the Session view shared with the
     Approval overlay. Approvals and Extension Dialogs wait in a **single FIFO queue by arrival**.
-  - Each accepts optional `{ signal?, timeout? }`.
+  - Each accepts optional `{ signal?, timeout? }`. `timeout` (in milliseconds) starts when the
+    dialog becomes active at the head of the shared FIFO queue, not when it is requested. If
+    `signal` is already aborted or aborts while the dialog is still waiting in the queue, the
+    dialog is removed from the queue immediately and resolves with its no-answer value without
+    being shown.
   - Closes with its no-answer value (`confirm` → `false`; `select`, `input`, `editor` →
     `undefined`) on Esc, timeout, aborted `signal`, Agent Run cancellation, `Extension Reload`, or a
     Session switch.
@@ -484,18 +489,8 @@ internal `RowSpan` (`ADR 0004 §5`).
   `…`. With no statuses set, the bottom border is unchanged.
 - **Extension Widget**: `ctx.ui.setWidget(key, lines | undefined)`. Capped at **10 lines per
   widget** (overflow replaced by one `meta` line `… N more`), ordered by Extension load order then
-  `key`, with no `belowEditor` placement. Using **Session separator** (below the Session view) and
-  **Queue separator** (above the Prompt when widgets or queued items are shown):
-  - **With Queue strip (items queued):** Session view → Session separator → Extension Widgets (if
-    any) → Queue strip → Queue separator → Prompt.
-  - **Without Queue strip (nothing queued):** Session view → Session separator → Extension Widgets
-    (if any) → Queue separator (omitted when no widgets are active, leaving only Session separator
-    above Prompt) → Prompt.
-  `CDA-238` extends `frameLayout` (`packages/tui/src/frame.tsx`, which currently has only a single
-  `separator` flag) to model Extension Widgets, the Queue strip, and both separators. Keeping the
-  Prompt always visible, short terminals drop elements in order: Queue separator → Session
-  separator → Extension Widgets → Queue strip → Session view → top border → bottom border (which
-  holds key hints and counts).
+  `key`, with no `belowEditor` placement. Frame placement (with/without Queue strip) and
+  `frameLayout` drop order are owned by [ADR 0009 §8.2](./0009-multi-prompt-sessions-and-session-resume.md#82-frame).
 - **UI state teardown**: an Extension's statuses and widgets are cleared, and its open Extension
   Dialogs closed with their no-answer values, on `Extension Reload` or `session_shutdown`.
 
@@ -753,8 +748,9 @@ export type ExtensionStyledLine = readonly ExtensionStyledSpan[];
 export type ExtensionNotifyLevel = "info" | "warning" | "error";
 
 export interface ExtensionDialogOptions {
+  /** Aborts the dialog immediately (including while still queued, without showing it). */
   readonly signal?: AbortSignal;
-  /** Timeout in milliseconds. */
+  /** Timeout in milliseconds; starts when the dialog becomes active at the head of the shared queue, not when it is requested. */
   readonly timeout?: number;
 }
 
@@ -999,8 +995,8 @@ Zero Pi code is copied; any future file adapting Pi code must carry the MIT noti
   §8.7, §9.1, §9.5, §12` (`extension_entry`, Extension UI JSON state/notices and Actions, TUI
   layout/shortcuts, CLI flags, and snapshotted credentials for `Ctrl+R`).
 - **Domain glossaries**: `CONTEXT-MAP.md` notes Extensions under `Coding Agent`, while
-  `packages/coding-agent/CONTEXT.md` (11 terms) and `packages/tui/CONTEXT.md` (3 terms) record the
-  14 finalized canonical Extension terms.
+  `packages/coding-agent/CONTEXT.md` (12 terms) and `packages/tui/CONTEXT.md` (5 terms) record the
+  finalized canonical Extension and frame-separator terms.
 - **Implementation handoff**: Stage 2 build tickets (`CDA-231`–`CDA-241`) implement the SDK
   subpath, Bun module loading and trust gate, Extension Tool adapter, lifecycle runner, TUI
   dialogs/statuses/widgets/shortcuts, and `extension_entry` persistence against the settled Stage 2

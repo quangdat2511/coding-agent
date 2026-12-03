@@ -120,6 +120,12 @@ registration and failure isolation, dispatches Extension Hooks in load order, an
 handles on Extension Reload.
 _Avoid_: Plugin manager, host, loader
 
+**Extension Trust Gate**:
+The policy boundary that decides which discovered User Extensions are allowed to load in-process
+(trusted by default for user-global and explicit CLI extensions; fail-closed for repository-local
+extensions unless opted in).
+_Avoid_: Sandbox, permission prompt, allowlist
+
 **Extension Hook**:
 A handler an Extension registers for a named point in a Session or Agent Run, either observing it
 (it cannot change the outcome) or intercepting it (`input`, `tool_call`, or system prompt sections

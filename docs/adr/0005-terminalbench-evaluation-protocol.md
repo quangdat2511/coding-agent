@@ -328,15 +328,16 @@ On 2026-12-02, [CDA-230](https://datn-fit-hcmus.atlassian.net/browse/CDA-230) ([
 amended §2 and §5 of this record: the compiled build command (§2) adds
 `--compile-autoload-package-json` (keeping `--no-compile-autoload-dotenv --no-compile-autoload-bunfig`)
 so extension-local `node_modules` resolve `package.json` `exports`/`main`/`type` (effective once
-`CDA-235` / `CDA-241` updates `scripts/build-artifact.ts`, `AGENTS.md`, `scripts/README.md`, and
-`packages/coding-agent/README.md`); and `--profile terminalbench` (§5) rejects `--extension` with
-exit code `2` and loads zero User Extensions, so `--compile-autoload-package-json` has zero effect
-during `TerminalBench Evaluation`.
+[CDA-235](https://datn-fit-hcmus.atlassian.net/browse/CDA-235) updates `scripts/build-artifact.ts`,
+`AGENTS.md`, `scripts/README.md`, and `packages/coding-agent/README.md`); and
+`--profile terminalbench` (§5) rejects `--extension` with exit code `2` and loads zero User
+Extensions, so `--compile-autoload-package-json` has zero effect during `TerminalBench Evaluation`.
 
 ### 2. Coding Agent artifact
 
 A recorded job evaluates a standalone executable, not a source checkout. It is built from a commit
-on `main` with a clean working tree, for two targets:
+on `main` with a clean working tree, for two targets (the `--compile-autoload-package-json` flag
+takes effect once [CDA-235](https://datn-fit-hcmus.atlassian.net/browse/CDA-235) merges):
 
 ```sh
 bun build <coding-agent bin entry> --compile --target=bun-linux-x64-baseline \

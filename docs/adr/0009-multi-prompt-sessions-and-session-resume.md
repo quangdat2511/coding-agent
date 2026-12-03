@@ -882,17 +882,17 @@ export interface TuiModel {
 - A frame surrounds the whole screen. The top border shows the Session name, the Repository Root and
   the Session's model, with the run state on the right: a spinner with `running · turn 2/4` during
   a run, an amber `! waiting` while Follow-ups wait (§3.3), and a green `● idle` otherwise.
-- Inside, top to bottom, using **Session separator** (below the Session view) and **Queue
-  separator** (above the Prompt when widgets or queued items are shown):
+- Inside, top to bottom, using **Session separator** (below the Session view) and **Prompt
+  separator** (directly above the Prompt when widgets or queued items are shown):
   - **With Queue strip (items queued):** the Session view (or Session picker, §8.5) → Session
-    separator → any active **Extension Widgets** (up to 10 lines each) → Queue strip → Queue
+    separator → any active **Extension Widgets** (up to 10 lines each) → Queue strip → Prompt
     separator → the Prompt, marked `›`.
   - **Without Queue strip (nothing queued):** the Session view (or Session picker, §8.5) → Session
-    separator → any active **Extension Widgets** (up to 10 lines each) → Queue separator (omitted
+    separator → any active **Extension Widgets** (up to 10 lines each) → Prompt separator (omitted
     when no widgets are active, leaving only Session separator above Prompt) → the Prompt, marked
     `›`.
   On short terminals (`frameLayout` extended in `CDA-238`, [ADR 0011](./0011-extensions-api.md)
-  §5.2), keeping the Prompt visible, elements drop in order: Queue separator → Session separator →
+  §5.2), keeping the Prompt visible, elements drop in order: Prompt separator → Session separator →
   Extension Widgets → Queue strip → Session view → top border → bottom border.
 - **Extension Dialogs** share the overlay slot over the bottom of the Session view with the
   Approval overlay, rendered one at a time from a single FIFO queue ordered by arrival
@@ -1229,16 +1229,15 @@ amended this record:
   carries `pendingDialogs`, `statuses`, and `widgets` as JSON data (defined in ADR 0011 §5.5),
   mapped onto `TuiModel` by the adapter; added Session notices for skipped repo extensions, lagging
   observers, unloaded Resume entry owners, and shortcut conflicts; `ControllerActions` adds async
-  `extensions.reload` and `dialog.resolve { dialogId, value }` (`value: string | boolean | null`).
+  `extensions.reload` and `dialog.resolve { dialogId, value }` (per-`kind`, see §7.3).
 - **TUI Extension surfaces and shortcuts** (§8.1, §8.2, §8.7): `TuiModel` mirrors
   `pendingDialogs`, `statuses`, and `widgets`, and `TuiActions` mirrors `dialog.resolve`. Extension
   Dialogs share the Approval overlay slot in a single FIFO arrival queue; Extension Statuses appear
   on the right side of the bottom border alongside counts (or on a dedicated footer row once `#17`
-  adds one, dropped first on narrow terminals); Extension Widgets appear directly above the Queue
-  strip (or above the Prompt separator when the Queue strip is hidden, up to 10 lines each, dropped
-  after separators and before Queue strip / Session view); and Extension Shortcuts register
-  `ext.<extension>.<name>` (`name` forbids `.`) in Prompt context with built-in-wins conflict
-  resolution.
+  adds one, dropped first on narrow terminals); Extension Widgets sit between the Session separator
+  and the Queue strip or Prompt separator (see §8.2 for layout and drop order); and Extension
+  Shortcuts register `ext.<extension>.<name>` (`name` forbids `.`) in Prompt context with
+  built-in-wins conflict resolution.
 - **Extension CLI flags and credential snapshot** (§9.1, §9.5): added repeatable
   `--extension <path>`, `--no-extensions`, and `--trust-repo-extensions`; §9.5 credential checks
   (including `Ctrl+R`) read the startup credential snapshot defined in ADR 0001 §8.
