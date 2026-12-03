@@ -13,20 +13,8 @@ const PATH_ALIAS = /^@(?:tests|examples)?\//;
 const SKIPPED_DIRECTORIES = new Set(["node_modules", "dist"]);
 const EXTENSIONS_SRC_PREFIX = "packages/coding-agent/src/extensions/";
 // ADR 0011 §1.2 & ADR 0004 §9: unidirectional internal boundary for packages/coding-agent/src/extensions/.
-const EXTENSIONS_FORBIDDEN_HOST_MODULES = new Map<string, string>([
-  ["packages/coding-agent/src/session-controller", "session-controller.ts"],
-  ["packages/coding-agent/src/session-file", "session-file.ts"],
-  ["packages/coding-agent/src/session-log", "session-log.ts"],
-  ["packages/coding-agent/src/tui-adapter", "tui-adapter.ts"],
-  ["packages/coding-agent/src/interactive", "interactive.ts"],
-  ["packages/coding-agent/src/headless", "headless.ts"],
-  ["packages/coding-agent/src/cli", "cli.ts"],
-  ["packages/coding-agent/src/flags", "flags.ts"],
-  ["packages/coding-agent/src/command-line", "command-line.ts"],
-  ["packages/coding-agent/src/interactive-args", "interactive-args.ts"],
-  ["packages/coding-agent/src/run-args", "run-args.ts"],
-  ["packages/coding-agent/src/index", "index.ts"],
-]);
+// Relative imports from src/extensions/ must stay inside src/extensions/ (allowlist), and bare
+// imports must not pull in @coding-agent/tui or the @coding-agent/coding-agent root entry.
 const EXTENSIONS_FORBIDDEN_BARE_SPECIFIERS = new Set([
   "@coding-agent/tui",
   "@coding-agent/coding-agent",
@@ -179,13 +167,17 @@ function violations(
       continue;
     }
     if (inExtensionsSrc) {
-      const resolvedInRepo = displayPath(relative(root, resolvedPath)).replace(
-        /\.(?:[cm]?tsx?|[cm]?js)$/,
-        "",
-      );
-      const forbiddenModule = EXTENSIONS_FORBIDDEN_HOST_MODULES.get(resolvedInRepo);
-      if (forbiddenModule !== undefined) {
-        found.push(extensionsBoundaryViolation(shown, line, specifier, forbiddenModule));
+      const extensionsRoot = join(root, "packages", "coding-agent", "src", "extensions");
+      const relativeToExtensions = relative(extensionsRoot, resolvedPath);
+      if (relativeToExtensions === ".." || relativeToExtensions.startsWith(`..${sep}`)) {
+        found.push(
+          extensionsBoundaryViolation(
+            shown,
+            line,
+            specifier,
+            displayPath(relative(root, resolvedPath)),
+          ),
+        );
       }
     }
   }

@@ -220,31 +220,42 @@ describe("findImportViolations", () => {
     "headless.ts",
     "cli.ts",
     "flags.ts",
-    "command-line.ts",
-    "interactive-args.ts",
-    "run-args.ts",
-    "index.ts",
+    "projection.ts",
+    "run-config.ts",
+    "any-future-host-module.ts",
   ])(
-    "rejects packages/coding-agent/src/extensions/ importing forbidden host module %s",
-    async (forbidden) => {
+    "rejects packages/coding-agent/src/extensions/ importing outside src/extensions/: %s",
+    async (hostModule) => {
       const root = await repository({
         "packages/coding-agent/package.json": "{}",
-        "packages/coding-agent/src/extensions/runner.ts": `import "../${forbidden}";\n`,
-        "packages/coding-agent/src/extensions/nested/helper.ts": `import type { X } from "../../${forbidden}";\n`,
+        "packages/coding-agent/src/extensions/runner.ts": `import "../${hostModule}";\n`,
+        "packages/coding-agent/src/extensions/nested/helper.ts": `import type { X } from "../../${hostModule}";\n`,
       });
 
       expect((await findImportViolations(root)).sort()).toEqual([
-        `packages/coding-agent/src/extensions/nested/helper.ts:1: "../../${forbidden}" crosses the internal extensions boundary; files under packages/coding-agent/src/extensions/ must not import ${forbidden}`,
-        `packages/coding-agent/src/extensions/runner.ts:1: "../${forbidden}" crosses the internal extensions boundary; files under packages/coding-agent/src/extensions/ must not import ${forbidden}`,
+        `packages/coding-agent/src/extensions/nested/helper.ts:1: "../../${hostModule}" crosses the internal extensions boundary; files under packages/coding-agent/src/extensions/ must not import packages/coding-agent/src/${hostModule}`,
+        `packages/coding-agent/src/extensions/runner.ts:1: "../${hostModule}" crosses the internal extensions boundary; files under packages/coding-agent/src/extensions/ must not import packages/coding-agent/src/${hostModule}`,
       ]);
     },
   );
+
+  it("rejects directory imports like '../' that escape packages/coding-agent/src/extensions/", async () => {
+    const root = await repository({
+      "packages/coding-agent/package.json": "{}",
+      "packages/coding-agent/src/extensions/runner.ts": 'import "../";\n',
+    });
+
+    expect(await findImportViolations(root)).toEqual([
+      'packages/coding-agent/src/extensions/runner.ts:1: "../" crosses the internal extensions boundary; files under packages/coding-agent/src/extensions/ must not import packages/coding-agent/src',
+    ]);
+  });
 
   it("rejects packages/coding-agent/src/extensions/ importing @coding-agent/tui or @coding-agent/coding-agent", async () => {
     const root = await repository({
       "packages/coding-agent/package.json": "{}",
       "packages/coding-agent/src/extensions/ui.ts": [
         'import type { TuiHandle } from "@coding-agent/tui";',
+        'import { formatTokens } from "@coding-agent/tui/format";',
         'import { runInteractive } from "@coding-agent/coding-agent";',
         "",
       ].join("\n"),
@@ -252,7 +263,8 @@ describe("findImportViolations", () => {
 
     expect(await findImportViolations(root)).toEqual([
       'packages/coding-agent/src/extensions/ui.ts:1: "@coding-agent/tui" crosses the internal extensions boundary; files under packages/coding-agent/src/extensions/ must not import @coding-agent/tui',
-      'packages/coding-agent/src/extensions/ui.ts:2: "@coding-agent/coding-agent" crosses the internal extensions boundary; files under packages/coding-agent/src/extensions/ must not import @coding-agent/coding-agent',
+      'packages/coding-agent/src/extensions/ui.ts:2: "@coding-agent/tui/format" crosses the internal extensions boundary; files under packages/coding-agent/src/extensions/ must not import @coding-agent/tui/format',
+      'packages/coding-agent/src/extensions/ui.ts:3: "@coding-agent/coding-agent" crosses the internal extensions boundary; files under packages/coding-agent/src/extensions/ must not import @coding-agent/coding-agent',
     ]);
   });
 
@@ -263,6 +275,8 @@ describe("findImportViolations", () => {
         'import { registerExtensionHostPlugin } from "./extensions/host-plugin.ts";\n',
       "packages/coding-agent/src/extensions/host-plugin.ts":
         'import { defineExtension, Type } from "./public.ts";\n',
+      "packages/coding-agent/src/extensions/nested/helper.ts":
+        'import { defineExtension } from "../public.ts";\n',
       "packages/coding-agent/src/extensions/public.ts":
         'import type { RunEvent } from "@coding-agent/agent-core";\nexport { Type } from "typebox";\n',
       "packages/coding-agent/tests/extensions/public.test.ts":

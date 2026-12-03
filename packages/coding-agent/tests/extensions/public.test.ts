@@ -162,34 +162,44 @@ describe("Extensions public SDK (ADR 0011 §8)", () => {
       },
     });
 
-    // Compile-time check that every public type alias is exported and usable.
-    const _typeCheck = (
-      _tone: ExtensionTone,
-      _dialogOpts: ExtensionDialogOptions,
-      _selectOpt: ExtensionSelectOption,
-      _startReason: SessionStartReason,
-      _shutdownReason: SessionShutdownReason,
-      _inputKind: InputKind,
-      _inputEvent: InputEvent,
-      _inputResult: InputEventResult,
-      _toolCallEvent: ToolCallEvent,
-      _toolCallResult: ToolCallEventResult,
-      _execCtx: ExecuteContext,
-      _pathRes: PathResolution,
-      _prepareOutcome: PrepareOutcome<TObject>,
-      _repoPath: RepoPath,
-      _runEvent: RunEvent,
-      _errorCode: ToolErrorCode,
-      _mutation: ToolMutation,
-      _progress: ToolProgress,
-      _schema: TSchema,
-      _workspace: WorkspaceResolver,
-    ) => undefined;
+    const inputEvent = { text: "hello", kind: "task" } satisfies InputEvent;
+    const inputResult = { action: "continue" } satisfies InputEventResult;
+    const toolCallEvent = {
+      toolCallId: "tc-1",
+      toolName: "search_notes",
+      input: { query: "test" },
+    } satisfies ToolCallEvent;
+    const toolCallResult = { block: true, reason: "denied" } satisfies ToolCallEventResult;
+    const dialogOpts = { timeout: 5000 } satisfies ExtensionDialogOptions;
+    const selectOpt = { label: "One", value: "1" } satisfies ExtensionSelectOption;
 
     expect(tool.name).toBe("search_notes");
     expect(section.id).toBe("notes");
     expect(shortcut.key).toBe("ctrl+k");
     expect(typeof wrapper).toBe("function");
-    expect(typeof _typeCheck).toBe("function");
+    expect(inputEvent.kind).toBe("task");
+    expect(inputResult.action).toBe("continue");
+    expect(toolCallEvent.toolName).toBe("search_notes");
+    expect(toolCallResult.block).toBe(true);
+    expect(dialogOpts.timeout).toBe(5000);
+    expect(selectOpt.value).toBe("1");
   });
 });
+
+// Compile-time check that every remaining ADR 0011 §8.1 type alias is exported from public.ts.
+export type VerifiedPublicTypeExports = readonly [
+  ExecuteContext,
+  ExtensionTone,
+  InputKind,
+  PathResolution,
+  PrepareOutcome<TObject>,
+  RepoPath,
+  RunEvent,
+  SessionShutdownReason,
+  SessionStartReason,
+  ToolErrorCode,
+  ToolMutation,
+  ToolProgress,
+  TSchema,
+  WorkspaceResolver,
+];

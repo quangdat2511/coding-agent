@@ -171,7 +171,7 @@ export interface ExtensionToolWrapper {
   ): readonly ExtensionStyledLine[];
 }
 
-// --- System prompt sections (#11 Skills seam) ---
+// --- System prompt sections ---
 
 export type ExtensionSystemPromptReason = "startup" | "new" | "resume" | "reload";
 
@@ -186,7 +186,7 @@ export interface ExtensionSystemPromptSection {
   render(ctx: ExtensionSystemPromptContext): string | undefined | Promise<string | undefined>;
 }
 
-// --- Extension Shortcuts (#17 boundary) ---
+// --- Extension Shortcuts ---
 
 export interface ExtensionShortcutOptions {
   readonly key: string;
