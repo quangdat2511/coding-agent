@@ -6,6 +6,7 @@ import { basename, join } from "node:path";
 import type { ChildProcessLauncher } from "@coding-agent/tools";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import {
+  type Git,
   gitThrough,
   type OpenWorktreeOptions,
   openWorktree,
@@ -207,6 +208,117 @@ describe("creating a Worktree", () => {
     expect([first.outcome, second.outcome].sort()).toEqual(["created", "reopened"]);
     expect(first.path).toBe(second.path);
   });
+
+  it("reopens the winner's Worktree only once its checkout is done, and looks again for its lock", async () => {
+    // The winner's `git worktree add` keeps the Worktree locked until its files are checked out,
+    // so the loser's Repository Root inside it does not exist yet when the loser's add fails.
+    const real = gitThrough(launcher);
+    const path = join(await folderOf(), "fix-login");
+    let winnerStarted = false;
+    let listsSinceWinner = 0;
+    const racing: Git = async (args, cwd) => {
+      if (args[0] === "worktree" && args[1] === "add" && !winnerStarted) {
+        winnerStarted = true;
+        git(
+          repository,
+          "worktree",
+          "add",
+          "--quiet",
+          "--no-checkout",
+          "--lock",
+          "-b",
+          `${WORKTREE_BRANCH_PREFIX}fix-login`,
+          path,
+          head,
+        );
+      } else if (winnerStarted && args[0] === "worktree" && args[1] === "list") {
+        listsSinceWinner++;
+        // The loser has polled the locked Worktree twice by now.
+        if (listsSinceWinner === 4) {
+          git(path, "reset", "--hard", "--quiet");
+          git(repository, "worktree", "unlock", path);
+        }
+      }
+      return real(args, cwd);
+    };
+    let lookedAgain = 0;
+
+    const worktree = await opened(join(repository, "packages", "ai"), "fix-login", {
+      git: racing,
+      afterLostRace: () => {
+        lookedAgain++;
+      },
+    });
+
+    expect(worktree).toMatchObject({ path, outcome: "reopened" });
+    expect(worktree.sessionRoot).toBe(await realpath(join(path, "packages", "ai")));
+    expect(listsSinceWinner).toBeGreaterThanOrEqual(4);
+    expect(lookedAgain).toBe(1);
+  });
+});
+
+describe("a signal during git worktree add", () => {
+  it("ends the start there, with no retry and no new name", async () => {
+    const controller = new AbortController();
+    const real = gitThrough(launcher);
+    const interrupted: Git = async (args, cwd) => {
+      if (args[0] === "worktree" && args[1] === "add") {
+        // git dies after it created the branch, as on Ctrl+C.
+        git(repository, "branch", args[args.indexOf("-b") + 1] ?? "", head);
+        controller.abort("SIGINT");
+        return { exitCode: 130, stdout: "", stderr: "" };
+      }
+      return real(args, cwd);
+    };
+    const { locked, opened: result } = openIn(repository, undefined, {
+      git: interrupted,
+      signal: controller.signal,
+    });
+
+    expect(await result).toMatchObject({ ok: false, cancelled: true });
+    expect(locked).toHaveLength(1);
+    expect(git(repository, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(
+      1,
+    );
+  });
+});
+
+describe("a post-checkout hook that fails", () => {
+  // git runs the hook once the Worktree exists, and exits with the hook's exit code.
+  const failingHook = async () => {
+    const hooks = join(scratch, "failing-hooks");
+    await mkdir(hooks);
+    const hook = join(hooks, "post-checkout");
+    await writeFile(hook, "#!/bin/sh\nexit 3\n");
+    await chmod(hook, 0o755);
+    git(repository, "config", "core.hooksPath", hooks);
+  };
+
+  it("still opens the Worktree it created, once, and says so", async () => {
+    await failingHook();
+    const { locked, opened: result } = openIn(repository);
+    const found = await result;
+    const worktree = found.ok ? found.worktree : undefined;
+
+    expect(worktree?.outcome).toBe("created");
+    expect(worktree?.notice).toEndWith("; its post-checkout hook failed with exit code 3");
+    expect(locked).toHaveLength(1);
+    expect(git(repository, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(
+      2,
+    );
+  });
+
+  it("removes the Worktree and its branch when the root is missing in it (ADR 0009 §6.6)", async () => {
+    await failingHook();
+    const untracked = join(repository, "scratch-notes");
+    await mkdir(untracked);
+
+    const found = await openIn(untracked, "fix-login").opened;
+
+    expect(found.ok).toBe(false);
+    expect(existsSync(join(await folderOf(), "fix-login"))).toBe(false);
+    expect(branchExists(repository, `${WORKTREE_BRANCH_PREFIX}fix-login`)).toBe(false);
+  });
 });
 
 describe("opening a Worktree that exists", () => {
@@ -231,6 +343,16 @@ describe("opening a Worktree that exists", () => {
     expect(await openIn(repository, "fix-login").opened).toEqual({
       ok: false,
       message: `--worktree fix-login: ${path} exists but is not a worktree of this repository`,
+    });
+  });
+
+  it("refuses a Worktree folder that lost its .git file", async () => {
+    const first = await opened(repository, "fix-login");
+    await rm(join(first.path, ".git"));
+
+    expect(await openIn(repository, "fix-login").opened).toEqual({
+      ok: false,
+      message: `--worktree fix-login: ${first.path} exists but is not a worktree of this repository`,
     });
   });
 
@@ -358,9 +480,30 @@ describe("refusing to start", () => {
     const plain = join(scratch, "plain");
     await mkdir(plain);
 
-    expect(await openIn(plain, "fix-login").opened).toEqual({
+    const found = await openIn(plain, "fix-login").opened;
+
+    expect(found.ok).toBe(false);
+    // git's own reason follows, which tells this apart from, say, an untrusted repository.
+    expect(found.ok ? "" : found.message).toStartWith(
+      `--worktree needs a git repository: ${plain} is not in one (git: fatal: `,
+    );
+  });
+
+  it("in a repository that git does not trust, with git's reason", async () => {
+    const untrusting: Git = async (args, cwd) =>
+      args[0] === "rev-parse"
+        ? {
+            exitCode: 128,
+            stdout: "",
+            stderr: `fatal: detected dubious ownership in repository at '${cwd}'\n`,
+          }
+        : gitThrough(launcher)(args, cwd);
+
+    expect(await openIn(repository, "fix-login", { git: untrusting }).opened).toEqual({
       ok: false,
-      message: `--worktree needs a git repository: ${plain} is not in one`,
+      message:
+        `--worktree needs a git repository: ${repository} is not in one ` +
+        `(git: fatal: detected dubious ownership in repository at '${repository}')`,
     });
   });
 
@@ -368,10 +511,12 @@ describe("refusing to start", () => {
     const bare = join(scratch, "store.git");
     git(scratch, "clone", "--quiet", "--bare", repository, bare);
 
-    expect(await openIn(bare, "fix-login").opened).toEqual({
-      ok: false,
-      message: `--worktree needs a git repository: ${bare} is not in one`,
-    });
+    const found = await openIn(bare, "fix-login").opened;
+
+    expect(found.ok).toBe(false);
+    expect(found.ok ? "" : found.message).toStartWith(
+      `--worktree needs a git repository: ${bare} is not in one (git: fatal: `,
+    );
   });
 
   it("in a repository with no commits", async () => {
@@ -409,21 +554,16 @@ describe("refusing to start", () => {
     expect(locked).toEqual([]);
   });
 
-  it("after one more try when a post-checkout hook fails", async () => {
-    // `git worktree add` creates the Worktree and then fails with the hook, which reads the same as
-    // a lost race: a generated name is tried once more, not without end.
-    const hooks = join(scratch, "failing-hooks");
-    await mkdir(hooks);
-    const hook = join(hooks, "post-checkout");
-    await writeFile(hook, "#!/bin/sh\nexit 1\n");
-    await chmod(hook, 0o755);
-    git(repository, "config", "core.hooksPath", hooks);
-    const { locked, opened: result } = openIn(repository);
-    const found = await result;
+  it("with git's reason when git worktree add fails", async () => {
+    // A branch named `coding-agent` leaves no room for `coding-agent/<name>`.
+    git(repository, "branch", "coding-agent");
+    const found = await openIn(repository, "fix-login").opened;
 
     expect(found.ok).toBe(false);
-    expect(found.ok ? "" : found.message).toContain("git worktree add failed");
-    expect(locked).toHaveLength(2);
+    expect(found.ok ? "" : found.message).toStartWith(
+      "--worktree fix-login: git worktree add failed: fatal: ",
+    );
+    expect(found.ok ? "" : found.message).toContain("refs/heads/coding-agent");
   });
 
   it("without git on PATH", async () => {

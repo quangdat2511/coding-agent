@@ -102,6 +102,10 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       sessionId,
     );
   };
+  // A start that lost the race to create its Worktree looks again for the winner's lock (§5.8).
+  const lookAgainForOthers = () => {
+    if (lock.taken !== undefined) lock.taken = { ...lock.taken, notices: lock.taken.recheck() };
+  };
   const release = () => lock.taken?.lock?.release();
   process.on("exit", release);
   try {
@@ -118,8 +122,11 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
         repoRoot: settings.repoRoot,
         ...(name === undefined ? {} : { name }),
         takeLock,
+        afterLostRace: lookAgainForOthers,
+        signal,
       });
       if (!opened.ok) {
+        if (opened.cancelled === true || signal.aborted) return 130;
         stderr(diagnostic(redact(opened.message)));
         return 2;
       }
@@ -188,6 +195,8 @@ interface TakenLock {
   // The sessions folder of the locked root, where the Session file goes.
   readonly folder: string;
   readonly notices: readonly string[];
+  // The notices again, with the other holders of the lock as they are now.
+  readonly recheck: () => readonly string[];
 }
 
 // Takes a new Session's lock and words the Session notices it brings: another Coding Agent on the
@@ -204,15 +213,21 @@ async function takeSessionLock(
     // single-writer rule.
     const reason =
       taken.code === "failed" ? taken.message : `${taken.path} is held by another process`;
-    return { folder: locks.folder, notices: [unsavedSessionsNotice(reason)] };
+    const notices = [unsavedSessionsNotice(reason)];
+    return { folder: locks.folder, notices, recheck: () => notices };
   }
-  const others = locks.otherHolders();
-  const shown = shownPath(repoRoot, homedir());
+  const { hostname } = taken.lock.record;
+  const othersNotices = () => {
+    const others = locks.otherHolders();
+    return others === undefined
+      ? []
+      : [otherHoldersNotice(others, shownPath(repoRoot, homedir()), hostname)];
+  };
   return {
     lock: taken.lock,
     folder: locks.folder,
-    notices:
-      others === undefined ? [] : [otherHoldersNotice(others, shown, taken.lock.record.hostname)],
+    notices: othersNotices(),
+    recheck: othersNotices,
   };
 }
 

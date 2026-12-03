@@ -992,8 +992,8 @@ describe("a Session started with --worktree", () => {
     const run = start({ launcher: realLauncher(), worktree: {} });
 
     expect(await run.exited).toBe(2);
-    expect(run.stderr.join("")).toBe(
-      `coding-agent: --worktree needs a git repository: ${shownPath(repoRoot, homedir())} is not in one\n`,
+    expect(run.stderr.join("")).toStartWith(
+      `coding-agent: --worktree needs a git repository: ${shownPath(repoRoot, homedir())} is not in one (git: fatal: `,
     );
     expect(run.tui.mounted()).toBe(false);
   }, 30_000);
