@@ -107,6 +107,9 @@ export type SessionViewEntry =
         // An ADR 0001 ToolErrorCode, kept as a plain string.
         readonly errorCode?: string;
         readonly truncated?: boolean;
+        // A structured display of the result, written by the projection. The TUI picks its
+        // renderer by `kind` and shows `content` when this is absent or unrecognized.
+        readonly details?: ToolResultDetails;
       };
       // Why a skipped call never ran: "CANCELLED" or an Agent Failure code, kept as a plain string.
       readonly skipReason?: string;
@@ -139,6 +142,26 @@ export type SessionViewEntry =
       readonly workspaceChanged: boolean;
       readonly partialChangesPossible: boolean;
     };
+
+// The display variants of a Tool Result (ADR 0004 §5). Not exported from index.ts, like
+// SessionViewEntry. Consumers derive it with NonNullable<...["result"]>["details"].
+type ToolResultDetails = {
+  readonly kind: "edit_diff";
+  readonly rows: readonly EditDiffRow[];
+};
+
+// An addition and a context row carry their new line number, and a removal its old one. A gap marks
+// omitted unchanged lines and truncated marks omitted diff output, in any position.
+type EditDiffRow =
+  | {
+      readonly kind: "addition" | "removal" | "context";
+      // Positive and 1-based.
+      readonly lineNumber: number;
+      readonly text: string;
+      // The text keeps only the start and the end of a longer line.
+      readonly clipped?: true;
+    }
+  | { readonly kind: "gap" | "truncated" };
 
 // The answer to an Action: what it carries when it succeeds, or why it was refused. A reason is a
 // code, with data where needed, and the TUI words it.
