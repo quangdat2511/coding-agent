@@ -1247,6 +1247,16 @@ On 2026-12-03, [CDA-212](https://datn-fit-hcmus.atlassian.net/browse/CDA-212) am
 - **Outcome Notes** (§2): `maxCostUsd` formats `{limit}` from `failure.details.limit` as `$`
   followed by four decimal places (such as `"$0.5000"`).
 
+On 2026-12-03, [CDA-213](https://datn-fit-hcmus.atlassian.net/browse/CDA-213) amended this record:
+
+- **Frame usage row** (§8.2): adds a one-row Session Usage line inside the frame directly under
+  the Prompt and above the bottom border, reserving one row in the frame's height accounting
+  (dropped after `separator` and `sessionViewHeight`, before the top and bottom borders, on short
+  terminals). Fields appear in order `↑ ↓ R W $` (`↑0 ↓0` when `usage` is absent; `R` and `W` only
+  above `0`; `$` hidden when `costUsd` is absent), formatted with `formatTokens` and `formatCost`,
+  and narrowed on narrow terminals by dropping `W`, then `R`, then `↑↓`, then truncating with `…`
+  (keeping `$` when cost is known, and truncating `↑↓` with `…` when cost is absent).
+
 ## Considered options
 
 - **A `steer` command that pushes Steers into the Agent Run**, as the proposal named it. A pushed

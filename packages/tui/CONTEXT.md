@@ -11,9 +11,9 @@ accepting user decisions.
 _Avoid_: CLI output, command prompt, terminal framework
 
 **Frame**:
-The border around the whole Full-screen TUI. Its top border shows the Session and the run state, and
-its bottom border shows the key hints of the current mode, or a refusal or confirmation in their
-place until the next key.
+The border around the whole Full-screen TUI, enclosing the Session view, Queue strip, Prompt, and
+Session Usage row. Its top border shows the Session and the run state, and its bottom border shows
+the key hints of the current mode, or a refusal or confirmation in their place until the next key.
 _Avoid_: Status bar, footer, chrome
 
 **Key table**:
