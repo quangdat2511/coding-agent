@@ -86,7 +86,7 @@ function compareNames(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function errorMessage(error: unknown): string {
+export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
@@ -100,14 +100,27 @@ function isErrno(error: unknown, codes: readonly string[]): boolean {
   );
 }
 
-interface ParsedPackageJsonResult {
+export interface ParsedPackageManifest {
   readonly exists: boolean;
+  readonly name?: string;
   readonly hasCodingAgentExtensions: boolean;
   readonly extensions?: readonly string[];
+  readonly replaces?: readonly string[];
   readonly error?: string;
+  readonly extensionsError?: string;
+  readonly replacesError?: string;
 }
 
-async function readPackageManifest(packageJsonPath: string): Promise<ParsedPackageJsonResult> {
+function isNonEmptyStringArray(value: unknown): value is readonly string[] {
+  return (
+    Array.isArray(value) &&
+    value.every((entry) => typeof entry === "string" && entry.trim().length > 0)
+  );
+}
+
+export async function readExtensionPackageManifest(
+  packageJsonPath: string,
+): Promise<ParsedPackageManifest> {
   let raw: string;
   try {
     raw = await readFile(packageJsonPath, "utf8");
@@ -142,42 +155,56 @@ async function readPackageManifest(packageJsonPath: string): Promise<ParsedPacka
   }
 
   const record = parsed as Record<string, unknown>;
+  const name = typeof record.name === "string" ? record.name : undefined;
   const codingAgent = record.codingAgent;
   if (codingAgent === undefined) {
-    return { exists: true, hasCodingAgentExtensions: false };
+    return { exists: true, name, hasCodingAgentExtensions: false };
   }
   if (typeof codingAgent !== "object" || codingAgent === null || Array.isArray(codingAgent)) {
     return {
       exists: true,
+      name,
       hasCodingAgentExtensions: false,
       error: 'package.json "codingAgent" field must be an object',
     };
   }
 
   const codingAgentRecord = codingAgent as Record<string, unknown>;
+  let hasCodingAgentExtensions = false;
+  let extensions: readonly string[] | undefined;
+  let extensionsError: string | undefined;
+
   if (
-    !Object.hasOwn(codingAgentRecord, "extensions") ||
-    codingAgentRecord.extensions === undefined
+    Object.hasOwn(codingAgentRecord, "extensions") &&
+    codingAgentRecord.extensions !== undefined
   ) {
-    return { exists: true, hasCodingAgentExtensions: false };
+    hasCodingAgentExtensions = true;
+    if (isNonEmptyStringArray(codingAgentRecord.extensions)) {
+      extensions = codingAgentRecord.extensions;
+    } else {
+      extensionsError =
+        'package.json "codingAgent.extensions" must be an array of non-empty strings';
+    }
   }
 
-  const extensions = codingAgentRecord.extensions;
-  if (
-    !Array.isArray(extensions) ||
-    !extensions.every((entry) => typeof entry === "string" && entry.trim().length > 0)
-  ) {
-    return {
-      exists: true,
-      hasCodingAgentExtensions: true,
-      error: 'package.json "codingAgent.extensions" must be an array of non-empty strings',
-    };
+  let replaces: readonly string[] | undefined;
+  let replacesError: string | undefined;
+  if (Object.hasOwn(codingAgentRecord, "replaces") && codingAgentRecord.replaces !== undefined) {
+    if (isNonEmptyStringArray(codingAgentRecord.replaces)) {
+      replaces = codingAgentRecord.replaces;
+    } else {
+      replacesError = 'package.json "codingAgent.replaces" must be an array of non-empty strings';
+    }
   }
 
   return {
     exists: true,
-    hasCodingAgentExtensions: true,
+    name,
+    hasCodingAgentExtensions,
     extensions,
+    replaces,
+    extensionsError,
+    replacesError,
   };
 }
 
@@ -234,13 +261,14 @@ async function inspectExtensionSubdirectory(
 
   const directoryName = basename(dirPath);
   const packageJsonPath = join(dirPath, "package.json");
-  const manifest = await readPackageManifest(packageJsonPath);
+  const manifest = await readExtensionPackageManifest(packageJsonPath);
 
-  if (manifest.error) {
+  const manifestError = manifest.error ?? manifest.extensionsError;
+  if (manifestError) {
     diagnostics.push({
       source,
       path: packageJsonPath,
-      message: manifest.error,
+      message: manifestError,
     });
     return { candidates, diagnostics };
   }

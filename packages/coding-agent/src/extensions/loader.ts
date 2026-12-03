@@ -1,32 +1,33 @@
-import { readFile } from "node:fs/promises";
 import { basename, extname } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { TObject } from "typebox";
 import {
   canonicalPathKey,
   type ExtensionSource,
+  errorMessage,
   isPathWithin,
   type ResolvedExtensionCandidate,
+  readExtensionPackageManifest,
 } from "./discovery.ts";
 import { registerExtensionHostPlugin } from "./host-plugin.ts";
-import type {
-  ExtensionAPI,
-  ExtensionDefinition,
-  ExtensionFactory,
-  ExtensionShortcutOptions,
-  ExtensionSystemPromptSection,
-  ExtensionToolDefinition,
-  ExtensionToolWrapper,
-  JsonValue,
-  WrappedToolBase,
-} from "./public.ts";
+import type { ExtensionAPI, ExtensionDefinition, ExtensionFactory } from "./public.ts";
+import { createStagingTransaction, type ExtensionRegistrations } from "./staging.ts";
 import { createPreProjectTrustGate, type ExtensionTrustGate, type TrustSkipCode } from "./trust.ts";
+
+export {
+  createStagingTransaction,
+  type ExtensionEntryRegistration,
+  type ExtensionHookEventName,
+  type ExtensionHookRegistration,
+  type ExtensionRegistrations,
+  type ExtensionShortcutRegistration,
+  type ExtensionToolWrapperRegistration,
+  type ExtensionTransaction,
+} from "./staging.ts";
 
 export const DEFAULT_EXTENSION_INIT_TIMEOUT_MS = 10_000;
 export const MAX_EXTENSION_ID_LENGTH = 128;
 export const USER_EXTENSION_ID_PATTERN = /^(@[a-z0-9._-]+\/)?[a-zA-Z0-9._-]{1,64}$/;
 export const BUILTIN_EXTENSION_ID_PATTERN = /^builtin:[a-zA-Z0-9._-]{1,64}$/;
-const SHORTCUT_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
 export type ExtensionIdValidationResult =
   | { readonly ok: true }
@@ -99,154 +100,6 @@ export interface BuiltinExtensionDescriptor {
   readonly setup: ExtensionFactory;
 }
 
-export type ExtensionHookEventName =
-  | "session_start"
-  | "session_shutdown"
-  | "input"
-  | "tool_call"
-  | "run_event";
-
-export interface ExtensionHookRegistration {
-  readonly event: ExtensionHookEventName;
-  readonly handler: (...args: never[]) => unknown;
-}
-
-export interface ExtensionToolWrapperRegistration {
-  readonly name: string;
-  readonly wrapper: (base: WrappedToolBase) => ExtensionToolWrapper;
-}
-
-export interface ExtensionShortcutRegistration {
-  readonly name: string;
-  readonly options: ExtensionShortcutOptions;
-}
-
-export interface ExtensionEntryRegistration {
-  readonly customType: string;
-  readonly data: JsonValue;
-}
-
-export interface ExtensionRegistrations {
-  readonly hooks: readonly ExtensionHookRegistration[];
-  readonly tools: readonly ExtensionToolDefinition[];
-  readonly toolWrappers: readonly ExtensionToolWrapperRegistration[];
-  readonly unregisteredTools: readonly string[];
-  readonly systemPromptSections: readonly ExtensionSystemPromptSection[];
-  readonly shortcuts: readonly ExtensionShortcutRegistration[];
-  readonly entries: readonly ExtensionEntryRegistration[];
-}
-
-export interface ExtensionTransaction {
-  readonly api: ExtensionAPI;
-  commit(): ExtensionRegistrations;
-  rollback(): void;
-  invalidate(): void;
-}
-
-export function createStagingTransaction(extensionId: string): ExtensionTransaction {
-  let stale = false;
-  const hooks: ExtensionHookRegistration[] = [];
-  const tools: ExtensionToolDefinition[] = [];
-  const registeredToolNames = new Set<string>();
-  const toolWrappers: ExtensionToolWrapperRegistration[] = [];
-  const unregisteredTools: string[] = [];
-  const systemPromptSections: ExtensionSystemPromptSection[] = [];
-  const registeredSectionIds = new Set<string>();
-  const shortcuts: ExtensionShortcutRegistration[] = [];
-  const registeredShortcutNames = new Set<string>();
-  const entries: ExtensionEntryRegistration[] = [];
-
-  function assertActive(): void {
-    if (stale) {
-      throw new Error(`Extension "${extensionId}" API handle is stale`);
-    }
-  }
-
-  const api: ExtensionAPI = {
-    on(event: ExtensionHookEventName, handler: (...args: never[]) => unknown) {
-      assertActive();
-      hooks.push({ event, handler });
-    },
-    registerTool<S extends TObject>(definition: ExtensionToolDefinition<S>) {
-      assertActive();
-      if (registeredToolNames.has(definition.name)) {
-        throw new Error(
-          `Extension "${extensionId}" registered duplicate tool name "${definition.name}"`,
-        );
-      }
-      registeredToolNames.add(definition.name);
-      tools.push(definition as unknown as ExtensionToolDefinition);
-    },
-    wrapTool(name: string, wrapper: (base: WrappedToolBase) => ExtensionToolWrapper) {
-      assertActive();
-      toolWrappers.push({ name, wrapper });
-    },
-    unregisterTool(name: string) {
-      assertActive();
-      registeredToolNames.delete(name);
-      unregisteredTools.push(name);
-    },
-    registerSystemPromptSection(section: ExtensionSystemPromptSection) {
-      assertActive();
-      if (registeredSectionIds.has(section.id)) {
-        throw new Error(
-          `Extension "${extensionId}" registered duplicate system prompt section "${section.id}"`,
-        );
-      }
-      registeredSectionIds.add(section.id);
-      systemPromptSections.push(section);
-    },
-    registerShortcut(name: string, options: ExtensionShortcutOptions) {
-      assertActive();
-      if (!SHORTCUT_NAME_PATTERN.test(name)) {
-        throw new Error(
-          `Extension "${extensionId}" registered invalid shortcut name "${name}": must match ${SHORTCUT_NAME_PATTERN.source}`,
-        );
-      }
-      if (registeredShortcutNames.has(name)) {
-        throw new Error(`Extension "${extensionId}" registered duplicate shortcut name "${name}"`);
-      }
-      registeredShortcutNames.add(name);
-      shortcuts.push({ name, options });
-    },
-    appendEntry(customType: string, data: JsonValue) {
-      assertActive();
-      entries.push({ customType, data });
-    },
-  };
-
-  return {
-    api,
-    commit(): ExtensionRegistrations {
-      return {
-        hooks: [...hooks],
-        tools: [...tools],
-        toolWrappers: [...toolWrappers],
-        unregisteredTools: [...unregisteredTools],
-        systemPromptSections: [...systemPromptSections],
-        shortcuts: [...shortcuts],
-        entries: [...entries],
-      };
-    },
-    rollback(): void {
-      stale = true;
-      hooks.length = 0;
-      tools.length = 0;
-      registeredToolNames.clear();
-      toolWrappers.length = 0;
-      unregisteredTools.length = 0;
-      systemPromptSections.length = 0;
-      registeredSectionIds.clear();
-      shortcuts.length = 0;
-      registeredShortcutNames.clear();
-      entries.length = 0;
-    },
-    invalidate(): void {
-      stale = true;
-    },
-  };
-}
-
 export interface LoadedExtension {
   readonly id: string;
   readonly source: ExtensionSource;
@@ -280,11 +133,6 @@ export interface LoadExtensionsOptions {
   readonly builtins?: readonly BuiltinExtensionDescriptor[];
   readonly trustGate?: ExtensionTrustGate;
   readonly initTimeoutMs?: number;
-  readonly createTransaction?: (meta: {
-    readonly id: string;
-    readonly source: ExtensionSource;
-    readonly entryPath?: string;
-  }) => ExtensionTransaction;
 }
 
 export interface LoadExtensionsResult {
@@ -294,60 +142,6 @@ export interface LoadExtensionsResult {
   readonly replacedBuiltins: readonly string[];
   readonly failedCanonicalPaths: readonly string[];
   readonly extensionRoots: readonly string[];
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-async function readPackageMetadata(packageJsonPath: string): Promise<{
-  readonly name?: string;
-  readonly replaces?: readonly string[];
-  readonly error?: string;
-}> {
-  let raw: string;
-  try {
-    raw = await readFile(packageJsonPath, "utf8");
-  } catch (error) {
-    return { error: `Failed to read package.json: ${errorMessage(error)}` };
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (error) {
-    return { error: `Invalid JSON in package.json: ${errorMessage(error)}` };
-  }
-
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return { error: "package.json must contain a JSON object" };
-  }
-
-  const record = parsed as Record<string, unknown>;
-  const name = typeof record.name === "string" ? record.name : undefined;
-
-  const codingAgent = record.codingAgent;
-  if (
-    typeof codingAgent === "object" &&
-    codingAgent !== null &&
-    !Array.isArray(codingAgent) &&
-    Object.hasOwn(codingAgent, "replaces")
-  ) {
-    const replaces = (codingAgent as Record<string, unknown>).replaces;
-    if (replaces !== undefined) {
-      if (
-        !Array.isArray(replaces) ||
-        !replaces.every((item) => typeof item === "string" && item.trim().length > 0)
-      ) {
-        return {
-          error: 'package.json "codingAgent.replaces" must be an array of non-empty strings',
-        };
-      }
-      return { name, replaces };
-    }
-  }
-
-  return { name };
 }
 
 type ValidatedExport =
@@ -456,7 +250,6 @@ export async function loadExtensions(
     builtins = [],
     trustGate = createPreProjectTrustGate(),
     initTimeoutMs = DEFAULT_EXTENSION_INIT_TIMEOUT_MS,
-    createTransaction = (meta) => createStagingTransaction(meta.id),
   } = options;
 
   const loaded: LoadedExtension[] = [];
@@ -507,9 +300,10 @@ export async function loadExtensions(
     let packageName: string | undefined;
     let manifestReplaces: readonly string[] = [];
     if (candidate.packageJsonPath !== undefined) {
-      const meta = await readPackageMetadata(candidate.packageJsonPath);
-      if (meta.error !== undefined) {
-        recordUserFailure(candidate, meta.error);
+      const meta = await readExtensionPackageManifest(candidate.packageJsonPath);
+      const manifestError = meta.error ?? meta.replacesError;
+      if (manifestError !== undefined) {
+        recordUserFailure(candidate, manifestError);
         continue;
       }
       packageName = meta.name;
@@ -573,6 +367,46 @@ export async function loadExtensions(
     }
   }
 
+  async function executeTransactionalSetup(params: {
+    readonly id: string;
+    readonly source: ExtensionSource;
+    readonly setup: ExtensionFactory;
+    readonly replaces: readonly string[];
+    readonly path: string;
+    readonly entryPath?: string;
+    readonly canonicalPath?: string;
+    readonly rootDir?: string;
+    readonly failurePrefix: string;
+  }): Promise<void> {
+    const tx = createStagingTransaction(params.id);
+    try {
+      await runSetupWithTimeout(params.setup, tx.api, initTimeoutMs, params.id);
+      const registrations = tx.commit();
+      loaded.push({
+        id: params.id,
+        source: params.source,
+        entryPath: params.entryPath,
+        canonicalPath: params.canonicalPath,
+        rootDir: params.rootDir,
+        replaces: params.replaces,
+        registrations,
+        invalidate: () => tx.invalidate(),
+      });
+    } catch (error) {
+      tx.rollback();
+      failed.push({
+        source: params.source,
+        path: params.path,
+        canonicalPath: params.canonicalPath,
+        message: `${params.failurePrefix}: ${errorMessage(error)}`,
+        fatal: params.source === "cli",
+      });
+      if (params.canonicalPath !== undefined) {
+        failedCanonicalPaths.push(params.canonicalPath);
+      }
+    }
+  }
+
   // 4. Invoke non-replaced Built-in Extensions first (deterministic load order).
   const claimedBuiltinIds = new Set<string>();
   for (const builtin of builtins) {
@@ -603,60 +437,30 @@ export async function loadExtensions(
       continue;
     }
 
-    const tx = createTransaction({ id: builtin.id, source: "builtin" });
-    try {
-      await runSetupWithTimeout(builtin.setup, tx.api, initTimeoutMs, builtin.id);
-      const registrations = tx.commit();
-      loaded.push({
-        id: builtin.id,
-        source: "builtin",
-        replaces: [],
-        registrations,
-        invalidate: () => tx.invalidate(),
-      });
-    } catch (error) {
-      tx.rollback();
-      failed.push({
-        source: "builtin",
-        path: builtin.id,
-        message: `Built-in extension "${builtin.id}" setup failed: ${errorMessage(error)}`,
-        fatal: false,
-      });
-    }
+    await executeTransactionalSetup({
+      id: builtin.id,
+      source: "builtin",
+      setup: builtin.setup,
+      replaces: [],
+      path: builtin.id,
+      failurePrefix: `Built-in extension "${builtin.id}" setup failed`,
+    });
   }
 
   // 5. Invoke allowed User Extensions in deterministic load order (user -> repo -> cli).
   for (const userExt of preparedUsers) {
     const { candidate } = userExt;
-    const tx = createTransaction({
+    await executeTransactionalSetup({
       id: userExt.id,
       source: candidate.source,
+      setup: userExt.setup,
+      replaces: userExt.replaces,
+      path: candidate.entryPath,
       entryPath: candidate.entryPath,
+      canonicalPath: candidate.canonicalPath,
+      rootDir: candidate.rootDir,
+      failurePrefix: `Extension "${userExt.id}" setup failed`,
     });
-    try {
-      await runSetupWithTimeout(userExt.setup, tx.api, initTimeoutMs, userExt.id);
-      const registrations = tx.commit();
-      loaded.push({
-        id: userExt.id,
-        source: candidate.source,
-        entryPath: candidate.entryPath,
-        canonicalPath: candidate.canonicalPath,
-        rootDir: candidate.rootDir,
-        replaces: userExt.replaces,
-        registrations,
-        invalidate: () => tx.invalidate(),
-      });
-    } catch (error) {
-      tx.rollback();
-      failed.push({
-        source: candidate.source,
-        path: candidate.entryPath,
-        canonicalPath: candidate.canonicalPath,
-        message: `Extension "${userExt.id}" setup failed: ${errorMessage(error)}`,
-        fatal: candidate.source === "cli",
-      });
-      failedCanonicalPaths.push(candidate.canonicalPath);
-    }
   }
 
   return {
