@@ -100,7 +100,8 @@ carries the Session's Transcript, and the Session goes on in the same file.
 
 The Session keeps the system prompt it was saved with, so an edited `AGENTS.md` does not change it.
 Coding Agent rebuilds the prompt, and says so in a notice, only when its own version or commit or
-the names of its tools changed, or when the file has no prompt.
+the names of its tools changed, or when the file has no prompt. After a rebuild it also names each
+Project Instructions file that it skipped, as a new Session does.
 
 Coding Agent exits 2 before the TUI draws when it cannot reopen the newest Session:
 

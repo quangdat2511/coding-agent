@@ -319,8 +319,10 @@ Note.
   redraw can put that reasoning back on its entry. No adapter streams displayable reasoning today,
   so none is written until one does.
 - Notices are not stored. After a resume the only Session notices are the crash notice and the
-  rebuild notice of §4.7, when they apply, besides the startup notices of §5.8 and §6.11. There is
-  no `resumed` record and no separator, and the view opens at the bottom.
+  rebuild notice of §4.7, when they apply, besides the startup notices of §5.8 and §6.11. A rebuild
+  notice is followed by one for each Project Instructions candidate that the rebuilt prompt skips, as
+  in a new Session (CDA-193). There is no `resumed` record and no separator, and the view opens at
+  the bottom.
 
 #### 4.10 Session name
 

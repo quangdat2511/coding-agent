@@ -193,6 +193,9 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       toolNames: prepared.toolNames,
       codingAgent: BUILD_INFO,
     };
+    const builtNowNotices = prepared.skippedInstructions.map(
+      ({ path, reason }) => `Project Instructions candidate ${path} skipped: ${reason}`,
+    );
     const sessions: SessionSource = {
       async create() {
         if (lock.taken === undefined) await takeLock(settings.repoRoot);
@@ -212,17 +215,17 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
           id: sessionId,
           systemPrompt: prepared.systemPrompt,
           file,
-          notices: [
-            ...startupNotices,
-            ...prepared.skippedInstructions.map(
-              ({ path, reason }) => `Project Instructions candidate ${path} skipped: ${reason}`,
-            ),
-            ...(taken?.notices ?? []),
-          ],
+          notices: [...startupNotices, ...builtNowNotices, ...(taken?.notices ?? [])],
         };
       },
       async resume(id) {
-        const resumed = await resumeSession({ locks, sessionId: id, builtNow, redact });
+        const resumed = await resumeSession({
+          locks,
+          sessionId: id,
+          builtNow,
+          builtNowNotices,
+          redact,
+        });
         if (!resumed.ok) return resumed;
         // A start inside a Worktree already holds a new Session's lock from its wait for a removal.
         lock.taken?.lock?.release();

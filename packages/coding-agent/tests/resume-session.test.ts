@@ -49,6 +49,7 @@ const resume = (options: Partial<ResumeSessionOptions> = {}) =>
     locks,
     sessionId: SAVED_SESSION_ID,
     builtNow: BUILT_NOW,
+    builtNowNotices: [],
     redact: (text) => text,
     ...options,
   });
@@ -268,6 +269,7 @@ describe("the resumed Session's system prompt", () => {
     await save();
     const { session } = await resumed({
       builtNow: { ...BUILT_NOW, toolNames: [] },
+      builtNowNotices: ["AGENTS.md skipped"],
       files: {
         create: () => {},
         append: () => {
@@ -280,6 +282,7 @@ describe("the resumed Session's system prompt", () => {
     expect(session.file).toBeUndefined();
     expect(session.notices).toEqual([
       "System prompt rebuilt: the tools changed.",
+      "AGENTS.md skipped",
       "This Session is no longer saved: ENOSPC: no space left on device",
     ]);
   });

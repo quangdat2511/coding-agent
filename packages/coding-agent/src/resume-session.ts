@@ -16,6 +16,8 @@ export interface ResumeSessionOptions {
   readonly locks: SessionLocks;
   readonly sessionId: string;
   readonly builtNow: BuiltSystemPrompt;
+  // Shown only when the Session goes on with `builtNow`.
+  readonly builtNowNotices: readonly string[];
   readonly redact: Redact;
   readonly files?: SessionFileSystem;
 }
@@ -48,7 +50,7 @@ const refused = (reason: ResumeRefusal) => ({ ok: false, reason }) as const;
 function openSaved(
   options: ResumeSessionOptions,
 ): Reply<{ readonly session: OpenedSession }, ResumeRefusal> {
-  const { locks, sessionId, builtNow, redact, files } = options;
+  const { locks, sessionId, builtNow, builtNowNotices, redact, files } = options;
   const found = readSavedSession(locks.folder, sessionId);
   if (found === undefined || !isSavedIn(found.saved, locks.repoRoot)) {
     return refused({ code: "not_found" });
@@ -71,14 +73,14 @@ function openSaved(
     };
   }
   const { systemPrompt } = builtNow;
-  const rebuilt = `System prompt rebuilt: ${reason}.`;
+  const notices = [`System prompt rebuilt: ${reason}.`, ...builtNowNotices];
   try {
     file.saveSystemPrompt(builtNow, systemClock.now());
   } catch (error) {
-    const notices = [rebuilt, noLongerSavedNotice(messageOf(error))];
+    notices.push(noLongerSavedNotice(messageOf(error)));
     return { ok: true, session: { ...session, systemPrompt, notices } };
   }
-  return { ok: true, session: { ...session, systemPrompt, file, notices: [rebuilt] } };
+  return { ok: true, session: { ...session, systemPrompt, file, notices } };
 }
 
 // The lock comes first, because its previous holder may have appended until it released.

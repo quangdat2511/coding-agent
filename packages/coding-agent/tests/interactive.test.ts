@@ -947,7 +947,10 @@ describe("--continue", () => {
     expect(await readdir(folder())).toEqual([name]);
   });
 
-  it("reuses the stored system prompt although the Project Instructions changed", async () => {
+  it.each([
+    { name: "the Project Instructions changed", systemPrompt: "Built from an edited AGENTS.md." },
+    { name: "the same one would be built now", systemPrompt: SCRIPTED_SYSTEM_PROMPT },
+  ])("reuses the stored system prompt with no notice when $name", async ({ systemPrompt }) => {
     const first = start();
     await waitFor(() => first.tui.mounted(), "the TUI");
     await runCodingTask(first.tui, "first");
@@ -961,7 +964,7 @@ describe("--continue", () => {
         return prepared.ok
           ? {
               ...prepared,
-              systemPrompt: "Built from an edited AGENTS.md.",
+              systemPrompt,
               skippedInstructions: [{ path: "CLAUDE.md", reason: "empty" }],
             }
           : prepared;
@@ -986,15 +989,20 @@ describe("--continue", () => {
       prepare: async (config) => {
         const prepared = await agent.prepare(config);
         return prepared.ok
-          ? { ...prepared, systemPrompt: "Built now.", toolNames: ["bash", "grep"] }
+          ? {
+              ...prepared,
+              systemPrompt: "Built now.",
+              toolNames: ["bash", "grep"],
+              skippedInstructions: [{ path: "CLAUDE.md", reason: "empty" }],
+            }
           : prepared;
       },
     });
 
-    expect(run.tui.latest().sessionView.at(-1)).toMatchObject({
-      kind: "notice",
-      text: "System prompt rebuilt: the tools changed.",
-    });
+    expect(run.tui.latest().sessionView.slice(-2)).toMatchObject([
+      { kind: "notice", text: "System prompt rebuilt: the tools changed." },
+      { kind: "notice", text: "Project Instructions candidate CLAUDE.md skipped: empty" },
+    ]);
     await runCodingTask(run.tui, "second");
     expect(requests[0]?.systemPrompt).toBe("Built now.");
     await quit(run);
