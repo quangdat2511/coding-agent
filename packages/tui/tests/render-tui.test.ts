@@ -9,6 +9,7 @@ import {
   FRAME_COLUMNS,
   HEADER_HEIGHT,
   mountOn,
+  prompt,
   SESSION,
   unmountTui,
   usageRow,
@@ -680,6 +681,25 @@ describe("renderTui", () => {
       expect(screen.at(-4)).toBe(`│ › line 1${" ".repeat(28)} │`);
       expect(screen.at(-3)).toBe(`│   line 2${" ".repeat(28)} │`);
       expect(usageRow(terminal)).toBe("↑200 ↓50 $0.00");
+    });
+
+    it("keeps Session Usage directly under Prompt in a 24-row frame with a Queue strip", async () => {
+      const terminal = createTestTerminal(WIDTH, ROWS);
+      const tui = mountOn(terminal, {
+        sessionView: [{ kind: "user", id: "task", text: TASK }],
+        session: { ...SESSION, usage: FULL_USAGE },
+        queue: { items: [{ id: "q-1", kind: "steer", text: "queued steer" }] },
+      });
+      await tui.flush();
+
+      const screen = terminal.screen();
+      expect(screen).toHaveLength(ROWS);
+      expect(viewport(terminal)).toHaveLength(17);
+      expect(screen.at(-5)).toContain("STEER queued steer");
+      expect(screen.at(-4)).toBe(`├${"─".repeat(WIDTH - 2)}┤`);
+      expect(prompt(terminal)).toBe("›");
+      expect(usageRow(terminal)).toBe("↑12k ↓4.6k R98k W2.1k $0.012");
+      expect(screen.at(-1)).toContain("1 steer");
     });
   });
 });

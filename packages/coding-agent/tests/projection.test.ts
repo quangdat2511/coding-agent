@@ -1141,6 +1141,7 @@ describe("a recorded event sequence", () => {
         ...SESSION,
         usage: { inputTokens: 10, outputTokens: 5, costUsd: 0.002 },
       },
+      queue: { items: [] },
     });
     const turnCompleted = event("model_turn_completed", {
       modelTurnId: "t1",

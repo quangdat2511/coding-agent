@@ -316,7 +316,7 @@ describe("Prompt", () => {
     await tui.flush();
     expect(terminal.screen()[0]?.startsWith("╭─ /repo · ")).toBe(true);
     expect(unframe(terminal.screen()[1] ?? "")).toBe("› abc");
-    expect(hint(terminal)).toStartWith("Enter steer · Esc cancel");
+    expect(hint(terminal)).toStartWith("Enter steer · Alt+Enter follow-up");
 
     terminal.resize(COLUMNS + FRAME_COLUMNS, 2);
     await tui.flush();
