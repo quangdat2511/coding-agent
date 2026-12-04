@@ -1,15 +1,24 @@
 import wrapAnsi from "wrap-ansi";
+import type { Tone } from "./colors.ts";
+import { diffLines } from "./diff-rows.ts";
 import type { SessionViewEntry } from "./types.ts";
 
+// A run of text in one tone. Without a tone the text keeps the terminal's default foreground.
+export interface RowSpan {
+  readonly text: string;
+  readonly tone?: Tone;
+}
+
 // One terminal row of the laid-out Session view. offset counts the rows of its entry from 0, so an
-// entry ID and an offset name the same text at any terminal width.
+// entry ID and an offset name the same text at any terminal width. An ordinary row is one unstyled
+// span and a blank separator has no span.
 export interface SessionViewRow {
   readonly entryId: string;
   readonly offset: number;
-  readonly text: string;
-  // Set on the rows of a notice, which the Session view draws in amber.
-  readonly notice?: true;
+  readonly spans: readonly RowSpan[];
 }
+
+type Line = readonly RowSpan[];
 
 type Entry<Kind extends SessionViewEntry["kind"]> = Extract<SessionViewEntry, { kind: Kind }>;
 
@@ -27,7 +36,7 @@ export const TASK_CONTINUATION = " ".repeat(TASK_MARKER.length);
 
 // TuiModel entries are readonly, so an entry object keeps its rows until the width changes and an
 // update only wraps the entries it replaced.
-const cache = new WeakMap<SessionViewEntry, { columns: number; lines: readonly string[] }>();
+const cache = new WeakMap<SessionViewEntry, { columns: number; lines: readonly Line[] }>();
 
 // Lays out the whole Session view at the given width. Consecutive entries are separated by one
 // blank row, which belongs to the entry above it.
@@ -38,19 +47,17 @@ export function sessionViewRows(
   const rows: SessionViewRow[] = [];
   for (const [index, entry] of sessionView.entries()) {
     const lines = entryLines(entry, columns);
-    const block = index === sessionView.length - 1 ? lines : [...lines, ""];
-    for (const [offset, text] of block.entries()) {
-      rows.push(
-        entry.kind === "notice" && offset < lines.length
-          ? { entryId: entry.id, offset, text, notice: true }
-          : { entryId: entry.id, offset, text },
-      );
+    const block = index === sessionView.length - 1 ? lines : [...lines, NO_SPANS];
+    for (const [offset, spans] of block.entries()) {
+      rows.push({ entryId: entry.id, offset, spans });
     }
   }
   return rows;
 }
 
-function entryLines(entry: SessionViewEntry, columns: number): readonly string[] {
+const NO_SPANS: Line = [];
+
+function entryLines(entry: SessionViewEntry, columns: number): readonly Line[] {
   const cached = cache.get(entry);
   if (cached?.columns === columns) {
     return cached.lines;
@@ -60,23 +67,29 @@ function entryLines(entry: SessionViewEntry, columns: number): readonly string[]
   return lines;
 }
 
-function layoutEntry(entry: SessionViewEntry, columns: number): string[] {
+// An ordinary line is one unstyled span, and an empty one has none.
+function plain(lines: readonly string[]): Line[] {
+  return lines.map((text) => (text === "" ? NO_SPANS : [{ text }]));
+}
+
+function layoutEntry(entry: SessionViewEntry, columns: number): Line[] {
   switch (entry.kind) {
     case "user":
-      return userLines(entry, columns);
+      return plain(userLines(entry, columns));
     case "assistant":
-      return assistantLines(entry, columns);
+      return plain(assistantLines(entry, columns));
     case "tool_call":
       return toolCallLines(entry, columns);
     case "verification":
-      return [
+      return plain([
         ...wrap(`verification [${entry.status}]`, columns),
         ...(entry.evidence ?? []).flatMap((line) => indented(line, columns)),
-      ];
+      ]);
+    // A notice is a warning, drawn in amber.
     case "notice":
-      return wrap(entry.text, columns);
+      return wrap(entry.text, columns).map((text) => [{ text, tone: "warning" }]);
     case "outcome":
-      return outcomeLines(entry, columns);
+      return plain(outcomeLines(entry, columns));
     default: {
       const unhandled: never = entry;
       throw new Error(`Unhandled Session view entry: ${JSON.stringify(unhandled)}`);
@@ -91,7 +104,7 @@ function userLines(entry: Entry<"user">, columns: number): string[] {
   );
 }
 
-function toolCallLines(entry: Entry<"tool_call">, columns: number): string[] {
+function toolCallLines(entry: Entry<"tool_call">, columns: number): Line[] {
   const { result } = entry;
   // Status, error code, skip reason and truncation are spelled out because colors depend on the
   // terminal.
@@ -104,11 +117,16 @@ function toolCallLines(entry: Entry<"tool_call">, columns: number): string[] {
     .filter(Boolean)
     .join(", ");
   const header = [entry.toolName, entry.summary, `[${details}]`].filter(Boolean).join(" ");
-  const output =
+  // The header covers the whole diff. A diff that has no row shows the content as any other
+  // result does.
+  const diff = result?.details?.kind === "edit_diff" ? result.details.rows : [];
+  const output: Line[] =
     result === undefined
-      ? progressLines(entry.progress, columns)
-      : indented(result.content, columns);
-  return [...wrap(header, columns), ...output];
+      ? plain(progressLines(entry.progress, columns))
+      : diff.length > 0
+        ? diffLines(diff, columns)
+        : plain(indented(result.content, columns));
+  return [...plain(wrap(header, columns)), ...output];
 }
 
 // Reasoning comes before the text, indented under the header, so it reads as the model thinking
