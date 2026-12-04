@@ -147,9 +147,14 @@ export function queueStripRows(
     const badge = item.kind === "steer" ? STEER : queue.waiting === undefined ? NEXT : WAIT;
     const isSelected = index === selected;
     const edit = isSelected && view?.edit !== undefined;
+    // An edit scrolls within its rows, so only the selected item's text is cut with an ellipsis.
     const texts =
-      index === anchor && anchorRows !== undefined ? anchorRows : [firstLine(item.text)];
-    texts.slice(0, index === anchor ? anchorHeight : 1).forEach((text, line) => {
+      index === anchor && anchorRows !== undefined
+        ? edit
+          ? anchorRows.slice(0, anchorHeight)
+          : cut(anchorRows, anchorHeight)
+        : [firstLine(item.text)];
+    texts.forEach((text, line) => {
       rows.push({ kind: "item", id: item.id, line, badge, text, selected: isSelected, edit });
     });
   }
@@ -167,8 +172,21 @@ function expandedRows(item: TuiQueue["items"][number] | undefined, view: QueueSt
   }
   const columns = Math.max(1, view.columns - textColumn(false));
   const rows = wrap((item?.text ?? "").trim(), columns).map((row) => row.trimEnd());
-  return (rows.length === 0 ? [""] : rows).slice(0, Math.max(1, view.maxItemRows));
+  return cut(rows.length === 0 ? [""] : rows, view.maxItemRows);
 }
+
+// The first `count` rows of an item's text, at least one. When rows are left out, the last row
+// shown ends with an ellipsis, so a long item does not look complete. The row then takes one
+// column more than it has, and the row's truncate-end wrap puts the ellipsis in its last column.
+function cut(rows: readonly string[], count: number): string[] {
+  const kept = rows.slice(0, Math.max(1, count));
+  if (kept.length < rows.length) {
+    kept[kept.length - 1] = `${kept.at(-1)}${ELLIPSIS}`;
+  }
+  return kept;
+}
+
+const ELLIPSIS = "…";
 
 // The counts for the right of the bottom border, such as "2 steer · 2 next", or nothing while
 // nothing is queued (ADR 0009 §8.2).

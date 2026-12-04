@@ -143,6 +143,10 @@ export function mountTui(
   // The queued items the TUI itself deleted or started, until they leave the model: their leaving
   // is no news, so no notice says the run took or started them.
   const removing = new Set<string>();
+  // When the selected item last left the queue by itself, as the run took it or it started. Apart
+  // from lastActivity, so keys typed quickly in the queue selection mode, such as Up then d, still
+  // count.
+  let selectionLeftAt = Number.NEGATIVE_INFINITY;
 
   // How the screen is shared out for the terminal's current size and the text typed so far.
   function measure() {
@@ -331,9 +335,18 @@ export function mountTui(
 
   // Carries out the actions of one key press or paste in order, reading the mode again for each:
   // Ink can deliver n and the reason typed after it before the frame is drawn again.
-  function perform(actions: readonly KeyAction[]) {
+  function perform(keyActions: readonly KeyAction[]) {
     const quiet = now() - lastActivity >= QUIET_MS;
     lastActivity = now();
+    // Right after the selected item left by itself, only scrolling counts: any other key was meant
+    // for the item that left (ADR 0009 §3.7). The notice that says why stays.
+    const actions =
+      now() - selectionLeftAt >= QUIET_MS
+        ? keyActions
+        : keyActions.filter((action) => action.kind === "scroll");
+    if (actions.length === 0) {
+      return;
+    }
     // A notice and a pending Quit last until the next key, which this is.
     const quitPending = input.quitPending;
     input = { ...input, notice: undefined, quitPending: undefined };
@@ -461,9 +474,11 @@ export function mountTui(
     });
   }
 
-  function restorePrompt(text: string) {
+  // Puts `text` ahead of the draft, with `separator` between them when there is a draft. The
+  // cursor stays where it was in the draft.
+  function restorePrompt(text: string, separator = "\n") {
     const typed = input.prompt;
-    const prefix = typed.text === "" ? text : `${text}\n`;
+    const prefix = typed.text === "" ? text : `${text}${separator}`;
     input = {
       ...input,
       prompt: { text: prefix + typed.text, cursor: prefix.length + typed.cursor, start: 0 },
@@ -565,8 +580,7 @@ export function mountTui(
   }
 
   // Puts the whole queue back in the Prompt: the texts, Steers then Follow-ups, joined with a blank
-  // line and put ahead of the draft, in Pi's order (ADR 0009 §8.6). The cursor stays where it was
-  // in the draft.
+  // line and put ahead of the draft, in Pi's order (ADR 0009 §8.6).
   function dequeue() {
     const reply = handlers.onAction("queue.dequeue", {});
     if (!reply.ok) {
@@ -576,20 +590,17 @@ export function mountTui(
     if (reply.texts.length === 0) {
       return;
     }
-    const typed = input.prompt;
-    const joined = reply.texts.join("\n\n");
-    const prefix = typed.text === "" ? joined : `${joined}\n\n`;
-    input = {
-      ...input,
-      prompt: { text: prefix + typed.text, cursor: prefix.length + typed.cursor, start: 0 },
-    };
+    restorePrompt(reply.texts.join("\n\n"), "\n\n");
   }
 
   // Keeps the selection and the edit on items that are still queued, after the model changed. An
   // edited item can leave only when the queue is emptied. When the selected item leaves, the
   // selection moves to the item that took its place, and the mode ends once the queue is empty.
   // A notice says when the run took the selected Steer or the selected Follow-up started, unless
-  // the TUI deleted or started it itself.
+  // the TUI deleted or started it itself. A Steer that leaves as a new run opens was not taken: the
+  // last run settled, the Steer became the head Follow-up and started (ADR 0009 §3.4). When the
+  // selected item left by itself, the keys rest for QUIET_MS, so a key meant for it does not land
+  // on the item that took its place, or on the Prompt once the mode ended.
   function reconcile(previous: TuiModel, next: TuiModel) {
     const { items } = next.queue;
     const queued = (id: string) => items.some((item) => item.id === id);
@@ -603,10 +614,13 @@ export function mountTui(
     const index = previous.queue.items.findIndex((item) => item.id === selected);
     const kind = previous.queue.items[index]?.kind;
     const own = removing.delete(selected);
+    if (!own) {
+      selectionLeftAt = now();
+    }
     const notice =
       own || next.run === undefined || kind === undefined
         ? undefined
-        : kind === "steer"
+        : kind === "steer" && previous.run?.id === next.run.id
           ? SELECTED_STEER_TAKEN
           : SELECTED_FOLLOW_UP_STARTED;
     const neighbor = items[Math.min(Math.max(index, 0), items.length - 1)];

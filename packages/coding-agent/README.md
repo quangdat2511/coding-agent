@@ -160,7 +160,9 @@ selection, and `Down` past the last item returns to the Prompt, which keeps its 
 `Alt+Up` (`Alt+Q` on Windows and WSL) puts every waiting item back in the Prompt, Steers first,
 ahead of your draft and separated by blank lines. If the run takes an item, or a Follow-up starts,
 before your action arrives, the action is refused and the bottom border says so. A notice also
-says when the run takes the selected Steer or the selected Follow-up starts.
+says when the run takes the selected Steer or the selected Follow-up starts. For half a second
+after that, keys other than `Page Up` and `Page Down` do nothing, so a key meant for the item that
+left does not act on the item that took its place.
 
 The Session Controller carries out what the Full-screen TUI asks for and refuses what it cannot do.
 The TUI shows each refusal in amber in the bottom border, in place of the key hints, until the

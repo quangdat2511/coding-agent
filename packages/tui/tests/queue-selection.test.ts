@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { QUIET_MS } from "../src/input.ts";
 import { queueStripRows } from "../src/queue-strip.ts";
 import {
   SELECTED_FOLLOW_UP_STARTED,
@@ -48,8 +49,9 @@ type Replies = Parameters<typeof recordingHandlers>[0];
 function mount(model: TestModel, replies: Replies = {}, keys: TestKeys = {}, columns = COLUMNS) {
   const terminal = createTestTerminal(columns, ROWS);
   const { handlers, calls } = recordingHandlers(replies);
-  const tui = mountOn(terminal, model, handlers, {}, { now: manualClock().now }, keys);
-  return { tui, terminal, calls };
+  const clock = manualClock();
+  const tui = mountOn(terminal, model, handlers, {}, { now: clock.now }, keys);
+  return { tui, terminal, calls, clock };
 }
 
 // The rows of the Queue strip, between the last two separators, without the side borders.
@@ -150,12 +152,69 @@ describe("the Queue selection mode", () => {
   });
 
   it("ends by itself when the queue empties", async () => {
-    const { tui, terminal } = mount({ sessionView: [], run: RUN, queue: QUEUE });
+    const { tui, terminal, clock } = mount({ sessionView: [], run: RUN, queue: QUEUE });
     await terminal.press("draft", SHIFT_UP);
     tui.update({ sessionView: [], run: RUN });
+    clock.advance(QUIET_MS);
     await terminal.press("!");
     await tui.flush();
     expect(prompt(terminal)).toBe("› draft!");
+  });
+
+  it("drops the keys meant for a selected Steer the run took, until the keyboard rests", async () => {
+    const { tui, terminal, calls, clock } = mount({ sessionView: [], run: RUN, queue: QUEUE });
+    await terminal.press(SHIFT_UP, KEYS.up, KEYS.up);
+    tui.update({ sessionView: [], run: RUN, queue: without(QUEUE, "queued-2") });
+    // d was meant for the Steer, not for the Follow-up that took its place.
+    await terminal.press("d");
+    await tui.flush();
+    expect(calls).toEqual([]);
+    expect(hint(terminal)).toBe(SELECTED_STEER_TAKEN);
+    clock.advance(QUIET_MS);
+    await terminal.press("d");
+    expect(calls).toEqual([{ id: "queue.delete", args: { itemId: "queued-1" } }]);
+  });
+
+  it("drops Enter meant for a selected Follow-up that started", async () => {
+    const { tui, terminal, calls } = mount({ sessionView: [], run: RUN, queue: QUEUE });
+    await terminal.press(SHIFT_UP, KEYS.up);
+    const next = { id: "run-2", modelTurn: 0, maxModelTurns: 4 };
+    tui.update({ sessionView: [], run: next, queue: without(QUEUE, "queued-1") });
+    await terminal.press(KEYS.enter);
+    await tui.flush();
+    // queued-3 stays a Follow-up: send now would have made it a Steer for good.
+    expect(calls).toEqual([]);
+    expect(hint(terminal)).toBe(SELECTED_FOLLOW_UP_STARTED);
+  });
+
+  it("drops Esc meant to leave a mode that ended by itself, so the run goes on", async () => {
+    const steer = { items: [{ id: "queued-2", kind: "steer" as const, text: "use redis" }] };
+    const { tui, terminal, calls, clock } = mount({ sessionView: [], run: RUN, queue: steer });
+    await terminal.press(SHIFT_UP);
+    tui.update({ sessionView: [], run: RUN });
+    await terminal.press(KEYS.escape);
+    await tui.flush();
+    expect(calls).toEqual([]);
+    clock.advance(QUIET_MS);
+    await terminal.press(KEYS.escape);
+    expect(calls).toEqual([{ id: "run.cancel", args: { runId: "run-1" } }]);
+  });
+
+  it("still takes keys typed quickly while nothing left by itself", async () => {
+    const { tui, terminal, calls } = mount({ sessionView: [], run: RUN, queue: QUEUE });
+    await terminal.press(SHIFT_UP, KEYS.up, "d");
+    await tui.flush();
+    expect(calls).toEqual([{ id: "queue.delete", args: { itemId: "queued-1" } }]);
+  });
+
+  it("says that a selected Steer started when the run settled before taking it", async () => {
+    const { tui, terminal } = mount({ sessionView: [], run: RUN, queue: QUEUE });
+    await terminal.press(SHIFT_UP, KEYS.up, KEYS.up);
+    // The run succeeded: the Steer became the head Follow-up and opened the next run (§3.4).
+    const next = { id: "run-2", modelTurn: 0, maxModelTurns: 4 };
+    tui.update({ sessionView: [], run: next, queue: without(QUEUE, "queued-2") });
+    await tui.flush();
+    expect(hint(terminal)).toBe(SELECTED_FOLLOW_UP_STARTED);
   });
 
   it("says when the run takes the selected Steer or the selected Follow-up starts", async () => {
@@ -371,6 +430,17 @@ describe("queueStripRows with a selection", () => {
       " item 7",
       "2 more below",
     ]);
+  });
+
+  it("ends the last row it shows with an ellipsis when the selected text is cut", () => {
+    const long = [{ id: "queued-1", kind: "followUp" as const, text: "a b c d e f g h" }];
+    // Two text columns a row, after the badge and its space: one word a row.
+    const view = { selected: "queued-1", columns: 8, maxItemRows: 3 };
+    expect(text(queueStripRows({ items: long }, 100, view))).toEqual([">a", ">b", ">c…"]);
+    // On a short frame the rows that fit are cut the same way.
+    expect(text(queueStripRows({ items: long }, 2, view))).toEqual([">a", ">b…"]);
+    // Text that fits shows no ellipsis.
+    expect(text(queueStripRows({ items: long }, 100, { ...view, maxItemRows: 8 }))).toHaveLength(8);
   });
 
   it("gives the other items' rows up first on a short frame, those below first", () => {
