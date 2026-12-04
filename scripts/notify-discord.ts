@@ -88,7 +88,9 @@ export type Plan =
 
 export type Config = { userIds: Record<string, string>; tagId?: string };
 
-export type Push = { sha: string; title: string; reviewers: string[] };
+// `sameChange` is true when the push left the change of the pull request as it was, such as a
+// rebase onto a newer main with no conflict to fix.
+export type Push = { sha: string; title: string; reviewers: string[]; sameChange: boolean };
 
 export type Review = {
   id: number;
@@ -295,6 +297,10 @@ export function planPush(
   if (event.pull_request.draft) return { kind: "skip", reason: "Draft pull request." };
   if (!record) return { kind: "skip", reason: "No post for this pull request." };
   if (!push) return { kind: "skip", reason: "No details about the push." };
+  // The reviewers have nothing new to read, so the push does not ping them.
+  if (push.sameChange) {
+    return { kind: "skip", reason: "The push left the change of the pull request as it was." };
+  }
   const content = [
     `Chủ PR vừa push code mới: \`${push.sha.slice(0, 7)}\` ${push.title}`,
     `Reviewer: ${people(push.reviewers, config.userIds)}`,
@@ -454,9 +460,10 @@ export function planLateReviews(
   return plans;
 }
 
-// The note for a pull request that a push to main made conflict or fall behind. A conflict
-// mentions the author. A branch that is only out of date mentions no one, because every merge into
-// main makes every open pull request out of date.
+// The note for a pull request that a push to main made conflict. It mentions the author. A branch
+// that is only out of date gets no note: every merge into main makes every open pull request out of
+// date, and the merge box on GitHub already says so, because the ruleset requires an up-to-date
+// branch.
 export function planMainPush(
   author: string,
   change: BranchChange,
@@ -465,15 +472,12 @@ export function planMainPush(
   config: Config,
 ): Plan {
   if (change.kind === "unchanged") return { kind: "skip", reason: change.reason };
-  const commit = `sau commit \`${after.slice(0, 7)}\` mới trên \`main\``;
   if (change.kind === "outdated") {
-    const cause = merged ? `sau khi #${merged.number} được merge` : commit;
-    const content = `Branch đã cũ so với \`main\` ${cause}. Nhớ rebase trước khi merge.`;
-    return { kind: "note", message: message(content, [], config) };
+    return { kind: "skip", reason: "The branch is out of date, which GitHub shows itself." };
   }
   const cause = merged
     ? `sau khi #${merged.number} của ${mention(merged.login, config.userIds)} được merge`
-    : commit;
+    : `sau commit \`${after.slice(0, 7)}\` mới trên \`main\``;
   const lines = [
     `${mention(author, config.userIds)} PR đang conflict với \`main\` ${cause}.`,
     "Khi còn conflict, GitHub không chạy CI và không báo review mới vào post này. Rebase lên `main` để gỡ conflict. Review trong lúc conflict sẽ được báo bù ở lần push sau.",
@@ -658,7 +662,7 @@ async function pushDetails(
   context: GitHubContext,
   event: PullRequestEvent,
   history: Review[],
-): Promise<Push> {
+): Promise<Omit<Push, "sameChange">> {
   const sha = event.after;
   if (!sha) throw new Error("The synchronize event has no head commit.");
   const commit = (await github(context, `/commits/${sha}`)) as { commit?: { message?: string } };
@@ -786,7 +790,8 @@ async function lateReviewPlans(
   return planLateReviews(author, missed, config, replies);
 }
 
-// A synchronize event: first the late notes for reviews the relay missed, then the push note.
+// A synchronize event: first the late notes for reviews the relay missed, then the push note. A
+// push that kept the change of the pull request, such as a clean rebase, gets no push note.
 async function postPush(
   context: GitHubContext,
   dependencies: Dependencies,
@@ -813,7 +818,10 @@ async function postPush(
       await postToDiscord(dependencies.fetch, webhook, { thread_id: record.id }, note.message);
       lines.push(`Posted a late review note to thread ${record.id}.`);
     }
-    push = await pushDetails(context, event, history);
+    // A push that kept the change gets no note, so it needs no commit title or reviewers.
+    push = (await pushKeptChange(context.env, dependencies.git, event, lines))
+      ? { sha: event.after ?? "", title: "", reviewers: [], sameChange: true }
+      : { ...(await pushDetails(context, event, history)), sameChange: false };
   }
   const plan = planPush(event, record, config, push);
   if (plan.kind === "note" && record) {
@@ -864,6 +872,68 @@ export async function branchChange(
     return { kind: "unchanged", reason: "The branch was already out of date." };
   }
   return { kind: "outdated" };
+}
+
+// The change that `head` makes to `main`: the diff from their merge base, without the index lines
+// and the hunk headers. A rebase onto a newer main gives the commits new hashes and moves the hunks
+// to other line numbers, but leaves the rest of the diff as it was.
+async function changeOf(git: Git, main: string, head: string): Promise<string> {
+  const base = await git(["merge-base", main, head]);
+  const fork = base.stdout.trim();
+  if (base.exitCode !== 0 || !fork) {
+    throw new Error(`git merge-base failed with ${base.exitCode}: ${oneLine(base.stderr)}`);
+  }
+  const diff = await git(["diff", "--no-color", "--no-ext-diff", fork, head]);
+  if (diff.exitCode !== 0) {
+    throw new Error(`git diff failed with ${diff.exitCode}: ${oneLine(diff.stderr)}`);
+  }
+  return diff.stdout
+    .split("\n")
+    .filter((line) => !line.startsWith("index "))
+    .map((line) => (line.startsWith("@@") ? "@@" : line))
+    .join("\n");
+}
+
+// Whether the push from `before` to `after` left the change of the pull request as it was. GitHub
+// keeps an approval after such a push, and the reviewers have nothing new to read. A change to
+// whitespace counts as a new change. If main changed lines next to the change, the context lines
+// differ, and the push counts as a new change.
+export async function sameChange(
+  git: Git,
+  main: string,
+  before: string,
+  after: string,
+): Promise<boolean> {
+  return (await changeOf(git, main, before)) === (await changeOf(git, main, after));
+}
+
+// Whether a push to the pull request kept its change. The checkout is main, so HEAD is main. When
+// git cannot tell, `lines` gets a warning and the push counts as a new change, so that the
+// reviewers still hear of it.
+async function pushKeptChange(
+  env: Record<string, string | undefined>,
+  git: Git,
+  event: PullRequestEvent,
+  lines: string[],
+): Promise<boolean> {
+  const { before, after } = event;
+  if (!before || !after) return false;
+  try {
+    // A force push leaves the previous head on no ref, but GitHub still serves it by its hash: the
+    // old head of PR #156 before its rebase, on no ref since, could still be fetched.
+    const fetched = await git(
+      ["fetch", "--no-tags", "--quiet", "origin", before, after],
+      gitAuth(env),
+    );
+    if (fetched.exitCode !== 0) {
+      throw new Error(`git fetch failed with ${fetched.exitCode}: ${oneLine(fetched.stderr)}`);
+    }
+    return await sameChange(git, "HEAD", before, after);
+  } catch (error) {
+    const reason = error instanceof Error ? oneLine(error.message) : "?";
+    lines.push(`::warning::Could not compare the push with the previous head: ${reason}`);
+    return false;
+  }
 }
 
 type PushEvent = { before: string; after: string };
@@ -943,7 +1013,7 @@ async function postNote(
 }
 
 // A push to main: each open, ready pull request with a post gets a note when the push made it
-// conflict or fall behind. The workflow runs from main, so it also runs while a branch conflicts.
+// conflict. The workflow runs from main, so it also runs while a branch conflicts.
 async function postMainPush(
   env: Record<string, string | undefined>,
   dependencies: Dependencies,
