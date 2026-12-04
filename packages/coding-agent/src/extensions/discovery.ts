@@ -2,7 +2,8 @@ import type { Dirent, Stats } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, extname, join, resolve } from "node:path";
 import { normalizeWindowsShellPath } from "@coding-agent/tools";
-import { canonicalPathKey, errorMessage, isPathWithin } from "./utils.ts";
+import { errorMessage } from "./errors.ts";
+import { canonicalPathKey, isPathWithin } from "./path-key.ts";
 
 // ADR 0011 §2.7 fixes the public source union to `"builtin" | "user" | "repo" | "cli"`
 // (where `"user"` means user-global `<CODING_AGENT_HOME>/extensions/`).

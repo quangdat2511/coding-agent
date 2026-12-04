@@ -1,24 +1,34 @@
 import { describe, expect, it } from "bun:test";
 import { mkdir, realpath, symlink } from "node:fs/promises";
 import { join } from "node:path";
+import { isInsideNodeModules, isSkippedWalkDir } from "../../src/extensions/cache.ts";
 import {
   createDefaultDiscoverySources,
   type DiscoveredExtensionCandidate,
   discoverExtensions,
   type ExtensionDiscoverySource,
 } from "../../src/extensions/discovery.ts";
-import { canonicalPathKey, isPathWithin } from "../../src/extensions/utils.ts";
+import { canonicalPathKey, isPathWithin } from "../../src/extensions/path-key.ts";
 import { symlinksDisallowed } from "../support/platform.ts";
 import { withTemporaryDirectory } from "../support/process.ts";
 
 const noSymlinks = await symlinksDisallowed();
 
-describe("canonicalPathKey", () => {
+describe("canonicalPathKey and node_modules helpers", () => {
   it("preserves case on POSIX and lowercases + normalizes shell drive paths on Windows", () => {
     expect(canonicalPathKey("/Repo/Ext/Foo.ts", "linux")).toBe("/Repo/Ext/Foo.ts");
     expect(canonicalPathKey("C:\\Repo\\Ext\\Foo.TS", "win32")).toBe("c:\\repo\\ext\\foo.ts");
     expect(canonicalPathKey("/c/Repo/Ext/Foo.ts", "win32")).toBe("c:\\repo\\ext\\foo.ts");
     expect(canonicalPathKey("/mnt/d/Work/Ext.ts", "win32")).toBe("d:\\work\\ext.ts");
+  });
+
+  it("matches node_modules and skipped walk dirs case-insensitively on Windows", () => {
+    expect(isInsideNodeModules("C:\\Repo\\Node_Modules\\pkg\\index.js", "win32")).toBe(true);
+    expect(isInsideNodeModules("/repo/Node_Modules/pkg/index.js", "linux")).toBe(false);
+    expect(isInsideNodeModules("/repo/node_modules/pkg/index.js", "linux")).toBe(true);
+    expect(isSkippedWalkDir("Node_Modules", "win32")).toBe(true);
+    expect(isSkippedWalkDir(".GIT", "win32")).toBe(true);
+    expect(isSkippedWalkDir("Node_Modules", "linux")).toBe(false);
   });
 });
 

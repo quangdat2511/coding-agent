@@ -217,7 +217,7 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
     });
   });
 
-  it("allows a later extension with the same id to load when the earlier extension fails setup", async () => {
+  it("allows a later extension with the same id to load when the earlier extension fails import/export validation", async () => {
     await withTemporaryDirectory(async (directory) => {
       const home = join(directory, "home");
       const userExtDir = join(home, "extensions");
@@ -226,18 +226,12 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
       await mkdir(userExtDir, { recursive: true });
       await mkdir(repoRoot, { recursive: true });
 
-      await Bun.write(
-        join(userExtDir, "01-broken.ts"),
-        [
-          `import { defineExtension } from "${EXTENSIONS_SDK_SPECIFIER}";`,
-          'export default defineExtension({ id: "shared-id", setup() { throw new Error("init failed"); } });',
-        ].join("\n"),
-      );
+      await Bun.write(join(userExtDir, "01-broken.ts"), "export const notDefault = 1;\n");
       await Bun.write(
         cliFallback,
         [
           `import { defineExtension } from "${EXTENSIONS_SDK_SPECIFIER}";`,
-          'export default defineExtension({ id: "shared-id", setup() {} });',
+          'export default defineExtension({ id: "01-broken", setup() {} });',
         ].join("\n"),
       );
 
@@ -253,29 +247,31 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
 
       expect(result.skipped).toEqual([]);
       expect(result.failed).toHaveLength(1);
-      expect(result.failed[0]?.code).toBe("setup_failed");
+      expect(result.failed[0]?.code).toBe("invalid_export");
       expect(result.loaded.map((e) => ({ id: e.id, source: e.source }))).toEqual([
-        { id: "shared-id", source: "cli" },
+        { id: "01-broken", source: "cli" },
       ]);
     });
   });
 
-  it("skips replaceable built-in factories when replaced via defineExtension or package.json, and protects non-replaceable built-ins", async () => {
+  it("invokes Built-in Extension factories before User Extension factories, skips replaceable built-ins, and protects non-replaceable built-ins (ADR 0011 §2.2, §2.4)", async () => {
     await withTemporaryDirectory(async (directory) => {
       const home = join(directory, "home");
       const userExtDir = join(home, "extensions");
       const repoRoot = join(directory, "repo");
+      const orderLogPath = join(directory, "order.log");
       await mkdir(join(userExtDir, "pkg-replacer"), { recursive: true });
       await mkdir(repoRoot, { recursive: true });
 
       await Bun.write(
         join(userExtDir, "def-replacer.ts"),
         [
+          'import { appendFileSync } from "node:fs";',
           `import { defineExtension } from "${EXTENSIONS_SDK_SPECIFIER}";`,
           "export default defineExtension({",
           '  id: "custom-mcp",',
           '  replaces: ["builtin:mcp", "builtin:core-locked"],',
-          "  setup() {},",
+          `  setup() { appendFileSync(${JSON.stringify(orderLogPath)}, "custom-mcp\\n"); },`,
           "});",
         ].join("\n"),
       );
@@ -290,8 +286,15 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
           },
         }),
       );
-      await Bun.write(join(userExtDir, "pkg-replacer", "index.ts"), "export default () => {};\n");
+      await Bun.write(
+        join(userExtDir, "pkg-replacer", "index.ts"),
+        [
+          'import { appendFileSync } from "node:fs";',
+          `export default () => { appendFileSync(${JSON.stringify(orderLogPath)}, "pkg-replacer\\n"); };`,
+        ].join("\n"),
+      );
 
+      const { appendFileSync } = await import("node:fs");
       const invoked: string[] = [];
       const builtins: BuiltinExtensionDescriptor[] = [
         {
@@ -299,6 +302,7 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
           replaceable: true,
           setup() {
             invoked.push("builtin:mcp");
+            appendFileSync(orderLogPath, "builtin:mcp\n");
           },
         },
         {
@@ -306,6 +310,7 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
           replaceable: true,
           setup() {
             invoked.push("builtin:search");
+            appendFileSync(orderLogPath, "builtin:search\n");
           },
         },
         {
@@ -313,6 +318,7 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
           replaceable: false,
           setup() {
             invoked.push("builtin:core-locked");
+            appendFileSync(orderLogPath, "builtin:core-locked\n");
           },
         },
         {
@@ -320,6 +326,7 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
           replaceable: true,
           setup() {
             invoked.push("builtin:untouched");
+            appendFileSync(orderLogPath, "builtin:untouched\n");
           },
         },
       ];
@@ -341,10 +348,18 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
         "custom-mcp",
         "pkg-replacer",
       ]);
+      // Built-in setup executes strictly before User Extension setup (ADR 0011 §2.4).
+      const executionOrder = (await Bun.file(orderLogPath).text()).trim().split("\n");
+      expect(executionOrder).toEqual([
+        "builtin:core-locked",
+        "builtin:untouched",
+        "custom-mcp",
+        "pkg-replacer",
+      ]);
     });
   });
 
-  it("keeps a replaceable built-in active when its replacer fails setup, and lets a fallback extension with the same id replace it", async () => {
+  it("skips a replaceable built-in before user setup runs even if the replacing user extension later fails setup, and applies one first-wins id rule to both replaces and setup (ADR 0011 §2.2)", async () => {
     await withTemporaryDirectory(async (directory) => {
       const home = join(directory, "home");
       const userExtDir = join(home, "extensions");
@@ -352,7 +367,8 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
       await mkdir(userExtDir, { recursive: true });
       await mkdir(repoRoot, { recursive: true });
 
-      // Case A: sole replacer fails setup -> replaceable built-in is NOT lost
+      // Extension A claims id "same-mcp" and replaces builtin:mcp, then fails setup.
+      // Extension B has the same id "same-mcp" and is skipped as duplicate_extension_id.
       await Bun.write(
         join(userExtDir, "01-failing-replacer.ts"),
         [
@@ -364,65 +380,38 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
           "});",
         ].join("\n"),
       );
-
-      let mcpInvokedCaseA = false;
-      const discoveredA = await discoverExtensions(
-        createDefaultDiscoverySources({ codingAgentHome: home, repoRoot, cwd: repoRoot }),
-      );
-      const resultA = await loadExtensions({
-        candidates: discoveredA.candidates,
-        builtins: [
-          {
-            id: "builtin:mcp",
-            replaceable: true,
-            setup() {
-              mcpInvokedCaseA = true;
-            },
-          },
-        ],
-      });
-
-      expect(mcpInvokedCaseA).toBe(true);
-      expect(resultA.replacedBuiltins).toEqual([]);
-      expect(resultA.loaded.map((e) => e.id)).toEqual(["builtin:mcp"]);
-      expect(resultA.failed).toHaveLength(1);
-      expect(resultA.failed[0]?.code).toBe("setup_failed");
-
-      // Case B: A (id "same-mcp") fails setup, B (id "same-mcp", replaces ["builtin:mcp"]) commits
-      // -> B loads AND builtin:mcp is skipped (single unified rule, never both active)
       await Bun.write(
-        join(userExtDir, "02-healthy-replacer.ts"),
+        join(userExtDir, "02-duplicate.ts"),
         [
           `import { defineExtension } from "${EXTENSIONS_SDK_SPECIFIER}";`,
-          "export default defineExtension({",
-          '  id: "same-mcp",',
-          '  replaces: ["builtin:mcp"],',
-          "  setup() {},",
-          "});",
+          'export default defineExtension({ id: "same-mcp", setup() {} });',
         ].join("\n"),
       );
 
-      let mcpInvokedCaseB = false;
-      const discoveredB = await discoverExtensions(
+      let mcpInvoked = false;
+      const discovered = await discoverExtensions(
         createDefaultDiscoverySources({ codingAgentHome: home, repoRoot, cwd: repoRoot }),
       );
-      const resultB = await loadExtensions({
-        candidates: discoveredB.candidates,
+      const result = await loadExtensions({
+        candidates: discovered.candidates,
         builtins: [
           {
             id: "builtin:mcp",
             replaceable: true,
             setup() {
-              mcpInvokedCaseB = true;
+              mcpInvoked = true;
             },
           },
         ],
       });
 
-      expect(mcpInvokedCaseB).toBe(false);
-      expect(resultB.replacedBuiltins).toEqual(["builtin:mcp"]);
-      expect(resultB.loaded.map((e) => e.id)).toEqual(["same-mcp"]);
-      expect(resultB.failed).toHaveLength(1);
+      expect(mcpInvoked).toBe(false);
+      expect(result.replacedBuiltins).toEqual(["builtin:mcp"]);
+      expect(result.loaded).toEqual([]);
+      expect(result.failed).toHaveLength(1);
+      expect(result.failed[0]?.code).toBe("setup_failed");
+      expect(result.skipped).toHaveLength(1);
+      expect(result.skipped[0]?.code).toBe("duplicate_extension_id");
     });
   });
 
@@ -613,13 +602,10 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
       expect(load1.loaded).toEqual([]);
       expect(load1.failed).toHaveLength(1);
       expect(load1.failed[0]?.code).toBe("import_error");
-      expect(load1.failedCanonicalPaths.length).toBeGreaterThanOrEqual(1);
+      expect(load1.evictionPlan.failedPaths.length).toBeGreaterThanOrEqual(1);
 
       // Evict caches including failed canonical paths, then fix the syntax error
-      evictExtensionCaches(load1.extensionRoots, [
-        ...load1.evictedModules,
-        ...load1.failedCanonicalPaths,
-      ]);
+      evictExtensionCaches(load1.evictionPlan);
 
       await Bun.write(
         entryPath,
@@ -644,19 +630,17 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
       expect(load2.loaded[0]?.registrations.tools.map((t) => t.name)).toEqual(["tool_v1"]);
 
       // Phase 2: edit helper module, evict caches, reload, and verify v2 is observed
-      evictExtensionCaches(load2.extensionRoots, [
-        ...load2.evictedModules,
-        ...load2.failedCanonicalPaths,
-      ]);
+      evictExtensionCaches(load2.evictionPlan);
       await Bun.write(helperPath, 'export const VERSION = "v2";\n');
 
       const load3 = await loadExtensions({ candidates: discovered1.candidates });
       expect(load3.failed).toEqual([]);
       expect(load3.loaded[0]?.registrations.tools.map((t) => t.name)).toEqual(["tool_v2"]);
+      evictExtensionCaches(load3.evictionPlan);
     });
   });
 
-  it("recovers from a syntax error inside a relative helper module for both directory and single-file extensions", async () => {
+  it("recovers from syntax errors in direct and nested relative helpers (e.ts -> a.ts -> b.mjs) for directory and single-file extensions", async () => {
     await withTemporaryDirectory(async (directory) => {
       const home = join(directory, "home");
       const dirExt = join(home, "extensions", "dir-helper-ext");
@@ -668,10 +652,11 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
 
       const dirHelper = join(dirExt, "helper.mjs");
       const dirEntry = join(dirExt, "index.ts");
-      const singleHelper = join(singleDir, "single-helper.mjs");
+      const singleMid = join(singleDir, "a.ts");
+      const singleLeaf = join(singleDir, "b.mjs");
       const singleEntry = join(singleDir, "single.ts");
 
-      // Both helpers start with syntax errors
+      // Both helpers start with syntax errors (including a nested 2-hop helper b.mjs)
       await Bun.write(dirHelper, "export const VAL = ( => broken\n");
       await Bun.write(
         dirEntry,
@@ -682,12 +667,13 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
         ].join("\n"),
       );
 
-      await Bun.write(singleHelper, "export const VAL = ( => broken\n");
+      await Bun.write(singleLeaf, "export const VAL = ( => broken\n");
+      await Bun.write(singleMid, 'export { VAL } from "./b.mjs";\n');
       await Bun.write(
         singleEntry,
         [
           `import { defineExtension } from "${EXTENSIONS_SDK_SPECIFIER}";`,
-          'import { VAL } from "./single-helper.mjs";',
+          'import { VAL } from "./a.ts";',
           'export default defineExtension({ id: "single_" + VAL, setup() {} });',
         ].join("\n"),
       );
@@ -707,30 +693,34 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
       expect(load1.failed.every((f) => f.code === "import_error")).toBe(true);
 
       // Evict caches, fix both helper syntax errors, and reload
-      evictExtensionCaches(load1.extensionRoots, [
-        ...load1.evictedModules,
-        ...load1.failedCanonicalPaths,
-      ]);
+      evictExtensionCaches(load1.evictionPlan);
       await Bun.write(dirHelper, 'export const VAL = "fixed";\n');
-      await Bun.write(singleHelper, 'export const VAL = "fixed";\n');
+      await Bun.write(singleLeaf, 'export const VAL = "fixed";\n');
 
       const load2 = await loadExtensions({ candidates: discovered.candidates });
-      expect(load2.failed).toEqual([]);
-      expect(load2.loaded.map((e) => e.id)).toEqual(["dir_fixed", "single_fixed"]);
+      try {
+        expect(load2.failed).toEqual([]);
+        expect(load2.loaded.map((e) => e.id)).toEqual(["dir_fixed", "single_fixed"]);
+      } finally {
+        evictExtensionCaches(load2.evictionPlan);
+      }
     });
   });
 
-  it("evicts relative helper modules imported by a single-file extension on reload without evicting pre-existing adjacent modules or first-loaded external modules", async () => {
+  it("evicts same-dir and parent-dir relative helpers of a single-file extension without evicting adjacent or first-loaded external modules", async () => {
     await withTemporaryDirectory(async (directory) => {
       const home = join(directory, "home");
       const repoRoot = join(directory, "repo");
+      const sharedDir = join(directory, "shared");
       const externalDir = join(directory, "external-app");
       await mkdir(repoRoot, { recursive: true });
+      await mkdir(sharedDir, { recursive: true });
       await mkdir(externalDir, { recursive: true });
 
       const siblingModulePath = join(repoRoot, "adjacent-app-module.ts");
       const externalModulePath = join(externalDir, "app-singleton.ts");
-      const helperPath = join(repoRoot, "single-file-helper.ts");
+      const parentHelperPath = join(sharedDir, "parent-helper.ts");
+      const localHelperPath = join(repoRoot, "single-file-helper.ts");
       const cliExtPath = join(repoRoot, "single-file-ext.ts");
 
       await Bun.write(siblingModulePath, "export const APP_SINGLETON = { id: Math.random() };\n");
@@ -738,18 +728,24 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
         externalModulePath,
         "export const EXTERNAL_SINGLETON = { id: Math.random() };\n",
       );
-      await Bun.write(helperPath, 'export const TAG = "v1";\n');
+      await Bun.write(parentHelperPath, 'export const PARENT_TAG = "p1";\n');
+      await Bun.write(localHelperPath, 'export const TAG = "v1";\n');
+
+      const canonicalSibling = await realpath(siblingModulePath);
+      const canonicalExternal = await realpath(externalModulePath);
+
       await Bun.write(
         cliExtPath,
         [
           `import { defineExtension, Type } from "${EXTENSIONS_SDK_SPECIFIER}";`,
-          `import { EXTERNAL_SINGLETON } from ${JSON.stringify(externalModulePath)};`,
+          `import { EXTERNAL_SINGLETON } from ${JSON.stringify(canonicalExternal)};`,
+          'import { PARENT_TAG } from "../shared/parent-helper.ts";',
           'import { TAG } from "./single-file-helper.ts";',
           "void EXTERNAL_SINGLETON;",
           "export default defineExtension((api) => {",
           "  api.registerTool({",
-          '    name: "single_" + TAG,',
-          '    description: "single-file with helper",',
+          '    name: "single_" + TAG + "_" + PARENT_TAG,',
+          '    description: "single-file with helpers",',
           "    parameters: Type.Object({}),",
           '    mutation: "read_only",',
           "    async execute() { return { isError: false, content: TAG }; },",
@@ -758,59 +754,60 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
         ].join("\n"),
       );
 
-      const canonicalSibling = await realpath(siblingModulePath);
-      const canonicalExternal = await realpath(externalModulePath);
-      const siblingBefore = (await import(pathToFileURL(canonicalSibling).href)) as {
-        APP_SINGLETON: { id: number };
-      };
-      expect(canonicalSibling in require.cache).toBe(true);
-      // External module has NOT been imported before loadExtensions runs.
-      expect(canonicalExternal in require.cache).toBe(false);
+      let lastPlan: Awaited<ReturnType<typeof loadExtensions>>["evictionPlan"] | undefined;
+      try {
+        const siblingBefore = (await import(pathToFileURL(canonicalSibling).href)) as {
+          APP_SINGLETON: { id: number };
+        };
+        expect(canonicalSibling in require.cache).toBe(true);
+        // External module has NOT been imported before loadExtensions runs.
+        expect(canonicalExternal in require.cache).toBe(false);
 
-      const discovered = await discoverExtensions(
-        createDefaultDiscoverySources({
-          codingAgentHome: home,
-          repoRoot,
-          cwd: repoRoot,
-          cliExtensions: [cliExtPath],
-        }),
-      );
-      const load1 = await loadExtensions({ candidates: discovered.candidates });
-      expect(load1.failed).toEqual([]);
-      expect(load1.loaded[0]?.registrations.tools.map((t) => t.name)).toEqual(["single_v1"]);
-      expect(canonicalExternal in require.cache).toBe(true);
+        const discovered = await discoverExtensions(
+          createDefaultDiscoverySources({
+            codingAgentHome: home,
+            repoRoot,
+            cwd: repoRoot,
+            cliExtensions: [cliExtPath],
+          }),
+        );
+        const load1 = await loadExtensions({ candidates: discovered.candidates });
+        lastPlan = load1.evictionPlan;
+        expect(load1.failed).toEqual([]);
+        expect(load1.loaded[0]?.registrations.tools.map((t) => t.name)).toEqual(["single_v1_p1"]);
+        expect(canonicalExternal in require.cache).toBe(true);
 
-      const externalBefore = (await import(pathToFileURL(canonicalExternal).href)) as {
-        EXTERNAL_SINGLETON: { id: number };
-      };
+        const externalBefore = (await import(pathToFileURL(canonicalExternal).href)) as {
+          EXTERNAL_SINGLETON: { id: number };
+        };
 
-      const evicted = evictExtensionCaches(load1.extensionRoots, [
-        ...load1.evictedModules,
-        ...load1.failedCanonicalPaths,
-      ]);
-      expect(evicted).not.toContain(canonicalSibling);
-      expect(evicted).not.toContain(canonicalExternal);
-      expect(canonicalSibling in require.cache).toBe(true);
-      expect(canonicalExternal in require.cache).toBe(true);
+        const evicted = evictExtensionCaches(load1.evictionPlan);
+        expect(evicted).not.toContain(canonicalSibling);
+        expect(evicted).not.toContain(canonicalExternal);
+        expect(canonicalSibling in require.cache).toBe(true);
+        expect(canonicalExternal in require.cache).toBe(true);
 
-      // Edit relative helper and reload: extension picks up v2 while adjacent & external modules stay cached.
-      await Bun.write(helperPath, 'export const TAG = "v2";\n');
-      const load2 = await loadExtensions({ candidates: discovered.candidates });
-      expect(load2.failed).toEqual([]);
-      expect(load2.loaded[0]?.registrations.tools.map((t) => t.name)).toEqual(["single_v2"]);
+        // Edit both same-dir and parent-dir relative helpers and reload.
+        await Bun.write(localHelperPath, 'export const TAG = "v2";\n');
+        await Bun.write(parentHelperPath, 'export const PARENT_TAG = "p2";\n');
+        const load2 = await loadExtensions({ candidates: discovered.candidates });
+        lastPlan = load2.evictionPlan;
+        expect(load2.failed).toEqual([]);
+        expect(load2.loaded[0]?.registrations.tools.map((t) => t.name)).toEqual(["single_v2_p2"]);
 
-      const siblingAfter = (await import(pathToFileURL(canonicalSibling).href)) as {
-        APP_SINGLETON: { id: number };
-      };
-      const externalAfter = (await import(pathToFileURL(canonicalExternal).href)) as {
-        EXTERNAL_SINGLETON: { id: number };
-      };
-      expect(siblingAfter.APP_SINGLETON).toBe(siblingBefore.APP_SINGLETON);
-      expect(externalAfter.EXTERNAL_SINGLETON).toBe(externalBefore.EXTERNAL_SINGLETON);
-
-      // Clean up temporary modules from require.cache after assertion.
-      delete require.cache[canonicalSibling];
-      delete require.cache[canonicalExternal];
+        const siblingAfter = (await import(pathToFileURL(canonicalSibling).href)) as {
+          APP_SINGLETON: { id: number };
+        };
+        const externalAfter = (await import(pathToFileURL(canonicalExternal).href)) as {
+          EXTERNAL_SINGLETON: { id: number };
+        };
+        expect(siblingAfter.APP_SINGLETON).toBe(siblingBefore.APP_SINGLETON);
+        expect(externalAfter.EXTERNAL_SINGLETON).toBe(externalBefore.EXTERNAL_SINGLETON);
+      } finally {
+        if (lastPlan !== undefined) evictExtensionCaches(lastPlan);
+        delete require.cache[canonicalSibling];
+        delete require.cache[canonicalExternal];
+      }
     });
   });
 
