@@ -21,6 +21,7 @@ import { BashParams, createWorkspaceResolver, editTool } from "@coding-agent/too
 import type { TuiModel } from "@coding-agent/tui";
 import { projectSessionLogEntry } from "../src/index.ts";
 import { transcriptWording } from "../src/transcript-wording.ts";
+import type { SessionUsage } from "../src/turn-cost.ts";
 
 type EventType = RunEvent["type"];
 type DataOf<Type extends EventType> = Extract<RunEvent, { type: Type }>["data"];
@@ -1157,5 +1158,13 @@ describe("a recorded event sequence", () => {
 
     expect(projectSessionLogEntry(turnCompleted, EMPTY)).toBe(EMPTY);
     expect(projectSessionLogEntry(turnCompleted, initial)).toBe(initial);
+  });
+});
+
+describe("Session Usage types", () => {
+  it("keeps SessionUsage and TuiModel's session usage mutually assignable", () => {
+    const fromTui: SessionUsage = {} as NonNullable<TuiModel["session"]["usage"]>;
+    const fromController: NonNullable<TuiModel["session"]["usage"]> = {} as SessionUsage;
+    expect(fromTui).toEqual(fromController);
   });
 });

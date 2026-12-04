@@ -47,7 +47,14 @@ function framed(text: string): string {
 // view rows and empty rows down to the separator, then the empty Prompt, Session Usage and the
 // bottom border with the key hints.
 function screenOf(...rows: string[]): string[] {
-  const sessionView = shellScreen(...rows).slice(0, ROWS - HEADER_HEIGHT - FOOTER_HEIGHT);
+  return screenOfRows(ROWS, ...rows);
+}
+
+function screenOfRows(screenRows: number, ...rows: string[]): string[] {
+  const sessionView = shellScreenRows(screenRows, ...rows).slice(
+    0,
+    screenRows - HEADER_HEIGHT - FOOTER_HEIGHT,
+  );
   return [
     border("╭╮", "/repo · google/gemini-test", "● idle"),
     ...sessionView.map(framed),
@@ -60,7 +67,11 @@ function screenOf(...rows: string[]): string[] {
 
 // The whole visible screen without the TUI: the given rows, then empty rows to the bottom.
 function shellScreen(...rows: string[]): string[] {
-  return [...rows, ...Array.from({ length: ROWS - rows.length }, () => "")];
+  return shellScreenRows(ROWS, ...rows);
+}
+
+function shellScreenRows(screenRows: number, ...rows: string[]): string[] {
+  return [...rows, ...Array.from({ length: screenRows - rows.length }, () => "")];
 }
 
 afterEach(unmountTui);
@@ -106,42 +117,65 @@ describe("renderTui", () => {
   });
 
   it("shows every status, Tool Result, error code and truncation as text", async () => {
-    const { tui, terminal } = mount([
-      { kind: "assistant", id: "a-1", text: "", status: "streaming" },
-      { kind: "assistant", id: "a-2", text: "Stopped", status: "cancelled" },
-      { kind: "assistant", id: "a-3", text: "Provider error", status: "failed" },
-      { kind: "tool_call", id: "t-1", toolName: "bash", summary: "bun test", status: "executing" },
-      {
-        kind: "tool_call",
-        id: "t-2",
-        toolName: "bash",
-        summary: "bun test",
-        status: "failed",
-        result: { content: "1 fail", isError: true, errorCode: "NON_ZERO_EXIT", truncated: true },
-      },
-      {
-        kind: "tool_call",
-        id: "t-3",
-        toolName: "write",
-        summary: "src/math.ts",
-        status: "denied",
-        result: { content: "Approval denied", isError: true, errorCode: "APPROVAL_DENIED" },
-      },
-      {
-        kind: "tool_call",
-        id: "t-4",
-        toolName: "edit",
-        summary: "src/math.ts",
-        status: "skipped",
-        skipReason: "CANCELLED",
-      },
-      { kind: "tool_call", id: "t-5", toolName: "bash", summary: "sleep 60", status: "cancelled" },
-    ]);
+    const terminal = createTestTerminal(WIDTH, ROWS + 1);
+    const { tui } = mount(
+      [
+        { kind: "assistant", id: "a-1", text: "Reading", status: "streaming" },
+        { kind: "assistant", id: "a-2", text: "Stopped", status: "cancelled" },
+        { kind: "assistant", id: "a-3", text: "Provider error", status: "failed" },
+        {
+          kind: "tool_call",
+          id: "t-1",
+          toolName: "bash",
+          summary: "bun test",
+          status: "executing",
+        },
+        {
+          kind: "tool_call",
+          id: "t-2",
+          toolName: "bash",
+          summary: "bun test",
+          status: "failed",
+          result: {
+            content: "1 fail",
+            isError: true,
+            errorCode: "NON_ZERO_EXIT",
+            truncated: true,
+          },
+        },
+        {
+          kind: "tool_call",
+          id: "t-3",
+          toolName: "write",
+          summary: "src/math.ts",
+          status: "denied",
+          result: { content: "Approval denied", isError: true, errorCode: "APPROVAL_DENIED" },
+        },
+        {
+          kind: "tool_call",
+          id: "t-4",
+          toolName: "edit",
+          summary: "src/math.ts",
+          status: "skipped",
+          skipReason: "CANCELLED",
+        },
+        {
+          kind: "tool_call",
+          id: "t-5",
+          toolName: "bash",
+          summary: "sleep 60",
+          status: "cancelled",
+        },
+      ],
+      terminal,
+    );
     await tui.flush();
 
     expect(terminal.screen()).toEqual(
-      screenOf(
+      screenOfRows(
+        ROWS + 1,
         "assistant [streaming]",
+        "Reading",
         "",
         "assistant [cancelled]",
         "Stopped",
@@ -632,6 +666,48 @@ describe("renderTui", () => {
       terminal.resize(9, ROWS);
       await tui.flush();
       expect(usageRow(terminal)).toBe("$0.0…");
+    });
+
+    it("drops R when W was never reported, and W when R was never reported", async () => {
+      const terminal = createTestTerminal(120, ROWS);
+      const tui = mountOn(terminal, {
+        sessionView: [],
+        session: {
+          ...SESSION,
+          usage: {
+            inputTokens: 12_345,
+            outputTokens: 4_600,
+            cacheReadTokens: 98_000,
+            costUsd: 0.012,
+          },
+        },
+      });
+      await tui.flush();
+      expect(usageRow(terminal)).toBe("↑12k ↓4.6k R98k $0.012");
+
+      terminal.resize(24, ROWS);
+      await tui.flush();
+      expect(usageRow(terminal)).toBe("↑12k ↓4.6k $0.012");
+
+      terminal.resize(120, ROWS);
+      tui.update({
+        sessionView: [],
+        session: {
+          ...SESSION,
+          usage: {
+            inputTokens: 12_345,
+            outputTokens: 4_600,
+            cacheWriteTokens: 2_100,
+            costUsd: 0.012,
+          },
+        },
+      });
+      await tui.flush();
+      expect(usageRow(terminal)).toBe("↑12k ↓4.6k W2.1k $0.012");
+
+      terminal.resize(24, ROWS);
+      await tui.flush();
+      expect(usageRow(terminal)).toBe("↑12k ↓4.6k $0.012");
     });
 
     it("keeps ↑↓ as the last fields to truncate with … when costUsd is absent", async () => {

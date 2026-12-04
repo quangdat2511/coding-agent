@@ -886,23 +886,26 @@ export interface TuiModel {
   separator** (directly above the Prompt when widgets or queued items are shown):
   - **With Queue strip (items queued):** the Session view (or Session picker, §8.5) → Session
     separator → any active **Extension Widgets** (up to 10 lines each) → Queue strip → Prompt
-    separator → the Prompt, marked `›`.
+    separator → the Prompt, marked `›` → Session Usage row.
   - **Without Queue strip (nothing queued):** the Session view (or Session picker, §8.5) → Session
     separator → any active **Extension Widgets** (up to 10 lines each) → Prompt separator (omitted
     when no widgets are active, leaving only Session separator above Prompt) → the Prompt, marked
-    `›`.
-  On short terminals (`frameLayout` extended in `CDA-238`, [ADR 0011](./0011-extensions-api.md)
-  §5.2), keeping the Prompt visible, elements drop in order: Prompt separator → Session separator →
-  Extension Widgets → Queue strip → Session view → top border → bottom border.
+    `›` → Session Usage row.
+  The **Session Usage row** is the last row inside the frame, directly above the bottom border. On
+  short terminals (`frameLayout` extended in `CDA-238`, [ADR 0011](./0011-extensions-api.md)
+  §5.2), keeping the Prompt visible, elements drop in order: Session separator → Session view →
+  Session Usage row → Prompt separator → Queue strip → top border → bottom border. The Queue strip
+  therefore has higher priority than the Session Usage row: the usage row disappears before the
+  Queue strip's separator or rows are dropped.
 - **Extension Dialogs** share the overlay slot over the bottom of the Session view with the
   Approval overlay, rendered one at a time from a single FIFO queue ordered by arrival
   ([ADR 0011](./0011-extensions-api.md) §5.2).
 - The bottom border holds the key hints for the current mode, or a notice in amber in their place,
   and on the right the counts, such as `2 steer · 2 next`. **Extension Statuses** appear on the
-  right side of the bottom border alongside the counts (or on a dedicated usage footer row once
-  Group 3 `#17` introduces one), separated by `·` and ordered by extension load order then key,
-  dropped before counts or usage fields on narrow terminals ([ADR 0011](./0011-extensions-api.md)
-  §5.2).
+  right side of the bottom border alongside the counts (or, once Group 3 `#17` introduces the
+  dedicated footer row that the Session Usage row may grow into, in that row), separated by `·`
+  and ordered by extension load order then key, dropped before counts or usage fields on narrow
+  terminals ([ADR 0011](./0011-extensions-api.md) §5.2).
 - Session notices are rows of the Session view, in amber.
 
 #### 8.3 Queue strip
@@ -1249,13 +1252,19 @@ On 2026-12-03, [CDA-212](https://datn-fit-hcmus.atlassian.net/browse/CDA-212) am
 
 On 2026-12-03, [CDA-213](https://datn-fit-hcmus.atlassian.net/browse/CDA-213) amended this record:
 
-- **Frame usage row** (§8.2): adds a one-row Session Usage line inside the frame directly under
-  the Prompt and above the bottom border, reserving one row in the frame's height accounting
-  (dropped after `separator` and `sessionViewHeight`, before the top and bottom borders, on short
-  terminals). Fields appear in order `↑ ↓ R W $` (`↑0 ↓0` when `usage` is absent; `R` and `W` only
-  above `0`; `$` hidden when `costUsd` is absent), formatted with `formatTokens` and `formatCost`,
-  and narrowed on narrow terminals by dropping `W`, then `R`, then `↑↓`, then truncating with `…`
-  (keeping `$` when cost is known, and truncating `↑↓` with `…` when cost is absent).
+- **Session Usage row** (§8.1, §8.2): `ControllerState.session.usage` is mirrored on
+  `TuiModel.session`, and the frame draws a one-row **Session Usage row** directly under the
+  Prompt and above the bottom border, reserving one row in `frameLayout`. The row is the last row
+  inside the frame: top border → Session view → Session separator → Extension Widgets → Queue
+  strip → Prompt separator → Prompt → Session Usage row → bottom border. Fields appear in order
+  `↑ ↓ R W $` (`↑0 ↓0` when `usage` is absent; `R` and `W` only above `0`; `$` hidden when
+  `costUsd` is absent), formatted with `formatTokens` and `formatCost`, and narrowed on narrow
+  terminals by dropping `W`, then `R`, then `↑↓`, then truncating with `…` (keeping `$` when cost
+  is known, and truncating `↑↓` with `…` when cost is absent). On short terminals the row drops
+  after the Session view but before the Prompt separator and Queue strip, so the Queue strip stays
+  longer than the row. The row shows only Session Usage: Group 3 `#17` owns whether it grows into
+  the dedicated footer row that also carries Extension Statuses ([ADR
+  0011](./0011-extensions-api.md) §5.2); until then, Extension Statuses stay on the bottom border.
 
 ## Considered options
 

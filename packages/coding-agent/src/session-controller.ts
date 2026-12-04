@@ -13,8 +13,6 @@ import { noLongerSavedNotice, type SessionFile } from "./session-file.ts";
 import type { SessionLogEntry } from "./session-log.ts";
 import { accumulateSessionUsage, type SessionUsage } from "./turn-cost.ts";
 
-export type { SessionUsage } from "./turn-cost.ts";
-
 // The Session Controller (ADR 0009 §7): it owns the current Session and its active Agent Run, and
 // carries out the Actions with every condition on them, so a client only asks and words the
 // replies. Its state, Actions and replies are JSON only, with times in epoch ms, and name no
@@ -330,10 +328,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   function receive(current: ActiveRun, event: RunEvent): void {
     if (event.type === "model_turn_started") current.modelTurn = event.data.index + 1;
+    append(event);
     if (event.type === "model_turn_completed") {
       session.usage = accumulateSessionUsage(session.usage, event.data.usage);
     }
-    append(event);
     save(event);
     // A taken Steer has left the queue (ADR 0009 §3.2), and a completed Model Turn updates the
     // Session Usage.

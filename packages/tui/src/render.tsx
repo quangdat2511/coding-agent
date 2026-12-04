@@ -12,7 +12,6 @@ import {
   runState,
   SPINNER_MS,
   sessionTitle,
-  sessionUsageLine,
   sessionViewCell,
 } from "./frame.tsx";
 import { type HintMode, keyHints } from "./hints.ts";
@@ -309,7 +308,7 @@ export function mountTui(
         state={runState(model.run, now(), model.queue.waiting)}
         queue={queueRows}
         prompt={prompt}
-        usage={sessionUsageLine(model.session.usage, inner)}
+        usage={model.session.usage}
         hints={keyHints(
           hintMode(mode, overlay.summaryRows),
           bindings,

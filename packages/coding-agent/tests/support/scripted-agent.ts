@@ -15,6 +15,7 @@ import type {
   ModelStream,
   ModelStreamEvent,
   ToolCallBlock,
+  Usage,
 } from "@coding-agent/ai";
 import { BashParams, type ToolAcquirer } from "@coding-agent/tools";
 import type {
@@ -25,9 +26,13 @@ import type {
 } from "../../src/agent-run-factory.ts";
 import { transcriptWording } from "../../src/transcript-wording.ts";
 
-const usage = { inputTokens: 1, outputTokens: 1 };
+const DEFAULT_USAGE: Usage = { inputTokens: 1, outputTokens: 1 };
 
-const message = (content: AssistantMessage["content"], reason: "tool_call" | "end_turn") =>
+const message = (
+  usage: Usage,
+  content: AssistantMessage["content"],
+  reason: "tool_call" | "end_turn",
+) =>
   ({
     role: "assistant",
     content,
@@ -45,8 +50,8 @@ function turn(events: readonly ModelStreamEvent[], result: AssistantMessage): Mo
   };
 }
 
-function textTurn(text: string): ModelStream {
-  const result = message([{ type: "text", text }], "end_turn");
+function textTurn(usage: Usage, text: string): ModelStream {
+  const result = message(usage, [{ type: "text", text }], "end_turn");
   return turn(
     [
       { type: "stream_start" },
@@ -60,14 +65,14 @@ function textTurn(text: string): ModelStream {
 }
 
 // Turn 1 asks to run `bun test`, which needs an Approval; turn 2 answers with `answer`.
-function scriptedModel(answer: string): ModelPort {
+function scriptedModel(answer: string, usage: Usage): ModelPort {
   const call: ToolCallBlock = {
     type: "tool_call",
     toolCallId: "provider-call",
     name: "bash",
     arguments: JSON.stringify({ command: "bun test" }),
   };
-  const first = message([call], "tool_call");
+  const first = message(usage, [call], "tool_call");
   const turns = [
     turn(
       [
@@ -78,7 +83,7 @@ function scriptedModel(answer: string): ModelPort {
       ],
       first,
     ),
-    textTurn(answer),
+    textTurn(usage, answer),
   ];
   return {
     identity: { id: "scripted", name: "Scripted", provider: "scripted" },
@@ -112,6 +117,8 @@ const fakeBash: ExecutableTool<typeof BashParams> = {
 export interface ScriptedAgentOptions {
   // What the second model turn says.
   readonly answer?: string;
+  // The usage each scripted Model Turn reports.
+  readonly usage?: Usage;
   // Records "events(<after>)" and "dispatch:<type>" (plus ":<reason>" of a cancel) in order.
   readonly calls?: string[];
   // The configuration the host prepared the Session's Agent Runs with.
@@ -133,6 +140,7 @@ export const SCRIPTED_SYSTEM_PROMPT = "Test.";
 // Transcript and the system prompt it is given, and `prepare` stands in for prepareAgentRuns.
 export function scriptedAgent({
   answer = "All tests pass.",
+  usage = DEFAULT_USAGE,
   calls,
   configs,
   requests,
@@ -149,7 +157,7 @@ export function scriptedAgent({
   const open: OpenAgentRun = (request) => {
     requests?.push(request);
     const opened = openAgentRun({
-      model: scriptedModel(answer),
+      model: scriptedModel(answer, usage),
       systemPrompt: request.systemPrompt,
       ...(request.transcript === undefined ? {} : { transcript: request.transcript }),
       ...(request.steers === undefined ? {} : { steers: request.steers }),

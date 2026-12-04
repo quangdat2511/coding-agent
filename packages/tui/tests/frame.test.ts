@@ -377,6 +377,8 @@ describe("frameLayout", () => {
       sessionViewHeight: 0,
       height: 6,
     });
+    // A short terminal drops the Session view and the strip's separator before the strip, and the
+    // Session Usage row before the strip's rows, so the strip keeps its 4 rows at 8 rows.
     expect(frameLayout(8, 1, 4)).toMatchObject({
       separator: false,
       queueSeparator: true,

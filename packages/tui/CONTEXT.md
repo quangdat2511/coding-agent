@@ -32,6 +32,13 @@ Coding Task; during a run, Enter sends it as a Steer and the Follow-up key queue
 Lines start with Shift+Enter or Ctrl+J.
 _Avoid_: Input box, command line, system prompt
 
+**Session Usage row**:
+The row directly under the Prompt showing the Session Usage of `coding-agent` (defined in
+`packages/coding-agent/CONTEXT.md`) as `↑ ↓ R W $`, narrowed on narrow terminals. It is not the
+dedicated footer row yet: Group 3 `#17` owns whether it grows into one that also carries Extension
+Statuses.
+_Avoid_: Usage footer row, usage line, status bar
+
 **Queue strip**:
 The rows above the Prompt showing each waiting Steer and Follow-up with its badge, and why
 Follow-ups wait.
@@ -74,7 +81,8 @@ _Avoid_: Popup, modal, custom component
 
 **Extension Status**:
 A short keyed text an Extension keeps on the right side of the bottom border alongside the queue
-counts (or on a dedicated footer row once introduced), dropped first on a narrow terminal.
+counts (or in the dedicated footer row that Group 3 `#17` may build from the Session Usage row),
+dropped first on a narrow terminal.
 _Avoid_: Status bar, footer
 
 **Extension Widget**:

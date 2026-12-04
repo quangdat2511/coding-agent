@@ -1731,6 +1731,62 @@ describe("Session Usage", () => {
     expect(run3Usage?.costUsd).toBeCloseTo(0.056, 10);
   });
 
+  it("sums a Steer taken mid-run and a Follow-up that opens its own Agent Run", async () => {
+    const turnUsage = {
+      inputTokens: 10,
+      outputTokens: 2,
+      cost: { input: 0.001, output: 0.001, cacheRead: 0, cacheWrite: 0, total: 0.002 },
+    };
+    const agent = scriptedAgent({ usage: turnUsage });
+    let items = 0;
+    const started = start({
+      openRun: agent.open,
+      newItemId: () => `queued-${++items}`,
+    });
+    const { controller, log } = started;
+
+    const runId = runIdOf(await controller.act("session.submit", { text: "first", kind: "steer" }));
+    const approvalId = await approvalOf(log, runId);
+
+    // Queue the Steer and the Follow-up while the first run waits at its Approval.
+    expect(
+      itemIdOf(await controller.act("session.submit", { text: "use redis", kind: "steer" })),
+    ).toBe("queued-1");
+    expect(
+      itemIdOf(await controller.act("session.submit", { text: "next task", kind: "followUp" })),
+    ).toBe("queued-2");
+
+    expect(
+      await controller.act("run.resolveApproval", { runId, approvalId, decision: "allow" }),
+    ).toEqual({ ok: true });
+    await waitFor(() => ofType(log(), "steer_taken").length > 0, "the Steer taken");
+
+    // The first run's second turn carries the Steer, and the Follow-up opens its own run. That
+    // run's first turn has not completed while it waits at its Approval.
+    await waitFor(() => controller.state().run?.id !== runId, "the Follow-up run");
+    const followUpRunId = controller.state().run?.id ?? "";
+    const followUpApprovalId = await approvalOf(log, followUpRunId);
+    expect(controller.state().session.usage).toEqual({
+      inputTokens: 20,
+      outputTokens: 4,
+      costUsd: 0.004,
+    });
+
+    expect(
+      await controller.act("run.resolveApproval", {
+        runId: followUpRunId,
+        approvalId: followUpApprovalId,
+        decision: "allow",
+      }),
+    ).toEqual({ ok: true });
+    await controller.idle();
+    expect(controller.state().session.usage).toEqual({
+      inputTokens: 40,
+      outputTokens: 8,
+      costUsd: 0.008,
+    });
+  });
+
   it("keeps cost known across noUsage turns and makes it unknown forever after tokens without cost", async () => {
     const started = start({
       openRun: openUsageRuns([

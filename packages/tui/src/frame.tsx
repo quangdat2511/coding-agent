@@ -147,28 +147,32 @@ export function runState(
   return { text: `${spinner} running${turn}`, color: BLUE };
 }
 
+// One optional cache field, shown only once a Model Turn has reported above 0 and formatted with
+// its prefix: "R" for cache reads, "W" for cache writes.
+function reportedTokens(prefix: string, tokens: number | undefined): string | undefined {
+  return tokens !== undefined && tokens > 0 ? `${prefix}${formatTokens(tokens)}` : undefined;
+}
+
 // The Session Usage row inside the frame, directly under the Prompt: ↑ ↓ R W $ in order, narrowed
 // by dropping W, then R, then ↑↓, then truncating with "…" so "$" stays while cost is known (and
 // ↑↓ stay last when cost is unknown).
 export function sessionUsageLine(usage: SessionUsage | undefined, columns: number): string {
   const input = `↑${formatTokens(usage?.inputTokens ?? 0)}`;
   const output = `↓${formatTokens(usage?.outputTokens ?? 0)}`;
-  const cacheRead =
-    usage?.cacheReadTokens !== undefined && usage.cacheReadTokens > 0
-      ? `R${formatTokens(usage.cacheReadTokens)}`
-      : undefined;
-  const cacheWrite =
-    usage?.cacheWriteTokens !== undefined && usage.cacheWriteTokens > 0
-      ? `W${formatTokens(usage.cacheWriteTokens)}`
-      : undefined;
+  const cacheRead = reportedTokens("R", usage?.cacheReadTokens);
+  const cacheWrite = reportedTokens("W", usage?.cacheWriteTokens);
   const cost = usage?.costUsd !== undefined ? formatCost(usage.costUsd) : undefined;
 
+  // Widest first: the whole row, then without W, then without R, then "$" alone when cost is
+  // known. The first that fits `columns` is the row.
+  const line = (...parts: readonly (string | undefined)[]) =>
+    parts.filter((part): part is string => part !== undefined).join(" ");
   const candidates = [
-    [input, output, cacheRead, cacheWrite, cost],
-    [input, output, cacheRead, cost],
-    [input, output, cost],
-    ...(cost === undefined ? [] : [[cost]]),
-  ].map((parts) => parts.filter((part) => part !== undefined).join(" "));
+    line(input, output, cacheRead, cacheWrite, cost),
+    line(input, output, cacheRead, cost),
+    line(input, output, cost),
+    ...(cost === undefined ? [] : [cost]),
+  ];
 
   for (const candidate of candidates) {
     if (stringWidth(candidate) <= columns) {
@@ -219,8 +223,8 @@ export function Frame({
   queue: readonly QueueStripRow[];
   // The rows of the Prompt in view.
   prompt: EditorView;
-  // The formatted Session Usage line, already bounded to `inner` columns.
-  usage: string;
+  // The Session Usage to show directly under the Prompt, when the layout gives it a row.
+  usage: SessionUsage | undefined;
   // The key hints of the current mode.
   hints: string;
   // The queue's counts, on the right of the bottom border, or nothing.
@@ -292,9 +296,7 @@ export function Frame({
       </Sides>
       {layout.usage ? (
         <Sides height={1} inner={inner}>
-          <Text dimColor wrap="truncate-end">
-            {usage}
-          </Text>
+          <Text dimColor>{sessionUsageLine(usage, inner)}</Text>
         </Sides>
       ) : null}
       {layout.bottom ? (
@@ -436,7 +438,8 @@ function oneLine(text: string): string {
     .trim();
 }
 
-// Text cut to `columns` columns, with an ellipsis in place of what is cut.
+// Text cut to `columns` columns, with an ellipsis in place of what is cut. A non-positive budget
+// leaves no room even for the ellipsis, which callers such as sessionUsageLine may ask for.
 function truncate(text: string, columns: number): string {
   if (columns <= 0) {
     return "";
