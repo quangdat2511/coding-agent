@@ -2,8 +2,10 @@ import { lstat, mkdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, posix, relative, resolve, win32 } from "node:path";
 import { type ChildProcessLauncher, errnoOf, normalizeWindowsShellPath } from "@coding-agent/tools";
+import { firstLineOf, lines } from "./git-output.ts";
 import { shownPath } from "./session-lock.ts";
 import { keyedFolderName, repoRootKey } from "./sessions-folder.ts";
+import { copyWorktreeIncludes, type IncludeCopy, includeCopyNotice } from "./worktree-include.ts";
 import { generateWorktreeName, type RandomBytes } from "./worktree-name.ts";
 import { removalGuardPath, waitForRemoval } from "./worktree-removal.ts";
 
@@ -11,9 +13,9 @@ import { removalGuardPath, waitForRemoval } from "./worktree-removal.ts";
 // its own under `<CODING_AGENT_HOME>/worktrees/<folder>/<name>/`, on the branch
 // `coding-agent/<name>`, so the agent's work stays apart from the person's checkout. This module
 // resolves the repository, takes the first Session lock through its caller, waits on a removal
-// guard, and then creates, recreates or reopens the Worktree (§6.5). Cleanup at Quit is in
-// `worktree-removal.ts`. Copying `.worktreeinclude` files and resuming a Worktree's Sessions are
-// not here yet.
+// guard, and then creates, recreates or reopens the Worktree (§6.5). A created or recreated
+// Worktree gets the files that `.worktreeinclude` lists (§6.7, `worktree-include.ts`). Cleanup at
+// Quit is in `worktree-removal.ts`. Resuming a Worktree's Sessions is not here yet.
 
 export const WORKTREE_BRANCH_PREFIX = "coding-agent/";
 
@@ -180,7 +182,8 @@ export interface OpenWorktreeOptions {
   // looks again for the winner's Session lock (§5.8), which may not have existed at its first look.
   readonly afterLostRace?: () => void;
   // A signal during `git worktree add` ends the start there: no retry and no new name. It also
-  // ends a wait on another Coding Agent's removal of the Worktree.
+  // ends a wait on another Coding Agent's removal of the Worktree. A signal during the
+  // `.worktreeinclude` copy stops the copy.
   readonly signal?: AbortSignal;
   // Standard error, for the line that says the start waits on a removal (§6.9).
   readonly stderr?: (text: string) => void;
@@ -200,14 +203,6 @@ interface Repository {
 type Refusal = { readonly ok: false; readonly message: string };
 
 const refuse = (message: string): Refusal => ({ ok: false, message });
-
-const lines = (text: string): string[] =>
-  text
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line !== "");
-
-const firstLineOf = (text: string): string => lines(text)[0] ?? "";
 
 async function exists(path: string): Promise<boolean> {
   try {
@@ -383,6 +378,18 @@ async function open(options: OpenWorktreeOptions): Promise<OpenWorktreeResult> {
       );
     }
 
+    // §6.7: files are copied once, after §6.6's check, into a created or recreated Worktree and
+    // never into a reopened one, so a file deleted in the Worktree stays deleted.
+    const copy =
+      opened.outcome === "reopened"
+        ? undefined
+        : await copyWorktreeIncludes({
+            git,
+            from: topLevel,
+            to: path,
+            ...(options.signal === undefined ? {} : { signal: options.signal }),
+          });
+
     return {
       ok: true,
       worktree: {
@@ -399,6 +406,7 @@ async function open(options: OpenWorktreeOptions): Promise<OpenWorktreeResult> {
           outcome: opened.outcome,
           shown,
           ...(opened.hookExitCode === undefined ? {} : { hookExitCode: opened.hookExitCode }),
+          ...(copy === undefined ? {} : { copy }),
         }),
       },
     };
@@ -546,15 +554,19 @@ interface NoticeContext {
   readonly outcome: WorktreeOutcome;
   readonly shown: (path: string) => string;
   readonly hookExitCode?: number;
+  // What `.worktreeinclude` copied into a created or recreated Worktree.
+  readonly copy?: IncludeCopy;
 }
 
-// The Session notice of §6.11, with the exit code of a `post-checkout` hook that failed.
+// The Session notice of §6.11, with the exit code of a `post-checkout` hook that failed and the
+// `.worktreeinclude` line.
 async function noticeOf(context: NoticeContext): Promise<string> {
   const hook =
     context.hookExitCode === undefined
       ? ""
       : `; its post-checkout hook failed with exit code ${context.hookExitCode}`;
-  return `${await outcomeNotice(context)}${hook}`;
+  const copied = context.copy === undefined ? "" : includeCopyNotice(context.copy);
+  return `${await outcomeNotice(context)}${hook}${copied === "" ? "" : `. ${copied}`}`;
 }
 
 async function outcomeNotice(context: NoticeContext): Promise<string> {
