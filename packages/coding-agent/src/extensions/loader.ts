@@ -83,11 +83,16 @@ export function deriveDefaultExtensionId(
   if (candidate.directoryName !== undefined && candidate.directoryName.length > 0) {
     return candidate.directoryName;
   }
+  const rootKey = canonicalPathKey(candidate.rootDir);
+  const isDirectoryRoot =
+    rootKey !== canonicalPathKey(candidate.canonicalPath) &&
+    rootKey !== canonicalPathKey(candidate.entryPath);
   const entryName = basename(candidate.entryPath);
   if (
-    candidate.packageJsonPath !== undefined ||
-    entryName === "index.ts" ||
-    entryName === "index.js"
+    isDirectoryRoot &&
+    (candidate.packageJsonPath !== undefined ||
+      entryName === "index.ts" ||
+      entryName === "index.js")
   ) {
     return basename(candidate.rootDir);
   }
@@ -377,6 +382,7 @@ async function prepareUserExtensions(
     }
 
     let mod: Record<string, unknown>;
+    const cacheKeysBeforeImport = new Set(Object.keys(require.cache));
     try {
       mod = await importExtensionModule(candidate.canonicalPath);
     } catch (error) {
@@ -386,6 +392,14 @@ async function prepareUserExtensions(
         `Failed to import extension: ${errorMessage(error)}`,
       );
       continue;
+    } finally {
+      // Record every newly loaded module in require.cache so relative imports of single-file
+      // extensions are evicted on Extension Reload without evicting pre-existing adjacent modules.
+      for (const key of Object.keys(require.cache)) {
+        if (!cacheKeysBeforeImport.has(key)) {
+          acc.extensionRoots.add(key);
+        }
+      }
     }
 
     const validatedExport = validateDefaultExport(mod);
@@ -460,8 +474,12 @@ export async function loadExtensions(
   // Per ADR 0011 §2.2, `replaceable: true` Built-in Extensions are skipped before their factories
   // run to preserve deterministic load order (Built-in -> User -> Repo -> CLI), even if the
   // replacing User Extension later fails during its own setup.
+  // Duplicate-id User Extensions (which will be skipped in step 5) do not contribute replacements.
   const requestedReplacements = new Set<string>();
+  const seenIdsForReplaces = new Set<string>();
   for (const userExt of preparedUserExtensions) {
+    if (seenIdsForReplaces.has(userExt.id)) continue;
+    seenIdsForReplaces.add(userExt.id);
     for (const target of userExt.replaces) {
       requestedReplacements.add(target);
     }

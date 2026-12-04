@@ -131,7 +131,10 @@ describe("discoverExtensions (ADR 0011 §2.1, §2.4)", () => {
         }),
       );
 
-      expect(result.diagnostics).toEqual([]);
+      expect(result.diagnostics).toHaveLength(1);
+      expect(result.diagnostics[0]?.code).toBe("manifest_error");
+      expect(result.diagnostics[0]?.fatal).toBe(false);
+      expect(result.diagnostics[0]?.path).toBe(join(emptyPkgDir, "package.json"));
       expect(
         result.candidates.map((c) => ({
           entryPath: c.entryPath,
@@ -408,17 +411,19 @@ describe("discoverExtensions (ADR 0011 §2.1, §2.4)", () => {
     });
   });
 
-  it("marks CLI discovery diagnostics as fatal with structured codes (missing path, .tsx, empty dir, escaped manifest)", async () => {
+  it("marks CLI discovery diagnostics as fatal with structured codes (missing path, .tsx, empty dir, escaped manifest, empty extensions array)", async () => {
     await withTemporaryDirectory(async (directory) => {
       const home = join(directory, "home");
       const repoRoot = join(directory, "repo");
       const emptyCliDir = join(directory, "empty-cli-dir");
       const escapeCliPkg = join(directory, "escape-cli-pkg");
+      const emptyArrayCliPkg = join(directory, "empty-array-cli-pkg");
       const tsxCliFile = join(directory, "widget.tsx");
       const outsideFile = join(directory, "outside.ts");
       await mkdir(repoRoot, { recursive: true });
       await mkdir(emptyCliDir, { recursive: true });
       await mkdir(escapeCliPkg, { recursive: true });
+      await mkdir(emptyArrayCliPkg, { recursive: true });
       await Bun.write(tsxCliFile, "export default () => {};\n");
       await Bun.write(outsideFile, "export default () => {};\n");
       await Bun.write(
@@ -428,6 +433,13 @@ describe("discoverExtensions (ADR 0011 §2.1, §2.4)", () => {
           codingAgent: { extensions: ["../outside.ts"] },
         }),
       );
+      await Bun.write(
+        join(emptyArrayCliPkg, "package.json"),
+        JSON.stringify({
+          name: "empty-array-cli-pkg",
+          codingAgent: { extensions: [] },
+        }),
+      );
 
       const missingCliPath = join(directory, "does-not-exist.ts");
       const result = await discoverExtensions(
@@ -435,18 +447,19 @@ describe("discoverExtensions (ADR 0011 §2.1, §2.4)", () => {
           codingAgentHome: home,
           repoRoot,
           cwd: repoRoot,
-          cliExtensions: [missingCliPath, tsxCliFile, emptyCliDir, escapeCliPkg],
+          cliExtensions: [missingCliPath, tsxCliFile, emptyCliDir, escapeCliPkg, emptyArrayCliPkg],
         }),
       );
 
       expect(result.candidates).toEqual([]);
-      expect(result.diagnostics).toHaveLength(4);
+      expect(result.diagnostics).toHaveLength(5);
       expect(result.diagnostics.every((d) => d.source === "cli" && d.fatal === true)).toBe(true);
       expect(result.diagnostics.map((d) => d.code)).toEqual([
         "not_found",
         "unsupported_file_type",
         "missing_entry",
         "path_escape",
+        "manifest_error",
       ]);
     });
   });

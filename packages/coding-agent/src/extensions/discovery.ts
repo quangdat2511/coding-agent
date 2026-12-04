@@ -141,7 +141,7 @@ export interface ParsedPackageManifest {
   readonly replacesError?: string;
 }
 
-function isNonEmptyStringArray(value: unknown): value is readonly string[] {
+function isArrayOfNonEmptyStrings(value: unknown): value is readonly string[] {
   return (
     Array.isArray(value) &&
     value.every((entry) => typeof entry === "string" && entry.trim().length > 0)
@@ -209,18 +209,21 @@ export async function readExtensionPackageManifest(
     codingAgentRecord.extensions !== undefined
   ) {
     hasCodingAgentExtensions = true;
-    if (isNonEmptyStringArray(codingAgentRecord.extensions)) {
+    if (
+      isArrayOfNonEmptyStrings(codingAgentRecord.extensions) &&
+      codingAgentRecord.extensions.length > 0
+    ) {
       extensions = codingAgentRecord.extensions;
     } else {
       extensionsError =
-        'package.json "codingAgent.extensions" must be an array of non-empty strings';
+        'package.json "codingAgent.extensions" must be a non-empty array of non-empty strings';
     }
   }
 
   let replaces: readonly string[] | undefined;
   let replacesError: string | undefined;
   if (Object.hasOwn(codingAgentRecord, "replaces") && codingAgentRecord.replaces !== undefined) {
-    if (isNonEmptyStringArray(codingAgentRecord.replaces)) {
+    if (isArrayOfNonEmptyStrings(codingAgentRecord.replaces)) {
       replaces = codingAgentRecord.replaces;
     } else {
       replacesError = 'package.json "codingAgent.replaces" must be an array of non-empty strings';

@@ -9,6 +9,7 @@ import {
 import { EXTENSIONS_SDK_SPECIFIER } from "../../src/extensions/host-plugin.ts";
 import {
   type BuiltinExtensionDescriptor,
+  deriveDefaultExtensionId,
   evictExtensionCaches,
   loadExtensions,
   validateExtensionId,
@@ -93,6 +94,50 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
         "03-dir-fallback",
         "04-file-stem",
       ]);
+    });
+  });
+
+  it("derives id 'index' for a single-file extension named index.ts and directory name for directory index.ts (including custom sources without directoryName)", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const home = join(directory, "home");
+      const userExtDir = join(home, "extensions");
+      const repoRoot = join(directory, "repo");
+      await mkdir(join(userExtDir, "my-dir-ext"), { recursive: true });
+      await mkdir(repoRoot, { recursive: true });
+
+      const singleIndex = join(userExtDir, "index.ts");
+      const dirIndex = join(userExtDir, "my-dir-ext", "index.ts");
+      await Bun.write(singleIndex, "export default () => {};\n");
+      await Bun.write(dirIndex, "export default () => {};\n");
+
+      const discovered = await discoverExtensions(
+        createDefaultDiscoverySources({ codingAgentHome: home, repoRoot, cwd: repoRoot }),
+      );
+      const result = await loadExtensions({ candidates: discovered.candidates });
+
+      expect(result.failed).toEqual([]);
+      expect(result.loaded.map((e) => e.id)).toEqual(["index", "my-dir-ext"]);
+
+      // Custom #20 source omitting directoryName still distinguishes directory vs single-file index.ts.
+      const canonicalDir = await realpath(join(userExtDir, "my-dir-ext"));
+      const canonicalDirIndex = await realpath(dirIndex);
+      const canonicalSingleIndex = await realpath(singleIndex);
+      expect(
+        deriveDefaultExtensionId({
+          entryPath: dirIndex,
+          canonicalPath: canonicalDirIndex,
+          rootDir: canonicalDir,
+          source: "user",
+        }),
+      ).toBe("my-dir-ext");
+      expect(
+        deriveDefaultExtensionId({
+          entryPath: singleIndex,
+          canonicalPath: canonicalSingleIndex,
+          rootDir: canonicalSingleIndex,
+          source: "user",
+        }),
+      ).toBe("index");
     });
   });
 
@@ -344,6 +389,56 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
     });
   });
 
+  it("does not allow a duplicate-id extension that will be skipped to suppress a replaceable built-in", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const home = join(directory, "home");
+      const userExtDir = join(home, "extensions");
+      const repoRoot = join(directory, "repo");
+      const repoExtDir = join(repoRoot, ".coding-agent", "extensions");
+      await mkdir(userExtDir, { recursive: true });
+      await mkdir(repoExtDir, { recursive: true });
+
+      await Bun.write(
+        join(userExtDir, "01-winner.ts"),
+        [
+          `import { defineExtension } from "${EXTENSIONS_SDK_SPECIFIER}";`,
+          'export default defineExtension({ id: "same-id", setup() {} });',
+        ].join("\n"),
+      );
+      await Bun.write(
+        join(repoExtDir, "02-dup-replacer.ts"),
+        [
+          `import { defineExtension } from "${EXTENSIONS_SDK_SPECIFIER}";`,
+          'export default defineExtension({ id: "same-id", replaces: ["builtin:mcp"], setup() {} });',
+        ].join("\n"),
+      );
+
+      let builtinInvoked = false;
+      const discovered = await discoverExtensions(
+        createDefaultDiscoverySources({ codingAgentHome: home, repoRoot, cwd: repoRoot }),
+      );
+      const result = await loadExtensions({
+        candidates: discovered.candidates,
+        trustGate: createPreProjectTrustGate({ trustRepoExtensions: true }),
+        builtins: [
+          {
+            id: "builtin:mcp",
+            replaceable: true,
+            setup() {
+              builtinInvoked = true;
+            },
+          },
+        ],
+      });
+
+      expect(builtinInvoked).toBe(true);
+      expect(result.replacedBuiltins).toEqual([]);
+      expect(result.loaded.map((e) => e.id)).toEqual(["builtin:mcp", "same-id"]);
+      expect(result.skipped).toHaveLength(1);
+      expect(result.skipped[0]?.code).toBe("duplicate_extension_id");
+    });
+  });
+
   it("skips untrusted repo-local extensions without importing them, and loads them when trusted", async () => {
     await withTemporaryDirectory(async (directory) => {
       const home = join(directory, "home");
@@ -518,17 +613,34 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
     });
   });
 
-  it("does not evict an adjacent application module from require.cache when evicting a single-file extension", async () => {
+  it("evicts relative helper modules imported by a single-file extension on reload without evicting pre-existing adjacent modules", async () => {
     await withTemporaryDirectory(async (directory) => {
       const home = join(directory, "home");
       const repoRoot = join(directory, "repo");
       await mkdir(repoRoot, { recursive: true });
 
       const siblingModulePath = join(repoRoot, "adjacent-app-module.ts");
+      const helperPath = join(repoRoot, "single-file-helper.ts");
       const cliExtPath = join(repoRoot, "single-file-ext.ts");
 
       await Bun.write(siblingModulePath, "export const APP_SINGLETON = { id: Math.random() };\n");
-      await Bun.write(cliExtPath, "export default () => {};\n");
+      await Bun.write(helperPath, 'export const TAG = "v1";\n');
+      await Bun.write(
+        cliExtPath,
+        [
+          `import { defineExtension, Type } from "${EXTENSIONS_SDK_SPECIFIER}";`,
+          'import { TAG } from "./single-file-helper.ts";',
+          "export default defineExtension((api) => {",
+          "  api.registerTool({",
+          '    name: "single_" + TAG,',
+          '    description: "single-file with helper",',
+          "    parameters: Type.Object({}),",
+          '    mutation: "read_only",',
+          "    async execute() { return { isError: false, content: TAG }; },",
+          "  });",
+          "});",
+        ].join("\n"),
+      );
 
       const canonicalSibling = await realpath(siblingModulePath);
       const siblingBefore = (await import(pathToFileURL(canonicalSibling).href)) as {
@@ -544,12 +656,19 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
           cliExtensions: [cliExtPath],
         }),
       );
-      const loaded = await loadExtensions({ candidates: discovered.candidates });
-      expect(loaded.failed).toEqual([]);
+      const load1 = await loadExtensions({ candidates: discovered.candidates });
+      expect(load1.failed).toEqual([]);
+      expect(load1.loaded[0]?.registrations.tools.map((t) => t.name)).toEqual(["single_v1"]);
 
-      const evicted = evictExtensionCaches(loaded.extensionRoots, loaded.failedCanonicalPaths);
+      const evicted = evictExtensionCaches(load1.extensionRoots, load1.failedCanonicalPaths);
       expect(evicted).not.toContain(canonicalSibling);
       expect(canonicalSibling in require.cache).toBe(true);
+
+      // Edit relative helper and reload: extension picks up v2 while adjacent module stays cached.
+      await Bun.write(helperPath, 'export const TAG = "v2";\n');
+      const load2 = await loadExtensions({ candidates: discovered.candidates });
+      expect(load2.failed).toEqual([]);
+      expect(load2.loaded[0]?.registrations.tools.map((t) => t.name)).toEqual(["single_v2"]);
 
       const siblingAfter = (await import(pathToFileURL(canonicalSibling).href)) as {
         APP_SINGLETON: { id: number };
