@@ -19,7 +19,7 @@ import type {
 } from "@coding-agent/ai";
 import { BashParams, createWorkspaceResolver, editTool } from "@coding-agent/tools";
 import type { TuiModel } from "@coding-agent/tui";
-import { projectSessionLogEntry } from "../src/index.ts";
+import { projectSessionLogEntry, type SessionLogEntry } from "../src/index.ts";
 import { transcriptWording } from "../src/transcript-wording.ts";
 import type { SessionUsage } from "../src/turn-cost.ts";
 
@@ -159,6 +159,35 @@ describe("projectSessionLogEntry", () => {
   });
 
   describe("Assistant Messages", () => {
+    it("get their stored reasoning back on the message it belongs to", () => {
+      const completed = event("assistant_message_completed", {
+        messageId: "m1",
+        outcome: "completed",
+        message: message("Done."),
+      });
+      const reasoning = {
+        type: "reasoning",
+        runId: "s1",
+        assistantMessageId: "m1",
+        text: "Read the test first.",
+      } as const;
+      const entries: readonly SessionLogEntry[] = [messageStarted, reasoning, completed];
+
+      const model = entries.reduce((prev, entry) => projectSessionLogEntry(entry, prev), EMPTY);
+
+      expect(model.sessionView).toEqual([
+        {
+          kind: "assistant",
+          id: "s1/message/m1",
+          text: "Done.",
+          reasoning: "Read the test first.",
+          status: "completed",
+        },
+      ]);
+      const elsewhere = { ...reasoning, runId: "s2" };
+      expect(projectSessionLogEntry(elsewhere, model)).toBe(model);
+    });
+
     it("stream text and displayable reasoning as they arrive", () => {
       const model = project([
         started,

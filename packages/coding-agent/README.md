@@ -40,7 +40,8 @@ in the Prompt, watches the Agent Run stream, decides each Approval in the Approv
 cancels with one key. `runInteractive` in `src/interactive.ts` implements this.
 
 ```text
-coding-agent --provider <provider> --model <model-id> [--repo-root <dir>] [--worktree [name]]
+coding-agent --provider <provider> --model <model-id> [--repo-root <dir>]
+             [--worktree [name] | -c | --continue]
 ```
 
 | Option | | |
@@ -49,11 +50,13 @@ coding-agent --provider <provider> --model <model-id> [--repo-root <dir>] [--wor
 | `--model <model-id>` | required | a model identifier of that provider |
 | `--repo-root <dir>` | optional | the Repository Root; defaults to the working directory |
 | `--worktree [name]` | optional | work in a git worktree of its own, created or reopened by name |
+| `-c`, `--continue` | optional | reopen the newest Session of the Repository Root |
 
 The provider credential is read from the environment, as for `coding-agent run`. The options are
-the three of `run` that make sense without a task file, plus `--worktree`, and nothing else is
-accepted: the [ADR 0005 §3](../../docs/adr/0005-terminalbench-evaluation-protocol.md) command line
-of `coding-agent run` is unchanged, so `coding-agent run --worktree` is an unknown flag.
+the three of `run` that make sense without a task file, plus `--worktree` and `--continue`, and
+nothing else is accepted: the
+[ADR 0005 §3](../../docs/adr/0005-terminalbench-evaluation-protocol.md) command line of
+`coding-agent run` is unchanged, so both are unknown flags there.
 
 - **No `--approval-policy`.** The interactive path always runs under `ask`, because ADR 0004 §6
   selects `auto-approve` only on the headless path. The ancestor check of ADR 0001 §8 applies to
@@ -68,10 +71,10 @@ The interactive path keeps one Session for as long as it runs. Each Coding Task 
 Run over the Session's Transcript, so the model sees the earlier Coding Tasks, its work on them and
 how each one ended ([ADR 0009](../../docs/adr/0009-multi-prompt-sessions-and-session-resume.md)
 §1). Run Limits and Verification apply to each Agent Run, and nothing limits the whole Session.
-The system prompt, with the Project Instructions, is built once when the Session starts. An edit
-to `AGENTS.md` therefore takes effect only after a restart. The Session name is the first
+The system prompt, with the Project Instructions, is built once when the Session is created. An
+edit to `AGENTS.md` therefore takes effect only in a new Session. The Session name is the first
 non-empty line of the first Coding Task. From that Coding Task on, the Session is saved in a
-[Session file](#session-files). No command opens a saved Session again yet.
+[Session file](#session-files), and [`--continue`](#continuing-a-session) opens it again.
 
 From the moment it creates the Session, the interactive path holds a Session lock, so that only one
 process ever writes that Session (ADR 0009 §5). The lock is the file `<id>.lock` in the Repository
@@ -83,9 +86,42 @@ and taken over by the next opener. The lock is released after Quit, after a sign
 Headless `coding-agent run` takes no lock.
 
 When another Coding Agent already holds a lock on the same Repository Root, the Session opens with
-a notice such as "Another Coding Agent is running in ~/shop (PID 4242)." When the lock cannot be
-written, for example in a read-only home folder, the Session opens with the notice "Sessions are
-not saved: <error>" and goes on in memory.
+a notice such as "Another Coding Agent is running in ~/shop (PID 4242, Session "fix login
+redirect")." The Session is named once it has a file. When the lock cannot be written, for example
+in a read-only home folder, a new Session opens with the notice "Sessions are not saved: <error>"
+and goes on in memory.
+
+### Continuing a Session
+
+`--continue` (`-c`) reopens the Session with the newest activity in the Repository Root
+([ADR 0009](../../docs/adr/0009-multi-prompt-sessions-and-session-resume.md) §9.3). The Session view
+is redrawn from the Session file, without the notices of the earlier start. The next Coding Task
+carries the Session's Transcript, and the Session goes on in the same file.
+
+The Session keeps the system prompt it was saved with, so an edited `AGENTS.md` does not change it.
+Coding Agent rebuilds the prompt, and says so in a notice, only when its own version or commit or
+the names of its tools changed, or when the file has no prompt.
+
+Coding Agent exits 2 before the TUI draws when it cannot reopen the newest Session:
+
+| The newest Session | Message |
+| --- | --- |
+| does not exist | `No Session to continue in ~/shop` |
+| is open in another terminal | names the PID that holds it, and the lock file to delete if no Coding Agent runs under that PID |
+| has a damaged file | `The latest Session, "fix login redirect", is damaged. Use --resume to pick another.` |
+| was saved by a newer Coding Agent | `The latest Session, 0b8f7a2e, was saved by a newer Coding Agent. Use --resume to pick another.` |
+| cannot be locked or read | `The latest Session, "fix login redirect", cannot be opened: <error>` |
+
+`--resume`, the Session picker that these messages name, is not built yet. Until then, start a new
+Session without `--continue`. A Session whose last Agent Run a crash cut off is redrawn as it was
+saved, and the model is not told that the run was cut off. If the run left a Tool Call without a
+result, the next Coding Task is refused. Both end once Coding Agent closes such runs, which is not
+built yet. The Session Usage row starts again from zero, so it counts only the Model Turns since the
+Session was reopened. `--continue` cannot be combined with `--worktree` yet, and it still needs
+`--provider` and `--model`, which may differ from the Session's earlier ones.
+
+`src/session-list.ts` lists the Sessions of a Repository Root, `src/resume-session.ts` takes the
+lock and opens one, and `src/continue-latest.ts` words the refusals.
 
 ### Worktrees
 
@@ -140,8 +176,9 @@ The reason is the first one found: uncommitted changes, untracked files, commits
 another Coding Agent in it, or the error of the removal. A signal, a crash or a failed removal keeps
 the Worktree, and cleanup never changes the exit code.
 
-The `--continue` flag in the printed command is not built yet, so that command exits 2 for now.
-Until it is, run `coding-agent --worktree <name>` to start a new Session in the kept Worktree.
+`--continue` cannot be combined with `--worktree` yet, so the printed command exits 2 for now. Until
+it can, run `coding-agent --continue` inside the kept Worktree to go on with its latest Session, or
+`coding-agent --worktree <name>` to start a new one there.
 
 While it removes a Worktree, Coding Agent holds the removal guard `<folder>/<name>.removing`
 (ADR 0009 §6.9). Every Coding Agent whose Repository Root is under
@@ -152,7 +189,7 @@ started inside a Worktree without `--worktree` treats it as a plain Repository R
 removes it.
 
 `src/worktree.ts` and `src/worktree-removal.ts` implement this. Copying `.worktreeinclude` files and
-resuming a Worktree's Sessions are not built yet.
+resuming a Worktree's Sessions with `--worktree` are not built yet.
 
 A crash or a signal leaves its Worktree, and nothing sweeps them later. To list the Worktrees of a
 repository, run `git worktree list` in it. To remove one by hand, run this in the repository:
@@ -242,7 +279,7 @@ releases the lock in time. If it does not, the next opener judges the lock stale
 | --- | --- |
 | 0 | quit with two presses of the cancel key |
 | 130 | ended by `SIGINT`, `SIGTERM` or `SIGHUP`; a running Agent Run settled first |
-| 2 | invalid invocation or configuration, a system prompt that cannot be built, or no terminal; nothing was opened |
+| 2 | invalid invocation or configuration, a Session that `--continue` cannot reopen, a system prompt that cannot be built, or no terminal; nothing was opened |
 | 70 | internal Coding Agent error |
 
 A cancel names the Agent Run the TUI showed when the key was pressed. A cancel for a run that has
@@ -304,6 +341,11 @@ write is tried again up to 3 times over about 100 ms. When a write still fails, 
 full disk or because the file was deleted, the Session view shows the notice "This Session is no
 longer saved: <error>". The Session then goes on in memory, keeps its lock, and writes nothing more
 to the file. A Session that could not take its lock writes no file at all.
+
+`src/saved-session.ts` reads the file. It skips a line with an unknown `record`. A malformed last
+line is what a killed process left: it is ignored, and a reopened Session drops it before it appends
+its first line. A malformed line anywhere else makes the file damaged, and a `schemaVersion` above 1
+makes it newer. Neither is ever written to.
 
 ## Version
 

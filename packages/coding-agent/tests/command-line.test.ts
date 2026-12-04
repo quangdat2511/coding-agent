@@ -78,6 +78,24 @@ describe("choosing between the two entry points", () => {
     }
   });
 
+  it.each(["--continue", "-c"])("refuses %s on a run line", (flag) => {
+    expect(parseCommandLine([...run, flag], cwd)).toMatchObject({
+      ok: false,
+      code: "USAGE_ERROR",
+      flag,
+      message: `unknown flag "${flag}"`,
+      usage: USAGE,
+    });
+  });
+
+  it("parses a line that starts with -c as the interactive command", () => {
+    expect(parseCommandLine(["-c", "--provider", "google", "--model", "m"], cwd)).toMatchObject({
+      ok: true,
+      command: "interactive",
+      args: { continueLatest: true },
+    });
+  });
+
   it("refuses the run-only flags on an interactive line", () => {
     expect(
       parseCommandLine(["--provider", "google", "--model", "m", "--approval-policy", "ask"], cwd),

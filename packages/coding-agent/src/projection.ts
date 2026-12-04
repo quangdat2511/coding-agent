@@ -6,7 +6,7 @@ import type {
 } from "@coding-agent/agent-core";
 import type { AssistantMessage, UserMessage } from "@coding-agent/ai";
 import type { TuiModel } from "@coding-agent/tui";
-import type { SessionLogEntry, SessionNotice } from "./session-log.ts";
+import type { SessionLogEntry, SessionNotice, SessionReasoning } from "./session-log.ts";
 
 // The projection of a Session log entry onto TuiModel's Session view (ADR 0004 §6 and §10). It is
 // pure: it performs no I/O, never mutates prev, and returns prev itself when an entry changes
@@ -37,13 +37,23 @@ const SUMMARY_ARGUMENT: Readonly<Record<string, string>> = {
 };
 
 export function projectSessionLogEntry(entry: SessionLogEntry, prev: TuiModel): TuiModel {
-  return entry.type === "session_notice"
-    ? projectNotice(entry, prev)
-    : projectRunEvent(entry, prev);
+  switch (entry.type) {
+    case "session_notice":
+      return projectNotice(entry, prev);
+    case "reasoning":
+      return projectReasoning(entry, prev);
+    default:
+      return projectRunEvent(entry, prev);
+  }
 }
 
 function projectNotice(notice: SessionNotice, prev: TuiModel): TuiModel {
   return append(prev, { kind: "notice", id: notice.id, text: notice.text });
+}
+
+function projectReasoning(stored: SessionReasoning, prev: TuiModel): TuiModel {
+  const id = entryId(stored, "message", stored.assistantMessageId);
+  return replace(prev, "assistant", id, (entry) => ({ ...entry, reasoning: stored.text }));
 }
 
 function projectRunEvent(event: RunEvent, prev: TuiModel): TuiModel {
@@ -239,8 +249,8 @@ function projectRunEvent(event: RunEvent, prev: TuiModel): TuiModel {
 
 // Entry ids carry the run id, because the Session view spans every Agent Run the TUI has shown and
 // Agent Core IDs are unique only within one Agent Run.
-function entryId(event: RunEvent, kind: string, id?: string): string {
-  return id === undefined ? `${event.runId}/${kind}` : `${event.runId}/${kind}/${id}`;
+function entryId({ runId }: { readonly runId: string }, kind: string, id?: string): string {
+  return id === undefined ? `${runId}/${kind}` : `${runId}/${kind}/${id}`;
 }
 
 function append(model: TuiModel, entry: SessionViewEntry): TuiModel {

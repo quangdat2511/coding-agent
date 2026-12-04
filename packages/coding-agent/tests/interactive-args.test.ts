@@ -65,6 +65,24 @@ describe("parsing the interactive options", () => {
     }
   });
 
+  it("accepts --continue and -c, wherever they stand", () => {
+    for (const argv of [
+      [...valid, "--continue"],
+      [...valid, "-c"],
+      ["-c", ...valid],
+    ]) {
+      expect(parseInteractiveArgs(argv, cwd)).toMatchObject({
+        ok: true,
+        args: { continueLatest: true },
+      });
+    }
+  });
+
+  it("starts a new Session without --continue", () => {
+    const parsed = parseInteractiveArgs(valid, cwd);
+    expect(parsed.ok && "continueLatest" in parsed.args).toBe(false);
+  });
+
   it("accepts the flags in any order", () => {
     expect(parseInteractiveArgs(["--model=m", "--provider=google"], cwd)).toMatchObject({
       ok: true,
@@ -137,6 +155,24 @@ describe("refusing a bad interactive invocation", () => {
       flag: "--worktree",
       message: "--worktree was given more than once",
     },
+    {
+      name: "a value for --continue",
+      argv: [...valid, "--continue=1a2b3c4d"],
+      flag: "--continue",
+      message: "--continue takes no value",
+    },
+    {
+      name: "a repeated --continue",
+      argv: [...valid, "--continue", "-c"],
+      flag: "-c",
+      message: "-c was given more than once",
+    },
+    {
+      name: "--continue with --worktree",
+      argv: [...valid, "-c", "--worktree", "fix-login"],
+      flag: "--continue",
+      message: "--continue and --worktree cannot be combined",
+    },
     ...["--task-file", "--output-dir", "--profile", "--approval-policy"].map((flag) => ({
       name: `${flag}, which belongs to coding-agent run`,
       argv: [...valid, flag, "x"],
@@ -153,7 +189,13 @@ describe("refusing a bad interactive invocation", () => {
 
 describe("the interactive usage text", () => {
   it("documents every flag it accepts and none that only run accepts", () => {
-    for (const flag of ["--provider", "--model", "--repo-root", "--worktree [name]"]) {
+    for (const flag of [
+      "--provider",
+      "--model",
+      "--repo-root",
+      "--worktree [name]",
+      "-c, --continue",
+    ]) {
       expect(INTERACTIVE_USAGE).toContain(flag);
     }
     for (const flag of ["--task-file", "--output-dir", "--profile", "--approval-policy"]) {

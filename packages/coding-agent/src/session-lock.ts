@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { errnoOf } from "@coding-agent/tools";
 import { messageOf } from "./diagnostics.ts";
 import { createOwnerOnlyFile } from "./files.ts";
+import { quotedSessionName } from "./session-name.ts";
 import { sameRepoRoot, sessionsFolder } from "./sessions-folder.ts";
 
 // The Session lock (ADR 0009 §5): one `<id>.lock` per open Session, created with `wx` and holding
@@ -237,6 +238,22 @@ export type AcquireResult =
       readonly message: string;
     };
 
+export interface SessionHolder {
+  // Absent when the lock names no owner that this build can read.
+  readonly pid?: number;
+  // Present only for another host.
+  readonly hostname?: string;
+}
+
+export function holderFrom(owner: LockRecord | undefined, thisHostname: string): SessionHolder {
+  if (owner === undefined) return {};
+  const { pid, hostname } = owner;
+  return hostname === thisHostname ? { pid } : { pid, hostname };
+}
+
+export const shownPid = ({ pid, hostname }: SessionHolder): string =>
+  hostname === undefined ? `PID ${pid}` : `PID ${pid} on ${hostname}`;
+
 // The held locks of other Coding Agents on this Repository Root (ADR 0009 §5.8).
 export interface OtherHolders {
   readonly count: number;
@@ -245,9 +262,15 @@ export interface OtherHolders {
 }
 
 export interface SessionLocks {
-  // The Repository Root's sessions folder, where the locks are.
+  // The canonical Repository Root.
+  readonly repoRoot: string;
+  // Its sessions folder, where the locks are.
   readonly folder: string;
   readonly instanceId: string;
+  readonly hostname: string;
+  pathOf(sessionId: string): string;
+  // Never takes or deletes a lock, not even a stale one.
+  holderOf(sessionId: string): SessionHolder | "this_process" | undefined;
   // Takes `<sessionId>.lock`: with `wx` when there is none, and under `<sessionId>.guard` when the
   // one there is stale. Creates the folder first.
   acquire(sessionId: string): Promise<AcquireResult>;
@@ -370,8 +393,22 @@ export function createSessionLocks(options: SessionLocksOptions): SessionLocks {
     };
   }
 
+  const pathOf = (sessionId: string) => join(folder, `${sessionId}${LOCK_SUFFIX}`);
+
+  function holderOf(sessionId: string): SessionHolder | "this_process" | undefined {
+    try {
+      const found = files.read(pathOf(sessionId));
+      const judged = found === undefined ? undefined : judge(found);
+      if (judged?.state !== "held") return undefined;
+      if (judged.owner?.instanceId === instanceId) return "this_process";
+      return holderFrom(judged.owner, host.hostname());
+    } catch {
+      return undefined;
+    }
+  }
+
   async function acquire(sessionId: string): Promise<AcquireResult> {
-    const path = join(folder, `${sessionId}${LOCK_SUFFIX}`);
+    const path = pathOf(sessionId);
     const record = ownerRecord({ repoRoot: options.repoRoot, sessionId, probes: host, instanceId });
     const text = JSON.stringify(record);
     try {
@@ -431,7 +468,16 @@ export function createSessionLocks(options: SessionLocksOptions): SessionLocks {
     return newest === undefined ? undefined : { count: holders.length, newest };
   }
 
-  return { folder, instanceId, acquire, otherHolders };
+  return {
+    repoRoot: options.repoRoot,
+    folder,
+    instanceId,
+    hostname: host.hostname(),
+    pathOf,
+    holderOf,
+    acquire,
+    otherHolders,
+  };
 }
 
 // `wx`, retried on Windows while a deleted lock's or guard's delete is still pending, which makes
@@ -582,19 +628,17 @@ export function shownPath(
   return path;
 }
 
-// The Session notice §5.8 adds once per process start. It leaves out the holder's Session until
-// Session files can be read.
+// The Session notice §5.8 adds once per process start. `sessionName` is the newest holder's, left out
+// while its Session has no file.
 export function otherHoldersNotice(
-  holders: OtherHolders,
+  { count, newest }: OtherHolders,
   shownRoot: string,
   thisHostname: string,
+  sessionName?: string,
 ): string {
-  const { newest } = holders;
-  const pid =
-    newest.hostname === thisHostname
-      ? `PID ${newest.pid}`
-      : `PID ${newest.pid} on ${newest.hostname}`;
-  return holders.count === 1
-    ? `Another Coding Agent is running in ${shownRoot} (${pid}).`
-    : `${holders.count} other Coding Agents are running in ${shownRoot} (the newest is ${pid}).`;
+  const pid = shownPid(holderFrom(newest, thisHostname));
+  const holder = sessionName ? `${pid}, Session ${quotedSessionName(sessionName)}` : pid;
+  return count === 1
+    ? `Another Coding Agent is running in ${shownRoot} (${holder}).`
+    : `${count} other Coding Agents are running in ${shownRoot} (the newest is ${holder}).`;
 }

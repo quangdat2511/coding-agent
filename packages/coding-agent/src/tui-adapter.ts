@@ -15,6 +15,8 @@ export interface AttachedTui {
   readonly detach: () => void;
 }
 
+const shownEntry = { session_notice: "A Session notice", reasoning: "Stored reasoning" } as const;
+
 // The model of a Session with nothing in its Session view yet.
 function emptyModel(state: ControllerState): TuiModel {
   return withState({ sessionView: [], session: state.session, queue: state.queue }, state);
@@ -47,9 +49,7 @@ export function attachTui(controller: SessionController, render: RenderTui): Att
       return projectSessionLogEntry(entry, prev);
     } catch (error) {
       const shown =
-        entry.type === "session_notice"
-          ? "A Session notice"
-          : `Event ${entry.sequence} (${entry.type})`;
+        "sequence" in entry ? `Event ${entry.sequence} (${entry.type})` : shownEntry[entry.type];
       return {
         ...prev,
         sessionView: [

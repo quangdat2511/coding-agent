@@ -8,13 +8,21 @@ import {
 } from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
-import { diagnostic, redactorOf } from "./diagnostics.ts";
+import { latestRefusedMessage, pickLatest } from "./continue-latest.ts";
+import { diagnostic, type Redact, redactorOf } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
+import { resumeSession } from "./resume-session.ts";
 import { RUN_LIMITS_BY_PROFILE, resolveAgentRunSettings } from "./run-config.ts";
-import { createSessionController, type SessionController } from "./session-controller.ts";
+import { savedSessionName } from "./saved-session.ts";
+import {
+  openSessionController,
+  type SessionController,
+  type SessionSource,
+} from "./session-controller.ts";
 import { createSessionFile } from "./session-file.ts";
+import type { SessionListEntry } from "./session-list.ts";
 import {
   createSessionLocks,
   type HeldLock,
@@ -40,7 +48,8 @@ import {
 // the Session's creation until it ends, it holds the Session lock in the Repository Root's
 // sessions folder under CODING_AGENT_HOME (ADR 0009 §5), and saves the Session to its Session file
 // there from its first Coding Task on. With `--worktree`, that root is inside a Worktree of its own
-// (ADR 0009 §6), which a Quit removes when nothing in it would be lost.
+// (ADR 0009 §6), which a Quit removes when nothing in it would be lost. With `--continue`, the
+// Session is the newest one saved for that root, and it goes on in its own file.
 
 export interface InteractiveOptions {
   readonly args: InteractiveArgs;
@@ -68,7 +77,7 @@ export interface InteractiveOptions {
     env: Readonly<Record<string, string | undefined>>,
     cwd: string,
   ) => Promise<PreparedAgentRuns>;
-  // Issues the Session id, which also names its lock. Defaults to a UUIDv4.
+  // Issues a new Session's id, which also names its lock. Defaults to a UUIDv4.
   readonly newSessionId?: () => string;
 }
 
@@ -84,6 +93,19 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
     stderr(diagnostic(resolved.message));
     return 2;
   }
+  const redact = redactorOf(resolved.value.credential);
+  const refuse = (message: string): ExitCode => {
+    stderr(diagnostic(redact(message)));
+    return 2;
+  };
+  const home = codingAgentHome(options.env, options.cwd);
+  const locks = createSessionLocks({ home, repoRoot: resolved.value.repoRoot });
+  let latest: SessionListEntry | undefined;
+  if (options.args.continueLatest) {
+    const picked = await pickLatest(locks, redact);
+    if (!picked.ok) return refuse(picked.message);
+    latest = picked.latest;
+  }
   if (!options.isTerminal) {
     stderr(
       diagnostic(
@@ -95,9 +117,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   }
   if (signal.aborted) return 130;
 
-  const redact = redactorOf(resolved.value.credential);
-  const home = codingAgentHome(options.env, options.cwd);
-  // The Session takes its lock as it is created, before its file exists (ADR 0009 §5.1). The lock
+  // A new Session takes its lock as it is created, before its file exists (ADR 0009 §5.1). The lock
   // is released only once the Agent Run has settled and the TUI is gone, and in a synchronous
   // `process.on("exit")` for an end that skips that.
   const sessionId = (options.newSessionId ?? (() => crypto.randomUUID()))();
@@ -107,8 +127,8 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
     lock.taken?.lock?.release();
     lock.taken = await takeSessionLock(
       createSessionLocks({ home, repoRoot: root }),
-      root,
       sessionId,
+      redact,
     );
   };
   // A start that lost the race to create its Worktree looks again for the winner's lock (§5.8).
@@ -138,8 +158,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       });
       if (!opened.ok) {
         if (opened.cancelled === true || signal.aborted) return 130;
-        stderr(diagnostic(redact(opened.message)));
-        return 2;
+        return refuse(opened.message);
       }
       worktree = opened.worktree;
       const root = opened.worktree.sessionRoot;
@@ -157,53 +176,78 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       }
     }
 
-    // The Session is created here: its tools, workspace and system prompt are built once and
-    // reused by every Agent Run in it. A failure exits 2 before the TUI draws (ADR 0009 §7.7).
+    // The Session is opened here: its tools and workspace are built once and reused by every Agent
+    // Run in it, as is the system prompt of a new one. A failure exits 2 before the TUI draws
+    // (ADR 0009 §7.7).
     const prepared = await prepareAgentRuns(
       { ...settings, approvalPolicy: options.args.approvalPolicy },
       options.launcher,
       options.env,
       options.cwd,
     );
-    if (!prepared.ok) {
-      stderr(diagnostic(redact(prepared.message)));
-      return 2;
-    }
+    if (!prepared.ok) return refuse(prepared.message);
     if (signal.aborted) return 130;
 
-    if (lock.taken === undefined) await takeLock(settings.repoRoot);
-    if (signal.aborted) return 130;
-    const taken = lock.taken;
-    const sessionFile =
-      taken?.lock === undefined
-        ? undefined
-        : createSessionFile({
-            folder: taken.folder,
-            sessionId,
-            createdAt,
-            repoRoot: settings.repoRoot,
-            systemPrompt: prepared.systemPrompt,
-            toolNames: prepared.toolNames,
-            codingAgent: BUILD_INFO,
-            redact,
-          });
-    const controller = createSessionController({
-      root: settings.repoRoot,
-      model: { provider: settings.model.provider, id: settings.model.id },
+    const builtNow = {
       systemPrompt: prepared.systemPrompt,
-      limits: RUN_LIMITS_BY_PROFILE.default,
-      openRun: prepared.open,
-      sessionFile,
-      redact,
-      notices: [
-        ...startupNotices,
-        ...prepared.skippedInstructions.map(
-          ({ path, reason }) => `Project Instructions candidate ${path} skipped: ${reason}`,
-        ),
-        ...(taken?.notices ?? []),
-      ],
-      newSessionId: () => sessionId,
-    });
+      toolNames: prepared.toolNames,
+      codingAgent: BUILD_INFO,
+    };
+    const sessions: SessionSource = {
+      async create() {
+        if (lock.taken === undefined) await takeLock(settings.repoRoot);
+        const taken = lock.taken;
+        const file =
+          taken?.lock === undefined
+            ? undefined
+            : createSessionFile({
+                ...builtNow,
+                folder: taken.folder,
+                sessionId,
+                createdAt,
+                repoRoot: settings.repoRoot,
+                redact,
+              });
+        return {
+          id: sessionId,
+          systemPrompt: prepared.systemPrompt,
+          file,
+          notices: [
+            ...startupNotices,
+            ...prepared.skippedInstructions.map(
+              ({ path, reason }) => `Project Instructions candidate ${path} skipped: ${reason}`,
+            ),
+            ...(taken?.notices ?? []),
+          ],
+        };
+      },
+      async resume(id) {
+        const resumed = await resumeSession({ locks, sessionId: id, builtNow, redact });
+        if (!resumed.ok) return resumed;
+        // A start inside a Worktree already holds a new Session's lock from its wait for a removal.
+        lock.taken?.lock?.release();
+        lock.taken = takenLock(locks, resumed.lock, redact);
+        const notices = [...(resumed.session.notices ?? []), ...lock.taken.notices];
+        return { ok: true, session: { ...resumed.session, notices } };
+      },
+    };
+    const opened = await openSessionController(
+      latest === undefined ? { open: "new" } : { open: "resume", sessionId: latest.id },
+      sessions,
+      {
+        root: settings.repoRoot,
+        model: { provider: settings.model.provider, id: settings.model.id },
+        limits: RUN_LIMITS_BY_PROFILE.default,
+        openRun: prepared.open,
+        redact,
+      },
+    );
+    if (signal.aborted) return 130;
+    if (!opened.ok) {
+      if (latest === undefined) throw new Error("A new Session was refused");
+      return refuse(latestRefusedMessage(latest, opened.reason, locks.pathOf(latest.id)));
+    }
+    const { controller } = opened;
     const code = await runSession(controller, prepared.acquirer, options, render);
     // Cleanup runs only after Quit, once the last Session line is written and before the lock is
     // released. A signal keeps the Worktree, and cleanup never changes the exit code (§6.8).
@@ -253,8 +297,8 @@ interface TakenLock {
 // same Repository Root (ADR 0009 §5.8), or a lock that cannot be written (§5.9).
 async function takeSessionLock(
   locks: SessionLocks,
-  repoRoot: string,
   sessionId: string,
+  redact: Redact,
 ): Promise<TakenLock> {
   const taken = await locks.acquire(sessionId);
   if (!taken.ok) {
@@ -266,19 +310,19 @@ async function takeSessionLock(
     const notices = [unsavedSessionsNotice(reason)];
     return { folder: locks.folder, notices, recheck: () => notices };
   }
-  const { hostname } = taken.lock.record;
+  return takenLock(locks, taken.lock, redact);
+}
+
+function takenLock(locks: SessionLocks, lock: HeldLock, redact: Redact): TakenLock {
+  const { folder, hostname, repoRoot } = locks;
   const othersNotices = () => {
     const others = locks.otherHolders();
-    return others === undefined
-      ? []
-      : [otherHoldersNotice(others, shownPath(repoRoot, homedir()), hostname)];
+    if (others === undefined) return [];
+    // Redacted before the notice cuts it: a cut credential would no longer match.
+    const name = redact(savedSessionName(folder, others.newest.sessionId) ?? "");
+    return [otherHoldersNotice(others, shownPath(repoRoot, homedir()), hostname, name)];
   };
-  return {
-    lock: taken.lock,
-    folder: locks.folder,
-    notices: othersNotices(),
-    recheck: othersNotices,
-  };
+  return { lock, folder, notices: othersNotices(), recheck: othersNotices };
 }
 
 async function runSession(

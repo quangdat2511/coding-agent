@@ -1,4 +1,4 @@
-import { appendFileSync, closeSync, constants, openSync } from "node:fs";
+import { appendFileSync, closeSync, constants, openSync, truncateSync } from "node:fs";
 import { join } from "node:path";
 import type { AssistantContentDeltaEvent, RunEvent } from "@coding-agent/agent-core";
 import { errnoOf } from "@coding-agent/tools";
@@ -8,7 +8,7 @@ import { createOwnerOnlyFile } from "./files.ts";
 import { sessionFileName } from "./sessions-folder.ts";
 import { isStored, versionedSerializer } from "./stored-events.ts";
 
-const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 1;
 
 const WINDOWS_RETRIES = 3;
 const WINDOWS_RETRY_MS = 33;
@@ -21,7 +21,7 @@ interface HeaderRecord {
   readonly repoRoot: string;
 }
 
-interface SystemPromptRecord {
+export interface SystemPromptRecord {
   readonly record: "system_prompt";
   readonly occurredAt: string;
   readonly text: string;
@@ -42,30 +42,38 @@ type SessionFileRecord = HeaderRecord | SystemPromptRecord | ReasoningRecord | E
 
 export interface SessionFileSystem {
   create(path: string, text: string): void;
-  append(path: string, text: string): void;
+  // Drops what follows byte `cutAt` first, when it is given.
+  append(path: string, text: string, cutAt?: number): void;
 }
 
 export interface SessionFile {
   save(event: RunEvent): void;
 }
 
-export interface SessionFileOptions {
-  readonly folder: string;
-  readonly sessionId: string;
-  readonly createdAt: string;
-  readonly repoRoot: string;
-  readonly systemPrompt: string;
-  readonly toolNames: readonly string[];
-  readonly codingAgent: BuildInfo;
+interface SessionFileAccess {
   readonly redact: Redact;
   readonly files?: SessionFileSystem;
   readonly platform?: NodeJS.Platform;
   readonly sleep?: (ms: number) => void;
 }
 
+export interface BuiltSystemPrompt {
+  readonly systemPrompt: string;
+  readonly toolNames: readonly string[];
+  readonly codingAgent: BuildInfo;
+}
+
+export interface SessionFileOptions extends SessionFileAccess, BuiltSystemPrompt {
+  readonly folder: string;
+  readonly sessionId: string;
+  readonly createdAt: string;
+  readonly repoRoot: string;
+}
+
 const nodeSessionFileSystem: SessionFileSystem = {
   create: createOwnerOnlyFile,
-  append(path, text) {
+  append(path, text, cutAt) {
+    if (cutAt !== undefined) truncateSync(path, cutAt);
     // No O_CREAT: a file the person deleted must not come back without its header.
     const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND);
     try {
@@ -79,42 +87,37 @@ const nodeSessionFileSystem: SessionFileSystem = {
 export const noLongerSavedNotice = (message: string): string =>
   `This Session is no longer saved: ${message}`;
 
-export function createSessionFile(options: SessionFileOptions): SessionFile {
-  const files = options.files ?? nodeSessionFileSystem;
-  const retries = (options.platform ?? process.platform) === "win32" ? WINDOWS_RETRIES : 0;
-  const sleep = options.sleep ?? Bun.sleepSync;
-  const path = join(options.folder, sessionFileName(options.createdAt, options.sessionId));
-  const line: (record: SessionFileRecord) => string = versionedSerializer(
-    SCHEMA_VERSION,
-    options.redact,
-  );
-  const streamedReasoning = new Map<string, string>();
-  let held: string | undefined =
-    line({
-      record: "header",
-      sessionId: options.sessionId,
-      createdAt: options.createdAt,
-      repoRoot: options.repoRoot,
-    }) +
-    line({
-      record: "system_prompt",
-      occurredAt: options.createdAt,
-      text: options.systemPrompt,
-      codingAgent: options.codingAgent,
-      tools: [...options.toolNames].sort(),
-    });
+const serializer = (redact: Redact): ((record: SessionFileRecord) => string) =>
+  versionedSerializer(SCHEMA_VERSION, redact);
 
-  function write(operation: keyof SessionFileSystem, text: string): void {
+const systemPromptRecord = (
+  { systemPrompt, toolNames, codingAgent }: BuiltSystemPrompt,
+  occurredAt: string,
+): SystemPromptRecord => ({
+  record: "system_prompt",
+  occurredAt,
+  text: systemPrompt,
+  codingAgent,
+  tools: toolNames.toSorted(),
+});
+
+function retryingWrites({ platform, sleep = Bun.sleepSync }: SessionFileAccess) {
+  const retries = (platform ?? process.platform) === "win32" ? WINDOWS_RETRIES : 0;
+  return (write: () => void): void => {
     for (let retriesLeft = retries; ; retriesLeft--) {
       try {
-        files[operation](path, text);
+        write();
         return;
       } catch (error) {
         if (retriesLeft === 0 || !WINDOWS_RETRYABLE.has(errnoOf(error))) throw error;
       }
       sleep(WINDOWS_RETRY_MS);
     }
-  }
+  };
+}
+
+function eventLines(line: (record: SessionFileRecord) => string): (event: RunEvent) => string {
+  const streamedReasoning = new Map<string, string>();
 
   function collectReasoning({ data }: AssistantContentDeltaEvent): void {
     const { messageId, kind, delta } = data;
@@ -132,19 +135,65 @@ export function createSessionFile(options: SessionFileOptions): SessionFile {
     return line({ record: "reasoning", occurredAt, assistantMessageId: messageId, text });
   }
 
+  return (event) => {
+    if (event.type === "assistant_content_delta") collectReasoning(event);
+    return isStored(event) ? reasoningLineBefore(event) + line({ record: "event", ...event }) : "";
+  };
+}
+
+export function createSessionFile(options: SessionFileOptions): SessionFile {
+  const { files = nodeSessionFileSystem, createdAt, sessionId, repoRoot } = options;
+  const path = join(options.folder, sessionFileName(createdAt, sessionId));
+  const write = retryingWrites(options);
+  const line = serializer(options.redact);
+  const linesOf = eventLines(line);
+  let held: string | undefined =
+    line({ record: "header", sessionId, createdAt, repoRoot }) +
+    line(systemPromptRecord(options, createdAt));
+
   return {
     save(event) {
-      if (event.type === "assistant_content_delta") collectReasoning(event);
-      if (!isStored(event)) return;
-      const text = reasoningLineBefore(event) + line({ record: "event", ...event });
+      const text = linesOf(event);
+      if (text === "") return;
       if (held === undefined) {
-        write("append", text);
+        write(() => files.append(path, text));
         return;
       }
       held += text;
       if (event.type !== "run_started") return;
-      write("create", held);
+      const first = held;
+      write(() => files.create(path, first));
       held = undefined;
     },
+  };
+}
+
+export interface ReopenSessionFileOptions extends SessionFileAccess {
+  readonly path: string;
+  readonly cutAt?: number;
+}
+
+export interface ReopenedSessionFile extends SessionFile {
+  saveSystemPrompt(prompt: BuiltSystemPrompt, occurredAt: string): void;
+}
+
+export function reopenSessionFile(options: ReopenSessionFileOptions): ReopenedSessionFile {
+  const { files = nodeSessionFileSystem, path } = options;
+  const write = retryingWrites(options);
+  const line = serializer(options.redact);
+  const linesOf = eventLines(line);
+  let { cutAt } = options;
+
+  function append(text: string): void {
+    if (text === "") return;
+    write(() =>
+      cutAt === undefined ? files.append(path, text) : files.append(path, `\n${text}`, cutAt),
+    );
+    cutAt = undefined;
+  }
+
+  return {
+    save: (event) => append(linesOf(event)),
+    saveSystemPrompt: (prompt, occurredAt) => append(line(systemPromptRecord(prompt, occurredAt))),
   };
 }

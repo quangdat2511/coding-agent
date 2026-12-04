@@ -222,8 +222,9 @@ Every line is a JSON object with `schemaVersion: 1` and `record`:
 - The file is linear, with no `id` and `parentId` tree. Branching is not in stage 1; a tree would be
   a new record type.
 - Reading: a line with an unknown `record` is skipped. A file with a higher `schemaVersion` is
-  listed and its resume refused as newer. A malformed last line is a cut tail and is ignored. A
-  malformed line elsewhere marks the file damaged: it is listed and its resume refused.
+  listed and its resume refused as newer. A malformed last line is a cut tail and is ignored, and a
+  resumed Session drops it from the file just before its first append (CDA-193). A malformed line
+  elsewhere marks the file damaged: it is listed and its resume refused.
 - `events.jsonl` does not change. The two files share the envelope serializer and the redactor, only
   Session file lines carry `record`, and each file numbers its `schemaVersion` on its own.
 - Unlike `events.jsonl` (ADR 0005 §4), the Session file keeps a Tool Result's validated `details`
@@ -351,7 +352,8 @@ Note.
   matches, each read in full. An entry gives the Session name, the last activity (the time of the
   last line), the number of Coding Tasks (`run_started` lines, so Steers do not count), the
   Session's model, and a status (§7.6).
-- Entries are ordered by newest activity, and `--continue` uses the same order, not file mtime.
+- Entries are ordered by newest activity, and `--continue` uses the same order, not file mtime. Only
+  a newer file, whose lines this build cannot read, is placed by its mtime (CDA-193).
 - Damaged and newer files are listed and marked. One listing function serves `session.list` and
   `coding-agent sessions`.
 
@@ -436,7 +438,8 @@ Note.
   login redirect", is open in another terminal (PID 4242). Quit it there, or use --resume to pick
   another Session. If no Coding Agent is running as PID 4242, delete <path>." For another host the
   PID reads "(PID 4242 on build-01)". `--session <id>` on a held Session gets the same refusal,
-  naming that Session.
+  naming that Session. When the lock names no owner that this build can read, the refusal and the
+  listing leave out the PID (CDA-193).
 - The lock's path is the escape hatch for a reused PID, as git's message is for `index.lock`. There
   is no takeover flag or Action in stage 1.
 - In the Session picker a held row is dimmed. The cursor can land on it, and Enter shows a one-line
@@ -766,7 +769,7 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 | `session.submit` | `text`, `kind` | Promise | `runId` or `itemId` | `empty_text`, `failed {message}` |
 | `session.new` | `discard` | Promise | `sessionId` | `run_active`, `follow_ups_waiting {count}`, `failed {message}` |
 | `session.list` | none | Promise | `root`, `sessions` | `failed {message}` |
-| `session.resume` | `sessionId`, `discard` | Promise | nothing | `run_active`, `follow_ups_waiting {count}`, `current`, `held {pid, hostname?}`, `damaged`, `newer`, `not_found`, `failed {message}` |
+| `session.resume` | `sessionId`, `discard` | Promise | nothing | `run_active`, `follow_ups_waiting {count}`, `current`, `held {pid?, hostname?}`, `damaged`, `newer`, `not_found`, `failed {message}` |
 | `run.cancel` | `runId` | Promise | nothing | `settled`, `failed {message}` |
 | `run.resolveApproval` | `runId`, `approvalId`, `decision`, `reason?` | Promise | nothing | `settled`, `failed {message}` |
 | `queue.sendNow` | `itemId` | sync | nothing | `already_taken`, `already_started`, `not_queued`, `not_follow_up`, `editing` |
@@ -811,8 +814,8 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 - An entry, a `SessionListEntry`, is `{ id, name?, lastActivity, codingTasks?, model?, status }`:
   `lastActivity` in epoch ms, `codingTasks` absent for a damaged file, `name` absent for a newer
   one, and `model` absent for a Session with no Model Turn.
-- `status` is the first that applies of: `current`; `damaged` or `newer`;
-  `openElsewhere {pid, hostname?}`, with `hostname` only for another host; `interrupted`; `free`. A
+- `status` is an object whose `kind` is the first that applies of: `current`; `damaged` or `newer`;
+  `openElsewhere {pid?, hostname?}`, with `hostname` only for another host; `interrupted`; `free`. A
   Session another live process holds often looks cut off too, so open elsewhere wins.
 - `session.resume` refuses with a reason, `held` included when another terminal won the lock, and
   the TUI then dims that row.
@@ -1076,7 +1079,9 @@ coding-agent sessions [--repo-root <dir>] [--worktree <name>] [--json]
 - It opens the newest Session by last activity (§4.12) in the picked root.
 - It exits 2 before the TUI draws when there is none ("No Session to continue in ~/shop") and when
   the newest is damaged or newer ("The latest Session, "fix login redirect", is damaged. Use
-  --resume to pick another."), as §5.6 does for a held one.
+  --resume to pick another."), as §5.6 does for a held one. A newer Session has no readable name, so
+  the message gives its short id: "The latest Session, 0b8f7a2e, was saved by a newer Coding Agent."
+  These refusals come before the check for a terminal (CDA-193).
 - A newest Session cut off by a crash resumes normally (§4.8).
 
 #### 9.4 `--resume`
