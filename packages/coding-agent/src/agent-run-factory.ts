@@ -17,7 +17,7 @@ import {
   type ToolAcquirer,
 } from "@coding-agent/tools";
 import { randomIds, systemClock } from "./clock-and-ids.ts";
-import { createModelPort } from "./model-port.ts";
+import { createModelPort, type SessionModelPort } from "./model-port.ts";
 import type { RunConfig } from "./run-config.ts";
 import { assembleSystemPrompt, type SkippedProjectInstructions } from "./system-prompt.ts";
 import { transcriptWording } from "./transcript-wording.ts";
@@ -59,6 +59,9 @@ export type PreparedAgentRuns =
       readonly toolNames: readonly string[];
       readonly skippedInstructions: readonly SkippedProjectInstructions[];
       readonly open: OpenAgentRun;
+      // The ModelPort every Agent Run of the Session uses, which also carries the naming request
+      // (ADR 0009 §4.10).
+      readonly model: SessionModelPort;
       // The one `grep` and `find` of the Session take rg and fd from, so the interactive path can
       // fetch them early (ADR 0010 §6).
       readonly acquirer: ToolAcquirer;
@@ -107,6 +110,7 @@ export async function prepareAgentRuns(
     toolNames: tools.list().map(({ name }) => name),
     skippedInstructions: prompt.skipped,
     acquirer,
+    model,
     open: ({ systemPrompt, transcript, limits, steers }) =>
       openAgentRun({
         model,
