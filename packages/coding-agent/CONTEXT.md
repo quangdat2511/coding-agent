@@ -54,7 +54,8 @@ _Avoid_: Lockfile, mutex, in use, busy
 **Worktree**:
 A separate checkout of the repository that Coding Agent creates on a branch of its own, so Sessions
 can change files without touching the person's checkout and several Coding Agents can work on one
-repository at once. A checkout the person made with `git worktree add` is not one.
+repository at once. A checkout the person made with `git worktree add` is not one. A Quit removes
+it, with its branch, only when nothing in them would be lost.
 _Avoid_: Sandbox, clone, copy, workspace
 
 ### Prompt Queue

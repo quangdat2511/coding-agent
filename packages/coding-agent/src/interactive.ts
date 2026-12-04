@@ -19,13 +19,20 @@ import {
   createSessionLocks,
   type HeldLock,
   otherHoldersNotice,
+  ownerRecord,
   type SessionLocks,
   shownPath,
   unsavedSessionsNotice,
 } from "./session-lock.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
 import { attachTui, type RenderTui } from "./tui-adapter.ts";
-import { gitThrough, openWorktree } from "./worktree.ts";
+import { gitThrough, type OpenedWorktree, openWorktree } from "./worktree.ts";
+import {
+  cleanUpWorktree,
+  cleanupLine,
+  removalGuardFor,
+  waitForRemoval,
+} from "./worktree-removal.ts";
 
 // The interactive path (ADR 0009 §7): one Session, whose Coding Tasks each run as a new Agent Run
 // over the Session's Transcript, driven by the Full-screen TUI through the Session Controller. It
@@ -33,12 +40,14 @@ import { gitThrough, openWorktree } from "./worktree.ts";
 // the Session's creation until it ends, it holds the Session lock in the Repository Root's
 // sessions folder under CODING_AGENT_HOME (ADR 0009 §5), and saves the Session to its Session file
 // there from its first Coding Task on. With `--worktree`, that root is inside a Worktree of its own
-// (ADR 0009 §6).
+// (ADR 0009 §6), which a Quit removes when nothing in it would be lost.
 
 export interface InteractiveOptions {
   readonly args: InteractiveArgs;
   readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
+  // The line printed after the TUI closes: what cleanup at Quit did to a Worktree (ADR 0009 §9.7).
+  readonly stdout: (text: string) => void;
   // Diagnostics before the TUI starts. Once it owns the screen, everything goes to the Session
   // view.
   readonly stderr: (text: string) => void;
@@ -111,6 +120,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   try {
     let settings = resolved.value;
     const startupNotices: string[] = [];
+    let worktree: OpenedWorktree | undefined;
     // `--worktree` moves the Repository Root into a Worktree of its own (ADR 0009 §6). The first
     // Session lock is taken on that root before the Worktree is looked at, and a refusal releases
     // it before exit 2.
@@ -124,16 +134,27 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
         takeLock,
         afterLostRace: lookAgainForOthers,
         signal,
+        stderr,
       });
       if (!opened.ok) {
         if (opened.cancelled === true || signal.aborted) return 130;
         stderr(diagnostic(redact(opened.message)));
         return 2;
       }
+      worktree = opened.worktree;
       const root = opened.worktree.sessionRoot;
       settings = { ...settings, repoRoot: root, givenRepoRoot: root };
       startupNotices.push(opened.worktree.notice);
       if (signal.aborted) return 130;
+    } else {
+      // A Worktree opened without `--worktree` is a plain Repository Root that this process never
+      // removes, but it still waits, with its lock taken, while another process removes it, so it
+      // cannot land in a Worktree that is going away (§9.8).
+      const guard = await removalGuardFor(home, settings.repoRoot);
+      if (guard !== undefined) {
+        await takeLock(settings.repoRoot);
+        if ((await waitForRemoval({ guard, stderr, signal })) === "cancelled") return 130;
+      }
     }
 
     // The Session is created here: its tools, workspace and system prompt are built once and
@@ -183,11 +204,40 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       ],
       newSessionId: () => sessionId,
     });
-    return await runSession(controller, prepared.acquirer, options, render);
+    const code = await runSession(controller, prepared.acquirer, options, render);
+    // Cleanup runs only after Quit, once the last Session line is written and before the lock is
+    // released. A signal keeps the Worktree, and cleanup never changes the exit code (§6.8).
+    if (worktree !== undefined && code === 0 && !signal.aborted) {
+      options.stdout(`${await cleanUpAtQuit(worktree, home, sessionId, options)}\n`);
+    }
+    return code;
   } finally {
     release();
     process.off("exit", release);
   }
+}
+
+// Removes the Worktree when nothing in it would be lost, and words the line printed in place of the
+// resume line (ADR 0009 §6.8, §9.7).
+async function cleanUpAtQuit(
+  worktree: OpenedWorktree,
+  home: string,
+  sessionId: string,
+  options: InteractiveOptions,
+): Promise<string> {
+  const result = await cleanUpWorktree({
+    git: gitThrough(options.launcher),
+    home,
+    name: worktree.name,
+    path: worktree.path,
+    commonDir: worktree.commonDir,
+    record: ownerRecord({ repoRoot: worktree.sessionRoot, sessionId }),
+    signal: options.signal,
+  });
+  return cleanupLine(result, {
+    name: worktree.name,
+    shownPath: shownPath(worktree.path, homedir()),
+  });
 }
 
 interface TakenLock {
