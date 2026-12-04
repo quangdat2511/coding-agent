@@ -468,6 +468,59 @@ describe("a Worktree and .worktreeinclude (ADR 0009 §6.7)", () => {
     expect(await readFile(join(again.path, ".env"), "utf8")).toBe("KEY=1\n");
   });
 
+  describe("when a second start reopened the Worktree during the copy (ADR 0009 §6.8)", () => {
+    // Stands in for terminal B: during A's copy it reopens the Worktree and works there, then A
+    // gets the signal.
+    async function cancelAfter(work: (path: string) => Promise<void>) {
+      const cancel = new AbortController();
+      const cancelling: Git = async (args, cwd) => {
+        if (args.includes("ls-files")) {
+          const listed = git(repository, "worktree", "list", "--porcelain");
+          const path = /^worktree (.*fix-login)$/m.exec(listed)?.[1];
+          if (path === undefined) throw new Error(`no fix-login in ${listed}`);
+          await work(path);
+          cancel.abort();
+        }
+        return gitCommand(args, cwd);
+      };
+      return openWorktree({
+        git: cancelling,
+        home: home(),
+        repoRoot: repository,
+        name: "fix-login",
+        takeLock: async () => {},
+        homeDir: join(tmpdir(), "no-such-home-folder"),
+        signal: cancel.signal,
+      });
+    }
+
+    it("keeps the Worktree and its branch when that start left uncommitted changes", async () => {
+      let worktreePath = "";
+      const result = await cancelAfter(async (path) => {
+        worktreePath = path;
+        await Bun.write(join(path, "DRAFT.md"), "B's work\n");
+      });
+
+      expect(result).toMatchObject({ ok: false, cancelled: true });
+      expect(await readFile(join(worktreePath, "DRAFT.md"), "utf8")).toBe("B's work\n");
+      expect(branchExists(repository, "coding-agent/fix-login")).toBe(true);
+    });
+
+    it("keeps the branch when that start committed, and removes the clean Worktree", async () => {
+      let worktreePath = "";
+      const result = await cancelAfter(async (path) => {
+        worktreePath = path;
+        await Bun.write(join(path, "WORK.md"), "B's commit\n");
+        git(path, "add", "WORK.md");
+        git(path, "commit", "--quiet", "-m", "B's work");
+      });
+
+      expect(result).toMatchObject({ ok: false, cancelled: true });
+      expect(existsSync(worktreePath)).toBe(false);
+      expect(git(repository, "show", "coding-agent/fix-login:WORK.md")).toBe("B's commit");
+    });
+  });
+
   it("starts anyway when a copy fails, and gives the count and the first failure", async () => {
     await commitIgnoreFiles(".env\nconfig/\n", "/.env\n/config/\n");
     await write("config/local.json", "{}\n");

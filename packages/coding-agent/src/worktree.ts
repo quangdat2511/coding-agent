@@ -364,12 +364,18 @@ async function open(options: OpenWorktreeOptions): Promise<OpenWorktreeResult> {
     if (retried && options.name !== undefined) options.afterLostRace?.();
 
     // Undoes what this start created: the new Worktree and its branch, the recreated Worktree
-    // only, or nothing for a reopened one.
-    const undo = async (outcome: WorktreeOutcome) => {
+    // only, or nothing for a reopened one. `onlyIfNothingIsLost` keeps a Worktree with changes and
+    // a branch with commits on no other ref, as §6.8 does, because another start may have reopened
+    // the Worktree and worked in it meanwhile.
+    const undo = async (outcome: WorktreeOutcome, onlyIfNothingIsLost = false) => {
       if (outcome === "reopened") return;
-      await git(["worktree", "remove", "--force", path], topLevel);
+      await git(
+        ["worktree", "remove", ...(onlyIfNothingIsLost ? [] : ["--force"]), path],
+        topLevel,
+      );
       if (outcome === "created") {
-        await git(["branch", "-D", `${WORKTREE_BRANCH_PREFIX}${name}`], topLevel);
+        const branch = `${WORKTREE_BRANCH_PREFIX}${name}`;
+        await git(["branch", onlyIfNothingIsLost ? "-d" : "-D", branch], topLevel);
       }
     };
 
@@ -394,10 +400,13 @@ async function open(options: OpenWorktreeOptions): Promise<OpenWorktreeResult> {
             to: path,
             ...(options.signal === undefined ? {} : { signal: options.signal }),
           });
-    // A signal during the copy undoes the Worktree as §6.6 does. Kept, it would be reopened next
-    // time, and a reopen copies nothing, so the files that the copy missed would never come.
+    // A signal during the copy undoes the Worktree. Kept, it would be reopened next time, and a
+    // reopen copies nothing, so the files that the copy missed would never come. A second start
+    // can reopen the Worktree while the copy runs, so the undo removes nothing that start would
+    // lose: no `--force`, and `branch -d`. The §6.6 undo above keeps forcing, since a reopening
+    // start finds the same root missing and refuses.
     if (copy !== undefined && options.signal?.aborted === true) {
-      await undo(opened.outcome);
+      await undo(opened.outcome, true);
       return { ok: false, message: `--worktree ${name}: cancelled`, cancelled: true };
     }
 
