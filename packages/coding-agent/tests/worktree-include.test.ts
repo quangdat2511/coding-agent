@@ -4,14 +4,20 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
-import { type Git, gitThrough, type OpenWorktreeOptions, openWorktree } from "../src/worktree.ts";
+import {
+  type Git,
+  GitNotFound,
+  gitThrough,
+  type OpenWorktreeOptions,
+  openWorktree,
+} from "../src/worktree.ts";
 import {
   CHECK_IGNORE_CHUNK_CHARS,
   copyWorktreeIncludes,
   includeCopyNotice,
   unquoted,
 } from "../src/worktree-include.ts";
-import { git, initRepository } from "./support/git.ts";
+import { branchExists, git, initRepository } from "./support/git.ts";
 import { noModeBits, noUnusualFileNames, permissionsIgnored } from "./support/platform.ts";
 
 describe("the .worktreeinclude line of a notice (ADR 0009 §6.11)", () => {
@@ -276,6 +282,68 @@ describe("copying the files that .worktreeinclude lists (ADR 0009 §6.7)", () =>
     expect(checks).toBeGreaterThan(1);
   });
 
+  // Bun 1.3.14 on macOS wrote through such a link once the source passed 128 KiB.
+  it("never writes through a dangling symbolic link in the Worktree", async () => {
+    await prepare("dev.db\n", "dev.db\n");
+    await write("dev.db", "x".repeat(400 * 1024));
+    const outside = join(scratch, "outside.db");
+    await symlink(outside, join(worktree, "dev.db"));
+
+    expect(await copy()).toEqual({ copied: 0 });
+    expect(existsSync(outside)).toBe(false);
+  });
+
+  it("removes a copy that the Worktree does not ignore, as with a rule that is not committed", async () => {
+    await prepare(".env\n", ".env\n.env.local\n");
+    // Only the starting checkout has this rule, so `.env.local` would be untracked in the Worktree.
+    await Bun.write(join(repository, ".gitignore"), ".env\n.env.local\n");
+    await write(".env", "KEY=1\n");
+    await write(".env.local", "LOCAL=1\n");
+
+    expect(await copy()).toEqual({
+      copied: 1,
+      failure: "could not copy .env.local: the Worktree does not ignore it",
+    });
+    expect(copied(".env")).toBe(true);
+    expect(copied(".env.local")).toBe(false);
+  });
+
+  it("removes every copy when it cannot check the Worktree's ignore rules", async () => {
+    await prepare(".env\n", ".env\n");
+    await write(".env", "KEY=1\n");
+    const failingInWorktree: Git = (args, cwd) =>
+      args.includes("check-ignore") && cwd === worktree
+        ? Promise.resolve({ exitCode: 128, stdout: "", stderr: "fatal: broken index\n" })
+        : gitCommand(args, cwd);
+
+    expect(await copy(failingInWorktree)).toEqual({
+      copied: 0,
+      failure: "could not check the ignore rules of the Worktree: broken index",
+    });
+    expect(copied(".env")).toBe(false);
+  });
+
+  it("says why git did not start, and its exit code when it printed nothing", async () => {
+    await prepare(".env\n", ".env\n");
+    const notFound: Git = () =>
+      Promise.reject(new GitNotFound("cannot start git in /shop: spawn git ENOENT"));
+    const silent: Git = () => Promise.reject(new Error(""));
+    const killed: Git = async () => ({ exitCode: 137, stdout: "", stderr: "" });
+
+    expect(await copy(notFound)).toEqual({
+      copied: 0,
+      failure: "could not read .worktreeinclude: cannot start git in /shop: spawn git ENOENT",
+    });
+    expect(await copy(silent)).toEqual({
+      copied: 0,
+      failure: "could not read .worktreeinclude: git could not start",
+    });
+    expect(await copy(killed)).toEqual({
+      copied: 0,
+      failure: "could not read .worktreeinclude: git exited with code 137",
+    });
+  });
+
   it.each([
     ["ls-files", "spawn EMFILE"],
     ["check-ignore", "spawn EAGAIN"],
@@ -369,6 +437,35 @@ describe("a Worktree and .worktreeinclude (ADR 0009 §6.7)", () => {
     expect(recreated.outcome).toBe("recreated");
     expect(existsSync(join(recreated.path, ".env"))).toBe(true);
     expect(recreated.notice).toEndWith(". Copied 1 file from .worktreeinclude");
+  });
+
+  it("undoes a Worktree whose copy a signal stopped, so the next start copies again", async () => {
+    const cancel = new AbortController();
+    const cancelling: Git = (args, cwd) => {
+      if (args.includes("ls-files")) cancel.abort();
+      return gitCommand(args, cwd);
+    };
+    const result = await openWorktree({
+      git: cancelling,
+      home: home(),
+      repoRoot: repository,
+      name: "fix-login",
+      takeLock: async () => {},
+      homeDir: join(tmpdir(), "no-such-home-folder"),
+      signal: cancel.signal,
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      message: "--worktree fix-login: cancelled",
+      cancelled: true,
+    });
+    expect(git(repository, "worktree", "list")).not.toContain("fix-login");
+    expect(branchExists(repository, "coding-agent/fix-login")).toBe(false);
+
+    const again = await open(repository);
+    expect(again.outcome).toBe("created");
+    expect(await readFile(join(again.path, ".env"), "utf8")).toBe("KEY=1\n");
   });
 
   it("starts anyway when a copy fails, and gives the count and the first failure", async () => {

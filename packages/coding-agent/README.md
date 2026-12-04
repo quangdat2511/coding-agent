@@ -183,6 +183,9 @@ subfolder. No settings file is needed.
 - git does the matching: `git ls-files --others --ignored --exclude-from=.worktreeinclude`. Coding
   Agent keeps only the files that `git check-ignore` says the repository ignores, so an untracked
   file that is not ignored is never copied.
+- The Worktree must ignore each copy too. Commit the `.gitignore` rule first: a rule that is only
+  in your checkout is not in the Worktree, so Coding Agent removes that copy and the notice says
+  "the Worktree does not ignore it". This keeps a `.env` out of `git add -A` in the Worktree.
 - An unanchored pattern such as `*.env` also matches inside ignored folders such as
   `node_modules/`. Write `/.env` to match the top level only. The walk enters ignored folders, so
   it takes time on a big tree.
@@ -194,6 +197,9 @@ subfolder. No settings file is needed.
   whole.
 - A failed copy does not stop the start. The notice gives the count and the first failure:
   "Copied 2 files from .worktreeinclude; could not copy config/local.json: permission denied".
+- If you press Ctrl+C during the copy, Coding Agent stops it and removes the new Worktree, and its
+  branch if this start created it. The next start then creates the Worktree again and copies all
+  the files.
 - Nothing else is set up. Install dependencies with `bun install`, which the agent asks Approval
   for.
 

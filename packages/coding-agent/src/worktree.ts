@@ -163,7 +163,8 @@ export interface OpenedWorktree {
 
 export type OpenWorktreeResult =
   | { readonly ok: true; readonly worktree: OpenedWorktree }
-  // `cancelled` when `signal` ended the start during `git worktree add`.
+  // `cancelled` when `signal` ended the start during `git worktree add` or the
+  // `.worktreeinclude` copy.
   | { readonly ok: false; readonly message: string; readonly cancelled?: true };
 
 export interface OpenWorktreeOptions {
@@ -183,7 +184,7 @@ export interface OpenWorktreeOptions {
   readonly afterLostRace?: () => void;
   // A signal during `git worktree add` ends the start there: no retry and no new name. It also
   // ends a wait on another Coding Agent's removal of the Worktree. A signal during the
-  // `.worktreeinclude` copy stops the copy.
+  // `.worktreeinclude` copy stops the copy and undoes the Worktree.
   readonly signal?: AbortSignal;
   // Standard error, for the line that says the start waits on a removal (§6.9).
   readonly stderr?: (text: string) => void;
@@ -362,16 +363,20 @@ async function open(options: OpenWorktreeOptions): Promise<OpenWorktreeResult> {
     if (opened.kind === "refused") return refuse(opened.message);
     if (retried && options.name !== undefined) options.afterLostRace?.();
 
-    // §6.6: the given root's folder must exist inside the Worktree. When it does not, this start
-    // undoes what it created: the new Worktree and its branch, the recreated Worktree only, or
-    // nothing for a reopened one.
-    if (!(await isDirectory(sessionRoot))) {
-      if (opened.outcome !== "reopened") {
-        await git(["worktree", "remove", "--force", path], topLevel);
-        if (opened.outcome === "created") {
-          await git(["branch", "-D", `${WORKTREE_BRANCH_PREFIX}${name}`], topLevel);
-        }
+    // Undoes what this start created: the new Worktree and its branch, the recreated Worktree
+    // only, or nothing for a reopened one.
+    const undo = async (outcome: WorktreeOutcome) => {
+      if (outcome === "reopened") return;
+      await git(["worktree", "remove", "--force", path], topLevel);
+      if (outcome === "created") {
+        await git(["branch", "-D", `${WORKTREE_BRANCH_PREFIX}${name}`], topLevel);
       }
+    };
+
+    // §6.6: the given root's folder must exist inside the Worktree. When it does not, this start
+    // undoes what it created.
+    if (!(await isDirectory(sessionRoot))) {
+      await undo(opened.outcome);
       return refuse(
         `--worktree: ${inside} does not exist in worktree ${name} at ${shown(path)}; ` +
           `it is untracked or ignored in ${shown(topLevel)}, or not on the worktree's branch`,
@@ -389,6 +394,12 @@ async function open(options: OpenWorktreeOptions): Promise<OpenWorktreeResult> {
             to: path,
             ...(options.signal === undefined ? {} : { signal: options.signal }),
           });
+    // A signal during the copy undoes the Worktree as §6.6 does. Kept, it would be reopened next
+    // time, and a reopen copies nothing, so the files that the copy missed would never come.
+    if (copy !== undefined && options.signal?.aborted === true) {
+      await undo(opened.outcome);
+      return { ok: false, message: `--worktree ${name}: cancelled`, cancelled: true };
+    }
 
     return {
       ok: true,

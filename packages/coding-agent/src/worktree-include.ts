@@ -28,7 +28,8 @@ export interface CopyIncludesOptions {
   readonly from: string;
   // The Worktree's top level.
   readonly to: string;
-  // A signal stops the copy before the next git command or file. What was copied stays.
+  // A signal stops the copy before the next git command or file. The Worktree check still runs on
+  // what was copied, and the caller undoes the Worktree.
   readonly signal?: AbortSignal;
 }
 
@@ -58,7 +59,7 @@ export async function copyWorktreeIncludes(options: CopyIncludesOptions): Promis
     from,
   );
   if (typeof listed === "string") return unreadable(listed);
-  if (listed.exitCode !== 0) return unreadable(gitMessage(listed.stderr));
+  if (listed.exitCode !== 0) return unreadable(gitMessage(listed));
   // An untracked nested repository is listed as its folder, with a trailing slash; it is no file.
   const candidates = nulSeparated(listed.stdout).filter((path) => !path.endsWith("/"));
 
@@ -67,18 +68,44 @@ export async function copyWorktreeIncludes(options: CopyIncludesOptions): Promis
 
   const sourceFolders = new FolderCheck(from);
   const destinationFolders = new FolderCheck(to);
-  let copied = 0;
+  const copied: string[] = [];
   let failure: string | undefined;
   for (const path of candidates) {
     if (cancelled()) break;
     if (!ignored.paths.has(path)) continue;
     const result = await copyOne(path, from, to, sourceFolders, destinationFolders);
-    if (result === "copied") copied++;
+    if (result === "copied") copied.push(path);
     else if (result !== "skipped" && failure === undefined) {
       failure = `could not copy ${path}: ${result.reason}`;
     }
   }
-  return failure === undefined ? { copied } : { copied, failure };
+  if (copied.length === 0) return failure === undefined ? { copied: 0 } : { copied: 0, failure };
+
+  // The Worktree's own `.gitignore` files must ignore each copy too. A rule that is not committed
+  // in the starting checkout is missing there, and the copy would show as untracked, for
+  // `git add -A` to stage. No copied path has a symbolic link in it, which check-ignore refuses.
+  const kept = await ignoredByRepository(git, to, copied, undefined);
+  if (!kept.ok) {
+    for (const path of copied) await removeCopy(to, path);
+    return {
+      copied: 0,
+      failure: `could not check the ignore rules of the Worktree: ${kept.message}`,
+    };
+  }
+  let count = 0;
+  for (const path of copied) {
+    if (kept.paths.has(path)) {
+      count++;
+      continue;
+    }
+    await removeCopy(to, path);
+    failure ??= `could not copy ${path}: the Worktree does not ignore it`;
+  }
+  return failure === undefined ? { copied: count } : { copied: count, failure };
+}
+
+async function removeCopy(to: string, path: string): Promise<void> {
+  await rm(join(to, ...path.split("/")), { force: true }).catch(() => {});
 }
 
 // The line that the created and recreated notices add (§6.11), or "" when nothing was copied and
@@ -100,13 +127,16 @@ async function gitOrReason(
   try {
     return await git(args, cwd);
   } catch (error) {
-    return error instanceof Error ? error.message : String(error);
+    const message = error instanceof Error ? error.message : String(error);
+    return message === "" ? "git could not start" : message;
   }
 }
 
-// git's first line of stderr, without its "fatal: " or "error: " label.
-const gitMessage = (stderr: string): string =>
-  firstLineOf(stderr).replace(/^(?:fatal|error): /, "");
+// git's first line of stderr, without its "fatal: " or "error: " label, or its exit code when it
+// printed nothing, as when a signal killed it.
+const gitMessage = (result: GitResult): string =>
+  firstLineOf(result.stderr).replace(/^(?:fatal|error): /, "") ||
+  `git exited with code ${result.exitCode}`;
 
 type Ignored =
   | { readonly ok: true; readonly paths: ReadonlySet<string> }
@@ -142,7 +172,7 @@ async function ignoredByRepository(
     if (typeof checked === "string") return { ok: false, message: checked };
     // check-ignore exits 1 when none of the paths is ignored.
     if (checked.exitCode !== 0 && checked.exitCode !== 1) {
-      return { ok: false, message: gitMessage(checked.stderr) };
+      return { ok: false, message: gitMessage(checked) };
     }
     for (const line of checked.stdout.split("\n")) {
       const path = unquoted(line);
@@ -234,7 +264,10 @@ async function copyOne(
     const stats = await lstat(source);
     if (!stats.isFile()) return "skipped";
     if (!(await destinationFolders.plain(parents, true))) return "skipped";
-    // An existing destination, a symbolic link included, is never overwritten.
+    // An existing destination, a symbolic link included, is never overwritten. Bun 1.3.14 on macOS
+    // writes through a dangling link for a source over 128 KiB despite `COPYFILE_EXCL`, so the
+    // destination is looked at first, and `COPYFILE_EXCL` still covers the rest.
+    if (await present(destination)) return "skipped";
     await copyFile(source, destination, constants.COPYFILE_EXCL);
     mode = stats.mode & 0o777;
   } catch (error) {
@@ -250,6 +283,17 @@ async function copyOne(
   } catch (error) {
     await rm(destination, { force: true }).catch(() => {});
     return { reason: reasonOf(error) };
+  }
+}
+
+// True when anything is at `path`, a dangling symbolic link included.
+async function present(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if (errnoOf(error) === "ENOENT") return false;
+    throw error;
   }
 }
 
