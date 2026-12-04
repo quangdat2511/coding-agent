@@ -10,18 +10,51 @@ import {
 } from "../src/keys.ts";
 
 describe("the key table", () => {
-  it("holds this stage's Prompt rows in both key sets, with Alt+Enter only for Follow-ups", () => {
-    const rows = (followUp: readonly string[]) => ({
+  it("holds this stage's rows of §8.7 in both key sets, with Alt+Enter only for Follow-ups", () => {
+    const rows = (followUp: readonly string[], dequeue: string) => ({
       prompt: {
         "prompt.submit": ["enter"],
         "prompt.followUp": followUp,
         "prompt.newLine": ["shift+enter", "ctrl+j"],
+        "queue.select": ["shift+up"],
+        "queue.dequeue": [dequeue],
         "run.cancel": ["escape", "ctrl+c"],
       },
+      // Esc only leaves the queue selection mode and an edit, and Ctrl+C still cancels the run.
+      queue: {
+        "queue.sendNow": ["enter"],
+        "queue.edit": ["e"],
+        "queue.delete": ["d"],
+        "mode.leave": ["escape"],
+        "run.cancel": ["ctrl+c"],
+      },
+      edit: {
+        "queue.editEnd": ["enter"],
+        "prompt.newLine": ["shift+enter", "ctrl+j"],
+        "mode.leave": ["escape"],
+        "run.cancel": ["ctrl+c"],
+      },
     });
-    expect(keyBindings("standard")).toEqual(rows(["alt+enter"]));
-    // Windows Terminal takes Alt+Enter, so Ctrl+Q is listed and Alt+Enter kept second.
-    expect(keyBindings("windows")).toEqual(rows(["ctrl+q", "alt+enter"]));
+    expect(keyBindings("standard")).toEqual(rows(["alt+enter"], "alt+up"));
+    // Windows Terminal takes Alt+Enter, so Ctrl+Q is listed and Alt+Enter kept second; Alt+Q puts
+    // the queue back in the Prompt there.
+    expect(keyBindings("windows")).toEqual(rows(["ctrl+q", "alt+enter"], "alt+q"));
+  });
+
+  it("names the bindings of the queue selection mode and an edit", () => {
+    const bindings = keyBindings("standard");
+    expect(bindingOf(bindings, "prompt", "", { upArrow: true, shift: true })).toBe("queue.select");
+    expect(bindingOf(bindings, "prompt", "", { upArrow: true, meta: true })).toBe("queue.dequeue");
+    expect(bindingOf(bindings, "prompt", "", { upArrow: true })).toBeUndefined();
+    expect(bindingOf(bindings, "queue", "\r", { return: true })).toBe("queue.sendNow");
+    expect(bindingOf(bindings, "queue", "e", {})).toBe("queue.edit");
+    expect(bindingOf(bindings, "queue", "d", {})).toBe("queue.delete");
+    expect(bindingOf(bindings, "queue", "", { escape: true })).toBe("mode.leave");
+    expect(bindingOf(bindings, "queue", "c", { ctrl: true })).toBe("run.cancel");
+    expect(bindingOf(bindings, "edit", "\r", { return: true })).toBe("queue.editEnd");
+    expect(bindingOf(bindings, "edit", "\r", { return: true, shift: true })).toBe("prompt.newLine");
+    expect(bindingOf(bindings, "edit", "", { escape: true })).toBe("mode.leave");
+    expect(bindingOf(keyBindings("windows"), "prompt", "q", { meta: true })).toBe("queue.dequeue");
   });
 
   it("names the binding a key press stands for", () => {
@@ -118,6 +151,28 @@ describe("keyHints", () => {
   it("lists run and quit at the Prompt with no run", () => {
     expect(keyHints("idle", bindings, "words")).toBe("Enter run · Esc Esc quit");
     expect(keyHints("idle", bindings, "symbols")).toBe("⏎ run · esc esc quit");
+  });
+
+  it("names the queue key at the Prompt only while something is queued", () => {
+    expect(keyHints("prompt", bindings, "words", true)).toBe(
+      "Enter steer · Alt+Enter follow-up · Shift+Up queue · Esc cancel · Shift+Enter new line",
+    );
+    expect(keyHints("idle", bindings, "symbols", true)).toBe("⏎ run · ⇧↑ queue · esc esc quit");
+  });
+
+  it("lists the queue selection mode's hints, with cancel run or quit on Ctrl+C", () => {
+    expect(keyHints("queue", bindings, "words")).toBe(
+      "Enter send now · e edit · d delete · Up/Down move · Esc back · Ctrl+C cancel run",
+    );
+    expect(keyHints("queueIdle", bindings, "symbols")).toBe(
+      "⏎ send now · e edit · d delete · ↑/↓ move · esc back · ⌃C ⌃C quit",
+    );
+  });
+
+  it("lists an edit's hints", () => {
+    expect(keyHints("edit", bindings, "words")).toBe(
+      "Enter save · Shift+Enter new line · Esc keep old text",
+    );
   });
 
   it("lists the fixed keys of the Approval overlay and its deny reason", () => {

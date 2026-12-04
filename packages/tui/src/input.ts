@@ -8,13 +8,20 @@ import type { PendingApproval } from "./types.ts";
 // key table (keys.ts); the Approval overlay and its deny reason keep fixed keys (ADR 0009 §8.7).
 
 // Which part of the TUI has the keyboard. The Session view shares every mode: Page Up and Page Down
-// scroll it in each. "prompt" types a Coding Task, "approval" decides the pending Approval and
-// "reason" types why it is denied.
-export type InputMode = "prompt" | "approval" | "reason";
+// scroll it in each. "prompt" types a Coding Task, "queue" selects a queued item to send now, edit
+// or delete (the queue selection mode), "edit" types the new text of a queued item, "approval"
+// decides the pending Approval and "reason" types why it is denied. The Approval overlay takes the
+// keys from any other mode, which comes back once the Approval is decided.
+export type InputMode = "prompt" | "queue" | "edit" | "approval" | "reason";
 
 // Everything the keys change apart from the scroll position.
 export interface InputState {
   readonly prompt: Editor;
+  // The queued item selected in the queue selection mode. The Prompt keeps its draft meanwhile.
+  readonly selected?: string;
+  // The new text of the selected item, while it is being edited in its row. The Session
+  // Controller holds the lock from queue.edit until queue.editEnd.
+  readonly edit?: { readonly itemId: string; readonly editor: Editor };
   // The Approval the person last decided. The overlay closes at once, before run.resolveApproval
   // replies, and stays closed for this approvalId, so a second key press cannot decide it again.
   readonly decided?: string;
@@ -31,7 +38,10 @@ export interface InputState {
 
 export function inputMode(state: InputState, approval: PendingApproval | undefined): InputMode {
   if (approval === undefined || approval.approvalId === state.decided) {
-    return "prompt";
+    if (state.edit !== undefined) {
+      return "edit";
+    }
+    return state.selected === undefined ? "prompt" : "queue";
   }
   return state.reason?.approvalId === approval.approvalId ? "reason" : "approval";
 }
@@ -74,7 +84,18 @@ export type KeyAction =
   | { readonly kind: "scroll"; readonly direction: -1 | 1 }
   | { readonly kind: "cancel" }
   | { readonly kind: "allow" }
-  | { readonly kind: "deny" };
+  | { readonly kind: "deny" }
+  // Enters the queue selection mode on the item nearest the Prompt.
+  | { readonly kind: "selectQueue" }
+  // Puts the whole queue back in the Prompt, ahead of the draft.
+  | { readonly kind: "dequeue" }
+  // Moves the selection: -1 toward the oldest item, 1 toward the Prompt.
+  | { readonly kind: "select"; readonly direction: -1 | 1 }
+  | { readonly kind: "sendNow" }
+  | { readonly kind: "editItem" }
+  | { readonly kind: "deleteItem" }
+  // Leaves the queue selection mode for the Prompt, or an edit for the queue selection mode.
+  | { readonly kind: "leave" };
 
 // The keys that decide the pending Approval, as the overlay and the key hints name them.
 export const ALLOW_KEY = "y";
@@ -95,6 +116,7 @@ const SUBMIT: KeyAction = { kind: "submit" };
 const FOLLOW_UP: KeyAction = { kind: "followUp" };
 const CANCEL: KeyAction = { kind: "cancel" };
 const NEW_LINE: KeyAction = { kind: "insert", text: "\n" };
+const LEAVE: KeyAction = { kind: "leave" };
 
 // What one mode does with a key press and with pasted text.
 interface ModePolicy {
@@ -114,6 +136,8 @@ const ONE_ROW: TextPolicy = { lines: false };
 // new mode, with both its key and its paste rules.
 const MODES: Record<InputMode, ModePolicy> = {
   prompt: { key: routePromptKey, paste: (text) => insert(text, LINES) },
+  queue: { key: routeQueueKey, paste: () => [] },
+  edit: { key: routeEditKey, paste: (text) => insert(text, LINES) },
   approval: { key: routeApprovalKey, paste: () => [] },
   reason: { key: routeReasonKey, paste: (text) => insert(text, ONE_ROW) },
 };
@@ -151,6 +175,10 @@ function routePromptKey(input: string, key: KeyPress, bindings: KeyBindings): re
       return [FOLLOW_UP];
     case "prompt.newLine":
       return [NEW_LINE];
+    case "queue.select":
+      return [{ kind: "selectQueue" }];
+    case "queue.dequeue":
+      return [{ kind: "dequeue" }];
     case undefined:
       break;
     default: {
@@ -160,6 +188,64 @@ function routePromptKey(input: string, key: KeyPress, bindings: KeyBindings): re
   }
   // Enter with a modifier that no binding takes does nothing: Alt+Enter no longer starts a line,
   // and Ctrl+Enter never submits.
+  if (key.return) {
+    return [];
+  }
+  return routeTextKey(input, key, LINES);
+}
+
+// The queue selection mode reads its keys from the key table, and the arrows move the selection.
+// Nothing is typed in it: the Prompt keeps its draft until the mode ends.
+function routeQueueKey(input: string, key: KeyPress, bindings: KeyBindings): readonly KeyAction[] {
+  const binding = bindingOf(bindings, "queue", input, key);
+  switch (binding) {
+    case "queue.sendNow":
+      return [{ kind: "sendNow" }];
+    case "queue.edit":
+      return [{ kind: "editItem" }];
+    case "queue.delete":
+      return [{ kind: "deleteItem" }];
+    case "mode.leave":
+      return [LEAVE];
+    case "run.cancel":
+      return [CANCEL];
+    case undefined:
+      break;
+    default: {
+      const unhandled: never = binding;
+      throw new Error(`Unhandled binding: ${JSON.stringify(unhandled)}`);
+    }
+  }
+  if (key.upArrow && !key.shift && !key.meta) {
+    return [{ kind: "select", direction: -1 }];
+  }
+  if (key.downArrow && !key.shift && !key.meta) {
+    return [{ kind: "select", direction: 1 }];
+  }
+  const scroll = routeScroll(key);
+  return scroll === undefined ? [] : [scroll];
+}
+
+// An edit of a queued item types lines as the Prompt does: Enter saves, the new line keys start a
+// line and Esc keeps the old text.
+function routeEditKey(input: string, key: KeyPress, bindings: KeyBindings): readonly KeyAction[] {
+  const binding = bindingOf(bindings, "edit", input, key);
+  switch (binding) {
+    case "queue.editEnd":
+      return [SUBMIT];
+    case "prompt.newLine":
+      return [NEW_LINE];
+    case "mode.leave":
+      return [LEAVE];
+    case "run.cancel":
+      return [CANCEL];
+    case undefined:
+      break;
+    default: {
+      const unhandled: never = binding;
+      throw new Error(`Unhandled binding: ${JSON.stringify(unhandled)}`);
+    }
+  }
   if (key.return) {
     return [];
   }

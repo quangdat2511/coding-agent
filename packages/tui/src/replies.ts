@@ -69,6 +69,110 @@ export function describeApprovalRefusal(reason: Refusal<"run.resolveApproval">):
   }
 }
 
+// What the TUI sees for itself in the queue selection mode (ADR 0009 §8.4 and §8.6): Enter on a
+// Steer, and the selected item leaving the queue because the run took it or it started.
+export const STEER_GOES_FIRST = "That Steer already goes before the next Model Turn.";
+export const SELECTED_STEER_TAKEN = "The run took the selected Steer.";
+export const SELECTED_FOLLOW_UP_STARTED = "The selected Follow-up started.";
+
+type GoneRefusal = { readonly code: "already_taken" | "already_started" | "not_queued" };
+
+function describeGone(reason: GoneRefusal): string {
+  switch (reason.code) {
+    case "already_taken":
+      return "The run already took that Steer.";
+    case "already_started":
+      return "That Follow-up already started.";
+    case "not_queued":
+      return "That item is no longer queued.";
+    default: {
+      const unhandled: never = reason.code;
+      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+const EDITING = "Another queued item is being edited.";
+
+export function describeSendNowRefusal(reason: Refusal<"queue.sendNow">): string {
+  switch (reason.code) {
+    case "already_taken":
+    case "already_started":
+    case "not_queued":
+      return describeGone(reason);
+    case "not_follow_up":
+      return STEER_GOES_FIRST;
+    case "editing":
+      return EDITING;
+    case "stopping":
+      return STOPPING;
+    default: {
+      const unhandled: never = reason;
+      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+export function describeEditRefusal(reason: Refusal<"queue.edit">): string {
+  switch (reason.code) {
+    case "already_taken":
+    case "already_started":
+    case "not_queued":
+      return describeGone(reason);
+    case "editing":
+      return EDITING;
+    case "stopping":
+      return STOPPING;
+    default: {
+      const unhandled: never = reason;
+      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+export function describeEditEndRefusal(reason: Refusal<"queue.editEnd">): string {
+  switch (reason.code) {
+    case "not_editing":
+      return "That item is no longer being edited.";
+    case "empty_text":
+      return "Empty text cannot be saved.";
+    case "stopping":
+      return STOPPING;
+    default: {
+      const unhandled: never = reason;
+      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+export function describeDeleteRefusal(reason: Refusal<"queue.delete">): string {
+  switch (reason.code) {
+    case "already_taken":
+    case "already_started":
+    case "not_queued":
+      return describeGone(reason);
+    case "stopping":
+      return STOPPING;
+    default: {
+      const unhandled: never = reason;
+      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+export function describeDequeueRefusal(reason: Refusal<"queue.dequeue">): string {
+  switch (reason.code) {
+    case "editing":
+      return "A queued item is being edited; finish the edit first.";
+    case "stopping":
+      return STOPPING;
+    default: {
+      const unhandled: never = reason;
+      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
 // A count that changed since the first press is refused with the count that waits now, which the
 // TUI asks about again, as a first press would.
 export function describeQuitRefusal(reason: Refusal<"app.quit">): string {

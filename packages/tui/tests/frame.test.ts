@@ -340,8 +340,11 @@ describe("queueStripRows", () => {
     expect(row).toEqual({
       kind: "item",
       id: "queued-1",
+      line: 0,
       badge: { text: "STEER", color: "magenta" },
       text: "fix it",
+      selected: false,
+      edit: false,
     });
   });
 

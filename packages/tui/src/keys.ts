@@ -2,8 +2,8 @@ import type { KeyPress } from "./input.ts";
 
 // The key table (ADR 0009 §8.7): by context, Pi-style key strings for each binding, with a standard
 // and a Windows set. A binding is named by an Action id or by a TUI command id. The table is data,
-// and it is not exported from index.ts in stage 1. The bindings of the queue selection mode and
-// the Session picker come with their tickets.
+// and it is not exported from index.ts in stage 1. The bindings of the Session picker come with
+// its ticket.
 
 // Which set of keys the TUI reads: the Windows set on Windows and under WSL, where the terminal
 // takes some keys for itself, and the standard set elsewhere.
@@ -12,19 +12,49 @@ export type KeySet = "standard" | "windows";
 // How the hints name keys: macOS key symbols, or words on Linux and Windows.
 export type HintStyle = "symbols" | "words";
 
-// The parts of the TUI that read keys from the table. The Approval overlay and its deny reason keep
-// fixed keys, outside the table.
-export type KeyContext = "prompt";
+// The parts of the TUI that read keys from the table: the Prompt, the queue selection mode and an
+// edit of a queued item. The Approval overlay and its deny reason keep fixed keys, outside the
+// table, and so do the arrows that move in the queue selection mode.
+export type KeyContext = "prompt" | "queue" | "edit";
 
-// A TUI command id or an Action id. `prompt.submit` runs a Coding Task with no run active and
-// sends a Steer during one; `prompt.followUp` queues a Follow-up, or runs the text when no run is
-// active.
-export type BindingId = "prompt.submit" | "prompt.followUp" | "prompt.newLine" | "run.cancel";
+// A TUI command id or an Action id, by the context that binds it. `prompt.submit` runs a Coding
+// Task with no run active and sends a Steer during one; `prompt.followUp` queues a Follow-up, or
+// runs the text when no run is active. `queue.select` enters the queue selection mode, and
+// `mode.leave` leaves the queue selection mode or an edit, keeping the old text. Each context's
+// router handles exactly its own ids, so a binding added here and not routed fails to typecheck.
+export interface ContextBindings {
+  readonly prompt:
+    | "prompt.submit"
+    | "prompt.followUp"
+    | "prompt.newLine"
+    | "queue.select"
+    | "queue.dequeue"
+    | "run.cancel";
+  readonly queue: "queue.sendNow" | "queue.edit" | "queue.delete" | "mode.leave" | "run.cancel";
+  readonly edit: "queue.editEnd" | "prompt.newLine" | "mode.leave" | "run.cancel";
+}
 
 // The keys of each binding in a context, first key first. The hints show only the first.
 export type KeyBindings = {
-  readonly [C in KeyContext]: { readonly [B in BindingId]?: readonly string[] };
+  readonly [C in KeyContext]: { readonly [B in ContextBindings[C]]?: readonly string[] };
 };
+
+// The queue selection mode and an edit read the same keys in both sets. In them, Esc only leaves
+// the mode, while Ctrl+C still cancels the run shown (ADR 0009 §8.6).
+const QUEUE_KEYS = {
+  "queue.sendNow": ["enter"],
+  "queue.edit": ["e"],
+  "queue.delete": ["d"],
+  "mode.leave": ["escape"],
+  "run.cancel": ["ctrl+c"],
+} as const;
+
+const EDIT_KEYS = {
+  "queue.editEnd": ["enter"],
+  "prompt.newLine": ["shift+enter", "ctrl+j"],
+  "mode.leave": ["escape"],
+  "run.cancel": ["ctrl+c"],
+} as const;
 
 const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
   standard: {
@@ -32,8 +62,12 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
       "prompt.submit": ["enter"],
       "prompt.followUp": ["alt+enter"],
       "prompt.newLine": ["shift+enter", "ctrl+j"],
+      "queue.select": ["shift+up"],
+      "queue.dequeue": ["alt+up"],
       "run.cancel": ["escape", "ctrl+c"],
     },
+    queue: QUEUE_KEYS,
+    edit: EDIT_KEYS,
   },
   windows: {
     prompt: {
@@ -43,8 +77,12 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
       "prompt.followUp": ["ctrl+q", "alt+enter"],
       // Ctrl+Enter arrives on Windows as Ctrl+J.
       "prompt.newLine": ["shift+enter", "ctrl+j"],
+      "queue.select": ["shift+up"],
+      "queue.dequeue": ["alt+q"],
       "run.cancel": ["escape", "ctrl+c"],
     },
+    queue: QUEUE_KEYS,
+    edit: EDIT_KEYS,
   },
 };
 
@@ -71,14 +109,14 @@ export function detectHintStyle(platform: NodeJS.Platform): HintStyle {
 }
 
 // The binding in `context` that a key press stands for, if any.
-export function bindingOf(
+export function bindingOf<C extends KeyContext>(
   bindings: KeyBindings,
-  context: KeyContext,
+  context: C,
   input: string,
   key: KeyPress,
-): BindingId | undefined {
+): ContextBindings[C] | undefined {
   const table = bindings[context];
-  for (const [id, keys] of Object.entries(table) as [BindingId, readonly string[]][]) {
+  for (const [id, keys] of Object.entries(table) as [ContextBindings[C], readonly string[]][]) {
     if (keys.some((keyString) => matchesKey(keyString, input, key))) {
       return id;
     }
@@ -174,12 +212,13 @@ function keyName(parsed: ParsedKey): string {
 }
 
 // The first key of a binding, as the hints show it.
-export function firstKeyLabel(
+export function firstKeyLabel<C extends KeyContext>(
   bindings: KeyBindings,
-  context: KeyContext,
-  id: BindingId,
+  context: C,
+  id: ContextBindings[C],
   style: HintStyle,
 ): string | undefined {
-  const first = bindings[context][id]?.[0];
+  const table: { readonly [B in ContextBindings[C]]?: readonly string[] } = bindings[context];
+  const first = table[id]?.[0];
   return first === undefined ? undefined : keyLabel(first, style);
 }

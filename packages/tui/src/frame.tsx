@@ -5,7 +5,7 @@ import { AMBER, BLUE, GREEN } from "./colors.ts";
 import type { EditorView } from "./editor.ts";
 import type { KeyPress } from "./input.ts";
 import { ApprovalOverlay, type OverlayGeometry } from "./overlay.tsx";
-import { BADGE_COLUMNS, type QueueStripRow } from "./queue-strip.ts";
+import { BADGE_COLUMNS, EDIT_MARKER, type QueueStripRow, textColumn } from "./queue-strip.ts";
 import { type SessionViewRow, TASK_CONTINUATION, TASK_MARKER } from "./rows.ts";
 import { SessionView } from "./session-view.tsx";
 import { useTerminalInput, type WheelDirection } from "./terminal-input.ts";
@@ -39,8 +39,9 @@ export interface FrameLayout {
   readonly queue: number;
   // The rows the Prompt shows.
   readonly prompt: number;
-  // The frame row of the Session view's first row, and of the Prompt's.
+  // The frame row of the Session view's first row, of the Queue strip's, and of the Prompt's.
   readonly sessionViewTop: number;
+  readonly queueTop: number;
   readonly promptTop: number;
   // The rows of the whole frame, always the terminal's rows.
   readonly height: number;
@@ -74,8 +75,8 @@ export function frameLayout(screenRows: number, promptRows = 1, queueRows = 0): 
   const separator = rest >= 2;
   const sessionViewHeight = rest - (separator ? 1 : 0);
   const sessionViewTop = top ? 1 : 0;
-  const promptTop =
-    sessionViewTop + sessionViewHeight + (separator ? 1 : 0) + queue + (queueSeparator ? 1 : 0);
+  const queueTop = sessionViewTop + sessionViewHeight + (separator ? 1 : 0);
+  const promptTop = queueTop + queue + (queueSeparator ? 1 : 0);
   return {
     top,
     separator,
@@ -85,6 +86,7 @@ export function frameLayout(screenRows: number, promptRows = 1, queueRows = 0): 
     queue,
     prompt,
     sessionViewTop,
+    queueTop,
     promptTop,
     height: promptTop + prompt + (bottom ? 1 : 0),
   };
@@ -231,7 +233,10 @@ export function Frame({
       {layout.queue > 0 ? (
         <Sides height={layout.queue} inner={inner}>
           {queue.map((row, index) => (
-            <QueueRow key={row.kind === "item" ? row.id : `${row.kind}-${index}`} row={row} />
+            <QueueRow
+              key={row.kind === "item" ? `${row.id}-${row.line}` : `${row.kind}-${index}`}
+              row={row}
+            />
           ))}
         </Sides>
       ) : null}
@@ -265,7 +270,9 @@ function Separator({ columns }: { columns: number }) {
 }
 
 // One row of the Queue strip: an item with its badge and its first line dimmed, the row that says
-// why Follow-ups wait in amber, or the count of the items that do not show.
+// why Follow-ups wait in amber, or the count of the items that do not show. The selected item is
+// not dimmed, and its rows after the first are indented under its text, as are an edit's, which
+// shows EDIT_MARKER after the badge.
 function QueueRow({ row }: { row: QueueStripRow }) {
   switch (row.kind) {
     case "waiting":
@@ -280,13 +287,26 @@ function QueueRow({ row }: { row: QueueStripRow }) {
           {`${" ".repeat(BADGE_COLUMNS + 1)}${row.text}`}
         </Text>
       );
-    case "item":
+    case "item": {
+      const lead =
+        row.line === 0 ? (
+          <>
+            <Text color={row.badge.color} inverse={row.selected}>
+              {row.badge.text.padEnd(BADGE_COLUMNS)}
+            </Text>
+            <Text> </Text>
+            {row.edit ? <Text color={AMBER}>{EDIT_MARKER}</Text> : null}
+          </>
+        ) : (
+          <Text>{" ".repeat(textColumn(row.edit))}</Text>
+        );
       return (
         <Text wrap="truncate-end">
-          <Text color={row.badge.color}>{row.badge.text.padEnd(BADGE_COLUMNS)}</Text>
-          <Text dimColor>{` ${row.text}`}</Text>
+          {lead}
+          <Text dimColor={!row.selected}>{row.text}</Text>
         </Text>
       );
+    }
     default: {
       const unhandled: never = row;
       throw new Error(`Unhandled Queue strip row: ${JSON.stringify(unhandled)}`);
@@ -405,6 +425,15 @@ export function promptCell(
   column: number,
 ): { x: number; y: number } {
   return { x: SIDE + TASK_MARKER.length + column, y: layout.promptTop + row };
+}
+
+// The cell of the Queue strip's column `column` on its row `row`.
+export function queueCell(
+  layout: FrameLayout,
+  row: number,
+  column: number,
+): { x: number; y: number } {
+  return { x: SIDE + column, y: layout.queueTop + row };
 }
 
 // The cell of the Session view's column `x` on its row `y`.
