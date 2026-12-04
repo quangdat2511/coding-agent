@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { mkdir } from "node:fs/promises";
+import { mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   createDefaultDiscoverySources,
   discoverExtensions,
@@ -17,13 +18,13 @@ import { withTemporaryDirectory } from "../support/process.ts";
 
 describe("validateExtensionId (ADR 0011 §6.2)", () => {
   it("accepts plain and scoped npm user extension ids up to 128 chars", () => {
-    expect(validateExtensionId("my-ext_1.0", "user")).toEqual({ ok: true });
-    expect(validateExtensionId("@acme/my-ext", "user")).toEqual({ ok: true });
-    expect(validateExtensionId("@org.1_a/Ext_2-beta.1", "user")).toEqual({ ok: true });
+    expect(validateExtensionId("my-ext_1.0", "user-extension")).toEqual({ ok: true });
+    expect(validateExtensionId("@acme/my-ext", "user-extension")).toEqual({ ok: true });
+    expect(validateExtensionId("@org.1_a/Ext_2-beta.1", "user-extension")).toEqual({ ok: true });
   });
 
   it("rejects builtin: prefix on user extensions and accepts it on built-in extensions", () => {
-    const userRes = validateExtensionId("builtin:mcp", "user");
+    const userRes = validateExtensionId("builtin:mcp", "user-extension");
     expect(userRes.ok).toBe(false);
     if (!userRes.ok) {
       expect(userRes.reason).toContain("builtin:");
@@ -34,10 +35,12 @@ describe("validateExtensionId (ADR 0011 §6.2)", () => {
   });
 
   it("rejects empty, oversized (>128), and malformed ids", () => {
-    expect(validateExtensionId("", "user").ok).toBe(false);
-    expect(validateExtensionId("bad id with spaces", "user").ok).toBe(false);
-    expect(validateExtensionId("a".repeat(65), "user").ok).toBe(false);
-    expect(validateExtensionId(`@${"a".repeat(70)}/${"b".repeat(60)}`, "user").ok).toBe(false);
+    expect(validateExtensionId("", "user-extension").ok).toBe(false);
+    expect(validateExtensionId("bad id with spaces", "user-extension").ok).toBe(false);
+    expect(validateExtensionId("a".repeat(65), "user-extension").ok).toBe(false);
+    expect(validateExtensionId(`@${"a".repeat(70)}/${"b".repeat(60)}`, "user-extension").ok).toBe(
+      false,
+    );
   });
 });
 
@@ -116,6 +119,7 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
 
       expect(result.loaded).toEqual([]);
       expect(result.failed).toHaveLength(1);
+      expect(result.failed[0]?.code).toBe("invalid_id");
       expect(result.failed[0]?.fatal).toBe(false);
       expect(result.failed[0]?.message).toContain("builtin:");
     });
@@ -158,11 +162,56 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
       ]);
       expect(result.skipped).toHaveLength(1);
       expect(result.skipped[0]?.source).toBe("repo");
+      expect(result.skipped[0]?.code).toBe("duplicate_extension_id");
       expect(result.skipped[0]?.reason).toContain("dup-id");
       expect(result.failed).toHaveLength(1);
       expect(result.failed[0]?.source).toBe("cli");
+      expect(result.failed[0]?.code).toBe("duplicate_extension_id");
       expect(result.failed[0]?.fatal).toBe(true);
       expect(result.failed[0]?.message).toContain("dup-id");
+    });
+  });
+
+  it("allows a later extension with the same id to load when the earlier extension fails setup", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const home = join(directory, "home");
+      const userExtDir = join(home, "extensions");
+      const repoRoot = join(directory, "repo");
+      const cliFallback = join(directory, "cli-fallback.ts");
+      await mkdir(userExtDir, { recursive: true });
+      await mkdir(repoRoot, { recursive: true });
+
+      await Bun.write(
+        join(userExtDir, "01-broken.ts"),
+        [
+          `import { defineExtension } from "${EXTENSIONS_SDK_SPECIFIER}";`,
+          'export default defineExtension({ id: "shared-id", setup() { throw new Error("init failed"); } });',
+        ].join("\n"),
+      );
+      await Bun.write(
+        cliFallback,
+        [
+          `import { defineExtension } from "${EXTENSIONS_SDK_SPECIFIER}";`,
+          'export default defineExtension({ id: "shared-id", setup() {} });',
+        ].join("\n"),
+      );
+
+      const discovered = await discoverExtensions(
+        createDefaultDiscoverySources({
+          codingAgentHome: home,
+          repoRoot,
+          cwd: repoRoot,
+          cliExtensions: [cliFallback],
+        }),
+      );
+      const result = await loadExtensions({ candidates: discovered.candidates });
+
+      expect(result.skipped).toEqual([]);
+      expect(result.failed).toHaveLength(1);
+      expect(result.failed[0]?.code).toBe("setup_failed");
+      expect(result.loaded.map((e) => ({ id: e.id, source: e.source }))).toEqual([
+        { id: "shared-id", source: "cli" },
+      ]);
     });
   });
 
@@ -247,6 +296,51 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
         "custom-mcp",
         "pkg-replacer",
       ]);
+    });
+  });
+
+  it("skips a replaceable built-in before user setup runs even if the replacing user extension later fails setup (ADR 0011 §2.2)", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const home = join(directory, "home");
+      const userExtDir = join(home, "extensions");
+      const repoRoot = join(directory, "repo");
+      await mkdir(userExtDir, { recursive: true });
+      await mkdir(repoRoot, { recursive: true });
+
+      await Bun.write(
+        join(userExtDir, "failing-replacer.ts"),
+        [
+          `import { defineExtension } from "${EXTENSIONS_SDK_SPECIFIER}";`,
+          "export default defineExtension({",
+          '  id: "failing-mcp",',
+          '  replaces: ["builtin:mcp"],',
+          '  setup() { throw new Error("replacer failed"); },',
+          "});",
+        ].join("\n"),
+      );
+
+      let builtinInvoked = false;
+      const discovered = await discoverExtensions(
+        createDefaultDiscoverySources({ codingAgentHome: home, repoRoot, cwd: repoRoot }),
+      );
+      const result = await loadExtensions({
+        candidates: discovered.candidates,
+        builtins: [
+          {
+            id: "builtin:mcp",
+            replaceable: true,
+            setup() {
+              builtinInvoked = true;
+            },
+          },
+        ],
+      });
+
+      expect(builtinInvoked).toBe(false);
+      expect(result.replacedBuiltins).toEqual(["builtin:mcp"]);
+      expect(result.loaded).toEqual([]);
+      expect(result.failed).toHaveLength(1);
+      expect(result.failed[0]?.code).toBe("setup_failed");
     });
   });
 
@@ -354,6 +448,11 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
       expect(result.loaded.map((e) => e.id)).toEqual(["01-healthy"]);
       expect(result.loaded[0]?.registrations.tools.map((t) => t.name)).toEqual(["healthy_tool"]);
       expect(result.failed).toHaveLength(3);
+      expect(result.failed.map((f) => f.code)).toEqual([
+        "invalid_export",
+        "setup_failed",
+        "setup_timeout",
+      ]);
       expect(result.failed.some((f) => f.message.includes("boom during setup"))).toBe(true);
       expect(result.failed.some((f) => f.message.includes("timed out"))).toBe(true);
       expect(result.failed.some((f) => f.message.includes("default export"))).toBe(true);
@@ -381,6 +480,7 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
       const load1 = await loadExtensions({ candidates: discovered1.candidates });
       expect(load1.loaded).toEqual([]);
       expect(load1.failed).toHaveLength(1);
+      expect(load1.failed[0]?.code).toBe("import_error");
       expect(load1.failedCanonicalPaths).toHaveLength(1);
 
       // Evict caches including failed canonical paths, then fix the syntax error
@@ -418,6 +518,96 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
     });
   });
 
+  it("does not evict an adjacent application module from require.cache when evicting a single-file extension", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const home = join(directory, "home");
+      const repoRoot = join(directory, "repo");
+      await mkdir(repoRoot, { recursive: true });
+
+      const siblingModulePath = join(repoRoot, "adjacent-app-module.ts");
+      const cliExtPath = join(repoRoot, "single-file-ext.ts");
+
+      await Bun.write(siblingModulePath, "export const APP_SINGLETON = { id: Math.random() };\n");
+      await Bun.write(cliExtPath, "export default () => {};\n");
+
+      const canonicalSibling = await realpath(siblingModulePath);
+      const siblingBefore = (await import(pathToFileURL(canonicalSibling).href)) as {
+        APP_SINGLETON: { id: number };
+      };
+      expect(canonicalSibling in require.cache).toBe(true);
+
+      const discovered = await discoverExtensions(
+        createDefaultDiscoverySources({
+          codingAgentHome: home,
+          repoRoot,
+          cwd: repoRoot,
+          cliExtensions: [cliExtPath],
+        }),
+      );
+      const loaded = await loadExtensions({ candidates: discovered.candidates });
+      expect(loaded.failed).toEqual([]);
+
+      const evicted = evictExtensionCaches(loaded.extensionRoots, loaded.failedCanonicalPaths);
+      expect(evicted).not.toContain(canonicalSibling);
+      expect(canonicalSibling in require.cache).toBe(true);
+
+      const siblingAfter = (await import(pathToFileURL(canonicalSibling).href)) as {
+        APP_SINGLETON: { id: number };
+      };
+      expect(siblingAfter.APP_SINGLETON).toBe(siblingBefore.APP_SINGLETON);
+
+      // Clean up the temporary sibling module from require.cache after assertion.
+      delete require.cache[canonicalSibling];
+    });
+  });
+
+  it("throws synchronously on stale ExtensionAPI handles after invalidate(), and marks broken user extensions fatal when explicitly named via CLI", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const home = join(directory, "home");
+      const userExtDir = join(home, "extensions");
+      const repoRoot = join(directory, "repo");
+      await mkdir(userExtDir, { recursive: true });
+      await mkdir(repoRoot, { recursive: true });
+
+      const brokenUserFile = join(userExtDir, "broken-user.ts");
+      await Bun.write(
+        brokenUserFile,
+        'export default () => { throw new Error("broken user ext"); };\n',
+      );
+
+      let capturedApi: Parameters<BuiltinExtensionDescriptor["setup"]>[0] | undefined;
+      const discovered = await discoverExtensions(
+        createDefaultDiscoverySources({
+          codingAgentHome: home,
+          repoRoot,
+          cwd: repoRoot,
+          cliExtensions: [brokenUserFile],
+        }),
+      );
+      const result = await loadExtensions({
+        candidates: discovered.candidates,
+        builtins: [
+          {
+            id: "builtin:sample",
+            setup(api) {
+              capturedApi = api;
+            },
+          },
+        ],
+      });
+
+      expect(result.loaded).toHaveLength(1);
+      expect(capturedApi).toBeDefined();
+      result.loaded[0]?.invalidate();
+      expect(() => capturedApi?.on("session_start", () => {})).toThrow("stale");
+
+      expect(result.failed).toHaveLength(1);
+      expect(result.failed[0]?.source).toBe("user");
+      expect(result.failed[0]?.code).toBe("setup_failed");
+      expect(result.failed[0]?.fatal).toBe(true);
+    });
+  });
+
   it("does not allow untrusted repo-local extensions to replace built-ins, and marks CLI setup failures as fatal", async () => {
     await withTemporaryDirectory(async (directory) => {
       const home = join(directory, "home");
@@ -437,18 +627,8 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
       await Bun.write(
         cliBad,
         [
-          `import { defineExtension, Type } from "${EXTENSIONS_SDK_SPECIFIER}";`,
-          "export default defineExtension((api) => {",
-          "  const tool = {",
-          '    name: "dup_tool",',
-          '    description: "first",',
-          "    parameters: Type.Object({}),",
-          '    mutation: "read_only" as const,',
-          '    async execute() { return { isError: false, content: "" }; },',
-          "  };",
-          "  api.registerTool(tool);",
-          "  api.registerTool(tool);",
-          "});",
+          `import { defineExtension } from "${EXTENSIONS_SDK_SPECIFIER}";`,
+          'export default defineExtension(() => { throw new Error("cli setup failed"); });',
         ].join("\n"),
       );
 
@@ -479,8 +659,9 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
       expect(result.skipped).toHaveLength(1);
       expect(result.failed).toHaveLength(1);
       expect(result.failed[0]?.source).toBe("cli");
+      expect(result.failed[0]?.code).toBe("setup_failed");
       expect(result.failed[0]?.fatal).toBe(true);
-      expect(result.failed[0]?.message).toContain("duplicate tool name");
+      expect(result.failed[0]?.message).toContain("cli setup failed");
     });
   });
 

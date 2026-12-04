@@ -9,9 +9,7 @@ import type {
   WrappedToolBase,
 } from "./public.ts";
 
-const SHORTCUT_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
-
-export type ExtensionHookEventName =
+export type ExtensionHookName =
   | "session_start"
   | "session_shutdown"
   | "input"
@@ -19,7 +17,7 @@ export type ExtensionHookEventName =
   | "run_event";
 
 export interface ExtensionHookRegistration {
-  readonly event: ExtensionHookEventName;
+  readonly hook: ExtensionHookName;
   readonly handler: (...args: never[]) => unknown;
 }
 
@@ -55,17 +53,20 @@ export interface ExtensionTransaction {
   invalidate(): void;
 }
 
+/**
+ * Stages ExtensionAPI registrations for a single Extension's setup transaction so they can be
+ * committed atomically on success or discarded with stale-handle invalidation on failure/timeout.
+ * Domain-specific registration validation (tool names, section ids, shortcut patterns) belongs to
+ * the tool/hook/UI adapters (CDA-233, CDA-237–CDA-240).
+ */
 export function createStagingTransaction(extensionId: string): ExtensionTransaction {
   let stale = false;
   const hooks: ExtensionHookRegistration[] = [];
   const tools: ExtensionToolDefinition[] = [];
-  const registeredToolNames = new Set<string>();
   const toolWrappers: ExtensionToolWrapperRegistration[] = [];
   const unregisteredTools: string[] = [];
   const systemPromptSections: ExtensionSystemPromptSection[] = [];
-  const registeredSectionIds = new Set<string>();
   const shortcuts: ExtensionShortcutRegistration[] = [];
-  const registeredShortcutNames = new Set<string>();
   const entries: ExtensionEntryRegistration[] = [];
 
   function assertActive(): void {
@@ -75,18 +76,12 @@ export function createStagingTransaction(extensionId: string): ExtensionTransact
   }
 
   const api: ExtensionAPI = {
-    on(event: ExtensionHookEventName, handler: (...args: never[]) => unknown) {
+    on(hook: ExtensionHookName, handler: (...args: never[]) => unknown) {
       assertActive();
-      hooks.push({ event, handler });
+      hooks.push({ hook, handler });
     },
     registerTool<S extends TObject>(definition: ExtensionToolDefinition<S>) {
       assertActive();
-      if (registeredToolNames.has(definition.name)) {
-        throw new Error(
-          `Extension "${extensionId}" registered duplicate tool name "${definition.name}"`,
-        );
-      }
-      registeredToolNames.add(definition.name);
       tools.push(definition as unknown as ExtensionToolDefinition);
     },
     wrapTool(name: string, wrapper: (base: WrappedToolBase) => ExtensionToolWrapper) {
@@ -95,30 +90,14 @@ export function createStagingTransaction(extensionId: string): ExtensionTransact
     },
     unregisterTool(name: string) {
       assertActive();
-      registeredToolNames.delete(name);
       unregisteredTools.push(name);
     },
     registerSystemPromptSection(section: ExtensionSystemPromptSection) {
       assertActive();
-      if (registeredSectionIds.has(section.id)) {
-        throw new Error(
-          `Extension "${extensionId}" registered duplicate system prompt section "${section.id}"`,
-        );
-      }
-      registeredSectionIds.add(section.id);
       systemPromptSections.push(section);
     },
     registerShortcut(name: string, options: ExtensionShortcutOptions) {
       assertActive();
-      if (!SHORTCUT_NAME_PATTERN.test(name)) {
-        throw new Error(
-          `Extension "${extensionId}" registered invalid shortcut name "${name}": must match ${SHORTCUT_NAME_PATTERN.source}`,
-        );
-      }
-      if (registeredShortcutNames.has(name)) {
-        throw new Error(`Extension "${extensionId}" registered duplicate shortcut name "${name}"`);
-      }
-      registeredShortcutNames.add(name);
       shortcuts.push({ name, options });
     },
     appendEntry(customType: string, data: JsonValue) {
@@ -144,13 +123,10 @@ export function createStagingTransaction(extensionId: string): ExtensionTransact
       stale = true;
       hooks.length = 0;
       tools.length = 0;
-      registeredToolNames.clear();
       toolWrappers.length = 0;
       unregisteredTools.length = 0;
       systemPromptSections.length = 0;
-      registeredSectionIds.clear();
       shortcuts.length = 0;
-      registeredShortcutNames.clear();
       entries.length = 0;
     },
     invalidate(): void {

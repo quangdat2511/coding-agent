@@ -1,8 +1,10 @@
-import type { Dirent } from "node:fs";
+import type { Dirent, Stats } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
-import { basename, dirname, extname, join, posix, resolve, win32 } from "node:path";
+import { basename, extname, join, posix, resolve, win32 } from "node:path";
 import { normalizeWindowsShellPath } from "@coding-agent/tools";
 
+// ADR 0011 §2.7 fixes the public source union to `"builtin" | "user" | "repo" | "cli"`
+// (where `"user"` means user-global `<CODING_AGENT_HOME>/extensions/`).
 export type ExtensionSource = "builtin" | "user" | "repo" | "cli";
 export type DiscoveredExtensionSource = Exclude<ExtensionSource, "builtin">;
 
@@ -17,12 +19,27 @@ export interface DiscoveredExtensionCandidate {
 
 export interface ResolvedExtensionCandidate extends DiscoveredExtensionCandidate {
   readonly canonicalPath: string;
+  /** True when explicitly requested via CLI `--extension` (even if first discovered under `user`). */
+  readonly explicitCli?: boolean;
 }
+
+export type DiscoveryDiagnosticCode =
+  | "read_error"
+  | "manifest_error"
+  | "not_found"
+  | "not_a_file"
+  | "unsupported_file_type"
+  | "missing_entry"
+  | "path_escape"
+  | "resolve_error";
 
 export interface DiscoveryDiagnostic {
   readonly source: DiscoveredExtensionSource;
+  readonly code: DiscoveryDiagnosticCode;
   readonly path: string;
   readonly message: string;
+  /** True for explicit CLI `--extension` discovery errors, which must fail fast (ADR 0011 §2.5). */
+  readonly fatal: boolean;
 }
 
 export interface ExtensionDiscoverySourceResult {
@@ -71,10 +88,8 @@ export function isPathWithin(
   platform: NodeJS.Platform = process.platform,
 ): boolean {
   const pathImpl = platform === "win32" ? win32 : posix;
-  const resolvedContainer = pathImpl.resolve(container);
-  const resolvedTarget = pathImpl.resolve(target);
-  const normContainer = platform === "win32" ? resolvedContainer.toLowerCase() : resolvedContainer;
-  const normTarget = platform === "win32" ? resolvedTarget.toLowerCase() : resolvedTarget;
+  const normContainer = canonicalPathKey(pathImpl.resolve(container), platform);
+  const normTarget = canonicalPathKey(pathImpl.resolve(target), platform);
   const rel = pathImpl.relative(normContainer, normTarget);
   return (
     rel === "" ||
@@ -98,6 +113,21 @@ function isErrno(error: unknown, codes: readonly string[]): boolean {
     typeof (error as { code?: unknown }).code === "string" &&
     codes.includes((error as { code: string }).code)
   );
+}
+
+function makeDiagnostic(
+  source: DiscoveredExtensionSource,
+  code: DiscoveryDiagnosticCode,
+  path: string,
+  message: string,
+): DiscoveryDiagnostic {
+  return {
+    source,
+    code,
+    path,
+    message,
+    fatal: source === "cli",
+  };
 }
 
 export interface ParsedPackageManifest {
@@ -208,68 +238,128 @@ export async function readExtensionPackageManifest(
   };
 }
 
-interface InspectDirectoryOptions {
-  readonly dirPath: string;
+interface ContainmentContext {
   readonly source: DiscoveredExtensionSource;
   readonly canonicalRepoRoot?: string;
-  readonly requireEntry: boolean;
   readonly platform: NodeJS.Platform;
 }
 
-function checkRepoContainment(
-  source: DiscoveredExtensionSource,
-  canonicalRepoRoot: string | undefined,
-  candidatePath: string,
-  canonicalTarget: string,
-  platform: NodeJS.Platform,
-  diagnostics: DiscoveryDiagnostic[],
-): boolean {
-  if (source !== "repo" || !canonicalRepoRoot) return true;
-  if (isPathWithin(canonicalRepoRoot, canonicalTarget, platform)) return true;
-  diagnostics.push({
-    source,
-    path: candidatePath,
-    message: `Repository-local extension resolves outside repository root: ${canonicalTarget}`,
-  });
-  return false;
+type ResolvedPathOutcome =
+  | { readonly ok: true; readonly canonicalPath: string; readonly stats: Stats }
+  | { readonly ok: false; readonly missing?: boolean; readonly diagnostic: DiscoveryDiagnostic };
+
+async function resolveCheckedEntry(options: {
+  readonly entryPath: string;
+  readonly context: ContainmentContext;
+  readonly requireFile?: boolean;
+  readonly packageRoot?: string;
+  readonly label: string;
+}): Promise<ResolvedPathOutcome> {
+  const { entryPath, context, requireFile = false, packageRoot, label } = options;
+
+  let stats: Stats;
+  try {
+    stats = await stat(entryPath);
+  } catch (error) {
+    const missing = isErrno(error, ["ENOENT", "ENOTDIR"]);
+    return {
+      ok: false,
+      missing,
+      diagnostic: makeDiagnostic(
+        context.source,
+        missing ? "not_found" : "resolve_error",
+        entryPath,
+        `${label} not found: ${errorMessage(error)}`,
+      ),
+    };
+  }
+
+  if (requireFile && !stats.isFile()) {
+    return {
+      ok: false,
+      diagnostic: makeDiagnostic(context.source, "not_a_file", entryPath, `${label} is not a file`),
+    };
+  }
+
+  let canonicalPath: string;
+  try {
+    canonicalPath = await realpath(entryPath);
+  } catch (error) {
+    return {
+      ok: false,
+      diagnostic: makeDiagnostic(
+        context.source,
+        "resolve_error",
+        entryPath,
+        `Failed to resolve ${label}: ${errorMessage(error)}`,
+      ),
+    };
+  }
+
+  if (packageRoot !== undefined && !isPathWithin(packageRoot, canonicalPath, context.platform)) {
+    return {
+      ok: false,
+      diagnostic: makeDiagnostic(
+        context.source,
+        "path_escape",
+        entryPath,
+        `Declared extension entry escapes package directory: ${canonicalPath}`,
+      ),
+    };
+  }
+
+  if (
+    context.source === "repo" &&
+    context.canonicalRepoRoot !== undefined &&
+    !isPathWithin(context.canonicalRepoRoot, canonicalPath, context.platform)
+  ) {
+    return {
+      ok: false,
+      diagnostic: makeDiagnostic(
+        context.source,
+        "path_escape",
+        entryPath,
+        `Repository-local extension resolves outside repository root: ${canonicalPath}`,
+      ),
+    };
+  }
+
+  return { ok: true, canonicalPath, stats };
+}
+
+interface InspectDirectoryOptions {
+  readonly dirPath: string;
+  readonly context: ContainmentContext;
+  readonly requireEntry: boolean;
 }
 
 async function inspectExtensionSubdirectory(
   options: InspectDirectoryOptions,
 ): Promise<ExtensionDiscoverySourceResult> {
-  const { dirPath, source, canonicalRepoRoot, requireEntry, platform } = options;
+  const { dirPath, context, requireEntry } = options;
   const candidates: DiscoveredExtensionCandidate[] = [];
   const diagnostics: DiscoveryDiagnostic[] = [];
 
-  let canonicalDir: string;
-  try {
-    canonicalDir = await realpath(dirPath);
-  } catch (error) {
-    diagnostics.push({
-      source,
-      path: dirPath,
-      message: `Failed to resolve extension directory: ${errorMessage(error)}`,
-    });
+  const resolvedDir = await resolveCheckedEntry({
+    entryPath: dirPath,
+    context,
+    label: "Extension directory",
+  });
+  if (!resolvedDir.ok) {
+    diagnostics.push(resolvedDir.diagnostic);
     return { candidates, diagnostics };
   }
-
-  if (
-    !checkRepoContainment(source, canonicalRepoRoot, dirPath, canonicalDir, platform, diagnostics)
-  ) {
-    return { candidates, diagnostics };
-  }
+  const canonicalDir = resolvedDir.canonicalPath;
 
   const directoryName = basename(dirPath);
   const packageJsonPath = join(dirPath, "package.json");
   const manifest = await readExtensionPackageManifest(packageJsonPath);
 
   const manifestError = manifest.error ?? manifest.extensionsError;
-  if (manifestError) {
-    diagnostics.push({
-      source,
-      path: packageJsonPath,
-      message: manifestError,
-    });
+  if (manifestError !== undefined) {
+    diagnostics.push(
+      makeDiagnostic(context.source, "manifest_error", packageJsonPath, manifestError),
+    );
     return { candidates, diagnostics };
   }
 
@@ -278,74 +368,34 @@ async function inspectExtensionSubdirectory(
     for (const relEntry of declared) {
       const entryPath = resolve(dirPath, relEntry);
       if (!isSupportedExtensionFile(entryPath)) {
-        diagnostics.push({
-          source,
-          path: entryPath,
-          message: `Unsupported extension entry file type: ${extname(entryPath) || "(none)"}`,
-        });
+        diagnostics.push(
+          makeDiagnostic(
+            context.source,
+            "unsupported_file_type",
+            entryPath,
+            `Unsupported extension entry file type: ${extname(entryPath) || "(none)"}`,
+          ),
+        );
         continue;
       }
 
-      let entryStats: Awaited<ReturnType<typeof stat>>;
-      try {
-        entryStats = await stat(entryPath);
-      } catch (error) {
-        diagnostics.push({
-          source,
-          path: entryPath,
-          message: `Declared extension entry not found: ${errorMessage(error)}`,
-        });
-        continue;
-      }
-
-      if (!entryStats.isFile()) {
-        diagnostics.push({
-          source,
-          path: entryPath,
-          message: "Declared extension entry is not a file",
-        });
-        continue;
-      }
-
-      let canonicalEntry: string;
-      try {
-        canonicalEntry = await realpath(entryPath);
-      } catch (error) {
-        diagnostics.push({
-          source,
-          path: entryPath,
-          message: `Failed to resolve declared extension entry: ${errorMessage(error)}`,
-        });
-        continue;
-      }
-
-      if (!isPathWithin(canonicalDir, canonicalEntry, platform)) {
-        diagnostics.push({
-          source,
-          path: entryPath,
-          message: `Declared extension entry escapes package directory: ${canonicalEntry}`,
-        });
-        continue;
-      }
-
-      if (
-        !checkRepoContainment(
-          source,
-          canonicalRepoRoot,
-          entryPath,
-          canonicalEntry,
-          platform,
-          diagnostics,
-        )
-      ) {
+      const resolvedEntry = await resolveCheckedEntry({
+        entryPath,
+        context,
+        requireFile: true,
+        packageRoot: canonicalDir,
+        label: "Declared extension entry",
+      });
+      if (!resolvedEntry.ok) {
+        diagnostics.push(resolvedEntry.diagnostic);
         continue;
       }
 
       candidates.push({
         entryPath,
-        canonicalPath: canonicalEntry,
+        canonicalPath: resolvedEntry.canonicalPath,
         rootDir: canonicalDir,
-        source,
+        source: context.source,
         packageJsonPath,
         directoryName,
       });
@@ -355,51 +405,23 @@ async function inspectExtensionSubdirectory(
 
   for (const indexName of INDEX_CANDIDATES) {
     const indexPath = join(dirPath, indexName);
-    let indexStats: Awaited<ReturnType<typeof stat>>;
-    try {
-      indexStats = await stat(indexPath);
-    } catch (error) {
-      if (isErrno(error, ["ENOENT", "ENOTDIR"])) continue;
-      diagnostics.push({
-        source,
-        path: indexPath,
-        message: `Failed to inspect extension entry: ${errorMessage(error)}`,
-      });
-      return { candidates, diagnostics };
-    }
-
-    if (!indexStats.isFile()) continue;
-
-    let canonicalEntry: string;
-    try {
-      canonicalEntry = await realpath(indexPath);
-    } catch (error) {
-      diagnostics.push({
-        source,
-        path: indexPath,
-        message: `Failed to resolve extension entry: ${errorMessage(error)}`,
-      });
-      return { candidates, diagnostics };
-    }
-
-    if (
-      !checkRepoContainment(
-        source,
-        canonicalRepoRoot,
-        indexPath,
-        canonicalEntry,
-        platform,
-        diagnostics,
-      )
-    ) {
+    const resolvedIndex = await resolveCheckedEntry({
+      entryPath: indexPath,
+      context,
+      requireFile: true,
+      label: "Extension entry",
+    });
+    if (!resolvedIndex.ok) {
+      if (resolvedIndex.missing || resolvedIndex.diagnostic.code === "not_a_file") continue;
+      diagnostics.push(resolvedIndex.diagnostic);
       return { candidates, diagnostics };
     }
 
     candidates.push({
       entryPath: indexPath,
-      canonicalPath: canonicalEntry,
+      canonicalPath: resolvedIndex.canonicalPath,
       rootDir: canonicalDir,
-      source,
+      source: context.source,
       packageJsonPath: manifest.exists ? packageJsonPath : undefined,
       directoryName,
     });
@@ -407,12 +429,14 @@ async function inspectExtensionSubdirectory(
   }
 
   if (requireEntry) {
-    diagnostics.push({
-      source,
-      path: dirPath,
-      message:
+    diagnostics.push(
+      makeDiagnostic(
+        context.source,
+        "missing_entry",
+        dirPath,
         "Extension directory has no codingAgent.extensions field and no index.ts or index.js",
-    });
+      ),
+    );
   }
 
   return { candidates, diagnostics };
@@ -440,75 +464,74 @@ export function createDirectoryDiscoverySource(options: {
         if (isErrno(error, ["ENOENT", "ENOTDIR"])) {
           return { candidates, diagnostics };
         }
-        diagnostics.push({
-          source,
-          path: directory,
-          message: `Failed to scan extension directory: ${errorMessage(error)}`,
-        });
+        diagnostics.push(
+          makeDiagnostic(
+            source,
+            "read_error",
+            directory,
+            `Failed to scan extension directory: ${errorMessage(error)}`,
+          ),
+        );
         return { candidates, diagnostics };
       }
 
       let canonicalRepoRoot: string | undefined;
-      if (source === "repo" && repoRoot) {
+      if (source === "repo" && repoRoot !== undefined) {
         try {
           canonicalRepoRoot = await realpath(repoRoot);
         } catch (error) {
-          diagnostics.push({
-            source,
-            path: repoRoot,
-            message: `Failed to resolve repository root: ${errorMessage(error)}`,
-          });
+          diagnostics.push(
+            makeDiagnostic(
+              source,
+              "resolve_error",
+              repoRoot,
+              `Failed to resolve repository root: ${errorMessage(error)}`,
+            ),
+          );
           return { candidates, diagnostics };
         }
       }
 
+      const context: ContainmentContext = { source, canonicalRepoRoot, platform };
       const sorted = [...entries].sort((a, b) => compareNames(a.name, b.name));
+
       for (const entry of sorted) {
         const entryPath = join(directory, entry.name);
-        let entryStats: Awaited<ReturnType<typeof stat>>;
+        let entryStats: Stats;
         try {
           entryStats = await stat(entryPath);
         } catch (error) {
-          diagnostics.push({
-            source,
-            path: entryPath,
-            message: `Failed to inspect extension entry: ${errorMessage(error)}`,
-          });
+          diagnostics.push(
+            makeDiagnostic(
+              source,
+              "resolve_error",
+              entryPath,
+              `Failed to inspect extension entry: ${errorMessage(error)}`,
+            ),
+          );
           continue;
         }
 
         if (entryStats.isFile()) {
           if (!isSupportedExtensionFile(entry.name)) continue;
 
-          let canonicalEntry: string;
-          try {
-            canonicalEntry = await realpath(entryPath);
-          } catch (error) {
-            diagnostics.push({
-              source,
-              path: entryPath,
-              message: `Failed to resolve extension file: ${errorMessage(error)}`,
-            });
+          const resolvedFile = await resolveCheckedEntry({
+            entryPath,
+            context,
+            requireFile: true,
+            label: "Extension file",
+          });
+          if (!resolvedFile.ok) {
+            diagnostics.push(resolvedFile.diagnostic);
             continue;
           }
 
-          if (
-            !checkRepoContainment(
-              source,
-              canonicalRepoRoot,
-              entryPath,
-              canonicalEntry,
-              platform,
-              diagnostics,
-            )
-          ) {
-            continue;
-          }
-
+          // For single-file extensions, scope rootDir to the canonical file itself so cache
+          // eviction never wipes adjacent application modules sharing the same parent directory.
           candidates.push({
             entryPath,
-            canonicalPath: canonicalEntry,
-            rootDir: dirname(canonicalEntry),
+            canonicalPath: resolvedFile.canonicalPath,
+            rootDir: resolvedFile.canonicalPath,
             source,
           });
           continue;
@@ -517,10 +540,8 @@ export function createDirectoryDiscoverySource(options: {
         if (entryStats.isDirectory()) {
           const sub = await inspectExtensionSubdirectory({
             dirPath: entryPath,
-            source,
-            canonicalRepoRoot,
+            context,
             requireEntry: false,
-            platform,
           });
           candidates.push(...sub.candidates);
           diagnostics.push(...sub.diagnostics);
@@ -544,71 +565,64 @@ export function createCliDiscoverySource(options: {
     async discover(): Promise<ExtensionDiscoverySourceResult> {
       const candidates: DiscoveredExtensionCandidate[] = [];
       const diagnostics: DiscoveryDiagnostic[] = [];
+      const context: ContainmentContext = { source: "cli", platform };
 
       for (const rawPath of paths) {
         const normalized = normalizeWindowsShellPath(rawPath, platform);
         const resolvedPath = resolve(cwd, normalized);
 
-        let entryStats: Awaited<ReturnType<typeof stat>>;
-        try {
-          entryStats = await stat(resolvedPath);
-        } catch (error) {
-          diagnostics.push({
-            source: "cli",
-            path: resolvedPath,
-            message: `CLI extension path not found: ${errorMessage(error)}`,
-          });
+        const resolvedEntry = await resolveCheckedEntry({
+          entryPath: resolvedPath,
+          context,
+          label: "CLI extension path",
+        });
+        if (!resolvedEntry.ok) {
+          diagnostics.push(resolvedEntry.diagnostic);
           continue;
         }
 
-        if (entryStats.isFile()) {
+        if (resolvedEntry.stats.isFile()) {
           if (!isSupportedExtensionFile(resolvedPath)) {
-            diagnostics.push({
-              source: "cli",
-              path: resolvedPath,
-              message: `Unsupported extension file type: ${extname(resolvedPath) || "(none)"}`,
-            });
+            diagnostics.push(
+              makeDiagnostic(
+                "cli",
+                "unsupported_file_type",
+                resolvedPath,
+                `Unsupported extension file type: ${extname(resolvedPath) || "(none)"}`,
+              ),
+            );
             continue;
           }
 
-          let canonicalEntry: string;
-          try {
-            canonicalEntry = await realpath(resolvedPath);
-          } catch (error) {
-            diagnostics.push({
-              source: "cli",
-              path: resolvedPath,
-              message: `Failed to resolve CLI extension path: ${errorMessage(error)}`,
-            });
-            continue;
-          }
-
+          // Scope single-file eviction root to the canonical file itself (not its parent dir).
           candidates.push({
             entryPath: resolvedPath,
-            canonicalPath: canonicalEntry,
-            rootDir: dirname(canonicalEntry),
+            canonicalPath: resolvedEntry.canonicalPath,
+            rootDir: resolvedEntry.canonicalPath,
             source: "cli",
           });
           continue;
         }
 
-        if (entryStats.isDirectory()) {
+        if (resolvedEntry.stats.isDirectory()) {
           const sub = await inspectExtensionSubdirectory({
             dirPath: resolvedPath,
-            source: "cli",
+            context,
             requireEntry: true,
-            platform,
           });
           candidates.push(...sub.candidates);
           diagnostics.push(...sub.diagnostics);
           continue;
         }
 
-        diagnostics.push({
-          source: "cli",
-          path: resolvedPath,
-          message: "CLI extension path must be a file or directory",
-        });
+        diagnostics.push(
+          makeDiagnostic(
+            "cli",
+            "not_a_file",
+            resolvedPath,
+            "CLI extension path must be a file or directory",
+          ),
+        );
       }
 
       return { candidates, diagnostics };
@@ -680,11 +694,14 @@ export async function discoverExtensions(
         try {
           canonicalPath = await realpath(candidate.entryPath);
         } catch (error) {
-          diagnostics.push({
-            source: candidate.source,
-            path: candidate.entryPath,
-            message: `Failed to resolve extension entry: ${errorMessage(error)}`,
-          });
+          diagnostics.push(
+            makeDiagnostic(
+              candidate.source,
+              "resolve_error",
+              candidate.entryPath,
+              `Failed to resolve extension entry: ${errorMessage(error)}`,
+            ),
+          );
           continue;
         }
       }
@@ -693,11 +710,14 @@ export async function discoverExtensions(
       const existingIndex = seenIndexByKey.get(key);
       if (existingIndex !== undefined) {
         // Explicit CLI --extension activates a repo-local extension even when repo-local
-        // auto-discovery is fail-closed (ADR 0011 §2.6) and applies CLI fail-fast semantics (§2.5),
-        // while preserving first-occurrence load order.
+        // auto-discovery is fail-closed (ADR 0011 §2.6) and applies CLI fail-fast semantics (§2.5)
+        // even when first discovered in user-global, while preserving first-occurrence load order.
         const existing = candidates[existingIndex];
-        if (candidate.source === "cli" && existing?.source === "repo") {
-          candidates[existingIndex] = { ...existing, source: "cli" };
+        if (candidate.source === "cli" && existing !== undefined) {
+          candidates[existingIndex] =
+            existing.source === "repo"
+              ? { ...existing, source: "cli", explicitCli: true }
+              : { ...existing, explicitCli: true };
         }
         continue;
       }
@@ -706,6 +726,7 @@ export async function discoverExtensions(
       candidates.push({
         ...candidate,
         canonicalPath,
+        ...(candidate.source === "cli" ? { explicitCli: true } : {}),
       });
     }
   }

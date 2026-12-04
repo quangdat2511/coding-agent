@@ -8,6 +8,7 @@ import {
   type ExtensionDiscoverySource,
   isPathWithin,
 } from "../../src/extensions/discovery.ts";
+import { noSymlinks } from "../support/platform.ts";
 import { withTemporaryDirectory } from "../support/process.ts";
 
 describe("isPathWithin", () => {
@@ -27,7 +28,7 @@ describe("isPathWithin", () => {
 });
 
 describe("discoverExtensions (ADR 0011 §2.1, §2.4)", () => {
-  it("scans one level deep for supported single files (no .tsx) in alphabetical order", async () => {
+  it("scans one level deep for supported single files (no .tsx) in alphabetical order and scopes single-file rootDir to the file itself", async () => {
     await withTemporaryDirectory(async (directory) => {
       const home = join(directory, "home");
       const userExtDir = join(home, "extensions");
@@ -64,6 +65,7 @@ describe("discoverExtensions (ADR 0011 §2.1, §2.4)", () => {
         join(userExtDir, "z-last.cjs"),
       ]);
       expect(result.candidates.every((c) => c.source === "user")).toBe(true);
+      expect(result.candidates.every((c) => c.rootDir === c.canonicalPath)).toBe(true);
     });
   });
 
@@ -156,7 +158,7 @@ describe("discoverExtensions (ADR 0011 §2.1, §2.4)", () => {
     });
   });
 
-  it("enforces deterministic load order (user -> repo -> cli) and deduplicates by canonical realpath (first wins)", async () => {
+  it("enforces deterministic load order (user -> repo -> cli) and deduplicates repeated paths (first wins)", async () => {
     await withTemporaryDirectory(async (directory) => {
       const home = join(directory, "home");
       const userExtDir = join(home, "extensions");
@@ -171,20 +173,18 @@ describe("discoverExtensions (ADR 0011 §2.1, §2.4)", () => {
       const repoFile = join(repoExtDir, "beta.ts");
       const cliB = join(cliDir, "z-first-flag.ts");
       const cliA = join(cliDir, "a-second-flag.ts");
-      const symlinkToUser = join(cliDir, "symlink-to-user.ts");
 
       await Bun.write(userFile, "export default () => {};\n");
       await Bun.write(repoFile, "export default () => {};\n");
       await Bun.write(cliB, "export default () => {};\n");
       await Bun.write(cliA, "export default () => {};\n");
-      await symlink(userFile, symlinkToUser);
 
       const result = await discoverExtensions(
         createDefaultDiscoverySources({
           codingAgentHome: home,
           repoRoot,
           cwd: repoRoot,
-          cliExtensions: [cliB, symlinkToUser, cliA, cliB],
+          cliExtensions: [cliB, userFile, cliA, cliB],
         }),
       );
 
@@ -197,6 +197,41 @@ describe("discoverExtensions (ADR 0011 §2.1, §2.4)", () => {
       ]);
     });
   });
+
+  // Creating a symbolic link needs a privilege that a Windows account may not hold.
+  it.skipIf(noSymlinks)(
+    "deduplicates distinct paths resolving to the same canonical realpath via symlink (first wins)",
+    async () => {
+      await withTemporaryDirectory(async (directory) => {
+        const home = join(directory, "home");
+        const userExtDir = join(home, "extensions");
+        const repoRoot = join(directory, "repo");
+        const cliDir = join(directory, "cli");
+        await mkdir(userExtDir, { recursive: true });
+        await mkdir(repoRoot, { recursive: true });
+        await mkdir(cliDir, { recursive: true });
+
+        const userFile = join(userExtDir, "alpha.ts");
+        const symlinkToUser = join(cliDir, "symlink-to-user.ts");
+        await Bun.write(userFile, "export default () => {};\n");
+        await symlink(userFile, symlinkToUser);
+
+        const result = await discoverExtensions(
+          createDefaultDiscoverySources({
+            codingAgentHome: home,
+            repoRoot,
+            cwd: repoRoot,
+            cliExtensions: [symlinkToUser],
+          }),
+        );
+
+        expect(result.diagnostics).toEqual([]);
+        expect(result.candidates).toHaveLength(1);
+        expect(result.candidates[0]?.source).toBe("user");
+        expect(result.candidates[0]?.entryPath).toBe(userFile);
+      });
+    },
+  );
 
   it("disables user and repo auto-discovery when disableAutoDiscovery is true while keeping CLI extensions", async () => {
     await withTemporaryDirectory(async (directory) => {
@@ -228,49 +263,25 @@ describe("discoverExtensions (ADR 0011 §2.1, §2.4)", () => {
     });
   });
 
-  it("enforces symlink and path containment for package.json entries and repo-local extensions, while allowing external symlinks for user and cli", async () => {
+  it("rejects package.json codingAgent.extensions entries escaping the package directory via relative '..'", async () => {
     await withTemporaryDirectory(async (directory) => {
       const home = join(directory, "home");
       const userExtDir = join(home, "extensions");
       const repoRoot = join(directory, "repo");
-      const repoExtDir = join(repoRoot, ".coding-agent", "extensions");
       const outsideDir = join(directory, "outside");
       await mkdir(userExtDir, { recursive: true });
-      await mkdir(repoExtDir, { recursive: true });
+      await mkdir(repoRoot, { recursive: true });
       await mkdir(outsideDir, { recursive: true });
 
-      const externalUserTarget = join(outsideDir, "external-user.ts");
-      const externalCliTarget = join(outsideDir, "external-cli.ts");
-      const externalRepoTarget = join(outsideDir, "external-repo.ts");
-      const externalPkgTarget = join(outsideDir, "external-pkg-entry.ts");
-
-      await Bun.write(externalUserTarget, "export default () => {};\n");
-      await Bun.write(externalCliTarget, "export default () => {};\n");
-      await Bun.write(externalRepoTarget, "export default () => {};\n");
-      await Bun.write(externalPkgTarget, "export default () => {};\n");
-
-      // Allowed: user-global symlink outside home/extensions
-      const userSymlink = join(userExtDir, "linked-user.ts");
-      await symlink(externalUserTarget, userSymlink);
-
-      // Allowed: CLI symlink outside cwd
-      const cliSymlink = join(directory, "linked-cli.ts");
-      await symlink(externalCliTarget, cliSymlink);
-
-      // Rejected: repo-local symlink escaping repoRoot
-      const repoEscapeSymlink = join(repoExtDir, "escape.ts");
-      await symlink(externalRepoTarget, repoEscapeSymlink);
-
-      // Rejected: package.json codingAgent.extensions escaping package directory (via .. and symlink)
+      await Bun.write(join(outsideDir, "escaped.ts"), "export default () => {};\n");
       const escapePkgDir = join(userExtDir, "escape-pkg");
       await mkdir(escapePkgDir, { recursive: true });
-      await symlink(externalPkgTarget, join(escapePkgDir, "sym-escape.ts"));
       await Bun.write(
         join(escapePkgDir, "package.json"),
         JSON.stringify({
           name: "escape-pkg",
           codingAgent: {
-            extensions: ["../../outside/external-pkg-entry.ts", "./sym-escape.ts"],
+            extensions: ["../../../outside/escaped.ts"],
           },
         }),
       );
@@ -280,25 +291,96 @@ describe("discoverExtensions (ADR 0011 §2.1, §2.4)", () => {
           codingAgentHome: home,
           repoRoot,
           cwd: repoRoot,
-          cliExtensions: [cliSymlink],
         }),
       );
 
-      const canonicalUserTarget = await realpath(externalUserTarget);
-      const canonicalCliTarget = await realpath(externalCliTarget);
-
-      expect(result.candidates.map((c) => c.canonicalPath)).toEqual([
-        canonicalUserTarget,
-        canonicalCliTarget,
-      ]);
-      // 2 package.json containment diagnostics + 1 repo-escape diagnostic
-      expect(result.diagnostics).toHaveLength(3);
-      expect(
-        result.diagnostics.some((d) => d.source === "repo" && d.path === repoEscapeSymlink),
-      ).toBe(true);
-      expect(result.diagnostics.filter((d) => d.source === "user")).toHaveLength(2);
+      expect(result.candidates).toEqual([]);
+      expect(result.diagnostics).toHaveLength(1);
+      expect(result.diagnostics[0]?.code).toBe("path_escape");
+      expect(result.diagnostics[0]?.fatal).toBe(false);
     });
   });
+
+  // Creating a symbolic link needs a privilege that a Windows account may not hold.
+  it.skipIf(noSymlinks)(
+    "enforces symlink containment for package.json entries and repo-local extensions, while allowing external symlinks for user and cli",
+    async () => {
+      await withTemporaryDirectory(async (directory) => {
+        const home = join(directory, "home");
+        const userExtDir = join(home, "extensions");
+        const repoRoot = join(directory, "repo");
+        const repoExtDir = join(repoRoot, ".coding-agent", "extensions");
+        const outsideDir = join(directory, "outside");
+        const outsidePkgDir = join(directory, "outside-pkg");
+        await mkdir(userExtDir, { recursive: true });
+        await mkdir(repoExtDir, { recursive: true });
+        await mkdir(outsideDir, { recursive: true });
+        await mkdir(outsidePkgDir, { recursive: true });
+
+        const externalUserTarget = join(outsideDir, "external-user.ts");
+        const externalCliTarget = join(outsideDir, "external-cli.ts");
+        const externalRepoTarget = join(outsideDir, "external-repo.ts");
+        const externalPkgTarget = join(outsideDir, "external-pkg-entry.ts");
+
+        await Bun.write(externalUserTarget, "export default () => {};\n");
+        await Bun.write(externalCliTarget, "export default () => {};\n");
+        await Bun.write(externalRepoTarget, "export default () => {};\n");
+        await Bun.write(externalPkgTarget, "export default () => {};\n");
+        await Bun.write(join(outsidePkgDir, "index.ts"), "export default () => {};\n");
+
+        // Allowed: user-global symlink outside home/extensions
+        const userSymlink = join(userExtDir, "linked-user.ts");
+        await symlink(externalUserTarget, userSymlink);
+
+        // Allowed: CLI symlink outside cwd
+        const cliSymlink = join(directory, "linked-cli.ts");
+        await symlink(externalCliTarget, cliSymlink);
+
+        // Rejected: repo-local file symlink and dir symlink escaping repoRoot
+        const repoEscapeSymlink = join(repoExtDir, "escape.ts");
+        await symlink(externalRepoTarget, repoEscapeSymlink);
+        await symlink(outsidePkgDir, join(repoExtDir, "linked-outside-dir"));
+
+        // Rejected: package.json codingAgent.extensions escaping package directory via symlink
+        const escapePkgDir = join(userExtDir, "escape-pkg");
+        await mkdir(escapePkgDir, { recursive: true });
+        await symlink(externalPkgTarget, join(escapePkgDir, "sym-escape.ts"));
+        await Bun.write(
+          join(escapePkgDir, "package.json"),
+          JSON.stringify({
+            name: "escape-pkg",
+            codingAgent: {
+              extensions: ["./sym-escape.ts"],
+            },
+          }),
+        );
+
+        const result = await discoverExtensions(
+          createDefaultDiscoverySources({
+            codingAgentHome: home,
+            repoRoot,
+            cwd: repoRoot,
+            cliExtensions: [cliSymlink],
+          }),
+        );
+
+        const canonicalUserTarget = await realpath(externalUserTarget);
+        const canonicalCliTarget = await realpath(externalCliTarget);
+
+        expect(result.candidates.map((c) => c.canonicalPath)).toEqual([
+          canonicalUserTarget,
+          canonicalCliTarget,
+        ]);
+        expect(result.diagnostics).toHaveLength(3);
+        expect(result.diagnostics.every((d) => d.code === "path_escape" && d.fatal === false)).toBe(
+          true,
+        );
+        expect(
+          result.diagnostics.some((d) => d.source === "repo" && d.path === repoEscapeSymlink),
+        ).toBe(true);
+      });
+    },
+  );
 
   it("supports custom ExtensionDiscoverySource implementations (#20 seam)", async () => {
     await withTemporaryDirectory(async (directory) => {
@@ -326,22 +408,26 @@ describe("discoverExtensions (ADR 0011 §2.1, §2.4)", () => {
     });
   });
 
-  it("records diagnostics for missing CLI paths, .tsx CLI files, empty CLI dirs, and repo dir symlinks escaping repoRoot", async () => {
+  it("marks CLI discovery diagnostics as fatal with structured codes (missing path, .tsx, empty dir, escaped manifest)", async () => {
     await withTemporaryDirectory(async (directory) => {
       const home = join(directory, "home");
       const repoRoot = join(directory, "repo");
-      const repoExtDir = join(repoRoot, ".coding-agent", "extensions");
-      const outsideDir = join(directory, "outside-pkg");
       const emptyCliDir = join(directory, "empty-cli-dir");
+      const escapeCliPkg = join(directory, "escape-cli-pkg");
       const tsxCliFile = join(directory, "widget.tsx");
-      await mkdir(repoExtDir, { recursive: true });
-      await mkdir(outsideDir, { recursive: true });
+      const outsideFile = join(directory, "outside.ts");
+      await mkdir(repoRoot, { recursive: true });
       await mkdir(emptyCliDir, { recursive: true });
-      await Bun.write(join(outsideDir, "index.ts"), "export default () => {};\n");
+      await mkdir(escapeCliPkg, { recursive: true });
       await Bun.write(tsxCliFile, "export default () => {};\n");
-
-      // Symlinked directory inside repo/.coding-agent/extensions pointing outside repoRoot
-      await symlink(outsideDir, join(repoExtDir, "linked-outside-dir"));
+      await Bun.write(outsideFile, "export default () => {};\n");
+      await Bun.write(
+        join(escapeCliPkg, "package.json"),
+        JSON.stringify({
+          name: "escape-cli-pkg",
+          codingAgent: { extensions: ["../outside.ts"] },
+        }),
+      );
 
       const missingCliPath = join(directory, "does-not-exist.ts");
       const result = await discoverExtensions(
@@ -349,14 +435,19 @@ describe("discoverExtensions (ADR 0011 §2.1, §2.4)", () => {
           codingAgentHome: home,
           repoRoot,
           cwd: repoRoot,
-          cliExtensions: [missingCliPath, tsxCliFile, emptyCliDir],
+          cliExtensions: [missingCliPath, tsxCliFile, emptyCliDir, escapeCliPkg],
         }),
       );
 
       expect(result.candidates).toEqual([]);
       expect(result.diagnostics).toHaveLength(4);
-      expect(result.diagnostics.filter((d) => d.source === "repo")).toHaveLength(1);
-      expect(result.diagnostics.filter((d) => d.source === "cli")).toHaveLength(3);
+      expect(result.diagnostics.every((d) => d.source === "cli" && d.fatal === true)).toBe(true);
+      expect(result.diagnostics.map((d) => d.code)).toEqual([
+        "not_found",
+        "unsupported_file_type",
+        "missing_entry",
+        "path_escape",
+      ]);
     });
   });
 });

@@ -1,12 +1,12 @@
 import type { ResolvedExtensionCandidate } from "./discovery.ts";
 
-export type TrustSkipCode = "untrusted_repo_extension" | "untrusted_extension";
+export type TrustSkipCode = "untrusted_repo_extension";
 
 export type TrustDecision =
   | { readonly allowed: true }
   | {
       readonly allowed: false;
-      readonly code: TrustSkipCode | (string & {});
+      readonly code: TrustSkipCode;
       readonly reason: string;
     };
 
@@ -33,24 +33,20 @@ export function createPreProjectTrustGate(
 
   return {
     evaluate(candidate: ResolvedExtensionCandidate): TrustDecision {
-      if (candidate.source === "user" || candidate.source === "cli") {
-        return { allowed: true };
-      }
-      if (candidate.source === "repo") {
-        if (trustRepoExtensions) {
+      switch (candidate.source) {
+        case "user":
+        case "cli":
           return { allowed: true };
-        }
-        return {
-          allowed: false,
-          code: "untrusted_repo_extension",
-          reason: UNTRUSTED_REPO_EXTENSION_REASON,
-        };
+        case "repo":
+          if (trustRepoExtensions) {
+            return { allowed: true };
+          }
+          return {
+            allowed: false,
+            code: "untrusted_repo_extension",
+            reason: UNTRUSTED_REPO_EXTENSION_REASON,
+          };
       }
-      return {
-        allowed: false,
-        code: "untrusted_extension",
-        reason: `Extension from untrusted source "${String(candidate.source)}" skipped`,
-      };
     },
   };
 }
