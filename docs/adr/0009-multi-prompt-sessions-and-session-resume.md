@@ -896,7 +896,8 @@ export interface TuiModel {
   §5.2), keeping the Prompt visible, elements drop in order: Session separator → Session view →
   Session Usage row → Prompt separator → Queue strip → top border → bottom border. The Queue strip
   therefore has higher priority than the Session Usage row: the usage row disappears before the
-  Queue strip's separator or rows are dropped.
+  Queue strip's separator or rows are dropped. Where Extension Widgets fall in this drop order is
+  decided by CDA-238.
 - **Extension Dialogs** share the overlay slot over the bottom of the Session view with the
   Approval overlay, rendered one at a time from a single FIFO queue ordered by arrival
   ([ADR 0011](./0011-extensions-api.md) §5.2).

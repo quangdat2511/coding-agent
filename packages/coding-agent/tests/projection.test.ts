@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, expectTypeOf, it } from "bun:test";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1162,9 +1162,7 @@ describe("a recorded event sequence", () => {
 });
 
 describe("Session Usage types", () => {
-  it("keeps SessionUsage and TuiModel's session usage mutually assignable", () => {
-    const fromTui: SessionUsage = {} as NonNullable<TuiModel["session"]["usage"]>;
-    const fromController: NonNullable<TuiModel["session"]["usage"]> = {} as SessionUsage;
-    expect(fromTui).toEqual(fromController);
+  it("keeps SessionUsage and TuiModel's session usage the same type", () => {
+    expectTypeOf<SessionUsage>().toEqualTypeOf<NonNullable<TuiModel["session"]["usage"]>>();
   });
 });
