@@ -94,6 +94,7 @@ function realLauncher(): ChildProcessLauncher {
 
 function start(setup: Setup = {}) {
   const tui = setup.tui ?? fakeTui();
+  const stdout: string[] = [];
   const stderr: string[] = [];
   const controller = new AbortController();
   const exited = runInteractive({
@@ -107,6 +108,7 @@ function start(setup: Setup = {}) {
     cwd: repoRoot,
     // The Session lock goes to a temporary CODING_AGENT_HOME, never the developer's.
     env: { CODING_AGENT_HOME: agentHome, ...(setup.env ?? offlineEnv()) },
+    stdout: (text) => stdout.push(text),
     stderr: (text) => stderr.push(text),
     signal: setup.signal ?? controller.signal,
     isTerminal: setup.isTerminal ?? true,
@@ -119,7 +121,7 @@ function start(setup: Setup = {}) {
         : { prepareAgentRuns: setup.prepare }
       : { prepareAgentRuns: scriptedAgent().prepare }),
   });
-  return { tui, stderr, controller, exited };
+  return { tui, stdout, stderr, controller, exited };
 }
 
 const awaitApproval = (tui: FakeTui) =>
@@ -985,6 +987,91 @@ describe("a Session started with --worktree", () => {
     );
     expect(run.tui.mounted()).toBe(false);
     expect(await lockNamesIn(join(path, "scratch-notes"))).toEqual([]);
+  }, 30_000);
+
+  it("removes the Worktree at Quit when nothing in it would be lost, and says so", async () => {
+    const run = start({ launcher: realLauncher(), worktree: { name: "fix-login" } });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    const path = await worktreePath();
+
+    expect(run.tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+    expect(await run.exited).toBe(0);
+    expect(run.stdout).toEqual(["Worktree fix-login removed: nothing in it would be lost\n"]);
+    expect(existsSync(path)).toBe(false);
+    expect(git(repoRoot, "branch", "--list", "coding-agent/fix-login")).toBe("");
+    expect(await lockNamesIn(path)).toEqual([]);
+  }, 30_000);
+
+  it("keeps the Worktree at Quit, with the reason and the resume command", async () => {
+    const run = start({ launcher: realLauncher(), worktree: { name: "fix-login" } });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    const path = await worktreePath();
+    await writeFile(join(path, "notes.md"), "draft\n");
+
+    expect(run.tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+    expect(await run.exited).toBe(0);
+    expect(run.stdout).toEqual([
+      `Worktree kept at ${shownPath(path, homedir())} (branch coding-agent/fix-login): ` +
+        "untracked files. Resume: coding-agent --worktree fix-login --continue\n",
+    ]);
+    expect(existsSync(path)).toBe(true);
+    expect(await lockNamesIn(path)).toEqual([]);
+  }, 30_000);
+
+  it("keeps the Worktree, and prints nothing, when a signal ends the run", async () => {
+    const run = start({ launcher: realLauncher(), worktree: { name: "fix-login" } });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    run.controller.abort();
+    expect(await run.exited).toBe(130);
+    expect(run.stdout).toEqual([]);
+    expect(existsSync(await worktreePath())).toBe(true);
+  }, 30_000);
+
+  it("never removes a Worktree it was not started with --worktree in (ADR 0009 §9.8)", async () => {
+    const first = start({ launcher: realLauncher(), worktree: { name: "fix-login" } });
+    await waitFor(() => first.tui.mounted(), "the TUI");
+    const path = await worktreePath();
+    await finish(first);
+
+    const plain = start({ launcher: realLauncher(), repoRoot: path });
+    await waitFor(() => plain.tui.mounted(), "the TUI");
+    expect(plain.tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+    expect(await plain.exited).toBe(0);
+    expect(plain.stdout).toEqual([]);
+    expect(existsSync(path)).toBe(true);
+  }, 30_000);
+
+  it("waits, with its lock taken, while another Coding Agent removes the Worktree it opens", async () => {
+    const first = start({ launcher: realLauncher(), worktree: { name: "fix-login" } });
+    await waitFor(() => first.tui.mounted(), "the TUI");
+    const path = await worktreePath();
+    await finish(first);
+    const guard = `${path}.removing`;
+    await writeFile(
+      guard,
+      JSON.stringify({
+        schemaVersion: 1,
+        instanceId: crypto.randomUUID(),
+        pid: process.ppid,
+        hostname: hostname(),
+        bootTime: nodeHostProbes.bootTime(),
+        repoRoot: path,
+        sessionId: crypto.randomUUID(),
+        acquiredAt: Date.now(),
+      }),
+    );
+
+    const plain = start({ launcher: realLauncher(), repoRoot: path });
+    await waitFor(
+      () => existsSync(join(sessionsFolder(agentHome, path), `${SESSION_ID}.lock`)),
+      "the opener's lock",
+    );
+    await Bun.sleep(300);
+    expect(plain.tui.mounted()).toBe(false);
+    await rm(guard);
+    await waitFor(() => plain.tui.mounted(), "the TUI");
+    await finish(plain);
   }, 30_000);
 
   it("exits 2 before the TUI draws outside a git repository", async () => {

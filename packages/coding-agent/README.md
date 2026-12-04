@@ -118,9 +118,52 @@ and `<folder>` `0700`, and git creates the Worktree folder.
   that finds a Worktree that another start is still checking out waits, for up to 60 seconds, until
   the checkout is done. A signal during `git worktree add` ends the start there.
 
-`src/worktree.ts` implements this. Copying `.worktreeinclude` files, removing a Worktree at Quit,
-and resuming a Worktree's Sessions are not built yet, so a Worktree stays until you remove it with
-`git worktree remove`.
+When you quit, Coding Agent removes the Worktree with `git worktree remove` and deletes
+`coding-agent/<name>`, but only when nothing in them would be lost (ADR 0009 §6.8):
+
+- `git status --porcelain` in the Worktree is empty, so there are no uncommitted changes and no
+  untracked files.
+- Every commit on HEAD and on `coding-agent/<name>` is also on another branch, a tag or a
+  remote-tracking branch.
+- No other Coding Agent holds a Session lock on a Repository Root in the Worktree.
+
+Otherwise the Worktree and its branch both stay, with no prompt. Coding Agent never deletes any
+other branch, even one that is checked out in the Worktree. Ignored files, such as `.env` or
+`node_modules`, go with a removed Worktree. After the TUI closes, Coding Agent prints one line:
+
+```text
+Worktree fix-login removed: nothing in it would be lost
+Worktree kept at ~/.coding-agent/worktrees/shop-30e2dbfba9ad/fix-login (branch coding-agent/fix-login): untracked files. Resume: coding-agent --worktree fix-login --continue
+```
+
+The reason is the first one found: uncommitted changes, untracked files, commits on no other branch,
+another Coding Agent in it, or the error of the removal. A signal, a crash or a failed removal keeps
+the Worktree, and cleanup never changes the exit code.
+
+The `--continue` flag in the printed command is not built yet, so that command exits 2 for now.
+Until it is, run `coding-agent --worktree <name>` to start a new Session in the kept Worktree.
+
+While it removes a Worktree, Coding Agent holds the removal guard `<folder>/<name>.removing`
+(ADR 0009 §6.9). Every Coding Agent whose Repository Root is under
+`<CODING_AGENT_HOME>/worktrees/` takes its Session lock and then waits while the guard's owner is
+alive. After 1 second it prints "Waiting for Coding Agent PID 4242 to finish removing worktree
+fix-login" to standard error. A `--worktree` start then creates the Worktree again. Coding Agent
+started inside a Worktree without `--worktree` treats it as a plain Repository Root and never
+removes it.
+
+`src/worktree.ts` and `src/worktree-removal.ts` implement this. Copying `.worktreeinclude` files and
+resuming a Worktree's Sessions are not built yet.
+
+A crash or a signal leaves its Worktree, and nothing sweeps them later. To list the Worktrees of a
+repository, run `git worktree list` in it. To remove one by hand, run this in the repository:
+
+```sh
+git worktree remove ~/.coding-agent/worktrees/<folder>/<name>
+git branch -D coding-agent/<name>
+```
+
+If git refuses because the Worktree has changes that you do not need, add `--force`. Delete the
+branch only when its commits are on another branch or you do not need them.
 
 A frame surrounds the Full-screen TUI. Its top border shows the Session name, the Repository Root
 (from `~` under your home directory) and the Session's model, with the run state on the right: a

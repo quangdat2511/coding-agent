@@ -272,7 +272,7 @@ export interface SessionLocksOptions {
 // The instance id of every lock this process takes (ADR 0009 §5.2: a random UUID per process).
 // One per process, not per createSessionLocks call: under a second id, this process would judge
 // its own held lock stale, since the PID is ours and the instance id is not.
-const PROCESS_INSTANCE_ID = randomUUID();
+export const PROCESS_INSTANCE_ID = randomUUID();
 
 const LOCK_SUFFIX = ".lock";
 // How often `wx` is tried again when the lock it lost to is gone by the time it is read.
@@ -287,31 +287,10 @@ export function createSessionLocks(options: SessionLocksOptions): SessionLocks {
   const sleep = options.sleep ?? ((ms: number) => Bun.sleep(ms));
   const folder = sessionsFolder(options.home, options.repoRoot, platform);
 
-  const judge = (found: { readonly text: string; readonly mtimeMs: number }) =>
-    judgeLock(found.text, {
-      kill: host.kill,
-      hostname: host.hostname(),
-      bootTime: host.bootTime(),
-      now: host.now(),
-      mtimeMs: found.mtimeMs,
-      pid: host.pid,
-      instanceId,
-    });
+  const judge = lockJudge(host, instanceId);
 
-  // `wx`, retried on Windows while a released lock's delete is still pending.
-  async function create(path: string, text: string): Promise<void> {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        files.create(path, text);
-        return;
-      } catch (error) {
-        const retry =
-          platform === "win32" && errnoOf(error) === "EPERM" && attempt < WINDOWS_EPERM_RETRIES;
-        if (!retry) throw error;
-        await sleep(WINDOWS_EPERM_RETRY_MS);
-      }
-    }
-  }
+  const create = (path: string, text: string) =>
+    createExclusive(files, path, text, { platform, sleep });
 
   // The lock another process holds, read again to name its owner.
   function heldBy(path: string): AcquireResult {
@@ -393,16 +372,7 @@ export function createSessionLocks(options: SessionLocksOptions): SessionLocks {
 
   async function acquire(sessionId: string): Promise<AcquireResult> {
     const path = join(folder, `${sessionId}${LOCK_SUFFIX}`);
-    const record: LockRecord = {
-      schemaVersion: LOCK_SCHEMA_VERSION,
-      instanceId,
-      pid: host.pid,
-      hostname: host.hostname(),
-      bootTime: host.bootTime(),
-      repoRoot: options.repoRoot,
-      sessionId,
-      acquiredAt: host.now(),
-    };
+    const record = ownerRecord({ repoRoot: options.repoRoot, sessionId, probes: host, instanceId });
     const text = JSON.stringify(record);
     try {
       files.makeFolder(folder);
@@ -462,6 +432,131 @@ export function createSessionLocks(options: SessionLocksOptions): SessionLocks {
   }
 
   return { folder, instanceId, acquire, otherHolders };
+}
+
+// `wx`, retried on Windows while a deleted lock's or guard's delete is still pending, which makes
+// `wx` fail with EPERM there.
+export async function createExclusive(
+  files: LockFiles,
+  path: string,
+  text: string,
+  options: { readonly platform: NodeJS.Platform; readonly sleep: (ms: number) => Promise<void> },
+): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      files.create(path, text);
+      return;
+    } catch (error) {
+      const retry =
+        options.platform === "win32" &&
+        errnoOf(error) === "EPERM" &&
+        attempt < WINDOWS_EPERM_RETRIES;
+      if (!retry) throw error;
+      await options.sleep(WINDOWS_EPERM_RETRY_MS);
+    }
+  }
+}
+
+// A file found where a lock or a guard goes, with its modification time.
+export interface FoundLockFile {
+  readonly text: string;
+  readonly mtimeMs: number;
+}
+
+// Judges a lock, or a guard that holds the same record, as this process sees it now (§5.3).
+export function lockJudge(
+  host: HostProbes = nodeHostProbes,
+  instanceId: string = PROCESS_INSTANCE_ID,
+): (found: FoundLockFile) => LockJudgement {
+  return (found) =>
+    judgeLock(found.text, {
+      kill: host.kill,
+      hostname: host.hostname(),
+      bootTime: host.bootTime(),
+      now: host.now(),
+      mtimeMs: found.mtimeMs,
+      pid: host.pid,
+      instanceId,
+    });
+}
+
+// The owner record of §5.2 for this process, as a lock holds it and a removal guard does (§6.9).
+export function ownerRecord(options: {
+  readonly repoRoot: string;
+  readonly sessionId: string;
+  readonly probes?: HostProbes;
+  readonly instanceId?: string;
+}): LockRecord {
+  const host = options.probes ?? nodeHostProbes;
+  return {
+    schemaVersion: LOCK_SCHEMA_VERSION,
+    instanceId: options.instanceId ?? PROCESS_INSTANCE_ID,
+    pid: host.pid,
+    hostname: host.hostname(),
+    bootTime: host.bootTime(),
+    repoRoot: options.repoRoot,
+    sessionId: options.sessionId,
+    acquiredAt: host.now(),
+  };
+}
+
+// A held lock in some sessions folder under CODING_AGENT_HOME. `repoRoot` and `instanceId` are
+// undefined when the lock does not say, as while it is being written.
+export interface HeldLockEntry {
+  readonly path: string;
+  readonly repoRoot?: string;
+  readonly instanceId?: string;
+}
+
+// Every held `*.lock` under `<CODING_AGENT_HOME>/sessions/` (ADR 0009 §6.9). A removal reads them
+// all, because a Repository Root inside a Worktree can be any subfolder of it, so its sessions
+// folder cannot be named in advance. An entry that cannot be read is passed over.
+export function heldLocksIn(
+  home: string,
+  options: {
+    readonly files?: LockFiles;
+    readonly probes?: HostProbes;
+    readonly instanceId?: string;
+  } = {},
+): HeldLockEntry[] {
+  const files = options.files ?? nodeLockFiles;
+  const judge = lockJudge(options.probes, options.instanceId);
+  const sessions = join(home, "sessions");
+  const held: HeldLockEntry[] = [];
+  for (const folder of files.list(sessions)) {
+    let names: readonly string[];
+    try {
+      names = files.list(join(sessions, folder));
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      if (!name.endsWith(LOCK_SUFFIX)) continue;
+      const path = join(sessions, folder, name);
+      try {
+        const found = files.read(path);
+        if (found === undefined || judge(found).state !== "held") continue;
+        held.push({ path, ...looseOwnerOf(found.text) });
+      } catch {}
+    }
+  }
+  return held;
+}
+
+// The repoRoot and instanceId that a lock names, read without §5.2's full check, so a record of a
+// newer Coding Agent still tells where it is held.
+function looseOwnerOf(text: string): { repoRoot?: string; instanceId?: string } {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return {};
+  }
+  if (!isRecord(value)) return {};
+  return {
+    ...(typeof value.repoRoot === "string" ? { repoRoot: value.repoRoot } : {}),
+    ...(typeof value.instanceId === "string" ? { instanceId: value.instanceId } : {}),
+  };
 }
 
 // The Session notice §5.9 adds when a new Session's lock cannot be written.

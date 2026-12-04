@@ -5,13 +5,15 @@ import { type ChildProcessLauncher, errnoOf, normalizeWindowsShellPath } from "@
 import { shownPath } from "./session-lock.ts";
 import { keyedFolderName, repoRootKey } from "./sessions-folder.ts";
 import { generateWorktreeName, type RandomBytes } from "./worktree-name.ts";
+import { removalGuardPath, waitForRemoval } from "./worktree-removal.ts";
 
 // `coding-agent --worktree [name]` (ADR 0009 §6): the interactive path works in a git worktree of
 // its own under `<CODING_AGENT_HOME>/worktrees/<folder>/<name>/`, on the branch
 // `coding-agent/<name>`, so the agent's work stays apart from the person's checkout. This module
-// resolves the repository, takes the first Session lock through its caller, and then creates,
-// recreates or reopens the Worktree (§6.5). Copying `.worktreeinclude` files, cleanup at Quit and
-// resuming a Worktree's Sessions are not here yet.
+// resolves the repository, takes the first Session lock through its caller, waits on a removal
+// guard, and then creates, recreates or reopens the Worktree (§6.5). Cleanup at Quit is in
+// `worktree-removal.ts`. Copying `.worktreeinclude` files and resuming a Worktree's Sessions are
+// not here yet.
 
 export const WORKTREE_BRANCH_PREFIX = "coding-agent/";
 
@@ -142,6 +144,8 @@ export interface OpenedWorktree {
   readonly name: string;
   // The Worktree's top level.
   readonly path: string;
+  // The starting checkout's top level, where cleanup at Quit removes the Worktree (§6.8).
+  readonly topLevel: string;
   readonly outcome: WorktreeOutcome;
   // The Session's Repository Root inside the Worktree, canonical (§6.6).
   readonly sessionRoot: string;
@@ -169,8 +173,11 @@ export interface OpenWorktreeOptions {
   // Called when a given name lost the race and the winner's Worktree was reopened, so the caller
   // looks again for the winner's Session lock (§5.8), which may not have existed at its first look.
   readonly afterLostRace?: () => void;
-  // A signal during `git worktree add` ends the start there: no retry and no new name.
+  // A signal during `git worktree add` ends the start there: no retry and no new name. It also
+  // ends a wait on another Coding Agent's removal of the Worktree.
   readonly signal?: AbortSignal;
+  // Standard error, for the line that says the start waits on a removal (§6.9).
+  readonly stderr?: (text: string) => void;
   readonly random?: RandomBytes;
   // The person's home folder, which notices spell `~`.
   readonly homeDir?: string;
@@ -322,6 +329,16 @@ async function open(options: OpenWorktreeOptions): Promise<OpenWorktreeResult> {
       await options.takeLock(sessionRoot);
       locked = sessionRoot;
     }
+    // With its lock taken, the start waits while another Coding Agent removes this Worktree, and
+    // then applies §6.5 to what is left, so case 3 or 4 recreates what was removed (§6.9).
+    const waited = await waitForRemoval({
+      guard: { path: removalGuardPath(path), name },
+      stderr: options.stderr ?? (() => {}),
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    });
+    if (waited === "cancelled") {
+      return { ok: false, message: `--worktree ${name}: cancelled`, cancelled: true };
+    }
 
     const opened = await applyCase({
       git,
@@ -365,6 +382,7 @@ async function open(options: OpenWorktreeOptions): Promise<OpenWorktreeResult> {
       worktree: {
         name,
         path,
+        topLevel,
         outcome: opened.outcome,
         sessionRoot: await realpath(sessionRoot),
         notice: await noticeOf({

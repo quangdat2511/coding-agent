@@ -137,6 +137,7 @@ async function main(
         args: parsed.args,
         cwd,
         env,
+        stdout: stdout.write,
         stderr: stderr.write,
         launcher: children.launcher,
         signal: cancellation.signal,
