@@ -1,7 +1,8 @@
 import type { Dirent, Stats } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
-import { basename, extname, join, posix, resolve, win32 } from "node:path";
+import { basename, extname, join, resolve } from "node:path";
 import { normalizeWindowsShellPath } from "@coding-agent/tools";
+import { canonicalPathKey, errorMessage, isPathWithin } from "./path-utils.ts";
 
 // ADR 0011 §2.7 fixes the public source union to `"builtin" | "user" | "repo" | "cli"`
 // (where `"user"` means user-global `<CODING_AGENT_HOME>/extensions/`).
@@ -74,35 +75,8 @@ export function isSupportedExtensionFile(filePath: string): boolean {
   return SUPPORTED_SINGLE_FILE_EXTENSIONS.has(extname(filePath).toLowerCase());
 }
 
-export function canonicalPathKey(
-  filePath: string,
-  platform: NodeJS.Platform = process.platform,
-): string {
-  const normalized = normalizeWindowsShellPath(filePath, platform);
-  return platform === "win32" ? normalized.toLowerCase() : normalized;
-}
-
-export function isPathWithin(
-  container: string,
-  target: string,
-  platform: NodeJS.Platform = process.platform,
-): boolean {
-  const pathImpl = platform === "win32" ? win32 : posix;
-  const normContainer = canonicalPathKey(pathImpl.resolve(container), platform);
-  const normTarget = canonicalPathKey(pathImpl.resolve(target), platform);
-  const rel = pathImpl.relative(normContainer, normTarget);
-  return (
-    rel === "" ||
-    (rel !== ".." && !rel.startsWith(`..${pathImpl.sep}`) && !pathImpl.isAbsolute(rel))
-  );
-}
-
 function compareNames(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
-}
-
-export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function isErrno(error: unknown, codes: readonly string[]): boolean {

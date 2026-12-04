@@ -6,10 +6,12 @@ import {
   type DiscoveredExtensionCandidate,
   discoverExtensions,
   type ExtensionDiscoverySource,
-  isPathWithin,
 } from "../../src/extensions/discovery.ts";
-import { noSymlinks } from "../support/platform.ts";
+import { isPathWithin } from "../../src/extensions/path-utils.ts";
+import { symlinksDisallowed } from "../support/platform.ts";
 import { withTemporaryDirectory } from "../support/process.ts";
+
+const noSymlinks = await symlinksDisallowed();
 
 describe("isPathWithin", () => {
   it("accepts identical paths, direct children, and files starting with double dots", () => {

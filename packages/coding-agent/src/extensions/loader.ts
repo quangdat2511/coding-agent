@@ -6,19 +6,15 @@
 import { basename, extname } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-  canonicalPathKey,
   type ExtensionSource,
-  errorMessage,
-  isPathWithin,
   type ResolvedExtensionCandidate,
   readExtensionPackageManifest,
 } from "./discovery.ts";
 import { registerExtensionHostPlugin } from "./host-plugin.ts";
+import { canonicalPathKey, errorMessage, isPathWithin } from "./path-utils.ts";
 import type { ExtensionAPI, ExtensionDefinition, ExtensionFactory } from "./public.ts";
 import { createStagingTransaction, type ExtensionRegistrations } from "./staging.ts";
 import { createPreProjectTrustGate, type ExtensionTrustGate, type TrustSkipCode } from "./trust.ts";
-
-export type { ExtensionRegistrations } from "./staging.ts";
 
 export const DEFAULT_EXTENSION_INIT_TIMEOUT_MS = 10_000;
 export const MAX_EXTENSION_ID_LENGTH = 128;

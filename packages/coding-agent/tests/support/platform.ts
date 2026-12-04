@@ -21,16 +21,20 @@ export const noPseudoTerminal = onWindows;
 export const noSignalHandlers = onWindows;
 
 // Creating a symbolic link needs a privilege that a Windows account may not hold.
-async function symlinksAllowed(): Promise<boolean> {
-  const probe = await mkdtemp(join(tmpdir(), "coding-agent-symlink-"));
-  try {
-    await symlink(join(probe, "target"), join(probe, "link"));
-    return true;
-  } catch {
-    return false;
-  } finally {
-    await rm(probe, { recursive: true, force: true });
-  }
-}
+// Lazily probed and memoized so tests that only import `onWindows` do no temporary-directory I/O.
+let symlinksDisallowedPromise: Promise<boolean> | undefined;
 
-export const noSymlinks = !(await symlinksAllowed());
+export function symlinksDisallowed(): Promise<boolean> {
+  symlinksDisallowedPromise ??= (async () => {
+    const probe = await mkdtemp(join(tmpdir(), "coding-agent-symlink-"));
+    try {
+      await symlink(join(probe, "target"), join(probe, "link"));
+      return false;
+    } catch {
+      return true;
+    } finally {
+      await rm(probe, { recursive: true, force: true });
+    }
+  })();
+  return symlinksDisallowedPromise;
+}

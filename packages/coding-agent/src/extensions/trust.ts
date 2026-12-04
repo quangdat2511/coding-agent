@@ -1,5 +1,7 @@
 import type { ResolvedExtensionCandidate } from "./discovery.ts";
 
+// Kept closed in Stage 2 (pre-#16); future #16 Project trust widens this union additively,
+// matching ADR 0011 §7's convention for `ExtensionSource`.
 export type TrustSkipCode = "untrusted_repo_extension";
 
 export type TrustDecision =

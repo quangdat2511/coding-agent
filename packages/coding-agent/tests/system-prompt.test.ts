@@ -22,6 +22,7 @@ import {
   packageProjectInstructions,
   type SystemPromptEnvironment,
 } from "../src/system-prompt.ts";
+import { symlinksDisallowed } from "./support/platform.ts";
 
 function defaultTools() {
   const configured = createConfiguredChildLauncher();
@@ -36,19 +37,7 @@ const MARKER = PROJECT_INSTRUCTIONS_TRUNCATION_MARKER;
 const bytesOf = (text: string): number => new TextEncoder().encode(text).byteLength;
 
 // Creating a symbolic link needs a privilege that a Windows account may not hold.
-async function symlinksAllowed(): Promise<boolean> {
-  const probe = await mkdtemp(join(tmpdir(), "coding-agent-symlink-"));
-  try {
-    await symlink(join(probe, "target"), join(probe, "link"));
-    return true;
-  } catch {
-    return false;
-  } finally {
-    await rm(probe, { recursive: true, force: true });
-  }
-}
-
-const noSymlinks = !(await symlinksAllowed());
+const noSymlinks = await symlinksDisallowed();
 
 let sandbox: string;
 let repo: string;

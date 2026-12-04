@@ -9,7 +9,7 @@ import type {
   WrappedToolBase,
 } from "./public.ts";
 
-export type ExtensionHookName =
+export type ExtensionHookEventName =
   | "session_start"
   | "session_shutdown"
   | "input"
@@ -17,7 +17,7 @@ export type ExtensionHookName =
   | "run_event";
 
 export interface ExtensionHookRegistration {
-  readonly hook: ExtensionHookName;
+  readonly event: ExtensionHookEventName;
   readonly handler: (...args: never[]) => unknown;
 }
 
@@ -76,9 +76,9 @@ export function createStagingTransaction(extensionId: string): ExtensionTransact
   }
 
   const api: ExtensionAPI = {
-    on(hook: ExtensionHookName, handler: (...args: never[]) => unknown) {
+    on(event: ExtensionHookEventName, handler: (...args: never[]) => unknown) {
       assertActive();
-      hooks.push({ hook, handler });
+      hooks.push({ event, handler });
     },
     registerTool<S extends TObject>(definition: ExtensionToolDefinition<S>) {
       assertActive();
