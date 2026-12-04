@@ -415,6 +415,56 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
     });
   });
 
+  it("keeps a replaceable built-in active when A (id foo, no replaces) fails setup and duplicate B (id foo, replaces builtin) is skipped (ADR 0011 §6.2)", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const home = join(directory, "home");
+      const userExtDir = join(home, "extensions");
+      const repoRoot = join(directory, "repo");
+      await mkdir(userExtDir, { recursive: true });
+      await mkdir(repoRoot, { recursive: true });
+
+      await Bun.write(
+        join(userExtDir, "01-first-fails-setup.ts"),
+        [
+          `import { defineExtension } from "${EXTENSIONS_SDK_SPECIFIER}";`,
+          'export default defineExtension({ id: "foo", setup() { throw new Error("A failed"); } });',
+        ].join("\n"),
+      );
+      await Bun.write(
+        join(userExtDir, "02-duplicate-with-replaces.ts"),
+        [
+          `import { defineExtension } from "${EXTENSIONS_SDK_SPECIFIER}";`,
+          'export default defineExtension({ id: "foo", replaces: ["builtin:mcp"], setup() {} });',
+        ].join("\n"),
+      );
+
+      let mcpInvoked = false;
+      const discovered = await discoverExtensions(
+        createDefaultDiscoverySources({ codingAgentHome: home, repoRoot, cwd: repoRoot }),
+      );
+      const result = await loadExtensions({
+        candidates: discovered.candidates,
+        builtins: [
+          {
+            id: "builtin:mcp",
+            replaceable: true,
+            setup() {
+              mcpInvoked = true;
+            },
+          },
+        ],
+      });
+
+      expect(mcpInvoked).toBe(true);
+      expect(result.replacedBuiltins).toEqual([]);
+      expect(result.loaded.map((e) => e.id)).toEqual(["builtin:mcp"]);
+      expect(result.failed).toHaveLength(1);
+      expect(result.failed[0]?.code).toBe("setup_failed");
+      expect(result.skipped).toHaveLength(1);
+      expect(result.skipped[0]?.code).toBe("duplicate_extension_id");
+    });
+  });
+
   it("does not allow a duplicate-id extension that will be skipped to suppress a replaceable built-in", async () => {
     await withTemporaryDirectory(async (directory) => {
       const home = join(directory, "home");
