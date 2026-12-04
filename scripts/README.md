@@ -266,6 +266,16 @@ the requested reviewers and everyone who already reviewed. A push to a draft get
 pull request title changes, the post keeps its first title, because a webhook cannot rename a
 thread.
 
+A push that leaves the change of the pull request as it was gets no push note, because the
+reviewers have nothing new to read. A rebase onto a newer `main` with no conflict to fix is such a
+push. GitHub also keeps an approval after it. The script fetches the previous head and the new head
+by their hashes, and takes the diff of each one from its merge base with `main`. It drops the
+`index` lines and the hunk headers, because a rebase changes the hashes and the line numbers. If
+the rest of the two diffs is the same, the script adds no note. A change to whitespace counts as a
+new change. If `main` changed lines next to the change of the pull request, the context lines
+differ, and the push also counts as a new change. If git cannot fetch or compare the two heads,
+the script prints a warning and adds the push note.
+
 GitHub starts no `pull_request` or `pull_request_review` workflow while a pull request has a merge
 conflict with `main`. CI does not run, and the relay does not run for a review. Two parts of the
 script cover this gap.
@@ -274,18 +284,16 @@ The workflow also runs on each push to `main`, from `main`, so it runs while oth
 conflict. For each open, ready pull request with a post, the script fetches
 `refs/pull/<number>/head`. It then runs `git merge-tree` against `main` before the push and after
 it. `git merge-tree` merges in memory and runs no code from the pull request. The script adds a
-note in these cases:
+note when the branch merged cleanly with the old `main` and conflicts with the new one. The note
+mentions the author and names the merged pull request.
 
-- The branch merged cleanly with the old `main` and conflicts with the new one. The note mentions
-  the author and names the merged pull request.
-- The old `main` was in the branch history, and the new `main` merges cleanly. The note says that
-  the branch is out of date and mentions no one, because each merge makes every open branch out of
-  date.
-
-A branch that already conflicted, or was already out of date, gets no second note. The checkout
-fetches the full history of `main`, because `git merge-tree` needs the merge base. The fetch of a
-pull request head gets the `GITHUB_TOKEN` through `GIT_CONFIG_*` environment variables, so the
-token never appears on the command line or in `.git/config`.
+A branch that already conflicted gets no second note. A branch that is only out of date gets no
+note. Each merge makes every open branch out of date. The ruleset of `main` requires an up-to-date
+branch, so the merge box on GitHub already shows it. On a push to `main` or to a pull request, the
+checkout fetches the full history of `main`. `git merge-tree` and the diff comparison need the
+merge base. Each fetch of a pull request commit gets the `GITHUB_TOKEN` through
+`GIT_CONFIG_*` environment variables, so the token never appears on the command line or in
+`.git/config`.
 
 When the author pushes to a pull request with a post, the script first reports the reviews that
 the relay missed, and then adds the push note. A missed review is on the previous head commit, is
