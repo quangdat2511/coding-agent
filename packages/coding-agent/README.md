@@ -161,8 +161,9 @@ selection, and `Down` past the last item returns to the Prompt, which keeps its 
 ahead of your draft and separated by blank lines. If the run takes an item, or a Follow-up starts,
 before your action arrives, the action is refused and the bottom border says so. A notice also
 says when the run takes the selected Steer or the selected Follow-up starts. For half a second
-after that, keys other than `Page Up` and `Page Down` do nothing, so a key meant for the item that
-left does not act on the item that took its place.
+after that, keys other than `Page Up`, `Page Down` and `Ctrl+C` do nothing, so a key meant for the
+item that left does not act on the item that took its place. `Ctrl+C` still cancels the run, and
+`Esc` does not, even when the mode ended because the queue emptied.
 
 The Session Controller carries out what the Full-screen TUI asks for and refuses what it cannot do.
 The TUI shows each refusal in amber in the bottom border, in place of the key hints, until the

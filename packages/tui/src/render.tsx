@@ -321,7 +321,7 @@ export function mountTui(
         cursor={cursor}
         interactive={interactive}
         onKey={(text: string, key: KeyPress) =>
-          perform(routeKey(currentMode(), text, key, bindings))
+          perform(routeKey(resting() ? "queue" : currentMode(), text, key, bindings))
         }
         onPaste={(text: string) => perform(routePaste(currentMode(), text))}
         onWheel={(direction) => draw(direction * WHEEL_ROWS)}
@@ -333,17 +333,24 @@ export function mountTui(
     return inputMode(input, model.pendingApproval);
   }
 
+  // Whether the keys rest because the selected item left by itself less than QUIET_MS ago. While
+  // they rest, a key reads as in the queue selection mode, even once the mode ended by itself:
+  // Esc then leaves the mode, which is dropped, and does not cancel the run as in the Prompt.
+  function resting() {
+    return now() - selectionLeftAt < QUIET_MS;
+  }
+
   // Carries out the actions of one key press or paste in order, reading the mode again for each:
   // Ink can deliver n and the reason typed after it before the frame is drawn again.
   function perform(keyActions: readonly KeyAction[]) {
     const quiet = now() - lastActivity >= QUIET_MS;
     lastActivity = now();
-    // Right after the selected item left by itself, only scrolling counts: any other key was meant
-    // for the item that left (ADR 0009 §3.7). The notice that says why stays.
-    const actions =
-      now() - selectionLeftAt >= QUIET_MS
-        ? keyActions
-        : keyActions.filter((action) => action.kind === "scroll");
+    // Right after the selected item left by itself, only scrolling and the cancel keys count: any
+    // other key was meant for the item that left (ADR 0009 §3.7), and Ctrl+C still cancels the
+    // run (§8.6). The notice that says why stays until a key counts.
+    const actions = resting()
+      ? keyActions.filter((action) => action.kind === "scroll" || action.kind === "cancel")
+      : keyActions;
     if (actions.length === 0) {
       return;
     }

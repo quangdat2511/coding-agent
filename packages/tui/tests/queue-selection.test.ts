@@ -200,6 +200,25 @@ describe("the Queue selection mode", () => {
     expect(calls).toEqual([{ id: "run.cancel", args: { runId: "run-1" } }]);
   });
 
+  it("still cancels the run with Ctrl+C right after the selected Steer was taken", async () => {
+    const { tui, terminal, calls } = mount({ sessionView: [], run: RUN, queue: QUEUE });
+    await terminal.press(SHIFT_UP, KEYS.up, KEYS.up);
+    tui.update({ sessionView: [], run: RUN, queue: without(QUEUE, "queued-2") });
+    await terminal.press(KEYS.ctrlC);
+    await tui.flush();
+    expect(calls).toEqual([{ id: "run.cancel", args: { runId: "run-1" } }]);
+  });
+
+  it("still cancels the run with Ctrl+C right after the mode ended by itself", async () => {
+    const steer = { items: [{ id: "queued-2", kind: "steer" as const, text: "use redis" }] };
+    const { tui, terminal, calls } = mount({ sessionView: [], run: RUN, queue: steer });
+    await terminal.press(SHIFT_UP);
+    tui.update({ sessionView: [], run: RUN });
+    await terminal.press(KEYS.ctrlC);
+    await tui.flush();
+    expect(calls).toEqual([{ id: "run.cancel", args: { runId: "run-1" } }]);
+  });
+
   it("still takes keys typed quickly while nothing left by itself", async () => {
     const { tui, terminal, calls } = mount({ sessionView: [], run: RUN, queue: QUEUE });
     await terminal.press(SHIFT_UP, KEYS.up, "d");
