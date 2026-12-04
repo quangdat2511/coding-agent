@@ -17,6 +17,10 @@ import type { SessionLogEntry, SessionNotice } from "./session-log.ts";
 type SessionViewEntry = TuiModel["sessionView"][number];
 type EntryKind = SessionViewEntry["kind"];
 type Entry<Kind extends EntryKind> = Extract<SessionViewEntry, { kind: Kind }>;
+type ToolResultView = NonNullable<Entry<"tool_call">["result"]>;
+type ToolResultDetails = NonNullable<ToolResultView["details"]>;
+type EditDiffRow = ToolResultDetails["rows"][number];
+type ToolCallOutcome = Extract<RunEvent, { type: "tool_call_completed" }>["data"]["outcome"];
 
 // The longest Tool Call summary, in characters. A summary is one line under the TUI's width.
 const SUMMARY_LENGTH = 120;
@@ -177,7 +181,7 @@ function projectRunEvent(event: RunEvent, prev: TuiModel): TuiModel {
       const { data } = event;
       return replace(prev, "tool_call", entryId(event, "tool_call", data.toolCallId), (entry) => {
         const { progress: _cleared, ...call } = entry;
-        const result = toolResultOf(data.result);
+        const result = toolResultOf(data.result, data.outcome);
         return data.outcome === "skipped"
           ? { ...call, status: "skipped", skipReason: data.reason, result }
           : { ...call, status: data.outcome, result };
@@ -284,13 +288,60 @@ function textOf({ content }: AssistantMessage | UserMessage): string {
     : content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
 }
 
-function toolResultOf(result: ToolResult): NonNullable<Entry<"tool_call">["result"]> {
+function toolResultOf(result: ToolResult, outcome: ToolCallOutcome): ToolResultView {
+  const details = outcome === "succeeded" && result.toolName === "edit" ? editDiffOf(result) : null;
   return {
     content: result.content,
     isError: result.isError,
     ...(result.error === undefined ? {} : { errorCode: result.error.code }),
     ...(result.metadata?.truncated ? { truncated: true } : {}),
+    ...(details === null ? {} : { details }),
   };
+}
+
+// The edit_diff display variant of a successful edit's details.diff, or null when the diff is
+// absent, empty, malformed or unrecognized, so the TUI shows result.content alone. One bad row
+// rejects the whole diff, because a diff with a missing row would show wrong line numbers. The rows
+// are copied and frozen, so the entry shares nothing mutable with the Run Event.
+function editDiffOf(result: ToolResult): ToolResultDetails | null {
+  const diff: unknown = result.details?.diff;
+  if (!Array.isArray(diff) || diff.length === 0) return null;
+  const rows: EditDiffRow[] = [];
+  for (const candidate of diff) {
+    const row = editDiffRowOf(candidate);
+    if (row === null) return null;
+    rows.push(row);
+  }
+  return Object.freeze({ kind: "edit_diff", rows: Object.freeze(rows) });
+}
+
+function editDiffRowOf(candidate: unknown): EditDiffRow | null {
+  if (typeof candidate !== "object" || candidate === null || Array.isArray(candidate)) return null;
+  const row = candidate as Record<string, unknown>;
+  switch (row.kind) {
+    case "gap":
+    case "truncated":
+      // These rows carry only their kind.
+      return Object.keys(row).length === 1 ? Object.freeze({ kind: row.kind }) : null;
+    case "addition":
+    case "removal":
+    case "context": {
+      const { lineNumber, text, clipped } = row;
+      if (typeof lineNumber !== "number" || !Number.isSafeInteger(lineNumber) || lineNumber < 1) {
+        return null;
+      }
+      if (typeof text !== "string") return null;
+      if (clipped !== undefined && clipped !== true) return null;
+      return Object.freeze({
+        kind: row.kind,
+        lineNumber,
+        text,
+        ...(clipped === true ? { clipped } : {}),
+      });
+    }
+    default:
+      return null;
+  }
 }
 
 function describeEvidence(evidence: VerificationEvidence): string {

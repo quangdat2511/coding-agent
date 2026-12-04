@@ -1,4 +1,7 @@
 import { describe, expect, it } from "bun:test";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   type AgentResult,
   type ExecutableTool,
@@ -14,7 +17,7 @@ import type {
   ModelStreamEvent,
   ToolCallBlock,
 } from "@coding-agent/ai";
-import { BashParams } from "@coding-agent/tools";
+import { BashParams, createWorkspaceResolver, editTool } from "@coding-agent/tools";
 import type { TuiModel } from "@coding-agent/tui";
 import { projectSessionLogEntry } from "../src/index.ts";
 import { transcriptWording } from "../src/transcript-wording.ts";
@@ -238,6 +241,220 @@ describe("projectSessionLogEntry", () => {
         text: "Partial",
         status: outcome,
       });
+    });
+  });
+
+  describe("edit diff details", () => {
+    const editQueued = event("tool_call_queued", {
+      modelTurnId: "t1",
+      queueIndex: 0,
+      toolCall: { id: "e1", name: "edit", arguments: JSON.stringify({ path: "src/math.ts" }) },
+    });
+    const editStarted = event("tool_execution_started", {
+      toolCallId: "e1",
+      mutation: "mutating",
+    });
+    const content = "Edited src/math.ts (1 change)";
+    const rows = [
+      { kind: "context", lineNumber: 1, text: "const a = 1;" },
+      { kind: "removal", lineNumber: 2, text: "const b = 2;" },
+      { kind: "addition", lineNumber: 2, text: "const b = 3;", clipped: true },
+      { kind: "gap" },
+      { kind: "context", lineNumber: 40, text: "export {};" },
+    ] as const;
+
+    // Queues and completes a call of the named tool with the given outcome and result fields, then
+    // returns its entry.
+    function completedToolCall(
+      outcome: "succeeded" | "failed" | "denied",
+      fields: Record<string, unknown>,
+      toolName = "edit",
+    ) {
+      const result = { toolCallId: "e1", toolName, content, isError: false, ...fields };
+      const queued = event("tool_call_queued", {
+        modelTurnId: "t1",
+        queueIndex: 0,
+        toolCall: { id: "e1", name: toolName, arguments: JSON.stringify({ path: "src/math.ts" }) },
+      });
+      const model = project([
+        started,
+        queued,
+        ...(outcome === "denied" ? [] : [editStarted]),
+        event("tool_call_completed", {
+          toolCallId: "e1",
+          outcome,
+          result,
+        } as DataOf<"tool_call_completed">),
+      ]);
+      const entry = model.sessionView.at(-1);
+      if (entry?.kind !== "tool_call") throw new Error("expected a tool call entry");
+      return entry;
+    }
+
+    it("projects a valid diff and keeps the result content", () => {
+      const entry = completedToolCall("succeeded", { details: { diff: rows } });
+
+      expect(entry.result).toEqual({
+        content,
+        isError: false,
+        details: { kind: "edit_diff", rows },
+      });
+    });
+
+    it("accepts truncated rows first, last and up to three in any position", () => {
+      const diff = [
+        { kind: "truncated" },
+        { kind: "removal", lineNumber: 7, text: "old" },
+        { kind: "truncated" },
+        { kind: "addition", lineNumber: 7, text: "new" },
+        { kind: "truncated" },
+      ] as const;
+      const entry = completedToolCall("succeeded", { details: { diff } });
+
+      expect(entry.result?.details).toEqual({ kind: "edit_diff", rows: diff });
+    });
+
+    it("projects a diff of only a truncated row", () => {
+      const entry = completedToolCall("succeeded", { details: { diff: [{ kind: "truncated" }] } });
+
+      expect(entry.result?.details).toEqual({ kind: "edit_diff", rows: [{ kind: "truncated" }] });
+    });
+
+    it("is immutable and shares nothing with the Run Event", () => {
+      const diff = structuredClone(rows) as unknown as { text: string }[];
+      const entry = completedToolCall("succeeded", { details: { diff } });
+      const projected = entry.result?.details;
+
+      expect(Object.isFrozen(projected)).toBe(true);
+      expect(Object.isFrozen(projected?.rows)).toBe(true);
+      expect(projected?.rows.every((row) => Object.isFrozen(row))).toBe(true);
+      expect(projected?.rows).not.toBe(diff);
+      (diff[0] as { text: string }).text = "changed";
+      expect(projected?.rows[0]).toEqual({ kind: "context", lineNumber: 1, text: "const a = 1;" });
+    });
+
+    it("projects the details the real edit tool produces", async () => {
+      // The producer and the projection each declare the row shape, so this keeps them in step.
+      const repo = await realpath(await mkdtemp(join(tmpdir(), "projection-edit-")));
+      try {
+        await writeFile(join(repo, "config.ts"), "a\nb\nport: 3000\nc\nd\n");
+        const created = await createWorkspaceResolver(repo);
+        if (!created.ok) throw new Error(`expected a resolver, got: ${created.message}`);
+        const tool = editTool();
+        const context = {
+          workspace: created.workspace,
+          signal: new AbortController().signal,
+          onProgress: () => undefined,
+        };
+        const prepared = await tool.prepare(
+          { path: "config.ts", edits: [{ oldText: "3000", newText: "8080" }] },
+          context,
+        );
+        if (!prepared.ok) throw new Error(prepared.message);
+        const outcome = await tool.execute(prepared.prepared, context);
+        if (outcome.isError) throw new Error(outcome.content);
+        expect(outcome.details).toBeDefined();
+
+        const entry = completedToolCall("succeeded", {
+          content: outcome.content,
+          details: outcome.details,
+        });
+
+        expect(entry.result?.details).toEqual({
+          kind: "edit_diff",
+          rows: [
+            { kind: "context", lineNumber: 1, text: "a" },
+            { kind: "context", lineNumber: 2, text: "b" },
+            { kind: "removal", lineNumber: 3, text: "port: 3000" },
+            { kind: "addition", lineNumber: 3, text: "port: 8080" },
+            { kind: "context", lineNumber: 4, text: "c" },
+            { kind: "context", lineNumber: 5, text: "d" },
+          ],
+        });
+        expect(entry.result?.content).toBe(outcome.content);
+      } finally {
+        await rm(repo, { recursive: true, force: true });
+      }
+    });
+
+    it("replaces only the edit entry and leaves the previous model unchanged", () => {
+      const prev = deepFreeze(project([started, bashQueued, bashStarted, editQueued, editStarted]));
+      const snapshot = structuredClone(prev);
+      const next = projectSessionLogEntry(
+        event("tool_call_completed", {
+          toolCallId: "e1",
+          outcome: "succeeded",
+          result: {
+            toolCallId: "e1",
+            toolName: "edit",
+            content,
+            isError: false,
+            details: { diff: rows as never },
+          },
+        }),
+        prev,
+      );
+
+      expect(prev).toEqual(snapshot);
+      expect(next.sessionView.slice(0, -1)).toEqual(prev.sessionView.slice(0, -1));
+      for (const [index, entry] of next.sessionView.slice(0, -1).entries()) {
+        expect(entry === prev.sessionView[index]).toBe(true);
+      }
+      expect(next.sessionView.at(-1)).not.toBe(prev.sessionView.at(-1) as unknown);
+    });
+
+    it.each([
+      ["no details", undefined],
+      ["details without a diff", { other: 1 }],
+      ["an empty diff", { diff: [] }],
+      ["a diff that is not an array", { diff: "rows" }],
+      ["a diff that is an object", { diff: { kind: "addition" } }],
+      ["a row that is not an object", { diff: [{ kind: "gap" }, "row"] }],
+      ["a row that is null", { diff: [null] }],
+      ["a row that is an array", { diff: [[]] }],
+      ["a row of an unknown kind", { diff: [{ kind: "moved", lineNumber: 1, text: "x" }] }],
+      ["a row without a kind", { diff: [{ lineNumber: 1, text: "x" }] }],
+      ["a line number of 0", { diff: [{ kind: "addition", lineNumber: 0, text: "x" }] }],
+      ["a negative line number", { diff: [{ kind: "removal", lineNumber: -1, text: "x" }] }],
+      ["a fractional line number", { diff: [{ kind: "context", lineNumber: 1.5, text: "x" }] }],
+      [
+        "a line number that is a string",
+        { diff: [{ kind: "addition", lineNumber: "1", text: "x" }] },
+      ],
+      ["a line row without a line number", { diff: [{ kind: "addition", text: "x" }] }],
+      ["a line row without text", { diff: [{ kind: "addition", lineNumber: 1 }] }],
+      ["text that is not a string", { diff: [{ kind: "addition", lineNumber: 1, text: 5 }] }],
+      [
+        "clipped: false",
+        { diff: [{ kind: "addition", lineNumber: 1, text: "x", clipped: false }] },
+      ],
+      ["a gap row with extra fields", { diff: [{ kind: "gap", lineNumber: 1 }] }],
+      ["a truncated row with extra fields", { diff: [{ kind: "truncated", text: "x" }] }],
+      ["one bad row among valid ones", { diff: [...rows, { kind: "addition", lineNumber: 0 }] }],
+    ])("keeps the plain result for %s", (_name, details) => {
+      const entry = completedToolCall("succeeded", details === undefined ? {} : { details });
+
+      expect(entry.result).toEqual({ content, isError: false });
+    });
+
+    it.each(["failed", "denied"] as const)(
+      "keeps the plain result for a %s edit, even if details are present",
+      (outcome) => {
+        const entry = completedToolCall(outcome, {
+          isError: true,
+          error: { code: "NO_MATCH", message: "no match" },
+          details: { diff: rows },
+        });
+
+        expect(entry.status).toBe(outcome);
+        expect(entry.result).toEqual({ content, isError: true, errorCode: "NO_MATCH" });
+      },
+    );
+
+    it.each(["read", "bash", "write", "grep"])("ignores the details of %s", (toolName) => {
+      const entry = completedToolCall("succeeded", { details: { diff: rows } }, toolName);
+
+      expect(entry.result).toEqual({ content, isError: false });
     });
   });
 
