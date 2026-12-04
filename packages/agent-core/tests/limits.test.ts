@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import type { UsageCost } from "@coding-agent/ai";
 import type {
   AgentRun,
   ExecutableTool,
@@ -10,6 +11,7 @@ import {
   collect,
   continueWith,
   createTestKit,
+  fakeSteers,
   fakeTool,
   fakeWriteTool,
   openRunWith,
@@ -20,6 +22,8 @@ import {
   throwingTool,
   toolCallTurn,
   waitForEvent,
+  whileStreaming,
+  withFinalMessage,
 } from "./kit/index.ts";
 
 const task = { objective: "Fix the failing test" };
@@ -639,5 +643,391 @@ describe("Run Limits", () => {
     expect(model.requests).toHaveLength(6);
     expect(events.filter((event) => event.type === "verification_started")).toHaveLength(6);
     expect(result.outcome).toBe("succeeded");
+  });
+
+  const costOf = (total: number, totalFromProvider?: number): UsageCost => ({
+    input: 0,
+    output: total,
+    cacheRead: 0,
+    cacheWrite: 0,
+    total,
+    ...(totalFromProvider !== undefined ? { totalFromProvider } : {}),
+  });
+
+  it.each([
+    { label: "exceeds", total: 0.6, formatted: "$0.6000" },
+    { label: "hits", total: 0.5, formatted: "$0.5000" },
+  ])(
+    "stops before starting a second Model Turn when a Candidate Completion $label maxCostUsd and Verification continues",
+    async ({ total, formatted }) => {
+      const cost = costOf(total);
+      const { run, model, verification } = openTestRun({
+        model: {
+          turns: [
+            withFinalMessage(textTurn("Candidate 1."), {
+              usage: { inputTokens: 10, outputTokens: 5, cost },
+            }),
+            textTurn("Candidate 2."),
+          ],
+        },
+        verification: [continueWith("Revise.")],
+        limits: { maxCostUsd: 0.5 },
+      });
+
+      await run.dispatch({ type: "start", task });
+      const result = await run.result();
+      const events = await collect(run.events());
+      const verificationCompletedIndex = events.findIndex(
+        (event) => event.type === "verification_completed",
+      );
+      const limitReachedIndex = events.findIndex((event) => event.type === "runtime_limit_reached");
+
+      expect(model.requests).toHaveLength(1);
+      expect(verification.candidates).toHaveLength(1);
+      expect(events.some((event) => event.type === "candidate_completion_detected")).toBe(true);
+      expect(verificationCompletedIndex).toBeGreaterThanOrEqual(0);
+      expect(events[verificationCompletedIndex]?.data).toMatchObject({ outcome: "continue" });
+      expect(limitReachedIndex).toBeGreaterThan(verificationCompletedIndex);
+      expect(events[limitReachedIndex]).toMatchObject({
+        type: "runtime_limit_reached",
+        data: { kind: "maxCostUsd", limit: 0.5, observed: total },
+      });
+      expect(result).toMatchObject({
+        outcome: "failed",
+        failure: {
+          code: "LIMIT_EXCEEDED",
+          message: `run limit maxCostUsd exhausted: observed ${formatted} (catalog), limit $0.5000`,
+          details: {
+            kind: "maxCostUsd",
+            limit: 0.5,
+            observed: total,
+            basis: "catalog",
+            catalogUsd: total,
+          },
+        },
+        usage: {
+          inputTokens: 10,
+          outputTokens: 5,
+          cost,
+        },
+      });
+    },
+  );
+
+  it("accumulates cost across Model Turns and skips queued Tool Calls when maxCostUsd is exhausted", async () => {
+    const turnCost = costOf(0.25);
+    const { run, portCalls } = openTestRun({
+      tools: [fakeTool()],
+      model: {
+        turns: [
+          withFinalMessage(toolCallTurn({ toolCallId: "call-1", name: "echo", input: {} }), {
+            usage: { inputTokens: 10, outputTokens: 5, cost: turnCost },
+          }),
+          withFinalMessage(toolCallTurn({ toolCallId: "call-2", name: "echo", input: {} }), {
+            usage: { inputTokens: 20, outputTokens: 10, cost: turnCost },
+          }),
+        ],
+      },
+      limits: { maxCostUsd: 0.5 },
+    });
+
+    await run.dispatch({ type: "start", task });
+    const result = await run.result();
+    const events = await collect(run.events());
+
+    expect(portCalls.filter((call) => call === "tool.execute(echo)")).toHaveLength(1);
+    expect(
+      events
+        .filter((event) => event.type === "tool_call_completed")
+        .map((event) => [event.data.toolCallId, event.data.outcome]),
+    ).toEqual([
+      ["tool_call-1", "succeeded"],
+      ["tool_call-2", "skipped"],
+    ]);
+    expect(events.find((event) => event.type === "runtime_limit_reached")).toMatchObject({
+      type: "runtime_limit_reached",
+      data: { kind: "maxCostUsd", limit: 0.5, observed: 0.5 },
+    });
+    expect(result).toMatchObject({
+      outcome: "failed",
+      failure: {
+        code: "LIMIT_EXCEEDED",
+        message: "run limit maxCostUsd exhausted: observed $0.5000 (catalog), limit $0.5000",
+        details: {
+          kind: "maxCostUsd",
+          limit: 0.5,
+          observed: 0.5,
+          basis: "catalog",
+          catalogUsd: 0.5,
+        },
+      },
+      usage: {
+        inputTokens: 30,
+        outputTokens: 15,
+        cost: costOf(0.5),
+      },
+    });
+  });
+
+  it("skips queued Tool Calls when maxCostUsd is exhausted on assistant message completion", async () => {
+    const cost = costOf(0.5012);
+    const { run, portCalls } = openTestRun({
+      tools: [fakeTool()],
+      model: {
+        turns: [
+          withFinalMessage(
+            toolCallTurn(
+              { toolCallId: "call-1", name: "echo", input: {} },
+              { toolCallId: "call-2", name: "echo", input: {} },
+            ),
+            { usage: { inputTokens: 10, outputTokens: 5, cost } },
+          ),
+          textTurn("Done."),
+        ],
+      },
+      limits: { maxCostUsd: 0.5 },
+    });
+
+    await run.dispatch({ type: "start", task });
+    const result = await run.result();
+    const events = await collect(run.events());
+
+    expect(portCalls.filter((call) => call === "tool.execute(echo)")).toHaveLength(0);
+    const queuedEvents = events.filter((event) => event.type === "tool_call_queued");
+    expect(queuedEvents).toHaveLength(2);
+
+    const limitIndex = events.findIndex((event) => event.type === "runtime_limit_reached");
+    const completionIndexes = events
+      .map((e, idx) => (e.type === "tool_call_completed" ? idx : -1))
+      .filter((idx) => idx !== -1);
+    const turnCompletedIndex = events.findIndex((event) => event.type === "model_turn_completed");
+
+    const secondCompletion = completionIndexes[1];
+    if (secondCompletion === undefined) throw new Error("expected second completion");
+    expect(limitIndex).toBeGreaterThan(events.findLastIndex((e) => e.type === "tool_call_queued"));
+    expect(completionIndexes[0]).toBeGreaterThan(limitIndex);
+    expect(turnCompletedIndex).toBeGreaterThan(secondCompletion);
+
+    expect(
+      events.filter((event) => event.type === "tool_call_completed").map((event) => event.data),
+    ).toEqual([
+      {
+        toolCallId: "tool_call-1",
+        outcome: "skipped",
+        reason: "LIMIT_EXCEEDED",
+        result: {
+          toolCallId: "tool_call-1",
+          toolName: "echo",
+          content: "echo not run: LIMIT_EXCEEDED",
+          isError: true,
+        },
+      },
+      {
+        toolCallId: "tool_call-2",
+        outcome: "skipped",
+        reason: "LIMIT_EXCEEDED",
+        result: {
+          toolCallId: "tool_call-2",
+          toolName: "echo",
+          content: "echo not run: LIMIT_EXCEEDED",
+          isError: true,
+        },
+      },
+    ]);
+
+    expect(events[limitIndex]).toMatchObject({
+      type: "runtime_limit_reached",
+      data: { kind: "maxCostUsd", limit: 0.5, observed: 0.5012 },
+    });
+    expect(events[turnCompletedIndex]?.data).toMatchObject({
+      outcome: "failed",
+      usage: { inputTokens: 10, outputTokens: 5, cost },
+    });
+    expect(result).toMatchObject({
+      outcome: "failed",
+      failure: {
+        code: "LIMIT_EXCEEDED",
+        message: "run limit maxCostUsd exhausted: observed $0.5012 (catalog), limit $0.5000",
+        details: {
+          kind: "maxCostUsd",
+          limit: 0.5,
+          observed: 0.5012,
+          basis: "catalog",
+          catalogUsd: 0.5012,
+        },
+      },
+      usage: {
+        cost: { total: 0.5012 },
+      },
+    });
+    expect(
+      "providerUsd" in (result.outcome === "failed" ? (result.failure.details ?? {}) : {}),
+    ).toBe(false);
+  });
+
+  it.each([
+    {
+      label: "provider when totalFromProvider exceeds catalog total",
+      catalogTotal: 0.2,
+      providerTotal: 0.55,
+      basis: "provider" as const,
+      observed: 0.55,
+      formatted: "$0.5500",
+    },
+    {
+      label: "provider when totalFromProvider equals catalog total",
+      catalogTotal: 0.5,
+      providerTotal: 0.5,
+      basis: "provider" as const,
+      observed: 0.5,
+      formatted: "$0.5000",
+    },
+    {
+      label: "catalog when catalog total exceeds totalFromProvider and preserves providerUsd",
+      catalogTotal: 0.6,
+      providerTotal: 0,
+      basis: "catalog" as const,
+      observed: 0.6,
+      formatted: "$0.6000",
+    },
+  ])("reports $label", async ({ catalogTotal, providerTotal, basis, observed, formatted }) => {
+    const cost = costOf(catalogTotal, providerTotal);
+    const { run } = openTestRun({
+      tools: [fakeTool()],
+      model: {
+        turns: [
+          withFinalMessage(toolCallTurn({ toolCallId: "call-1", name: "echo", input: {} }), {
+            usage: { inputTokens: 10, outputTokens: 5, cost },
+          }),
+        ],
+      },
+      limits: { maxCostUsd: 0.5 },
+    });
+
+    await run.dispatch({ type: "start", task });
+    const result = await run.result();
+
+    expect(result).toMatchObject({
+      outcome: "failed",
+      failure: {
+        code: "LIMIT_EXCEEDED",
+        message: `run limit maxCostUsd exhausted: observed ${formatted} (${basis}), limit $0.5000`,
+        details: {
+          kind: "maxCostUsd",
+          limit: 0.5,
+          observed,
+          basis,
+          catalogUsd: catalogTotal,
+          providerUsd: providerTotal,
+        },
+      },
+    });
+  });
+
+  it.each([
+    {
+      outcome: "succeeded" as const,
+      decision: { outcome: "succeeded" as const, evidence: [] },
+      expectedResult: { outcome: "succeeded" as const, finalMessage: textMessage("Candidate.") },
+    },
+    {
+      outcome: "failed" as const,
+      decision: { outcome: "failed" as const, evidence: [], message: "bun test failed" },
+      expectedResult: {
+        outcome: "failed" as const,
+        failure: { code: "VERIFICATION_FAILED" as const, message: "bun test failed" },
+        finalMessage: textMessage("Candidate."),
+      },
+    },
+  ])(
+    "verifies without taking a late Steer when maxCostUsd is already exhausted and settles $outcome",
+    async ({ decision, expectedResult }) => {
+      const steers = fakeSteers();
+      const cost = costOf(0.5);
+      const { run, model, verification } = openTestRun({
+        steers,
+        model: {
+          turns: [
+            whileStreaming(
+              () => steers.send("Also check edge cases"),
+              withFinalMessage(textTurn("Candidate."), {
+                usage: { inputTokens: 10, outputTokens: 5, cost },
+              }),
+            ),
+          ],
+        },
+        verification: [decision],
+        limits: { maxCostUsd: 0.5 },
+      });
+
+      await run.dispatch({ type: "start", task });
+      const result = await run.result();
+      const events = await collect(run.events());
+
+      expect(model.requests).toHaveLength(1);
+      expect(verification.candidates).toHaveLength(1);
+      expect(events.map((event) => event.type)).not.toContain("steer_taken");
+      expect(steers.waiting).toEqual(["Also check edge cases"]);
+      expect(result).toMatchObject({
+        ...expectedResult,
+        usage: { inputTokens: 10, outputTokens: 5, cost },
+      });
+    },
+  );
+
+  it("leaves a late Steer waiting when stopping before a second Model Turn after Verification continues at maxCostUsd", async () => {
+    const steers = fakeSteers();
+    const cost = costOf(0.5);
+    const { run, model } = openTestRun({
+      steers,
+      model: {
+        turns: [
+          withFinalMessage(textTurn("Candidate 1."), {
+            usage: { inputTokens: 10, outputTokens: 5, cost },
+          }),
+          textTurn("Candidate 2."),
+        ],
+      },
+      verification: [
+        async () => {
+          steers.send("Focus on edge cases");
+          return continueWith("Revise.");
+        },
+      ],
+      limits: { maxCostUsd: 0.5 },
+    });
+
+    await run.dispatch({ type: "start", task });
+    const result = await run.result();
+    const events = await collect(run.events());
+
+    expect(model.requests).toHaveLength(1);
+    expect(events.map((event) => event.type)).not.toContain("steer_taken");
+    expect(steers.waiting).toEqual(["Focus on edge cases"]);
+    expect(result).toMatchObject({
+      outcome: "failed",
+      failure: { code: "LIMIT_EXCEEDED" },
+      usage: { inputTokens: 10, outputTokens: 5, cost },
+    });
+  });
+
+  it("applies no cost cap when maxCostUsd is omitted", async () => {
+    const cost = costOf(10);
+    const { run } = openTestRun({
+      model: {
+        turns: [
+          withFinalMessage(textTurn("Candidate."), {
+            usage: { inputTokens: 10, outputTokens: 5, cost },
+          }),
+        ],
+      },
+      verification: [{ outcome: "succeeded", evidence: [] }],
+    });
+
+    await run.dispatch({ type: "start", task });
+    const result = await run.result();
+
+    expect(result.outcome).toBe("succeeded");
+    expect(result.usage.cost?.total).toBe(10);
   });
 });

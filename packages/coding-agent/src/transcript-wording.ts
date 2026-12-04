@@ -47,6 +47,7 @@ const LIMITS: Readonly<Record<LimitKind, (limit: number) => string>> = {
       : `${counted(limit / 1_000, "second", "seconds")} of active work`,
   maxConsecutiveRecoverableFailures: (limit) =>
     counted(limit, "consecutive failed tool call", "consecutive failed tool calls"),
+  maxCostUsd: (limit) => `$${limit.toFixed(4)}`,
 };
 
 const isLimitKind = (kind: JsonValue | undefined): kind is LimitKind =>

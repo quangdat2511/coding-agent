@@ -84,6 +84,16 @@ describe("opening an Agent Run", () => {
     expect(openAgentRun(config).ok).toBe(true);
   });
 
+  it("accepts a positive finite maxCostUsd and accepts when omitted", () => {
+    const { config } = createTestKit({
+      limits: { maxCostUsd: 0.5 },
+    });
+    expect(openAgentRun(config).ok).toBe(true);
+
+    const omitted = createTestKit();
+    expect(openAgentRun(omitted.config).ok).toBe(true);
+  });
+
   it("accepts a carried Transcript in which every Tool Call has its Tool Result", () => {
     const { config } = createTestKit({
       transcript: [
@@ -310,6 +320,14 @@ describe("refusing an invalid configuration", () => {
     { limit: "cancellationGraceMs", value: undefined, label: "nothing" },
     { limit: "maxModelTurns", value: Number.NaN, label: "NaN" },
     { limit: "maxToolCalls", value: "100", label: "a string" },
+    { limit: "maxCostUsd", value: 0, label: "zero" },
+    { limit: "maxCostUsd", value: -1, label: "a negative number" },
+    { limit: "maxCostUsd", value: -0.5, label: "a negative fraction" },
+    { limit: "maxCostUsd", value: Number.POSITIVE_INFINITY, label: "infinity" },
+    { limit: "maxCostUsd", value: Number.NEGATIVE_INFINITY, label: "negative infinity" },
+    { limit: "maxCostUsd", value: Number.NaN, label: "NaN" },
+    { limit: "maxCostUsd", value: "100", label: "a string" },
+    { limit: "maxCostUsd", value: false, label: "a boolean" },
   ])("refuses limits.$limit set to $label", ({ limit, value }) =>
     expectRefusal(
       (config) => ({ limits: { ...config.limits, [limit]: value } }),

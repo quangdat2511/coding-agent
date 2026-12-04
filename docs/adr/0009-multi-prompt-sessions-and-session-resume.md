@@ -1242,6 +1242,11 @@ amended this record:
   `--extension <path>`, `--no-extensions`, and `--trust-repo-extensions`; §9.5 credential checks
   (including `Ctrl+R`) read the startup credential snapshot defined in ADR 0001 §8.
 
+On 2026-12-03, [CDA-212](https://datn-fit-hcmus.atlassian.net/browse/CDA-212) amended this record:
+
+- **Outcome Notes** (§2): `maxCostUsd` formats `{limit}` from `failure.details.limit` as `$`
+  followed by four decimal places (such as `"$0.5000"`).
+
 ## Considered options
 
 - **A `steer` command that pushes Steers into the Agent Run**, as the proposal named it. A pushed

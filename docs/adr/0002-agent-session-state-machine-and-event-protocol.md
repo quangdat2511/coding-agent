@@ -641,6 +641,30 @@ On 2026-11-29, [CDA-205](https://datn-fit-hcmus.atlassian.net/browse/CDA-205) am
   usage. Usage a stream reported before it failed or was cancelled stays in that turn's Turn Usage,
   so spend already incurred is counted.
 
+On 2026-12-03, [CDA-212](https://datn-fit-hcmus.atlassian.net/browse/CDA-212) amended this record,
+following [CDA-180](https://datn-fit-hcmus.atlassian.net/browse/CDA-180) decision 5:
+
+- **Maximum cumulative cost (`maxCostUsd`)** (§4, §8): `RunLimits` gains optional
+  `maxCostUsd?: number` (validated finite and `> 0`; omitted means no cost cap). Observed cost is
+  `max(usage.cost?.total ?? 0, usage.cost?.totalFromProvider ?? 0)`, and the limit trips when
+  observed cost is `>= limit`. It is checked at two points: (1) before each Model Turn is
+  dispatched (against Usage Totals, before taking any Steer), and (2) after
+  `assistant_message_completed` when that response queues Tool Calls (against Usage Totals plus that
+  turn's Turn Usage, before any queued Tool Call starts). A Candidate Completion has no Tool Calls and
+  commits its Turn Usage before returning to Verification; because Verification runs no model
+  requests and a late Steer must not turn a verifiable run into `LIMIT_EXCEEDED` (2026-11-26
+  amendment above), it proceeds to Verification without taking any waiting Steer. If Verification
+  decides `succeeded` or `failed`, that outcome stands even if cumulative cost reached `maxCostUsd`;
+  if Verification returns `continue`, checkpoint (1) stops the run before the next Model Turn starts.
+- **Cost breach settlement and diagnostics** (§4, §6): a cost breach emits
+  `runtime_limit_reached { kind: "maxCostUsd", limit, observed }`, closes unstarted queued Tool Calls
+  as Skipped Tool Calls with `LIMIT_EXCEEDED` and Closing Tool Results, commits
+  `model_turn_completed` with that turn's Turn Usage, and settles `failed` with `LIMIT_EXCEEDED`,
+  keeping full Usage Totals on the Agent Result. The failure message is
+  `run limit maxCostUsd exhausted: observed $<observed> (<basis>), limit $<limit>` (`toFixed(4)`),
+  where `basis` is `"provider"` when `totalFromProvider` is present and `>= total`, and `"catalog"`
+  otherwise; `details` is `{ kind: "maxCostUsd", limit, observed, basis, catalogUsd, providerUsd? }`.
+
 ## Consequences
 
 - TUI, headless evaluation, and tests consume the same ordered protocol without knowing provider

@@ -19,7 +19,7 @@ import type {
 } from "./events.ts";
 import { guardWording } from "./guarded-wording.ts";
 import { isNonEmptyString, isRecord, messageOf } from "./guards.ts";
-import { createLimitGuard, type LimitBreach } from "./limit-guard.ts";
+import { createLimitGuard, type LimitBreach, limitBreachFailure } from "./limit-guard.ts";
 import { readModelResponse } from "./model-response.ts";
 import type { SteerSource } from "./ports.ts";
 import type { AgentFailure, AgentResult, UsageTotals } from "./result.ts";
@@ -648,11 +648,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     commitLimitReached(breach);
     closeActiveWork({
       kind: "failed",
-      failure: {
-        code: "LIMIT_EXCEEDED",
-        message: `run limit ${breach.kind} exhausted: observed ${breach.observed}, limit ${breach.limit}`,
-        details: { kind: breach.kind, limit: breach.limit, observed: breach.observed },
-      },
+      failure: limitBreachFailure(breach),
     });
     return "settled";
   }
@@ -1106,6 +1102,11 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     const toolCalls = message.content.filter((block) => block.type === "tool_call");
     if (toolCalls.length > 0) {
       const queued = queueToolCalls(modelTurn, draft, toolCalls);
+      const costBreach = guard.checkCost(addUsage(state.usage, usageOf(message)));
+      if (costBreach !== undefined) {
+        breachLimit(costBreach);
+        return "settled";
+      }
       const failure = await resolveToolCalls(modelTurn, draft, queued);
       if (failure === "settled" || settleIfCancelling()) {
         return "settled";
@@ -1246,7 +1247,10 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
       return "settled";
     }
     // Checked before take, so a late Steer never turns a verifiable run into LIMIT_EXCEEDED.
-    if (config.steers === undefined || guard.checkBeforeModelTurn(state.counters) !== undefined) {
+    if (
+      config.steers === undefined ||
+      guard.checkBeforeModelTurn(state.counters, state.usage) !== undefined
+    ) {
       return "verify";
     }
     const steer = takeSteer();
@@ -1265,7 +1269,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
         if (settleIfCancelling()) {
           return;
         }
-        const breach = guard.checkBeforeModelTurn(state.counters);
+        const breach = guard.checkBeforeModelTurn(state.counters, state.usage);
         if (breach !== undefined) {
           breachLimit(breach);
           return;

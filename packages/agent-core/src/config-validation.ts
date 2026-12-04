@@ -17,13 +17,13 @@ const toolMutations = { read_only: true, mutating: true } satisfies Record<ToolM
 
 const approvalPolicies = { ask: true, "auto-approve": true } satisfies Record<ApprovalPolicy, true>;
 
-const limitNames = {
+const integerLimitNames = {
   maxModelTurns: true,
   maxToolCalls: true,
   maxDurationMs: true,
   maxConsecutiveRecoverableFailures: true,
   cancellationGraceMs: true,
-} satisfies Record<keyof RunLimits, true>;
+} satisfies Record<keyof Omit<RunLimits, "maxCostUsd">, true>;
 
 const isAbsolutePath = (value: unknown): boolean =>
   typeof value === "string" && /^(?:\/|[A-Za-z]:[\\/])/.test(value);
@@ -143,13 +143,24 @@ function checkSteers(value: unknown): ConfigProblem | undefined {
 
 function checkLimits(limits: unknown): ConfigProblem | undefined {
   if (!isRecord(limits)) return problem("limits", "limits is required");
-  const invalid = Object.keys(limitNames).find((name) => {
+  const invalid = Object.keys(integerLimitNames).find((name) => {
     const value = limits[name];
     return !(typeof value === "number" && Number.isSafeInteger(value) && value > 0);
   });
-  return invalid === undefined
-    ? undefined
-    : problem(`limits.${invalid}`, `limits.${invalid} must be a positive integer`);
+  if (invalid !== undefined) {
+    return problem(`limits.${invalid}`, `limits.${invalid} must be a positive integer`);
+  }
+  if (
+    limits.maxCostUsd !== undefined &&
+    !(
+      typeof limits.maxCostUsd === "number" &&
+      Number.isFinite(limits.maxCostUsd) &&
+      limits.maxCostUsd > 0
+    )
+  ) {
+    return problem("limits.maxCostUsd", "limits.maxCostUsd must be a positive finite number");
+  }
+  return undefined;
 }
 
 const checks = {
