@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { render } from "ink";
-import { type EditorLayout, EMPTY_EDITOR, edit, editorView } from "./editor.ts";
+import { type Editor, type EditorLayout, EMPTY_EDITOR, edit, editorView } from "./editor.ts";
 import {
   Frame,
   frameLayout,
@@ -8,6 +8,7 @@ import {
   maxPromptRows,
   type OverlayProps,
   promptCell,
+  queueCell,
   runState,
   SPINNER_MS,
   sessionTitle,
@@ -26,13 +27,27 @@ import {
 } from "./input.ts";
 import { detectHintStyle, detectKeySet, type HintStyle, type KeySet, keyBindings } from "./keys.ts";
 import { canAllow, overlayGeometry } from "./overlay.tsx";
-import { queueCounts, queueStripHeight, queueStripRows } from "./queue-strip.ts";
+import {
+  type QueueStripView,
+  queueCounts,
+  queueStripHeight,
+  queueStripRows,
+  textColumn,
+} from "./queue-strip.ts";
 import {
   describeApprovalRefusal,
   describeCancelRefusal,
+  describeDeleteRefusal,
+  describeDequeueRefusal,
+  describeEditEndRefusal,
+  describeEditRefusal,
   describeQuitRefusal,
+  describeSendNowRefusal,
   describeSubmitRefusal,
   quitConfirmation,
+  SELECTED_FOLLOW_UP_STARTED,
+  SELECTED_STEER_TAKEN,
+  STEER_GOES_FIRST,
 } from "./replies.ts";
 import { sessionViewRows, TASK_MARKER } from "./rows.ts";
 import type { TuiHandle, TuiHandlers, TuiModel } from "./types.ts";
@@ -125,6 +140,13 @@ export function mountTui(
   let lastActivity = now();
   let unmounted: Promise<void> | undefined;
   let instance: ReturnType<typeof render> | undefined;
+  // The queued items the TUI itself deleted or started, until they leave the model: their leaving
+  // is no news, so no notice says the run took or started them.
+  const removing = new Set<string>();
+  // When the selected item last left the queue by itself, as the run took it or it started. Apart
+  // from lastActivity, so keys typed quickly in the queue selection mode, such as Up then d, still
+  // count.
+  let selectionLeftAt = Number.NEGATIVE_INFINITY;
 
   // How the screen is shared out for the terminal's current size and the text typed so far.
   function measure() {
@@ -141,15 +163,58 @@ export function mountTui(
     // The Queue strip hides while the Approval overlay is open, so the overlay gets every row of
     // the Session view and shows what the person allows in full. The counts stay in the bottom
     // border.
-    const approvalOpen = inputMode(input, model.pendingApproval) !== "prompt";
-    const frame = frameLayout(
-      screenRows,
-      prompt.rows.length,
-      approvalOpen ? 0 : queueStripHeight(model.queue),
-    );
+    const mode = inputMode(input, model.pendingApproval);
+    const approvalOpen = mode === "approval" || mode === "reason";
+    // The selected item expands, and an edit grows, to as many rows as the Prompt does.
+    const maxItemRows = maxPromptRows(screenRows);
+    const editLayout = (rows: number): EditorLayout => ({
+      kind: "wrapped",
+      columns: Math.max(1, inner - textColumn(true)),
+      rows,
+    });
+    const stripView = (layout: EditorLayout): QueueStripView => ({
+      ...(input.selected === undefined ? {} : { selected: input.selected }),
+      ...(input.edit === undefined ? {} : { edit: editorView(input.edit.editor, layout) }),
+      columns: inner,
+      maxItemRows,
+    });
+    const layoutFor = (view: QueueStripView) =>
+      frameLayout(
+        screenRows,
+        prompt.rows.length,
+        approvalOpen ? 0 : queueStripHeight(model.queue, view),
+      );
+    let edited = editLayout(maxItemRows);
+    let strip = stripView(edited);
+    let frame = layoutFor(strip);
+    // On a short terminal the edit scrolls within the rows the strip gets, keeping room for the
+    // row that says why Follow-ups wait and the counts around it, so the cursor stays in view.
+    const editRows = strip.edit?.rows.length ?? 0;
+    if (input.edit !== undefined && !approvalOpen) {
+      const { items, waiting } = model.queue;
+      const index = items.findIndex((item) => item.id === input.edit?.itemId);
+      const reserved =
+        (waiting === undefined ? 0 : 1) + (index > 0 ? 1 : 0) + (index < items.length - 1 ? 1 : 0);
+      const fit = Math.max(1, Math.min(maxItemRows, frame.queue - reserved));
+      if (fit < editRows) {
+        edited = editLayout(fit);
+        strip = stripView(edited);
+        frame = layoutFor(strip);
+      }
+    }
     const overlay = overlayGeometry(inner, frame.sessionViewHeight);
     const reasonLayout: EditorLayout = { kind: "row", columns: overlay.reasonColumns };
-    return { columns, inner, promptLayout, prompt, frame, overlay, reasonLayout };
+    return {
+      columns,
+      inner,
+      promptLayout,
+      prompt,
+      frame,
+      overlay,
+      reasonLayout,
+      strip,
+      editLayout: edited,
+    };
   }
 
   // The spinner turns only while a run is shown. unmount stops it, and draw never starts it again.
@@ -172,6 +237,10 @@ export function mountTui(
     switch (mode) {
       case "prompt":
         return model.run === undefined ? "idle" : "prompt";
+      case "queue":
+        return model.run === undefined ? "queueIdle" : "queue";
+      case "edit":
+        return "edit";
       case "approval":
         return summaryRows === 0 ? "denyOnly" : "approval";
       case "reason":
@@ -192,7 +261,7 @@ export function mountTui(
       return;
     }
     turnSpinner();
-    const { columns, inner, prompt, frame, overlay, reasonLayout } = measure();
+    const { columns, inner, prompt, frame, overlay, reasonLayout, strip } = measure();
     const viewportHeight = frame.sessionViewHeight;
     const rows = sessionViewRows(model.sessionView, inner);
     // With no Session view row in view there is nothing to scroll. Moving would anchor the viewport
@@ -208,12 +277,21 @@ export function mountTui(
         ? editorView(input.reason.editor, reasonLayout)
         : undefined;
     const overlayProps: OverlayProps | undefined =
-      mode === "prompt" || approval === undefined
+      (mode !== "approval" && mode !== "reason") || approval === undefined
         ? undefined
         : { approval, geometry: overlay, reason };
+    const queueRows = queueStripRows(model.queue, frame.queue, strip);
     let cursor: { x: number; y: number } | undefined;
     if (mode === "prompt") {
       cursor = promptCell(frame, prompt.cursor.row, prompt.cursor.column);
+    } else if (mode === "edit" && input.edit !== undefined && strip.edit !== undefined) {
+      // The edit's cursor, on its row of the Queue strip after the badge and EDIT_MARKER.
+      const { itemId } = input.edit;
+      const { row, column } = strip.edit.cursor;
+      const at = queueRows.findIndex(
+        (queued) => queued.kind === "item" && queued.id === itemId && queued.line === row,
+      );
+      cursor = at === -1 ? undefined : queueCell(frame, at, textColumn(true) + column);
     } else if (reason !== undefined && overlay.height > 0) {
       cursor = sessionViewCell(
         frame,
@@ -228,9 +306,14 @@ export function mountTui(
         columns={columns}
         title={sessionTitle(model.session, home)}
         state={runState(model.run, now(), model.queue.waiting)}
-        queue={queueStripRows(model.queue, frame.queue)}
+        queue={queueRows}
         prompt={prompt}
-        hints={keyHints(hintMode(mode, overlay.summaryRows), bindings, hints)}
+        hints={keyHints(
+          hintMode(mode, overlay.summaryRows),
+          bindings,
+          hints,
+          model.queue.items.length > 0,
+        )}
         // A notice takes the whole bottom border, so a confirmation is never cut for the counts.
         counts={input.notice === undefined ? queueCounts(model.queue) : ""}
         notice={input.notice}
@@ -238,7 +321,7 @@ export function mountTui(
         cursor={cursor}
         interactive={interactive}
         onKey={(text: string, key: KeyPress) =>
-          perform(routeKey(currentMode(), text, key, bindings))
+          perform(routeKey(resting() ? "queue" : currentMode(), text, key, bindings))
         }
         onPaste={(text: string) => perform(routePaste(currentMode(), text))}
         onWheel={(direction) => draw(direction * WHEEL_ROWS)}
@@ -250,17 +333,33 @@ export function mountTui(
     return inputMode(input, model.pendingApproval);
   }
 
+  // Whether the keys rest because the selected item left by itself less than QUIET_MS ago. While
+  // they rest, a key reads as in the queue selection mode, even once the mode ended by itself:
+  // Esc then leaves the mode, which is dropped, and does not cancel the run as in the Prompt.
+  function resting() {
+    return now() - selectionLeftAt < QUIET_MS;
+  }
+
   // Carries out the actions of one key press or paste in order, reading the mode again for each:
   // Ink can deliver n and the reason typed after it before the frame is drawn again.
-  function perform(actions: readonly KeyAction[]) {
+  function perform(keyActions: readonly KeyAction[]) {
     const quiet = now() - lastActivity >= QUIET_MS;
     lastActivity = now();
+    // Right after the selected item left by itself, only scrolling and the cancel keys count: any
+    // other key was meant for the item that left (ADR 0009 §3.7), and Ctrl+C still cancels the
+    // run (§8.6). The notice that says why stays until a key counts.
+    const actions = resting()
+      ? keyActions.filter((action) => action.kind === "scroll" || action.kind === "cancel")
+      : keyActions;
+    if (actions.length === 0) {
+      return;
+    }
     // A notice and a pending Quit last until the next key, which this is.
     const quitPending = input.quitPending;
     input = { ...input, notice: undefined, quitPending: undefined };
     let scroll = 0;
     for (const action of actions) {
-      const { promptLayout, frame, overlay, reasonLayout } = measure();
+      const { promptLayout, frame, overlay, reasonLayout, editLayout } = measure();
       const approval = model.pendingApproval;
       const mode = inputMode(input, approval);
       switch (action.kind) {
@@ -271,6 +370,9 @@ export function mountTui(
           if (mode === "reason" && input.reason !== undefined) {
             const editor = edit(input.reason.editor, action, reasonLayout);
             input = { ...input, reason: { ...input.reason, editor } };
+          } else if (mode === "edit" && input.edit !== undefined) {
+            const editor = edit(input.edit.editor, action, editLayout);
+            input = { ...input, edit: { ...input.edit, editor } };
           } else if (mode === "prompt") {
             input = { ...input, prompt: edit(input.prompt, action, promptLayout) };
           }
@@ -278,8 +380,52 @@ export function mountTui(
         case "submit":
           if (mode === "reason") {
             denyWithReason();
+          } else if (mode === "edit") {
+            endEdit(true);
           } else if (mode === "prompt") {
             submitTask("steer");
+          }
+          break;
+        case "selectQueue": {
+          // The item nearest the Prompt is the last one.
+          const nearest = model.queue.items.at(-1);
+          if (mode === "prompt" && nearest !== undefined) {
+            input = { ...input, selected: nearest.id };
+          }
+          break;
+        }
+        case "dequeue":
+          if (mode === "prompt") {
+            dequeue();
+          }
+          break;
+        case "select":
+          if (mode === "queue") {
+            moveSelection(action.direction);
+          }
+          break;
+        case "sendNow":
+          if (mode === "queue") {
+            sendNow();
+          }
+          break;
+        case "editItem":
+          if (mode === "queue") {
+            startEdit();
+          }
+          break;
+        case "deleteItem":
+          if (mode === "queue") {
+            deleteSelected();
+          }
+          break;
+        // Esc only leaves the mode: an edit ends keeping the old text, and the queue selection mode
+        // goes back to the Prompt and its draft.
+        case "leave":
+          if (mode === "edit") {
+            endEdit(false);
+          } else if (mode === "queue") {
+            input = { ...input, selected: undefined };
           }
           break;
         case "followUp":
@@ -335,12 +481,160 @@ export function mountTui(
     });
   }
 
-  function restorePrompt(text: string) {
+  // Puts `text` ahead of the draft, with `separator` between them when there is a draft. The
+  // cursor stays where it was in the draft.
+  function restorePrompt(text: string, separator = "\n") {
     const typed = input.prompt;
-    const prefix = typed.text === "" ? text : `${text}\n`;
+    const prefix = typed.text === "" ? text : `${text}${separator}`;
     input = {
       ...input,
       prompt: { text: prefix + typed.text, cursor: prefix.length + typed.cursor, start: 0 },
+    };
+  }
+
+  // The selected item, while the queue selection mode has the keys.
+  function selectedItem(): TuiModel["queue"]["items"][number] | undefined {
+    return model.queue.items.find((item) => item.id === input.selected);
+  }
+
+  // Up moves toward the oldest item and stays on it; Down moves toward the Prompt, and past the
+  // last item returns to the Prompt, which kept its draft (ADR 0009 §8.4).
+  function moveSelection(direction: -1 | 1) {
+    const { items } = model.queue;
+    const next = items.findIndex((item) => item.id === input.selected) + direction;
+    if (next < 0) {
+      return;
+    }
+    input = { ...input, selected: items[next]?.id };
+  }
+
+  // Enter sends the selected Follow-up now. On a Steer it changes nothing and says why.
+  function sendNow() {
+    const item = selectedItem();
+    if (item === undefined) {
+      return;
+    }
+    if (item.kind === "steer") {
+      input = { ...input, notice: STEER_GOES_FIRST };
+      return;
+    }
+    // With no run shown the Follow-up starts and leaves the queue. During a run it stays, as a
+    // Steer, and the selection follows it.
+    const starts = model.run === undefined;
+    if (starts) {
+      removing.add(item.id);
+    }
+    const reply = handlers.onAction("queue.sendNow", { itemId: item.id });
+    // A run refused at open puts the Follow-up back with the same id and still replies ok: it did
+    // not leave, so a later start is news again.
+    if (!reply.ok || model.queue.items.some((queued) => queued.id === item.id)) {
+      removing.delete(item.id);
+    }
+    if (!reply.ok) {
+      input = { ...input, notice: describeSendNowRefusal(reply.reason) };
+    }
+  }
+
+  // Locks the selected item and edits it in its row, starting from its text with the cursor at the
+  // end.
+  function startEdit() {
+    const item = selectedItem();
+    if (item === undefined) {
+      return;
+    }
+    const reply = handlers.onAction("queue.edit", { itemId: item.id });
+    if (!reply.ok) {
+      input = { ...input, notice: describeEditRefusal(reply.reason) };
+      return;
+    }
+    const editor: Editor = { text: item.text, cursor: item.text.length, start: 0 };
+    input = { ...input, selected: item.id, edit: { itemId: item.id, editor } };
+  }
+
+  // Ends the edit, saving the new text or keeping the old one, and goes back to the queue
+  // selection mode on the item. Saved text is trimmed and composed as a submitted task is. Empty
+  // text is refused, and the edit and its lock stay.
+  function endEdit(save: boolean) {
+    const current = input.edit;
+    if (current === undefined) {
+      return;
+    }
+    const { itemId } = current;
+    const args = save ? { itemId, text: current.editor.text.trim().normalize("NFC") } : { itemId };
+    const reply = handlers.onAction("queue.editEnd", args);
+    if (reply.ok) {
+      input = { ...input, edit: undefined };
+      return;
+    }
+    const notice = describeEditEndRefusal(reply.reason);
+    input =
+      reply.reason.code === "empty_text"
+        ? { ...input, notice }
+        : { ...input, edit: undefined, notice };
+  }
+
+  function deleteSelected() {
+    const item = selectedItem();
+    if (item === undefined) {
+      return;
+    }
+    removing.add(item.id);
+    const reply = handlers.onAction("queue.delete", { itemId: item.id });
+    if (!reply.ok) {
+      removing.delete(item.id);
+      input = { ...input, notice: describeDeleteRefusal(reply.reason) };
+    }
+  }
+
+  // Puts the whole queue back in the Prompt: the texts, Steers then Follow-ups, joined with a blank
+  // line and put ahead of the draft, in Pi's order (ADR 0009 §8.6).
+  function dequeue() {
+    const reply = handlers.onAction("queue.dequeue", {});
+    if (!reply.ok) {
+      input = { ...input, notice: describeDequeueRefusal(reply.reason) };
+      return;
+    }
+    if (reply.texts.length === 0) {
+      return;
+    }
+    restorePrompt(reply.texts.join("\n\n"), "\n\n");
+  }
+
+  // Keeps the selection and the edit on items that are still queued, after the model changed. An
+  // edited item can leave only when the queue is emptied. When the selected item leaves, the
+  // selection moves to the item that took its place, and the mode ends once the queue is empty.
+  // A notice says when the run took the selected Steer or the selected Follow-up started, unless
+  // the TUI deleted or started it itself. A Steer that leaves as a new run opens was not taken: the
+  // last run settled, the Steer became the head Follow-up and started (ADR 0009 §3.4). When the
+  // selected item left by itself, the keys rest for QUIET_MS, so a key meant for it does not land
+  // on the item that took its place, or on the Prompt once the mode ended.
+  function reconcile(previous: TuiModel, next: TuiModel) {
+    const { items } = next.queue;
+    const queued = (id: string) => items.some((item) => item.id === id);
+    if (input.edit !== undefined && !queued(input.edit.itemId)) {
+      input = { ...input, edit: undefined };
+    }
+    const selected = input.selected;
+    if (selected === undefined || queued(selected)) {
+      return;
+    }
+    const index = previous.queue.items.findIndex((item) => item.id === selected);
+    const kind = previous.queue.items[index]?.kind;
+    const own = removing.delete(selected);
+    if (!own) {
+      selectionLeftAt = now();
+    }
+    const notice =
+      own || next.run === undefined || kind === undefined
+        ? undefined
+        : kind === "steer" && previous.run?.id === next.run.id
+          ? SELECTED_STEER_TAKEN
+          : SELECTED_FOLLOW_UP_STARTED;
+    const neighbor = items[Math.min(Math.max(index, 0), items.length - 1)];
+    input = {
+      ...input,
+      selected: neighbor?.id,
+      ...(notice === undefined ? {} : { notice }),
     };
   }
 
@@ -463,7 +757,9 @@ export function mountTui(
       if (approvalId !== undefined && approvalId !== model.pendingApproval?.approvalId) {
         lastActivity = now();
       }
+      const previous = model;
       model = next;
+      reconcile(previous, next);
       draw();
     },
     scrollBy(rows) {

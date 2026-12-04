@@ -21,6 +21,8 @@ export interface TuiModel {
 export interface TuiQueue {
   // Steers, then Follow-ups, each first in, first out.
   readonly items: readonly QueuedItem[];
+  // The item locked for an edit.
+  readonly editing?: string;
   // Why the Follow-ups do not start: the last run failed, was cancelled or hit a Run Limit.
   // Present only while Follow-ups wait and no run is active.
   readonly waiting?: "failed" | "cancelled" | "limit";
@@ -175,11 +177,19 @@ type Failed = { readonly code: "failed"; readonly message: string };
 // The Agent Run an Action names has settled, or was never the one active.
 type Settled = { readonly code: "settled" };
 type RunActive = { readonly code: "run_active" };
+type EmptyText = { readonly code: "empty_text" };
+// Another queued item is locked for an edit.
+type Editing = { readonly code: "editing" };
+// The id an Action names is no longer queued: a run took it as a Steer, it started as a
+// Follow-up, or it was deleted, dequeued, discarded or never issued.
+type Gone =
+  | { readonly code: "already_taken" }
+  | { readonly code: "already_started" }
+  | { readonly code: "not_queued" };
 
 // tui's own mirror of the Session Controller's Actions (ADR 0009 §7.3 and §8.1): their ids, args and
 // replies. tui imports nothing, so a type-level test in coding-agent checks that the controller's
-// Actions are assignable to these. Later tickets add the Session Actions and the Prompt Queue's
-// send now, edit and delete.
+// Actions are assignable to these. Later tickets add the Session Actions.
 export interface TuiActions {
   // Runs the text as a Coding Task with no run active, and carries the run's id. During a run,
   // `kind` says what the text becomes, a Steer or a Follow-up, and the reply carries the item's id.
@@ -188,9 +198,36 @@ export interface TuiActions {
     readonly reply: Promise<
       TuiReply<
         { readonly runId: string } | { readonly itemId: string },
-        { readonly code: "empty_text" } | Failed | Stopping
+        EmptyText | Failed | Stopping
       >
     >;
+  };
+  // Sends a Follow-up now: a Steer during a run, its own run with none. A Steer is refused.
+  readonly "queue.sendNow": {
+    readonly args: { readonly itemId: string };
+    readonly reply: TuiReply<
+      object,
+      Gone | { readonly code: "not_follow_up" } | Editing | Stopping
+    >;
+  };
+  // Locks an item for an edit.
+  readonly "queue.edit": {
+    readonly args: { readonly itemId: string };
+    readonly reply: TuiReply<object, Gone | Editing | Stopping>;
+  };
+  // Ends the edit, saving `text` when given and keeping the old text when not.
+  readonly "queue.editEnd": {
+    readonly args: { readonly itemId: string; readonly text?: string };
+    readonly reply: TuiReply<object, { readonly code: "not_editing" } | EmptyText | Stopping>;
+  };
+  readonly "queue.delete": {
+    readonly args: { readonly itemId: string };
+    readonly reply: TuiReply<object, Gone | Stopping>;
+  };
+  // Empties the queue and returns its texts, Steers then Follow-ups, for the Prompt.
+  readonly "queue.dequeue": {
+    readonly args: Readonly<Record<string, never>>;
+    readonly reply: TuiReply<{ readonly texts: readonly string[] }, Editing | Stopping>;
   };
   readonly "run.cancel": {
     readonly args: { readonly runId: string };

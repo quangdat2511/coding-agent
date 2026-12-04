@@ -87,6 +87,64 @@ describe("createPromptQueue", () => {
     expect(queue.items()).toEqual([]);
     expect(queue.startNext()).toBeUndefined();
   });
+
+  it("knows where an id went: taken, started, or not queued", () => {
+    const queue = counted();
+    queue.enqueue("steer", "s1");
+    queue.enqueue("followUp", "f1");
+    queue.enqueue("followUp", "f2");
+    queue.enqueue("steer", "s2");
+    expect(queue.place("queued-1")).toEqual({ queued: "steer" });
+    expect(queue.place("queued-2")).toEqual({ queued: "followUp" });
+    queue.take();
+    queue.startNext();
+    queue.remove("queued-3");
+    expect(queue.place("queued-1")).toEqual({ gone: "already_taken" });
+    expect(queue.place("queued-2")).toEqual({ gone: "already_started" });
+    expect(queue.place("queued-3")).toEqual({ gone: "not_queued" });
+    expect(queue.place("queued-9")).toEqual({ gone: "not_queued" });
+    expect(queue.dequeue()).toEqual(["s2"]);
+    expect(queue.place("queued-4")).toEqual({ gone: "not_queued" });
+  });
+
+  it("queues a Follow-up put back after its start again", () => {
+    const queue = counted();
+    queue.enqueue("followUp", "f1");
+    const item = queue.startNow("queued-1");
+    expect(item).toEqual({ id: "queued-1", text: "f1" });
+    if (item !== undefined) queue.putBack(item);
+    expect(queue.place("queued-1")).toEqual({ queued: "followUp" });
+  });
+
+  it("starts a Follow-up now from anywhere, and promotes one to the tail of the Steers", () => {
+    const queue = counted();
+    queue.enqueue("followUp", "f1");
+    queue.enqueue("followUp", "f2");
+    queue.enqueue("followUp", "f3");
+    queue.enqueue("steer", "s1");
+    expect(queue.startNow("queued-2")).toEqual({ id: "queued-2", text: "f2" });
+    queue.promote("queued-3");
+    queue.replace("queued-1", "f1 again");
+    expect(queue.items()).toEqual([
+      { id: "queued-4", kind: "steer", text: "s1" },
+      { id: "queued-3", kind: "steer", text: "f3" },
+      { id: "queued-1", kind: "followUp", text: "f1 again" },
+    ]);
+  });
+
+  it("neither takes nor starts the head item being edited, and keeps it in edit across settle", () => {
+    const queue = counted();
+    queue.enqueue("steer", "s1");
+    queue.enqueue("steer", "s2");
+    queue.setEditing("queued-1");
+    expect(queue.take()).toBeUndefined();
+    queue.settle();
+    expect(queue.editing()).toBe("queued-1");
+    expect(queue.startNext()).toBeUndefined();
+    queue.remove("queued-1");
+    expect(queue.editing()).toBeUndefined();
+    expect(queue.startNext()).toEqual({ id: "queued-2", text: "s2" });
+  });
 });
 
 describe("waitingAfter", () => {

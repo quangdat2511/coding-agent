@@ -143,8 +143,27 @@ After a Coding Task fails, is cancelled or reaches a Run Limit, nothing starts b
 Follow-ups show an amber `WAIT` badge under a row that says why. The Steers the run did not take
 become Follow-ups at the head of the queue. Your next Coding Task runs first, and the Follow-ups
 move on once it succeeds. If a Follow-up's Agent Run cannot open, the Follow-up goes back to the
-head of the queue and a Session notice gives the reason. Send now, edit and delete come in a later
-version.
+head of the queue and a Session notice gives the reason.
+
+To act on a waiting item, press `Shift+Up` at the Prompt. This starts the Queue selection mode on
+the item nearest the Prompt. The selected row expands to its full text. `Up` and `Down` move the
+selection, and `Down` past the last item returns to the Prompt, which keeps its draft. In the mode:
+
+- `Enter` sends the selected Follow-up now. During a Coding Task it becomes a Steer behind the other
+  Steers. With none, it runs at once, ahead of the other Follow-ups. A Steer already goes before
+  the next Model Turn, so `Enter` on a Steer changes nothing.
+- `e` edits the item in its row, after the word `edit`. `Enter` saves the new text, `Shift+Enter`
+  starts a line and `Esc` keeps the old text. While you edit an item, no Agent Run takes it or
+  starts it, so the queue waits for you.
+- `d` deletes the item.
+
+`Alt+Up` (`Alt+Q` on Windows and WSL) puts every waiting item back in the Prompt, Steers first,
+ahead of your draft and separated by blank lines. If the run takes an item, or a Follow-up starts,
+before your action arrives, the action is refused and the bottom border says so. A notice also
+says when the run takes the selected Steer or the selected Follow-up starts. For half a second
+after that, keys other than `Page Up`, `Page Down` and `Ctrl+C` do nothing, so a key meant for the
+item that left does not act on the item that took its place. `Ctrl+C` still cancels the run, and
+`Esc` does not, even when the mode ended because the queue emptied.
 
 The Session Controller carries out what the Full-screen TUI asks for and refuses what it cannot do.
 The TUI shows each refusal in amber in the bottom border, in place of the key hints, until the
@@ -165,7 +184,11 @@ selecting already copies the text. Other terminals may use a different selection
 | `Enter` | queues the Prompt's text as a Steer | runs the Prompt's text as a Coding Task |
 | `Alt+Enter`, or `Ctrl+Q` on Windows and WSL | queues the Prompt's text as a Follow-up | runs the Prompt's text as a Coding Task |
 | `Shift+Enter` or `Ctrl+J` | starts a new line in the Prompt | starts a new line in the Prompt |
+| `Shift+Up` | starts the Queue selection mode | starts the Queue selection mode |
+| `Alt+Up`, or `Alt+Q` on Windows and WSL | puts the queue back in the Prompt | puts the queue back in the Prompt |
 | `Esc` or `Ctrl+C` | cancels the Agent Run shown | the first press asks to press again and gives the number of waiting Follow-ups that Quit discards; a second press, as the next key, quits |
+| `Esc` in the Queue selection mode or an edit | leaves the mode only | leaves the mode only |
+| `Ctrl+C` in the Queue selection mode or an edit | cancels the Agent Run shown | a Quit press, as at the Prompt |
 | `SIGINT`, `SIGTERM` or `SIGHUP` | cancels the active Agent Run, discards the Prompt Queue, waits for the run to settle, then unmounts and releases the Session lock | discards the Prompt Queue, unmounts and releases the Session lock |
 
 `SIGHUP` comes when the terminal closes. Windows ends the process about 10 s after its console

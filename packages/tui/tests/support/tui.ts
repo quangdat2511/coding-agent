@@ -37,8 +37,19 @@ export type ActionCall = {
   [K in keyof TuiActions]: { readonly id: K; readonly args: TuiActions[K]["args"] };
 }[keyof TuiActions];
 
+// The Actions that reply synchronously; the others reply through a Promise.
+const SYNC_ACTIONS: ReadonlySet<keyof TuiActions> = new Set<keyof TuiActions>([
+  "app.quit",
+  "queue.sendNow",
+  "queue.edit",
+  "queue.editEnd",
+  "queue.delete",
+  "queue.dequeue",
+]);
+
 // Records every Action the TUI asks for, in order, and answers each with what `replies` gives for
-// its id, or with ok when it gives nothing. A test refuses an Action by giving its reply.
+// its id, or with ok when it gives nothing: queue.dequeue then returns no texts. A test refuses an
+// Action by giving its reply.
 export function recordingHandlers(
   replies: {
     [K in keyof TuiActions]?: (args: TuiActions[K]["args"]) => TuiActions[K]["reply"];
@@ -54,8 +65,8 @@ export function recordingHandlers(
       | ((args: TuiActions[K]["args"]) => TuiActions[K]["reply"])
       | undefined;
     if (reply !== undefined) return reply(args);
-    const ok = { ok: true, runId: "run-1" } as const;
-    return (id === "app.quit" ? ok : Promise.resolve(ok)) as TuiActions[K]["reply"];
+    const ok = id === "queue.dequeue" ? { ok: true, texts: [] } : { ok: true, runId: "run-1" };
+    return (SYNC_ACTIONS.has(id) ? ok : Promise.resolve(ok)) as TuiActions[K]["reply"];
   };
   return { handlers: { onAction }, calls };
 }

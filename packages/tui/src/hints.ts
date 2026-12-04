@@ -1,29 +1,56 @@
 import { ALLOW_KEY, DENY_KEY, FIXED_CANCEL_KEYS, FIXED_SUBMIT_KEY } from "./input.ts";
 import {
-  type BindingId,
+  type ContextBindings,
   firstKeyLabel,
   type HintStyle,
   type KeyBindings,
+  type KeyContext,
   keyLabel,
 } from "./keys.ts";
 
 // The key hints of each mode, for the bottom border (ADR 0009 §8.8). Each hint shows a binding's
 // first key, so a second key such as Ctrl+J, or Alt+Enter on Windows, stays unlisted. The modes list
-// their hints in §8.8's order, for the bindings that exist; the queue selection mode and the
-// Session picker add theirs with their tickets.
+// their hints in §8.8's order, for the bindings that exist; the Session picker adds its hints, and
+// the Prompt its resume and new hints, with their tickets. The Prompt names the queue key only
+// while something is queued, since it selects nothing otherwise.
 
-// "prompt" with a run shown, "idle" with none. The Approval overlay and its deny reason keep fixed
-// keys outside the key table, and "denyOnly" is the overlay with no room to show what would be
-// allowed.
-export type HintMode = "prompt" | "idle" | "approval" | "denyOnly" | "reason";
+// "prompt" with a run shown, "idle" with none, and the same for the queue selection mode, whose
+// cancel key cancels the run shown or, with none, is a Quit press. The Approval overlay and its
+// deny reason keep fixed keys outside the key table, and "denyOnly" is the overlay with no room to
+// show what would be allowed.
+export type HintMode =
+  | "prompt"
+  | "idle"
+  | "queue"
+  | "queueIdle"
+  | "edit"
+  | "approval"
+  | "denyOnly"
+  | "reason";
 
 const SEPARATOR = " · ";
+// The arrows that move in the queue selection mode, outside the key table.
+const UP_KEY = "up";
+const DOWN_KEY = "down";
 
-export function keyHints(mode: HintMode, bindings: KeyBindings, style: HintStyle): string {
-  const binding = (id: BindingId, label: string) => {
-    const key = firstKeyLabel(bindings, "prompt", id, style);
+// `queued` says whether anything is queued, for the Prompt's queue hint.
+export function keyHints(
+  mode: HintMode,
+  bindings: KeyBindings,
+  style: HintStyle,
+  queued = false,
+): string {
+  const bound = <C extends KeyContext>(context: C, id: ContextBindings[C], label: string) => {
+    const key = firstKeyLabel(bindings, context, id, style);
     return key === undefined ? undefined : `${key} ${label}`;
   };
+  const binding = (id: ContextBindings["prompt"], label: string) => bound("prompt", id, label);
+  // Quit takes the cancel key twice.
+  const quit = (context: KeyContext) => {
+    const cancel = firstKeyLabel(bindings, context, "run.cancel", style);
+    return cancel === undefined ? undefined : `${cancel} ${cancel} quit`;
+  };
+  const queue = queued ? binding("queue.select", "queue") : undefined;
   const fixed = (keyString: string, label: string) => `${keyLabel(keyString, style)} ${label}`;
   let hints: (string | undefined)[];
   switch (mode) {
@@ -31,19 +58,32 @@ export function keyHints(mode: HintMode, bindings: KeyBindings, style: HintStyle
       hints = [
         binding("prompt.submit", "steer"),
         binding("prompt.followUp", "follow-up"),
+        queue,
         binding("run.cancel", "cancel"),
         binding("prompt.newLine", "new line"),
       ];
       break;
-    case "idle": {
-      // Quit takes the cancel key twice.
-      const cancel = firstKeyLabel(bindings, "prompt", "run.cancel", style);
+    case "idle":
+      hints = [binding("prompt.submit", "run"), queue, quit("prompt")];
+      break;
+    case "queue":
+    case "queueIdle":
       hints = [
-        binding("prompt.submit", "run"),
-        cancel === undefined ? undefined : `${cancel} ${cancel} quit`,
+        bound("queue", "queue.sendNow", "send now"),
+        bound("queue", "queue.edit", "edit"),
+        bound("queue", "queue.delete", "delete"),
+        `${keyLabel(UP_KEY, style)}/${keyLabel(DOWN_KEY, style)} move`,
+        bound("queue", "mode.leave", "back"),
+        mode === "queue" ? bound("queue", "run.cancel", "cancel run") : quit("queue"),
       ];
       break;
-    }
+    case "edit":
+      hints = [
+        bound("edit", "queue.editEnd", "save"),
+        bound("edit", "prompt.newLine", "new line"),
+        bound("edit", "mode.leave", "keep old text"),
+      ];
+      break;
     case "approval":
       hints = [
         fixed(ALLOW_KEY, "allow"),

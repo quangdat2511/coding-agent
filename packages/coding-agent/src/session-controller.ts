@@ -18,8 +18,9 @@ import type { SessionLogEntry } from "./session-log.ts";
 // modes, keys or cursor. The interactive path takes the Session lock and gives the controller the
 // Session file, since the controller never switches Session yet. The Session owns a Prompt Queue
 // (ADR 0009 §3): it is every run's SteerSource, and the controller opens each Follow-up's run from
-// it. Send now, edit and delete, and the Session Actions (session.new, session.list,
-// session.resume) come in later tickets.
+// it. The queue.* Actions send a Follow-up now, edit an item under the edit lock, delete an item
+// and put the whole queue back in the client's Prompt, and reply synchronously (§3.6, §3.7, §7.5).
+// The Session Actions (session.new, session.list, session.resume) come in later tickets.
 
 export interface ControllerState {
   readonly session: {
@@ -46,6 +47,8 @@ export interface ControllerState {
       readonly kind: QueuedKind;
       readonly text: string;
     }[];
+    // The item locked for an edit (ADR 0009 §7.5).
+    readonly editing?: string;
     // Why the Follow-ups do not start. Present only while Follow-ups wait and no run is active.
     readonly waiting?: WaitingReason;
   };
@@ -69,6 +72,14 @@ type Failed = { readonly code: "failed"; readonly message: string };
 type Settled = { readonly code: "settled" };
 type RunActive = { readonly code: "run_active" };
 type FollowUpsWaiting = { readonly code: "follow_ups_waiting"; readonly count: number };
+type EmptyText = { readonly code: "empty_text" };
+type Editing = { readonly code: "editing" };
+// An Action named an id that is no longer queued (ADR 0009 §3.7): a run took it as a Steer, it
+// started as a Follow-up, or it was deleted, dequeued, discarded or never issued.
+type Gone =
+  | { readonly code: "already_taken" }
+  | { readonly code: "already_started" }
+  | { readonly code: "not_queued" };
 
 // The Actions this controller carries out, with their args and replies (ADR 0009 §7.3). The TUI's
 // TuiActions mirrors them, and a type-level test checks that these are assignable to it.
@@ -79,11 +90,37 @@ export interface ControllerActions {
     // and the reply carries its runId; during a run, the reply carries the queued item's id.
     readonly args: { readonly text: string; readonly kind: QueuedKind };
     readonly reply: Promise<
-      Reply<
-        { readonly runId: string } | { readonly itemId: string },
-        { readonly code: "empty_text" } | Failed | Stopping
-      >
+      Reply<{ readonly runId: string } | { readonly itemId: string }, EmptyText | Failed | Stopping>
     >;
+  };
+  readonly "queue.sendNow": {
+    // Send now is offered on Follow-ups only. During a run the Follow-up becomes a Steer at the
+    // tail of the Steers with the same id; with no run active it opens its Agent Run now, ahead of
+    // the other Follow-ups (ADR 0009 §3.6). A run refused at open puts it back at the head with a
+    // Session notice, as for any Follow-up (§3.3), so the reply does not say so.
+    readonly args: { readonly itemId: string };
+    readonly reply: Reply<object, Gone | { readonly code: "not_follow_up" } | Editing | Stopping>;
+  };
+  readonly "queue.edit": {
+    // Locks the item for an edit. One item is locked at a time (ADR 0009 §7.5).
+    readonly args: { readonly itemId: string };
+    readonly reply: Reply<object, Gone | Editing | Stopping>;
+  };
+  readonly "queue.editEnd": {
+    // Unlocks the item, saving `text` when given and keeping the old text when not, or when `text`
+    // is the redacted text the state shows. Empty text is refused and the lock stays.
+    readonly args: { readonly itemId: string; readonly text?: string };
+    readonly reply: Reply<object, { readonly code: "not_editing" } | EmptyText | Stopping>;
+  };
+  readonly "queue.delete": {
+    // Deleting the item being edited ends the edit.
+    readonly args: { readonly itemId: string };
+    readonly reply: Reply<object, Gone | Stopping>;
+  };
+  readonly "queue.dequeue": {
+    // Empties the queue and returns its texts, Steers then Follow-ups, for the client's Prompt.
+    readonly args: Readonly<Record<string, never>>;
+    readonly reply: Reply<{ readonly texts: readonly string[] }, Editing | Stopping>;
   };
   readonly "run.cancel": {
     readonly args: { readonly runId: string };
@@ -219,6 +256,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   function state(): ControllerState {
     const shownWaiting = active === undefined && queue.followUps() > 0 ? waiting : undefined;
+    const editing = queue.editing();
     return {
       session: {
         id: session.id,
@@ -237,6 +275,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
           }),
       queue: {
         items: queue.items().map((item) => ({ ...item, text: redact(item.text) })),
+        ...(editing === undefined ? {} : { editing }),
         ...(shownWaiting === undefined ? {} : { waiting: shownWaiting }),
       },
     };
@@ -409,11 +448,27 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   // Opens the head Follow-up's run, right after a run settled `succeeded` (ADR 0009 §3.3). Nothing
-  // starts once the controller is stopping.
+  // starts once the controller is stopping, and a head Follow-up being edited makes the queue wait
+  // (§3.6).
   function startFollowUp(): void {
     if (stopping) return;
     const item = queue.startNext();
     if (item === undefined) return;
+    runFollowUp(item);
+  }
+
+  // The edit of the head Follow-up has ended, by queue.editEnd or by queue.delete of that item: if
+  // the last run succeeded and no run is active, the head Follow-up opens its run at once, as after
+  // run_settled (ADR 0009 §3.6). Only that edit can hold the queue in this state: after a success
+  // with no edit the head Follow-up has already started, and after any other outcome Follow-ups
+  // wait with a reason.
+  function moveOn(): void {
+    if (active === undefined && waiting === undefined) startFollowUp();
+  }
+
+  // Opens the run of `item`, a Follow-up already out of the queue. A refused open or start puts it
+  // back at the head of the queue with a Session notice (ADR 0009 §3.3).
+  function runFollowUp(item: QueuedItem): void {
     const opened = open(item);
     if (!opened.ok) {
       restoreFollowUp(item);
@@ -525,12 +580,103 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return ok;
   }
 
+  // The place of an id an Action names, or the refusal for an id that is no longer queued: taking
+  // a Steer and starting a Follow-up are synchronous, so each Action either lands first or finds
+  // its id gone, and then nothing else changes (ADR 0009 §3.7).
+  function placeOf(itemId: string): QueuedKind | { readonly ok: false; readonly reason: Gone } {
+    const place = queue.place(itemId);
+    return "queued" in place ? place.queued : refused(place.gone);
+  }
+
+  function sendNow({
+    itemId,
+  }: ControllerActions["queue.sendNow"]["args"]): ControllerActions["queue.sendNow"]["reply"] {
+    if (stopping) return refused("stopping");
+    const kind = placeOf(itemId);
+    if (typeof kind !== "string") return kind;
+    // No action turns a Steer back into a Follow-up, and a Steer already goes before the next
+    // Model Turn.
+    if (kind !== "followUp") return refused("not_follow_up");
+    if (queue.editing() !== undefined) return refused("editing");
+    if (active !== undefined) {
+      queue.promote(itemId);
+      publishState();
+      return ok;
+    }
+    // With no run active, the Follow-up opens its run now, ahead of the other Follow-ups, whatever
+    // the last run's outcome.
+    const item = queue.startNow(itemId);
+    if (item !== undefined) runFollowUp(item);
+    return ok;
+  }
+
+  function editItem({
+    itemId,
+  }: ControllerActions["queue.edit"]["args"]): ControllerActions["queue.edit"]["reply"] {
+    if (stopping) return refused("stopping");
+    const kind = placeOf(itemId);
+    if (typeof kind !== "string") return kind;
+    // One item is locked at a time (ADR 0009 §7.5).
+    if (queue.editing() !== undefined) return refused("editing");
+    queue.setEditing(itemId);
+    publishState();
+    return ok;
+  }
+
+  function editEnd({
+    itemId,
+    text,
+  }: ControllerActions["queue.editEnd"]["args"]): ControllerActions["queue.editEnd"]["reply"] {
+    if (stopping) return refused("stopping");
+    if (queue.editing() !== itemId) return refused("not_editing");
+    // Saving empty text is refused, and the lock stays.
+    if (text !== undefined && text.trim() === "") return refused("empty_text");
+    // The client edits the redacted text the state shows, so text equal to it changes nothing and
+    // the stored text keeps what redaction hides.
+    const current = queue.items().find((item) => item.id === itemId)?.text;
+    if (text !== undefined && (current === undefined || text !== redact(current))) {
+      queue.replace(itemId, text);
+    }
+    queue.setEditing(undefined);
+    publishState();
+    moveOn();
+    return ok;
+  }
+
+  function deleteItem({
+    itemId,
+  }: ControllerActions["queue.delete"]["args"]): ControllerActions["queue.delete"]["reply"] {
+    if (stopping) return refused("stopping");
+    const kind = placeOf(itemId);
+    if (typeof kind !== "string") return kind;
+    const edited = queue.editing() === itemId;
+    queue.remove(itemId);
+    publishState();
+    // Deleting the item being edited ends the edit.
+    if (edited) moveOn();
+    return ok;
+  }
+
+  function dequeue(): ControllerActions["queue.dequeue"]["reply"] {
+    if (stopping) return refused("stopping");
+    if (queue.editing() !== undefined) return refused("editing");
+    // The texts go back to the client's Prompt, so they are redacted as the state shows them.
+    const texts = queue.dequeue().map(redact);
+    publishState();
+    return { ok: true, texts };
+  }
+
   const actions: {
     [K in ActionId]: (args: ControllerActions[K]["args"]) => ControllerActions[K]["reply"];
   } = {
     "session.submit": submit,
     "run.cancel": cancel,
     "run.resolveApproval": resolveApproval,
+    "queue.sendNow": sendNow,
+    "queue.edit": editItem,
+    "queue.editEnd": editEnd,
+    "queue.delete": deleteItem,
+    "queue.dequeue": dequeue,
     "app.quit": quitApp,
   };
 

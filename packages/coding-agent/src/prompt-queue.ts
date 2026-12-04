@@ -16,20 +16,46 @@ export type QueuedKind = "steer" | "followUp";
 // Why Follow-ups do not start: the last run failed, was cancelled or hit a Run Limit (§3.3).
 export type WaitingReason = "failed" | "cancelled" | "limit";
 
+// Where an id is, for the Actions that name one (§3.7): still queued as a Steer or a Follow-up,
+// taken by a run as a Steer, started as a Follow-up, or not queued. An id that was deleted,
+// dequeued, discarded or never issued is not queued.
+export type ItemPlace =
+  | { readonly queued: QueuedKind }
+  | { readonly gone: "already_taken" | "already_started" | "not_queued" };
+
 export interface PromptQueue extends SteerSource {
   // Adds `text` at the tail of its kind and returns the item's id, or undefined for text that is
   // empty or only whitespace, which is never queued. There is no length cap.
   enqueue(kind: QueuedKind, text: string): string | undefined;
   // Removes and returns the head Steer, synchronously, so a queued item is either still in the
-  // queue or already taken (§3.2).
+  // queue or already taken (§3.2). A head Steer being edited is not taken, and neither is any
+  // Steer behind it, so Steers keep their order (§3.6).
   take(): QueuedItem | undefined;
   // A run has settled: every waiting Steer becomes a Follow-up at the head of the Follow-ups,
-  // keeping its id, text and order (§3.4).
+  // keeping its id, text and order (§3.4). A Steer being edited stays in edit.
   settle(): void;
-  // Removes and returns the head Follow-up, whose run the controller opens.
+  // Removes and returns the head Follow-up, whose run the controller opens. A head Follow-up being
+  // edited makes the queue wait, so nothing is returned (§3.6).
   startNext(): QueuedItem | undefined;
+  // Removes and returns the Follow-up `id`, wherever it waits, for send now with no run active
+  // (§3.6).
+  startNow(id: string): QueuedItem | undefined;
   // Puts back a Follow-up whose run was refused at open, at the head with the same id (§3.3).
   putBack(item: QueuedItem): void;
+  // Turns the Follow-up `id` into a Steer at the tail of the Steers, with the same id, for send
+  // now during a run (§3.6).
+  promote(id: string): void;
+  // Replaces the text of the item `id` in place: it keeps its id, kind and place.
+  replace(id: string, text: string): void;
+  // Removes the item `id`. Removing the item being edited ends the edit (§3.6).
+  remove(id: string): void;
+  // Removes every item and returns their texts, Steers then Follow-ups (§8.6).
+  dequeue(): string[];
+  // Where `id` is now.
+  place(id: string): ItemPlace;
+  // The item locked for an edit, if any (§7.5). The controller checks every condition on the lock.
+  editing(): string | undefined;
+  setEditing(id: string | undefined): void;
   // Steers, then Follow-ups, each first in, first out.
   items(): { readonly id: string; readonly kind: QueuedKind; readonly text: string }[];
   followUps(): number;
@@ -42,6 +68,29 @@ export function createPromptQueue(
 ): PromptQueue {
   const steers: QueuedItem[] = [];
   const followUps: QueuedItem[] = [];
+  // The ids that left the queue as a taken Steer or a started Follow-up. Any other id that is not
+  // queued was deleted, dequeued, discarded or never issued.
+  const gone = new Map<string, "already_taken" | "already_started">();
+  let editing: string | undefined;
+
+  const listOf = (id: string): QueuedItem[] | undefined =>
+    steers.some((item) => item.id === id)
+      ? steers
+      : followUps.some((item) => item.id === id)
+        ? followUps
+        : undefined;
+
+  function cut(list: QueuedItem[], id: string): QueuedItem | undefined {
+    const index = list.findIndex((item) => item.id === id);
+    return index === -1 ? undefined : list.splice(index, 1)[0];
+  }
+
+  function empty(): void {
+    steers.length = 0;
+    followUps.length = 0;
+    editing = undefined;
+  }
+
   return {
     enqueue(kind, text) {
       if (text.trim() === "") return undefined;
@@ -49,23 +98,64 @@ export function createPromptQueue(
       (kind === "steer" ? steers : followUps).push(item);
       return item.id;
     },
-    take: () => steers.shift(),
+    take() {
+      if (steers[0]?.id === editing) return undefined;
+      const item = steers.shift();
+      if (item !== undefined) gone.set(item.id, "already_taken");
+      return item;
+    },
     settle() {
       followUps.unshift(...steers.splice(0));
     },
-    startNext: () => followUps.shift(),
+    startNext() {
+      if (followUps[0]?.id === editing) return undefined;
+      const item = followUps.shift();
+      if (item !== undefined) gone.set(item.id, "already_started");
+      return item;
+    },
+    startNow(id) {
+      const item = cut(followUps, id);
+      if (item !== undefined) gone.set(item.id, "already_started");
+      return item;
+    },
     putBack(item) {
+      gone.delete(item.id);
       followUps.unshift(item);
+    },
+    promote(id) {
+      const item = cut(followUps, id);
+      if (item !== undefined) steers.push(item);
+    },
+    replace(id, text) {
+      const list = listOf(id);
+      const index = list?.findIndex((item) => item.id === id) ?? -1;
+      if (list !== undefined && index !== -1) list[index] = { id, text };
+    },
+    remove(id) {
+      const list = listOf(id);
+      if (list !== undefined) cut(list, id);
+      if (editing === id) editing = undefined;
+    },
+    dequeue() {
+      const texts = [...steers, ...followUps].map((item) => item.text);
+      empty();
+      return texts;
+    },
+    place(id) {
+      if (steers.some((item) => item.id === id)) return { queued: "steer" };
+      if (followUps.some((item) => item.id === id)) return { queued: "followUp" };
+      return { gone: gone.get(id) ?? "not_queued" };
+    },
+    editing: () => editing,
+    setEditing(id) {
+      editing = id;
     },
     items: () => [
       ...steers.map(({ id, text }) => ({ id, kind: "steer" as const, text })),
       ...followUps.map(({ id, text }) => ({ id, kind: "followUp" as const, text })),
     ],
     followUps: () => followUps.length,
-    discard() {
-      steers.length = 0;
-      followUps.length = 0;
-    },
+    discard: empty,
   };
 }
 

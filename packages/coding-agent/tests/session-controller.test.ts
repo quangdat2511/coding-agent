@@ -1203,6 +1203,325 @@ describe("the Prompt Queue", () => {
   });
 });
 
+describe("send now, edit and delete", () => {
+  // A run with a Steer and two Follow-ups queued: queued-1 "second" and queued-3 "third" are
+  // Follow-ups, and queued-2 "use redis" is a Steer.
+  async function queued() {
+    const started = startQueue();
+    runIdOf(await started.submit("first", "steer"));
+    await started.submit("second", "followUp");
+    await started.submit("use redis", "steer");
+    await started.submit("third", "followUp");
+    const act = started.controller.act;
+    const steers = () => started.runs[0]?.request.steers;
+    return { ...started, act, steers };
+  }
+
+  it("turns a Follow-up sent now during a run into a Steer at the tail of the Steers, with its id", async () => {
+    const started = await queued();
+    expect(started.act("queue.sendNow", { itemId: "queued-3" })).toEqual({ ok: true });
+    expect(started.queue().items).toEqual([
+      { id: "queued-2", kind: "steer", text: "use redis" },
+      { id: "queued-3", kind: "steer", text: "third" },
+      { id: "queued-1", kind: "followUp", text: "second" },
+    ]);
+    // Steers are taken in the order they became Steers.
+    expect(started.steers()?.take()).toEqual({ id: "queued-2", text: "use redis" });
+    expect(started.steers()?.take()).toEqual({ id: "queued-3", text: "third" });
+    started.controller.stop();
+    await started.controller.idle();
+  });
+
+  it("opens a Follow-up sent now with no run active at once, ahead of the other Follow-ups", async () => {
+    const started = await queued();
+    started.runs[0]?.settle(failedWith("MODEL_FAILURE"));
+    await started.controller.idle();
+    expect(started.queue().waiting).toBe("failed");
+
+    expect(started.act("queue.sendNow", { itemId: "queued-3" })).toEqual({ ok: true });
+    expect(started.controller.state().run?.id).toBe("run-2");
+    await waitFor(() => started.runs[1]?.objective !== undefined, "the start");
+    expect(started.runs[1]?.objective).toBe("third");
+    expect(started.queue()).toEqual({
+      items: [
+        { id: "queued-2", kind: "followUp", text: "use redis" },
+        { id: "queued-1", kind: "followUp", text: "second" },
+      ],
+    });
+    // Once it succeeds, the queue moves on.
+    started.runs[1]?.settle(SUCCEEDED);
+    await started.runOpened(3);
+    await waitFor(() => started.runs[2]?.objective === "use redis", "the next Follow-up");
+    started.controller.stop();
+    await started.controller.idle();
+  });
+
+  it("puts a Follow-up sent now back at the head when its run is refused at open", async () => {
+    const started = startQueue((index) =>
+      index === 1 ? { at: "open", message: "the repository is gone" } : undefined,
+    );
+    runIdOf(await started.submit("first", "steer"));
+    await started.submit("second", "followUp");
+    await started.submit("third", "followUp");
+    started.runs[0]?.settle(CANCELLED);
+    await started.controller.idle();
+
+    expect(started.controller.act("queue.sendNow", { itemId: "queued-2" })).toEqual({ ok: true });
+    expect(started.queue()).toEqual({
+      items: [
+        { id: "queued-2", kind: "followUp", text: "third" },
+        { id: "queued-1", kind: "followUp", text: "second" },
+      ],
+      waiting: "failed",
+    });
+    expect(notices(started.log())).toEqual([followUpRefusedNotice("the repository is gone")]);
+  });
+
+  it("refuses send now on a Steer and on an id never issued", async () => {
+    const started = await queued();
+    expect(started.act("queue.sendNow", { itemId: "queued-2" })).toEqual({
+      ok: false,
+      reason: { code: "not_follow_up" },
+    });
+    expect(started.act("queue.sendNow", { itemId: "queued-99" })).toEqual({
+      ok: false,
+      reason: { code: "not_queued" },
+    });
+    started.controller.stop();
+    await started.controller.idle();
+  });
+
+  it("refuses send now, edit and delete of a taken Steer with already_taken, and changes nothing", async () => {
+    const started = await queued();
+    expect(started.steers()?.take()).toEqual({ id: "queued-2", text: "use redis" });
+    const before = started.controller.state();
+    for (const id of ["queue.sendNow", "queue.edit", "queue.delete"] as const) {
+      expect(started.act(id, { itemId: "queued-2" })).toEqual({
+        ok: false,
+        reason: { code: "already_taken" },
+      });
+    }
+    expect(started.controller.state()).toEqual(before);
+    started.controller.stop();
+    await started.controller.idle();
+  });
+
+  it("refuses send now, edit and delete of a started Follow-up with already_started, and changes nothing", async () => {
+    const started = await queued();
+    started.runs[0]?.settle(SUCCEEDED);
+    await started.runOpened(2);
+    // The leftover Steer started first, as the head Follow-up.
+    await waitFor(() => started.runs[1]?.objective === "use redis", "the second start");
+    const before = started.controller.state();
+    for (const id of ["queue.sendNow", "queue.edit", "queue.delete"] as const) {
+      expect(started.act(id, { itemId: "queued-2" })).toEqual({
+        ok: false,
+        reason: { code: "already_started" },
+      });
+    }
+    expect(started.controller.state()).toEqual(before);
+    started.controller.stop();
+    await started.controller.idle();
+  });
+
+  it("refuses an id that was deleted or dequeued with not_queued", async () => {
+    const started = await queued();
+    expect(started.act("queue.delete", { itemId: "queued-1" })).toEqual({ ok: true });
+    expect(started.act("queue.edit", { itemId: "queued-1" })).toEqual({
+      ok: false,
+      reason: { code: "not_queued" },
+    });
+    expect(started.act("queue.dequeue", {})).toEqual({ ok: true, texts: ["use redis", "third"] });
+    expect(started.queue()).toEqual({ items: [] });
+    expect(started.act("queue.delete", { itemId: "queued-2" })).toEqual({
+      ok: false,
+      reason: { code: "not_queued" },
+    });
+    started.controller.stop();
+    await started.controller.idle();
+  });
+
+  it("holds one edit lock, named by state.queue.editing, and refuses what it blocks", async () => {
+    const started = await queued();
+    expect(started.act("queue.edit", { itemId: "queued-1" })).toEqual({ ok: true });
+    expect(started.queue().editing).toBe("queued-1");
+    const last = started.updates.at(-1);
+    expect(last?.type === "state" && last.state.queue.editing).toBe("queued-1");
+
+    const editing = { ok: false, reason: { code: "editing" } } as const;
+    expect(started.act("queue.edit", { itemId: "queued-3" })).toEqual(editing);
+    expect(started.act("queue.edit", { itemId: "queued-1" })).toEqual(editing);
+    expect(started.act("queue.sendNow", { itemId: "queued-3" })).toEqual(editing);
+    expect(started.act("queue.dequeue", {})).toEqual(editing);
+    expect(started.act("queue.editEnd", { itemId: "queued-3" })).toEqual({
+      ok: false,
+      reason: { code: "not_editing" },
+    });
+
+    // Saving empty text is refused, and the lock stays.
+    expect(started.act("queue.editEnd", { itemId: "queued-1", text: " \n " })).toEqual({
+      ok: false,
+      reason: { code: "empty_text" },
+    });
+    expect(started.queue().editing).toBe("queued-1");
+
+    // Saving keeps the item's id, kind and place.
+    expect(
+      started.act("queue.editEnd", { itemId: "queued-1", text: "second, done right" }),
+    ).toEqual({ ok: true });
+    expect(started.queue()).toEqual({
+      items: [
+        { id: "queued-2", kind: "steer", text: "use redis" },
+        { id: "queued-1", kind: "followUp", text: "second, done right" },
+        { id: "queued-3", kind: "followUp", text: "third" },
+      ],
+    });
+
+    // Ending without text keeps the old text.
+    expect(started.act("queue.edit", { itemId: "queued-3" })).toEqual({ ok: true });
+    expect(started.act("queue.editEnd", { itemId: "queued-3" })).toEqual({ ok: true });
+    expect(started.queue().items.at(-1)).toEqual({
+      id: "queued-3",
+      kind: "followUp",
+      text: "third",
+    });
+    started.controller.stop();
+    await started.controller.idle();
+  });
+
+  it("keeps the credential that redaction hides when an edit saves the text the state shows", async () => {
+    const fakes = fakeRuns();
+    let items = 0;
+    const { controller } = start({
+      openRun: fakes.openRun,
+      newItemId: () => `queued-${++items}`,
+      redact: (text) => text.replaceAll("sk-secret", "[redacted]"),
+    });
+    runIdOf(await controller.act("session.submit", { text: "first", kind: "steer" }));
+    await controller.act("session.submit", { text: "use the key sk-secret", kind: "steer" });
+    const shown = controller.state().queue.items[0]?.text;
+    expect(shown).toBe("use the key [redacted]");
+
+    expect(controller.act("queue.edit", { itemId: "queued-1" })).toEqual({ ok: true });
+    expect(controller.act("queue.editEnd", { itemId: "queued-1", text: shown })).toEqual({
+      ok: true,
+    });
+    expect(fakes.runs[0]?.request.steers?.take()).toEqual({
+      id: "queued-1",
+      text: "use the key sk-secret",
+    });
+    controller.stop();
+    await controller.idle();
+  });
+
+  it("ends the edit when the edited item is deleted", async () => {
+    const started = await queued();
+    expect(started.act("queue.edit", { itemId: "queued-3" })).toEqual({ ok: true });
+    // Another item can still be deleted.
+    expect(started.act("queue.delete", { itemId: "queued-1" })).toEqual({ ok: true });
+    expect(started.queue().editing).toBe("queued-3");
+    expect(started.act("queue.delete", { itemId: "queued-3" })).toEqual({ ok: true });
+    expect(started.queue()).toEqual({
+      items: [{ id: "queued-2", kind: "steer", text: "use redis" }],
+    });
+    started.controller.stop();
+    await started.controller.idle();
+  });
+
+  it("takes no Steer while the head Steer is being edited, so Steers keep their order", async () => {
+    const started = await queued();
+    await started.submit("keep the 429 short", "steer");
+    expect(started.act("queue.edit", { itemId: "queued-2" })).toEqual({ ok: true });
+    expect(started.steers()?.take()).toBeUndefined();
+    expect(
+      started.act("queue.editEnd", { itemId: "queued-2", text: "use the redis client" }),
+    ).toEqual({ ok: true });
+    expect(started.steers()?.take()).toEqual({ id: "queued-2", text: "use the redis client" });
+    started.controller.stop();
+    await started.controller.idle();
+  });
+
+  it("keeps a Steer being edited in edit as a Follow-up when its run settles", async () => {
+    const started = await queued();
+    expect(started.act("queue.edit", { itemId: "queued-2" })).toEqual({ ok: true });
+    started.runs[0]?.settle(failedWith("MODEL_FAILURE"));
+    await started.controller.idle();
+    expect(started.queue()).toEqual({
+      items: [
+        { id: "queued-2", kind: "followUp", text: "use redis" },
+        { id: "queued-1", kind: "followUp", text: "second" },
+        { id: "queued-3", kind: "followUp", text: "third" },
+      ],
+      editing: "queued-2",
+      waiting: "failed",
+    });
+  });
+
+  it.each([
+    ["queue.editEnd", { itemId: "queued-2", text: "use the redis client" }, "use the redis client"],
+    ["queue.delete", { itemId: "queued-2" }, "second"],
+  ] as const)(
+    "makes the queue wait on the head Follow-up being edited, and %s after a success opens the next run",
+    async (id, args, objective) => {
+      const started = await queued();
+      expect(started.act("queue.edit", { itemId: "queued-2" })).toEqual({ ok: true });
+      started.runs[0]?.settle(SUCCEEDED);
+      await started.controller.idle();
+      // Nothing started, and no reason is given: the queue waits on the edit.
+      expect(started.runs).toHaveLength(1);
+      expect(started.queue().waiting).toBeUndefined();
+      expect(started.queue().items[0]).toEqual({
+        id: "queued-2",
+        kind: "followUp",
+        text: "use redis",
+      });
+
+      expect(started.act(id, args)).toEqual({ ok: true });
+      expect(started.controller.state().run?.id).toBe("run-2");
+      await waitFor(() => started.runs[1]?.objective !== undefined, "the start");
+      expect(started.runs[1]?.objective).toBe(objective);
+      started.controller.stop();
+      await started.controller.idle();
+    },
+  );
+
+  it("opens nothing when an edit ends after a run that did not succeed", async () => {
+    const started = await queued();
+    started.runs[0]?.settle(CANCELLED);
+    await started.controller.idle();
+    expect(started.act("queue.edit", { itemId: "queued-2" })).toEqual({ ok: true });
+    expect(started.act("queue.editEnd", { itemId: "queued-2" })).toEqual({ ok: true });
+    expect(started.runs).toHaveLength(1);
+    expect(started.queue().waiting).toBe("cancelled");
+  });
+
+  it("returns the texts on queue.dequeue, Steers then Follow-ups, and empties the queue", async () => {
+    const started = await queued();
+    expect(started.act("queue.dequeue", {})).toEqual({
+      ok: true,
+      texts: ["use redis", "second", "third"],
+    });
+    expect(started.queue()).toEqual({ items: [] });
+    const last = started.updates.at(-1);
+    expect(last?.type === "state" && last.state.queue).toEqual({ items: [] });
+    expect(started.act("queue.dequeue", {})).toEqual({ ok: true, texts: [] });
+    started.controller.stop();
+    await started.controller.idle();
+  });
+
+  it("refuses every queue Action with stopping after a signal", async () => {
+    const started = await queued();
+    started.controller.stop();
+    const stopping = { ok: false, reason: { code: "stopping" } } as const;
+    expect(started.act("queue.sendNow", { itemId: "queued-1" })).toEqual(stopping);
+    expect(started.act("queue.edit", { itemId: "queued-1" })).toEqual(stopping);
+    expect(started.act("queue.editEnd", { itemId: "queued-1" })).toEqual(stopping);
+    expect(started.act("queue.delete", { itemId: "queued-1" })).toEqual(stopping);
+    expect(started.act("queue.dequeue", {})).toEqual(stopping);
+    await started.controller.idle();
+  });
+});
+
 describe("provisionalSessionName", () => {
   it.each([
     ["fix login", "fix login"],
