@@ -635,9 +635,13 @@ already skip unknown `record` values):
 - **`builtin:` reservation**: a User Extension declaring an id starting with `builtin:` is rejected
   at load; it must use `replaces: ["builtin:..."]` instead of impersonating a Built-in Extension's
   id or `Extension Entry` namespace.
-- **Uniqueness**: `Extension id` must be unique across loaded Extensions. On collision, first-wins
-  by load order and the later duplicate is skipped with a Session notice — except explicit CLI
-  `--extension <path>` collisions at startup, which fail fast with exit code `2` (§2.5).
+- **Uniqueness**: `Extension id` must be unique across prepared valid Extensions (after import,
+  export, and id validation, before `replaces` inspection and `setup()`). On collision, first-wins
+  by load order governs both `replaces` and `setup()`, and the later duplicate is skipped with a
+  Session notice — except explicit CLI `--extension <path>` collisions at startup, which fail fast
+  with exit code `2` (§2.5). If the first owner later fails `setup()`, the skipped duplicate is not
+  retried, avoiding inconsistency with Built-in Extension `replaces` decisions already made before
+  `setup()` (§2.2).
 - **Ownership scoping**: an Extension reads only entries carrying its own `extension` id.
 
 #### 6.3 Write, bounds, Replay on Resume, Headless, and Reload

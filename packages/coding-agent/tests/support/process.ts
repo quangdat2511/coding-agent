@@ -1,5 +1,5 @@
 // Helpers for tests that run the Coding Agent, or a probe, as a child process.
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -42,7 +42,9 @@ async function removeDirectory(directory: string): Promise<void> {
 export async function withTemporaryDirectory<T>(
   body: (directory: string) => Promise<T>,
 ): Promise<T> {
-  const directory = await mkdtemp(join(tmpdir(), "coding-agent-test-"));
+  // Canonicalize via realpath so macOS (/var -> /private/var) and Windows short TEMP paths
+  // match realpath() / require.cache keys consistently across tests.
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "coding-agent-test-")));
   try {
     return await body(directory);
   } finally {
