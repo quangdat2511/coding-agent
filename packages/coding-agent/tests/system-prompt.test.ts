@@ -36,7 +36,6 @@ const MARKER = PROJECT_INSTRUCTIONS_TRUNCATION_MARKER;
 
 const bytesOf = (text: string): number => new TextEncoder().encode(text).byteLength;
 
-// Creating a symbolic link needs a privilege that a Windows account may not hold.
 const noSymlinks = await symlinksDisallowed();
 
 let sandbox: string;

@@ -2,7 +2,7 @@ import type { Dirent, Stats } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, extname, join, resolve } from "node:path";
 import { normalizeWindowsShellPath } from "@coding-agent/tools";
-import { canonicalPathKey, errorMessage, isPathWithin } from "./path-utils.ts";
+import { canonicalPathKey, errorMessage, isPathWithin } from "./utils.ts";
 
 // ADR 0011 §2.7 fixes the public source union to `"builtin" | "user" | "repo" | "cli"`
 // (where `"user"` means user-global `<CODING_AGENT_HOME>/extensions/`).
@@ -122,6 +122,10 @@ function isArrayOfNonEmptyStrings(value: unknown): value is readonly string[] {
   );
 }
 
+function isNonEmptyArrayOfNonEmptyStrings(value: unknown): value is readonly string[] {
+  return isArrayOfNonEmptyStrings(value) && value.length > 0;
+}
+
 export async function readExtensionPackageManifest(
   packageJsonPath: string,
 ): Promise<ParsedPackageManifest> {
@@ -183,10 +187,7 @@ export async function readExtensionPackageManifest(
     codingAgentRecord.extensions !== undefined
   ) {
     hasCodingAgentExtensions = true;
-    if (
-      isArrayOfNonEmptyStrings(codingAgentRecord.extensions) &&
-      codingAgentRecord.extensions.length > 0
-    ) {
+    if (isNonEmptyArrayOfNonEmptyStrings(codingAgentRecord.extensions)) {
       extensions = codingAgentRecord.extensions;
     } else {
       extensionsError =

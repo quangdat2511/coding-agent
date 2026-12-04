@@ -7,11 +7,20 @@ import {
   discoverExtensions,
   type ExtensionDiscoverySource,
 } from "../../src/extensions/discovery.ts";
-import { isPathWithin } from "../../src/extensions/path-utils.ts";
+import { canonicalPathKey, isPathWithin } from "../../src/extensions/utils.ts";
 import { symlinksDisallowed } from "../support/platform.ts";
 import { withTemporaryDirectory } from "../support/process.ts";
 
 const noSymlinks = await symlinksDisallowed();
+
+describe("canonicalPathKey", () => {
+  it("preserves case on POSIX and lowercases + normalizes shell drive paths on Windows", () => {
+    expect(canonicalPathKey("/Repo/Ext/Foo.ts", "linux")).toBe("/Repo/Ext/Foo.ts");
+    expect(canonicalPathKey("C:\\Repo\\Ext\\Foo.TS", "win32")).toBe("c:\\repo\\ext\\foo.ts");
+    expect(canonicalPathKey("/c/Repo/Ext/Foo.ts", "win32")).toBe("c:\\repo\\ext\\foo.ts");
+    expect(canonicalPathKey("/mnt/d/Work/Ext.ts", "win32")).toBe("d:\\work\\ext.ts");
+  });
+});
 
 describe("isPathWithin", () => {
   it("accepts identical paths, direct children, and files starting with double dots", () => {

@@ -3,18 +3,21 @@
  * `ExtensionRunner` (ADR 0011 §2, §6; CDA-232). Runtime hook dispatch, observer queues, and
  * reload orchestration live in `ExtensionRunner` (CDA-236).
  */
-import { basename, extname } from "node:path";
+import type { Dirent } from "node:fs";
+import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   type ExtensionSource,
+  isSupportedExtensionFile,
   type ResolvedExtensionCandidate,
   readExtensionPackageManifest,
 } from "./discovery.ts";
 import { registerExtensionHostPlugin } from "./host-plugin.ts";
-import { canonicalPathKey, errorMessage, isPathWithin } from "./path-utils.ts";
 import type { ExtensionAPI, ExtensionDefinition, ExtensionFactory } from "./public.ts";
 import { createStagingTransaction, type ExtensionRegistrations } from "./staging.ts";
 import { createPreProjectTrustGate, type ExtensionTrustGate, type TrustSkipCode } from "./trust.ts";
+import { canonicalPathKey, errorMessage, isPathWithin } from "./utils.ts";
 
 export const DEFAULT_EXTENSION_INIT_TIMEOUT_MS = 10_000;
 export const MAX_EXTENSION_ID_LENGTH = 128;
@@ -22,6 +25,12 @@ export const USER_EXTENSION_ID_PATTERN = /^(@[a-z0-9._-]+\/)?[a-zA-Z0-9._-]{1,64
 // ADR 0011 §6.2 reserves `builtin:<slug>` for Built-in Extensions; the slug mirrors the
 // `[a-zA-Z0-9._-]{1,64}` character class of User Extension ids.
 export const BUILTIN_EXTENSION_ID_PATTERN = /^builtin:[a-zA-Z0-9._-]{1,64}$/;
+
+const NODE_MODULES_SEGMENT = /(?:^|[/\\])node_modules(?:[/\\]|$)/;
+const SKIPPED_WALK_DIRS = new Set(["node_modules", ".git"]);
+const RELATIVE_IMPORT_PATTERN =
+  /(?:\bfrom\s*["']|\bimport\s*\(\s*["']|\bimport\s*["'])(\.\.?\/[^"'\n]+)["']/g;
+const RELATIVE_PROBE_EXTENSIONS = ["", ".ts", ".js", ".mts", ".mjs", ".cjs"] as const;
 
 export type ExtensionIdKind = "user-extension" | "builtin";
 
@@ -69,6 +78,14 @@ export function validateExtensionId(
   return { ok: true };
 }
 
+function isDirectoryCandidate(candidate: ResolvedExtensionCandidate): boolean {
+  const rootKey = canonicalPathKey(candidate.rootDir);
+  return (
+    rootKey !== canonicalPathKey(candidate.canonicalPath) &&
+    rootKey !== canonicalPathKey(candidate.entryPath)
+  );
+}
+
 export function deriveDefaultExtensionId(
   candidate: ResolvedExtensionCandidate,
   packageName?: string,
@@ -79,13 +96,9 @@ export function deriveDefaultExtensionId(
   if (candidate.directoryName !== undefined && candidate.directoryName.length > 0) {
     return candidate.directoryName;
   }
-  const rootKey = canonicalPathKey(candidate.rootDir);
-  const isDirectoryRoot =
-    rootKey !== canonicalPathKey(candidate.canonicalPath) &&
-    rootKey !== canonicalPathKey(candidate.entryPath);
   const entryName = basename(candidate.entryPath);
   if (
-    isDirectoryRoot &&
+    isDirectoryCandidate(candidate) &&
     (candidate.packageJsonPath !== undefined ||
       entryName === "index.ts" ||
       entryName === "index.js")
@@ -152,7 +165,10 @@ export interface LoadExtensionsResult {
   readonly skipped: readonly SkippedExtension[];
   readonly replacedBuiltins: readonly string[];
   readonly failedCanonicalPaths: readonly string[];
+  /** Directory roots of directory-based extensions to evict recursively on reload. */
   readonly extensionRoots: readonly string[];
+  /** Individual canonical module paths (single-file entries, symlinked entries, and relative helpers) to evict on reload. */
+  readonly evictedModules: readonly string[];
 }
 
 class SetupTimeoutError extends Error {
@@ -253,6 +269,82 @@ async function runSetupWithTimeout(
   }
 }
 
+function isInsideNodeModules(filePath: string): boolean {
+  return NODE_MODULES_SEGMENT.test(filePath);
+}
+
+async function collectSourceFilesUnder(directory: string): Promise<string[]> {
+  const files: string[] = [];
+  let entries: Dirent[];
+  try {
+    entries = await readdir(directory, { withFileTypes: true });
+  } catch {
+    return files;
+  }
+
+  for (const entry of entries) {
+    if (SKIPPED_WALK_DIRS.has(entry.name)) continue;
+    const fullPath = join(directory, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...(await collectSourceFilesUnder(fullPath)));
+    } else if (entry.isFile() && isSupportedExtensionFile(entry.name)) {
+      try {
+        files.push(await realpath(fullPath));
+      } catch {
+        files.push(fullPath);
+      }
+    }
+  }
+  return files;
+}
+
+async function collectRelativeImportsOf(entryCanonicalPath: string): Promise<string[]> {
+  let source: string;
+  try {
+    source = await readFile(entryCanonicalPath, "utf8");
+  } catch {
+    return [];
+  }
+
+  const entryDir = dirname(entryCanonicalPath);
+  const found: string[] = [];
+  for (const match of source.matchAll(RELATIVE_IMPORT_PATTERN)) {
+    const specifier = match[1];
+    if (specifier === undefined) continue;
+    for (const suffix of RELATIVE_PROBE_EXTENSIONS) {
+      const target = resolve(entryDir, `${specifier}${suffix}`);
+      try {
+        if (!(await stat(target)).isFile()) continue;
+        const canonical = await realpath(target);
+        if (
+          isPathWithin(entryDir, canonical) &&
+          !isInsideNodeModules(relative(entryDir, canonical))
+        ) {
+          found.push(canonical);
+        }
+        break;
+      } catch {
+        // Try next suffix.
+      }
+    }
+  }
+  return found;
+}
+
+/**
+ * Collects canonical paths of relative helper modules that may have caused a failed `import()`
+ * (e.g., a syntax error in `./helper.mjs` that Bun poisoned in its ESM cache without adding it
+ * to `Object.keys(require.cache)`).
+ */
+async function collectFailedDependencyPaths(
+  candidate: ResolvedExtensionCandidate,
+): Promise<string[]> {
+  if (isDirectoryCandidate(candidate)) {
+    return collectSourceFilesUnder(candidate.rootDir);
+  }
+  return collectRelativeImportsOf(candidate.canonicalPath);
+}
+
 interface PreparedUserExtension {
   readonly id: string;
   readonly candidate: ResolvedExtensionCandidate;
@@ -265,12 +357,14 @@ function isExplicitCli(candidate: ResolvedExtensionCandidate): boolean {
 }
 
 class LoadAccumulator {
-  readonly loaded: LoadedExtension[] = [];
+  readonly loadedBuiltinsByIndex = new Map<number, LoadedExtension>();
+  readonly loadedUsers: LoadedExtension[] = [];
   readonly failed: FailedExtension[] = [];
   readonly skipped: SkippedExtension[] = [];
   readonly replacedBuiltins: string[] = [];
-  readonly failedCanonicalPaths: string[] = [];
+  readonly failedCanonicalPaths = new Set<string>();
   readonly extensionRoots = new Set<string>();
+  readonly evictedModules = new Set<string>();
 
   recordFailure(params: {
     readonly source: ExtensionSource;
@@ -282,7 +376,7 @@ class LoadAccumulator {
   }): void {
     this.failed.push(params);
     if (params.canonicalPath !== undefined) {
-      this.failedCanonicalPaths.push(params.canonicalPath);
+      this.failedCanonicalPaths.add(params.canonicalPath);
     }
   }
 
@@ -313,12 +407,12 @@ class LoadAccumulator {
     readonly rootDir?: string;
     readonly failurePrefix: string;
     readonly initTimeoutMs: number;
-  }): Promise<boolean> {
+  }): Promise<LoadedExtension | undefined> {
     const tx = createStagingTransaction(params.id);
     try {
       await runSetupWithTimeout(params.setup, tx.api, params.initTimeoutMs, params.id);
       const registrations = tx.commit();
-      this.loaded.push({
+      return {
         id: params.id,
         source: params.source,
         entryPath: params.entryPath,
@@ -327,8 +421,7 @@ class LoadAccumulator {
         replaces: params.replaces,
         registrations,
         invalidate: () => tx.invalidate(),
-      });
-      return true;
+      };
     } catch (error) {
       tx.rollback();
       const code: FailedExtensionCode =
@@ -341,18 +434,24 @@ class LoadAccumulator {
         message: `${params.failurePrefix}: ${errorMessage(error)}`,
         fatal: params.fatalOnFailure,
       });
-      return false;
+      return undefined;
     }
   }
 
-  toResult(): LoadExtensionsResult {
+  toResult(builtinCount: number): LoadExtensionsResult {
+    const orderedBuiltins: LoadedExtension[] = [];
+    for (let i = 0; i < builtinCount; i++) {
+      const ext = this.loadedBuiltinsByIndex.get(i);
+      if (ext !== undefined) orderedBuiltins.push(ext);
+    }
     return {
-      loaded: this.loaded,
+      loaded: [...orderedBuiltins, ...this.loadedUsers],
       failed: this.failed,
       skipped: this.skipped,
       replacedBuiltins: this.replacedBuiltins,
-      failedCanonicalPaths: this.failedCanonicalPaths,
+      failedCanonicalPaths: [...this.failedCanonicalPaths],
       extensionRoots: [...this.extensionRoots],
+      evictedModules: [...this.evictedModules],
     };
   }
 }
@@ -377,8 +476,11 @@ async function prepareUserExtensions(
       manifestReplaces = meta.replaces ?? [];
     }
 
-    let mod: Record<string, unknown>;
+    const ownedDir = isDirectoryCandidate(candidate)
+      ? candidate.rootDir
+      : dirname(candidate.canonicalPath);
     const cacheKeysBeforeImport = new Set(Object.keys(require.cache));
+    let mod: Record<string, unknown>;
     try {
       mod = await importExtensionModule(candidate.canonicalPath);
     } catch (error) {
@@ -387,13 +489,21 @@ async function prepareUserExtensions(
         "import_error",
         `Failed to import extension: ${errorMessage(error)}`,
       );
+      for (const depPath of await collectFailedDependencyPaths(candidate)) {
+        acc.failedCanonicalPaths.add(depPath);
+      }
       continue;
     } finally {
-      // Record every newly loaded module in require.cache so relative imports of single-file
-      // extensions are evicted on Extension Reload without evicting pre-existing adjacent modules.
+      // Record newly loaded modules strictly within the extension's own directory (excluding
+      // node_modules) so relative helpers of single-file extensions are evicted on reload while
+      // host/application modules loaded for the first time are never evicted.
       for (const key of Object.keys(require.cache)) {
-        if (!cacheKeysBeforeImport.has(key)) {
-          acc.extensionRoots.add(key);
+        if (
+          !cacheKeysBeforeImport.has(key) &&
+          isPathWithin(ownedDir, key) &&
+          !isInsideNodeModules(relative(ownedDir, key))
+        ) {
+          acc.evictedModules.add(key);
         }
       }
     }
@@ -452,10 +562,12 @@ export async function loadExtensions(
       continue;
     }
     allowedCandidates.push(candidate);
-    acc.extensionRoots.add(candidate.rootDir);
-    // Also record canonicalPath directly so symlinked index.* entries pointing outside rootDir
-    // are still evicted on Extension Reload.
-    acc.extensionRoots.add(candidate.canonicalPath);
+    if (isDirectoryCandidate(candidate)) {
+      acc.extensionRoots.add(candidate.rootDir);
+    }
+    // Always track canonicalPath in evictedModules so single-file entries and symlinked index.*
+    // entries pointing outside rootDir are evicted on Extension Reload.
+    acc.evictedModules.add(candidate.canonicalPath);
   }
 
   // Register Bun virtual module plugin before importing any User Extension.
@@ -466,33 +578,31 @@ export async function loadExtensions(
   // 2. Import allowed User Extensions, validate exports & ids, and inspect replaces metadata.
   const preparedUserExtensions = await prepareUserExtensions(allowedCandidates, acc);
 
-  // 3. Collect replacement targets from allowed, valid User Extensions before invoking built-ins.
-  // Per ADR 0011 §2.2, `replaceable: true` Built-in Extensions are skipped before their factories
-  // run to preserve deterministic load order (Built-in -> User -> Repo -> CLI), even if the
-  // replacing User Extension later fails during its own setup.
-  // Duplicate-id User Extensions (which will be skipped in step 5) do not contribute replacements.
-  const requestedReplacements = new Set<string>();
-  const seenIdsForReplaces = new Set<string>();
-  for (const userExt of preparedUserExtensions) {
-    if (seenIdsForReplaces.has(userExt.id)) continue;
-    seenIdsForReplaces.add(userExt.id);
-    for (const target of userExt.replaces) {
-      requestedReplacements.add(target);
-    }
-  }
-
-  // 4. Invoke non-replaced Built-in Extensions first (deterministic load order).
+  // 3. Validate Built-in Extensions and run non-replaceable Built-in Extensions first.
   const loadedBuiltinIds = new Set<string>();
-  for (const builtin of builtins) {
+  const deferredReplaceableBuiltins: {
+    readonly index: number;
+    readonly builtin: BuiltinExtensionDescriptor;
+  }[] = [];
+
+  for (let index = 0; index < builtins.length; index++) {
+    const builtin = builtins[index];
+    if (builtin === undefined) continue;
+
     const idCheck = validateExtensionId(builtin.id, "builtin");
     if (!idCheck.ok) {
-      acc.failed.push({
+      acc.recordFailure({
         source: "builtin",
         code: "invalid_id",
         path: builtin.id,
         message: idCheck.reason,
         fatal: false,
       });
+      continue;
+    }
+
+    if (builtin.replaceable === true) {
+      deferredReplaceableBuiltins.push({ index, builtin });
       continue;
     }
 
@@ -506,12 +616,7 @@ export async function loadExtensions(
       continue;
     }
 
-    if (builtin.replaceable === true && requestedReplacements.has(builtin.id)) {
-      acc.replacedBuiltins.push(builtin.id);
-      continue;
-    }
-
-    const committed = await acc.executeTransactionalSetup({
+    const loadedExt = await acc.executeTransactionalSetup({
       id: builtin.id,
       source: "builtin",
       fatalOnFailure: false,
@@ -521,16 +626,17 @@ export async function loadExtensions(
       failurePrefix: `Built-in extension "${builtin.id}" setup failed`,
       initTimeoutMs,
     });
-    if (committed) {
+    if (loadedExt !== undefined) {
       loadedBuiltinIds.add(builtin.id);
+      acc.loadedBuiltinsByIndex.set(index, loadedExt);
     }
   }
 
-  // 5. Invoke allowed User Extensions in deterministic load order (user -> repo -> cli).
-  // Per ADR 0011 §6.2, id uniqueness applies across loaded Extensions: an id is claimed only
-  // after its setup transaction commits, so a failed/rolled-back extension does not block a
-  // later extension with the same id.
+  // 4. Invoke allowed User Extensions in deterministic load order (user -> repo -> cli).
+  // Single consistent rule (ADR 0011 §2.2, §6.2): only committed (loaded) User Extensions claim
+  // their Extension id and contribute to `committedReplacements`.
   const loadedUserExtensionIds = new Set<string>();
+  const committedReplacements = new Set<string>();
   for (const userExt of preparedUserExtensions) {
     const { candidate } = userExt;
     if (loadedUserExtensionIds.has(userExt.id)) {
@@ -548,7 +654,7 @@ export async function loadExtensions(
       continue;
     }
 
-    const committed = await acc.executeTransactionalSetup({
+    const loadedExt = await acc.executeTransactionalSetup({
       id: userExt.id,
       source: candidate.source,
       fatalOnFailure: isExplicitCli(candidate),
@@ -561,40 +667,80 @@ export async function loadExtensions(
       failurePrefix: `Extension "${userExt.id}" setup failed`,
       initTimeoutMs,
     });
-    if (committed) {
+    if (loadedExt !== undefined) {
       loadedUserExtensionIds.add(userExt.id);
+      acc.loadedUsers.push(loadedExt);
+      for (const target of userExt.replaces) {
+        committedReplacements.add(target);
+      }
     }
   }
 
-  return acc.toResult();
+  // 5. Invoke non-replaced `replaceable: true` Built-in Extensions, placing them in their
+  // original declared Built-in position in `result.loaded` (preserving Built-in -> User -> Repo -> CLI).
+  const handledReplaceableIds = new Set<string>();
+  for (const { index, builtin } of deferredReplaceableBuiltins) {
+    if (loadedBuiltinIds.has(builtin.id) || handledReplaceableIds.has(builtin.id)) {
+      acc.skipped.push({
+        source: "builtin",
+        path: builtin.id,
+        reason: `Duplicate built-in extension id "${builtin.id}"`,
+        code: "duplicate_extension_id",
+      });
+      continue;
+    }
+
+    if (committedReplacements.has(builtin.id)) {
+      handledReplaceableIds.add(builtin.id);
+      acc.replacedBuiltins.push(builtin.id);
+      continue;
+    }
+
+    const loadedExt = await acc.executeTransactionalSetup({
+      id: builtin.id,
+      source: "builtin",
+      fatalOnFailure: false,
+      setup: builtin.setup,
+      replaces: [],
+      path: builtin.id,
+      failurePrefix: `Built-in extension "${builtin.id}" setup failed`,
+      initTimeoutMs,
+    });
+    if (loadedExt !== undefined) {
+      loadedBuiltinIds.add(builtin.id);
+      acc.loadedBuiltinsByIndex.set(index, loadedExt);
+    }
+  }
+
+  return acc.toResult(builtins.length);
 }
 
 /**
- * Evicts Bun's module cache across all extension root subtrees plus any previously failed
- * canonical paths so Extension Reload picks up edits and recovers from prior syntax errors
- * (ADR 0011 §2.7, CDA-220).
+ * Evicts Bun's module cache across all extension root subtrees plus individual canonical module
+ * paths and previously failed canonical paths (including relative helpers of failed imports) so
+ * Extension Reload picks up edits and recovers from prior syntax errors (ADR 0011 §2.7, CDA-220).
  */
 export function evictExtensionCaches(
   roots: readonly string[],
-  failedPaths: readonly string[] = [],
+  moduleAndFailedPaths: readonly string[] = [],
   platform: NodeJS.Platform = process.platform,
 ): readonly string[] {
   const evicted = new Set<string>();
-  const failedKeySet = new Set(failedPaths.map((p) => canonicalPathKey(p, platform)));
+  const exactKeySet = new Set(moduleAndFailedPaths.map((p) => canonicalPathKey(p, platform)));
 
   for (const key of Object.keys(require.cache)) {
     const inRoot = roots.some((root) => isPathWithin(root, key, platform));
-    const inFailed = failedKeySet.has(canonicalPathKey(key, platform));
-    if (inRoot || inFailed) {
+    const inExact = exactKeySet.has(canonicalPathKey(key, platform));
+    if (inRoot || inExact) {
       delete require.cache[key];
       evicted.add(key);
     }
   }
 
-  // Also explicitly delete every failed canonical path in case Bun stored an unenumerated failed entry.
-  for (const failedPath of failedPaths) {
-    delete require.cache[failedPath];
-    evicted.add(failedPath);
+  // Explicitly delete every exact path in case Bun stored an unenumerated failed ESM entry.
+  for (const targetPath of moduleAndFailedPaths) {
+    delete require.cache[targetPath];
+    evicted.add(targetPath);
   }
 
   return [...evicted];
