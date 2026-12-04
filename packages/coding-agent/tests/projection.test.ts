@@ -263,16 +263,22 @@ describe("projectSessionLogEntry", () => {
       { kind: "context", lineNumber: 40, text: "export {};" },
     ] as const;
 
-    // Completes an edit call with the given outcome and result fields, then returns its entry.
-    function completedEdit(
+    // Queues and completes a call of the named tool with the given outcome and result fields, then
+    // returns its entry.
+    function completedToolCall(
       outcome: "succeeded" | "failed" | "denied",
       fields: Record<string, unknown>,
       toolName = "edit",
     ) {
       const result = { toolCallId: "e1", toolName, content, isError: false, ...fields };
+      const queued = event("tool_call_queued", {
+        modelTurnId: "t1",
+        queueIndex: 0,
+        toolCall: { id: "e1", name: toolName, arguments: JSON.stringify({ path: "src/math.ts" }) },
+      });
       const model = project([
         started,
-        editQueued,
+        queued,
         ...(outcome === "denied" ? [] : [editStarted]),
         event("tool_call_completed", {
           toolCallId: "e1",
@@ -286,7 +292,7 @@ describe("projectSessionLogEntry", () => {
     }
 
     it("projects a valid diff and keeps the result content", () => {
-      const entry = completedEdit("succeeded", { details: { diff: rows } });
+      const entry = completedToolCall("succeeded", { details: { diff: rows } });
 
       expect(entry.result).toEqual({
         content,
@@ -303,20 +309,20 @@ describe("projectSessionLogEntry", () => {
         { kind: "addition", lineNumber: 7, text: "new" },
         { kind: "truncated" },
       ] as const;
-      const entry = completedEdit("succeeded", { details: { diff } });
+      const entry = completedToolCall("succeeded", { details: { diff } });
 
       expect(entry.result?.details).toEqual({ kind: "edit_diff", rows: diff });
     });
 
     it("projects a diff of only a truncated row", () => {
-      const entry = completedEdit("succeeded", { details: { diff: [{ kind: "truncated" }] } });
+      const entry = completedToolCall("succeeded", { details: { diff: [{ kind: "truncated" }] } });
 
       expect(entry.result?.details).toEqual({ kind: "edit_diff", rows: [{ kind: "truncated" }] });
     });
 
     it("is immutable and shares nothing with the Run Event", () => {
       const diff = structuredClone(rows) as unknown as { text: string }[];
-      const entry = completedEdit("succeeded", { details: { diff } });
+      const entry = completedToolCall("succeeded", { details: { diff } });
       const projected = entry.result?.details;
 
       expect(Object.isFrozen(projected)).toBe(true);
@@ -349,7 +355,7 @@ describe("projectSessionLogEntry", () => {
         if (outcome.isError) throw new Error(outcome.content);
         expect(outcome.details).toBeDefined();
 
-        const entry = completedEdit("succeeded", {
+        const entry = completedToolCall("succeeded", {
           content: outcome.content,
           details: outcome.details,
         });
@@ -426,7 +432,7 @@ describe("projectSessionLogEntry", () => {
       ["a truncated row with extra fields", { diff: [{ kind: "truncated", text: "x" }] }],
       ["one bad row among valid ones", { diff: [...rows, { kind: "addition", lineNumber: 0 }] }],
     ])("keeps the plain result for %s", (_name, details) => {
-      const entry = completedEdit("succeeded", details === undefined ? {} : { details });
+      const entry = completedToolCall("succeeded", details === undefined ? {} : { details });
 
       expect(entry.result).toEqual({ content, isError: false });
     });
@@ -434,7 +440,7 @@ describe("projectSessionLogEntry", () => {
     it.each(["failed", "denied"] as const)(
       "keeps the plain result for a %s edit, even if details are present",
       (outcome) => {
-        const entry = completedEdit(outcome, {
+        const entry = completedToolCall(outcome, {
           isError: true,
           error: { code: "NO_MATCH", message: "no match" },
           details: { diff: rows },
@@ -446,7 +452,7 @@ describe("projectSessionLogEntry", () => {
     );
 
     it.each(["read", "bash", "write", "grep"])("ignores the details of %s", (toolName) => {
-      const entry = completedEdit("succeeded", { details: { diff: rows } }, toolName);
+      const entry = completedToolCall("succeeded", { details: { diff: rows } }, toolName);
 
       expect(entry.result).toEqual({ content, isError: false });
     });

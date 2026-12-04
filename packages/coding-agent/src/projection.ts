@@ -20,6 +20,7 @@ type Entry<Kind extends EntryKind> = Extract<SessionViewEntry, { kind: Kind }>;
 type ToolResultView = NonNullable<Entry<"tool_call">["result"]>;
 type ToolResultDetails = NonNullable<ToolResultView["details"]>;
 type EditDiffRow = ToolResultDetails["rows"][number];
+type ToolCallOutcome = Extract<RunEvent, { type: "tool_call_completed" }>["data"]["outcome"];
 
 // The longest Tool Call summary, in characters. A summary is one line under the TUI's width.
 const SUMMARY_LENGTH = 120;
@@ -287,7 +288,7 @@ function textOf({ content }: AssistantMessage | UserMessage): string {
     : content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
 }
 
-function toolResultOf(result: ToolResult, outcome: string): ToolResultView {
+function toolResultOf(result: ToolResult, outcome: ToolCallOutcome): ToolResultView {
   const details = outcome === "succeeded" && result.toolName === "edit" ? editDiffOf(result) : null;
   return {
     content: result.content,
