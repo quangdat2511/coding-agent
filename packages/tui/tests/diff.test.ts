@@ -380,8 +380,10 @@ describe("the colors of an edit diff", () => {
     ]);
     expect({ code, diagnostic: code === 0 ? "" : diagnostic }).toEqual({ code: 0, diagnostic: "" });
 
-    // The xterm palette: 1 is red, 2 green, 3 yellow (the notice's amber) and 8 bright black, the
-    // gray of the gutter and the gap. The header and the context keep the default color.
+    // The xterm palette: 1 is red, 2 green, 3 yellow (the notice's amber), 4 blue (running), 5
+    // magenta and 6 cyan (the badges) and 8 bright black, the gray of the gutter and the gap. The
+    // header and the context keep the default color. A closed gate takes every one of them away,
+    // the colors that were there before this diff included.
     const colored = {
       header: null,
       gutter: 8,
@@ -391,6 +393,9 @@ describe("the colors of an edit diff", () => {
       addedMarker: 2,
       gap: 8,
       notice: 3,
+      running: 4,
+      steer: 5,
+      next: 6,
     };
     const plain = {
       header: null,
@@ -401,6 +406,9 @@ describe("the colors of an edit diff", () => {
       addedMarker: null,
       gap: null,
       notice: null,
+      running: null,
+      steer: null,
+      next: null,
     };
     expect(JSON.parse(output)).toEqual({
       terminal: colored,

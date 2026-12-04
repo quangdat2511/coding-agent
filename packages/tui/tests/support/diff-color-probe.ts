@@ -1,6 +1,7 @@
 // Run by diff.test.ts in a child process with FORCE_COLOR=1, for the reason color-probe.ts gives.
 // It draws one edit diff under each environment the styling gate reads and prints the palette color
-// of the gutter, the removed and the added row, a context row and the header as JSON, per
+// of the gutter, the removed and the added row, a context row, the header, a notice, the run state
+// and the Queue strip's badges as JSON, per
 // environment.
 import { writeSync } from "node:fs";
 import { createTestTerminal, type TestTerminal } from "./terminal.ts";
@@ -32,7 +33,7 @@ function colorOf(terminal: TestTerminal, text: string): number | null {
 
 const result: Record<string, Record<string, number | null>> = {};
 for (const [name, env] of Object.entries(ENVIRONMENTS)) {
-  const terminal = createTestTerminal(60, 12);
+  const terminal = createTestTerminal(60, 16);
   const tui = mountOn(
     terminal,
     {
@@ -59,6 +60,14 @@ for (const [name, env] of Object.entries(ENVIRONMENTS)) {
         },
         { kind: "notice", id: "notice-1", text: "Stopped at the limit" },
       ],
+      // A run and two queued items, so the top border and the Queue strip draw their colors too.
+      run: { id: "run-1", modelTurn: 1, maxModelTurns: 4 },
+      queue: {
+        items: [
+          { id: "queued-1", kind: "steer", text: "use redis" },
+          { id: "queued-2", kind: "followUp", text: "add tests" },
+        ],
+      },
     },
     recordingHandlers().handlers,
     {},
@@ -74,6 +83,9 @@ for (const [name, env] of Object.entries(ENVIRONMENTS)) {
     addedMarker: colorOf(terminal, "+ new line"),
     gap: colorOf(terminal, "…"),
     notice: colorOf(terminal, "Stopped at the limit"),
+    running: colorOf(terminal, "running"),
+    steer: colorOf(terminal, "STEER"),
+    next: colorOf(terminal, "NEXT"),
   };
   await unmountTui();
 }
