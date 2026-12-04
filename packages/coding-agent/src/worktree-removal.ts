@@ -1,4 +1,4 @@
-import { realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { errnoOf } from "@coding-agent/tools";
 import { messageOf } from "./diagnostics.ts";
@@ -140,8 +140,9 @@ export interface CleanUpWorktreeOptions extends RemovalGuardOptions {
   readonly name: string;
   // The Worktree's top level, canonical.
   readonly path: string;
-  // The starting checkout's top level, where git removes the Worktree and deletes its branch.
-  readonly topLevel: string;
+  // The repository's shared git directory, where git removes the Worktree and deletes its branch.
+  // The starting checkout can be the Worktree itself, or another Worktree that is gone.
+  readonly commonDir: string;
   // §5.2's owner record, which the guard holds.
   readonly record: LockRecord;
   // A signal before the removal keeps the Worktree.
@@ -215,10 +216,16 @@ async function takeGuard(
 }
 
 async function removeUnderGuard(options: CleanUpWorktreeOptions): Promise<CleanupResult> {
-  const { git, name, path, topLevel } = options;
+  const { git, name, path, commonDir } = options;
   const branch = `${BRANCH_PREFIX}${name}`;
 
-  const status = await git(["status", "--porcelain"], path);
+  // The person can delete the folder during the Session. The branch then stays, and
+  // `--worktree <name>` recreates the Worktree on it (§6.5 case 3).
+  if (!(await folderExists(path))) return failed("its folder was deleted");
+
+  // Untracked files are always listed, whatever `status.showUntrackedFiles` says, or a setting of
+  // `no` would read them as nothing to lose.
+  const status = await git(["status", "--porcelain", "--untracked-files=normal"], path);
   if (status.exitCode !== 0) {
     return failed(`git status failed: ${firstLineOf(status.stderr)}`);
   }
@@ -269,18 +276,30 @@ async function removeUnderGuard(options: CleanUpWorktreeOptions): Promise<Cleanu
   if (options.signal?.aborted === true) return failed("a signal arrived before the removal");
 
   // Never `rm -rf`: without `--force`, git refuses a Worktree with changes, and deletes its ignored
-  // files, such as a copied `.env` or `node_modules`.
-  const removed = await git(["worktree", "remove", path], topLevel);
+  // files, such as a copied `.env` or `node_modules`. git's own check reads
+  // `status.showUntrackedFiles` too, so it is set here, or `no` would let untracked files go.
+  const removed = await git(
+    ["-c", "status.showUntrackedFiles=normal", "worktree", "remove", path],
+    commonDir,
+  );
   if (removed.exitCode !== 0) {
     return failed(`git worktree remove failed: ${firstLineOf(removed.stderr)}`);
   }
   if (!branchExists) return { removed: true };
   // Every commit on the branch is on another ref, so `-D` loses nothing; `-d` would also ask that
   // the branch be merged into the current HEAD. No other branch is ever deleted.
-  const deleted = await git(["branch", "-D", branch], topLevel);
+  const deleted = await git(["branch", "-D", branch], commonDir);
   return deleted.exitCode === 0
     ? { removed: true }
     : { removed: true, branchError: firstLineOf(deleted.stderr) };
+}
+
+async function folderExists(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 // Whether `root` is `folder` or lies inside it, compared as the sessions folder hashes them. A held

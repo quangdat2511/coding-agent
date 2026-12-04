@@ -138,7 +138,7 @@ function cleanUp(worktree: OpenedWorktree, more: Partial<CleanUpWorktreeOptions>
     home,
     name: worktree.name,
     path: worktree.path,
-    topLevel: worktree.topLevel,
+    commonDir: worktree.commonDir,
     record: ownerRecord({ repoRoot: worktree.sessionRoot, sessionId: SESSION_ID }),
     ...more,
   });
@@ -335,6 +335,82 @@ describe("keeping a Worktree at Quit", () => {
     const signal = AbortSignal.abort();
     expect((await keptFor(worktree, { signal })).kind).toBe("failed");
   });
+
+  it("keeps it with untracked files when status.showUntrackedFiles is no", async () => {
+    git(repository, "config", "status.showUntrackedFiles", "no");
+    const worktree = await opened();
+    await writeFile(join(worktree.path, "notes.md"), "draft\n");
+
+    expect(await keptFor(worktree)).toEqual({ kind: "untracked_files" });
+    expect(existsSync(join(worktree.path, "notes.md"))).toBe(true);
+  });
+
+  it("lets git worktree remove refuse untracked files when status.showUntrackedFiles is no", async () => {
+    git(repository, "config", "status.showUntrackedFiles", "no");
+    const worktree = await opened();
+    await writeFile(join(worktree.path, "notes.md"), "draft\n");
+    // A status that misses the file still leaves git's own check in `git worktree remove`.
+    const real = gitThrough(launcher);
+    const missingStatus: CleanUpWorktreeOptions["git"] = async (args, cwd) =>
+      args[0] === "status" ? { exitCode: 0, stdout: "", stderr: "" } : real(args, cwd);
+
+    const reason = await keptFor(worktree, { git: missingStatus });
+    expect(reason.kind === "failed" ? reason.message : "").toStartWith(
+      "git worktree remove failed: ",
+    );
+    expect(existsSync(join(worktree.path, "notes.md"))).toBe(true);
+  });
+
+  it("keeps it while a lock cannot be read, as another Coding Agent's may be", async () => {
+    const worktree = await opened();
+    const lock = await holdLockElsewhere(join(worktree.path, "packages", "ai"));
+    const busy: LockFiles = {
+      ...nodeLockFiles,
+      read(path) {
+        if (path === lock) throw Object.assign(new Error("resource busy"), { code: "EBUSY" });
+        return nodeLockFiles.read(path);
+      },
+    };
+    expect(await keptFor(worktree, { files: busy })).toEqual({ kind: "other_coding_agent" });
+  });
+
+  it("keeps the branch, and says why, when the person deleted the Worktree's folder", async () => {
+    const worktree = await opened();
+    await rm(worktree.path, { recursive: true, force: true });
+
+    const result = await cleanUp(worktree);
+    expect(result).toEqual({
+      removed: false,
+      reason: { kind: "failed", message: "its folder was deleted" },
+    });
+    expect(branchExists(repository, "coding-agent/fix-login")).toBe(true);
+    expect(cleanupLine(result, { name: "fix-login", shownPath: "~/fix-login" })).toBe(
+      "Worktree kept at ~/fix-login (branch coding-agent/fix-login): its folder was deleted. " +
+        "Resume: coding-agent --worktree fix-login --continue",
+    );
+  });
+});
+
+describe("removing a Worktree whose starting checkout is gone (ADR 0009 §6.8)", () => {
+  it("removes it when Coding Agent started inside that same Worktree", async () => {
+    const first = await opened();
+    const again = await opened("fix-login", first.path);
+    expect(again.path).toBe(first.path);
+
+    expect(await cleanUp(again)).toEqual({ removed: true });
+    expect(existsSync(first.path)).toBe(false);
+    expect(branchExists(repository, "coding-agent/fix-login")).toBe(false);
+  });
+
+  it("removes it when the Worktree it started in was removed first", async () => {
+    const other = await opened("add-cache");
+    const worktree = await opened("fix-login", other.path);
+    git(repository, "worktree", "remove", other.path);
+
+    expect(await cleanUp(worktree)).toEqual({ removed: true });
+    expect(existsSync(worktree.path)).toBe(false);
+    expect(branchExists(repository, "coding-agent/fix-login")).toBe(false);
+  });
 });
 
 describe("the removal guard of an opener (ADR 0009 §6.9, §9.8)", () => {
@@ -450,7 +526,10 @@ describe("an opener racing a removal (ADR 0009 §6.9)", () => {
     });
     git(repository, "worktree", "remove", first.path);
     git(repository, "branch", "-D", "coding-agent/fix-login");
-    await Bun.sleep(1_200);
+    // The opener says it waits once it has waited 1 s. On a loaded machine it reaches the guard
+    // later than a fixed sleep would allow, so the test waits for the line itself.
+    const deadline = Date.now() + 20_000;
+    while (said.length === 0 && !settled && Date.now() < deadline) await Bun.sleep(50);
     expect(settled).toBe(false);
     await rm(guard);
 

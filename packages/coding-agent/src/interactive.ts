@@ -230,7 +230,7 @@ async function cleanUpAtQuit(
     home,
     name: worktree.name,
     path: worktree.path,
-    topLevel: worktree.topLevel,
+    commonDir: worktree.commonDir,
     record: ownerRecord({ repoRoot: worktree.sessionRoot, sessionId }),
     signal: options.signal,
   });

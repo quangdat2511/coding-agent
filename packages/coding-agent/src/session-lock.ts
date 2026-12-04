@@ -510,7 +510,8 @@ export interface HeldLockEntry {
 
 // Every held `*.lock` under `<CODING_AGENT_HOME>/sessions/` (ADR 0009 §6.9). A removal reads them
 // all, because a Repository Root inside a Worktree can be any subfolder of it, so its sessions
-// folder cannot be named in advance. An entry that cannot be read is passed over.
+// folder cannot be named in advance. A lock that cannot be read, as on EBUSY, counts as held by an
+// unknown owner, so a removal keeps the Worktree rather than risk a Coding Agent inside it.
 export function heldLocksIn(
   home: string,
   options: {
@@ -537,7 +538,9 @@ export function heldLocksIn(
         const found = files.read(path);
         if (found === undefined || judge(found).state !== "held") continue;
         held.push({ path, ...looseOwnerOf(found.text) });
-      } catch {}
+      } catch {
+        held.push({ path });
+      }
     }
   }
   return held;

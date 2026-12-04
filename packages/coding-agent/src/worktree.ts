@@ -41,7 +41,8 @@ export interface GitResult {
 // Runs one git command in `cwd`.
 export type Git = (args: readonly string[], cwd: string) => Promise<GitResult>;
 
-// git could not be started, almost always because it is not on PATH.
+// git could not be started: almost always because it is not on PATH, or because the folder it was
+// to run in is gone.
 export class GitNotFound extends Error {}
 
 // A step below `openWorktree` that cannot go on, with the message of its refusal.
@@ -56,7 +57,10 @@ export function gitThrough(launcher: ChildProcessLauncher): Git {
     try {
       child = launcher.launch(["git", ...args], { cwd });
     } catch (error) {
-      if (errnoOf(error) === "ENOENT") throw new GitNotFound();
+      if (errnoOf(error) === "ENOENT") {
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new GitNotFound(`cannot start git in ${cwd}: ${reason}`);
+      }
       throw error;
     }
     const [exitCode, stdout, stderr] = await Promise.all([
@@ -144,8 +148,10 @@ export interface OpenedWorktree {
   readonly name: string;
   // The Worktree's top level.
   readonly path: string;
-  // The starting checkout's top level, where cleanup at Quit removes the Worktree (§6.8).
-  readonly topLevel: string;
+  // The repository's shared git directory, where cleanup at Quit removes the Worktree and deletes
+  // its branch (§6.8). Unlike the starting checkout, it stays when that checkout is the Worktree
+  // itself or another Worktree that is removed first.
+  readonly commonDir: string;
   readonly outcome: WorktreeOutcome;
   // The Session's Repository Root inside the Worktree, canonical (§6.6).
   readonly sessionRoot: string;
@@ -382,7 +388,7 @@ async function open(options: OpenWorktreeOptions): Promise<OpenWorktreeResult> {
       worktree: {
         name,
         path,
-        topLevel,
+        commonDir: repository.commonDir,
         outcome: opened.outcome,
         sessionRoot: await realpath(sessionRoot),
         notice: await noticeOf({
