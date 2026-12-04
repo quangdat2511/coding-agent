@@ -3,13 +3,25 @@ import {
   type AgentResult,
   type AgentRun,
   type AgentState,
+  type ModelPort,
+  openAgentRun,
+  type RepoPath,
   type RunCommand,
   type RunEvent,
   type RunLimits,
+  type ToolRegistry,
   transcriptFromRunEvents,
 } from "@coding-agent/agent-core";
-import type { Message } from "@coding-agent/ai";
+import {
+  type AssistantMessage,
+  createProviderDirectory,
+  type Message,
+  type ModelStream,
+  type Usage,
+} from "@coding-agent/ai";
 import type { AgentRunRequest, OpenAgentRun } from "../src/agent-run-factory.ts";
+import type { ProviderId } from "../src/flags.ts";
+import { createModelPort } from "../src/model-port.ts";
 import { RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
 import {
   CANCELLATION_TIMEOUT_NOTICE,
@@ -23,8 +35,10 @@ import {
 } from "../src/session-controller.ts";
 import { createSessionFile, type SessionFileSystem } from "../src/session-file.ts";
 import type { SessionLogEntry } from "../src/session-log.ts";
+import { transcriptWording } from "../src/transcript-wording.ts";
 import { waitFor } from "./support/fake-tui.ts";
 import { withTemporaryDirectory } from "./support/process.ts";
+import { inOrder, replay, replayRejection, withProvider } from "./support/recorded-provider.ts";
 import { scriptedAgent } from "./support/scripted-agent.ts";
 import {
   SAVED_SESSION_ID,
@@ -155,6 +169,7 @@ describe("a new Session", () => {
       root: "/repo",
       model: { provider: "google", id: "gemini-test" },
     });
+    expect("usage" in session).toBe(false);
     expect(run).toBeUndefined();
   });
 
@@ -1529,5 +1544,490 @@ describe("provisionalSessionName", () => {
     ["\r\n  only line\r\n", "only line"],
   ])("names %j as %j", (task, name) => {
     expect(provisionalSessionName(task)).toBe(name);
+  });
+});
+
+function openModelRun(selectModel: () => ModelPort): OpenAgentRun {
+  let ids = 0;
+  const repoRoot = "/repo" as RepoPath;
+  const tools: ToolRegistry = { get: () => undefined, list: () => [] };
+  return (request) =>
+    openAgentRun({
+      model: selectModel(),
+      systemPrompt: request.systemPrompt,
+      ...(request.transcript === undefined ? {} : { transcript: request.transcript }),
+      tools,
+      workspace: {
+        repoRoot,
+        resolveExisting: async () => ({ ok: true, path: repoRoot }),
+        resolveForCreate: async () => ({ ok: true, path: repoRoot }),
+      },
+      approvalPolicy: "ask",
+      verification: { verify: async () => ({ outcome: "succeeded", evidence: [] }) },
+      limits: { ...request.limits, maxDurationMs: 60_000 },
+      clock: {
+        now: () => "2026-12-03T00:00:00.000Z",
+        monotonicMs: () => 0,
+        setTimer: (delayMs, callback) => {
+          const timer = setTimeout(callback, delayMs);
+          return () => clearTimeout(timer);
+        },
+      },
+      ids: { next: (kind) => `${kind}-${++ids}` },
+      wording: transcriptWording,
+    });
+}
+
+// Opens real Agent Runs over a custom list of ModelStreams for cases recorded fixtures do not emit
+// (such as provider-reported totalFromProvider or mid-stream usage followed by a failure).
+function openUsageRuns(streams: (() => ModelStream)[]): OpenAgentRun {
+  const model: ModelPort = {
+    identity: { id: "fake-model", name: "Fake", provider: "fake" },
+    capabilities: {
+      parallelToolCallControl: true,
+      cancellation: "client_abort_only",
+      toolArgumentDelivery: "whole",
+      usageTiming: "final",
+      serverSideTools: false,
+    },
+    stream: () => {
+      const next = streams.shift();
+      if (next === undefined) throw new Error("no more streams");
+      return next();
+    },
+  };
+  return openModelRun(() => model);
+}
+
+const directory = createProviderDirectory();
+
+function recordedPort(provider: ProviderId, modelId: string): ModelPort {
+  const model = directory.getModel(provider, modelId);
+  if (model === undefined) throw new Error(`Missing model ${provider}/${modelId}`);
+  return createModelPort({
+    model,
+    credential: { variable: "TEST_API_KEY", reveal: () => "sk-test-credential-value" },
+    sampling: { maxOutputTokens: null, temperature: null },
+    transportRetryBound: 0,
+  });
+}
+
+function textTurnStream(text: string, usage?: Usage): ModelStream {
+  const result: AssistantMessage = {
+    role: "assistant",
+    content: [{ type: "text", text }],
+    model: "fake-model",
+    finishReason: { reason: "end_turn", rawReason: "end_turn" },
+    ...(usage === undefined ? {} : { usage }),
+  };
+  return {
+    async *[Symbol.asyncIterator]() {
+      yield { type: "stream_start" } as const;
+      yield { type: "content_block_start", index: 0, block: { type: "text", text: "" } } as const;
+      yield { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } } as const;
+      yield { type: "content_block_stop", index: 0 } as const;
+      yield { type: "turn_end", message: result } as const;
+    },
+    result: async () => result,
+  };
+}
+
+function preStreamError(): ModelStream {
+  return {
+    async *[Symbol.asyncIterator]() {
+      yield { type: "error", error: { message: "Unauthorized", httpStatus: 401 } } as const;
+    },
+    result: async () => {
+      throw new Error("no message");
+    },
+  };
+}
+
+describe("Session Usage", () => {
+  it("sums totalFromProvider ?? total across turns and Agent Runs, keeping cache fields absent until reported", async () => {
+    const started = start({
+      openRun: openUsageRuns([
+        () =>
+          textTurnStream("first", {
+            inputTokens: 100,
+            outputTokens: 40,
+            cost: {
+              input: 0.01,
+              output: 0.02,
+              cacheRead: 0,
+              cacheWrite: 0,
+              total: 0.03,
+              totalFromProvider: 0.005,
+            },
+          }),
+        () =>
+          textTurnStream("second", {
+            inputTokens: 200,
+            outputTokens: 60,
+            cachedInputTokens: 50,
+            cost: { input: 0.02, output: 0.03, cacheRead: 0.001, cacheWrite: 0, total: 0.051 },
+          }),
+        () =>
+          textTurnStream("third", {
+            inputTokens: 30,
+            outputTokens: 10,
+            cacheWriteTokens: 25,
+            cost: {
+              input: 0.003,
+              output: 0.005,
+              cacheRead: 0,
+              cacheWrite: 0.002,
+              total: 0.01,
+              totalFromProvider: 0,
+            },
+          }),
+      ]),
+    });
+
+    await started.controller.act("session.submit", { text: "run 1", kind: "steer" });
+    await started.controller.idle();
+    expect(started.controller.state().session.usage).toEqual({
+      inputTokens: 100,
+      outputTokens: 40,
+      costUsd: 0.005,
+    });
+    expect("cacheReadTokens" in (started.controller.state().session.usage ?? {})).toBe(false);
+    expect("cacheWriteTokens" in (started.controller.state().session.usage ?? {})).toBe(false);
+
+    // Publishes a `state` update right after `model_turn_completed` is appended.
+    const completedIdx = started.updates.findIndex(
+      (update) => update.type === "appended" && update.entry.type === "model_turn_completed",
+    );
+    expect(completedIdx).toBeGreaterThanOrEqual(0);
+    expect(started.updates[completedIdx + 1]).toEqual({
+      type: "state",
+      state: expect.objectContaining({
+        session: expect.objectContaining({
+          usage: { inputTokens: 100, outputTokens: 40, costUsd: 0.005 },
+        }),
+      }),
+    });
+
+    await started.controller.act("session.submit", { text: "run 2", kind: "steer" });
+    await started.controller.idle();
+    const run2Usage = started.controller.state().session.usage;
+    expect(run2Usage).toMatchObject({
+      inputTokens: 300,
+      outputTokens: 100,
+      cacheReadTokens: 50,
+    });
+    expect(run2Usage?.costUsd).toBeCloseTo(0.056, 10);
+    expect("cacheWriteTokens" in (run2Usage ?? {})).toBe(false);
+
+    await started.controller.act("session.submit", { text: "run 3", kind: "steer" });
+    await started.controller.idle();
+    const run3Usage = started.controller.state().session.usage;
+    expect(run3Usage).toMatchObject({
+      inputTokens: 330,
+      outputTokens: 110,
+      cacheReadTokens: 50,
+      cacheWriteTokens: 25,
+    });
+    expect(run3Usage?.costUsd).toBeCloseTo(0.056, 10);
+  });
+
+  it("sums a Steer taken mid-run and a Follow-up that opens its own Agent Run", async () => {
+    const turnUsage = {
+      inputTokens: 10,
+      outputTokens: 2,
+      cost: { input: 0.001, output: 0.001, cacheRead: 0, cacheWrite: 0, total: 0.002 },
+    };
+    const agent = scriptedAgent({ usage: turnUsage });
+    let items = 0;
+    const started = start({
+      openRun: agent.open,
+      newItemId: () => `queued-${++items}`,
+    });
+    const { controller, log } = started;
+
+    const runId = runIdOf(await controller.act("session.submit", { text: "first", kind: "steer" }));
+    const approvalId = await approvalOf(log, runId);
+
+    // Queue the Steer and the Follow-up while the first run waits at its Approval.
+    expect(
+      itemIdOf(await controller.act("session.submit", { text: "use redis", kind: "steer" })),
+    ).toBe("queued-1");
+    expect(
+      itemIdOf(await controller.act("session.submit", { text: "next task", kind: "followUp" })),
+    ).toBe("queued-2");
+
+    expect(
+      await controller.act("run.resolveApproval", { runId, approvalId, decision: "allow" }),
+    ).toEqual({ ok: true });
+    await waitFor(() => ofType(log(), "steer_taken").length > 0, "the Steer taken");
+
+    // The first run's second turn carries the Steer, and the Follow-up opens its own run. That
+    // run's first turn has not completed while it waits at its Approval.
+    await waitFor(() => controller.state().run?.id !== runId, "the Follow-up run");
+    const followUpRunId = controller.state().run?.id ?? "";
+    const followUpApprovalId = await approvalOf(log, followUpRunId);
+    expect(controller.state().session.usage).toEqual({
+      inputTokens: 20,
+      outputTokens: 4,
+      costUsd: 0.004,
+    });
+
+    expect(
+      await controller.act("run.resolveApproval", {
+        runId: followUpRunId,
+        approvalId: followUpApprovalId,
+        decision: "allow",
+      }),
+    ).toEqual({ ok: true });
+    await controller.idle();
+    expect(controller.state().session.usage).toEqual({
+      inputTokens: 40,
+      outputTokens: 8,
+      costUsd: 0.008,
+    });
+  });
+
+  it("keeps cost known across noUsage turns and makes it unknown forever after tokens without cost", async () => {
+    const started = start({
+      openRun: openUsageRuns([
+        preStreamError,
+        () =>
+          textTurnStream("priced", {
+            inputTokens: 10,
+            outputTokens: 5,
+            cost: { input: 0.001, output: 0.002, cacheRead: 0, cacheWrite: 0, total: 0.003 },
+          }),
+        preStreamError,
+        () => textTurnStream("unpriced", { inputTokens: 20, outputTokens: 8 }),
+        () =>
+          textTurnStream("priced again", {
+            inputTokens: 5,
+            outputTokens: 2,
+            cost: { input: 0.001, output: 0.001, cacheRead: 0, cacheWrite: 0, total: 0.002 },
+          }),
+      ]),
+    });
+
+    await started.controller.act("session.submit", { text: "401 first", kind: "steer" });
+    await started.controller.idle();
+    expect(started.controller.state().session.usage).toEqual({
+      inputTokens: 0,
+      outputTokens: 0,
+      costUsd: 0,
+    });
+
+    await started.controller.act("session.submit", { text: "priced", kind: "steer" });
+    await started.controller.idle();
+    expect(started.controller.state().session.usage).toEqual({
+      inputTokens: 10,
+      outputTokens: 5,
+      costUsd: 0.003,
+    });
+
+    await started.controller.act("session.submit", { text: "401 after", kind: "steer" });
+    await started.controller.idle();
+    expect(started.controller.state().session.usage).toEqual({
+      inputTokens: 10,
+      outputTokens: 5,
+      costUsd: 0.003,
+    });
+
+    await started.controller.act("session.submit", { text: "unpriced", kind: "steer" });
+    await started.controller.idle();
+    expect(started.controller.state().session.usage).toEqual({
+      inputTokens: 30,
+      outputTokens: 13,
+    });
+    expect("costUsd" in (started.controller.state().session.usage ?? {})).toBe(false);
+
+    await started.controller.act("session.submit", { text: "priced again", kind: "steer" });
+    await started.controller.idle();
+    expect(started.controller.state().session.usage).toEqual({
+      inputTokens: 35,
+      outputTokens: 15,
+    });
+    expect("costUsd" in (started.controller.state().session.usage ?? {})).toBe(false);
+  });
+
+  it("never reads run_settled usage so nothing is counted twice", async () => {
+    const turnUsage = {
+      inputTokens: 10,
+      outputTokens: 5,
+      cachedInputTokens: 0,
+      cost: { input: 0.001, output: 0.002, cacheRead: 0, cacheWrite: 0, total: 0.003 },
+    };
+    const result: AgentResult = {
+      outcome: "succeeded",
+      finalMessage: {
+        role: "assistant",
+        content: [{ type: "text", text: "Done." }],
+        model: "fake-model",
+        finishReason: { reason: "end_turn", rawReason: "end_turn" },
+      },
+      usage: {
+        inputTokens: 999,
+        outputTokens: 888,
+        cachedInputTokens: 777,
+        cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 0, total: 6 },
+      },
+      verification: { outcome: "succeeded", evidence: [] },
+      workspaceChanged: false,
+      partialChangesPossible: false,
+      lastSequence: 2,
+    };
+    const runWithTurnAndResult = (): AgentRun => {
+      const base = settlingRun(result, []);
+      return {
+        ...base,
+        events: () => ({
+          async *[Symbol.asyncIterator]() {
+            yield {
+              runId: "run-fake",
+              sequence: 1,
+              occurredAt: "2026-12-03T00:00:00.000Z",
+              type: "model_turn_completed",
+              data: { modelTurnId: "t-1", outcome: "completed", usage: turnUsage },
+            };
+            yield {
+              runId: "run-fake",
+              sequence: 2,
+              occurredAt: "2026-12-03T00:00:00.000Z",
+              type: "run_settled",
+              data: { result },
+            };
+          },
+        }),
+      };
+    };
+    const started = start({
+      openRun: (() => {
+        let count = 0;
+        return () => ({
+          ok: true,
+          run: ++count === 1 ? settlingRun(result, []) : runWithTurnAndResult(),
+        });
+      })(),
+    });
+    await started.controller.act("session.submit", { text: "settling only", kind: "steer" });
+    await started.controller.idle();
+    expect("usage" in started.controller.state().session).toBe(false);
+
+    await started.controller.act("session.submit", { text: "turn then settled", kind: "steer" });
+    await started.controller.idle();
+    expect(started.controller.state().session.usage).toEqual({
+      inputTokens: 10,
+      outputTokens: 5,
+      cacheReadTokens: 0,
+      costUsd: 0.003,
+    });
+  });
+
+  it("includes partial usage emitted before a mid-stream failure", async () => {
+    const partialStream = (): ModelStream => ({
+      async *[Symbol.asyncIterator]() {
+        yield { type: "stream_start" } as const;
+        yield {
+          type: "turn_delta",
+          usage: {
+            inputTokens: 40,
+            outputTokens: 12,
+            cost: { input: 0.004, output: 0.006, cacheRead: 0, cacheWrite: 0, total: 0.01 },
+          },
+        } as const;
+        yield { type: "error", error: { message: "stream dropped" } } as const;
+      },
+      result: async () => {
+        throw new Error("stream dropped");
+      },
+    });
+    const started = start({ openRun: openUsageRuns([partialStream]) });
+    await started.controller.act("session.submit", { text: "mid-stream fail", kind: "steer" });
+    await started.controller.idle();
+
+    expect(started.controller.state().session.usage).toEqual({
+      inputTokens: 40,
+      outputTokens: 12,
+      costUsd: 0.01,
+    });
+  });
+
+  it("records $0 known cost on an initial pre-stream 401 rejection on the recorded-provider harness", async () => {
+    await withProvider(replayRejection("opencode/http-401.synthetic.json", 401), async () => {
+      const started = start({
+        openRun: openModelRun(() => recordedPort("opencode", "deepseek-v4.1-flash")),
+      });
+      await started.controller.act("session.submit", { text: "unauthorized", kind: "steer" });
+      await started.controller.idle();
+
+      const usage = started.controller.state().session.usage;
+      expect(usage).toEqual({ inputTokens: 0, outputTokens: 0, costUsd: 0 });
+      expect("cacheReadTokens" in (usage ?? {})).toBe(false);
+      expect("cacheWriteTokens" in (usage ?? {})).toBe(false);
+    });
+  });
+
+  it("accumulates priced, noUsage, cache-reporting, and unpriced runs on the recorded-provider harness", async () => {
+    await withProvider(
+      inOrder([
+        replay("anthropic/text-turn.txt"),
+        replayRejection("opencode/http-401.synthetic.json", 401),
+        replay("opencode/named-task-read-only/turn-2.txt"),
+        replay("anthropic/text-turn.txt"),
+      ]),
+      async () => {
+        const ports = [
+          () => recordedPort("anthropic", "claude-haiku-4-5"),
+          () => recordedPort("opencode", "deepseek-v4.1-flash"),
+          () => recordedPort("opencode", "deepseek-v4.1-flash"),
+          () => recordedPort("anthropic", "claude-haiku-4-5"),
+        ];
+        const started = start({
+          openRun: openModelRun(() => {
+            const next = ports.shift();
+            if (next === undefined) throw new Error("no more recorded ports");
+            return next();
+          }),
+        });
+
+        await started.controller.act("session.submit", { text: "priced", kind: "steer" });
+        await started.controller.idle();
+        expect(started.controller.state().session.usage).toEqual({
+          inputTokens: 25,
+          outputTokens: 9,
+          costUsd: 0.00007,
+        });
+        expect("cacheReadTokens" in (started.controller.state().session.usage ?? {})).toBe(false);
+        expect("cacheWriteTokens" in (started.controller.state().session.usage ?? {})).toBe(false);
+
+        await started.controller.act("session.submit", { text: "401 after", kind: "steer" });
+        await started.controller.idle();
+        expect(started.controller.state().session.usage).toEqual({
+          inputTokens: 25,
+          outputTokens: 9,
+          costUsd: 0.00007,
+        });
+
+        await started.controller.act("session.submit", { text: "unpriced cached", kind: "steer" });
+        await started.controller.idle();
+        const afterUnpriced = started.controller.state().session.usage;
+        expect(afterUnpriced).toEqual({
+          inputTokens: 265,
+          outputTokens: 29,
+          cacheReadTokens: 320,
+        });
+        expect("cacheWriteTokens" in (afterUnpriced ?? {})).toBe(false);
+        expect("costUsd" in (afterUnpriced ?? {})).toBe(false);
+
+        await started.controller.act("session.submit", { text: "priced later", kind: "steer" });
+        await started.controller.idle();
+        const afterPriced = started.controller.state().session.usage;
+        expect(afterPriced).toEqual({
+          inputTokens: 290,
+          outputTokens: 38,
+          cacheReadTokens: 320,
+        });
+        expect("costUsd" in (afterPriced ?? {})).toBe(false);
+      },
+    );
   });
 });

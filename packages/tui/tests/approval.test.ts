@@ -15,11 +15,12 @@ import {
 } from "./support/tui.ts";
 
 // The width inside the frame, and the rows of the Session view, the Prompt and the bottom border:
-// the Session view gets 8 of them. The top border and the separator take FRAME_ROWS more.
+// the Session view gets 8 of them. The top border, the separator and the Session Usage row take
+// FRAME_ROWS more.
 const COLUMNS = 40;
 const SCREEN_ROWS = 10;
-const FRAME_ROWS = 2;
-const PROMPT_ROW = SCREEN_ROWS + FRAME_ROWS - 2;
+const FRAME_ROWS = 3;
+const PROMPT_ROW = SCREEN_ROWS + FRAME_ROWS - 3;
 // The reason's row in the overlay: above its bottom border, which is the Session view's last row,
 // above the separator.
 const REASON_ROW = PROMPT_ROW - 3;
@@ -395,7 +396,7 @@ describe("Approval overlay", () => {
   });
 
   it("drops the border but keeps the summary on a Session view of three rows", async () => {
-    // Three Session view rows, the Prompt and the bottom border.
+    // Three Session view rows, the Prompt and the bottom border (plus FRAME_ROWS = 8 total).
     const { tui, terminal, decisions, pause } = mount(
       { sessionView: SESSION_VIEW, pendingApproval: WRITE_APPROVAL },
       COLUMNS,
@@ -483,8 +484,8 @@ describe("Approval overlay", () => {
       1,
     );
     await tui.flush();
-    // The top border, the Prompt and the bottom border.
-    expect(terminal.screen()).toHaveLength(3);
+    // The top border, the Prompt, Session Usage and the bottom border.
+    expect(terminal.screen()).toHaveLength(4);
     expect(prompt(terminal)).toBe("›");
     pause();
     await terminal.press("y");

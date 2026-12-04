@@ -36,6 +36,15 @@ export interface QueuedItem {
   readonly text: string;
 }
 
+// Not exported from index.ts. Consumers derive it with NonNullable<TuiModel["session"]["usage"]>.
+export interface SessionUsage {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheReadTokens?: number;
+  readonly cacheWriteTokens?: number;
+  readonly costUsd?: number;
+}
+
 // Not exported from index.ts. Consumers derive it with TuiModel["session"].
 export interface TuiSession {
   readonly id: string;
@@ -45,6 +54,9 @@ export interface TuiSession {
   readonly root: string;
   // The model the next Agent Run uses.
   readonly model: { readonly provider: string; readonly id: string };
+  // Cumulative tokens and cost across completed Model Turns of this Session. Absent until the
+  // first Model Turn completes (ADR 0009 §8.1 and §12).
+  readonly usage?: SessionUsage;
 }
 
 // Not exported from index.ts. Consumers derive it with NonNullable<TuiModel["run"]>.

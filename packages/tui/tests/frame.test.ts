@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { fileURLToPath } from "node:url";
-import { formatRoot, frameLayout, SPINNER_MS } from "../src/frame.tsx";
+import { formatRoot, frameLayout, SPINNER_MS, sessionUsageLine } from "../src/frame.tsx";
 import { queueCounts, queueStripHeight, queueStripRows } from "../src/queue-strip.ts";
 import { mountTui } from "../src/render.tsx";
 import { QUIT_CONFIRMATION } from "../src/replies.ts";
@@ -143,15 +143,16 @@ describe("the top border", () => {
 });
 
 describe("inside the frame", () => {
-  it("shows the Session view, a separator and the Prompt marked ›, top to bottom", async () => {
+  it("shows the Session view, a separator, the Prompt marked ›, and Session Usage, top to bottom", async () => {
     const sessionView: SessionViewEntry[] = [{ kind: "user", id: "task", text: "Sửa test" }];
     const { tui, terminal } = mount({ sessionView });
     await terminal.press("abc");
     await tui.flush();
     const screen = terminal.screen();
     expect(screen[1]).toBe(`│ › Sửa test${" ".repeat(70)} │`);
-    expect(screen[ROWS - 3]).toBe(`├${"─".repeat(COLUMNS - 2)}┤`);
-    expect(screen[ROWS - 2]).toBe(`│ › abc${" ".repeat(75)} │`);
+    expect(screen[ROWS - 4]).toBe(`├${"─".repeat(COLUMNS - 2)}┤`);
+    expect(screen[ROWS - 3]).toBe(`│ › abc${" ".repeat(75)} │`);
+    expect(screen[ROWS - 2]).toBe(`│ ↑0 ↓0${" ".repeat(75)} │`);
   });
 
   it("draws Session notices as amber rows of the Session view", async () => {
@@ -362,8 +363,9 @@ describe("frameLayout", () => {
       separator: true,
       queueSeparator: true,
       queue: 4,
-      sessionViewHeight: 7,
-      promptTop: 14,
+      usage: true,
+      sessionViewHeight: 6,
+      promptTop: 13,
       height: 16,
     });
     // A short terminal drops the Session view and the strip's separator before the strip.
@@ -371,31 +373,77 @@ describe("frameLayout", () => {
       separator: false,
       queueSeparator: false,
       queue: 3,
+      usage: false,
       sessionViewHeight: 0,
       height: 6,
     });
+    // A short terminal drops the Session view and the strip's separator before the strip, and the
+    // Session Usage row before the strip's rows, so the strip keeps its 4 rows at 8 rows.
     expect(frameLayout(8, 1, 4)).toMatchObject({
       separator: false,
       queueSeparator: true,
       queue: 4,
+      usage: false,
       sessionViewHeight: 0,
       promptTop: 6,
     });
   });
 
-  it("fills the screen, dropping the separator, the Session view and the borders in turn", () => {
+  it("fills the screen, dropping the separator, the Session view, Session Usage and the borders in turn", () => {
     expect(frameLayout(10, 1)).toMatchObject({
       top: true,
       separator: true,
+      usage: true,
       bottom: true,
-      sessionViewHeight: 6,
-      promptTop: 8,
+      sessionViewHeight: 5,
+      promptTop: 7,
       height: 10,
     });
-    expect(frameLayout(4, 1)).toMatchObject({ separator: false, sessionViewHeight: 1, height: 4 });
-    expect(frameLayout(3, 1)).toMatchObject({ top: true, sessionViewHeight: 0, height: 3 });
-    expect(frameLayout(2, 1)).toMatchObject({ top: false, bottom: true, height: 2 });
-    expect(frameLayout(1, 1)).toMatchObject({ top: false, bottom: false, height: 1 });
+    expect(frameLayout(5, 1)).toMatchObject({
+      separator: false,
+      usage: true,
+      sessionViewHeight: 1,
+      height: 5,
+    });
+    expect(frameLayout(4, 1)).toMatchObject({
+      top: true,
+      sessionViewHeight: 0,
+      usage: true,
+      bottom: true,
+      height: 4,
+    });
+    expect(frameLayout(3, 1)).toMatchObject({
+      top: true,
+      sessionViewHeight: 0,
+      usage: false,
+      bottom: true,
+      height: 3,
+    });
+    expect(frameLayout(2, 1)).toMatchObject({
+      top: false,
+      usage: false,
+      bottom: true,
+      height: 2,
+    });
+    expect(frameLayout(1, 1)).toMatchObject({
+      top: false,
+      usage: false,
+      bottom: false,
+      height: 1,
+    });
+  });
+
+  it("never exceeds the column budget in sessionUsageLine, even when columns <= 0", () => {
+    const usage = {
+      inputTokens: 12_000,
+      outputTokens: 4_600,
+      cacheReadTokens: 98_000,
+      cacheWriteTokens: 2_100,
+      costUsd: 0.012,
+    };
+    expect(sessionUsageLine(usage, 0)).toBe("");
+    expect(sessionUsageLine(usage, -3)).toBe("");
+    expect(sessionUsageLine(usage, 1)).toBe("…");
   });
 });
 

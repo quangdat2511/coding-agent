@@ -16,7 +16,7 @@ import {
 } from "./support/tui.ts";
 
 // The width inside the frame, and the height of the whole terminal: the top border, a Session view
-// of 4 rows, the separator, the Prompt and the bottom border.
+// of 3 rows, the separator, the Prompt, the Session Usage row and the bottom border.
 const COLUMNS = 40;
 const SCREEN_ROWS = 8;
 
@@ -30,7 +30,7 @@ const SHIFT_ENTER = "\u001b[13;2u";
 const ALT_ENTER = "\u001b\r";
 const CTRL_J = "\n";
 // The Prompt's row on a terminal SCREEN_ROWS tall.
-const PROMPT_ROW = SCREEN_ROWS - 2;
+const PROMPT_ROW = SCREEN_ROWS - 3;
 const RUN = { id: "run-1", modelTurn: 1, maxModelTurns: 30 };
 
 // `screenRows` is the height of the whole terminal. `streams` stands in for its stdin or stdout, as
@@ -109,12 +109,12 @@ describe("Prompt", () => {
   });
 
   it("never moves the viewport on editing keys, nor the cursor on scroll keys", async () => {
-    // 21 rows: the header, then line 1 to line 20, in a viewport of 4 rows.
+    // 21 rows: the header, then line 1 to line 20, in a viewport of 3 rows.
     const text = Array.from({ length: 20 }, (_, index) => `line ${index + 1}`).join("\n");
     const { tui, terminal } = mount([{ kind: "assistant", id: "m-1", text, status: "completed" }]);
     await terminal.press("abc", KEYS.pageUp, KEYS.left);
     await tui.flush();
-    const inView = ["line 14", "line 15", "line 16", "line 17"];
+    const inView = ["line 16", "line 17", "line 18"];
     expect(viewport(terminal)).toEqual(inView);
     expect(await terminal.cursorAt()).toEqual([PROMPT_ROW, 6]);
 
@@ -137,30 +137,30 @@ describe("Prompt", () => {
     await tui.flush();
     const draft = ["› first line", "  last"];
     expect(promptRows(terminal)).toEqual(draft);
-    expect(await terminal.cursorAt()).toEqual([8, 8]);
-    expect(viewport(terminal)[0]).toBe("line 16");
+    expect(await terminal.cursorAt()).toEqual([7, 8]);
+    expect(viewport(terminal)[0]).toBe("line 17");
 
     await terminal.press(WHEEL.up);
     await tui.flush();
-    expect(viewport(terminal)[0]).toBe("line 13");
+    expect(viewport(terminal)[0]).toBe("line 14");
     expect(promptRows(terminal)).toEqual(draft);
-    expect(await terminal.cursorAt()).toEqual([8, 8]);
+    expect(await terminal.cursorAt()).toEqual([7, 8]);
 
     await terminal.press(KEYS.up);
     await tui.flush();
-    expect(viewport(terminal)[0]).toBe("line 13");
-    expect(await terminal.cursorAt()).toEqual([7, 8]);
+    expect(viewport(terminal)[0]).toBe("line 14");
+    expect(await terminal.cursorAt()).toEqual([6, 8]);
 
     await terminal.press(WHEEL.down);
     await tui.flush();
-    expect(viewport(terminal)[0]).toBe("line 16");
+    expect(viewport(terminal)[0]).toBe("line 17");
     expect(promptRows(terminal)).toEqual(draft);
-    expect(await terminal.cursorAt()).toEqual([7, 8]);
+    expect(await terminal.cursorAt()).toEqual([6, 8]);
 
     await terminal.press(KEYS.down);
     await tui.flush();
-    expect(viewport(terminal)[0]).toBe("line 16");
-    expect(await terminal.cursorAt()).toEqual([8, 8]);
+    expect(viewport(terminal)[0]).toBe("line 17");
+    expect(await terminal.cursorAt()).toEqual([7, 8]);
   });
 
   it("ignores mouse clicks and keeps text that resembles a mouse report", async () => {
@@ -183,7 +183,7 @@ describe("Prompt", () => {
     await tui.flush();
     expect(cancelled.count).toBe(0);
     expect(prompt(terminal)).toBe("› draft");
-    expect(viewport(terminal)[0]).toBe("line 14");
+    expect(viewport(terminal)[0]).toBe("line 15");
   });
 
   it("submits the typed task and clears the Prompt", async () => {
@@ -294,22 +294,29 @@ describe("Prompt", () => {
     }
   });
 
-  it("drops the separator on a terminal of four rows", async () => {
-    const { tui, terminal } = mount([{ kind: "user", id: "task", text: "Sửa test" }], COLUMNS, 4);
+  it("drops the separator on a terminal of five rows", async () => {
+    const { tui, terminal } = mount([{ kind: "user", id: "task", text: "Sửa test" }], COLUMNS, 5);
     await terminal.press("abc");
     await tui.flush();
     const screen = terminal.screen();
     expect(screen[0]?.startsWith("╭─ /repo · ")).toBe(true);
-    expect(screen.slice(1, 3).map(unframe)).toEqual(["› Sửa test", "› abc"]);
+    expect(screen.slice(1, 4).map(unframe)).toEqual(["› Sửa test", "› abc", "↑0 ↓0"]);
     expect(hint(terminal)).toStartWith("Enter steer · Alt+Enter");
   });
 
-  it("drops the Session view on a terminal of three rows, then the top border", async () => {
-    const { tui, terminal } = mount([{ kind: "user", id: "task", text: "Sửa test" }], COLUMNS, 3);
+  it("drops the Session view on a terminal of four rows, then Session Usage, then the top border", async () => {
+    const { tui, terminal } = mount([{ kind: "user", id: "task", text: "Sửa test" }], COLUMNS, 4);
     await terminal.press("abc");
     await tui.flush();
     expect(terminal.screen()[0]?.startsWith("╭─ /repo · ")).toBe(true);
     expect(prompt(terminal)).toBe("› abc");
+    expect(unframe(terminal.screen()[2] ?? "")).toBe("↑0 ↓0");
+
+    terminal.resize(COLUMNS + FRAME_COLUMNS, 3);
+    await tui.flush();
+    expect(terminal.screen()[0]?.startsWith("╭─ /repo · ")).toBe(true);
+    expect(unframe(terminal.screen()[1] ?? "")).toBe("› abc");
+    expect(hint(terminal)).toStartWith("Enter steer · Alt+Enter follow-up");
 
     terminal.resize(COLUMNS + FRAME_COLUMNS, 2);
     await tui.flush();
@@ -400,7 +407,7 @@ describe("Prompt of several lines", () => {
     await terminal.press("dong 1", SHIFT_ENTER, "dong 2", CTRL_J, "dong 3");
     await tui.flush();
     expect(promptRows(terminal)).toEqual(["› dong 1", "  dong 2", "  dong 3"]);
-    expect(await terminal.cursorAt()).toEqual([8, 10]);
+    expect(await terminal.cursorAt()).toEqual([7, 10]);
 
     // A fourth line is more than the Prompt shows, so its rows move up to keep the cursor in view.
     await terminal.press(CTRL_J, "dong 4");
@@ -422,23 +429,16 @@ describe("Prompt of several lines", () => {
     );
     await tui.flush();
     terminal.takeOutput();
-    expect(viewport(terminal)).toEqual([
-      "line 15",
-      "line 16",
-      "line 17",
-      "line 18",
-      "line 19",
-      "line 20",
-    ]);
+    expect(viewport(terminal)).toEqual(["line 16", "line 17", "line 18", "line 19", "line 20"]);
     await terminal.press("a", CTRL_J, "b");
     await tui.flush();
     // The Session view keeps following its last row, now one row shorter.
-    expect(viewport(terminal)).toEqual(["line 16", "line 17", "line 18", "line 19", "line 20"]);
+    expect(viewport(terminal)).toEqual(["line 17", "line 18", "line 19", "line 20"]);
     expect(promptRows(terminal)).toEqual(["› a", "  b"]);
     await terminal.press(KEYS.enter);
     await tui.flush();
     expect(viewport(terminal).at(-1)).toBe("line 20");
-    expect(viewport(terminal)).toHaveLength(6);
+    expect(viewport(terminal)).toHaveLength(5);
     if (REDRAWS_IN_PLACE) {
       expect(terminal.takeOutput()).not.toContain(CLEAR_SCREEN);
     }
@@ -449,7 +449,7 @@ describe("Prompt of several lines", () => {
     await terminal.press("abc", CTRL_J, "de", KEYS.up, "X", KEYS.down, "Y");
     await tui.flush();
     expect(promptRows(terminal)).toEqual(["› abXc", "  deY"]);
-    expect(await terminal.cursorAt()).toEqual([8, 7]);
+    expect(await terminal.cursorAt()).toEqual([7, 7]);
     await terminal.press(KEYS.enter);
     expect(submitted).toEqual(["abXc\ndeY"]);
   });
@@ -516,7 +516,7 @@ describe("cancel keys", () => {
     await terminal.press("draft", KEYS.escape + WHEEL.up);
     await tui.flush();
     expect(cancelled.count).toBe(1);
-    expect(viewport(terminal)[0]).toBe("line 14");
+    expect(viewport(terminal)[0]).toBe("line 15");
     expect(prompt(terminal)).toBe("› draft");
   });
 
@@ -531,14 +531,14 @@ describe("cancel keys", () => {
   });
 
   it("cancel while scrolled up without moving the viewport", async () => {
-    // 21 rows: the header, then line 1 to line 20, in a viewport of 4 rows.
+    // 21 rows: the header, then line 1 to line 20, in a viewport of 3 rows.
     const text = Array.from({ length: 20 }, (_, index) => `line ${index + 1}`).join("\n");
     const { tui, terminal, cancelled } = mount([
       { kind: "assistant", id: "m-1", text, status: "streaming" },
     ]);
     await terminal.press(KEYS.pageUp);
     await tui.flush();
-    const inView = ["line 14", "line 15", "line 16", "line 17"];
+    const inView = ["line 16", "line 17", "line 18"];
     expect(viewport(terminal)).toEqual(inView);
 
     await terminal.press(KEYS.escape);

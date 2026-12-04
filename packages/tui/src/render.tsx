@@ -308,6 +308,7 @@ export function mountTui(
         state={runState(model.run, now(), model.queue.waiting)}
         queue={queueRows}
         prompt={prompt}
+        usage={model.session.usage}
         hints={keyHints(
           hintMode(mode, overlay.summaryRows),
           bindings,
