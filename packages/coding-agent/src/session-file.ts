@@ -6,6 +6,7 @@ import { errnoOf } from "@coding-agent/tools";
 import type { BuildInfo } from "./build-info.ts";
 import type { Redact } from "./diagnostics.ts";
 import { createOwnerOnlyFile } from "./files.ts";
+import type { InterruptedRun } from "./interrupted-run.ts";
 import type { SessionNaming } from "./session-name.ts";
 import { sessionFileName } from "./sessions-folder.ts";
 import { isStored, versionedSerializer } from "./stored-events.ts";
@@ -47,6 +48,11 @@ interface NameRecord {
   readonly usage?: Usage;
 }
 
+interface InterruptedRecord extends InterruptedRun {
+  readonly record: "interrupted";
+  readonly occurredAt: string;
+}
+
 type EventRecord = { readonly record: "event" } & RunEvent;
 
 type SessionFileRecord =
@@ -54,6 +60,7 @@ type SessionFileRecord =
   | SystemPromptRecord
   | NameRecord
   | ReasoningRecord
+  | InterruptedRecord
   | EventRecord;
 
 export interface SessionFileSystem {
@@ -204,6 +211,7 @@ export interface ReopenSessionFileOptions extends SessionFileAccess {
 }
 
 export interface ReopenedSessionFile extends SessionFile {
+  saveInterrupted(run: InterruptedRun, occurredAt: string): void;
   saveSystemPrompt(prompt: BuiltSystemPrompt, occurredAt: string): void;
 }
 
@@ -224,6 +232,8 @@ export function reopenSessionFile(options: ReopenSessionFileOptions): ReopenedSe
 
   return {
     save: (event) => append(linesOf(event)),
+    saveInterrupted: (run, occurredAt) =>
+      append(line({ record: "interrupted", occurredAt, ...run })),
     saveSystemPrompt: (prompt, occurredAt) => append(line(systemPromptRecord(prompt, occurredAt))),
     // A resumed Session never asks for a name (ADR 0009 §4.10), so this only keeps the contract.
     saveName: (naming, occurredAt) => append(line(nameRecord(naming, occurredAt))),

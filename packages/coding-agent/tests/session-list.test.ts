@@ -136,6 +136,10 @@ describe("listing a Repository Root's Sessions", () => {
     ["is empty", ""],
     ["has no schemaVersion", '{"record":"event"}'],
     ["lacks a field of its record", '{"schemaVersion":1,"record":"event","runId":"run-1"}'],
+    [
+      "lacks its Closing Tool Results",
+      '{"schemaVersion":1,"record":"interrupted","runId":"run-1"}',
+    ],
   ])("marks a file damaged when a line before the last %s", async (_name, bad) => {
     await save(FIRST, [
       headerLine(FIRST, root),
@@ -191,7 +195,12 @@ describe("the status of a listed Session", () => {
 
     await save(FIRST, [
       ...cutOff,
-      recordLine("interrupted", { occurredAt: "2026-12-02T11:30:00.000Z", runId: "run-1" }),
+      recordLine("interrupted", {
+        occurredAt: "2026-12-02T11:30:00.000Z",
+        runId: "run-1",
+        toolResults: [],
+        outcomeNote: { role: "user", content: "Cut off." },
+      }),
     ]);
     expect(await statusOf(FIRST)).toEqual({ kind: "free" });
   });

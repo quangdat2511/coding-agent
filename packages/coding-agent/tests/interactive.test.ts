@@ -36,6 +36,7 @@ import { noModeBits } from "./support/platform.ts";
 import { replayInOrder, type SentRequest, withProvider } from "./support/recorded-provider.ts";
 import { SCRIPTED_SYSTEM_PROMPT, scriptedAgent } from "./support/scripted-agent.ts";
 import {
+  cutOffRunLines,
   headerLine,
   promptLine,
   runLines,
@@ -1097,6 +1098,34 @@ describe("--continue", () => {
     const run = await continued();
 
     expect(run.tui.latest().session).toMatchObject({ id: SESSION_ID, name: "used last" });
+    await quit(run);
+  });
+
+  it("goes on after a crash between a message's Tool Calls and their first event", async () => {
+    await writeSessionLines(folder(), SESSION_ID, [
+      headerLine(SESSION_ID, repoRoot),
+      promptLine({ codingAgent: BUILD_INFO, tools: ["bash"] }),
+      ...cutOffRunLines("crashed", "Make the tests pass", "11:00", ["call-a", "call-b"]),
+    ]);
+    const requests: AgentRunRequest[] = [];
+
+    const run = await continued({ prepare: scriptedAgent({ requests }).prepare });
+
+    expect(outcomes(run.tui.latest())).toEqual(["interrupted"]);
+    expect(notices(run.tui.latest())).toEqual([
+      "The last Coding Task was cut off when Coding Agent stopped unexpectedly. Its unfinished " +
+        "Tool Calls are closed as not completed.",
+    ]);
+    await runCodingTask(run.tui, "Go on");
+    expect(outcomes(run.tui.latest())).toEqual(["interrupted", "succeeded"]);
+    const closed = requests[0]?.transcript?.flatMap(({ content }) =>
+      typeof content === "string" ? [] : content.filter(({ type }) => type === "tool_result"),
+    );
+    expect(closed).toMatchObject([{ toolCallId: "call-a" }, { toolCallId: "call-b" }]);
+    const ends = (await savedLines(folder())).filter(
+      ({ record, type }) => record === "interrupted" || type === "run_settled",
+    );
+    expect(ends.map(({ record }) => record)).toEqual(["interrupted", "event"]);
     await quit(run);
   });
 

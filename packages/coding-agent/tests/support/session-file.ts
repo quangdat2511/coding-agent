@@ -109,6 +109,55 @@ export function runLines(
   ];
 }
 
+export function cutOffRunLines(
+  runId: string,
+  objective: string,
+  minute: string,
+  providerIds: readonly string[],
+): string[] {
+  const message = {
+    role: "assistant",
+    content: [
+      { type: "text", text: "Running the tests." },
+      ...providerIds.map((toolCallId) => ({
+        type: "tool_call",
+        toolCallId,
+        name: "bash",
+        arguments: '{"command":"bun test"}',
+      })),
+    ],
+    model: "scripted-1",
+    finishReason: { reason: "tool_call", rawReason: "tool_use" },
+    usage: { inputTokens: 1, outputTokens: 1 },
+  };
+  return [
+    ...runLines(runId, objective, minute).slice(0, 3),
+    eventLine(runId, 5, `${minute}:05`, "assistant_message_completed", {
+      messageId: "message-1",
+      outcome: "completed",
+      message,
+    }),
+  ];
+}
+
+export const queuedLine = (
+  runId: string,
+  sequence: number,
+  time: string,
+  toolCallId: string,
+  providerId: string,
+): string =>
+  eventLine(runId, sequence, time, "tool_call_queued", {
+    modelTurnId: "turn-1",
+    queueIndex: 0,
+    toolCall: {
+      id: toolCallId,
+      providerId,
+      name: "bash",
+      arguments: '{"command":"bun test"}',
+    },
+  });
+
 export async function writeSessionLines(
   folder: string,
   sessionId: string,

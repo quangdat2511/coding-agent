@@ -14,6 +14,10 @@ const STOPPED =
   "Stopped: the Coding Task ended while this call was running, and the call returned no result. " +
   "It may have changed the repository partly.";
 
+export const NOT_COMPLETED =
+  "Not completed: Coding Agent stopped unexpectedly; this call may or may not have run and may " +
+  "have changed the repository partly.";
+
 const CANCELLED_NOTE =
   "The person cancelled this Coding Task before it finished. Do not continue it unless they ask. " +
   "Tools that were stopped may have changed the repository partly.";
@@ -64,6 +68,12 @@ function limitOf(details: Readonly<Record<string, JsonValue>> | undefined): stri
 
 const note = (status: string, content: string): string =>
   `<task_outcome status="${escapeAttribute(status)}">${escapeAttribute(content)}</task_outcome>`;
+
+export const INTERRUPTED_NOTE = note(
+  "interrupted",
+  "Coding Agent stopped unexpectedly while working on this Coding Task. Its work may be " +
+    "incomplete, and tools that were running may have changed the repository partly.",
+);
 
 function failureNote(failure: AgentFailure): string {
   switch (failure.code) {

@@ -291,13 +291,15 @@ Note.
 
 - On load, a run with `run_started` but neither `run_settled` nor an `interrupted` record was cut
   off, by a crash, a failed write or an event stream that ended early (§4.5). Coding Agent appends
-  one `interrupted` record for it. The record holds a Closing Tool Result in §2's wording for each
-  `tool_call` block of the run's derived Transcript (§4.6) that has no `tool_result`, keyed by the
-  block's provider Tool Call id, and the Outcome Note with `status="interrupted"`. A crash can fall
-  between `assistant_message_completed` and its `tool_call_queued` lines, so queued calls alone are
-  not enough, and a call that was never queued has no Agent Core id.
+  one `interrupted` record for it, the newest run's first when several are open, since only that run
+  can have an unanswered Tool Call (CDA-194). The record holds a Closing Tool Result in §2's wording
+  for each `tool_call` block of the run's derived Transcript (§4.6) that has no `tool_result`, keyed
+  by the block's provider Tool Call id, and the Outcome Note with `status="interrupted"`. A crash
+  can fall between `assistant_message_completed` and its `tool_call_queued` lines, so queued calls
+  alone are not enough, and a call that was never queued has no Agent Core id.
 - Coding Agent writes the record before the first new Agent Run, because `openAgentRun` refuses a
-  Transcript with an unanswered Tool Call (ADR 0002 §8), and adds a Session notice.
+  Transcript with an unanswered Tool Call (ADR 0002 §8), and adds a Session notice. Each resume adds
+  the notice again until a later Coding Task has started, since notices are not stored (CDA-194).
 - Coding Agent never writes Agent Core's events itself: their `sequence` and payloads belong to
   Agent Core.
 - A run still going in another terminal looks the same, so only the holder of the Session lock
@@ -314,7 +316,9 @@ Note.
   Verification become `cancelled`, the run's outcome becomes `interrupted`, and no pending Approval
   survives. Each Closing Tool Result finds its row by the provider Tool Call id that
   `tool_call_queued` carries; a call that was never queued has no row, so its result reaches only
-  the Transcript.
+  the Transcript. What the run did after its last stored line is not known, so an `interrupted`
+  outcome always says that partial changes are possible and never that the workspace is unchanged
+  (CDA-194).
 - Coding Agent writes one `reasoning` record per Assistant Message whose reasoning streamed, so the
   redraw can put that reasoning back on its entry. No adapter streams displayable reasoning today,
   so none is written until one does.
