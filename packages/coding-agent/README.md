@@ -41,7 +41,7 @@ cancels with one key. `runInteractive` in `src/interactive.ts` implements this.
 
 ```text
 coding-agent [--provider <provider> --model <model-id>] [--repo-root <dir>]
-             [--worktree [name] | -c | --continue | -r | --resume]
+             [--worktree [name] | -c | --continue | -r | --resume | --session <id>]
 ```
 
 | Option | | |
@@ -52,10 +52,11 @@ coding-agent [--provider <provider> --model <model-id>] [--repo-root <dir>]
 | `--worktree [name]` | optional | work in a git worktree of its own, created or reopened by name |
 | `-c`, `--continue` | optional | reopen the newest Session of the Repository Root |
 | `-r`, `--resume` | optional | start a new Session with [the Session picker](#switching-sessions) open |
+| `--session <id>` | optional | reopen a Session by its id, or the start of it, from any folder |
 
 The provider credential is read from the environment, as for `coding-agent run`. The options are
-the three of `run` that make sense without a task file, plus `--worktree`, `--continue` and
-`--resume`, and nothing else is accepted. `--provider` and `--model` go together: one alone exits 2 with
+the three of `run` that make sense without a task file, plus `--worktree`, `--continue`, `--resume`
+and `--session`, and nothing else is accepted. `--provider` and `--model` go together: one alone exits 2 with
 "--provider and --model go together". The
 [ADR 0005 §3](../../docs/adr/0005-terminalbench-evaluation-protocol.md) command line of
 `coding-agent run` is unchanged, so both are unknown flags there.
@@ -76,7 +77,7 @@ how each one ended ([ADR 0009](../../docs/adr/0009-multi-prompt-sessions-and-ses
 The system prompt, with the Project Instructions, is built once when the Session is created. An
 edit to `AGENTS.md` therefore takes effect only in a new Session. From the first Coding Task on,
 the Session is saved in a [Session file](#session-files), and
-[`--continue`](#continuing-a-session) opens it again.
+[`--continue`](#continuing-a-session) or [`--session`](#opening-a-session-by-id) opens it again.
 
 Until the model names it, the Session name is the first non-empty line of the first Coding Task.
 When that Coding Task starts, Coding Agent also asks the Session's model, through the same
@@ -89,8 +90,8 @@ to 60 characters, and the frame shows it in place of the task's first line.
 If the request fails or times out, or the answer is empty or did not end normally (for example, it
 reached the output cap), the first line stays the name and no notice is shown. A Quit before the
 answer arrives drops the answer. The request uses the model's default reasoning, because no Model
-Capability turns reasoning off yet. Only a new Session asks: a Session that `--continue` opens keeps
-the name it was saved with.
+Capability turns reasoning off yet. Only a new Session asks: a Session that `--continue` or
+`--session` opens keeps the name it was saved with.
 
 From the moment it creates the Session, the interactive path holds a Session lock, so that only one
 process ever writes that Session (ADR 0009 §5). The lock is the file `<id>.lock` in the Repository
@@ -112,9 +113,10 @@ and goes on in memory.
 Without `--provider` and `--model`, the model follows the Session (ADR 0009 §9.5), so an empty
 command line starts Coding Agent whenever a model is found:
 
-- `--continue` uses the model of the reopened Session's last Model Turn.
+- `--continue` and `--session` use the model of the reopened Session's last Model Turn.
 - A new Session, or a reopened one with no Model Turn, uses the model of the newest Session with a
-  Model Turn in the Repository Root, newest by last activity.
+  Model Turn in the Repository Root, newest by last activity. For `--session`, that is the
+  reopened Session's own root.
 - With no such Session, Coding Agent exits 2: "No model: pass --provider and --model".
 
 Given flags always win. Wherever the model came from, it must be listed in the Provider Directory
@@ -163,11 +165,53 @@ cut off and that each of those Tool Calls may or may not have run. The next Codi
 usual.
 
 The Session Usage row of a reopened Session sums the Model Turns that its Session file holds.
-`--continue` cannot be combined with `--worktree` or `--resume`.
+`--continue` cannot be combined with `--worktree`, `--resume` or `--session`.
 
 `src/session-list.ts` lists the Sessions of a Repository Root, `src/resume-session.ts` takes the
-lock and opens one, `src/interrupted-run.ts` closes a run that was cut off, and
-`src/continue-latest.ts` words the refusals.
+lock, opens one and words the refusals, `src/interrupted-run.ts` closes a run that was cut off, and
+`src/continue-latest.ts` picks the newest Session.
+
+### Opening a Session by id
+
+`--session <id>` reopens the Session with that id from any folder (ADR 0009 §9.2). The id is never a
+path: it is a Session id, or its first 4 or more characters, made of hex digits and `-`. It is
+matched without case against the `<id>` in Session file names, so the lookup reads names only, and
+a full id wins over the longer ids it starts. Anything else exits 2 as a usage error.
+
+Without `--repo-root`, Coding Agent looks in the Repository Root's sessions folder first, and in
+every other folder under `<CODING_AGENT_HOME>/sessions/` only when nothing matches there. A Session
+found under another root opens in the root its file names, which becomes the Repository Root of the
+whole process, so the working directory need not be a usable Repository Root. With `--repo-root`,
+only a Session of that root opens, and the refusal names any other root that has the id. The
+Session then goes on as one that `--continue` reopened.
+
+Coding Agent exits 2 before the TUI draws when it cannot open the Session:
+
+| The id | Message |
+| --- | --- |
+| matches no Session | `No Session 1a2b in any Repository Root`, or `No Session 1a2b in ~/shop` with `--repo-root` |
+| matches Sessions only under roots other than `--repo-root` | `No Session 1a2b in ~/shop. Found in other Repository Roots:`, then the candidates |
+| starts several Sessions of the root where it matched | `Session 1a2b is ambiguous. The candidates are:`, then the candidates |
+| names a Session whose Repository Root is gone | `Session "fix login redirect" cannot be opened: its Repository Root ~/shop does not exist` |
+
+The candidates are the newest 5, a line each with the short id, the name, the Repository Root and
+the last activity, then `and 2 more` when there are more. A held, damaged or newer Session gets the
+messages of `--continue`, with `Session "fix login redirect"` in place of `The latest Session, "fix
+login redirect",`. `--session` cannot be combined with `--continue` or `--resume`, nor with `--worktree` yet.
+
+After the TUI closes, after a Quit or a signal, the Session it ended on, which `Ctrl+N` or `Ctrl+R`
+may have switched to, prints the command that opens it again when it has a file:
+
+```text
+Session "fix login redirect" saved. Resume: coding-agent --session 0b8f7a2e
+```
+
+The short id is the first 8 characters of the Session id, or more when another Session under any
+root starts with them, so the command works from any folder. A process started with `--worktree`
+prints its [Worktree line](#worktrees) instead.
+
+`src/session-id.ts` matches the id, and `src/session-by-id.ts` finds the Session, words the
+refusals and the resume line.
 
 ### Switching Sessions
 
@@ -202,7 +246,7 @@ keys are refused with a notice.
 
 `--resume` (`-r`) starts a new Session with the picker open. `Esc` closes the picker and leaves you
 in that new Session. For a Repository Root with no saved Session, the picker shows "No Sessions to
-resume." `--resume` cannot be combined with `--continue` or `--worktree`.
+resume." `--resume` cannot be combined with `--continue`, `--session` or `--worktree`.
 
 `src/session-switcher.ts` takes the new Session's lock and opens it. The Session Controller then
 switches to it and releases the previous lock after the previous Session's last line is written.
@@ -306,8 +350,8 @@ While it removes a Worktree, Coding Agent holds the removal guard `<folder>/<nam
 `<CODING_AGENT_HOME>/worktrees/` takes its Session lock and then waits while the guard's owner is
 alive. After 1 second it prints "Waiting for Coding Agent PID 4242 to finish removing worktree
 fix-login" to standard error. A `--worktree` start then creates the Worktree again. Coding Agent
-started inside a Worktree without `--worktree` treats it as a plain Repository Root and never
-removes it.
+started inside a Worktree without `--worktree`, or opening one of its Sessions with `--session`,
+treats it as a plain Repository Root and never removes it.
 
 `src/worktree.ts` and `src/worktree-removal.ts` implement this. Resuming a Worktree's Sessions
 with `--worktree` is not built yet.
@@ -405,7 +449,7 @@ releases the lock in time. If it does not, the next opener judges the lock stale
 | --- | --- |
 | 0 | quit with two presses of the cancel key |
 | 130 | ended by `SIGINT`, `SIGTERM` or `SIGHUP`; a running Agent Run settled first |
-| 2 | invalid invocation or configuration, a Session that `--continue` cannot reopen, a system prompt that cannot be built, or no terminal; nothing was opened |
+| 2 | invalid invocation or configuration, a Session that `--continue` or `--session` cannot reopen, a system prompt that cannot be built, or no terminal; nothing was opened |
 | 70 | internal Coding Agent error |
 
 A cancel names the Agent Run the TUI showed when the key was pressed. A cancel for a run that has

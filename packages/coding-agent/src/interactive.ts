@@ -8,27 +8,28 @@ import {
 } from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
-import { latestRefusedMessage, pickLatest } from "./continue-latest.ts";
+import { pickLatest } from "./continue-latest.ts";
 import { diagnostic, type Redact, redactorOfAll } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
-import { type ReadSession, resumeSession } from "./resume-session.ts";
+import { type PickedSession, type ReadSession, resumeSession } from "./resume-session.ts";
 import {
   givenModelRefusal,
   providerCredentials,
   RUN_LIMITS_BY_PROFILE,
   resolveModelSettings,
   resolveWorkspaceSettings,
+  type WorkspaceSettings,
 } from "./run-config.ts";
 import { savedSessionName } from "./saved-session.ts";
+import { pickSessionById, resumeLine } from "./session-by-id.ts";
 import {
   createSessionController,
   type OpenedSession,
   type SessionController,
 } from "./session-controller.ts";
 import { createSessionFile } from "./session-file.ts";
-import type { SessionListEntry } from "./session-list.ts";
 import {
   createSessionLocks,
   type HeldLock,
@@ -62,16 +63,18 @@ import {
 // sessions folder under CODING_AGENT_HOME (ADR 0009 §5), and saves the Session to its Session file
 // there from its first Coding Task on. With `--worktree`, that root is inside a Worktree of its own
 // (ADR 0009 §6), which a Quit removes when nothing in it would be lost. With `--continue`, the
-// Session is the newest one saved for that root, and it goes on in its own file. With `--resume`,
-// a new Session starts and the TUI opens with the Session picker showing. Ctrl+N and Ctrl+R switch
-// to a new Session or another saved one of the same root, through the Session Controller. Without
+// Session is the newest one saved for that root, and with `--session`, the one with that id, whose
+// own root becomes the Repository Root. Either goes on in its own file. With `--resume`, a new
+// Session starts and the TUI opens with the Session picker showing. Ctrl+N and Ctrl+R switch to a
+// new Session or another saved one of the same root, through the Session Controller. Without
 // `--provider` and `--model`, the model follows the Session.
 
 export interface InteractiveOptions {
   readonly args: InteractiveArgs;
   readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
-  // The line printed after the TUI closes: what cleanup at Quit did to a Worktree (ADR 0009 §9.7).
+  // The line printed after the TUI closes: the command that resumes a saved Session, or what
+  // cleanup at Quit did to a Worktree.
   readonly stdout: (text: string) => void;
   // Diagnostics before the TUI starts. Once it owns the screen, everything goes to the Session
   // view.
@@ -102,13 +105,6 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   const render = options.render ?? renderTui;
   const prepareAgentRuns = options.prepareAgentRuns ?? prepareRealAgentRuns;
 
-  // Configuration is resolved before the TUI takes the screen, so a refusal reads as a plain error
-  // on the terminal and exits 2. The Session's model is chosen only once its file is read.
-  const resolved = await resolveWorkspaceSettings(options.args, options);
-  if (!resolved.ok) {
-    stderr(diagnostic(resolved.message));
-    return 2;
-  }
   // Session files are read before the model, and so its credential, is known.
   const redact = redactorOfAll(providerCredentials(options.env));
   const refuse = (message: string): ExitCode => {
@@ -116,13 +112,11 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
     return 2;
   };
   const home = codingAgentHome(options.env, options.cwd);
-  const locks = createSessionLocks({ home, repoRoot: resolved.value.repoRoot });
-  let latest: SessionListEntry | undefined;
-  if (options.args.continueLatest) {
-    const picked = await pickLatest(locks, redact);
-    if (!picked.ok) return refuse(picked.message);
-    latest = picked.latest;
-  }
+  // Configuration is resolved before the TUI takes the screen, so a refusal reads as a plain error
+  // on the terminal and exits 2. The Session's model is chosen only once its file is read.
+  const start = await pickStart(options, home, redact);
+  if (!start.ok) return refuse(start.message);
+  const { picked } = start;
   if (!options.isTerminal) {
     stderr(
       diagnostic(
@@ -167,7 +161,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   };
   process.on("exit", release);
   try {
-    let settings = resolved.value;
+    let settings = start.settings;
     const startupNotices: string[] = [];
     let worktree: OpenedWorktree | undefined;
     // `--worktree` moves the Repository Root into a Worktree of its own (ADR 0009 §6). The first
@@ -225,12 +219,12 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
     };
     const builtNowNotices = skippedInstructionsNotices(prepared.skippedInstructions);
     let resumed: ReadSession | undefined;
-    if (latest === undefined) {
+    if (picked === undefined) {
       if (lock.taken === undefined) await takeLock(settings.repoRoot);
     } else {
       const read = await resumeSession({
-        locks,
-        sessionId: latest.id,
+        locks: picked.locks,
+        sessionId: picked.id,
         builtNow,
         builtNowNotices,
         redact,
@@ -238,10 +232,10 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       if (read.ok) {
         // A start inside a Worktree already holds a new Session's lock from its wait for a removal.
         lock.taken?.lock?.release();
-        lock.taken = takenLock(locks, read.lock, redact);
+        lock.taken = takenLock(picked.locks, read.lock, redact);
         resumed = read.read;
       } else if (!signal.aborted) {
-        return refuse(latestRefusedMessage(latest, read.reason, locks.pathOf(latest.id)));
+        return refuse(picked.refusalMessage(read.reason));
       }
     }
     if (signal.aborted) return 130;
@@ -313,9 +307,16 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       sessions: switcher,
     });
     const code = await runSession(controller, prepared.acquirer, options, render);
-    // Cleanup runs only after Quit, once the last Session line is written and before the lock is
-    // released. A signal keeps the Worktree, and cleanup never changes the exit code (§6.8).
-    if (worktree !== undefined && code === 0 && !signal.aborted) {
+    if (worktree === undefined) {
+      // The Session the TUI ended on, which Ctrl+N or Ctrl+R may have switched to.
+      const { id, name } = controller.state().session;
+      const folder = lock.taken?.folder;
+      const line =
+        folder === undefined ? undefined : resumeLine(home, folder, { id, name: redact(name) });
+      if (line !== undefined) options.stdout(`${line}\n`);
+    } else if (code === 0 && !signal.aborted) {
+      // Cleanup runs only after Quit, once the last Session line is written and before the lock is
+      // released. A signal keeps the Worktree, and cleanup never changes the exit code (§6.8).
       const current = controller.state().session.id;
       options.stdout(`${await cleanUpAtQuit(worktree, home, current, options)}\n`);
     }
@@ -324,6 +325,32 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
     release();
     process.off("exit", release);
   }
+}
+
+type PickedStart =
+  | { readonly ok: true; readonly settings: WorkspaceSettings; readonly picked?: PickedSession }
+  | { readonly ok: false; readonly message: string };
+
+// The Repository Root, and the saved Session a Session flag picked in it, if any. With `--session`
+// the root may be the Session's own rather than the one the command line gave.
+async function pickStart(
+  options: InteractiveOptions,
+  home: string,
+  redact: Redact,
+): Promise<PickedStart> {
+  const { args } = options;
+  if (args.session !== undefined) {
+    return pickSessionById(args.session, args, { ...options, home, redact });
+  }
+  const resolved = await resolveWorkspaceSettings(args, options);
+  if (!resolved.ok) return resolved;
+  const settings = resolved.value;
+  if (!args.continueLatest) return { ok: true, settings };
+  const latest = await pickLatest(
+    createSessionLocks({ home, repoRoot: settings.repoRoot }),
+    redact,
+  );
+  return latest.ok ? { ok: true, settings, picked: latest.picked } : latest;
 }
 
 // Removes the Worktree when nothing in it would be lost, and words the line printed in place of the

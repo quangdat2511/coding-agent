@@ -1,6 +1,7 @@
 import type { AssistantMessage, NormalizedFinishReason, Usage } from "@coding-agent/ai";
 import type { Redact } from "./diagnostics.ts";
 import type { SessionModelPort } from "./model-port.ts";
+import { SHORT_SESSION_ID_LENGTH } from "./session-id.ts";
 
 // The first line of `text` that is not blank, or "" when there is none.
 function firstNonEmptyLine(text: string): string {
@@ -22,8 +23,6 @@ export function quotedSessionName(name: string): string {
     : `"${characters.slice(0, QUOTED_NAME_LENGTH - 1).join("")}…"`;
 }
 
-const SHORT_ID_LENGTH = 8;
-
 export function shownSessionName({
   id,
   name,
@@ -31,7 +30,7 @@ export function shownSessionName({
   readonly id: string;
   readonly name?: string;
 }): string {
-  return name ? quotedSessionName(name) : id.slice(0, SHORT_ID_LENGTH);
+  return name ? quotedSessionName(name) : id.slice(0, SHORT_SESSION_ID_LENGTH);
 }
 
 // The naming request (ADR 0009 §2 and §4.10): once, right after a new Session's first run_started,

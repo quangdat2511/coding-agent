@@ -5,6 +5,8 @@ const cwd = "/workspace";
 
 const valid = ["--provider", "anthropic", "--model", "claude-haiku-4-5"];
 
+const SESSION_ID = "0b8f7a2e-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+
 const usageError = (flag: string | undefined, message: string) => ({
   ok: false as const,
   code: "USAGE_ERROR" as const,
@@ -106,6 +108,37 @@ describe("parsing the interactive options", () => {
   it("starts a new Session without --continue", () => {
     const parsed = parseInteractiveArgs(valid, cwd);
     expect(parsed.ok && "continueLatest" in parsed.args).toBe(false);
+    expect(parsed.ok && "session" in parsed.args).toBe(false);
+  });
+
+  it("accepts --session with an id or its start, as given, in either spelling", () => {
+    for (const argv of [
+      [...valid, "--session", "1A2b"],
+      [...valid, "--session=1A2b"],
+      ["--session", "1A2b", ...valid],
+    ]) {
+      expect(parseInteractiveArgs(argv, cwd)).toMatchObject({
+        ok: true,
+        args: { session: { id: "1A2b", anyRoot: true } },
+      });
+    }
+    expect(parseInteractiveArgs(["--session", SESSION_ID], cwd)).toEqual({
+      ok: true,
+      args: {
+        repoRoot: cwd,
+        approvalPolicy: "ask",
+        session: { id: SESSION_ID, anyRoot: true },
+      },
+    });
+  });
+
+  it("looks for the --session only in the root that --repo-root gives", () => {
+    expect(
+      parseInteractiveArgs(["--session", "1a2b", "--repo-root", "/elsewhere"], cwd),
+    ).toMatchObject({
+      ok: true,
+      args: { repoRoot: "/elsewhere", session: { id: "1a2b", anyRoot: false } },
+    });
   });
 
   it("accepts the flags in any order", () => {
@@ -233,6 +266,42 @@ describe("refusing a bad interactive invocation", () => {
       flag: "--resume",
       message: "--resume and --worktree cannot be combined",
     },
+    ...["./1a2b3c4d.jsonl", "1a2b/3c4d", "1a2g", "x"].map((id) => ({
+      name: `a --session that is not hex digits and -, such as ${id}`,
+      argv: [...valid, "--session", id],
+      flag: "--session",
+      message: `--session "${id}" must be a Session id or its start: hex digits and -`,
+    })),
+    {
+      name: "a --session under 4 characters",
+      argv: [...valid, "--session=1a2"],
+      flag: "--session",
+      message: '--session "1a2" must be at least 4 characters long',
+    },
+    {
+      name: "a repeated --session",
+      argv: [...valid, "--session", "1a2b", "--session", "9f8e"],
+      flag: "--session",
+      message: "--session was given more than once",
+    },
+    {
+      name: "--resume with --session",
+      argv: [...valid, "--session", "1a2b", "-r"],
+      flag: "--resume",
+      message: "--resume and --session cannot be combined",
+    },
+    {
+      name: "--continue with --session",
+      argv: [...valid, "--session", "1a2b", "-c"],
+      flag: "--continue",
+      message: "--continue and --session cannot be combined",
+    },
+    {
+      name: "--session with --worktree",
+      argv: [...valid, "--worktree", "fix-login", "--session", "1a2b"],
+      flag: "--session",
+      message: "--session and --worktree cannot be combined",
+    },
     ...["--task-file", "--output-dir", "--profile", "--approval-policy"].map((flag) => ({
       name: `${flag}, which belongs to coding-agent run`,
       argv: [...valid, flag, "x"],
@@ -256,6 +325,7 @@ describe("the interactive usage text", () => {
       "--worktree [name]",
       "-c, --continue",
       "-r, --resume",
+      "--session <id>",
     ]) {
       expect(INTERACTIVE_USAGE).toContain(flag);
     }

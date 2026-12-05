@@ -1,8 +1,9 @@
 import { homedir } from "node:os";
 import { messageOf, type Redact } from "./diagnostics.ts";
+import { type PickedSession, resumeRefusedMessage } from "./resume-session.ts";
 import type { ResumeRefusal } from "./session-controller.ts";
 import { listSessions, type SessionListEntry } from "./session-list.ts";
-import { type SessionLocks, shownPath, shownPid } from "./session-lock.ts";
+import { type SessionLocks, shownPath } from "./session-lock.ts";
 import { shownSessionName } from "./session-name.ts";
 
 function listedRefusal({ status }: SessionListEntry): ResumeRefusal | undefined {
@@ -25,41 +26,11 @@ function listedRefusal({ status }: SessionListEntry): ResumeRefusal | undefined 
   }
 }
 
-export function latestRefusedMessage(
-  entry: SessionListEntry,
-  reason: ResumeRefusal,
-  lockPath: string,
-): string {
-  const latest = `The latest Session, ${shownSessionName(entry)},`;
-  switch (reason.code) {
-    case "held": {
-      const known = reason.pid !== undefined;
-      return (
-        `${latest} is open in another terminal${known ? ` (${shownPid(reason)})` : ""}. ` +
-        "Quit it there, or use --resume to pick another Session. " +
-        `If no Coding Agent is running${known ? ` as ${shownPid(reason)}` : " there"}, delete ${lockPath}.`
-      );
-    }
-    case "damaged":
-      return `${latest} is damaged. Use --resume to pick another.`;
-    case "newer":
-      return `${latest} was saved by a newer Coding Agent. Use --resume to pick another.`;
-    case "not_found":
-      return `${latest} cannot be opened: its Session file is gone`;
-    case "failed":
-      return `${latest} cannot be opened: ${reason.message}`;
-    default: {
-      const unhandled: never = reason;
-      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
-    }
-  }
-}
-
 export async function pickLatest(
   locks: SessionLocks,
   redact: Redact,
 ): Promise<
-  | { readonly ok: true; readonly latest: SessionListEntry }
+  | { readonly ok: true; readonly picked: PickedSession }
   | { readonly ok: false; readonly message: string }
 > {
   const shownRoot = shownPath(locks.repoRoot, homedir());
@@ -75,7 +46,10 @@ export async function pickLatest(
   }
   // Redacted before a message cuts it: a cut credential would no longer match.
   const latest = { ...listed, name: redact(listed.name ?? "") };
+  const lockPath = locks.pathOf(latest.id);
+  const refusalMessage = (reason: ResumeRefusal) =>
+    resumeRefusedMessage(`The latest Session, ${shownSessionName(latest)},`, reason, lockPath);
   const refusal = listedRefusal(latest);
-  if (refusal === undefined) return { ok: true, latest };
-  return { ok: false, message: latestRefusedMessage(latest, refusal, locks.pathOf(latest.id)) };
+  if (refusal !== undefined) return { ok: false, message: refusalMessage(refusal) };
+  return { ok: true, picked: { id: latest.id, locks, refusalMessage } };
 }

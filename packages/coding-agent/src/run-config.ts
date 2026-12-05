@@ -166,12 +166,16 @@ interface RepoRoot {
   readonly given: string;
 }
 
-async function resolveRepoRoot(cwd: string, given: string): Promise<Checked<RepoRoot>> {
-  const flag = "--repo-root";
+async function resolveRepoRoot(
+  cwd: string,
+  given: string,
   // run-args.ts fills an omitted --repo-root with the working directory, so say so rather than
   // name a flag that was never passed.
-  const subject =
-    given === cwd ? `the working directory "${cwd}" (the default ${flag})` : `${flag} "${given}"`;
+  subject = given === cwd
+    ? `the working directory "${cwd}" (the default --repo-root)`
+    : `--repo-root "${given}"`,
+): Promise<Checked<RepoRoot>> {
+  const flag = "--repo-root";
   const path = resolveInput(cwd, given);
   let root: string;
   try {
@@ -414,6 +418,7 @@ export type WorkspaceSettings = Pick<
 export async function resolveWorkspaceSettings(
   flags: Pick<AgentRunFlags, "repoRoot">,
   { cwd, env }: ResolveRunConfigContext,
+  rootSubject?: string,
 ): Promise<Checked<WorkspaceSettings>> {
   const command = env[VERIFICATION_COMMAND_ENV_VAR];
   if (command !== undefined && command.trim() === "") {
@@ -423,7 +428,7 @@ export async function resolveWorkspaceSettings(
     );
   }
 
-  const repoRoot = await resolveRepoRoot(cwd, flags.repoRoot);
+  const repoRoot = await resolveRepoRoot(cwd, flags.repoRoot, rootSubject);
   if (!repoRoot.ok) return repoRoot;
 
   return pass({

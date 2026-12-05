@@ -80,3 +80,24 @@ export function startProcess(
 
 export const runProcess = (...args: Parameters<typeof startProcess>) =>
   startProcess(...args).finished;
+
+// startProcess on a pseudo-terminal, which Bun opens only on POSIX.
+export function startOnTerminal(
+  command: readonly string[],
+  options: { readonly cwd?: string; readonly env?: Record<string, string> } = {},
+) {
+  let output = "";
+  const decoder = new TextDecoder();
+  const child = Bun.spawn([...command], {
+    cwd: options.cwd,
+    env: { PATH: process.env.PATH ?? "", ...options.env },
+    terminal: {
+      cols: 200,
+      rows: 30,
+      data(_terminal, data) {
+        output += decoder.decode(data, { stream: true });
+      },
+    },
+  });
+  return { child, output: () => output };
+}

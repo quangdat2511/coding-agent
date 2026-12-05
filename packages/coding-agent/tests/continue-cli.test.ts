@@ -6,7 +6,12 @@ import { shownPath } from "../src/session-lock.ts";
 import { sessionsFolder } from "../src/sessions-folder.ts";
 import { READ_ONLY_RUN } from "./support/named-task.ts";
 import { noPseudoTerminal, permissionsIgnored } from "./support/platform.ts";
-import { bunLikeShebang, runProcess, withTemporaryDirectory } from "./support/process.ts";
+import {
+  bunLikeShebang,
+  runProcess,
+  startOnTerminal,
+  withTemporaryDirectory,
+} from "./support/process.ts";
 import {
   headerLine,
   promptLine,
@@ -40,23 +45,6 @@ const sessionLines = (root: string) => [
   promptLine(),
   ...runLines("run-1", "fix login redirect", "11:00"),
 ];
-
-function startOnTerminal(cwd: string, env: Record<string, string>) {
-  let output = "";
-  const decoder = new TextDecoder();
-  const child = Bun.spawn(command, {
-    cwd,
-    env: { PATH: process.env.PATH ?? "", ...env },
-    terminal: {
-      cols: 200,
-      rows: 30,
-      data(_terminal, data) {
-        output += decoder.decode(data, { stream: true });
-      },
-    },
-  });
-  return { child, output: () => output };
-}
 
 describe("coding-agent --continue as a real process", () => {
   it("exits 2 when the Repository Root has no Session, and creates nothing", async () => {
@@ -136,7 +124,7 @@ describe("coding-agent --continue as a real process", () => {
         await writeSessionLines(folder, SAVED_SESSION_ID, sessionLines(root));
         await chmod(folder, 0o500);
         try {
-          const { child, output } = startOnTerminal(root, env);
+          const { child, output } = startOnTerminal(command, { cwd: root, env });
 
           expect(await child.exited).toBe(2);
           expect(output()).toStartWith(
@@ -155,7 +143,7 @@ describe("coding-agent --continue as a real process", () => {
     async () => {
       await withRoot(async (root, folder, env) => {
         await writeSessionLines(folder, SAVED_SESSION_ID, sessionLines(root));
-        const { child, output } = startOnTerminal(root, env);
+        const { child, output } = startOnTerminal(command, { cwd: root, env });
         try {
           for (const end = Date.now() + 15_000; !output().includes("Done."); await Bun.sleep(20)) {
             if (child.exitCode !== null || Date.now() > end) {
