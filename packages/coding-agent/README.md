@@ -197,11 +197,10 @@ subfolder. No settings file is needed.
   whole.
 - A failed copy does not stop the start. The notice gives the count and the first failure:
   "Copied 2 files from .worktreeinclude; could not copy config/local.json: permission denied".
-- If you press Ctrl+C during the copy, Coding Agent stops it and removes the new Worktree, and its
-  branch if this start created it. The next start then creates the Worktree again and copies all
-  the files. If another start reopened the Worktree in the meantime, Coding Agent removes nothing
-  that start would lose: it keeps a Worktree with changes, and a branch with commits that are not
-  on the checkout it started in.
+- If you press Ctrl+C during the copy, Coding Agent stops it and removes the Worktree and its
+  branch, as it does at Quit. The next start then creates the Worktree again and copies all the
+  files. Both stay when anything in them would be lost, or when another Coding Agent works in the
+  Worktree, for example one that reopened it during the copy.
 - Nothing else is set up. Install dependencies with `bun install`, which the agent asks Approval
   for.
 

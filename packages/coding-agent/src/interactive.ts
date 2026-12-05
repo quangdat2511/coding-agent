@@ -156,6 +156,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
         afterLostRace: lookAgainForOthers,
         signal,
         stderr,
+        sessionId,
       });
       if (!opened.ok) {
         if (opened.cancelled === true || signal.aborted) return 130;

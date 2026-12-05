@@ -587,10 +587,11 @@ Checked in order:
 - Files are copied once, after §6.6's check, when the Worktree is created or recreated (cases 3 and
   4), never on reopen, so a file deleted in the Worktree stays deleted.
 - A signal during the copy stops it and undoes the Worktree, because a kept Worktree is reopened
-  next time with no copy. Another start can reopen the Worktree meanwhile, so the undo removes only
-  what nobody would lose: `git worktree remove` without `--force`, and `git branch -d`
-  for a branch this start created. A Worktree with changes, or a branch with commits that are not
-  merged into the starting checkout's HEAD, stays.
+  next time with no copy. Another start can reopen the Worktree meanwhile, so the undo is §6.8's
+  cleanup under §6.9's removal guard, for a created and a recreated Worktree alike: the Worktree
+  and `coding-agent/<name>` both stay when anything in them would be lost, or when another Coding
+  Agent holds a Session lock in the Worktree. A recreated Worktree's branch with no commit of its
+  own is deleted with it.
 - A source or destination path with a symbolic link in it is skipped, as the Path Jail would. An
   existing destination is skipped (`COPYFILE_EXCL`), so nothing is overwritten. Permission bits are
   kept, so a `0600` `.env` stays `0600`. There is no size or count cap: a listed folder is copied

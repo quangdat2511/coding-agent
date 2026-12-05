@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { hostname, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
+import { nodeHostProbes } from "../src/session-lock.ts";
+import { sessionsFolder } from "../src/sessions-folder.ts";
 import {
   type Git,
   GitNotFound,
@@ -17,6 +19,7 @@ import {
   includeCopyNotice,
   unquoted,
 } from "../src/worktree-include.ts";
+import { removalGuardPath } from "../src/worktree-removal.ts";
 import { branchExists, git, initRepository } from "./support/git.ts";
 import {
   noModeBits,
@@ -517,7 +520,7 @@ describe("a Worktree and .worktreeinclude (ADR 0009 §6.7)", () => {
       expect(branchExists(repository, "coding-agent/fix-login")).toBe(true);
     });
 
-    it("keeps the branch when that start committed, and removes the clean Worktree", async () => {
+    it("keeps the Worktree and its branch when that start committed", async () => {
       let worktreePath = "";
       const result = await cancelAfter(async (path) => {
         worktreePath = path;
@@ -527,8 +530,36 @@ describe("a Worktree and .worktreeinclude (ADR 0009 §6.7)", () => {
       });
 
       expect(result).toMatchObject({ ok: false, cancelled: true });
-      expect(existsSync(worktreePath)).toBe(false);
+      expect(existsSync(join(worktreePath, "WORK.md"))).toBe(true);
       expect(git(repository, "show", "coding-agent/fix-login:WORK.md")).toBe("B's commit");
+    });
+
+    // §6.9: the remover sees the opener's Session lock and keeps the Worktree, even when the opener
+    // has changed nothing yet.
+    it("keeps the Worktree and its branch while that start holds a Session lock in it", async () => {
+      let worktreePath = "";
+      const result = await cancelAfter(async (path) => {
+        worktreePath = resolve(path);
+        // The test runner's parent stands in for terminal B: a live process on this host.
+        const record = {
+          schemaVersion: 1,
+          instanceId: crypto.randomUUID(),
+          pid: process.ppid,
+          hostname: hostname(),
+          bootTime: nodeHostProbes.bootTime(),
+          repoRoot: worktreePath,
+          sessionId: crypto.randomUUID(),
+          acquiredAt: Date.now(),
+        };
+        const folder = sessionsFolder(home(), worktreePath);
+        await mkdir(folder, { recursive: true });
+        await Bun.write(join(folder, `${record.sessionId}.lock`), JSON.stringify(record));
+      });
+
+      expect(result).toMatchObject({ ok: false, cancelled: true });
+      expect(existsSync(join(worktreePath, ".git"))).toBe(true);
+      expect(branchExists(repository, "coding-agent/fix-login")).toBe(true);
+      expect(existsSync(removalGuardPath(worktreePath))).toBe(false);
     });
   });
 

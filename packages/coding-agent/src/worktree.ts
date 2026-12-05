@@ -3,11 +3,11 @@ import { homedir } from "node:os";
 import { isAbsolute, join, posix, relative, resolve, win32 } from "node:path";
 import { type ChildProcessLauncher, errnoOf, normalizeWindowsShellPath } from "@coding-agent/tools";
 import { firstLineOf, lines } from "./git-output.ts";
-import { shownPath } from "./session-lock.ts";
+import { ownerRecord, shownPath } from "./session-lock.ts";
 import { keyedFolderName, repoRootKey } from "./sessions-folder.ts";
 import { copyWorktreeIncludes, type IncludeCopy, includeCopyNotice } from "./worktree-include.ts";
 import { generateWorktreeName, type RandomBytes } from "./worktree-name.ts";
-import { removalGuardPath, waitForRemoval } from "./worktree-removal.ts";
+import { cleanUpWorktree, removalGuardPath, waitForRemoval } from "./worktree-removal.ts";
 
 // `coding-agent --worktree [name]` (ADR 0009 §6): the interactive path works in a git worktree of
 // its own under `<CODING_AGENT_HOME>/worktrees/<folder>/<name>/`, on the branch
@@ -184,8 +184,11 @@ export interface OpenWorktreeOptions {
   readonly afterLostRace?: () => void;
   // A signal during `git worktree add` ends the start there: no retry and no new name. It also
   // ends a wait on another Coding Agent's removal of the Worktree. A signal during the
-  // `.worktreeinclude` copy stops the copy and undoes the Worktree.
+  // `.worktreeinclude` copy stops the copy and cleans the Worktree up as Quit does (§6.8).
   readonly signal?: AbortSignal;
+  // The Session's id, which the removal guard's owner record holds when a signal undoes the
+  // Worktree (§6.9). Undefined uses a random one.
+  readonly sessionId?: string;
   // Standard error, for the line that says the start waits on a removal (§6.9).
   readonly stderr?: (text: string) => void;
   readonly random?: RandomBytes;
@@ -363,26 +366,17 @@ async function open(options: OpenWorktreeOptions): Promise<OpenWorktreeResult> {
     if (opened.kind === "refused") return refuse(opened.message);
     if (retried && options.name !== undefined) options.afterLostRace?.();
 
-    // Undoes what this start created: the new Worktree and its branch, the recreated Worktree
-    // only, or nothing for a reopened one. `onlyIfNothingIsLost` keeps a Worktree with changes and
-    // a branch with commits on no other ref, as §6.8 does, because another start may have reopened
-    // the Worktree and worked in it meanwhile.
-    const undo = async (outcome: WorktreeOutcome, onlyIfNothingIsLost = false) => {
-      if (outcome === "reopened") return;
-      await git(
-        ["worktree", "remove", ...(onlyIfNothingIsLost ? [] : ["--force"]), path],
-        topLevel,
-      );
-      if (outcome === "created") {
-        const branch = `${WORKTREE_BRANCH_PREFIX}${name}`;
-        await git(["branch", onlyIfNothingIsLost ? "-d" : "-D", branch], topLevel);
-      }
-    };
-
     // §6.6: the given root's folder must exist inside the Worktree. When it does not, this start
-    // undoes what it created.
+    // undoes what it created: the new Worktree and its branch, the recreated Worktree only, or
+    // nothing for a reopened one. A start that reopens it meanwhile finds the same root missing and
+    // refuses, so nothing of its own is lost.
     if (!(await isDirectory(sessionRoot))) {
-      await undo(opened.outcome);
+      if (opened.outcome !== "reopened") {
+        await git(["worktree", "remove", "--force", path], topLevel);
+        if (opened.outcome === "created") {
+          await git(["branch", "-D", `${WORKTREE_BRANCH_PREFIX}${name}`], topLevel);
+        }
+      }
       return refuse(
         `--worktree: ${inside} does not exist in worktree ${name} at ${shown(path)}; ` +
           `it is untracked or ignored in ${shown(topLevel)}, or not on the worktree's branch`,
@@ -401,12 +395,23 @@ async function open(options: OpenWorktreeOptions): Promise<OpenWorktreeResult> {
             ...(options.signal === undefined ? {} : { signal: options.signal }),
           });
     // A signal during the copy undoes the Worktree. Kept, it would be reopened next time, and a
-    // reopen copies nothing, so the files that the copy missed would never come. A second start
-    // can reopen the Worktree while the copy runs, so the undo removes nothing that start would
-    // lose: no `--force`, and `branch -d`. The §6.6 undo above keeps forcing, since a reopening
-    // start finds the same root missing and refuses.
+    // reopen copies nothing, so the files that the copy missed would never come. Another start can
+    // reopen the Worktree while the copy runs, so the undo is §6.8's cleanup under §6.9's removal
+    // guard: it keeps the Worktree and its branch when anything would be lost, or when another
+    // Coding Agent holds a Session lock in it. The signal is not passed on, since it has already
+    // aborted and would keep the Worktree.
     if (copy !== undefined && options.signal?.aborted === true) {
-      await undo(opened.outcome, true);
+      await cleanUpWorktree({
+        git,
+        home: options.home,
+        name,
+        path,
+        commonDir: repository.commonDir,
+        record: ownerRecord({
+          repoRoot: sessionRoot,
+          sessionId: options.sessionId ?? crypto.randomUUID(),
+        }),
+      });
       return { ok: false, message: `--worktree ${name}: cancelled`, cancelled: true };
     }
 
