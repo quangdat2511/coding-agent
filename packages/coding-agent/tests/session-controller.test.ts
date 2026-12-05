@@ -2382,14 +2382,14 @@ describe("Session Usage", () => {
       inOrder([
         replay("anthropic/text-turn.txt"),
         replayRejection("opencode/http-401.synthetic.json", 401),
-        replay("opencode/named-task-read-only/turn-2.txt"),
+        replay("opencode/named-task-read-only/turn-2-unpriced.synthetic.txt"),
         replay("anthropic/text-turn.txt"),
       ]),
       async () => {
         const ports = [
           () => recordedPort("anthropic", "claude-haiku-4-5"),
           () => recordedPort("opencode", "deepseek-v4.1-flash"),
-          () => recordedPort("opencode", "deepseek-v4.1-flash"),
+          () => recordedPort("opencode", "deepseek-v4-pro"),
           () => recordedPort("anthropic", "claude-haiku-4-5"),
         ];
         const started = start({

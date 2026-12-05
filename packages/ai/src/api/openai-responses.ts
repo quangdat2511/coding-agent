@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import { calculateCost } from "../cost.ts";
 import type {
   AssistantMessage,
   Context,
@@ -318,15 +319,36 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
             (chunk.usage.prompt_tokens ?? 0) - (cachedInputTokens ?? 0) - (cacheWriteTokens ?? 0),
           );
 
+          const totalFromProvider =
+            model.provider === "openrouter" || model.provider === "opencode"
+              ? numberOrUndefined(rawUsage.cost)
+              : undefined;
           usage = {
             inputTokens,
             outputTokens: chunk.usage.completion_tokens ?? 0,
             ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
             ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
             ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+            ...(totalFromProvider !== undefined
+              ? {
+                  cost: {
+                    input: 0,
+                    output: 0,
+                    cacheRead: 0,
+                    cacheWrite: 0,
+                    total: 0,
+                    totalFromProvider,
+                  },
+                }
+              : {}),
             raw: rawUsage,
           };
         }
+      }
+
+      if (usage !== undefined) {
+        const cost = calculateCost(model.cost, usage);
+        if (cost !== undefined) usage = { ...usage, cost };
       }
 
       if (!finishReason) {

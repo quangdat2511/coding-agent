@@ -7,6 +7,12 @@
   {
     "id": "deepseek-v4.1-flash",
     "name": "DeepSeek V4.1 Flash",
-    "provider": "opencode"
+    "provider": "opencode",
+    "cost": {
+      "input": 0.3,
+      "output": 1.2,
+      "cacheRead": 0.006,
+      "cacheWrite": 0
+    }
   }
 ]
