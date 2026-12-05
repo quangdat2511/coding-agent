@@ -1,0 +1,7 @@
+data: {"id":"chatcmpl-gateway-zero","object":"chat.completion.chunk","created":1700000004,"model":"openai/gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","content":"Cached done."},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-gateway-zero","object":"chat.completion.chunk","created":1700000004,"model":"openai/gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"id":"chatcmpl-gateway-zero","object":"chat.completion.chunk","created":1700000004,"model":"openai/gpt-4o-mini","choices":[],"usage":{"prompt_tokens":100,"completion_tokens":42,"total_tokens":142,"prompt_tokens_details":{"cached_tokens":30},"cost":0}}
+
+data: [DONE]

@@ -17,3 +17,7 @@ The baseline model ids replace the old fixture ids. Unpriced-model tests deliber
 replay the same wire Usage against an unpriced requested model to isolate Model Cost.
 Expected USD components in baseline-pricing.test.ts are independently worked examples
 using the rates cited in docs/research/model-pricing.md.
+
+OpenRouter's hand-written baseline-cost-zero.txt uses 100 prompt tokens with 30
+cache reads and reports usage.cost = 0. The regression test keeps Usage Cost
+absent, as before CDA-208, until CDA-209 maps the gateway total to totalFromProvider.

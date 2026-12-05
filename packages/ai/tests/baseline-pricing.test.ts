@@ -36,6 +36,36 @@ describe("baseline Model Cost through Provider Directory", () => {
   }
 });
 
+describe("gateway Usage Cost remains unchanged until CDA-209", () => {
+  it("does not replace an OpenRouter zero charge with a known catalog total", async () => {
+    const directory = createProviderDirectory();
+    const model = directory.getModel("openrouter", "openai/gpt-4o-mini");
+    if (!model) throw new Error("Missing OpenRouter model");
+    expect(model.cost).toBeDefined();
+
+    await withFixtureFetch(
+      sseResponse(loadFixture("openrouter/baseline-cost-zero.txt")),
+      async () => {
+        const stream = directory.stream(model, { messages: [] }, { apiKey: "fixture-key" });
+        const events = [];
+        for await (const event of stream) events.push(event);
+        const message = await stream.result();
+        expect(message.usage).toMatchObject({
+          inputTokens: 70,
+          outputTokens: 42,
+          cachedInputTokens: 30,
+          raw: { cost: 0 },
+        });
+        expect(message.usage?.cost).toBeUndefined();
+        const delta = events.find((event) => event.type === "turn_delta");
+        const end = events.find((event) => event.type === "turn_end");
+        expect(delta?.type === "turn_delta" ? delta.usage : undefined).toEqual(message.usage);
+        expect(end?.type === "turn_end" ? end.message.usage : undefined).toEqual(message.usage);
+      },
+    );
+  });
+});
+
 const STREAM_CASES = [
   {
     provider: "openai",
