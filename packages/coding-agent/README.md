@@ -244,8 +244,10 @@ removes it.
 `src/worktree.ts` and `src/worktree-removal.ts` implement this. Resuming a Worktree's Sessions
 with `--worktree` is not built yet.
 
-A crash or a signal leaves its Worktree, and nothing sweeps them later. To list the Worktrees of a
-repository, run `git worktree list` in it. To remove one by hand, run this in the repository:
+A crash or a signal leaves its Worktree, and nothing sweeps them later. The exception is a signal
+during the `.worktreeinclude` copy, which undoes the Worktree as described above. To list the
+Worktrees of a repository, run `git worktree list` in it. To remove one by hand, run this in the
+repository:
 
 ```sh
 git worktree remove ~/.coding-agent/worktrees/<folder>/<name>

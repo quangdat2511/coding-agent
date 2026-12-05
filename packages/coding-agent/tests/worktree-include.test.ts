@@ -18,7 +18,12 @@ import {
   unquoted,
 } from "../src/worktree-include.ts";
 import { branchExists, git, initRepository } from "./support/git.ts";
-import { noModeBits, noUnusualFileNames, permissionsIgnored } from "./support/platform.ts";
+import {
+  noModeBits,
+  noUnusualFileNames,
+  permissionsIgnored,
+  symlinksDisallowed,
+} from "./support/platform.ts";
 
 describe("the .worktreeinclude line of a notice (ADR 0009 §6.11)", () => {
   it("is empty when nothing was copied and nothing failed", () => {
@@ -56,6 +61,9 @@ describe("reading a path that git C-quoted", () => {
 
 // Each test below runs several real git commands, which take seconds on Windows.
 setDefaultTimeout(30_000);
+
+// A link to a file needs a privilege that a Windows account may not hold. Folders use junctions.
+const noSymlinks = await symlinksDisallowed();
 
 let scratch: string;
 let repository: string;
@@ -187,7 +195,7 @@ describe("copying the files that .worktreeinclude lists (ADR 0009 §6.7)", () =>
     expect(copied("linked")).toBe(false);
   });
 
-  it("skips a source file that is a symbolic link", async () => {
+  it.skipIf(noSymlinks)("skips a source file that is a symbolic link", async () => {
     await prepare(".env*\n", ".env*\n");
     await Bun.write(join(scratch, "outside.env"), "KEY=outside\n");
     await symlink(join(scratch, "outside.env"), join(repository, ".env.link"));
@@ -283,15 +291,18 @@ describe("copying the files that .worktreeinclude lists (ADR 0009 §6.7)", () =>
   });
 
   // Bun 1.3.14 on macOS wrote through such a link once the source passed 128 KiB.
-  it("never writes through a dangling symbolic link in the Worktree", async () => {
-    await prepare("dev.db\n", "dev.db\n");
-    await write("dev.db", "x".repeat(400 * 1024));
-    const outside = join(scratch, "outside.db");
-    await symlink(outside, join(worktree, "dev.db"));
+  it.skipIf(noSymlinks)(
+    "never writes through a dangling symbolic link in the Worktree",
+    async () => {
+      await prepare("dev.db\n", "dev.db\n");
+      await write("dev.db", "x".repeat(400 * 1024));
+      const outside = join(scratch, "outside.db");
+      await symlink(outside, join(worktree, "dev.db"));
 
-    expect(await copy()).toEqual({ copied: 0 });
-    expect(existsSync(outside)).toBe(false);
-  });
+      expect(await copy()).toEqual({ copied: 0 });
+      expect(existsSync(outside)).toBe(false);
+    },
+  );
 
   it("removes a copy that the Worktree does not ignore, as with a rule that is not committed", async () => {
     await prepare(".env\n", ".env\n.env.local\n");
