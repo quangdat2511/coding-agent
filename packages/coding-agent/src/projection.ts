@@ -6,7 +6,12 @@ import type {
 } from "@coding-agent/agent-core";
 import type { AssistantMessage, UserMessage } from "@coding-agent/ai";
 import type { TuiModel } from "@coding-agent/tui";
-import type { SessionLogEntry, SessionNotice, SessionReasoning } from "./session-log.ts";
+import type {
+  SessionInterruptedRun,
+  SessionLogEntry,
+  SessionNotice,
+  SessionReasoning,
+} from "./session-log.ts";
 
 // The projection of a Session log entry onto TuiModel's Session view (ADR 0004 §6 and §10). It is
 // pure: it performs no I/O, never mutates prev, and returns prev itself when an entry changes
@@ -42,6 +47,8 @@ export function projectSessionLogEntry(entry: SessionLogEntry, prev: TuiModel): 
       return projectNotice(entry, prev);
     case "reasoning":
       return projectReasoning(entry, prev);
+    case "interrupted":
+      return projectInterruptedRun(entry, prev);
     default:
       return projectRunEvent(entry, prev);
   }
@@ -54,6 +61,57 @@ function projectNotice(notice: SessionNotice, prev: TuiModel): TuiModel {
 function projectReasoning(stored: SessionReasoning, prev: TuiModel): TuiModel {
   const id = entryId(stored, "message", stored.assistantMessageId);
   return replace(prev, "assistant", id, (entry) => ({ ...entry, reasoning: stored.text }));
+}
+
+function projectInterruptedRun(interrupted: SessionInterruptedRun, prev: TuiModel): TuiModel {
+  const results = new Map(
+    interrupted.toolResults.map(({ toolCallId, message }) => [
+      entryId(interrupted, "tool_call", toolCallId),
+      closingResultOf(message),
+    ]),
+  );
+  const sessionView = prev.sessionView.map((entry) =>
+    entry.id.startsWith(`${interrupted.runId}/`)
+      ? cutOffEntry(entry, results.get(entry.id))
+      : entry,
+  );
+  return append(
+    { ...withoutPendingApproval(prev), sessionView },
+    {
+      kind: "outcome",
+      id: entryId(interrupted, "outcome"),
+      status: "interrupted",
+      workspaceChanged: interrupted.workspaceChanged,
+      partialChangesPossible: true,
+    },
+  );
+}
+
+function cutOffEntry(
+  entry: SessionViewEntry,
+  result: ToolResultView | undefined,
+): SessionViewEntry {
+  switch (entry.kind) {
+    case "assistant":
+      return entry.status === "streaming" ? { ...entry, status: "cancelled" } : entry;
+    case "tool_call": {
+      const open = !hasStarted(entry) || entry.status === "executing";
+      if (!open) return entry;
+      return { ...entry, status: "cancelled", ...(result === undefined ? {} : { result }) };
+    }
+    case "verification":
+      return entry.status === "running" ? { ...entry, status: "cancelled" } : entry;
+    default:
+      return entry;
+  }
+}
+
+function closingResultOf({ content }: UserMessage): ToolResultView | undefined {
+  if (typeof content === "string") return undefined;
+  const block = content.find(({ type }) => type === "tool_result");
+  return block?.type === "tool_result"
+    ? { content: block.content, isError: block.isError }
+    : undefined;
 }
 
 function projectRunEvent(event: RunEvent, prev: TuiModel): TuiModel {

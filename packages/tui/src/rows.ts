@@ -133,8 +133,10 @@ function progressLines(progress: string | undefined, columns: number): string[] 
 function outcomeLines(entry: Entry<"outcome">, columns: number): string[] {
   const { failure } = entry;
   const header = `run [${[entry.status, failure?.code].filter(Boolean).join(", ")}]`;
+  // What an interrupted Agent Run did after its last saved event is not known.
+  const unchanged = entry.status === "interrupted" ? undefined : "workspace unchanged";
   const workspace = [
-    entry.workspaceChanged ? "workspace changed" : "workspace unchanged",
+    entry.workspaceChanged ? "workspace changed" : unchanged,
     entry.partialChangesPossible ? "partial changes possible" : undefined,
   ]
     .filter(Boolean)

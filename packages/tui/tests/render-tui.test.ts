@@ -285,6 +285,27 @@ describe("renderTui", () => {
     expect(terminal.screen()).toEqual(screenOf("bash bun test [succeeded]", "  8 pass"));
   });
 
+  it.each([
+    { workspaceChanged: true, workspace: "  workspace changed, partial changes possible" },
+    { workspaceChanged: false, workspace: "  partial changes possible" },
+  ])(
+    "never calls the workspace of an interrupted Agent Run unchanged (changed: $workspaceChanged)",
+    async ({ workspaceChanged, workspace }) => {
+      const { tui, terminal } = mount([
+        {
+          kind: "outcome",
+          id: "o-1",
+          status: "interrupted",
+          workspaceChanged,
+          partialChangesPossible: true,
+        },
+      ]);
+      await tui.flush();
+
+      expect(terminal.screen()).toEqual(screenOf("run [interrupted]", workspace));
+    },
+  );
+
   it("shows Verification, notices and the settled outcome of an Agent Run", async () => {
     const { tui, terminal } = mount([
       { kind: "verification", id: "v-1", status: "running" },

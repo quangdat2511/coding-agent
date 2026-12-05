@@ -2,8 +2,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type RunEvent, transcriptFromRunEvents } from "@coding-agent/agent-core";
 import type { Message } from "@coding-agent/ai";
+import { type InterruptedRun, interruptedEntryOf } from "./interrupted-run.ts";
 import { SCHEMA_VERSION, type SystemPromptRecord } from "./session-file.ts";
-import type { SessionReasoning } from "./session-log.ts";
+import type { SavedLogEntry } from "./session-log.ts";
 import { provisionalSessionName } from "./session-name.ts";
 import { sameRepoRoot, sessionIdOf } from "./sessions-folder.ts";
 
@@ -25,9 +26,9 @@ export interface SavedSession {
   // What the lines before the first unreadable one say.
   readonly name: string;
   readonly events: readonly RunEvent[];
-  readonly log: readonly (RunEvent | SessionReasoning)[];
+  readonly log: readonly SavedLogEntry[];
   readonly systemPrompt?: SystemPromptRecord;
-  readonly interrupted: boolean;
+  readonly openRunIds: readonly string[];
   // Where the last well-formed line ends, when the file does not end in that line and a newline.
   readonly cutAt?: number;
 }
@@ -37,6 +38,8 @@ const isObject = (value: unknown): value is Fields =>
 
 const areStrings = (...values: readonly unknown[]): boolean =>
   values.every((value) => typeof value === "string");
+
+const isRunEvent = (entry: SavedLogEntry): entry is RunEvent => "sequence" in entry;
 
 const timeOf = ({ occurredAt, createdAt }: Fields): number =>
   Date.parse(String(occurredAt ?? createdAt));
@@ -70,7 +73,15 @@ function isWellFormed(fields: Fields): boolean {
     case "name":
       return areStrings(fields.name);
     case "interrupted":
-      return areStrings(fields.runId);
+      return (
+        areStrings(fields.runId) &&
+        isObject(fields.outcomeNote) &&
+        Array.isArray(fields.toolResults) &&
+        fields.toolResults.every(
+          (result) =>
+            isObject(result) && areStrings(result.providerToolCallId) && isObject(result.message),
+        )
+      );
     default:
       return areStrings(fields.record);
   }
@@ -115,8 +126,8 @@ export function parseSavedSession(bytes: Buffer): SavedSession | undefined {
   let name: string | undefined;
   let systemPrompt: SystemPromptRecord | undefined;
   const events: RunEvent[] = [];
-  const log: (RunEvent | SessionReasoning)[] = [];
-  const openRuns = new Set<string>();
+  const log: SavedLogEntry[] = [];
+  const openRunIds = new Set<string>();
 
   for (const { line } of lines) {
     if (line.kind === "newer") condition = "newer";
@@ -131,8 +142,8 @@ export function parseSavedSession(bytes: Buffer): SavedSession | undefined {
         const event = fields as unknown as RunEvent;
         events.push(event);
         log.push(event);
-        if (event.type === "run_started") openRuns.add(event.runId);
-        if (event.type === "run_settled") openRuns.delete(event.runId);
+        if (event.type === "run_started") openRunIds.add(event.runId);
+        if (event.type === "run_settled") openRunIds.delete(event.runId);
         break;
       }
       case "reasoning": {
@@ -147,9 +158,12 @@ export function parseSavedSession(bytes: Buffer): SavedSession | undefined {
       case "name":
         name = String(fields.name);
         break;
-      case "interrupted":
-        openRuns.delete(String(fields.runId));
+      case "interrupted": {
+        const interrupted = fields as unknown as InterruptedRun;
+        log.push(interruptedEntryOf(interrupted, runEventsOf(events, interrupted.runId)));
+        openRunIds.delete(interrupted.runId);
         break;
+      }
     }
   }
 
@@ -162,13 +176,24 @@ export function parseSavedSession(bytes: Buffer): SavedSession | undefined {
     events,
     log,
     ...(systemPrompt === undefined ? {} : { systemPrompt }),
-    interrupted: openRuns.size > 0,
+    openRunIds: [...openRunIds],
     ...(end + 1 === bytes.length ? {} : { cutAt: end }),
   };
 }
 
-export const transcriptOf = ({ events }: SavedSession): Message[] =>
-  [...Map.groupBy(events, ({ runId }) => runId).values()].flatMap(transcriptFromRunEvents);
+export const runEventsOf = (events: readonly RunEvent[], runId: string): readonly RunEvent[] =>
+  events.filter((event) => event.runId === runId);
+
+export function transcriptOf(log: readonly SavedLogEntry[]): Message[] {
+  const runs = Map.groupBy(log.filter(isRunEvent), ({ runId }) => runId);
+  return log.flatMap((entry) => {
+    if (entry.type === "interrupted") {
+      return [...entry.toolResults.map(({ message }) => message), entry.outcomeNote];
+    }
+    const run = isRunEvent(entry) ? runs.get(entry.runId) : undefined;
+    return run?.[0] === entry ? transcriptFromRunEvents(run) : [];
+  });
+}
 
 export const isSavedIn = ({ repoRoot }: SavedSession, root: string): boolean =>
   repoRoot !== undefined && sameRepoRoot(repoRoot, root);

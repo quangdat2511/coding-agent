@@ -1,7 +1,8 @@
 import type { BuildInfo } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import { messageOf, type Redact } from "./diagnostics.ts";
-import { isSavedIn, readSavedSession, transcriptOf } from "./saved-session.ts";
+import { interruptedEntryOf, interruptedRunOf } from "./interrupted-run.ts";
+import { isSavedIn, readSavedSession, runEventsOf, transcriptOf } from "./saved-session.ts";
 import type { OpenedSession, Reply, ResumeRefusal } from "./session-controller.ts";
 import {
   type BuiltSystemPrompt,
@@ -11,6 +12,7 @@ import {
   type SystemPromptRecord,
 } from "./session-file.ts";
 import { type HeldLock, holderFrom, type SessionLocks } from "./session-lock.ts";
+import type { SavedLogEntry } from "./session-log.ts";
 
 export interface ResumeSessionOptions {
   readonly locks: SessionLocks;
@@ -26,6 +28,10 @@ export type ResumeSessionResult = Reply<
   { readonly session: OpenedSession; readonly lock: HeldLock },
   ResumeRefusal
 >;
+
+const LAST_RUN_CUT_OFF_NOTICE =
+  "The last Coding Task was cut off when Coding Agent stopped unexpectedly. Its unfinished Tool " +
+  "Calls are closed as not completed.";
 
 const COMMIT_LENGTH = 7;
 
@@ -45,6 +51,11 @@ function rebuildReason(
   return sameTools ? undefined : "the tools changed";
 }
 
+function lastRunWasCutOff(log: readonly SavedLogEntry[]): boolean {
+  const last = log.findLast((entry) => entry.type === "run_started")?.runId;
+  return log.some((entry) => entry.type === "interrupted" && entry.runId === last);
+}
+
 const refused = (reason: ResumeRefusal) => ({ ok: false, reason }) as const;
 
 function openSaved(
@@ -58,24 +69,25 @@ function openSaved(
   const { path, saved } = found;
   if (saved.condition !== "readable") return refused({ code: saved.condition });
 
-  const file = reopenSessionFile({ path, cutAt: saved.cutAt, redact, files });
-  const session = {
-    id: sessionId,
-    name: saved.name,
-    transcript: transcriptOf(saved),
-    log: saved.log,
-  };
+  // Newest first: only the newest can have unanswered Tool Calls, and their results come next.
+  const interrupted = saved.openRunIds.toReversed().map((runId) => {
+    const runEvents = runEventsOf(saved.events, runId);
+    const run = interruptedRunOf(runId, runEvents);
+    return { run, entry: interruptedEntryOf(run, runEvents) };
+  });
+  const log = [...saved.log, ...interrupted.map(({ entry }) => entry)];
+  const session = { id: sessionId, name: saved.name, transcript: transcriptOf(log), log };
   const reason = rebuildReason(saved.systemPrompt, builtNow);
-  if (saved.systemPrompt !== undefined && reason === undefined) {
-    return {
-      ok: true,
-      session: { ...session, systemPrompt: saved.systemPrompt.text, file, notices: [] },
-    };
-  }
-  const { systemPrompt } = builtNow;
-  const notices = [`System prompt rebuilt: ${reason}.`, ...builtNowNotices];
+  const kept = reason === undefined ? saved.systemPrompt : undefined;
+  const systemPrompt = kept?.text ?? builtNow.systemPrompt;
+  const notices = [
+    ...(lastRunWasCutOff(log) ? [LAST_RUN_CUT_OFF_NOTICE] : []),
+    ...(kept === undefined ? [`System prompt rebuilt: ${reason}.`, ...builtNowNotices] : []),
+  ];
+  const file = reopenSessionFile({ path, cutAt: saved.cutAt, redact, files });
   try {
-    file.saveSystemPrompt(builtNow, systemClock.now());
+    for (const { run } of interrupted) file.saveInterrupted(run, systemClock.now());
+    if (kept === undefined) file.saveSystemPrompt(builtNow, systemClock.now());
   } catch (error) {
     notices.push(noLongerSavedNotice(messageOf(error)));
     return { ok: true, session: { ...session, systemPrompt, notices } };

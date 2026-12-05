@@ -147,10 +147,11 @@ export type SessionViewEntry =
       readonly text: string;
     }
   | {
-      // The settled Agent Result, the last entry of its Agent Run.
+      // The settled Agent Result, the last entry of its Agent Run, or "interrupted" when a crash cut
+      // the Agent Run off.
       readonly kind: "outcome";
       readonly id: string;
-      readonly status: "succeeded" | "failed" | "cancelled";
+      readonly status: "succeeded" | "failed" | "cancelled" | "interrupted";
       // The failure of a failed Agent Run. code is an Agent Failure code, kept as a plain string.
       readonly failure?: { readonly code: string; readonly message: string };
       readonly workspaceChanged: boolean;

@@ -4,13 +4,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunEvent } from "@coding-agent/agent-core";
 import type { Message } from "@coding-agent/ai";
+import type { TuiModel } from "@coding-agent/tui";
+import { projectSessionLogEntry } from "../src/projection.ts";
 import { type ResumeSessionOptions, resumeSession } from "../src/resume-session.ts";
+import type { OpenedSession } from "../src/session-controller.ts";
 import { createSessionLocks, nodeHostProbes, type SessionLocks } from "../src/session-lock.ts";
 import { permissionsIgnored } from "./support/platform.ts";
 import {
+  cutOffRunLines,
   eventLine,
   headerLine,
   promptLine,
+  queuedLine,
   recordLine,
   runLines,
   SAVED_SESSION_ID,
@@ -194,6 +199,275 @@ describe("the resumed Session's file", () => {
     const lines = await savedLines(locks.folder);
     expect(lines).toHaveLength(LINES.length + 1);
     expect(lines.at(-2)).toMatchObject({ type: "run_settled" });
+  });
+});
+
+const NOT_COMPLETED =
+  "Not completed: Coding Agent stopped unexpectedly; this call may or may not have run and may " +
+  "have changed the repository partly.";
+const INTERRUPTED_NOTE: Message = {
+  role: "user",
+  content:
+    '<task_outcome status="interrupted">Coding Agent stopped unexpectedly while working on this ' +
+    "Coding Task. Its work may be incomplete, and tools that were running may have changed the " +
+    "repository partly.</task_outcome>",
+};
+const closingResult = (toolCallId: string): Message => ({
+  role: "user",
+  content: [{ type: "tool_result", toolCallId, content: NOT_COMPLETED, isError: true }],
+});
+const CUT_OFF_NOTICE =
+  "The last Coding Task was cut off when Coding Agent stopped unexpectedly. Its unfinished Tool " +
+  "Calls are closed as not completed.";
+
+describe("an Agent Run that a crash cut off", () => {
+  it("is closed in the file and the Transcript, even for calls that were never queued", async () => {
+    const path = await save([...LINES, ...cutOffRunLines("run-2", "Test it", "12:00", ["a", "b"])]);
+    const before = await readFile(path, "utf8");
+
+    const { session } = await resumed();
+
+    expect(session.transcript?.slice(2)).toEqual([
+      { role: "user", content: "Test it" },
+      expect.objectContaining({ role: "assistant" }),
+      closingResult("a"),
+      closingResult("b"),
+      INTERRUPTED_NOTE,
+    ]);
+    const after = await readFile(path, "utf8");
+    expect(after).toStartWith(before);
+    expect(JSON.parse(after.slice(before.length))).toEqual({
+      schemaVersion: 1,
+      record: "interrupted",
+      occurredAt: expect.any(String),
+      runId: "run-2",
+      toolResults: [
+        { providerToolCallId: "a", message: closingResult("a") },
+        { providerToolCallId: "b", message: closingResult("b") },
+      ],
+      outcomeNote: INTERRUPTED_NOTE,
+    });
+  });
+
+  const redraw = ({ log = [] }: OpenedSession) => {
+    const empty: TuiModel = {
+      sessionView: [],
+      session: { id: "s", name: "", root, model: { provider: "p", id: "m" } },
+      queue: { items: [] },
+    };
+    return log.reduce((model, entry) => projectSessionLogEntry(entry, model), empty);
+  };
+  const redrawn = async (lines: readonly string[]) => {
+    await save([...LINES.slice(0, 2), ...lines]);
+    return redraw((await resumed()).session);
+  };
+  const event = (sequence: number, type: RunEvent["type"], data: object) =>
+    eventLine("run-2", sequence, "12:00:06", type, data);
+  const cutOff = (...providerIds: string[]) =>
+    cutOffRunLines("run-2", "Test it", "12:00", providerIds);
+  const queued = (sequence: number, toolCallId: string, providerId: string) =>
+    queuedLine("run-2", sequence, "12:00:06", toolCallId, providerId);
+
+  it("shows a streaming message as cancelled and the run as interrupted", async () => {
+    const { sessionView } = await redrawn(cutOff().slice(0, 3));
+
+    expect(sessionView.slice(1)).toEqual([
+      { kind: "assistant", id: "run-2/message/message-1", text: "", status: "cancelled" },
+      {
+        kind: "outcome",
+        id: "run-2/outcome",
+        status: "interrupted",
+        workspaceChanged: false,
+        partialChangesPossible: true,
+      },
+    ]);
+  });
+
+  it("shows each open Tool Call as cancelled with its Closing Tool Result", async () => {
+    const { sessionView, pendingApproval } = await redrawn([
+      ...cutOff("done", "running", "asked", "waiting", "never queued"),
+      queued(6, "call-1", "done"),
+      queued(7, "call-2", "running"),
+      queued(8, "call-3", "asked"),
+      queued(9, "call-4", "waiting"),
+      event(10, "tool_execution_started", { toolCallId: "call-1", mutation: "mutating" }),
+      event(11, "tool_call_completed", {
+        toolCallId: "call-1",
+        outcome: "succeeded",
+        result: { toolCallId: "call-1", toolName: "bash", content: "1 pass", isError: false },
+      }),
+      event(12, "tool_execution_started", { toolCallId: "call-2", mutation: "mutating" }),
+      event(13, "approval_requested", {
+        approvalId: "approval-1",
+        toolCallId: "call-3",
+        summary: "Run bun test",
+        policy: "ask",
+      }),
+    ]);
+
+    const call = { kind: "tool_call", toolName: "bash", summary: "bun test" };
+    const closed = { status: "cancelled", result: { content: NOT_COMPLETED, isError: true } };
+    expect(sessionView.slice(2)).toEqual([
+      {
+        ...call,
+        id: "run-2/tool_call/call-1",
+        status: "succeeded",
+        result: { content: "1 pass", isError: false },
+      },
+      { ...call, id: "run-2/tool_call/call-2", ...closed },
+      { ...call, id: "run-2/tool_call/call-3", ...closed },
+      { ...call, id: "run-2/tool_call/call-4", ...closed },
+      {
+        kind: "outcome",
+        id: "run-2/outcome",
+        status: "interrupted",
+        workspaceChanged: true,
+        partialChangesPossible: true,
+      },
+    ] as TuiModel["sessionView"][number][]);
+    expect(pendingApproval).toBeUndefined();
+  });
+
+  it("shows a running Verification as cancelled", async () => {
+    const { sessionView } = await redrawn([
+      ...runLines("run-2", "Test it", "12:00").slice(0, -1),
+      event(8, "verification_started", {
+        verificationId: "verification-1",
+        candidate: { modelTurnId: "turn-1", messageId: "message-1" },
+      }),
+    ]);
+
+    expect(sessionView.slice(2)).toMatchObject([
+      { kind: "verification", status: "cancelled" },
+      { kind: "outcome", status: "interrupted" },
+    ]);
+  });
+
+  it("leaves the finished call of an earlier Model Turn alone when its provider id is open again", async () => {
+    await save([
+      ...LINES.slice(0, 2),
+      ...cutOff("call_0"),
+      queued(6, "call-1", "call_0"),
+      event(7, "tool_execution_started", { toolCallId: "call-1", mutation: "read_only" }),
+      event(8, "tool_call_completed", {
+        toolCallId: "call-1",
+        outcome: "succeeded",
+        result: { toolCallId: "call-1", toolName: "bash", content: "1 pass", isError: false },
+      }),
+      ...cutOff("call_0").slice(1),
+    ]);
+
+    const { session } = await resumed();
+
+    expect(redraw(session).sessionView.filter(({ kind }) => kind === "tool_call")).toMatchObject([
+      { status: "succeeded", result: { content: "1 pass", isError: false } },
+    ]);
+    expect(session.transcript?.slice(-2)).toEqual([closingResult("call_0"), INTERRUPTED_NOTE]);
+  });
+
+  it("is closed once, and every resume says so until a later Coding Task runs", async () => {
+    const path = await save([...LINES, ...cutOff("a")]);
+    const first = await resumed();
+    expect(first.session.notices).toEqual([CUT_OFF_NOTICE]);
+    first.lock.release();
+    const closed = await readFile(path, "utf8");
+
+    const second = await resumed();
+
+    expect(await readFile(path, "utf8")).toBe(closed);
+    expect(second.session.notices).toEqual([CUT_OFF_NOTICE]);
+    expect(second.session.transcript).toEqual(first.session.transcript ?? []);
+    expect(redraw(second.session)).toEqual(redraw(first.session));
+    second.lock.release();
+
+    await writeFile(path, `${runLines("run-3", "Go on", "13:00").join("\n")}\n`, { flag: "a" });
+    const third = await resumed();
+
+    expect(third.session.notices).toEqual([]);
+    expect(third.session.transcript?.slice(4)).toEqual([
+      closingResult("a"),
+      INTERRUPTED_NOTE,
+      { role: "user", content: "Go on" },
+      expect.objectContaining({ role: "assistant" }),
+    ]);
+  });
+
+  it("is closed without a notice when a later Coding Task has settled since", async () => {
+    await save([...LINES, ...cutOff().slice(0, 3), ...runLines("run-3", "Go on", "13:00")]);
+
+    const { session } = await resumed();
+
+    expect(session.notices).toEqual([]);
+    expect(session.transcript?.at(-1)).toEqual(INTERRUPTED_NOTE);
+    expect((await savedLines(locks.folder)).at(-1)).toMatchObject({
+      record: "interrupted",
+      runId: "run-2",
+    });
+  });
+
+  it("is closed before an older open run, so each Closing Tool Result follows its call", async () => {
+    const older = cutOffRunLines("run-2", "Test it", "12:00", []).slice(0, 3);
+    await save([...LINES, ...older, ...cutOffRunLines("run-3", "Go on", "13:00", ["a"])]);
+
+    const first = await resumed();
+
+    expect(first.session.transcript?.slice(2)).toEqual([
+      { role: "user", content: "Test it" },
+      { role: "user", content: "Go on" },
+      expect.objectContaining({ role: "assistant" }),
+      closingResult("a"),
+      INTERRUPTED_NOTE,
+      INTERRUPTED_NOTE,
+    ]);
+    expect(first.session.notices).toEqual([CUT_OFF_NOTICE]);
+    first.lock.release();
+    expect((await resumed()).session.transcript).toEqual(first.session.transcript ?? []);
+  });
+
+  it("is closed in place of the line that the crash cut", async () => {
+    const path = await save([...LINES, ...cutOff("a")]);
+    await writeFile(path, '{"schemaVersion":1,"record":"event","runId":"run-2","da', { flag: "a" });
+
+    await resumed();
+
+    const lines = await savedLines(locks.folder);
+    expect(lines).toHaveLength(LINES.length + 5);
+    expect(lines.at(-1)).toMatchObject({ record: "interrupted", runId: "run-2" });
+  });
+
+  it("is closed before the system prompt is rebuilt", async () => {
+    await save([...LINES, ...cutOff("a")]);
+
+    const { session } = await resumed({ builtNow: { ...BUILT_NOW, toolNames: [] } });
+
+    expect(session.notices).toEqual([CUT_OFF_NOTICE, "System prompt rebuilt: the tools changed."]);
+    const records = (await savedLines(locks.folder)).map(({ record }) => record);
+    expect(records.slice(-2)).toEqual(["interrupted", "system_prompt"]);
+  });
+
+  it("is closed in a Session that goes on in memory when its record cannot be appended", async () => {
+    await save([...LINES, ...cutOff("a")]);
+    let appends = 0;
+
+    const { session } = await resumed({
+      builtNow: { ...BUILT_NOW, toolNames: [] },
+      files: {
+        create: () => {},
+        append: () => {
+          appends++;
+          throw new Error("ENOSPC: no space left on device");
+        },
+      },
+    });
+
+    expect(appends).toBe(1);
+    expect(session.file).toBeUndefined();
+    expect(session.transcript?.slice(-2)).toEqual([closingResult("a"), INTERRUPTED_NOTE]);
+    expect(session.notices).toEqual([
+      CUT_OFF_NOTICE,
+      "System prompt rebuilt: the tools changed.",
+      "This Session is no longer saved: ENOSPC: no space left on device",
+    ]);
   });
 });
 

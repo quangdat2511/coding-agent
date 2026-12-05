@@ -39,7 +39,7 @@ function statusOf(id: string, saved: SavedSession, locks: SessionLocks): Session
   if (held === "this_process") return { kind: "current" };
   if (saved.condition !== "readable") return { kind: saved.condition };
   if (held !== undefined) return { kind: "openElsewhere", ...held };
-  return { kind: saved.interrupted ? "interrupted" : "free" };
+  return { kind: saved.openRunIds.length > 0 ? "interrupted" : "free" };
 }
 
 async function entryOf(

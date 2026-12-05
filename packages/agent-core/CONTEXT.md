@@ -57,8 +57,8 @@ The cumulative tokens and cost incurred across all Model Turns of an Agent Run, 
 _Avoid_: Run usage, total tokens, Session Usage (a Session's, across its Agent Runs)
 
 **Outcome Note**:
-The message Agent Core appends to the Transcript when an Agent Run settles without success, telling
-the model how that Coding Task ended.
+The message added to the Transcript when an Agent Run settles without success or a crash cuts it off,
+telling the model how that Coding Task ended.
 _Avoid_: System message, interruption marker, status message
 
 **Run Limits**:
@@ -94,7 +94,7 @@ The normalized outcome returned to the model and runtime after a Tool Call execu
 _Avoid_: Command output, execution response
 
 **Closing Tool Result**:
-The Tool Result Agent Core records for a Tool Call that ends without a result of its own (skipped, or stopped while running), so every Tool Call in the Transcript has a Tool Result.
+The Tool Result recorded for a Tool Call that ends without a result of its own (skipped, stopped while running, or cut off by a crash), so every Tool Call in the Transcript has a Tool Result.
 _Avoid_: Synthetic result, fake result, placeholder
 
 **Output Budget**:

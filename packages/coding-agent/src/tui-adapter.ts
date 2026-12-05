@@ -15,7 +15,11 @@ export interface AttachedTui {
   readonly detach: () => void;
 }
 
-const shownEntry = { session_notice: "A Session notice", reasoning: "Stored reasoning" } as const;
+const shownEntry = {
+  session_notice: "A Session notice",
+  reasoning: "Stored reasoning",
+  interrupted: "An interrupted Agent Run",
+} as const;
 
 // The model of a Session with nothing in its Session view yet.
 function emptyModel(state: ControllerState): TuiModel {

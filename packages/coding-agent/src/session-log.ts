@@ -1,4 +1,5 @@
 import type { RunEvent } from "@coding-agent/agent-core";
+import type { UserMessage } from "@coding-agent/ai";
 
 // A Session notice: a row of the Session view in the Session Controller's own words (ADR 0009
 // §7.2). Notices are published, never stored in the Session file.
@@ -17,6 +18,21 @@ export interface SessionReasoning {
   readonly text: string;
 }
 
+export interface SessionInterruptedRun {
+  readonly type: "interrupted";
+  readonly runId: string;
+  readonly toolResults: readonly {
+    // The id of the latest call that was queued under the provider's id.
+    readonly toolCallId?: string;
+    readonly message: UserMessage;
+  }[];
+  readonly outcomeNote: UserMessage;
+  readonly workspaceChanged: boolean;
+}
+
+export type SavedLogEntry = RunEvent | SessionReasoning | SessionInterruptedRun;
+
 // One entry of a Session's log, in the order the Session Controller published it: a Run Event,
-// deltas and progress included, a Session notice, or the stored reasoning of a resumed Session.
-export type SessionLogEntry = RunEvent | SessionNotice | SessionReasoning;
+// deltas and progress included, a Session notice, or the stored reasoning or interrupted run of a
+// resumed Session.
+export type SessionLogEntry = SavedLogEntry | SessionNotice;

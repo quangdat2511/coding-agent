@@ -127,16 +127,20 @@ Coding Agent exits 2 before the TUI draws when it cannot reopen the newest Sessi
 | was saved by a newer Coding Agent | `The latest Session, 0b8f7a2e, was saved by a newer Coding Agent. Use --resume to pick another.` |
 | cannot be locked or read | `The latest Session, "fix login redirect", cannot be opened: <error>` |
 
-`--resume`, the Session picker that these messages name, is not built yet. Until then, start a new
-Session without `--continue`. A Session whose last Agent Run a crash cut off is redrawn as it was
-saved, and the model is not told that the run was cut off. If the run left a Tool Call without a
-result, the next Coding Task is refused. Both end once Coding Agent closes such runs, which is not
-built yet. The Session Usage row starts again from zero, so it counts only the Model Turns since the
-Session was reopened. `--continue` cannot be combined with `--worktree` yet, and it still needs
-`--provider` and `--model`, which may differ from the Session's earlier ones.
+When a crash, a kill or a failed write cut off the Session's last Agent Run, Coding Agent closes that
+run as it reopens the Session (ADR 0009 §4.8). The Session view shows the run as `interrupted` and
+its unfinished Tool Calls as `cancelled`, with a notice. The model is told that the Coding Task was
+cut off and that each of those Tool Calls may or may not have run. The next Coding Task then runs as
+usual.
+
+`--resume`, the Session picker that the messages above name, is not built yet. Until then, start a
+new Session without `--continue`. The Session Usage row starts again from zero, so it counts only
+the Model Turns since the Session was reopened. `--continue` cannot be combined with `--worktree`
+yet, and it still needs `--provider` and `--model`, which may differ from the Session's earlier ones.
 
 `src/session-list.ts` lists the Sessions of a Repository Root, `src/resume-session.ts` takes the
-lock and opens one, and `src/continue-latest.ts` words the refusals.
+lock and opens one, `src/interrupted-run.ts` closes a run that was cut off, and
+`src/continue-latest.ts` words the refusals.
 
 ### Worktrees
 
@@ -389,6 +393,7 @@ writes them:
 | `name` | the Session `name` the model gave, and the `usage` of the naming request when the provider reported it. The latest `name` record wins |
 | `event` | one Run Event, in the envelope of [`events.jsonl`](#files-written) and without the same three types. Unlike there, a Tool Result keeps its `details`, from which an edit's diff can be drawn again |
 | `reasoning` | the reasoning that streamed for one Assistant Message, just before its `assistant_message_completed` |
+| `interrupted` | what closes an Agent Run that was cut off, added when the Session is reopened: its `runId`, one entry in `toolResults` for each Tool Call that had no result, and the `outcomeNote` for the model |
 
 Each line is appended as its event arrives, without an fsync, so a killed process loses at most the
 line being written. On Windows, where an antivirus or an indexer can hold the file for a moment, a
