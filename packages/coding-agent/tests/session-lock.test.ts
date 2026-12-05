@@ -129,6 +129,18 @@ describe("the Session lock notices", () => {
     );
   });
 
+  it("names the holder's Session once it has a name, cut to 60 characters", () => {
+    const named = (count: number, name: string) =>
+      otherHoldersNotice({ count, newest: record() }, "~/shop", "laptop", name);
+    expect(named(1, "fix login redirect")).toBe(
+      'Another Coding Agent is running in ~/shop (PID 4242, Session "fix login redirect").',
+    );
+    expect(named(3, "fix login redirect")).toBe(
+      '3 other Coding Agents are running in ~/shop (the newest is PID 4242, Session "fix login redirect").',
+    );
+    expect(named(1, "x".repeat(61))).toContain(`Session "${"x".repeat(59)}…").`);
+  });
+
   it("names another host", () => {
     const newest = record({ hostname: "build-01" });
     expect(otherHoldersNotice({ count: 1, newest }, "/srv/shop", "laptop")).toBe(

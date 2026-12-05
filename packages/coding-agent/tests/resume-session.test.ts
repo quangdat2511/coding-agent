@@ -1,0 +1,366 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { RunEvent } from "@coding-agent/agent-core";
+import type { Message } from "@coding-agent/ai";
+import { type ResumeSessionOptions, resumeSession } from "../src/resume-session.ts";
+import { createSessionLocks, nodeHostProbes, type SessionLocks } from "../src/session-lock.ts";
+import { permissionsIgnored } from "./support/platform.ts";
+import {
+  eventLine,
+  headerLine,
+  promptLine,
+  recordLine,
+  runLines,
+  SAVED_SESSION_ID,
+  savedLines,
+  writeLockOf,
+  writeSessionLines,
+} from "./support/session-file.ts";
+
+const root = "/home/ana/shop";
+const BUILT_NOW = {
+  systemPrompt: "Built now.",
+  toolNames: ["read", "bash"],
+  codingAgent: { version: "0.3.0", commit: "abc1234" },
+};
+const LINES = [
+  headerLine(SAVED_SESSION_ID, root),
+  promptLine({ text: "Built when the Session was created." }),
+  ...runLines("run-1", "Fix it", "11:00"),
+];
+
+let home: string;
+let locks: SessionLocks;
+
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), "coding-agent-resume-"));
+  locks = createSessionLocks({ home, repoRoot: root });
+});
+
+afterEach(() => rm(home, { recursive: true, force: true }));
+
+const save = (lines: readonly string[] = LINES, end?: string) =>
+  writeSessionLines(locks.folder, SAVED_SESSION_ID, lines, end);
+
+const resume = (options: Partial<ResumeSessionOptions> = {}) =>
+  resumeSession({
+    locks,
+    sessionId: SAVED_SESSION_ID,
+    builtNow: BUILT_NOW,
+    builtNowNotices: [],
+    redact: (text) => text,
+    ...options,
+  });
+
+async function resumed(options: Partial<ResumeSessionOptions> = {}) {
+  const result = await resume(options);
+  if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.reason)}`);
+  return result;
+}
+
+const lockNames = async () =>
+  (await readdir(locks.folder)).filter((name) => !name.endsWith(".jsonl"));
+
+function eventIn(line: string): RunEvent {
+  const { schemaVersion: _version, record: _record, ...event } = JSON.parse(line);
+  return event;
+}
+
+const nextEvent = (sequence = 1): RunEvent =>
+  eventIn(
+    eventLine("run-9", sequence, "18:00:00", "run_started", {
+      task: { objective: "Go on" },
+      carriedMessages: 2,
+    }),
+  );
+
+describe("resuming a Session", () => {
+  it("holds its lock and gives back its name, Transcript and log", async () => {
+    await save([...LINES, ...runLines("run-2", "Then this", "12:00")]);
+
+    const { session, lock } = await resumed();
+
+    expect(await lockNames()).toEqual([`${SAVED_SESSION_ID}.lock`]);
+    expect(session.id).toBe(SAVED_SESSION_ID);
+    expect(session.name).toBe("Fix it");
+    const answer = expect.objectContaining({
+      role: "assistant",
+      content: [{ type: "text", text: "Done." }],
+    });
+    expect(session.transcript).toEqual([
+      { role: "user", content: "Fix it" },
+      answer,
+      { role: "user", content: "Then this" },
+      answer,
+    ] as Message[]);
+    expect(session.log).toEqual(
+      [...LINES.slice(2), ...runLines("run-2", "Then this", "12:00")].map(eventIn),
+    );
+    lock.release();
+    expect(await lockNames()).toEqual([]);
+  });
+
+  it("takes over a stale lock", async () => {
+    await save();
+    await writeLockOf(locks.folder, root, SAVED_SESSION_ID, {
+      bootTime: nodeHostProbes.bootTime() - 3_600_000,
+    });
+
+    const { lock } = await resumed();
+
+    expect(JSON.parse(await readFile(lock.path, "utf8")).instanceId).toBe(locks.instanceId);
+  });
+
+  it("reads the file only once it holds the lock", async () => {
+    await save();
+    const { session } = await resumed({
+      locks: {
+        ...locks,
+        async acquire(sessionId) {
+          await save([...LINES, ...runLines("run-2", "Written by the last holder", "12:00")]);
+          return locks.acquire(sessionId);
+        },
+      },
+    });
+
+    expect(session.transcript).toHaveLength(4);
+  });
+
+  it("puts a message's stored reasoning where it stands in the log", async () => {
+    const [started, turn, messageStarted, ...rest] = runLines("run-1", "Fix it", "11:00");
+    await save([
+      ...LINES.slice(0, 2),
+      ...[started, turn, messageStarted].map(String),
+      recordLine("reasoning", {
+        occurredAt: "2026-12-02T11:00:04.000Z",
+        assistantMessageId: "message-1",
+        text: "Read the test first.",
+      }),
+      ...rest,
+    ]);
+
+    const { session } = await resumed();
+
+    expect(session.log?.[3]).toEqual({
+      type: "reasoning",
+      runId: "run-1",
+      assistantMessageId: "message-1",
+      text: "Read the test first.",
+    });
+    expect(session.transcript).toHaveLength(2);
+  });
+});
+
+describe("the resumed Session's file", () => {
+  it("goes on in the same file, with nothing written until then", async () => {
+    const path = await save();
+    const before = await readFile(path, "utf8");
+    const { session } = await resumed();
+    expect(await readFile(path, "utf8")).toBe(before);
+
+    session.file?.save(nextEvent());
+
+    expect(await readFile(path, "utf8")).toBe(
+      `${before}${JSON.stringify({ schemaVersion: 1, record: "event", ...nextEvent() })}\n`,
+    );
+  });
+
+  it.each([
+    { name: "a cut line", tail: '{"schemaVersion":1,"record":"event","runId":"run-2","data":"é' },
+    { name: "a malformed line and its newline", tail: "\0\0\n" },
+  ])("drops $name before it appends, so the file does not read as damaged", async ({ tail }) => {
+    const path = await save();
+    await writeFile(path, tail, { flag: "a" });
+    const { session } = await resumed();
+
+    session.file?.save(nextEvent());
+    session.file?.save(nextEvent(2));
+
+    const lines = await savedLines(locks.folder);
+    expect(lines).toHaveLength(LINES.length + 2);
+    expect(lines.at(-2)).toMatchObject({ runId: "run-9", sequence: 1 });
+    expect(lines.at(-1)).toMatchObject({ runId: "run-9", sequence: 2 });
+  });
+
+  it("keeps a whole last line that was cut just before its newline", async () => {
+    await save(LINES, "");
+    const { session } = await resumed();
+    expect(session.transcript).toHaveLength(2);
+
+    session.file?.save(nextEvent());
+
+    const lines = await savedLines(locks.folder);
+    expect(lines).toHaveLength(LINES.length + 1);
+    expect(lines.at(-2)).toMatchObject({ type: "run_settled" });
+  });
+});
+
+describe("the resumed Session's system prompt", () => {
+  it("is the latest stored one, unchanged and with no notice", async () => {
+    const path = await save([...LINES, promptLine({ text: "Rebuilt once already." })]);
+    const before = await readFile(path, "utf8");
+
+    const { session } = await resumed();
+
+    expect(session.systemPrompt).toBe("Rebuilt once already.");
+    expect(session.notices).toEqual([]);
+    expect(await readFile(path, "utf8")).toBe(before);
+  });
+
+  it("treats a run from source as unchanged, since null equals null", async () => {
+    const codingAgent = { version: "0.3.0", commit: null };
+    await save([LINES[0] ?? "", promptLine({ codingAgent }), ...LINES.slice(2)]);
+
+    const { session } = await resumed({ builtNow: { ...BUILT_NOW, codingAgent } });
+
+    expect(session.systemPrompt).toBe("Test.");
+  });
+
+  it.each([
+    {
+      name: "the version",
+      change: { codingAgent: { version: "0.4.0", commit: "def5678def5678" } },
+      notice:
+        "System prompt rebuilt: Coding Agent changed from 0.3.0 (abc1234) to 0.4.0 (def5678).",
+    },
+    {
+      name: "the commit",
+      change: { codingAgent: { version: "0.3.0", commit: null } },
+      notice:
+        "System prompt rebuilt: Coding Agent changed from 0.3.0 (abc1234) to 0.3.0 (no commit).",
+    },
+    {
+      name: "a tool name",
+      change: { toolNames: ["read", "bash", "grep"] },
+      notice: "System prompt rebuilt: the tools changed.",
+    },
+  ])("is rebuilt, appended and announced when $name differs", async ({ change, notice }) => {
+    await save();
+    const builtNow = { ...BUILT_NOW, ...change };
+
+    const { session, lock } = await resumed({ builtNow });
+
+    expect(session.systemPrompt).toBe("Built now.");
+    expect(session.notices).toEqual([notice]);
+    expect((await savedLines(locks.folder)).at(-1)).toEqual({
+      schemaVersion: 1,
+      record: "system_prompt",
+      occurredAt: expect.any(String),
+      text: "Built now.",
+      codingAgent: builtNow.codingAgent,
+      tools: builtNow.toolNames.toSorted(),
+    });
+    lock.release();
+    expect((await resumed({ builtNow })).session.notices).toEqual([]);
+  });
+
+  it("is rebuilt when the file has none", async () => {
+    await save([LINES[0] ?? "", ...LINES.slice(2)]);
+
+    const { session } = await resumed();
+
+    expect(session.systemPrompt).toBe("Built now.");
+    expect(session.notices).toEqual(["System prompt rebuilt: the Session file had none."]);
+  });
+
+  it("is rebuilt in a Session that goes on in memory when it cannot be appended", async () => {
+    await save();
+    const { session } = await resumed({
+      builtNow: { ...BUILT_NOW, toolNames: [] },
+      builtNowNotices: ["AGENTS.md skipped"],
+      files: {
+        create: () => {},
+        append: () => {
+          throw new Error("ENOSPC: no space left on device");
+        },
+      },
+    });
+
+    expect(session.systemPrompt).toBe("Built now.");
+    expect(session.file).toBeUndefined();
+    expect(session.notices).toEqual([
+      "System prompt rebuilt: the tools changed.",
+      "AGENTS.md skipped",
+      "This Session is no longer saved: ENOSPC: no space left on device",
+    ]);
+  });
+});
+
+describe("a refused resume", () => {
+  const refused = async (options: Partial<ResumeSessionOptions> = {}) => {
+    const result = await resume(options);
+    return result.ok ? "resumed" : result.reason;
+  };
+
+  it("is held, with the holder's PID, and leaves the holder's lock alone", async () => {
+    await save();
+    const lock = await writeLockOf(locks.folder, root, SAVED_SESSION_ID, {});
+    const before = await readFile(lock, "utf8");
+
+    expect(await refused()).toEqual({ code: "held", pid: process.ppid });
+    expect(await readFile(lock, "utf8")).toBe(before);
+  });
+
+  it("is held on another host, whose name it gives", async () => {
+    await save();
+    await writeLockOf(locks.folder, root, SAVED_SESSION_ID, { pid: 4242, hostname: "build-01" });
+
+    expect(await refused()).toEqual({ code: "held", pid: 4242, hostname: "build-01" });
+  });
+
+  it.each([
+    { code: "damaged", lines: [...LINES.slice(0, 3), "{", ...LINES.slice(3)] },
+    {
+      code: "newer",
+      lines: [...LINES, recordLine("event", {}).replace('"schemaVersion":1', '"schemaVersion":2')],
+    },
+    { code: "not_found", lines: [headerLine(SAVED_SESSION_ID, `${root}/api`), ...LINES.slice(1)] },
+  ])("is $code, and gives the lock back", async ({ code, lines }) => {
+    const path = await save(lines);
+    const before = await readFile(path, "utf8");
+
+    expect(await refused()).toEqual({ code });
+    expect(await lockNames()).toEqual([]);
+    expect(await readFile(path, "utf8")).toBe(before);
+  });
+
+  it("is not_found when the file is gone", async () => {
+    expect(await refused()).toEqual({ code: "not_found" });
+    expect(await lockNames()).toEqual([]);
+  });
+
+  it("has failed when no Transcript can be derived from the events", async () => {
+    await save([
+      ...LINES,
+      eventLine("run-2", 1, "12:00:00", "tool_call_completed", { toolCallId: "call-1" }),
+    ]);
+
+    expect(await refused()).toMatchObject({
+      code: "failed",
+      message: expect.stringContaining("call-1"),
+    });
+    expect(await lockNames()).toEqual([]);
+  });
+
+  it("has failed when the lock cannot be written", async () => {
+    await mkdir(join(home, "sessions"), { recursive: true });
+    await writeFile(locks.folder, "not a folder");
+
+    expect(await refused()).toMatchObject({ code: "failed", message: expect.any(String) });
+  });
+
+  it.skipIf(permissionsIgnored)(
+    "has failed when the file cannot be read, and gives the lock back",
+    async () => {
+      await chmod(await save(), 0);
+
+      expect(await refused()).toMatchObject({
+        code: "failed",
+        message: expect.stringContaining("EACCES"),
+      });
+      expect(await lockNames()).toEqual([]);
+    },
+  );
+});

@@ -93,3 +93,6 @@ export function sessionsFolder(
 export function sessionFileName(createdAt: string, sessionId: string): string {
   return `${createdAt.replace(/[:.]/g, "-")}_${sessionId}.jsonl`;
 }
+
+export const sessionIdOf = (fileName: string): string | undefined =>
+  /^[^_]+_(.+)\.jsonl$/.exec(fileName)?.[1];

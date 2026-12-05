@@ -9,7 +9,14 @@ export interface SessionNotice {
   readonly text: string;
 }
 
+// Read back from the Session file: a live run streams the same text in deltas, which are not stored.
+export interface SessionReasoning {
+  readonly type: "reasoning";
+  readonly runId: string;
+  readonly assistantMessageId: string;
+  readonly text: string;
+}
+
 // One entry of a Session's log, in the order the Session Controller published it: a Run Event,
-// deltas and progress included, or a Session notice. The resume ticket adds the `interrupted` and
-// `reasoning` records of the Session file (ADR 0009 §4.2).
-export type SessionLogEntry = RunEvent | SessionNotice;
+// deltas and progress included, a Session notice, or the stored reasoning of a resumed Session.
+export type SessionLogEntry = RunEvent | SessionNotice | SessionReasoning;

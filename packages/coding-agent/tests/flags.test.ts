@@ -50,6 +50,32 @@ describe("readFlags", () => {
   });
 });
 
+describe("a flag without a value", () => {
+  const fields = new Map([
+    ...fieldsOf({ ...flagOf, latest: "--latest" }),
+    ["-l", "latest"] as const,
+  ]);
+  const valueless = new Set(["--latest", "-l"]);
+  const read = (tokens: readonly string[]) => readFlags(tokens, fields, new Set(), valueless);
+
+  it("reads as empty in its long and its short spelling, and takes nothing after it", () => {
+    expect(read(["--latest"])).toEqual({ raw: { latest: "" } });
+    expect(read(["-l", "--provider", "g"])).toEqual({ raw: { latest: "", provider: "g" } });
+    expect(read(["--latest", "word"])).toEqual({
+      problem: { message: 'unexpected argument "word"' },
+    });
+  });
+
+  it.each([
+    { tokens: ["--latest=yes"], flag: "--latest", message: "--latest takes no value" },
+    { tokens: ["--latest="], flag: "--latest", message: "--latest takes no value" },
+    { tokens: ["-l", "--latest"], flag: "--latest", message: "--latest was given more than once" },
+    { tokens: ["-l=yes"], flag: "-l=yes", message: 'unknown flag "-l=yes"' },
+  ])("refuses $tokens", ({ tokens, flag, message }) => {
+    expect(read(tokens)).toEqual({ problem: { flag, message } });
+  });
+});
+
 describe("flagTable", () => {
   it("puts each flag on a line of its own and aligns the descriptions", () => {
     expect(

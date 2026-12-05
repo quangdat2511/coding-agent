@@ -16,6 +16,7 @@ import type {
   PreparedAgentRuns,
 } from "../src/agent-run-factory.ts";
 import { prepareAgentRuns as prepareRealAgentRuns } from "../src/agent-run-factory.ts";
+import { BUILD_INFO } from "../src/build-info.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import { type InteractiveOptions, runInteractive } from "../src/interactive.ts";
 import type { WorktreeRequest } from "../src/interactive-args.ts";
@@ -33,7 +34,16 @@ import {
 import { noModeBits } from "./support/platform.ts";
 import { replayInOrder, withProvider } from "./support/recorded-provider.ts";
 import { SCRIPTED_SYSTEM_PROMPT, scriptedAgent } from "./support/scripted-agent.ts";
-import { type SavedLine, savedLines, sessionFileNames } from "./support/session-file.ts";
+import {
+  headerLine,
+  promptLine,
+  runLines,
+  type SavedLine,
+  savedLines,
+  sessionFileNames,
+  writeLockOf,
+  writeSessionLines,
+} from "./support/session-file.ts";
 
 const secret = "sk-test-credential-value";
 const SESSION_ID = "0b8f7a2e-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
@@ -82,6 +92,8 @@ interface Setup {
   readonly repoRoot?: string;
   readonly launcher?: ChildProcessLauncher;
   readonly worktree?: WorktreeRequest;
+  readonly continueLatest?: true;
+  readonly sessionId?: string;
 }
 
 // A scripted Agent Run starts no child, so it needs no launcher.
@@ -105,6 +117,7 @@ function start(setup: Setup = {}) {
       repoRoot: setup.repoRoot ?? repoRoot,
       approvalPolicy: "ask",
       ...(setup.worktree === undefined ? {} : { worktree: setup.worktree }),
+      ...(setup.continueLatest === undefined ? {} : { continueLatest: setup.continueLatest }),
     },
     cwd: repoRoot,
     // The Session lock goes to a temporary CODING_AGENT_HOME, never the developer's.
@@ -115,7 +128,7 @@ function start(setup: Setup = {}) {
     isTerminal: setup.isTerminal ?? true,
     launcher: setup.launcher ?? noLauncher,
     render: tui.render,
-    newSessionId: () => SESSION_ID,
+    newSessionId: () => setup.sessionId ?? SESSION_ID,
     ...("prepare" in setup
       ? setup.prepare === undefined
         ? {}
@@ -148,25 +161,8 @@ const decide = (tui: FakeTui, decision: "allow" | "deny", reason?: string) =>
   });
 
 // The test runner's parent stands in for another Coding Agent: a live process on this host.
-async function holdLockElsewhere(sessionId: string): Promise<string> {
-  const folder = sessionsFolder(agentHome, repoRoot);
-  const path = join(folder, `${sessionId}.lock`);
-  await mkdir(folder, { recursive: true });
-  await writeFile(
-    path,
-    JSON.stringify({
-      schemaVersion: 1,
-      instanceId: crypto.randomUUID(),
-      pid: process.ppid,
-      hostname: hostname(),
-      bootTime: nodeHostProbes.bootTime(),
-      repoRoot,
-      sessionId,
-      acquiredAt: Date.now(),
-    }),
-  );
-  return path;
-}
+const holdLockElsewhere = (sessionId: string) =>
+  writeLockOf(sessionsFolder(agentHome, repoRoot), repoRoot, sessionId, { pid: process.ppid });
 
 // Ends a run whose Coding Task has settled.
 async function finish(run: ReturnType<typeof start>): Promise<void> {
@@ -778,17 +774,22 @@ describe("fetching the Managed Binaries", () => {
   );
 });
 
+async function runCodingTask(tui: FakeTui, text: string): Promise<void> {
+  const settled = outcomes(tui.latest()).length;
+  await submit(tui, text);
+  await awaitApproval(tui);
+  await decide(tui, "allow");
+  await awaitOutcomes(tui, settled + 1);
+  await awaitIdle(tui);
+}
+
+async function quit(run: ReturnType<typeof start>): Promise<void> {
+  expect(run.tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+  expect(await run.exited).toBe(0);
+}
+
 describe("the Session file", () => {
   const folder = () => sessionsFolder(agentHome, repoRoot);
-
-  const runCodingTask = async (tui: FakeTui, text: string) => {
-    const settled = outcomes(tui.latest()).length;
-    await submit(tui, text);
-    await awaitApproval(tui);
-    await decide(tui, "allow");
-    await awaitOutcomes(tui, settled + 1);
-    await awaitIdle(tui);
-  };
 
   it("holds the Session from its first Coding Task on, in the lock's folder", async () => {
     const before = Date.now();
@@ -885,6 +886,254 @@ describe("the Session file", () => {
     expect(saved).toContain("Use [redacted]");
     expect(saved).toContain("The key is [redacted].");
     await finish(run);
+  });
+});
+
+describe("--continue", () => {
+  const folder = () => sessionsFolder(agentHome, repoRoot);
+  const shownRoot = () => shownPath(repoRoot, homedir());
+  const rows = (model: TuiModel) =>
+    model.sessionView.filter(({ id }) => !id.startsWith("coding-agent/notice-"));
+  const NEWER_ID = "9f8e7d6c-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+
+  const continued = async (setup: Setup = {}) => {
+    const run = start({ continueLatest: true, sessionId: NEWER_ID, ...setup });
+    await waitFor(() => run.tui.mounted() || run.stderr.length > 0, "the TUI or a refusal");
+    if (!run.tui.mounted()) throw new Error(run.stderr.join(""));
+    return run;
+  };
+
+  it("shows the rows from before Quit, and the next run carries the Session's Transcript", async () => {
+    const requests: AgentRunRequest[] = [];
+    const first = start({ prepare: scriptedAgent({ requests }).prepare });
+    await waitFor(() => first.tui.mounted(), "the TUI");
+    await runCodingTask(first.tui, "Make the tests pass");
+    await submit(first.tui, "Then lint");
+    await awaitApproval(first.tui);
+    await decide(first.tui, "deny", "not now");
+    await awaitOutcomes(first.tui, 2);
+    await awaitIdle(first.tui);
+    const before = first.tui.latest();
+    await quit(first);
+    const [name = ""] = await sessionFileNames(folder());
+    const saved = await Bun.file(join(folder(), name)).text();
+
+    const run = await continued({ prepare: scriptedAgent({ requests }).prepare });
+
+    expect(run.tui.latest().session).toEqual({ ...before.session, usage: undefined });
+    expect(rows(run.tui.latest())).toEqual(rows(before));
+    expect(notices(run.tui.latest())).toEqual([]);
+    expect(run.tui.latest().run).toBeUndefined();
+    expect(await Bun.file(join(folder(), name)).text()).toBe(saved);
+    expect(existsSync(join(folder(), `${SESSION_ID}.lock`))).toBe(true);
+
+    await runCodingTask(run.tui, "And commit");
+
+    const [, second, third] = requests;
+    expect(third?.transcript?.slice(0, second?.transcript?.length)).toEqual(
+      second?.transcript?.slice(),
+    );
+    expect(third?.transcript?.filter(({ content }) => typeof content === "string")).toEqual([
+      { role: "user", content: "Make the tests pass" },
+      { role: "user", content: "Then lint" },
+    ]);
+    expect(third?.systemPrompt).toBe(second?.systemPrompt ?? "");
+    expect(tasks(run.tui.latest())).toEqual(["Make the tests pass", "Then lint", "And commit"]);
+    expect(run.tui.latest().session.name).toBe("Make the tests pass");
+    const lines = await savedLines(folder());
+    expect(lines.filter(({ type }) => type === "run_started")).toHaveLength(3);
+    expect(lines.filter(({ record }) => record === "header")).toHaveLength(1);
+    await quit(run);
+    expect(await readdir(folder())).toEqual([name]);
+  });
+
+  it.each([
+    { name: "the Project Instructions changed", systemPrompt: "Built from an edited AGENTS.md." },
+    { name: "the same one would be built now", systemPrompt: SCRIPTED_SYSTEM_PROMPT },
+  ])("reuses the stored system prompt with no notice when $name", async ({ systemPrompt }) => {
+    const first = start();
+    await waitFor(() => first.tui.mounted(), "the TUI");
+    await runCodingTask(first.tui, "first");
+    await quit(first);
+
+    const requests: AgentRunRequest[] = [];
+    const agent = scriptedAgent({ requests });
+    const run = await continued({
+      prepare: async (config) => {
+        const prepared = await agent.prepare(config);
+        return prepared.ok
+          ? {
+              ...prepared,
+              systemPrompt,
+              skippedInstructions: [{ path: "CLAUDE.md", reason: "empty" }],
+            }
+          : prepared;
+      },
+    });
+    await runCodingTask(run.tui, "second");
+
+    expect(requests[0]?.systemPrompt).toBe(SCRIPTED_SYSTEM_PROMPT);
+    expect(notices(run.tui.latest())).toEqual([]);
+    await quit(run);
+  });
+
+  it("rebuilds the system prompt, and says so after the redrawn rows, when the tools changed", async () => {
+    const first = start();
+    await waitFor(() => first.tui.mounted(), "the TUI");
+    await runCodingTask(first.tui, "first");
+    await quit(first);
+
+    const requests: AgentRunRequest[] = [];
+    const agent = scriptedAgent({ requests });
+    const run = await continued({
+      prepare: async (config) => {
+        const prepared = await agent.prepare(config);
+        return prepared.ok
+          ? {
+              ...prepared,
+              systemPrompt: "Built now.",
+              toolNames: ["bash", "grep"],
+              skippedInstructions: [{ path: "CLAUDE.md", reason: "empty" }],
+            }
+          : prepared;
+      },
+    });
+
+    expect(run.tui.latest().sessionView.slice(-2)).toMatchObject([
+      { kind: "notice", text: "System prompt rebuilt: the tools changed." },
+      { kind: "notice", text: "Project Instructions candidate CLAUDE.md skipped: empty" },
+    ]);
+    await runCodingTask(run.tui, "second");
+    expect(requests[0]?.systemPrompt).toBe("Built now.");
+    await quit(run);
+  });
+
+  it("opens the Session with the newest activity, not the one created last", async () => {
+    await writeSessionLines(folder(), SESSION_ID, [
+      headerLine(SESSION_ID, repoRoot),
+      promptLine(),
+      ...runLines("run-1", "used last", "15:00"),
+    ]);
+    await writeSessionLines(folder(), NEWER_ID, [
+      headerLine(NEWER_ID, repoRoot),
+      promptLine(),
+      ...runLines("run-1", "used first", "11:00"),
+    ]);
+
+    const run = await continued();
+
+    expect(run.tui.latest().session).toMatchObject({ id: SESSION_ID, name: "used last" });
+    await quit(run);
+  });
+
+  it("redacts the credential it starts with in what an earlier one saved", async () => {
+    await writeSessionLines(folder(), SESSION_ID, [
+      headerLine(SESSION_ID, repoRoot),
+      promptLine(),
+      ...runLines("run-1", `Use ${secret}`, "11:00"),
+    ]);
+
+    const run = await continued();
+
+    expect(JSON.stringify(run.tui.latest())).not.toContain(secret);
+    expect(run.tui.latest().session.name).toBe("Use [redacted]");
+    await quit(run);
+  });
+
+  it("names the Session of another Coding Agent on the same Repository Root", async () => {
+    await writeSessionLines(folder(), NEWER_ID, [
+      headerLine(NEWER_ID, repoRoot),
+      promptLine(),
+      ...runLines("run-1", "fix login redirect", "11:00"),
+    ]);
+    await holdLockElsewhere(NEWER_ID);
+
+    const run = start();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(notices(run.tui.latest())).toEqual([
+      `Another Coding Agent is running in ${shownRoot()} (PID ${process.ppid}, Session "fix login redirect").`,
+    ]);
+    await quit(run);
+  });
+
+  it.each([
+    { where: "a refusal", args: { continueLatest: true as const } },
+    { where: "the notice of another Coding Agent", args: {} },
+  ])(
+    "shows no part of a credential that a long Session name is cut in, in $where",
+    async ({ args }) => {
+      await writeSessionLines(folder(), NEWER_ID, [
+        headerLine(NEWER_ID, repoRoot),
+        promptLine(),
+        ...runLines("run-1", `${"x".repeat(50)} ${secret}`, "11:00"),
+      ]);
+      await holdLockElsewhere(NEWER_ID);
+
+      const run = start(args);
+      await waitFor(() => run.tui.mounted() || run.stderr.length > 0, "the TUI or a refusal");
+
+      const shown = run.tui.mounted() ? notices(run.tui.latest()).join("") : run.stderr.join("");
+      expect(shown).toContain(`${"x".repeat(50)} [redact`);
+      expect(shown).not.toContain(secret.slice(0, 5));
+      if (run.tui.mounted()) await quit(run);
+    },
+  );
+
+  it("gets the same notice on the Session it resumes", async () => {
+    await writeSessionLines(folder(), SESSION_ID, [
+      headerLine(SESSION_ID, repoRoot),
+      promptLine({ codingAgent: BUILD_INFO, tools: ["bash"] }),
+      ...runLines("run-1", "mine", "15:00"),
+    ]);
+    await holdLockElsewhere(NEWER_ID);
+
+    const run = await continued();
+
+    expect(notices(run.tui.latest())).toEqual([
+      `Another Coding Agent is running in ${shownRoot()} (PID ${process.ppid}).`,
+    ]);
+    await quit(run);
+  });
+
+  it("exits 2 with the error before the TUI draws when the lock cannot be written", async () => {
+    await writeSessionLines(folder(), SESSION_ID, [
+      headerLine(SESSION_ID, repoRoot),
+      promptLine(),
+      ...runLines("run-1", "fix login redirect", "11:00"),
+    ]);
+    await mkdir(join(folder(), `${SESSION_ID}.lock`));
+
+    const run = start({ continueLatest: true });
+
+    expect(await run.exited).toBe(2);
+    expect(run.stderr.join("")).toStartWith(
+      'coding-agent: The latest Session, "fix login redirect", cannot be opened: ',
+    );
+    expect(run.tui.mounted()).toBe(false);
+  });
+
+  it("exits 2 when another terminal takes the Session after it was picked", async () => {
+    await writeSessionLines(folder(), SESSION_ID, [
+      headerLine(SESSION_ID, repoRoot),
+      promptLine(),
+      ...runLines("run-1", "fix login redirect", "11:00"),
+    ]);
+    const agent = scriptedAgent();
+    let lock = "";
+
+    const run = start({
+      continueLatest: true,
+      prepare: async (config) => {
+        lock = await holdLockElsewhere(SESSION_ID);
+        return agent.prepare(config);
+      },
+    });
+
+    expect(await run.exited).toBe(2);
+    expect(run.stderr.join("")).toContain(`is open in another terminal (PID ${process.ppid}).`);
+    expect(existsSync(lock)).toBe(true);
+    expect(run.tui.mounted()).toBe(false);
   });
 });
 
@@ -1041,6 +1290,26 @@ describe("a Session started with --worktree", () => {
     expect(await plain.exited).toBe(0);
     expect(plain.stdout).toEqual([]);
     expect(existsSync(path)).toBe(true);
+  }, 30_000);
+
+  it("holds only the continued Session's lock when --continue starts inside a Worktree", async () => {
+    const first = start({ launcher: realLauncher(), worktree: { name: "fix-login" } });
+    await waitFor(() => first.tui.mounted(), "the TUI");
+    const path = await worktreePath();
+    await runCodingTask(first.tui, "first");
+    await finish(first);
+
+    const run = start({
+      repoRoot: path,
+      continueLatest: true,
+      sessionId: "9f8e7d6c-4c1d-4e5f-9a6b-7c8d9e0f1a2b",
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    expect(run.tui.latest().session.id).toBe(SESSION_ID);
+    expect(await lockNamesIn(path)).toEqual([`${SESSION_ID}.lock`]);
+
+    await finish(run);
+    expect(await lockNamesIn(path)).toEqual([]);
   }, 30_000);
 
   it("waits, with its lock taken, while another Coding Agent removes the Worktree it opens", async () => {

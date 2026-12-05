@@ -29,12 +29,16 @@ import {
   type ControllerUpdate,
   createSessionController,
   followUpRefusedNotice,
-  provisionalSessionName,
   type SessionController,
   type SessionControllerOptions,
 } from "../src/session-controller.ts";
-import { createSessionFile, type SessionFileSystem } from "../src/session-file.ts";
+import {
+  createSessionFile,
+  type SessionFile,
+  type SessionFileSystem,
+} from "../src/session-file.ts";
 import type { SessionLogEntry } from "../src/session-log.ts";
+import { provisionalSessionName } from "../src/session-name.ts";
 import { transcriptWording } from "../src/transcript-wording.ts";
 import { waitFor } from "./support/fake-tui.ts";
 import { withTemporaryDirectory } from "./support/process.ts";
@@ -49,15 +53,19 @@ import {
 
 const LIMITS: RunLimits = { ...RUN_LIMITS_BY_PROFILE.default, maxModelTurns: 7 };
 const SYSTEM_PROMPT = "You are Coding Agent, built once for this Session.";
-const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-function start(options: Partial<SessionControllerOptions> = {}) {
+type StartOptions = Partial<Omit<SessionControllerOptions, "session">> & {
+  readonly sessionFile?: SessionFile;
+  readonly notices?: readonly string[];
+};
+
+function start({ sessionFile, notices, ...options }: StartOptions = {}) {
   const requests: AgentRunRequest[] = [];
   const agent = scriptedAgent({ requests });
   const controller = createSessionController({
+    session: { id: SAVED_SESSION_ID, systemPrompt: SYSTEM_PROMPT, file: sessionFile, notices },
     root: "/repo",
     model: { provider: "google", id: "gemini-test" },
-    systemPrompt: SYSTEM_PROMPT,
     limits: LIMITS,
     openRun: agent.open,
     ...options,
@@ -159,12 +167,11 @@ function settlingRun(result: AgentResult, transcript: readonly Message[]): Agent
 }
 
 describe("a new Session", () => {
-  it("has a UUIDv4 id, its Repository Root and model, and no name before its first Coding Task", () => {
+  it("has its id, Repository Root and model, and no name before its first Coding Task", () => {
     const { controller } = start();
     const { session, run } = controller.state();
-    expect(session.id).toMatch(UUID_V4);
     expect(session).toEqual({
-      id: session.id,
+      id: SAVED_SESSION_ID,
       name: "",
       root: "/repo",
       model: { provider: "google", id: "gemini-test" },

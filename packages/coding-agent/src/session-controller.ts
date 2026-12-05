@@ -10,14 +10,17 @@ import {
   waitingAfter,
 } from "./prompt-queue.ts";
 import { noLongerSavedNotice, type SessionFile } from "./session-file.ts";
+import type { SessionHolder } from "./session-lock.ts";
 import type { SessionLogEntry } from "./session-log.ts";
+import { provisionalSessionName } from "./session-name.ts";
 import { accumulateSessionUsage, type SessionUsage } from "./turn-cost.ts";
 
 // The Session Controller (ADR 0009 §7): it owns the current Session and its active Agent Run, and
 // carries out the Actions with every condition on them, so a client only asks and words the
 // replies. Its state, Actions and replies are JSON only, with times in epoch ms, and name no
-// modes, keys or cursor. The interactive path takes the Session lock and gives the controller the
-// Session file, since the controller never switches Session yet. The Session owns a Prompt Queue
+// modes, keys or cursor. The controller is created with the Session to open first, new or resumed,
+// and the interactive path keeps that Session's lock, since the controller never switches Session
+// yet. The Session owns a Prompt Queue
 // (ADR 0009 §3): it is every run's SteerSource, and the controller opens each Follow-up's run from
 // it. The queue.* Actions send a Follow-up now, edit an item under the edit lock, delete an item
 // and put the whole queue back in the client's Prompt, and reply synchronously (§3.6, §3.7, §7.5).
@@ -171,22 +174,44 @@ export interface SessionController {
   idle(): Promise<void>;
 }
 
+export interface OpenedSession {
+  readonly id: string;
+  // Built once, when the Session is created, and reused by every Agent Run (ADR 0003 §5).
+  readonly systemPrompt: string;
+  // Left out, the Session is not saved.
+  readonly file?: SessionFile;
+  readonly name?: string;
+  readonly transcript?: readonly Message[];
+  readonly log?: readonly SessionLogEntry[];
+  readonly notices?: readonly string[];
+}
+
+export type ResumeRefusal =
+  | ({ readonly code: "held" } & SessionHolder)
+  | { readonly code: "damaged" }
+  | { readonly code: "newer" }
+  | { readonly code: "not_found" }
+  | Failed;
+
+export type OpenFirst =
+  | { readonly open: "new" }
+  | { readonly open: "resume"; readonly sessionId: string };
+
+export interface SessionSource {
+  create(): Promise<OpenedSession>;
+  resume(sessionId: string): Promise<Reply<{ readonly session: OpenedSession }, ResumeRefusal>>;
+}
+
 export interface SessionControllerOptions {
+  readonly session: OpenedSession;
   // The canonical Repository Root.
   readonly root: string;
   readonly model: { readonly provider: string; readonly id: string };
-  // Built once, when the Session is created, and reused by every Agent Run (ADR 0003 §5).
-  readonly systemPrompt: string;
   // Applied to each Agent Run; nothing limits a whole Session.
   readonly limits: RunLimits;
   readonly openRun: OpenAgentRun;
-  readonly sessionFile?: SessionFile;
   // Replaces a credential in everything the controller publishes.
   readonly redact?: (text: string) => string;
-  // Session notices the Session opens with, such as a skipped Project Instructions candidate.
-  readonly notices?: readonly string[];
-  // Issues the Session id. Defaults to a UUIDv4 with no kind prefix.
-  readonly newSessionId?: () => string;
   // Issues the id of each queued item. Defaults to `queued-<uuid>`.
   readonly newItemId?: () => string;
 }
@@ -198,13 +223,6 @@ export const CANCELLATION_TIMEOUT_NOTICE =
 // The Session notice a Follow-up adds when its run could not start (ADR 0009 §7.2).
 export function followUpRefusedNotice(message: string): string {
   return `The next Follow-up could not start: ${message}. It is back at the head of the queue.`;
-}
-
-// Until the naming request lands (ADR 0009 §4.10), the Session name is the first non-empty line of
-// its first Coding Task with whitespace collapsed. The TUI cuts it to the row width.
-export function provisionalSessionName(task: string): string {
-  const line = task.split(/\r\n?|\n/).find((candidate) => candidate.trim() !== "") ?? "";
-  return line.replace(/\s+/g, " ").trim();
 }
 
 interface ActiveRun {
@@ -235,22 +253,23 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // A reply's message is shown like a published entry, so it is redacted too.
   const failed = (message: string) =>
     ({ ok: false, reason: { code: "failed", message: redact(message) } }) as const;
+  const opened = options.session;
   const session = {
-    id: (options.newSessionId ?? (() => crypto.randomUUID()))(),
+    id: opened.id,
     root: options.root,
     model: { provider: options.model.provider, id: options.model.id },
-    systemPrompt: options.systemPrompt,
-    name: "",
-    transcript: [] as readonly Message[],
+    systemPrompt: opened.systemPrompt,
+    name: redact(opened.name ?? ""),
+    transcript: opened.transcript ?? [],
     usage: undefined as SessionUsage | undefined,
   };
   const queue = createPromptQueue(options.newItemId);
   // Every run takes its Steers from the Prompt Queue. Agent Core receives only `take`.
   const steers = { take: () => queue.take() };
-  const log: SessionLogEntry[] = [];
+  const log = (opened.log ?? []).map((entry) => redactValue(entry, redact));
   const listeners = new Set<(update: ControllerUpdate) => void>();
   let notices = 0;
-  let sessionFile = options.sessionFile;
+  let sessionFile = opened.file;
   let active: ActiveRun | undefined;
   // Why the Follow-ups wait, from the last run that ran a Coding Task, or "failed" after a
   // Follow-up's run was refused at open. Undefined after a success.
@@ -324,7 +343,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     publish({ type: "state", state: state() });
   }
 
-  for (const text of options.notices ?? []) notify(text);
+  for (const text of opened.notices ?? []) notify(text);
 
   function receive(current: ActiveRun, event: RunEvent): void {
     if (event.type === "model_turn_started") current.modelTurn = event.data.index + 1;
@@ -722,4 +741,19 @@ export function createSessionController(options: SessionControllerOptions): Sess
     quitRequested: quit.promise,
     idle: () => idle?.promise ?? Promise.resolve(),
   };
+}
+
+export async function openSessionController(
+  first: OpenFirst,
+  sessions: SessionSource,
+  options: Omit<SessionControllerOptions, "session">,
+): Promise<Reply<{ readonly controller: SessionController }, ResumeRefusal>> {
+  if (first.open === "new") {
+    const session = await sessions.create();
+    return { ok: true, controller: createSessionController({ ...options, session }) };
+  }
+  const resumed = await sessions.resume(first.sessionId);
+  if (!resumed.ok) return resumed;
+  const { session } = resumed;
+  return { ok: true, controller: createSessionController({ ...options, session }) };
 }

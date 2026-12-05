@@ -1,8 +1,13 @@
-import { readdir } from "node:fs/promises";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
 import { join } from "node:path";
+import type { RunEventType } from "@coding-agent/agent-core";
 import type { SessionFileOptions } from "../../src/session-file.ts";
+import { type LockRecord, nodeHostProbes } from "../../src/session-lock.ts";
+import { sessionFileName } from "../../src/sessions-folder.ts";
 
 export const SAVED_SESSION_ID = "0b8f7a2e-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+const CREATED_AT = "2026-12-02T10:43:07.910Z";
 
 export const sessionFileOptions = (
   folder: string,
@@ -10,7 +15,7 @@ export const sessionFileOptions = (
 ): SessionFileOptions => ({
   folder,
   sessionId: SAVED_SESSION_ID,
-  createdAt: "2026-12-02T10:43:07.910Z",
+  createdAt: CREATED_AT,
   repoRoot: "/repo",
   systemPrompt: "Test.",
   toolNames: ["read", "bash"],
@@ -40,4 +45,104 @@ export async function savedLines(folder: string): Promise<SavedLine[]> {
     .slice(0, -1)
     .split("\n")
     .map((line) => JSON.parse(line));
+}
+
+export const recordLine = (record: string, fields: object): string =>
+  JSON.stringify({ schemaVersion: 1, record, ...fields });
+
+export const headerLine = (sessionId: string, repoRoot: string): string =>
+  recordLine("header", { sessionId, createdAt: CREATED_AT, repoRoot });
+
+export const promptLine = (fields: object = {}): string =>
+  recordLine("system_prompt", {
+    occurredAt: CREATED_AT,
+    text: "Test.",
+    codingAgent: { version: "0.3.0", commit: "abc1234" },
+    tools: ["bash", "read"],
+    ...fields,
+  });
+
+export const eventLine = (
+  runId: string,
+  sequence: number,
+  time: string,
+  type: RunEventType,
+  data: object,
+): string =>
+  recordLine("event", { runId, sequence, occurredAt: `2026-12-02T${time}.000Z`, type, data });
+
+// A Coding Task that one Model Turn answers with "Done.", from `<minute>:00` to `<minute>:09`.
+export function runLines(
+  runId: string,
+  objective: string,
+  minute: string,
+  { model = { id: "scripted-1", name: "Scripted", provider: "scripted" } } = {},
+): string[] {
+  const modelTurnId = "turn-1";
+  const messageId = "message-1";
+  const usage = { inputTokens: 1, outputTokens: 1 };
+  const message = {
+    role: "assistant",
+    content: [{ type: "text", text: "Done." }],
+    model: model.id,
+    finishReason: { reason: "end_turn", rawReason: "end_turn" },
+    usage,
+  };
+  const event = (sequence: number, type: RunEventType, data: object) =>
+    eventLine(runId, sequence, `${minute}:0${sequence}`, type, data);
+  return [
+    event(1, "run_started", { task: { objective }, carriedMessages: 0 }),
+    event(2, "model_turn_started", { modelTurnId, index: 0, model }),
+    event(3, "assistant_message_started", { modelTurnId, messageId }),
+    event(5, "assistant_message_completed", { messageId, outcome: "completed", message }),
+    event(6, "candidate_completion_detected", { modelTurnId, messageId }),
+    event(7, "model_turn_completed", { modelTurnId, outcome: "completed", usage }),
+    event(9, "run_settled", {
+      result: {
+        outcome: "succeeded",
+        usage,
+        workspaceChanged: false,
+        partialChangesPossible: false,
+        lastSequence: 9,
+      },
+    }),
+  ];
+}
+
+export async function writeSessionLines(
+  folder: string,
+  sessionId: string,
+  lines: readonly string[],
+  end = "\n",
+): Promise<string> {
+  const path = join(folder, sessionFileName(CREATED_AT, sessionId));
+  await mkdir(folder, { recursive: true });
+  await writeFile(path, lines.join("\n") + end);
+  return path;
+}
+
+// The lock of another process: by default a live one on this host, when its `pid` is.
+export async function writeLockOf(
+  folder: string,
+  repoRoot: string,
+  sessionId: string,
+  owner: Partial<LockRecord>,
+): Promise<string> {
+  const path = join(folder, `${sessionId}.lock`);
+  await mkdir(folder, { recursive: true });
+  await writeFile(
+    path,
+    JSON.stringify({
+      schemaVersion: 1,
+      instanceId: crypto.randomUUID(),
+      pid: process.ppid,
+      hostname: hostname(),
+      bootTime: nodeHostProbes.bootTime(),
+      repoRoot,
+      sessionId,
+      acquiredAt: Date.now(),
+      ...owner,
+    }),
+  );
+  return path;
 }
