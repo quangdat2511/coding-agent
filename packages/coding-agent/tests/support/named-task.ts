@@ -40,8 +40,8 @@ export const READ_ONLY_RUN = {
   fixtures: [1, 2, 3].map((turn) => `google/named-task-read-only/turn-${turn}.txt`),
 } as const;
 
-// The usage lines a headless run prints on standard error. Google models have no Model Cost, so
-// neither shows a cost. READ_ONLY_RUN's Usage Totals are 3,543 input and 1,277 output tokens over
-// its three Model Turns, so a new recording changes the first line.
-export const READ_ONLY_RUN_USAGE_LINE = "coding-agent: usage: ↑3.5k ↓1.3k\n";
-export const NO_USAGE_LINE = "coding-agent: usage: ↑0 ↓0\n";
+// Gemini 3.5 Flash-Lite's Model Cost is 0.30 input / 2.50 output USD per million tokens.
+// READ_ONLY_RUN has 3,543 input and 1,277 output tokens over three Model Turns:
+// $0.0010629 + $0.0031925 = $0.0042554, displayed as $0.0043.
+export const READ_ONLY_RUN_USAGE_LINE = "coding-agent: usage: ↑3.5k ↓1.3k $0.0043\n";
+export const NO_USAGE_LINE = "coding-agent: usage: ↑0 ↓0 $0.00\n";

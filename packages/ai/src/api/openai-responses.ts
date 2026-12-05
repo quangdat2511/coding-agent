@@ -377,6 +377,13 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         };
       }
 
+      if (usage !== undefined) {
+        const cost = calculateCost(model.cost, usage);
+        if (cost !== undefined) {
+          usage = { ...usage, cost };
+        }
+      }
+
       eventStream.push({
         type: "turn_delta",
         finishReason,

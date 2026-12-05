@@ -556,7 +556,9 @@ describe("a headless run of the named task on Anthropic", () => {
 
         const resultJson = await Bun.file(join(outputDir, "result.json")).json();
         expect("costUsd" in resultJson).toBe(false);
-        expect(stderr).toBe(`coding-agent: cancelled; workspace changed: no\n${NO_USAGE_LINE}`);
+        expect(stderr).toBe(
+          "coding-agent: cancelled; workspace changed: no\ncoding-agent: usage: ↑0 ↓0\n",
+        );
       },
       { target: unpricedTarget, env: { ANTHROPIC_API_KEY: secret }, signal: cancellation.signal },
     );
@@ -733,6 +735,7 @@ describe("a headless run of the named task on Google", () => {
           codingAgent: { version: "0.0.1", commit: null },
           provider: "google",
           model: "gemini-3.5-flash-lite",
+          pricing: { input: 0.3, output: 2.5, cacheRead: 0.03, cacheWrite: 0 },
           sampling: { maxOutputTokens: null, temperature: null },
           transportRetryBound: 2,
           repoRoot,
@@ -828,6 +831,7 @@ describe("a headless run of the named task on Google", () => {
       expect(written).toEqual({
         schemaVersion: 2,
         exitCode: 0,
+        costUsd: expect.closeTo(0.0042554, 14),
         result: JSON.parse(JSON.stringify(result.result)),
         finishedAt: expect.any(String),
       });

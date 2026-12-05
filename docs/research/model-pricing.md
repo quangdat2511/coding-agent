@@ -26,6 +26,8 @@ Source: <https://platform.claude.com/docs/en/about-claude/pricing>
 
 Source: <https://ai.google.dev/gemini-api/docs/pricing>, which redirects to <https://aistudio.google.com/docs/pricing>
 
+The three Standard paid-tier rows below were re-read on **2026-12-05** for CDA-208.
+
 | Model id | input | output | cacheRead | cacheWrite |
 |---|---|---|---|---|
 | `gemini-3.6-flash` | 0.75 | 3.75 | 0.075 | 0 |
@@ -44,23 +46,33 @@ Source: <https://ai.google.dev/gemini-api/docs/pricing>, which redirects to <htt
 
 Source: <https://platform.openai.com/docs/pricing>, which redirects to <https://developers.openai.com/api/docs/pricing>
 
+Re-read on **2026-12-05** for CDA-208, using the expanded Standard pricing table:
+<https://developers.openai.com/api/docs/pricing?latest-pricing=standard&latest-pricing-expanded=true&site_locale=en>.
+Per-model sources: [Sol](https://developers.openai.com/api/docs/models/gpt-5.6-sol?site_locale=en),
+[Terra](https://developers.openai.com/api/docs/models/gpt-5.6-terra?site_locale=en),
+[Luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna),
+and [nano](https://developers.openai.com/api/docs/models/gpt-5.4-nano?site_locale=en).
+
 | Model id | input | output | cacheRead | cacheWrite (30m) | cacheWrite (12h) |
 |---|---|---|---|---|---|
-| `gpt-5.6-sol` | 4.00 | 20.00 | 0.40 | 5.00 | 10.00 |
+| `gpt-5.6-sol` | 5.00 | 30.00 | 0.50 | 6.25 | 12.50 |
 | `gpt-5.6-terra` | 2.00 | 12.00 | 0.20 | 2.50 | 5.00 |
 | `gpt-5.6-luna` | 0.20 | 1.20 | 0.02 | 0.25 | 0.50 |
 | `gpt-5.4-nano` | 0.20 | 1.25 | 0.02 | 0 (none listed) | — |
 
-- **Long context above 272k input tokens** has separate rates. Sol is 8.00 / 30.00 / 0.80, Terra is 4.00 / 18.00 / 0.40, and
+- **Long context above 272k input tokens** has separate rates. Sol is 10.00 / 45.00 / 1.00, Terra is 4.00 / 18.00 / 0.40, and
   Luna is 0.40 / 1.80 / 0.04.
-- **GPT-5.6 Sol has a promotion until 2026-11-30.** The page does not say which price the promotion changes, so the table
-  records the listed price.
+- **GPT-5.6 Sol's former promotion has ended.** On 2026-12-05 the listed Standard rates
+  are 5.00 / 30.00 / 0.50, with cache writes of 6.25 (30m) and 12.50 (12h).
 - **GPT-5.6 lists cache-write columns for two retention windows (30m and 12h).** The page does not
   define them further.
 
 ## xAI
 
-Source: <https://docs.x.ai/docs/models>
+Sources, re-read on **2026-12-05** for CDA-208:
+<https://docs.grok.com/developers/pricing> and
+<https://docs.grok.com/developers/models/grok-4.5>.
+The former <https://docs.x.ai/docs/models> now redirects to the new documentation.
 
 | Model id | input | output | cacheRead | cacheWrite |
 |---|---|---|---|---|
@@ -123,7 +135,6 @@ effect:
 
 | Effective | Model id | Change |
 |---|---|---|
-| 2026-11-30 | `gpt-5.6-sol` | Promotional pricing ends. The page does not say which rates the promotion affects. |
 | 2027-01-01 | `gemini-3.6-flash` | Rates double, to 1.50 / 7.50 / 0.15. |
 
 ## Rates this record leaves out
