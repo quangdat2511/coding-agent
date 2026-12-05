@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
+import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { Terminal } from "@xterm/headless";
+import { sessionsFolder } from "../src/sessions-folder.ts";
 import { READ_ONLY_RUN } from "./support/named-task.ts";
 import { noPseudoTerminal, onWindows } from "./support/platform.ts";
 import {
@@ -9,6 +11,13 @@ import {
   runProcess,
   withTemporaryDirectory,
 } from "./support/process.ts";
+import {
+  headerLine,
+  promptLine,
+  runLines,
+  SAVED_SESSION_ID,
+  writeSessionLines,
+} from "./support/session-file.ts";
 
 // Smoke tests of the entry point on the interactive path. A test runner has no terminal, so what
 // they can show is every refusal before the TUI takes the screen; the Agent Run itself is covered
@@ -30,22 +39,41 @@ const agentHome = (cwd: string) => ({ CODING_AGENT_HOME: join(cwd, "agent-home")
 const run = (args: readonly string[], env: Record<string, string> = {}) =>
   withTemporaryDirectory((cwd) => runProcess([...command, ...args], { cwd, env }));
 
+// The model is checked once the Session is opened, after the check for a terminal, so its refusals
+// show only on one.
+function startOnTerminal(args: readonly string[], cwd: string, env: Record<string, string>) {
+  let output = "";
+  const decoder = new TextDecoder();
+  const child = Bun.spawn([...command, ...args], {
+    cwd,
+    env: { PATH: process.env.PATH ?? "", CODING_AGENT_OFFLINE: "1", ...agentHome(cwd), ...env },
+    terminal: {
+      cols: 200,
+      rows: 30,
+      data(_terminal, data) {
+        output += decoder.decode(data, { stream: true });
+      },
+    },
+  });
+  return { child, output: () => output };
+}
+
 describe("the coding-agent executable on the interactive path", () => {
-  it("exits 2 with the usage of both entry points when it is given nothing", async () => {
-    const { exitCode, stdout, stderr } = await run([]);
+  it("exits 2 with the usage of both entry points on --provider without --model", async () => {
+    const { exitCode, stdout, stderr } = await run(["--provider", "google"]);
 
     expect(exitCode).toBe(2);
-    expect(firstLine(stderr)).toBe("coding-agent: --provider is required");
-    expect(stderr).toContain("usage: coding-agent --provider");
+    expect(firstLine(stderr)).toBe("coding-agent: --provider and --model go together");
+    expect(stderr).toContain("usage: coding-agent [--provider");
     expect(stderr).toContain("usage: coding-agent run");
     expect(stdout).toBe("");
   });
 
   it.each([
     {
-      name: "a missing --model",
-      args: ["--provider", "google"],
-      expected: "--model is required",
+      name: "--model without --provider",
+      args: ["--model", READ_ONLY_RUN.model],
+      expected: "--provider and --model go together",
     },
     {
       name: "an unknown provider",
@@ -88,24 +116,76 @@ describe("the coding-agent executable on the interactive path", () => {
     expect(stdout).toBe("");
   });
 
-  it("exits 2 on an unknown model before it takes the screen", async () => {
-    const { exitCode, stdout, stderr } = await run(
-      ["--provider", "google", "--model", "no-such-model"],
-      { GOOGLE_API_KEY: secret },
-    );
+  it.skipIf(noPseudoTerminal).each<{
+    name: string;
+    args: readonly string[];
+    env: Record<string, string>;
+    expected: string;
+  }>([
+    {
+      name: "an unknown model",
+      args: ["--provider", "google", "--model", "no-such-model"],
+      env: { GOOGLE_API_KEY: secret },
+      expected: 'coding-agent: --model "no-such-model" is not a known google model',
+    },
+    {
+      name: "a model whose credential is missing",
+      args: provider,
+      env: {},
+      expected: "coding-agent: no credential for --provider google",
+    },
+    {
+      name: "an empty command line in a Repository Root with no Session",
+      args: [],
+      env: { GOOGLE_API_KEY: secret },
+      expected: "coding-agent: No model: pass --provider and --model",
+    },
+  ])(
+    "exits 2 on $name before it takes the screen",
+    async ({ args, env, expected }) => {
+      await withTemporaryDirectory(async (cwd) => {
+        const { child, output } = startOnTerminal(args, cwd, env);
 
-    expect(exitCode).toBe(2);
-    expect(stderr).toBe('coding-agent: --model "no-such-model" is not a known google model\n');
-    expect(stdout).toBe("");
-  });
+        expect(await child.exited).toBe(2);
+        expect(output()).toStartWith(expected);
+      });
+    },
+    30_000,
+  );
 
-  it("exits 2 when the provider credential is missing", async () => {
-    const { exitCode, stdout, stderr } = await run(provider);
-
-    expect(exitCode).toBe(2);
-    expect(firstLine(stderr)).toStartWith("coding-agent: no credential for --provider google");
-    expect(stdout).toBe("");
-  });
+  it.skipIf(noPseudoTerminal)(
+    "starts on an empty command line with the model of the newest Session",
+    async () => {
+      await withTemporaryDirectory(async (directory) => {
+        const root = await realpath(directory);
+        const model = { provider: "google", id: READ_ONLY_RUN.model, name: "Flash-Lite" };
+        await writeSessionLines(
+          sessionsFolder(agentHome(root).CODING_AGENT_HOME, root),
+          SAVED_SESSION_ID,
+          [
+            headerLine(SAVED_SESSION_ID, root),
+            promptLine(),
+            ...runLines("run-1", "fix login redirect", "11:00", { model }),
+          ],
+        );
+        const { child, output } = startOnTerminal([], root, { GOOGLE_API_KEY: secret });
+        try {
+          const shown = `google/${READ_ONLY_RUN.model}`;
+          for (const end = Date.now() + 15_000; !output().includes(shown); await Bun.sleep(20)) {
+            if (child.exitCode !== null || Date.now() > end) {
+              throw new Error(`no frame with ${shown} (exit code ${child.exitCode}):\n${output()}`);
+            }
+          }
+          child.kill("SIGTERM");
+          expect(await child.exited).toBe(130);
+        } finally {
+          child.kill("SIGKILL");
+          await child.exited;
+        }
+      });
+    },
+    30_000,
+  );
 
   it("exits 2 and points to coding-agent run when its output is not a terminal", async () => {
     const { exitCode, stdout, stderr } = await run(provider, { GOOGLE_API_KEY: secret });

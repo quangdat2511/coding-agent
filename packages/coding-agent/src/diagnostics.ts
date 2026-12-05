@@ -13,6 +13,13 @@ export function redactorOf(credential: { reveal(): string }): Redact {
   return (text) => text.replaceAll(credential.reveal(), "[redacted]");
 }
 
+// Replaces each of the credentials, the longest first, so that one inside another goes whole.
+export function redactorOfAll(credentials: readonly { reveal(): string }[]): Redact {
+  const longestFirst = credentials.toSorted((a, b) => b.reveal().length - a.reveal().length);
+  return (text) =>
+    longestFirst.reduce((redacted, credential) => redactorOf(credential)(redacted), text);
+}
+
 // Replaces the credential through `redact` in every string and property name of `value` (ADR 0009
 // §4.4): a provider error or a Tool Result can carry it as either. It returns `value` itself when
 // nothing changed, so a value that carries no credential goes on as it came.

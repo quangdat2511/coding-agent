@@ -14,6 +14,8 @@ export const providers = {
   opencode: true,
 } satisfies Record<ProviderId, true>;
 
+export const isProviderId = (value: string): value is ProviderId => Object.hasOwn(providers, value);
+
 // The options that both command lines take: which model to talk to, and which repository.
 export interface AgentRunFlags {
   readonly provider: ProviderId;

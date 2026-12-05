@@ -20,6 +20,7 @@ import { BUILD_INFO } from "../src/build-info.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import { type InteractiveOptions, runInteractive } from "../src/interactive.ts";
 import type { WorktreeRequest } from "../src/interactive-args.ts";
+import type { ModelPortConfig } from "../src/model-port.ts";
 import { nodeHostProbes, shownPath } from "../src/session-lock.ts";
 import { NAMING_SYSTEM_PROMPT } from "../src/session-name.ts";
 import { sessionsFolder } from "../src/sessions-folder.ts";
@@ -90,6 +91,8 @@ interface Setup {
   readonly env?: Record<string, string>;
   readonly provider?: "google" | "anthropic" | "opencode";
   readonly model?: string;
+  // Leaves out --provider and --model, so that the model follows the Session.
+  readonly withoutModel?: true;
   readonly signal?: AbortSignal;
   readonly repoRoot?: string;
   readonly launcher?: ChildProcessLauncher;
@@ -114,8 +117,11 @@ function start(setup: Setup = {}) {
   const controller = new AbortController();
   const exited = runInteractive({
     args: {
-      provider: setup.provider ?? "google",
-      model: setup.model ?? READ_ONLY_RUN.model,
+      ...(setup.withoutModel
+        ? {}
+        : {
+            model: { provider: setup.provider ?? "google", id: setup.model ?? READ_ONLY_RUN.model },
+          }),
       repoRoot: setup.repoRoot ?? repoRoot,
       approvalPolicy: "ask",
       ...(setup.worktree === undefined ? {} : { worktree: setup.worktree }),
@@ -332,10 +338,16 @@ describe("a Coding Task", () => {
       if (!prepared.ok) return prepared;
       return {
         ...prepared,
-        open: (request) =>
-          ++attempts === 1
-            ? { ok: false, code: "INVALID_CONFIGURATION", message: "the repository is gone" }
-            : prepared.open(request),
+        withModel: (model) => {
+          const runs = prepared.withModel(model);
+          return {
+            ...runs,
+            open: (request) =>
+              ++attempts === 1
+                ? { ok: false, code: "INVALID_CONFIGURATION", message: "the repository is gone" }
+                : runs.open(request),
+          };
+        },
       };
     };
     const run = start({ prepare });
@@ -640,10 +652,17 @@ describe("the Session lock", () => {
   });
 
   it("is not taken when the run is refused before the Session is created", async () => {
-    const run = start({ model: "no-such-model" });
+    const run = start({ repoRoot: join(repoRoot, "missing") });
 
     expect(await run.exited).toBe(2);
     expect(await readdir(agentHome)).toEqual([]);
+  });
+
+  it("is released before exit 2 when the given model fails its check", async () => {
+    const run = start({ model: "no-such-model" });
+
+    expect(await run.exited).toBe(2);
+    expect(existsSync(join(sessionsFolder(agentHome, repoRoot), `${SESSION_ID}.lock`))).toBe(false);
   });
 
   it("says once that another Coding Agent is running on the same Repository Root", async () => {
@@ -999,15 +1018,15 @@ describe("--continue", () => {
       prepare: async (config) => {
         const prepared = await agent.prepare(config);
         if (!prepared.ok) return prepared;
-        const { model } = prepared;
         return {
           ...prepared,
-          model: {
-            ...model,
-            stream: (context, request) => {
+          withModel: (modelConfig) => {
+            const { open, model } = prepared.withModel(modelConfig);
+            const stream: typeof model.stream = (context, request) => {
               asked += 1;
               return model.stream(context, request);
-            },
+            };
+            return { open, model: { ...model, stream } };
           },
         };
       },
@@ -1237,6 +1256,133 @@ describe("--continue", () => {
     expect(run.stderr.join("")).toContain(`is open in another terminal (PID ${process.ppid}).`);
     expect(existsSync(lock)).toBe(true);
     expect(run.tui.mounted()).toBe(false);
+  });
+});
+
+describe("the model, without --provider and --model", () => {
+  const folder = () => sessionsFolder(agentHome, repoRoot);
+  const OTHER_ID = "9f8e7d6c-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+  const NEWEST_ID = "5a6b7c8d-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+  type SavedModel = { provider: string; id: string; name: string };
+  const lite: SavedModel = { provider: "google", id: READ_ONLY_RUN.model, name: "Flash-Lite" };
+  const flash: SavedModel = { provider: "google", id: "gemini-2.5-flash", name: "Flash" };
+  const scripted: SavedModel = { provider: "scripted", id: "scripted-1", name: "Scripted" };
+  const shown = ({ provider, id }: { provider: string; id: string }) => ({ provider, id });
+
+  const save = (sessionId: string, objective: string, minute: string, model?: SavedModel) =>
+    writeSessionLines(folder(), sessionId, [
+      headerLine(sessionId, repoRoot),
+      promptLine(),
+      ...runLines(`run-${minute}`, objective, minute, model === undefined ? {} : { model }),
+    ]);
+  // A Session whose last activity is at `minute`, with no Model Turn.
+  const saveWithoutModelTurn = (sessionId: string, minute: string) =>
+    writeSessionLines(folder(), sessionId, [
+      headerLine(sessionId, repoRoot),
+      promptLine({ occurredAt: `2026-12-02T${minute}:00.000Z` }),
+    ]);
+
+  const opened = async (setup: Setup) => {
+    const run = start(setup);
+    await waitFor(() => run.tui.mounted() || run.stderr.length > 0, "the TUI or a refusal");
+    if (!run.tui.mounted()) throw new Error(run.stderr.join(""));
+    return run;
+  };
+
+  it("gives a new Session the model of the newest Session with a Model Turn, and shows it", async () => {
+    await save(OTHER_ID, "used first", "11:00", flash);
+    await save(SESSION_ID, "used last", "12:00", lite);
+    await saveWithoutModelTurn(NEWEST_ID, "13:00");
+    const models: ModelPortConfig[] = [];
+
+    const run = await opened({
+      withoutModel: true,
+      sessionId: crypto.randomUUID(),
+      prepare: scriptedAgent({ models }).prepare,
+    });
+
+    expect(run.tui.latest().session.model).toEqual(shown(lite));
+    expect(models.map(({ model }) => shown(model))).toEqual([shown(lite)]);
+    expect(notices(run.tui.latest())).toEqual([]);
+    await quit(run);
+  });
+
+  it("resumes a Session with the model of its last Model Turn", async () => {
+    await save(OTHER_ID, "used last", "12:00", lite);
+    await writeSessionLines(folder(), SESSION_ID, [
+      headerLine(SESSION_ID, repoRoot),
+      promptLine(),
+      ...runLines("run-1", "first", "13:00", { model: lite }),
+      ...runLines("run-2", "second", "14:00", { model: flash }),
+    ]);
+
+    const run = await opened({ withoutModel: true, continueLatest: true });
+
+    expect(run.tui.latest().session).toMatchObject({ id: SESSION_ID, model: shown(flash) });
+    await quit(run);
+  });
+
+  it("resumes a Session with no Model Turn with the newest model of the Repository Root", async () => {
+    await save(OTHER_ID, "used first", "11:00", flash);
+    await saveWithoutModelTurn(SESSION_ID, "13:00");
+
+    const run = await opened({ withoutModel: true, continueLatest: true });
+
+    expect(run.tui.latest().session).toMatchObject({ id: SESSION_ID, model: shown(flash) });
+    await quit(run);
+  });
+
+  it("is the given one when --provider and --model are given", async () => {
+    await save(SESSION_ID, "used last", "12:00", flash);
+
+    const run = await opened({ continueLatest: true });
+
+    expect(run.tui.latest().session).toMatchObject({ id: SESSION_ID, model: shown(lite) });
+    await quit(run);
+  });
+
+  it("exits 2 when no Session has a Model Turn, and releases the new Session's lock", async () => {
+    await saveWithoutModelTurn(OTHER_ID, "13:00");
+
+    const run = start({ withoutModel: true });
+
+    expect(await run.exited).toBe(2);
+    expect(run.stderr.join("")).toBe("coding-agent: No model: pass --provider and --model\n");
+    expect(existsSync(join(folder(), `${SESSION_ID}.lock`))).toBe(false);
+    expect(run.tui.mounted()).toBe(false);
+  });
+
+  it("exits 2 saying where a model that fails its check came from, and leaves the Session as it was", async () => {
+    const path = await save(SESSION_ID, "fix login redirect", "12:00", scripted);
+    const before = await Bun.file(path).text();
+
+    const run = start({ withoutModel: true, continueLatest: true, sessionId: OTHER_ID });
+
+    expect(await run.exited).toBe(2);
+    expect(run.stderr.join("")).toBe(
+      'coding-agent: scripted/scripted-1, the model of Session "fix login redirect", is not a ' +
+        "known model\n",
+    );
+    expect(await Bun.file(path).text()).toBe(before);
+    expect(existsSync(join(folder(), `${SESSION_ID}.lock`))).toBe(false);
+    expect(run.tui.mounted()).toBe(false);
+  });
+
+  it("is checked only once the Session's lock is taken", async () => {
+    await save(SESSION_ID, "fix login redirect", "12:00", scripted);
+    const agent = scriptedAgent();
+
+    const run = start({
+      withoutModel: true,
+      continueLatest: true,
+      prepare: async (config) => {
+        await holdLockElsewhere(SESSION_ID);
+        return agent.prepare(config);
+      },
+    });
+
+    expect(await run.exited).toBe(2);
+    expect(run.stderr.join("")).toContain("is open in another terminal");
   });
 });
 
@@ -1483,22 +1629,28 @@ describe("a consumer error", () => {
       if (!prepared.ok) return prepared;
       return {
         ...prepared,
-        open: (request) => {
-          const opened = prepared.open(request);
-          if (!opened.ok) return opened;
-          const { run: agentRun } = opened;
+        withModel: (model) => {
+          const runs = prepared.withModel(model);
           return {
-            ok: true,
-            run: {
-              ...agentRun,
-              async *events(after) {
-                for await (const event of agentRun.events(after)) {
-                  // One event the projection cannot read.
-                  yield event.type === "assistant_message_started"
-                    ? ({ ...event, data: undefined } as unknown as typeof event)
-                    : event;
-                }
-              },
+            ...runs,
+            open: (request) => {
+              const opened = runs.open(request);
+              if (!opened.ok) return opened;
+              const { run: agentRun } = opened;
+              return {
+                ok: true,
+                run: {
+                  ...agentRun,
+                  async *events(after) {
+                    for await (const event of agentRun.events(after)) {
+                      // One event the projection cannot read.
+                      yield event.type === "assistant_message_started"
+                        ? ({ ...event, data: undefined } as unknown as typeof event)
+                        : event;
+                    }
+                  },
+                },
+              };
             },
           };
         },
@@ -1525,14 +1677,20 @@ describe("a consumer error", () => {
       if (!prepared.ok) return prepared;
       return {
         ...prepared,
-        open: (request) => {
-          const opened = prepared.open(request);
-          if (!opened.ok) return opened;
-          // An event stream that fails at once, which Agent Core itself never does.
-          const events = () => {
-            throw new Error("the stream broke");
+        withModel: (model) => {
+          const runs = prepared.withModel(model);
+          return {
+            ...runs,
+            open: (request) => {
+              const opened = runs.open(request);
+              if (!opened.ok) return opened;
+              // An event stream that fails at once, which Agent Core itself never does.
+              const events = () => {
+                throw new Error("the stream broke");
+              };
+              return { ok: true, run: { ...opened.run, events } };
+            },
           };
-          return { ok: true, run: { ...opened.run, events } };
         },
       };
     };
@@ -1576,6 +1734,31 @@ describe("the credential", () => {
     expect(shown).toContain("The key is [redacted].");
     expect(run.tui.latest().session.name).toBe("Use [redacted]");
     await finish(run);
+  });
+
+  it("is every provider's, since Session files are read before the model is chosen", async () => {
+    const other = "sk-ant-other-credential-value";
+    const folder = sessionsFolder(agentHome, repoRoot);
+    await writeSessionLines(folder, SESSION_ID, [
+      headerLine(SESSION_ID, repoRoot),
+      promptLine(),
+      ...runLines("run-1", `Use ${other}`, "11:00"),
+    ]);
+    const run = start({ continueLatest: true, env: offlineEnv({ ANTHROPIC_API_KEY: other }) });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    await submit(run.tui, `And ${secret} and ${other}`);
+    await awaitApproval(run.tui);
+
+    expect(JSON.stringify(run.tui.latest())).not.toContain(other);
+    expect(run.tui.latest().session.name).toBe("Use [redacted]");
+    await decide(run.tui, "deny");
+    await awaitOutcomes(run.tui, 2);
+    await awaitIdle(run.tui);
+    await quit(run);
+    const objectives = (await savedLines(folder)).flatMap(({ type, data }) =>
+      type === "run_started" ? [(data as { task: { objective: string } }).task.objective] : [],
+    );
+    expect(objectives).toEqual([`Use ${other}`, "And [redacted] and [redacted]"]);
   });
 });
 

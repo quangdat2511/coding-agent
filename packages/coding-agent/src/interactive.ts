@@ -9,17 +9,21 @@ import {
 import { BUILD_INFO } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import { latestRefusedMessage, pickLatest } from "./continue-latest.ts";
-import { diagnostic, type Redact, redactorOf } from "./diagnostics.ts";
+import { diagnostic, type Redact, redactorOfAll } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
-import { resumeSession } from "./resume-session.ts";
-import { RUN_LIMITS_BY_PROFILE, resolveAgentRunSettings } from "./run-config.ts";
+import { type ReadSession, resumeSession } from "./resume-session.ts";
+import {
+  providerCredentials,
+  RUN_LIMITS_BY_PROFILE,
+  resolveWorkspaceSettings,
+} from "./run-config.ts";
 import { savedSessionName } from "./saved-session.ts";
 import {
-  openSessionController,
+  createSessionController,
+  type OpenedSession,
   type SessionController,
-  type SessionSource,
 } from "./session-controller.ts";
 import { createSessionFile } from "./session-file.ts";
 import type { SessionListEntry } from "./session-list.ts";
@@ -32,6 +36,7 @@ import {
   shownPath,
   unsavedSessionsNotice,
 } from "./session-lock.ts";
+import { resolveSessionModel } from "./session-model.ts";
 import { sessionNamer } from "./session-name.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
 import { attachTui, type RenderTui } from "./tui-adapter.ts";
@@ -50,7 +55,8 @@ import {
 // sessions folder under CODING_AGENT_HOME (ADR 0009 §5), and saves the Session to its Session file
 // there from its first Coding Task on. With `--worktree`, that root is inside a Worktree of its own
 // (ADR 0009 §6), which a Quit removes when nothing in it would be lost. With `--continue`, the
-// Session is the newest one saved for that root, and it goes on in its own file.
+// Session is the newest one saved for that root, and it goes on in its own file. Without
+// `--provider` and `--model`, the model follows the Session.
 
 export interface InteractiveOptions {
   readonly args: InteractiveArgs;
@@ -87,14 +93,15 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   const render = options.render ?? renderTui;
   const prepareAgentRuns = options.prepareAgentRuns ?? prepareRealAgentRuns;
 
-  // Configuration is resolved once, before the TUI takes the screen, so a refusal reads as a
-  // plain error on the terminal and exits 2 without opening anything.
-  const resolved = await resolveAgentRunSettings(options.args, options);
+  // Configuration is resolved before the TUI takes the screen, so a refusal reads as a plain error
+  // on the terminal and exits 2. The model is chosen only once the Session is open.
+  const resolved = await resolveWorkspaceSettings(options.args, options);
   if (!resolved.ok) {
     stderr(diagnostic(resolved.message));
     return 2;
   }
-  const redact = redactorOf(resolved.value.credential);
+  // Session files are read before the model, and so its credential, is known.
+  const redact = redactorOfAll(providerCredentials(options.env));
   const refuse = (message: string): ExitCode => {
     stderr(diagnostic(redact(message)));
     return 2;
@@ -198,64 +205,72 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
     const builtNowNotices = prepared.skippedInstructions.map(
       ({ path, reason }) => `Project Instructions candidate ${path} skipped: ${reason}`,
     );
-    const sessions: SessionSource = {
-      async create() {
-        if (lock.taken === undefined) await takeLock(settings.repoRoot);
-        const taken = lock.taken;
-        const file =
-          taken?.lock === undefined
-            ? undefined
-            : createSessionFile({
-                ...builtNow,
-                folder: taken.folder,
-                sessionId,
-                createdAt,
-                repoRoot: settings.repoRoot,
-                redact,
-              });
-        return {
-          id: sessionId,
-          systemPrompt: prepared.systemPrompt,
-          file,
-          notices: [...startupNotices, ...builtNowNotices, ...(taken?.notices ?? [])],
-          // A Session created here, so its model names it. A resumed one never asks again
-          // (ADR 0009 §4.10).
-          nameSession: sessionNamer({ model: prepared.model, redact }),
-        };
-      },
-      async resume(id) {
-        const resumed = await resumeSession({
-          locks,
-          sessionId: id,
-          builtNow,
-          builtNowNotices,
-          redact,
-        });
-        if (!resumed.ok) return resumed;
+    let resumed: ReadSession | undefined;
+    if (latest === undefined) {
+      if (lock.taken === undefined) await takeLock(settings.repoRoot);
+    } else {
+      const read = await resumeSession({
+        locks,
+        sessionId: latest.id,
+        builtNow,
+        builtNowNotices,
+        redact,
+      });
+      if (read.ok) {
         // A start inside a Worktree already holds a new Session's lock from its wait for a removal.
         lock.taken?.lock?.release();
-        lock.taken = takenLock(locks, resumed.lock, redact);
-        const notices = [...(resumed.session.notices ?? []), ...lock.taken.notices];
-        return { ok: true, session: { ...resumed.session, notices } };
-      },
-    };
-    const opened = await openSessionController(
-      latest === undefined ? { open: "new" } : { open: "resume", sessionId: latest.id },
-      sessions,
-      {
-        root: settings.repoRoot,
-        model: { provider: settings.model.provider, id: settings.model.id },
-        limits: RUN_LIMITS_BY_PROFILE.default,
-        openRun: prepared.open,
-        redact,
-      },
-    );
-    if (signal.aborted) return 130;
-    if (!opened.ok) {
-      if (latest === undefined) throw new Error("A new Session was refused");
-      return refuse(latestRefusedMessage(latest, opened.reason, locks.pathOf(latest.id)));
+        lock.taken = takenLock(locks, read.lock, redact);
+        resumed = read.read;
+      } else if (!signal.aborted) {
+        return refuse(latestRefusedMessage(latest, read.reason, locks.pathOf(latest.id)));
+      }
     }
-    const { controller } = opened;
+    if (signal.aborted) return 130;
+
+    // Chosen with the lock held and the file read but not yet written, so a refusal leaves both.
+    const chosen = await resolveSessionModel(
+      options.args.model,
+      resumed ?? { id: sessionId },
+      createSessionLocks({ home, repoRoot: settings.repoRoot }),
+      options.env,
+      redact,
+    );
+    if (!chosen.ok) return refuse(chosen.message);
+    const runs = prepared.withModel(chosen.value);
+    const taken = lock.taken;
+    let session: OpenedSession;
+    if (resumed === undefined) {
+      const file =
+        taken?.lock === undefined
+          ? undefined
+          : createSessionFile({
+              ...builtNow,
+              folder: taken.folder,
+              sessionId,
+              createdAt,
+              repoRoot: settings.repoRoot,
+              redact,
+            });
+      session = {
+        id: sessionId,
+        systemPrompt: prepared.systemPrompt,
+        file,
+        notices: [...startupNotices, ...builtNowNotices, ...(taken?.notices ?? [])],
+        nameSession: sessionNamer({ model: runs.model, redact }),
+      };
+    } else {
+      const opened = resumed.open();
+      session = { ...opened, notices: [...(opened.notices ?? []), ...(taken?.notices ?? [])] };
+    }
+    const { provider, id } = chosen.value.model;
+    const controller = createSessionController({
+      session,
+      root: settings.repoRoot,
+      model: { provider, id },
+      limits: RUN_LIMITS_BY_PROFILE.default,
+      openRun: runs.open,
+      redact,
+    });
     const code = await runSession(controller, prepared.acquirer, options, render);
     // Cleanup runs only after Quit, once the last Session line is written and before the lock is
     // released. A signal keeps the Worktree, and cleanup never changes the exit code (§6.8).

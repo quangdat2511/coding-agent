@@ -281,7 +281,11 @@ describe("the coding-agent executable", () => {
   });
 
   it.each([
-    { name: "no arguments", args: [], expected: "--provider is required" },
+    {
+      name: "--model without --provider",
+      args: ["--model", "m"],
+      expected: "--provider and --model go together",
+    },
     {
       name: "a missing --task-file",
       args: ["run", ...required.slice(2)],

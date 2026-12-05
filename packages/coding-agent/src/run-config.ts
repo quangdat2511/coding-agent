@@ -5,12 +5,13 @@ import type { RunLimits } from "@coding-agent/agent-core";
 import {
   createProviderDirectory,
   type Model,
+  PROVIDER_CREDENTIAL_ENV_VARS,
   PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER,
   readEnvCredential,
 } from "@coding-agent/ai";
 import { errnoOf, normalizeWindowsShellPath } from "@coding-agent/tools";
 import { readAtMost } from "./files.ts";
-import type { AgentRunFlags, ProviderId } from "./flags.ts";
+import { type AgentRunFlags, isProviderId, type ProviderId } from "./flags.ts";
 import type { Profile, RunArgs } from "./run-args.ts";
 
 // The ADR 0003 §4 defaults. CDA-59 chose cancellationGraceMs: long enough for a tool or
@@ -336,26 +337,84 @@ async function prepareOutputDir(cwd: string, given: string): Promise<Checked<Out
   return pass({ path, created });
 }
 
-// The checks that need no file written, cheapest first, and the first problem wins. Both entry
-// points call it, so a refusal reads the same on either, and it creates nothing to remove.
-export async function resolveAgentRunSettings(
-  flags: AgentRunFlags,
-  { cwd, env }: ResolveRunConfigContext,
-): Promise<Checked<AgentRunSettings>> {
-  const model = createProviderDirectory().getModel(flags.provider, flags.model);
-  if (model === undefined) {
-    return refuse("--model", `--model "${flags.model}" is not a known ${flags.provider} model`);
-  }
+export interface ModelId {
+  readonly provider: string;
+  readonly id: string;
+}
 
-  const variables = PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER[flags.provider];
+export type ModelSettings = Pick<
+  AgentRunSettings,
+  "model" | "credential" | "sampling" | "transportRetryBound"
+>;
+
+// Each entry point words it for where the model came from.
+export type ModelProblem =
+  | { readonly code: "unknown_model" }
+  | { readonly code: "no_credential"; readonly variables: readonly [string, ...string[]] };
+
+export type ResolvedModel =
+  | { readonly ok: true; readonly value: ModelSettings }
+  | { readonly ok: false; readonly problem: ModelProblem };
+
+export function resolveModelSettings(
+  { provider, id }: ModelId,
+  env: Readonly<Record<string, string | undefined>>,
+): ResolvedModel {
+  const unknown = { ok: false, problem: { code: "unknown_model" } } as const;
+  if (!isProviderId(provider)) return unknown;
+  const model = createProviderDirectory().getModel(provider, id);
+  if (model === undefined) return unknown;
+
+  const variables = PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER[provider];
   const credential = readEnvCredential(variables, env);
-  if (credential === undefined) {
-    return refuse(
-      variables[0],
-      `no credential for --provider ${flags.provider}: set ${variables.join(" or ")}`,
-    );
-  }
+  if (credential === undefined) return { ok: false, problem: { code: "no_credential", variables } };
 
+  const { variable, value } = credential;
+  return {
+    ok: true,
+    value: {
+      model,
+      credential: { variable, reveal: () => value },
+      sampling: SAMPLING_BY_PROVIDER[provider],
+      transportRetryBound: TRANSPORT_RETRY_BOUND,
+    },
+  };
+}
+
+export function providerCredentials(
+  env: Readonly<Record<string, string | undefined>>,
+): ResolvedCredential[] {
+  return PROVIDER_CREDENTIAL_ENV_VARS.flatMap((variable) => {
+    const found = readEnvCredential([variable], env);
+    return found === undefined ? [] : [{ variable, reveal: () => found.value }];
+  });
+}
+
+export function givenModelRefusal(given: ModelId, problem: ModelProblem): Refusal {
+  switch (problem.code) {
+    case "unknown_model":
+      return refuse("--model", `--model "${given.id}" is not a known ${given.provider} model`);
+    case "no_credential":
+      return refuse(
+        problem.variables[0],
+        `no credential for --provider ${given.provider}: set ${problem.variables.join(" or ")}`,
+      );
+    default: {
+      const unhandled: never = problem;
+      throw new Error(`Unhandled model problem: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+export type WorkspaceSettings = Pick<
+  AgentRunSettings,
+  "repoRoot" | "givenRepoRoot" | "verification"
+>;
+
+export async function resolveWorkspaceSettings(
+  flags: Pick<AgentRunFlags, "repoRoot">,
+  { cwd, env }: ResolveRunConfigContext,
+): Promise<Checked<WorkspaceSettings>> {
   const command = env[VERIFICATION_COMMAND_ENV_VAR];
   if (command !== undefined && command.trim() === "") {
     return refuse(
@@ -367,16 +426,25 @@ export async function resolveAgentRunSettings(
   const repoRoot = await resolveRepoRoot(cwd, flags.repoRoot);
   if (!repoRoot.ok) return repoRoot;
 
-  const { variable, value } = credential;
   return pass({
-    model,
-    credential: { variable, reveal: () => value },
-    sampling: SAMPLING_BY_PROVIDER[flags.provider],
-    transportRetryBound: TRANSPORT_RETRY_BOUND,
     repoRoot: repoRoot.value.canonical,
     givenRepoRoot: repoRoot.value.given,
     verification: { command: command ?? null },
   });
+}
+
+// The checks that need no file written, cheapest first, and the first problem wins. Both entry
+// points call it, so a refusal reads the same on either, and it creates nothing to remove.
+export async function resolveAgentRunSettings(
+  flags: AgentRunFlags,
+  context: ResolveRunConfigContext,
+): Promise<Checked<AgentRunSettings>> {
+  const given = { provider: flags.provider, id: flags.model };
+  const model = resolveModelSettings(given, context.env);
+  if (!model.ok) return givenModelRefusal(given, model.problem);
+  const workspace = await resolveWorkspaceSettings(flags, context);
+  if (!workspace.ok) return workspace;
+  return pass({ ...model.value, ...workspace.value });
 }
 
 // The Agent Run settings first, then the task, and the output directory last because it is the only

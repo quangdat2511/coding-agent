@@ -17,11 +17,21 @@ describe("parsing the interactive options", () => {
     expect(parseInteractiveArgs(valid, cwd)).toEqual({
       ok: true,
       args: {
-        provider: "anthropic",
-        model: "claude-haiku-4-5",
+        model: { provider: "anthropic", id: "claude-haiku-4-5" },
         repoRoot: cwd,
         approvalPolicy: "ask",
       },
+    });
+  });
+
+  it("takes an empty command line, which leaves the model to the Session", () => {
+    expect(parseInteractiveArgs([], cwd)).toEqual({
+      ok: true,
+      args: { repoRoot: cwd, approvalPolicy: "ask" },
+    });
+    expect(parseInteractiveArgs(["-c"], cwd)).toEqual({
+      ok: true,
+      args: { repoRoot: cwd, approvalPolicy: "ask", continueLatest: true },
     });
   });
 
@@ -86,19 +96,30 @@ describe("parsing the interactive options", () => {
   it("accepts the flags in any order", () => {
     expect(parseInteractiveArgs(["--model=m", "--provider=google"], cwd)).toMatchObject({
       ok: true,
-      args: { provider: "google", model: "m" },
+      args: { model: { provider: "google", id: "m" } },
     });
   });
 });
 
 describe("refusing a bad interactive invocation", () => {
   it.each([
-    { name: "no arguments", argv: [], flag: "--provider", message: "--provider is required" },
     {
-      name: "a missing --model",
+      name: "--provider without --model",
       argv: ["--provider", "anthropic"],
       flag: "--model",
-      message: "--model is required",
+      message: "--provider and --model go together",
+    },
+    {
+      name: "--model without --provider",
+      argv: ["--continue", "--model", "claude-haiku-4-5"],
+      flag: "--provider",
+      message: "--provider and --model go together",
+    },
+    {
+      name: "an unknown provider without --model",
+      argv: ["--provider", "mistral"],
+      flag: "--model",
+      message: "--provider and --model go together",
     },
     {
       name: "an unknown provider",

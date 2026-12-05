@@ -1303,6 +1303,16 @@ On 2026-12-05, [CDA-192](https://datn-fit-hcmus.atlassian.net/browse/CDA-192) am
 - **Finished answers only** (§4.10): an answer whose finish reason is not `end_turn` or
   `stop_sequence` is a failure, so a cut answer never becomes the name.
 
+On 2026-12-05, [CDA-195](https://datn-fit-hcmus.atlassian.net/browse/CDA-195) amended this record:
+
+- **Redacting before the model is known** (§4.4, §9.5): the interactive path reads Session files
+  before it chooses the model, so its redactor replaces every provider credential set in the
+  environment, not only the model's. ADR 0001 §8's startup snapshot becomes its source once it
+  exists.
+- **Terminal check first** (§9.5): the model is checked after the check for a terminal, which comes
+  before any lock or Worktree, so off a terminal a model that would fail its check exits 2 as the
+  missing terminal.
+
 ## Considered options
 
 - **A `steer` command that pushes Steers into the Agent Run**, as the proposal named it. A pushed

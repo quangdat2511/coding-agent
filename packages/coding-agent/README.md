@@ -35,26 +35,27 @@ file that the model read can carry the credential, so the run replaces the crede
 
 ## Running interactively
 
-`coding-agent` with flags and no command opens the Full-screen TUI. The person types a Coding Task
+`coding-agent` with no command opens the Full-screen TUI. The person types a Coding Task
 in the Prompt, watches the Agent Run stream, decides each Approval in the Approval overlay, and
 cancels with one key. `runInteractive` in `src/interactive.ts` implements this.
 
 ```text
-coding-agent --provider <provider> --model <model-id> [--repo-root <dir>]
+coding-agent [--provider <provider> --model <model-id>] [--repo-root <dir>]
              [--worktree [name] | -c | --continue]
 ```
 
 | Option | | |
 | --- | --- | --- |
-| `--provider <provider>` | required | `anthropic`, `openrouter`, `openai`, `google`, `xai` or `opencode` |
-| `--model <model-id>` | required | a model identifier of that provider |
+| `--provider <provider>` | optional | `anthropic`, `openrouter`, `openai`, `google`, `xai` or `opencode`, with `--model` |
+| `--model <model-id>` | optional | a model identifier of that provider, with `--provider`; left out, [the Session's model](#the-sessions-model) |
 | `--repo-root <dir>` | optional | the Repository Root; defaults to the working directory |
 | `--worktree [name]` | optional | work in a git worktree of its own, created or reopened by name |
 | `-c`, `--continue` | optional | reopen the newest Session of the Repository Root |
 
 The provider credential is read from the environment, as for `coding-agent run`. The options are
 the three of `run` that make sense without a task file, plus `--worktree` and `--continue`, and
-nothing else is accepted: the
+nothing else is accepted. `--provider` and `--model` go together: one alone exits 2 with
+"--provider and --model go together". The
 [ADR 0005 §3](../../docs/adr/0005-terminalbench-evaluation-protocol.md) command line of
 `coding-agent run` is unchanged, so both are unknown flags there.
 
@@ -105,6 +106,31 @@ redirect")." The Session is named once it has a file. When the lock cannot be wr
 in a read-only home folder, a new Session opens with the notice "Sessions are not saved: <error>"
 and goes on in memory.
 
+### The Session's model
+
+Without `--provider` and `--model`, the model follows the Session (ADR 0009 §9.5), so an empty
+command line starts Coding Agent whenever a model is found:
+
+- `--continue` uses the model of the reopened Session's last Model Turn.
+- A new Session, or a reopened one with no Model Turn, uses the model of the newest Session with a
+  Model Turn in the Repository Root, newest by last activity.
+- With no such Session, Coding Agent exits 2: "No model: pass --provider and --model".
+
+Given flags always win. Wherever the model came from, it must be listed in the Provider Directory
+and have its credential set. Otherwise Coding Agent exits 2 and says where the model came from, for
+example `anthropic/claude-x, the model of Session "fix login redirect", is not a known model`.
+Coding Agent chooses the model only once it holds the Session's lock and has read its file, and
+releases the lock before it exits 2. That is after the check for a terminal, so off a terminal a
+bad model is reported only as the missing terminal. The frame's top line shows the model, and no
+notice says where it came from. A Session started inside a new Worktree finds no earlier Session
+there yet, so it needs `--provider` and `--model`. Without them Coding Agent exits 2 once the
+Worktree exists, and the Worktree stays. A refused model leaves a reopened Session's file as it
+was.
+
+Coding Agent reads Session files before it knows which model runs, so the interactive path replaces
+every provider credential set in the environment, not only the model's, with `[redacted]`.
+`src/session-model.ts` chooses and checks the model.
+
 ### Continuing a Session
 
 `--continue` (`-c`) reopens the Session with the newest activity in the Repository Root
@@ -136,7 +162,7 @@ usual.
 `--resume`, the Session picker that the messages above name, is not built yet. Until then, start a
 new Session without `--continue`. The Session Usage row starts again from zero, so it counts only
 the Model Turns since the Session was reopened. `--continue` cannot be combined with `--worktree`
-yet, and it still needs `--provider` and `--model`, which may differ from the Session's earlier ones.
+yet.
 
 `src/session-list.ts` lists the Sessions of a Repository Root, `src/resume-session.ts` takes the
 lock and opens one, `src/interrupted-run.ts` closes a run that was cut off, and
@@ -355,8 +381,8 @@ display, with a notice. A draw that fails gets no notice, because a terminal tha
 Session view cannot draw a notice either, and the next draw shows the whole model again. An event
 stream that fails ends the display's following of that Agent Run with a notice, but the Agent Run
 still counts as running until it settles. The Session is then no longer saved, because its Session
-file lacks events that the Transcript needs. The credential is replaced by `[redacted]` in
-everything the Session view shows.
+file lacks events that the Transcript needs. Every provider credential is replaced by `[redacted]`
+in everything the Session view shows.
 
 The interactive path registers the same seven tools and the same Verification Policy as
 `coding-agent run`. Under `ask`, every `write`, `edit` and `bash` Tool Call waits for an Approval in
@@ -379,8 +405,8 @@ file.
 
 **To delete a Session, delete its file.** Nothing else deletes a Session file. The file holds what
 the model read and wrote, so it is created `0600`. Windows has no such modes, so there the
-permissions of your user profile protect it. The credential value is never written: it appears as
-`[redacted]`, as in the files of `coding-agent run`.
+permissions of your user profile protect it. No provider credential set in the environment is
+written: each appears as `[redacted]`.
 
 Each line is a JSON object with `"schemaVersion": 1`, a `record` and an ISO 8601 time
 ([ADR 0009 §4](../../docs/adr/0009-multi-prompt-sessions-and-session-resume.md)). `src/session-file.ts`

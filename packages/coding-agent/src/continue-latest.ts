@@ -3,9 +3,7 @@ import { messageOf, type Redact } from "./diagnostics.ts";
 import type { ResumeRefusal } from "./session-controller.ts";
 import { listSessions, type SessionListEntry } from "./session-list.ts";
 import { type SessionLocks, shownPath, shownPid } from "./session-lock.ts";
-import { quotedSessionName } from "./session-name.ts";
-
-const SHORT_ID_LENGTH = 8;
+import { shownSessionName } from "./session-name.ts";
 
 function listedRefusal({ status }: SessionListEntry): ResumeRefusal | undefined {
   switch (status.kind) {
@@ -28,11 +26,11 @@ function listedRefusal({ status }: SessionListEntry): ResumeRefusal | undefined 
 }
 
 export function latestRefusedMessage(
-  { id, name }: SessionListEntry,
+  entry: SessionListEntry,
   reason: ResumeRefusal,
   lockPath: string,
 ): string {
-  const latest = `The latest Session, ${name ? quotedSessionName(name) : id.slice(0, SHORT_ID_LENGTH)},`;
+  const latest = `The latest Session, ${shownSessionName(entry)},`;
   switch (reason.code) {
     case "held": {
       const known = reason.pid !== undefined;

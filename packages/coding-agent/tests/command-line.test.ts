@@ -28,20 +28,27 @@ describe("choosing between the two entry points", () => {
       ok: true,
       command: "interactive",
       args: {
-        provider: "google",
-        model: "gemini-2.5-flash",
+        model: { provider: "google", id: "gemini-2.5-flash" },
         repoRoot: cwd,
         approvalPolicy: "ask",
       },
     });
   });
 
-  it("treats no arguments as an interactive line that lacks --provider", () => {
+  it("treats no arguments as the interactive command, whose model follows the Session", () => {
     expect(parseCommandLine([], cwd)).toStrictEqual({
+      ok: true,
+      command: "interactive",
+      args: { repoRoot: cwd, approvalPolicy: "ask" },
+    });
+  });
+
+  it("refuses --provider without --model with the usage of both entry points", () => {
+    expect(parseCommandLine(["--provider", "google"], cwd)).toStrictEqual({
       ok: false,
       code: "USAGE_ERROR",
-      flag: "--provider",
-      message: "--provider is required",
+      flag: "--model",
+      message: "--provider and --model go together",
       usage: COMMAND_LINE_USAGE,
     });
   });
@@ -109,7 +116,7 @@ describe("the usage that goes with an error", () => {
   });
 
   it("is the usage of both entry points for any other line", () => {
-    for (const argv of [["serve"], ["--nope"], []]) {
+    for (const argv of [["serve"], ["--nope"], ["--model", "m"]]) {
       expect(parseCommandLine(argv, cwd)).toMatchObject({ ok: false, usage: COMMAND_LINE_USAGE });
     }
   });

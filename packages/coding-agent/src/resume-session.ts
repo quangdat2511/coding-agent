@@ -2,7 +2,14 @@ import type { BuildInfo } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import { messageOf, type Redact } from "./diagnostics.ts";
 import { interruptedEntryOf, interruptedRunOf } from "./interrupted-run.ts";
-import { isSavedIn, readSavedSession, runEventsOf, transcriptOf } from "./saved-session.ts";
+import type { ModelId } from "./run-config.ts";
+import {
+  isSavedIn,
+  lastModelOf,
+  readSavedSession,
+  runEventsOf,
+  transcriptOf,
+} from "./saved-session.ts";
 import type { OpenedSession, Reply, ResumeRefusal } from "./session-controller.ts";
 import {
   type BuiltSystemPrompt,
@@ -24,8 +31,16 @@ export interface ResumeSessionOptions {
   readonly files?: SessionFileSystem;
 }
 
+// A Session read under its lock, whose file is not written until it opens.
+export interface ReadSession {
+  readonly id: string;
+  readonly name: string;
+  readonly model?: ModelId;
+  open(): OpenedSession;
+}
+
 export type ResumeSessionResult = Reply<
-  { readonly session: OpenedSession; readonly lock: HeldLock },
+  { readonly read: ReadSession; readonly lock: HeldLock },
   ResumeRefusal
 >;
 
@@ -58,9 +73,9 @@ function lastRunWasCutOff(log: readonly SavedLogEntry[]): boolean {
 
 const refused = (reason: ResumeRefusal) => ({ ok: false, reason }) as const;
 
-function openSaved(
+function readSaved(
   options: ResumeSessionOptions,
-): Reply<{ readonly session: OpenedSession }, ResumeRefusal> {
+): Reply<{ readonly read: ReadSession }, ResumeRefusal> {
   const { locks, sessionId, builtNow, builtNowNotices, redact, files } = options;
   const found = readSavedSession(locks.folder, sessionId);
   if (found === undefined || !isSavedIn(found.saved, locks.repoRoot)) {
@@ -84,15 +99,25 @@ function openSaved(
     ...(lastRunWasCutOff(log) ? [LAST_RUN_CUT_OFF_NOTICE] : []),
     ...(kept === undefined ? [`System prompt rebuilt: ${reason}.`, ...builtNowNotices] : []),
   ];
-  const file = reopenSessionFile({ path, cutAt: saved.cutAt, redact, files });
-  try {
-    for (const { run } of interrupted) file.saveInterrupted(run, systemClock.now());
-    if (kept === undefined) file.saveSystemPrompt(builtNow, systemClock.now());
-  } catch (error) {
-    notices.push(noLongerSavedNotice(messageOf(error)));
-    return { ok: true, session: { ...session, systemPrompt, notices } };
-  }
-  return { ok: true, session: { ...session, systemPrompt, file, notices } };
+  const open = (): OpenedSession => {
+    const file = reopenSessionFile({ path, cutAt: saved.cutAt, redact, files });
+    try {
+      for (const { run } of interrupted) file.saveInterrupted(run, systemClock.now());
+      if (kept === undefined) file.saveSystemPrompt(builtNow, systemClock.now());
+    } catch (error) {
+      return {
+        ...session,
+        systemPrompt,
+        notices: [...notices, noLongerSavedNotice(messageOf(error))],
+      };
+    }
+    return { ...session, systemPrompt, file, notices };
+  };
+  const model = lastModelOf(saved);
+  return {
+    ok: true,
+    read: { id: sessionId, name: saved.name, ...(model === undefined ? {} : { model }), open },
+  };
 }
 
 // The lock comes first, because its previous holder may have appended until it released.
@@ -108,10 +133,10 @@ export async function resumeSession(options: ResumeSessionOptions): Promise<Resu
   }
   const { lock } = taken;
   try {
-    const opened = openSaved(options);
-    if (opened.ok) return { ...opened, lock };
+    const read = readSaved(options);
+    if (read.ok) return { ...read, lock };
     lock.release();
-    return opened;
+    return read;
   } catch (error) {
     lock.release();
     return refused({ code: "failed", message: messageOf(error) });
