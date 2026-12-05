@@ -1,7 +1,7 @@
 import stringWidth from "string-width";
 import type { Tone } from "./colors.ts";
 import type { RowSpan } from "./rows.ts";
-import type { SessionViewEntry } from "./types.ts";
+import type { EditDiffRow } from "./types.ts";
 
 // The rows of an edit diff laid out as spans, the layout CDA-157 chose after the CDA-161 prototype.
 // A diff row has a muted gutter, with the one line number of the row, and a span with its marker
@@ -16,19 +16,15 @@ import type { SessionViewEntry } from "./types.ts";
 // A removal shows its old line number and an addition and a context row their new one. A gap and a
 // truncation have an empty gutter.
 
-type ToolResult = NonNullable<Extract<SessionViewEntry, { kind: "tool_call" }>["result"]>;
-export type EditDiffRow = Extract<
-  NonNullable<ToolResult["details"]>,
-  { kind: "edit_diff" }
->["rows"][number];
-
 const TAB = "    ";
 const INDENT = 2;
 // The mark of a row that continues the text of the one above it.
-export const CONTINUATION_MARKER = "↪";
+const CONTINUATION_MARKER = "↪";
 const MARKERS = { addition: "+", removal: "-", context: " " } as const;
 const TONES = { addition: "added", removal: "removed" } as const;
 const GAP = "…";
+// Stands for a character wider than the room a row leaves for text.
+const UNFIT = "?";
 const TRUNCATED = "Diff truncated";
 // The narrowest text that makes the gutter and the indentation worth their columns.
 const MIN_TEXT_COLUMNS = 8;
@@ -128,8 +124,9 @@ function printable(text: string): string {
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 // Text cut into pieces of at most `width` terminal cells, the way Ink measures them. A character
-// wider than the room takes a piece of its own, and nothing at all fits at width 0, where the
-// marker stands alone. Empty text still takes one piece, so its row shows.
+// wider than the room, a double-width one at width 1, is shown as "?" so no row passes the width,
+// and nothing at all fits at width 0, where the marker stands alone. Empty text still takes one
+// piece, so its row shows.
 function chunks(text: string, width: number): string[] {
   if (width <= 0) {
     return [""];
@@ -138,13 +135,15 @@ function chunks(text: string, width: number): string[] {
   let piece = "";
   let used = 0;
   for (const { segment } of graphemes.segment(text)) {
-    const cells = stringWidth(segment);
+    const fits = stringWidth(segment) <= width;
+    const shown = fits ? segment : UNFIT;
+    const cells = fits ? stringWidth(segment) : 1;
     if (piece !== "" && used + cells > width) {
       pieces.push(piece);
       piece = "";
       used = 0;
     }
-    piece += segment;
+    piece += shown;
     used += cells;
   }
   pieces.push(piece);

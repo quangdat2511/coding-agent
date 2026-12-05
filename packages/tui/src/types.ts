@@ -159,7 +159,7 @@ export type SessionViewEntry =
     };
 
 // The display variants of a Tool Result (ADR 0004 §5). Not exported from index.ts, like
-// SessionViewEntry. Consumers derive it with NonNullable<...["result"]>["details"].
+// SessionViewEntry. EditDiffRow, the row of an edit diff, is exported for the layout that draws it.
 type ToolResultDetails = {
   readonly kind: "edit_diff";
   readonly rows: readonly EditDiffRow[];
@@ -167,7 +167,7 @@ type ToolResultDetails = {
 
 // An addition and a context row carry their new line number, and a removal its old one. A gap marks
 // omitted unchanged lines and truncated marks omitted diff output, in any position.
-type EditDiffRow =
+export type EditDiffRow =
   | {
       readonly kind: "addition" | "removal" | "context";
       // Positive and 1-based.

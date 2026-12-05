@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { fileURLToPath } from "node:url";
 import stringWidth from "string-width";
 import { type SessionViewRow, sessionViewRows } from "../src/rows.ts";
-import type { SessionViewEntry } from "../src/types.ts";
+import type { EditDiffRow, SessionViewEntry } from "../src/types.ts";
 import { createTestTerminal, type TestTerminal } from "./support/terminal.ts";
 import {
   FOOTER_HEIGHT,
@@ -15,12 +15,11 @@ import {
 
 type ToolCall = Extract<SessionViewEntry, { kind: "tool_call" }>;
 type Result = NonNullable<ToolCall["result"]>;
-type DiffRow = Extract<NonNullable<Result["details"]>, { kind: "edit_diff" }>["rows"][number];
 
 const HEADER = "edit src/app.ts [succeeded]";
 
 // A successful edit. Without `rows` its result has no details.
-function edit(rows?: readonly DiffRow[], result: Partial<Result> = {}): ToolCall {
+function edit(rows?: readonly EditDiffRow[], result: Partial<Result> = {}): ToolCall {
   return {
     kind: "tool_call",
     id: "edit-1",
@@ -36,23 +35,23 @@ function edit(rows?: readonly DiffRow[], result: Partial<Result> = {}): ToolCall
   };
 }
 
-const addition = (lineNumber: number, text: string): DiffRow => ({
+const addition = (lineNumber: number, text: string): EditDiffRow => ({
   kind: "addition",
   lineNumber,
   text,
 });
-const removal = (lineNumber: number, text: string): DiffRow => ({
+const removal = (lineNumber: number, text: string): EditDiffRow => ({
   kind: "removal",
   lineNumber,
   text,
 });
-const context = (lineNumber: number, text: string): DiffRow => ({
+const context = (lineNumber: number, text: string): EditDiffRow => ({
   kind: "context",
   lineNumber,
   text,
 });
-const GAP: DiffRow = { kind: "gap" };
-const TRUNCATED: DiffRow = { kind: "truncated" };
+const GAP: EditDiffRow = { kind: "gap" };
+const TRUNCATED: EditDiffRow = { kind: "truncated" };
 
 const plainText = (row: SessionViewRow) => row.spans.map((span) => span.text).join("");
 
@@ -62,7 +61,7 @@ function layout(entry: SessionViewEntry, columns: number): string[] {
 }
 
 // The rows under the header, which wraps itself at a narrow width.
-function body(rows: readonly DiffRow[], columns: number): string[] {
+function body(rows: readonly EditDiffRow[], columns: number): string[] {
   const header = sessionViewRows([edit(undefined, { content: "" })], columns).length;
   return layout(edit(rows), columns).slice(header);
 }
@@ -248,6 +247,31 @@ describe("the rows of an edit diff", () => {
     expect(body([addition(1, "x"), context(2, "y")], 1)).toEqual(["+", " "]);
   });
 
+  it("shows a double-width character that cannot fit one column as a question mark", () => {
+    // At 2 columns the marker leaves 1 for the text, and a character 2 cells wide takes 3 with it.
+    expect(body([addition(1, "世a😀")], 2)).toEqual(["+?", "↪a", "↪?"]);
+    // At 3 columns there are 2, which the character fills.
+    expect(body([addition(1, "世a😀")], 3)).toEqual(["+世", "↪a", "↪😀"]);
+    // At 1 column only the marker stays.
+    expect(body([addition(1, "世a😀")], 1)).toEqual(["+"]);
+  });
+
+  it("never lays out a row wider than the screen at the narrowest widths", () => {
+    const texts = ["世界世界", "😀a😀", "👨‍👩‍👧x", "x\ty", ""];
+    for (let columns = 1; columns <= 9; columns += 1) {
+      for (const text of texts) {
+        for (const row of body([context(99, text), removal(100, text), GAP, TRUNCATED], columns)) {
+          expect({ columns, text, row, fits: stringWidth(row) <= columns }).toEqual({
+            columns,
+            text,
+            row,
+            fits: true,
+          });
+        }
+      }
+    }
+  });
+
   it("draws the content, as before, for a result with no diff or an empty one", () => {
     const content = { content: "Edited src/app.ts\nsecond line" };
     const plain = [HEADER, "  Edited src/app.ts", "  second line"];
@@ -277,7 +301,7 @@ describe("the rows of an edit diff", () => {
 // The rows of a diff of `count` lines of the form "row 12 ...", as the TUI draws them at a width
 // that does not wrap them.
 const LONG = "x".repeat(20);
-function additions(count: number): DiffRow[] {
+function additions(count: number): EditDiffRow[] {
   return Array.from({ length: count }, (_, index) =>
     addition(index + 1, `row ${index + 1} ${LONG}`),
   );

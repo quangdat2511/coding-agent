@@ -4,7 +4,7 @@
 // and the Queue strip's badges as JSON, per
 // environment.
 import { writeSync } from "node:fs";
-import { createTestTerminal, type TestTerminal } from "./terminal.ts";
+import { colorOf, createTestTerminal } from "./terminal.ts";
 import { mountOn, recordingHandlers, unmountTui } from "./tui.ts";
 
 const ENVIRONMENTS: Record<string, NodeJS.ProcessEnv> = {
@@ -17,19 +17,6 @@ const ENVIRONMENTS: Record<string, NodeJS.ProcessEnv> = {
   // FORCE_COLOR reaches chalk in this process, and the gate still has the last word.
   forcedInCi: { CI: "true", FORCE_COLOR: "1" },
 };
-
-// The palette color of the first cell of `text` on the screen, or null for the default color.
-function colorOf(terminal: TestTerminal, text: string): number | null {
-  const screen = terminal.screen();
-  const row = screen.findIndex((line) => line.includes(text));
-  if (row < 0) {
-    throw new Error(`${JSON.stringify(text)} is not on the screen`);
-  }
-  const column = screen[row]?.indexOf(text) ?? 0;
-  const buffer = terminal.terminal.buffer.active;
-  const cell = buffer.getLine(buffer.viewportY + row)?.getCell(column);
-  return cell?.isFgPalette() ? cell.getFgColor() : null;
-}
 
 const result: Record<string, Record<string, number | null>> = {};
 for (const [name, env] of Object.entries(ENVIRONMENTS)) {
