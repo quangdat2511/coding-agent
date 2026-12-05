@@ -64,8 +64,7 @@ export interface SessionFileSystem {
 
 export interface SessionFile {
   save(event: RunEvent): void;
-  // Writes a `name` record. The naming request starts after the first run_started, so the file
-  // exists by then. A name given before it waits with the header.
+  // Appends a `name` record. Only after the first run_started, which creates the file.
   saveName(naming: SessionNaming, occurredAt: string): void;
 }
 
@@ -177,22 +176,25 @@ export function createSessionFile(options: SessionFileOptions): SessionFile {
     line({ record: "header", sessionId, createdAt, repoRoot }) +
     line(systemPromptRecord(options, createdAt));
 
-  function appendOrHold(text: string): void {
-    if (held === undefined) write(() => files.append(path, text));
-    else held += text;
-  }
-
   return {
     save(event) {
       const text = linesOf(event);
       if (text === "") return;
-      appendOrHold(text);
-      if (held === undefined || event.type !== "run_started") return;
+      if (held === undefined) {
+        write(() => files.append(path, text));
+        return;
+      }
+      held += text;
+      if (event.type !== "run_started") return;
       const first = held;
       write(() => files.create(path, first));
       held = undefined;
     },
-    saveName: (naming, occurredAt) => appendOrHold(line(nameRecord(naming, occurredAt))),
+    // The naming request starts only after the first run_started is saved, so the file exists.
+    saveName(naming, occurredAt) {
+      const text = line(nameRecord(naming, occurredAt));
+      write(() => files.append(path, text));
+    },
   };
 }
 

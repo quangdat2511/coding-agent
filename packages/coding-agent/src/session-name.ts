@@ -1,12 +1,16 @@
-import type { AssistantMessage, Usage } from "@coding-agent/ai";
+import type { AssistantMessage, NormalizedFinishReason, Usage } from "@coding-agent/ai";
 import type { Redact } from "./diagnostics.ts";
 import type { SessionModelPort } from "./model-port.ts";
+
+// The first line of `text` that is not blank, or "" when there is none.
+function firstNonEmptyLine(text: string): string {
+  return text.split(/\r\n?|\n/).find((candidate) => candidate.trim() !== "") ?? "";
+}
 
 // Until the naming request lands (ADR 0009 §4.10), the Session name is the first non-empty line of
 // its first Coding Task with whitespace collapsed. The TUI cuts it to the row width.
 export function provisionalSessionName(task: string): string {
-  const line = task.split(/\r\n?|\n/).find((candidate) => candidate.trim() !== "") ?? "";
-  return line.replace(/\s+/g, " ").trim();
+  return firstNonEmptyLine(task).replace(/\s+/g, " ").trim();
 }
 
 const QUOTED_NAME_LENGTH = 60;
@@ -26,8 +30,20 @@ export const NAMING_SYSTEM_PROMPT =
   "Name this coding conversation from its first task. Reply with the name only: at most 6 words, " +
   "in the language of the task, with no quotes and no full stop.";
 
-export const NAMING_MAX_OUTPUT_TOKENS = 32;
+// Anthropic alone requires an output cap. One cap for every provider would break models: OpenAI
+// reasoning models reject `max_tokens`, and a model that reasons first can spend a small cap before
+// it writes the name. The other providers keep their default, and the timeout bounds the request.
+export const NAMING_ANTHROPIC_MAX_OUTPUT_TOKENS = 1024;
 export const NAMING_TIMEOUT_MS = 30_000;
+
+// The output cap of the naming request to `provider`, or undefined to keep the provider's default.
+export function namingOutputCap(provider: string): number | undefined {
+  return provider === "anthropic" ? NAMING_ANTHROPIC_MAX_OUTPUT_TOKENS : undefined;
+}
+
+// Only an answer the model finished names the Session. One cut by the output cap, a content filter
+// or an error is a failure: resume never asks again, so a cut name would stay (ADR 0009 §4.10).
+const FINISHED: ReadonlySet<NormalizedFinishReason> = new Set(["end_turn", "stop_sequence"]);
 // In characters, counted as code points so that a cut never splits a surrogate pair.
 export const SESSION_NAME_MAX_LENGTH = 60;
 
@@ -55,8 +71,7 @@ const CONTROL_CHARACTERS = /\p{Cc}/gu;
 // quotes removed and whitespace collapsed, redacted, then cut to SESSION_NAME_MAX_LENGTH. Empty
 // when nothing is left.
 export function sessionNameFrom(answer: string, redact: Redact): string {
-  const line = answer.split(/\r\n?|\n/).find((candidate) => candidate.trim() !== "") ?? "";
-  const cleaned = line
+  const cleaned = firstNonEmptyLine(answer)
     .replace(CONTROL_CHARACTERS, " ")
     .replace(DOUBLE_QUOTES, "")
     .replace(/\s+/g, " ")
@@ -74,10 +89,10 @@ export interface NameSessionOptions {
   readonly timeoutMs?: number;
 }
 
-// Sends the naming request through the Session's ModelPort: no tools, the output capped at
-// NAMING_MAX_OUTPUT_TOKENS, and a timeout. Nothing in the request turns reasoning on: Model
-// Capabilities declare no reasoning control, so each model's default applies. Any failure resolves
-// undefined, because a Session that is not named keeps its first line without a notice.
+// Sends the naming request through the Session's ModelPort: no tools, the output cap of
+// namingOutputCap, and a timeout. Nothing in the request turns reasoning on: Model Capabilities
+// declare no reasoning control, so each model's default applies. Any failure resolves undefined,
+// because a Session that is not named keeps its first line without a notice.
 export function sessionNamer({
   model,
   redact,
@@ -119,14 +134,15 @@ async function answerOf(
   objective: string,
   signal: AbortSignal,
 ): Promise<AssistantMessage | undefined> {
+  const cap = namingOutputCap(model.identity.provider);
   const stream = model.stream(
     { systemPrompt: NAMING_SYSTEM_PROMPT, messages: [{ role: "user", content: objective }] },
-    { signal, parallelToolCalls: false, maxOutputTokens: NAMING_MAX_OUTPUT_TOKENS },
+    { signal, parallelToolCalls: false, ...(cap === undefined ? {} : { maxOutputTokens: cap }) },
   );
   let message: AssistantMessage | undefined;
   for await (const event of stream) {
     if (event.type === "error") return undefined;
     if (event.type === "turn_end") message = event.message;
   }
-  return message;
+  return message !== undefined && FINISHED.has(message.finishReason.reason) ? message : undefined;
 }

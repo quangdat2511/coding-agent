@@ -330,7 +330,12 @@ Note.
   with whitespace collapsed, cut to the row width where it is shown.
 - Once, right after the first `run_started` and in parallel with that run, Coding Agent sends §2's
   naming request to the Session's model through the same `ModelPort`: no tools, reasoning off where
-  Model Capabilities allow, output capped at about 32 tokens, and a 30 s timeout.
+  Model Capabilities allow, and a 30 s timeout. Only `anthropic`, which requires a cap, gets one:
+  1,024 output tokens. The other providers keep their default, because one shared cap breaks
+  models: OpenAI reasoning models reject `max_tokens`, and a model that reasons first can spend a
+  small cap before it writes the name.
+- Only an answer that ended with `end_turn` or `stop_sequence` names the Session. Any other finish
+  reason, such as `max_output_tokens` or `content_filter`, can cut the answer, so it is a failure.
 - The answer's first line, with control characters and quotes removed, redacted and cut to 60
   characters, is written as a `name` record with the request's usage. The latest `name` record wins.
 - The request is not part of an Agent Run: it counts against no Run Limit and emits no Run Event. A
@@ -1273,6 +1278,14 @@ On 2026-12-03, [CDA-213](https://datn-fit-hcmus.atlassian.net/browse/CDA-213) am
   longer than the row. The row shows only Session Usage: Group 3 `#17` owns whether it grows into
   the dedicated footer row that also carries Extension Statuses ([ADR
   0011](./0011-extensions-api.md) §5.2); until then, Extension Statuses stay on the bottom border.
+
+On 2026-12-05, [CDA-192](https://datn-fit-hcmus.atlassian.net/browse/CDA-192) amended this record:
+
+- **Naming request cap** (§4.10): the output cap of about 32 tokens for every provider is replaced
+  by 1,024 tokens for `anthropic` alone, and no cap for the other providers. A 32-token cap failed
+  on OpenAI reasoning models, which reject `max_tokens`, and on models that spend it reasoning.
+- **Finished answers only** (§4.10): an answer whose finish reason is not `end_turn` or
+  `stop_sequence` is a failure, so a cut answer never becomes the name.
 
 ## Considered options
 

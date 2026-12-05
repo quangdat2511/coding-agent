@@ -79,15 +79,16 @@ the Session is saved in a [Session file](#session-files), and
 Until the model names it, the Session name is the first non-empty line of the first Coding Task.
 When that Coding Task starts, Coding Agent also asks the Session's model, through the same
 connection, to name the Session in at most 6 words (ADR 0009 §4.10). The request runs beside the
-Agent Run, with no tools, an output cap of 32 tokens and a 30 s timeout. It counts against no Run
-Limit and adds nothing to the Session view. Coding Agent keeps the first line of the answer, without
-control characters or quotes, redacted and cut to 60 characters, and the frame shows it in place of
-the task's first line.
-If the request fails or times out, or the answer is empty, the first line stays the name and no
-notice is shown. A Quit before the answer arrives drops the answer. The request uses the model's
-default reasoning, because no Model Capability turns reasoning off yet, so a model that reasons
-first can use up the 32 tokens and give an empty answer. Only a new Session asks: a Session that
-`--continue` opens keeps the name it was saved with.
+Agent Run, with no tools and a 30 s timeout. It counts against no Run Limit and adds nothing to the
+Session view. Only `anthropic`, which requires an output cap, gets one: 1,024 tokens. The other
+providers keep their default, for the reason that [Model settings](#model-settings) gives. Coding
+Agent keeps the first line of the answer, without control characters or quotes, redacted and cut
+to 60 characters, and the frame shows it in place of the task's first line.
+If the request fails or times out, or the answer is empty or did not end normally (for example, it
+reached the output cap), the first line stays the name and no notice is shown. A Quit before the
+answer arrives drops the answer. The request uses the model's default reasoning, because no Model
+Capability turns reasoning off yet. Only a new Session asks: a Session that `--continue` opens keeps
+the name it was saved with.
 
 From the moment it creates the Session, the interactive path holds a Session lock, so that only one
 process ever writes that Session (ADR 0009 §5). The lock is the file `<id>.lock` in the Repository

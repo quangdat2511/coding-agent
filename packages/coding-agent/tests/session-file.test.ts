@@ -218,18 +218,6 @@ describe("the name record", () => {
       ]);
     });
   });
-
-  it("waits with the header when it comes before the first run_started", async () => {
-    await withTemporaryDirectory(async (folder) => {
-      const file = createSessionFile(sessionFileOptions(folder));
-      file.saveName({ name: "Early", usage }, "2026-12-02T10:44:00.000Z");
-      expect(await sessionFileNames(folder)).toEqual([]);
-
-      file.save(runStarted);
-      const records = (await savedLines(folder)).map(({ record, type }) => type ?? record);
-      expect(records).toEqual(["header", "system_prompt", "name", "run_started"]);
-    });
-  });
 });
 
 describe("a write that fails", () => {

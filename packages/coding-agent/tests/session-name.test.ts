@@ -1,8 +1,14 @@
 import { describe, expect, it } from "bun:test";
-import type { AssistantMessage, Context, ModelStream, ModelStreamEvent } from "@coding-agent/ai";
+import type {
+  AssistantMessage,
+  Context,
+  ModelStream,
+  ModelStreamEvent,
+  NormalizedFinishReason,
+} from "@coding-agent/ai";
 import type { SessionModelPort } from "../src/model-port.ts";
 import {
-  NAMING_MAX_OUTPUT_TOKENS,
+  NAMING_ANTHROPIC_MAX_OUTPUT_TOKENS,
   NAMING_SYSTEM_PROMPT,
   NAMING_TIMEOUT_MS,
   SESSION_NAME_MAX_LENGTH,
@@ -21,11 +27,15 @@ interface Sent {
   readonly request: StreamRequest;
 }
 
-const answer = (text: string, withUsage = true): AssistantMessage => ({
+const answer = (
+  text: string,
+  withUsage = true,
+  reason: NormalizedFinishReason = "end_turn",
+): AssistantMessage => ({
   role: "assistant",
   content: [{ type: "text", text }],
   model: "fake",
-  finishReason: { reason: "end_turn", rawReason: "stop" },
+  finishReason: { reason, rawReason: reason },
   ...(withUsage ? { usage } : {}),
 });
 
@@ -39,9 +49,13 @@ function streamOf(events: readonly ModelStreamEvent[]): ModelStream {
 }
 
 // A fake ModelPort that records each request and answers it with `respond`.
-function fakeModel(respond: (request: StreamRequest) => ModelStream, sent: Sent[] = []) {
+function fakeModel(
+  respond: (request: StreamRequest) => ModelStream,
+  sent: Sent[] = [],
+  provider = "fake",
+) {
   const model: SessionModelPort = {
-    identity: { id: "fake", name: "Fake", provider: "fake" },
+    identity: { id: "fake", name: "Fake", provider },
     capabilities: {
       parallelToolCallControl: true,
       cancellation: "client_abort_only",
@@ -109,7 +123,7 @@ describe("the Session name in a naming answer", () => {
 });
 
 describe("the naming request", () => {
-  it("sends the naming system prompt and the first Coding Task, with no tools and a small cap", async () => {
+  it("sends the naming system prompt and the first Coding Task, with no tools and no cap", async () => {
     const sent: Sent[] = [];
     const model = fakeModel(
       () => streamOf([{ type: "turn_end", message: answer("Fix login redirect") }]),
@@ -125,9 +139,43 @@ describe("the naming request", () => {
     });
     expect(sent[0]?.context.tools).toBeUndefined();
     expect(sent[0]?.request.parallelToolCalls).toBe(false);
-    expect(sent[0]?.request.maxOutputTokens).toBe(NAMING_MAX_OUTPUT_TOKENS);
-    expect(NAMING_MAX_OUTPUT_TOKENS).toBe(32);
+    // An OpenAI reasoning model rejects `max_tokens`, so only Anthropic gets a cap.
+    expect(sent[0]?.request.maxOutputTokens).toBeUndefined();
     expect(NAMING_TIMEOUT_MS).toBe(30_000);
+  });
+
+  it(`caps Anthropic's output at ${NAMING_ANTHROPIC_MAX_OUTPUT_TOKENS} tokens, which it requires`, async () => {
+    const sent: Sent[] = [];
+    const model = fakeModel(
+      () => streamOf([{ type: "turn_end", message: answer("Fix login redirect") }]),
+      sent,
+      "anthropic",
+    );
+
+    await sessionNamer({ model, redact })("task", live());
+
+    expect(sent[0]?.request.maxOutputTokens).toBe(NAMING_ANTHROPIC_MAX_OUTPUT_TOKENS);
+    expect(NAMING_ANTHROPIC_MAX_OUTPUT_TOKENS).toBe(1024);
+  });
+
+  it.each(["max_output_tokens", "content_filter", "error", "other", "tool_call"] as const)(
+    "gives no name for an answer that ended with %s, which may be cut",
+    async (reason) => {
+      const cut = fakeModel(() =>
+        streamOf([{ type: "turn_end", message: answer("Fix the login redi", true, reason) }]),
+      );
+      expect(await sessionNamer({ model: cut, redact })("task", live())).toBeUndefined();
+    },
+  );
+
+  it("names the Session from an answer that ended at a stop sequence", async () => {
+    const stopped = fakeModel(() =>
+      streamOf([{ type: "turn_end", message: answer("Fix login", true, "stop_sequence") }]),
+    );
+    expect(await sessionNamer({ model: stopped, redact })("task", live())).toEqual({
+      name: "Fix login",
+      usage,
+    });
   });
 
   it("gives the cleaned name with the request's usage", async () => {

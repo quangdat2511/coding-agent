@@ -21,7 +21,7 @@ import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import { type InteractiveOptions, runInteractive } from "../src/interactive.ts";
 import type { WorktreeRequest } from "../src/interactive-args.ts";
 import { nodeHostProbes, shownPath } from "../src/session-lock.ts";
-import { NAMING_MAX_OUTPUT_TOKENS, NAMING_SYSTEM_PROMPT } from "../src/session-name.ts";
+import { NAMING_SYSTEM_PROMPT } from "../src/session-name.ts";
 import { sessionsFolder } from "../src/sessions-folder.ts";
 import { worktreeFolderName } from "../src/worktree.ts";
 import { type FakeTui, fakeTui, waitFor } from "./support/fake-tui.ts";
@@ -1636,7 +1636,8 @@ describe("with the real Agent Run factory and a recorded provider", () => {
           { role: "user", parts: [{ text: "Say what slugify does." }] },
         ]);
         expect(body?.tools).toBeUndefined();
-        expect(body?.generationConfig).toEqual({ maxOutputTokens: NAMING_MAX_OUTPUT_TOKENS });
+        // Google keeps its default output limit: only Anthropic gets a cap.
+        expect(body?.generationConfig).toBeUndefined();
         await finish(run);
       },
       { respond, sent: naming },
