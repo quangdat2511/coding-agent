@@ -15,8 +15,10 @@ import type { InteractiveArgs } from "./interactive-args.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
 import { type ReadSession, resumeSession } from "./resume-session.ts";
 import {
+  givenModelRefusal,
   providerCredentials,
   RUN_LIMITS_BY_PROFILE,
+  resolveModelSettings,
   resolveWorkspaceSettings,
 } from "./run-config.ts";
 import { savedSessionName } from "./saved-session.ts";
@@ -94,7 +96,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   const prepareAgentRuns = options.prepareAgentRuns ?? prepareRealAgentRuns;
 
   // Configuration is resolved before the TUI takes the screen, so a refusal reads as a plain error
-  // on the terminal and exits 2. The model is chosen only once the Session is open.
+  // on the terminal and exits 2. The Session's model is chosen only once its file is read.
   const resolved = await resolveWorkspaceSettings(options.args, options);
   if (!resolved.ok) {
     stderr(diagnostic(resolved.message));
@@ -124,6 +126,12 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
     return 2;
   }
   if (signal.aborted) return 130;
+  // Given flags depend on no Session file, so a typo is refused before a lock or a Worktree.
+  const given = options.args.model;
+  if (given !== undefined) {
+    const checked = resolveModelSettings(given, options.env);
+    if (!checked.ok) return refuse(givenModelRefusal(given, checked.problem).message);
+  }
 
   // A new Session takes its lock as it is created, before its file exists (ADR 0009 §5.1). The lock
   // is released only once the Agent Run has settled and the TUI is gone, and in a synchronous

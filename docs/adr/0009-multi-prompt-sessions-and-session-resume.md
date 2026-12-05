@@ -1312,6 +1312,9 @@ On 2026-12-05, [CDA-195](https://datn-fit-hcmus.atlassian.net/browse/CDA-195) am
 - **Terminal check first** (§9.5): the model is checked after the check for a terminal, which comes
   before any lock or Worktree, so off a terminal a model that would fail its check exits 2 as the
   missing terminal.
+- **Given flags checked first** (§9.5): `--provider` and `--model` depend on no Session file, so
+  they are checked right after the check for a terminal, before any lock or Worktree, and a mistyped
+  model leaves no Worktree or branch behind. A model taken from a Session keeps the order of §9.5.
 
 ## Considered options
 

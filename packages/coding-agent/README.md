@@ -119,9 +119,11 @@ command line starts Coding Agent whenever a model is found:
 Given flags always win. Wherever the model came from, it must be listed in the Provider Directory
 and have its credential set. Otherwise Coding Agent exits 2 and says where the model came from, for
 example `anthropic/claude-x, the model of Session "fix login redirect", is not a known model`.
-Coding Agent chooses the model only once it holds the Session's lock and has read its file, and
-releases the lock before it exits 2. That is after the check for a terminal, so off a terminal a
-bad model is reported only as the missing terminal. The frame's top line shows the model, and no
+Given flags are checked right after the check for a terminal, before any lock or Worktree, so a
+mistyped model leaves no Worktree or branch behind. A model from a Session is chosen only once
+Coding Agent holds the Session's lock and has read its file, and the lock is released before it
+exits 2. Both checks come after the check for a terminal, so off a terminal a bad model is reported
+only as the missing terminal. The frame's top line shows the model, and no
 notice says where it came from. A Session started inside a new Worktree finds no earlier Session
 there yet, so it needs `--provider` and `--model`. Without them Coding Agent exits 2 once the
 Worktree exists, and the Worktree stays. A refused model leaves a reopened Session's file as it

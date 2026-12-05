@@ -1527,6 +1527,30 @@ describe("a Session started with --worktree", () => {
     expect(existsSync(await worktreePath())).toBe(true);
   }, 30_000);
 
+  it.each<{ name: string; setup: Setup; expected: string }>([
+    {
+      name: "an unknown model",
+      setup: { model: "no-such-model" },
+      expected: 'coding-agent: --model "no-such-model" is not a known google model\n',
+    },
+    {
+      name: "a model whose credential is missing",
+      setup: { env: {} },
+      expected: "coding-agent: no credential for --provider google",
+    },
+  ])(
+    "creates no Worktree or branch when --provider and --model give $name",
+    async ({ setup, expected }) => {
+      const run = start({ ...setup, launcher: realLauncher(), worktree: { name: "fix-login" } });
+
+      expect(await run.exited).toBe(2);
+      expect(run.stderr.join("")).toStartWith(expected);
+      expect(existsSync(await worktreePath())).toBe(false);
+      expect(git(repoRoot, "branch", "--list", "coding-agent/*").trim()).toBe("");
+    },
+    30_000,
+  );
+
   it("never removes a Worktree it was not started with --worktree in (ADR 0009 §9.8)", async () => {
     const first = start({ launcher: realLauncher(), worktree: { name: "fix-login" } });
     await waitFor(() => first.tui.mounted(), "the TUI");
