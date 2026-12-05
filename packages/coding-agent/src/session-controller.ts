@@ -12,7 +12,7 @@ import {
 import { noLongerSavedNotice, type SessionFile } from "./session-file.ts";
 import type { SessionHolder } from "./session-lock.ts";
 import type { SessionLogEntry } from "./session-log.ts";
-import { provisionalSessionName } from "./session-name.ts";
+import { type NameSession, provisionalSessionName } from "./session-name.ts";
 import { accumulateSessionUsage, type SessionUsage } from "./turn-cost.ts";
 
 // The Session Controller (ADR 0009 §7): it owns the current Session and its active Agent Run, and
@@ -24,12 +24,13 @@ import { accumulateSessionUsage, type SessionUsage } from "./turn-cost.ts";
 // (ADR 0009 §3): it is every run's SteerSource, and the controller opens each Follow-up's run from
 // it. The queue.* Actions send a Follow-up now, edit an item under the edit lock, delete an item
 // and put the whole queue back in the client's Prompt, and reply synchronously (§3.6, §3.7, §7.5).
-// The Session Actions (session.new, session.list, session.resume) come in later tickets.
+// Right after the first run_started, it sends the naming request beside that run (ADR 0009
+// §4.10). The Session Actions (session.new, session.list, session.resume) come in later tickets.
 
 export interface ControllerState {
   readonly session: {
     readonly id: string;
-    // Empty until the first Coding Task.
+    // Empty until the first Coding Task, then its first line until the model names the Session.
     readonly name: string;
     // The absolute Repository Root.
     readonly root: string;
@@ -184,6 +185,10 @@ export interface OpenedSession {
   readonly transcript?: readonly Message[];
   readonly log?: readonly SessionLogEntry[];
   readonly notices?: readonly string[];
+  // Sends the naming request (ADR 0009 §4.10), once, right after the Session's first run_started.
+  // Only a Session created in this process has it: a resumed one never asks again. Left out, the
+  // first line stays the name.
+  readonly nameSession?: NameSession;
 }
 
 export type ResumeRefusal =
@@ -210,6 +215,8 @@ export interface SessionControllerOptions {
   // Applied to each Agent Run; nothing limits a whole Session.
   readonly limits: RunLimits;
   readonly openRun: OpenAgentRun;
+  // The time a `name` record is written at. Defaults to the system clock.
+  readonly now?: () => string;
   // Replaces a credential in everything the controller publishes.
   readonly redact?: (text: string) => string;
   // Issues the id of each queued item. Defaults to `queued-<uuid>`.
@@ -277,6 +284,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
   let stopping = false;
   let idle: PromiseWithResolvers<void> | undefined;
   const quit = Promise.withResolvers<void>();
+  // Present until the naming request is sent. Aborted by a Quit or a signal, after which the answer
+  // is dropped.
+  let nameSession = opened.nameSession;
+  const naming = new AbortController();
+  const now = options.now ?? (() => new Date().toISOString());
 
   function state(): ControllerState {
     const shownWaiting = active === undefined && queue.followUps() > 0 ? waiting : undefined;
@@ -345,6 +357,31 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   for (const text of opened.notices ?? []) notify(text);
 
+  // Sends the naming request beside the run, not inside it, so it counts against no Run Limit and
+  // emits no Run Event. A failure, the timeout, an empty answer or a Quit first adds nothing, and
+  // the first line stays the name without a notice (ADR 0009 §4.10).
+  function askName(objective: string): void {
+    const ask = nameSession;
+    if (ask === undefined) return;
+    nameSession = undefined;
+    // Started in the chain, so that a request that throws at once is ignored like any failure.
+    void Promise.resolve()
+      .then(() => ask(objective, naming.signal))
+      .then((named) => {
+        if (named === undefined || stopping) return;
+        const name = redact(named.name);
+        if (name === "") return;
+        try {
+          sessionFile?.saveName({ ...named, name }, now());
+        } catch (error) {
+          stopSaving(messageOf(error));
+        }
+        session.name = name;
+        publishState();
+      })
+      .catch(() => undefined);
+  }
+
   function receive(current: ActiveRun, event: RunEvent): void {
     if (event.type === "model_turn_started") current.modelTurn = event.data.index + 1;
     append(event);
@@ -352,6 +389,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
       session.usage = accumulateSessionUsage(session.usage, event.data.usage);
     }
     save(event);
+    // After the save, which creates the Session file at the first run_started.
+    if (event.type === "run_started") askName(event.data.task.objective);
     // A taken Steer has left the queue (ADR 0009 §3.2), and a completed Model Turn updates the
     // Session Usage.
     if (
@@ -611,6 +650,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
     stopping = true;
     queue.discard();
+    naming.abort();
     quit.resolve();
     return ok;
   }
@@ -730,6 +770,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     stop(reason) {
       stopping = true;
       queue.discard();
+      naming.abort();
       publishState();
       const current = active;
       if (current === undefined) return;

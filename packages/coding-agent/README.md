@@ -72,9 +72,23 @@ Run over the Session's Transcript, so the model sees the earlier Coding Tasks, i
 how each one ended ([ADR 0009](../../docs/adr/0009-multi-prompt-sessions-and-session-resume.md)
 §1). Run Limits and Verification apply to each Agent Run, and nothing limits the whole Session.
 The system prompt, with the Project Instructions, is built once when the Session is created. An
-edit to `AGENTS.md` therefore takes effect only in a new Session. The Session name is the first
-non-empty line of the first Coding Task. From that Coding Task on, the Session is saved in a
-[Session file](#session-files), and [`--continue`](#continuing-a-session) opens it again.
+edit to `AGENTS.md` therefore takes effect only in a new Session. From the first Coding Task on,
+the Session is saved in a [Session file](#session-files), and
+[`--continue`](#continuing-a-session) opens it again.
+
+Until the model names it, the Session name is the first non-empty line of the first Coding Task.
+When that Coding Task starts, Coding Agent also asks the Session's model, through the same
+connection, to name the Session in at most 6 words (ADR 0009 §4.10). The request runs beside the
+Agent Run, with no tools and a 30 s timeout. It counts against no Run Limit and adds nothing to the
+Session view. Only `anthropic`, which requires an output cap, gets one: 1,024 tokens. The other
+providers keep their default, for the reason that [Model settings](#model-settings) gives. Coding
+Agent keeps the first line of the answer, without control characters or quotes, redacted and cut
+to 60 characters, and the frame shows it in place of the task's first line.
+If the request fails or times out, or the answer is empty or did not end normally (for example, it
+reached the output cap), the first line stays the name and no notice is shown. A Quit before the
+answer arrives drops the answer. The request uses the model's default reasoning, because no Model
+Capability turns reasoning off yet. Only a new Session asks: a Session that `--continue` opens keeps
+the name it was saved with.
 
 From the moment it creates the Session, the interactive path holds a Session lock, so that only one
 process ever writes that Session (ADR 0009 §5). The lock is the file `<id>.lock` in the Repository
@@ -333,6 +347,7 @@ writes them:
 | --- | --- |
 | `header` | the first line: `sessionId`, `createdAt` and the canonical `repoRoot` |
 | `system_prompt` | `text`, which every Agent Run of the Session starts from, the `version` and `commit` of the Coding Agent that built it, and the sorted names of its `tools` |
+| `name` | the Session `name` the model gave, and the `usage` of the naming request when the provider reported it. The latest `name` record wins |
 | `event` | one Run Event, in the envelope of [`events.jsonl`](#files-written) and without the same three types. Unlike there, a Tool Result keeps its `details`, from which an edit's diff can be drawn again |
 | `reasoning` | the reasoning that streamed for one Assistant Message, just before its `assistant_message_completed` |
 

@@ -1,10 +1,12 @@
 import { appendFileSync, closeSync, constants, openSync, truncateSync } from "node:fs";
 import { join } from "node:path";
 import type { AssistantContentDeltaEvent, RunEvent } from "@coding-agent/agent-core";
+import type { Usage } from "@coding-agent/ai";
 import { errnoOf } from "@coding-agent/tools";
 import type { BuildInfo } from "./build-info.ts";
 import type { Redact } from "./diagnostics.ts";
 import { createOwnerOnlyFile } from "./files.ts";
+import type { SessionNaming } from "./session-name.ts";
 import { sessionFileName } from "./sessions-folder.ts";
 import { isStored, versionedSerializer } from "./stored-events.ts";
 
@@ -36,9 +38,23 @@ interface ReasoningRecord {
   readonly text: string;
 }
 
+// The model's name for the Session (ADR 0009 §4.10). The latest one wins.
+interface NameRecord {
+  readonly record: "name";
+  readonly occurredAt: string;
+  readonly name: string;
+  // The naming request's, left out when the provider reported none.
+  readonly usage?: Usage;
+}
+
 type EventRecord = { readonly record: "event" } & RunEvent;
 
-type SessionFileRecord = HeaderRecord | SystemPromptRecord | ReasoningRecord | EventRecord;
+type SessionFileRecord =
+  | HeaderRecord
+  | SystemPromptRecord
+  | NameRecord
+  | ReasoningRecord
+  | EventRecord;
 
 export interface SessionFileSystem {
   create(path: string, text: string): void;
@@ -48,6 +64,8 @@ export interface SessionFileSystem {
 
 export interface SessionFile {
   save(event: RunEvent): void;
+  // Appends a `name` record. Only after the first run_started, which creates the file.
+  saveName(naming: SessionNaming, occurredAt: string): void;
 }
 
 interface SessionFileAccess {
@@ -141,6 +159,13 @@ function eventLines(line: (record: SessionFileRecord) => string): (event: RunEve
   };
 }
 
+const nameRecord = ({ name, usage }: SessionNaming, occurredAt: string): NameRecord => ({
+  record: "name",
+  occurredAt,
+  name,
+  ...(usage === undefined ? {} : { usage }),
+});
+
 export function createSessionFile(options: SessionFileOptions): SessionFile {
   const { files = nodeSessionFileSystem, createdAt, sessionId, repoRoot } = options;
   const path = join(options.folder, sessionFileName(createdAt, sessionId));
@@ -164,6 +189,11 @@ export function createSessionFile(options: SessionFileOptions): SessionFile {
       const first = held;
       write(() => files.create(path, first));
       held = undefined;
+    },
+    // The naming request starts only after the first run_started is saved, so the file exists.
+    saveName(naming, occurredAt) {
+      const text = line(nameRecord(naming, occurredAt));
+      write(() => files.append(path, text));
     },
   };
 }
@@ -195,5 +225,7 @@ export function reopenSessionFile(options: ReopenSessionFileOptions): ReopenedSe
   return {
     save: (event) => append(linesOf(event)),
     saveSystemPrompt: (prompt, occurredAt) => append(line(systemPromptRecord(prompt, occurredAt))),
+    // A resumed Session never asks for a name (ADR 0009 §4.10), so this only keeps the contract.
+    saveName: (naming, occurredAt) => append(line(nameRecord(naming, occurredAt))),
   };
 }

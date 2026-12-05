@@ -191,6 +191,35 @@ describe("the lines a Run Event adds", () => {
   });
 });
 
+describe("the name record", () => {
+  const usage = { inputTokens: 52, outputTokens: 4 };
+
+  it("is appended with the name, its time and the naming request's usage, each one kept", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const file = createSessionFile(sessionFileOptions(folder));
+      file.save(runStarted);
+      file.saveName({ name: "Fix login redirect", usage }, "2026-12-02T10:44:05.000Z");
+      file.saveName({ name: "Fix login" }, "2026-12-02T10:44:06.000Z");
+
+      expect((await savedLines(folder)).slice(3)).toEqual([
+        {
+          schemaVersion: 1,
+          record: "name",
+          occurredAt: "2026-12-02T10:44:05.000Z",
+          name: "Fix login redirect",
+          usage,
+        },
+        {
+          schemaVersion: 1,
+          record: "name",
+          occurredAt: "2026-12-02T10:44:06.000Z",
+          name: "Fix login",
+        },
+      ]);
+    });
+  });
+});
+
 describe("a write that fails", () => {
   function failing(
     operation: keyof SessionFileSystem,

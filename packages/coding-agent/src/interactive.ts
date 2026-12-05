@@ -32,6 +32,7 @@ import {
   shownPath,
   unsavedSessionsNotice,
 } from "./session-lock.ts";
+import { sessionNamer } from "./session-name.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
 import { attachTui, type RenderTui } from "./tui-adapter.ts";
 import { gitThrough, type OpenedWorktree, openWorktree } from "./worktree.ts";
@@ -216,6 +217,9 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
           systemPrompt: prepared.systemPrompt,
           file,
           notices: [...startupNotices, ...builtNowNotices, ...(taken?.notices ?? [])],
+          // A Session created here, so its model names it. A resumed one never asks again
+          // (ADR 0009 §4.10).
+          nameSession: sessionNamer({ model: prepared.model, redact }),
         };
       },
       async resume(id) {

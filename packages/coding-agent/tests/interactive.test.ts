@@ -21,6 +21,7 @@ import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import { type InteractiveOptions, runInteractive } from "../src/interactive.ts";
 import type { WorktreeRequest } from "../src/interactive-args.ts";
 import { nodeHostProbes, shownPath } from "../src/session-lock.ts";
+import { NAMING_SYSTEM_PROMPT } from "../src/session-name.ts";
 import { sessionsFolder } from "../src/sessions-folder.ts";
 import { worktreeFolderName } from "../src/worktree.ts";
 import { type FakeTui, fakeTui, waitFor } from "./support/fake-tui.ts";
@@ -32,7 +33,7 @@ import {
   READ_ONLY_RUN,
 } from "./support/named-task.ts";
 import { noModeBits } from "./support/platform.ts";
-import { replayInOrder, withProvider } from "./support/recorded-provider.ts";
+import { replayInOrder, type SentRequest, withProvider } from "./support/recorded-provider.ts";
 import { SCRIPTED_SYSTEM_PROMPT, scriptedAgent } from "./support/scripted-agent.ts";
 import {
   headerLine,
@@ -265,6 +266,35 @@ describe("a Coding Task", () => {
     expect(calls.slice(0, 2)).toEqual(["events(0)", "dispatch:start"]);
     await cancel(run.tui);
     await awaitOutcomes(run.tui, 1);
+    await finish(run);
+  });
+
+  it("shows and saves the name the Session's model gives its first Coding Task", async () => {
+    const run = start({
+      prepare: scriptedAgent({ sessionName: '"Fix the failing tests"' }).prepare,
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    await submit(run.tui, "Make the tests pass");
+    await waitFor(
+      () => run.tui.latest().session.name === "Fix the failing tests",
+      "the model's Session name",
+    );
+    await cancel(run.tui);
+    await awaitOutcomes(run.tui, 1);
+
+    const names = (await savedLines(sessionsFolder(agentHome, repoRoot))).filter(
+      ({ record }) => record === "name",
+    );
+    expect(names).toEqual([
+      {
+        schemaVersion: 1,
+        record: "name",
+        occurredAt: expect.any(String),
+        name: "Fix the failing tests",
+        usage: { inputTokens: 1, outputTokens: 1 },
+      },
+    ]);
     await finish(run);
   });
 
@@ -947,6 +977,50 @@ describe("--continue", () => {
     expect(await readdir(folder())).toEqual([name]);
   });
 
+  it("keeps the name the model gave and never sends the naming request again", async () => {
+    const first = start({
+      prepare: scriptedAgent({ sessionName: "Fix the failing tests" }).prepare,
+    });
+    await waitFor(() => first.tui.mounted(), "the TUI");
+    await submit(first.tui, "Make the tests pass");
+    await waitFor(
+      () => first.tui.latest().session.name === "Fix the failing tests",
+      "the model's Session name",
+    );
+    await cancel(first.tui);
+    await awaitOutcomes(first.tui, 1);
+    await awaitIdle(first.tui);
+    await quit(first);
+
+    let asked = 0;
+    const agent = scriptedAgent({ sessionName: "Another name" });
+    const run = await continued({
+      prepare: async (config) => {
+        const prepared = await agent.prepare(config);
+        if (!prepared.ok) return prepared;
+        const { model } = prepared;
+        return {
+          ...prepared,
+          model: {
+            ...model,
+            stream: (context, request) => {
+              asked += 1;
+              return model.stream(context, request);
+            },
+          },
+        };
+      },
+    });
+    expect(run.tui.latest().session.name).toBe("Fix the failing tests");
+    await runCodingTask(run.tui, "And commit");
+
+    expect(asked).toBe(0);
+    expect(run.tui.latest().session.name).toBe("Fix the failing tests");
+    const names = (await savedLines(folder())).filter(({ record }) => record === "name");
+    expect(names.map(({ name }) => name)).toEqual(["Fix the failing tests"]);
+    await quit(run);
+  });
+
   it.each([
     { name: "the Project Instructions changed", systemPrompt: "Built from an edited AGENTS.md." },
     { name: "the same one would be built now", systemPrompt: SCRIPTED_SYSTEM_PROMPT },
@@ -1522,6 +1596,52 @@ describe("with the real Agent Run factory and a recorded provider", () => {
       expect(toolCalls(run.tui.latest()).length).toBeGreaterThan(0);
       await finish(run);
     });
+  });
+
+  it("sends the naming request to the provider beside the run and shows the name it gives", async () => {
+    const repo = join(repoRoot, "repo");
+    await cp(NAMED_TASK_REPO, repo, { recursive: true });
+    const naming: SentRequest[] = [];
+    const answer = {
+      candidates: [
+        {
+          content: { parts: [{ text: "Đọc slugify\n" }], role: "model" },
+          finishReason: "STOP",
+          index: 0,
+        },
+      ],
+      usageMetadata: { promptTokenCount: 40, candidatesTokenCount: 4, totalTokenCount: 44 },
+    };
+    const respond = () =>
+      new Response(`data: ${JSON.stringify(answer)}\n\n`, {
+        headers: { "content-type": "text/event-stream" },
+      });
+
+    await withProvider(
+      replayInOrder(READ_ONLY_RUN.fixtures),
+      async (sent) => {
+        const run = start({ prepare: undefined, repoRoot: repo, launcher: realLauncher() });
+        await waitFor(() => run.tui.mounted(), "the TUI");
+        await submit(run.tui, "Say what slugify does.");
+        await waitFor(() => run.tui.latest().session.name === "Đọc slugify", "the model's name");
+        await awaitOutcomes(run.tui, 1);
+
+        // Every recorded Model Turn went to the Agent Run, which the request did not count.
+        expect(sent).toHaveLength(READ_ONLY_RUN.fixtures.length);
+        expect(outcomes(run.tui.latest())).toEqual(["succeeded"]);
+        expect(naming).toHaveLength(1);
+        const body = naming[0]?.body;
+        expect(body?.system_instruction).toEqual({ parts: [{ text: NAMING_SYSTEM_PROMPT }] });
+        expect(body?.contents).toEqual([
+          { role: "user", parts: [{ text: "Say what slugify does." }] },
+        ]);
+        expect(body?.tools).toBeUndefined();
+        // Google keeps its default output limit: only Anthropic gets a cap.
+        expect(body?.generationConfig).toBeUndefined();
+        await finish(run);
+      },
+      { respond, sent: naming },
+    );
   });
 
   it("saves the system prompt and the sorted names of the tools the model was given", async () => {

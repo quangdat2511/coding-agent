@@ -38,7 +38,11 @@ import {
   type SessionFileSystem,
 } from "../src/session-file.ts";
 import type { SessionLogEntry } from "../src/session-log.ts";
-import { provisionalSessionName } from "../src/session-name.ts";
+import {
+  type NameSession,
+  provisionalSessionName,
+  type SessionNaming,
+} from "../src/session-name.ts";
 import { transcriptWording } from "../src/transcript-wording.ts";
 import { waitFor } from "./support/fake-tui.ts";
 import { withTemporaryDirectory } from "./support/process.ts";
@@ -57,13 +61,20 @@ const SYSTEM_PROMPT = "You are Coding Agent, built once for this Session.";
 type StartOptions = Partial<Omit<SessionControllerOptions, "session">> & {
   readonly sessionFile?: SessionFile;
   readonly notices?: readonly string[];
+  readonly nameSession?: NameSession;
 };
 
-function start({ sessionFile, notices, ...options }: StartOptions = {}) {
+function start({ sessionFile, notices, nameSession, ...options }: StartOptions = {}) {
   const requests: AgentRunRequest[] = [];
   const agent = scriptedAgent({ requests });
   const controller = createSessionController({
-    session: { id: SAVED_SESSION_ID, systemPrompt: SYSTEM_PROMPT, file: sessionFile, notices },
+    session: {
+      id: SAVED_SESSION_ID,
+      systemPrompt: SYSTEM_PROMPT,
+      file: sessionFile,
+      notices,
+      ...(nameSession === undefined ? {} : { nameSession }),
+    },
     root: "/repo",
     model: { provider: "google", id: "gemini-test" },
     limits: LIMITS,
@@ -609,6 +620,218 @@ describe("a Session with a Session file", () => {
       expect(shown).toEqual([STREAM_FAILED]);
       expect(lastLine).toMatchObject({ runId: second.runId, type: "run_settled" });
     });
+  });
+});
+
+// A naming request the test answers by hand.
+function handNamer() {
+  const asked: {
+    readonly objective: string;
+    readonly signal: AbortSignal;
+    readonly answer: PromiseWithResolvers<SessionNaming | undefined>;
+  }[] = [];
+  const nameSession: NameSession = (objective, signal) => {
+    const answer = Promise.withResolvers<SessionNaming | undefined>();
+    asked.push({ objective, signal, answer });
+    return answer.promise;
+  };
+  return { asked, nameSession };
+}
+
+const NAMED_AT = "2026-12-04T08:00:00.000Z";
+const NAMING_USAGE = { inputTokens: 52, outputTokens: 4 };
+
+describe("the naming request", () => {
+  it("is sent once, beside the first run, with its Coding Task, and its name is shown", async () => {
+    const namer = handNamer();
+    const started = start({ nameSession: namer.nameSession });
+    const reply = await started.controller.act("session.submit", {
+      text: "fix the login redirect\nand add tests",
+      kind: "steer",
+    });
+    const approvalId = await approvalOf(started.log, runIdOf(reply));
+
+    // The run waits at its Approval while the request is out, so the two run in parallel.
+    expect(namer.asked.map(({ objective }) => objective)).toEqual([
+      "fix the login redirect\nand add tests",
+    ]);
+    expect(started.controller.state().run?.id).toBe(runIdOf(reply));
+    expect(started.controller.state().session.name).toBe("fix the login redirect");
+
+    namer.asked[0]?.answer.resolve({ name: "Fix login redirect", usage: NAMING_USAGE });
+    await waitFor(
+      () => started.controller.state().session.name === "Fix login redirect",
+      "the model's name",
+    );
+    const states = started.updates.flatMap((update) =>
+      update.type === "state" ? [update.state.session.name] : [],
+    );
+    expect(states.at(-1)).toBe("Fix login redirect");
+
+    await started.controller.act("run.resolveApproval", {
+      runId: runIdOf(reply),
+      approvalId,
+      decision: "allow",
+    });
+    await settledRun(started.controller, started.log);
+    await runTask(started, "something else", "cancel");
+    expect(namer.asked).toHaveLength(1);
+    expect(started.controller.state().session.name).toBe("Fix login redirect");
+    // It emits no Run Event and adds no notice: the log holds only the runs' own events.
+    expect(notices(started.log())).toEqual([]);
+    expect(started.log().every((entry) => "runId" in entry)).toBe(true);
+  });
+
+  it("writes the name as a name record with the request's usage after the first run_started", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const namer = handNamer();
+      const redact = (text: string) => text.replaceAll("sk-secret", "[redacted]");
+      const started = start({
+        nameSession: namer.nameSession,
+        now: () => NAMED_AT,
+        redact,
+        sessionFile: createSessionFile(sessionFileOptions(folder, { redact })),
+      });
+      const reply = await started.controller.act("session.submit", {
+        text: "first",
+        kind: "steer",
+      });
+      await approvalOf(started.log, runIdOf(reply));
+      namer.asked[0]?.answer.resolve({ name: "Rotate sk-secret", usage: NAMING_USAGE });
+      await waitFor(
+        () => started.controller.state().session.name === "Rotate [redacted]",
+        "the model's name",
+      );
+      await started.controller.act("run.cancel", { runId: runIdOf(reply) });
+      await started.controller.idle();
+
+      const lines = await savedLines(folder);
+      const names = lines.filter(({ record }) => record === "name");
+      expect(names).toEqual([
+        {
+          schemaVersion: 1,
+          record: "name",
+          occurredAt: NAMED_AT,
+          name: "Rotate [redacted]",
+          usage: NAMING_USAGE,
+        },
+      ]);
+      const types = lines.map(({ record, type }) => type ?? record);
+      expect(types.indexOf("name")).toBeGreaterThan(types.indexOf("run_started"));
+    });
+  });
+
+  it.each([
+    {
+      what: "a failure",
+      answer: (named: PromiseWithResolvers<SessionNaming | undefined>) =>
+        named.reject(new Error("503 Service Unavailable")),
+    },
+    {
+      what: "no name",
+      answer: (named: PromiseWithResolvers<SessionNaming | undefined>) => named.resolve(undefined),
+    },
+  ])(
+    "keeps the first line as the name after $what, with no record and no notice",
+    async ({ answer }) => {
+      await withTemporaryDirectory(async (folder) => {
+        const namer = handNamer();
+        const started = start({
+          nameSession: namer.nameSession,
+          sessionFile: createSessionFile(sessionFileOptions(folder)),
+        });
+        const reply = await started.controller.act("session.submit", {
+          text: "first",
+          kind: "steer",
+        });
+        await approvalOf(started.log, runIdOf(reply));
+        const named = namer.asked[0]?.answer;
+        if (named === undefined) throw new Error("no naming request");
+        answer(named);
+        await named.promise.catch(() => undefined);
+        await started.controller.act("run.cancel", { runId: runIdOf(reply) });
+        await started.controller.idle();
+
+        expect(started.controller.state().session.name).toBe("first");
+        expect(notices(started.log())).toEqual([]);
+        expect((await savedLines(folder)).filter(({ record }) => record === "name")).toEqual([]);
+      });
+    },
+  );
+
+  it("keeps the first line as the name after a request that throws at once, and the run goes on", async () => {
+    let asked = 0;
+    const started = start({
+      nameSession: () => {
+        asked += 1;
+        throw new Error("no connection");
+      },
+    });
+    const reply = await started.controller.act("session.submit", { text: "first", kind: "steer" });
+    const approvalId = await approvalOf(started.log, runIdOf(reply));
+    expect(asked).toBe(1);
+
+    await started.controller.act("run.resolveApproval", {
+      runId: runIdOf(reply),
+      approvalId,
+      decision: "allow",
+    });
+    await settledRun(started.controller, started.log);
+
+    expect(started.controller.state().session.name).toBe("first");
+    expect(notices(started.log())).toEqual([]);
+  });
+
+  it("is aborted by a Quit, and an answer after it writes nothing", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const namer = handNamer();
+      const started = start({
+        nameSession: namer.nameSession,
+        sessionFile: createSessionFile(sessionFileOptions(folder)),
+      });
+      await runTask(started, "first", "cancel");
+      const asked = namer.asked[0];
+      expect(asked?.signal.aborted).toBe(false);
+
+      expect(started.controller.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+      expect(asked?.signal.aborted).toBe(true);
+      asked?.answer.resolve({ name: "Too late", usage: NAMING_USAGE });
+      await asked?.answer.promise;
+      await Bun.sleep(0);
+
+      expect(started.controller.state().session.name).toBe("first");
+      expect((await savedLines(folder)).filter(({ record }) => record === "name")).toEqual([]);
+    });
+  });
+
+  it("is aborted by a signal", async () => {
+    const namer = handNamer();
+    const started = start({ nameSession: namer.nameSession });
+    const reply = await started.controller.act("session.submit", { text: "first", kind: "steer" });
+    await approvalOf(started.log, runIdOf(reply));
+
+    started.controller.stop("SIGINT");
+    await started.controller.idle();
+    expect(namer.asked[0]?.signal.aborted).toBe(true);
+  });
+
+  it("is sent by the first run that starts, after a run whose start was refused", async () => {
+    const namer = handNamer();
+    const started = start({
+      nameSession: namer.nameSession,
+      openRun: changingFirstRun((run) => ({
+        dispatch: (command) =>
+          command.type === "start"
+            ? Promise.resolve({ accepted: false, code: "INVALID_STATE", message: "not now" })
+            : run.dispatch(command),
+      })),
+    });
+    await started.controller.act("session.submit", { text: "refused", kind: "steer" });
+    await started.controller.idle();
+    expect(namer.asked).toHaveLength(0);
+
+    await runTask(started, "second", "cancel");
+    expect(namer.asked.map(({ objective }) => objective)).toEqual(["second"]);
   });
 });
 

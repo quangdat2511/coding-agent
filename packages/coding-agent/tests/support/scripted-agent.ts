@@ -24,6 +24,7 @@ import type {
   OpenAgentRun,
   PreparedAgentRuns,
 } from "../../src/agent-run-factory.ts";
+import type { SessionModelPort } from "../../src/model-port.ts";
 import { transcriptWording } from "../../src/transcript-wording.ts";
 
 const DEFAULT_USAGE: Usage = { inputTokens: 1, outputTokens: 1 };
@@ -127,6 +128,22 @@ export interface ScriptedAgentOptions {
   readonly requests?: AgentRunRequest[];
   // The acquirer the prepared Session hands out. Left out, rg and fd are already there.
   readonly acquirer?: ToolAcquirer;
+  // What the model answers the naming request with. Left out, the request fails, so the first
+  // line stays the Session name.
+  readonly sessionName?: string;
+}
+
+// The prepared Session's model, which only the naming request reaches: each Agent Run opens over a
+// scripted model of its own.
+function namingModel(sessionName: string | undefined): SessionModelPort {
+  return {
+    ...scriptedModel("", DEFAULT_USAGE),
+    stream: () => {
+      if (sessionName !== undefined) return textTurn(DEFAULT_USAGE, sessionName);
+      const error = { message: "no naming answer is scripted" };
+      return turn([{ type: "error", error }], message(DEFAULT_USAGE, [], "end_turn"));
+    },
+  };
 }
 
 // Both binaries are cache hits, which carry no status, so nothing is added to the Session view.
@@ -145,6 +162,7 @@ export function scriptedAgent({
   configs,
   requests,
   acquirer = installedTools,
+  sessionName,
 }: ScriptedAgentOptions = {}) {
   let ids = 0;
   // The policy `prepare` was given; `open` alone runs under "ask", as the interactive path does.
@@ -207,6 +225,7 @@ export function scriptedAgent({
       toolNames: ["bash"],
       skippedInstructions: [],
       open,
+      model: namingModel(sessionName),
       acquirer,
     };
   };

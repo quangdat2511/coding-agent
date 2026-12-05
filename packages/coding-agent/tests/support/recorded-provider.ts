@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { NAMING_SYSTEM_PROMPT } from "../../src/session-name.ts";
 
 export interface SentRequest {
   readonly url: string;
@@ -62,7 +63,28 @@ export const hang: Respond = hangQuiescingAfter(0);
 // Read by hang-provider.ts: the milliseconds a request takes to quiesce, or "Infinity".
 export const HANG_QUIESCE_MS_ENV_VAR = "CODING_AGENT_TEST_HANG_QUIESCE_MS";
 
-export function providerFetch(respond: Respond, sent: SentRequest[] = []): typeof fetch {
+// The naming request of an interactive Session (ADR 0009 §4.10) runs beside its first Agent Run,
+// so it would take whichever recorded response came next. A replay answers it apart, and refuses it
+// unless a test gives it an answer, so that the first line stays the Session name.
+export interface NamingReplay {
+  readonly respond?: Respond;
+  readonly sent?: SentRequest[];
+}
+
+const isNamingRequest = (request: SentRequest): boolean =>
+  JSON.stringify(request.body).includes(NAMING_SYSTEM_PROMPT);
+
+const refuseNaming: Respond = () =>
+  new Response(JSON.stringify({ error: { message: "the naming request is not replayed" } }), {
+    status: 400,
+    headers: { "content-type": "application/json" },
+  });
+
+export function providerFetch(
+  respond: Respond,
+  sent: SentRequest[] = [],
+  naming: NamingReplay = {},
+): typeof fetch {
   return Object.assign(
     async (input: string | URL | Request, init?: RequestInit) => {
       const raw =
@@ -74,6 +96,10 @@ export function providerFetch(respond: Respond, sent: SentRequest[] = []): typeo
         body: text === "" ? {} : JSON.parse(text),
         signal: init?.signal ?? undefined,
       };
+      if (isNamingRequest(request)) {
+        naming.sent?.push(request);
+        return (naming.respond ?? refuseNaming)(request);
+      }
       sent.push(request);
       return respond(request);
     },
@@ -85,10 +111,11 @@ export function providerFetch(respond: Respond, sent: SentRequest[] = []): typeo
 export async function withProvider(
   respond: Respond,
   run: (sent: readonly SentRequest[]) => Promise<void>,
+  naming: NamingReplay = {},
 ): Promise<void> {
   const sent: SentRequest[] = [];
   const original = globalThis.fetch;
-  globalThis.fetch = providerFetch(respond, sent);
+  globalThis.fetch = providerFetch(respond, sent, naming);
   try {
     await run(sent);
   } finally {

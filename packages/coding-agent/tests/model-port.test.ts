@@ -346,6 +346,19 @@ describe("the sampling settings configuration binds", () => {
     });
   });
 
+  it("give way to the output cap of one request, such as the naming request", async () => {
+    const sampling = { maxOutputTokens: 32_000, temperature: 0.2 };
+    const port = createModelPort(configFor("anthropic", "claude-haiku-4-5", { sampling }));
+
+    await withProvider(replay("anthropic/tool-call.txt"), async (sent) => {
+      await port.stream(context, { ...request(), maxOutputTokens: 32 }).result();
+      await port.stream(context, request()).result();
+      expect(sent[0]?.body).toHaveProperty("max_tokens", 32);
+      expect(sent[0]?.body).toHaveProperty("temperature", 0.2);
+      expect(sent[1]?.body).toHaveProperty("max_tokens", 32_000);
+    });
+  });
+
   it("leave every setting to the provider when none is set", async () => {
     const port = createModelPort(configFor("openai", "gpt-4o-mini"));
 
