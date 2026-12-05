@@ -169,6 +169,43 @@ and `<folder>` `0700`, and git creates the Worktree folder.
   that finds a Worktree that another start is still checking out waits, for up to 60 seconds, until
   the checkout is done. A signal during `git worktree add` ends the start there.
 
+A new or recreated Worktree gets copies of the gitignored files that you list in a
+`.worktreeinclude` file, such as `.env`, so the agent can run the project there. Coding Agent reads
+`.worktreeinclude` from the top level of the checkout it started in, also when `--repo-root` is a
+subfolder. No settings file is needed.
+
+```gitignore
+# .worktreeinclude, in gitignore syntax
+/.env
+/config/local.json
+```
+
+- git does the matching: `git ls-files --others --ignored --exclude-from=.worktreeinclude`. Coding
+  Agent keeps only the files that `git check-ignore` says the repository ignores, so an untracked
+  file that is not ignored is never copied.
+- The Worktree must ignore each copy too. Commit the `.gitignore` rule first: a rule that is only
+  in your checkout is not in the Worktree, so Coding Agent removes that copy and the notice says
+  "the Worktree does not ignore it". This keeps a `.env` out of `git add -A` in the Worktree.
+- An unanchored pattern such as `*.env` also matches inside ignored folders such as
+  `node_modules/`. Write `/.env` to match the top level only. The walk enters ignored folders, so
+  it takes time on a big tree.
+- Coding Agent copies the files once, when it creates or recreates the Worktree. It copies nothing
+  when it reopens one, so a file that you deleted in the Worktree stays deleted.
+- A path with a symbolic link or a Windows junction in it, in the checkout or in the Worktree, is
+  skipped. A file that exists in the Worktree is never overwritten. The copy keeps the permission
+  bits, so a `0600` `.env` stays `0600`. There is no size or count limit: a listed folder is copied
+  whole.
+- A failed copy does not stop the start. The notice gives the count and the first failure:
+  "Copied 2 files from .worktreeinclude; could not copy config/local.json: permission denied".
+- If you press Ctrl+C during the copy, Coding Agent stops it and removes the Worktree and its
+  branch, as it does at Quit. The next start then creates the Worktree again and copies all the
+  files. Both stay when anything in them would be lost, or when another Coding Agent works in the
+  Worktree, for example one that reopened it during the copy.
+- Nothing else is set up. Install dependencies with `bun install`, which the agent asks Approval
+  for.
+
+`src/worktree-include.ts` implements the copy.
+
 When you quit, Coding Agent removes the Worktree with `git worktree remove` and deletes
 `coding-agent/<name>`, but only when nothing in them would be lost (ADR 0009 §6.8):
 
@@ -203,11 +240,13 @@ fix-login" to standard error. A `--worktree` start then creates the Worktree aga
 started inside a Worktree without `--worktree` treats it as a plain Repository Root and never
 removes it.
 
-`src/worktree.ts` and `src/worktree-removal.ts` implement this. Copying `.worktreeinclude` files and
-resuming a Worktree's Sessions with `--worktree` are not built yet.
+`src/worktree.ts` and `src/worktree-removal.ts` implement this. Resuming a Worktree's Sessions
+with `--worktree` is not built yet.
 
-A crash or a signal leaves its Worktree, and nothing sweeps them later. To list the Worktrees of a
-repository, run `git worktree list` in it. To remove one by hand, run this in the repository:
+A crash or a signal leaves its Worktree, and nothing sweeps them later. The exception is a signal
+during the `.worktreeinclude` copy, which undoes the Worktree as described above. To list the
+Worktrees of a repository, run `git worktree list` in it. To remove one by hand, run this in the
+repository:
 
 ```sh
 git worktree remove ~/.coding-agent/worktrees/<folder>/<name>

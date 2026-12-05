@@ -580,8 +580,18 @@ Checked in order:
   only the files `git check-ignore` confirms the repository ignores. An unanchored `*.env` also
   matches inside ignored folders such as `node_modules/`, so `/.env` anchors it. The walk enters
   ignored folders, which costs time on big trees.
+- The Worktree must ignore each copy too: after the copy, `git check-ignore` runs in the Worktree,
+  and a copy it does not ignore is removed and reported as a failure, "the Worktree does not ignore
+  it". A `.gitignore` rule that is not committed is not in the Worktree, and without this check a
+  copied `.env` would be staged by `git add -A` there. If this check fails, every copy is removed.
 - Files are copied once, after §6.6's check, when the Worktree is created or recreated (cases 3 and
   4), never on reopen, so a file deleted in the Worktree stays deleted.
+- A signal during the copy stops it and undoes the Worktree, because a kept Worktree is reopened
+  next time with no copy. Another start can reopen the Worktree meanwhile, so the undo is §6.8's
+  cleanup under §6.9's removal guard, for a created and a recreated Worktree alike: the Worktree
+  and `coding-agent/<name>` both stay when anything in them would be lost, or when another Coding
+  Agent holds a Session lock in the Worktree. A recreated Worktree's branch with no commit of its
+  own is deleted with it.
 - A source or destination path with a symbolic link in it is skipped, as the Path Jail would. An
   existing destination is skipped (`COPYFILE_EXCL`), so nothing is overwritten. Permission bits are
   kept, so a `0600` `.env` stays `0600`. There is no size or count cap: a listed folder is copied
@@ -673,7 +683,9 @@ Every git command Coding Agent starts for a Worktree runs with the environment t
 
 #### 6.13 Accepted limits
 
-- A crash or a signal leaves its Worktree, and there is no sweep; `git worktree list` shows them. A
+- A crash or a signal leaves its Worktree, and there is no sweep; `git worktree list` shows them.
+  The exception is a signal during the `.worktreeinclude` copy, which undoes the Worktree as §6.7
+  describes. A
   crash during `git worktree remove` can leave a partly removed Worktree, which §6.5 then reopens;
   since only clean Worktrees are removed, `git restore .` or `git worktree remove --force` recovers.
 - An editor or shell the person has open in a removed Worktree is not detected.

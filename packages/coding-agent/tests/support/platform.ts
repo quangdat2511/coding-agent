@@ -11,6 +11,8 @@ export const noFullDevice = !onLinux;
 
 // Windows has no FIFOs; Git Bash's mkfifo makes an MSYS emulation that Bun sees as missing.
 export const noFifos = onWindows;
+// Windows forbids `:`, `"` and control characters such as a tab in a file name.
+export const noUnusualFileNames = onWindows;
 // Windows keeps only a read-only attribute, not POSIX mode bits.
 export const noModeBits = onWindows;
 // Root ignores file permissions and Windows has no POSIX mode bits or umask, so those tests skip.
