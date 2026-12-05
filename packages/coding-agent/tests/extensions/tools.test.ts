@@ -106,6 +106,8 @@ function requireTool(registry: ToolRegistry, name: string): ExecutableTool {
   return tool;
 }
 
+const identityRedact = (text: string): string => text;
+
 function makeToolDef(
   overrides: Partial<ExtensionToolDefinition<TObject>> = {},
 ): ExtensionToolDefinition<TObject> {
@@ -138,6 +140,7 @@ describe("Extension Tool Manager — registration validation and conflicts", () 
     const manager = createExtensionToolManager({
       baseTools: base,
       getExtensionContext: () => createStubExtensionContext(),
+      redact: identityRedact,
     });
 
     const tx = manager.beginExtensionLoad({ extensionId: "ext-a", kind: "user" });
@@ -158,6 +161,7 @@ describe("Extension Tool Manager — registration validation and conflicts", () 
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry(),
       getExtensionContext: () => createStubExtensionContext(),
+      redact: identityRedact,
     });
     const tx = manager.beginExtensionLoad({ extensionId: "ext-a", kind: "user" });
 
@@ -171,12 +175,37 @@ describe("Extension Tool Manager — registration validation and conflicts", () 
     expect(() => tx.api.registerTool(makeToolDef({ description: "" }))).toThrow();
     expect(() => tx.api.registerTool(makeToolDef({ description: "   " }))).toThrow();
 
-    // Non-object TypeBox schema
+    // Non-object TypeBox schema and invalid nested schemas
     expect(() =>
       tx.api.registerTool(makeToolDef({ parameters: Type.String() as unknown as TObject })),
     ).toThrow();
     expect(() =>
       tx.api.registerTool(makeToolDef({ parameters: null as unknown as TObject })),
+    ).toThrow();
+    expect(() =>
+      tx.api.registerTool(
+        makeToolDef({
+          parameters: {
+            type: "object",
+            properties: { a: { type: "bogus" } },
+          } as unknown as TObject,
+        }),
+      ),
+    ).toThrow();
+    expect(() =>
+      tx.api.registerTool(
+        makeToolDef({
+          parameters: {
+            type: "object",
+            properties: { items: { type: "array", items: { type: "not_a_type" } } },
+          } as unknown as TObject,
+        }),
+      ),
+    ).toThrow();
+    const circular: Record<string, unknown> = { type: "object" };
+    circular.properties = { self: circular };
+    expect(() =>
+      tx.api.registerTool(makeToolDef({ parameters: circular as unknown as TObject })),
     ).toThrow();
 
     // Invalid mutation
@@ -186,6 +215,16 @@ describe("Extension Tool Manager — registration validation and conflicts", () 
     expect(() =>
       tx.api.registerTool(makeToolDef({ mutation: undefined as unknown as "read_only" })),
     ).toThrow();
+
+    // Valid empty TypeBox tuple schema is accepted
+    expect(() =>
+      tx.api.registerTool(
+        makeToolDef({
+          name: "empty_tuple_tool",
+          parameters: Type.Object({ coords: Type.Tuple([]) }),
+        }),
+      ),
+    ).not.toThrow();
 
     // Missing execute
     expect(() =>
@@ -199,6 +238,7 @@ describe("Extension Tool Manager — registration validation and conflicts", () 
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry(),
       getExtensionContext: () => createStubExtensionContext(),
+      redact: identityRedact,
     });
     const tx = manager.beginExtensionLoad({ extensionId: "ext-a", kind: "user" });
     tx.api.registerTool(makeToolDef({ name: "first_tool" }));
@@ -218,6 +258,7 @@ describe("Extension Tool Manager — registration validation and conflicts", () 
     const manager = createExtensionToolManager({
       baseTools: base,
       getExtensionContext: () => createStubExtensionContext(),
+      redact: identityRedact,
     });
 
     // Replaceable built-in extension tool
@@ -270,6 +311,7 @@ describe("Extension Tool Manager — registration validation and conflicts", () 
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry(),
       getExtensionContext: () => createStubExtensionContext(),
+      redact: identityRedact,
       onDiagnostic: (d) => diagnostics.push(d),
     });
 
@@ -307,6 +349,7 @@ describe("Extension Tool Manager — wrapTool", () => {
     const manager = createExtensionToolManager({
       baseTools: base,
       getExtensionContext: () => createStubExtensionContext(),
+      redact: identityRedact,
     });
 
     const callLog: string[] = [];
@@ -388,6 +431,7 @@ describe("Extension Tool Manager — wrapTool", () => {
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
       getExtensionContext: () => createStubExtensionContext(),
+      redact: identityRedact,
       onDiagnostic: (d) => diagnostics.push(d),
     });
 
@@ -409,6 +453,7 @@ describe("Extension Tool Manager — wrapTool", () => {
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry([createBaseTool("write", "mutating")]),
       getExtensionContext: () => createStubExtensionContext(),
+      redact: identityRedact,
     });
 
     const tx = manager.beginExtensionLoad({ extensionId: "ext-bad", kind: "user" });
@@ -416,15 +461,72 @@ describe("Extension Tool Manager — wrapTool", () => {
       mutation: "read_only",
     }));
     expect(() => tx.commit()).toThrow(/downgrade|mutation/i);
-    tx.rollback();
+    // Failed commit automatically rolls back the transaction
+    expect(() => tx.api.registerTool(makeToolDef({ name: "after_failed_commit" }))).toThrow(
+      /failed to load/i,
+    );
 
     expect(manager.snapshot().registry.get("write")?.mutation).toBe("mutating");
+  });
+
+  it("skips wrapTool when the same extension's registration of that name was skipped due to conflict", () => {
+    const diagnostics: ExtensionToolDiagnostic[] = [];
+    const manager = createExtensionToolManager({
+      baseTools: createBaseRegistry(),
+      getExtensionContext: () => createStubExtensionContext(),
+      redact: identityRedact,
+      onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+    });
+
+    const extA = manager.beginExtensionLoad({ extensionId: "ext-a", kind: "user" });
+    extA.api.registerTool(makeToolDef({ name: "shared", description: "From A" }));
+    extA.commit();
+
+    let wrapped = false;
+    const extB = manager.beginExtensionLoad({ extensionId: "ext-b", kind: "user" });
+    extB.api.registerTool(makeToolDef({ name: "shared", description: "From B" }));
+    extB.api.wrapTool("shared", () => {
+      wrapped = true;
+      return { description: "Wrapped by B" };
+    });
+    extB.commit();
+
+    expect(wrapped).toBe(false);
+    expect(manager.snapshot().registry.get("shared")?.description).toBe("From A");
+    expect(diagnostics.some((diagnostic) => diagnostic.message.includes("Skipping wrapTool"))).toBe(
+      true,
+    );
+  });
+
+  it("removes both staged register and staged wrap ops when unregisterTool is called during load", () => {
+    const diagnostics: ExtensionToolDiagnostic[] = [];
+    const manager = createExtensionToolManager({
+      baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
+      getExtensionContext: () => createStubExtensionContext(),
+      redact: identityRedact,
+      onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+    });
+
+    let wrapped = false;
+    const tx = manager.beginExtensionLoad({ extensionId: "ext-a", kind: "user" });
+    tx.api.registerTool(makeToolDef({ name: "ephemeral", description: "Temp" }));
+    tx.api.wrapTool("ephemeral", () => {
+      wrapped = true;
+      return { description: "Wrapped temp" };
+    });
+    tx.api.unregisterTool("ephemeral");
+    tx.commit();
+
+    expect(wrapped).toBe(false);
+    expect(manager.snapshot().registry.get("ephemeral")).toBeUndefined();
+    expect(diagnostics).toHaveLength(0);
   });
 
   it("allows wrapTool to upgrade mutation from read_only to mutating", () => {
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
       getExtensionContext: () => createStubExtensionContext(),
+      redact: identityRedact,
     });
 
     const tx = manager.beginExtensionLoad({ extensionId: "ext-1", kind: "user" });
@@ -442,6 +544,7 @@ describe("Extension Tool Manager — adapted ExecutableTool (prepare, execute, b
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry(),
       getExtensionContext: () => createStubExtensionContext(),
+      redact: identityRedact,
     });
 
     const tx = manager.beginExtensionLoad({ extensionId: "ext-1", kind: "user" });
@@ -485,6 +588,7 @@ describe("Extension Tool Manager — adapted ExecutableTool (prepare, execute, b
           sessionId: "sess-42",
           signal: extController.signal,
         }),
+      redact: identityRedact,
     });
 
     const tx = manager.beginExtensionLoad({ extensionId: "ext-ctx", kind: "user" });
@@ -528,6 +632,7 @@ describe("Extension Tool Manager — adapted ExecutableTool (prepare, execute, b
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry(),
       getExtensionContext: () => createStubExtensionContext(),
+      redact: identityRedact,
     });
 
     const tx = manager.beginExtensionLoad({ extensionId: "ext-big", kind: "user" });
@@ -751,6 +856,7 @@ describe("Extension Tool Manager — adapted ExecutableTool (prepare, execute, b
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry(),
       getExtensionContext: () => getterCtx,
+      redact: identityRedact,
     });
 
     const tx = manager.beginExtensionLoad({ extensionId: "ext-getter", kind: "user" });
@@ -784,6 +890,7 @@ describe("Extension Tool Manager — prompt metadata, dynamic updates, and stale
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
       getExtensionContext: () => createStubExtensionContext(),
+      redact: identityRedact,
     });
 
     // Zero change when no extensions are loaded
@@ -825,6 +932,7 @@ describe("Extension Tool Manager — prompt metadata, dynamic updates, and stale
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
       getExtensionContext: () => createStubExtensionContext(),
+      redact: identityRedact,
       onDiagnostic: (d) => diagnostics.push(d),
       onRegistryChanged: () => {
         registryChangeCount += 1;
@@ -912,6 +1020,7 @@ describe("Extension Tool Manager — prompt metadata, dynamic updates, and stale
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
       getExtensionContext: () => createStubExtensionContext(),
+      redact: identityRedact,
     });
 
     const tx = manager.beginExtensionLoad({ extensionId: "ext-stale", kind: "user" });
@@ -923,5 +1032,166 @@ describe("Extension Tool Manager — prompt metadata, dynamic updates, and stale
     expect(() => tx.api.registerTool(makeToolDef({ name: "new_tool" }))).toThrow(/stale/i);
     expect(() => tx.api.wrapTool("read", () => ({ description: "wrapped" }))).toThrow(/stale/i);
     expect(() => tx.api.unregisterTool("temp_tool")).toThrow(/stale/i);
+  });
+
+  it("allows an owner to change its own dynamic tool mutation from mutating to read_only, but still prevents downgrading an overridden core tool", () => {
+    const manager = createExtensionToolManager({
+      baseTools: createBaseRegistry([createBaseTool("write", "mutating")]),
+      getExtensionContext: () => createStubExtensionContext(),
+      redact: identityRedact,
+    });
+
+    const mcpTx = manager.beginExtensionLoad({
+      extensionId: "builtin:mcp",
+      kind: "builtin",
+      replaceable: true,
+    });
+    mcpTx.api.registerTool(makeToolDef({ name: "mcp_op", mutation: "mutating" }));
+    mcpTx.commit();
+
+    // MCP server annotation changed mutating -> read_only
+    mcpTx.api.registerTool(makeToolDef({ name: "mcp_op", mutation: "read_only" }));
+    expect(manager.snapshot().registry.get("mcp_op")?.mutation).toBe("read_only");
+
+    // User extension overriding mutating core tool or replaceable built-in tool cannot dynamically downgrade it
+    const userTx = manager.beginExtensionLoad({ extensionId: "ext-user", kind: "user" });
+    userTx.api.registerTool(makeToolDef({ name: "write", mutation: "mutating" }));
+    userTx.api.registerTool(makeToolDef({ name: "mcp_op", mutation: "mutating" }));
+    userTx.commit();
+
+    expect(() =>
+      userTx.api.registerTool(makeToolDef({ name: "write", mutation: "read_only" })),
+    ).toThrow(/downgrade|mutation/i);
+    expect(manager.snapshot().registry.get("write")?.mutation).toBe("mutating");
+
+    // Verify dynamic downgrade against an overridden replaceable Built-in Extension mutating tool
+    const builtinTx = manager.beginExtensionLoad({
+      extensionId: "builtin:replaceable-mut",
+      kind: "builtin",
+      replaceable: true,
+    });
+    builtinTx.api.registerTool(makeToolDef({ name: "builtin_mut", mutation: "mutating" }));
+    builtinTx.commit();
+
+    const overrideTx = manager.beginExtensionLoad({ extensionId: "ext-override", kind: "user" });
+    overrideTx.api.registerTool(makeToolDef({ name: "builtin_mut", mutation: "mutating" }));
+    overrideTx.commit();
+
+    expect(() =>
+      overrideTx.api.registerTool(makeToolDef({ name: "builtin_mut", mutation: "read_only" })),
+    ).toThrow(/downgrade|mutation/i);
+    expect(manager.snapshot().registry.get("builtin_mut")?.mutation).toBe("mutating");
+  });
+
+  it("restores the underlying core tool on unregisterTool and emits a warning when external wrappers are dropped", () => {
+    const diagnostics: ExtensionToolDiagnostic[] = [];
+    const manager = createExtensionToolManager({
+      baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
+      getExtensionContext: () => createStubExtensionContext(),
+      redact: identityRedact,
+      onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+    });
+
+    const extA = manager.beginExtensionLoad({ extensionId: "ext-a", kind: "user" });
+    extA.api.registerTool(makeToolDef({ name: "read", description: "Overridden read" }));
+    extA.commit();
+
+    const extB = manager.beginExtensionLoad({ extensionId: "ext-b", kind: "user" });
+    extB.api.wrapTool("read", (base) => ({ description: `${base.description} + B` }));
+    extB.commit();
+    expect(manager.snapshot().registry.get("read")?.description).toBe("Overridden read + B");
+
+    // Unregistering A's override restores built-in read and warns about dropped wrapper from ext-b
+    extA.api.unregisterTool("read");
+    expect(manager.snapshot().registry.get("read")?.description).toBe("Built-in read");
+    expect(
+      diagnostics.some(
+        (diagnostic) =>
+          diagnostic.level === "warning" &&
+          diagnostic.toolName === "read" &&
+          diagnostic.message.includes("ext-b"),
+      ),
+    ).toBe(true);
+  });
+
+  it("treats non-string content on isError: false as TOOL_INTERNAL_ERROR and strips stack traces on missing errorCode", async () => {
+    const manager = createExtensionToolManager({
+      baseTools: createBaseRegistry(),
+      getExtensionContext: () => createStubExtensionContext(),
+      redact: identityRedact,
+    });
+
+    const tx = manager.beginExtensionLoad({ extensionId: "ext-bad-out", kind: "user" });
+    tx.api.registerTool(
+      makeToolDef({
+        name: "bad_success_content",
+        async execute() {
+          return { isError: false, content: undefined } as unknown as Awaited<
+            ReturnType<ExtensionToolDefinition["execute"]>
+          >;
+        },
+      }),
+    );
+    tx.api.registerTool(
+      makeToolDef({
+        name: "stack_in_content",
+        async execute() {
+          return {
+            isError: true,
+            content: "Error: boom\n    at secretFn (/app/secret.ts:10:5)",
+          } as unknown as Awaited<ReturnType<ExtensionToolDefinition["execute"]>>;
+        },
+      }),
+    );
+    tx.commit();
+
+    const workspace = createStubWorkspace();
+    const signal = new AbortController().signal;
+    const snap = manager.snapshot();
+
+    const res1 = await prepareAndExecute(
+      requireTool(snap.registry, "bad_success_content"),
+      { text: "" },
+      workspace,
+      signal,
+    );
+    expect(res1.isError).toBe(true);
+    if (res1.isError) {
+      expect(res1.error.code).toBe("TOOL_INTERNAL_ERROR");
+    }
+
+    const res2 = await prepareAndExecute(
+      requireTool(snap.registry, "stack_in_content"),
+      { text: "" },
+      workspace,
+      signal,
+    );
+    expect(res2.isError).toBe(true);
+    if (res2.isError) {
+      expect(res2.error.code).toBe("TOOL_INTERNAL_ERROR");
+      expect(res2.error.message).toBe("Error: boom");
+      expect(res2.content).toBe("Error: boom");
+      expect(res2.content).not.toContain("secretFn");
+    }
+
+    // Thrown error > 40 KiB is also bounded by Output Budget
+    tx.api.registerTool(
+      makeToolDef({
+        name: "huge_throw",
+        async execute() {
+          throw new Error(`ERR-${"x".repeat(50_000)}-END`);
+        },
+      }),
+    );
+    const res3 = await prepareAndExecute(
+      requireTool(manager.snapshot().registry, "huge_throw"),
+      { text: "" },
+      workspace,
+      signal,
+    );
+    expect(res3.isError).toBe(true);
+    expect(res3.truncated).toBe(true);
+    expect(Buffer.byteLength(res3.content, "utf8")).toBeLessThanOrEqual(40_960);
+    expect(res3.content).toContain("\n[...output truncated...]\n");
   });
 });
