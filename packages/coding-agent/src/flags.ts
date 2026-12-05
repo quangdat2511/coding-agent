@@ -1,5 +1,6 @@
-// The flag-reading library of the command line, shared by `coding-agent run` (run-args.ts) and the
-// interactive path (interactive-args.ts), so both refuse a bad invocation in the same words. Keep
+// The flag-reading library of the command line, shared by `coding-agent run` (run-args.ts),
+// `coding-agent sessions` (sessions-args.ts) and the interactive path (interactive-args.ts), so all
+// three refuse a bad invocation in the same words. Keep
 // this module import-free so usage errors are decided before any I/O. Values stay verbatim;
 // resolving paths, reading files, and checking credentials or models belong in run-config.ts.
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { COMMAND_LINE_USAGE, parseCommandLine } from "../src/command-line.ts";
 import { INTERACTIVE_USAGE } from "../src/interactive-args.ts";
 import { USAGE } from "../src/run-args.ts";
+import { SESSIONS_USAGE } from "../src/sessions-args.ts";
 
 const cwd = "/workspace";
 
@@ -110,6 +111,52 @@ describe("choosing between the two entry points", () => {
   });
 });
 
+describe("the sessions command", () => {
+  it("parses a line that starts with sessions as the listing of the working directory", () => {
+    expect(parseCommandLine(["sessions"], cwd)).toStrictEqual({
+      ok: true,
+      command: "sessions",
+      args: { repoRoot: cwd, json: false },
+    });
+  });
+
+  it("takes --json and --repo-root, in either order and spelling", () => {
+    for (const argv of [
+      ["sessions", "--json", "--repo-root", "/elsewhere"],
+      ["sessions", "--repo-root=/elsewhere", "--json"],
+    ]) {
+      expect(parseCommandLine(argv, cwd)).toStrictEqual({
+        ok: true,
+        command: "sessions",
+        args: { repoRoot: "/elsewhere", json: true },
+      });
+    }
+  });
+
+  it.each([
+    {
+      argv: ["sessions", "--worktree", "fix-login"],
+      flag: "--worktree",
+      message: 'unknown flag "--worktree"',
+    },
+    { argv: ["sessions", "--json=yes"], flag: "--json", message: "--json takes no value" },
+    {
+      argv: ["sessions", "--repo-root"],
+      flag: "--repo-root",
+      message: "--repo-root requires a value",
+    },
+    { argv: ["sessions", "shop"], message: 'unexpected argument "shop"' },
+  ])("refuses $argv with the usage of sessions", ({ argv, flag, message }) => {
+    expect(parseCommandLine(argv, cwd)).toStrictEqual({
+      ok: false,
+      code: "USAGE_ERROR",
+      ...(flag === undefined ? {} : { flag }),
+      message,
+      usage: SESSIONS_USAGE,
+    });
+  });
+});
+
 describe("the usage that goes with an error", () => {
   it("is the usage of run for an error in a line that starts with run", () => {
     expect(parseCommandLine(["run", "--nope"], cwd)).toMatchObject({ ok: false, usage: USAGE });
@@ -127,5 +174,10 @@ describe("the combined usage text", () => {
     expect(COMMAND_LINE_USAGE).toContain(INTERACTIVE_USAGE);
     expect(COMMAND_LINE_USAGE).toContain(USAGE);
     expect(COMMAND_LINE_USAGE).toContain("usage: coding-agent run");
+  });
+
+  it("shows the sessions command, which a mistyped command may have meant", () => {
+    expect(COMMAND_LINE_USAGE).toContain(SESSIONS_USAGE);
+    expect(COMMAND_LINE_USAGE).toContain("usage: coding-agent sessions");
   });
 });
