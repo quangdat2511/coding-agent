@@ -182,8 +182,9 @@ Without `--repo-root`, Coding Agent looks in the Repository Root's sessions fold
 every other folder under `<CODING_AGENT_HOME>/sessions/` only when nothing matches there. A Session
 found under another root opens in the root its file names, which becomes the Repository Root of the
 whole process, so the working directory need not be a usable Repository Root. With `--repo-root`,
-only a Session of that root opens, and the refusal names any other root that has the id. The
-Session then goes on as one that `--continue` reopened.
+only a Session of that root opens, and the refusal names any other root that has the id. A
+sessions folder that cannot be read is passed over, except the folder of the root that
+`--repo-root` names, which exits 2. The Session then goes on as one that `--continue` reopened.
 
 Coding Agent exits 2 before the TUI draws when it cannot open the Session:
 

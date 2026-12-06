@@ -1,6 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { homedir, hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -1562,6 +1572,29 @@ describe("--session", () => {
     },
   );
 
+  it.skipIf(permissionsIgnored)(
+    "passes over this root's unreadable Sessions without a root flag, and refuses with one",
+    async () => {
+      const api = join(repoRoot, "api");
+      await mkdir(api);
+      await saveSession(api, SESSION_ID, "fix login redirect");
+      await saveSession(repoRoot, "1a2b3c4d-4c1d-4e5f-9a6b-7c8d9e0f1a2b", "tidy the docs");
+      await chmod(folderOf(repoRoot), 0o000);
+      try {
+        const run = await opened({ session: { id: "0b8f", anyRoot: true } });
+        expect(run.tui.latest().session).toMatchObject({ id: SESSION_ID, root: api });
+        await quit(run);
+
+        const shown = await refused({ session: { id: "0b8f", anyRoot: false } });
+        expect(shown).toStartWith(
+          `coding-agent: The Sessions of ${shownPath(repoRoot, homedir())} cannot be read: `,
+        );
+      } finally {
+        await chmod(folderOf(repoRoot), 0o700);
+      }
+    },
+  );
+
   describe("an ambiguous or misplaced id", () => {
     const RETRY_ID = "0b8f9999-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
 
@@ -1580,6 +1613,21 @@ describe("--session", () => {
         ["0b8f9999", '"add retry to fetch"', here, anyAge],
         ["0b8f7a2e-4", '"fix login redirect"', here, anyAge],
       ]);
+    });
+
+    it("lines the columns up by their width on the terminal", async () => {
+      await saveSession(repoRoot, SESSION_ID, "修复登录", "11:00");
+      await saveSession(repoRoot, RETRY_ID, "add retry to fetch", "12:00");
+
+      const shown = await refused({ session: { id: "0b8f", anyRoot: true } });
+
+      // Where the age column starts in each row, in terminal columns.
+      const ageStarts = shown
+        .split("\n")
+        .filter((line) => line.startsWith("  "))
+        .map((line) => Bun.stringWidth(line.replace(/(?:now|\d+[mhd] ago)$/, "")));
+      expect(ageStarts).toHaveLength(2);
+      expect(ageStarts[0]).toBe(ageStarts[1]);
     });
 
     it("shows the newest 5 of the candidates under other roots", async () => {

@@ -126,11 +126,13 @@ function candidateRows(
           lastActivity === undefined ? "-" : relativeTime(lastActivity, now),
         ] as const,
     );
-  const width = (column: 0 | 1 | 2) => Math.max(...rows.map((row) => row[column].length));
+  // Measured in terminal columns, not string length, so that a wide name keeps the rows in line.
+  const width = (column: 0 | 1 | 2) => Math.max(...rows.map((row) => Bun.stringWidth(row[column])));
+  const pad = (text: string, to: number) => text + " ".repeat(to - Bun.stringWidth(text));
   const [idWidth, nameWidth, rootWidth] = [width(0), width(1), width(2)];
   const lines = rows.map(
     ([id, name, root, age]) =>
-      `  ${id.padEnd(idWidth)}  ${name.padEnd(nameWidth)}  ${root.padEnd(rootWidth)}  ${age}`,
+      `  ${pad(id, idWidth)}  ${pad(name, nameWidth)}  ${pad(root, rootWidth)}  ${age}`,
   );
   const more = candidates.length - rows.length;
   return [...lines, ...(more > 0 ? [`  and ${more} more`] : [])].join("\n");
@@ -199,8 +201,9 @@ export function resumeLine(
 }
 
 // `--session <id>`: this Repository Root's Sessions first, then, with no root flag, every other
-// root's. Without a root flag, a working directory that is no usable Repository Root has no
-// Sessions of its own, so the Session can still be opened from any folder.
+// root's. Without a root flag, a working directory that is no usable Repository Root, or whose
+// Sessions cannot be read, has no Sessions of its own, so the Session can still be opened from any
+// folder.
 export async function pickSessionById(
   { id: given, anyRoot }: SessionRequest,
   flags: Pick<AgentRunFlags, "repoRoot">,
@@ -218,7 +221,10 @@ export async function pickSessionById(
     try {
       refs = refsIn(join(sessions, folder));
     } catch (error) {
-      return refusal(`The Sessions of ${shownRoot} cannot be read: ${messageOf(error)}`);
+      // Without a root flag, this root's unreadable folder is passed over, as another root's is.
+      if (!anyRoot) {
+        return refusal(`The Sessions of ${shownRoot} cannot be read: ${messageOf(error)}`);
+      }
     }
   }
   const scope = anyRoot || shownRoot === undefined ? "any Repository Root" : shownRoot;
