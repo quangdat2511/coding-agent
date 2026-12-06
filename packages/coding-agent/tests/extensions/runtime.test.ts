@@ -525,4 +525,55 @@ describe("createStartupExtensionRuntime", () => {
 
     await runtime.shutdown("quit");
   });
+
+  it("drops queued run_event observers immediately on onSessionShutdown without draining", async () => {
+    const userExtDir = join(homeDir, "extensions");
+    await mkdir(userExtDir, { recursive: true });
+    const extPath = join(userExtDir, "drop-on-switch.ts");
+    await writeFile(
+      extPath,
+      [
+        "export const log = [];",
+        "export default function (api) {",
+        "  api.on('run_event', (ev) => { log.push('event:' + ev.type); });",
+        "  api.on('session_shutdown', (ev) => { log.push('shutdown:' + ev.reason); });",
+        "}",
+      ].join("\n"),
+    );
+
+    const runtime = await createStartupExtensionRuntime({
+      mode: "interactive",
+      sessionId: "sess-drop",
+      codingAgentHome: homeDir,
+      repoRoot: repoDir,
+      cwd: repoDir,
+      noExtensions: false,
+      redact: (text) => text,
+      cancelRun: async () => false,
+    });
+
+    const workspace = await createWorkspaceResolver(repoDir);
+    if (!workspace.ok) throw new Error(workspace.message);
+    if (runtime.binding === undefined) throw new Error("expected binding");
+    const prepared = await runtime.binding.prepare({
+      workspace: workspace.workspace,
+      baseTools: createBaseTools(),
+    });
+    if (!prepared.ok) throw new Error(prepared.message);
+
+    await runtime.dispatchSessionStart("startup");
+    // Enqueue an event synchronously, then immediately invoke onSessionShutdown before microtask drain.
+    prepared.active.observeRunEvent({
+      runId: "run-1",
+      sequence: 1,
+      occurredAt: "2026-12-06T00:00:00.000Z",
+      type: "run_started",
+      data: { task: { objective: "drop me" }, carriedMessages: 0 },
+    });
+    await runtime.onSessionShutdown("new");
+
+    const loadedModule = await import(pathToFileURL(extPath).href);
+    expect(loadedModule.log).toEqual(["shutdown:new"]);
+    await runtime.shutdown("quit");
+  });
 });

@@ -124,10 +124,13 @@ export interface ExtensionRuntimeReloadSkippedEntry {
   readonly reason: string;
 }
 
-export interface ExtensionRuntimeReloadResult {
+export interface ExtensionReloadSummary {
   readonly loaded: readonly ExtensionRuntimeReloadLoadedEntry[];
   readonly failed: readonly ExtensionRuntimeReloadFailedEntry[];
   readonly skipped: readonly ExtensionRuntimeReloadSkippedEntry[];
+}
+
+export interface ExtensionRuntimeReloadResult extends ExtensionReloadSummary {
   readonly notices: readonly string[];
 }
 
@@ -637,7 +640,6 @@ export async function createStartupExtensionRuntime(
     },
     async onSessionShutdown(reason) {
       if (runner === undefined || !sessionStarted) return;
-      await waitForObservers();
       await runner.transitionShutdown(reason);
     },
     async onSessionStart(reason, sessionId) {
@@ -665,14 +667,15 @@ export async function createStartupExtensionRuntime(
       }
 
       const evaluated = await discoverAndEvaluateCandidates(options, trustGate, true);
+      const evaluatedOnlyResult = (): ExtensionRuntimeReloadResult => ({
+        loaded: [],
+        failed: evaluated.failed,
+        skipped: evaluated.skipped,
+        notices: evaluated.notices,
+      });
 
       if (boundWorkspace === undefined || boundBaseTools === undefined) {
-        return {
-          loaded: [],
-          failed: evaluated.failed,
-          skipped: evaluated.skipped,
-          notices: evaluated.notices,
-        };
+        return evaluatedOnlyResult();
       }
 
       const loaded = await instantiateAndLoad({
@@ -682,12 +685,7 @@ export async function createStartupExtensionRuntime(
         isReload: true,
       });
       if (!loaded.ok) {
-        return {
-          loaded: [],
-          failed: evaluated.failed,
-          skipped: evaluated.skipped,
-          notices: evaluated.notices,
-        };
+        return evaluatedOnlyResult();
       }
 
       sessionStarted = true;

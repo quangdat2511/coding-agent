@@ -32,6 +32,7 @@ import {
   followUpRefusedNotice,
   NO_SESSION_SWITCH,
   type OpenedSession,
+  RELOADED_DURING_SUBMIT,
   type ResumeRefusal,
   type SessionController,
   type SessionControllerOptions,
@@ -2961,6 +2962,43 @@ describe("SessionController extensions.reload", () => {
     expect(await staleSubmit).toEqual({
       ok: false,
       reason: { code: "failed", message: SWITCH_UNDER_WAY },
+    });
+    expect(fakes.runs).toHaveLength(0);
+  });
+
+  it("rejects stale session.submit with RELOADED_DURING_SUBMIT if extensions.reload completes while dispatchInput awaits", async () => {
+    const gate = Promise.withResolvers<void>();
+    const fakes = fakeRuns();
+    const started = start({
+      openRun: fakes.openRun,
+      extensions: {
+        async dispatchInput(event) {
+          await gate.promise;
+          return { action: "continue", text: event.text, transformed: false };
+        },
+        async reload() {
+          return {
+            ok: true,
+            loaded: [],
+            failed: [],
+            skipped: [],
+            systemPrompt: "reloaded",
+          };
+        },
+      },
+    });
+
+    const staleSubmit = started.controller.act("session.submit", {
+      text: "stale task",
+      kind: "steer",
+    });
+    await Bun.sleep(0);
+    expect(await started.controller.act("extensions.reload", {})).toMatchObject({ ok: true });
+    gate.resolve();
+
+    expect(await staleSubmit).toEqual({
+      ok: false,
+      reason: { code: "failed", message: RELOADED_DURING_SUBMIT },
     });
     expect(fakes.runs).toHaveLength(0);
   });

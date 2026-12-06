@@ -3338,4 +3338,51 @@ describe("interactive extension discovery, trust gate, notices, and scrubbed res
       ]);
     });
   });
+
+  it.skipIf(noModeBits || permissionsIgnored)(
+    "keeps active extensions intact when extensions.reload preflight fails on unreadable AGENTS.md",
+    async () => {
+      await cp(NAMED_TASK_REPO, repoRoot, { recursive: true });
+      const agentsPath = join(repoRoot, "AGENTS.md");
+      const extPath = join(repoRoot, "keep-active.ts");
+      const eventsPath = join(repoRoot, "keep-active-events.jsonl");
+
+      await writeFile(
+        extPath,
+        [
+          "import { appendFileSync } from 'node:fs';",
+          "export default function (api) {",
+          `  const record = (ev) => appendFileSync(${JSON.stringify(eventsPath)}, ev + '\\n');`,
+          "  api.on('session_shutdown', (ev) => record('shutdown:' + ev.reason));",
+          "  api.on('input', (ev) => (ev.text === 'ping' ? { action: 'handled' } : { action: 'continue' }));",
+          "}",
+        ].join("\n"),
+      );
+
+      const reload = (tui: FakeTui) =>
+        (tui.handlers().onAction as unknown as SessionController["act"])("extensions.reload", {});
+
+      const run = start({
+        prepare: undefined,
+        launcher: realLauncher(),
+        noExtensions: true,
+        extensions: [extPath],
+      });
+      await waitFor(() => run.tui.mounted(), "the TUI");
+
+      // Make AGENTS.md unreadable before reload; preflight fails before tearing down active runner.
+      await chmod(agentsPath, 0o000);
+      try {
+        const reply = await reload(run.tui);
+        expect(reply.ok).toBe(false);
+        expect(await submit(run.tui, "ping")).toEqual({ ok: true, handled: true });
+      } finally {
+        await chmod(agentsPath, 0o644);
+        await finish(run);
+      }
+
+      const events = (await Bun.file(eventsPath).text()).trim().split("\n");
+      expect(events).toEqual(["shutdown:quit"]);
+    },
+  );
 });

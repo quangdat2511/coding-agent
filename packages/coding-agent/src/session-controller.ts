@@ -4,11 +4,7 @@ import type { OpenAgentRun } from "./agent-run-factory.ts";
 import { messageOf, redactValue } from "./diagnostics.ts";
 import type { InputEvent } from "./extensions/public.ts";
 import type { InputDispatchOutcome } from "./extensions/runner.ts";
-import type {
-  ExtensionRuntimeReloadFailedEntry,
-  ExtensionRuntimeReloadLoadedEntry,
-  ExtensionRuntimeReloadSkippedEntry,
-} from "./extensions/runtime.ts";
+import type { ExtensionReloadSummary } from "./extensions/runtime.ts";
 import {
   createPromptQueue,
   type QueuedItem,
@@ -191,16 +187,7 @@ export interface ControllerActions {
   };
   readonly "extensions.reload": {
     readonly args: Readonly<Record<string, never>>;
-    readonly reply: Promise<
-      Reply<
-        {
-          readonly loaded: readonly ExtensionRuntimeReloadLoadedEntry[];
-          readonly failed: readonly ExtensionRuntimeReloadFailedEntry[];
-          readonly skipped: readonly ExtensionRuntimeReloadSkippedEntry[];
-        },
-        RunActive | Stopping | Failed
-      >
-    >;
+    readonly reply: Promise<Reply<ExtensionReloadSummary, RunActive | Stopping | Failed>>;
   };
   readonly "app.quit": {
     // The number of waiting Follow-ups the person agreed to discard, 0 when nothing waits. While
@@ -289,14 +276,10 @@ export interface SessionSwitcher {
 }
 
 export type SessionExtensionsReloadResult =
-  | {
-      readonly ok: true;
-      readonly loaded: readonly ExtensionRuntimeReloadLoadedEntry[];
-      readonly failed: readonly ExtensionRuntimeReloadFailedEntry[];
-      readonly skipped: readonly ExtensionRuntimeReloadSkippedEntry[];
-      readonly systemPrompt: string;
-      readonly notices?: readonly string[];
-    }
+  | ({ readonly ok: true } & ExtensionReloadSummary & {
+        readonly systemPrompt: string;
+        readonly notices?: readonly string[];
+      })
   | { readonly ok: false; readonly message: string };
 
 export interface SessionExtensions {
@@ -336,6 +319,9 @@ export const NO_EXTENSION_RELOAD = "Extensions cannot be reloaded here";
 
 // The message of a refusal while an Extension Reload is already running.
 export const RELOAD_UNDER_WAY = "Extension Reload is already under way";
+
+// The message of a `session.submit` refusal when `extensions.reload` completed mid-`input`.
+export const RELOADED_DURING_SUBMIT = "Extensions were reloaded while submitting";
 
 // The Session Usage of a Session's log: its completed Model Turns, summed (ADR 0009 §12).
 function usageOf(log: readonly SessionLogEntry[]): SessionUsage | undefined {
@@ -420,6 +406,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   let reloading = false;
   // Incremented on Session switch (`adopt`) and `extensions.reload` to reject stale async `submit`s.
   let sessionGeneration = 0;
+  let reloadGeneration = 0;
   // Why the Follow-ups wait, from the last run that ran a Coding Task, or "failed" after a
   // Follow-up's run was refused at open. Undefined after a success.
   let waiting: WaitingReason | undefined;
@@ -740,12 +727,14 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (text.trim() === "") return refused("empty_text");
     let effectiveText = text;
     if (options.extensions !== undefined) {
-      const generation = sessionGeneration;
+      const expectedSession = sessionGeneration;
+      const expectedReload = reloadGeneration;
       const inputKind = active === undefined ? "task" : kind;
       const outcome = await options.extensions.dispatchInput({ text, kind: inputKind });
       const after = submitGuard();
       if (after !== undefined) return after;
-      if (generation !== sessionGeneration) return failed(SWITCH_UNDER_WAY);
+      if (expectedSession !== sessionGeneration) return failed(SWITCH_UNDER_WAY);
+      if (expectedReload !== reloadGeneration) return failed(RELOADED_DURING_SUBMIT);
       if (outcome.action === "handled") return { ok: true, handled: true };
       effectiveText = outcome.text;
       if (effectiveText.trim() === "") return refused("empty_text");
@@ -1045,18 +1034,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
       const result = await reload(session.id);
       if (stopping) return refused("stopping");
       if (!result.ok) return failed(result.message);
-      sessionGeneration += 1;
+      reloadGeneration += 1;
       session.systemPrompt = result.systemPrompt;
       for (const text of result.notices ?? []) notify(text);
-      return redactValue(
-        {
-          ok: true,
-          loaded: result.loaded,
-          failed: result.failed,
-          skipped: result.skipped,
-        },
-        redact,
-      );
+      const { loaded, failed: failedEntries, skipped } = result;
+      return redactValue({ ok: true, loaded, failed: failedEntries, skipped }, redact);
     } catch (error) {
       return failed(messageOf(error));
     } finally {

@@ -25,7 +25,9 @@ import type { RunConfig } from "./run-config.ts";
 import {
   type AssembleSystemPromptResult,
   assembleSystemPrompt,
+  discoverProjectInstructions,
   type SkippedProjectInstructions,
+  type SystemPromptFailure,
 } from "./system-prompt.ts";
 import { transcriptWording } from "./transcript-wording.ts";
 
@@ -76,6 +78,10 @@ export type PreparedAgentRuns =
       readonly rebuildSystemPrompt: (
         reason?: ExtensionSystemPromptReason,
       ) => Promise<RebuiltSystemPromptResult>;
+      // Validates Project Instructions before tearing down active Extensions on reload.
+      readonly checkProjectInstructions?: () => Promise<
+        { readonly ok: true } | SystemPromptFailure
+      >;
       // The interactive path knows the model only once the Session's file is read.
       readonly withModel: (config: ModelPortConfig) => ModelAgentRuns;
       // The one `grep` and `find` of the Session take rg and fd from, so the interactive path can
@@ -115,27 +121,29 @@ export async function prepareAgentRuns(
   const acquirer = createToolAcquirer({ launcher, env, cwd });
   const baseTools = createDefaultTools(launcher, acquirer);
 
-  let activeExtensions: ActiveAgentRunExtensions | undefined;
+  let boundExtensions: ActiveAgentRunExtensions | undefined;
   if (extensions !== undefined) {
     const bound = await extensions.prepare({ workspace: workspace.workspace, baseTools });
     if (!bound.ok) return bound;
-    activeExtensions = bound.active;
+    boundExtensions = bound.active;
   }
 
-  const activeExt = () => (activeExtensions?.isActive() ? activeExtensions : undefined);
+  const getActiveExtensions = () => (boundExtensions?.isActive() ? boundExtensions : undefined);
 
   const currentTools = () => {
-    const ext = activeExt();
-    return ext === undefined ? { registry: baseTools, promptMetadata: undefined } : ext.snapshot();
+    const active = getActiveExtensions();
+    return active === undefined
+      ? { registry: baseTools, promptMetadata: undefined }
+      : active.snapshot();
   };
 
   const rebuildSystemPrompt = async (
     reason: ExtensionSystemPromptReason = "startup",
   ): Promise<RebuiltSystemPromptResult> => {
     const snap = currentTools();
-    const ext = activeExt();
+    const active = getActiveExtensions();
     const extensionSections =
-      ext === undefined ? undefined : await ext.renderSystemPromptSections(reason);
+      active === undefined ? undefined : await active.renderSystemPromptSections(reason);
     const assembled = await assembleSystemPrompt({
       workspace: workspace.workspace,
       tools: snap.registry,
@@ -165,14 +173,18 @@ export async function prepareAgentRuns(
       .map(({ name }) => name),
     skippedInstructions: prompt.skipped,
     rebuildSystemPrompt,
+    checkProjectInstructions: async () => {
+      const found = await discoverProjectInstructions(workspace.workspace);
+      return found.ok ? { ok: true } : found;
+    },
     acquirer,
     withModel: (modelConfig) => {
       const model = createModelPort(modelConfig);
       return {
         model,
         open: ({ systemPrompt, transcript, limits, steers, signal }) => {
-          const activeExtNow = activeExt();
-          if (activeExtNow === undefined) {
+          const active = getActiveExtensions();
+          if (active === undefined) {
             return openAgentRun({
               model,
               systemPrompt,
@@ -213,7 +225,6 @@ export async function prepareAgentRuns(
           });
           if (!opened.ok) return opened;
 
-          const ext = activeExtNow;
           const rawRun = opened.run;
           const runId = rawRun.snapshot().runId;
           const initialToolResults = countToolResults(rawRun.snapshot().transcript);
@@ -230,10 +241,10 @@ export async function prepareAgentRuns(
             }
             const events = (async () => {
               for await (const event of rawRun.events()) {
-                ext.observeRunEvent(event);
+                active.observeRunEvent(event);
               }
             })();
-            const detachExt = ext.attachRun({
+            const detachExt = active.attachRun({
               runId,
               signal: runAbort.signal,
               events,

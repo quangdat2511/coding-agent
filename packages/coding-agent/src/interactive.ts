@@ -384,22 +384,28 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       redact,
       sessions: switcher,
       extensions: {
-        dispatchInput: (event) => runtime.dispatchInput(event),
-        onSessionShutdown: (reason) => runtime.onSessionShutdown(reason),
-        onSessionStart: (reason, nextSessionId) => runtime.onSessionStart(reason, nextSessionId),
+        dispatchInput: runtime.dispatchInput,
+        onSessionShutdown: runtime.onSessionShutdown,
+        onSessionStart: runtime.onSessionStart,
         async reload(currentSessionId) {
+          const preflight = await prepared.checkProjectInstructions?.();
+          if (preflight !== undefined && !preflight.ok) {
+            return { ok: false, message: preflight.message };
+          }
           const reloaded = await runtime.reload(currentSessionId);
           const rebuilt = await prepared.rebuildSystemPrompt("reload");
           if (!rebuilt.ok) {
+            for (const text of reloaded.notices) emitExtensionNotice(text);
             return { ok: false, message: rebuilt.message };
           }
+          const { loaded, failed, skipped, notices } = reloaded;
           return {
             ok: true,
-            loaded: reloaded.loaded,
-            failed: reloaded.failed,
-            skipped: reloaded.skipped,
+            loaded,
+            failed,
+            skipped,
             systemPrompt: rebuilt.systemPrompt,
-            notices: [...reloaded.notices, ...skippedInstructionsNotices(rebuilt.skipped)],
+            notices: [...notices, ...skippedInstructionsNotices(rebuilt.skipped)],
           };
         },
       },
