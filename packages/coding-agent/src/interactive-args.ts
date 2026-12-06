@@ -49,7 +49,7 @@ export type ParseInteractiveArgsResult =
   | { readonly ok: true; readonly args: InteractiveArgs }
   | UsageError;
 
-const WORKTREE_FLAG = "--worktree";
+export const WORKTREE_FLAG = "--worktree";
 
 const CONTINUE_FLAG = "--continue";
 const CONTINUE_SHORT_FLAG = "-c";
@@ -73,8 +73,8 @@ const fieldOf = new Map([
 const UNPAIRED_FLAGS_MESSAGE = `${agentRunFlagOf.provider} and ${agentRunFlagOf.model} go together`;
 
 export const INTERACTIVE_USAGE = `usage: coding-agent [${agentRunFlagOf.provider} <provider> ${agentRunFlagOf.model} <model-id>]
-                    [${agentRunFlagOf.repoRoot} <dir>]
-                    [${WORKTREE_FLAG} [name] | ${CONTINUE_SHORT_FLAG} | ${CONTINUE_FLAG} | ${RESUME_SHORT_FLAG} | ${RESUME_FLAG} | ${SESSION_FLAG} <id>]
+                    [${agentRunFlagOf.repoRoot} <dir>] [${WORKTREE_FLAG} [name]]
+                    [${CONTINUE_SHORT_FLAG} | ${CONTINUE_FLAG} | ${RESUME_SHORT_FLAG} | ${RESUME_FLAG} | ${SESSION_FLAG} <id>]
 
 ${flagTable([
   [
@@ -92,11 +92,11 @@ ${flagTable([
   ],
   [
     `${CONTINUE_SHORT_FLAG}, ${CONTINUE_FLAG}`,
-    "optional  reopen the newest Session of the Repository Root",
+    `optional  reopen the newest Session of the Repository Root, or of ${WORKTREE_FLAG} <name>`,
   ],
   [
     `${RESUME_SHORT_FLAG}, ${RESUME_FLAG}`,
-    "optional  start with the Session picker, to resume a Session of the Repository Root",
+    "optional  start with the Session picker, to resume a Session of that root",
   ],
   [`${SESSION_FLAG} <id>`, "optional  reopen a Session by its id, or the start of it"],
 ])}`;
@@ -144,11 +144,15 @@ export function parseInteractiveArgs(
     if (unfit !== undefined) {
       return fail(problem(SESSION_FLAG, `${SESSION_FLAG} "${raw.session}" ${unfit}`));
     }
-    session = { id: raw.session, anyRoot: raw.repoRoot === undefined };
+    // A root flag keeps the search in that root: `--repo-root`'s, or the Worktree's (ADR 0009
+    // §9.2).
+    session = {
+      id: raw.session,
+      anyRoot: raw.repoRoot === undefined && raw.worktree === undefined,
+    };
   }
 
-  // At most one Session flag (ADR 0009 §9.1), and none with --worktree until §6.10's resume of a
-  // Worktree.
+  // At most one Session flag (ADR 0009 §9.1).
   const continueLatest = raw.continueLatest !== undefined;
   const pickSession = raw.pickSession !== undefined;
   if (pickSession && continueLatest) {
@@ -165,8 +169,15 @@ export function parseInteractiveArgs(
     : pickSession
       ? RESUME_FLAG
       : session && SESSION_FLAG;
-  if (sessionFlag !== undefined && worktree !== undefined) {
-    return fail(problem(sessionFlag, `${sessionFlag} and ${WORKTREE_FLAG} cannot be combined`));
+  // A Session flag reads the named Worktree's own list (§6.10). A generated name is a new Worktree,
+  // which has no Sessions to resume.
+  if (sessionFlag !== undefined && worktree !== undefined && worktree.name === undefined) {
+    return fail(
+      problem(
+        WORKTREE_FLAG,
+        `${sessionFlag} needs the name of the worktree: ${WORKTREE_FLAG} <name>`,
+      ),
+    );
   }
 
   return {

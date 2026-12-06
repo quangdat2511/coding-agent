@@ -40,8 +40,8 @@ in the Prompt, watches the Agent Run stream, decides each Approval in the Approv
 cancels with one key. `runInteractive` in `src/interactive.ts` implements this.
 
 ```text
-coding-agent [--provider <provider> --model <model-id>] [--repo-root <dir>]
-             [--worktree [name] | -c | --continue | -r | --resume | --session <id>]
+coding-agent [--provider <provider> --model <model-id>] [--repo-root <dir>] [--worktree [name]]
+             [-c | --continue | -r | --resume | --session <id>]
 ```
 
 | Option | | |
@@ -50,7 +50,7 @@ coding-agent [--provider <provider> --model <model-id>] [--repo-root <dir>]
 | `--model <model-id>` | optional | a model identifier of that provider, with `--provider`; left out, [the Session's model](#the-sessions-model) |
 | `--repo-root <dir>` | optional | the Repository Root; defaults to the working directory |
 | `--worktree [name]` | optional | work in a git worktree of its own, created or reopened by name |
-| `-c`, `--continue` | optional | reopen the newest Session of the Repository Root |
+| `-c`, `--continue` | optional | reopen the newest Session of the Repository Root, or of the Worktree that `--worktree <name>` names |
 | `-r`, `--resume` | optional | start a new Session with [the Session picker](#switching-sessions) open |
 | `--session <id>` | optional | reopen a Session by its id, or the start of it, from any folder |
 
@@ -117,6 +117,8 @@ command line starts Coding Agent whenever a model is found:
 - A new Session, or a reopened one with no Model Turn, uses the model of the newest Session with a
   Model Turn in the Repository Root, newest by last activity. For `--session`, that is the
   reopened Session's own root.
+- In a process started with `--worktree`, when no Session of the Worktree's root has a Model Turn,
+  the newest one of the starting checkout's Repository Root gives the model.
 - With no such Session, Coding Agent exits 2: "No model: pass --provider and --model".
 
 Given flags always win. Wherever the model came from, it must be listed in the Provider Directory
@@ -127,10 +129,10 @@ mistyped model leaves no Worktree or branch behind. A model from a Session is ch
 Coding Agent holds the Session's lock and has read its file, and the lock is released before it
 exits 2. Both checks come after the check for a terminal, so off a terminal a bad model is reported
 only as the missing terminal. The frame's top line shows the model, and no
-notice says where it came from. A Session started inside a new Worktree finds no earlier Session
-there yet, so it needs `--provider` and `--model`. Without them Coding Agent exits 2 once the
-Worktree exists, and the Worktree stays. A refused model leaves a reopened Session's file as it
-was.
+notice says where it came from. A Session started in a new Worktree therefore takes the model of
+the checkout it was started from. When neither has a Session with a Model Turn, Coding Agent exits
+2 once the Worktree exists, and the Worktree stays. A refused model leaves a reopened Session's file
+as it was.
 
 Coding Agent reads Session files before it knows which model runs, so the interactive path replaces
 every provider credential set in the environment, not only the model's, with `[redacted]`.
@@ -165,7 +167,8 @@ cut off and that each of those Tool Calls may or may not have run. The next Codi
 usual.
 
 The Session Usage row of a reopened Session sums the Model Turns that its Session file holds.
-`--continue` cannot be combined with `--worktree`, `--resume` or `--session`.
+`--continue` cannot be combined with `--resume` or `--session`. With `--worktree <name>`, it
+reopens the newest Session of that Worktree (see [Worktrees](#worktrees)).
 
 `src/session-list.ts` lists the Sessions of a Repository Root, `src/resume-session.ts` takes the
 lock, opens one and words the refusals, `src/interrupted-run.ts` closes a run that was cut off, and
@@ -194,11 +197,15 @@ Coding Agent exits 2 before the TUI draws when it cannot open the Session:
 | matches Sessions only under roots other than `--repo-root` | `No Session 1a2b in ~/shop. Found in other Repository Roots:`, then the candidates |
 | starts several Sessions of the root where it matched | `Session 1a2b is ambiguous. The candidates are:`, then the candidates |
 | names a Session whose Repository Root is gone | `Session "fix login redirect" cannot be opened: its Repository Root ~/shop does not exist` |
+| names a Session whose Repository Root was in a Worktree that is gone | the same, then `. If branch coding-agent/fix-login still exists, run coding-agent --worktree fix-login --session 0b8f in its repository` |
 
 The candidates are the newest 5, a line each with the short id, the name, the Repository Root and
 the last activity, then `and 2 more` when there are more. A held, damaged or newer Session gets the
 messages of `--continue`, with `Session "fix login redirect"` in place of `The latest Session, "fix
-login redirect",`. `--session` cannot be combined with `--continue` or `--resume`, nor with `--worktree` yet.
+login redirect",`. `--session` cannot be combined with `--continue` or `--resume`. With
+`--worktree <name>`, it looks only in that Worktree's Sessions (see [Worktrees](#worktrees)). Coding
+Agent does not check whether the branch in the Worktree message exists, because the Worktree folder
+name holds a hash that cannot be mapped back to a repository.
 
 After the TUI closes, after a Quit or a signal, the Session it ended on, which `Ctrl+N` or `Ctrl+R`
 may have switched to, prints the command that opens it again when it has a file:
@@ -247,7 +254,8 @@ keys are refused with a notice.
 
 `--resume` (`-r`) starts a new Session with the picker open. `Esc` closes the picker and leaves you
 in that new Session. For a Repository Root with no saved Session, the picker shows "No Sessions to
-resume." `--resume` cannot be combined with `--continue`, `--session` or `--worktree`.
+resume." `--resume` cannot be combined with `--continue` or `--session`. With `--worktree <name>`,
+the picker lists that Worktree's Sessions.
 
 `src/session-switcher.ts` takes the new Session's lock and opens it. The Session Controller then
 switches to it and releases the previous lock after the previous Session's last line is written.
@@ -342,9 +350,26 @@ The reason is the first one found: uncommitted changes, untracked files, commits
 another Coding Agent in it, or the error of the removal. A signal, a crash or a failed removal keeps
 the Worktree, and cleanup never changes the exit code.
 
-`--continue` cannot be combined with `--worktree` yet, so the printed command exits 2 for now. Until
-it can, run `coding-agent --continue` inside the kept Worktree to go on with its latest Session, or
-`coding-agent --worktree <name>` to start a new one there.
+A Worktree is a Repository Root of its own, with its own Sessions, and the main checkout's list never
+shows them (ADR 0009 §6.10). To resume them, give `--worktree <name>` with a Session flag, or start
+Coding Agent inside the Worktree:
+
+- `coding-agent --worktree fix-login --continue` reopens the newest Session of the Worktree.
+- `coding-agent --worktree fix-login --resume` opens the Session picker on the Worktree's Sessions.
+- `coding-agent --worktree fix-login --session 0b8f` looks for the id only in the Worktree's
+  Sessions. An id that only another root has exits 2 and names that root.
+
+With a Session flag, `--worktree` reopens the Worktree, or recreates it from its kept branch, as a
+plain start does. It never creates a fresh Worktree to continue an old conversation in: when the
+folder and the branch `coding-agent/<name>` are both gone, Coding Agent exits 2 with "No worktree
+fix-login to resume: its folder and branch are gone" and creates nothing. `--worktree` with no name
+and a Session flag is a usage error, because a generated name is a new Worktree. The Session flag
+picks its Session once the Worktree is open, so a refusal such as "No Session to continue" comes
+after the check for a terminal and leaves a recreated Worktree in place.
+
+The Sessions are filed by the Worktree's path, so a new Worktree at the path of a removed one lists
+that path's earlier Sessions. A second terminal can open the same name at the same time. It gets the
+notice "Another Coding Agent is running in ..." as on any shared Repository Root.
 
 While it removes a Worktree, Coding Agent holds the removal guard `<folder>/<name>.removing`
 (ADR 0009 §6.9). Every Coding Agent whose Repository Root is under
@@ -354,8 +379,7 @@ fix-login" to standard error. A `--worktree` start then creates the Worktree aga
 started inside a Worktree without `--worktree`, or opening one of its Sessions with `--session`,
 treats it as a plain Repository Root and never removes it.
 
-`src/worktree.ts` and `src/worktree-removal.ts` implement this. Resuming a Worktree's Sessions
-with `--worktree` is not built yet.
+`src/worktree.ts` and `src/worktree-removal.ts` implement this.
 
 A crash or a signal leaves its Worktree, and nothing sweeps them later. The exception is a signal
 during the `.worktreeinclude` copy, which undoes the Worktree as described above. To list the
@@ -590,12 +614,18 @@ and each status as an object: `free`, `interrupted`, `damaged`, `newer`, or `ope
 
 The command only reads. It judges each Session lock as `--continue` does, but never takes or deletes
 one, so a stale lock leaves its Session free to open. It never reads or writes the Repository Root
-itself, so the root need not be writable. Like `--version`, it starts no child and skips the
-[process hardening](#process-hardening). A provider credential set in the environment is printed as
+itself, so the root need not be writable. Without `--worktree`, it starts no child and skips the
+[process hardening](#process-hardening), as `--version` does. A provider credential set in the environment is printed as
 `[redacted]`, as on the interactive path. It exits 2 on a usage error, on a `--repo-root` that is no
 directory, and on a sessions folder it cannot read (`The Sessions of ~/shop cannot be read:
-<error>`), and 70 on an internal error. `--worktree <name>`, which lists a Worktree's Sessions, is
-not built yet.
+<error>`), and 70 on an internal error.
+
+`coding-agent sessions --worktree <name>` lists the Sessions of that Worktree of the repository that
+holds the Repository Root, under the root that `--worktree <name>` gives (ADR 0009 §9.6). It neither
+creates nor recreates the Worktree. It exits 2 with "No worktree fix-login" when the Worktree's
+folder is gone, even if its branch is kept, and with "--worktree needs a git repository" outside
+one. To find the Worktree folder it runs git, so this form goes through the
+[process hardening](#process-hardening) first and starts git as the interactive path does.
 
 ## Version
 
@@ -1057,7 +1087,8 @@ On Linux, the Coding Agent process marks itself non-dumpable as soon as its argu
 is rule 2 of [ADR 0001 §8](../../docs/adr/0001-tool-contracts-and-safety-policy.md). Right after
 argument parsing, `main` in `src/cli.ts` calls `markProcessNonDumpable` from `src/non-dumpable.ts`.
 A usage error exits 2 before this step and starts no child. `--version` and
-[`coding-agent sessions`](#listing-sessions) also run before it, since neither starts a child. The
+[`coding-agent sessions`](#listing-sessions) also run before it, since neither starts a child.
+`coding-agent sessions --worktree <name>` starts git, so it runs after this step. The
 step comes before configuration and the dispatch of the two entry points. Thus it precedes every
 Tool Call and Verification child, on both entry points and under both Approval Policies. When they
 load, the modules that `src/cli.ts` imports must not start a child, because they run before `main`.

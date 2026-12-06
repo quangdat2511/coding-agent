@@ -37,6 +37,28 @@ describe("parsing the interactive options", () => {
     });
   });
 
+  it("takes a Session flag with --worktree <name>, which searches only the Worktree's root", () => {
+    expect(parseInteractiveArgs(["--worktree", "fix-login", "-c"], cwd)).toEqual({
+      ok: true,
+      args: {
+        repoRoot: cwd,
+        approvalPolicy: "ask",
+        worktree: { name: "fix-login" },
+        continueLatest: true,
+      },
+    });
+    expect(parseInteractiveArgs(["-r", "--worktree=fix-login"], cwd)).toMatchObject({
+      ok: true,
+      args: { worktree: { name: "fix-login" }, pickSession: true },
+    });
+    expect(
+      parseInteractiveArgs(["--worktree", "fix-login", "--session", "1a2b"], cwd),
+    ).toMatchObject({
+      ok: true,
+      args: { worktree: { name: "fix-login" }, session: { id: "1a2b", anyRoot: false } },
+    });
+  });
+
   it("lets --repo-root override the default, in either spelling", () => {
     for (const argv of [
       [...valid, "--repo-root", "/elsewhere"],
@@ -237,10 +259,10 @@ describe("refusing a bad interactive invocation", () => {
       message: "-c was given more than once",
     },
     {
-      name: "--continue with --worktree",
-      argv: [...valid, "-c", "--worktree", "fix-login"],
-      flag: "--continue",
-      message: "--continue and --worktree cannot be combined",
+      name: "--continue with --worktree and no name",
+      argv: [...valid, "-c", "--worktree"],
+      flag: "--worktree",
+      message: "--continue needs the name of the worktree: --worktree <name>",
     },
     {
       name: "a value for --resume",
@@ -261,10 +283,10 @@ describe("refusing a bad interactive invocation", () => {
       message: "--continue and --resume cannot be combined",
     },
     {
-      name: "--resume with --worktree",
-      argv: [...valid, "-r", "--worktree", "fix-login"],
-      flag: "--resume",
-      message: "--resume and --worktree cannot be combined",
+      name: "--resume with --worktree and no name",
+      argv: [...valid, "--worktree", "-r"],
+      flag: "--worktree",
+      message: "--resume needs the name of the worktree: --worktree <name>",
     },
     ...["./1a2b3c4d.jsonl", "1a2b/3c4d", "1a2g", "x"].map((id) => ({
       name: `a --session that is not hex digits and -, such as ${id}`,
@@ -297,10 +319,10 @@ describe("refusing a bad interactive invocation", () => {
       message: "--continue and --session cannot be combined",
     },
     {
-      name: "--session with --worktree",
-      argv: [...valid, "--worktree", "fix-login", "--session", "1a2b"],
-      flag: "--session",
-      message: "--session and --worktree cannot be combined",
+      name: "--session with --worktree and no name",
+      argv: [...valid, "--worktree", "--session", "1a2b"],
+      flag: "--worktree",
+      message: "--session needs the name of the worktree: --worktree <name>",
     },
     ...["--task-file", "--output-dir", "--profile", "--approval-policy"].map((flag) => ({
       name: `${flag}, which belongs to coding-agent run`,

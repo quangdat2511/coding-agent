@@ -64,7 +64,9 @@ import {
 // there from its first Coding Task on. With `--worktree`, that root is inside a Worktree of its own
 // (ADR 0009 §6), which a Quit removes when nothing in it would be lost. With `--continue`, the
 // Session is the newest one saved for that root, and with `--session`, the one with that id, whose
-// own root becomes the Repository Root. Either goes on in its own file. With `--resume`, a new
+// own root becomes the Repository Root. Either goes on in its own file. With `--worktree <name>`,
+// either one, or `--resume`, reads the Worktree's own Sessions, and a Worktree whose folder and
+// branch are both gone is refused rather than created (§6.10). With `--resume`, a new
 // Session starts and the TUI opens with the Session picker showing. Ctrl+N and Ctrl+R switch to a
 // new Session or another saved one of the same root, through the Session Controller. Without
 // `--provider` and `--model`, the model follows the Session.
@@ -116,7 +118,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   // on the terminal and exits 2. The Session's model is chosen only once its file is read.
   const start = await pickStart(options, home, redact);
   if (!start.ok) return refuse(start.message);
-  const { picked } = start;
+  let { picked } = start;
   if (!options.isTerminal) {
     stderr(
       diagnostic(
@@ -174,6 +176,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
         home,
         repoRoot: settings.repoRoot,
         ...(name === undefined ? {} : { name }),
+        ...(resumesWorktree(options.args) ? { resume: true } : {}),
         takeLock,
         afterLostRace: lookAgainForOthers,
         signal,
@@ -189,6 +192,10 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       settings = { ...settings, repoRoot: root, givenRepoRoot: root };
       startupNotices.push(opened.worktree.notice);
       if (signal.aborted) return 130;
+      // The Session flag picks from the Worktree's own list, now that its root exists (§6.10).
+      const inWorktree = await pickInWorktree(options, root, home, redact);
+      if (!inWorktree.ok) return refuse(inWorktree.message);
+      picked = inWorktree.picked;
     } else {
       // A Worktree opened without `--worktree` is a plain Repository Root that this process never
       // removes, but it still waits, with its lock taken, while another process removes it, so it
@@ -241,12 +248,17 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
     if (signal.aborted) return 130;
 
     // Chosen with the lock held and the file read but not yet written, so a refusal leaves both.
+    // In a Worktree whose root has no Session with a Model Turn, the starting checkout's root is
+    // searched next (§9.5).
     const chosen = await resolveSessionModel(
       options.args.model,
       resumed ?? { id: sessionId },
       createSessionLocks({ home, repoRoot: settings.repoRoot }),
       options.env,
       redact,
+      worktree === undefined
+        ? undefined
+        : createSessionLocks({ home, repoRoot: start.settings.repoRoot }),
     );
     if (!chosen.ok) return refuse(chosen.message);
     const runs = prepared.withModel(chosen.value);
@@ -273,7 +285,10 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       };
     } else {
       const opened = resumed.open();
-      session = { ...opened, notices: [...(opened.notices ?? []), ...(taken?.notices ?? [])] };
+      session = {
+        ...opened,
+        notices: [...startupNotices, ...(opened.notices ?? []), ...(taken?.notices ?? [])],
+      };
     }
     const { provider, id } = chosen.value.model;
     const rootLocks = createSessionLocks({ home, repoRoot: settings.repoRoot });
@@ -331,26 +346,59 @@ type PickedStart =
   | { readonly ok: true; readonly settings: WorkspaceSettings; readonly picked?: PickedSession }
   | { readonly ok: false; readonly message: string };
 
+// Whether a Session flag came with `--worktree <name>`, so the Worktree is opened to resume its
+// own Sessions (§6.10). The parser refuses one with a generated name.
+const resumesWorktree = (args: InteractiveArgs): boolean =>
+  args.continueLatest === true || args.pickSession === true || args.session !== undefined;
+
 // The Repository Root, and the saved Session a Session flag picked in it, if any. With `--session`
-// the root may be the Session's own rather than the one the command line gave.
+// the root may be the Session's own rather than the one the command line gave. With `--worktree`
+// the root is the starting checkout's, and the pick waits until the Worktree is open.
 async function pickStart(
   options: InteractiveOptions,
   home: string,
   redact: Redact,
 ): Promise<PickedStart> {
   const { args } = options;
-  if (args.session !== undefined) {
+  if (args.session !== undefined && args.worktree === undefined) {
     return pickSessionById(args.session, args, { ...options, home, redact });
   }
   const resolved = await resolveWorkspaceSettings(args, options);
   if (!resolved.ok) return resolved;
   const settings = resolved.value;
-  if (!args.continueLatest) return { ok: true, settings };
-  const latest = await pickLatest(
-    createSessionLocks({ home, repoRoot: settings.repoRoot }),
-    redact,
+  if (!args.continueLatest || args.worktree !== undefined) return { ok: true, settings };
+  const picked = await pickLatestIn(settings.repoRoot, home, redact);
+  if (!picked.ok) return picked;
+  return picked.picked === undefined
+    ? { ok: true, settings }
+    : { ok: true, settings, picked: picked.picked };
+}
+
+type PickedIn =
+  | { readonly ok: true; readonly picked?: PickedSession }
+  | { readonly ok: false; readonly message: string };
+
+async function pickLatestIn(root: string, home: string, redact: Redact): Promise<PickedIn> {
+  return await pickLatest(createSessionLocks({ home, repoRoot: root }), redact);
+}
+
+// The saved Session that `--continue` or `--session` picks in the Worktree's root, which only
+// that root's Sessions are searched for (§9.2). `--resume` picks in the TUI.
+async function pickInWorktree(
+  options: InteractiveOptions,
+  root: string,
+  home: string,
+  redact: Redact,
+): Promise<PickedIn> {
+  const { args } = options;
+  if (args.continueLatest === true) return await pickLatestIn(root, home, redact);
+  if (args.session === undefined) return { ok: true };
+  const found = await pickSessionById(
+    { id: args.session.id, anyRoot: false },
+    { repoRoot: root },
+    { ...options, home, redact },
   );
-  return latest.ok ? { ok: true, settings, picked: latest.picked } : latest;
+  return found.ok ? { ok: true, picked: found.picked } : found;
 }
 
 // Removes the Worktree when nothing in it would be lost, and words the line printed in place of the

@@ -1,9 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import { chmod, mkdir, readdir, utimes, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, readdir, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { nodeHostProbes, shownPath } from "../src/session-lock.ts";
 import { sessionsFolder } from "../src/sessions-folder.ts";
+import { worktreeFolderName } from "../src/worktree.ts";
+import { branchExists, git, initRepository } from "./support/git.ts";
 import { noPseudoTerminal, permissionsIgnored } from "./support/platform.ts";
 import {
   bunLikeShebang,
@@ -226,12 +229,12 @@ describe("coding-agent sessions as a real process", () => {
 
   it("exits 2 with the usage of sessions on a usage error", async () => {
     await withRoot(async (root, _folder, env) => {
-      const { exitCode, stdout, stderr } = await runProcess(command("--worktree", "fix-login"), {
+      const { exitCode, stdout, stderr } = await runProcess(command("--worktree"), {
         cwd: root,
         env,
       });
 
-      expect(firstLine(stderr)).toBe('coding-agent: unknown flag "--worktree"');
+      expect(firstLine(stderr)).toBe("coding-agent: --worktree requires a value");
       expect(stderr).toContain("usage: coding-agent sessions");
       expect(exitCode).toBe(2);
       expect(stdout).toBe("");
@@ -276,4 +279,92 @@ describe("coding-agent sessions as a real process", () => {
     },
     30_000,
   );
+
+  describe("with --worktree <name> (ADR 0009 §9.6)", () => {
+    // A repository in `shop`, and the folder that `--worktree fix-login` gives its Worktree under a
+    // CODING_AGENT_HOME beside it.
+    const withRepository = (
+      body: (shop: string, worktree: string, env: Record<string, string>) => Promise<void>,
+    ) =>
+      withTemporaryDirectory(async (root) => {
+        const shop = join(root, "shop");
+        const home = join(root, "agent-home");
+        await mkdir(shop);
+        await initRepository(shop);
+        const folder = worktreeFolderName(await realpath(join(shop, ".git")));
+        const worktree = join(home, "worktrees", folder, "fix-login");
+        await body(shop, worktree, { CODING_AGENT_HOME: home });
+      });
+
+    it("lists the Worktree's own Sessions, not the starting checkout's", async () => {
+      await withRepository(async (shop, worktree, env) => {
+        git(shop, "worktree", "add", "--quiet", "-b", "coding-agent/fix-login", worktree);
+        const root = await realpath(worktree);
+        const home = env.CODING_AGENT_HOME ?? "";
+        await saveFreeSession(root, sessionsFolder(home, root), "fix login redirect");
+        await saveFreeSession(shop, sessionsFolder(home, shop), "tidy the docs");
+
+        const { exitCode, stdout, stderr } = await runProcess(
+          command("--worktree", "fix-login", "--json"),
+          { cwd: shop, env },
+        );
+
+        expect(stderr).toBe("");
+        expect(exitCode).toBe(0);
+        const listed = JSON.parse(stdout);
+        expect(listed.root).toBe(root);
+        expect(listed.sessions.map(({ name }: { name: string }) => name)).toEqual([
+          "fix login redirect",
+        ]);
+      });
+    }, 30_000);
+
+    it("exits 2 when the Worktree's folder is gone, and recreates nothing", async () => {
+      await withRepository(async (shop, worktree, env) => {
+        git(shop, "worktree", "add", "--quiet", "-b", "coding-agent/fix-login", worktree);
+        git(shop, "worktree", "remove", worktree);
+
+        const { exitCode, stdout, stderr } = await runProcess(command("--worktree", "fix-login"), {
+          cwd: shop,
+          env,
+        });
+
+        expect(stderr).toBe("coding-agent: No worktree fix-login\n");
+        expect(exitCode).toBe(2);
+        expect(stdout).toBe("");
+        expect(existsSync(worktree)).toBe(false);
+        expect(branchExists(shop, "coding-agent/fix-login")).toBe(true);
+        expect(git(shop, "worktree", "list").split("\n")).toHaveLength(1);
+      });
+    }, 30_000);
+
+    it("exits 2 for a Worktree that never existed, and creates nothing", async () => {
+      await withRepository(async (shop, worktree, env) => {
+        const { exitCode, stderr } = await runProcess(command("--worktree", "fix-login"), {
+          cwd: shop,
+          env,
+        });
+
+        expect(stderr).toBe("coding-agent: No worktree fix-login\n");
+        expect(exitCode).toBe(2);
+        expect(existsSync(join(worktree, "..", ".."))).toBe(false);
+        expect(branchExists(shop, "coding-agent/fix-login")).toBe(false);
+      });
+    }, 30_000);
+
+    it("exits 2 outside a git repository", async () => {
+      await withRoot(async (root, _folder, env) => {
+        await rm(join(root, ".git"), { recursive: true, force: true });
+        const { exitCode, stderr } = await runProcess(command("--worktree", "fix-login"), {
+          cwd: root,
+          env,
+        });
+
+        expect(stderr).toStartWith(
+          `coding-agent: --worktree needs a git repository: ${shownPath(root, homedir())} is not in one`,
+        );
+        expect(exitCode).toBe(2);
+      });
+    }, 30_000);
+  });
 });

@@ -469,6 +469,58 @@ describe("opening a Worktree that exists", () => {
   });
 });
 
+describe("opening a Worktree to resume its Sessions (ADR 0009 §6.10)", () => {
+  it("refuses a name with neither folder nor branch, before any lock or folder", async () => {
+    const { locked, opened: result } = openIn(repository, "fix-login", { resume: true });
+
+    expect(await result).toEqual({
+      ok: false,
+      message: "No worktree fix-login to resume: its folder and branch are gone",
+    });
+    expect(locked).toEqual([]);
+    expect(existsSync(join(home, "worktrees"))).toBe(false);
+    expect(branchExists(repository, "coding-agent/fix-login")).toBe(false);
+  });
+
+  it("refuses without a name before any lock or folder, since a generated name has no Sessions", async () => {
+    const { locked, opened: result } = openIn(repository, undefined, { resume: true });
+
+    expect(await result).toEqual({
+      ok: false,
+      message: "--worktree needs a name to resume a Session",
+    });
+    expect(locked).toEqual([]);
+    expect(existsSync(join(home, "worktrees"))).toBe(false);
+  });
+
+  it("reopens a Worktree that exists, and recreates one from its kept branch", async () => {
+    const first = await opened(repository, "fix-login");
+
+    expect((await opened(repository, "fix-login", { resume: true })).outcome).toBe("reopened");
+    git(repository, "worktree", "remove", first.path);
+    expect((await opened(repository, "fix-login", { resume: true })).outcome).toBe("recreated");
+  });
+
+  it("refuses rather than creates when the Worktree goes away after the first look", async () => {
+    const first = await opened(repository, "fix-login");
+    const result = openIn(repository, "fix-login", {
+      resume: true,
+      // Another Coding Agent removes the Worktree and its branch while this start takes its lock.
+      takeLock: async () => {
+        git(repository, "worktree", "remove", first.path);
+        git(repository, "branch", "-D", "coding-agent/fix-login");
+      },
+    }).opened;
+
+    expect(await result).toEqual({
+      ok: false,
+      message: "No worktree fix-login to resume: its folder and branch are gone",
+    });
+    expect(existsSync(first.path)).toBe(false);
+    expect(branchExists(repository, "coding-agent/fix-login")).toBe(false);
+  });
+});
+
 describe("the Session's Repository Root (ADR 0009 §6.6)", () => {
   const inside = join("packages", "ai");
 
