@@ -288,8 +288,8 @@ note when the branch merged cleanly with the old `main` and conflicts with the n
 mentions the author and names the merged pull request.
 
 A branch that already conflicted gets no second note. A branch that is only out of date gets no
-note. Each merge makes every open branch out of date. The ruleset of `main` requires an up-to-date
-branch, so the merge box on GitHub already shows it. On a push to `main` or to a pull request, the
+note. Each merge makes every open branch out of date. An out-of-date branch with no conflict can
+still merge, so it needs no note. On a push to `main` or to a pull request, the
 checkout fetches the full history of `main`. `git merge-tree` and the diff comparison need the
 merge base. Each fetch of a pull request commit gets the `GITHUB_TOKEN` through
 `GIT_CONFIG_*` environment variables, so the token never appears on the command line or in

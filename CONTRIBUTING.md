@@ -38,7 +38,7 @@ Nhóm áp dụng **Trunk-Based Development**: **trunk của repo là nhánh `mai
 | 2 | Cập nhật `main`, tách branch mới | Branch ngắn hạn theo đúng quy ước tên |
 | 3 | Code và commit | Các commit nhỏ (khuyến khích), message tiếng Anh |
 | 4 | Push branch lên remote | Branch đã có trên GitHub |
-| 5 | Rebase `main` mới nhất vào branch và xử lý hết conflict | Branch không còn lệch `main`, hết conflict |
+| 5 | Rebase `main` mới nhất vào branch và xử lý hết conflict | Branch hết conflict với `main` |
 | 6 | Mở Pull Request (ticket được Jira automation tự chuyển sang `In Review`), **tự review lại toàn bộ diff**, chuyển **Ready for review** | PR đúng định dạng tiêu đề, đã điền template, chủ PR hiểu rõ mọi thay đổi |
 | 7 | Request review, sửa theo góp ý | Đủ approve, mọi conversation đã resolve, CI pass |
 | 8 | **Squash and merge** vào `main` | `main` có thêm đúng 1 commit |
@@ -137,7 +137,7 @@ Nên push sớm và push thường xuyên để công việc không nằm hết 
 
 ## Bước 5: Đồng bộ với `main`
 
-Trước khi mở PR (và trước khi merge), branch phải được đồng bộ với `main` mới nhất. Nhóm **chỉ dùng `rebase`**, **không dùng `git merge`** để đồng bộ - mục đích là giữ lịch sử tuyến tính, sạch sẽ, không có commit merge rác trong branch:
+Trước khi mở PR, branch phải được đồng bộ với `main` mới nhất. Nhóm **chỉ dùng `rebase`**, **không dùng `git merge`** để đồng bộ - mục đích là giữ lịch sử tuyến tính, sạch sẽ, không có commit merge rác trong branch:
 
 Đứng ngay tại branch của mình và chạy:
 
@@ -154,6 +154,8 @@ git push --force-with-lease
 > Dùng `--force-with-lease` thay vì `--force`: nếu có người khác vừa push lên cùng branch, lệnh sẽ dừng lại thay vì ghi đè mất commit của họ.
 
 > **Lưu ý:** `git merge main` bị cấm trong quy trình của nhóm. Nếu lỡ tay merge, hãy gỡ commit merge ra rồi rebase lại.
+
+Khi `main` vừa có thay đổi đụng cùng vùng code với branch của mình, chủ PR nên rebase để CI chạy lại trước khi merge. GitHub không bắt branch phải up to date lúc merge, nên CI của PR có thể đã chạy trên `main` cũ. Một PR không conflict mà CI xanh vẫn có thể làm `main` hỏng, ví dụ khi PR khác vừa đổi tên một hàm mà PR này đang gọi.
 
 ### Khi có conflict
 
@@ -226,7 +228,7 @@ Trong lúc chưa tự review xong, để PR ở trạng thái **Draft** để tr
 
 **Chỉ chủ PR** mới được chuyển qua lại giữa **Draft** và **Ready for review**. Người khác (kể cả reviewer) không tự ý chuyển trạng thái PR của người khác theo cả hai chiều, vì chỉ chủ PR mới biết PR đã thực sự sẵn sàng hay chưa.
 
-Khi PR được mở ở trạng thái **Ready for review**, hoặc chuyển từ **Draft** sang **Ready for review**, GitHub Actions tự tạo một post trong kênh `#ticket-forum` trên Discord, tag chủ PR và các reviewer đã được request. Reviewer được request sau, review mới (tag chủ PR; comment liên tiếp của cùng một reviewer được gộp thành một tin, gửi sau khi reviewer ngừng comment 2 phút), commit mới khi PR đang Ready (tag reviewer, trừ khi lần push không đổi diff của PR, ví dụ rebase sạch lên `main`), PR chuyển về Draft, mở lại, merge hoặc đóng đều được báo vào cùng post đó. Khi PR được merge hoặc đóng, post tự được đóng (archive) sau tin báo. Nếu PR mở lại thì post cũng tự mở lại. Mỗi lần `main` có commit mới, bot gộp thử từng PR đang Ready với `main`: nếu PR vừa bị conflict thì bot tag chủ PR. PR chỉ bị cũ so với `main` thì bot không báo, vì GitHub đã tự chặn merge và hiện nút **Update branch**. Khi PR còn conflict, GitHub không chạy CI và không báo review vào Discord. Review trong lúc đó được bot báo bù ở lần push kế tiếp của chủ PR. Reviewer nào quá 24 giờ kể từ khi được request mà chưa review thì bot tag người đó trong giờ đầu tiên sau mốc 24 giờ, rồi cứ mỗi 24 giờ nhắc lại cho tới khi họ review. **Không tạo post cho PR bằng tay**, để tránh mỗi PR có hai post. Cấu hình xem [scripts/README.md](scripts/README.md#discord-pr-posts).
+Khi PR được mở ở trạng thái **Ready for review**, hoặc chuyển từ **Draft** sang **Ready for review**, GitHub Actions tự tạo một post trong kênh `#ticket-forum` trên Discord, tag chủ PR và các reviewer đã được request. Reviewer được request sau, review mới (tag chủ PR; comment liên tiếp của cùng một reviewer được gộp thành một tin, gửi sau khi reviewer ngừng comment 2 phút), commit mới khi PR đang Ready (tag reviewer, trừ khi lần push không đổi diff của PR, ví dụ rebase sạch lên `main`), PR chuyển về Draft, mở lại, merge hoặc đóng đều được báo vào cùng post đó. Khi PR được merge hoặc đóng, post tự được đóng (archive) sau tin báo. Nếu PR mở lại thì post cũng tự mở lại. Mỗi lần `main` có commit mới, bot gộp thử từng PR đang Ready với `main`: nếu PR vừa bị conflict thì bot tag chủ PR. PR chỉ bị cũ so với `main` mà không conflict thì bot không báo, vì PR vẫn merge được. Khi PR còn conflict, GitHub không chạy CI và không báo review vào Discord. Review trong lúc đó được bot báo bù ở lần push kế tiếp của chủ PR. Reviewer nào quá 24 giờ kể từ khi được request mà chưa review thì bot tag người đó trong giờ đầu tiên sau mốc 24 giờ, rồi cứ mỗi 24 giờ nhắc lại cho tới khi họ review. **Không tạo post cho PR bằng tay**, để tránh mỗi PR có hai post. Cấu hình xem [scripts/README.md](scripts/README.md#discord-pr-posts).
 
 Ngay khi PR được mở (kể cả Draft), ticket tự chuyển sang `In Review` ([Bước 1](#bước-1-nhận-ticket-trên-jira)).
 
@@ -242,7 +244,7 @@ Chỉ được request review khi PR đã thoả **cả ba** điều kiện sau:
 - **CI pass toàn bộ.** Không request review khi còn check đỏ - reviewer không phải người đi sửa lint hay test hộ.
 - **Branch đã up to date với `main`.** Rebase `main` mới nhất vào branch và xử lý hết conflict trước ([Bước 5](#bước-5-đồng-bộ-với-main)).
 
-Nếu trong lúc chờ review mà `main` đã tiến lên hoặc CI chuyển sang đỏ, chủ PR chủ động rebase và sửa cho xanh lại, không để reviewer phải chờ.
+Nếu trong lúc chờ review mà PR bị conflict với `main` hoặc CI chuyển sang đỏ, chủ PR chủ động rebase và sửa cho xanh lại, không để reviewer phải chờ.
 
 ### Với chủ PR
 
@@ -289,7 +291,7 @@ Mục đích: mỗi lần reviewer được gọi vào là một lần PR thực
 - **Tất cả reviewer** của PR phải approve, kể cả người không trực tiếp phụ trách task nhưng chủ động yêu cầu được review.
 - **Tất cả conversation trên PR phải được resolve** (xem [Bước 7](#bước-7-review)).
 - CI pass toàn bộ. Repo hiện có các check **PR title, Biome, import boundary, typecheck, test và build**.
-- Nhánh phải được **rebase lên `main` mới nhất** trước khi merge (xem [Bước 5](#bước-5-đồng-bộ-với-main)).
+- Không còn conflict với `main` (xem [Bước 5](#bước-5-đồng-bộ-với-main)).
 
 ### Cách merge
 

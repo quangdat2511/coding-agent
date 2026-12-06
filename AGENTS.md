@@ -117,7 +117,7 @@ there accepts no empty device as `--config`. On Windows, run the executable comp
   the `PR Title Lint` CI workflow (`.github/workflows/pr-title-lint.yml`).
   Commit messages should be in English.
 - **Merging**: squash and merge only, requires approval from all reviewers on the PR and passing
-  CI, and the branch must be rebased onto latest `main` first.
+  CI, and the branch must have no conflict with `main`.
 - Work is tracked in Jira; ticket IDs (`CDA-*`) correspond to branch/PR prefixes.
 - **No AI attribution in commits/PRs**: never add `Co-Authored-By: <AI>` trailers or "Generated
   with ..." footers to commit messages or PR descriptions in this repo, even when AI assisted —
