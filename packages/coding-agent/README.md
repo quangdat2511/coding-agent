@@ -544,7 +544,8 @@ ID        ACTIVE  TASKS  MODEL                        STATUS                    
 0c1d2e3f  5d ago  -      -                            newer                      -
 ```
 
-- ID is the first 8 characters of the Session id, enough for `--session`. ACTIVE is the time since
+- ID is the first 8 characters of the Session id, or more when another Session of the root starts
+  with the same 8, so it is always enough for `--session`. ACTIVE is the time since
   the Session's last line. TASKS counts the Coding Tasks, and MODEL is the model of the last Model
   Turn.
 - STATUS is `interrupted` when a crash cut off an Agent Run, which reopening the Session closes,
@@ -554,7 +555,9 @@ ID        ACTIVE  TASKS  MODEL                        STATUS                    
 - A damaged Session shows the name and model read before its malformed line, with no task count,
   though ACTIVE counts from its last well-formed line. A newer one shows only its id and the time
   its file last changed.
-- On a terminal, each name is cut to the terminal's width. A pipe gets whole names.
+- On a terminal, each name is cut to the terminal's width, but keeps at least 20 columns, so on a
+  narrow terminal the line wraps. A pipe gets whole names. Control characters, bidirectional
+  controls included, are left out of the name.
 - A root with no Session prints `No Sessions in ~/shop`.
 
 `--json` prints the same list as one document, with full ids, `lastActivity` in epoch milliseconds

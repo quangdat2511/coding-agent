@@ -4,7 +4,7 @@ import { diagnostic, messageOf, redactorOfAll, redactValue } from "./diagnostics
 import type { ExitCode } from "./exit-codes.ts";
 import { relativeTime } from "./relative-time.ts";
 import { canonicalRepoRoot, providerCredentials } from "./run-config.ts";
-import { SHORT_SESSION_ID_LENGTH } from "./session-id.ts";
+import { shortSessionId } from "./session-id.ts";
 import { listSessions, type SessionListEntry, type SessionStatus } from "./session-list.ts";
 import { createSessionLocks, shownPath, shownPid } from "./session-lock.ts";
 import type { SessionsArgs } from "./sessions-args.ts";
@@ -63,27 +63,38 @@ export async function printSessions(options: PrintSessionsOptions): Promise<Exit
 const GAP = "  ";
 const NONE = "-";
 const ELLIPSIS = "…";
-const CONTROL_CHARACTERS = /\p{Cc}/gu;
+// The control characters, and the bidirectional controls, which would reorder the rest of the line.
+const CONTROL_CHARACTERS = /[\p{Cc}‪-‮⁦-⁩]/gu;
+// The fewest columns a name keeps: on a narrower terminal the line wraps rather than lose the name.
+const MIN_NAME_WIDTH = 20;
 
 export interface SessionsTableView {
   // The Repository Root as it is shown, such as ~/shop.
   readonly shownRoot: string;
   // Epoch ms, from which ACTIVE counts back.
   readonly now: number;
-  // The width of the terminal that standard output is, to which each line's name is cut. Undefined
-  // when standard output is no terminal, so that a pipe gets whole names.
+  // The width of the terminal that standard output is, to which each line's name is cut, though
+  // never below MIN_NAME_WIDTH. Undefined when standard output is no terminal, so that a pipe gets
+  // whole names.
   readonly columns?: number;
 }
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
+// The columns `text` takes on a terminal: a wide character takes two.
+const widthOf = (text: string): number => Bun.stringWidth(text);
+
+// `text` followed by spaces up to `width` columns.
+const padTo = (text: string, width: number): string =>
+  text + " ".repeat(Math.max(width - widthOf(text), 0));
+
 // `text`, or as much of its start as fits in `width` columns, followed by an ellipsis.
 function cutToWidth(text: string, width: number): string {
-  if (Bun.stringWidth(text) <= width) return text;
+  if (widthOf(text) <= width) return text;
   let kept = "";
-  let used = Bun.stringWidth(ELLIPSIS);
+  let used = widthOf(ELLIPSIS);
   for (const { segment } of graphemes.segment(text)) {
-    used += Bun.stringWidth(segment);
+    used += widthOf(segment);
     if (used > width) break;
     kept += segment;
   }
@@ -116,11 +127,13 @@ function statusWords(status: SessionStatus): string {
   }
 }
 
-function rowOf(entry: SessionListEntry, now: number): Row {
+// `ids` are the ids of every listed Session. `--session` looks in this root first, so a start of the
+// id that none of them shares opens this Session.
+function rowOf(entry: SessionListEntry, ids: readonly string[], now: number): Row {
   const { id, lastActivity, codingTasks, model, status, name } = entry;
   return {
     cells: [
-      id.slice(0, SHORT_SESSION_ID_LENGTH),
+      shortSessionId(id, ids),
       relativeTime(lastActivity, now),
       codingTasks === undefined ? NONE : String(codingTasks),
       model === undefined ? NONE : `${model.provider}/${model.id}`,
@@ -151,14 +164,16 @@ export function sessionsTable(
   view: SessionsTableView,
 ): string {
   if (sessions.length === 0) return `No Sessions in ${view.shownRoot}\n`;
-  const rows = [HEADINGS, ...sessions.map((entry) => rowOf(entry, view.now))];
+  const ids = sessions.map(({ id }) => id);
+  const rows = [HEADINGS, ...sessions.map((entry) => rowOf(entry, ids, view.now))];
   const widths = HEADINGS.cells.map((_, column) =>
-    Math.max(...rows.map(({ cells }) => cells[column]?.length ?? 0)),
+    Math.max(...rows.map(({ cells }) => widthOf(cells[column] ?? ""))),
   );
   const lines = rows.map(({ cells, name }) => {
-    const start = cells.map((cell, column) => cell.padEnd(widths[column] ?? 0) + GAP).join("");
+    const start = cells.map((cell, column) => padTo(cell, widths[column] ?? 0) + GAP).join("");
     const { columns } = view;
-    return start + (columns === undefined ? name : cutToWidth(name, columns - start.length));
+    if (columns === undefined) return start + name;
+    return start + cutToWidth(name, Math.max(columns - widthOf(start), MIN_NAME_WIDTH));
   });
   return `Sessions in ${view.shownRoot}\n${lines.join("\n")}\n`;
 }

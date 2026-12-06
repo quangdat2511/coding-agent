@@ -75,13 +75,40 @@ describe("the table of a Repository Root's Sessions", () => {
     },
   );
 
+  it("lengthens the ids of Sessions that share their first 8 characters until they differ", () => {
+    const rows = sessionsTable(
+      [
+        { ...FREE, id: "1a2b3c4d-aaaa-4a7b-8c9d-0e1f2a3b4c5d" },
+        { ...FREE, id: "1a2b3c4d-bbbb-4a7b-8c9d-0e1f2a3b4c5d" },
+        OPEN_ELSEWHERE,
+      ],
+      { shownRoot: "~/shop", now: NOW },
+    ).split("\n");
+    expect(rows.slice(2, 5).map((row) => row.split(" ")[0])).toStrictEqual([
+      "1a2b3c4d-a",
+      "1a2b3c4d-b",
+      "9f8e7d6c",
+    ]);
+  });
+
+  it("lines up the columns by their width on a terminal, where a wide character takes two", () => {
+    const rows = sessionsTable(
+      [{ ...FREE, status: { kind: "openElsewhere", pid: 4242, hostname: "构建机" } }, FREE],
+      { shownRoot: "~/shop", now: NOW },
+    ).split("\n");
+    const nameStarts = rows
+      .slice(1, 4)
+      .map((row) => Bun.stringWidth(row.slice(0, row.lastIndexOf("  ") + 2)));
+    expect(new Set(nameStarts).size).toBe(1);
+  });
+
   it("says so in one line when the root has no Session", () => {
     expect(sessionsTable([], { shownRoot: "~/shop", now: NOW })).toBe("No Sessions in ~/shop\n");
   });
 });
 
 describe("the names in the table", () => {
-  // Each row's name starts in column 62, so an 80-column terminal leaves it 18.
+  // Each row's name starts in column 62, so a 90-column terminal leaves it 28.
   const rowOf = (name: string, columns?: number) =>
     sessionsTable([{ ...FREE, name }], { shownRoot: "~/shop", now: NOW, columns }).split("\n")[2];
   const before = "1a2b3c4d  2h ago  3      anthropic/claude-sonnet-5-5          ";
@@ -92,19 +119,45 @@ describe("the names in the table", () => {
   });
 
   it("cuts a name with an ellipsis to the terminal width", () => {
-    expect(rowOf(long, 80)).toBe(`${before}fix the login red…`);
-    expect(rowOf("fix the login redir", 80)).toBe(`${before}fix the login red…`);
-    expect(rowOf("fix the login redi", 80)).toBe(`${before}fix the login redi`);
+    expect(rowOf(long, 90)).toBe(`${before}fix the login redirect afte…`);
+    expect(rowOf("fix the login redirect after ", 90)).toBe(
+      `${before}fix the login redirect afte…`,
+    );
+    expect(rowOf("fix the login redirect after", 90)).toBe(`${before}fix the login redirect after`);
   });
 
   it("counts a wide character as two columns", () => {
-    expect(rowOf("修复登录重定向问题并添加测试", 80)).toBe(`${before}修复登录重定向问…`);
+    expect(rowOf("修复登录重定向问题并添加测试用例", 90)).toBe(
+      `${before}修复登录重定向问题并添加测…`,
+    );
+  });
+
+  it("keeps 20 columns for a name on a terminal too narrow for them, and lets the line wrap", () => {
+    expect(rowOf(long, 80)).toBe(`${before}fix the login redir…`);
+    expect(rowOf(long, 40)).toBe(`${before}fix the login redir…`);
+  });
+
+  it("keeps the NAME heading and every name when a long status fills an 80-column terminal", () => {
+    const [, heading, ...rows] = sessionsTable([FREE, OPEN_ELSEWHERE], {
+      shownRoot: "~/shop",
+      now: NOW,
+      columns: 80,
+    }).split("\n");
+    expect(heading).toEndWith("  NAME");
+    expect(rows.slice(0, 2).map((row) => row.slice(row.lastIndexOf("  ") + 2))).toStrictEqual([
+      "fix login redirect",
+      "add retry to fetch",
+    ]);
   });
 
   it("drops control characters, which a terminal would act on", () => {
     expect(rowOf("fix the \u001b[2Jlogin\u0007 redirect")).toBe(
       `${before}fix the [2Jlogin redirect`,
     );
+  });
+
+  it("drops bidirectional controls, which would reorder the rest of the line", () => {
+    expect(rowOf("fix ‮toh‬ ⁦login⁩")).toBe(`${before}fix toh login`);
   });
 });
 
