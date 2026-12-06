@@ -10,6 +10,12 @@ import { join } from "node:path";
 // a git that already exited reports its 0 and a git that hangs fails here, with its command named.
 const GIT_WAIT_MS = 10_000;
 
+// On Windows, Bun 1.3.14 starts this timeout from the clock of a loop that last ran at the previous
+// `spawnSync`. A test file whose first git comes more than 10 s after the last one would see git
+// stopped at once, so git runs there without a wait of its own, as it did before.
+const gitWait =
+  process.platform === "win32" ? {} : { timeout: GIT_WAIT_MS, killSignal: "SIGKILL" as const };
+
 function runGit(cwd: string, args: string[]) {
   return Bun.spawnSync(["git", ...args], {
     cwd,
@@ -22,8 +28,7 @@ function runGit(cwd: string, args: string[]) {
     },
     stdout: "pipe",
     stderr: "pipe",
-    timeout: GIT_WAIT_MS,
-    killSignal: "SIGKILL",
+    ...gitWait,
   });
 }
 
