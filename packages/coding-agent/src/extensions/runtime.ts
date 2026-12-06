@@ -5,9 +5,11 @@
  */
 import type { RepoPath, RunEvent, ToolRegistry, WorkspaceResolver } from "@coding-agent/agent-core";
 import type { TObject } from "typebox";
+import { type ExtensionCacheEvictionPlan, evictExtensionCaches } from "./cache.ts";
 import {
   createDefaultDiscoverySources,
   discoverExtensions,
+  type ExtensionSource,
   type ResolvedExtensionCandidate,
 } from "./discovery.ts";
 import { type BuiltinExtensionDescriptor, type LoadedExtension, loadExtensions } from "./loader.ts";
@@ -50,6 +52,7 @@ const ALREADY_TRUSTED_GATE: ExtensionTrustGate = { evaluate: () => ({ allowed: t
 const DEFAULT_OBSERVER_DRAIN_GRACE_MS = 50;
 
 export interface ActiveAgentRunExtensions {
+  isActive(): boolean;
   snapshot(): {
     readonly registry: ToolRegistry;
     readonly promptMetadata: readonly ExtensionToolPromptMetadata[];
@@ -101,6 +104,31 @@ export interface StartupExtensionsOptions {
   readonly onDiagnostic?: (diagnostic: ExtensionDiagnostic) => void;
   readonly onToolDiagnostic?: (diagnostic: ExtensionToolDiagnostic) => void;
   readonly onUiNotify?: (extensionId: string, text: string, level: ExtensionNotifyLevel) => void;
+  /** Optional UI state teardown hook invoked on session_shutdown and Extension Reload (CDA-239). */
+  readonly onClearUi?: () => void;
+}
+
+export interface ExtensionRuntimeReloadLoadedEntry {
+  readonly id: string;
+  readonly source: ExtensionSource;
+  readonly path?: string;
+}
+
+export interface ExtensionRuntimeReloadFailedEntry {
+  readonly path: string;
+  readonly message: string;
+}
+
+export interface ExtensionRuntimeReloadSkippedEntry {
+  readonly path: string;
+  readonly reason: string;
+}
+
+export interface ExtensionRuntimeReloadResult {
+  readonly loaded: readonly ExtensionRuntimeReloadLoadedEntry[];
+  readonly failed: readonly ExtensionRuntimeReloadFailedEntry[];
+  readonly skipped: readonly ExtensionRuntimeReloadSkippedEntry[];
+  readonly notices: readonly string[];
 }
 
 export interface StartupExtensionRuntime {
@@ -109,6 +137,16 @@ export interface StartupExtensionRuntime {
   readonly notices: readonly string[];
   readonly binding?: AgentRunExtensionsBinding;
   dispatchSessionStart(reason: SessionStartReason): Promise<void>;
+  dispatchInput(event: {
+    readonly text: string;
+    readonly kind: "task" | "followUp" | "steer";
+  }): Promise<
+    | { readonly action: "continue"; readonly text: string; readonly transformed: boolean }
+    | { readonly action: "handled" }
+  >;
+  onSessionShutdown(reason: "new" | "resume"): Promise<void>;
+  onSessionStart(reason: "new" | "resume", sessionId: string): Promise<void>;
+  reload(sessionId: string): Promise<ExtensionRuntimeReloadResult>;
   waitForObservers(graceMs?: number): Promise<void>;
   shutdown(reason: SessionShutdownReason): Promise<void>;
 }
@@ -223,9 +261,45 @@ function untrustedRepoNotice(paths: readonly string[], redact: (text: string) =>
   );
 }
 
-export async function createStartupExtensionRuntime(
+interface EvaluatedDiscovery {
+  readonly allowedCandidates: readonly ResolvedExtensionCandidate[];
+  readonly failed: readonly ExtensionRuntimeReloadFailedEntry[];
+  readonly skipped: readonly ExtensionRuntimeReloadSkippedEntry[];
+  readonly notices: readonly string[];
+  readonly fatalError?: string;
+}
+
+function recordReloadSkip(
+  skipped: ExtensionRuntimeReloadSkippedEntry[],
+  notices: string[],
+  redact: (text: string) => string,
+  path: string,
+  reason: string,
+  includeNotice = true,
+): void {
+  skipped.push({ path: redact(path), reason: redact(reason) });
+  if (includeNotice) {
+    notices.push(redact(`Extension ${path} skipped: ${reason}`));
+  }
+}
+
+function recordReloadFailure(
+  failed: ExtensionRuntimeReloadFailedEntry[],
+  notices: string[],
+  redact: (text: string) => string,
+  path: string,
+  message: string,
+  noticeText: string,
+): void {
+  failed.push({ path: redact(path), message: redact(message) });
+  notices.push(redact(noticeText));
+}
+
+async function discoverAndEvaluateCandidates(
   options: StartupExtensionsOptions,
-): Promise<StartupExtensionRuntime> {
+  trustGate: ExtensionTrustGate,
+  isReload: boolean,
+): Promise<EvaluatedDiscovery> {
   const sources = createDefaultDiscoverySources({
     codingAgentHome: options.codingAgentHome,
     repoRoot: options.repoRoot,
@@ -235,46 +309,50 @@ export async function createStartupExtensionRuntime(
   });
 
   const discovery = await discoverExtensions(sources);
+  const failed: ExtensionRuntimeReloadFailedEntry[] = [];
+  const skipped: ExtensionRuntimeReloadSkippedEntry[] = [];
   const notices: string[] = [];
-  let fatalDiscoveryError: string | undefined;
+  let fatalError: string | undefined;
 
   for (const diag of discovery.diagnostics) {
-    if (diag.fatal) {
-      fatalDiscoveryError ??= options.redact(diag.message);
+    if (!isReload && diag.fatal) {
+      fatalError ??= options.redact(diag.message);
+    } else if (isReload) {
+      recordReloadFailure(
+        failed,
+        notices,
+        options.redact,
+        diag.path,
+        diag.message,
+        `Extension candidate ${diag.path} failed to load: ${diag.message}`,
+      );
     } else {
       notices.push(options.redact(`Extension candidate ${diag.path} skipped: ${diag.message}`));
     }
   }
 
-  const emptyRuntime = (fatalError?: string): StartupExtensionRuntime => ({
-    hasActiveExtensions: false,
-    ...(fatalError !== undefined ? { fatalError } : {}),
-    notices,
-    dispatchSessionStart: async () => undefined,
-    waitForObservers: async () => undefined,
-    shutdown: async () => undefined,
-  });
-
-  if (fatalDiscoveryError !== undefined) {
-    return emptyRuntime(fatalDiscoveryError);
+  if (fatalError !== undefined) {
+    return { allowedCandidates: [], failed, skipped, notices, fatalError };
   }
 
-  const trustGate = createPreProjectTrustGate({
-    trustRepoExtensions: options.trustRepoExtensions === true,
-  });
   const allowedCandidates: ResolvedExtensionCandidate[] = [];
   const untrustedRepoPaths: string[] = [];
 
   for (const candidate of discovery.candidates) {
     const decision = await trustGate.evaluate(candidate);
     if (!decision.allowed) {
-      if (decision.code === "untrusted_repo_extension") {
+      const untrustedRepo = decision.code === "untrusted_repo_extension";
+      if (untrustedRepo) {
         untrustedRepoPaths.push(candidate.entryPath);
-      } else {
-        notices.push(
-          options.redact(`Extension ${candidate.entryPath} skipped: ${decision.reason}`),
-        );
       }
+      recordReloadSkip(
+        skipped,
+        notices,
+        options.redact,
+        candidate.entryPath,
+        decision.reason,
+        !untrustedRepo,
+      );
       continue;
     }
     allowedCandidates.push(candidate);
@@ -284,15 +362,47 @@ export async function createStartupExtensionRuntime(
     notices.push(untrustedRepoNotice(untrustedRepoPaths, options.redact));
   }
 
-  const builtins = options.builtins ?? [];
+  return { allowedCandidates, failed, skipped, notices };
+}
 
-  if (allowedCandidates.length === 0 && builtins.length === 0) {
-    return emptyRuntime();
+export async function createStartupExtensionRuntime(
+  options: StartupExtensionsOptions,
+): Promise<StartupExtensionRuntime> {
+  const trustGate = createPreProjectTrustGate({
+    trustRepoExtensions: options.trustRepoExtensions === true,
+  });
+  const builtins = options.builtins ?? [];
+  const initial = await discoverAndEvaluateCandidates(options, trustGate, false);
+  const notices: string[] = [...initial.notices];
+
+  if (initial.fatalError !== undefined) {
+    return {
+      hasActiveExtensions: false,
+      fatalError: initial.fatalError,
+      notices,
+      dispatchSessionStart: async () => undefined,
+      dispatchInput: async (event) => ({
+        action: "continue",
+        text: event.text,
+        transformed: false,
+      }),
+      onSessionShutdown: async () => undefined,
+      onSessionStart: async () => undefined,
+      reload: async () => ({ loaded: [], failed: [], skipped: [], notices: [] }),
+      waitForObservers: async () => undefined,
+      shutdown: async () => undefined,
+    };
   }
 
+  let currentSessionId = options.sessionId;
+  const startupCandidates = initial.allowedCandidates;
+  let hasLoadedOnce = false;
   let runner: ExtensionRunner | undefined;
   let toolManager: ExtensionToolManager | undefined;
   let loadedHandles: readonly LoadedExtension[] = [];
+  let lastEvictionPlan: ExtensionCacheEvictionPlan | undefined;
+  let boundWorkspace: WorkspaceResolver | undefined;
+  let boundBaseTools: ToolRegistry | undefined;
   let sessionStarted = false;
   let attachedRunId: string | undefined;
   let toolCallIdLookup: ((toolName: string) => string | undefined) | undefined;
@@ -317,87 +427,155 @@ export async function createStartupExtensionRuntime(
     toolManager?.invalidate();
   };
 
-  const binding: AgentRunExtensionsBinding = {
-    async prepare({ workspace, baseTools }) {
-      const createdRunner = createExtensionRunner({
-        sessionId: options.sessionId,
-        repoRoot: workspace.repoRoot as RepoPath,
-        hasUI: options.mode === "interactive",
-        ui: defaultUI,
-        getUI: getUIFor,
-        getCurrentToolCallId: (toolName) => toolCallIdLookup?.(toolName),
-        cancelRun: () => options.cancelRun(),
-        redact: options.redact,
-        ...(options.onDiagnostic !== undefined ? { onDiagnostic: options.onDiagnostic } : {}),
-      });
-      const createdToolManager = createExtensionToolManager({
-        baseTools,
-        getExtensionContext: (extensionId) => createdRunner.getExtensionContext(extensionId),
-        redact: options.redact,
-        ...(options.onToolDiagnostic !== undefined
-          ? { onDiagnostic: options.onToolDiagnostic }
-          : {}),
-      });
+  const instantiateAndLoad = async (params: {
+    readonly workspace: WorkspaceResolver;
+    readonly baseTools: ToolRegistry;
+    readonly candidates: readonly ResolvedExtensionCandidate[];
+    readonly isReload: boolean;
+  }) => {
+    if (params.candidates.length === 0 && builtins.length === 0) {
+      runner = undefined;
+      toolManager = undefined;
+      loadedHandles = [];
+      hasLoadedOnce = true;
+      return {
+        ok: true as const,
+        loaded: [] as ExtensionRuntimeReloadLoadedEntry[],
+        failed: [] as ExtensionRuntimeReloadFailedEntry[],
+        skipped: [] as ExtensionRuntimeReloadSkippedEntry[],
+        notices: [] as string[],
+      };
+    }
 
-      runner = createdRunner;
-      toolManager = createdToolManager;
+    const createdRunner = createExtensionRunner({
+      sessionId: currentSessionId,
+      repoRoot: params.workspace.repoRoot as RepoPath,
+      hasUI: options.mode === "interactive",
+      ui: defaultUI,
+      getUI: getUIFor,
+      getCurrentToolCallId: (toolName) => toolCallIdLookup?.(toolName),
+      cancelRun: () => options.cancelRun(),
+      redact: options.redact,
+      ...(options.onDiagnostic !== undefined ? { onDiagnostic: options.onDiagnostic } : {}),
+      ...(options.onClearUi !== undefined ? { onClearUi: options.onClearUi } : {}),
+    });
+    const createdToolManager = createExtensionToolManager({
+      baseTools: params.baseTools,
+      getExtensionContext: (extensionId) => createdRunner.getExtensionContext(extensionId),
+      redact: options.redact,
+      ...(options.onToolDiagnostic !== undefined ? { onDiagnostic: options.onToolDiagnostic } : {}),
+    });
 
-      const loadedResult = await loadExtensions({
-        candidates: allowedCandidates,
-        ...(builtins.length > 0 ? { builtins } : {}),
-        // Candidates were already trust-checked before `emptyRuntime()` short-circuiting.
-        trustGate: ALREADY_TRUSTED_GATE,
-        createTransaction: ({ id, source, replaceable }) =>
-          createCompositeExtensionTransaction({
-            id,
-            source,
-            replaceable: replaceable === true,
-            runner: createdRunner,
-            toolManager: createdToolManager,
-          }),
-      });
-      loadedHandles = loadedResult.loaded;
+    runner = createdRunner;
+    toolManager = createdToolManager;
 
+    const loadedResult = await loadExtensions({
+      candidates: params.candidates,
+      ...(builtins.length > 0 ? { builtins } : {}),
+      // Candidates were already trust-checked above.
+      trustGate: ALREADY_TRUSTED_GATE,
+      createTransaction: ({ id, source, replaceable }) =>
+        createCompositeExtensionTransaction({
+          id,
+          source,
+          replaceable: replaceable === true,
+          runner: createdRunner,
+          toolManager: createdToolManager,
+        }),
+    });
+    loadedHandles = loadedResult.loaded;
+    lastEvictionPlan = loadedResult.evictionPlan;
+    hasLoadedOnce = true;
+
+    if (!params.isReload) {
       const firstFatal = loadedResult.failed.find((entry) => entry.fatal);
       if (firstFatal !== undefined) {
         // Startup failed before session_start: invalidate loaded handles without firing
         // session_shutdown on healthy earlier extensions (ADR 0011 §2.5).
         invalidateAll();
         return {
-          ok: false,
-          code: "INVALID_CONFIGURATION",
+          ok: false as const,
+          code: "INVALID_CONFIGURATION" as const,
           message: options.redact(firstFatal.message),
         };
       }
+    }
 
-      for (const failed of loadedResult.failed) {
-        notices.push(
-          options.redact(
-            `Extension ${failed.path} failed to load and was skipped: ${failed.message}`,
-          ),
-        );
+    const loadNotices: string[] = [];
+    const failed: ExtensionRuntimeReloadFailedEntry[] = [];
+    const skipped: ExtensionRuntimeReloadSkippedEntry[] = [];
+
+    for (const entry of loadedResult.failed) {
+      recordReloadFailure(
+        failed,
+        loadNotices,
+        options.redact,
+        entry.path,
+        entry.message,
+        `Extension ${entry.path} failed to load and was skipped: ${entry.message}`,
+      );
+    }
+    for (const entry of loadedResult.skipped) {
+      recordReloadSkip(skipped, loadNotices, options.redact, entry.path, entry.reason);
+    }
+
+    const loaded: ExtensionRuntimeReloadLoadedEntry[] = loadedResult.loaded.map((ext) => ({
+      id: ext.id,
+      source: ext.source,
+      ...(ext.entryPath !== undefined ? { path: options.redact(ext.entryPath) } : {}),
+    }));
+
+    return {
+      ok: true as const,
+      runner: createdRunner,
+      loaded,
+      failed,
+      skipped,
+      notices: loadNotices,
+    };
+  };
+
+  const binding: AgentRunExtensionsBinding = {
+    async prepare({ workspace, baseTools }) {
+      boundWorkspace = workspace;
+      boundBaseTools = baseTools;
+
+      const loaded = await instantiateAndLoad({
+        workspace,
+        baseTools,
+        candidates: startupCandidates,
+        isReload: false,
+      });
+      if (!loaded.ok) {
+        return loaded;
       }
-      for (const skipped of loadedResult.skipped) {
-        notices.push(options.redact(`Extension ${skipped.path} skipped: ${skipped.reason}`));
-      }
+      notices.push(...loaded.notices);
 
       const active: ActiveAgentRunExtensions = {
+        isActive: () => loadedHandles.length > 0,
         snapshot: () => {
-          const snap = createdToolManager.snapshot();
+          if (runner === undefined || toolManager === undefined) {
+            return { registry: baseTools, promptMetadata: [] };
+          }
+          const snap = toolManager.snapshot();
           return {
-            registry: createdRunner.decorateToolRegistry(snap.registry),
+            registry: runner.decorateToolRegistry(snap.registry),
             promptMetadata: snap.promptMetadata,
           };
         },
-        renderSystemPromptSections: (reason) =>
-          createdRunner.renderSystemPromptSections({
+        renderSystemPromptSections: (reason) => {
+          if (runner === undefined) return Promise.resolve([]);
+          return runner.renderSystemPromptSections({
             repoRoot: workspace.repoRoot as RepoPath,
             reason,
-          }),
+          });
+        },
         attachRun({ runId, signal, getToolCallId, events }) {
+          const activeRunner = runner;
+          if (activeRunner === undefined) return () => undefined;
           attachedRunId = runId;
           toolCallIdLookup = getToolCallId;
-          createdRunner.setActiveRun(runId, signal);
+          activeRunner.setActiveRun(runId, signal);
           const trackedEvents = events.catch(() => undefined);
           activeEventStreams.add(trackedEvents);
           void trackedEvents.finally(() => {
@@ -407,44 +585,124 @@ export async function createStartupExtensionRuntime(
             if (attachedRunId !== runId) return;
             attachedRunId = undefined;
             toolCallIdLookup = undefined;
-            createdRunner.clearActiveRun();
+            activeRunner.clearActiveRun();
           };
         },
-        observeRunEvent: (event) => createdRunner.observeRunEvent(event),
+        observeRunEvent: (event) => runner?.observeRunEvent(event),
       };
 
       return { ok: true, active };
     },
   };
 
+  const waitForObservers = async (graceMs = DEFAULT_OBSERVER_DRAIN_GRACE_MS): Promise<void> => {
+    const activeRunner = runner;
+    if (activeRunner === undefined) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        (async () => {
+          if (activeEventStreams.size > 0) {
+            await Promise.all([...activeEventStreams]);
+          }
+          await activeRunner.waitForObservers();
+        })(),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, graceMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+
   return {
-    hasActiveExtensions: true,
+    get hasActiveExtensions() {
+      return hasLoadedOnce
+        ? loadedHandles.length > 0
+        : startupCandidates.length > 0 || builtins.length > 0;
+    },
     notices,
     binding,
     async dispatchSessionStart(reason) {
-      if (runner === undefined) return;
       sessionStarted = true;
+      if (runner === undefined) return;
       await runner.dispatchSessionStart({ reason });
     },
-    async waitForObservers(graceMs = DEFAULT_OBSERVER_DRAIN_GRACE_MS) {
-      if (runner === undefined) return;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          (async () => {
-            if (activeEventStreams.size > 0) {
-              await Promise.all([...activeEventStreams]);
-            }
-            await runner.waitForObservers();
-          })(),
-          new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, graceMs);
-          }),
-        ]);
-      } finally {
-        if (timer !== undefined) clearTimeout(timer);
+    async dispatchInput(event) {
+      if (runner === undefined) {
+        return { action: "continue", text: event.text, transformed: false };
       }
+      return runner.dispatchInput(event);
     },
+    async onSessionShutdown(reason) {
+      if (runner === undefined || !sessionStarted) return;
+      await waitForObservers();
+      await runner.transitionShutdown(reason);
+    },
+    async onSessionStart(reason, sessionId) {
+      currentSessionId = sessionId;
+      sessionStarted = true;
+      if (runner === undefined) return;
+      runner.setSessionId(sessionId);
+      await runner.dispatchSessionStart({ reason });
+    },
+    async reload(sessionId) {
+      currentSessionId = sessionId;
+      if (runner !== undefined && sessionStarted) {
+        await runner.shutdown({ reason: "reload" });
+      }
+      invalidateAll();
+      attachedRunId = undefined;
+      toolCallIdLookup = undefined;
+      activeEventStreams.clear();
+      runner = undefined;
+      toolManager = undefined;
+      loadedHandles = [];
+
+      if (lastEvictionPlan !== undefined) {
+        evictExtensionCaches(lastEvictionPlan);
+      }
+
+      const evaluated = await discoverAndEvaluateCandidates(options, trustGate, true);
+
+      if (boundWorkspace === undefined || boundBaseTools === undefined) {
+        return {
+          loaded: [],
+          failed: evaluated.failed,
+          skipped: evaluated.skipped,
+          notices: evaluated.notices,
+        };
+      }
+
+      const loaded = await instantiateAndLoad({
+        workspace: boundWorkspace,
+        baseTools: boundBaseTools,
+        candidates: evaluated.allowedCandidates,
+        isReload: true,
+      });
+      if (!loaded.ok) {
+        return {
+          loaded: [],
+          failed: evaluated.failed,
+          skipped: evaluated.skipped,
+          notices: evaluated.notices,
+        };
+      }
+
+      sessionStarted = true;
+      if (loaded.runner !== undefined) {
+        await loaded.runner.dispatchSessionStart({ reason: "reload" });
+      }
+
+      return {
+        loaded: loaded.loaded,
+        failed: [...evaluated.failed, ...loaded.failed],
+        skipped: [...evaluated.skipped, ...loaded.skipped],
+        notices: [...evaluated.notices, ...loaded.notices],
+      };
+    },
+    waitForObservers,
     async shutdown(reason) {
       if (runner !== undefined && sessionStarted) {
         await runner.shutdown({ reason });

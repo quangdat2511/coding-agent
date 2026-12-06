@@ -2,6 +2,13 @@ import type { AgentResult, AgentRun, RunEvent, RunLimits } from "@coding-agent/a
 import type { Message } from "@coding-agent/ai";
 import type { OpenAgentRun } from "./agent-run-factory.ts";
 import { messageOf, redactValue } from "./diagnostics.ts";
+import type { InputEvent } from "./extensions/public.ts";
+import type { InputDispatchOutcome } from "./extensions/runner.ts";
+import type {
+  ExtensionRuntimeReloadFailedEntry,
+  ExtensionRuntimeReloadLoadedEntry,
+  ExtensionRuntimeReloadSkippedEntry,
+} from "./extensions/runtime.ts";
 import {
   createPromptQueue,
   type QueuedItem,
@@ -129,10 +136,14 @@ export interface ControllerActions {
   readonly "session.submit": {
     // `kind` says what the text becomes during a run: a Steer for the running Coding Task, or a
     // Follow-up. With no run active, either kind opens a run with the text at once (ADR 0009 §3.8)
-    // and the reply carries its runId; during a run, the reply carries the queued item's id.
+    // and the reply carries its runId; during a run, the reply carries the queued item's id. An
+    // Extension `input` hook that handles the input short-circuits with `handled: true`.
     readonly args: { readonly text: string; readonly kind: QueuedKind };
     readonly reply: Promise<
-      Reply<{ readonly runId: string } | { readonly itemId: string }, EmptyText | Failed | Stopping>
+      Reply<
+        { readonly runId: string } | { readonly itemId: string } | { readonly handled: true },
+        EmptyText | Failed | Stopping
+      >
     >;
   };
   readonly "queue.sendNow": {
@@ -177,6 +188,19 @@ export interface ControllerActions {
       readonly reason?: string;
     };
     readonly reply: Promise<Reply<object, Settled | Failed | Stopping>>;
+  };
+  readonly "extensions.reload": {
+    readonly args: Readonly<Record<string, never>>;
+    readonly reply: Promise<
+      Reply<
+        {
+          readonly loaded: readonly ExtensionRuntimeReloadLoadedEntry[];
+          readonly failed: readonly ExtensionRuntimeReloadFailedEntry[];
+          readonly skipped: readonly ExtensionRuntimeReloadSkippedEntry[];
+        },
+        RunActive | Stopping | Failed
+      >
+    >;
   };
   readonly "app.quit": {
     // The number of waiting Follow-ups the person agreed to discard, 0 when nothing waits. While
@@ -264,6 +288,24 @@ export interface SessionSwitcher {
   resume(sessionId: string): Promise<Switched<ResumeRefusal>>;
 }
 
+export type SessionExtensionsReloadResult =
+  | {
+      readonly ok: true;
+      readonly loaded: readonly ExtensionRuntimeReloadLoadedEntry[];
+      readonly failed: readonly ExtensionRuntimeReloadFailedEntry[];
+      readonly skipped: readonly ExtensionRuntimeReloadSkippedEntry[];
+      readonly systemPrompt: string;
+      readonly notices?: readonly string[];
+    }
+  | { readonly ok: false; readonly message: string };
+
+export interface SessionExtensions {
+  dispatchInput(event: InputEvent): Promise<InputDispatchOutcome>;
+  onSessionShutdown?(reason: "new" | "resume"): Promise<void>;
+  onSessionStart?(reason: "new" | "resume", sessionId: string): Promise<void>;
+  reload?(sessionId: string): Promise<SessionExtensionsReloadResult>;
+}
+
 export interface SessionControllerOptions {
   readonly session: OpenedSession;
   // The canonical Repository Root.
@@ -280,6 +322,7 @@ export interface SessionControllerOptions {
   readonly newItemId?: () => string;
   // Left out, the Session Actions are refused with `failed`.
   readonly sessions?: SessionSwitcher;
+  readonly extensions?: SessionExtensions;
 }
 
 // The message of a Session Action's `failed` refusal when the controller has no SessionSwitcher.
@@ -287,6 +330,12 @@ export const NO_SESSION_SWITCH = "Sessions cannot be switched here";
 
 // The message of a Session Action's `failed` refusal while another switch waits for its lock.
 export const SWITCH_UNDER_WAY = "another Session is being opened";
+
+// The message of `extensions.reload` when the controller has no extension reload handler.
+export const NO_EXTENSION_RELOAD = "Extensions cannot be reloaded here";
+
+// The message of a refusal while an Extension Reload is already running.
+export const RELOAD_UNDER_WAY = "Extension Reload is already under way";
 
 // The Session Usage of a Session's log: its completed Model Turns, summed (ADR 0009 §12).
 function usageOf(log: readonly SessionLogEntry[]): SessionUsage | undefined {
@@ -365,6 +414,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
   let active: ActiveRun | undefined;
   // Set while a Session Action waits for the new Session's lock and file.
   let switching = false;
+  // Set while extension lifecycle hooks run around a committed Session transition.
+  let transitioning = false;
+  // Set while `extensions.reload` is executing.
+  let reloading = false;
+  // Incremented on Session switch (`adopt`) and `extensions.reload` to reject stale async `submit`s.
+  let sessionGeneration = 0;
   // Why the Follow-ups wait, from the last run that ran a Coding Task, or "failed" after a
   // Follow-up's run was refused at open. Undefined after a success.
   let waiting: WaitingReason | undefined;
@@ -669,14 +724,34 @@ export function createSessionController(options: SessionControllerOptions): Sess
     waiting = "failed";
   }
 
+  function submitGuard() {
+    if (stopping) return refused("stopping");
+    if (transitioning) return failed(SWITCH_UNDER_WAY);
+    if (reloading) return failed(RELOAD_UNDER_WAY);
+    return undefined;
+  }
+
   async function submit({
     text,
     kind,
   }: ControllerActions["session.submit"]["args"]): ControllerActions["session.submit"]["reply"] {
-    if (stopping) return refused("stopping");
+    const before = submitGuard();
+    if (before !== undefined) return before;
     if (text.trim() === "") return refused("empty_text");
+    let effectiveText = text;
+    if (options.extensions !== undefined) {
+      const generation = sessionGeneration;
+      const inputKind = active === undefined ? "task" : kind;
+      const outcome = await options.extensions.dispatchInput({ text, kind: inputKind });
+      const after = submitGuard();
+      if (after !== undefined) return after;
+      if (generation !== sessionGeneration) return failed(SWITCH_UNDER_WAY);
+      if (outcome.action === "handled") return { ok: true, handled: true };
+      effectiveText = outcome.text;
+      if (effectiveText.trim() === "") return refused("empty_text");
+    }
     if (active !== undefined) {
-      const itemId = queue.enqueue(kind, text);
+      const itemId = queue.enqueue(kind, effectiveText);
       if (itemId === undefined) return refused("empty_text");
       publishState();
       return { ok: true, itemId };
@@ -685,7 +760,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     // adds no Session notice: the reply says why.
     const opened = open();
     if (!opened.ok) return failed(opened.message);
-    const started = await start(opened.current, text);
+    const started = await start(opened.current, effectiveText);
     if (!started.ok) return failed(started.message);
     return { ok: true, runId: opened.current.id };
   }
@@ -859,6 +934,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     naming = new AbortController();
     queue.discard();
     waiting = undefined;
+    sessionGeneration += 1;
     const opened = next.open();
     session.id = opened.id;
     session.name = redact(opened.name ?? "");
@@ -880,12 +956,13 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // changed meanwhile. A switch the controller does not make releases the new lock.
   async function switchTo<Refusal extends { readonly code: string }>(
     discard: number,
+    reason: "new" | "resume",
     open: (sessions: SessionSwitcher) => Promise<Switched<Refusal>>,
   ): Promise<Switched<Refusal | RunActive | FollowUpsWaiting | Stopping | Failed>> {
     const before = switchRefusal(discard);
     if (before !== undefined) return { ok: false, reason: before };
     if (options.sessions === undefined) return failed(NO_SESSION_SWITCH);
-    if (switching) return failed(SWITCH_UNDER_WAY);
+    if (switching || transitioning || reloading) return failed(SWITCH_UNDER_WAY);
     switching = true;
     let switched: Switched<Refusal>;
     try {
@@ -901,7 +978,18 @@ export function createSessionController(options: SessionControllerOptions): Sess
       switched.opened.abandon();
       return { ok: false, reason: after };
     }
-    adopt(switched.opened);
+    transitioning = true;
+    try {
+      await options.extensions?.onSessionShutdown?.(reason);
+      if (stopping) {
+        switched.opened.abandon();
+        return { ok: false, reason: { code: "stopping" } };
+      }
+      adopt(switched.opened);
+      await options.extensions?.onSessionStart?.(reason, session.id);
+    } finally {
+      transitioning = false;
+    }
     return switched;
   }
 
@@ -909,7 +997,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     discard,
   }: ControllerActions["session.new"]["args"]): ControllerActions["session.new"]["reply"] {
     const previousSaved = onDisk;
-    const switched = await switchTo(discard, (sessions) => sessions.openNew());
+    const switched = await switchTo(discard, "new", (sessions) => sessions.openNew());
     if (!switched.ok) return redactValue(switched, redact);
     return { ok: true, sessionId: session.id, previousSaved };
   }
@@ -940,9 +1028,40 @@ export function createSessionController(options: SessionControllerOptions): Sess
     discard,
   }: ControllerActions["session.resume"]["args"]): ControllerActions["session.resume"]["reply"] {
     if (!stopping && active === undefined && sessionId === session.id) return refused("current");
-    const switched = await switchTo(discard, (sessions) => sessions.resume(sessionId));
+    const switched = await switchTo(discard, "resume", (sessions) => sessions.resume(sessionId));
     if (!switched.ok) return redactValue(switched, redact);
     return ok;
+  }
+
+  async function reloadExtensions(): ControllerActions["extensions.reload"]["reply"] {
+    if (stopping) return refused("stopping");
+    if (active !== undefined) return refused("run_active");
+    if (switching || transitioning || reloading) return failed(RELOAD_UNDER_WAY);
+    const reload = options.extensions?.reload;
+    if (reload === undefined) return failed(NO_EXTENSION_RELOAD);
+
+    reloading = true;
+    try {
+      const result = await reload(session.id);
+      if (stopping) return refused("stopping");
+      if (!result.ok) return failed(result.message);
+      sessionGeneration += 1;
+      session.systemPrompt = result.systemPrompt;
+      for (const text of result.notices ?? []) notify(text);
+      return redactValue(
+        {
+          ok: true,
+          loaded: result.loaded,
+          failed: result.failed,
+          skipped: result.skipped,
+        },
+        redact,
+      );
+    } catch (error) {
+      return failed(messageOf(error));
+    } finally {
+      reloading = false;
+    }
   }
 
   const actions: {
@@ -959,6 +1078,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     "queue.editEnd": editEnd,
     "queue.delete": deleteItem,
     "queue.dequeue": dequeue,
+    "extensions.reload": reloadExtensions,
     "app.quit": quitApp,
   };
 

@@ -352,4 +352,177 @@ describe("createStartupExtensionRuntime", () => {
     expect(sections.map((section) => section.id)).toEqual(["core-sec", "cli-sec"]);
     await runtime.shutdown("quit");
   });
+
+  it("reloads edited extensions, recovers from prior failure, invalidates stale handles, and preserves trust/CLI state", async () => {
+    const userExtDir = join(homeDir, "extensions");
+    const repoExtDir = join(repoDir, ".coding-agent", "extensions");
+    await mkdir(userExtDir, { recursive: true });
+    await mkdir(repoExtDir, { recursive: true });
+
+    const brokenUserExt = join(userExtDir, "editable.ts");
+    const repoUntrustedExt = join(repoExtDir, "untrusted.ts");
+    const cliExt = join(sandbox, "cli-ext.ts");
+    const lifecycle: string[] = [];
+
+    // Start with syntax error in userExt, untrusted repoExt, and working cliExt.
+    await writeFile(brokenUserExt, "export default ( => broken syntax\n");
+    await writeFile(repoUntrustedExt, "export default () => {};\n");
+    await writeFile(
+      cliExt,
+      [
+        "import { Type } from '@coding-agent/coding-agent/extensions';",
+        "export let staleApi;",
+        "export let staleCtx;",
+        "export default function (api) {",
+        "  staleApi = api;",
+        "  api.on('session_start', (ev, ctx) => {",
+        "    staleCtx = ctx;",
+        "  });",
+        "  api.registerTool({",
+        "    name: 'cli_v1',",
+        "    description: 'cli v1',",
+        "    parameters: Type.Object({}),",
+        "    mutation: 'read_only',",
+        "    async execute() { return { isError: false, content: 'v1' }; },",
+        "  });",
+        "}",
+      ].join("\n"),
+    );
+
+    const notices: string[] = [];
+    const runtime = await createStartupExtensionRuntime({
+      mode: "interactive",
+      sessionId: "sess-init",
+      codingAgentHome: homeDir,
+      repoRoot: repoDir,
+      cwd: repoDir,
+      noExtensions: false,
+      trustRepoExtensions: false,
+      cliExtensions: [cliExt],
+      redact: (text) => text,
+      cancelRun: async () => false,
+      onUiNotify: (extId, text) => notices.push(`[${extId}] ${text}`),
+    });
+
+    const workspace = await createWorkspaceResolver(repoDir);
+    if (!workspace.ok) throw new Error(workspace.message);
+    if (runtime.binding === undefined) throw new Error("expected binding");
+    const prepared = await runtime.binding.prepare({
+      workspace: workspace.workspace,
+      baseTools: createBaseTools(),
+    });
+    if (!prepared.ok) throw new Error(prepared.message);
+
+    await runtime.dispatchSessionStart("startup");
+    expect(prepared.active.isActive()).toBe(true);
+    expect(prepared.active.snapshot().registry.get("cli_v1")).toBeDefined();
+
+    const oldModule = await import(pathToFileURL(cliExt).href);
+    const oldApi = oldModule.staleApi;
+    const oldCtx = oldModule.staleCtx;
+    expect(oldCtx.sessionId).toBe("sess-init");
+
+    // Edit userExt to recover from syntax error, and edit cliExt to v2 (plus session hooks).
+    await writeFile(
+      brokenUserExt,
+      [
+        "export default function (api) {",
+        "  api.registerSystemPromptSection({ id: 'recovered', render: (c) => 'user:' + c.reason });",
+        "}",
+      ].join("\n"),
+    );
+    await writeFile(
+      cliExt,
+      [
+        "import { Type } from '@coding-agent/coding-agent/extensions';",
+        "export default function (api) {",
+        "  api.on('session_start', (ev, ctx) => {",
+        "    ctx.ui.notify('reloaded:' + ev.reason + ':' + ctx.sessionId);",
+        "  });",
+        "  api.registerTool({",
+        "    name: 'cli_v2',",
+        "    description: 'cli v2',",
+        "    parameters: Type.Object({}),",
+        "    mutation: 'read_only',",
+        "    async execute() { return { isError: false, content: 'v2' }; },",
+        "  });",
+        "}",
+      ].join("\n"),
+    );
+
+    const reloaded = await runtime.reload("sess-switched");
+    expect(reloaded.loaded).toEqual([
+      { id: "editable", source: "user", path: brokenUserExt },
+      { id: "cli-ext", source: "cli", path: cliExt },
+    ]);
+    expect(reloaded.failed).toEqual([]);
+    expect(reloaded.skipped).toHaveLength(1);
+    expect(reloaded.skipped[0]?.path).toBe(repoUntrustedExt);
+
+    // Stale handles from before reload throw synchronously.
+    expect(() => oldApi.unregisterTool("cli_v1")).toThrow(/stale/i);
+    expect(() => oldCtx.sessionId).toThrow(/stale/i);
+
+    // ActiveAgentRunExtensions reflects the fresh tools, sections, and sessionId.
+    const snap = prepared.active.snapshot();
+    expect(snap.registry.get("cli_v1")).toBeUndefined();
+    expect(snap.registry.get("cli_v2")).toBeDefined();
+    const sections = await prepared.active.renderSystemPromptSections("reload");
+    expect(sections.map((s) => `${s.id}=${s.content}`)).toEqual(["recovered=user:reload"]);
+    expect(notices).toContain("[cli-ext] reloaded:reload:sess-switched");
+
+    // On runtime reload, a broken CLI extension is reported non-fatally in `failed` while healthy ones stay active.
+    await writeFile(cliExt, "export default ( => broken cli syntax\n");
+    const partialReload = await runtime.reload("sess-switched");
+    expect(partialReload.loaded).toEqual([{ id: "editable", source: "user", path: brokenUserExt }]);
+    expect(partialReload.failed).toHaveLength(1);
+    expect(partialReload.failed[0]?.path).toBe(cliExt);
+    expect(lifecycle).toEqual([]);
+
+    await runtime.shutdown("quit");
+  });
+
+  it("transitions activeExtensions.isActive() from false to true on reload when started with 0 extensions", async () => {
+    const userExtDir = join(homeDir, "extensions");
+    await mkdir(userExtDir, { recursive: true });
+
+    const runtime = await createStartupExtensionRuntime({
+      mode: "interactive",
+      sessionId: "sess-empty",
+      codingAgentHome: homeDir,
+      repoRoot: repoDir,
+      cwd: repoDir,
+      noExtensions: false,
+      trustRepoExtensions: false,
+      redact: (text) => text,
+      cancelRun: async () => false,
+    });
+
+    const workspace = await createWorkspaceResolver(repoDir);
+    if (!workspace.ok) throw new Error(workspace.message);
+    if (runtime.binding === undefined) throw new Error("expected binding");
+    const prepared = await runtime.binding.prepare({
+      workspace: workspace.workspace,
+      baseTools: createBaseTools(),
+    });
+    if (!prepared.ok) throw new Error(prepared.message);
+
+    expect(prepared.active.isActive()).toBe(false);
+    await runtime.dispatchSessionStart("startup");
+
+    const addedExt = join(userExtDir, "added.ts");
+    await writeFile(
+      addedExt,
+      "export default (api) => { api.registerSystemPromptSection({ id: 'dyn', render: () => 'added' }); };\n",
+    );
+
+    const reloaded = await runtime.reload("sess-empty");
+    expect(reloaded.loaded).toEqual([{ id: "added", source: "user", path: addedExt }]);
+    expect(prepared.active.isActive()).toBe(true);
+    expect(await prepared.active.renderSystemPromptSections("reload")).toMatchObject([
+      { id: "dyn", content: "added" },
+    ]);
+
+    await runtime.shutdown("quit");
+  });
 });

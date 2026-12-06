@@ -72,6 +72,8 @@ export interface CreateExtensionRunnerOptions {
   redact?(text: string): string;
   onDiagnostic?(diagnostic: ExtensionDiagnostic): void;
   onNotice?(notice: ExtensionNotice): void;
+  /** Optional UI teardown hook invoked on session_shutdown and Extension Reload (CDA-239 seam). */
+  onClearUi?(): void;
   readonly sessionStartTimeoutMs?: number;
   readonly sessionShutdownTimeoutMs?: number;
   readonly inputTimeoutMs?: number;
@@ -93,9 +95,15 @@ export interface ExtensionRunner {
   beginExtensionLoad(extensionId: string): ExtensionRunnerLoadTransaction;
   registerLoadedExtension(extension: LoadedExtension): void;
   getExtensionContext(extensionId: string): ExtensionContext;
+  setSessionId(sessionId: string): void;
   setActiveRun(runId: string, signal: AbortSignal): void;
   clearActiveRun(): void;
   dispatchSessionStart(event: SessionStartEvent): Promise<void>;
+  /**
+   * Stops queued observer delivery, clears extension UI state, and dispatches `session_shutdown`
+   * for a Session transition (`new` or `resume`) without invalidating extension handles.
+   */
+  transitionShutdown(reason: "new" | "resume"): Promise<void>;
   /**
    * Dispatches `input` hooks sequentially in load then registration order.
    * Seam ordering (ADR 0011 §4.1, §7): runs only in Interactive mode (`hasUI: true`), BEFORE
@@ -319,6 +327,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
   const systemPromptSectionTimeoutMs =
     options.systemPromptSectionTimeoutMs ?? DEFAULT_SYSTEM_PROMPT_SECTION_TIMEOUT_MS;
 
+  let currentSessionId = options.sessionId;
   let activeRunId: string | undefined;
   let activeRunSignal: AbortSignal | undefined;
   let observersStopped = false;
@@ -498,7 +507,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
     const ctx: ExtensionContext = Object.freeze<ExtensionContext>({
       get sessionId() {
         assertNotInvalidated(extensionId, "Context");
-        return options.sessionId;
+        return currentSessionId;
       },
       get repoRoot() {
         assertNotInvalidated(extensionId, "Context");
@@ -714,10 +723,71 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
     }
   };
 
+  const runSessionShutdownHandlers = async (event: SessionShutdownEvent): Promise<void> => {
+    // Stop observer delivery and drop queued events BEFORE running session_shutdown handlers
+    // (ADR 0011 §2.7, §4.2).
+    observersStopped = true;
+    pendingToolCalls.length = 0;
+    for (const ext of extensions) {
+      ext.observerQueue.clear();
+    }
+
+    // Group session_shutdown handlers by extension so the 5_000 ms timeout is budgeted per
+    // extension, not per handler (ADR 0011 §2.7).
+    const byExtension: Array<{
+      readonly extensionId: string;
+      readonly handlers: readonly ExtensionHookHandlerMap["session_shutdown"][];
+    }> = [];
+    for (const ext of extensions) {
+      const extHandlers = filterExtensionHandlers(ext.hooks, "session_shutdown");
+      if (extHandlers.length > 0) {
+        byExtension.push({ extensionId: ext.extensionId, handlers: extHandlers });
+      }
+    }
+
+    for (const { extensionId, handlers } of byExtension) {
+      const ctx = getHookContextWithoutDialogs(extensionId, "session_shutdown");
+      const deadline = Date.now() + sessionShutdownTimeoutMs;
+      for (const handler of handlers) {
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
+          emitIssue(
+            extensionId,
+            "session_shutdown",
+            `Extension "${extensionId}" session_shutdown hook failed: Extension "${extensionId}" session_shutdown timed out after ${sessionShutdownTimeoutMs}ms`,
+          );
+          break;
+        }
+        try {
+          await runWithTimeout(
+            () => handler(event, ctx),
+            remainingMs,
+            `Extension "${extensionId}" session_shutdown hook`,
+          );
+        } catch (error) {
+          emitIssue(
+            extensionId,
+            "session_shutdown",
+            `Extension "${extensionId}" session_shutdown hook failed: ${sanitizeErrorMessage(error, redact, "extension error")}`,
+          );
+          if (error instanceof ExtensionTimeoutError) {
+            break;
+          }
+        }
+      }
+    }
+
+    options.onClearUi?.();
+  };
+
   return {
     beginExtensionLoad,
     registerLoadedExtension,
     getExtensionContext,
+    setSessionId(sessionId: string): void {
+      if (invalidated) return;
+      currentSessionId = sessionId;
+    },
     setActiveRun(runId: string, signal: AbortSignal): void {
       activeRunId = runId;
       activeRunSignal = signal;
@@ -728,6 +798,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
     },
     async dispatchSessionStart(event: SessionStartEvent): Promise<void> {
       if (invalidated || shutdownPromise !== undefined) return;
+      observersStopped = false;
       const handlers = snapshotHandlers("session_start");
       for (const { extensionId, handler } of handlers) {
         const ctx = getHookContextWithoutDialogs(extensionId, "session_start");
@@ -909,63 +980,16 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
 
       return rendered;
     },
+    async transitionShutdown(reason: "new" | "resume"): Promise<void> {
+      if (invalidated || shutdownPromise !== undefined) return;
+      await runSessionShutdownHandlers({ reason });
+    },
     shutdown(event: SessionShutdownEvent): Promise<void> {
       if (shutdownPromise !== undefined) return shutdownPromise;
       if (invalidated) return Promise.resolve();
 
       shutdownPromise = (async () => {
-        // Stop observer delivery and drop queued events BEFORE running session_shutdown handlers
-        // (ADR 0011 §2.7, §4.2).
-        observersStopped = true;
-        pendingToolCalls.length = 0;
-        for (const ext of extensions) {
-          ext.observerQueue.clear();
-        }
-
-        // Group session_shutdown handlers by extension so the 5_000 ms timeout is budgeted per
-        // extension, not per handler (ADR 0011 §2.7).
-        const byExtension: Array<{
-          readonly extensionId: string;
-          readonly handlers: readonly ExtensionHookHandlerMap["session_shutdown"][];
-        }> = [];
-        for (const ext of extensions) {
-          const extHandlers = filterExtensionHandlers(ext.hooks, "session_shutdown");
-          if (extHandlers.length > 0) {
-            byExtension.push({ extensionId: ext.extensionId, handlers: extHandlers });
-          }
-        }
-
-        for (const { extensionId, handlers } of byExtension) {
-          const ctx = getHookContextWithoutDialogs(extensionId, "session_shutdown");
-          const deadline = Date.now() + sessionShutdownTimeoutMs;
-          for (const handler of handlers) {
-            const remainingMs = deadline - Date.now();
-            if (remainingMs <= 0) {
-              emitIssue(
-                extensionId,
-                "session_shutdown",
-                `Extension "${extensionId}" session_shutdown hook failed: Extension "${extensionId}" session_shutdown timed out after ${sessionShutdownTimeoutMs}ms`,
-              );
-              break;
-            }
-            try {
-              await runWithTimeout(
-                () => handler(event, ctx),
-                remainingMs,
-                `Extension "${extensionId}" session_shutdown hook`,
-              );
-            } catch (error) {
-              emitIssue(
-                extensionId,
-                "session_shutdown",
-                `Extension "${extensionId}" session_shutdown hook failed: ${sanitizeErrorMessage(error, redact, "extension error")}`,
-              );
-              if (error instanceof ExtensionTimeoutError) {
-                break;
-              }
-            }
-          }
-        }
+        await runSessionShutdownHandlers(event);
 
         invalidated = true;
         runnerAbortController.abort();

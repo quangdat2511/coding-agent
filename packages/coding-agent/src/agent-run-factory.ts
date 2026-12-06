@@ -60,6 +60,10 @@ export interface ModelAgentRuns {
   readonly model: SessionModelPort;
 }
 
+export type RebuiltSystemPromptResult = AssembleSystemPromptResult & {
+  readonly toolNames?: readonly string[];
+};
+
 export type PreparedAgentRuns =
   | {
       readonly ok: true;
@@ -71,7 +75,7 @@ export type PreparedAgentRuns =
       // workspace, for a Session created or resumed later in the process (ADR 0003 §5).
       readonly rebuildSystemPrompt: (
         reason?: ExtensionSystemPromptReason,
-      ) => Promise<AssembleSystemPromptResult>;
+      ) => Promise<RebuiltSystemPromptResult>;
       // The interactive path knows the model only once the Session's file is read.
       readonly withModel: (config: ModelPortConfig) => ModelAgentRuns;
       // The one `grep` and `find` of the Session take rg and fd from, so the interactive path can
@@ -118,24 +122,32 @@ export async function prepareAgentRuns(
     activeExtensions = bound.active;
   }
 
-  const currentTools = () =>
-    activeExtensions === undefined
-      ? { registry: baseTools, promptMetadata: undefined }
-      : activeExtensions.snapshot();
+  const activeExt = () => (activeExtensions?.isActive() ? activeExtensions : undefined);
 
-  const rebuildSystemPrompt = async (reason: ExtensionSystemPromptReason = "startup") => {
+  const currentTools = () => {
+    const ext = activeExt();
+    return ext === undefined ? { registry: baseTools, promptMetadata: undefined } : ext.snapshot();
+  };
+
+  const rebuildSystemPrompt = async (
+    reason: ExtensionSystemPromptReason = "startup",
+  ): Promise<RebuiltSystemPromptResult> => {
     const snap = currentTools();
+    const ext = activeExt();
     const extensionSections =
-      activeExtensions === undefined
-        ? undefined
-        : await activeExtensions.renderSystemPromptSections(reason);
-    return assembleSystemPrompt({
+      ext === undefined ? undefined : await ext.renderSystemPromptSections(reason);
+    const assembled = await assembleSystemPrompt({
       workspace: workspace.workspace,
       tools: snap.registry,
       platform: process.platform,
       ...(snap.promptMetadata !== undefined ? { toolPromptMetadata: snap.promptMetadata } : {}),
       ...(extensionSections !== undefined ? { extensionSections } : {}),
     });
+    if (!assembled.ok) return assembled;
+    return {
+      ...assembled,
+      toolNames: snap.registry.list().map(({ name }) => name),
+    };
   };
   const prompt = await rebuildSystemPrompt("startup");
   if (!prompt.ok) return prompt;
@@ -159,7 +171,8 @@ export async function prepareAgentRuns(
       return {
         model,
         open: ({ systemPrompt, transcript, limits, steers, signal }) => {
-          if (activeExtensions === undefined) {
+          const activeExtNow = activeExt();
+          if (activeExtNow === undefined) {
             return openAgentRun({
               model,
               systemPrompt,
@@ -200,7 +213,7 @@ export async function prepareAgentRuns(
           });
           if (!opened.ok) return opened;
 
-          const ext = activeExtensions;
+          const ext = activeExtNow;
           const rawRun = opened.run;
           const runId = rawRun.snapshot().runId;
           const initialToolResults = countToolResults(rawRun.snapshot().transcript);
