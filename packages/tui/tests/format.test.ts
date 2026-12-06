@@ -59,3 +59,29 @@ describe("formatCost", () => {
     expect(format.formatCost(usd)).toBe(text);
   });
 });
+
+describe("formatAge", () => {
+  const MINUTE = 60_000;
+  const HOUR = 60 * MINUTE;
+  const DAY = 24 * HOUR;
+  const NOW = 1_000_000_000_000;
+
+  it.each([
+    [0, "now"],
+    [59_999, "now"],
+    [MINUTE, "1m ago"],
+    [59 * MINUTE, "59m ago"],
+    [2 * HOUR, "2h ago"],
+    [DAY, "1d ago"],
+    [6 * DAY, "6d ago"],
+    [14 * DAY, "2w ago"],
+    [60 * DAY, "2mo ago"],
+    [400 * DAY, "1y ago"],
+  ])("writes an activity %p ms ago as %p", (elapsed, text) => {
+    expect(format.formatAge(NOW - elapsed, NOW)).toBe(text);
+  });
+
+  it("reads a time after now as now", () => {
+    expect(format.formatAge(NOW + HOUR, NOW)).toBe("now");
+  });
+});

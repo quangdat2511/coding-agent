@@ -11,6 +11,25 @@ export function formatTokens(count: number): string {
   return `${Math.round(count / 1_000_000)}M`;
 }
 
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+// How long ago `then` was, as the Session picker shows a Session's last activity (ADR 0009 §8.5,
+// §9.6): "now", "12m ago", "2h ago", "3d ago", "2w ago", "5mo ago" or "1y ago", each rounded down.
+// A time after `now`, from a clock that moved back, reads as "now".
+export function formatAge(then: number, now: number): string {
+  const elapsed = Math.max(0, now - then);
+  if (elapsed < MINUTE_MS) return "now";
+  if (elapsed < HOUR_MS) return `${Math.floor(elapsed / MINUTE_MS)}m ago`;
+  if (elapsed < DAY_MS) return `${Math.floor(elapsed / HOUR_MS)}h ago`;
+  const days = Math.floor(elapsed / DAY_MS);
+  if (days < 7) return `${days}d ago`;
+  if (days < 30) return `${Math.floor(days / 7)}w ago`;
+  if (days < 365) return `${Math.floor(days / 30)}mo ago`;
+  return `${Math.floor(days / 365)}y ago`;
+}
+
 // The precision follows the amount, so small and large costs both read well (CDA-129).
 export function formatCost(usd: number): string {
   if (usd === 0) return "$0.00";

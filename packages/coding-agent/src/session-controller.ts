@@ -9,7 +9,9 @@ import {
   type WaitingReason,
   waitingAfter,
 } from "./prompt-queue.ts";
+import type { ModelId } from "./run-config.ts";
 import { noLongerSavedNotice, type SessionFile } from "./session-file.ts";
+import type { SessionListEntry } from "./session-list.ts";
 import type { SessionHolder } from "./session-lock.ts";
 import type { SessionLogEntry } from "./session-log.ts";
 import { type NameSession, provisionalSessionName } from "./session-name.ts";
@@ -19,13 +21,14 @@ import { accumulateSessionUsage, type SessionUsage } from "./turn-cost.ts";
 // carries out the Actions with every condition on them, so a client only asks and words the
 // replies. Its state, Actions and replies are JSON only, with times in epoch ms, and name no
 // modes, keys or cursor. The controller is created with the Session to open first, new or resumed,
-// and the interactive path keeps that Session's lock, since the controller never switches Session
-// yet. The Session owns a Prompt Queue
+// and the Session Actions switch to a new Session or resume another one of the same Repository Root
+// through a SessionSwitcher, which takes the new Session's lock before the old one is released
+// (ADR 0009 §5.5, §7.3). The Session owns a Prompt Queue
 // (ADR 0009 §3): it is every run's SteerSource, and the controller opens each Follow-up's run from
 // it. The queue.* Actions send a Follow-up now, edit an item under the edit lock, delete an item
 // and put the whole queue back in the client's Prompt, and reply synchronously (§3.6, §3.7, §7.5).
 // Right after the first run_started, it sends the naming request beside that run (ADR 0009
-// §4.10). The Session Actions (session.new, session.list, session.resume) come in later tickets.
+// §4.10).
 
 export interface ControllerState {
   readonly session: {
@@ -80,6 +83,7 @@ type Failed = { readonly code: "failed"; readonly message: string };
 type Settled = { readonly code: "settled" };
 type RunActive = { readonly code: "run_active" };
 type FollowUpsWaiting = { readonly code: "follow_ups_waiting"; readonly count: number };
+type Current = { readonly code: "current" };
 type EmptyText = { readonly code: "empty_text" };
 type Editing = { readonly code: "editing" };
 // An Action named an id that is no longer queued (ADR 0009 §3.7): a run took it as a Steer, it
@@ -92,6 +96,36 @@ type Gone =
 // The Actions this controller carries out, with their args and replies (ADR 0009 §7.3). The TUI's
 // TuiActions mirrors them, and a type-level test checks that these are assignable to it.
 export interface ControllerActions {
+  readonly "session.new": {
+    // Switches to a new Session with the current Session's model. `discard` is the number of
+    // waiting Follow-ups the person agreed to discard, 0 when nothing waits (ADR 0009 §7.4). The
+    // reply says whether the previous Session has a Session file, so it is in the Session picker.
+    readonly args: { readonly discard: number };
+    readonly reply: Promise<
+      Reply<
+        { readonly sessionId: string; readonly previousSaved: boolean },
+        RunActive | FollowUpsWaiting | Failed | Stopping
+      >
+    >;
+  };
+  readonly "session.list": {
+    // The Sessions of the current Repository Root, newest first, as they are when it is called
+    // (ADR 0009 §7.6).
+    readonly args: Readonly<Record<string, never>>;
+    readonly reply: Promise<
+      Reply<
+        { readonly root: string; readonly sessions: readonly SessionListEntry[] },
+        Failed | Stopping
+      >
+    >;
+  };
+  readonly "session.resume": {
+    // Switches to a saved Session of the current Repository Root. `discard` is as for session.new.
+    readonly args: { readonly sessionId: string; readonly discard: number };
+    readonly reply: Promise<
+      Reply<object, RunActive | FollowUpsWaiting | Current | ResumeRefusal | Stopping>
+    >;
+  };
   readonly "session.submit": {
     // `kind` says what the text becomes during a run: a Steer for the running Coding Task, or a
     // Follow-up. With no run active, either kind opens a run with the text at once (ADR 0009 §3.8)
@@ -198,6 +232,38 @@ export type ResumeRefusal =
   | { readonly code: "not_found" }
   | Failed;
 
+// A Session the controller can switch to. Its lock is taken and its file read, but nothing is
+// written to it yet. Either `open` and then `commit` are called, or `abandon` alone.
+export interface SessionSwitch {
+  // The model its Agent Runs use, and the function that opens them with it.
+  readonly model: ModelId;
+  readonly openRun: OpenAgentRun;
+  // Opens the Session, which writes a resumed Session's crash patch (ADR 0009 §4.8, §5.5).
+  open(): OpenedSession;
+  // Called once the controller has switched: releases the previous Session's lock, after its last
+  // line (ADR 0009 §5.5).
+  commit(): void;
+  // Called when the controller does not switch after all: releases this Session's lock.
+  abandon(): void;
+}
+
+type Switched<Refusal extends { readonly code: string }> = Reply<
+  { readonly opened: SessionSwitch },
+  Refusal
+>;
+
+// What the Session Actions need from Coding Agent: the listing, and the Session locks and files of
+// the current Repository Root. The controller checks every condition on the Action; the switcher
+// only lists and opens.
+export interface SessionSwitcher {
+  list(): Promise<readonly SessionListEntry[]>;
+  // A new Session, which keeps the current Session's model (ADR 0009 §9.5).
+  openNew(): Promise<Switched<Failed>>;
+  // Takes the Session's lock, then reads its file. The resumed Session takes its own model, or
+  // keeps the current one with a Session notice when it has none or its model fails the checks.
+  resume(sessionId: string): Promise<Switched<ResumeRefusal>>;
+}
+
 export interface SessionControllerOptions {
   readonly session: OpenedSession;
   // The canonical Repository Root.
@@ -212,6 +278,30 @@ export interface SessionControllerOptions {
   readonly redact?: (text: string) => string;
   // Issues the id of each queued item. Defaults to `queued-<uuid>`.
   readonly newItemId?: () => string;
+  // Left out, the Session Actions are refused with `failed`.
+  readonly sessions?: SessionSwitcher;
+}
+
+// The message of a Session Action's `failed` refusal when the controller has no SessionSwitcher.
+export const NO_SESSION_SWITCH = "Sessions cannot be switched here";
+
+// The message of a Session Action's `failed` refusal while another switch waits for its lock.
+export const SWITCH_UNDER_WAY = "another Session is being opened";
+
+// The Session Usage of a Session's log: its completed Model Turns, summed (ADR 0009 §12).
+function usageOf(log: readonly SessionLogEntry[]): SessionUsage | undefined {
+  let usage: SessionUsage | undefined;
+  for (const entry of log) {
+    if (entry.type === "model_turn_completed") {
+      usage = accumulateSessionUsage(usage, entry.data.usage);
+    }
+  }
+  return usage;
+}
+
+// Whether a Session's log holds a Coding Task, which a resumed Session's file was saved with.
+function hasCodingTask(log: readonly SessionLogEntry[]): boolean {
+  return log.some((entry) => entry.type === "run_started");
 }
 
 // The Session notice a run that settles CANCELLATION_TIMEOUT adds (ADR 0009 §7.2).
@@ -264,11 +354,17 @@ export function createSessionController(options: SessionControllerOptions): Sess
   const queue = createPromptQueue(options.newItemId);
   // Every run takes its Steers from the Prompt Queue. Agent Core receives only `take`.
   const steers = { take: () => queue.take() };
-  const log = (opened.log ?? []).map((entry) => redactValue(entry, redact));
+  let log = (opened.log ?? []).map((entry) => redactValue(entry, redact));
+  session.usage = usageOf(log);
   const listeners = new Set<(update: ControllerUpdate) => void>();
   let notices = 0;
   let sessionFile = opened.file;
+  // Whether the Session has a Session file: it is created with the first saved run_started.
+  let onDisk = hasCodingTask(log);
+  let openRun = options.openRun;
   let active: ActiveRun | undefined;
+  // Set while a Session Action waits for the new Session's lock and file.
+  let switching = false;
   // Why the Follow-ups wait, from the last run that ran a Coding Task, or "failed" after a
   // Follow-up's run was refused at open. Undefined after a success.
   let waiting: WaitingReason | undefined;
@@ -278,7 +374,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // Present until the naming request is sent. Aborted by a Quit or a signal, after which the answer
   // is dropped.
   let nameSession = opened.nameSession;
-  const naming = new AbortController();
+  // One per Session: a switch aborts the previous Session's naming request.
+  let naming = new AbortController();
   const now = options.now ?? (() => new Date().toISOString());
 
   function state(): ControllerState {
@@ -324,8 +421,14 @@ export function createSessionController(options: SessionControllerOptions): Sess
     publish({ type: "appended", entry: shown });
   }
 
+  const noticeEntry = (text: string): SessionLogEntry => ({
+    type: "session_notice",
+    id: `coding-agent/notice-${++notices}`,
+    text,
+  });
+
   function notify(text: string): void {
-    append({ type: "session_notice", id: `coding-agent/notice-${++notices}`, text });
+    append(noticeEntry(text));
   }
 
   function stopSaving(reason: string): void {
@@ -337,6 +440,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   function save(event: RunEvent): void {
     try {
       sessionFile?.save(event);
+      if (sessionFile !== undefined && event.type === "run_started") onDisk = true;
     } catch (error) {
       stopSaving(messageOf(error));
     }
@@ -355,11 +459,13 @@ export function createSessionController(options: SessionControllerOptions): Sess
     const ask = nameSession;
     if (ask === undefined) return;
     nameSession = undefined;
+    // A switch aborts it, so an answer never names or writes to the Session that came after.
+    const { signal } = naming;
     // Started in the chain, so that a request that throws at once is ignored like any failure.
     void Promise.resolve()
-      .then(() => ask(objective, naming.signal))
+      .then(() => ask(objective, signal))
       .then((named) => {
-        if (named === undefined || stopping) return;
+        if (named === undefined || stopping || signal.aborted) return;
         const name = redact(named.name);
         if (name === "") return;
         try {
@@ -465,7 +571,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     | { readonly ok: false; readonly message: string } {
     let opened: ReturnType<OpenAgentRun>;
     try {
-      opened = options.openRun({
+      opened = openRun({
         systemPrompt: session.systemPrompt,
         transcript: session.transcript,
         limits: options.limits,
@@ -732,9 +838,119 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return { ok: true, texts };
   }
 
+  // Why a switch cannot happen now, checked before the new lock is taken and again after it: a run
+  // can start, or Follow-ups be queued, while the lock is taken. Switching Session while a run is
+  // active is out of scope, and waiting Follow-ups are discarded only with their count (ADR 0009
+  // §3.10, §7.4).
+  function switchRefusal(discard: number): RunActive | FollowUpsWaiting | Stopping | undefined {
+    if (stopping) return { code: "stopping" };
+    if (active !== undefined) return { code: "run_active" };
+    // With no run active, the Prompt Queue holds only Follow-ups (ADR 0009 §3.4).
+    const count = queue.followUps();
+    if (count > 0 && discard !== count) return { code: "follow_ups_waiting", count };
+    return undefined;
+  }
+
+  // Makes `next` the current Session: the Prompt Queue is discarded, the previous Session's naming
+  // request is aborted, and every subscriber gets another `opened` (ADR 0009 §7.2). Only then is
+  // the previous Session's lock released, after its last line (§5.5).
+  function adopt(next: SessionSwitch): void {
+    naming.abort();
+    naming = new AbortController();
+    queue.discard();
+    waiting = undefined;
+    const opened = next.open();
+    session.id = opened.id;
+    session.name = redact(opened.name ?? "");
+    session.model = { provider: next.model.provider, id: next.model.id };
+    session.systemPrompt = opened.systemPrompt;
+    session.transcript = opened.transcript ?? [];
+    log = (opened.log ?? []).map((entry) => redactValue(entry, redact));
+    session.usage = usageOf(log);
+    onDisk = hasCodingTask(log);
+    for (const text of opened.notices ?? []) log.push(redactValue(noticeEntry(text), redact));
+    sessionFile = opened.file;
+    nameSession = opened.nameSession;
+    openRun = next.openRun;
+    publish({ type: "opened", log: [...log], state: state() });
+    next.commit();
+  }
+
+  // Takes the new Session's lock and reads it through the switcher, then switches if nothing
+  // changed meanwhile. A switch the controller does not make releases the new lock.
+  async function switchTo<Refusal extends { readonly code: string }>(
+    discard: number,
+    open: (sessions: SessionSwitcher) => Promise<Switched<Refusal>>,
+  ): Promise<Switched<Refusal | RunActive | FollowUpsWaiting | Stopping | Failed>> {
+    const before = switchRefusal(discard);
+    if (before !== undefined) return { ok: false, reason: before };
+    if (options.sessions === undefined) return failed(NO_SESSION_SWITCH);
+    if (switching) return failed(SWITCH_UNDER_WAY);
+    switching = true;
+    let switched: Switched<Refusal>;
+    try {
+      switched = await open(options.sessions);
+    } catch (error) {
+      return failed(messageOf(error));
+    } finally {
+      switching = false;
+    }
+    if (!switched.ok) return switched;
+    const after = switchRefusal(discard);
+    if (after !== undefined) {
+      switched.opened.abandon();
+      return { ok: false, reason: after };
+    }
+    adopt(switched.opened);
+    return switched;
+  }
+
+  async function newSession({
+    discard,
+  }: ControllerActions["session.new"]["args"]): ControllerActions["session.new"]["reply"] {
+    const previousSaved = onDisk;
+    const switched = await switchTo(discard, (sessions) => sessions.openNew());
+    if (!switched.ok) return redactValue(switched, redact);
+    return { ok: true, sessionId: session.id, previousSaved };
+  }
+
+  // The current Session is listed as current whatever its lock says, and the names are redacted
+  // as everything the controller publishes is.
+  async function listSessions(): ControllerActions["session.list"]["reply"] {
+    if (stopping) return refused("stopping");
+    if (options.sessions === undefined) return failed(NO_SESSION_SWITCH);
+    let listed: readonly SessionListEntry[];
+    try {
+      listed = await options.sessions.list();
+    } catch (error) {
+      return failed(messageOf(error));
+    }
+    const sessions = listed.map(
+      (entry): SessionListEntry =>
+        redactValue(
+          entry.id === session.id ? { ...entry, status: { kind: "current" } } : entry,
+          redact,
+        ),
+    );
+    return { ok: true, root: session.root, sessions };
+  }
+
+  async function resume({
+    sessionId,
+    discard,
+  }: ControllerActions["session.resume"]["args"]): ControllerActions["session.resume"]["reply"] {
+    if (!stopping && active === undefined && sessionId === session.id) return refused("current");
+    const switched = await switchTo(discard, (sessions) => sessions.resume(sessionId));
+    if (!switched.ok) return redactValue(switched, redact);
+    return ok;
+  }
+
   const actions: {
     [K in ActionId]: (args: ControllerActions[K]["args"]) => ControllerActions[K]["reply"];
   } = {
+    "session.new": newSession,
+    "session.list": listSessions,
+    "session.resume": resume,
     "session.submit": submit,
     "run.cancel": cancel,
     "run.resolveApproval": resolveApproval,

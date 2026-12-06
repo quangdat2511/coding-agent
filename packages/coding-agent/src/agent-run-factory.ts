@@ -19,7 +19,11 @@ import {
 import { randomIds, systemClock } from "./clock-and-ids.ts";
 import { createModelPort, type ModelPortConfig, type SessionModelPort } from "./model-port.ts";
 import type { RunConfig } from "./run-config.ts";
-import { assembleSystemPrompt, type SkippedProjectInstructions } from "./system-prompt.ts";
+import {
+  type AssembleSystemPromptResult,
+  assembleSystemPrompt,
+  type SkippedProjectInstructions,
+} from "./system-prompt.ts";
 import { transcriptWording } from "./transcript-wording.ts";
 
 export type AgentRunsConfig = Pick<RunConfig, "givenRepoRoot" | "verification"> & {
@@ -56,6 +60,9 @@ export type PreparedAgentRuns =
       readonly systemPrompt: string;
       readonly toolNames: readonly string[];
       readonly skippedInstructions: readonly SkippedProjectInstructions[];
+      // Builds the system prompt again from the files as they are now, over the same tools and
+      // workspace, for a Session created or resumed later in the process (ADR 0003 §5).
+      readonly rebuildSystemPrompt: () => Promise<AssembleSystemPromptResult>;
       // The interactive path knows the model only once the Session's file is read.
       readonly withModel: (config: ModelPortConfig) => ModelAgentRuns;
       // The one `grep` and `find` of the Session take rg and fd from, so the interactive path can
@@ -87,11 +94,9 @@ export async function prepareAgentRuns(
   if (!workspace.ok) return workspace;
   const acquirer = createToolAcquirer({ launcher, env, cwd });
   const tools = createDefaultTools(launcher, acquirer);
-  const prompt = await assembleSystemPrompt({
-    workspace: workspace.workspace,
-    tools,
-    platform: process.platform,
-  });
+  const rebuildSystemPrompt = () =>
+    assembleSystemPrompt({ workspace: workspace.workspace, tools, platform: process.platform });
+  const prompt = await rebuildSystemPrompt();
   if (!prompt.ok) return prompt;
   const runner = createVerificationRunner({ launcher, workspace: workspace.workspace });
   if (!runner.ok) throw new Error(runner.message);
@@ -104,6 +109,7 @@ export async function prepareAgentRuns(
     systemPrompt: prompt.systemPrompt,
     toolNames: tools.list().map(({ name }) => name),
     skippedInstructions: prompt.skipped,
+    rebuildSystemPrompt,
     acquirer,
     withModel: (modelConfig) => {
       const model = createModelPort(modelConfig);

@@ -7,7 +7,8 @@ import { createTestTerminal, KEYS, type TestTerminal } from "./terminal.ts";
 import { HOME, mountOn, recordingHandlers, SESSION, unmountTui } from "./tui.ts";
 
 const COLUMNS = 84;
-const ROWS = 10;
+// Tall enough for the picker's heading, the blank row under it and a row of each status.
+const ROWS = 14;
 const NOTICE = "Sessions are not saved: EACCES";
 
 // The palette color of the first cell of `text` on the screen, or null for the default color.
@@ -23,6 +24,32 @@ function colorOf(terminal: TestTerminal, text: string): number | null {
   return cell?.isFgPalette() ? cell.getFgColor() : null;
 }
 
+// The palette color of the mark on the picker row that names `name`, and whether its name is dim.
+function pickerRowOf(terminal: TestTerminal, name: string) {
+  const screen = terminal.screen();
+  const row = screen.findIndex((line) => line.includes(name));
+  if (row < 0) {
+    throw new Error(`${JSON.stringify(name)} is not on the screen`);
+  }
+  const line = screen[row] ?? "";
+  const buffer = terminal.terminal.buffer.active;
+  const cells = buffer.getLine(buffer.viewportY + row);
+  const mark = cells?.getCell(line.search(/[●✕○]/u));
+  const text = cells?.getCell(line.indexOf(name));
+  return {
+    mark: mark?.isFgPalette() ? mark.getFgColor() : null,
+    dim: text?.isDim() !== 0,
+  };
+}
+
+const PICKER_NAMES = {
+  current: "current one",
+  openElsewhere: "held one",
+  interrupted: "cut one",
+  damaged: "broken one",
+  free: "free one",
+} as const;
+
 const terminal = createTestTerminal(COLUMNS, ROWS);
 const tui = mountOn(
   terminal,
@@ -33,7 +60,30 @@ const tui = mountOn(
     ],
     session: { ...SESSION, root: `${HOME}/shop` },
   },
-  recordingHandlers().handlers,
+  recordingHandlers({
+    "session.list": () =>
+      Promise.resolve({
+        ok: true as const,
+        root: `${HOME}/shop`,
+        sessions: [
+          { id: "s-1", name: PICKER_NAMES.current, lastActivity: 0, status: { kind: "current" } },
+          {
+            id: "s-2",
+            name: PICKER_NAMES.openElsewhere,
+            lastActivity: 0,
+            status: { kind: "openElsewhere", pid: 4242 },
+          },
+          {
+            id: "s-3",
+            name: PICKER_NAMES.interrupted,
+            lastActivity: 0,
+            status: { kind: "interrupted" },
+          },
+          { id: "s-4", name: PICKER_NAMES.damaged, lastActivity: 0, status: { kind: "damaged" } },
+          { id: "s-5", name: PICKER_NAMES.free, lastActivity: 0, status: { kind: "free" } },
+        ],
+      }),
+  }).handlers,
 );
 await tui.flush();
 const colors: Record<string, number | null> = {
@@ -70,5 +120,13 @@ await tui.flush();
 colors.wait = colorOf(terminal, "WAIT");
 colors.waitingState = colorOf(terminal, "! waiting");
 colors.waitingReason = colorOf(terminal, "Follow-ups wait");
+// The Session picker's marks, and which rows are dimmed.
+tui.update({ sessionView: [], session });
+await terminal.press("\u0012");
+await Bun.sleep(0);
+await tui.flush();
+const picker = Object.fromEntries(
+  Object.entries(PICKER_NAMES).map(([status, name]) => [status, pickerRowOf(terminal, name)]),
+);
 await unmountTui();
-writeSync(1, `${JSON.stringify(colors)}\n`);
+writeSync(1, `${JSON.stringify({ ...colors, picker })}\n`);

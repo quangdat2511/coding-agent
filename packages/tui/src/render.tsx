@@ -3,6 +3,7 @@ import { render } from "ink";
 import { type Editor, type EditorLayout, EMPTY_EDITOR, edit, editorView } from "./editor.ts";
 import {
   Frame,
+  formatRoot,
   frameLayout,
   innerColumns,
   maxPromptRows,
@@ -21,12 +22,14 @@ import {
   inputMode,
   type KeyAction,
   type KeyPress,
+  type PickerState,
   QUIET_MS,
   routeKey,
   routePaste,
 } from "./input.ts";
 import { detectHintStyle, detectKeySet, type HintStyle, type KeySet, keyBindings } from "./keys.ts";
 import { canAllow, overlayGeometry } from "./overlay.tsx";
+import { initialSelection, type PickerRow, pickerRows } from "./picker.ts";
 import {
   type QueueStripView,
   queueCounts,
@@ -41,13 +44,22 @@ import {
   describeDequeueRefusal,
   describeEditEndRefusal,
   describeEditRefusal,
+  describeListRefusal,
+  describeNewSessionRefusal,
   describeQuitRefusal,
+  describeResumeRefusal,
   describeSendNowRefusal,
   describeSubmitRefusal,
+  NEW_SESSION_DURING_RUN,
+  newSessionConfirmation,
+  newSessionStarted,
   quitConfirmation,
+  RESUME_DURING_RUN,
+  resumeConfirmation,
   SELECTED_FOLLOW_UP_STARTED,
   SELECTED_STEER_TAKEN,
   STEER_GOES_FIRST,
+  unresumable,
 } from "./replies.ts";
 import { sessionViewRows, TASK_MARKER } from "./rows.ts";
 import type { TuiHandle, TuiHandlers, TuiModel } from "./types.ts";
@@ -79,6 +91,8 @@ export interface TuiProps {
   readonly handlers: TuiHandlers;
   readonly keySet: KeySet;
   readonly hints: HintStyle;
+  // Opens the TUI with the Session picker showing, as `coding-agent --resume` does (ADR 0009 §9.4).
+  readonly startInPicker?: boolean;
 }
 
 export interface MountedTui extends TuiHandle {
@@ -103,6 +117,7 @@ export function renderTui(props: {
   handlers: TuiHandlers;
   keySet?: KeySet;
   hints?: HintStyle;
+  startInPicker?: boolean;
 }): TuiHandle {
   const streams = { stdout: process.stdout, stdin: process.stdin };
   const { update, unmount } = mountTui(
@@ -111,6 +126,7 @@ export function renderTui(props: {
       handlers: props.handlers,
       keySet: props.keySet ?? detectKeySet(process.platform, process.env),
       hints: props.hints ?? detectHintStyle(process.platform),
+      ...(props.startInPicker === true ? { startInPicker: true } : {}),
     },
     streams,
     { kittyKeyboard: true },
@@ -147,6 +163,11 @@ export function mountTui(
   // from lastActivity, so keys typed quickly in the queue selection mode, such as Up then d, still
   // count.
   let selectionLeftAt = Number.NEGATIVE_INFINITY;
+  // Counts the openings of the Session picker, so a reply meant for a picker that has closed since
+  // changes nothing.
+  let pickerOpenings = 0;
+  // The first Session row of the picker in view, kept from frame to frame.
+  let pickerTop = 0;
 
   // How the screen is shared out for the terminal's current size and the text typed so far.
   function measure() {
@@ -165,6 +186,8 @@ export function mountTui(
     // border.
     const mode = inputMode(input, model.pendingApproval);
     const approvalOpen = mode === "approval" || mode === "reason";
+    // The Session picker takes the place of the Session view and the Queue strip.
+    const stripHidden = approvalOpen || mode === "picker";
     // The selected item expands, and an edit grows, to as many rows as the Prompt does.
     const maxItemRows = maxPromptRows(screenRows);
     const editLayout = (rows: number): EditorLayout => ({
@@ -182,7 +205,7 @@ export function mountTui(
       frameLayout(
         screenRows,
         prompt.rows.length,
-        approvalOpen ? 0 : queueStripHeight(model.queue, view),
+        stripHidden ? 0 : queueStripHeight(model.queue, view),
       );
     let edited = editLayout(maxItemRows);
     let strip = stripView(edited);
@@ -241,6 +264,8 @@ export function mountTui(
         return model.run === undefined ? "queueIdle" : "queue";
       case "edit":
         return "edit";
+      case "picker":
+        return "picker";
       case "approval":
         return summaryRows === 0 ? "denyOnly" : "approval";
       case "reason":
@@ -281,6 +306,18 @@ export function mountTui(
         ? undefined
         : { approval, geometry: overlay, reason };
     const queueRows = queueStripRows(model.queue, frame.queue, strip);
+    let picker: readonly PickerRow[] | undefined;
+    if (mode === "picker" && input.picker !== undefined) {
+      const laidOut = pickerRows(input.picker, {
+        shownRoot: formatRoot(input.picker.listed?.root ?? model.session.root, home),
+        columns: inner,
+        height: viewportHeight,
+        now: now(),
+        top: pickerTop,
+      });
+      picker = laidOut.rows;
+      pickerTop = laidOut.top;
+    }
     let cursor: { x: number; y: number } | undefined;
     if (mode === "prompt") {
       cursor = promptCell(frame, prompt.cursor.row, prompt.cursor.column);
@@ -306,6 +343,7 @@ export function mountTui(
         columns={columns}
         title={sessionTitle(model.session, home)}
         state={runState(model.run, now(), model.queue.waiting)}
+        picker={picker}
         queue={queueRows}
         prompt={prompt}
         usage={model.session.usage}
@@ -355,9 +393,9 @@ export function mountTui(
     if (actions.length === 0) {
       return;
     }
-    // A notice and a pending Quit last until the next key, which this is.
-    const quitPending = input.quitPending;
-    input = { ...input, notice: undefined, quitPending: undefined };
+    // A notice, a pending Quit and a pending switch last until the next key, which this is.
+    const { quitPending, switchPending } = input;
+    input = { ...input, notice: undefined, quitPending: undefined, switchPending: undefined };
     let scroll = 0;
     for (const action of actions) {
       const { promptLayout, frame, overlay, reasonLayout, editLayout } = measure();
@@ -403,6 +441,23 @@ export function mountTui(
         case "select":
           if (mode === "queue") {
             moveSelection(action.direction);
+          } else if (mode === "picker") {
+            movePicker(action.direction);
+          }
+          break;
+        case "newSession":
+          if (mode === "prompt") {
+            startNewSession(switchPending);
+          }
+          break;
+        case "openPicker":
+          if (mode === "prompt") {
+            openPicker();
+          }
+          break;
+        case "resume":
+          if (mode === "picker") {
+            resumeSelected(switchPending);
           }
           break;
         case "sendNow":
@@ -427,6 +482,8 @@ export function mountTui(
             endEdit(false);
           } else if (mode === "queue") {
             input = { ...input, selected: undefined };
+          } else if (mode === "picker") {
+            input = { ...input, picker: undefined };
           }
           break;
         case "followUp":
@@ -601,6 +658,159 @@ export function mountTui(
     restorePrompt(reply.texts.join("\n\n"), "\n\n");
   }
 
+  const waitingFollowUps = () =>
+    model.queue.items.filter((item) => item.kind === "followUp").length;
+
+  // Ctrl+N switches to a new Session, which keeps the current model. With nothing waiting it goes at
+  // once and a notice says where the previous Session is; with Follow-ups waiting the first press
+  // asks and the second, if it is the very next key, sends their count. A count that changed in
+  // between is refused with the new one and asked about again (ADR 0009 §8.6).
+  function startNewSession(pending: InputState["switchPending"]) {
+    if (model.run !== undefined) {
+      input = { ...input, notice: NEW_SESSION_DURING_RUN };
+      return;
+    }
+    const followUps = waitingFollowUps();
+    let discard = 0;
+    if (followUps > 0) {
+      if (pending?.kind !== "new") {
+        input = {
+          ...input,
+          switchPending: { kind: "new", count: followUps },
+          notice: newSessionConfirmation(followUps),
+        };
+        return;
+      }
+      discard = pending.count;
+    }
+    handlers.onAction("session.new", { discard }).then(
+      (reply) => {
+        if (reply.ok) {
+          // A Session with no Session file is not in the picker.
+          showNotice(newSessionStarted(reply.previousSaved));
+          return;
+        }
+        const { reason } = reply;
+        if (reason.code === "follow_ups_waiting") {
+          input = { ...input, switchPending: { kind: "new", count: reason.count } };
+        }
+        showNotice(describeNewSessionRefusal(reason));
+      },
+      (error: unknown) => showNotice(`The request failed: ${messageOf(error)}`),
+    );
+  }
+
+  // Ctrl+R opens the Session picker in place of the Session view, and lists the Repository Root's
+  // Sessions. It opens on the newest Session other than the current one (ADR 0009 §8.5).
+  function openPicker() {
+    if (model.run !== undefined) {
+      input = { ...input, notice: RESUME_DURING_RUN };
+      return;
+    }
+    const opening = ++pickerOpenings;
+    pickerTop = 0;
+    input = { ...input, picker: { taken: new Map() } };
+    handlers.onAction("session.list", {}).then(
+      (reply) => {
+        const picker = input.picker;
+        if (opening !== pickerOpenings || picker === undefined) {
+          return;
+        }
+        if (!reply.ok) {
+          input = { ...input, picker: undefined };
+          showNotice(describeListRefusal(reply.reason));
+          return;
+        }
+        const { root, sessions } = reply;
+        const selected = initialSelection(sessions);
+        input = {
+          ...input,
+          picker: {
+            ...picker,
+            listed: { root, sessions },
+            ...(selected === undefined ? {} : { selected }),
+          },
+        };
+        draw();
+      },
+      (error: unknown) => {
+        if (opening !== pickerOpenings) {
+          return;
+        }
+        input = { ...input, picker: undefined };
+        showNotice(`The request failed: ${messageOf(error)}`);
+      },
+    );
+  }
+
+  // Up and Down move the picker's selection and stop at the first and the last row.
+  function movePicker(direction: -1 | 1) {
+    const picker = input.picker;
+    const sessions = picker?.listed?.sessions ?? [];
+    if (picker === undefined || sessions.length === 0) {
+      return;
+    }
+    const at = sessions.findIndex((entry) => entry.id === picker.selected);
+    const next = sessions[Math.min(Math.max(at + direction, 0), sessions.length - 1)];
+    input = { ...input, picker: { ...picker, selected: next?.id } };
+  }
+
+  // Enter resumes the selected Session. A row marked current, open elsewhere, damaged or newer is
+  // refused here, and the picker stays open. With Follow-ups waiting, the first press asks and the
+  // second sends their count. A row whose lock another terminal took first is dimmed (ADR 0009
+  // §5.6, §8.5, §8.6).
+  function resumeSelected(pending: InputState["switchPending"]) {
+    const picker = input.picker;
+    const entry = picker?.listed?.sessions.find((session) => session.id === picker.selected);
+    if (picker === undefined || entry === undefined) {
+      return;
+    }
+    const refusal = unresumable(entry, picker.taken.get(entry.id));
+    if (refusal !== undefined) {
+      input = { ...input, notice: refusal };
+      return;
+    }
+    const followUps = waitingFollowUps();
+    let discard = 0;
+    if (followUps > 0) {
+      if (pending?.kind !== "resume" || pending.sessionId !== entry.id) {
+        input = {
+          ...input,
+          switchPending: { kind: "resume", sessionId: entry.id, count: followUps },
+          notice: resumeConfirmation(followUps),
+        };
+        return;
+      }
+      discard = pending.count;
+    }
+    const opening = pickerOpenings;
+    handlers.onAction("session.resume", { sessionId: entry.id, discard }).then(
+      (reply) => {
+        const same = opening === pickerOpenings && input.picker !== undefined;
+        if (reply.ok) {
+          if (same) {
+            input = { ...input, picker: undefined };
+            draw();
+          }
+          return;
+        }
+        const { reason } = reply;
+        if (reason.code === "held" && same) {
+          const { code: _held, ...holder } = reason;
+          input = { ...input, picker: withTaken(input.picker, entry.id, holder) };
+        }
+        if (reason.code === "follow_ups_waiting") {
+          input = {
+            ...input,
+            switchPending: { kind: "resume", sessionId: entry.id, count: reason.count },
+          };
+        }
+        showNotice(describeResumeRefusal(reason, entry));
+      },
+      (error: unknown) => showNotice(`The request failed: ${messageOf(error)}`),
+    );
+  }
+
   // Keeps the selection and the edit on items that are still queued, after the model changed. An
   // edited item can leave only when the queue is emptied. When the selected item leaves, the
   // selection moves to the item that took its place, and the mode ends once the queue is empty.
@@ -610,6 +820,12 @@ export function mountTui(
   // selected item left by itself, the keys rest for QUIET_MS, so a key meant for it does not land
   // on the item that took its place, or on the Prompt once the mode ended.
   function reconcile(previous: TuiModel, next: TuiModel) {
+    // Another Session is shown from its newest row, with nothing of the last one's queue selected.
+    if (next.session.id !== previous.session.id) {
+      position = FOLLOWING;
+      input = { ...input, selected: undefined, edit: undefined };
+      return;
+    }
     const { items } = next.queue;
     const queued = (id: string) => items.some((item) => item.id === id);
     if (input.edit !== undefined && !queued(input.edit.itemId)) {
@@ -735,6 +951,10 @@ export function mountTui(
     });
     if (interactive) stdout.write(CURSOR_HOME);
     draw();
+    if (props.startInPicker === true) {
+      openPicker();
+      draw();
+    }
   } catch (error) {
     stdout.off("resize", redraw);
     // The first frame can start the spinner before it throws. Marking the TUI unmounted stops any
@@ -779,6 +999,20 @@ export function mountTui(
     },
     flush: () => mounted.waitUntilRenderFlush(),
   };
+}
+
+// The picker with a row that lost the race to another terminal, shown as open there.
+function withTaken(
+  picker: PickerState | undefined,
+  sessionId: string,
+  holder: { readonly pid?: number; readonly hostname?: string },
+): PickerState | undefined {
+  if (picker === undefined) {
+    return undefined;
+  }
+  const taken = new Map(picker.taken);
+  taken.set(sessionId, holder);
+  return { ...picker, taken };
 }
 
 function messageOf(error: unknown): string {

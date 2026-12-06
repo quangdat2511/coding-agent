@@ -227,6 +227,12 @@ export function scriptedAgent({
       systemPrompt: SCRIPTED_SYSTEM_PROMPT,
       toolNames: ["bash"],
       skippedInstructions: [],
+      rebuildSystemPrompt: async () => ({
+        ok: true,
+        systemPrompt: SCRIPTED_SYSTEM_PROMPT,
+        instructions: null,
+        skipped: [],
+      }),
       withModel: (model) => {
         models?.push(model);
         return { open, model: namingModel(sessionName) };

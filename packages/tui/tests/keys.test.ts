@@ -10,7 +10,7 @@ import {
 } from "../src/keys.ts";
 
 describe("the key table", () => {
-  it("holds this stage's rows of §8.7 in both key sets, with Alt+Enter only for Follow-ups", () => {
+  it("holds the rows of §8.7 in both key sets, with Alt+Enter only for Follow-ups", () => {
     const rows = (followUp: readonly string[], dequeue: string) => ({
       prompt: {
         "prompt.submit": ["enter"],
@@ -18,7 +18,15 @@ describe("the key table", () => {
         "prompt.newLine": ["shift+enter", "ctrl+j"],
         "queue.select": ["shift+up"],
         "queue.dequeue": [dequeue],
+        "session.new": ["ctrl+n"],
+        "picker.open": ["ctrl+r"],
         "run.cancel": ["escape", "ctrl+c"],
+      },
+      // Enter resumes, Esc only closes the picker, and Ctrl+C still cancels the run or quits.
+      picker: {
+        "session.resume": ["enter"],
+        "mode.leave": ["escape"],
+        "run.cancel": ["ctrl+c"],
       },
       // Esc only leaves the queue selection mode and an edit, and Ctrl+C still cancels the run.
       queue: {
@@ -149,15 +157,19 @@ describe("keyHints", () => {
   });
 
   it("lists run and quit at the Prompt with no run", () => {
-    expect(keyHints("idle", bindings, "words")).toBe("Enter run · Esc Esc quit");
-    expect(keyHints("idle", bindings, "symbols")).toBe("⏎ run · esc esc quit");
+    expect(keyHints("idle", bindings, "words")).toBe(
+      "Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit",
+    );
+    expect(keyHints("idle", bindings, "symbols")).toBe("⏎ run · ⌃R resume · ⌃N new · esc esc quit");
   });
 
   it("names the queue key at the Prompt only while something is queued", () => {
     expect(keyHints("prompt", bindings, "words", true)).toBe(
       "Enter steer · Alt+Enter follow-up · Shift+Up queue · Esc cancel · Shift+Enter new line",
     );
-    expect(keyHints("idle", bindings, "symbols", true)).toBe("⏎ run · ⇧↑ queue · esc esc quit");
+    expect(keyHints("idle", bindings, "symbols", true)).toBe(
+      "⏎ run · ⇧↑ queue · ⌃R resume · ⌃N new · esc esc quit",
+    );
   });
 
   it("lists the queue selection mode's hints, with cancel run or quit on Ctrl+C", () => {
@@ -185,6 +197,8 @@ describe("keyHints", () => {
     expect(keyHints("prompt", keyBindings("windows"), "words")).toBe(
       "Enter steer · Ctrl+Q follow-up · Esc cancel · Shift+Enter new line",
     );
-    expect(keyHints("idle", keyBindings("windows"), "words")).toBe("Enter run · Esc Esc quit");
+    expect(keyHints("idle", keyBindings("windows"), "words")).toBe(
+      "Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit",
+    );
   });
 });

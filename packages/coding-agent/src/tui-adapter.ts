@@ -7,7 +7,16 @@ import type { SessionLogEntry } from "./session-log.ts";
 // The TUI adapter (ADR 0009 §7.1 and §7.2): it projects the Session Controller's updates into
 // TuiModel and passes the TUI's Actions through unchanged. It decides nothing.
 
-export type RenderTui = (props: { model: TuiModel; handlers: TuiHandlers }) => TuiHandle;
+export type RenderTui = (props: {
+  model: TuiModel;
+  handlers: TuiHandlers;
+  startInPicker?: boolean;
+}) => TuiHandle;
+
+export interface AttachOptions {
+  // Opens the TUI with the Session picker showing, as `--resume` does (ADR 0009 §9.4).
+  readonly startInPicker?: boolean;
+}
 
 export interface AttachedTui {
   readonly handle: TuiHandle;
@@ -34,7 +43,11 @@ function withState(model: TuiModel, state: ControllerState): TuiModel {
     : { ...rest, session: state.session, run: state.run, queue: state.queue };
 }
 
-export function attachTui(controller: SessionController, render: RenderTui): AttachedTui {
+export function attachTui(
+  controller: SessionController,
+  render: RenderTui,
+  options: AttachOptions = {},
+): AttachedTui {
   let model = emptyModel(controller.state());
   // Rows the adapter adds itself, when an entry cannot be shown.
   let failures = 0;
@@ -94,6 +107,7 @@ export function attachTui(controller: SessionController, render: RenderTui): Att
   const handle = render({
     model,
     handlers: { onAction: (id, args) => controller.act(id, args) },
+    ...(options.startInPicker === true ? { startInPicker: true } : {}),
   });
   const detach = controller.subscribe(receive);
   return { handle, detach };

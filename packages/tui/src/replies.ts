@@ -1,4 +1,4 @@
-import type { TuiActions } from "./types.ts";
+import type { TuiActions, TuiSessionHolder, TuiSessionListEntry } from "./types.ts";
 
 // The words of every refusal the TUI can get back. The Session Controller replies with a code, and
 // the TUI words it for the Action it asked for (ADR 0009 §7.3 and §8.1).
@@ -164,6 +164,148 @@ export function describeDequeueRefusal(reason: Refusal<"queue.dequeue">): string
   switch (reason.code) {
     case "editing":
       return "A queued item is being edited; finish the edit first.";
+    case "stopping":
+      return STOPPING;
+    default: {
+      const unhandled: never = reason;
+      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+// Ctrl+N and Ctrl+R while a run is shown: switching Session during a run is out of scope
+// (ADR 0009 §8.6).
+export const NEW_SESSION_DURING_RUN = "A Coding Task is running; start a new Session once it ends.";
+export const RESUME_DURING_RUN = "A Coding Task is running; resume a Session once it ends.";
+
+// What Ctrl+N says once the new Session is shown. A Session with no Session file, because it ran no
+// Coding Task or was not saved, is not in the Session picker (ADR 0009 §4.1, §5.9).
+export function newSessionStarted(previousSaved: boolean): string {
+  return previousSaved
+    ? "Started a new Session. The previous one is in the Session picker."
+    : "Started a new Session.";
+}
+
+function waitingFollowUps(followUps: number): string {
+  return `${followUps} waiting ${followUps === 1 ? "Follow-up" : "Follow-ups"}`;
+}
+
+// The confirmations Ctrl+N and Enter in the Session picker ask for while Follow-ups wait.
+export function newSessionConfirmation(followUps: number): string {
+  return `A new Session discards ${waitingFollowUps(followUps)}. Press again to start it.`;
+}
+
+export function resumeConfirmation(followUps: number): string {
+  return `Resuming discards ${waitingFollowUps(followUps)}. Press again to resume.`;
+}
+
+// A Session as a notice names it: its name in quotes, or the start of its id when it has none, as a
+// Session saved by a newer Coding Agent does.
+export function shownSession(entry: Pick<TuiSessionListEntry, "id" | "name">): string {
+  return entry.name === undefined || entry.name === ""
+    ? `Session ${entry.id.slice(0, 8)}`
+    : `"${entry.name}"`;
+}
+
+// The holder of a Session open elsewhere, as "PID 4242" or "PID 4242 on build-01", or undefined
+// when its lock names no owner.
+export function shownHolder({ pid, hostname }: TuiSessionHolder): string | undefined {
+  if (pid === undefined) {
+    return undefined;
+  }
+  return hostname === undefined ? `PID ${pid}` : `PID ${pid} on ${hostname}`;
+}
+
+const inParentheses = (text: string | undefined) => (text === undefined ? "" : ` (${text})`);
+
+const THIS_SESSION = "That is this Session.";
+
+const justOpened = (session: string, holder: TuiSessionHolder) =>
+  `${session} was just opened in another terminal${inParentheses(shownHolder(holder))}.`;
+
+// Enter on a row that the TUI refuses itself, so the picker stays open (ADR 0009 §8.5), or
+// undefined for a row it can resume. `taken` is the holder of a row that lost the race.
+export function unresumable(
+  entry: TuiSessionListEntry,
+  taken: TuiSessionHolder | undefined,
+): string | undefined {
+  const session = shownSession(entry);
+  if (taken !== undefined) {
+    return justOpened(session, taken);
+  }
+  const { status } = entry;
+  switch (status.kind) {
+    case "current":
+      return THIS_SESSION;
+    case "openElsewhere":
+      return `${session} is open in another terminal${inParentheses(shownHolder(status))}. Quit it there to resume it here.`;
+    case "damaged":
+      return `${session} is damaged and cannot be resumed.`;
+    case "newer":
+      return `${session} was saved by a newer Coding Agent.`;
+    case "interrupted":
+    case "free":
+      return undefined;
+    default: {
+      const unhandled: never = status;
+      throw new Error(`Unhandled Session status: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+export function describeNewSessionRefusal(reason: Refusal<"session.new">): string {
+  switch (reason.code) {
+    case "run_active":
+      return NEW_SESSION_DURING_RUN;
+    case "follow_ups_waiting":
+      return newSessionConfirmation(reason.count);
+    case "failed":
+      return `The new Session could not start: ${reason.message}`;
+    case "stopping":
+      return STOPPING;
+    default: {
+      const unhandled: never = reason;
+      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+export function describeListRefusal(reason: Refusal<"session.list">): string {
+  switch (reason.code) {
+    case "failed":
+      return `The Sessions cannot be listed: ${reason.message}`;
+    case "stopping":
+      return STOPPING;
+    default: {
+      const unhandled: never = reason;
+      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+// `entry` is the row Enter was pressed on.
+export function describeResumeRefusal(
+  reason: Refusal<"session.resume">,
+  entry: Pick<TuiSessionListEntry, "id" | "name">,
+): string {
+  const session = shownSession(entry);
+  switch (reason.code) {
+    case "run_active":
+      return RESUME_DURING_RUN;
+    case "follow_ups_waiting":
+      return resumeConfirmation(reason.count);
+    case "current":
+      return THIS_SESSION;
+    case "held":
+      return justOpened(session, reason);
+    case "damaged":
+      return `${session} is damaged and cannot be resumed.`;
+    case "newer":
+      return `${session} was saved by a newer Coding Agent.`;
+    case "not_found":
+      return `${session} cannot be opened: its Session file is gone.`;
+    case "failed":
+      return `${session} cannot be opened: ${reason.message}`;
     case "stopping":
       return STOPPING;
     default: {

@@ -1,6 +1,6 @@
 import type { EditAction, Editor } from "./editor.ts";
 import { bindingOf, type KeyBindings, matchesKey } from "./keys.ts";
-import type { PendingApproval } from "./types.ts";
+import type { PendingApproval, TuiSessionHolder, TuiSessionListEntry } from "./types.ts";
 
 // The input policy: which mode has the keyboard and what each key press or paste means in it. It
 // decides which actions a key stands for, and mountTui carries them out, so a new mode adds an
@@ -9,10 +9,27 @@ import type { PendingApproval } from "./types.ts";
 
 // Which part of the TUI has the keyboard. The Session view shares every mode: Page Up and Page Down
 // scroll it in each. "prompt" types a Coding Task, "queue" selects a queued item to send now, edit
-// or delete (the queue selection mode), "edit" types the new text of a queued item, "approval"
-// decides the pending Approval and "reason" types why it is denied. The Approval overlay takes the
-// keys from any other mode, which comes back once the Approval is decided.
-export type InputMode = "prompt" | "queue" | "edit" | "approval" | "reason";
+// or delete (the queue selection mode), "edit" types the new text of a queued item, "picker" picks
+// a Session to resume in the Session picker, "approval" decides the pending Approval and "reason"
+// types why it is denied. The Approval overlay takes the keys from any other mode, which comes back
+// once the Approval is decided.
+export type InputMode = "prompt" | "queue" | "edit" | "picker" | "approval" | "reason";
+
+// The Session picker while it is open (ADR 0009 §8.5). It fills the frame in place of the Session
+// view and the Queue strip, and the Prompt keeps its draft meanwhile.
+export interface PickerState {
+  // The Sessions session.list returned, newest first, and the Repository Root it listed. Absent
+  // until its reply arrives.
+  readonly listed?: {
+    readonly root: string;
+    readonly sessions: readonly TuiSessionListEntry[];
+  };
+  // The id of the selected row.
+  readonly selected?: string;
+  // Rows that looked free but whose lock another terminal took first, with that holder. They are
+  // shown as open elsewhere, dimmed (ADR 0009 §5.6).
+  readonly taken: ReadonlyMap<string, TuiSessionHolder>;
+}
 
 // Everything the keys change apart from the scroll position.
 export interface InputState {
@@ -34,12 +51,22 @@ export interface InputState {
   // Set by a cancel press while no run is shown, to the number of waiting Follow-ups its
   // confirmation gave: the next key, if it is a cancel key too, quits and discards that many.
   readonly quitPending?: number;
+  readonly picker?: PickerState;
+  // Set by a press that would discard waiting Follow-ups, to their number: the next key, if it is
+  // the same press, sends that number (ADR 0009 §8.6). Ctrl+N asks for a new Session, and Enter in
+  // the Session picker for the Session it names.
+  readonly switchPending?:
+    | { readonly kind: "new"; readonly count: number }
+    | { readonly kind: "resume"; readonly sessionId: string; readonly count: number };
 }
 
 export function inputMode(state: InputState, approval: PendingApproval | undefined): InputMode {
   if (approval === undefined || approval.approvalId === state.decided) {
     if (state.edit !== undefined) {
       return "edit";
+    }
+    if (state.picker !== undefined) {
+      return "picker";
     }
     return state.selected === undefined ? "prompt" : "queue";
   }
@@ -94,8 +121,15 @@ export type KeyAction =
   | { readonly kind: "sendNow" }
   | { readonly kind: "editItem" }
   | { readonly kind: "deleteItem" }
-  // Leaves the queue selection mode for the Prompt, or an edit for the queue selection mode.
-  | { readonly kind: "leave" };
+  // Leaves the queue selection mode or the Session picker for the Prompt, or an edit for the queue
+  // selection mode.
+  | { readonly kind: "leave" }
+  // Ctrl+N: switches to a new Session.
+  | { readonly kind: "newSession" }
+  // Ctrl+R: opens the Session picker.
+  | { readonly kind: "openPicker" }
+  // Enter in the Session picker: resumes the selected Session.
+  | { readonly kind: "resume" };
 
 // The keys that decide the pending Approval, as the overlay and the key hints name them.
 export const ALLOW_KEY = "y";
@@ -138,6 +172,7 @@ const MODES: Record<InputMode, ModePolicy> = {
   prompt: { key: routePromptKey, paste: (text) => insert(text, LINES) },
   queue: { key: routeQueueKey, paste: () => [] },
   edit: { key: routeEditKey, paste: (text) => insert(text, LINES) },
+  picker: { key: routePickerKey, paste: () => [] },
   approval: { key: routeApprovalKey, paste: () => [] },
   reason: { key: routeReasonKey, paste: (text) => insert(text, ONE_ROW) },
 };
@@ -179,6 +214,10 @@ function routePromptKey(input: string, key: KeyPress, bindings: KeyBindings): re
       return [{ kind: "selectQueue" }];
     case "queue.dequeue":
       return [{ kind: "dequeue" }];
+    case "session.new":
+      return [{ kind: "newSession" }];
+    case "picker.open":
+      return [{ kind: "openPicker" }];
     case undefined:
       break;
     default: {
@@ -224,6 +263,33 @@ function routeQueueKey(input: string, key: KeyPress, bindings: KeyBindings): rea
   }
   const scroll = routeScroll(key);
   return scroll === undefined ? [] : [scroll];
+}
+
+// The Session picker reads its keys from the key table, and the arrows move the selection. Nothing
+// is typed in it: there is no filter in stage 1 (ADR 0009 §8.5).
+function routePickerKey(input: string, key: KeyPress, bindings: KeyBindings): readonly KeyAction[] {
+  const binding = bindingOf(bindings, "picker", input, key);
+  switch (binding) {
+    case "session.resume":
+      return [{ kind: "resume" }];
+    case "mode.leave":
+      return [LEAVE];
+    case "run.cancel":
+      return [CANCEL];
+    case undefined:
+      break;
+    default: {
+      const unhandled: never = binding;
+      throw new Error(`Unhandled binding: ${JSON.stringify(unhandled)}`);
+    }
+  }
+  if (key.upArrow && !key.shift && !key.meta) {
+    return [{ kind: "select", direction: -1 }];
+  }
+  if (key.downArrow && !key.shift && !key.meta) {
+    return [{ kind: "select", direction: 1 }];
+  }
+  return [];
 }
 
 // An edit of a queued item types lines as the Prompt does: Enter saves, the new line keys start a

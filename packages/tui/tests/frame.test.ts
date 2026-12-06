@@ -67,6 +67,15 @@ describe("colors", () => {
       wait: 3,
       waitingState: 3,
       waitingReason: 3,
+      // The Session picker's marks: green for this Session, amber for one open elsewhere, red for
+      // one cut off (palette 1), and the default color for ✕ and ○. Held and damaged rows are dim.
+      picker: {
+        current: { mark: 2, dim: false },
+        openElsewhere: { mark: 3, dim: true },
+        interrupted: { mark: 1, dim: false },
+        damaged: { mark: null, dim: true },
+        free: { mark: null, dim: false },
+      },
     });
   });
 });
@@ -172,7 +181,7 @@ describe("the bottom border", () => {
   it("holds the hints of the Prompt, with or without a run", async () => {
     const { tui, terminal } = mount({ sessionView: [] });
     await tui.flush();
-    expect(hint(terminal)).toBe("Enter run · Esc Esc quit");
+    expect(hint(terminal)).toBe("Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit");
     tui.update({ sessionView: [], run: RUN });
     await tui.flush();
     expect(hint(terminal)).toBe(
@@ -210,7 +219,7 @@ describe("the bottom border", () => {
 
     await terminal.press("x");
     await tui.flush();
-    expect(hint(terminal)).toBe("Enter run · Esc Esc quit");
+    expect(hint(terminal)).toBe("Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit");
     expect(prompt(terminal)).toBe("› x");
   });
 });
