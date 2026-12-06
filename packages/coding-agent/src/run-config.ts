@@ -166,32 +166,53 @@ interface RepoRoot {
   readonly given: string;
 }
 
+const REPO_ROOT_FLAG = "--repo-root";
+
+// The command lines fill an omitted --repo-root with the working directory, so say so rather than
+// name a flag that was never passed.
+const rootSubjectOf = (cwd: string, given: string): string =>
+  given === cwd
+    ? `the working directory "${cwd}" (the default --repo-root)`
+    : `--repo-root "${given}"`;
+
+// The canonical path of the Repository Root a command line gives, which must be a directory. It
+// neither reads nor writes the root, so `coding-agent sessions` lists a root it could not work in.
+export async function canonicalRepoRoot(
+  cwd: string,
+  given: string,
+  subject = rootSubjectOf(cwd, given),
+): Promise<Checked<RepoRoot>> {
+  const path = resolveInput(cwd, given);
+  try {
+    const root = await realpath(path);
+    if (!(await stat(root)).isDirectory())
+      return refuse(REPO_ROOT_FLAG, `${subject} is not a directory`);
+    return pass({ canonical: root, given: path });
+  } catch (error) {
+    return refuse(REPO_ROOT_FLAG, `${subject} ${unusable(error, "read")}`);
+  }
+}
+
 async function resolveRepoRoot(
   cwd: string,
   given: string,
-  // run-args.ts fills an omitted --repo-root with the working directory, so say so rather than
-  // name a flag that was never passed.
-  subject = given === cwd
-    ? `the working directory "${cwd}" (the default --repo-root)`
-    : `--repo-root "${given}"`,
+  subject = rootSubjectOf(cwd, given),
 ): Promise<Checked<RepoRoot>> {
-  const flag = "--repo-root";
-  const path = resolveInput(cwd, given);
-  let root: string;
+  const found = await canonicalRepoRoot(cwd, given, subject);
+  if (!found.ok) return found;
+  const root = found.value.canonical;
   try {
-    root = await realpath(path);
-    if (!(await stat(root)).isDirectory()) return refuse(flag, `${subject} is not a directory`);
     await access(root, constants.R_OK | constants.X_OK);
   } catch (error) {
-    return refuse(flag, `${subject} ${unusable(error, "read")}`);
+    return refuse(REPO_ROOT_FLAG, `${subject} ${unusable(error, "read")}`);
   }
   // write and edit Tool Calls and the verification command change files below the root.
   try {
     await access(root, constants.W_OK);
   } catch {
-    return refuse(flag, `${subject} is not writable`);
+    return refuse(REPO_ROOT_FLAG, `${subject} is not writable`);
   }
-  return pass({ canonical: root, given: path });
+  return found;
 }
 
 // Why a task file cannot be read as an objective, or undefined when it can.

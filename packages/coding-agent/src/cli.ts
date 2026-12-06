@@ -2,7 +2,8 @@
 // Exit 2 means no Agent Run was opened (ADR 0005 §3). Usage errors are decided before any file
 // or environment access, and configuration errors before any Agent Run opens; a run that opens
 // none removes the output directory it created. `coding-agent run` is the headless path; a command
-// line of flags alone is the interactive path, which opens one Agent Run per Coding Task.
+// line of flags alone is the interactive path, which opens one Agent Run per Coding Task;
+// `coding-agent sessions` lists the saved Sessions of a Repository Root.
 import { checkAncestorCredentials } from "./ancestor-credentials.ts";
 import { BUILD_INFO, formatVersion } from "./build-info.ts";
 import { createConfiguredChildLauncher } from "./child-launcher.ts";
@@ -11,6 +12,7 @@ import { diagnostic } from "./diagnostics.ts";
 import { runHeadless } from "./headless.ts";
 import { markProcessNonDumpable } from "./non-dumpable.ts";
 import { dropPtraceCapability } from "./ptrace-capability.ts";
+import { printSessions } from "./sessions-command.ts";
 
 // A stream calls back in order, so once its last write has called back, everything was written.
 function trackedWriter(stream: NodeJS.WriteStream) {
@@ -79,11 +81,26 @@ async function main(
     stderr.write(`${diagnostic(parsed.message)}\n${parsed.usage}\n`);
     return 2;
   }
-  // ADR 0001 §8 rule 2. Keep this right after argument parsing, so a usage error still exits 2
-  // before any I/O, and ahead of configuration and command dispatch, so that it precedes every
-  // Tool Call and Verification child on both entry points and under both Approval Policies. The
-  // modules imported above run before main, so they must not start a child when they load. The
-  // CAP_SYS_PTRACE drop below applies to "auto-approve" only.
+  // Bun reports a write to a closed pipe as an "error" event, which would end the run with exit 1.
+  process.stdout.on("error", () => undefined);
+  process.stderr.on("error", () => undefined);
+  // It only reads Session files and locks. Like `--version`, it opens no Agent Run and starts no
+  // child, so it needs none of the hardening below.
+  if (parsed.command === "sessions") {
+    return await printSessions({
+      args: parsed.args,
+      cwd,
+      env,
+      stdout: stdout.write,
+      stderr: stderr.write,
+      columns: process.stdout.isTTY ? process.stdout.columns : undefined,
+    });
+  }
+  // ADR 0001 §8 rule 2. Keep this right after argument parsing and the `sessions` command, so a
+  // usage error still exits 2 before any I/O, and ahead of configuration and the dispatch of the
+  // two entry points, so that it precedes every Tool Call and Verification child on both and under
+  // both Approval Policies. The modules imported above run before main, so they must not start a
+  // child when they load. The CAP_SYS_PTRACE drop below applies to "auto-approve" only.
   const hardened = markProcessNonDumpable();
   if (!hardened.ok) {
     stderr.write(
@@ -121,9 +138,6 @@ async function main(
     stderr.write(diagnostic(children.message));
     return 2;
   }
-  // Bun reports a write to a closed pipe as an "error" event, which would end the run with exit 1.
-  process.stdout.on("error", () => undefined);
-  process.stderr.on("error", () => undefined);
   const cancellation = listenForCancellation(
     parsed.command === "interactive" ? ["SIGINT", "SIGTERM", "SIGHUP"] : ["SIGINT", "SIGTERM"],
   );

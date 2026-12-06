@@ -520,6 +520,83 @@ line is what a killed process left: it is ignored, and a reopened Session drops 
 its first line. A malformed line anywhere else makes the file damaged, and a `schemaVersion` above 1
 makes it newer. Neither is ever written to.
 
+## Listing Sessions
+
+`coding-agent sessions` prints the Sessions of a Repository Root, newest first, on standard output
+and exits 0 ([ADR 0009](../../docs/adr/0009-multi-prompt-sessions-and-session-resume.md) §9.6).
+`printSessions` in `src/sessions-command.ts` implements it.
+
+```text
+coding-agent sessions [--repo-root <dir>] [--json]
+```
+
+| Option | | |
+| --- | --- | --- |
+| `--repo-root <dir>` | optional | the Repository Root; defaults to the working directory |
+| `--json` | optional | print JSON instead of a table |
+
+```text
+Sessions in ~/shop
+ID        ACTIVE  TASKS  MODEL                        STATUS                     NAME
+1a2b3c4d  2h ago  3      anthropic/claude-sonnet-5-5                             fix login redirect
+9f8e7d6c  1d ago  1      google/gemini-3-pro          open elsewhere (PID 4242)  add retry to fetch
+5a6b7c8d  3d ago  -      openai/gpt-5                 damaged                    refactor auth
+0c1d2e3f  5d ago  -      -                            newer                      -
+```
+
+- ID is the first 8 characters of the Session id, or more when another Session of the root starts
+  with the same 8, so it is always enough for `--session`. ACTIVE is the time since
+  the Session's last line. TASKS counts the Coding Tasks, and MODEL is the model of the last Model
+  Turn.
+- STATUS is `interrupted` when a crash cut off an Agent Run, which reopening the Session closes,
+  `open elsewhere (PID 4242)` while another Coding Agent holds it (`(PID 4242 on build-01)` for
+  another host, and no PID when the lock names no owner this build can read), `damaged` or `newer`.
+  It is empty for any other Session.
+- A damaged Session shows the name and model read before its malformed line, with no task count,
+  though ACTIVE counts from its last well-formed line. A newer one shows only its id and the time
+  its file last changed.
+- On a terminal, each name is cut to the terminal's width, but keeps at least 20 columns, so on a
+  narrow terminal the line wraps. A pipe gets whole names. Control characters, bidirectional
+  controls included, are left out of the name.
+- A root with no Session prints `No Sessions in ~/shop`.
+
+`--json` prints the same list as one document, with full ids, `lastActivity` in epoch milliseconds
+and each status as an object: `free`, `interrupted`, `damaged`, `newer`, or `openElsewhere` with the
+`pid` when the lock names one, and the `hostname` for another host. A root with no Session gives
+`"sessions": []`.
+
+```json
+{
+  "schemaVersion": 1,
+  "root": "/home/ana/shop",
+  "sessions": [
+    {
+      "id": "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f",
+      "name": "add retry to fetch",
+      "lastActivity": 1796385600000,
+      "codingTasks": 1,
+      "model": {
+        "provider": "google",
+        "id": "gemini-3-pro"
+      },
+      "status": {
+        "kind": "openElsewhere",
+        "pid": 4242
+      }
+    }
+  ]
+}
+```
+
+The command only reads. It judges each Session lock as `--continue` does, but never takes or deletes
+one, so a stale lock leaves its Session free to open. It never reads or writes the Repository Root
+itself, so the root need not be writable. Like `--version`, it starts no child and skips the
+[process hardening](#process-hardening). A provider credential set in the environment is printed as
+`[redacted]`, as on the interactive path. It exits 2 on a usage error, on a `--repo-root` that is no
+directory, and on a sessions folder it cannot read (`The Sessions of ~/shop cannot be read:
+<error>`), and 70 on an internal error. `--worktree <name>`, which lists a Worktree's Sessions, is
+not built yet.
+
 ## Version
 
 `coding-agent --version` prints `coding-agent <version> <commit>` on standard output and exits 0.
@@ -979,10 +1056,11 @@ then update the table above.
 On Linux, the Coding Agent process marks itself non-dumpable as soon as its arguments parse. This
 is rule 2 of [ADR 0001 §8](../../docs/adr/0001-tool-contracts-and-safety-policy.md). Right after
 argument parsing, `main` in `src/cli.ts` calls `markProcessNonDumpable` from `src/non-dumpable.ts`.
-A usage error exits 2 before this step and starts no child. The step comes before configuration
-and command dispatch. Thus it precedes every Tool Call and Verification child, on both entry points
-and under both Approval Policies. When they load, the modules that `src/cli.ts` imports must not
-start a child, because they run before `main`.
+A usage error exits 2 before this step and starts no child. `--version` and
+[`coding-agent sessions`](#listing-sessions) also run before it, since neither starts a child. The
+step comes before configuration and the dispatch of the two entry points. Thus it precedes every
+Tool Call and Verification child, on both entry points and under both Approval Policies. When they
+load, the modules that `src/cli.ts` imports must not start a child, because they run before `main`.
 
 Rule 1 of the same section removes the provider credentials from the environment of each `bash`
 and Verification child. That removal blocks only the inherited copy. The credential stays in the

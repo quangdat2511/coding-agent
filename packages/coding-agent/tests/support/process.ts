@@ -81,6 +81,8 @@ export function startProcess(
 export const runProcess = (...args: Parameters<typeof startProcess>) =>
   startProcess(...args).finished;
 
+export const TERMINAL_COLUMNS = 200;
+
 // startProcess on a pseudo-terminal, which Bun opens only on POSIX.
 export function startOnTerminal(
   command: readonly string[],
@@ -92,7 +94,7 @@ export function startOnTerminal(
     cwd: options.cwd,
     env: { PATH: process.env.PATH ?? "", ...options.env },
     terminal: {
-      cols: 200,
+      cols: TERMINAL_COLUMNS,
       rows: 30,
       data(_terminal, data) {
         output += decoder.decode(data, { stream: true });
