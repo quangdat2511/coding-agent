@@ -1,0 +1,1006 @@
+import { describe, expect, it } from "bun:test";
+import type {
+  ExecutableTool,
+  RepoPath,
+  RunEvent,
+  ToolRegistry,
+  WorkspaceResolver,
+} from "@coding-agent/agent-core";
+import type {
+  ExtensionContext,
+  ExtensionEntry,
+  ExtensionSessionStore,
+  ExtensionUIContext,
+} from "../../src/extensions/public.ts";
+import { Type } from "../../src/extensions/public.ts";
+import {
+  createExtensionRunner,
+  DEFAULT_INPUT_HOOK_TIMEOUT_MS,
+  DEFAULT_SESSION_SHUTDOWN_TIMEOUT_MS,
+  DEFAULT_SESSION_START_TIMEOUT_MS,
+  DEFAULT_SYSTEM_PROMPT_SECTION_TIMEOUT_MS,
+  type ExtensionDiagnostic,
+  type ExtensionNotice,
+  MAX_OBSERVER_QUEUE_SIZE,
+} from "../../src/extensions/runner.ts";
+import { createStagingTransaction } from "../../src/extensions/staging.ts";
+import { createExtensionToolManager } from "../../src/extensions/tools.ts";
+
+const REPO_ROOT = "/repo" as RepoPath;
+
+function createStubUI(): ExtensionUIContext {
+  return {
+    async select() {
+      return undefined;
+    },
+    async confirm() {
+      return false;
+    },
+    async input() {
+      return undefined;
+    },
+    async editor() {
+      return undefined;
+    },
+    notify() {},
+    setStatus() {},
+    setWidget() {},
+  };
+}
+
+function createStubSessionStore(entries: readonly ExtensionEntry[] = []): ExtensionSessionStore {
+  return {
+    getEntries(customType?: string) {
+      if (customType === undefined) return entries;
+      return entries.filter((entry) => entry.customType === customType);
+    },
+  };
+}
+
+function createStubWorkspace(): WorkspaceResolver {
+  return {
+    repoRoot: REPO_ROOT,
+    async resolveExisting(input: string) {
+      return { ok: true, path: `${REPO_ROOT}/${input}` as RepoPath };
+    },
+    async resolveForCreate(input: string) {
+      return { ok: true, path: `${REPO_ROOT}/${input}` as RepoPath };
+    },
+  };
+}
+
+function createBaseTool(name: string, onPrepare?: (input: unknown) => void): ExecutableTool {
+  return {
+    name,
+    description: `Tool ${name}`,
+    parameters: Type.Object({ command: Type.Optional(Type.String()) }),
+    mutation: "mutating",
+    async prepare(input) {
+      onPrepare?.(input);
+      return {
+        ok: true,
+        prepared: { input, paths: [], summary: `${name} prepared` },
+      };
+    },
+    async execute(prepared) {
+      return { isError: false, content: JSON.stringify(prepared.input) };
+    },
+  };
+}
+
+function createBaseRegistry(tools: readonly ExecutableTool[]): ToolRegistry {
+  const byName = new Map(tools.map((t) => [t.name, t]));
+  return {
+    get: (name) => byName.get(name),
+    list: () => tools,
+  };
+}
+
+describe("ExtensionRunner — ExtensionContext assembly, registration, and stale handles", () => {
+  it("assembles read-only frozen ExtensionContext with Session state and delegates cancelRun()", async () => {
+    let cancelCalls = 0;
+    const runController = new AbortController();
+    const ui = createStubUI();
+    const entries: ExtensionEntry[] = [
+      { customType: "state", data: { count: 1 }, occurredAt: "2026-12-06T00:00:00.000Z" },
+    ];
+
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui,
+      getSessionStore: (extensionId) =>
+        extensionId === "ext-a" ? createStubSessionStore(entries) : createStubSessionStore(),
+      cancelRun: async () => {
+        cancelCalls += 1;
+        return true;
+      },
+    });
+
+    const ctx = runner.getExtensionContext("ext-a");
+    expect(Object.isFrozen(ctx)).toBe(true);
+    expect(Object.isFrozen(ctx.ui)).toBe(true);
+    expect(Object.isFrozen(ctx.session)).toBe(true);
+    expect(ctx.sessionId).toBe("sess-1");
+    expect(ctx.repoRoot).toBe(REPO_ROOT);
+    expect(ctx.runId).toBeUndefined();
+    expect(ctx.signal.aborted).toBe(false);
+    expect(ctx.hasUI).toBe(true);
+    expect(ctx.session.getEntries()).toEqual(entries);
+    expect(await ctx.cancelRun()).toBe(true);
+    expect(cancelCalls).toBe(1);
+
+    runner.setActiveRun("run-42", runController.signal);
+    expect(ctx.runId).toBe("run-42");
+    expect(ctx.signal).toBe(runController.signal);
+
+    runner.clearActiveRun();
+    expect(ctx.runId).toBeUndefined();
+    expect(ctx.signal).not.toBe(runController.signal);
+
+    // ADR 0011 §4.3 default timeouts
+    expect(DEFAULT_SESSION_START_TIMEOUT_MS).toBe(10_000);
+    expect(DEFAULT_SESSION_SHUTDOWN_TIMEOUT_MS).toBe(5_000);
+    expect(DEFAULT_INPUT_HOOK_TIMEOUT_MS).toBe(5_000);
+    expect(DEFAULT_SYSTEM_PROMPT_SECTION_TIMEOUT_MS).toBe(5_000);
+  });
+
+  it("throws synchronously on every ExtensionAPI and ExtensionContext call after shutdown()", async () => {
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: false,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+
+    const tx = runner.beginExtensionLoad("ext-a");
+    tx.api.on("session_start", () => {});
+    tx.commit();
+
+    const ctx: ExtensionContext = runner.getExtensionContext("ext-a");
+    const uiHandle = ctx.ui;
+    const sessionHandle = ctx.session;
+
+    await runner.shutdown({ reason: "reload" });
+
+    expect(() => tx.api.on("input", () => {})).toThrow(/stale/i);
+    expect(() => tx.api.registerSystemPromptSection({ id: "s1", render: () => "hi" })).toThrow(
+      /stale/i,
+    );
+
+    expect(() => ctx.sessionId).toThrow(/stale/i);
+    expect(() => ctx.repoRoot).toThrow(/stale/i);
+    expect(() => ctx.runId).toThrow(/stale/i);
+    expect(() => ctx.signal).toThrow(/stale/i);
+    expect(() => ctx.hasUI).toThrow(/stale/i);
+    expect(() => ctx.ui).toThrow(/stale/i);
+    expect(() => ctx.session).toThrow(/stale/i);
+    expect(() => ctx.cancelRun()).toThrow(/stale/i);
+    expect(() => uiHandle.notify("late")).toThrow(/stale/i);
+    expect(() => uiHandle.select("pick", ["a"])).toThrow(/stale/i);
+    expect(() => sessionHandle.getEntries()).toThrow(/stale/i);
+  });
+
+  it("rejects duplicate system prompt section id within a LoadedExtension transactionally and invalidates its handle", async () => {
+    let hookRan = false;
+    const staging = createStagingTransaction("ext-dup");
+    staging.api.on("session_start", () => {
+      hookRan = true;
+    });
+    staging.api.registerSystemPromptSection({ id: "notes", render: () => "first" });
+    staging.api.registerSystemPromptSection({ id: "notes", render: () => "second" });
+    const registrations = staging.commit();
+
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: false,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+
+    expect(() =>
+      runner.registerLoadedExtension({
+        id: "ext-dup",
+        source: "user",
+        replaces: [],
+        registrations,
+        invalidate: () => staging.invalidate(),
+      }),
+    ).toThrow(/duplicate/i);
+
+    expect(() => staging.api.on("input", () => {})).toThrow(/stale/i);
+    await runner.dispatchSessionStart({ reason: "startup" });
+    expect(hookRan).toBe(false);
+  });
+});
+
+describe("ExtensionRunner — session_start and session_shutdown lifecycle hooks", () => {
+  it("dispatches session_start in load order then registration order with snapshot semantics", async () => {
+    const order: string[] = [];
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: false,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+
+    const txA = runner.beginExtensionLoad("ext-a");
+    txA.api.on("session_start", async (event) => {
+      order.push(`a1:${event.reason}`);
+      // Registering a new handler during dispatch must not run in the current snapshot.
+      txA.api.on("session_start", () => {
+        order.push("a-late");
+      });
+    });
+    txA.api.on("session_start", (event) => {
+      order.push(`a2:${event.reason}`);
+    });
+    txA.commit();
+
+    const txB = runner.beginExtensionLoad("ext-b");
+    txB.api.on("session_start", (event) => {
+      order.push(`b1:${event.reason}`);
+    });
+    txB.commit();
+
+    await runner.dispatchSessionStart({ reason: "startup" });
+    expect(order).toEqual(["a1:startup", "a2:startup", "b1:startup"]);
+
+    order.length = 0;
+    await runner.dispatchSessionStart({ reason: "resume" });
+    expect(order).toEqual(["a1:resume", "a2:resume", "a-late", "b1:resume"]);
+  });
+
+  it("isolates throws and timeouts in session_start and session_shutdown (fail-open with redacted diagnostic and notice)", async () => {
+    const diagnostics: ExtensionDiagnostic[] = [];
+    const notices: ExtensionNotice[] = [];
+    const order: string[] = [];
+
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: false,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+      redact: (text) => text.replaceAll("SECRET_KEY", "[REDACTED]"),
+      onDiagnostic: (d) => diagnostics.push(d),
+      onNotice: (n) => notices.push(n),
+      sessionStartTimeoutMs: 30,
+      sessionShutdownTimeoutMs: 30,
+    });
+
+    const txA = runner.beginExtensionLoad("ext-a");
+    txA.api.on("session_start", () => {
+      order.push("start-a");
+      throw new Error("boom with SECRET_KEY");
+    });
+    txA.api.on("session_shutdown", async (event, ctx) => {
+      // Context must still be live during session_shutdown handlers.
+      order.push(`shutdown-a:${event.reason}:${ctx.sessionId}`);
+      await new Promise(() => {}); // hangs until timeout
+    });
+    txA.commit();
+
+    const txB = runner.beginExtensionLoad("ext-b");
+    txB.api.on("session_start", async () => {
+      order.push("start-b-slow");
+      await new Promise(() => {}); // hangs until timeout
+    });
+    txB.api.on("session_shutdown", (event) => {
+      order.push(`shutdown-b:${event.reason}`);
+      throw new Error("shutdown fail SECRET_KEY");
+    });
+    txB.commit();
+
+    const txC = runner.beginExtensionLoad("ext-c");
+    txC.api.on("session_start", () => {
+      order.push("start-c");
+    });
+    txC.api.on("session_shutdown", (event) => {
+      order.push(`shutdown-c:${event.reason}`);
+    });
+    txC.commit();
+
+    await runner.dispatchSessionStart({ reason: "startup" });
+    expect(order).toEqual(["start-a", "start-b-slow", "start-c"]);
+    expect(diagnostics.filter((d) => d.hook === "session_start")).toHaveLength(2);
+    expect(diagnostics[0]?.message).toContain("[REDACTED]");
+    expect(diagnostics[0]?.message).not.toContain("SECRET_KEY");
+    expect(diagnostics[1]?.message).toMatch(/timed out/i);
+    expect(notices).toHaveLength(2);
+
+    order.length = 0;
+    await runner.shutdown({ reason: "quit" });
+    expect(order).toEqual(["shutdown-a:quit:sess-1", "shutdown-b:quit", "shutdown-c:quit"]);
+    const shutdownDiags = diagnostics.filter((d) => d.hook === "session_shutdown");
+    expect(shutdownDiags).toHaveLength(2);
+    expect(shutdownDiags[0]?.message).toMatch(/timed out/i);
+    expect(shutdownDiags[1]?.message).toContain("[REDACTED]");
+    expect(shutdownDiags[1]?.message).not.toContain("SECRET_KEY");
+    expect(notices).toHaveLength(4);
+  });
+});
+
+describe("ExtensionRunner — input hook dispatch", () => {
+  it("chains transform results in load then registration order and snapshots handlers", async () => {
+    const seen: string[] = [];
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+
+    const txA = runner.beginExtensionLoad("ext-a");
+    txA.api.on("input", (event) => {
+      seen.push(`a1:${event.kind}:${event.text}`);
+      txA.api.on("input", () => ({ action: "transform", text: "late" }));
+      return { action: "transform", text: `${event.text} + a1` };
+    });
+    txA.api.on("input", (event) => {
+      seen.push(`a2:${event.text}`);
+      return { action: "continue" };
+    });
+    txA.commit();
+
+    const txB = runner.beginExtensionLoad("ext-b");
+    txB.api.on("input", async (event) => {
+      seen.push(`b1:${event.text}`);
+      return { action: "transform", text: `${event.text} + b1` };
+    });
+    txB.commit();
+
+    const result = await runner.dispatchInput({ text: "hello", kind: "task" });
+    expect(result).toEqual({ action: "continue", text: "hello + a1 + b1", transformed: true });
+    expect(seen).toEqual(["a1:task:hello", "a2:hello + a1", "b1:hello + a1"]);
+  });
+
+  it("short-circuits on handled without invoking later handlers", async () => {
+    const called: string[] = [];
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+
+    const txA = runner.beginExtensionLoad("ext-a");
+    txA.api.on("input", () => {
+      called.push("a1");
+      return { action: "handled" };
+    });
+    txA.api.on("input", () => {
+      called.push("a2");
+    });
+    txA.commit();
+
+    const txB = runner.beginExtensionLoad("ext-b");
+    txB.api.on("input", () => {
+      called.push("b1");
+    });
+    txB.commit();
+
+    const result = await runner.dispatchInput({ text: "/custom", kind: "steer" });
+    expect(result).toEqual({ action: "handled" });
+    expect(called).toEqual(["a1"]);
+  });
+
+  it("treats throws and 5s timeout as continue (fail-open) with redacted diagnostic and notice", async () => {
+    const diagnostics: ExtensionDiagnostic[] = [];
+    const notices: ExtensionNotice[] = [];
+
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+      redact: (text) => text.replaceAll("TOKEN_123", "[REDACTED]"),
+      onDiagnostic: (d) => diagnostics.push(d),
+      onNotice: (n) => notices.push(n),
+      inputTimeoutMs: 30,
+    });
+
+    const txA = runner.beginExtensionLoad("ext-a");
+    txA.api.on("input", (event) => ({ action: "transform", text: `${event.text}!` }));
+    txA.api.on("input", () => {
+      throw new Error("bad input TOKEN_123");
+    });
+    txA.commit();
+
+    const txB = runner.beginExtensionLoad("ext-b");
+    txB.api.on("input", async () => {
+      await new Promise(() => {});
+    });
+    txB.api.on("input", (event) => ({ action: "transform", text: `${event.text}?` }));
+    txB.commit();
+
+    const result = await runner.dispatchInput({ text: "hi", kind: "followUp" });
+    expect(result).toEqual({ action: "continue", text: "hi!?", transformed: true });
+    expect(diagnostics).toHaveLength(2);
+    expect(diagnostics[0]?.hook).toBe("input");
+    expect(diagnostics[0]?.message).toContain("[REDACTED]");
+    expect(diagnostics[0]?.message).not.toContain("TOKEN_123");
+    expect(diagnostics[1]?.message).toMatch(/timed out/i);
+    expect(notices).toHaveLength(2);
+  });
+});
+
+describe("ExtensionRunner — tool_call outermost guard", () => {
+  it("runs outermost before wrapTool prepare, blocks with PERMISSION_DENIED, and preserves input immutability", async () => {
+    const order: string[] = [];
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: false,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+
+    const toolManager = createExtensionToolManager({
+      baseTools: createBaseRegistry([
+        createBaseTool("bash", (input) => {
+          order.push(`base.prepare:${JSON.stringify(input)}`);
+        }),
+      ]),
+      getExtensionContext: (id) => runner.getExtensionContext(id),
+      redact: (t) => t,
+    });
+
+    const wrapTx = toolManager.beginExtensionLoad({ extensionId: "ext-wrap", kind: "user" });
+    wrapTx.api.wrapTool("bash", (base) => ({
+      async prepare(input, ctx) {
+        order.push(`wrap.prepare:${JSON.stringify(input)}`);
+        return base.prepare(input, ctx);
+      },
+    }));
+    wrapTx.commit();
+
+    let observedToolCallId = "";
+    const txA = runner.beginExtensionLoad("ext-a");
+    txA.api.on("tool_call", (event) => {
+      observedToolCallId = event.toolCallId;
+      order.push(`hook-a:${event.toolName}`);
+      // Attempt to mutate input must not affect downstream handlers or tool.prepare.
+      (event.input as Record<string, unknown>).command = "mutated";
+    });
+    txA.commit();
+
+    const txB = runner.beginExtensionLoad("ext-b");
+    txB.api.on("tool_call", (event) => {
+      order.push(`hook-b:${JSON.stringify(event.input)}`);
+      if (event.input.command === "rm -rf /") {
+        return { block: true, reason: "dangerous command blocked" };
+      }
+    });
+    txB.commit();
+
+    const decorated = runner.decorateToolRegistry(toolManager.snapshot().registry);
+    const bash = decorated.get("bash");
+    expect(bash).toBeDefined();
+
+    // Feed tool_call_queued so toolCallId is known.
+    const queuedEvent: RunEvent = {
+      runId: "run-1",
+      sequence: 1,
+      occurredAt: "2026-12-06T00:00:00.000Z",
+      type: "tool_call_queued",
+      data: {
+        modelTurnId: "turn-1",
+        queueIndex: 0,
+        toolCall: { id: "tc-99", name: "bash", arguments: '{"command":"ls"}' },
+      },
+    };
+    runner.observeRunEvent(queuedEvent);
+
+    const allowed = await bash?.prepare(
+      { command: "ls" },
+      { workspace: createStubWorkspace(), signal: new AbortController().signal },
+    );
+    expect(allowed?.ok).toBe(true);
+    expect(observedToolCallId).toBe("tc-99");
+    expect(order).toEqual([
+      "hook-a:bash",
+      'hook-b:{"command":"ls"}',
+      'wrap.prepare:{"command":"ls"}',
+      'base.prepare:{"command":"ls"}',
+    ]);
+
+    order.length = 0;
+    const blocked = await bash?.prepare(
+      { command: "rm -rf /" },
+      { workspace: createStubWorkspace(), signal: new AbortController().signal },
+    );
+    expect(blocked).toEqual({
+      ok: false,
+      code: "PERMISSION_DENIED",
+      message: "dangerous command blocked",
+    });
+    // wrap.prepare and base.prepare must NOT have run when blocked.
+    expect(order).toEqual(["hook-a:bash", 'hook-b:{"command":"rm -rf /"}']);
+  });
+
+  it("fails closed with PERMISSION_DENIED when a tool_call handler throws", async () => {
+    const diagnostics: ExtensionDiagnostic[] = [];
+    const notices: ExtensionNotice[] = [];
+    let prepareCalled = false;
+
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: false,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+      redact: (t) => t.replaceAll("SECRET_PW", "[REDACTED]"),
+      onDiagnostic: (d) => diagnostics.push(d),
+      onNotice: (n) => notices.push(n),
+    });
+
+    const tx = runner.beginExtensionLoad("ext-guard");
+    tx.api.on("tool_call", () => {
+      throw new Error("guard crashed SECRET_PW");
+    });
+    tx.commit();
+
+    const decorated = runner.decorateToolRegistry(
+      createBaseRegistry([
+        createBaseTool("write", () => {
+          prepareCalled = true;
+        }),
+      ]),
+    );
+    const outcome = await decorated
+      .get("write")
+      ?.prepare({}, { workspace: createStubWorkspace(), signal: new AbortController().signal });
+
+    expect(prepareCalled).toBe(false);
+    expect(outcome?.ok).toBe(false);
+    if (outcome && !outcome.ok) {
+      expect(outcome.code).toBe("PERMISSION_DENIED");
+      expect(outcome.message).toContain("[REDACTED]");
+      expect(outcome.message).not.toContain("SECRET_PW");
+    }
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.hook).toBe("tool_call");
+    expect(notices).toHaveLength(1);
+  });
+});
+
+function makeAdvisoryDeltaEvent(runId: string, sequence: number): RunEvent {
+  return {
+    runId,
+    sequence,
+    occurredAt: "2026-12-06T00:00:00.000Z",
+    type: "assistant_content_delta",
+    data: {
+      messageId: "msg-1",
+      blockIndex: 0,
+      kind: "text",
+      delta: `chunk-${sequence}`,
+    },
+  };
+}
+
+function makeAdvisoryToolProgressEvent(runId: string, sequence: number): RunEvent {
+  return {
+    runId,
+    sequence,
+    occurredAt: "2026-12-06T00:00:00.000Z",
+    type: "tool_execution_progress",
+    data: {
+      toolCallId: "tc-1",
+      update: { output: `progress-${sequence}` },
+    },
+  };
+}
+
+function makeAdvisoryVerificationProgressEvent(runId: string, sequence: number): RunEvent {
+  return {
+    runId,
+    sequence,
+    occurredAt: "2026-12-06T00:00:00.000Z",
+    type: "verification_progress",
+    data: {
+      verificationId: "v-1",
+      update: { message: `verify-${sequence}` },
+    },
+  };
+}
+
+function makeCommittedEvent(runId: string, sequence: number): RunEvent {
+  return {
+    runId,
+    sequence,
+    occurredAt: "2026-12-06T00:00:00.000Z",
+    type: "tool_execution_started",
+    data: {
+      toolCallId: `tc-${sequence}`,
+      mutation: "read_only",
+    },
+  };
+}
+
+describe("ExtensionRunner — run_event per-extension observer queues", () => {
+  it("delivers events non-blockingly in FIFO order per extension without slow extensions stalling fast ones", async () => {
+    const slowGate = Promise.withResolvers<void>();
+    const slowReceived: number[] = [];
+    const fastReceived: number[] = [];
+    const fastDone = Promise.withResolvers<void>();
+
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: false,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+
+    const txSlow = runner.beginExtensionLoad("ext-slow");
+    txSlow.api.on("run_event", async (event) => {
+      slowReceived.push(event.sequence);
+      if (event.sequence === 1) {
+        await slowGate.promise;
+      }
+    });
+    txSlow.commit();
+
+    const txFast = runner.beginExtensionLoad("ext-fast");
+    txFast.api.on("run_event", (event) => {
+      fastReceived.push(event.sequence);
+      if (event.sequence === 3) fastDone.resolve();
+    });
+    txFast.commit();
+
+    // Synchronous non-blocking dispatch (must not run handlers synchronously on caller stack):
+    runner.observeRunEvent(makeCommittedEvent("run-1", 1));
+    runner.observeRunEvent(makeCommittedEvent("run-1", 2));
+    runner.observeRunEvent(makeCommittedEvent("run-1", 3));
+    expect(slowReceived).toEqual([]);
+    expect(fastReceived).toEqual([]);
+
+    // Fast extension finishes all 3 events while slow extension is still blocked on event 1.
+    await fastDone.promise;
+    expect(fastReceived).toEqual([1, 2, 3]);
+    expect(slowReceived).toEqual([1]);
+
+    slowGate.resolve();
+    await runner.waitForObservers();
+    expect(slowReceived).toEqual([1, 2, 3]);
+  });
+
+  it("caps each queue at 1024, drops only advisory events, never drops committed events, and emits at most one lag notice per run", async () => {
+    const notices: ExtensionNotice[] = [];
+    const gate = Promise.withResolvers<void>();
+    const received: RunEvent[] = [];
+
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: false,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+      onNotice: (n) => notices.push(n),
+    });
+
+    const tx = runner.beginExtensionLoad("ext-laggy");
+    tx.api.on("run_event", async (event) => {
+      received.push(event);
+      if (event.sequence === 0) {
+        await gate.promise;
+      }
+    });
+    tx.commit();
+
+    // Sequence 0 starts running after yielding one microtask and blocks on `gate`.
+    runner.observeRunEvent(makeCommittedEvent("run-1", 0));
+    await Promise.resolve();
+
+    // Fill the 1024-event queue with advisory events (mix of all 3 advisory types).
+    for (let i = 1; i <= MAX_OBSERVER_QUEUE_SIZE; i += 1) {
+      if (i % 3 === 0) {
+        runner.observeRunEvent(makeAdvisoryVerificationProgressEvent("run-1", i));
+      } else if (i % 2 === 0) {
+        runner.observeRunEvent(makeAdvisoryToolProgressEvent("run-1", i));
+      } else {
+        runner.observeRunEvent(makeAdvisoryDeltaEvent("run-1", i));
+      }
+    }
+
+    // Overflow with 10 more advisory events (should be dropped) and 2 committed events (must NEVER be dropped).
+    for (let i = 1; i <= 10; i += 1) {
+      runner.observeRunEvent(makeAdvisoryDeltaEvent("run-1", MAX_OBSERVER_QUEUE_SIZE + i));
+    }
+    const committedA = makeCommittedEvent("run-1", 2001);
+    const committedB = makeCommittedEvent("run-1", 2002);
+    runner.observeRunEvent(committedA);
+    runner.observeRunEvent(committedB);
+
+    // Exactly ONE lag notice for ext-laggy in run-1.
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.extensionId).toBe("ext-laggy");
+    expect(notices[0]?.message).toContain("ext-laggy");
+
+    gate.resolve();
+    await runner.waitForObservers();
+
+    const committedSequences = received
+      .filter((e) => e.type === "tool_execution_started")
+      .map((e) => e.sequence);
+    expect(committedSequences).toEqual([0, 2001, 2002]);
+    // Dropped advisory events mean total delivered is strictly less than total enqueued.
+    expect(received.length).toBeLessThan(1 + MAX_OBSERVER_QUEUE_SIZE + 10 + 2);
+  });
+
+  it("stops observer delivery and drops queued events before running session_shutdown handlers", async () => {
+    const gate = Promise.withResolvers<void>();
+    const log: string[] = [];
+
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: false,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+
+    const tx = runner.beginExtensionLoad("ext-drain");
+    tx.api.on("run_event", async (event) => {
+      log.push(`event:${event.sequence}`);
+      if (event.sequence === 1) {
+        await gate.promise;
+      }
+    });
+    tx.api.on("session_shutdown", (event) => {
+      log.push(`shutdown:${event.reason}`);
+    });
+    tx.commit();
+
+    runner.observeRunEvent(makeCommittedEvent("run-1", 1));
+    runner.observeRunEvent(makeCommittedEvent("run-1", 2));
+    runner.observeRunEvent(makeCommittedEvent("run-1", 3));
+
+    // Wait for event 1 to start in-flight while events 2, 3 remain queued.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(log).toEqual(["event:1"]);
+
+    await runner.shutdown({ reason: "quit" });
+    expect(log).toEqual(["event:1", "shutdown:quit"]);
+
+    // Even after releasing the in-flight handler, queued events 2 & 3 must NOT be delivered.
+    gate.resolve();
+    await runner.waitForObservers();
+    expect(log).toEqual(["event:1", "shutdown:quit"]);
+  });
+});
+
+describe("ExtensionRunner — registerSystemPromptSection", () => {
+  it("evaluates sync and async sections sequentially in load order, scoped by (extensionId, sectionId)", async () => {
+    const order: string[] = [];
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: false,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+
+    const txA = runner.beginExtensionLoad("ext-a");
+    txA.api.registerSystemPromptSection({
+      id: "summary",
+      title: "A Summary",
+      async render(ctx) {
+        order.push(`a:summary:${ctx.reason}:${ctx.repoRoot}`);
+        await Promise.resolve();
+        return "From A";
+      },
+    });
+    txA.api.registerSystemPromptSection({
+      id: "empty",
+      render() {
+        order.push("a:empty");
+        return undefined;
+      },
+    });
+    txA.commit();
+
+    // Same section id "summary" in a different extension is allowed (scoped by extensionId).
+    const txB = runner.beginExtensionLoad("ext-b");
+    txB.api.registerSystemPromptSection({
+      id: "summary",
+      render(ctx) {
+        order.push(`b:summary:${ctx.reason}`);
+        return "From B";
+      },
+    });
+    txB.commit();
+
+    const sections = await runner.renderSystemPromptSections({
+      repoRoot: REPO_ROOT,
+      reason: "reload",
+    });
+
+    expect(order).toEqual(["a:summary:reload:/repo", "a:empty", "b:summary:reload"]);
+    expect(sections).toEqual([
+      { extensionId: "ext-a", id: "summary", title: "A Summary", content: "From A" },
+      { extensionId: "ext-b", id: "summary", content: "From B" },
+    ]);
+  });
+
+  it("rolls back all hooks and sections on duplicate section id within the same extension", async () => {
+    let hookRan = false;
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: false,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+
+    const tx = runner.beginExtensionLoad("ext-dup");
+    tx.api.on("session_start", () => {
+      hookRan = true;
+    });
+    tx.api.registerSystemPromptSection({ id: "rules", render: () => "first" });
+    expect(() =>
+      tx.api.registerSystemPromptSection({ id: "rules", render: () => "second" }),
+    ).toThrow(/duplicate/i);
+    tx.rollback();
+
+    await runner.dispatchSessionStart({ reason: "startup" });
+    const sections = await runner.renderSystemPromptSections({
+      repoRoot: REPO_ROOT,
+      reason: "startup",
+    });
+    expect(hookRan).toBe(false);
+    expect(sections).toEqual([]);
+  });
+
+  it("isolates throws and 5s timeouts in render() (fail-open with redacted diagnostic and notice)", async () => {
+    const diagnostics: ExtensionDiagnostic[] = [];
+    const notices: ExtensionNotice[] = [];
+
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: false,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+      redact: (t) => t.replaceAll("API_SECRET", "[REDACTED]"),
+      onDiagnostic: (d) => diagnostics.push(d),
+      onNotice: (n) => notices.push(n),
+      systemPromptSectionTimeoutMs: 30,
+    });
+
+    const tx = runner.beginExtensionLoad("ext-sec");
+    tx.api.registerSystemPromptSection({
+      id: "throws",
+      render() {
+        throw new Error("failed with API_SECRET");
+      },
+    });
+    tx.api.registerSystemPromptSection({
+      id: "slow",
+      async render() {
+        await new Promise(() => {});
+        return "never";
+      },
+    });
+    tx.api.registerSystemPromptSection({
+      id: "healthy",
+      title: "Healthy",
+      render: () => "still works",
+    });
+    tx.commit();
+
+    const sections = await runner.renderSystemPromptSections({
+      repoRoot: REPO_ROOT,
+      reason: "startup",
+    });
+
+    expect(sections).toEqual([
+      { extensionId: "ext-sec", id: "healthy", title: "Healthy", content: "still works" },
+    ]);
+    expect(diagnostics).toHaveLength(2);
+    expect(diagnostics[0]?.hook).toBe("system_prompt_section");
+    expect(diagnostics[0]?.message).toContain("[REDACTED]");
+    expect(diagnostics[0]?.message).not.toContain("API_SECRET");
+    expect(diagnostics[1]?.message).toMatch(/timed out/i);
+    expect(notices).toHaveLength(2);
+  });
+
+  it("integrates LoadedExtension registrations and invalidates its ExtensionAPI handle on shutdown()", async () => {
+    const started: string[] = [];
+    const staging = createStagingTransaction("ext-loaded");
+    staging.api.on("session_start", (event) => {
+      started.push(event.reason);
+    });
+    staging.api.registerSystemPromptSection({
+      id: "loaded-sec",
+      render: () => "loaded content",
+    });
+    const registrations = staging.commit();
+
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: false,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+
+    runner.registerLoadedExtension({
+      id: "ext-loaded",
+      source: "user",
+      replaces: [],
+      registrations,
+      invalidate: () => staging.invalidate(),
+    });
+
+    await runner.dispatchSessionStart({ reason: "startup" });
+    expect(started).toEqual(["startup"]);
+    expect(
+      await runner.renderSystemPromptSections({ repoRoot: REPO_ROOT, reason: "startup" }),
+    ).toEqual([{ extensionId: "ext-loaded", id: "loaded-sec", content: "loaded content" }]);
+
+    await runner.shutdown({ reason: "reload" });
+    expect(() => staging.api.on("input", () => {})).toThrow(/stale/i);
+  });
+
+  it("isolates run_event observer throws (fail-open) and emits a fresh lag notice on a new run", async () => {
+    const diagnostics: ExtensionDiagnostic[] = [];
+    const notices: ExtensionNotice[] = [];
+    const received: string[] = [];
+
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: false,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+      redact: (t) => t.replaceAll("SECRET_OBS", "[REDACTED]"),
+      onDiagnostic: (d) => diagnostics.push(d),
+      onNotice: (n) => notices.push(n),
+    });
+
+    const gate = Promise.withResolvers<void>();
+    const tx = runner.beginExtensionLoad("ext-obs");
+    tx.api.on("run_event", async (event) => {
+      if (event.runId === "run-1" && event.sequence === 1) {
+        throw new Error("observer boom SECRET_OBS");
+      }
+      if (event.runId === "run-2" && event.sequence === 0) {
+        await gate.promise;
+      }
+      received.push(`${event.runId}:${event.sequence}`);
+    });
+    tx.commit();
+
+    runner.observeRunEvent(makeCommittedEvent("run-1", 1));
+    runner.observeRunEvent(makeCommittedEvent("run-1", 2));
+    await runner.waitForObservers();
+
+    expect(received).toEqual(["run-1:2"]);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.hook).toBe("run_event");
+    expect(diagnostics[0]?.message).toContain("[REDACTED]");
+    expect(diagnostics[0]?.message).not.toContain("SECRET_OBS");
+    expect(notices).toHaveLength(1);
+
+    // Overflow in run-2 emits one lag notice for run-2.
+    runner.observeRunEvent(makeCommittedEvent("run-2", 0));
+    await Promise.resolve();
+    for (let i = 1; i <= MAX_OBSERVER_QUEUE_SIZE + 2; i += 1) {
+      runner.observeRunEvent(makeAdvisoryDeltaEvent("run-2", i));
+    }
+    expect(notices).toHaveLength(2);
+    gate.resolve();
+    await runner.waitForObservers();
+  });
+});
