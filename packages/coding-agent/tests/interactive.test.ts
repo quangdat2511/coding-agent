@@ -31,6 +31,7 @@ import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import { type InteractiveOptions, runInteractive } from "../src/interactive.ts";
 import type { SessionRequest, WorktreeRequest } from "../src/interactive-args.ts";
 import type { ModelPortConfig } from "../src/model-port.ts";
+import type { SessionController } from "../src/session-controller.ts";
 import { nodeHostProbes, shownPath } from "../src/session-lock.ts";
 import { NAMING_SYSTEM_PROMPT } from "../src/session-name.ts";
 import { sessionsFolder } from "../src/sessions-folder.ts";
@@ -3154,4 +3155,234 @@ describe("interactive extension discovery, trust gate, notices, and scrubbed res
       .map((line) => JSON.parse(line));
     expect(events).toEqual(["setup", "render"]);
   });
+
+  it("reloads extensions at runtime with refreshed tools and system prompt while preserving Session, Transcript, and Prompt Queue", async () => {
+    await cp(NAMED_TASK_REPO, repoRoot, { recursive: true });
+    const userExtDir = join(agentHome, "extensions");
+    await mkdir(userExtDir, { recursive: true });
+    const extPath = join(userExtDir, "live-reload.ts");
+    const slowObserverGatePath = join(repoRoot, "observer-started.txt");
+
+    await writeFile(
+      extPath,
+      [
+        "import { appendFileSync } from 'node:fs';",
+        "import { Type } from '@coding-agent/coding-agent/extensions';",
+        "export default function (api) {",
+        "  api.registerSystemPromptSection({ id: 'live', title: 'Live Section', render: (c) => 'phase:v1:' + c.reason });",
+        "  api.on('run_event', async (ev) => {",
+        "    if (ev.type === 'run_started') {",
+        `      appendFileSync(${JSON.stringify(slowObserverGatePath)}, ev.runId + '\\n');`,
+        "      await new Promise((resolve) => setTimeout(resolve, 250));",
+        "    }",
+        "  });",
+        "}",
+      ].join("\n"),
+    );
+
+    const answer = READ_ONLY_RUN.fixtures.at(-1) ?? "";
+    const reload = (tui: FakeTui) =>
+      (tui.handlers().onAction as unknown as SessionController["act"])("extensions.reload", {});
+
+    await withProvider(replayInOrder([...READ_ONLY_RUN.fixtures, answer]), async (sent) => {
+      const run = start({
+        prepare: undefined,
+        launcher: realLauncher(),
+      });
+      await waitFor(() => run.tui.mounted(), "the TUI");
+
+      // Run 1 completes quickly even though run_event observer takes 250ms.
+      await submit(run.tui, "Read the fixture");
+      await awaitOutcomes(run.tui, 1);
+      await awaitIdle(run.tui);
+      expect(await Bun.file(slowObserverGatePath).exists()).toBe(true);
+
+      // Edit the extension on disk to add a tool with promptSnippet/promptGuidelines and updated section.
+      await writeFile(
+        extPath,
+        [
+          "import { Type } from '@coding-agent/coding-agent/extensions';",
+          "export default function (api) {",
+          "  api.registerSystemPromptSection({ id: 'live', title: 'Live Section', render: (c) => 'phase:v2:' + c.reason });",
+          "  api.registerTool({",
+          "    name: 'reloaded_probe',",
+          "    description: 'Probe tool added after reload',",
+          "    promptSnippet: 'Probe repository state after reload',",
+          "    promptGuidelines: ['Prefer reloaded_probe after reload.'],",
+          "    parameters: Type.Object({}),",
+          "    mutation: 'read_only',",
+          "    async execute() { return { isError: false, content: 'ok' }; },",
+          "  });",
+          "}",
+        ].join("\n"),
+      );
+
+      // Reload while idle; confirm sessionId and Transcript stay intact.
+      const reloadReply = await reload(run.tui);
+      expect(reloadReply).toEqual({
+        ok: true,
+        loaded: [{ id: "live-reload", source: "user", path: extPath }],
+        failed: [],
+        skipped: [],
+      });
+
+      await submit(run.tui, "Read again after reload");
+      await awaitOutcomes(run.tui, 2);
+      await awaitIdle(run.tui);
+
+      const systemText = (body: SentRequest["body"] | undefined) => {
+        const inst = body?.system_instruction as { parts?: { text?: string }[] } | undefined;
+        return inst?.parts?.[0]?.text ?? "";
+      };
+      const toolNamesOf = (body: SentRequest["body"] | undefined) => {
+        const groups = body?.tools as [{ function_declarations: { name: string }[] }] | undefined;
+        return groups?.[0]?.function_declarations.map(({ name }) => name) ?? [];
+      };
+
+      const firstBody = sent[0]?.body;
+      const secondBody = sent[READ_ONLY_RUN.fixtures.length]?.body;
+
+      expect(systemText(firstBody)).toContain("phase:v1:startup");
+      expect(toolNamesOf(firstBody)).not.toContain("reloaded_probe");
+
+      expect(systemText(secondBody)).toContain("phase:v2:reload");
+      expect(systemText(secondBody)).toContain(
+        "- reloaded_probe: Probe repository state after reload",
+      );
+      expect(systemText(secondBody)).toContain("- Prefer reloaded_probe after reload.");
+      expect(toolNamesOf(secondBody)).toContain("reloaded_probe");
+      // Second run carries prior Transcript messages from run 1.
+      const contents = JSON.stringify(secondBody?.contents);
+      expect(contents).toContain("Read the fixture");
+      expect(contents).toContain("Read again after reload");
+      expect(run.tui.latest().session.id).toBe(SESSION_ID);
+
+      await finish(run);
+    });
+  });
+
+  it("wires input hook, ctx.cancelRun(), and session_shutdown/session_start on Ctrl+N and Ctrl+R", async () => {
+    await cp(NAMED_TASK_REPO, repoRoot, { recursive: true });
+    const SAVED_ID = "9e8d7c6b-5a4f-3e2d-1c0b-9a8f7e6d5c4b";
+    await writeSessionLines(folderOf(repoRoot), SAVED_ID, [
+      headerLine(SAVED_ID, repoRoot),
+      promptLine(),
+      ...runLines("run-prev", "previous", "10:00", {
+        model: { provider: "google", id: READ_ONLY_RUN.model, name: "Flash-Lite" },
+      }),
+    ]);
+
+    const extPath = join(repoRoot, "hooks-e2e.ts");
+    const hookTracePath = join(repoRoot, "hook-trace.jsonl");
+    await writeFile(
+      extPath,
+      [
+        "import { appendFileSync } from 'node:fs';",
+        "export default function (api) {",
+        `  const log = (entry) => appendFileSync(${JSON.stringify(hookTracePath)}, JSON.stringify(entry) + '\\n');`,
+        "  api.on('session_start', (ev, ctx) => log({ hook: 'session_start', reason: ev.reason, sessionId: ctx.sessionId }));",
+        "  api.on('session_shutdown', (ev, ctx) => log({ hook: 'session_shutdown', reason: ev.reason, sessionId: ctx.sessionId }));",
+        "  api.on('input', (ev) => {",
+        "    if (ev.text === '/noop') return { action: 'handled' };",
+        "    if (ev.text === 'raw task') return { action: 'transform', text: 'transformed task' };",
+        "    return { action: 'continue' };",
+        "  });",
+        "  api.on('tool_call', async (_ev, ctx) => {",
+        "    await ctx.cancelRun();",
+        "  });",
+        "}",
+      ].join("\n"),
+    );
+
+    await withProvider(replayInOrder(READ_ONLY_RUN.fixtures), async (sent) => {
+      const run = start({
+        prepare: undefined,
+        launcher: realLauncher(),
+        noExtensions: true,
+        extensions: [extPath],
+      });
+      await waitFor(() => run.tui.mounted(), "the TUI");
+
+      // `input` handled short-circuits without opening a run.
+      expect(await submit(run.tui, "/noop")).toEqual({ ok: true, handled: true });
+      expect(sent).toHaveLength(0);
+
+      // `input` transform rewrites text, then `tool_call` invokes `ctx.cancelRun()` -> run cancels.
+      expect(await submit(run.tui, "raw task")).toMatchObject({ ok: true });
+      await awaitOutcomes(run.tui, 1);
+      await awaitIdle(run.tui);
+      expect(outcomes(run.tui.latest())).toEqual(["cancelled"]);
+      expect(tasks(run.tui.latest())).toEqual(["transformed task"]);
+
+      // Switch via session.new and session.resume and inspect lifecycle trace.
+      const newReply = await run.tui.act("session.new", { discard: 0 });
+      expect(newReply.ok).toBe(true);
+      const newId = newReply.ok ? newReply.sessionId : "";
+
+      expect(await run.tui.act("session.resume", { sessionId: SAVED_ID, discard: 0 })).toEqual({
+        ok: true,
+      });
+      await finish(run);
+
+      const entries = (await Bun.file(hookTracePath).text())
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as { hook: string; reason: string; sessionId: string });
+      expect(entries).toEqual([
+        { hook: "session_start", reason: "startup", sessionId: SESSION_ID },
+        { hook: "session_shutdown", reason: "new", sessionId: SESSION_ID },
+        { hook: "session_start", reason: "new", sessionId: newId },
+        { hook: "session_shutdown", reason: "resume", sessionId: newId },
+        { hook: "session_start", reason: "resume", sessionId: SAVED_ID },
+        { hook: "session_shutdown", reason: "quit", sessionId: SAVED_ID },
+      ]);
+    });
+  });
+
+  it.skipIf(noModeBits || permissionsIgnored)(
+    "keeps active extensions intact when extensions.reload preflight fails on unreadable AGENTS.md",
+    async () => {
+      await cp(NAMED_TASK_REPO, repoRoot, { recursive: true });
+      const agentsPath = join(repoRoot, "AGENTS.md");
+      const extPath = join(repoRoot, "keep-active.ts");
+      const eventsPath = join(repoRoot, "keep-active-events.jsonl");
+
+      await writeFile(
+        extPath,
+        [
+          "import { appendFileSync } from 'node:fs';",
+          "export default function (api) {",
+          `  const record = (ev) => appendFileSync(${JSON.stringify(eventsPath)}, ev + '\\n');`,
+          "  api.on('session_shutdown', (ev) => record('shutdown:' + ev.reason));",
+          "  api.on('input', (ev) => (ev.text === 'ping' ? { action: 'handled' } : { action: 'continue' }));",
+          "}",
+        ].join("\n"),
+      );
+
+      const reload = (tui: FakeTui) =>
+        (tui.handlers().onAction as unknown as SessionController["act"])("extensions.reload", {});
+
+      const run = start({
+        prepare: undefined,
+        launcher: realLauncher(),
+        noExtensions: true,
+        extensions: [extPath],
+      });
+      await waitFor(() => run.tui.mounted(), "the TUI");
+
+      // Make AGENTS.md unreadable before reload; preflight fails before tearing down active runner.
+      await chmod(agentsPath, 0o000);
+      try {
+        const reply = await reload(run.tui);
+        expect(reply.ok).toBe(false);
+        expect(await submit(run.tui, "ping")).toEqual({ ok: true, handled: true });
+      } finally {
+        await chmod(agentsPath, 0o644);
+        await finish(run);
+      }
+
+      const events = (await Bun.file(eventsPath).text()).trim().split("\n");
+      expect(events).toEqual(["shutdown:quit"]);
+    },
+  );
 });

@@ -73,7 +73,7 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
       ok: true as const,
       builtNow: {
         systemPrompt: built.systemPrompt,
-        toolNames: prepared.toolNames,
+        toolNames: built.toolNames ?? prepared.toolNames,
         codingAgent: BUILD_INFO,
       },
       notices: skippedInstructionsNotices(built.skipped),

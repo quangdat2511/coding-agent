@@ -358,7 +358,7 @@ export interface TuiActions {
     readonly args: { readonly text: string; readonly kind: "steer" | "followUp" };
     readonly reply: Promise<
       TuiReply<
-        { readonly runId: string } | { readonly itemId: string },
+        { readonly runId: string } | { readonly itemId: string } | { readonly handled: true },
         EmptyText | Failed | Stopping
       >
     >;

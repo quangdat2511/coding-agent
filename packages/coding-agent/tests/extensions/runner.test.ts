@@ -1252,4 +1252,64 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
       "session_shutdown",
     ]);
   });
+
+  it("supports transitionShutdown('new' | 'resume') without invalidating handles and updates ctx.sessionId", async () => {
+    const events: string[] = [];
+    let clearUiCount = 0;
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+      onClearUi: () => {
+        clearUiCount += 1;
+        events.push(`clearUi:${clearUiCount}`);
+      },
+    });
+
+    let capturedCtx: ExtensionContext | undefined;
+    const tx = runner.beginExtensionLoad("ext-switch");
+    tx.api.on("session_start", (ev, ctx) => {
+      capturedCtx = ctx;
+      events.push(`start:${ev.reason}:${ctx.sessionId}`);
+    });
+    tx.api.on("session_shutdown", (ev, ctx) => {
+      events.push(`shutdown:${ev.reason}:${ctx.sessionId}`);
+    });
+    tx.api.on("run_event", (ev, ctx) => {
+      events.push(`run:${ev.runId}:${ctx.sessionId}`);
+    });
+    tx.commit();
+
+    await runner.dispatchSessionStart({ reason: "startup" });
+    runner.observeRunEvent(makeCommittedEvent("run-1", 1));
+    await runner.waitForObservers();
+
+    // Enqueue an event right before transitionShutdown so queued events drop before session_shutdown.
+    runner.observeRunEvent(makeCommittedEvent("run-dropped", 2));
+    await runner.transitionShutdown("new");
+    expect(clearUiCount).toBe(1);
+    expect(capturedCtx?.signal.aborted).toBe(false);
+    expect(capturedCtx?.sessionId).toBe("sess-1");
+
+    runner.setSessionId("sess-2");
+    await runner.dispatchSessionStart({ reason: "new" });
+    runner.observeRunEvent(makeCommittedEvent("run-2", 1));
+    await runner.waitForObservers();
+
+    await runner.shutdown({ reason: "reload" });
+    expect(clearUiCount).toBe(2);
+    expect(() => capturedCtx?.sessionId).toThrow(/stale/i);
+    expect(events).toEqual([
+      "start:startup:sess-1",
+      "run:run-1:sess-1",
+      "shutdown:new:sess-1",
+      "clearUi:1",
+      "start:new:sess-2",
+      "run:run-2:sess-2",
+      "shutdown:reload:sess-2",
+      "clearUi:2",
+    ]);
+  });
 });

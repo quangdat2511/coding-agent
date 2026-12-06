@@ -25,7 +25,9 @@ import type { RunConfig } from "./run-config.ts";
 import {
   type AssembleSystemPromptResult,
   assembleSystemPrompt,
+  discoverProjectInstructions,
   type SkippedProjectInstructions,
+  type SystemPromptFailure,
 } from "./system-prompt.ts";
 import { transcriptWording } from "./transcript-wording.ts";
 
@@ -60,6 +62,10 @@ export interface ModelAgentRuns {
   readonly model: SessionModelPort;
 }
 
+export type RebuiltSystemPromptResult = AssembleSystemPromptResult & {
+  readonly toolNames?: readonly string[];
+};
+
 export type PreparedAgentRuns =
   | {
       readonly ok: true;
@@ -71,7 +77,11 @@ export type PreparedAgentRuns =
       // workspace, for a Session created or resumed later in the process (ADR 0003 §5).
       readonly rebuildSystemPrompt: (
         reason?: ExtensionSystemPromptReason,
-      ) => Promise<AssembleSystemPromptResult>;
+      ) => Promise<RebuiltSystemPromptResult>;
+      // Validates Project Instructions before tearing down active Extensions on reload.
+      readonly checkProjectInstructions?: () => Promise<
+        { readonly ok: true } | SystemPromptFailure
+      >;
       // The interactive path knows the model only once the Session's file is read.
       readonly withModel: (config: ModelPortConfig) => ModelAgentRuns;
       // The one `grep` and `find` of the Session take rg and fd from, so the interactive path can
@@ -111,31 +121,41 @@ export async function prepareAgentRuns(
   const acquirer = createToolAcquirer({ launcher, env, cwd });
   const baseTools = createDefaultTools(launcher, acquirer);
 
-  let activeExtensions: ActiveAgentRunExtensions | undefined;
+  let boundExtensions: ActiveAgentRunExtensions | undefined;
   if (extensions !== undefined) {
     const bound = await extensions.prepare({ workspace: workspace.workspace, baseTools });
     if (!bound.ok) return bound;
-    activeExtensions = bound.active;
+    boundExtensions = bound.active;
   }
 
-  const currentTools = () =>
-    activeExtensions === undefined
-      ? { registry: baseTools, promptMetadata: undefined }
-      : activeExtensions.snapshot();
+  const getActiveExtensions = () => (boundExtensions?.isActive() ? boundExtensions : undefined);
 
-  const rebuildSystemPrompt = async (reason: ExtensionSystemPromptReason = "startup") => {
+  const currentTools = () => {
+    const active = getActiveExtensions();
+    return active === undefined
+      ? { registry: baseTools, promptMetadata: undefined }
+      : active.snapshot();
+  };
+
+  const rebuildSystemPrompt = async (
+    reason: ExtensionSystemPromptReason = "startup",
+  ): Promise<RebuiltSystemPromptResult> => {
     const snap = currentTools();
+    const active = getActiveExtensions();
     const extensionSections =
-      activeExtensions === undefined
-        ? undefined
-        : await activeExtensions.renderSystemPromptSections(reason);
-    return assembleSystemPrompt({
+      active === undefined ? undefined : await active.renderSystemPromptSections(reason);
+    const assembled = await assembleSystemPrompt({
       workspace: workspace.workspace,
       tools: snap.registry,
       platform: process.platform,
       ...(snap.promptMetadata !== undefined ? { toolPromptMetadata: snap.promptMetadata } : {}),
       ...(extensionSections !== undefined ? { extensionSections } : {}),
     });
+    if (!assembled.ok) return assembled;
+    return {
+      ...assembled,
+      toolNames: snap.registry.list().map(({ name }) => name),
+    };
   };
   const prompt = await rebuildSystemPrompt("startup");
   if (!prompt.ok) return prompt;
@@ -153,13 +173,18 @@ export async function prepareAgentRuns(
       .map(({ name }) => name),
     skippedInstructions: prompt.skipped,
     rebuildSystemPrompt,
+    checkProjectInstructions: async () => {
+      const found = await discoverProjectInstructions(workspace.workspace);
+      return found.ok ? { ok: true } : found;
+    },
     acquirer,
     withModel: (modelConfig) => {
       const model = createModelPort(modelConfig);
       return {
         model,
         open: ({ systemPrompt, transcript, limits, steers, signal }) => {
-          if (activeExtensions === undefined) {
+          const active = getActiveExtensions();
+          if (active === undefined) {
             return openAgentRun({
               model,
               systemPrompt,
@@ -200,7 +225,6 @@ export async function prepareAgentRuns(
           });
           if (!opened.ok) return opened;
 
-          const ext = activeExtensions;
           const rawRun = opened.run;
           const runId = rawRun.snapshot().runId;
           const initialToolResults = countToolResults(rawRun.snapshot().transcript);
@@ -217,10 +241,10 @@ export async function prepareAgentRuns(
             }
             const events = (async () => {
               for await (const event of rawRun.events()) {
-                ext.observeRunEvent(event);
+                active.observeRunEvent(event);
               }
             })();
-            const detachExt = ext.attachRun({
+            const detachExt = active.attachRun({
               runId,
               signal: runAbort.signal,
               events,

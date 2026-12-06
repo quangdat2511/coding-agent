@@ -32,6 +32,7 @@ import {
   followUpRefusedNotice,
   NO_SESSION_SWITCH,
   type OpenedSession,
+  RELOADED_DURING_SUBMIT,
   type ResumeRefusal,
   type SessionController,
   type SessionControllerOptions,
@@ -2637,3 +2638,368 @@ async function runTaskOn(started: ReturnType<typeof startSwitching>, result: Age
   started.runs.at(-1)?.settle(result);
   await started.controller.idle();
 }
+
+describe("SessionController extension input hook", () => {
+  it("dispatches input with kind task/steer/followUp and uses transformed text", async () => {
+    const fakes = fakeRuns();
+    const seen: Array<{ text: string; kind: string }> = [];
+    const started = start({
+      openRun: fakes.openRun,
+      extensions: {
+        async dispatchInput(event) {
+          seen.push(event);
+          return { action: "continue", text: `transformed:${event.text}`, transformed: true };
+        },
+      },
+    });
+
+    const firstReply = await started.controller.act("session.submit", {
+      text: "hello",
+      kind: "steer",
+    });
+    expect(firstReply).toMatchObject({ ok: true });
+    expect(fakes.runs[0]?.objective).toBe("transformed:hello");
+
+    const steerReply = await started.controller.act("session.submit", {
+      text: "steer me",
+      kind: "steer",
+    });
+    const followUpReply = await started.controller.act("session.submit", {
+      text: "next step",
+      kind: "followUp",
+    });
+    expect(steerReply).toMatchObject({ ok: true });
+    expect(followUpReply).toMatchObject({ ok: true });
+    expect(seen).toEqual([
+      { text: "hello", kind: "task" },
+      { text: "steer me", kind: "steer" },
+      { text: "next step", kind: "followUp" },
+    ]);
+    expect(started.controller.state().queue.items.map((item) => item.text)).toEqual([
+      "transformed:steer me",
+      "transformed:next step",
+    ]);
+
+    fakes.runs[0]?.settle(CANCELLED);
+    await started.controller.idle();
+  });
+
+  it("short-circuits without opening a run or queuing when input returns handled", async () => {
+    const fakes = fakeRuns();
+    const started = start({
+      openRun: fakes.openRun,
+      extensions: {
+        async dispatchInput() {
+          return { action: "handled" };
+        },
+      },
+    });
+
+    const idleReply = await started.controller.act("session.submit", {
+      text: "handled idle",
+      kind: "steer",
+    });
+    expect(idleReply).toEqual({ ok: true, handled: true });
+    expect(fakes.runs).toHaveLength(0);
+    expect(started.controller.state().queue.items).toEqual([]);
+  });
+
+  it("refuses whitespace-only transformed text and respects stopping during async input", async () => {
+    const gate = Promise.withResolvers<void>();
+    let mode: "blank" | "wait" = "blank";
+    const fakes = fakeRuns();
+    const started = start({
+      openRun: fakes.openRun,
+      extensions: {
+        async dispatchInput(event) {
+          if (mode === "blank") {
+            return { action: "continue", text: "   \n\t", transformed: true };
+          }
+          await gate.promise;
+          return { action: "continue", text: event.text, transformed: false };
+        },
+      },
+    });
+
+    expect(
+      await started.controller.act("session.submit", { text: "turns blank", kind: "steer" }),
+    ).toEqual({ ok: false, reason: { code: "empty_text" } });
+    expect(fakes.runs).toHaveLength(0);
+
+    mode = "wait";
+    const pending = started.controller.act("session.submit", { text: "aborted", kind: "steer" });
+    expect(started.controller.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+    gate.resolve();
+    expect(await pending).toEqual({ ok: false, reason: { code: "stopping" } });
+    expect(fakes.runs).toHaveLength(0);
+  });
+});
+
+describe("SessionController extension session lifecycle transitions", () => {
+  it("dispatches session_shutdown before adopt and session_start after adopt on session.new and session.resume", async () => {
+    const trace: string[] = [];
+    const switcher = fakeSwitcher();
+    const fakes = fakeRuns();
+    const started = start({
+      openRun: fakes.openRun,
+      sessions: switcher.sessions,
+      extensions: {
+        async dispatchInput(event) {
+          return { action: "continue", text: event.text, transformed: false };
+        },
+        async onSessionShutdown(reason) {
+          trace.push(`shutdown:${reason}:${started.controller.state().session.id}`);
+        },
+        async onSessionStart(reason, sessionId) {
+          trace.push(`start:${reason}:${sessionId}:state=${started.controller.state().session.id}`);
+        },
+      },
+    });
+
+    expect(await started.controller.act("session.new", { discard: 0 })).toMatchObject({ ok: true });
+    expect(
+      await started.controller.act("session.resume", { sessionId: RESUMED_ID, discard: 0 }),
+    ).toEqual({ ok: true });
+
+    expect(trace).toEqual([
+      `shutdown:new:${SAVED_SESSION_ID}`,
+      "start:new:new-1:state=new-1",
+      "shutdown:resume:new-1",
+      `start:resume:${RESUMED_ID}:state=${RESUMED_ID}`,
+    ]);
+  });
+
+  it("does not dispatch lifecycle hooks when session.new or session.resume is refused", async () => {
+    const trace: string[] = [];
+    const gate = Promise.withResolvers<void>();
+    const switcher = fakeSwitcher({ gate: gate.promise });
+    const fakes = fakeRuns();
+    const started = start({
+      openRun: fakes.openRun,
+      sessions: switcher.sessions,
+      extensions: {
+        async dispatchInput(event) {
+          return { action: "continue", text: event.text, transformed: false };
+        },
+        async onSessionShutdown(reason) {
+          trace.push(`shutdown:${reason}`);
+        },
+        async onSessionStart(reason, sessionId) {
+          trace.push(`start:${reason}:${sessionId}`);
+        },
+      },
+    });
+
+    // Refused because a run starts while lock acquisition is pending.
+    const pendingSwitch = started.controller.act("session.new", { discard: 0 });
+    runIdOf(await started.controller.act("session.submit", { text: "race", kind: "steer" }));
+    gate.resolve();
+    expect(await pendingSwitch).toEqual({ ok: false, reason: { code: "run_active" } });
+    expect(trace).toEqual([]);
+
+    fakes.runs[0]?.settle(SUCCEEDED);
+    await started.controller.idle();
+  });
+
+  it("abandons the new lock without session_start if app.quit happens during onSessionShutdown", async () => {
+    const gate = Promise.withResolvers<void>();
+    const trace: string[] = [];
+    const switcher = fakeSwitcher();
+    const started = start({
+      sessions: switcher.sessions,
+      extensions: {
+        async dispatchInput(event) {
+          return { action: "continue", text: event.text, transformed: false };
+        },
+        async onSessionShutdown(reason) {
+          trace.push(`shutdown:${reason}`);
+          await gate.promise;
+        },
+        async onSessionStart(reason, sessionId) {
+          trace.push(`start:${reason}:${sessionId}`);
+        },
+      },
+    });
+
+    const pendingSwitch = started.controller.act("session.new", { discard: 0 });
+    await Bun.sleep(0);
+    expect(started.controller.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+    gate.resolve();
+
+    expect(await pendingSwitch).toEqual({ ok: false, reason: { code: "stopping" } });
+    expect(switcher.steps).toEqual(["lock new-1", "abandon new-1"]);
+    expect(trace).toEqual(["shutdown:new"]);
+  });
+});
+
+describe("SessionController extensions.reload", () => {
+  it("refuses with run_active while a run is active and stopping after quit", async () => {
+    const fakes = fakeRuns();
+    let reloadCount = 0;
+    const started = start({
+      openRun: fakes.openRun,
+      extensions: {
+        async dispatchInput(event) {
+          return { action: "continue", text: event.text, transformed: false };
+        },
+        async reload() {
+          reloadCount += 1;
+          return {
+            ok: true,
+            loaded: [],
+            failed: [],
+            skipped: [],
+            systemPrompt: "reloaded prompt",
+          };
+        },
+      },
+    });
+
+    runIdOf(await started.controller.act("session.submit", { text: "running", kind: "steer" }));
+    expect(await started.controller.act("extensions.reload", {})).toEqual({
+      ok: false,
+      reason: { code: "run_active" },
+    });
+    expect(reloadCount).toBe(0);
+
+    fakes.runs[0]?.settle(SUCCEEDED);
+    await started.controller.idle();
+
+    expect(started.controller.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+    expect(await started.controller.act("extensions.reload", {})).toEqual({
+      ok: false,
+      reason: { code: "stopping" },
+    });
+    expect(reloadCount).toBe(0);
+  });
+
+  it("refreshes next-run systemPrompt while preserving Session, Transcript, Session file, and Prompt Queue", async () => {
+    const fakes = fakeRuns();
+    const saved: string[] = [];
+    const file: SessionFile = { save: (event) => saved.push(event.type), saveName: () => {} };
+    const started = start({
+      openRun: fakes.openRun,
+      sessionFile: file,
+      redact: (text) => text.replaceAll(secret, "[redacted]"),
+      extensions: {
+        async dispatchInput(event) {
+          return { action: "continue", text: event.text, transformed: false };
+        },
+        async reload(sessionId) {
+          expect(sessionId).toBe(SAVED_SESSION_ID);
+          return {
+            ok: true,
+            loaded: [{ id: "my-ext", source: "user", path: `/ext/${secret}.ts` }],
+            failed: [{ path: "/ext/bad.ts", message: `bad ${secret}` }],
+            skipped: [{ path: "/repo/.coding-agent/extensions/untrusted.ts", reason: "untrusted" }],
+            systemPrompt: "Reloaded system prompt",
+            notices: [`reloaded notice ${secret}`],
+          };
+        },
+      },
+    });
+
+    // Run 1 fails with a waiting follow-up in Prompt Queue so Session, Transcript, Session file, and Queue all have state.
+    runIdOf(await started.controller.act("session.submit", { text: "first", kind: "steer" }));
+    await started.controller.act("session.submit", { text: "queued follow-up", kind: "followUp" });
+    fakes.runs[0]?.settle(CANCELLED);
+    await started.controller.idle();
+
+    const savedCountBeforeReload = saved.length;
+    const stateBeforeReload = started.controller.state();
+
+    const reply = await started.controller.act("extensions.reload", {});
+    expect(reply).toEqual({
+      ok: true,
+      loaded: [{ id: "my-ext", source: "user", path: "/ext/[redacted].ts" }],
+      failed: [{ path: "/ext/bad.ts", message: "bad [redacted]" }],
+      skipped: [{ path: "/repo/.coding-agent/extensions/untrusted.ts", reason: "untrusted" }],
+    });
+
+    // Session, Session file, and Prompt Queue preserved untouched; notice redacted.
+    expect(saved).toHaveLength(savedCountBeforeReload);
+    expect(started.controller.state().session.id).toBe(stateBeforeReload.session.id);
+    expect(started.controller.state().queue).toEqual(stateBeforeReload.queue);
+    expect(notices(started.log())).toContain("reloaded notice [redacted]");
+
+    // Next Coding Task uses refreshed system prompt and keeps prior Transcript.
+    runIdOf(await started.controller.act("session.submit", { text: "second", kind: "steer" }));
+    expect(fakes.runs[1]?.request.systemPrompt).toBe("Reloaded system prompt");
+    expect(fakes.runs[1]?.request.transcript).toEqual([{ role: "user", content: "run-1" }]);
+
+    // Settling run 2 as succeeded automatically opens the preserved follow-up with the reloaded prompt.
+    fakes.runs[1]?.settle(SUCCEEDED);
+    await waitFor(() => fakes.runs.length === 3, "preserved follow-up run");
+    expect(fakes.runs[2]?.objective).toBe("queued follow-up");
+    expect(fakes.runs[2]?.request.systemPrompt).toBe("Reloaded system prompt");
+    fakes.runs[2]?.settle(SUCCEEDED);
+    await started.controller.idle();
+  });
+
+  it("rejects stale session.submit if a session switch completes while dispatchInput is awaiting", async () => {
+    const gate = Promise.withResolvers<void>();
+    const switcher = fakeSwitcher();
+    const fakes = fakeRuns();
+    const started = start({
+      openRun: fakes.openRun,
+      sessions: switcher.sessions,
+      extensions: {
+        async dispatchInput(event) {
+          await gate.promise;
+          return { action: "continue", text: event.text, transformed: false };
+        },
+      },
+    });
+
+    const staleSubmit = started.controller.act("session.submit", {
+      text: "stale task",
+      kind: "steer",
+    });
+    await Bun.sleep(0);
+    expect(await started.controller.act("session.new", { discard: 0 })).toMatchObject({ ok: true });
+    gate.resolve();
+
+    expect(await staleSubmit).toEqual({
+      ok: false,
+      reason: { code: "failed", message: SWITCH_UNDER_WAY },
+    });
+    expect(fakes.runs).toHaveLength(0);
+  });
+
+  it("rejects stale session.submit with RELOADED_DURING_SUBMIT if extensions.reload completes while dispatchInput awaits", async () => {
+    const gate = Promise.withResolvers<void>();
+    const fakes = fakeRuns();
+    const started = start({
+      openRun: fakes.openRun,
+      extensions: {
+        async dispatchInput(event) {
+          await gate.promise;
+          return { action: "continue", text: event.text, transformed: false };
+        },
+        async reload() {
+          return {
+            ok: true,
+            loaded: [],
+            failed: [],
+            skipped: [],
+            systemPrompt: "reloaded",
+          };
+        },
+      },
+    });
+
+    const staleSubmit = started.controller.act("session.submit", {
+      text: "stale task",
+      kind: "steer",
+    });
+    await Bun.sleep(0);
+    expect(await started.controller.act("extensions.reload", {})).toMatchObject({ ok: true });
+    gate.resolve();
+
+    expect(await staleSubmit).toEqual({
+      ok: false,
+      reason: { code: "failed", message: RELOADED_DURING_SUBMIT },
+    });
+    expect(fakes.runs).toHaveLength(0);
+  });
+});

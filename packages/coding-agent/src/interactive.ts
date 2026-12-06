@@ -232,42 +232,36 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       }
     };
 
-    const needsExtensions =
-      options.args.noExtensions !== true || (options.args.extensions?.length ?? 0) > 0;
-    if (needsExtensions) {
-      extensionRuntime = await createStartupExtensionRuntime({
-        mode: "interactive",
-        sessionId: picked?.id ?? sessionId,
-        codingAgentHome: home,
-        repoRoot: settings.repoRoot,
-        cwd: options.cwd,
-        noExtensions: options.args.noExtensions === true,
-        trustRepoExtensions: options.args.trustRepoExtensions === true,
-        ...(options.args.extensions !== undefined
-          ? { cliExtensions: options.args.extensions }
-          : {}),
-        redact,
-        cancelRun: async () => {
-          const activeRun = activeController?.state().run;
-          if (activeController === undefined || activeRun === undefined) return false;
-          const reply = await activeController.act("run.cancel", { runId: activeRun.id });
-          return reply.ok;
-        },
-        onDiagnostic: (diag) => {
-          const prefix = `[${diag.extensionId}] `;
-          emitExtensionNotice(
-            diag.message.startsWith(prefix) ? diag.message : `${prefix}${diag.message}`,
-          );
-        },
-        onToolDiagnostic: (diag) => {
-          emitExtensionNotice(`[${diag.extensionId}] tool "${diag.toolName}": ${diag.message}`);
-        },
-        onUiNotify: (extensionId, text) => {
-          emitExtensionNotice(`[${extensionId}] ${text}`);
-        },
-      });
-      if (extensionRuntime.fatalError !== undefined) return refuse(extensionRuntime.fatalError);
-    }
+    extensionRuntime = await createStartupExtensionRuntime({
+      mode: "interactive",
+      sessionId: picked?.id ?? sessionId,
+      codingAgentHome: home,
+      repoRoot: settings.repoRoot,
+      cwd: options.cwd,
+      noExtensions: options.args.noExtensions === true,
+      trustRepoExtensions: options.args.trustRepoExtensions === true,
+      ...(options.args.extensions !== undefined ? { cliExtensions: options.args.extensions } : {}),
+      redact,
+      cancelRun: async () => {
+        const activeRun = activeController?.state().run;
+        if (activeController === undefined || activeRun === undefined) return false;
+        const reply = await activeController.act("run.cancel", { runId: activeRun.id });
+        return reply.ok;
+      },
+      onDiagnostic: (diag) => {
+        const prefix = `[${diag.extensionId}] `;
+        emitExtensionNotice(
+          diag.message.startsWith(prefix) ? diag.message : `${prefix}${diag.message}`,
+        );
+      },
+      onToolDiagnostic: (diag) => {
+        emitExtensionNotice(`[${diag.extensionId}] tool "${diag.toolName}": ${diag.message}`);
+      },
+      onUiNotify: (extensionId, text) => {
+        emitExtensionNotice(`[${extensionId}] ${text}`);
+      },
+    });
+    if (extensionRuntime.fatalError !== undefined) return refuse(extensionRuntime.fatalError);
 
     // The Session is opened here: its tools and workspace are built once and reused by every Agent
     // Run in it, as is the system prompt of a new one. A failure exits 2 before the TUI draws
@@ -380,6 +374,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
         previous?.lock?.release();
       },
     });
+    const runtime = extensionRuntime;
     const controller = createSessionController({
       session,
       root: settings.repoRoot,
@@ -388,6 +383,32 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       openRun: runs.open,
       redact,
       sessions: switcher,
+      extensions: {
+        dispatchInput: runtime.dispatchInput,
+        onSessionShutdown: runtime.onSessionShutdown,
+        onSessionStart: runtime.onSessionStart,
+        async reload(currentSessionId) {
+          const preflight = await prepared.checkProjectInstructions?.();
+          if (preflight !== undefined && !preflight.ok) {
+            return { ok: false, message: preflight.message };
+          }
+          const reloaded = await runtime.reload(currentSessionId);
+          const rebuilt = await prepared.rebuildSystemPrompt("reload");
+          if (!rebuilt.ok) {
+            for (const text of reloaded.notices) emitExtensionNotice(text);
+            return { ok: false, message: rebuilt.message };
+          }
+          const { loaded, failed, skipped, notices } = reloaded;
+          return {
+            ok: true,
+            loaded,
+            failed,
+            skipped,
+            systemPrompt: rebuilt.systemPrompt,
+            notices: [...notices, ...skippedInstructionsNotices(rebuilt.skipped)],
+          };
+        },
+      },
     });
     activeController = controller;
     const code = await runSession(controller, prepared.acquirer, safeOptions, render);

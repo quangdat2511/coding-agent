@@ -789,7 +789,7 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 
 | Action | Args | Reply | `ok` carries | Refusals |
 | --- | --- | --- | --- | --- |
-| `session.submit` | `text`, `kind` | Promise | `runId` or `itemId` | `empty_text`, `failed {message}` |
+| `session.submit` | `text`, `kind` | Promise | `runId`, `itemId`, or `handled: true` | `empty_text`, `failed {message}` |
 | `session.new` | `discard` | Promise | `sessionId` | `run_active`, `follow_ups_waiting {count}`, `failed {message}` |
 | `session.list` | none | Promise | `root`, `sessions` | `failed {message}` |
 | `session.resume` | `sessionId`, `discard` | Promise | nothing | `run_active`, `follow_ups_waiting {count}`, `current`, `held {pid?, hostname?}`, `damaged`, `newer`, `not_found`, `failed {message}` |
@@ -1353,6 +1353,13 @@ amended this record:
   no-op (auto-discovery is already off in Headless mode, including under `--profile terminalbench`)
   so shared invocation scripts work across Interactive and Headless modes, while `--extension <path>`
   remains rejected under `--profile terminalbench`.
+
+On 2026-12-06, [CDA-236](https://datn-fit-hcmus.atlassian.net/browse/CDA-236) ([ADR 0011](./0011-extensions-api.md))
+amended this record:
+
+- **`session.submit` handled reply** (§7.3): when an Extension's `input` hook returns
+  `{ action: "handled" }` (`ADR 0011 §4.1`), `session.submit` short-circuits without opening an
+  Agent Run or queuing and replies with `{ ok: true, handled: true }` (mirrored in `TuiActions`).
 
 ## Considered options
 
