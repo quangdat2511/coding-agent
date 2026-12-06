@@ -44,4 +44,5 @@ export const READ_ONLY_RUN = {
 // READ_ONLY_RUN has 3,543 input and 1,277 output tokens over three Model Turns:
 // $0.0010629 + $0.0031925 = $0.0042554, displayed as $0.0043.
 export const READ_ONLY_RUN_USAGE_LINE = "coding-agent: usage: ↑3.5k ↓1.3k $0.0043\n";
-export const NO_USAGE_LINE = "coding-agent: usage: ↑0 ↓0 $0.00\n";
+export const ZERO_USAGE_PRICED_LINE = "coding-agent: usage: ↑0 ↓0 $0.00\n";
+export const ZERO_USAGE_UNPRICED_LINE = "coding-agent: usage: ↑0 ↓0\n";

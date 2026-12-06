@@ -377,14 +377,6 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         };
       }
 
-      // CDA-209 must preserve gateway-reported totals before gateways gain Usage Cost.
-      if (usage !== undefined && model.provider !== "openrouter" && model.provider !== "opencode") {
-        const cost = calculateCost(model.cost, usage);
-        if (cost !== undefined) {
-          usage = { ...usage, cost };
-        }
-      }
-
       eventStream.push({
         type: "turn_delta",
         finishReason,

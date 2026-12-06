@@ -9,6 +9,7 @@ import {
   NAMED_TASK_REPO,
   READ_ONLY_RUN,
   READ_ONLY_RUN_USAGE_LINE,
+  ZERO_USAGE_PRICED_LINE,
 } from "./support/named-task.ts";
 import { noModeBits, noSignalHandlers, onWindows } from "./support/platform.ts";
 import {
@@ -28,8 +29,7 @@ const cleanChain = await runnerChainIsClean();
 // What a run prints on standard error: its outcome, then the usage line. A run cancelled in its
 // first Model Turn uses no tokens and has a known $0 Turn Cost.
 const succeededReadOnly = `coding-agent: succeeded; workspace changed: no\n${READ_ONLY_RUN_USAGE_LINE}`;
-const cancelledInFirstTurn =
-  "coding-agent: cancelled; workspace changed: no\ncoding-agent: usage: ↑0 ↓0 $0.00\n";
+const cancelledInFirstTurn = `coding-agent: cancelled; workspace changed: no\n${ZERO_USAGE_PRICED_LINE}`;
 
 const packageRoot = join(import.meta.dir, "..");
 

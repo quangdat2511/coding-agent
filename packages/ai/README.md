@@ -223,7 +223,8 @@ directory.setProvider(localOllama);
 Each model can optionally declare `cost` (`{ input, output, cacheRead, cacheWrite }` in USD per 1M
 tokens, finite numbers `>= 0`); omitting `cost` leaves the model unpriced (`model.cost === undefined`).
 Declared rates flow through `ProviderDirectory.getModel()` onto `Model.cost`. Both `messages` and
-`chat_completions` compute `usage.cost` from `Model.cost` when response Usage is available.
+`chat_completions` compute `usage.cost` from declared Model Cost on normalized Usage.
+The built-in Google `generate_content` adapter likewise computes Usage Cost from catalog Model Cost.
 OpenRouter and OpenCode also keep `usage.cost` from the wire as `totalFromProvider`, including `0`
 and totals for models without Model Cost; OpenCode's `opencode.list_cost` stays in `raw`.
 `ProviderDirectory.setProvider` replaces any previously registered provider

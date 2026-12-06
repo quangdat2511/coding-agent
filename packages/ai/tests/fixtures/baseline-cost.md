@@ -19,5 +19,5 @@ Expected USD components in baseline-pricing.test.ts are independently worked exa
 using the rates cited in docs/research/model-pricing.md.
 
 OpenRouter's hand-written baseline-cost-zero.txt uses 100 prompt tokens with 30
-cache reads and reports usage.cost = 0. The regression test keeps Usage Cost
-absent, as before CDA-208, until CDA-209 maps the gateway total to totalFromProvider.
+cache reads and reports usage.cost = 0. After CDA-209, the regression test keeps totalFromProvider = 0 beside the catalog total;
+headless must prefer the provider total.

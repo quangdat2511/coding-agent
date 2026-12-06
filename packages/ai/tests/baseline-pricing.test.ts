@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { createProviderDirectory } from "../src/index.ts";
+import { createCustomProvider, createProviderDirectory } from "../src/index.ts";
 import type { ModelCost } from "../src/types.ts";
 import { loadFixture, sseResponse, withFixtureFetch } from "./fixtures/fixture-fetch.ts";
 
@@ -36,8 +36,48 @@ describe("baseline Model Cost through Provider Directory", () => {
   }
 });
 
-describe("gateway Usage Cost remains unchanged until CDA-209", () => {
-  it("does not replace an OpenRouter zero charge with a known catalog total", async () => {
+describe("Custom Provider chat_completions Usage Cost", () => {
+  it("calculates Usage Cost from declared Model Cost through Provider Directory", async () => {
+    const directory = createProviderDirectory();
+    directory.setProvider(
+      createCustomProvider({
+        id: "custom-priced",
+        variant: "chat_completions",
+        baseUrl: "https://custom.example/v1",
+        apiKey: "fixture-key",
+        models: [
+          {
+            id: "gpt-5.6-sol",
+            cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+          },
+        ],
+      }),
+    );
+    const model = directory.getModel("custom-priced", "gpt-5.6-sol");
+    if (!model) throw new Error("Missing Custom Provider model");
+    await withFixtureFetch(sseResponse(loadFixture("openai/baseline-cost.txt")), async () => {
+      const message = await directory.stream(model, { messages: [] }).result();
+      expect(message.usage).toMatchObject({
+        inputTokens: 60,
+        outputTokens: 42,
+        cachedInputTokens: 30,
+        cacheWriteTokens: 10,
+        reasoningTokens: 15,
+      });
+      // Independently calculated from the custom rates, not the built-in model's rates.
+      expect(message.usage?.cost).toMatchObject({
+        input: expect.closeTo(0.00018, 14),
+        output: expect.closeTo(0.00063, 14),
+        cacheRead: expect.closeTo(0.000009, 14),
+        cacheWrite: expect.closeTo(0.0000375, 14),
+        total: expect.closeTo(0.0008565, 14),
+      });
+    });
+  });
+});
+
+describe("gateway Usage Cost after CDA-209", () => {
+  it("keeps an OpenRouter zero charge beside its catalog total", async () => {
     const directory = createProviderDirectory();
     const model = directory.getModel("openrouter", "openai/gpt-4o-mini");
     if (!model) throw new Error("Missing OpenRouter model");
@@ -56,7 +96,8 @@ describe("gateway Usage Cost remains unchanged until CDA-209", () => {
           cachedInputTokens: 30,
           raw: { cost: 0 },
         });
-        expect(message.usage?.cost).toBeUndefined();
+        expect(message.usage?.cost?.totalFromProvider).toBe(0);
+        expect(message.usage?.cost?.total).toBeCloseTo(0.00003795, 14);
         const delta = events.find((event) => event.type === "turn_delta");
         const end = events.find((event) => event.type === "turn_end");
         expect(delta?.type === "turn_delta" ? delta.usage : undefined).toEqual(message.usage);
