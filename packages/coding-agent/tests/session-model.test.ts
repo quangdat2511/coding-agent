@@ -65,6 +65,24 @@ describe("choosing the Session's model", () => {
     ).toEqual({ ...flash, from: { kind: "session", id: "9f8e", name: "Session 9f8e" } });
   });
 
+  it("searches the starting checkout's Sessions when none in the Worktree has a Model Turn", () => {
+    expect(
+      chooseModel({
+        listed: [entry("1a2b", 900)],
+        startingCheckout: [entry("0c1d", 100, sonnet), entry("9f8e", 300, flash)],
+      }),
+    ).toEqual({ ...flash, from: { kind: "session", id: "9f8e", name: "Session 9f8e" } });
+  });
+
+  it("keeps the Worktree's own model over a newer one in the starting checkout", () => {
+    expect(
+      chooseModel({
+        listed: [entry("1a2b", 100, sonnet)],
+        startingCheckout: [entry("9f8e", 900, flash)],
+      }),
+    ).toEqual({ ...sonnet, from: { kind: "session", id: "1a2b", name: "Session 1a2b" } });
+  });
+
   it("finds no model when no Session in the Repository Root has a Model Turn", () => {
     const newer: SessionListEntry = { id: "0c1d", lastActivity: 600, status: { kind: "newer" } };
     expect(chooseModel({ listed: [] })).toBeUndefined();

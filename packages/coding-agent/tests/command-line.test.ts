@@ -133,11 +133,31 @@ describe("the sessions command", () => {
     }
   });
 
+  it("takes --worktree <name>, in either spelling", () => {
+    for (const argv of [
+      ["sessions", "--worktree", "fix-login"],
+      ["sessions", "--worktree=fix-login", "--repo-root", "/elsewhere"],
+    ]) {
+      expect(parseCommandLine(argv, cwd)).toMatchObject({
+        ok: true,
+        command: "sessions",
+        args: { worktree: "fix-login", json: false },
+      });
+    }
+    expect(SESSIONS_USAGE).toContain("--worktree <name>");
+  });
+
   it.each([
     {
-      argv: ["sessions", "--worktree", "fix-login"],
+      argv: ["sessions", "--worktree"],
       flag: "--worktree",
-      message: 'unknown flag "--worktree"',
+      message: "--worktree requires a value",
+    },
+    {
+      argv: ["sessions", "--worktree", "Fix_Login"],
+      flag: "--worktree",
+      message:
+        '--worktree "Fix_Login" must be lowercase letters, digits and -, and start and end with a letter or digit',
     },
     { argv: ["sessions", "--json=yes"], flag: "--json", message: "--json takes no value" },
     {

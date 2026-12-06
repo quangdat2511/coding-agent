@@ -15,7 +15,9 @@ import { cleanUpWorktree, removalGuardPath, waitForRemoval } from "./worktree-re
 // resolves the repository, takes the first Session lock through its caller, waits on a removal
 // guard, and then creates, recreates or reopens the Worktree (§6.5). A created or recreated
 // Worktree gets the files that `.worktreeinclude` lists (§6.7, `worktree-include.ts`). Cleanup at
-// Quit is in `worktree-removal.ts`. Resuming a Worktree's Sessions is not here yet.
+// Quit is in `worktree-removal.ts`. With a Session flag, `--worktree <name>` resumes the Worktree's
+// own Sessions, so it reopens or recreates the Worktree but never creates one (§6.10).
+// `coding-agent sessions --worktree <name>` only finds the Worktree's root (`findWorktreeRoot`).
 
 export const WORKTREE_BRANCH_PREFIX = "coding-agent/";
 
@@ -175,6 +177,9 @@ export interface OpenWorktreeOptions {
   readonly repoRoot: string;
   // Undefined generates a name.
   readonly name?: string;
+  // A Session flag came with the name: the Worktree is opened to resume its Sessions, so §6.5's
+  // case 4 refuses instead of creating a fresh Worktree (§6.10). Needs `name`.
+  readonly resume?: true;
   // Takes the first Session lock on the Session's Repository Root, before the Worktree is looked
   // at (§6.4). It is called again, on another root, only when a generated name lost a race, and
   // then it releases the lock it took before.
@@ -226,11 +231,12 @@ async function isDirectory(path: string): Promise<boolean> {
   }
 }
 
-async function resolveRepository(
+// The working tree and the shared git directory of `repoRoot`, canonical.
+async function locateRepository(
   git: Git,
   repoRoot: string,
   shown: (path: string) => string,
-): Promise<Repository | Refusal> {
+): Promise<Omit<Repository, "head"> | Refusal> {
   // Outside a working tree, in a bare repository and inside a `.git` folder, `--show-toplevel`
   // fails, so one command tells them all apart.
   const where = await git(
@@ -250,15 +256,29 @@ async function resolveRepository(
   if (!isAbsolute(topLevel) || !isAbsolute(commonDir)) {
     return refuse("--worktree needs git 2.31 or later");
   }
-  const head = await git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], repoRoot);
-  const sha = firstLineOf(head.stdout);
-  if (head.exitCode !== 0 || sha === "") return refuse("--worktree needs a commit to start from");
   return {
     topLevel: await realpath(resolve(topLevel)),
     commonDir: await realpath(resolve(commonDir)),
-    head: sha,
   };
 }
+
+async function resolveRepository(
+  git: Git,
+  repoRoot: string,
+  shown: (path: string) => string,
+): Promise<Repository | Refusal> {
+  const located = await locateRepository(git, repoRoot, shown);
+  if ("ok" in located) return located;
+  const head = await git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], repoRoot);
+  const sha = firstLineOf(head.stdout);
+  if (head.exitCode !== 0 || sha === "") return refuse("--worktree needs a commit to start from");
+  return { ...located, head: sha };
+}
+
+const branchRef = (name: string) => `refs/heads/${WORKTREE_BRANCH_PREFIX}${name}`;
+
+const goneMessage = (name: string) =>
+  `No worktree ${name} to resume: its folder and branch are gone`;
 
 // Opens the Worktree that `--worktree [name]` asks for, in §6.4's order: resolve the repository
 // and the Session's Repository Root, take the first Session lock, then apply §6.5. A refusal after
@@ -284,15 +304,29 @@ async function open(options: OpenWorktreeOptions): Promise<OpenWorktreeResult> {
   if ("ok" in repository) return repository;
   const { topLevel } = repository;
 
+  const branchExists = async (name: string) =>
+    (await git(["show-ref", "--verify", "--quiet", branchRef(name)], topLevel)).exitCode === 0;
+
+  // A resume of a Worktree that has neither its folder nor its branch is refused before anything
+  // is created, the Session lock included. One that goes away after this look is refused by §6.5's
+  // case 4 below.
+  const worktrees = join(options.home, "worktrees");
+  const repositoryFolder = worktreeFolderName(repository.commonDir, platform);
+  if (options.resume === true) {
+    // A generated name is a new Worktree, which has no Sessions to resume. The command line
+    // refuses that as a usage error, so only a caller that skips it gets here.
+    if (options.name === undefined) return refuse("--worktree needs a name to resume a Session");
+    const path = join(worktrees, repositoryFolder, options.name);
+    if (!(await exists(path)) && !(await branchExists(options.name))) {
+      return refuse(goneMessage(options.name));
+    }
+  }
+
   // `worktrees/` and `<folder>` are created 0700; git creates each Worktree folder itself. The
   // folder is canonical once it exists, and everything below it is a name Coding Agent chooses or
   // the given root's path inside the starting checkout, so joining them canonicalizes from the
   // deepest existing parent as ADR 0001 §2 does for a new path.
-  const created = join(
-    options.home,
-    "worktrees",
-    worktreeFolderName(repository.commonDir, platform),
-  );
+  const created = join(worktrees, repositoryFolder);
   let folder: string;
   try {
     await mkdir(created, { recursive: true, mode: 0o700 });
@@ -302,14 +336,6 @@ async function open(options: OpenWorktreeOptions): Promise<OpenWorktreeResult> {
     return refuse(`--worktree cannot create ${shown(created)}: ${reason}`);
   }
   const inside = relative(topLevel, options.repoRoot);
-
-  const branchExists = async (name: string) =>
-    (
-      await git(
-        ["show-ref", "--verify", "--quiet", `refs/heads/${WORKTREE_BRANCH_PREFIX}${name}`],
-        topLevel,
-      )
-    ).exitCode === 0;
 
   // A generated name never clashes with an existing Worktree folder or branch (§6.3).
   const freshName = async (): Promise<string | Refusal> => {
@@ -352,6 +378,7 @@ async function open(options: OpenWorktreeOptions): Promise<OpenWorktreeResult> {
       path,
       branchExists,
       shown,
+      ...(options.resume === true ? { resume: true } : {}),
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
     if (opened.kind === "cancelled") {
@@ -458,6 +485,8 @@ interface CaseContext {
   readonly path: string;
   readonly branchExists: (name: string) => Promise<boolean>;
   readonly shown: (path: string) => string;
+  // Case 4 refuses rather than creates (§6.10).
+  readonly resume?: true;
   readonly signal?: AbortSignal;
 }
 
@@ -524,6 +553,9 @@ async function applyCase(context: CaseContext): Promise<CaseResult> {
       kind: "refused",
       message: `--worktree ${name}: ${shown(path)} exists but is not a worktree of this repository`,
     };
+  }
+  if (which === "create" && context.resume === true) {
+    return { kind: "refused", message: goneMessage(name) };
   }
 
   // A registered worktree whose folder was deleted by hand is pruned first, since git otherwise
@@ -617,5 +649,57 @@ async function outcomeNotice(context: NoticeContext): Promise<string> {
         ? `Worktree ${name} reopened at ${shown(path)} (branch ${checkedOut})`
         : `Worktree ${name} reopened at ${shown(path)} (detached HEAD at ${await shortHead()})`;
     }
+  }
+}
+
+export interface FindWorktreeRootOptions {
+  readonly git: Git;
+  // CODING_AGENT_HOME.
+  readonly home: string;
+  // The canonical Repository Root Coding Agent was given, in the starting checkout.
+  readonly repoRoot: string;
+  readonly name: string;
+  // The person's home folder, which refusals spell `~`.
+  readonly homeDir?: string;
+  readonly platform?: NodeJS.Platform;
+}
+
+export type FindWorktreeRootResult =
+  | { readonly ok: true; readonly sessionRoot: string }
+  | { readonly ok: false; readonly message: string };
+
+// The Repository Root that `--worktree <name>` gives inside the Worktree, for
+// `coding-agent sessions --worktree <name>` (ADR 0009 §9.6). It only looks: it neither creates nor
+// recreates the Worktree, takes no lock and waits on no removal guard. A Worktree whose folder is
+// gone has no root to list, though its branch may still exist.
+export async function findWorktreeRoot(
+  options: FindWorktreeRootOptions,
+): Promise<FindWorktreeRootResult> {
+  const { git, name, platform = process.platform } = options;
+  const homeDir = options.homeDir ?? homedir();
+  const shown = (path: string) => shownPath(path, homeDir, platform);
+  try {
+    const repository = await locateRepository(git, options.repoRoot, shown);
+    if ("ok" in repository) return repository;
+    const path = join(
+      options.home,
+      "worktrees",
+      worktreeFolderName(repository.commonDir, platform),
+      name,
+    );
+    if (!(await isDirectory(path))) return refuse(`No worktree ${name}`);
+    // Joined as §6.6 does, from the canonical Worktree folder. The Sessions of a root are keyed by
+    // its canonical path, which this is whenever the root exists.
+    const sessionRoot = join(await realpath(path), relative(repository.topLevel, options.repoRoot));
+    try {
+      return { ok: true, sessionRoot: await realpath(sessionRoot) };
+    } catch {
+      return { ok: true, sessionRoot };
+    }
+  } catch (error) {
+    if (error instanceof GitNotFound) {
+      return refuse("--worktree needs git, which was not found on PATH");
+    }
+    throw error;
   }
 }

@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { errnoOf } from "@coding-agent/tools";
@@ -23,6 +23,8 @@ import {
 import { createSessionLocks, lockPathOf, shownPath } from "./session-lock.ts";
 import { quotedSessionName, shownSessionName } from "./session-name.ts";
 import { sameRepoRoot, sessionIdOf, sessionsFolderName } from "./sessions-folder.ts";
+import { WORKTREE_BRANCH_PREFIX } from "./worktree.ts";
+import { worktreeOfRoot } from "./worktree-removal.ts";
 
 export interface SessionPickContext extends ResolveRunConfigContext {
   // CODING_AGENT_HOME.
@@ -138,10 +140,31 @@ function candidateRows(
   return [...lines, ...(more > 0 ? [`  and ${more} more`] : [])].join("\n");
 }
 
+// The refusal of a Session whose Repository Root is gone, with the way back when that root lay in
+// a Worktree (ADR 0009 §6.10). The branch is not checked: `<folder>` holds a hash that cannot be
+// mapped back to a repository. `given` is the id as the person gave it, which found this Session
+// among every root's, so it also finds it among the Worktree's alone.
+async function withWorktreeHint(
+  message: string,
+  root: string,
+  given: string,
+  home: string,
+): Promise<string> {
+  if (existsSync(root)) return message;
+  const worktree = await worktreeOfRoot(home, root);
+  if (worktree === undefined) return message;
+  const { name } = worktree;
+  return (
+    `${message}. If branch ${WORKTREE_BRANCH_PREFIX}${name} still exists, run ` +
+    `coding-agent --worktree ${name} --session ${given} in its repository`
+  );
+}
+
 // The Session `--session` found, opened in its header's Repository Root, which is checked as
 // `--repo-root` would be. A damaged, newer or held Session is refused here, before the TUI.
 async function pickFound(
   ref: SessionRef,
+  given: string,
   here: WorkspaceSettings | undefined,
   { home, env, redact }: SessionPickContext,
 ): Promise<PickedById> {
@@ -168,7 +191,7 @@ async function pickFound(
           { cwd: root, env },
           `${subject} cannot be opened: its Repository Root ${shownPath(root, homedir())}`,
         );
-  if (!settings.ok) return refusal(settings.message);
+  if (!settings.ok) return refusal(await withWorktreeHint(settings.message, root, given, home));
   const locks = createSessionLocks({ home, repoRoot: settings.value.repoRoot });
   const holder = locks.holderOf(ref.id);
   if (holder !== undefined && holder !== "this_process") {
@@ -248,7 +271,7 @@ export async function pickSessionById(
 
   switch (found.kind) {
     case "found":
-      return pickFound(found.ref, here, context);
+      return pickFound(found.ref, given, here, context);
     case "none":
       return refusal(`No Session ${given} in ${scope}`);
     case "ambiguous":

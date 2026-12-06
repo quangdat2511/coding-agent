@@ -318,12 +318,20 @@ export interface RemovalGuardOf {
   readonly name: string;
 }
 
-// The removal guard that an opener of `root` waits on (§9.8): `<folder>/<name>.removing` when the
-// canonical root lies under `<CODING_AGENT_HOME>/worktrees/<folder>/<name>/`, or undefined.
-export async function removalGuardFor(
+export interface WorktreeOfRoot {
+  // `<CODING_AGENT_HOME>/worktrees/<folder>`, canonical.
+  readonly folder: string;
+  // The Worktree's name.
+  readonly name: string;
+}
+
+// The Worktree that the canonical `root` lies in: `<folder>` and `<name>` when the root is under
+// `<CODING_AGENT_HOME>/worktrees/<folder>/<name>/`, or undefined. It looks at the path alone, so
+// it also names the Worktree of a root that no longer exists.
+export async function worktreeOfRoot(
   home: string,
   root: string,
-): Promise<RemovalGuardOf | undefined> {
+): Promise<WorktreeOfRoot | undefined> {
   let worktrees: string;
   try {
     worktrees = await realpath(join(home, "worktrees"));
@@ -335,7 +343,19 @@ export async function removalGuardFor(
   if (inside === "" || outside) return undefined;
   const [folder, name] = inside.split(sep);
   if (folder === undefined || name === undefined || name === "") return undefined;
-  return { path: join(worktrees, folder, `${name}${REMOVAL_GUARD_SUFFIX}`), name };
+  return { folder: join(worktrees, folder), name };
+}
+
+// The removal guard that an opener of `root` waits on (§9.8): `<folder>/<name>.removing` when the
+// canonical root lies under `<CODING_AGENT_HOME>/worktrees/<folder>/<name>/`, or undefined.
+export async function removalGuardFor(
+  home: string,
+  root: string,
+): Promise<RemovalGuardOf | undefined> {
+  const worktree = await worktreeOfRoot(home, root);
+  if (worktree === undefined) return undefined;
+  const { folder, name } = worktree;
+  return { path: join(folder, `${name}${REMOVAL_GUARD_SUFFIX}`), name };
 }
 
 export interface WaitForRemovalOptions extends RemovalGuardOptions {

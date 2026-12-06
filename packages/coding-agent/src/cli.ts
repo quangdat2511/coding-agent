@@ -13,6 +13,7 @@ import { runHeadless } from "./headless.ts";
 import { markProcessNonDumpable } from "./non-dumpable.ts";
 import { dropPtraceCapability } from "./ptrace-capability.ts";
 import { printSessions } from "./sessions-command.ts";
+import { gitThrough } from "./worktree.ts";
 
 // A stream calls back in order, so once its last write has called back, everything was written.
 function trackedWriter(stream: NodeJS.WriteStream) {
@@ -85,8 +86,9 @@ async function main(
   process.stdout.on("error", () => undefined);
   process.stderr.on("error", () => undefined);
   // It only reads Session files and locks. Like `--version`, it opens no Agent Run and starts no
-  // child, so it needs none of the hardening below.
-  if (parsed.command === "sessions") {
+  // child, so it needs none of the hardening below. With `--worktree <name>` it starts git, so it
+  // goes through that hardening first, as the interactive path's git does.
+  if (parsed.command === "sessions" && parsed.args.worktree === undefined) {
     return await printSessions({
       args: parsed.args,
       cwd,
@@ -96,11 +98,12 @@ async function main(
       columns: process.stdout.isTTY ? process.stdout.columns : undefined,
     });
   }
-  // ADR 0001 §8 rule 2. Keep this right after argument parsing and the `sessions` command, so a
-  // usage error still exits 2 before any I/O, and ahead of configuration and the dispatch of the
-  // two entry points, so that it precedes every Tool Call and Verification child on both and under
-  // both Approval Policies. The modules imported above run before main, so they must not start a
-  // child when they load. The CAP_SYS_PTRACE drop below applies to "auto-approve" only.
+  // ADR 0001 §8 rule 2. Keep this right after argument parsing and the plain `sessions` command,
+  // so a usage error still exits 2 before any I/O, and ahead of configuration and the dispatch of
+  // the two entry points, so that it precedes every Tool Call and Verification child on both and
+  // under both Approval Policies, and git for `sessions --worktree`. The modules imported above
+  // run before main, so they must not start a child when they load. The CAP_SYS_PTRACE drop below
+  // applies to "auto-approve" only.
   const hardened = markProcessNonDumpable();
   if (!hardened.ok) {
     stderr.write(
@@ -113,7 +116,7 @@ async function main(
   // The "auto-approve" steps, in this order. The interactive path runs under "ask", which ADR 0001
   // §8 exempts from both, so it keeps its capabilities and skips the ancestor check
   // (ADR 0006, Join 3).
-  if (parsed.args.approvalPolicy === "auto-approve") {
+  if (parsed.command === "run" && parsed.args.approvalPolicy === "auto-approve") {
     // ADR 0001 §8, startup verification. Before the capability drop, on purpose: it reads each
     // ancestor's environment as this process can, and with CAP_SYS_PTRACE still held that includes a
     // root launcher that holds the capability itself. After the drop it would read as a child can,
@@ -137,6 +140,17 @@ async function main(
   if (!children.ok) {
     stderr.write(diagnostic(children.message));
     return 2;
+  }
+  if (parsed.command === "sessions") {
+    return await printSessions({
+      args: parsed.args,
+      cwd,
+      env,
+      stdout: stdout.write,
+      stderr: stderr.write,
+      columns: process.stdout.isTTY ? process.stdout.columns : undefined,
+      git: gitThrough(children.launcher),
+    });
   }
   const cancellation = listenForCancellation(
     parsed.command === "interactive" ? ["SIGINT", "SIGTERM", "SIGHUP"] : ["SIGINT", "SIGTERM"],

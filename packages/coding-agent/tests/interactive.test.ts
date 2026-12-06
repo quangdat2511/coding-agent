@@ -1739,6 +1739,18 @@ describe("--session", () => {
     );
   });
 
+  it("adds the way back when the gone Repository Root lay in a Worktree, without checking the branch", async () => {
+    const gone = join(agentHome, "worktrees", "shop-0123456789ab", "fix-login", "packages", "ai");
+    await mkdir(join(agentHome, "worktrees"));
+    await saveSession(gone, SESSION_ID, "fix login redirect");
+
+    expect(await refused({ session: { id: "0b8f", anyRoot: true } })).toBe(
+      'coding-agent: Session "fix login redirect" cannot be opened: its Repository Root ' +
+        `${shownPath(gone, homedir())} does not exist. If branch coding-agent/fix-login still ` +
+        "exists, run coding-agent --worktree fix-login --session 0b8f in its repository\n",
+    );
+  });
+
   it.each([
     {
       condition: "damaged",
@@ -2217,6 +2229,165 @@ describe("a Session started with --worktree", () => {
       `coding-agent: --worktree needs a git repository: ${shownPath(repoRoot, homedir())} is not in one (git: fatal: `,
     );
     expect(run.tui.mounted()).toBe(false);
+  }, 30_000);
+
+  describe("with a Session flag, which resumes the Worktree's own Sessions (ADR 0009 §6.10)", () => {
+    const NEW_ID = "9f8e7d6c-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+    const MAIN_ID = "1a2b3c4d-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+
+    // A Worktree kept at Quit, for its untracked file, whose Session has one Coding Task.
+    const keptWorktree = async () => {
+      const first = start({ launcher: realLauncher(), worktree: { name: "fix-login" } });
+      await waitFor(() => first.tui.mounted(), "the TUI");
+      await runCodingTask(first.tui, "Make the tests pass");
+      const path = await worktreePath();
+      await writeFile(join(path, "notes.md"), "draft\n");
+      await quit(first);
+      expect(existsSync(path)).toBe(true);
+      return path;
+    };
+
+    const resumed = async (setup: Setup) => {
+      const run = start({ launcher: realLauncher(), sessionId: NEW_ID, ...setup });
+      await waitFor(() => run.tui.mounted() || run.stderr.length > 0, "the TUI or a refusal");
+      if (!run.tui.mounted()) throw new Error(run.stderr.join(""));
+      return run;
+    };
+
+    it("resumes a kept Worktree's newest Session with --worktree <name> --continue", async () => {
+      const path = await keptWorktree();
+      await saveSession(repoRoot, MAIN_ID, "tidy the docs", "23:00");
+
+      const run = await resumed({ worktree: { name: "fix-login" }, continueLatest: true });
+
+      expect(run.tui.latest().session).toMatchObject({
+        id: SESSION_ID,
+        name: "Make the tests pass",
+        root: path,
+      });
+      expect(tasks(run.tui.latest())).toEqual(["Make the tests pass"]);
+      expect(notices(run.tui.latest())).toEqual([
+        `Worktree fix-login reopened at ${shownPath(path, homedir())} (branch coding-agent/fix-login)`,
+      ]);
+      expect(await lockNamesIn(path)).toEqual([`${SESSION_ID}.lock`]);
+      await finish(run);
+      expect(await lockNamesIn(path)).toEqual([]);
+    }, 60_000);
+
+    it("searches only the Worktree's root with --session", async () => {
+      const path = await keptWorktree();
+      await saveSession(repoRoot, MAIN_ID, "tidy the docs");
+
+      const own = await resumed({
+        worktree: { name: "fix-login" },
+        session: { id: "0b8f", anyRoot: false },
+      });
+      expect(own.tui.latest().session).toMatchObject({ id: SESSION_ID, root: path });
+      await finish(own);
+
+      const elsewhere = start({
+        launcher: realLauncher(),
+        sessionId: NEW_ID,
+        worktree: { name: "fix-login" },
+        session: { id: "1a2b", anyRoot: false },
+      });
+      expect(await elsewhere.exited).toBe(2);
+      expect(elsewhere.stderr.join("")).toStartWith(
+        `coding-agent: No Session 1a2b in ${shownPath(path, homedir())}. Found in other Repository Roots:\n`,
+      );
+      expect(elsewhere.tui.mounted()).toBe(false);
+      expect(await lockNamesIn(path)).toEqual([]);
+    }, 60_000);
+
+    it("opens the Session picker on the Worktree's own Sessions with --worktree <name> --resume", async () => {
+      const path = await keptWorktree();
+      await saveSession(repoRoot, MAIN_ID, "tidy the docs", "23:00");
+
+      const run = await resumed({ worktree: { name: "fix-login" }, pickSession: true });
+
+      expect(run.tui.startedInPicker()).toBe(true);
+      expect(run.tui.latest().session).toMatchObject({ id: NEW_ID, root: path });
+      const listed = await run.tui.act("session.list", {});
+      if (!listed.ok) throw new Error(JSON.stringify(listed));
+      expect(listed.root).toBe(path);
+      // The new Session has no file yet, and the main checkout's Session is not the Worktree's.
+      expect(listed.sessions.map(({ id }) => id)).toEqual([SESSION_ID]);
+      expect(await run.tui.act("session.resume", { sessionId: SESSION_ID, discard: 0 })).toEqual({
+        ok: true,
+      });
+      expect(run.tui.latest().session).toMatchObject({ id: SESSION_ID, root: path });
+      await finish(run);
+    }, 60_000);
+
+    it("recreates a Worktree from its kept branch and lists the earlier Sessions at that path", async () => {
+      const path = await keptWorktree();
+      git(path, "add", "notes.md");
+      git(path, "commit", "--quiet", "-m", "notes");
+      git(repoRoot, "worktree", "remove", path);
+
+      const run = await resumed({ worktree: { name: "fix-login" }, continueLatest: true });
+
+      expect(run.tui.latest().session).toMatchObject({ id: SESSION_ID, root: path });
+      expect(notices(run.tui.latest())[0]).toStartWith(
+        `Worktree fix-login recreated at ${shownPath(path, homedir())} from branch coding-agent/fix-login`,
+      );
+      await finish(run);
+    }, 60_000);
+
+    it.each<{ flag: string; setup: Setup }>([
+      { flag: "--continue", setup: { continueLatest: true } },
+      { flag: "--resume", setup: { pickSession: true } },
+      { flag: "--session", setup: { session: { id: "0b8f", anyRoot: false } } },
+    ])(
+      "exits 2 with $flag when the Worktree's folder and branch are gone, and creates nothing",
+      async ({ setup }) => {
+        const run = start({ launcher: realLauncher(), worktree: { name: "fix-login" }, ...setup });
+
+        expect(await run.exited).toBe(2);
+        expect(run.stderr.join("")).toBe(
+          "coding-agent: No worktree fix-login to resume: its folder and branch are gone\n",
+        );
+        expect(run.tui.mounted()).toBe(false);
+        expect(existsSync(join(agentHome, "worktrees"))).toBe(false);
+        expect(existsSync(join(agentHome, "sessions"))).toBe(false);
+        expect(git(repoRoot, "branch", "--list", "coding-agent/*")).toBe("");
+      },
+      30_000,
+    );
+
+    it("lets a second terminal open the same name, with the notice of another Coding Agent", async () => {
+      const path = await keptWorktree();
+      await writeLockOf(folderOf(path), path, MAIN_ID, { pid: process.ppid });
+
+      const run = await resumed({ worktree: { name: "fix-login" }, continueLatest: true });
+
+      expect(notices(run.tui.latest())).toEqual([
+        `Worktree fix-login reopened at ${shownPath(path, homedir())} (branch coding-agent/fix-login)`,
+        `Another Coding Agent is running in ${shownPath(path, homedir())} (PID ${process.ppid}).`,
+      ]);
+      await finish(run);
+    }, 60_000);
+  });
+
+  it("gives a new Session the model of the starting checkout when the Worktree has none (ADR 0009 §9.5)", async () => {
+    const flash = { provider: "google", id: "gemini-2.5-flash", name: "Flash" };
+    const mainId = "1a2b3c4d-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+    await writeSessionLines(folderOf(repoRoot), mainId, [
+      headerLine(mainId, repoRoot),
+      promptLine(),
+      ...runLines("run-1", "tidy the docs", "11:00", { model: flash }),
+    ]);
+
+    const run = start({
+      launcher: realLauncher(),
+      worktree: { name: "fix-login" },
+      withoutModel: true,
+    });
+    await waitFor(() => run.tui.mounted() || run.stderr.length > 0, "the TUI or a refusal");
+
+    expect(run.stderr.join("")).toBe("");
+    expect(run.tui.latest().session.model).toEqual({ provider: "google", id: "gemini-2.5-flash" });
+    await finish(run);
   }, 30_000);
 });
 

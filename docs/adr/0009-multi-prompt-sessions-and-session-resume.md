@@ -1326,6 +1326,23 @@ On 2026-12-05, [CDA-195](https://datn-fit-hcmus.atlassian.net/browse/CDA-195) am
   they are checked right after the check for a terminal, before any lock or Worktree, and a mistyped
   model leaves no Worktree or branch behind. A model taken from a Session keeps the order of §9.5.
 
+On 2026-12-06, [CDA-202](https://datn-fit-hcmus.atlassian.net/browse/CDA-202) amended this record:
+
+- **Picking in a Worktree** (§6.10, §9.2, §9.3): with `--worktree <name>`, a Session flag picks its
+  Session only once the Worktree is open, since its root may not exist before. Its refusals, such
+  as "No Session to continue", a held, damaged or newer Session, or an id that only another root
+  has, therefore come after the check for a terminal, and a refusal after §6.5's case 3 keeps the
+  recreated Worktree. The case 4 refusal still comes before any lock, folder or branch.
+- **Usage error** (§6.10): `--worktree` with no name plus a Session flag exits 2 with
+  "--continue needs the name of the worktree: --worktree <name>", naming the Session flag given.
+- **Starting checkout's model** (§9.5): the starting checkout's Repository Root is searched only in
+  a process started with `--worktree`. A start inside a Worktree without it has no other root. A
+  sessions folder of the starting checkout that cannot be read exits 2, as the Repository Root's
+  own does.
+- **`sessions --worktree`** (§9.6): it starts git to find the repository's Worktree folder, so it
+  goes through ADR 0001 §8's hardening first and starts git as §6.12 does. A Worktree folder that
+  exists is listed by its path, whether or not git still registers it.
+
 ## Considered options
 
 - **A `steer` command that pushes Steers into the Agent Run**, as the proposal named it. A pushed
