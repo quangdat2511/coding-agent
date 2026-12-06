@@ -17,24 +17,16 @@ import {
   type ToolAcquirer,
 } from "@coding-agent/tools";
 import { randomIds, systemClock } from "./clock-and-ids.ts";
-import { createModelPort, type SessionModelPort } from "./model-port.ts";
+import { createModelPort, type ModelPortConfig, type SessionModelPort } from "./model-port.ts";
 import type { RunConfig } from "./run-config.ts";
 import { assembleSystemPrompt, type SkippedProjectInstructions } from "./system-prompt.ts";
 import { transcriptWording } from "./transcript-wording.ts";
 
-export type AgentRunConfig = Pick<
-  RunConfig,
-  | "model"
-  | "credential"
-  | "sampling"
-  | "transportRetryBound"
-  | "givenRepoRoot"
-  | "limits"
-  | "verification"
-> & { readonly approvalPolicy: ApprovalPolicy };
+export type AgentRunsConfig = Pick<RunConfig, "givenRepoRoot" | "verification"> & {
+  readonly approvalPolicy: ApprovalPolicy;
+};
 
-// What stays the same across the Agent Runs of one Session: everything but the Run Limits.
-export type AgentRunsConfig = Omit<AgentRunConfig, "limits">;
+export type AgentRunConfig = AgentRunsConfig & ModelPortConfig & Pick<RunConfig, "limits">;
 
 // What changes from one Agent Run of a Session to the next.
 export interface AgentRunRequest {
@@ -51,6 +43,12 @@ export interface AgentRunRequest {
 // prepared, so an Agent Run is never left opening.
 export type OpenAgentRun = (request: AgentRunRequest) => OpenRunResult;
 
+export interface ModelAgentRuns {
+  readonly open: OpenAgentRun;
+  // Also carries the naming request.
+  readonly model: SessionModelPort;
+}
+
 export type PreparedAgentRuns =
   | {
       readonly ok: true;
@@ -58,10 +56,8 @@ export type PreparedAgentRuns =
       readonly systemPrompt: string;
       readonly toolNames: readonly string[];
       readonly skippedInstructions: readonly SkippedProjectInstructions[];
-      readonly open: OpenAgentRun;
-      // The ModelPort every Agent Run of the Session uses, which also carries the naming request
-      // (ADR 0009 §4.10).
-      readonly model: SessionModelPort;
+      // The interactive path knows the model only once the Session's file is read.
+      readonly withModel: (config: ModelPortConfig) => ModelAgentRuns;
       // The one `grep` and `find` of the Session take rg and fd from, so the interactive path can
       // fetch them early (ADR 0010 §6).
       readonly acquirer: ToolAcquirer;
@@ -79,8 +75,8 @@ export type AgentRunFactoryResult =
   | Extract<OpenRunResult, { ok: false }>;
 
 // Resolves the Repository Root, registers the tools and builds the system prompt, then returns a
-// function that opens each Agent Run of the Session over the same tools, workspace, model and
-// Verification Policy.
+// function that takes the model and opens each Agent Run of the Session over the same tools,
+// workspace, model and Verification Policy.
 export async function prepareAgentRuns(
   config: AgentRunsConfig,
   launcher: ChildProcessLauncher,
@@ -99,7 +95,6 @@ export async function prepareAgentRuns(
   if (!prompt.ok) return prompt;
   const runner = createVerificationRunner({ launcher, workspace: workspace.workspace });
   if (!runner.ok) throw new Error(runner.message);
-  const model = createModelPort(config);
   const verification = createVerificationPolicy({
     command: config.verification.command,
     runner: runner.runner,
@@ -110,22 +105,27 @@ export async function prepareAgentRuns(
     toolNames: tools.list().map(({ name }) => name),
     skippedInstructions: prompt.skipped,
     acquirer,
-    model,
-    open: ({ systemPrompt, transcript, limits, steers }) =>
-      openAgentRun({
+    withModel: (modelConfig) => {
+      const model = createModelPort(modelConfig);
+      return {
         model,
-        systemPrompt,
-        tools,
-        workspace: workspace.workspace,
-        approvalPolicy: config.approvalPolicy,
-        verification,
-        limits,
-        clock: systemClock,
-        ids: randomIds,
-        ...(transcript === undefined ? {} : { transcript }),
-        ...(steers === undefined ? {} : { steers }),
-        wording: transcriptWording,
-      }),
+        open: ({ systemPrompt, transcript, limits, steers }) =>
+          openAgentRun({
+            model,
+            systemPrompt,
+            tools,
+            workspace: workspace.workspace,
+            approvalPolicy: config.approvalPolicy,
+            verification,
+            limits,
+            clock: systemClock,
+            ids: randomIds,
+            ...(transcript === undefined ? {} : { transcript }),
+            ...(steers === undefined ? {} : { steers }),
+            wording: transcriptWording,
+          }),
+      };
+    },
   };
 }
 
@@ -139,7 +139,7 @@ export async function openRun(
   const prepared = await prepareAgentRuns(config, launcher, env, cwd);
   if (!prepared.ok) return prepared;
   const { systemPrompt, toolNames, skippedInstructions } = prepared;
-  const opened = prepared.open({ systemPrompt, limits: config.limits });
+  const opened = prepared.withModel(config).open({ systemPrompt, limits: config.limits });
   if (!opened.ok) return opened;
   return { ...opened, systemPrompt, toolNames, skippedInstructions };
 }

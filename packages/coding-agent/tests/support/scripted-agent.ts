@@ -24,7 +24,7 @@ import type {
   OpenAgentRun,
   PreparedAgentRuns,
 } from "../../src/agent-run-factory.ts";
-import type { SessionModelPort } from "../../src/model-port.ts";
+import type { ModelPortConfig, SessionModelPort } from "../../src/model-port.ts";
 import { transcriptWording } from "../../src/transcript-wording.ts";
 
 const DEFAULT_USAGE: Usage = { inputTokens: 1, outputTokens: 1 };
@@ -124,6 +124,8 @@ export interface ScriptedAgentOptions {
   readonly calls?: string[];
   // The configuration the host prepared the Session's Agent Runs with.
   readonly configs?: AgentRunsConfig[];
+  // The model the host gave the Session, each time it gave one.
+  readonly models?: ModelPortConfig[];
   // What each opened Agent Run was asked to start from, in order.
   readonly requests?: AgentRunRequest[];
   // The acquirer the prepared Session hands out. Left out, rg and fd are already there.
@@ -160,6 +162,7 @@ export function scriptedAgent({
   usage = DEFAULT_USAGE,
   calls,
   configs,
+  models,
   requests,
   acquirer = installedTools,
   sessionName,
@@ -224,8 +227,10 @@ export function scriptedAgent({
       systemPrompt: SCRIPTED_SYSTEM_PROMPT,
       toolNames: ["bash"],
       skippedInstructions: [],
-      open,
-      model: namingModel(sessionName),
+      withModel: (model) => {
+        models?.push(model);
+        return { open, model: namingModel(sessionName) };
+      },
       acquirer,
     };
   };

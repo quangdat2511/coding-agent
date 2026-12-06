@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { type RunEvent, transcriptFromRunEvents } from "@coding-agent/agent-core";
 import type { Message } from "@coding-agent/ai";
 import { type InterruptedRun, interruptedEntryOf } from "./interrupted-run.ts";
+import type { ModelId } from "./run-config.ts";
 import { SCHEMA_VERSION, type SystemPromptRecord } from "./session-file.ts";
 import type { SavedLogEntry } from "./session-log.ts";
 import { provisionalSessionName } from "./session-name.ts";
@@ -193,6 +194,11 @@ export function transcriptOf(log: readonly SavedLogEntry[]): Message[] {
     const run = isRunEvent(entry) ? runs.get(entry.runId) : undefined;
     return run?.[0] === entry ? transcriptFromRunEvents(run) : [];
   });
+}
+
+export function lastModelOf({ events }: SavedSession): ModelId | undefined {
+  const model = events.findLast((event) => event.type === "model_turn_started")?.data.model;
+  return model && { provider: model.provider, id: model.id };
 }
 
 export const isSavedIn = ({ repoRoot }: SavedSession, root: string): boolean =>

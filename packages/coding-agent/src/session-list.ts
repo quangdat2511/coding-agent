@@ -1,7 +1,7 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { errnoOf } from "@coding-agent/tools";
-import { isSavedIn, parseSavedSession, type SavedSession } from "./saved-session.ts";
+import { isSavedIn, lastModelOf, parseSavedSession, type SavedSession } from "./saved-session.ts";
 import type { SessionHolder, SessionLocks } from "./session-lock.ts";
 import { sessionIdOf } from "./sessions-folder.ts";
 
@@ -55,7 +55,7 @@ async function entryOf(
     const found = await orWhenMissing(stat(path), undefined);
     return found && { id, lastActivity: Math.trunc(found.mtimeMs), status };
   }
-  const model = saved.events.findLast((event) => event.type === "model_turn_started")?.data.model;
+  const model = lastModelOf(saved);
   return {
     id,
     name: saved.name,
@@ -63,7 +63,7 @@ async function entryOf(
     ...(saved.condition === "damaged"
       ? {}
       : { codingTasks: saved.events.filter(({ type }) => type === "run_started").length }),
-    ...(model === undefined ? {} : { model: { provider: model.provider, id: model.id } }),
+    ...(model === undefined ? {} : { model }),
     status,
   };
 }

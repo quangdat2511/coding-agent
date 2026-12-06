@@ -62,7 +62,7 @@ const resume = (options: Partial<ResumeSessionOptions> = {}) =>
 async function resumed(options: Partial<ResumeSessionOptions> = {}) {
   const result = await resume(options);
   if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.reason)}`);
-  return result;
+  return { lock: result.lock, session: result.read.open() };
 }
 
 const lockNames = async () =>
@@ -159,6 +159,25 @@ describe("resuming a Session", () => {
 });
 
 describe("the resumed Session's file", () => {
+  it("is not written while the Session is only read, so a refusal then leaves it as it was", async () => {
+    const path = await save([
+      LINES[0] ?? "",
+      ...LINES.slice(2),
+      ...cutOffRunLines("run-2", "Test it", "12:00", ["a"]),
+    ]);
+    const before = await readFile(path, "utf8");
+
+    const result = await resume();
+    if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.reason)}`);
+
+    expect(result.read).toMatchObject({ id: SAVED_SESSION_ID, name: "Fix it" });
+    expect(result.read.model).toEqual({ provider: "scripted", id: "scripted-1" });
+    expect(await readFile(path, "utf8")).toBe(before);
+    result.read.open();
+    const added = (await savedLines(locks.folder)).slice(before.split("\n").length - 1);
+    expect(added.map(({ record }) => record)).toEqual(["interrupted", "system_prompt"]);
+  });
+
   it("goes on in the same file, with nothing written until then", async () => {
     const path = await save();
     const before = await readFile(path, "utf8");

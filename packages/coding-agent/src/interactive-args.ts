@@ -12,11 +12,11 @@ import {
   fail,
   fieldsOf,
   flagTable,
+  type ProviderId,
   problem,
   providers,
   readFlags,
   requireOneOf,
-  requireValue,
   type UsageError,
 } from "./flags.ts";
 import { worktreeNameProblem } from "./worktree-name.ts";
@@ -27,7 +27,9 @@ export interface WorktreeRequest {
   readonly name?: string;
 }
 
-export type InteractiveArgs = AgentRunFlags & {
+export type InteractiveArgs = Pick<AgentRunFlags, "repoRoot"> & {
+  // Left out, the model follows the Session.
+  readonly model?: { readonly provider: ProviderId; readonly id: string };
   readonly approvalPolicy: "ask";
   readonly worktree?: WorktreeRequest;
   readonly continueLatest?: true;
@@ -47,12 +49,20 @@ const fieldOf = new Map([
   [CONTINUE_SHORT_FLAG, "continueLatest"] as const,
 ]);
 
-export const INTERACTIVE_USAGE = `usage: coding-agent ${agentRunFlagOf.provider} <provider> ${agentRunFlagOf.model} <model-id>
+const UNPAIRED_FLAGS_MESSAGE = `${agentRunFlagOf.provider} and ${agentRunFlagOf.model} go together`;
+
+export const INTERACTIVE_USAGE = `usage: coding-agent [${agentRunFlagOf.provider} <provider> ${agentRunFlagOf.model} <model-id>]
                     [${agentRunFlagOf.repoRoot} <dir>] [${WORKTREE_FLAG} [name] | ${CONTINUE_SHORT_FLAG} | ${CONTINUE_FLAG}]
 
 ${flagTable([
-  agentRunFlagHelp.provider,
-  agentRunFlagHelp.model,
+  [
+    agentRunFlagHelp.provider[0],
+    `optional  ${Object.keys(providers).join(" | ")}, with ${agentRunFlagOf.model}`,
+  ],
+  [
+    agentRunFlagHelp.model[0],
+    "optional  model identifier within that provider; left out, the Session's model",
+  ],
   agentRunFlagHelp.repoRoot,
   [
     `${WORKTREE_FLAG} [name]`,
@@ -77,10 +87,16 @@ export function parseInteractiveArgs(
   if ("problem" in read) return fail(read.problem);
   const { raw } = read;
 
-  const provider = requireOneOf(agentRunFlagOf.provider, raw.provider, providers);
-  if (typeof provider !== "string") return fail(provider);
-  const model = requireValue(agentRunFlagOf.model, raw.model);
-  if (typeof model !== "string") return fail(model);
+  let model: InteractiveArgs["model"];
+  if (raw.provider === undefined && raw.model !== undefined) {
+    return fail(problem(agentRunFlagOf.provider, UNPAIRED_FLAGS_MESSAGE));
+  }
+  if (raw.provider !== undefined) {
+    if (raw.model === undefined) return fail(problem(agentRunFlagOf.model, UNPAIRED_FLAGS_MESSAGE));
+    const provider = requireOneOf(agentRunFlagOf.provider, raw.provider, providers);
+    if (typeof provider !== "string") return fail(provider);
+    model = { provider, id: raw.model };
+  }
 
   let worktree: WorktreeRequest | undefined;
   if (raw.worktree !== undefined) {
@@ -103,8 +119,7 @@ export function parseInteractiveArgs(
   return {
     ok: true,
     args: {
-      provider,
-      model,
+      ...(model === undefined ? {} : { model }),
       repoRoot: raw.repoRoot ?? cwd,
       approvalPolicy: "ask",
       ...(worktree === undefined ? {} : { worktree }),

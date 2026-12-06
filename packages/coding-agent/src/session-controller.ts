@@ -198,15 +198,6 @@ export type ResumeRefusal =
   | { readonly code: "not_found" }
   | Failed;
 
-export type OpenFirst =
-  | { readonly open: "new" }
-  | { readonly open: "resume"; readonly sessionId: string };
-
-export interface SessionSource {
-  create(): Promise<OpenedSession>;
-  resume(sessionId: string): Promise<Reply<{ readonly session: OpenedSession }, ResumeRefusal>>;
-}
-
 export interface SessionControllerOptions {
   readonly session: OpenedSession;
   // The canonical Repository Root.
@@ -782,19 +773,4 @@ export function createSessionController(options: SessionControllerOptions): Sess
     quitRequested: quit.promise,
     idle: () => idle?.promise ?? Promise.resolve(),
   };
-}
-
-export async function openSessionController(
-  first: OpenFirst,
-  sessions: SessionSource,
-  options: Omit<SessionControllerOptions, "session">,
-): Promise<Reply<{ readonly controller: SessionController }, ResumeRefusal>> {
-  if (first.open === "new") {
-    const session = await sessions.create();
-    return { ok: true, controller: createSessionController({ ...options, session }) };
-  }
-  const resumed = await sessions.resume(first.sessionId);
-  if (!resumed.ok) return resumed;
-  const { session } = resumed;
-  return { ok: true, controller: createSessionController({ ...options, session }) };
 }

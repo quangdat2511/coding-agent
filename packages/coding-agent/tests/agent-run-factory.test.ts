@@ -18,16 +18,20 @@ afterEach(async () => {
   await rm(repoRoot, { recursive: true, force: true });
 });
 
-async function prepare(env: Record<string, string>, cwd = repoRoot) {
+async function resolvedSettings(env: Record<string, string> = {}) {
   const settings = await resolveAgentRunSettings(
     { provider: "google", model: READ_ONLY_RUN.model, repoRoot },
     { cwd: repoRoot, env: { GOOGLE_API_KEY: "sk-test-credential-value", ...env } },
   );
   if (!settings.ok) throw new Error(settings.message);
+  return settings.value;
+}
+
+async function prepare(env: Record<string, string>, cwd = repoRoot) {
   const launcher = createConfiguredChildLauncher();
   if (!launcher.ok) throw new Error(launcher.message);
   const prepared = await prepareAgentRuns(
-    { ...settings.value, approvalPolicy: "ask" },
+    { ...(await resolvedSettings(env)), approvalPolicy: "ask" },
     launcher.launcher,
     env,
     cwd,
@@ -57,7 +61,7 @@ describe("preparing a Session's Agent Runs", () => {
   // called.
   it("gives each run the SteerSource it is opened with", async () => {
     const prepared = await prepare({});
-    const opened = prepared.open({
+    const opened = prepared.withModel(await resolvedSettings()).open({
       systemPrompt: prepared.systemPrompt,
       limits: RUN_LIMITS_BY_PROFILE.default,
       steers: {
