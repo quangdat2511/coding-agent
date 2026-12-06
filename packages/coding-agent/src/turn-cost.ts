@@ -88,18 +88,20 @@ export function accumulateSessionUsage(
 
 /**
  * Consumes an AsyncIterable of RunEvents, accumulating cost over model_turn_completed.
- * For priced models (priced: true, default), starts at $0.
- * For unpriced models (priced: false), accumulated cost stays undefined.
+ * Model Turns determine cost independently of Model Cost availability.
+ * With no Model Turns, only a priced model has a known $0 cost.
  */
 export async function collectTurnCost(
   events: AsyncIterable<RunEvent>,
   priced: boolean = true,
 ): Promise<number | undefined> {
-  let accumulated: number | undefined = priced ? 0 : undefined;
+  let accumulated: number | undefined = 0;
+  let hasTurns = false;
   for await (const event of events) {
     if (event.type === "model_turn_completed") {
+      hasTurns = true;
       accumulated = accumulateTurnCost(accumulated, event.data.usage);
     }
   }
-  return accumulated;
+  return hasTurns || priced ? accumulated : undefined;
 }
