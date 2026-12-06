@@ -71,6 +71,23 @@ export function describeApprovalRefusal(reason: Refusal<"run.resolveApproval">):
 
 // What the TUI sees for itself in the queue selection mode (ADR 0009 §8.4 and §8.6): Enter on a
 // Steer, and the selected item leaving the queue because the run took it or it started.
+// An Extension Dialog the controller refused an answer to: it had already closed, which happens when
+// its timeout or the run's end came first.
+export function describeDialogRefusal(reason: Refusal<"dialog.resolve">): string {
+  switch (reason.code) {
+    case "settled":
+      return "That question had already closed.";
+    case "failed":
+      return `The answer was not accepted: ${reason.message}`;
+    case "stopping":
+      return "Coding Agent is stopping; this answer was not sent.";
+    default: {
+      const unhandled: never = reason;
+      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
 export const STEER_GOES_FIRST = "That Steer already goes before the next Model Turn.";
 export const SELECTED_STEER_TAKEN = "The run took the selected Steer.";
 export const SELECTED_FOLLOW_UP_STARTED = "The selected Follow-up started.";

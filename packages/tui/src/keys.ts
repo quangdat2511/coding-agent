@@ -1,4 +1,5 @@
 import type { KeyPress } from "./input.ts";
+import type { ExtensionShortcut } from "./types.ts";
 
 // The key table (ADR 0009 §8.7): by context, Pi-style key strings for each binding, with a standard
 // and a Windows set. A binding is named by an Action id or by a TUI command id. The table is data,
@@ -32,7 +33,8 @@ export interface ContextBindings {
     | "queue.dequeue"
     | "session.new"
     | "picker.open"
-    | "run.cancel";
+    | "run.cancel"
+    | ExtensionCommand;
   readonly queue: "queue.sendNow" | "queue.edit" | "queue.delete" | "mode.leave" | "run.cancel";
   readonly edit: "queue.editEnd" | "prompt.newLine" | "mode.leave" | "run.cancel";
   readonly picker: "session.resume" | "mode.leave" | "run.cancel";
@@ -126,6 +128,104 @@ export function detectHintStyle(platform: NodeJS.Platform): HintStyle {
   return platform === "darwin" ? "symbols" : "words";
 }
 
+// The command of an Extension Shortcut, `ext.<extension>.<name>` (ADR 0011 §5.4). The name matches
+// `^[a-zA-Z0-9_-]{1,64}$` and so forbids ".", which makes the part after the last "." the name
+// whatever characters the Extension id holds.
+export type ExtensionCommand = `ext.${string}.${string}`;
+
+export function isExtensionCommand(id: string): id is ExtensionCommand {
+  return /^ext\..+\.[a-zA-Z0-9_-]{1,64}$/.test(id);
+}
+
+// Why a shortcut's key was not bound. A shortcut that is not bound never fires, and the Coding Agent tells
+// the person.
+export interface ShortcutConflict {
+  readonly command: string;
+  readonly key: string;
+  // "builtin": a binding that was there first keeps the key, named by `winner`. That is a binding of
+  // the key table, or an earlier shortcut (ADR 0011 §5.4: the built-in binding wins).
+  // "fixed": the key is one the Prompt types with or moves by, such as a letter or an arrow.
+  // "unsupported": the key is none the TUI can read from the terminal.
+  // "invalid": the command is not `ext.<extension>.<name>`, so no binding could name it.
+  readonly reason: "builtin" | "fixed" | "unsupported" | "invalid";
+  readonly winner?: string;
+}
+
+export interface ShortcutRegistration {
+  // The key table with every shortcut that took its key, in the Prompt context.
+  readonly bindings: KeyBindings;
+  readonly conflicts: readonly ShortcutConflict[];
+}
+
+// The press Ink reports for a key string, to ask the key table which binding it already has.
+function pressOf(parsed: ParsedKey): { input: string; key: KeyPress } | undefined {
+  const modifiers = { ctrl: parsed.ctrl, shift: parsed.shift, meta: parsed.alt };
+  switch (parsed.name) {
+    case "enter":
+      return { input: "", key: { ...modifiers, return: true } };
+    case "escape":
+      return { input: "", key: { ...modifiers, escape: true } };
+    case "up":
+      return { input: "", key: { ...modifiers, upArrow: true } };
+    case "down":
+      return { input: "", key: { ...modifiers, downArrow: true } };
+    default:
+      return parsed.name.length === 1 ? { input: parsed.name, key: modifiers } : undefined;
+  }
+}
+
+// Adds each Extension Shortcut to the Prompt context, in registration order, unless its key is
+// taken. A built-in binding always wins, and so does an earlier shortcut. A letter on its own, or an
+// arrow with no modifier, would stop the Prompt from typing or moving, so those keys are refused.
+// Where the user's own key table comes in (Group 3 `#17`), it rebinds a shortcut through the same
+// call and keeps the same rule.
+export function withExtensionShortcuts(
+  bindings: KeyBindings,
+  shortcuts: readonly ExtensionShortcut[],
+): ShortcutRegistration {
+  const prompt: Record<string, readonly string[] | undefined> = { ...bindings.prompt };
+  const conflicts: ShortcutConflict[] = [];
+  for (const { command, key } of shortcuts) {
+    if (!isExtensionCommand(command)) {
+      conflicts.push({ command, key, reason: "invalid" });
+      continue;
+    }
+    if (prompt[command] !== undefined) {
+      continue;
+    }
+    // Key strings are lowercase in the table, and an Extension may write "Ctrl+X".
+    const normalized = key.trim().toLowerCase();
+    const parsed = parseKeyStrictly(normalized);
+    const press = parsed === undefined ? undefined : pressOf(parsed);
+    if (parsed === undefined || press === undefined) {
+      conflicts.push({ command, key, reason: "unsupported" });
+      continue;
+    }
+    const typed = parsed.name.length === 1 && !parsed.ctrl && !parsed.alt;
+    const arrow =
+      (parsed.name === "up" || parsed.name === "down") &&
+      !parsed.ctrl &&
+      !parsed.shift &&
+      !parsed.alt;
+    if (typed || arrow) {
+      conflicts.push({ command, key, reason: "fixed" });
+      continue;
+    }
+    const taken = bindingOf(
+      { ...bindings, prompt } as KeyBindings,
+      "prompt",
+      press.input,
+      press.key,
+    );
+    if (taken !== undefined) {
+      conflicts.push({ command, key, reason: "builtin", winner: taken });
+      continue;
+    }
+    prompt[command] = [normalized];
+  }
+  return { bindings: { ...bindings, prompt: prompt as KeyBindings["prompt"] }, conflicts };
+}
+
 // The binding in `context` that a key press stands for, if any.
 export function bindingOf<C extends KeyContext>(
   bindings: KeyBindings,
@@ -163,6 +263,21 @@ function parseKey(keyString: string): ParsedKey {
   };
 }
 
+const MODIFIERS: ReadonlySet<string> = new Set(["ctrl", "shift", "alt"]);
+
+// A key string an Extension wrote: the same as parseKey reads, but only when every part before the
+// key is a modifier the table knows, each at most once. parseKey reads the table's own strings and
+// ignores a word it does not know, which would bind "ctrl+foo+k" as Ctrl+K.
+function parseKeyStrictly(keyString: string): ParsedKey | undefined {
+  const parts = keyString.split("+");
+  const modifiers = parts.slice(0, -1);
+  const valid =
+    parts.at(-1) !== "" &&
+    modifiers.every((modifier) => MODIFIERS.has(modifier)) &&
+    new Set(modifiers).size === modifiers.length;
+  return valid ? parseKey(keyString) : undefined;
+}
+
 // Whether Ink's report of a key press, `input` and `key`, is the key a key string names. Ink
 // reports Alt as meta, and tells Shift+Enter from Enter only under the kitty keyboard protocol.
 export function matchesKey(keyString: string, input: string, key: KeyPress): boolean {
@@ -178,9 +293,16 @@ export function matchesKey(keyString: string, input: string, key: KeyPress): boo
     case "escape":
       return key.escape === true;
     case "up":
-      return key.upArrow === true && shift === parsed.shift && alt === parsed.alt;
+      return (
+        key.upArrow === true && ctrl === parsed.ctrl && shift === parsed.shift && alt === parsed.alt
+      );
     case "down":
-      return key.downArrow === true && shift === parsed.shift && alt === parsed.alt;
+      return (
+        key.downArrow === true &&
+        ctrl === parsed.ctrl &&
+        shift === parsed.shift &&
+        alt === parsed.alt
+      );
     default:
       break;
   }
@@ -191,7 +313,9 @@ export function matchesKey(keyString: string, input: string, key: KeyPress): boo
   if (parsed.name.length !== 1) {
     return false;
   }
-  return input === parsed.name && ctrl === parsed.ctrl && alt === parsed.alt;
+  return (
+    input === parsed.name && ctrl === parsed.ctrl && shift === parsed.shift && alt === parsed.alt
+  );
 }
 
 // A key string as the hints show it: macOS symbols with esc spelled out, or words.

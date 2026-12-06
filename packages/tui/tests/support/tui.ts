@@ -1,5 +1,11 @@
 import type { HintStyle, KeySet } from "../../src/keys.ts";
-import { type MountedTui, mountTui, type TuiOptions, type TuiStreams } from "../../src/render.tsx";
+import {
+  type MountedTui,
+  mountTui,
+  type TuiOptions,
+  type TuiProps,
+  type TuiStreams,
+} from "../../src/render.tsx";
 import type { TuiActions, TuiHandlers, TuiModel } from "../../src/types.ts";
 import type { TestTerminal } from "./terminal.ts";
 
@@ -83,6 +89,8 @@ export interface TestKeys {
   readonly keySet?: KeySet;
   readonly hints?: HintStyle;
   readonly startInPicker?: boolean;
+  // What the Coding Agent does with an Extension Shortcut and with the ones that were not bound.
+  readonly shortcuts?: Pick<TuiProps, "onExtensionShortcut" | "onShortcutConflicts">;
 }
 
 // Mounts the TUI on `terminal`. `streams` stands in for its stdin or stdout, as when input or
@@ -107,6 +115,7 @@ export function mountOn(
       keySet: keys.keySet ?? "standard",
       hints: keys.hints ?? "words",
       ...(keys.startInPicker === true ? { startInPicker: true } : {}),
+      ...keys.shortcuts,
     },
     { ...terminal.streams, ...streams },
     { home: HOME, env: {}, ...options },
