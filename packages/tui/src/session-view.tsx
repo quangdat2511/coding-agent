@@ -25,7 +25,7 @@ export function SessionView({ rows, height }: { rows: readonly SessionViewRow[];
   );
 }
 
-function ToneText({ span }: { span: RowSpan }) {
+export function ToneText({ span }: { span: RowSpan }) {
   const color = useColor(span.tone === undefined ? undefined : TONE_COLOR[span.tone]);
   return <Text color={color}>{span.text}</Text>;
 }

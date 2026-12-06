@@ -15,6 +15,81 @@ export interface TuiModel {
   readonly run?: TuiRun;
   // The Prompt Queue, which the Queue strip shows above the Prompt.
   readonly queue: TuiQueue;
+  // The Extension Dialogs waiting for an answer, in arrival order, from the Session Controller's
+  // pendingDialogs (ADR 0011 §5.5). The overlay shows one at a time, in the slot it shares with the
+  // Approval overlay, and the answer goes to dialog.resolve with this dialogId.
+  readonly pendingDialogs?: readonly PendingExtensionDialog[];
+  // The Extension Widgets, from the controller's widgets: each in the order the controller lists
+  // them, which is Extension load order, and by key within an Extension.
+  readonly widgets?: readonly ExtensionWidgetEntry[];
+}
+
+// What a span of an Extension's text means (ADR 0011 §5.1). tui's own mirror of Coding Agent's
+// ExtensionTone, declared here because tui imports no sibling package.
+export type ExtensionTone = "added" | "removed" | "meta" | "accent" | "warning" | "error";
+
+export interface ExtensionStyledSpan {
+  readonly text: string;
+  readonly tone?: ExtensionTone;
+}
+
+export type ExtensionStyledLine = readonly ExtensionStyledSpan[];
+
+export interface ExtensionSelectOption {
+  readonly label: string;
+  // What dialog.resolve carries when the person picks the option.
+  readonly value: string;
+  readonly description?: string;
+}
+
+// Not exported from index.ts. Consumers derive it with NonNullable<TuiModel["pendingDialogs"]>[number].
+// A mirror of ADR 0011 §5.5's PendingExtensionDialog.
+export type PendingExtensionDialog =
+  | {
+      readonly dialogId: string;
+      readonly extensionId: string;
+      readonly kind: "select";
+      readonly title: string;
+      readonly options: readonly ExtensionSelectOption[];
+      readonly deadlineMs?: number;
+    }
+  | {
+      readonly dialogId: string;
+      readonly extensionId: string;
+      readonly kind: "confirm";
+      readonly title: string;
+      readonly message?: string;
+      readonly deadlineMs?: number;
+    }
+  | {
+      readonly dialogId: string;
+      readonly extensionId: string;
+      readonly kind: "input";
+      readonly title: string;
+      readonly placeholder?: string;
+      readonly deadlineMs?: number;
+    }
+  | {
+      readonly dialogId: string;
+      readonly extensionId: string;
+      readonly kind: "editor";
+      readonly title: string;
+      readonly prefill?: string;
+      readonly deadlineMs?: number;
+    };
+
+// Not exported from index.ts. Consumers derive it with NonNullable<TuiModel["widgets"]>[number].
+export interface ExtensionWidgetEntry {
+  readonly extensionId: string;
+  readonly key: string;
+  readonly lines: readonly ExtensionStyledLine[];
+}
+
+// A shortcut an Extension registered: the command `ext.<extension>.<name>` and its default key, a
+// Pi-style key string (ADR 0011 §5.4).
+export interface ExtensionShortcut {
+  readonly command: string;
+  readonly key: string;
 }
 
 // Not exported from index.ts. Consumers derive it with TuiModel["queue"].
@@ -323,6 +398,13 @@ export interface TuiActions {
       readonly decision: "allow" | "deny";
       readonly reason?: string;
     };
+    readonly reply: Promise<TuiReply<object, Settled | Failed | Stopping>>;
+  };
+  // Answers the Extension Dialog `dialogId` (ADR 0011 §5.5). The value depends on the dialog's kind:
+  // confirm takes a boolean, select, input and editor a string, and null stands for no answer, as
+  // when the person presses Esc, because undefined cannot cross JSON.
+  readonly "dialog.resolve": {
+    readonly args: { readonly dialogId: string; readonly value: string | boolean | null };
     readonly reply: Promise<TuiReply<object, Settled | Failed | Stopping>>;
   };
   // `discard` is the number of waiting Follow-ups the person agreed to discard. A different count

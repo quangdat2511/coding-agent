@@ -1,4 +1,12 @@
-import { ALLOW_KEY, DENY_KEY, FIXED_CANCEL_KEYS, FIXED_SUBMIT_KEY } from "./input.ts";
+import {
+  ALLOW_KEY,
+  DENY_KEY,
+  DIALOG_DISMISS_KEY,
+  DIALOG_NEW_LINE_KEYS,
+  DIALOG_SUBMIT_KEY,
+  FIXED_CANCEL_KEYS,
+  FIXED_SUBMIT_KEY,
+} from "./input.ts";
 import {
   type ContextBindings,
   firstKeyLabel,
@@ -16,7 +24,8 @@ import {
 // "prompt" with a run shown, "idle" with none, and the same for the queue selection mode, whose
 // cancel key cancels the run shown or, with none, is a Quit press. The Approval overlay and its
 // deny reason keep fixed keys outside the key table, and "denyOnly" is the overlay with no room to
-// show what would be allowed.
+// show what would be allowed. An Extension Dialog has the hints of what it asks for, and
+// "dialogHidden" is a dialog with no room on the terminal, which only Esc closes.
 export type HintMode =
   | "prompt"
   | "idle"
@@ -26,7 +35,12 @@ export type HintMode =
   | "picker"
   | "approval"
   | "denyOnly"
-  | "reason";
+  | "reason"
+  | "dialogConfirm"
+  | "dialogSelect"
+  | "dialogInput"
+  | "dialogEditor"
+  | "dialogHidden";
 
 const SEPARATOR = " · ";
 // The arrows that move in the queue selection mode and the Session picker, outside the key table.
@@ -110,6 +124,25 @@ export function keyHints(
       break;
     case "reason":
       hints = [fixed(FIXED_SUBMIT_KEY, "deny"), fixed(FIXED_CANCEL_KEYS[0], "cancel")];
+      break;
+    case "dialogConfirm":
+      hints = [fixed("y", "yes"), fixed("n", "no"), fixed(DIALOG_DISMISS_KEY, "dismiss")];
+      break;
+    case "dialogSelect":
+      hints = [move, fixed(DIALOG_SUBMIT_KEY, "choose"), fixed(DIALOG_DISMISS_KEY, "dismiss")];
+      break;
+    case "dialogInput":
+      hints = [fixed(DIALOG_SUBMIT_KEY, "submit"), fixed(DIALOG_DISMISS_KEY, "dismiss")];
+      break;
+    case "dialogEditor":
+      hints = [
+        fixed(DIALOG_SUBMIT_KEY, "submit"),
+        fixed(DIALOG_NEW_LINE_KEYS[0], "new line"),
+        fixed(DIALOG_DISMISS_KEY, "dismiss"),
+      ];
+      break;
+    case "dialogHidden":
+      hints = ["enlarge to answer", fixed(DIALOG_DISMISS_KEY, "dismiss")];
       break;
     default: {
       const unhandled: never = mode;

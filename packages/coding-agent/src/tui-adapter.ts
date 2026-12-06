@@ -104,9 +104,21 @@ export function attachTui(
     draw();
   }
 
+  // The controller carries out every Action but dialog.resolve, which CDA-239 gives it together
+  // with the dialogs it answers. Until then the model holds no dialog, so the TUI never sends it.
+  const onAction: TuiHandlers["onAction"] = (id, args) => {
+    if (id === "dialog.resolve") {
+      return Promise.resolve({
+        ok: false,
+        reason: { code: "failed", message: "Extension Dialogs are not available yet" },
+      }) as ReturnType<TuiHandlers["onAction"]>;
+    }
+    return controller.act(id, args as never) as ReturnType<TuiHandlers["onAction"]>;
+  };
+
   const handle = render({
     model,
-    handlers: { onAction: (id, args) => controller.act(id, args) },
+    handlers: { onAction },
     ...(options.startInPicker === true ? { startInPicker: true } : {}),
   });
   const detach = controller.subscribe(receive);

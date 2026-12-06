@@ -3,6 +3,15 @@ import { render } from "ink";
 import { StylingProvider, stylingAllowed } from "./colors.ts";
 import { type Editor, type EditorLayout, EMPTY_EDITOR, edit, editorView } from "./editor.ts";
 import {
+  type DialogState,
+  dialogFieldLayout,
+  dialogGeometry,
+  dialogView,
+  initialDialogState,
+  widgetRows,
+} from "./extension-ui.ts";
+import {
+  type DialogProps,
   Frame,
   formatRoot,
   frameLayout,
@@ -18,6 +27,7 @@ import {
 } from "./frame.tsx";
 import { type HintMode, keyHints } from "./hints.ts";
 import {
+  type DialogKind,
   type InputMode,
   type InputState,
   inputMode,
@@ -28,7 +38,15 @@ import {
   routeKey,
   routePaste,
 } from "./input.ts";
-import { detectHintStyle, detectKeySet, type HintStyle, type KeySet, keyBindings } from "./keys.ts";
+import {
+  detectHintStyle,
+  detectKeySet,
+  type HintStyle,
+  type KeySet,
+  keyBindings,
+  type ShortcutConflict,
+  withExtensionShortcuts,
+} from "./keys.ts";
 import { canAllow, overlayGeometry } from "./overlay.tsx";
 import { initialSelection, type PickerRow, pickerRows } from "./picker.ts";
 import {
@@ -43,6 +61,7 @@ import {
   describeCancelRefusal,
   describeDeleteRefusal,
   describeDequeueRefusal,
+  describeDialogRefusal,
   describeEditEndRefusal,
   describeEditRefusal,
   describeListRefusal,
@@ -63,7 +82,14 @@ import {
   unresumable,
 } from "./replies.ts";
 import { sessionViewRows, TASK_MARKER } from "./rows.ts";
-import type { TuiHandle, TuiHandlers, TuiModel } from "./types.ts";
+import type {
+  ExtensionShortcut,
+  PendingApproval,
+  PendingExtensionDialog,
+  TuiHandle,
+  TuiHandlers,
+  TuiModel,
+} from "./types.ts";
 import { FOLLOWING, pageRows, positionAt, type ScrollPosition, topRow } from "./viewport.ts";
 
 // The terminal the TUI draws on: the process's own streams in renderTui, streams backed by
@@ -97,6 +123,12 @@ export interface TuiProps {
   readonly hints: HintStyle;
   // Opens the TUI with the Session picker showing, as `coding-agent --resume` does (ADR 0009 §9.4).
   readonly startInPicker?: boolean;
+  // The shortcuts Extensions registered, bound in the Prompt context unless a built-in binding has
+  // the key (ADR 0011 §5.4), and what runs when one is pressed. `onShortcutConflicts` gets the ones
+  // that were not bound, once, as the TUI mounts, for the host to tell the person.
+  readonly extensionShortcuts?: readonly ExtensionShortcut[];
+  readonly onExtensionShortcut?: (command: string) => void | Promise<void>;
+  readonly onShortcutConflicts?: (conflicts: readonly ShortcutConflict[]) => void;
 }
 
 export interface MountedTui extends TuiHandle {
@@ -114,6 +146,22 @@ export interface MountedTui extends TuiHandle {
 const CURSOR_HOME = "\u001b[H";
 const WHEEL_ROWS = 3;
 
+// The hints of each kind of Extension Dialog.
+const DIALOG_HINTS: { readonly [K in DialogKind]: HintMode } = {
+  confirm: "dialogConfirm",
+  select: "dialogSelect",
+  input: "dialogInput",
+  editor: "dialogEditor",
+};
+
+// What an Extension Dialog does not hold back for a quiet keyboard: leaving it, cancelling the run
+// that asked, and scrolling the Session view.
+const UNGATED_DIALOG_ACTIONS: ReadonlySet<KeyAction["kind"]> = new Set([
+  "dismiss",
+  "cancel",
+  "scroll",
+]);
+
 // `keySet` defaults to the Windows set on Windows and under WSL, and `hints` to symbols on macOS and
 // words elsewhere (ADR 0009 §8.1).
 export function renderTui(props: {
@@ -122,6 +170,9 @@ export function renderTui(props: {
   keySet?: KeySet;
   hints?: HintStyle;
   startInPicker?: boolean;
+  extensionShortcuts?: readonly ExtensionShortcut[];
+  onExtensionShortcut?: (command: string) => void | Promise<void>;
+  onShortcutConflicts?: (conflicts: readonly ShortcutConflict[]) => void;
 }): TuiHandle {
   const streams = { stdout: process.stdout, stdin: process.stdin };
   const { update, unmount } = mountTui(
@@ -131,6 +182,15 @@ export function renderTui(props: {
       keySet: props.keySet ?? detectKeySet(process.platform, process.env),
       hints: props.hints ?? detectHintStyle(process.platform),
       ...(props.startInPicker === true ? { startInPicker: true } : {}),
+      ...(props.extensionShortcuts === undefined
+        ? {}
+        : { extensionShortcuts: props.extensionShortcuts }),
+      ...(props.onExtensionShortcut === undefined
+        ? {}
+        : { onExtensionShortcut: props.onExtensionShortcut }),
+      ...(props.onShortcutConflicts === undefined
+        ? {}
+        : { onShortcutConflicts: props.onShortcutConflicts }),
     },
     streams,
     { kittyKeyboard: true },
@@ -144,7 +204,11 @@ export function mountTui(
   options: TuiOptions = {},
 ): MountedTui {
   const { handlers, hints } = props;
-  const bindings = keyBindings(props.keySet);
+  const registration = withExtensionShortcuts(
+    keyBindings(props.keySet),
+    props.extensionShortcuts ?? [],
+  );
+  const bindings = registration.bindings;
   const now = options.now ?? Date.now;
   const home = options.home ?? homedir();
   // Decided once, as the TUI mounts, and kept for as long as it is shown.
@@ -174,6 +238,101 @@ export function mountTui(
   let pickerOpenings = 0;
   // The first Session row of the picker in view, kept from frame to frame.
   let pickerTop = 0;
+  // The order in which the Approval and the Extension Dialogs first showed in the model. They share
+  // one first-in, first-out queue, and the person answers the one that came first (ADR 0011 §5.2).
+  const arrivals = new Map<string, number>();
+  let arrived = 0;
+
+  // Notes what is pending in the model, and forgets what is not any more.
+  function trackArrivals() {
+    const present = new Set<string>();
+    for (const dialog of model.pendingDialogs ?? []) {
+      present.add(`dialog:${dialog.dialogId}`);
+    }
+    if (model.pendingApproval !== undefined) {
+      present.add(`approval:${model.pendingApproval.approvalId}`);
+    }
+    for (const key of present) {
+      if (!arrivals.has(key)) {
+        arrivals.set(key, arrived++);
+      }
+    }
+    for (const key of [...arrivals.keys()]) {
+      if (!present.has(key)) {
+        arrivals.delete(key);
+      }
+    }
+  }
+
+  // Forgets the answered dialogs the model no longer lists.
+  function pruneSettled() {
+    const settled = input.settledDialogs;
+    if (settled === undefined) {
+      return;
+    }
+    const listed = new Set((model.pendingDialogs ?? []).map((dialog) => dialog.dialogId));
+    const kept = [...settled].filter((id) => listed.has(id));
+    input = { ...input, settledDialogs: kept.length === 0 ? undefined : new Set(kept) };
+  }
+
+  // The Approval or the Extension Dialog that has the keys: of those not answered yet, the one
+  // that came first. The overlay of the other waits for it.
+  type Overlay =
+    | { readonly kind: "approval"; readonly approval: PendingApproval }
+    | { readonly kind: "dialog"; readonly dialog: PendingExtensionDialog };
+  function topOverlay(): Overlay | undefined {
+    const pending = model.pendingApproval;
+    const approval =
+      pending !== undefined && pending.approvalId !== input.decided ? pending : undefined;
+    const dialog = (model.pendingDialogs ?? []).find(
+      (queued) => !input.settledDialogs?.has(queued.dialogId),
+    );
+    if (approval !== undefined && dialog !== undefined) {
+      const approvalFirst =
+        (arrivals.get(`approval:${approval.approvalId}`) ?? 0) <
+        (arrivals.get(`dialog:${dialog.dialogId}`) ?? 0);
+      return approvalFirst ? { kind: "approval", approval } : { kind: "dialog", dialog };
+    }
+    if (approval !== undefined) {
+      return { kind: "approval", approval };
+    }
+    return dialog === undefined ? undefined : { kind: "dialog", dialog };
+  }
+
+  function overlayKey(): string | undefined {
+    const top = topOverlay();
+    if (top === undefined) {
+      return undefined;
+    }
+    return top.kind === "approval"
+      ? `approval:${top.approval.approvalId}`
+      : `dialog:${top.dialog.dialogId}`;
+  }
+
+  function modeNow(): InputMode {
+    const top = topOverlay();
+    return inputMode(
+      input,
+      top?.kind === "approval" ? top.approval : undefined,
+      top?.kind === "dialog" ? top.dialog : undefined,
+    );
+  }
+
+  function dialogOnTop(): PendingExtensionDialog | undefined {
+    const top = topOverlay();
+    return top?.kind === "dialog" ? top.dialog : undefined;
+  }
+
+  // What the person has done to the dialog on top, which starts again for each dialog.
+  function dialogStateOf(dialog: PendingExtensionDialog): DialogState {
+    const current = input.dialog;
+    if (current?.dialogId === dialog.dialogId) {
+      return current;
+    }
+    const fresh = initialDialogState(dialog);
+    input = { ...input, dialog: fresh };
+    return fresh;
+  }
 
   // How the screen is shared out for the terminal's current size and the text typed so far.
   function measure() {
@@ -190,10 +349,13 @@ export function mountTui(
     // The Queue strip hides while the Approval overlay is open, so the overlay gets every row of
     // the Session view and shows what the person allows in full. The counts stay in the bottom
     // border.
-    const mode = inputMode(input, model.pendingApproval);
+    const mode = modeNow();
     const approvalOpen = mode === "approval" || mode === "reason";
-    // The Session picker takes the place of the Session view and the Queue strip.
-    const stripHidden = approvalOpen || mode === "picker";
+    // The Session picker takes the place of the Session view and the Queue strip, and an Extension
+    // Dialog, like the Approval overlay, gets the rows the strip and the Extension Widgets would
+    // take.
+    const stripHidden = approvalOpen || mode === "dialog" || mode === "picker";
+    const widgets = stripHidden ? [] : widgetRows(model.widgets, inner);
     // The selected item expands, and an edit grows, to as many rows as the Prompt does.
     const maxItemRows = maxPromptRows(screenRows);
     const editLayout = (rows: number): EditorLayout => ({
@@ -212,6 +374,7 @@ export function mountTui(
         screenRows,
         prompt.rows.length,
         stripHidden ? 0 : queueStripHeight(model.queue, view),
+        widgets.length,
       );
     let edited = editLayout(maxItemRows);
     let strip = stripView(edited);
@@ -233,7 +396,10 @@ export function mountTui(
     }
     const overlay = overlayGeometry(inner, frame.sessionViewHeight);
     const reasonLayout: EditorLayout = { kind: "row", columns: overlay.reasonColumns };
+    const dialogBox = dialogGeometry(inner, frame.sessionViewHeight);
     return {
+      widgets,
+      dialogBox,
       columns,
       inner,
       promptLayout,
@@ -262,7 +428,7 @@ export function mountTui(
   }
 
   // The hints of the mode that has the keys.
-  function hintMode(mode: InputMode, summaryRows: number): HintMode {
+  function hintMode(mode: InputMode, summaryRows: number, dialogRows: number): HintMode {
     switch (mode) {
       case "prompt":
         return model.run === undefined ? "idle" : "prompt";
@@ -276,6 +442,13 @@ export function mountTui(
         return summaryRows === 0 ? "denyOnly" : "approval";
       case "reason":
         return "reason";
+      case "dialog": {
+        const kind = dialogOnTop()?.kind;
+        if (dialogRows === 0 || kind === undefined) {
+          return "dialogHidden";
+        }
+        return DIALOG_HINTS[kind];
+      }
       default: {
         const unhandled: never = mode;
         throw new Error(`Unhandled input mode: ${JSON.stringify(unhandled)}`);
@@ -292,7 +465,8 @@ export function mountTui(
       return;
     }
     turnSpinner();
-    const { columns, inner, prompt, frame, overlay, reasonLayout, strip } = measure();
+    const { columns, inner, prompt, frame, overlay, reasonLayout, strip, widgets, dialogBox } =
+      measure();
     const viewportHeight = frame.sessionViewHeight;
     const rows = sessionViewRows(model.sessionView, inner);
     // With no Session view row in view there is nothing to scroll. Moving would anchor the viewport
@@ -301,8 +475,9 @@ export function mountTui(
       position = positionAt(rows, viewportHeight, topRow(rows, viewportHeight, position) + scroll);
     }
     const top = topRow(rows, viewportHeight, position);
-    const approval = model.pendingApproval;
-    const mode = inputMode(input, approval);
+    const onTop = topOverlay();
+    const approval = onTop?.kind === "approval" ? onTop.approval : undefined;
+    const mode = modeNow();
     const reason =
       mode === "reason" && input.reason !== undefined
         ? editorView(input.reason.editor, reasonLayout)
@@ -312,6 +487,16 @@ export function mountTui(
         ? undefined
         : { approval, geometry: overlay, reason };
     const queueRows = queueStripRows(model.queue, frame.queue, strip);
+    const dialog = dialogOnTop();
+    let dialogProps: DialogProps | undefined;
+    if (mode === "dialog" && dialog !== undefined) {
+      const state = dialogStateOf(dialog);
+      const view = dialogView(dialog, state, dialogBox);
+      if (view.top !== state.top) {
+        input = { ...input, dialog: { ...state, top: view.top } };
+      }
+      dialogProps = { view, geometry: dialogBox };
+    }
     let picker: readonly PickerRow[] | undefined;
     if (mode === "picker" && input.picker !== undefined) {
       const laidOut = pickerRows(input.picker, {
@@ -335,6 +520,21 @@ export function mountTui(
         (queued) => queued.kind === "item" && queued.id === itemId && queued.line === row,
       );
       cursor = at === -1 ? undefined : queueCell(frame, at, textColumn(true) + column);
+    } else if (
+      mode === "dialog" &&
+      dialogProps?.view.cursor !== undefined &&
+      dialogBox.height > 0 &&
+      dialogProps.view.rows.length > 0
+    ) {
+      // The dialog is as tall as its rows, at the bottom of the Session view, and its text starts
+      // after the border and the margin.
+      const border = dialogBox.bordered ? 1 : 0;
+      const boxTop = frame.sessionViewHeight - (dialogProps.view.rows.length + 2 * border);
+      cursor = sessionViewCell(
+        frame,
+        border + 1 + dialogProps.view.cursor.column,
+        boxTop + border + dialogProps.view.cursor.row,
+      );
     } else if (reason !== undefined && overlay.height > 0) {
       cursor = sessionViewCell(
         frame,
@@ -351,11 +551,12 @@ export function mountTui(
           title={sessionTitle(model.session, home)}
           state={runState(model.run, now(), model.queue.waiting)}
           picker={picker}
+          widgets={frame.widgets > 0 ? widgets : []}
           queue={queueRows}
           prompt={prompt}
           usage={model.session.usage}
           hints={keyHints(
-            hintMode(mode, overlay.summaryRows),
+            hintMode(mode, overlay.summaryRows, dialogBox.rows),
             bindings,
             hints,
             model.queue.items.length > 0,
@@ -364,12 +565,21 @@ export function mountTui(
           counts={input.notice === undefined ? queueCounts(model.queue) : ""}
           notice={input.notice}
           overlay={overlayProps}
+          dialog={dialogProps}
           cursor={cursor}
           interactive={interactive}
           onKey={(text: string, key: KeyPress) =>
-            perform(routeKey(resting() ? "queue" : currentMode(), text, key, bindings))
+            perform(
+              routeKey(
+                resting() ? "queue" : currentMode(),
+                text,
+                key,
+                bindings,
+                dialogOnTop()?.kind,
+              ),
+            )
           }
-          onPaste={(text: string) => perform(routePaste(currentMode(), text))}
+          onPaste={(text: string) => perform(routePaste(currentMode(), text, dialogOnTop()?.kind))}
           onWheel={(direction) => draw(direction * WHEEL_ROWS)}
         />
       </StylingProvider>,
@@ -377,7 +587,7 @@ export function mountTui(
   }
 
   function currentMode() {
-    return inputMode(input, model.pendingApproval);
+    return modeNow();
   }
 
   // Whether the keys rest because the selected item left by itself less than QUIET_MS ago. While
@@ -406,9 +616,23 @@ export function mountTui(
     input = { ...input, notice: undefined, quitPending: undefined, switchPending: undefined };
     let scroll = 0;
     for (const action of actions) {
-      const { promptLayout, frame, overlay, reasonLayout, editLayout } = measure();
-      const approval = model.pendingApproval;
-      const mode = inputMode(input, approval);
+      const { promptLayout, frame, overlay, reasonLayout, editLayout, dialogBox } = measure();
+      const top = topOverlay();
+      const approval = top?.kind === "approval" ? top.approval : undefined;
+      const dialog = top?.kind === "dialog" ? top.dialog : undefined;
+      const mode = modeNow();
+      // A key that comes while the person is still typing for the Prompt, as the dialog opens, is
+      // not meant for it. Once a key has been accepted every later one is.
+      if (mode === "dialog" && dialog !== undefined && !UNGATED_DIALOG_ACTIONS.has(action.kind)) {
+        const state = dialogStateOf(dialog);
+        // What the person cannot see, they do not answer.
+        if (dialogBox.rows === 0 || (!state.engaged && !quiet)) {
+          continue;
+        }
+        if (!state.engaged) {
+          input = { ...input, dialog: { ...state, engaged: true } };
+        }
+      }
       switch (action.kind) {
         case "insert":
         case "backspace":
@@ -420,6 +644,15 @@ export function mountTui(
           } else if (mode === "edit" && input.edit !== undefined) {
             const editor = edit(input.edit.editor, action, editLayout);
             input = { ...input, edit: { ...input.edit, editor } };
+          } else if (mode === "dialog" && dialog !== undefined) {
+            const layout = dialogFieldLayout(dialog, dialogBox);
+            if (layout !== undefined) {
+              const state = dialogStateOf(dialog);
+              input = {
+                ...input,
+                dialog: { ...state, editor: edit(state.editor, action, layout) },
+              };
+            }
           } else if (mode === "prompt") {
             input = { ...input, prompt: edit(input.prompt, action, promptLayout) };
           }
@@ -429,6 +662,8 @@ export function mountTui(
             denyWithReason();
           } else if (mode === "edit") {
             endEdit(true);
+          } else if (mode === "dialog" && dialog !== undefined) {
+            answerDialog(dialog);
           } else if (mode === "prompt") {
             submitTask("steer");
           }
@@ -451,6 +686,26 @@ export function mountTui(
             moveSelection(action.direction);
           } else if (mode === "picker") {
             movePicker(action.direction);
+          } else if (mode === "dialog" && dialog?.kind === "select") {
+            const state = dialogStateOf(dialog);
+            const last = Math.max(0, dialog.options.length - 1);
+            const selected = Math.min(Math.max(state.selected + action.direction, 0), last);
+            input = { ...input, dialog: { ...state, selected } };
+          }
+          break;
+        case "dismiss":
+          if (mode === "dialog" && dialog !== undefined) {
+            resolveDialog(dialog, null);
+          }
+          break;
+        case "confirm":
+          if (mode === "dialog" && dialog?.kind === "confirm") {
+            resolveDialog(dialog, action.yes);
+          }
+          break;
+        case "extensionShortcut":
+          if (mode === "prompt") {
+            runShortcut(action.command);
           }
           break;
         case "newSession":
@@ -524,6 +779,57 @@ export function mountTui(
       }
     }
     draw(scroll);
+  }
+
+  // Answers the Extension Dialog with what the person chose or typed. The dialog closes at once and
+  // stays closed, so a second key cannot answer it twice; a refusal is worded in the bottom border.
+  function resolveDialog(dialog: PendingExtensionDialog, value: string | boolean | null) {
+    const settled = new Set(input.settledDialogs ?? []);
+    settled.add(dialog.dialogId);
+    input = { ...input, settledDialogs: settled, dialog: undefined };
+    settle(
+      handlers.onAction("dialog.resolve", { dialogId: dialog.dialogId, value }),
+      describeDialogRefusal,
+    );
+  }
+
+  // Enter: a select answers with the selected option's value, an input or an editor with its text,
+  // composed as a submitted task is. A select with no option has nothing to answer with.
+  function answerDialog(dialog: PendingExtensionDialog) {
+    const state = dialogStateOf(dialog);
+    switch (dialog.kind) {
+      case "select": {
+        const option = dialog.options[state.selected];
+        if (option !== undefined) {
+          resolveDialog(dialog, option.value);
+        }
+        break;
+      }
+      case "input":
+      case "editor":
+        resolveDialog(dialog, state.editor.text.normalize("NFC"));
+        break;
+      case "confirm":
+        break;
+      default: {
+        const unhandled: never = dialog;
+        throw new Error(`Unhandled dialog: ${JSON.stringify(unhandled)}`);
+      }
+    }
+  }
+
+  // An Extension Shortcut runs in the host. A handler that throws or rejects is worded in the
+  // bottom border and does not stop the TUI.
+  function runShortcut(command: string) {
+    const failed = (error: unknown) => `The shortcut ${command} failed: ${messageOf(error)}`;
+    try {
+      const result = props.onExtensionShortcut?.(command);
+      if (result instanceof Promise) {
+        result.catch((error: unknown) => showNotice(failed(error)));
+      }
+    } catch (error) {
+      input = { ...input, notice: failed(error) };
+    }
   }
 
   // Spaces and line breaks around the task, such as the empty line a pasted line break leaves,
@@ -958,6 +1264,7 @@ export function mountTui(
       kittyKeyboard: options.kittyKeyboard ? { mode: "auto" } : undefined,
     });
     if (interactive) stdout.write(CURSOR_HOME);
+    trackArrivals();
     draw();
     if (props.startInPicker === true) {
       openPicker();
@@ -978,16 +1285,22 @@ export function mountTui(
   }
 
   const mounted = instance;
+  if (registration.conflicts.length > 0) {
+    props.onShortcutConflicts?.(registration.conflicts);
+  }
   return {
     update(next) {
-      // A new Approval restarts the wait for a quiet keyboard, so a key already on its way when
-      // the overlay opens decides nothing.
-      const approvalId = next.pendingApproval?.approvalId;
-      if (approvalId !== undefined && approvalId !== model.pendingApproval?.approvalId) {
-        lastActivity = now();
-      }
+      // A new Approval or Extension Dialog on top restarts the wait for a quiet keyboard, so a key
+      // already on its way when the overlay opens decides nothing.
+      const before = overlayKey();
       const previous = model;
       model = next;
+      trackArrivals();
+      pruneSettled();
+      const after = overlayKey();
+      if (after !== undefined && after !== before) {
+        lastActivity = now();
+      }
       reconcile(previous, next);
       draw();
     },

@@ -1,6 +1,12 @@
 import type { EditAction, Editor } from "./editor.ts";
-import { bindingOf, type KeyBindings, matchesKey } from "./keys.ts";
-import type { PendingApproval, TuiSessionHolder, TuiSessionListEntry } from "./types.ts";
+import type { DialogState } from "./extension-ui.ts";
+import { bindingOf, isExtensionCommand, type KeyBindings, matchesKey } from "./keys.ts";
+import type {
+  PendingApproval,
+  PendingExtensionDialog,
+  TuiSessionHolder,
+  TuiSessionListEntry,
+} from "./types.ts";
 
 // The input policy: which mode has the keyboard and what each key press or paste means in it. It
 // decides which actions a key stands for, and mountTui carries them out, so a new mode adds an
@@ -10,10 +16,13 @@ import type { PendingApproval, TuiSessionHolder, TuiSessionListEntry } from "./t
 // Which part of the TUI has the keyboard. The Session view shares every mode: Page Up and Page Down
 // scroll it in each. "prompt" types a Coding Task, "queue" selects a queued item to send now, edit
 // or delete (the queue selection mode), "edit" types the new text of a queued item, "picker" picks
-// a Session to resume in the Session picker, "approval" decides the pending Approval and "reason"
-// types why it is denied. The Approval overlay takes the keys from any other mode, which comes back
-// once the Approval is decided.
-export type InputMode = "prompt" | "queue" | "edit" | "picker" | "approval" | "reason";
+// a Session to resume in the Session picker, "approval" decides the pending Approval, "reason"
+// types why it is denied and "dialog" answers the Extension Dialog on top. The Approval overlay and
+// an Extension Dialog take the keys from any other mode, which comes back once they are decided.
+export type InputMode = "prompt" | "queue" | "edit" | "picker" | "approval" | "reason" | "dialog";
+
+// What an Extension Dialog asks for, which decides its keys.
+export type DialogKind = PendingExtensionDialog["kind"];
 
 // The Session picker while it is open (ADR 0009 §8.5). It fills the frame in place of the Session
 // view and the Queue strip, and the Prompt keeps its draft meanwhile.
@@ -52,6 +61,12 @@ export interface InputState {
   // confirmation gave: the next key, if it is a cancel key too, quits and discards that many.
   readonly quitPending?: number;
   readonly picker?: PickerState;
+  // The Extension Dialog on top: its text, selection and whether a key has been accepted for it.
+  // It starts again for each dialog.
+  readonly dialog?: DialogState;
+  // The Extension Dialogs the person answered. Each closes at once, before dialog.resolve replies,
+  // and stays closed until the model no longer lists it.
+  readonly settledDialogs?: ReadonlySet<string>;
   // Set by a press that would discard waiting Follow-ups, to their number: the next key, if it is
   // the same press, sends that number (ADR 0009 §8.6). Ctrl+N asks for a new Session, and Enter in
   // the Session picker for the Session it names.
@@ -60,8 +75,17 @@ export interface InputState {
     | { readonly kind: "resume"; readonly sessionId: string; readonly count: number };
 }
 
-export function inputMode(state: InputState, approval: PendingApproval | undefined): InputMode {
+// `approval` and `dialog` are the ones on top: of a pending Approval and the pending Extension
+// Dialogs, whichever came first has the keys (ADR 0011 §5.2).
+export function inputMode(
+  state: InputState,
+  approval: PendingApproval | undefined,
+  dialog?: PendingExtensionDialog,
+): InputMode {
   if (approval === undefined || approval.approvalId === state.decided) {
+    if (dialog !== undefined) {
+      return "dialog";
+    }
     if (state.edit !== undefined) {
       return "edit";
     }
@@ -112,6 +136,12 @@ export type KeyAction =
   | { readonly kind: "cancel" }
   | { readonly kind: "allow" }
   | { readonly kind: "deny" }
+  // Esc in an Extension Dialog: closes it with no answer.
+  | { readonly kind: "dismiss" }
+  // y or n in a confirm Extension Dialog.
+  | { readonly kind: "confirm"; readonly yes: boolean }
+  // The key of an Extension Shortcut was pressed in the Prompt.
+  | { readonly kind: "extensionShortcut"; readonly command: string }
   // Enters the queue selection mode on the item nearest the Prompt.
   | { readonly kind: "selectQueue" }
   // Puts the whole queue back in the Prompt, ahead of the draft.
@@ -151,11 +181,25 @@ const FOLLOW_UP: KeyAction = { kind: "followUp" };
 const CANCEL: KeyAction = { kind: "cancel" };
 const NEW_LINE: KeyAction = { kind: "insert", text: "\n" };
 const LEAVE: KeyAction = { kind: "leave" };
+const DISMISS: KeyAction = { kind: "dismiss" };
 
-// What one mode does with a key press and with pasted text.
+// The keys of an Extension Dialog are fixed, outside the key table, as the Approval overlay's are:
+// Enter answers, Esc closes it with no answer, and an editor starts a line with the keys that start
+// one in the Prompt.
+export const DIALOG_SUBMIT_KEY = "enter";
+export const DIALOG_DISMISS_KEY = "escape";
+export const DIALOG_NEW_LINE_KEYS = ["shift+enter", "ctrl+j"] as const;
+
+// What one mode does with a key press and with pasted text. `dialog` is the kind of the Extension
+// Dialog on top, which only the dialog mode reads.
 interface ModePolicy {
-  key(input: string, key: KeyPress, bindings: KeyBindings): readonly KeyAction[];
-  paste(text: string): readonly KeyAction[];
+  key(
+    input: string,
+    key: KeyPress,
+    bindings: KeyBindings,
+    dialog: DialogKind | undefined,
+  ): readonly KeyAction[];
+  paste(text: string, dialog: DialogKind | undefined): readonly KeyAction[];
 }
 
 // The text being typed: the Prompt holds lines, the denial reason is one row.
@@ -175,6 +219,10 @@ const MODES: Record<InputMode, ModePolicy> = {
   picker: { key: routePickerKey, paste: () => [] },
   approval: { key: routeApprovalKey, paste: () => [] },
   reason: { key: routeReasonKey, paste: (text) => insert(text, ONE_ROW) },
+  dialog: {
+    key: (input, key, _bindings, kind) => routeDialogKey(input, key, kind),
+    paste: pasteInDialog,
+  },
 };
 
 // `input` and `key` are what Ink's useInput passes: the typed text, empty for a named key such as
@@ -184,23 +232,31 @@ export function routeKey(
   input: string,
   key: KeyPress,
   bindings: KeyBindings,
+  dialog?: DialogKind,
 ): readonly KeyAction[] {
   if (KITTY_QUERY_ANSWER.test(input)) {
     return [];
   }
-  return MODES[mode].key(input, key, bindings);
+  return MODES[mode].key(input, key, bindings, dialog);
 }
 
 // Text the terminal marked as pasted. Ink delivers it in one piece through usePaste, however many
 // reads it took, so a line break inside it never acts as Enter.
-export function routePaste(mode: InputMode, text: string): readonly KeyAction[] {
-  return MODES[mode].paste(text);
+export function routePaste(
+  mode: InputMode,
+  text: string,
+  dialog?: DialogKind,
+): readonly KeyAction[] {
+  return MODES[mode].paste(text, dialog);
 }
 
 // The Prompt's keys come from the key table. The cancel keys cancel the run shown, or with none
 // they are a Quit press; Ctrl+C reaches the policy because mountTui turns off Ink's exitOnCtrlC.
 function routePromptKey(input: string, key: KeyPress, bindings: KeyBindings): readonly KeyAction[] {
   const binding = bindingOf(bindings, "prompt", input, key);
+  if (binding !== undefined && isExtensionCommand(binding)) {
+    return [{ kind: "extensionShortcut", command: binding }];
+  }
   switch (binding) {
     case "run.cancel":
       return [CANCEL];
@@ -316,6 +372,81 @@ function routeEditKey(input: string, key: KeyPress, bindings: KeyBindings): read
     return [];
   }
   return routeTextKey(input, key, LINES);
+}
+
+// An Extension Dialog's keys. Ctrl+C cancels the run shown, which closes the dialog, and Esc closes
+// only the dialog, with no answer. Page Up and Page Down scroll the Session view underneath. The
+// rest depends on what the dialog asks: y or n for a confirm, the arrows and Enter for a select,
+// and for an input or an editor the text keys, with Enter answering. An editor starts a line with
+// Shift+Enter or Ctrl+J, an input has none.
+function routeDialogKey(
+  input: string,
+  key: KeyPress,
+  kind: DialogKind | undefined,
+): readonly KeyAction[] {
+  if (matchesKey("ctrl+c", input, key)) {
+    return [CANCEL];
+  }
+  if (matchesKey(DIALOG_DISMISS_KEY, input, key)) {
+    return [DISMISS];
+  }
+  const scroll = routeScroll(key);
+  if (scroll !== undefined) {
+    return [scroll];
+  }
+  switch (kind) {
+    case "confirm":
+      if (key.ctrl || key.meta) {
+        return [];
+      }
+      switch (input.toLowerCase()) {
+        case "y":
+          return [{ kind: "confirm", yes: true }];
+        case "n":
+          return [{ kind: "confirm", yes: false }];
+        default:
+          return [];
+      }
+    case "select":
+      if (matchesKey(DIALOG_SUBMIT_KEY, input, key)) {
+        return [SUBMIT];
+      }
+      if (key.upArrow && !key.shift && !key.meta) {
+        return [{ kind: "select", direction: -1 }];
+      }
+      if (key.downArrow && !key.shift && !key.meta) {
+        return [{ kind: "select", direction: 1 }];
+      }
+      return [];
+    case "input":
+    case "editor": {
+      if (matchesKey(DIALOG_SUBMIT_KEY, input, key)) {
+        return [SUBMIT];
+      }
+      const lines = kind === "editor";
+      if (lines && DIALOG_NEW_LINE_KEYS.some((keyString) => matchesKey(keyString, input, key))) {
+        return [NEW_LINE];
+      }
+      // Any other Enter, and the line feed of an input, start no line.
+      if (key.return || matchesKey("ctrl+j", input, key)) {
+        return [];
+      }
+      return routeTextKey(input, key, lines ? LINES : ONE_ROW);
+    }
+    case undefined:
+      return [];
+    default: {
+      const unhandled: never = kind;
+      throw new Error(`Unhandled dialog kind: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+function pasteInDialog(text: string, kind: DialogKind | undefined): readonly KeyAction[] {
+  if (kind === "input") {
+    return insert(text, ONE_ROW);
+  }
+  return kind === "editor" ? insert(text, LINES) : [];
 }
 
 // The fixed cancel keys of the Approval overlay and its deny reason. A run is shown while an

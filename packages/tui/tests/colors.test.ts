@@ -48,7 +48,9 @@ describe("the tone mapping", () => {
       added: "green",
       removed: "red",
       meta: "gray",
+      accent: "blue",
       warning: "yellow",
+      error: "redBright",
     });
   });
 });

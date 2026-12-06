@@ -23,19 +23,22 @@ export const RED = "red";
 // The running run state.
 export const BLUE = "blue";
 
-// What a span of the Session view means. Text with no tone, such as an ordinary row, a Tool Call
-// header or a context line of a diff, keeps the terminal's default foreground.
-// ADR 0004 §5 also lists accent and error, which Extensions add (ADR 0011 §5.1) and this view
-// does not use yet.
-export type Tone = "added" | "removed" | "meta" | "warning";
+// What a span of the Session view or of an Extension Widget means. Text with no tone, such as an
+// ordinary row, a Tool Call header or a context line of a diff, keeps the terminal's default
+// foreground. accent and error are the tones Extensions add (ADR 0011 §5.1); the Session view
+// does not use them.
+export type Tone = "added" | "removed" | "meta" | "accent" | "warning" | "error";
 
-// The one mapping from a tone to its Ink color, for the Session view and for the footer of Group 3
-// to share. Named ANSI colors take the person's terminal theme at every color depth.
+// The one mapping from a tone to its Ink color, for the Session view, the Extension Widgets and the
+// footer of Group 3 to share. Named ANSI colors take the person's terminal theme at every color
+// depth. error is the bright red, so an Extension's error does not look like a deleted diff line.
 export const TONE_COLOR: Readonly<Record<Tone, string>> = {
   added: GREEN,
   removed: "red",
   meta: "gray",
+  accent: BLUE,
   warning: AMBER,
+  error: "redBright",
 };
 
 // The environment a gate reads: the process's, or a fixture's in tests.

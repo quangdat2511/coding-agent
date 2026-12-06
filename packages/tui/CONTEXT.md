@@ -87,8 +87,17 @@ _Avoid_: Status bar, footer
 
 **Extension Widget**:
 A block of up to ten lines an Extension keeps between the Session separator and the Queue strip
-(or between the Session separator and the Prompt separator when the Queue strip is hidden).
+(or between the Session separator and the Prompt separator when the Queue strip is hidden). A
+longer one shows its first nine lines and a `meta` line that counts the rest. Each line takes one
+row, cut with an ellipsis where it is wider than the screen. A terminal too short to keep a Session
+view row beside them drops the widgets, whole, before the Session view.
 _Avoid_: Panel, header
+
+**Extension Shortcut**:
+A key an Extension binds to one of its commands, as `ext.<extension>.<name>`, in the Prompt context
+only. A built-in binding, a bare letter and a plain Up or Down arrow always keep their keys; the
+shortcut that loses is reported to the host as a conflict and never fires.
+_Avoid_: Hotkey, keybinding
 
 **Quit**:
 The person's own ending of the Full-screen TUI, made while no run is active by pressing the cancel

@@ -3,13 +3,14 @@ import type { ReactNode } from "react";
 import stringWidth from "string-width";
 import { AMBER, BLUE, GREEN, useColor } from "./colors.ts";
 import type { EditorView } from "./editor.ts";
+import type { DialogGeometry, DialogView } from "./extension-ui.ts";
 import { formatCost, formatTokens } from "./format.ts";
 import type { KeyPress } from "./input.ts";
-import { ApprovalOverlay, type OverlayGeometry } from "./overlay.tsx";
+import { ApprovalOverlay, ExtensionDialogOverlay, type OverlayGeometry } from "./overlay.tsx";
 import type { PickerMark, PickerRow } from "./picker.ts";
 import { BADGE_COLUMNS, EDIT_MARKER, type QueueStripRow, textColumn } from "./queue-strip.ts";
-import { type SessionViewRow, TASK_CONTINUATION, TASK_MARKER } from "./rows.ts";
-import { SessionView } from "./session-view.tsx";
+import { type RowSpan, type SessionViewRow, TASK_CONTINUATION, TASK_MARKER } from "./rows.ts";
+import { SessionView, ToneText } from "./session-view.tsx";
 import { useTerminalInput, type WheelDirection } from "./terminal-input.ts";
 import { truncate } from "./text.ts";
 import type { PendingApproval, SessionUsage, TuiQueue, TuiRun, TuiSession } from "./types.ts";
@@ -17,8 +18,10 @@ import type { PendingApproval, SessionUsage, TuiQueue, TuiRun, TuiSession } from
 // The stage 1 frame (ADR 0009 §8.2): a border around the whole screen. The top border names the
 // Session, its Repository Root and its model, with the run state on the right. Inside, top to
 // bottom: the Session view, a separator, the Queue strip and a second separator while something
-// is queued, the Prompt, and the Session Usage row directly under it. The bottom border holds the
-// key hints of the current mode, or a notice in their place, with the queue's counts on the right.
+// is queued, the Prompt, and the Session Usage row directly under it. Extension Widgets sit between
+// the Session view's separator and the Queue strip, and a separator above the Prompt shows while
+// any of them or the Queue strip does. The bottom border holds the key hints of the current mode,
+// or a notice in their place, with the queue's counts on the right.
 // While the Session picker is open, it takes the place of the Session view and the Queue strip.
 
 // The columns each side border takes with the space inside it: "│ " and " │".
@@ -31,8 +34,8 @@ export const SPINNER_MS = 80;
 
 // How the frame shares out the rows of the terminal.
 export interface FrameLayout {
-  // Whether each border, the separator, the Queue strip's separator and the Session Usage row
-  // show.
+  // Whether each border, the separator, the separator above the Prompt (the Prompt separator, under
+  // the Queue strip or the Extension Widgets) and the Session Usage row show.
   readonly top: boolean;
   readonly separator: boolean;
   readonly queueSeparator: boolean;
@@ -40,12 +43,16 @@ export interface FrameLayout {
   readonly bottom: boolean;
   // The rows the Session view gets.
   readonly sessionViewHeight: number;
+  // The rows the Extension Widgets get: all of them or none, 0 while there are none.
+  readonly widgets: number;
   // The rows the Queue strip gets, 0 while nothing is queued.
   readonly queue: number;
   // The rows the Prompt shows.
   readonly prompt: number;
-  // The frame row of the Session view's first row, of the Queue strip's, and of the Prompt's.
+  // The frame row of the Session view's first row, of the first Extension Widget's, of the Queue
+  // strip's, and of the Prompt's.
   readonly sessionViewTop: number;
+  readonly widgetsTop: number;
   readonly queueTop: number;
   readonly promptTop: number;
   // The rows of the whole frame, always the terminal's rows.
@@ -65,25 +72,40 @@ export function innerColumns(columns: number): number {
 // How a terminal `screenRows` tall is shared out when the Prompt shows `promptRows` rows and the
 // Queue strip asks for `queueRows`. The Prompt always shows, then the borders, then the Queue strip,
 // whose rows the person typed and which the Session view gives way to, then the Session Usage row,
-// then the Session view and its separator. A shorter terminal drops the separator first, then the
-// Session view, the Session Usage row, the strip's separator, the strip's rows, the top border and
-// the bottom border, so the frame always fills the screen and is never taller.
-export function frameLayout(screenRows: number, promptRows = 1, queueRows = 0): FrameLayout {
+// then the Extension Widgets, which ask for `widgetRows` rows, and last the Session view and its
+// separator. The widgets show whole or not at all, and only while the Session view keeps a row and
+// its separator, so a short terminal drops them before it takes the Session view's last row. A
+// shorter terminal drops the separator first, then the Session view, the Session Usage row, the
+// strip's separator, the strip's rows, the top border and the bottom border, so the frame always
+// fills the screen and is never taller.
+export function frameLayout(
+  screenRows: number,
+  promptRows = 1,
+  queueRows = 0,
+  widgetRows = 0,
+): FrameLayout {
   const prompt = Math.max(1, Math.min(promptRows, screenRows));
   const spare = Math.max(0, screenRows - prompt);
   const bottom = spare >= 1;
   const top = spare >= 2;
   const inside = Math.max(0, spare - (bottom ? 1 : 0) - (top ? 1 : 0));
   const queue = Math.min(Math.max(0, queueRows), inside);
-  const queueSeparator = queue > 0 && inside - queue >= 1;
-  const afterQueue = inside - queue - (queueSeparator ? 1 : 0);
+  const stripSeparator = queue > 0 && inside - queue >= 1;
+  const afterQueue = inside - queue - (stripSeparator ? 1 : 0);
   const usage = afterQueue >= 1;
   const viewAndSeparator = afterQueue - (usage ? 1 : 0);
+  // The widgets need the separator above the Prompt, which the strip may already have.
+  const widgetSeparator = stripSeparator ? 0 : 1;
+  const wanted = Math.max(0, widgetRows);
+  const widgets = wanted > 0 && viewAndSeparator - wanted - widgetSeparator >= 2 ? wanted : 0;
+  const queueSeparator = stripSeparator || widgets > 0;
+  const rest = viewAndSeparator - (widgets > 0 ? widgets + widgetSeparator : 0);
   // The separator under the Session view shows only with a row of the Session view above it.
-  const separator = viewAndSeparator >= 2;
-  const sessionViewHeight = viewAndSeparator - (separator ? 1 : 0);
+  const separator = rest >= 2;
+  const sessionViewHeight = rest - (separator ? 1 : 0);
   const sessionViewTop = top ? 1 : 0;
-  const queueTop = sessionViewTop + sessionViewHeight + (separator ? 1 : 0);
+  const widgetsTop = sessionViewTop + sessionViewHeight + (separator ? 1 : 0);
+  const queueTop = widgetsTop + widgets;
   const promptTop = queueTop + queue + (queueSeparator ? 1 : 0);
   return {
     top,
@@ -92,9 +114,11 @@ export function frameLayout(screenRows: number, promptRows = 1, queueRows = 0): 
     usage,
     bottom,
     sessionViewHeight,
+    widgets,
     queue,
     prompt,
     sessionViewTop,
+    widgetsTop,
     queueTop,
     promptTop,
     height: promptTop + prompt + (usage ? 1 : 0) + (bottom ? 1 : 0),
@@ -192,6 +216,12 @@ export interface OverlayProps {
   readonly reason: EditorView | undefined;
 }
 
+// The Extension Dialog on top, in the slot of the Approval overlay.
+export interface DialogProps {
+  readonly view: DialogView;
+  readonly geometry: DialogGeometry;
+}
+
 // The whole frame: the borders, the Session view rows in view with the Approval overlay over them,
 // the Prompt, and the Session Usage row. mountTui decides everything on it and renders it again for
 // each frame; this component draws it, places the terminal's cursor and hands keys, paste and wheel
@@ -203,6 +233,7 @@ export function Frame({
   title,
   state,
   picker,
+  widgets,
   queue,
   prompt,
   usage,
@@ -210,6 +241,7 @@ export function Frame({
   counts,
   notice,
   overlay,
+  dialog,
   cursor,
   interactive,
   onKey,
@@ -225,6 +257,8 @@ export function Frame({
   state: { readonly text: string; readonly color: string };
   // The rows of the Session picker while it is open, drawn in place of the Session view.
   picker: readonly PickerRow[] | undefined;
+  // The rows of the Extension Widgets, as many as the layout gives them: all or none.
+  widgets: readonly (readonly RowSpan[])[];
   // The rows of the Queue strip, as many as the layout gives it.
   queue: readonly QueueStripRow[];
   // The rows of the Prompt in view.
@@ -240,6 +274,8 @@ export function Frame({
   notice: string | undefined;
   // Undefined while the Prompt has the keys.
   overlay: OverlayProps | undefined;
+  // The Extension Dialog on top, which has the keys in place of the Approval overlay.
+  dialog: DialogProps | undefined;
   // The cell, counted from the top-left corner of the screen, of the text that has the keys, where
   // the next character goes. Undefined while allow or deny is chosen, when no text has the keys.
   cursor: { readonly x: number; readonly y: number } | undefined;
@@ -282,9 +318,20 @@ export function Frame({
               reason={overlay.reason}
             />
           )}
+          {dialog === undefined || picker !== undefined ? null : (
+            <ExtensionDialogOverlay view={dialog.view} geometry={dialog.geometry} columns={inner} />
+          )}
         </Sides>
       ) : null}
       {layout.separator ? <Separator columns={columns} /> : null}
+      {layout.widgets > 0 ? (
+        <Sides height={layout.widgets} inner={inner}>
+          {widgets.map((spans, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: the rows are laid out again each frame
+            <WidgetRow key={index} spans={spans} />
+          ))}
+        </Sides>
+      ) : null}
       {layout.queue > 0 ? (
         <Sides height={layout.queue} inner={inner}>
           {queue.map((row, index) => (
@@ -363,6 +410,21 @@ function PickerView({ rows, height }: { rows: readonly PickerRow[]; height: numb
 function StatusMark({ mark }: { mark: PickerMark }) {
   const color = useColor(mark.color);
   return <Text color={color}>{mark.text}</Text>;
+}
+
+// One line of an Extension Widget, a span for each tone, in the color of its tone unless the
+// styling gate is closed.
+function WidgetRow({ spans }: { spans: readonly RowSpan[] }) {
+  return (
+    <Text wrap="truncate-end">
+      {spans.length === 0
+        ? " "
+        : spans.map((span, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: a line has a few spans, laid out again each frame
+            <ToneText key={index} span={span} />
+          ))}
+    </Text>
+  );
 }
 
 function Separator({ columns }: { columns: number }) {

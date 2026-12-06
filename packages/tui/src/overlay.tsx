@@ -1,6 +1,7 @@
 import { Box, Text } from "ink";
 import stringWidth from "string-width";
 import type { EditorView } from "./editor.ts";
+import type { DialogGeometry, DialogView } from "./extension-ui.ts";
 import { ALLOW_KEY, DENY_KEY } from "./input.ts";
 import { wrap } from "./rows.ts";
 import type { PendingApproval } from "./types.ts";
@@ -104,6 +105,48 @@ export function ApprovalOverlay({
         // biome-ignore lint/suspicious/noArrayIndexKey: the rows are laid out again each frame
         <Text key={index} wrap="truncate-end">
           {fill(line, inner)}
+        </Text>
+      ))}
+    </Box>
+  );
+}
+
+// An Extension Dialog, drawn in the slot of the Approval overlay: over the bottom of the Session
+// view, in a box as tall as its rows, with the rows above it and the scroll position underneath
+// unchanged. Its keys are in the bottom border, as the Prompt's are. The selected option is in
+// inverse video and a placeholder is dimmed; every row is padded to the full width for the reason
+// the Approval overlay's are.
+export function ExtensionDialogOverlay({
+  view,
+  geometry,
+  columns,
+}: {
+  view: DialogView;
+  geometry: DialogGeometry;
+  columns: number;
+}) {
+  if (geometry.height <= 0 || view.rows.length === 0) {
+    return null;
+  }
+  return (
+    <Box
+      position="absolute"
+      bottom={0}
+      left={0}
+      width={columns}
+      flexDirection="column"
+      borderStyle={geometry.bordered ? "round" : undefined}
+    >
+      {view.rows.map((row, index) => (
+        <Text
+          // biome-ignore lint/suspicious/noArrayIndexKey: the rows are laid out again each frame
+          key={index}
+          bold={row.kind === "title"}
+          dimColor={row.kind === "placeholder"}
+          inverse={row.kind === "option" && row.selected}
+          wrap="truncate-end"
+        >
+          {fill(`${MARGIN}${row.text}`, geometry.inner)}
         </Text>
       ))}
     </Box>
