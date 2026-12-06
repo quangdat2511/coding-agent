@@ -157,7 +157,7 @@ describe("the names in the table", () => {
   });
 
   it("drops bidirectional controls, which would reorder the rest of the line", () => {
-    expect(rowOf("fix ‮toh‬ ⁦login⁩")).toBe(`${before}fix toh login`);
+    expect(rowOf("fix \u202Etoh\u202C \u2066login\u2069")).toBe(`${before}fix toh login`);
   });
 });
 

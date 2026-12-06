@@ -64,7 +64,7 @@ const GAP = "  ";
 const NONE = "-";
 const ELLIPSIS = "…";
 // The control characters, and the bidirectional controls, which would reorder the rest of the line.
-const CONTROL_CHARACTERS = /[\p{Cc}‪-‮⁦-⁩]/gu;
+const CONTROL_CHARACTERS = /[\p{Cc}\u202A-\u202E\u2066-\u2069]/gu;
 // The fewest columns a name keeps: on a narrower terminal the line wraps rather than lose the name.
 const MIN_NAME_WIDTH = 20;
 
