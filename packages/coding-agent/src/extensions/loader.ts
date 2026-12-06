@@ -17,8 +17,9 @@ import {
 } from "./discovery.ts";
 import { errorMessage } from "./errors.ts";
 import { registerExtensionHostPlugin } from "./host-plugin.ts";
-import type { ExtensionAPI, ExtensionDefinition, ExtensionFactory } from "./public.ts";
+import type { ExtensionDefinition, ExtensionFactory } from "./public.ts";
 import { createStagingTransaction, type ExtensionRegistrations } from "./staging.ts";
+import { ExtensionTimeoutError, runWithTimeout } from "./timeout.ts";
 import { createPreProjectTrustGate, type ExtensionTrustGate, type TrustSkipCode } from "./trust.ts";
 
 export { type ExtensionCacheEvictionPlan, evictExtensionCaches } from "./cache.ts";
@@ -157,13 +158,6 @@ export interface LoadExtensionsResult {
   readonly evictionPlan: ExtensionCacheEvictionPlan;
 }
 
-class SetupTimeoutError extends Error {
-  constructor(extensionId: string, timeoutMs: number) {
-    super(`Extension "${extensionId}" setup timed out after ${timeoutMs}ms`);
-    this.name = "SetupTimeoutError";
-  }
-}
-
 type ValidatedExport =
   | {
       readonly ok: true;
@@ -225,34 +219,6 @@ function validateDefaultExport(mod: Record<string, unknown>): ValidatedExport {
 async function importExtensionModule(canonicalPath: string): Promise<Record<string, unknown>> {
   const specifier = pathToFileURL(canonicalPath).href;
   return (await import(specifier)) as Record<string, unknown>;
-}
-
-async function runSetupWithTimeout(
-  setup: ExtensionFactory,
-  api: ExtensionAPI,
-  timeoutMs: number,
-  extensionId: string,
-): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let timedOut = false;
-
-  const setupPromise = Promise.resolve().then(() => setup(api));
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      timedOut = true;
-      reject(new SetupTimeoutError(extensionId, timeoutMs));
-    }, timeoutMs);
-  });
-
-  try {
-    await Promise.race([setupPromise, timeoutPromise]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-    if (timedOut) {
-      // Swallow any late rejection from an abandoned setup promise after rollback.
-      setupPromise.catch(() => {});
-    }
-  }
 }
 
 interface PreparedUserExtension {
@@ -319,7 +285,11 @@ class LoadAccumulator {
   }): Promise<boolean> {
     const tx = createStagingTransaction(params.id);
     try {
-      await runSetupWithTimeout(params.setup, tx.api, params.initTimeoutMs, params.id);
+      await runWithTimeout(
+        () => params.setup(tx.api),
+        params.initTimeoutMs,
+        `Extension "${params.id}" setup`,
+      );
       const registrations = tx.commit();
       this.loaded.push({
         id: params.id,
@@ -335,7 +305,7 @@ class LoadAccumulator {
     } catch (error) {
       tx.rollback();
       const code: FailedExtensionCode =
-        error instanceof SetupTimeoutError ? "setup_timeout" : "setup_failed";
+        error instanceof ExtensionTimeoutError ? "setup_timeout" : "setup_failed";
       this.recordFailure({
         source: params.source,
         code,

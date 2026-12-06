@@ -1004,3 +1004,252 @@ describe("ExtensionRunner — registerSystemPromptSection", () => {
     await runner.waitForObservers();
   });
 });
+
+describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entrancy, Headless input, and UI dialog gating", () => {
+  it("propagates prepCtx.signal abort into tool_call ctx.signal", async () => {
+    let observedAborted = false;
+    const gate = Promise.withResolvers<void>();
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: false,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+
+    const tx = runner.beginExtensionLoad("ext-sig");
+    tx.api.on("tool_call", async (_event, ctx) => {
+      ctx.signal.addEventListener("abort", () => {
+        observedAborted = true;
+        gate.resolve();
+      });
+      await gate.promise;
+    });
+    tx.commit();
+
+    const prepController = new AbortController();
+    const decorated = runner.decorateToolRegistry(createBaseRegistry([createBaseTool("read")]));
+    const preparePromise = decorated
+      .get("read")
+      ?.prepare({}, { workspace: createStubWorkspace(), signal: prepController.signal });
+
+    await Promise.resolve();
+    prepController.abort();
+    await preparePromise;
+    expect(observedAborted).toBe(true);
+  });
+
+  it("consumes distinct FIFO toolCallIds for consecutive calls to the same tool and supports sync getCurrentToolCallId", async () => {
+    const seenIds: string[] = [];
+    let syncId: string | undefined;
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: false,
+      ui: createStubUI(),
+      getCurrentToolCallId: () => syncId,
+      cancelRun: async () => false,
+    });
+
+    const tx = runner.beginExtensionLoad("ext-id");
+    tx.api.on("tool_call", (event) => {
+      seenIds.push(event.toolCallId);
+    });
+    tx.commit();
+
+    const decorated = runner.decorateToolRegistry(createBaseRegistry([createBaseTool("bash")]));
+    const bash = decorated.get("bash");
+
+    runner.observeRunEvent({
+      runId: "run-1",
+      sequence: 1,
+      occurredAt: "2026-12-06T00:00:00.000Z",
+      type: "tool_call_queued",
+      data: {
+        modelTurnId: "t1",
+        queueIndex: 0,
+        toolCall: { id: "tc-1", name: "bash", arguments: "{}" },
+      },
+    });
+    runner.observeRunEvent({
+      runId: "run-1",
+      sequence: 2,
+      occurredAt: "2026-12-06T00:00:00.000Z",
+      type: "tool_call_queued",
+      data: {
+        modelTurnId: "t1",
+        queueIndex: 1,
+        toolCall: { id: "tc-2", name: "bash", arguments: "{}" },
+      },
+    });
+
+    // Both calls prepare before tool_call_completed arrives; each must get its own FIFO id.
+    await bash?.prepare(
+      {},
+      { workspace: createStubWorkspace(), signal: new AbortController().signal },
+    );
+    await bash?.prepare(
+      {},
+      { workspace: createStubWorkspace(), signal: new AbortController().signal },
+    );
+
+    // When synchronous lookup is provided, it takes precedence.
+    syncId = "tc-sync-9";
+    await bash?.prepare(
+      {},
+      { workspace: createStubWorkspace(), signal: new AbortController().signal },
+    );
+
+    expect(seenIds).toEqual(["tc-1", "tc-2", "tc-sync-9"]);
+  });
+
+  it("budgets session_shutdown timeout per extension and makes concurrent shutdown() calls idempotent", async () => {
+    const called: string[] = [];
+    const diagnostics: ExtensionDiagnostic[] = [];
+    const gate = Promise.withResolvers<void>();
+
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: false,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+      onDiagnostic: (d) => diagnostics.push(d),
+      sessionShutdownTimeoutMs: 40,
+    });
+
+    const txA = runner.beginExtensionLoad("ext-a");
+    txA.api.on("session_shutdown", async () => {
+      called.push("a1");
+      await new Promise(() => {}); // exhausts ext-a's 40ms budget
+    });
+    txA.api.on("session_shutdown", () => {
+      // Must NOT run because ext-a already timed out its per-extension budget.
+      called.push("a2");
+    });
+    txA.commit();
+
+    const txB = runner.beginExtensionLoad("ext-b");
+    txB.api.on("session_shutdown", async () => {
+      called.push("b1");
+      await gate.promise;
+    });
+    txB.commit();
+
+    const p1 = runner.shutdown({ reason: "quit" });
+    const p2 = runner.shutdown({ reason: "reload" });
+    gate.resolve();
+    await Promise.all([p1, p2]);
+
+    expect(called).toEqual(["a1", "b1"]);
+    expect(diagnostics.filter((d) => d.extensionId === "ext-a")).toHaveLength(1);
+  });
+
+  it("skips input hooks in Headless mode (hasUI: false)", async () => {
+    let called = false;
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: false,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+
+    const tx = runner.beginExtensionLoad("ext-in");
+    tx.api.on("input", () => {
+      called = true;
+      return { action: "transform", text: "rewritten" };
+    });
+    tx.commit();
+
+    const result = await runner.dispatchInput({ text: "original", kind: "task" });
+    expect(result).toEqual({ action: "continue", text: "original", transformed: false });
+    expect(called).toBe(false);
+  });
+
+  it("scopes UI via getUI(extensionId) and blocks dialogs from disallowed hooks while allowing tool_call", async () => {
+    const diagnostics: ExtensionDiagnostic[] = [];
+    const uiCalls: string[] = [];
+
+    const makeScopedUI = (extId: string): ExtensionUIContext => ({
+      async select(title) {
+        uiCalls.push(`${extId}:select:${title}`);
+        return "picked";
+      },
+      async confirm(title) {
+        uiCalls.push(`${extId}:confirm:${title}`);
+        return true;
+      },
+      async input(title) {
+        uiCalls.push(`${extId}:input:${title}`);
+        return "typed";
+      },
+      async editor(title) {
+        uiCalls.push(`${extId}:editor:${title}`);
+        return "edited";
+      },
+      notify(text) {
+        uiCalls.push(`${extId}:notify:${text}`);
+      },
+      setStatus() {},
+      setWidget() {},
+    });
+
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui: createStubUI(),
+      getUI: makeScopedUI,
+      cancelRun: async () => false,
+      onDiagnostic: (d) => diagnostics.push(d),
+    });
+
+    const results: Record<string, unknown> = {};
+    const tx = runner.beginExtensionLoad("ext-ui");
+    tx.api.on("session_start", async (_e, ctx) => {
+      ctx.ui.notify("started");
+      results.startSelect = await ctx.ui.select("s", ["a"]);
+    });
+    tx.api.on("input", async (_e, ctx) => {
+      results.inputConfirm = await ctx.ui.confirm("c");
+    });
+    tx.api.on("run_event", async (_e, ctx) => {
+      results.eventInput = await ctx.ui.input("i");
+    });
+    tx.api.on("tool_call", async (_e, ctx) => {
+      results.toolSelect = await ctx.ui.select("allow?", ["yes"]);
+    });
+    tx.api.on("session_shutdown", async (_e, ctx) => {
+      results.shutdownEditor = await ctx.ui.editor("ed");
+    });
+    tx.commit();
+
+    await runner.dispatchSessionStart({ reason: "startup" });
+    await runner.dispatchInput({ text: "hi", kind: "task" });
+    runner.observeRunEvent(makeCommittedEvent("run-1", 1));
+    await runner.waitForObservers();
+
+    const decorated = runner.decorateToolRegistry(createBaseRegistry([createBaseTool("bash")]));
+    await decorated
+      .get("bash")
+      ?.prepare({}, { workspace: createStubWorkspace(), signal: new AbortController().signal });
+
+    await runner.shutdown({ reason: "quit" });
+
+    expect(results).toEqual({
+      startSelect: undefined,
+      inputConfirm: false,
+      eventInput: undefined,
+      toolSelect: "picked",
+      shutdownEditor: undefined,
+    });
+    expect(uiCalls).toEqual(["ext-ui:notify:started", "ext-ui:select:allow?"]);
+    expect(diagnostics.map((d) => d.hook)).toEqual([
+      "session_start",
+      "input",
+      "run_event",
+      "session_shutdown",
+    ]);
+  });
+});

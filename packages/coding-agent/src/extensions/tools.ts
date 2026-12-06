@@ -12,6 +12,7 @@ import type {
 import { boundToolOutput } from "@coding-agent/tools";
 import type { TObject, TSchema } from "typebox";
 import { Value } from "typebox/value";
+import { extractErrorFirstLine, sanitizeErrorMessage } from "./errors.ts";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -271,17 +272,6 @@ function validateToolWrapper(name: string, wrapper: unknown): ExtensionToolWrapp
   }
   validateCommonFields(`wrapper for tool "${name}"`, wrapper, false);
   return wrapper as unknown as ExtensionToolWrapper;
-}
-
-function extractErrorFirstLine(text: string): string {
-  const firstLine = text.split(/\r?\n/, 1)[0]?.trim() ?? "";
-  return firstLine.length > 0 ? firstLine : "internal error";
-}
-
-function sanitizeErrorMessage(error: unknown, redact: (text: string) => string): string {
-  // Redact before slicing the first line so secrets spanning or following newlines are scrubbed.
-  const redacted = redact(error instanceof Error ? error.message : String(error));
-  return extractErrorFirstLine(redacted);
 }
 
 function formatDefaultSummary(toolName: string, input: unknown): string {
