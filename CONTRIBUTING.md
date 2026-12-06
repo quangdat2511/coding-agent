@@ -291,10 +291,6 @@ Mục đích: mỗi lần reviewer được gọi vào là một lần PR thực
 - CI pass toàn bộ. Repo hiện có các check **PR title, Biome, import boundary, typecheck, test và build**.
 - Nhánh phải được **rebase lên `main` mới nhất** trước khi merge (xem [Bước 5](#bước-5-đồng-bộ-với-main)).
 
-### Ai được merge
-
-- **Chỉ chủ PR** mới được nhấn nút merge trên GitHub. Reviewer chỉ **comment và approve**, không tự ý merge PR của người khác, kể cả khi PR đã đủ điều kiện merge ở trên.
-
 ### Cách merge
 
 - Repo chỉ bật **Squash and merge** (các kiểu merge khác đã bị tắt), nên khi merge PR, mọi commit trên branch sẽ được gộp thành **một commit** duy nhất trên `main`.
