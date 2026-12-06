@@ -496,6 +496,50 @@ describe("Extension Tool Manager — wrapTool", () => {
     expect(diagnostics.some((diagnostic) => diagnostic.message.includes("Skipping wrapTool"))).toBe(
       true,
     );
+
+    // Also skips wrapTool when called BEFORE the conflicting registerTool in the same extension
+    let wrappedBefore = false;
+    const extC = manager.beginExtensionLoad({ extensionId: "ext-c", kind: "user" });
+    extC.api.wrapTool("shared", () => {
+      wrappedBefore = true;
+      return { description: "Wrapped by C before register" };
+    });
+    extC.api.registerTool(makeToolDef({ name: "shared", description: "From C" }));
+    extC.commit();
+
+    expect(wrappedBefore).toBe(false);
+    expect(manager.snapshot().registry.get("shared")?.description).toBe("From A");
+    expect(
+      diagnostics.filter((diagnostic) => diagnostic.message.includes("Skipping wrapTool")),
+    ).toHaveLength(2);
+  });
+
+  it("emits a warning when a load-time override drops wrappers registered by an earlier extension", () => {
+    const diagnostics: ExtensionToolDiagnostic[] = [];
+    const manager = createExtensionToolManager({
+      baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
+      getExtensionContext: () => createStubExtensionContext(),
+      redact: identityRedact,
+      onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+    });
+
+    const extA = manager.beginExtensionLoad({ extensionId: "ext-a", kind: "user" });
+    extA.api.wrapTool("read", (base) => ({ description: `${base.description} + A` }));
+    extA.commit();
+
+    const extB = manager.beginExtensionLoad({ extensionId: "ext-b", kind: "user" });
+    extB.api.registerTool(makeToolDef({ name: "read", description: "Overridden by B" }));
+    extB.commit();
+
+    expect(manager.snapshot().registry.get("read")?.description).toBe("Overridden by B");
+    expect(
+      diagnostics.some(
+        (diagnostic) =>
+          diagnostic.level === "warning" &&
+          diagnostic.toolName === "read" &&
+          diagnostic.message.includes("ext-a"),
+      ),
+    ).toBe(true);
   });
 
   it("removes both staged register and staged wrap ops when unregisterTool is called during load", () => {
@@ -1193,5 +1237,42 @@ describe("Extension Tool Manager — prompt metadata, dynamic updates, and stale
     expect(res3.truncated).toBe(true);
     expect(Buffer.byteLength(res3.content, "utf8")).toBeLessThanOrEqual(40_960);
     expect(res3.content).toContain("\n[...output truncated...]\n");
+  });
+
+  it("calls redact at most once on error content even when error.message falls back to content", async () => {
+    const manager = createExtensionToolManager({
+      baseTools: createBaseRegistry(),
+      getExtensionContext: () => createStubExtensionContext(),
+      // Non-idempotent redactor: wraps each invocation so double-redaction is immediately visible
+      redact: (text) => `[R:${text}]`,
+    });
+
+    const tx = manager.beginExtensionLoad({ extensionId: "ext-redact-once", kind: "user" });
+    tx.api.registerTool(
+      makeToolDef({
+        name: "valid_code_empty_msg",
+        async execute() {
+          return {
+            isError: true,
+            content: "first line\nsecond line",
+            error: { code: "NOT_FOUND", message: "" },
+          };
+        },
+      }),
+    );
+    tx.commit();
+
+    const res = await prepareAndExecute(
+      requireTool(manager.snapshot().registry, "valid_code_empty_msg"),
+      { text: "" },
+      createStubWorkspace(),
+      new AbortController().signal,
+    );
+    expect(res.isError).toBe(true);
+    if (res.isError) {
+      expect(res.error.code).toBe("NOT_FOUND");
+      expect(res.error.message).toBe("[R:first line");
+      expect(res.content).toBe("[R:first line\nsecond line]");
+    }
   });
 });

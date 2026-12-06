@@ -273,11 +273,15 @@ function validateToolWrapper(name: string, wrapper: unknown): ExtensionToolWrapp
   return wrapper as unknown as ExtensionToolWrapper;
 }
 
+function extractErrorFirstLine(text: string): string {
+  const firstLine = text.split(/\r?\n/, 1)[0]?.trim() ?? "";
+  return firstLine.length > 0 ? firstLine : "internal error";
+}
+
 function sanitizeErrorMessage(error: unknown, redact: (text: string) => string): string {
   // Redact before slicing the first line so secrets spanning or following newlines are scrubbed.
   const redacted = redact(error instanceof Error ? error.message : String(error));
-  const firstLine = redacted.split(/\r?\n/, 1)[0]?.trim() ?? "";
-  return firstLine.length > 0 ? firstLine : "internal error";
+  return extractErrorFirstLine(redacted);
 }
 
 function formatDefaultSummary(toolName: string, input: unknown): string {
@@ -344,16 +348,16 @@ function normalizeOutcome(raw: unknown, redact: (text: string) => string): ToolO
 
   if (raw.isError) {
     const rawContent = typeof raw.content === "string" ? raw.content : "";
-    // Redact full error content before truncation so secrets straddling the cut boundary are redacted.
-    const redactedRawContent = redact(rawContent);
     const rawError = raw.error;
 
     if (isRecord(rawError) && isValidToolErrorCode(rawError.code)) {
       const code = rawError.code;
+      // Redact full error content before truncation so secrets straddling the cut boundary are redacted.
+      const redactedRawContent = redact(rawContent);
       const message =
         typeof rawError.message === "string" && rawError.message.trim().length > 0
           ? redact(rawError.message)
-          : sanitizeErrorMessage(redactedRawContent, redact);
+          : extractErrorFirstLine(redactedRawContent);
       const contentSource = redactedRawContent.length > 0 ? redactedRawContent : message;
       return buildErrorOutcome(code, message, contentSource, Boolean(raw.truncated));
     }
@@ -361,9 +365,7 @@ function normalizeOutcome(raw: unknown, redact: (text: string) => string): ToolO
     // Missing or invalid errorCode: normalize to TOOL_INTERNAL_ERROR with sanitized single-line
     // message (no raw stack traces in message or content, per ADR 0011 §3.5).
     const candidate =
-      isRecord(rawError) && typeof rawError.message === "string"
-        ? rawError.message
-        : redactedRawContent;
+      isRecord(rawError) && typeof rawError.message === "string" ? rawError.message : rawContent;
     const message = sanitizeErrorMessage(candidate, redact);
     return buildErrorOutcome("TOOL_INTERNAL_ERROR", message, message, Boolean(raw.truncated));
   }
@@ -689,14 +691,19 @@ export function createExtensionToolManager(
         commitCtx: CommitContext,
         definition: ExtensionToolDefinition<TObject>,
       ): boolean => {
+        if (commitCtx.skippedRegistrations.has(definition.name)) {
+          pushDuplicateWarning(commitCtx.diagnostics, definition.name);
+          return false;
+        }
         const existing = commitCtx.entries.get(definition.name);
         if (existing !== undefined) {
-          if (!canOverrideDuringLoad(owner, existing)) {
-            commitCtx.skippedRegistrations.add(definition.name);
-            pushDuplicateWarning(commitCtx.diagnostics, definition.name);
-            return false;
-          }
           checkMutationNonDowngrade(definition.name, existing.tool.mutation, definition.mutation);
+          emitDroppedWrappers(
+            definition.name,
+            existing.wrappedBy,
+            "was overridden during load",
+            commitCtx.diagnostics,
+          );
         }
 
         writeToolEntry(commitCtx.entries, definition, existing);
@@ -896,10 +903,19 @@ export function createExtensionToolManager(
           ensureNotInvalidated(owner.extensionId);
           if (phase !== "loading") return;
 
+          const precomputedSkipped = new Set<string>();
+          for (const stagedOp of stagedOps) {
+            if (stagedOp.kind !== "register") continue;
+            const existing = entries.get(stagedOp.definition.name);
+            if (existing !== undefined && !canOverrideDuringLoad(owner, existing)) {
+              precomputedSkipped.add(stagedOp.definition.name);
+            }
+          }
+
           const commitCtx: CommitContext = {
             entries: new Map(entries),
             diagnostics: [],
-            skippedRegistrations: new Set<string>(),
+            skippedRegistrations: precomputedSkipped,
           };
 
           try {
