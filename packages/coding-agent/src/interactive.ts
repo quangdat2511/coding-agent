@@ -40,6 +40,11 @@ import {
 } from "./session-lock.ts";
 import { resolveSessionModel } from "./session-model.ts";
 import { sessionNamer } from "./session-name.ts";
+import {
+  createSessionSwitcher,
+  type InteractiveSessionSwitcher,
+  skippedInstructionsNotices,
+} from "./session-switcher.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
 import { attachTui, type RenderTui } from "./tui-adapter.ts";
 import { gitThrough, type OpenedWorktree, openWorktree } from "./worktree.ts";
@@ -57,7 +62,9 @@ import {
 // sessions folder under CODING_AGENT_HOME (ADR 0009 §5), and saves the Session to its Session file
 // there from its first Coding Task on. With `--worktree`, that root is inside a Worktree of its own
 // (ADR 0009 §6), which a Quit removes when nothing in it would be lost. With `--continue`, the
-// Session is the newest one saved for that root, and it goes on in its own file. Without
+// Session is the newest one saved for that root, and it goes on in its own file. With `--resume`,
+// a new Session starts and the TUI opens with the Session picker showing. Ctrl+N and Ctrl+R switch
+// to a new Session or another saved one of the same root, through the Session Controller. Without
 // `--provider` and `--model`, the model follows the Session.
 
 export interface InteractiveOptions {
@@ -151,7 +158,13 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   const lookAgainForOthers = () => {
     if (lock.taken !== undefined) lock.taken = { ...lock.taken, notices: lock.taken.recheck() };
   };
-  const release = () => lock.taken?.lock?.release();
+  // A Session switch replaces the lock, and one taken by a switch the controller has not committed
+  // yet is released too.
+  let switcher: InteractiveSessionSwitcher | undefined;
+  const release = () => {
+    switcher?.releasePending();
+    lock.taken?.lock?.release();
+  };
   process.on("exit", release);
   try {
     let settings = resolved.value;
@@ -210,9 +223,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       toolNames: prepared.toolNames,
       codingAgent: BUILD_INFO,
     };
-    const builtNowNotices = prepared.skippedInstructions.map(
-      ({ path, reason }) => `Project Instructions candidate ${path} skipped: ${reason}`,
-    );
+    const builtNowNotices = skippedInstructionsNotices(prepared.skippedInstructions);
     let resumed: ReadSession | undefined;
     if (latest === undefined) {
       if (lock.taken === undefined) await takeLock(settings.repoRoot);
@@ -271,6 +282,27 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       session = { ...opened, notices: [...(opened.notices ?? []), ...(taken?.notices ?? [])] };
     }
     const { provider, id } = chosen.value.model;
+    const rootLocks = createSessionLocks({ home, repoRoot: settings.repoRoot });
+    // Ctrl+N and Ctrl+R take the new Session's lock first, and the controller releases the
+    // previous one once it has switched (§5.5). §5.8's notice is not repeated.
+    switcher = createSessionSwitcher({
+      locks: rootLocks,
+      prepared,
+      model: { provider, id },
+      runs,
+      given: options.args.model !== undefined,
+      env: options.env,
+      redact,
+      newSessionId: options.newSessionId ?? (() => crypto.randomUUID()),
+      onCommit(held) {
+        const previous = lock.taken;
+        lock.taken = {
+          ...(held === undefined ? {} : { lock: held }),
+          ...noOtherHolders(rootLocks),
+        };
+        previous?.lock?.release();
+      },
+    });
     const controller = createSessionController({
       session,
       root: settings.repoRoot,
@@ -278,12 +310,14 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       limits: RUN_LIMITS_BY_PROFILE.default,
       openRun: runs.open,
       redact,
+      sessions: switcher,
     });
     const code = await runSession(controller, prepared.acquirer, options, render);
     // Cleanup runs only after Quit, once the last Session line is written and before the lock is
     // released. A signal keeps the Worktree, and cleanup never changes the exit code (§6.8).
     if (worktree !== undefined && code === 0 && !signal.aborted) {
-      options.stdout(`${await cleanUpAtQuit(worktree, home, sessionId, options)}\n`);
+      const current = controller.state().session.id;
+      options.stdout(`${await cleanUpAtQuit(worktree, home, current, options)}\n`);
     }
     return code;
   } finally {
@@ -344,6 +378,12 @@ async function takeSessionLock(
   return takenLock(locks, taken.lock, redact);
 }
 
+// A Session switched to later in the process: §5.8's notice is shown once per process start, so it
+// never looks for other holders again.
+function noOtherHolders(locks: SessionLocks): Omit<TakenLock, "lock"> {
+  return { folder: locks.folder, notices: [], recheck: () => [] };
+}
+
 function takenLock(locks: SessionLocks, lock: HeldLock, redact: Redact): TakenLock {
   const { folder, hostname, repoRoot } = locks;
   const othersNotices = () => {
@@ -363,7 +403,10 @@ async function runSession(
   render: RenderTui,
 ): Promise<ExitCode> {
   const { signal } = options;
-  const { handle, detach } = attachTui(controller, render);
+  // `--resume` starts a new Session, as a plain start does, with the Session picker showing (§9.4).
+  const { handle, detach } = attachTui(controller, render, {
+    startInPicker: options.args.pickSession === true,
+  });
   // After the TUI is up, and not awaited: the Prompt takes input while rg and fd download.
   const prefetch = prefetchManagedBinaries(acquirer, controller.notice);
 

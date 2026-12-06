@@ -6,10 +6,12 @@ import type { EditorView } from "./editor.ts";
 import { formatCost, formatTokens } from "./format.ts";
 import type { KeyPress } from "./input.ts";
 import { ApprovalOverlay, type OverlayGeometry } from "./overlay.tsx";
+import type { PickerRow } from "./picker.ts";
 import { BADGE_COLUMNS, EDIT_MARKER, type QueueStripRow, textColumn } from "./queue-strip.ts";
 import { type SessionViewRow, TASK_CONTINUATION, TASK_MARKER } from "./rows.ts";
 import { SessionView } from "./session-view.tsx";
 import { useTerminalInput, type WheelDirection } from "./terminal-input.ts";
+import { truncate } from "./text.ts";
 import type { PendingApproval, SessionUsage, TuiQueue, TuiRun, TuiSession } from "./types.ts";
 
 // The stage 1 frame (ADR 0009 §8.2): a border around the whole screen. The top border names the
@@ -17,6 +19,7 @@ import type { PendingApproval, SessionUsage, TuiQueue, TuiRun, TuiSession } from
 // bottom: the Session view, a separator, the Queue strip and a second separator while something
 // is queued, the Prompt, and the Session Usage row directly under it. The bottom border holds the
 // key hints of the current mode, or a notice in their place, with the queue's counts on the right.
+// While the Session picker is open, it takes the place of the Session view and the Queue strip.
 
 // The columns each side border takes with the space inside it: "│ " and " │".
 const SIDE = 2;
@@ -199,6 +202,7 @@ export function Frame({
   columns,
   title,
   state,
+  picker,
   queue,
   prompt,
   usage,
@@ -219,6 +223,8 @@ export function Frame({
   // The left and the right of the top border.
   title: string;
   state: { readonly text: string; readonly color: string };
+  // The rows of the Session picker while it is open, drawn in place of the Session view.
+  picker: readonly PickerRow[] | undefined;
   // The rows of the Queue strip, as many as the layout gives it.
   queue: readonly QueueStripRow[];
   // The rows of the Prompt in view.
@@ -263,8 +269,12 @@ export function Frame({
       ) : null}
       {layout.sessionViewHeight > 0 ? (
         <Sides height={layout.sessionViewHeight} inner={inner}>
-          <SessionView rows={rows} height={layout.sessionViewHeight} />
-          {overlay === undefined ? null : (
+          {picker === undefined ? (
+            <SessionView rows={rows} height={layout.sessionViewHeight} />
+          ) : (
+            <PickerView rows={picker} height={layout.sessionViewHeight} />
+          )}
+          {overlay === undefined || picker !== undefined ? null : (
             <ApprovalOverlay
               approval={overlay.approval}
               geometry={overlay.geometry}
@@ -307,6 +317,44 @@ export function Frame({
           columns={columns}
         />
       ) : null}
+    </Box>
+  );
+}
+
+// The Session picker in a box exactly `height` rows tall, as the Session view is drawn. The selected
+// row is drawn in inverse video, and held, damaged and newer rows are dimmed.
+function PickerView({ rows, height }: { rows: readonly PickerRow[]; height: number }) {
+  return (
+    <Box flexDirection="column" height={height}>
+      {rows.map((row, index) => {
+        switch (row.kind) {
+          case "heading":
+            return (
+              <Text key="heading" bold wrap="truncate-end">
+                {row.text}
+              </Text>
+            );
+          case "blank":
+            return <Text key="blank"> </Text>;
+          case "empty":
+            return (
+              <Text key="empty" dimColor wrap="truncate-end">
+                {row.text}
+              </Text>
+            );
+          case "session":
+            return (
+              <Text key={row.id} wrap="truncate-end" dimColor={row.dimmed} inverse={row.selected}>
+                <Text color={row.mark.color}>{row.mark.text}</Text>
+                {` ${row.text}`}
+              </Text>
+            );
+          default: {
+            const unhandled: never = row;
+            throw new Error(`Unhandled picker row ${index}: ${JSON.stringify(unhandled)}`);
+          }
+        }
+      })}
     </Box>
   );
 }
@@ -436,28 +484,6 @@ function oneLine(text: string): string {
     .replace(/\s+/g, " ")
     .replace(/\p{Cc}/gu, "")
     .trim();
-}
-
-// Text cut to `columns` columns, with an ellipsis in place of what is cut. A non-positive budget
-// leaves no room even for the ellipsis, which callers such as sessionUsageLine may ask for.
-function truncate(text: string, columns: number): string {
-  if (columns <= 0) {
-    return "";
-  }
-  if (stringWidth(text) <= columns) {
-    return text;
-  }
-  let kept = "";
-  let width = 0;
-  for (const { segment } of new Intl.Segmenter().segment(text)) {
-    const next = stringWidth(segment);
-    if (width + next > columns - 1) {
-      break;
-    }
-    kept += segment;
-    width += next;
-  }
-  return `${kept}…`;
 }
 
 // The position to give Ink for the cell at column `x` of frame row `y`. Ink moves the cursor up

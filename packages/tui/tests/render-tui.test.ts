@@ -61,7 +61,7 @@ function screenOfRows(screenRows: number, ...rows: string[]): string[] {
     `├${"─".repeat(WIDTH - 2)}┤`,
     framed("›"),
     framed("↑0 ↓0"),
-    border("╰╯", "Enter run · Esc Esc quit"),
+    border("╰╯", "Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit"),
   ];
 }
 

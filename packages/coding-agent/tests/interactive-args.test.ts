@@ -88,6 +88,21 @@ describe("parsing the interactive options", () => {
     }
   });
 
+  it("accepts --resume and -r, wherever they stand", () => {
+    for (const argv of [
+      [...valid, "--resume"],
+      [...valid, "-r"],
+      ["-r", ...valid],
+    ]) {
+      expect(parseInteractiveArgs(argv, cwd)).toMatchObject({
+        ok: true,
+        args: { pickSession: true },
+      });
+    }
+    const parsed = parseInteractiveArgs(valid, cwd);
+    expect(parsed.ok && "pickSession" in parsed.args).toBe(false);
+  });
+
   it("starts a new Session without --continue", () => {
     const parsed = parseInteractiveArgs(valid, cwd);
     expect(parsed.ok && "continueLatest" in parsed.args).toBe(false);
@@ -194,6 +209,30 @@ describe("refusing a bad interactive invocation", () => {
       flag: "--continue",
       message: "--continue and --worktree cannot be combined",
     },
+    {
+      name: "a value for --resume",
+      argv: [...valid, "--resume=1a2b3c4d"],
+      flag: "--resume",
+      message: "--resume takes no value",
+    },
+    {
+      name: "a repeated --resume",
+      argv: [...valid, "--resume", "-r"],
+      flag: "-r",
+      message: "-r was given more than once",
+    },
+    {
+      name: "--resume with --continue",
+      argv: [...valid, "-r", "-c"],
+      flag: "--resume",
+      message: "--continue and --resume cannot be combined",
+    },
+    {
+      name: "--resume with --worktree",
+      argv: [...valid, "-r", "--worktree", "fix-login"],
+      flag: "--resume",
+      message: "--resume and --worktree cannot be combined",
+    },
     ...["--task-file", "--output-dir", "--profile", "--approval-policy"].map((flag) => ({
       name: `${flag}, which belongs to coding-agent run`,
       argv: [...valid, flag, "x"],
@@ -216,6 +255,7 @@ describe("the interactive usage text", () => {
       "--repo-root",
       "--worktree [name]",
       "-c, --continue",
+      "-r, --resume",
     ]) {
       expect(INTERACTIVE_USAGE).toContain(flag);
     }

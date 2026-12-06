@@ -77,10 +77,12 @@ const mounted: { tui: MountedTui; terminal: TestTerminal }[] = [];
 export const HOME = "/home/dev";
 
 // The keys a test reads and the hints it sees, passed explicitly rather than detected from the
-// platform the test runs on. Unless a test says otherwise: the standard set, in words.
+// platform the test runs on. Unless a test says otherwise: the standard set, in words, with the
+// Session picker closed at mount.
 export interface TestKeys {
   readonly keySet?: KeySet;
   readonly hints?: HintStyle;
+  readonly startInPicker?: boolean;
 }
 
 // Mounts the TUI on `terminal`. `streams` stands in for its stdin or stdout, as when input or
@@ -104,6 +106,7 @@ export function mountOn(
       handlers,
       keySet: keys.keySet ?? "standard",
       hints: keys.hints ?? "words",
+      ...(keys.startInPicker === true ? { startInPicker: true } : {}),
     },
     { ...terminal.streams, ...streams },
     { home: HOME, ...options },

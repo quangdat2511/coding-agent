@@ -41,7 +41,7 @@ cancels with one key. `runInteractive` in `src/interactive.ts` implements this.
 
 ```text
 coding-agent [--provider <provider> --model <model-id>] [--repo-root <dir>]
-             [--worktree [name] | -c | --continue]
+             [--worktree [name] | -c | --continue | -r | --resume]
 ```
 
 | Option | | |
@@ -51,10 +51,11 @@ coding-agent [--provider <provider> --model <model-id>] [--repo-root <dir>]
 | `--repo-root <dir>` | optional | the Repository Root; defaults to the working directory |
 | `--worktree [name]` | optional | work in a git worktree of its own, created or reopened by name |
 | `-c`, `--continue` | optional | reopen the newest Session of the Repository Root |
+| `-r`, `--resume` | optional | start a new Session with [the Session picker](#switching-sessions) open |
 
 The provider credential is read from the environment, as for `coding-agent run`. The options are
-the three of `run` that make sense without a task file, plus `--worktree` and `--continue`, and
-nothing else is accepted. `--provider` and `--model` go together: one alone exits 2 with
+the three of `run` that make sense without a task file, plus `--worktree`, `--continue` and
+`--resume`, and nothing else is accepted. `--provider` and `--model` go together: one alone exits 2 with
 "--provider and --model go together". The
 [ADR 0005 §3](../../docs/adr/0005-terminalbench-evaluation-protocol.md) command line of
 `coding-agent run` is unchanged, so both are unknown flags there.
@@ -161,14 +162,50 @@ its unfinished Tool Calls as `cancelled`, with a notice. The model is told that 
 cut off and that each of those Tool Calls may or may not have run. The next Coding Task then runs as
 usual.
 
-`--resume`, the Session picker that the messages above name, is not built yet. Until then, start a
-new Session without `--continue`. The Session Usage row starts again from zero, so it counts only
-the Model Turns since the Session was reopened. `--continue` cannot be combined with `--worktree`
-yet.
+The Session Usage row of a reopened Session sums the Model Turns that its Session file holds.
+`--continue` cannot be combined with `--worktree` or `--resume`.
 
 `src/session-list.ts` lists the Sessions of a Repository Root, `src/resume-session.ts` takes the
 lock and opens one, `src/interrupted-run.ts` closes a run that was cut off, and
 `src/continue-latest.ts` words the refusals.
+
+### Switching Sessions
+
+With no Coding Task running, two keys switch the TUI to another Session of the same Repository Root
+(ADR 0009 §7.3, §8.5). The Session that you leave stays in its Session file, and its lock is released.
+
+- `Ctrl+N` starts a new Session with the same model. If the previous Session has a Session file, a
+  notice says that it is in the Session picker.
+- `Ctrl+R` opens the Session picker in place of the Session view and the Queue strip. `Enter`
+  resumes the selected Session, `Up` and `Down` move, and `Esc` closes the picker.
+
+The picker lists the Sessions newest first, under "Resume a Session in ~/shop · newest first". Each
+row shows a mark, the Session name, the last activity, the number of Coding Tasks and the status:
+
+| Mark | Status | `Enter` |
+| --- | --- | --- |
+| green `●` | this Session | refused |
+| amber `●` | open in another terminal, with its PID | refused, and the row is dimmed |
+| red `●` | its last run was cut off | resumes it and closes that run |
+| `✕` | damaged, or saved by a newer Coding Agent | refused, and the row is dimmed |
+| `○` | free | resumes it |
+
+The picker opens on the newest Session that is not the current one. If another terminal opens a
+Session after the picker listed it, `Enter` shows "was just opened in another terminal" and dims the
+row. A resumed Session takes the model of its last Model Turn. If it has none, or that model fails
+the checks of [the Session's model](#the-sessions-model), the current model stays and a notice says
+"Kept" with the reason. A model given with `--provider` and `--model` stays for every Session.
+
+If Follow-ups wait in the Prompt Queue, the first `Ctrl+N` or `Enter` asks first and gives their
+number. The second press, as the next key, discards them and switches. During a Coding Task both
+keys are refused with a notice.
+
+`--resume` (`-r`) starts a new Session with the picker open. `Esc` closes the picker and leaves you
+in that new Session. For a Repository Root with no saved Session, the picker shows "No Sessions to
+resume." `--resume` cannot be combined with `--continue` or `--worktree`.
+
+`src/session-switcher.ts` takes the new Session's lock and opens it. The Session Controller then
+switches to it and releases the previous lock after the previous Session's last line is written.
 
 ### Worktrees
 
@@ -353,6 +390,9 @@ selecting already copies the text. Other terminals may use a different selection
 | `Shift+Up` | starts the Queue selection mode | starts the Queue selection mode |
 | `Alt+Up`, or `Alt+Q` on Windows and WSL | puts the queue back in the Prompt | puts the queue back in the Prompt |
 | `Esc` or `Ctrl+C` | cancels the Agent Run shown | the first press asks to press again and gives the number of waiting Follow-ups that Quit discards; a second press, as the next key, quits |
+| `Ctrl+N` | refused with a notice | starts a new Session; with Follow-ups waiting, the first press asks first |
+| `Ctrl+R` | refused with a notice | opens the Session picker |
+| `Enter`, `Up`, `Down` and `Esc` in the Session picker | the picker does not open during a run | resumes the selected Session, moves, closes the picker |
 | `Esc` in the Queue selection mode or an edit | leaves the mode only | leaves the mode only |
 | `Ctrl+C` in the Queue selection mode or an edit | cancels the Agent Run shown | a Quit press, as at the Prompt |
 | `SIGINT`, `SIGTERM` or `SIGHUP` | cancels the active Agent Run, discards the Prompt Queue, waits for the run to settle, then unmounts and releases the Session lock | discards the Prompt Queue, unmounts and releases the Session lock |

@@ -2,8 +2,7 @@ import type { KeyPress } from "./input.ts";
 
 // The key table (ADR 0009 §8.7): by context, Pi-style key strings for each binding, with a standard
 // and a Windows set. A binding is named by an Action id or by a TUI command id. The table is data,
-// and it is not exported from index.ts in stage 1. The bindings of the Session picker come with
-// its ticket.
+// and it is not exported from index.ts in stage 1.
 
 // Which set of keys the TUI reads: the Windows set on Windows and under WSL, where the terminal
 // takes some keys for itself, and the standard set elsewhere.
@@ -12,16 +11,18 @@ export type KeySet = "standard" | "windows";
 // How the hints name keys: macOS key symbols, or words on Linux and Windows.
 export type HintStyle = "symbols" | "words";
 
-// The parts of the TUI that read keys from the table: the Prompt, the queue selection mode and an
-// edit of a queued item. The Approval overlay and its deny reason keep fixed keys, outside the
-// table, and so do the arrows that move in the queue selection mode.
-export type KeyContext = "prompt" | "queue" | "edit";
+// The parts of the TUI that read keys from the table: the Prompt, the queue selection mode, an
+// edit of a queued item and the Session picker. The Approval overlay and its deny reason keep
+// fixed keys, outside the table, and so do the arrows that move in the queue selection mode and in
+// the Session picker.
+export type KeyContext = "prompt" | "queue" | "edit" | "picker";
 
 // A TUI command id or an Action id, by the context that binds it. `prompt.submit` runs a Coding
 // Task with no run active and sends a Steer during one; `prompt.followUp` queues a Follow-up, or
-// runs the text when no run is active. `queue.select` enters the queue selection mode, and
-// `mode.leave` leaves the queue selection mode or an edit, keeping the old text. Each context's
-// router handles exactly its own ids, so a binding added here and not routed fails to typecheck.
+// runs the text when no run is active. `queue.select` enters the queue selection mode,
+// `picker.open` opens the Session picker, and `mode.leave` leaves the queue selection mode, an edit,
+// keeping the old text, or the Session picker. Each context's router handles exactly its own ids,
+// so a binding added here and not routed fails to typecheck.
 export interface ContextBindings {
   readonly prompt:
     | "prompt.submit"
@@ -29,9 +30,12 @@ export interface ContextBindings {
     | "prompt.newLine"
     | "queue.select"
     | "queue.dequeue"
+    | "session.new"
+    | "picker.open"
     | "run.cancel";
   readonly queue: "queue.sendNow" | "queue.edit" | "queue.delete" | "mode.leave" | "run.cancel";
   readonly edit: "queue.editEnd" | "prompt.newLine" | "mode.leave" | "run.cancel";
+  readonly picker: "session.resume" | "mode.leave" | "run.cancel";
 }
 
 // The keys of each binding in a context, first key first. The hints show only the first.
@@ -56,6 +60,14 @@ const EDIT_KEYS = {
   "run.cancel": ["ctrl+c"],
 } as const;
 
+// The Session picker reads the same keys in both sets: Enter resumes the selected Session, and Esc
+// closes the picker, while Ctrl+C still cancels the run shown or, with none, is a Quit press.
+const PICKER_KEYS = {
+  "session.resume": ["enter"],
+  "mode.leave": ["escape"],
+  "run.cancel": ["ctrl+c"],
+} as const;
+
 const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
   standard: {
     prompt: {
@@ -64,10 +76,13 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
       "prompt.newLine": ["shift+enter", "ctrl+j"],
       "queue.select": ["shift+up"],
       "queue.dequeue": ["alt+up"],
+      "session.new": ["ctrl+n"],
+      "picker.open": ["ctrl+r"],
       "run.cancel": ["escape", "ctrl+c"],
     },
     queue: QUEUE_KEYS,
     edit: EDIT_KEYS,
+    picker: PICKER_KEYS,
   },
   windows: {
     prompt: {
@@ -79,10 +94,13 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
       "prompt.newLine": ["shift+enter", "ctrl+j"],
       "queue.select": ["shift+up"],
       "queue.dequeue": ["alt+q"],
+      "session.new": ["ctrl+n"],
+      "picker.open": ["ctrl+r"],
       "run.cancel": ["escape", "ctrl+c"],
     },
     queue: QUEUE_KEYS,
     edit: EDIT_KEYS,
+    picker: PICKER_KEYS,
   },
 };
 

@@ -3,8 +3,8 @@
 // --approval-policy (the interactive path always asks), no --task-file (the person types the
 // Coding Task) and no --output-dir or --profile (it saves only the Session file, under
 // CODING_AGENT_HOME, and runs the default Run Limits), so ADR 0005 §3's command line for `run` is
-// untouched. `--worktree [name]` and `--continue` are the interactive path's own (ADR 0009 §6.4,
-// §9.1), so both stay unknown flags of `coding-agent run`.
+// untouched. `--worktree [name]`, `--continue` and `--resume` are the interactive path's own
+// (ADR 0009 §6.4, §9.1), so they stay unknown flags of `coding-agent run`.
 import {
   type AgentRunFlags,
   agentRunFlagHelp,
@@ -33,6 +33,8 @@ export type InteractiveArgs = Pick<AgentRunFlags, "repoRoot"> & {
   readonly approvalPolicy: "ask";
   readonly worktree?: WorktreeRequest;
   readonly continueLatest?: true;
+  // `--resume`: a new Session, with the TUI opening on the Session picker (ADR 0009 §9.4).
+  readonly pickSession?: true;
 };
 
 export type ParseInteractiveArgsResult =
@@ -44,15 +46,25 @@ const WORKTREE_FLAG = "--worktree";
 const CONTINUE_FLAG = "--continue";
 const CONTINUE_SHORT_FLAG = "-c";
 
+const RESUME_FLAG = "--resume";
+const RESUME_SHORT_FLAG = "-r";
+
 const fieldOf = new Map([
-  ...fieldsOf({ ...agentRunFlagOf, worktree: WORKTREE_FLAG, continueLatest: CONTINUE_FLAG }),
+  ...fieldsOf({
+    ...agentRunFlagOf,
+    worktree: WORKTREE_FLAG,
+    continueLatest: CONTINUE_FLAG,
+    pickSession: RESUME_FLAG,
+  }),
   [CONTINUE_SHORT_FLAG, "continueLatest"] as const,
+  [RESUME_SHORT_FLAG, "pickSession"] as const,
 ]);
 
 const UNPAIRED_FLAGS_MESSAGE = `${agentRunFlagOf.provider} and ${agentRunFlagOf.model} go together`;
 
 export const INTERACTIVE_USAGE = `usage: coding-agent [${agentRunFlagOf.provider} <provider> ${agentRunFlagOf.model} <model-id>]
-                    [${agentRunFlagOf.repoRoot} <dir>] [${WORKTREE_FLAG} [name] | ${CONTINUE_SHORT_FLAG} | ${CONTINUE_FLAG}]
+                    [${agentRunFlagOf.repoRoot} <dir>]
+                    [${WORKTREE_FLAG} [name] | ${CONTINUE_SHORT_FLAG} | ${CONTINUE_FLAG} | ${RESUME_SHORT_FLAG} | ${RESUME_FLAG}]
 
 ${flagTable([
   [
@@ -72,6 +84,10 @@ ${flagTable([
     `${CONTINUE_SHORT_FLAG}, ${CONTINUE_FLAG}`,
     "optional  reopen the newest Session of the Repository Root",
   ],
+  [
+    `${RESUME_SHORT_FLAG}, ${RESUME_FLAG}`,
+    "optional  start with the Session picker, to resume a Session of the Repository Root",
+  ],
 ])}`;
 
 export function parseInteractiveArgs(
@@ -82,7 +98,7 @@ export function parseInteractiveArgs(
     argv,
     fieldOf,
     new Set([WORKTREE_FLAG]),
-    new Set([CONTINUE_FLAG, CONTINUE_SHORT_FLAG]),
+    new Set([CONTINUE_FLAG, CONTINUE_SHORT_FLAG, RESUME_FLAG, RESUME_SHORT_FLAG]),
   );
   if ("problem" in read) return fail(read.problem);
   const { raw } = read;
@@ -115,6 +131,15 @@ export function parseInteractiveArgs(
   if (continueLatest && worktree !== undefined) {
     return fail(problem(CONTINUE_FLAG, `${CONTINUE_FLAG} and ${WORKTREE_FLAG} cannot be combined`));
   }
+  // At most one Session flag (ADR 0009 §9.1). `--worktree <name>` with a Session flag waits for
+  // §6.10's resume of a Worktree, as with `--continue`.
+  const pickSession = raw.pickSession !== undefined;
+  if (pickSession && continueLatest) {
+    return fail(problem(RESUME_FLAG, `${CONTINUE_FLAG} and ${RESUME_FLAG} cannot be combined`));
+  }
+  if (pickSession && worktree !== undefined) {
+    return fail(problem(RESUME_FLAG, `${RESUME_FLAG} and ${WORKTREE_FLAG} cannot be combined`));
+  }
 
   return {
     ok: true,
@@ -124,6 +149,7 @@ export function parseInteractiveArgs(
       approvalPolicy: "ask",
       ...(worktree === undefined ? {} : { worktree }),
       ...(continueLatest ? { continueLatest } : {}),
+      ...(pickSession ? { pickSession } : {}),
     },
   };
 }

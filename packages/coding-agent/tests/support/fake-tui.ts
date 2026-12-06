@@ -3,8 +3,14 @@
 import type { TuiActions, TuiHandle, TuiHandlers, TuiModel } from "@coding-agent/tui";
 
 export interface FakeTui {
-  readonly render: (props: { model: TuiModel; handlers: TuiHandlers }) => TuiHandle;
+  readonly render: (props: {
+    model: TuiModel;
+    handlers: TuiHandlers;
+    startInPicker?: boolean;
+  }) => TuiHandle;
   readonly mounted: () => boolean;
+  // Whether the host asked for the Session picker to show at mount.
+  readonly startedInPicker: () => boolean;
   readonly handlers: () => TuiHandlers;
   // Asks for an Action, as a key would.
   readonly act: <K extends keyof TuiActions>(
@@ -24,13 +30,15 @@ export function fakeTui(onUpdate?: (model: TuiModel, count: number) => void): Fa
   let latest: TuiModel | undefined;
   let atUnmount: TuiModel | undefined;
   let count = 0;
+  let inPicker = false;
   const handlers = () => {
     if (registered === undefined) throw new Error("the TUI was never mounted");
     return registered;
   };
   return {
-    render({ model, handlers }) {
+    render({ model, handlers, startInPicker }) {
       registered = handlers;
+      inPicker = startInPicker === true;
       mounted = true;
       latest = model;
       return {
@@ -44,6 +52,7 @@ export function fakeTui(onUpdate?: (model: TuiModel, count: number) => void): Fa
       };
     },
     mounted: () => mounted,
+    startedInPicker: () => inPicker,
     handlers,
     act: (id, args) => handlers().onAction(id, args),
     latest() {

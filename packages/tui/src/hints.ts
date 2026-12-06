@@ -10,9 +10,8 @@ import {
 
 // The key hints of each mode, for the bottom border (ADR 0009 §8.8). Each hint shows a binding's
 // first key, so a second key such as Ctrl+J, or Alt+Enter on Windows, stays unlisted. The modes list
-// their hints in §8.8's order, for the bindings that exist; the Session picker adds its hints, and
-// the Prompt its resume and new hints, with their tickets. The Prompt names the queue key only
-// while something is queued, since it selects nothing otherwise.
+// their hints in §8.8's order. The Prompt names the queue key only while something is queued, since
+// it selects nothing otherwise.
 
 // "prompt" with a run shown, "idle" with none, and the same for the queue selection mode, whose
 // cancel key cancels the run shown or, with none, is a Quit press. The Approval overlay and its
@@ -24,12 +23,13 @@ export type HintMode =
   | "queue"
   | "queueIdle"
   | "edit"
+  | "picker"
   | "approval"
   | "denyOnly"
   | "reason";
 
 const SEPARATOR = " · ";
-// The arrows that move in the queue selection mode, outside the key table.
+// The arrows that move in the queue selection mode and the Session picker, outside the key table.
 const UP_KEY = "up";
 const DOWN_KEY = "down";
 
@@ -52,6 +52,7 @@ export function keyHints(
   };
   const queue = queued ? binding("queue.select", "queue") : undefined;
   const fixed = (keyString: string, label: string) => `${keyLabel(keyString, style)} ${label}`;
+  const move = `${keyLabel(UP_KEY, style)}/${keyLabel(DOWN_KEY, style)} move`;
   let hints: (string | undefined)[];
   switch (mode) {
     case "prompt":
@@ -64,7 +65,13 @@ export function keyHints(
       ];
       break;
     case "idle":
-      hints = [binding("prompt.submit", "run"), queue, quit("prompt")];
+      hints = [
+        binding("prompt.submit", "run"),
+        queue,
+        binding("picker.open", "resume"),
+        binding("session.new", "new"),
+        quit("prompt"),
+      ];
       break;
     case "queue":
     case "queueIdle":
@@ -72,7 +79,7 @@ export function keyHints(
         bound("queue", "queue.sendNow", "send now"),
         bound("queue", "queue.edit", "edit"),
         bound("queue", "queue.delete", "delete"),
-        `${keyLabel(UP_KEY, style)}/${keyLabel(DOWN_KEY, style)} move`,
+        move,
         bound("queue", "mode.leave", "back"),
         mode === "queue" ? bound("queue", "run.cancel", "cancel run") : quit("queue"),
       ];
@@ -82,6 +89,13 @@ export function keyHints(
         bound("edit", "queue.editEnd", "save"),
         bound("edit", "prompt.newLine", "new line"),
         bound("edit", "mode.leave", "keep old text"),
+      ];
+      break;
+    case "picker":
+      hints = [
+        bound("picker", "session.resume", "open"),
+        move,
+        bound("picker", "mode.leave", "close"),
       ];
       break;
     case "approval":

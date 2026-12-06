@@ -22,6 +22,7 @@ import {
 import type { AgentRunRequest, OpenAgentRun } from "../src/agent-run-factory.ts";
 import type { ProviderId } from "../src/flags.ts";
 import { createModelPort } from "../src/model-port.ts";
+import type { ModelId } from "../src/run-config.ts";
 import { RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
 import {
   CANCELLATION_TIMEOUT_NOTICE,
@@ -29,14 +30,21 @@ import {
   type ControllerUpdate,
   createSessionController,
   followUpRefusedNotice,
+  NO_SESSION_SWITCH,
+  type OpenedSession,
+  type ResumeRefusal,
   type SessionController,
   type SessionControllerOptions,
+  type SessionSwitch,
+  type SessionSwitcher,
+  SWITCH_UNDER_WAY,
 } from "../src/session-controller.ts";
 import {
   createSessionFile,
   type SessionFile,
   type SessionFileSystem,
 } from "../src/session-file.ts";
+import type { SessionListEntry } from "../src/session-list.ts";
 import type { SessionLogEntry } from "../src/session-log.ts";
 import {
   type NameSession,
@@ -2261,3 +2269,371 @@ describe("Session Usage", () => {
     );
   });
 });
+
+// A SessionSwitcher that records, in `steps`, each lock it takes, each Session it opens and each
+// commit or abandon, so a test reads the order of a switch. The Sessions it opens run on their own
+// fake runs, named after their model.
+function fakeSwitcher(
+  options: {
+    readonly listed?: readonly SessionListEntry[];
+    readonly resume?: (sessionId: string) => ResumeRefusal | undefined;
+    // What the resumed Session holds: its log, Transcript and model.
+    readonly saved?: Partial<OpenedSession> & { readonly model?: ModelId };
+    // Holds the lock until the test lets it go, so the test can act meanwhile.
+    readonly gate?: Promise<void>;
+  } = {},
+) {
+  const steps: string[] = [];
+  const runs = fakeRuns();
+  let created = 0;
+  const switchOf = (session: OpenedSession, model: ModelId): SessionSwitch => ({
+    model,
+    openRun: (request) => {
+      steps.push(`openRun ${model.id}`);
+      return runs.openRun(request);
+    },
+    open() {
+      steps.push(`open ${session.id}`);
+      return session;
+    },
+    commit: () => steps.push(`commit ${session.id}`),
+    abandon: () => steps.push(`abandon ${session.id}`),
+  });
+  const sessions: SessionSwitcher = {
+    list: async () => options.listed ?? [],
+    async openNew() {
+      const id = `new-${++created}`;
+      steps.push(`lock ${id}`);
+      await options.gate;
+      return {
+        ok: true,
+        opened: switchOf(
+          { id, systemPrompt: SYSTEM_PROMPT, notices: [`${id} opened`] },
+          { provider: "google", id: "gemini-test" },
+        ),
+      };
+    },
+    async resume(sessionId) {
+      steps.push(`lock ${sessionId}`);
+      await options.gate;
+      const refusal = options.resume?.(sessionId);
+      if (refusal !== undefined) return { ok: false, reason: refusal };
+      const { model = { provider: "google", id: "gemini-test" }, ...saved } = options.saved ?? {};
+      return {
+        ok: true,
+        opened: switchOf({ id: sessionId, systemPrompt: SYSTEM_PROMPT, ...saved }, model),
+      };
+    },
+  };
+  return { steps, sessions, runs: runs.runs };
+}
+
+const secret = "sk-secret";
+
+function startSwitching(switcher: ReturnType<typeof fakeSwitcher>) {
+  const fakes = fakeRuns();
+  let items = 0;
+  const started = start({
+    openRun: fakes.openRun,
+    newItemId: () => `queued-${++items}`,
+    sessions: switcher.sessions,
+    redact: (text) => text.replaceAll(secret, "[redacted]"),
+  });
+  const submit = (text: string, kind: "steer" | "followUp") =>
+    started.controller.act("session.submit", { text, kind });
+  // Leaves two Follow-ups waiting after a cancelled run.
+  const leaveTwoWaiting = async () => {
+    runIdOf(await submit("first", "steer"));
+    await submit("second", "followUp");
+    await submit("third", "followUp");
+    fakes.runs[0]?.settle(CANCELLED);
+    await started.controller.idle();
+  };
+  const opened = () => started.updates.filter((update) => update.type === "opened");
+  return { ...started, runs: fakes.runs, submit, leaveTwoWaiting, opened };
+}
+
+const RESUMED_ID = "5a6b7c8d-1111-4222-8333-944455556666";
+
+const listed = (id: string, status: SessionListEntry["status"]): SessionListEntry => ({
+  id,
+  name: `Session ${id}`,
+  lastActivity: 1_700_000_000_000,
+  codingTasks: 2,
+  status,
+});
+
+describe("the Session Actions", () => {
+  it("says whether the Session left behind has a Session file, which its first Coding Task creates", async () => {
+    const saved: string[] = [];
+    const file: SessionFile = { save: (event) => saved.push(event.type), saveName: () => {} };
+    const startOn = (sessionFile: SessionFile | undefined) =>
+      start({ sessionFile, sessions: fakeSwitcher().sessions });
+    const previousSaved = async (started: ReturnType<typeof start>) => {
+      const reply = await started.controller.act("session.new", { discard: 0 });
+      return reply.ok ? reply.previousSaved : reply;
+    };
+
+    expect(await previousSaved(startOn(file))).toBe(false);
+
+    const unsaved = startOn(undefined);
+    await runTask(unsaved, "first", "cancel");
+    expect(await previousSaved(unsaved)).toBe(false);
+
+    const ran = startOn(file);
+    await runTask(ran, "first", "cancel");
+    expect(saved).toContain("run_started");
+    expect(await previousSaved(ran)).toBe(true);
+  });
+
+  it("switch to a new Session: the new lock first, then another opened, then the old lock released", async () => {
+    const switcher = fakeSwitcher();
+    const started = startSwitching(switcher);
+    await runTaskOn(started, SUCCEEDED);
+
+    expect(await started.controller.act("session.new", { discard: 0 })).toEqual({
+      ok: true,
+      sessionId: "new-1",
+      // Not saved: the first Session has no Session file.
+      previousSaved: false,
+    });
+
+    // The previous Session is released only once the new one is shown (ADR 0009 §5.5).
+    expect(switcher.steps).toEqual(["lock new-1", "open new-1", "commit new-1"]);
+    const opened = started.opened();
+    expect(opened).toHaveLength(2);
+    const last = opened.at(-1);
+    expect(last?.type === "opened" && last.state.session).toEqual({
+      id: "new-1",
+      name: "",
+      root: "/repo",
+      model: { provider: "google", id: "gemini-test" },
+    });
+    expect(last?.type === "opened" && notices(last.log)).toEqual(["new-1 opened"]);
+    expect(started.controller.state().session.id).toBe("new-1");
+  });
+
+  it("run the new Session's Coding Tasks over its own Transcript and system prompt", async () => {
+    const switcher = fakeSwitcher();
+    const started = startSwitching(switcher);
+    await runTaskOn(started, SUCCEEDED);
+    await started.controller.act("session.new", { discard: 0 });
+
+    runIdOf(await started.submit("in the new Session", "steer"));
+
+    expect(switcher.runs[0]?.request.transcript).toEqual([]);
+    expect(switcher.runs[0]?.objective).toBe("in the new Session");
+    expect(started.runs).toHaveLength(1);
+    switcher.runs[0]?.settle(SUCCEEDED);
+    await started.controller.idle();
+  });
+
+  it("refuse a switch while a run is active, with no lock taken", async () => {
+    const switcher = fakeSwitcher();
+    const started = startSwitching(switcher);
+    runIdOf(await started.submit("first", "steer"));
+
+    const runActive = { ok: false, reason: { code: "run_active" } } as const;
+    expect(await started.controller.act("session.new", { discard: 0 })).toEqual(runActive);
+    expect(
+      await started.controller.act("session.resume", { sessionId: RESUMED_ID, discard: 0 }),
+    ).toEqual(runActive);
+    expect(switcher.steps).toEqual([]);
+    started.runs[0]?.settle(SUCCEEDED);
+    await started.controller.idle();
+  });
+
+  it("refuse a count of waiting Follow-ups that is not theirs, then discard them with it", async () => {
+    const switcher = fakeSwitcher();
+    const started = startSwitching(switcher);
+    await started.leaveTwoWaiting();
+
+    for (const discard of [0, 1, 3]) {
+      expect(await started.controller.act("session.new", { discard })).toEqual({
+        ok: false,
+        reason: { code: "follow_ups_waiting", count: 2 },
+      });
+      expect(
+        await started.controller.act("session.resume", { sessionId: RESUMED_ID, discard }),
+      ).toEqual({ ok: false, reason: { code: "follow_ups_waiting", count: 2 } });
+    }
+    expect(switcher.steps).toEqual([]);
+
+    expect(await started.controller.act("session.new", { discard: 2 })).toMatchObject({
+      ok: true,
+    });
+    expect(started.controller.state().queue).toEqual({ items: [] });
+  });
+
+  it("abandon the new lock when a run starts while it is taken", async () => {
+    const gate = Promise.withResolvers<void>();
+    const switcher = fakeSwitcher({ gate: gate.promise });
+    const started = startSwitching(switcher);
+
+    const switching = started.controller.act("session.new", { discard: 0 });
+    runIdOf(await started.submit("typed meanwhile", "steer"));
+    gate.resolve();
+
+    expect(await switching).toEqual({ ok: false, reason: { code: "run_active" } });
+    expect(switcher.steps).toEqual(["lock new-1", "abandon new-1"]);
+    expect(started.controller.state().session.id).toBe(SAVED_SESSION_ID);
+    started.runs[0]?.settle(SUCCEEDED);
+    await started.controller.idle();
+  });
+
+  it("refuse a second switch while the first waits for its lock", async () => {
+    const gate = Promise.withResolvers<void>();
+    const switcher = fakeSwitcher({ gate: gate.promise });
+    const started = startSwitching(switcher);
+
+    const first = started.controller.act("session.new", { discard: 0 });
+    expect(
+      await started.controller.act("session.resume", { sessionId: RESUMED_ID, discard: 0 }),
+    ).toEqual({ ok: false, reason: { code: "failed", message: SWITCH_UNDER_WAY } });
+    gate.resolve();
+    expect(await first).toMatchObject({ ok: true });
+  });
+
+  it("resume a saved Session with its log, Transcript, Session Usage and model", async () => {
+    const turn = {
+      runId: "run-saved",
+      sequence: 3,
+      occurredAt: "2026-12-01T00:00:00.000Z",
+      type: "model_turn_completed",
+      data: { index: 0, usage: { inputTokens: 10, outputTokens: 3 } },
+    } as unknown as RunEvent;
+    const transcript: Message[] = [{ role: "user", content: "saved task" }];
+    const switcher = fakeSwitcher({
+      saved: {
+        name: "saved task",
+        log: [turn],
+        transcript,
+        notices: ["Kept google/gemini-test: the resumed Session has no model."],
+        model: { provider: "anthropic", id: "claude-resumed" },
+      },
+    });
+    const started = startSwitching(switcher);
+
+    expect(
+      await started.controller.act("session.resume", { sessionId: RESUMED_ID, discard: 0 }),
+    ).toEqual({ ok: true });
+
+    expect(switcher.steps).toEqual([
+      `lock ${RESUMED_ID}`,
+      `open ${RESUMED_ID}`,
+      `commit ${RESUMED_ID}`,
+    ]);
+    const last = started.opened().at(-1);
+    expect(last?.type === "opened" && last.state.session).toEqual({
+      id: RESUMED_ID,
+      name: "saved task",
+      root: "/repo",
+      model: { provider: "anthropic", id: "claude-resumed" },
+      usage: { inputTokens: 10, outputTokens: 3 },
+    });
+    expect(last?.type === "opened" && last.log.map((entry) => entry.type)).toEqual([
+      "model_turn_completed",
+      "session_notice",
+    ]);
+
+    runIdOf(await started.submit("go on", "steer"));
+    expect(switcher.steps.at(-1)).toBe("openRun claude-resumed");
+    expect(switcher.runs[0]?.request.transcript).toEqual(transcript);
+    switcher.runs[0]?.settle(SUCCEEDED);
+    await started.controller.idle();
+  });
+
+  it("refuse to resume the current Session, and pass on each refusal of the switcher", async () => {
+    const refusals: ResumeRefusal[] = [
+      { code: "held", pid: 4242 },
+      { code: "damaged" },
+      { code: "newer" },
+      { code: "not_found" },
+      { code: "failed", message: `cannot read ${secret}` },
+    ];
+    let next = 0;
+    const switcher = fakeSwitcher({ resume: () => refusals[next++] });
+    const started = startSwitching(switcher);
+
+    expect(
+      await started.controller.act("session.resume", { sessionId: SAVED_SESSION_ID, discard: 0 }),
+    ).toEqual({ ok: false, reason: { code: "current" } });
+    expect(switcher.steps).toEqual([]);
+
+    for (const refusal of refusals) {
+      const shown =
+        refusal.code === "failed" ? { ...refusal, message: "cannot read [redacted]" } : refusal;
+      expect(
+        await started.controller.act("session.resume", { sessionId: RESUMED_ID, discard: 0 }),
+      ).toEqual({ ok: false, reason: shown });
+    }
+    // The person stays in the current Session (ADR 0009 §5.5).
+    expect(started.controller.state().session.id).toBe(SAVED_SESSION_ID);
+    expect(started.opened()).toHaveLength(1);
+  });
+
+  it("list the Repository Root's Sessions, the current one as current, with names redacted", async () => {
+    const switcher = fakeSwitcher({
+      listed: [
+        { ...listed(SAVED_SESSION_ID, { kind: "free" }), name: `uses ${secret}` },
+        listed(RESUMED_ID, { kind: "openElsewhere", pid: 4242 }),
+      ],
+    });
+    const started = startSwitching(switcher);
+
+    expect(await started.controller.act("session.list", {})).toEqual({
+      ok: true,
+      root: "/repo",
+      sessions: [
+        {
+          ...listed(SAVED_SESSION_ID, { kind: "current" }),
+          name: "uses [redacted]",
+        },
+        listed(RESUMED_ID, { kind: "openElsewhere", pid: 4242 }),
+      ],
+    });
+  });
+
+  it("abort the previous Session's naming request, whose answer then names nothing", async () => {
+    const namer = handNamer();
+    const switcher = fakeSwitcher();
+    const started = start({ nameSession: namer.nameSession, sessions: switcher.sessions });
+    await runTask(started, "first", "cancel");
+
+    expect(await started.controller.act("session.new", { discard: 0 })).toMatchObject({
+      ok: true,
+    });
+    const asked = namer.asked[0];
+    expect(asked?.signal.aborted).toBe(true);
+    asked?.answer.resolve({ name: "Old name", usage: NAMING_USAGE });
+    await asked?.answer.promise;
+    await Bun.sleep(0);
+
+    expect(started.controller.state().session.name).toBe("");
+  });
+
+  it("are refused with failed without a switcher, and with stopping after app.quit", async () => {
+    const started = start();
+    const none = { ok: false, reason: { code: "failed", message: NO_SESSION_SWITCH } } as const;
+    expect(await started.controller.act("session.new", { discard: 0 })).toEqual(none);
+    expect(await started.controller.act("session.list", {})).toEqual(none);
+    expect(
+      await started.controller.act("session.resume", { sessionId: RESUMED_ID, discard: 0 }),
+    ).toEqual(none);
+
+    expect(started.controller.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+    const stopping = { ok: false, reason: { code: "stopping" } } as const;
+    expect(await started.controller.act("session.new", { discard: 0 })).toEqual(stopping);
+    expect(await started.controller.act("session.list", {})).toEqual(stopping);
+    expect(
+      await started.controller.act("session.resume", { sessionId: RESUMED_ID, discard: 0 }),
+    ).toEqual(stopping);
+  });
+});
+
+// Runs one hand-settled Coding Task to `result`.
+async function runTaskOn(started: ReturnType<typeof startSwitching>, result: AgentResult) {
+  runIdOf(await started.submit("a task", "steer"));
+  started.runs.at(-1)?.settle(result);
+  await started.controller.idle();
+}

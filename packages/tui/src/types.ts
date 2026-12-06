@@ -200,10 +200,79 @@ type Gone =
   | { readonly code: "already_started" }
   | { readonly code: "not_queued" };
 
+type FollowUpsWaiting = { readonly code: "follow_ups_waiting"; readonly count: number };
+
+// Another process holds a Session (ADR 0009 §5.6): its PID, absent when its lock names no owner the
+// controller can read, and its host, present only for another host.
+export interface TuiSessionHolder {
+  readonly pid?: number;
+  readonly hostname?: string;
+}
+
+// Not exported from index.ts. Consumers derive it with the `sessions` of session.list's reply. A
+// mirror of the controller's SessionListEntry (ADR 0009 §7.6).
+export interface TuiSessionListEntry {
+  readonly id: string;
+  // Absent for a Session saved by a newer Coding Agent.
+  readonly name?: string;
+  // Epoch ms.
+  readonly lastActivity: number;
+  // Absent for a damaged or newer Session.
+  readonly codingTasks?: number;
+  // Absent for a Session with no Model Turn.
+  readonly model?: { readonly provider: string; readonly id: string };
+  // The first that applies: this Session, damaged or newer, open in another terminal, cut off by a
+  // crash, or free.
+  readonly status:
+    | { readonly kind: "current" }
+    | { readonly kind: "damaged" }
+    | { readonly kind: "newer" }
+    | ({ readonly kind: "openElsewhere" } & TuiSessionHolder)
+    | { readonly kind: "interrupted" }
+    | { readonly kind: "free" };
+}
+
+// Why session.resume did not open the Session (ADR 0009 §7.3).
+type ResumeRefusal =
+  | { readonly code: "current" }
+  | ({ readonly code: "held" } & TuiSessionHolder)
+  | { readonly code: "damaged" }
+  | { readonly code: "newer" }
+  | { readonly code: "not_found" };
+
 // tui's own mirror of the Session Controller's Actions (ADR 0009 §7.3 and §8.1): their ids, args and
 // replies. tui imports nothing, so a type-level test in coding-agent checks that the controller's
-// Actions are assignable to these. Later tickets add the Session Actions.
+// Actions are assignable to these.
 export interface TuiActions {
+  // Switches to a new Session. `discard` is the number of waiting Follow-ups the person agreed to
+  // discard; a different count is refused with the count that waits.
+  readonly "session.new": {
+    readonly args: { readonly discard: number };
+    // `previousSaved` says whether the Session left behind has a Session file.
+    readonly reply: Promise<
+      TuiReply<
+        { readonly sessionId: string; readonly previousSaved: boolean },
+        RunActive | FollowUpsWaiting | Failed | Stopping
+      >
+    >;
+  };
+  // The Sessions of the current Repository Root, newest first.
+  readonly "session.list": {
+    readonly args: Readonly<Record<string, never>>;
+    readonly reply: Promise<
+      TuiReply<
+        { readonly root: string; readonly sessions: readonly TuiSessionListEntry[] },
+        Failed | Stopping
+      >
+    >;
+  };
+  // Switches to a saved Session. `discard` is as for session.new.
+  readonly "session.resume": {
+    readonly args: { readonly sessionId: string; readonly discard: number };
+    readonly reply: Promise<
+      TuiReply<object, RunActive | FollowUpsWaiting | ResumeRefusal | Failed | Stopping>
+    >;
+  };
   // Runs the text as a Coding Task with no run active, and carries the run's id. During a run,
   // `kind` says what the text becomes, a Steer or a Follow-up, and the reply carries the item's id.
   readonly "session.submit": {
@@ -260,10 +329,7 @@ export interface TuiActions {
   // is refused with the count that waits.
   readonly "app.quit": {
     readonly args: { readonly discard: number };
-    readonly reply: TuiReply<
-      object,
-      RunActive | { readonly code: "follow_ups_waiting"; readonly count: number } | Stopping
-    >;
+    readonly reply: TuiReply<object, RunActive | FollowUpsWaiting | Stopping>;
   };
 }
 

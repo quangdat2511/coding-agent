@@ -98,7 +98,10 @@ interface Setup {
   readonly launcher?: ChildProcessLauncher;
   readonly worktree?: WorktreeRequest;
   readonly continueLatest?: true;
+  readonly pickSession?: true;
   readonly sessionId?: string;
+  // Issues each Session's id in turn, the startup Session's first.
+  readonly sessionIds?: readonly string[];
 }
 
 // A scripted Agent Run starts no child, so it needs no launcher.
@@ -126,6 +129,7 @@ function start(setup: Setup = {}) {
       approvalPolicy: "ask",
       ...(setup.worktree === undefined ? {} : { worktree: setup.worktree }),
       ...(setup.continueLatest === undefined ? {} : { continueLatest: setup.continueLatest }),
+      ...(setup.pickSession === undefined ? {} : { pickSession: setup.pickSession }),
     },
     cwd: repoRoot,
     // The Session lock goes to a temporary CODING_AGENT_HOME, never the developer's.
@@ -136,7 +140,10 @@ function start(setup: Setup = {}) {
     isTerminal: setup.isTerminal ?? true,
     launcher: setup.launcher ?? noLauncher,
     render: tui.render,
-    newSessionId: () => setup.sessionId ?? SESSION_ID,
+    newSessionId: (() => {
+      const ids = [...(setup.sessionIds ?? [])];
+      return () => ids.shift() ?? setup.sessionId ?? SESSION_ID;
+    })(),
     ...("prepare" in setup
       ? setup.prepare === undefined
         ? {}
@@ -970,7 +977,9 @@ describe("--continue", () => {
 
     const run = await continued({ prepare: scriptedAgent({ requests }).prepare });
 
-    expect(run.tui.latest().session).toEqual({ ...before.session, usage: undefined });
+    // The Session Usage is summed from the file's completed Model Turns (ADR 0009 §12).
+    expect(before.session.usage).toBeDefined();
+    expect(run.tui.latest().session).toEqual(before.session);
     expect(rows(run.tui.latest())).toEqual(rows(before));
     expect(notices(run.tui.latest())).toEqual([]);
     expect(run.tui.latest().run).toBeUndefined();
@@ -1256,6 +1265,186 @@ describe("--continue", () => {
     expect(run.stderr.join("")).toContain(`is open in another terminal (PID ${process.ppid}).`);
     expect(existsSync(lock)).toBe(true);
     expect(run.tui.mounted()).toBe(false);
+  });
+});
+
+describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
+  const folder = () => sessionsFolder(agentHome, repoRoot);
+  const NEW_ID = "7c6b5a49-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+  const SAVED_ID = "9f8e7d6c-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+  const NEWEST_ID = "5a6b7c8d-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+  type SavedModel = { provider: string; id: string; name: string };
+  const lite: SavedModel = { provider: "google", id: READ_ONLY_RUN.model, name: "Flash-Lite" };
+  const flash: SavedModel = { provider: "google", id: "gemini-2.5-flash", name: "Flash" };
+  const scripted: SavedModel = { provider: "scripted", id: "scripted-1", name: "Scripted" };
+  const shown = ({ provider, id }: SavedModel) => ({ provider, id });
+  const locks = async () => (await readdir(folder())).filter((name) => name.endsWith(".lock"));
+
+  const save = (sessionId: string, objective: string, model: SavedModel, minute = "11:00") =>
+    writeSessionLines(folder(), sessionId, [
+      headerLine(sessionId, repoRoot),
+      // Built as now, so that resuming it rebuilds no system prompt.
+      promptLine({ codingAgent: BUILD_INFO, tools: ["bash"] }),
+      ...runLines("run-1", objective, minute, { model }),
+    ]);
+
+  it("starts a new Session on Ctrl+N with the model kept and the previous one's lock released", async () => {
+    const requests: AgentRunRequest[] = [];
+    const run = start({
+      sessionIds: [SESSION_ID, NEW_ID],
+      prepare: scriptedAgent({ requests }).prepare,
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    await runCodingTask(run.tui, "first");
+    const model = run.tui.latest().session.model;
+
+    expect(await run.tui.act("session.new", { discard: 0 })).toEqual({
+      ok: true,
+      sessionId: NEW_ID,
+      previousSaved: true,
+    });
+
+    expect(run.tui.latest().session).toMatchObject({ id: NEW_ID, model });
+    expect(run.tui.latest().session.name ?? "").toBe("");
+    expect(tasks(run.tui.latest())).toEqual([]);
+    expect(await locks()).toEqual([`${NEW_ID}.lock`]);
+    await runCodingTask(run.tui, "second");
+    expect(
+      requests.at(-1)?.transcript?.filter(({ content }) => typeof content === "string"),
+    ).toEqual([]);
+    expect((await sessionFileNames(folder())).length).toBe(2);
+    await quit(run);
+    expect(await locks()).toEqual([]);
+  });
+
+  it("lists the Root's Sessions on Ctrl+R and resumes one, with its rows, lock and file", async () => {
+    await save(SAVED_ID, "fix login redirect", lite);
+    const run = start();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    await runCodingTask(run.tui, "first");
+
+    const listed = await run.tui.act("session.list", {});
+    if (!listed.ok) throw new Error(JSON.stringify(listed));
+    expect(listed.root).toBe(repoRoot);
+    const statuses = new Map(listed.sessions.map(({ id, status }) => [id, status.kind]));
+    expect(statuses).toEqual(
+      new Map([
+        [SESSION_ID, "current"],
+        [SAVED_ID, "free"],
+      ]),
+    );
+
+    expect(await run.tui.act("session.resume", { sessionId: SAVED_ID, discard: 0 })).toEqual({
+      ok: true,
+    });
+
+    expect(run.tui.latest().session).toMatchObject({ id: SAVED_ID, name: "fix login redirect" });
+    expect(tasks(run.tui.latest())).toEqual(["fix login redirect"]);
+    expect(notices(run.tui.latest())).toEqual([]);
+    expect(await locks()).toEqual([`${SAVED_ID}.lock`]);
+    await runCodingTask(run.tui, "go on");
+    const files = await sessionFileNames(folder());
+    const file = files.find((name) => name.includes(SAVED_ID)) ?? "";
+    const saved = await Bun.file(join(folder(), file)).text();
+    expect(saved).toContain('"objective":"go on"');
+    await quit(run);
+  });
+
+  it("refuses a Session open in another terminal, and stays in the current one", async () => {
+    await save(SAVED_ID, "fix login redirect", lite);
+    await holdLockElsewhere(SAVED_ID);
+    const run = start();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(await run.tui.act("session.resume", { sessionId: SAVED_ID, discard: 0 })).toMatchObject({
+      ok: false,
+      reason: { code: "held", pid: process.ppid },
+    });
+
+    expect(run.tui.latest().session.id).toBe(SESSION_ID);
+    expect((await locks()).sort()).toEqual([`${SESSION_ID}.lock`, `${SAVED_ID}.lock`].sort());
+    await quit(run);
+  });
+
+  it("keeps the current model with a notice when the resumed Session's model fails the checks", async () => {
+    // The newest Session gives the new one its model, and the older one has an unknown model.
+    await save(NEWEST_ID, "add rate limits", lite, "12:00");
+    await save(SAVED_ID, "fix login redirect", scripted);
+    const run = start({ withoutModel: true });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    expect(run.tui.latest().session.model).toEqual(shown(lite));
+
+    expect(await run.tui.act("session.resume", { sessionId: SAVED_ID, discard: 0 })).toEqual({
+      ok: true,
+    });
+
+    expect(run.tui.latest().session).toMatchObject({ id: SAVED_ID, model: shown(lite) });
+    expect(notices(run.tui.latest())).toEqual([
+      `Kept google/${READ_ONLY_RUN.model}: scripted/scripted-1, the model of Session ` +
+        '"fix login redirect", is not a known model.',
+    ]);
+    await quit(run);
+  });
+
+  it("takes the resumed Session's model, and keeps one given with --provider and --model", async () => {
+    await save(NEWEST_ID, "add rate limits", lite, "12:00");
+    await save(SAVED_ID, "fix login redirect", flash);
+    const models: ModelPortConfig[] = [];
+    const following = start({ withoutModel: true, prepare: scriptedAgent({ models }).prepare });
+    await waitFor(() => following.tui.mounted(), "the TUI");
+
+    expect(await following.tui.act("session.resume", { sessionId: SAVED_ID, discard: 0 })).toEqual({
+      ok: true,
+    });
+    expect(following.tui.latest().session.model).toEqual(shown(flash));
+    expect(models.map(({ model }) => shown(model))).toEqual([shown(lite), shown(flash)]);
+    expect(notices(following.tui.latest())).toEqual([]);
+    await quit(following);
+
+    // --provider google --model <lite> always wins (ADR 0009 §9.5), with no notice.
+    const given = start();
+    await waitFor(() => given.tui.mounted(), "the TUI");
+    expect(await given.tui.act("session.resume", { sessionId: SAVED_ID, discard: 0 })).toEqual({
+      ok: true,
+    });
+    expect(given.tui.latest().session).toMatchObject({ id: SAVED_ID, model: shown(lite) });
+    expect(notices(given.tui.latest())).toEqual([]);
+    await quit(given);
+  });
+
+  it("goes on unsaved on Ctrl+N when the new Session's lock cannot be taken", async () => {
+    await holdLockElsewhere(NEW_ID);
+    const run = start({ sessionIds: [SESSION_ID, NEW_ID] });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(await run.tui.act("session.new", { discard: 0 })).toEqual({
+      ok: true,
+      sessionId: NEW_ID,
+      previousSaved: false,
+    });
+
+    expect(notices(run.tui.latest())).toEqual([
+      expect.stringMatching(/^Sessions are not saved: .*is held by another process$/),
+    ]);
+    // The previous Session's lock is released, and the other process keeps its own.
+    expect(await locks()).toEqual([`${NEW_ID}.lock`]);
+    await runCodingTask(run.tui, "unsaved");
+    expect(await sessionFileNames(folder())).toEqual([]);
+    await quit(run);
+  });
+
+  it("mounts the TUI with the Session picker showing in a new Session, with --resume only", async () => {
+    await save(SAVED_ID, "fix login redirect", lite);
+    const picking = start({ pickSession: true });
+    await waitFor(() => picking.tui.mounted(), "the TUI");
+    expect(picking.tui.startedInPicker()).toBe(true);
+    expect(picking.tui.latest().session.id).toBe(SESSION_ID);
+    await quit(picking);
+
+    const plain = start();
+    await waitFor(() => plain.tui.mounted(), "the TUI");
+    expect(plain.tui.startedInPicker()).toBe(false);
+    await quit(plain);
   });
 });
 

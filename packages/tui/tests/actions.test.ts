@@ -97,7 +97,7 @@ describe("session.submit", () => {
     expect(hint()).toBe("The Coding Task could not start: the repository is gone");
     await terminal.press("x");
     await tui.flush();
-    expect(hint()).toBe("Enter run · Esc Esc quit");
+    expect(hint()).toBe("Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit");
   });
 });
 
