@@ -1,0 +1,982 @@
+import type {
+  ExecutableTool,
+  JsonValue,
+  PrepareContext,
+  PrepareOutcome,
+  RepoPath,
+  RunEvent,
+  ToolRegistry,
+} from "@coding-agent/agent-core";
+import type { TSchema } from "typebox";
+import { sanitizeErrorMessage } from "./errors.ts";
+import type { LoadedExtension } from "./loader.ts";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+  ExtensionNotifyLevel,
+  ExtensionSessionStore,
+  ExtensionSystemPromptContext,
+  ExtensionSystemPromptSection,
+  ExtensionUIContext,
+  InputEvent,
+  InputEventResult,
+  SessionShutdownEvent,
+  SessionStartEvent,
+  ToolCallEvent,
+  ToolCallEventResult,
+} from "./public.ts";
+import type { ExtensionHookEventName, ExtensionHookRegistration } from "./staging.ts";
+import { ExtensionTimeoutError, runWithTimeout } from "./timeout.ts";
+
+export const DEFAULT_SESSION_START_TIMEOUT_MS = 10_000;
+export const DEFAULT_SESSION_SHUTDOWN_TIMEOUT_MS = 5_000;
+export const DEFAULT_INPUT_HOOK_TIMEOUT_MS = 5_000;
+export const DEFAULT_SYSTEM_PROMPT_SECTION_TIMEOUT_MS = 5_000;
+export const MAX_OBSERVER_QUEUE_SIZE = 1024;
+
+export interface ExtensionDiagnostic {
+  readonly level: "warning" | "error";
+  readonly extensionId: string;
+  readonly hook: ExtensionHookEventName | "system_prompt_section";
+  readonly message: string;
+}
+
+export interface ExtensionNotice {
+  readonly level: ExtensionNotifyLevel;
+  readonly extensionId: string;
+  readonly message: string;
+}
+
+export type ExtensionRunnerAPI = Pick<ExtensionAPI, "on" | "registerSystemPromptSection">;
+
+export interface ExtensionRunnerLoadTransaction {
+  readonly api: ExtensionRunnerAPI;
+  commit(): void;
+  rollback(): void;
+}
+
+export interface CreateExtensionRunnerOptions {
+  readonly sessionId: string;
+  readonly repoRoot: RepoPath;
+  readonly hasUI: boolean;
+  readonly ui: ExtensionUIContext;
+  /** Optional per-extension UI provider (ADR 0011 §5.2, §5.5); falls back to `ui`. */
+  getUI?(extensionId: string): ExtensionUIContext;
+  getSessionStore?(extensionId: string): ExtensionSessionStore;
+  /**
+   * Optional synchronous lookup for the active tool call id being preflighted (used when wiring
+   * into AgentRun if `run.events()` yields asynchronously); falls back to `observeRunEvent` queue.
+   */
+  getCurrentToolCallId?(toolName: string): string | undefined;
+  cancelRun(): Promise<boolean>;
+  redact?(text: string): string;
+  onDiagnostic?(diagnostic: ExtensionDiagnostic): void;
+  onNotice?(notice: ExtensionNotice): void;
+  readonly sessionStartTimeoutMs?: number;
+  readonly sessionShutdownTimeoutMs?: number;
+  readonly inputTimeoutMs?: number;
+  readonly systemPromptSectionTimeoutMs?: number;
+}
+
+export type InputDispatchOutcome =
+  | { readonly action: "continue"; readonly text: string; readonly transformed: boolean }
+  | { readonly action: "handled" };
+
+export interface RenderedSystemPromptSection {
+  readonly extensionId: string;
+  readonly id: string;
+  readonly title?: string;
+  readonly content: string;
+}
+
+export interface ExtensionRunner {
+  beginExtensionLoad(extensionId: string): ExtensionRunnerLoadTransaction;
+  registerLoadedExtension(extension: LoadedExtension): void;
+  getExtensionContext(extensionId: string): ExtensionContext;
+  setActiveRun(runId: string, signal: AbortSignal): void;
+  clearActiveRun(): void;
+  dispatchSessionStart(event: SessionStartEvent): Promise<void>;
+  /**
+   * Dispatches `input` hooks sequentially in load then registration order.
+   * Seam ordering (ADR 0011 §4.1, §7): runs only in Interactive mode (`hasUI: true`), BEFORE
+   * future `#8` slash-command parsing so extensions can transform or handle raw input first.
+   */
+  dispatchInput(event: InputEvent): Promise<InputDispatchOutcome>;
+  /**
+   * Wraps every tool in `registry` so `tool_call` hooks execute outermost in `prepare`
+   * (after Agent Core Schema Validation, before any `wrapTool` `prepare` and before Approval).
+   */
+  decorateToolRegistry(registry: ToolRegistry): ToolRegistry;
+  decorateTool<S extends TSchema>(tool: ExecutableTool<S>): ExecutableTool<S>;
+  observeRunEvent(event: RunEvent): void;
+  waitForObservers(): Promise<void>;
+  renderSystemPromptSections(
+    ctx: ExtensionSystemPromptContext,
+  ): Promise<readonly RenderedSystemPromptSection[]>;
+  shutdown(event: SessionShutdownEvent): Promise<void>;
+}
+
+interface ExtensionHookHandlerMap {
+  readonly session_start: (event: SessionStartEvent, ctx: ExtensionContext) => void | Promise<void>;
+  readonly session_shutdown: (
+    event: SessionShutdownEvent,
+    ctx: ExtensionContext,
+  ) => void | Promise<void>;
+  readonly input: (
+    event: InputEvent,
+    ctx: ExtensionContext,
+    // biome-ignore lint/suspicious/noConfusingVoidType: ADR 0011 §8.1 contract allows async handlers to return without a value
+  ) => InputEventResult | void | Promise<InputEventResult | void>;
+  readonly tool_call: (
+    event: ToolCallEvent,
+    ctx: ExtensionContext,
+    // biome-ignore lint/suspicious/noConfusingVoidType: ADR 0011 §8.1 contract allows async handlers to return without a value
+  ) => ToolCallEventResult | void | Promise<ToolCallEventResult | void>;
+  readonly run_event: (event: RunEvent, ctx: ExtensionContext) => void | Promise<void>;
+}
+
+type DialogDisallowedHook = "input" | "session_start" | "session_shutdown" | "run_event";
+
+type IssueEmitter = (
+  extensionId: string,
+  hook: ExtensionDiagnostic["hook"],
+  message: string,
+  level?: "warning" | "error",
+) => void;
+
+const EMPTY_SESSION_STORE: ExtensionSessionStore = {
+  getEntries() {
+    return [];
+  },
+};
+
+const ADVISORY_RUN_EVENT_TYPES: ReadonlySet<RunEvent["type"]> = new Set([
+  "assistant_content_delta",
+  "tool_execution_progress",
+  "verification_progress",
+]);
+
+function isAdvisoryRunEvent(event: RunEvent): boolean {
+  return ADVISORY_RUN_EVENT_TYPES.has(event.type);
+}
+
+function cloneToolInput(input: unknown): Readonly<Record<string, JsonValue>> {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    return {};
+  }
+  try {
+    return structuredClone(input) as Readonly<Record<string, JsonValue>>;
+  } catch {
+    return { ...(input as Record<string, JsonValue>) };
+  }
+}
+
+function validateSection(extensionId: string, section: ExtensionSystemPromptSection): void {
+  if (typeof section.id !== "string" || section.id.trim().length === 0) {
+    throw new Error(
+      `Extension "${extensionId}" system prompt section id must be a non-empty string`,
+    );
+  }
+  if (typeof section.render !== "function") {
+    throw new Error(
+      `Extension "${extensionId}" system prompt section "${section.id}" must define a render(ctx) function`,
+    );
+  }
+}
+
+function combineAbortSignals(signals: readonly AbortSignal[]): AbortSignal {
+  const unique: AbortSignal[] = [];
+  for (const sig of signals) {
+    if (!unique.includes(sig)) unique.push(sig);
+  }
+  if (unique.length === 1 && unique[0] !== undefined) return unique[0];
+  return AbortSignal.any(unique);
+}
+
+class ExtensionObserverQueue {
+  private readonly queue: RunEvent[] = [];
+  private readonly lagNotifiedRuns = new Set<string>();
+  private draining = false;
+  private drainPromise: Promise<void> | undefined;
+
+  constructor(
+    private readonly extensionId: string,
+    private readonly getHandlers: () => readonly ExtensionHookHandlerMap["run_event"][],
+    private readonly getContext: () => ExtensionContext,
+    private readonly isStopped: () => boolean,
+    private readonly redact: (text: string) => string,
+    private readonly emitIssue: IssueEmitter,
+  ) {}
+
+  enqueue(event: RunEvent): void {
+    if (this.getHandlers().length === 0) return;
+
+    if (this.queue.length >= MAX_OBSERVER_QUEUE_SIZE) {
+      if (isAdvisoryRunEvent(event)) {
+        this.emitLagNoticeOncePerRun(event.runId, true);
+        return;
+      }
+      // Committed events are never dropped (ADR 0011 §4.2): evict an advisory event if present,
+      // otherwise retain the committed event in the queue.
+      const advisoryIndex = this.queue.findIndex(isAdvisoryRunEvent);
+      const evictedAdvisory = advisoryIndex !== -1;
+      if (evictedAdvisory) {
+        this.queue.splice(advisoryIndex, 1);
+      }
+      this.emitLagNoticeOncePerRun(event.runId, evictedAdvisory);
+      this.queue.push(event);
+    } else {
+      this.queue.push(event);
+    }
+
+    this.startDrain();
+  }
+
+  clear(): void {
+    this.queue.length = 0;
+  }
+
+  waitForIdle(): Promise<void> | undefined {
+    return this.drainPromise;
+  }
+
+  private emitLagNoticeOncePerRun(runId: string, droppedAdvisory: boolean): void {
+    if (this.lagNotifiedRuns.has(runId)) return;
+    this.lagNotifiedRuns.add(runId);
+    const detail = droppedAdvisory
+      ? `dropping advisory events for run ${runId}`
+      : `retaining committed events for run ${runId}`;
+    this.emitIssue(
+      this.extensionId,
+      "run_event",
+      `Extension "${this.extensionId}" observer queue exceeded ${MAX_OBSERVER_QUEUE_SIZE} events; ${detail}`,
+      "warning",
+    );
+  }
+
+  private startDrain(): void {
+    if (this.draining || this.isStopped()) return;
+    this.draining = true;
+
+    const run = async (): Promise<void> => {
+      try {
+        // Yield so observeRunEvent() never executes extension code synchronously on the Agent Run's
+        // call stack (ADR 0011 §4.2).
+        await Promise.resolve();
+        while (!this.isStopped() && this.queue.length > 0) {
+          const nextEvent = this.queue.shift();
+          if (nextEvent === undefined) break;
+          const handlers = this.getHandlers();
+          const ctx = this.getContext();
+          for (const handler of handlers) {
+            if (this.isStopped()) break;
+            try {
+              await handler(nextEvent, ctx);
+            } catch (error) {
+              this.emitIssue(
+                this.extensionId,
+                "run_event",
+                `Extension "${this.extensionId}" run_event hook failed: ${sanitizeErrorMessage(error, this.redact, "extension error")}`,
+              );
+            }
+          }
+        }
+      } finally {
+        this.draining = false;
+        this.drainPromise = undefined;
+      }
+    };
+
+    this.drainPromise = run();
+  }
+}
+
+interface RegisteredExtensionState {
+  readonly extensionId: string;
+  readonly hooks: ExtensionHookRegistration[];
+  readonly sections: Map<string, ExtensionSystemPromptSection>;
+  readonly invalidators: Array<() => void>;
+  readonly observerQueue: ExtensionObserverQueue;
+}
+
+interface PendingToolCallEntry {
+  readonly id: string;
+  readonly name: string;
+  prepared: boolean;
+}
+
+export function createExtensionRunner(options: CreateExtensionRunnerOptions): ExtensionRunner {
+  const extensions: RegisteredExtensionState[] = [];
+  const extensionsById = new Map<string, RegisteredExtensionState>();
+  const contextCache = new Map<string, ExtensionContext>();
+  const runnerAbortController = new AbortController();
+
+  const redact = options.redact ?? ((text: string) => text);
+  const sessionStartTimeoutMs = options.sessionStartTimeoutMs ?? DEFAULT_SESSION_START_TIMEOUT_MS;
+  const sessionShutdownTimeoutMs =
+    options.sessionShutdownTimeoutMs ?? DEFAULT_SESSION_SHUTDOWN_TIMEOUT_MS;
+  const inputTimeoutMs = options.inputTimeoutMs ?? DEFAULT_INPUT_HOOK_TIMEOUT_MS;
+  const systemPromptSectionTimeoutMs =
+    options.systemPromptSectionTimeoutMs ?? DEFAULT_SYSTEM_PROMPT_SECTION_TIMEOUT_MS;
+
+  let activeRunId: string | undefined;
+  let activeRunSignal: AbortSignal | undefined;
+  let observersStopped = false;
+  let invalidated = false;
+  let shutdownPromise: Promise<void> | undefined;
+  const pendingToolCalls: PendingToolCallEntry[] = [];
+
+  const trackToolCallLifecycle = (event: RunEvent): void => {
+    if (event.type === "run_started" || event.type === "run_settled") {
+      pendingToolCalls.length = 0;
+      return;
+    }
+    if (event.type === "tool_call_queued") {
+      pendingToolCalls.push({
+        id: event.data.toolCall.id,
+        name: event.data.toolCall.name,
+        prepared: false,
+      });
+      return;
+    }
+    if (event.type === "tool_call_completed") {
+      const idx = pendingToolCalls.findIndex((entry) => entry.id === event.data.toolCallId);
+      if (idx !== -1) pendingToolCalls.splice(idx, 1);
+    }
+  };
+
+  const resolveToolCallId = (toolName: string): string => {
+    const syncId = options.getCurrentToolCallId?.(toolName);
+    if (syncId !== undefined) return syncId;
+    const nextUnprepared = pendingToolCalls.find(
+      (entry) => entry.name === toolName && !entry.prepared,
+    );
+    if (nextUnprepared !== undefined) {
+      nextUnprepared.prepared = true;
+      return nextUnprepared.id;
+    }
+    return "";
+  };
+
+  const emitIssue: IssueEmitter = (extensionId, hook, message, level = "error") => {
+    const safeMessage = redact(message);
+    options.onDiagnostic?.({
+      level,
+      extensionId,
+      hook,
+      message: safeMessage,
+    });
+    options.onNotice?.({
+      level,
+      extensionId,
+      message: safeMessage,
+    });
+  };
+
+  const emitDiagnosticOnly = (
+    extensionId: string,
+    hook: ExtensionDiagnostic["hook"],
+    message: string,
+    level: "warning" | "error" = "warning",
+  ): void => {
+    options.onDiagnostic?.({
+      level,
+      extensionId,
+      hook,
+      message: redact(message),
+    });
+  };
+
+  const filterExtensionHandlers = <K extends ExtensionHookEventName>(
+    hooks: readonly ExtensionHookRegistration[],
+    eventName: K,
+  ): readonly ExtensionHookHandlerMap[K][] => {
+    const matched: ExtensionHookHandlerMap[K][] = [];
+    for (const hook of hooks) {
+      if (hook.event === eventName) {
+        matched.push(hook.handler as unknown as ExtensionHookHandlerMap[K]);
+      }
+    }
+    return matched;
+  };
+
+  const snapshotHandlers = <K extends ExtensionHookEventName>(
+    eventName: K,
+  ): ReadonlyArray<{
+    readonly extensionId: string;
+    readonly handler: ExtensionHookHandlerMap[K];
+  }> => {
+    const result: Array<{
+      readonly extensionId: string;
+      readonly handler: ExtensionHookHandlerMap[K];
+    }> = [];
+    for (const ext of extensions) {
+      for (const handler of filterExtensionHandlers(ext.hooks, eventName)) {
+        result.push({ extensionId: ext.extensionId, handler });
+      }
+    }
+    return result;
+  };
+
+  const assertNotInvalidated = (extensionId: string, kind: "API" | "Context"): void => {
+    if (invalidated) {
+      throw new Error(
+        `Extension ${kind} handle for "${extensionId}" is stale after Extension Reload`,
+      );
+    }
+  };
+
+  const resolveBaseUI = (extensionId: string): ExtensionUIContext => {
+    assertNotInvalidated(extensionId, "Context");
+    return options.getUI ? options.getUI(extensionId) : options.ui;
+  };
+
+  const createGuardedUI = (
+    extensionId: string,
+    disallowedDialogHook?: DialogDisallowedHook,
+  ): ExtensionUIContext => {
+    const blockDialog = <T>(method: string, fallback: T): Promise<T> => {
+      assertNotInvalidated(extensionId, "Context");
+      if (disallowedDialogHook !== undefined) {
+        emitDiagnosticOnly(
+          extensionId,
+          disallowedDialogHook,
+          `Extension "${extensionId}" cannot open UI dialog "${method}" from "${disallowedDialogHook}" hook (ADR 0011 §5.2)`,
+          "warning",
+        );
+      }
+      return Promise.resolve(fallback);
+    };
+
+    return Object.freeze<ExtensionUIContext>({
+      select(title, opts, dialogOpts) {
+        if (disallowedDialogHook !== undefined) return blockDialog("select", undefined);
+        return resolveBaseUI(extensionId).select(title, opts, dialogOpts);
+      },
+      confirm(title, message, dialogOpts) {
+        if (disallowedDialogHook !== undefined) return blockDialog("confirm", false);
+        return resolveBaseUI(extensionId).confirm(title, message, dialogOpts);
+      },
+      input(title, placeholder, dialogOpts) {
+        if (disallowedDialogHook !== undefined) return blockDialog("input", undefined);
+        return resolveBaseUI(extensionId).input(title, placeholder, dialogOpts);
+      },
+      editor(title, prefill, dialogOpts) {
+        if (disallowedDialogHook !== undefined) return blockDialog("editor", undefined);
+        return resolveBaseUI(extensionId).editor(title, prefill, dialogOpts);
+      },
+      notify(text, level) {
+        resolveBaseUI(extensionId).notify(text, level);
+      },
+      setStatus(key, spans) {
+        resolveBaseUI(extensionId).setStatus(key, spans);
+      },
+      setWidget(key, lines) {
+        resolveBaseUI(extensionId).setWidget(key, lines);
+      },
+    });
+  };
+
+  const createGuardedSessionStore = (extensionId: string): ExtensionSessionStore =>
+    Object.freeze<ExtensionSessionStore>({
+      getEntries(customType?: string) {
+        assertNotInvalidated(extensionId, "Context");
+        const store = options.getSessionStore
+          ? options.getSessionStore(extensionId)
+          : EMPTY_SESSION_STORE;
+        return store.getEntries(customType);
+      },
+    });
+
+  const getExtensionContext = (extensionId: string): ExtensionContext => {
+    const existing = contextCache.get(extensionId);
+    if (existing !== undefined) return existing;
+
+    const guardedUI = createGuardedUI(extensionId);
+    const guardedSession = createGuardedSessionStore(extensionId);
+
+    const ctx: ExtensionContext = Object.freeze<ExtensionContext>({
+      get sessionId() {
+        assertNotInvalidated(extensionId, "Context");
+        return options.sessionId;
+      },
+      get repoRoot() {
+        assertNotInvalidated(extensionId, "Context");
+        return options.repoRoot;
+      },
+      get runId() {
+        assertNotInvalidated(extensionId, "Context");
+        return activeRunId;
+      },
+      get signal() {
+        assertNotInvalidated(extensionId, "Context");
+        return activeRunSignal ?? runnerAbortController.signal;
+      },
+      get hasUI() {
+        assertNotInvalidated(extensionId, "Context");
+        return options.hasUI;
+      },
+      get ui() {
+        assertNotInvalidated(extensionId, "Context");
+        return guardedUI;
+      },
+      get session() {
+        assertNotInvalidated(extensionId, "Context");
+        return guardedSession;
+      },
+      cancelRun() {
+        assertNotInvalidated(extensionId, "Context");
+        return options.cancelRun();
+      },
+    });
+
+    contextCache.set(extensionId, ctx);
+    return ctx;
+  };
+
+  const getHookContextWithoutDialogs = (
+    extensionId: string,
+    hook: DialogDisallowedHook,
+  ): ExtensionContext => {
+    const baseCtx = getExtensionContext(extensionId);
+    const restrictedUI = createGuardedUI(extensionId, hook);
+    return Object.freeze(
+      Object.create(baseCtx, {
+        ui: {
+          get() {
+            assertNotInvalidated(extensionId, "Context");
+            return restrictedUI;
+          },
+          enumerable: true,
+        },
+      }) as ExtensionContext,
+    );
+  };
+
+  const getToolCallContext = (extensionId: string, prepSignal: AbortSignal): ExtensionContext => {
+    const baseCtx = getExtensionContext(extensionId);
+    const signals: AbortSignal[] = [prepSignal, runnerAbortController.signal];
+    if (activeRunSignal !== undefined) {
+      signals.push(activeRunSignal);
+    }
+    const combinedSignal = combineAbortSignals(signals);
+    return Object.freeze(
+      Object.create(baseCtx, {
+        signal: {
+          get() {
+            assertNotInvalidated(extensionId, "Context");
+            return combinedSignal;
+          },
+          enumerable: true,
+        },
+      }) as ExtensionContext,
+    );
+  };
+
+  const getOrCreateExtensionState = (extensionId: string): RegisteredExtensionState => {
+    let state = extensionsById.get(extensionId);
+    if (state === undefined) {
+      const hooks: ExtensionHookRegistration[] = [];
+      const observerQueue = new ExtensionObserverQueue(
+        extensionId,
+        () => filterExtensionHandlers(hooks, "run_event"),
+        () => getHookContextWithoutDialogs(extensionId, "run_event"),
+        () => observersStopped || invalidated,
+        redact,
+        emitIssue,
+      );
+      state = {
+        extensionId,
+        hooks,
+        sections: new Map(),
+        invalidators: [],
+        observerQueue,
+      };
+      extensions.push(state);
+      extensionsById.set(extensionId, state);
+    }
+    return state;
+  };
+
+  const addSectionUnique = (
+    target: Map<string, ExtensionSystemPromptSection>,
+    extensionId: string,
+    section: ExtensionSystemPromptSection,
+  ): void => {
+    if (target.has(section.id)) {
+      throw new Error(
+        `Duplicate system prompt section id "${section.id}" registered by extension "${extensionId}"`,
+      );
+    }
+    target.set(section.id, section);
+  };
+
+  const createLoadTransaction = (extensionId: string) => {
+    assertNotInvalidated(extensionId, "API");
+    let phase: "loading" | "committed" | "rolled_back" = "loading";
+    const stagedHooks: ExtensionHookRegistration[] = [];
+    const stagedSections = new Map<string, ExtensionSystemPromptSection>();
+
+    const assertUsable = (action: string): void => {
+      assertNotInvalidated(extensionId, "API");
+      if (phase === "rolled_back") {
+        throw new Error(`Extension "${extensionId}" failed to load and cannot ${action}`);
+      }
+    };
+
+    const rollback = (): void => {
+      if (phase !== "loading") return;
+      stagedHooks.length = 0;
+      stagedSections.clear();
+      phase = "rolled_back";
+    };
+
+    const registerHook = (
+      event: ExtensionHookEventName,
+      handler: (...args: never[]) => unknown,
+    ): void => {
+      assertUsable("register hooks");
+      if (typeof handler !== "function") {
+        throw new Error(`Extension "${extensionId}" hook "${event}" handler must be a function`);
+      }
+      if (phase === "loading") {
+        stagedHooks.push({ event, handler });
+        return;
+      }
+      getOrCreateExtensionState(extensionId).hooks.push({ event, handler });
+    };
+
+    const api: ExtensionRunnerAPI = {
+      on(event: ExtensionHookEventName, handler: (...args: never[]) => unknown): void {
+        registerHook(event, handler);
+      },
+
+      registerSystemPromptSection(section: ExtensionSystemPromptSection): void {
+        assertUsable("register system prompt sections");
+        validateSection(extensionId, section);
+        if (phase === "loading") {
+          addSectionUnique(stagedSections, extensionId, section);
+          return;
+        }
+        addSectionUnique(getOrCreateExtensionState(extensionId).sections, extensionId, section);
+      },
+    };
+
+    return {
+      api,
+      registerHook,
+      commit(): void {
+        assertNotInvalidated(extensionId, "API");
+        if (phase !== "loading") return;
+        const state = getOrCreateExtensionState(extensionId);
+        for (const section of stagedSections.values()) {
+          if (state.sections.has(section.id)) {
+            rollback();
+            throw new Error(
+              `Duplicate system prompt section id "${section.id}" registered by extension "${extensionId}"`,
+            );
+          }
+        }
+        state.hooks.push(...stagedHooks);
+        for (const [id, section] of stagedSections) {
+          state.sections.set(id, section);
+        }
+        phase = "committed";
+      },
+      rollback,
+    };
+  };
+
+  const beginExtensionLoad = (extensionId: string): ExtensionRunnerLoadTransaction => {
+    const tx = createLoadTransaction(extensionId);
+    return {
+      api: tx.api,
+      commit: tx.commit,
+      rollback: tx.rollback,
+    };
+  };
+
+  const registerLoadedExtension = (extension: LoadedExtension): void => {
+    const tx = createLoadTransaction(extension.id);
+    try {
+      for (const hook of extension.registrations.hooks) {
+        tx.registerHook(hook.event, hook.handler);
+      }
+      for (const section of extension.registrations.systemPromptSections) {
+        tx.api.registerSystemPromptSection(section);
+      }
+      tx.commit();
+      getOrCreateExtensionState(extension.id).invalidators.push(() => extension.invalidate());
+    } catch (error) {
+      tx.rollback();
+      extension.invalidate();
+      throw error;
+    }
+  };
+
+  return {
+    beginExtensionLoad,
+    registerLoadedExtension,
+    getExtensionContext,
+    setActiveRun(runId: string, signal: AbortSignal): void {
+      activeRunId = runId;
+      activeRunSignal = signal;
+    },
+    clearActiveRun(): void {
+      activeRunId = undefined;
+      activeRunSignal = undefined;
+    },
+    async dispatchSessionStart(event: SessionStartEvent): Promise<void> {
+      if (invalidated || shutdownPromise !== undefined) return;
+      const handlers = snapshotHandlers("session_start");
+      for (const { extensionId, handler } of handlers) {
+        const ctx = getHookContextWithoutDialogs(extensionId, "session_start");
+        try {
+          await runWithTimeout(
+            () => handler(event, ctx),
+            sessionStartTimeoutMs,
+            `Extension "${extensionId}" session_start hook`,
+          );
+        } catch (error) {
+          emitIssue(
+            extensionId,
+            "session_start",
+            `Extension "${extensionId}" session_start hook failed: ${sanitizeErrorMessage(error, redact, "extension error")}`,
+          );
+        }
+      }
+    },
+    async dispatchInput(event: InputEvent): Promise<InputDispatchOutcome> {
+      // Headless runs never execute `input` hooks (ADR 0011 §4.1).
+      if (invalidated || shutdownPromise !== undefined || !options.hasUI) {
+        return { action: "continue", text: event.text, transformed: false };
+      }
+      const handlers = snapshotHandlers("input");
+      let currentText = event.text;
+      let transformed = false;
+
+      for (const { extensionId, handler } of handlers) {
+        const ctx = getHookContextWithoutDialogs(extensionId, "input");
+        let outcome: unknown;
+        try {
+          outcome = await runWithTimeout(
+            () => handler({ text: currentText, kind: event.kind }, ctx),
+            inputTimeoutMs,
+            `Extension "${extensionId}" input hook`,
+          );
+        } catch (error) {
+          emitIssue(
+            extensionId,
+            "input",
+            `Extension "${extensionId}" input hook failed: ${sanitizeErrorMessage(error, redact, "extension error")}`,
+          );
+          continue;
+        }
+
+        if (outcome === undefined || outcome === null || typeof outcome !== "object") {
+          continue;
+        }
+        const record = outcome as Record<string, unknown>;
+        if (record.action === "handled") {
+          return { action: "handled" };
+        }
+        if (record.action === "transform" && typeof record.text === "string") {
+          currentText = record.text;
+          transformed = true;
+        }
+      }
+
+      return { action: "continue", text: currentText, transformed };
+    },
+    decorateTool<S extends TSchema>(tool: ExecutableTool<S>): ExecutableTool<S> {
+      return {
+        ...tool,
+        async prepare(input, prepCtx: PrepareContext): Promise<PrepareOutcome<S>> {
+          const handlers = invalidated ? [] : snapshotHandlers("tool_call");
+          if (handlers.length > 0) {
+            const toolCallId = resolveToolCallId(tool.name);
+            for (const { extensionId, handler } of handlers) {
+              const ctx = getToolCallContext(extensionId, prepCtx.signal);
+              const event: ToolCallEvent = {
+                toolCallId,
+                toolName: tool.name,
+                input: cloneToolInput(input),
+              };
+              let outcome: unknown;
+              try {
+                // No extra timer inside an Agent Run (ADR 0011 §4.3); bounded by RunLimits and
+                // Cancellation Grace Period via `prepCtx.signal`.
+                outcome = await handler(event, ctx);
+              } catch (error) {
+                const detail = sanitizeErrorMessage(error, redact, "extension error");
+                const message = `Extension "${extensionId}" tool_call hook failed (fail-closed): ${detail}`;
+                emitIssue(extensionId, "tool_call", message);
+                return {
+                  ok: false,
+                  code: "PERMISSION_DENIED",
+                  message: redact(message),
+                };
+              }
+
+              if (
+                outcome !== undefined &&
+                outcome !== null &&
+                typeof outcome === "object" &&
+                (outcome as Record<string, unknown>).block === true
+              ) {
+                const rawReason = (outcome as Record<string, unknown>).reason;
+                const reason =
+                  typeof rawReason === "string" && rawReason.trim().length > 0
+                    ? redact(rawReason)
+                    : `Tool "${tool.name}" blocked by extension "${extensionId}"`;
+                return {
+                  ok: false,
+                  code: "PERMISSION_DENIED",
+                  message: reason,
+                };
+              }
+            }
+          }
+          return tool.prepare(input, prepCtx);
+        },
+      };
+    },
+    decorateToolRegistry(registry: ToolRegistry): ToolRegistry {
+      const decoratedList = Object.freeze(registry.list().map((tool) => this.decorateTool(tool)));
+      const byName = new Map(decoratedList.map((tool) => [tool.name, tool]));
+      return {
+        get: (name) => byName.get(name),
+        list: () => decoratedList,
+      };
+    },
+    observeRunEvent(event: RunEvent): void {
+      if (observersStopped || invalidated) return;
+      trackToolCallLifecycle(event);
+      for (const ext of extensions) {
+        ext.observerQueue.enqueue(event);
+      }
+    },
+    async waitForObservers(): Promise<void> {
+      const pending = extensions
+        .map((ext) => ext.observerQueue.waitForIdle())
+        .filter((p): p is Promise<void> => p !== undefined);
+      if (pending.length > 0) {
+        await Promise.all(pending);
+      }
+    },
+    async renderSystemPromptSections(
+      ctx: ExtensionSystemPromptContext,
+    ): Promise<readonly RenderedSystemPromptSection[]> {
+      if (invalidated || shutdownPromise !== undefined) return [];
+      const snapshot: Array<{
+        readonly extensionId: string;
+        readonly section: ExtensionSystemPromptSection;
+      }> = [];
+      for (const ext of extensions) {
+        for (const section of ext.sections.values()) {
+          snapshot.push({ extensionId: ext.extensionId, section });
+        }
+      }
+
+      const rendered: RenderedSystemPromptSection[] = [];
+      for (const { extensionId, section } of snapshot) {
+        let content: unknown;
+        try {
+          content = await runWithTimeout(
+            () => section.render({ repoRoot: ctx.repoRoot, reason: ctx.reason }),
+            systemPromptSectionTimeoutMs,
+            `Extension "${extensionId}" system prompt section "${section.id}"`,
+          );
+        } catch (error) {
+          emitIssue(
+            extensionId,
+            "system_prompt_section",
+            `Extension "${extensionId}" system prompt section "${section.id}" failed: ${sanitizeErrorMessage(error, redact, "extension error")}`,
+          );
+          continue;
+        }
+
+        if (typeof content !== "string" || content.length === 0) {
+          continue;
+        }
+        rendered.push({
+          extensionId,
+          id: section.id,
+          ...(section.title !== undefined ? { title: section.title } : {}),
+          content,
+        });
+      }
+
+      return rendered;
+    },
+    shutdown(event: SessionShutdownEvent): Promise<void> {
+      if (shutdownPromise !== undefined) return shutdownPromise;
+      if (invalidated) return Promise.resolve();
+
+      shutdownPromise = (async () => {
+        // Stop observer delivery and drop queued events BEFORE running session_shutdown handlers
+        // (ADR 0011 §2.7, §4.2).
+        observersStopped = true;
+        pendingToolCalls.length = 0;
+        for (const ext of extensions) {
+          ext.observerQueue.clear();
+        }
+
+        // Group session_shutdown handlers by extension so the 5_000 ms timeout is budgeted per
+        // extension, not per handler (ADR 0011 §2.7).
+        const byExtension: Array<{
+          readonly extensionId: string;
+          readonly handlers: readonly ExtensionHookHandlerMap["session_shutdown"][];
+        }> = [];
+        for (const ext of extensions) {
+          const extHandlers = filterExtensionHandlers(ext.hooks, "session_shutdown");
+          if (extHandlers.length > 0) {
+            byExtension.push({ extensionId: ext.extensionId, handlers: extHandlers });
+          }
+        }
+
+        for (const { extensionId, handlers } of byExtension) {
+          const ctx = getHookContextWithoutDialogs(extensionId, "session_shutdown");
+          const deadline = Date.now() + sessionShutdownTimeoutMs;
+          for (const handler of handlers) {
+            const remainingMs = deadline - Date.now();
+            if (remainingMs <= 0) {
+              emitIssue(
+                extensionId,
+                "session_shutdown",
+                `Extension "${extensionId}" session_shutdown hook failed: Extension "${extensionId}" session_shutdown timed out after ${sessionShutdownTimeoutMs}ms`,
+              );
+              break;
+            }
+            try {
+              await runWithTimeout(
+                () => handler(event, ctx),
+                remainingMs,
+                `Extension "${extensionId}" session_shutdown hook`,
+              );
+            } catch (error) {
+              emitIssue(
+                extensionId,
+                "session_shutdown",
+                `Extension "${extensionId}" session_shutdown hook failed: ${sanitizeErrorMessage(error, redact, "extension error")}`,
+              );
+              if (error instanceof ExtensionTimeoutError) {
+                break;
+              }
+            }
+          }
+        }
+
+        invalidated = true;
+        runnerAbortController.abort();
+        for (const ext of extensions) {
+          for (const invalidate of ext.invalidators) {
+            invalidate();
+          }
+        }
+      })();
+
+      return shutdownPromise;
+    },
+  };
+}
