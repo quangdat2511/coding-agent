@@ -194,3 +194,16 @@ export function createTestTerminal(columns: number, rows: number): TestTerminal 
     dispose: () => terminal.dispose(),
   };
 }
+
+// The palette color of the first cell of `text` on the screen, or null for the default color.
+export function colorOf(terminal: TestTerminal, text: string): number | null {
+  const screen = terminal.screen();
+  const row = screen.findIndex((line) => line.includes(text));
+  if (row < 0) {
+    throw new Error(`${JSON.stringify(text)} is not on the screen`);
+  }
+  const column = screen[row]?.indexOf(text) ?? 0;
+  const buffer = terminal.terminal.buffer.active;
+  const cell = buffer.getLine(buffer.viewportY + row)?.getCell(column);
+  return cell?.isFgPalette() ? cell.getFgColor() : null;
+}

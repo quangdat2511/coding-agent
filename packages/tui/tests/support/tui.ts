@@ -109,7 +109,7 @@ export function mountOn(
       ...(keys.startInPicker === true ? { startInPicker: true } : {}),
     },
     { ...terminal.streams, ...streams },
-    { home: HOME, ...options },
+    { home: HOME, env: {}, ...options },
   );
   mounted.push({ tui, terminal });
   return { ...tui, update: (next) => tui.update(modelOf(next)) };

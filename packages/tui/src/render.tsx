@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { render } from "ink";
+import { StylingProvider, stylingAllowed } from "./colors.ts";
 import { type Editor, type EditorLayout, EMPTY_EDITOR, edit, editorView } from "./editor.ts";
 import {
   Frame,
@@ -82,6 +83,9 @@ export interface TuiOptions {
   readonly kittyKeyboard?: boolean;
   // The home directory, from which the top border shows the Repository Root as "~/shop".
   readonly home?: string;
+  // The environment that decides whether the TUI draws colors: NO_COLOR, TERM and CI. Tests give
+  // it their own so the machine they run on decides nothing.
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 // What the TUI shows and how it reads keys. renderTui fills in keySet and hints from the platform;
@@ -143,6 +147,8 @@ export function mountTui(
   const bindings = keyBindings(props.keySet);
   const now = options.now ?? Date.now;
   const home = options.home ?? homedir();
+  // Decided once, as the TUI mounts, and kept for as long as it is shown.
+  const styled = stylingAllowed(streams.stdout, options.env ?? process.env);
   // Turns the spinner of the top border while a run is shown.
   let spinner: ReturnType<typeof setInterval> | undefined;
   let model = props.model;
@@ -337,34 +343,36 @@ export function mountTui(
       );
     }
     instance.rerender(
-      <Frame
-        rows={rows.slice(top, top + viewportHeight)}
-        layout={frame}
-        columns={columns}
-        title={sessionTitle(model.session, home)}
-        state={runState(model.run, now(), model.queue.waiting)}
-        picker={picker}
-        queue={queueRows}
-        prompt={prompt}
-        usage={model.session.usage}
-        hints={keyHints(
-          hintMode(mode, overlay.summaryRows),
-          bindings,
-          hints,
-          model.queue.items.length > 0,
-        )}
-        // A notice takes the whole bottom border, so a confirmation is never cut for the counts.
-        counts={input.notice === undefined ? queueCounts(model.queue) : ""}
-        notice={input.notice}
-        overlay={overlayProps}
-        cursor={cursor}
-        interactive={interactive}
-        onKey={(text: string, key: KeyPress) =>
-          perform(routeKey(resting() ? "queue" : currentMode(), text, key, bindings))
-        }
-        onPaste={(text: string) => perform(routePaste(currentMode(), text))}
-        onWheel={(direction) => draw(direction * WHEEL_ROWS)}
-      />,
+      <StylingProvider value={styled}>
+        <Frame
+          rows={rows.slice(top, top + viewportHeight)}
+          layout={frame}
+          columns={columns}
+          title={sessionTitle(model.session, home)}
+          state={runState(model.run, now(), model.queue.waiting)}
+          picker={picker}
+          queue={queueRows}
+          prompt={prompt}
+          usage={model.session.usage}
+          hints={keyHints(
+            hintMode(mode, overlay.summaryRows),
+            bindings,
+            hints,
+            model.queue.items.length > 0,
+          )}
+          // A notice takes the whole bottom border, so a confirmation is never cut for the counts.
+          counts={input.notice === undefined ? queueCounts(model.queue) : ""}
+          notice={input.notice}
+          overlay={overlayProps}
+          cursor={cursor}
+          interactive={interactive}
+          onKey={(text: string, key: KeyPress) =>
+            perform(routeKey(resting() ? "queue" : currentMode(), text, key, bindings))
+          }
+          onPaste={(text: string) => perform(routePaste(currentMode(), text))}
+          onWheel={(direction) => draw(direction * WHEEL_ROWS)}
+        />
+      </StylingProvider>,
     );
   }
 

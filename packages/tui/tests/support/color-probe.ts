@@ -3,26 +3,13 @@
 // terminal. The probe draws the frame and prints the palette color of each probed text as JSON.
 import { writeSync } from "node:fs";
 import { QUIT_CONFIRMATION } from "../../src/replies.ts";
-import { createTestTerminal, KEYS, type TestTerminal } from "./terminal.ts";
+import { colorOf, createTestTerminal, KEYS, type TestTerminal } from "./terminal.ts";
 import { HOME, mountOn, recordingHandlers, SESSION, unmountTui } from "./tui.ts";
 
 const COLUMNS = 84;
 // Tall enough for the picker's heading, the blank row under it and a row of each status.
 const ROWS = 14;
 const NOTICE = "Sessions are not saved: EACCES";
-
-// The palette color of the first cell of `text` on the screen, or null for the default color.
-function colorOf(terminal: TestTerminal, text: string): number | null {
-  const screen = terminal.screen();
-  const row = screen.findIndex((line) => line.includes(text));
-  if (row < 0) {
-    throw new Error(`${JSON.stringify(text)} is not on the screen`);
-  }
-  const column = screen[row]?.indexOf(text) ?? 0;
-  const buffer = terminal.terminal.buffer.active;
-  const cell = buffer.getLine(buffer.viewportY + row)?.getCell(column);
-  return cell?.isFgPalette() ? cell.getFgColor() : null;
-}
 
 // The palette color of the mark on the picker row that names `name`, and whether its name is dim.
 function pickerRowOf(terminal: TestTerminal, name: string) {

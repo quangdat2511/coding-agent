@@ -1,12 +1,12 @@
 import { Box, Text, useCursor } from "ink";
 import type { ReactNode } from "react";
 import stringWidth from "string-width";
-import { AMBER, BLUE, GREEN } from "./colors.ts";
+import { AMBER, BLUE, GREEN, useColor } from "./colors.ts";
 import type { EditorView } from "./editor.ts";
 import { formatCost, formatTokens } from "./format.ts";
 import type { KeyPress } from "./input.ts";
 import { ApprovalOverlay, type OverlayGeometry } from "./overlay.tsx";
-import type { PickerRow } from "./picker.ts";
+import type { PickerMark, PickerRow } from "./picker.ts";
 import { BADGE_COLUMNS, EDIT_MARKER, type QueueStripRow, textColumn } from "./queue-strip.ts";
 import { type SessionViewRow, TASK_CONTINUATION, TASK_MARKER } from "./rows.ts";
 import { SessionView } from "./session-view.tsx";
@@ -345,7 +345,7 @@ function PickerView({ rows, height }: { rows: readonly PickerRow[]; height: numb
           case "session":
             return (
               <Text key={row.id} wrap="truncate-end" dimColor={row.dimmed} inverse={row.selected}>
-                <Text color={row.mark.color}>{row.mark.text}</Text>
+                <StatusMark mark={row.mark} />
                 {` ${row.text}`}
               </Text>
             );
@@ -357,6 +357,12 @@ function PickerView({ rows, height }: { rows: readonly PickerRow[]; height: numb
       })}
     </Box>
   );
+}
+
+// The mark of a Session row, in the color of its status unless the styling gate is closed.
+function StatusMark({ mark }: { mark: PickerMark }) {
+  const color = useColor(mark.color);
+  return <Text color={color}>{mark.text}</Text>;
 }
 
 function Separator({ columns }: { columns: number }) {
@@ -372,10 +378,12 @@ function Separator({ columns }: { columns: number }) {
 // not dimmed, and its rows after the first are indented under its text, as are an edit's, which
 // shows EDIT_MARKER after the badge.
 function QueueRow({ row }: { row: QueueStripRow }) {
+  const waiting = useColor(AMBER);
+  const badge = useColor(row.kind === "item" ? row.badge.color : undefined);
   switch (row.kind) {
     case "waiting":
       return (
-        <Text color={AMBER} wrap="truncate-end">
+        <Text color={waiting} wrap="truncate-end">
           {row.text}
         </Text>
       );
@@ -389,11 +397,11 @@ function QueueRow({ row }: { row: QueueStripRow }) {
       const lead =
         row.line === 0 ? (
           <>
-            <Text color={row.badge.color} inverse={row.selected}>
+            <Text color={badge} inverse={row.selected}>
               {row.badge.text.padEnd(BADGE_COLUMNS)}
             </Text>
             <Text> </Text>
-            {row.edit ? <Text color={AMBER}>{EDIT_MARKER}</Text> : null}
+            {row.edit ? <Text color={waiting}>{EDIT_MARKER}</Text> : null}
           </>
         ) : (
           <Text>{" ".repeat(textColumn(row.edit))}</Text>
@@ -451,6 +459,8 @@ function BorderRow({
   right?: Segment;
   columns: number;
 }) {
+  const leftColor = useColor(left.color);
+  const rightColor = useColor(right?.color);
   const start = `${corners[0]}─`;
   const end = `─${corners[1]}`;
   // The space around each text.
@@ -467,9 +477,9 @@ function BorderRow({
   return (
     <Text wrap="truncate-end">
       <Text dimColor>{start}</Text>
-      {leftText === "" ? null : <Text color={left.color}>{leftText}</Text>}
+      {leftText === "" ? null : <Text color={leftColor}>{leftText}</Text>}
       <Text dimColor>{"─".repeat(dashes)}</Text>
-      {keepRight && right !== undefined ? <Text color={right.color}>{rightText}</Text> : null}
+      {keepRight && right !== undefined ? <Text color={rightColor}>{rightText}</Text> : null}
       <Text dimColor>{end}</Text>
     </Text>
   );
