@@ -8,8 +8,8 @@ plugin({
   setup(build) {
     build.onLoad({ filter: /[/\\]agent-run-factory\.ts$/ }, () => ({
       contents:
-        "export const openRun = async () => {\n" +
-        '  throw new Error("forced by the test, key " + process.env.GOOGLE_API_KEY);\n' +
+        "export const openRun = async (config) => {\n" +
+        '  throw new Error("forced by the test, key " + config.credential.reveal());\n' +
         "};\n",
       loader: "ts",
     }));

@@ -29,10 +29,14 @@ export type ParseCommandLineResult =
 
 export const COMMAND_LINE_USAGE = `${INTERACTIVE_USAGE}\n\n${USAGE}\n\n${SESSIONS_USAGE}`;
 
-export function parseCommandLine(argv: readonly string[], cwd: string): ParseCommandLineResult {
+export function parseCommandLine(
+  argv: readonly string[],
+  cwd: string,
+  platform: NodeJS.Platform = process.platform,
+): ParseCommandLineResult {
   const [first, ...rest] = argv;
   if (first === undefined || first.startsWith("-")) {
-    const parsed = parseInteractiveArgs(argv, cwd);
+    const parsed = parseInteractiveArgs(argv, cwd, platform);
     return parsed.ok
       ? { ok: true, command: "interactive", args: parsed.args }
       : { ...parsed, usage: COMMAND_LINE_USAGE };
@@ -43,7 +47,7 @@ export function parseCommandLine(argv: readonly string[], cwd: string): ParseCom
       ? { ok: true, command: "sessions", args: parsed.args }
       : { ...parsed, usage: SESSIONS_USAGE };
   }
-  const parsed = parseRunArgs(argv, cwd);
+  const parsed = parseRunArgs(argv, cwd, platform);
   if (parsed.ok) return { ok: true, command: "run", args: parsed.args };
   return { ...parsed, usage: first === "run" ? USAGE : COMMAND_LINE_USAGE };
 }

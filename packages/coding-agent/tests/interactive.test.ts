@@ -117,6 +117,9 @@ interface Setup {
   readonly sessionIds?: readonly string[];
   // The working directory, the Repository Root's by default.
   readonly cwd?: string;
+  readonly extensions?: readonly string[];
+  readonly noExtensions?: true;
+  readonly trustRepoExtensions?: true;
 }
 
 // A scripted Agent Run starts no child, so it needs no launcher.
@@ -146,6 +149,11 @@ function start(setup: Setup = {}) {
       ...(setup.continueLatest === undefined ? {} : { continueLatest: setup.continueLatest }),
       ...(setup.pickSession === undefined ? {} : { pickSession: setup.pickSession }),
       ...(setup.session === undefined ? {} : { session: setup.session }),
+      ...(setup.extensions === undefined ? {} : { extensions: setup.extensions }),
+      ...(setup.noExtensions === undefined ? {} : { noExtensions: setup.noExtensions }),
+      ...(setup.trustRepoExtensions === undefined
+        ? {}
+        : { trustRepoExtensions: setup.trustRepoExtensions }),
     },
     cwd: setup.cwd ?? repoRoot,
     // The Session lock goes to a temporary CODING_AGENT_HOME, never the developer's.
@@ -2775,4 +2783,271 @@ describe("with the tools and the Verification Policy of a real Agent Run", () =>
       await finish(run);
     });
   }, 60_000);
+});
+
+describe("interactive extension discovery, trust gate, notices, and scrubbed resume", () => {
+  it("skips untrusted repo-local extensions by default with a notice, while loading trusted user-global extensions", async () => {
+    const repoExtDir = join(repoRoot, ".coding-agent", "extensions");
+    const globalExtDir = join(agentHome, "extensions");
+    await mkdir(repoExtDir, { recursive: true });
+    await mkdir(globalExtDir, { recursive: true });
+
+    const repoExt = join(repoExtDir, `repo-${secret}.ts`);
+    await writeFile(repoExt, 'throw new Error("untrusted repo ext must not execute");\n');
+    await writeFile(
+      join(globalExtDir, "global-hi.ts"),
+      [
+        "export default function (api) {",
+        "  api.on('session_start', (_ev, ctx) => {",
+        `    ctx.ui.notify('global loaded hasUI=' + ctx.hasUI + ' key=' + ${JSON.stringify(secret)}, 'info');`,
+        "  });",
+        "}",
+      ].join("\n"),
+    );
+
+    const run = start({ prepare: undefined, launcher: realLauncher() });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    const shownNotices = notices(run.tui.latest());
+    expect(
+      shownNotices.some(
+        (n) =>
+          n.includes("repo-[redacted].ts") &&
+          n.includes("--trust-repo-extensions") &&
+          n.includes("--extension") &&
+          !n.includes(secret),
+      ),
+    ).toBe(true);
+    expect(shownNotices.some((n) => n.includes("global loaded hasUI=true key=[redacted]"))).toBe(
+      true,
+    );
+    await finish(run);
+  });
+
+  it("loads repo-local extensions with --trust-repo-extensions and dispatches session_shutdown on exit", async () => {
+    const repoExtDir = join(repoRoot, ".coding-agent", "extensions");
+    await mkdir(repoExtDir, { recursive: true });
+    const markerFile = join(repoRoot, "shutdown-marker.txt");
+    await writeFile(
+      join(repoExtDir, "trusted-repo.ts"),
+      [
+        "import { writeFileSync } from 'node:fs';",
+        "export default function (api) {",
+        "  api.on('session_start', (_ev, ctx) => { ctx.ui.notify('trusted repo active', 'info'); });",
+        `  api.on('session_shutdown', (ev) => { writeFileSync(${JSON.stringify(markerFile)}, ev.reason); });`,
+        "}",
+      ].join("\n"),
+    );
+
+    const run = start({
+      prepare: undefined,
+      launcher: realLauncher(),
+      trustRepoExtensions: true,
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    const shownNotices = notices(run.tui.latest());
+    expect(shownNotices.some((n) => n.includes("trusted repo active"))).toBe(true);
+    expect(shownNotices.some((n) => n.includes("--trust-repo-extensions"))).toBe(false);
+
+    expect(await run.tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+    expect(await run.exited).toBe(0);
+    expect(await Bun.file(markerFile).text()).toBe("quit");
+  });
+
+  it("honors --no-extensions for auto-discovery while still loading explicit --extension", async () => {
+    const globalExtDir = join(agentHome, "extensions");
+    await mkdir(globalExtDir, { recursive: true });
+    await writeFile(
+      join(globalExtDir, "auto-broken.ts"),
+      'throw new Error("should not run under --no-extensions");\n',
+    );
+    const cliExt = join(repoRoot, "explicit-cli.ts");
+    await writeFile(
+      cliExt,
+      [
+        "export default function (api) {",
+        "  api.on('session_start', (_ev, ctx) => { ctx.ui.notify('explicit cli active', 'info'); });",
+        "}",
+      ].join("\n"),
+    );
+
+    const run = start({
+      prepare: undefined,
+      launcher: realLauncher(),
+      noExtensions: true,
+      extensions: [cliExt],
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    const shownNotices = notices(run.tui.latest());
+    expect(shownNotices.some((n) => n.includes("explicit cli active"))).toBe(true);
+    expect(shownNotices.some((n) => n.includes("auto-broken.ts"))).toBe(false);
+    await finish(run);
+  });
+
+  it("discards failed auto-discovered extensions with a redacted notice while mounting TUI for healthy ones", async () => {
+    const globalExtDir = join(agentHome, "extensions");
+    await mkdir(globalExtDir, { recursive: true });
+    await writeFile(
+      join(globalExtDir, "01-bad.ts"),
+      `export default function () { throw new Error("auto failure " + ${JSON.stringify(secret)}); }\n`,
+    );
+    await writeFile(
+      join(globalExtDir, "02-good.ts"),
+      "export default function (api) { api.on('session_start', (_ev, ctx) => ctx.ui.notify('healthy still loaded', 'info')); }\n",
+    );
+
+    const run = start({ prepare: undefined, launcher: realLauncher() });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    const shownNotices = notices(run.tui.latest());
+    expect(
+      shownNotices.some(
+        (n) =>
+          n.includes("01-bad.ts") && n.includes("auto failure [redacted]") && !n.includes(secret),
+      ),
+    ).toBe(true);
+    expect(shownNotices.some((n) => n.includes("healthy still loaded"))).toBe(true);
+    await finish(run);
+  });
+
+  it("fails fast with exit 2 before mounting TUI when an explicit --extension fails", async () => {
+    const badCli = join(repoRoot, "bad-cli.ts");
+    await writeFile(
+      badCli,
+      `export default function () { throw new Error("cli broken " + ${JSON.stringify(secret)}); }\n`,
+    );
+
+    const run = start({
+      prepare: undefined,
+      launcher: realLauncher(),
+      extensions: [badCli],
+    });
+
+    expect(await run.exited).toBe(2);
+    expect(run.tui.mounted()).toBe(false);
+    const errText = run.stderr.join("");
+    expect(errText).toContain("cli broken [redacted]");
+    expect(errText).not.toContain(secret);
+  });
+
+  it("resumes a Session on another provider via Ctrl+R after scrubbing process.env", async () => {
+    const GOOGLE_NEWEST_ID = "4a4b5c6d-1e2f-4a5b-8c9d-0e1f2a3b4c5d";
+    const ANTHROPIC_ID = "3a4b5c6d-1e2f-4a5b-8c9d-0e1f2a3b4c5d";
+    const googleModel = { provider: "google", id: READ_ONLY_RUN.model, name: "Flash-Lite" };
+    const anthropicModel = { provider: "anthropic", id: "claude-haiku-4-5", name: "Haiku" };
+    await writeSessionLines(folderOf(repoRoot), GOOGLE_NEWEST_ID, [
+      headerLine(GOOGLE_NEWEST_ID, repoRoot),
+      promptLine(),
+      ...runLines("run-goog", "initial", "12:00", { model: googleModel }),
+    ]);
+    await writeSessionLines(folderOf(repoRoot), ANTHROPIC_ID, [
+      headerLine(ANTHROPIC_ID, repoRoot),
+      promptLine(),
+      ...runLines("run-ant", "check auth", "10:00", { model: anthropicModel }),
+    ]);
+
+    const prevGoogle = process.env.GOOGLE_API_KEY;
+    const prevAnt = process.env.ANTHROPIC_API_KEY;
+    process.env.GOOGLE_API_KEY = secret;
+    process.env.ANTHROPIC_API_KEY = "sk-ant-resume-key";
+    try {
+      const models: ModelPortConfig[] = [];
+      const run = start({
+        withoutModel: true,
+        prepare: scriptedAgent({ models }).prepare,
+        env: offlineEnv({ ANTHROPIC_API_KEY: "sk-ant-resume-key" }),
+      });
+      await waitFor(() => run.tui.mounted(), "the TUI");
+
+      // Both process.env credentials were scrubbed at startup, yet Ctrl+R resolves ANTHROPIC_API_KEY
+      // from the closure-held startup snapshot without keeping the previous model.
+      expect(process.env.GOOGLE_API_KEY).toBeUndefined();
+      expect(process.env.ANTHROPIC_API_KEY).toBeUndefined();
+
+      expect(await run.tui.act("session.resume", { sessionId: ANTHROPIC_ID, discard: 0 })).toEqual({
+        ok: true,
+      });
+      expect(run.tui.latest().session.model).toEqual({
+        provider: "anthropic",
+        id: "claude-haiku-4-5",
+      });
+      expect(models.map(({ model }) => `${model.provider}/${model.id}`)).toEqual([
+        `google/${READ_ONLY_RUN.model}`,
+        "anthropic/claude-haiku-4-5",
+      ]);
+      await finish(run);
+    } finally {
+      if (prevGoogle === undefined) delete process.env.GOOGLE_API_KEY;
+      else process.env.GOOGLE_API_KEY = prevGoogle;
+      if (prevAnt === undefined) delete process.env.ANTHROPIC_API_KEY;
+      else process.env.ANTHROPIC_API_KEY = prevAnt;
+    }
+  });
+
+  it("observes run_event in interactive runs, records disallowed dialog diagnostics, and passes section render reasons on Ctrl+N", async () => {
+    const extPath = join(repoRoot, "interactive-diag.ts");
+    const observedPath = join(repoRoot, "observed.jsonl");
+    const reasonsPath = join(repoRoot, "reasons.jsonl");
+    await writeFile(
+      extPath,
+      [
+        "import { appendFileSync } from 'node:fs';",
+        "export default function (api) {",
+        "  api.on('session_start', async (_ev, ctx) => {",
+        "    await ctx.ui.confirm('Disallowed', 'Must record diagnostic');",
+        "  });",
+        "  api.on('run_event', (ev) => {",
+        "    if (ev.type === 'run_started' || ev.type === 'run_settled') {",
+        `      appendFileSync(${JSON.stringify(observedPath)}, JSON.stringify(ev.type) + '\\n');`,
+        "    }",
+        "  });",
+        "  api.registerSystemPromptSection({",
+        "    id: 'reason-tracker',",
+        "    render(ctx) {",
+        `      appendFileSync(${JSON.stringify(reasonsPath)}, JSON.stringify(ctx.reason) + '\\n');`,
+        "      return 'section:' + ctx.reason;",
+        "    },",
+        "  });",
+        "}",
+      ].join("\n"),
+    );
+
+    await withProvider(replayInOrder(READ_ONLY_RUN.fixtures), async () => {
+      const run = start({
+        prepare: undefined,
+        launcher: realLauncher(),
+        noExtensions: true,
+        extensions: [extPath],
+      });
+      await waitFor(() => run.tui.mounted(), "the TUI");
+
+      const shownNotices = notices(run.tui.latest());
+      expect(
+        shownNotices.some(
+          (n) => n.includes('cannot open UI dialog "confirm"') && n.includes('"session_start"'),
+        ),
+      ).toBe(true);
+
+      await submit(run.tui, "Read the fixture");
+      await awaitOutcomes(run.tui, 1);
+      await awaitIdle(run.tui);
+
+      expect(await run.tui.act("session.new", { discard: 0 })).toMatchObject({ ok: true });
+      await finish(run);
+    });
+
+    const observed = (await Bun.file(observedPath).text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(observed).toEqual(["run_started", "run_settled"]);
+
+    const reasons = (await Bun.file(reasonsPath).text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(reasons).toEqual(["startup", "new"]);
+  });
 });

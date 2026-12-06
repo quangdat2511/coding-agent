@@ -14,8 +14,11 @@ export function redactorOf(credential: { reveal(): string }): Redact {
 }
 
 // Replaces each of the credentials, the longest first, so that one inside another goes whole.
-export function redactorOfAll(credentials: readonly { reveal(): string }[]): Redact {
-  const longestFirst = credentials.toSorted((a, b) => b.reveal().length - a.reveal().length);
+export function redactorOfAll(credentials: Iterable<{ reveal(): string }>): Redact {
+  const longestFirst = Array.from(credentials)
+    .filter((credential) => credential.reveal().length > 0)
+    .toSorted((a, b) => b.reveal().length - a.reveal().length);
+  if (longestFirst.length === 0) return (text) => text;
   return (text) =>
     longestFirst.reduce((redacted, credential) => redactorOf(credential)(redacted), text);
 }

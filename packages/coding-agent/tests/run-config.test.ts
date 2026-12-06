@@ -14,12 +14,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunArgs } from "../src/run-args.ts";
 import {
+  captureCredentialSnapshot,
   MAX_TASK_FILE_BYTES,
   parentIsFile,
   RUN_LIMITS_BY_PROFILE,
   type RunConfig,
   resolveAgentRunSettings,
   resolveRunConfig,
+  scrubCredentialRecord,
+  scrubProcessCredentials,
 } from "../src/run-config.ts";
 import { noFifos, permissionsIgnored } from "./support/platform.ts";
 import { withoutProfile } from "./support/profile.ts";
@@ -560,5 +563,82 @@ describe("resolving an Evaluation Profile", () => {
     expect(Object.isFrozen(RUN_LIMITS_BY_PROFILE)).toBe(true);
     expect(Object.isFrozen(RUN_LIMITS_BY_PROFILE.default)).toBe(true);
     expect(Object.isFrozen(RUN_LIMITS_BY_PROFILE.terminalbench)).toBe(true);
+  });
+});
+
+describe("credential snapshot and scrubbing", () => {
+  it("captures present credentials inside a closure without exposing them to serialization or inspect", () => {
+    const env: Record<string, string | undefined> = {
+      ANTHROPIC_API_KEY: "  sk-ant-secret  ",
+      GOOGLE_API_KEY: "   ",
+      GEMINI_API_KEY: "sk-gem-secret",
+      UNRELATED_VAR: "visible",
+    };
+
+    const snapshot = captureCredentialSnapshot(env, "linux");
+
+    expect(JSON.stringify(snapshot)).not.toContain("sk-ant-secret");
+    expect(JSON.stringify(snapshot)).not.toContain("sk-gem-secret");
+    expect(Bun.inspect(snapshot)).not.toContain("sk-ant-secret");
+    expect(Bun.inspect(snapshot)).not.toContain("sk-gem-secret");
+    expect(snapshot.resolve(["ANTHROPIC_API_KEY"])?.reveal()).toBe("sk-ant-secret");
+    expect(snapshot.resolve(["GOOGLE_API_KEY", "GEMINI_API_KEY"])).toMatchObject({
+      variable: "GEMINI_API_KEY",
+    });
+    expect(snapshot.resolve(["GOOGLE_API_KEY", "GEMINI_API_KEY"])?.reveal()).toBe("sk-gem-secret");
+    expect(snapshot.all().map((item) => item.reveal())).toEqual(["sk-ant-secret", "sk-gem-secret"]);
+  });
+
+  it("matches and scrubs provider credential variables case-insensitively on win32 only", () => {
+    const winEnv: Record<string, string | undefined> = {
+      anthropic_api_key: "sk-win-ant",
+      Gemini_Api_Key: "sk-win-gem",
+      PATH: "C:\\Windows",
+    };
+    const snapshot = captureCredentialSnapshot(winEnv, "win32");
+    expect(snapshot.resolve(["ANTHROPIC_API_KEY"])?.reveal()).toBe("sk-win-ant");
+    expect(snapshot.resolve(["GOOGLE_API_KEY", "GEMINI_API_KEY"])?.reveal()).toBe("sk-win-gem");
+
+    scrubProcessCredentials(winEnv, "win32");
+    expect(winEnv).toEqual({ PATH: "C:\\Windows" });
+
+    const posixEnv: Record<string, string | undefined> = {
+      anthropic_api_key: "lowercase-ignored",
+      ANTHROPIC_API_KEY: "sk-posix-ant",
+      PATH: "/usr/bin",
+    };
+    const posixSnapshot = captureCredentialSnapshot(posixEnv, "linux");
+    expect(posixSnapshot.resolve(["ANTHROPIC_API_KEY"])?.reveal()).toBe("sk-posix-ant");
+    scrubProcessCredentials(posixEnv, "linux");
+    expect(posixEnv).toEqual({ anthropic_api_key: "lowercase-ignored", PATH: "/usr/bin" });
+  });
+
+  it("scrubCredentialRecord returns a clean copy without mutating its input", () => {
+    const original = {
+      OPENAI_API_KEY: "sk-openai",
+      CODING_AGENT_HOME: "/home/u/.coding-agent",
+    };
+    const scrubbed = scrubCredentialRecord(original, "linux");
+
+    expect(scrubbed).toEqual({ CODING_AGENT_HOME: "/home/u/.coding-agent" });
+    expect(original.OPENAI_API_KEY).toBe("sk-openai");
+  });
+
+  it("resolves AgentRunSettings from the closure snapshot after process env is scrubbed", async () => {
+    const processEnv: Record<string, string | undefined> = {
+      ANTHROPIC_API_KEY: secret,
+    };
+    const credentials = captureCredentialSnapshot(processEnv);
+    scrubProcessCredentials(processEnv);
+
+    const resolved = await resolveAgentRunSettings(
+      { provider: "anthropic", model: "claude-haiku-4-5", repoRoot: "repo" },
+      { cwd: directory, env: processEnv, credentials },
+    );
+
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    expect(resolved.value.credential.reveal()).toBe(secret);
+    expect(processEnv.ANTHROPIC_API_KEY).toBeUndefined();
   });
 });

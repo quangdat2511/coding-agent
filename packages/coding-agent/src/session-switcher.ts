@@ -3,7 +3,7 @@ import { BUILD_INFO } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import type { Redact } from "./diagnostics.ts";
 import { resumeSession } from "./resume-session.ts";
-import type { ModelId } from "./run-config.ts";
+import type { CredentialSnapshot, ModelId } from "./run-config.ts";
 import type { OpenedSession, SessionSwitch, SessionSwitcher } from "./session-controller.ts";
 import { createSessionFile } from "./session-file.ts";
 import { listSessions } from "./session-list.ts";
@@ -31,6 +31,7 @@ export interface SessionSwitcherOptions {
   // Whether `model` came from --provider and --model, which every Session then keeps.
   readonly given: boolean;
   readonly env: Readonly<Record<string, string | undefined>>;
+  readonly credentials?: CredentialSnapshot;
   readonly redact: Redact;
   // Issues a new Session's id, which also names its lock.
   readonly newSessionId: () => string;
@@ -65,8 +66,8 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
   // The lock a switch took that is neither committed nor abandoned.
   let pending: HeldLock | undefined;
 
-  async function builtNow() {
-    const built = await prepared.rebuildSystemPrompt();
+  async function builtNow(reason: "new" | "resume") {
+    const built = await prepared.rebuildSystemPrompt(reason);
     if (!built.ok) return built;
     return {
       ok: true as const,
@@ -105,7 +106,7 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
     list: () => listSessions(locks),
 
     async openNew() {
-      const built = await builtNow();
+      const built = await builtNow("new");
       if (!built.ok) return failed(built.message);
       const sessionId = options.newSessionId();
       const createdAt = systemClock.now();
@@ -145,7 +146,7 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
     },
 
     async resume(sessionId) {
-      const built = await builtNow();
+      const built = await builtNow("resume");
       if (!built.ok) return failed(built.message);
       const read = await resumeSession({
         locks,
@@ -167,7 +168,7 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
         } else if (model.provider !== current.model.provider || model.id !== current.model.id) {
           const checked = checkModel(
             { ...model, from: { kind: "session", id: sessionId, name } },
-            env,
+            options.credentials ?? env,
             redact,
           );
           if (checked.ok) {

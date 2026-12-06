@@ -763,3 +763,63 @@ describe("assembling the system prompt", () => {
     });
   });
 });
+
+describe("extension tool metadata and system prompt sections", () => {
+  it("produces byte-identical output when extension metadata and sections are empty", () => {
+    const baseEnv: SystemPromptEnvironment = {
+      workingDirectory: "/work/repo",
+      platform: "linux",
+      tools: [readTool()],
+    };
+    const withEmptyExtras: SystemPromptEnvironment = {
+      ...baseEnv,
+      toolPromptMetadata: [],
+      extensionSections: [],
+    };
+    expect(buildSystemPrompt(withEmptyExtras, null)).toBe(buildSystemPrompt(baseEnv, null));
+  });
+
+  it("includes extension tool promptSnippet/promptGuidelines and renders extension sections before project_context", async () => {
+    await Bun.write(join(repo, "AGENTS.md"), "Follow repo rules.\n");
+    const workspace = await workspaceFor(repo);
+    const base = defaultTools();
+    const deployTool = { ...readTool(), name: "deploy_preview", mutation: "mutating" as const };
+    const withExtensionTool = {
+      get: (name: string) => (name === "deploy_preview" ? deployTool : base.get(name)),
+      list: () => [...base.list(), deployTool],
+    };
+
+    const assembled = await assembleSystemPrompt({
+      workspace,
+      tools: withExtensionTool,
+      platform: "linux",
+      toolPromptMetadata: [
+        {
+          name: "deploy_preview",
+          promptSnippet: "Deploy a preview build\nfor testing",
+          promptGuidelines: ["Confirm target environment before deploying."],
+        },
+      ],
+      extensionSections: [
+        {
+          extensionId: "my-ext",
+          id: "conventions",
+          title: "Preview Environment",
+          content: "Always tear down previews when done.",
+        },
+      ],
+    });
+    if (!assembled.ok) throw new Error(`expected a prompt, got: ${assembled.message}`);
+
+    expect(assembled.systemPrompt).toContain(
+      "- deploy_preview: Deploy a preview build for testing",
+    );
+    expect(assembled.systemPrompt).toContain("- read\n");
+    expect(assembled.systemPrompt).toContain("Confirm target environment before deploying.");
+    const sectionIdx = assembled.systemPrompt.indexOf("# Preview Environment");
+    const envIdx = assembled.systemPrompt.indexOf("# Environment");
+    const instructionsIdx = assembled.systemPrompt.indexOf("<project_context>");
+    expect(sectionIdx).toBeGreaterThan(envIdx);
+    expect(instructionsIdx).toBeGreaterThan(sectionIdx);
+  });
+});

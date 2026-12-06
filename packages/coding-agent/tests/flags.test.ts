@@ -50,6 +50,37 @@ describe("readFlags", () => {
   });
 });
 
+describe("repeatable flags", () => {
+  const fields = fieldsOf({ ...flagOf, extension: "--extension" });
+  const repeatable = new Set(["--extension"]);
+  const read = (tokens: readonly string[]) =>
+    readFlags(tokens, fields, new Set(), new Set(), repeatable);
+
+  it("collects repeated occurrences in flag order across both value spellings", () => {
+    expect(
+      read(["--extension", "a.ts", "--provider", "google", "--extension=b.ts", "--extension", "c"]),
+    ).toEqual({
+      raw: { provider: "google" },
+      repeated: { extension: ["a.ts", "b.ts", "c"] },
+    });
+  });
+
+  it("returns empty repeated map when no repeatable flag is passed", () => {
+    expect(read(["--provider", "google"])).toEqual({
+      raw: { provider: "google" },
+      repeated: {},
+    });
+  });
+
+  it.each([
+    { tokens: ["--extension"], flag: "--extension", message: "--extension requires a value" },
+    { tokens: ["--extension="], flag: "--extension", message: "--extension requires a value" },
+    { tokens: ["--extension", "  "], flag: "--extension", message: "--extension requires a value" },
+  ])("refuses $tokens", ({ tokens, flag, message }) => {
+    expect(read(tokens)).toEqual({ problem: { flag, message } });
+  });
+});
+
 describe("a flag without a value", () => {
   const fields = new Map([
     ...fieldsOf({ ...flagOf, latest: "--latest" }),
