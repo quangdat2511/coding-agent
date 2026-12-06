@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import {
   isExtensionCommand,
   keyBindings,
+  matchesKey,
   type ShortcutConflict,
   withExtensionShortcuts,
 } from "../src/keys.ts";
@@ -113,9 +114,65 @@ describe("withExtensionShortcuts", () => {
     expect(conflicts.map(({ command }) => command)).toEqual(["ext.git.log"]);
   });
 
+  it("refuses a command that is not ext.<extension>.<name>, which no binding could name", () => {
+    const { bindings, conflicts } = register([
+      { command: "foo", key: "ctrl+k" },
+      { command: "session.new", key: "ctrl+l" },
+      { command: "ext.git", key: "ctrl+b" },
+    ]);
+    expect(conflicts.map(({ command, reason }) => [command, reason])).toEqual([
+      ["foo", "invalid"],
+      ["session.new", "invalid"],
+      ["ext.git", "invalid"],
+    ]);
+    expect(Object.keys(bindings.prompt)).toEqual(Object.keys(keyBindings("standard").prompt));
+  });
+
+  it("refuses a key with a word before it that is not a modifier, or one used twice", () => {
+    const { conflicts } = register([
+      { command: "ext.git.a", key: "ctrl+foo+k" },
+      { command: "ext.git.b", key: "ctrl+ctrl+k" },
+      { command: "ext.git.c", key: "ctrl++k" },
+      { command: "ext.git.d", key: "ctrl+" },
+      { command: "ext.git.e", key: "+k" },
+    ]);
+    expect(conflicts.map(({ command, reason }) => [command, reason])).toEqual([
+      ["ext.git.a", "unsupported"],
+      ["ext.git.b", "unsupported"],
+      ["ext.git.c", "unsupported"],
+      ["ext.git.d", "unsupported"],
+      ["ext.git.e", "unsupported"],
+    ]);
+  });
+
+  it("binds Ctrl+Up and Ctrl+Down, which are not the plain arrows", () => {
+    const { bindings, conflicts } = register([
+      { command: "ext.git.up", key: "ctrl+up" },
+      { command: "ext.git.down", key: "ctrl+down" },
+    ]);
+    expect(conflicts).toEqual([]);
+    expect(bindings.prompt["ext.git.up"]).toEqual(["ctrl+up"]);
+    expect(bindings.prompt["ext.git.down"]).toEqual(["ctrl+down"]);
+  });
+
   it("changes nothing when there are no shortcuts", () => {
     const base = keyBindings("standard");
     expect(withExtensionShortcuts(base, [])).toEqual({ bindings: base, conflicts: [] });
+  });
+});
+
+describe("matchesKey with modifiers", () => {
+  it("tells Ctrl+Up and Up apart, so a shortcut on one does not fire on the other", () => {
+    expect(matchesKey("ctrl+up", "", { upArrow: true, ctrl: true })).toBe(true);
+    expect(matchesKey("ctrl+up", "", { upArrow: true })).toBe(false);
+    expect(matchesKey("ctrl+down", "", { downArrow: true })).toBe(false);
+    expect(matchesKey("shift+up", "", { upArrow: true, shift: true })).toBe(true);
+    expect(matchesKey("shift+up", "", { upArrow: true, shift: true, ctrl: true })).toBe(false);
+  });
+
+  it("tells Ctrl+K and Ctrl+Shift+K apart", () => {
+    expect(matchesKey("ctrl+k", "k", { ctrl: true })).toBe(true);
+    expect(matchesKey("ctrl+k", "k", { ctrl: true, shift: true })).toBe(false);
   });
 });
 
@@ -124,6 +181,13 @@ describe("isExtensionCommand", () => {
     expect(isExtensionCommand("ext.git.status")).toBe(true);
     expect(isExtensionCommand("ext.my.ext.status")).toBe(true);
     expect(isExtensionCommand("ext.git")).toBe(false);
+    // The name matches ^[a-zA-Z0-9_-]{1,64}$, so the last "." splits it from an id that holds dots.
+    expect(isExtensionCommand("ext.git.sta tus")).toBe(false);
+    expect(isExtensionCommand("ext.git.status!")).toBe(false);
+    expect(isExtensionCommand("ext.git.")).toBe(false);
+    expect(isExtensionCommand("ext..status")).toBe(false);
+    expect(isExtensionCommand(`ext.git.${"a".repeat(64)}`)).toBe(true);
+    expect(isExtensionCommand(`ext.git.${"a".repeat(65)}`)).toBe(false);
     expect(isExtensionCommand("prompt.submit")).toBe(false);
     expect(isExtensionCommand("session.new")).toBe(false);
   });
@@ -141,13 +205,12 @@ async function mountShortcuts(
   const terminal = createTestTerminal(60, 14);
   const tui = mountOn(
     terminal,
-    extra.model ?? { sessionView: [] },
+    { sessionView: [], ...extra.model, shortcuts },
     extra.handlers,
     {},
     {},
     {
       shortcuts: {
-        extensionShortcuts: shortcuts,
         onExtensionShortcut: handler,
         ...(extra.onConflicts === undefined ? {} : { onShortcutConflicts: extra.onConflicts }),
       },
@@ -251,6 +314,47 @@ describe("Extension Shortcuts in the TUI", () => {
     await Bun.sleep(0);
     await tui.flush();
     expect(hint(terminal)).toContain("ext.git.status failed");
+  });
+
+  it("binds the shortcuts again when the model's list changes, as after an Extension Reload", async () => {
+    const commands: string[] = [];
+    const { terminal, tui } = await mountShortcuts(
+      [{ command: "ext.git.status", key: "ctrl+k" }],
+      (command) => {
+        commands.push(command);
+      },
+    );
+    tui.update({ sessionView: [], shortcuts: [{ command: "ext.lint.run", key: "ctrl+l" }] });
+    await tui.flush();
+    await terminal.press(CTRL_K);
+    await terminal.press("\u000c");
+    await tui.flush();
+    expect(commands).toEqual(["ext.lint.run"]);
+    // Dropped from the list, the last shortcut stops too.
+    tui.update({ sessionView: [] });
+    await tui.flush();
+    await terminal.press("\u000c");
+    await tui.flush();
+    expect(commands).toEqual(["ext.lint.run"]);
+  });
+
+  it("reports the conflicts again only when they change", async () => {
+    const reported: (readonly ShortcutConflict[])[] = [];
+    const taken = { command: "ext.git.new", key: "ctrl+n" };
+    const { tui } = await mountShortcuts([taken], () => {}, {
+      onConflicts: (conflicts) => reported.push(conflicts),
+    });
+    expect(reported).toHaveLength(1);
+    // The same list in a new array, as an update builds each time, is not news.
+    tui.update({ sessionView: [], shortcuts: [{ ...taken }] });
+    await tui.flush();
+    expect(reported).toHaveLength(1);
+    tui.update({ sessionView: [], shortcuts: [taken, { command: "ext.git.log", key: "ctrl+r" }] });
+    await tui.flush();
+    expect(reported.map((conflicts) => conflicts.map(({ command }) => command))).toEqual([
+      ["ext.git.new"],
+      ["ext.git.new", "ext.git.log"],
+    ]);
   });
 
   it("does nothing for a key when no shortcut was registered", async () => {

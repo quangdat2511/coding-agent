@@ -128,15 +128,16 @@ export function detectHintStyle(platform: NodeJS.Platform): HintStyle {
   return platform === "darwin" ? "symbols" : "words";
 }
 
-// The command of an Extension Shortcut, `ext.<extension>.<name>` (ADR 0011 §5.4). The name forbids
-// ".", so the part after the last "." is the name whatever characters the Extension id holds.
+// The command of an Extension Shortcut, `ext.<extension>.<name>` (ADR 0011 §5.4). The name matches
+// `^[a-zA-Z0-9_-]{1,64}$` and so forbids ".", which makes the part after the last "." the name
+// whatever characters the Extension id holds.
 export type ExtensionCommand = `ext.${string}.${string}`;
 
 export function isExtensionCommand(id: string): id is ExtensionCommand {
-  return /^ext\..+\..+$/.test(id);
+  return /^ext\..+\.[a-zA-Z0-9_-]{1,64}$/.test(id);
 }
 
-// Why a shortcut's key was not bound. A shortcut that is not bound never fires, and the host tells
+// Why a shortcut's key was not bound. A shortcut that is not bound never fires, and the Coding Agent tells
 // the person.
 export interface ShortcutConflict {
   readonly command: string;
@@ -145,7 +146,8 @@ export interface ShortcutConflict {
   // the key table, or an earlier shortcut (ADR 0011 §5.4: the built-in binding wins).
   // "fixed": the key is one the Prompt types with or moves by, such as a letter or an arrow.
   // "unsupported": the key is none the TUI can read from the terminal.
-  readonly reason: "builtin" | "fixed" | "unsupported";
+  // "invalid": the command is not `ext.<extension>.<name>`, so no binding could name it.
+  readonly reason: "builtin" | "fixed" | "unsupported" | "invalid";
   readonly winner?: string;
 }
 
@@ -184,19 +186,27 @@ export function withExtensionShortcuts(
   const prompt: Record<string, readonly string[] | undefined> = { ...bindings.prompt };
   const conflicts: ShortcutConflict[] = [];
   for (const { command, key } of shortcuts) {
+    if (!isExtensionCommand(command)) {
+      conflicts.push({ command, key, reason: "invalid" });
+      continue;
+    }
     if (prompt[command] !== undefined) {
       continue;
     }
     // Key strings are lowercase in the table, and an Extension may write "Ctrl+X".
     const normalized = key.trim().toLowerCase();
-    const parsed = parseKey(normalized);
-    const press = pressOf(parsed);
-    if (press === undefined) {
+    const parsed = parseKeyStrictly(normalized);
+    const press = parsed === undefined ? undefined : pressOf(parsed);
+    if (parsed === undefined || press === undefined) {
       conflicts.push({ command, key, reason: "unsupported" });
       continue;
     }
     const typed = parsed.name.length === 1 && !parsed.ctrl && !parsed.alt;
-    const arrow = (parsed.name === "up" || parsed.name === "down") && !parsed.shift && !parsed.alt;
+    const arrow =
+      (parsed.name === "up" || parsed.name === "down") &&
+      !parsed.ctrl &&
+      !parsed.shift &&
+      !parsed.alt;
     if (typed || arrow) {
       conflicts.push({ command, key, reason: "fixed" });
       continue;
@@ -253,6 +263,21 @@ function parseKey(keyString: string): ParsedKey {
   };
 }
 
+const MODIFIERS: ReadonlySet<string> = new Set(["ctrl", "shift", "alt"]);
+
+// A key string an Extension wrote: the same as parseKey reads, but only when every part before the
+// key is a modifier the table knows, each at most once. parseKey reads the table's own strings and
+// ignores a word it does not know, which would bind "ctrl+foo+k" as Ctrl+K.
+function parseKeyStrictly(keyString: string): ParsedKey | undefined {
+  const parts = keyString.split("+");
+  const modifiers = parts.slice(0, -1);
+  const valid =
+    parts.at(-1) !== "" &&
+    modifiers.every((modifier) => MODIFIERS.has(modifier)) &&
+    new Set(modifiers).size === modifiers.length;
+  return valid ? parseKey(keyString) : undefined;
+}
+
 // Whether Ink's report of a key press, `input` and `key`, is the key a key string names. Ink
 // reports Alt as meta, and tells Shift+Enter from Enter only under the kitty keyboard protocol.
 export function matchesKey(keyString: string, input: string, key: KeyPress): boolean {
@@ -268,9 +293,16 @@ export function matchesKey(keyString: string, input: string, key: KeyPress): boo
     case "escape":
       return key.escape === true;
     case "up":
-      return key.upArrow === true && shift === parsed.shift && alt === parsed.alt;
+      return (
+        key.upArrow === true && ctrl === parsed.ctrl && shift === parsed.shift && alt === parsed.alt
+      );
     case "down":
-      return key.downArrow === true && shift === parsed.shift && alt === parsed.alt;
+      return (
+        key.downArrow === true &&
+        ctrl === parsed.ctrl &&
+        shift === parsed.shift &&
+        alt === parsed.alt
+      );
     default:
       break;
   }
@@ -281,7 +313,9 @@ export function matchesKey(keyString: string, input: string, key: KeyPress): boo
   if (parsed.name.length !== 1) {
     return false;
   }
-  return input === parsed.name && ctrl === parsed.ctrl && alt === parsed.alt;
+  return (
+    input === parsed.name && ctrl === parsed.ctrl && shift === parsed.shift && alt === parsed.alt
+  );
 }
 
 // A key string as the hints show it: macOS symbols with esc spelled out, or words.

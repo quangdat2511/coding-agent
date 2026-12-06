@@ -89,11 +89,8 @@ export interface TestKeys {
   readonly keySet?: KeySet;
   readonly hints?: HintStyle;
   readonly startInPicker?: boolean;
-  // The Extension Shortcuts and what the host does with them.
-  readonly shortcuts?: Pick<
-    TuiProps,
-    "extensionShortcuts" | "onExtensionShortcut" | "onShortcutConflicts"
-  >;
+  // What the Coding Agent does with an Extension Shortcut and with the ones that were not bound.
+  readonly shortcuts?: Pick<TuiProps, "onExtensionShortcut" | "onShortcutConflicts">;
 }
 
 // Mounts the TUI on `terminal`. `streams` stands in for its stdin or stdout, as when input or

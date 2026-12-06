@@ -83,7 +83,6 @@ import {
 } from "./replies.ts";
 import { sessionViewRows, TASK_MARKER } from "./rows.ts";
 import type {
-  ExtensionShortcut,
   PendingApproval,
   PendingExtensionDialog,
   TuiHandle,
@@ -123,10 +122,10 @@ export interface TuiProps {
   readonly hints: HintStyle;
   // Opens the TUI with the Session picker showing, as `coding-agent --resume` does (ADR 0009 §9.4).
   readonly startInPicker?: boolean;
-  // The shortcuts Extensions registered, bound in the Prompt context unless a built-in binding has
-  // the key (ADR 0011 §5.4), and what runs when one is pressed. `onShortcutConflicts` gets the ones
-  // that were not bound, once, as the TUI mounts, for the host to tell the person.
-  readonly extensionShortcuts?: readonly ExtensionShortcut[];
+  // What runs when an Extension Shortcut of `model.shortcuts` is pressed. `onShortcutConflicts` gets
+  // the ones that were not bound, each time that list changes, for the Coding Agent to tell the
+  // person. Functions do not cross the Session Controller's boundary (ADR 0009 §7.1), so these two
+  // are props and the shortcuts themselves are in the model.
   readonly onExtensionShortcut?: (command: string) => void | Promise<void>;
   readonly onShortcutConflicts?: (conflicts: readonly ShortcutConflict[]) => void;
 }
@@ -170,7 +169,6 @@ export function renderTui(props: {
   keySet?: KeySet;
   hints?: HintStyle;
   startInPicker?: boolean;
-  extensionShortcuts?: readonly ExtensionShortcut[];
   onExtensionShortcut?: (command: string) => void | Promise<void>;
   onShortcutConflicts?: (conflicts: readonly ShortcutConflict[]) => void;
 }): TuiHandle {
@@ -182,9 +180,6 @@ export function renderTui(props: {
       keySet: props.keySet ?? detectKeySet(process.platform, process.env),
       hints: props.hints ?? detectHintStyle(process.platform),
       ...(props.startInPicker === true ? { startInPicker: true } : {}),
-      ...(props.extensionShortcuts === undefined
-        ? {}
-        : { extensionShortcuts: props.extensionShortcuts }),
       ...(props.onExtensionShortcut === undefined
         ? {}
         : { onExtensionShortcut: props.onExtensionShortcut }),
@@ -204,11 +199,6 @@ export function mountTui(
   options: TuiOptions = {},
 ): MountedTui {
   const { handlers, hints } = props;
-  const registration = withExtensionShortcuts(
-    keyBindings(props.keySet),
-    props.extensionShortcuts ?? [],
-  );
-  const bindings = registration.bindings;
   const now = options.now ?? Date.now;
   const home = options.home ?? homedir();
   // Decided once, as the TUI mounts, and kept for as long as it is shown.
@@ -216,6 +206,13 @@ export function mountTui(
   // Turns the spinner of the top border while a run is shown.
   let spinner: ReturnType<typeof setInterval> | undefined;
   let model = props.model;
+  // The key table with the Extension Shortcuts of the model bound. An Extension Reload changes the
+  // shortcuts, so update() builds it again when they change. The conflicts are reported when they
+  // are not the ones already reported.
+  let shortcutsKey = JSON.stringify(model.shortcuts ?? []);
+  let registration = withExtensionShortcuts(keyBindings(props.keySet), model.shortcuts ?? []);
+  let bindings = registration.bindings;
+  let reportedConflicts = "[]";
   let position: ScrollPosition = FOLLOWING;
   // The text typed, kept here rather than in a component because the rows the Prompt takes decide
   // the rows the Session view gets.
@@ -570,24 +567,14 @@ export function mountTui(
           interactive={interactive}
           onKey={(text: string, key: KeyPress) =>
             perform(
-              routeKey(
-                resting() ? "queue" : currentMode(),
-                text,
-                key,
-                bindings,
-                dialogOnTop()?.kind,
-              ),
+              routeKey(resting() ? "queue" : modeNow(), text, key, bindings, dialogOnTop()?.kind),
             )
           }
-          onPaste={(text: string) => perform(routePaste(currentMode(), text, dialogOnTop()?.kind))}
+          onPaste={(text: string) => perform(routePaste(modeNow(), text, dialogOnTop()?.kind))}
           onWheel={(direction) => draw(direction * WHEEL_ROWS)}
         />
       </StylingProvider>,
     );
-  }
-
-  function currentMode() {
-    return modeNow();
   }
 
   // Whether the keys rest because the selected item left by itself less than QUIET_MS ago. While
@@ -818,8 +805,28 @@ export function mountTui(
     }
   }
 
-  // An Extension Shortcut runs in the host. A handler that throws or rejects is worded in the
-  // bottom border and does not stop the TUI.
+  function rebindShortcuts() {
+    const key = JSON.stringify(model.shortcuts ?? []);
+    if (key !== shortcutsKey) {
+      shortcutsKey = key;
+      registration = withExtensionShortcuts(keyBindings(props.keySet), model.shortcuts ?? []);
+      bindings = registration.bindings;
+    }
+  }
+
+  // Tells the Coding Agent which shortcuts were not bound, once for each list of conflicts.
+  function reportConflicts() {
+    const key = JSON.stringify(registration.conflicts);
+    if (key !== reportedConflicts) {
+      reportedConflicts = key;
+      if (registration.conflicts.length > 0) {
+        props.onShortcutConflicts?.(registration.conflicts);
+      }
+    }
+  }
+
+  // An Extension Shortcut's command runs outside the TUI. A handler that throws or rejects is worded
+  // in the bottom border and does not stop the TUI.
   function runShortcut(command: string) {
     const failed = (error: unknown) => `The shortcut ${command} failed: ${messageOf(error)}`;
     try {
@@ -1285,9 +1292,7 @@ export function mountTui(
   }
 
   const mounted = instance;
-  if (registration.conflicts.length > 0) {
-    props.onShortcutConflicts?.(registration.conflicts);
-  }
+  reportConflicts();
   return {
     update(next) {
       // A new Approval or Extension Dialog on top restarts the wait for a quiet keyboard, so a key
@@ -1295,6 +1300,7 @@ export function mountTui(
       const before = overlayKey();
       const previous = model;
       model = next;
+      rebindShortcuts();
       trackArrivals();
       pruneSettled();
       const after = overlayKey();
@@ -1303,6 +1309,7 @@ export function mountTui(
       }
       reconcile(previous, next);
       draw();
+      reportConflicts();
     },
     scrollBy(rows) {
       draw(rows);

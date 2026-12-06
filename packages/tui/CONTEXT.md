@@ -96,7 +96,7 @@ _Avoid_: Panel, header
 **Extension Shortcut**:
 A key an Extension binds to one of its commands, as `ext.<extension>.<name>`, in the Prompt context
 only. A built-in binding, a bare letter and a plain Up or Down arrow always keep their keys; the
-shortcut that loses is reported to the host as a conflict and never fires.
+shortcut that loses is reported to the Coding Agent as a conflict and never fires.
 _Avoid_: Hotkey, keybinding
 
 **Quit**:

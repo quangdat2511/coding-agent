@@ -22,6 +22,10 @@ export interface TuiModel {
   // The Extension Widgets, from the controller's widgets: each in the order the controller lists
   // them, which is Extension load order, and by key within an Extension.
   readonly widgets?: readonly ExtensionWidgetEntry[];
+  // The Extension Shortcuts, in registration order (ADR 0011 §5.4). The TUI binds each in the Prompt
+  // context unless a built-in binding has its key, and binds them again when this list changes, as
+  // it does after an Extension Reload.
+  readonly shortcuts?: readonly ExtensionShortcut[];
 }
 
 // What a span of an Extension's text means (ADR 0011 §5.1). tui's own mirror of Coding Agent's

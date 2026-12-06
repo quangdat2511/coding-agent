@@ -1,4 +1,5 @@
 import stringWidth from "string-width";
+import { BORDER, type BoxGeometry, boxGeometry } from "./box.ts";
 import { type Editor, type EditorLayout, editorView } from "./editor.ts";
 import { wrap } from "./rows.ts";
 import { truncate } from "./text.ts";
@@ -90,32 +91,15 @@ const SELECTED_MARKER = "▸ ";
 const UNSELECTED_MARKER = "  ";
 
 // Where an Extension Dialog is drawn, over a Session view `height` rows tall on a terminal `columns`
-// wide: the same box as the Approval overlay, with a border when it has two rows to spare.
-export interface DialogGeometry {
-  // The Session view rows the dialog may use: none, when the terminal has no row for it.
-  readonly height: number;
-  readonly bordered: boolean;
-  // The columns inside the border, and those inside the margins.
-  readonly inner: number;
-  readonly textColumns: number;
+// wide: the same box as the Approval overlay.
+export interface DialogGeometry extends BoxGeometry {
   // The rows inside the border for the dialog's own rows.
   readonly rows: number;
 }
 
-const BORDER = 1;
-const MARGIN_COLUMNS = 2;
-
 export function dialogGeometry(columns: number, height: number): DialogGeometry {
-  const bordered = height >= 2 * BORDER + 2;
-  const border = bordered ? BORDER : 0;
-  const inner = Math.max(1, columns - 2 * border);
-  return {
-    height: Math.max(0, height),
-    bordered,
-    inner,
-    textColumns: Math.max(1, inner - MARGIN_COLUMNS),
-    rows: Math.max(0, height - 2 * border),
-  };
+  const box = boxGeometry(columns, height);
+  return { ...box, rows: Math.max(0, height - (box.bordered ? 2 * BORDER : 0)) };
 }
 
 // What the person has done to the dialog on top. It starts again for each dialog.
