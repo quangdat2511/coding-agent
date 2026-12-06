@@ -52,11 +52,14 @@ interface Scenario {
   // The provider and model the run is asked for; Google's recorded named task by default.
   readonly target?: { readonly provider: ProviderId; readonly model: string };
   readonly env?: Record<string, string>;
-  readonly prepare?: (repoRoot: string, outputDir: string) => Promise<unknown>;
+  readonly prepare?: (repoRoot: string, outputDir: string, directory: string) => Promise<unknown>;
   readonly stdout?: (text: string) => void;
   readonly signal?: AbortSignal;
   readonly onRequest?: (outputDir: string, sent: readonly SentRequest[]) => void | Promise<void>;
   readonly launcher?: ChildProcessLauncher;
+  readonly profile?: "default" | "terminalbench";
+  readonly extensions?: readonly string[];
+  readonly noExtensions?: boolean;
 }
 
 async function runNamedTask(
@@ -69,7 +72,7 @@ async function runNamedTask(
     const repoRoot = join(await realpath(directory), "repo");
     await cp(NAMED_TASK_REPO, repoRoot, { recursive: true });
     const outputDir = join(directory, "out");
-    await prepare?.(repoRoot, outputDir);
+    await prepare?.(repoRoot, outputDir, directory);
     const output = { stdout: "", stderr: "" };
     const requests: SentRequest[] = [];
     const observed: Respond = async (request) => {
@@ -85,8 +88,10 @@ async function runNamedTask(
           model: target.model,
           approvalPolicy: "auto-approve",
           outputDir,
-          profile: "default",
+          profile: scenario.profile ?? "default",
           repoRoot,
+          ...(scenario.extensions !== undefined ? { extensions: scenario.extensions } : {}),
+          ...(scenario.noExtensions !== undefined ? { noExtensions: scenario.noExtensions } : {}),
         },
         cwd: directory,
         env: { GOOGLE_API_KEY: secret, ...env },
@@ -1128,5 +1133,234 @@ describe("a headless run with a verification command configured", () => {
       },
       { env },
     );
+  });
+});
+
+describe("headless extension defaults and --extension wiring", () => {
+  it("disables auto-discovery in headless mode so user-global and repo-local extensions never load", async () => {
+    await runNamedTask(
+      inOrder([googleTurn({ text: "done without auto extensions" })]),
+      async ({ result, stderr, outputDir }) => {
+        expect(result.exitCode).toBe(0);
+        expect(stderr).not.toContain("should-not-load");
+        const runJson = await Bun.file(join(outputDir, "run.json")).json();
+        expect(runJson.tools).toEqual(["read", "grep", "find", "ls", "write", "edit", "bash"]);
+      },
+      {
+        prepare: async (repoRoot, _outputDir, directory) => {
+          const homeDir = join(directory, "agent-home");
+          await mkdir(join(homeDir, "extensions"), deep);
+          await mkdir(join(repoRoot, ".coding-agent", "extensions"), deep);
+          await Bun.write(
+            join(homeDir, "extensions", "auto-global.ts"),
+            'throw new Error("should-not-load-global");\n',
+          );
+          await Bun.write(
+            join(repoRoot, ".coding-agent", "extensions", "auto-repo.ts"),
+            'throw new Error("should-not-load-repo");\n',
+          );
+        },
+        env: { CODING_AGENT_HOME: "agent-home" },
+      },
+    );
+  });
+
+  it("refuses --extension with --profile terminalbench even when called programmatically", async () => {
+    await runNamedTask(
+      inOrder([googleTurn({ text: "never reached" })]),
+      ({ result, stderr, sent, outputDir }) => {
+        expect(result).toEqual({ exitCode: 2 });
+        expect(stderr).toContain("--extension cannot be used with --profile terminalbench");
+        expect(sent).toHaveLength(0);
+        expect(existsSync(outputDir)).toBe(false);
+      },
+      {
+        profile: "terminalbench",
+        extensions: ["ext.ts"],
+      },
+    );
+  });
+
+  it("fails fast with exit 2, removes newly created outputDir, and redacts credentials when an explicit --extension fails", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const repoRoot = join(await realpath(directory), "repo");
+      await cp(NAMED_TASK_REPO, repoRoot, deep);
+      const outputDir = join(directory, "new-out", "nested");
+      const badExt = join(directory, "throwing-ext.ts");
+      await Bun.write(
+        badExt,
+        `export default function () { throw new Error("boom with " + "${secret}"); }\n`,
+      );
+      let stderr = "";
+      let requests = 0;
+      await withProvider(
+        async (request) => {
+          requests += 1;
+          return googleTurn({ text: "never" })(request);
+        },
+        async () => {
+          const result = await runHeadless({
+            args: {
+              taskFile: NAMED_TASK_FILE,
+              provider: READ_ONLY_RUN.provider,
+              model: READ_ONLY_RUN.model,
+              approvalPolicy: "auto-approve",
+              outputDir,
+              profile: "default",
+              repoRoot,
+              extensions: [badExt],
+            },
+            cwd: directory,
+            env: { GOOGLE_API_KEY: secret },
+            signal: new AbortController().signal,
+            stdout: () => undefined,
+            stderr: (text) => {
+              stderr += text;
+            },
+            launcher,
+          });
+          expect(result).toEqual({ exitCode: 2 });
+          expect(requests).toBe(0);
+          expect(existsSync(join(directory, "new-out"))).toBe(false);
+          expect(stderr).toContain("boom with [redacted]");
+          expect(stderr).not.toContain(secret);
+        },
+      );
+    });
+  });
+
+  it("wires explicit --extension lifecycle, scrubs process.env, skips input hooks, and degrades headless UI", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const repoRoot = join(await realpath(directory), "repo");
+      await cp(NAMED_TASK_REPO, repoRoot, deep);
+      const outputDir = join(directory, "out");
+      const markerLog: string[] = [];
+      const markerPath = join(directory, "markers.jsonl");
+      const extPath = join(directory, "full-ext.ts");
+      await Bun.write(
+        extPath,
+        [
+          "import { appendFileSync } from 'node:fs';",
+          "import { Type } from '@coding-agent/coding-agent/extensions';",
+          `const logPath = ${JSON.stringify(markerPath)};`,
+          "const record = (entry) => appendFileSync(logPath, JSON.stringify(entry) + '\\n');",
+          "export default function (api) {",
+          "  record({ phase: 'setup', envHasGoogle: process.env.GOOGLE_API_KEY !== undefined, envHasAnthropic: process.env.ANTHROPIC_API_KEY !== undefined });",
+          "  api.on('session_start', (event, ctx) => {",
+          "    record({ phase: 'session_start', reason: event.reason, hasUI: ctx.hasUI, runId: ctx.runId ?? null });",
+          `    ctx.ui.notify('hello from setup ' + ${JSON.stringify(secret)}, 'info');`,
+          "  });",
+          "  api.on('input', () => {",
+          "    record({ phase: 'input_should_not_run' });",
+          "    return { action: 'handled' };",
+          "  });",
+          "  api.registerSystemPromptSection({ id: 'headless-sec', title: 'HeadlessExt', render: () => 'ext-guidance' });",
+          "  api.on('tool_call', async (event, ctx) => {",
+          "    const confirmed = await ctx.ui.confirm('Allow?', event.toolName);",
+          "    record({ phase: 'tool_call', toolName: event.toolName, toolCallId: event.toolCallId, confirmed, runId: ctx.runId ?? null });",
+          "    if (event.toolName === 'blocked_ext') return { block: true, reason: 'blocked by policy' };",
+          "  });",
+          "  api.on('run_event', (event) => {",
+          "    if (event.type === 'run_started' || event.type === 'run_settled') record({ phase: 'run_event', type: event.type });",
+          "  });",
+          "  api.on('session_shutdown', (event) => {",
+          "    record({ phase: 'session_shutdown', reason: event.reason });",
+          "  });",
+          "  api.registerTool({",
+          "    name: 'greet_ext',",
+          "    description: 'Greet user',",
+          "    promptSnippet: 'Greet someone nicely',",
+          "    parameters: Type.Object({ who: Type.String() }),",
+          "    mutation: 'read_only',",
+          "    async execute(prepared, ctx) {",
+          "      return { isError: false, content: 'hi ' + prepared.input.who + ' hasUI=' + ctx.hasUI };",
+          "    },",
+          "  });",
+          "}",
+        ].join("\n"),
+      );
+
+      let stderr = "";
+      let stdout = "";
+      const prevGoogle = process.env.GOOGLE_API_KEY;
+      const prevAnthropic = process.env.ANTHROPIC_API_KEY;
+      process.env.GOOGLE_API_KEY = secret;
+      process.env.ANTHROPIC_API_KEY = "sk-ant-multi-secret";
+      try {
+        await withProvider(
+          inOrder([
+            googleTurn({
+              functionCall: { id: "call-1", name: "greet_ext", args: { who: "world" } },
+            }),
+            googleTurn({ text: "Finished with extension." }),
+          ]),
+          async (sent) => {
+            const res = await runHeadless({
+              args: {
+                taskFile: NAMED_TASK_FILE,
+                provider: READ_ONLY_RUN.provider,
+                model: READ_ONLY_RUN.model,
+                approvalPolicy: "auto-approve",
+                outputDir,
+                profile: "default",
+                repoRoot,
+                extensions: [extPath],
+              },
+              cwd: directory,
+              env: { GOOGLE_API_KEY: secret, ANTHROPIC_API_KEY: "sk-ant-multi-secret" },
+              signal: new AbortController().signal,
+              stdout: (t) => {
+                stdout += t;
+              },
+              stderr: (t) => {
+                stderr += t;
+              },
+              launcher,
+            });
+            expect(res.exitCode).toBe(0);
+            expect(stdout).toBe("Finished with extension.\n");
+            expect(stderr).toContain("hello from setup [redacted]");
+            expect(stderr).not.toContain(secret);
+            expect(toolResponses(sent[1])).toEqual([{ output: "hi world hasUI=false" }]);
+            const runJson = await Bun.file(join(outputDir, "run.json")).json();
+            expect(runJson.tools).toContain("greet_ext");
+            expect(runJson.systemPrompt).toContain("# HeadlessExt\n\next-guidance");
+            expect(runJson.systemPrompt).toContain("- greet_ext: Greet someone nicely");
+          },
+        );
+      } finally {
+        if (prevGoogle === undefined) delete process.env.GOOGLE_API_KEY;
+        else process.env.GOOGLE_API_KEY = prevGoogle;
+        if (prevAnthropic === undefined) delete process.env.ANTHROPIC_API_KEY;
+        else process.env.ANTHROPIC_API_KEY = prevAnthropic;
+      }
+
+      const raw = (await Bun.file(markerPath).text()).trim().split("\n");
+      for (const line of raw) markerLog.push(line);
+      const entries = markerLog.map((line) => JSON.parse(line));
+      expect(entries).toContainEqual({
+        phase: "setup",
+        envHasGoogle: false,
+        envHasAnthropic: false,
+      });
+      expect(entries).toContainEqual({
+        phase: "session_start",
+        reason: "startup",
+        hasUI: false,
+        runId: null,
+      });
+      expect(entries.find((e) => e.phase === "tool_call")).toMatchObject({
+        phase: "tool_call",
+        toolName: "greet_ext",
+        confirmed: false,
+      });
+      expect(entries.find((e) => e.phase === "tool_call")?.toolCallId).toBeString();
+      expect(entries.find((e) => e.phase === "tool_call")?.toolCallId.length).toBeGreaterThan(0);
+      expect(entries.find((e) => e.phase === "tool_call")?.runId).toBeString();
+      expect(entries).toContainEqual({ phase: "run_event", type: "run_started" });
+      expect(entries).toContainEqual({ phase: "run_event", type: "run_settled" });
+      expect(entries).toContainEqual({ phase: "session_shutdown", reason: "quit" });
+      expect(entries.some((e) => e.phase === "input_should_not_run")).toBe(false);
+    });
   });
 });

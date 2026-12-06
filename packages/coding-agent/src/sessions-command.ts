@@ -3,7 +3,7 @@ import { errnoOf } from "@coding-agent/tools";
 import { diagnostic, messageOf, redactorOfAll, redactValue } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import { relativeTime } from "./relative-time.ts";
-import { canonicalRepoRoot, providerCredentials } from "./run-config.ts";
+import { type CredentialSnapshot, canonicalRepoRoot, providerCredentials } from "./run-config.ts";
 import { shortSessionId } from "./session-id.ts";
 import { listSessions, type SessionListEntry, type SessionStatus } from "./session-list.ts";
 import { createSessionLocks, shownPath, shownPid } from "./session-lock.ts";
@@ -20,6 +20,7 @@ export interface PrintSessionsOptions {
   readonly args: SessionsArgs;
   readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
+  readonly credentials?: CredentialSnapshot;
   readonly stdout: (text: string) => void;
   readonly stderr: (text: string) => void;
   readonly columns?: number;
@@ -31,7 +32,7 @@ export interface PrintSessionsOptions {
 export async function printSessions(options: PrintSessionsOptions): Promise<ExitCode> {
   const { args, cwd, env } = options;
   // Everything printed is redacted, as on the interactive path, which reads the same files.
-  const redact = redactorOfAll(providerCredentials(env));
+  const redact = redactorOfAll(options.credentials ?? providerCredentials(env));
   const refuse = (message: string): ExitCode => {
     options.stderr(diagnostic(redact(message)));
     return 2;

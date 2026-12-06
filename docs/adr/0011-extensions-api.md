@@ -165,7 +165,9 @@ Coding Agent adds three `--kebab-case` flags (`CDA-235` extends `packages/coding
   `normalizeWindowsShellPath` on Windows). Accepted in both Interactive and Headless modes (except
   `--profile terminalbench`, §2.5).
 - `--no-extensions`: disables all auto-discovery (both user-global and repository-local) while
-  still loading explicit `--extension <path>` entries.
+  still loading explicit `--extension <path>` entries. Also accepted on `coding-agent run` as a
+  no-op (including under `--profile terminalbench`, where Headless auto-discovery is already off by
+  default) so shared invocation scripts work across modes.
 - `--trust-repo-extensions` (Interactive): opts in to loading repository-local extensions from
   `<repoRoot>/.coding-agent/extensions/` (§2.6).
 

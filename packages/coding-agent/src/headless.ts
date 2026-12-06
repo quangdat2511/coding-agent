@@ -4,17 +4,29 @@ import { formatCost, formatTokens } from "@coding-agent/tui/format";
 import { openRun } from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
-import { diagnostic, messageOf, redactorOf } from "./diagnostics.ts";
+import { diagnostic, messageOf } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
+import {
+  createStartupExtensionRuntime,
+  type StartupExtensionRuntime,
+} from "./extensions/runtime.ts";
 import type { RunArgs } from "./run-args.ts";
-import { type RunConfig, removeCreated, resolveRunConfig } from "./run-config.ts";
+import {
+  type CredentialSnapshot,
+  prepareProcessCredentials,
+  type RunConfig,
+  removeCreated,
+  resolveRunConfig,
+} from "./run-config.ts";
 import { openRunFiles, type RunFiles, type RunRecord } from "./run-files.ts";
+import { codingAgentHome } from "./sessions-folder.ts";
 import { collectTurnCost } from "./turn-cost.ts";
 
 export interface HeadlessOptions {
   readonly args: RunArgs;
   readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
+  readonly credentials?: CredentialSnapshot;
   readonly stdout: (text: string) => void;
   readonly stderr: (text: string) => void;
   // Starts every bash and Verification child, so it must come from the hardened entry point.
@@ -111,27 +123,85 @@ function runRecord(
 }
 
 export async function runHeadless(options: HeadlessOptions): Promise<HeadlessResult> {
-  const resolved = await resolveRunConfig(options.args, options);
-  if (!resolved.ok)
-    return refuse(
-      resolved,
-      printer(options.stderr, (text) => text),
-    );
-  const { config, createdDirectories } = resolved;
-  // A provider error or a file the model read can carry the credential into the text printed here.
-  const redact = redactorOf(config.credential);
+  // Capture credentials in a closure before scrubbing `process.env` and any child environment so
+  // explicit `--extension` modules cannot inspect API keys via `process.env` (ADR 0001 §8).
+  const {
+    credentials,
+    env: safeEnv,
+    redact,
+  } = prepareProcessCredentials(options.env, options.credentials);
   const stdout = printer(options.stdout, redact);
   const stderr = printer(options.stderr, redact);
+
+  if (
+    options.args.profile === "terminalbench" &&
+    options.args.extensions !== undefined &&
+    options.args.extensions.length > 0
+  ) {
+    return refuse(
+      {
+        code: "INVALID_CONFIGURATION",
+        message: "--extension cannot be used with --profile terminalbench",
+      },
+      stderr,
+    );
+  }
+
+  const resolved = await resolveRunConfig(options.args, {
+    cwd: options.cwd,
+    env: safeEnv,
+    credentials,
+  });
+  if (!resolved.ok) return refuse(resolved, stderr);
+  const { config, createdDirectories } = resolved;
 
   let running = false;
   let files: RunFiles | undefined;
   let stopListening = (): void => undefined;
+  let extensionRuntime: StartupExtensionRuntime | undefined;
+  let activeCancel: () => Promise<boolean> = async () => false;
   try {
-    const opened = await openRun(config, options.launcher, options.env, options.cwd);
+    const cliExtensions = options.args.extensions ?? [];
+    // Zero-extension fast path (ADR 0005 §5, ADR 0011 §2.3): Headless auto-discovery stays off
+    // by default, and skips runner/tool/plugin setup altogether when no `--extension` is passed.
+    if (cliExtensions.length > 0) {
+      extensionRuntime = await createStartupExtensionRuntime({
+        mode: "headless",
+        sessionId: crypto.randomUUID(),
+        codingAgentHome: codingAgentHome(safeEnv, options.cwd),
+        repoRoot: config.repoRoot,
+        cwd: options.cwd,
+        noExtensions: true,
+        cliExtensions,
+        redact,
+        cancelRun: () => activeCancel(),
+        onDiagnostic: (diag) => stderr(diagnostic(diag.message)),
+        onToolDiagnostic: (diag) => stderr(diagnostic(`${diag.extensionId}: ${diag.message}`)),
+        onUiNotify: (extId, text) => stderr(diagnostic(`${extId}: ${text}`)),
+      });
+      if (extensionRuntime.fatalError !== undefined) {
+        await removeCreated(createdDirectories);
+        return refuse(
+          { code: "INVALID_CONFIGURATION", message: extensionRuntime.fatalError },
+          stderr,
+        );
+      }
+    }
+
+    const opened = await openRun(
+      config,
+      options.launcher,
+      safeEnv,
+      options.cwd,
+      extensionRuntime?.binding,
+      options.signal,
+    );
     if (!opened.ok) {
       await removeCreated(createdDirectories);
       return refuse(opened, stderr);
     }
+    await extensionRuntime?.dispatchSessionStart("startup");
+
     const { run: agentRun, skippedInstructions } = opened;
     for (const { path, reason } of skippedInstructions) {
       stderr(diagnostic(`Project Instructions candidate ${path} skipped: ${reason}`));
@@ -149,6 +219,11 @@ export async function runHeadless(options: HeadlessOptions): Promise<HeadlessRes
         ...(typeof reason === "string" ? { reason } : {}),
       });
     };
+    activeCancel = () =>
+      cancel().then(
+        (res) => res.accepted,
+        () => false,
+      );
     const onAbort = () => {
       cancel().catch((error: unknown) =>
         stderr(internalError(`cancel was not dispatched: ${messageOf(error)}`)),
@@ -169,6 +244,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<HeadlessRes
 
     const result = await agentRun.result();
     const finishedAt = systemClock.now();
+    await extensionRuntime?.waitForObservers();
     const costUsd = await turnCost;
     const logFailure = await logged;
     const exitCode: ExitCode = logFailure === undefined ? EXIT_CODE_BY_OUTCOME[result.outcome] : 70;
@@ -202,6 +278,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<HeadlessRes
     return { exitCode: 70 };
   } finally {
     stopListening();
+    await extensionRuntime?.shutdown("quit").catch(() => undefined);
     await files?.close().catch(() => undefined);
   }
 }

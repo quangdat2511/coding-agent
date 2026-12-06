@@ -12,6 +12,8 @@ const flags = [
   "--output-dir",
   "--profile",
   "--repo-root",
+  "--extension",
+  "--no-extensions",
 ] as const;
 
 const required = [
@@ -91,6 +93,42 @@ describe("parsing a documented invocation", () => {
       });
     },
   );
+
+  it("accepts repeatable --extension and --no-extensions", () => {
+    expect(
+      parseRunArgs([...valid, "--extension", "./a.ts", "--extension=./b", "--no-extensions"], cwd),
+    ).toMatchObject({
+      ok: true,
+      args: {
+        extensions: ["./a.ts", "./b"],
+        noExtensions: true,
+      },
+    });
+  });
+
+  it("normalizes Windows shell paths on --extension when platform is win32", () => {
+    expect(
+      parseRunArgs(
+        [...valid, "--extension", "/c/ext/a.ts", "--extension=/cygdrive/d/ext/b.ts"],
+        "C:\\work",
+        "win32",
+      ),
+    ).toMatchObject({
+      ok: true,
+      args: {
+        extensions: ["C:\\ext\\a.ts", "D:\\ext\\b.ts"],
+      },
+    });
+  });
+
+  it("accepts --no-extensions alongside --profile terminalbench", () => {
+    expect(
+      parseRunArgs([...valid, "--profile", "terminalbench", "--no-extensions"], cwd),
+    ).toMatchObject({
+      ok: true,
+      args: { profile: "terminalbench", noExtensions: true },
+    });
+  });
 });
 
 describe("refusing a bad invocation", () => {
@@ -190,6 +228,30 @@ describe("refusing a bad invocation", () => {
       argv: [...valid, "--model", "other"],
       flag: "--model",
       message: "--model was given more than once",
+    },
+    {
+      name: "--extension combined with --profile terminalbench",
+      argv: [...valid, "--profile", "terminalbench", "--extension", "./ext.ts"],
+      flag: "--extension",
+      message: "--extension cannot be used with --profile terminalbench",
+    },
+    {
+      name: "--trust-repo-extensions, which is interactive-only",
+      argv: [...valid, "--trust-repo-extensions"],
+      flag: "--trust-repo-extensions",
+      message: 'unknown flag "--trust-repo-extensions"',
+    },
+    {
+      name: "a value for --no-extensions",
+      argv: [...valid, "--no-extensions=yes"],
+      flag: "--no-extensions",
+      message: "--no-extensions takes no value",
+    },
+    {
+      name: "a repeated --no-extensions",
+      argv: [...valid, "--no-extensions", "--no-extensions"],
+      flag: "--no-extensions",
+      message: "--no-extensions was given more than once",
     },
   ] satisfies { name: string; argv: string[]; flag?: string; message: string }[])(
     "exits with a usage error on $name",

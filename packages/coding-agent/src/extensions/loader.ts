@@ -18,7 +18,11 @@ import {
 import { errorMessage } from "./errors.ts";
 import { registerExtensionHostPlugin } from "./host-plugin.ts";
 import type { ExtensionDefinition, ExtensionFactory } from "./public.ts";
-import { createStagingTransaction, type ExtensionRegistrations } from "./staging.ts";
+import {
+  createStagingTransaction,
+  type ExtensionRegistrations,
+  type ExtensionTransaction,
+} from "./staging.ts";
 import { ExtensionTimeoutError, runWithTimeout } from "./timeout.ts";
 import { createPreProjectTrustGate, type ExtensionTrustGate, type TrustSkipCode } from "./trust.ts";
 
@@ -143,11 +147,22 @@ export interface SkippedExtension {
   readonly code: ExtensionSkipCode;
 }
 
+export interface ExtensionTransactionFactoryParams {
+  readonly id: string;
+  readonly source: ExtensionSource;
+  readonly replaceable?: boolean;
+}
+
+export type ExtensionTransactionFactory = (
+  params: ExtensionTransactionFactoryParams,
+) => ExtensionTransaction;
+
 export interface LoadExtensionsOptions {
   readonly candidates: readonly ResolvedExtensionCandidate[];
   readonly builtins?: readonly BuiltinExtensionDescriptor[];
   readonly trustGate?: ExtensionTrustGate;
   readonly initTimeoutMs?: number;
+  readonly createTransaction?: ExtensionTransactionFactory;
 }
 
 export interface LoadExtensionsResult {
@@ -240,6 +255,11 @@ class LoadAccumulator {
   readonly roots = new Set<string>();
   readonly modules = new Set<string>();
   readonly failedPaths = new Set<string>();
+  private readonly createTransaction: ExtensionTransactionFactory;
+
+  constructor(createTransaction?: ExtensionTransactionFactory) {
+    this.createTransaction = createTransaction ?? ((params) => createStagingTransaction(params.id));
+  }
 
   recordFailure(params: {
     readonly source: ExtensionSource;
@@ -273,6 +293,7 @@ class LoadAccumulator {
   async executeTransactionalSetup(params: {
     readonly id: string;
     readonly source: ExtensionSource;
+    readonly replaceable?: boolean;
     readonly fatalOnFailure: boolean;
     readonly setup: ExtensionFactory;
     readonly replaces: readonly string[];
@@ -283,7 +304,11 @@ class LoadAccumulator {
     readonly failurePrefix: string;
     readonly initTimeoutMs: number;
   }): Promise<boolean> {
-    const tx = createStagingTransaction(params.id);
+    const tx = this.createTransaction({
+      id: params.id,
+      source: params.source,
+      ...(params.replaceable !== undefined ? { replaceable: params.replaceable } : {}),
+    });
     try {
       await runWithTimeout(
         () => params.setup(tx.api),
@@ -433,9 +458,10 @@ export async function loadExtensions(
     builtins = [],
     trustGate = createPreProjectTrustGate(),
     initTimeoutMs = DEFAULT_EXTENSION_INIT_TIMEOUT_MS,
+    createTransaction,
   } = options;
 
-  const acc = new LoadAccumulator();
+  const acc = new LoadAccumulator(createTransaction);
 
   // 1. Evaluate ExtensionTrustGate before importing any User Extension module.
   const allowedCandidates: ResolvedExtensionCandidate[] = [];
@@ -507,6 +533,7 @@ export async function loadExtensions(
     await acc.executeTransactionalSetup({
       id: builtin.id,
       source: "builtin",
+      replaceable: builtin.replaceable === true,
       fatalOnFailure: false,
       setup: builtin.setup,
       replaces: [],

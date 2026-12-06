@@ -7,9 +7,9 @@ import {
   type Model,
   PROVIDER_CREDENTIAL_ENV_VARS,
   PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER,
-  readEnvCredential,
 } from "@coding-agent/ai";
 import { errnoOf, normalizeWindowsShellPath } from "@coding-agent/tools";
+import { type Redact, redactorOfAll } from "./diagnostics.ts";
 import { readAtMost } from "./files.ts";
 import { type AgentRunFlags, isProviderId, type ProviderId } from "./flags.ts";
 import type { Profile, RunArgs } from "./run-args.ts";
@@ -77,6 +77,149 @@ export interface ResolvedCredential {
   reveal(): string;
 }
 
+// Closure-held startup snapshot of all present PROVIDER_CREDENTIAL_ENV_VARS (ADR 0001 §8).
+// Kept behind closure methods so serialization, inspection, and User Extensions cannot read keys
+// back out of `process.env`.
+export interface CredentialSnapshot {
+  resolve(variables: readonly string[]): ResolvedCredential | undefined;
+  all(): readonly ResolvedCredential[];
+  [Symbol.iterator](): Iterator<ResolvedCredential>;
+}
+
+export type CredentialSource = Readonly<Record<string, string | undefined>> | CredentialSnapshot;
+
+const snapshotRegistry = new WeakSet<object>();
+
+const envKeyOf = (name: string, platform: NodeJS.Platform): string =>
+  platform === "win32" ? name.toUpperCase() : name;
+
+const credentialKeysByPlatform = (platform: NodeJS.Platform): ReadonlySet<string> =>
+  new Set(PROVIDER_CREDENTIAL_ENV_VARS.map((variable) => envKeyOf(variable, platform)));
+
+function readSnapshotCredential(
+  variable: string,
+  env: Readonly<Record<string, string | undefined>>,
+  platform: NodeJS.Platform,
+): ResolvedCredential | undefined {
+  const direct = env[variable]?.trim();
+  if (direct) return { variable, reveal: () => direct };
+  if (platform !== "win32") return undefined;
+  const upper = variable.toUpperCase();
+  for (const [key, rawValue] of Object.entries(env)) {
+    if (key.toUpperCase() !== upper) continue;
+    const trimmed = rawValue?.trim();
+    if (trimmed) return { variable, reveal: () => trimmed };
+  }
+  return undefined;
+}
+
+export function captureCredentialSnapshot(
+  env: Readonly<Record<string, string | undefined>>,
+  platform: NodeJS.Platform = process.platform,
+): CredentialSnapshot {
+  const byVariable = new Map<string, ResolvedCredential>();
+  for (const variable of PROVIDER_CREDENTIAL_ENV_VARS) {
+    const credential = readSnapshotCredential(variable, env, platform);
+    if (credential !== undefined) {
+      byVariable.set(variable, credential);
+    }
+  }
+  const snapshot: CredentialSnapshot = {
+    resolve: (variables) => {
+      for (const variable of variables) {
+        const found = byVariable.get(variable);
+        if (found !== undefined) return found;
+      }
+      return undefined;
+    },
+    all: () => [...byVariable.values()],
+    [Symbol.iterator]: () => byVariable.values(),
+  };
+  snapshotRegistry.add(snapshot);
+  return snapshot;
+}
+
+export function isCredentialSnapshot(source: CredentialSource): source is CredentialSnapshot {
+  return typeof source === "object" && source !== null && snapshotRegistry.has(source);
+}
+
+export function scrubProcessCredentials(
+  env: Record<string, string | undefined> = process.env,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  const targetKeys = credentialKeysByPlatform(platform);
+  for (const key of Object.keys(env)) {
+    if (targetKeys.has(envKeyOf(key, platform))) {
+      delete env[key];
+    }
+  }
+  for (const variable of PROVIDER_CREDENTIAL_ENV_VARS) {
+    if (Object.hasOwn(env, variable) || env[variable] !== undefined) {
+      delete env[variable];
+    }
+  }
+}
+
+function createCaseInsensitiveEnvProxy(
+  record: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+  const keysByUpper = new Map<string, string>();
+  for (const key of Object.keys(record)) {
+    keysByUpper.set(key.toUpperCase(), key);
+  }
+  return new Proxy(record, {
+    get(target, prop, receiver) {
+      if (typeof prop === "string" && !Object.hasOwn(target, prop)) {
+        const mapped = keysByUpper.get(prop.toUpperCase());
+        if (mapped !== undefined) return target[mapped];
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+    has(target, prop) {
+      if (typeof prop === "string" && !Object.hasOwn(target, prop)) {
+        return keysByUpper.has(prop.toUpperCase());
+      }
+      return Reflect.has(target, prop);
+    },
+  });
+}
+
+export function scrubCredentialRecord(
+  env: Readonly<Record<string, string | undefined>>,
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string | undefined> {
+  const targetKeys = credentialKeysByPlatform(platform);
+  const clean = Object.fromEntries(
+    Object.entries(env).filter(([key]) => !targetKeys.has(envKeyOf(key, platform))),
+  );
+  // Preserve Windows `process.env` case-insensitive property lookup semantics after copying.
+  return platform === "win32" ? createCaseInsensitiveEnvProxy(clean) : clean;
+}
+
+export interface ProcessCredentials {
+  readonly credentials: CredentialSnapshot;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly redact: Redact;
+}
+
+/**
+ * Captures provider credentials in a closure, scrubs `process.env`, and returns a scrubbed copy
+ * of `env` plus a redactor covering every captured credential.
+ */
+export function prepareProcessCredentials(
+  env: Readonly<Record<string, string | undefined>>,
+  provided?: CredentialSnapshot,
+  platform: NodeJS.Platform = process.platform,
+): ProcessCredentials {
+  const credentials = provided ?? captureCredentialSnapshot(env, platform);
+  scrubProcessCredentials(process.env, platform);
+  return {
+    credentials,
+    env: scrubCredentialRecord(env, platform),
+    redact: redactorOfAll(credentials),
+  };
+}
+
 export interface VerificationConfig {
   readonly command: string | null;
 }
@@ -124,6 +267,7 @@ export type ResolveRunConfigResult =
 export interface ResolveRunConfigContext {
   readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
+  readonly credentials?: CredentialSnapshot;
 }
 
 type Refusal = Extract<ResolveRunConfigResult, { code: "INVALID_CONFIGURATION" }>;
@@ -381,9 +525,12 @@ export type ResolvedModel =
   | { readonly ok: true; readonly value: ModelSettings }
   | { readonly ok: false; readonly problem: ModelProblem };
 
+const snapshotOf = (source: CredentialSource): CredentialSnapshot =>
+  isCredentialSnapshot(source) ? source : captureCredentialSnapshot(source);
+
 export function resolveModelSettings(
   { provider, id }: ModelId,
-  env: Readonly<Record<string, string | undefined>>,
+  source: CredentialSource,
 ): ResolvedModel {
   const unknown = { ok: false, problem: { code: "unknown_model" } } as const;
   if (!isProviderId(provider)) return unknown;
@@ -391,28 +538,24 @@ export function resolveModelSettings(
   if (model === undefined) return unknown;
 
   const variables = PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER[provider];
-  const credential = readEnvCredential(variables, env);
-  if (credential === undefined) return { ok: false, problem: { code: "no_credential", variables } };
+  const resolvedCredential = snapshotOf(source).resolve(variables);
+  if (resolvedCredential === undefined) {
+    return { ok: false, problem: { code: "no_credential", variables } };
+  }
 
-  const { variable, value } = credential;
   return {
     ok: true,
     value: {
       model,
-      credential: { variable, reveal: () => value },
+      credential: resolvedCredential,
       sampling: SAMPLING_BY_PROVIDER[provider],
       transportRetryBound: TRANSPORT_RETRY_BOUND,
     },
   };
 }
 
-export function providerCredentials(
-  env: Readonly<Record<string, string | undefined>>,
-): ResolvedCredential[] {
-  return PROVIDER_CREDENTIAL_ENV_VARS.flatMap((variable) => {
-    const found = readEnvCredential([variable], env);
-    return found === undefined ? [] : [{ variable, reveal: () => found.value }];
-  });
+export function providerCredentials(source: CredentialSource): ResolvedCredential[] {
+  return [...snapshotOf(source).all()];
 }
 
 export function givenModelRefusal(given: ModelId, problem: ModelProblem): Refusal {
@@ -466,7 +609,7 @@ export async function resolveAgentRunSettings(
   context: ResolveRunConfigContext,
 ): Promise<Checked<AgentRunSettings>> {
   const given = { provider: flags.provider, id: flags.model };
-  const model = resolveModelSettings(given, context.env);
+  const model = resolveModelSettings(given, context.credentials ?? context.env);
   if (!model.ok) return givenModelRefusal(given, model.problem);
   const workspace = await resolveWorkspaceSettings(flags, context);
   if (!workspace.ok) return workspace;

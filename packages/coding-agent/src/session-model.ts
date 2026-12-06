@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { messageOf, type Redact } from "./diagnostics.ts";
 import {
+  type CredentialSource,
   givenModelRefusal,
   type ModelId,
   type ModelSettings,
@@ -58,7 +59,7 @@ export type CheckedModel =
 
 export function checkModel(
   chosen: ChosenModel,
-  env: Readonly<Record<string, string | undefined>>,
+  env: CredentialSource,
   redact: Redact,
 ): CheckedModel {
   const resolved = resolveModelSettings(chosen, env);
@@ -107,7 +108,7 @@ export async function resolveSessionModel(
   given: ModelId | undefined,
   opened: SessionFacts,
   locks: SessionLocks,
-  env: Readonly<Record<string, string | undefined>>,
+  env: CredentialSource,
   redact: Redact,
   startingLocks?: SessionLocks,
 ): Promise<CheckedModel> {

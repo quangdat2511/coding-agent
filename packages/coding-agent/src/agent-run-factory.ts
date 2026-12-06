@@ -1,6 +1,7 @@
 import {
   type AgentRun,
   type ApprovalPolicy,
+  type IdSource,
   type OpenRunResult,
   openAgentRun,
   type RunLimits,
@@ -17,6 +18,8 @@ import {
   type ToolAcquirer,
 } from "@coding-agent/tools";
 import { randomIds, systemClock } from "./clock-and-ids.ts";
+import type { ExtensionSystemPromptReason } from "./extensions/public.ts";
+import type { ActiveAgentRunExtensions, AgentRunExtensionsBinding } from "./extensions/runtime.ts";
 import { createModelPort, type ModelPortConfig, type SessionModelPort } from "./model-port.ts";
 import type { RunConfig } from "./run-config.ts";
 import {
@@ -25,6 +28,8 @@ import {
   type SkippedProjectInstructions,
 } from "./system-prompt.ts";
 import { transcriptWording } from "./transcript-wording.ts";
+
+export type { AgentRunExtensionsBinding } from "./extensions/runtime.ts";
 
 export type AgentRunsConfig = Pick<RunConfig, "givenRepoRoot" | "verification"> & {
   readonly approvalPolicy: ApprovalPolicy;
@@ -41,6 +46,8 @@ export interface AgentRunRequest {
   readonly limits: RunLimits;
   // The Session's Prompt Queue, from which the run takes Steers. Headless passes none.
   readonly steers?: SteerSource;
+  // Optional caller cancellation signal forwarded into ExtensionContext during this run.
+  readonly signal?: AbortSignal;
 }
 
 // Opens one Agent Run. It is synchronous: everything that reads files ran when the Session was
@@ -62,7 +69,9 @@ export type PreparedAgentRuns =
       readonly skippedInstructions: readonly SkippedProjectInstructions[];
       // Builds the system prompt again from the files as they are now, over the same tools and
       // workspace, for a Session created or resumed later in the process (ADR 0003 §5).
-      readonly rebuildSystemPrompt: () => Promise<AssembleSystemPromptResult>;
+      readonly rebuildSystemPrompt: (
+        reason?: ExtensionSystemPromptReason,
+      ) => Promise<AssembleSystemPromptResult>;
       // The interactive path knows the model only once the Session's file is read.
       readonly withModel: (config: ModelPortConfig) => ModelAgentRuns;
       // The one `grep` and `find` of the Session take rg and fd from, so the interactive path can
@@ -81,6 +90,12 @@ export type AgentRunFactoryResult =
     }
   | Extract<OpenRunResult, { ok: false }>;
 
+const countToolResults = (transcript: readonly Message[]): number =>
+  transcript.reduce((count, message) => {
+    if (message.role !== "user" || !Array.isArray(message.content)) return count;
+    return count + message.content.filter((block) => block.type === "tool_result").length;
+  }, 0);
+
 // Resolves the Repository Root, registers the tools and builds the system prompt, then returns a
 // function that takes the model and opens each Agent Run of the Session over the same tools,
 // workspace, model and Verification Policy.
@@ -89,14 +104,40 @@ export async function prepareAgentRuns(
   launcher: ChildProcessLauncher,
   env: Readonly<Record<string, string | undefined>>,
   cwd: string,
+  extensions?: AgentRunExtensionsBinding,
 ): Promise<PreparedAgentRuns> {
   const workspace = await createWorkspaceResolver(config.givenRepoRoot);
   if (!workspace.ok) return workspace;
   const acquirer = createToolAcquirer({ launcher, env, cwd });
-  const tools = createDefaultTools(launcher, acquirer);
-  const rebuildSystemPrompt = () =>
-    assembleSystemPrompt({ workspace: workspace.workspace, tools, platform: process.platform });
-  const prompt = await rebuildSystemPrompt();
+  const baseTools = createDefaultTools(launcher, acquirer);
+
+  let activeExtensions: ActiveAgentRunExtensions | undefined;
+  if (extensions !== undefined) {
+    const bound = await extensions.prepare({ workspace: workspace.workspace, baseTools });
+    if (!bound.ok) return bound;
+    activeExtensions = bound.active;
+  }
+
+  const currentTools = () =>
+    activeExtensions === undefined
+      ? { registry: baseTools, promptMetadata: undefined }
+      : activeExtensions.snapshot();
+
+  const rebuildSystemPrompt = async (reason: ExtensionSystemPromptReason = "startup") => {
+    const snap = currentTools();
+    const extensionSections =
+      activeExtensions === undefined
+        ? undefined
+        : await activeExtensions.renderSystemPromptSections(reason);
+    return assembleSystemPrompt({
+      workspace: workspace.workspace,
+      tools: snap.registry,
+      platform: process.platform,
+      ...(snap.promptMetadata !== undefined ? { toolPromptMetadata: snap.promptMetadata } : {}),
+      ...(extensionSections !== undefined ? { extensionSections } : {}),
+    });
+  };
+  const prompt = await rebuildSystemPrompt("startup");
   if (!prompt.ok) return prompt;
   const runner = createVerificationRunner({ launcher, workspace: workspace.workspace });
   if (!runner.ok) throw new Error(runner.message);
@@ -107,7 +148,9 @@ export async function prepareAgentRuns(
   return {
     ok: true,
     systemPrompt: prompt.systemPrompt,
-    toolNames: tools.list().map(({ name }) => name),
+    toolNames: currentTools()
+      .registry.list()
+      .map(({ name }) => name),
     skippedInstructions: prompt.skipped,
     rebuildSystemPrompt,
     acquirer,
@@ -115,21 +158,115 @@ export async function prepareAgentRuns(
       const model = createModelPort(modelConfig);
       return {
         model,
-        open: ({ systemPrompt, transcript, limits, steers }) =>
-          openAgentRun({
+        open: ({ systemPrompt, transcript, limits, steers, signal }) => {
+          if (activeExtensions === undefined) {
+            return openAgentRun({
+              model,
+              systemPrompt,
+              tools: baseTools,
+              workspace: workspace.workspace,
+              approvalPolicy: config.approvalPolicy,
+              verification,
+              limits,
+              clock: systemClock,
+              ids: randomIds,
+              ...(transcript === undefined ? {} : { transcript }),
+              ...(steers === undefined ? {} : { steers }),
+              wording: transcriptWording,
+            });
+          }
+
+          const issuedToolCallIds: string[] = [];
+          const ids: IdSource = {
+            next(kind) {
+              const id = randomIds.next(kind);
+              if (kind === "tool_call") issuedToolCallIds.push(id);
+              return id;
+            },
+          };
+          const opened = openAgentRun({
             model,
             systemPrompt,
-            tools,
+            tools: currentTools().registry,
             workspace: workspace.workspace,
             approvalPolicy: config.approvalPolicy,
             verification,
             limits,
             clock: systemClock,
-            ids: randomIds,
+            ids,
             ...(transcript === undefined ? {} : { transcript }),
             ...(steers === undefined ? {} : { steers }),
             wording: transcriptWording,
-          }),
+          });
+          if (!opened.ok) return opened;
+
+          const ext = activeExtensions;
+          const rawRun = opened.run;
+          const runId = rawRun.snapshot().runId;
+          const initialToolResults = countToolResults(rawRun.snapshot().transcript);
+          const runAbort = new AbortController();
+          const onParentAbort = () => runAbort.abort(signal?.reason);
+          let detachRun: (() => void) | undefined;
+
+          const activateRun = () => {
+            if (detachRun !== undefined) return;
+            if (signal?.aborted) {
+              runAbort.abort(signal.reason);
+            } else {
+              signal?.addEventListener("abort", onParentAbort, { once: true });
+            }
+            const events = (async () => {
+              for await (const event of rawRun.events()) {
+                ext.observeRunEvent(event);
+              }
+            })();
+            const detachExt = ext.attachRun({
+              runId,
+              signal: runAbort.signal,
+              events,
+              getToolCallId: () => {
+                const index = countToolResults(rawRun.snapshot().transcript) - initialToolResults;
+                return index >= 0 ? issuedToolCallIds[index] : undefined;
+              },
+            });
+            detachRun = () => {
+              signal?.removeEventListener("abort", onParentAbort);
+              detachExt();
+            };
+          };
+
+          const deactivateRun = () => {
+            const detach = detachRun;
+            if (detach === undefined) return;
+            detachRun = undefined;
+            detach();
+          };
+
+          void rawRun
+            .result()
+            .catch(() => undefined)
+            .finally(deactivateRun);
+
+          const wrappedRun: AgentRun = {
+            dispatch: async (command) => {
+              const activatedNow =
+                detachRun === undefined && (command.type === "start" || command.type === "cancel");
+              if (activatedNow) {
+                activateRun();
+              }
+              const res = await rawRun.dispatch(command);
+              if (activatedNow && !res.accepted) {
+                deactivateRun();
+              }
+              return res;
+            },
+            snapshot: () => rawRun.snapshot(),
+            events: (afterSequence) => rawRun.events(afterSequence),
+            result: () => rawRun.result(),
+          };
+
+          return { ok: true, run: wrappedRun };
+        },
       };
     },
   };
@@ -141,11 +278,17 @@ export async function openRun(
   launcher: ChildProcessLauncher,
   env: Readonly<Record<string, string | undefined>>,
   cwd: string,
+  extensions?: AgentRunExtensionsBinding,
+  signal?: AbortSignal,
 ): Promise<AgentRunFactoryResult> {
-  const prepared = await prepareAgentRuns(config, launcher, env, cwd);
+  const prepared = await prepareAgentRuns(config, launcher, env, cwd, extensions);
   if (!prepared.ok) return prepared;
   const { systemPrompt, toolNames, skippedInstructions } = prepared;
-  const opened = prepared.withModel(config).open({ systemPrompt, limits: config.limits });
+  const opened = prepared.withModel(config).open({
+    systemPrompt,
+    limits: config.limits,
+    ...(signal !== undefined ? { signal } : {}),
+  });
   if (!opened.ok) return opened;
   return { ...opened, systemPrompt, toolNames, skippedInstructions };
 }

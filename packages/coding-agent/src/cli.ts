@@ -12,6 +12,7 @@ import { diagnostic } from "./diagnostics.ts";
 import { runHeadless } from "./headless.ts";
 import { markProcessNonDumpable } from "./non-dumpable.ts";
 import { dropPtraceCapability } from "./ptrace-capability.ts";
+import { captureCredentialSnapshot, scrubProcessCredentials } from "./run-config.ts";
 import { printSessions } from "./sessions-command.ts";
 import { gitThrough } from "./worktree.ts";
 
@@ -82,6 +83,10 @@ async function main(
     stderr.write(`${diagnostic(parsed.message)}\n${parsed.usage}\n`);
     return 2;
   }
+  // Snapshot credentials into a closure and scrub process.env immediately after argument parsing,
+  // before any extension module, session reader, or TUI code executes (ADR 0001 §8).
+  const credentials = captureCredentialSnapshot(env);
+  scrubProcessCredentials();
   // Bun reports a write to a closed pipe as an "error" event, which would end the run with exit 1.
   process.stdout.on("error", () => undefined);
   process.stderr.on("error", () => undefined);
@@ -93,6 +98,7 @@ async function main(
       args: parsed.args,
       cwd,
       env,
+      credentials,
       stdout: stdout.write,
       stderr: stderr.write,
       columns: process.stdout.isTTY ? process.stdout.columns : undefined,
@@ -146,6 +152,7 @@ async function main(
       args: parsed.args,
       cwd,
       env,
+      credentials,
       stdout: stdout.write,
       stderr: stderr.write,
       columns: process.stdout.isTTY ? process.stdout.columns : undefined,
@@ -165,6 +172,7 @@ async function main(
         args: parsed.args,
         cwd,
         env,
+        credentials,
         stdout: stdout.write,
         stderr: stderr.write,
         launcher: children.launcher,
@@ -177,6 +185,7 @@ async function main(
       args: parsed.args,
       cwd,
       env,
+      credentials,
       stdout: stdout.write,
       stderr: stderr.write,
       launcher: children.launcher,

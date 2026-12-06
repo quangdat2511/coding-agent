@@ -1,14 +1,17 @@
-// Parses `coding-agent run` (ADR 0005 §3). Its only import is flags.ts, which imports nothing, so
-// usage errors are decided before any I/O. Values stay verbatim; resolving paths, reading the task
-// file, and checking credentials or models belong in run-config.ts, after the `parsed.ok` check in
-// cli.ts.
+// Parses `coding-agent run` (ADR 0005 §3). Usage errors are decided before any file or
+// environment I/O; values stay verbatim and resolving paths, reading the task file, and checking
+// credentials or models belong in run-config.ts, after the `parsed.ok` check in cli.ts.
+import { normalizeWindowsShellPath } from "@coding-agent/tools";
 import {
   type AgentRunFlags,
   agentRunFlagHelp,
   agentRunFlagOf,
+  EXTENSION_FLAG,
+  extensionFlagHelp,
   fail,
   fieldsOf,
   flagTable,
+  NO_EXTENSIONS_FLAG,
   problem,
   providers,
   readFlags,
@@ -24,6 +27,8 @@ export interface RunArgs extends AgentRunFlags {
   readonly approvalPolicy: "auto-approve";
   readonly outputDir: string;
   readonly profile: Profile;
+  readonly extensions?: readonly string[];
+  readonly noExtensions?: boolean;
 }
 
 export type ParseRunArgsResult = { readonly ok: true; readonly args: RunArgs } | UsageError;
@@ -38,6 +43,8 @@ export const flagOf = {
   approvalPolicy: "--approval-policy",
   outputDir: "--output-dir",
   profile: "--profile",
+  extensions: EXTENSION_FLAG,
+  noExtensions: NO_EXTENSIONS_FLAG,
 } as const satisfies Record<keyof RunArgs, `--${string}`>;
 
 const fieldOf = fieldsOf(flagOf);
@@ -47,6 +54,7 @@ const command = "run";
 export const USAGE = `usage: coding-agent ${command} ${flagOf.taskFile} <path> ${flagOf.provider} <provider>
                     ${flagOf.model} <model-id> ${flagOf.approvalPolicy} auto-approve
                     ${flagOf.outputDir} <dir> [${flagOf.profile} <name>] [${flagOf.repoRoot} <dir>]
+                    [${EXTENSION_FLAG} <path>]... [${NO_EXTENSIONS_FLAG}]
        coding-agent --version
 
 ${flagTable([
@@ -57,17 +65,29 @@ ${flagTable([
   [`${flagOf.outputDir} <dir>`, "required  directory the run writes its files into"],
   [`${flagOf.profile} <name>`, `optional  ${Object.keys(profiles).join(" | ")} (default: default)`],
   agentRunFlagHelp.repoRoot,
+  extensionFlagHelp.extension,
+  extensionFlagHelp.noExtensions,
 ])}`;
 
-export function parseRunArgs(argv: readonly string[], cwd: string): ParseRunArgsResult {
+export function parseRunArgs(
+  argv: readonly string[],
+  cwd: string,
+  platform: NodeJS.Platform = process.platform,
+): ParseRunArgsResult {
   const [given, ...tokens] = argv;
   // The command line sends an empty argv to the interactive path, so only a direct call gets here.
   if (given === undefined) return fail(problem(undefined, "a command is required"));
   if (given !== command) return fail(problem(undefined, `unknown command "${given}"`));
 
-  const read = readFlags(tokens, fieldOf);
+  const read = readFlags(
+    tokens,
+    fieldOf,
+    new Set(),
+    new Set([NO_EXTENSIONS_FLAG]),
+    new Set([EXTENSION_FLAG]),
+  );
   if ("problem" in read) return fail(read.problem);
-  const { raw } = read;
+  const { raw, repeated } = read;
 
   const taskFile = requireValue(flagOf.taskFile, raw.taskFile);
   if (typeof taskFile !== "string") return fail(taskFile);
@@ -83,6 +103,17 @@ export function parseRunArgs(argv: readonly string[], cwd: string): ParseRunArgs
     raw.profile === undefined ? "default" : requireOneOf(flagOf.profile, raw.profile, profiles);
   if (typeof profile !== "string") return fail(profile);
 
+  const extensions = repeated?.extensions?.map((path) => normalizeWindowsShellPath(path, platform));
+  if (profile === "terminalbench" && extensions !== undefined && extensions.length > 0) {
+    return fail(
+      problem(
+        EXTENSION_FLAG,
+        `${EXTENSION_FLAG} cannot be used with ${flagOf.profile} terminalbench`,
+      ),
+    );
+  }
+  const noExtensions = raw.noExtensions !== undefined;
+
   return {
     ok: true,
     args: {
@@ -93,6 +124,8 @@ export function parseRunArgs(argv: readonly string[], cwd: string): ParseRunArgs
       outputDir,
       profile,
       repoRoot: raw.repoRoot ?? cwd,
+      ...(extensions === undefined ? {} : { extensions }),
+      ...(noExtensions ? { noExtensions } : {}),
     },
   };
 }

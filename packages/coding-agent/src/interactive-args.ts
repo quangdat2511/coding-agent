@@ -5,18 +5,23 @@
 // CODING_AGENT_HOME, and runs the default Run Limits), so ADR 0005 §3's command line for `run` is
 // untouched. `--worktree [name]`, `--continue`, `--resume` and `--session` are the interactive
 // path's own (ADR 0009 §6.4, §9.1), so they stay unknown flags of `coding-agent run`.
+import { normalizeWindowsShellPath } from "@coding-agent/tools";
 import {
   type AgentRunFlags,
   agentRunFlagHelp,
   agentRunFlagOf,
+  EXTENSION_FLAG,
+  extensionFlagHelp,
   fail,
   fieldsOf,
   flagTable,
+  NO_EXTENSIONS_FLAG,
   type ProviderId,
   problem,
   providers,
   readFlags,
   requireOneOf,
+  TRUST_REPO_EXTENSIONS_FLAG,
   type UsageError,
 } from "./flags.ts";
 import { sessionIdProblem } from "./session-id.ts";
@@ -43,6 +48,9 @@ export type InteractiveArgs = Pick<AgentRunFlags, "repoRoot"> & {
   // `--resume`: a new Session, with the TUI opening on the Session picker (ADR 0009 §9.4).
   readonly pickSession?: true;
   readonly session?: SessionRequest;
+  readonly extensions?: readonly string[];
+  readonly noExtensions?: true;
+  readonly trustRepoExtensions?: true;
 };
 
 export type ParseInteractiveArgsResult =
@@ -65,6 +73,9 @@ const fieldOf = new Map([
     continueLatest: CONTINUE_FLAG,
     pickSession: RESUME_FLAG,
     session: SESSION_FLAG,
+    extensions: EXTENSION_FLAG,
+    noExtensions: NO_EXTENSIONS_FLAG,
+    trustRepoExtensions: TRUST_REPO_EXTENSIONS_FLAG,
   }),
   [CONTINUE_SHORT_FLAG, "continueLatest"] as const,
   [RESUME_SHORT_FLAG, "pickSession"] as const,
@@ -75,6 +86,7 @@ const UNPAIRED_FLAGS_MESSAGE = `${agentRunFlagOf.provider} and ${agentRunFlagOf.
 export const INTERACTIVE_USAGE = `usage: coding-agent [${agentRunFlagOf.provider} <provider> ${agentRunFlagOf.model} <model-id>]
                     [${agentRunFlagOf.repoRoot} <dir>] [${WORKTREE_FLAG} [name]]
                     [${CONTINUE_SHORT_FLAG} | ${CONTINUE_FLAG} | ${RESUME_SHORT_FLAG} | ${RESUME_FLAG} | ${SESSION_FLAG} <id>]
+                    [${EXTENSION_FLAG} <path>]... [${NO_EXTENSIONS_FLAG}] [${TRUST_REPO_EXTENSIONS_FLAG}]
 
 ${flagTable([
   [
@@ -99,20 +111,32 @@ ${flagTable([
     "optional  start with the Session picker, to resume a Session of that root",
   ],
   [`${SESSION_FLAG} <id>`, "optional  reopen a Session by its id, or the start of it"],
+  extensionFlagHelp.extension,
+  extensionFlagHelp.noExtensions,
+  extensionFlagHelp.trustRepoExtensions,
 ])}`;
 
 export function parseInteractiveArgs(
   argv: readonly string[],
   cwd: string,
+  platform: NodeJS.Platform = process.platform,
 ): ParseInteractiveArgsResult {
   const read = readFlags(
     argv,
     fieldOf,
     new Set([WORKTREE_FLAG]),
-    new Set([CONTINUE_FLAG, CONTINUE_SHORT_FLAG, RESUME_FLAG, RESUME_SHORT_FLAG]),
+    new Set([
+      CONTINUE_FLAG,
+      CONTINUE_SHORT_FLAG,
+      RESUME_FLAG,
+      RESUME_SHORT_FLAG,
+      NO_EXTENSIONS_FLAG,
+      TRUST_REPO_EXTENSIONS_FLAG,
+    ]),
+    new Set([EXTENSION_FLAG]),
   );
   if ("problem" in read) return fail(read.problem);
-  const { raw } = read;
+  const { raw, repeated } = read;
 
   let model: InteractiveArgs["model"];
   if (raw.provider === undefined && raw.model !== undefined) {
@@ -180,6 +204,10 @@ export function parseInteractiveArgs(
     );
   }
 
+  const extensions = repeated?.extensions?.map((path) => normalizeWindowsShellPath(path, platform));
+  const noExtensions = raw.noExtensions !== undefined;
+  const trustRepoExtensions = raw.trustRepoExtensions !== undefined;
+
   return {
     ok: true,
     args: {
@@ -190,6 +218,9 @@ export function parseInteractiveArgs(
       ...(continueLatest ? { continueLatest } : {}),
       ...(pickSession ? { pickSession } : {}),
       ...(session === undefined ? {} : { session }),
+      ...(extensions === undefined || extensions.length === 0 ? {} : { extensions }),
+      ...(noExtensions ? { noExtensions } : {}),
+      ...(trustRepoExtensions ? { trustRepoExtensions } : {}),
     },
   };
 }

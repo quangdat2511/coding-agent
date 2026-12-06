@@ -169,6 +169,51 @@ describe("parsing the interactive options", () => {
       args: { model: { provider: "google", id: "m" } },
     });
   });
+
+  it("accepts repeatable --extension, --no-extensions, and --trust-repo-extensions", () => {
+    expect(
+      parseInteractiveArgs(
+        [
+          "--extension",
+          "./first.ts",
+          "--no-extensions",
+          "--extension=./second",
+          "--trust-repo-extensions",
+        ],
+        cwd,
+      ),
+    ).toEqual({
+      ok: true,
+      args: {
+        repoRoot: cwd,
+        approvalPolicy: "ask",
+        extensions: ["./first.ts", "./second"],
+        noExtensions: true,
+        trustRepoExtensions: true,
+      },
+    });
+  });
+
+  it("normalizes Windows shell paths on --extension when platform is win32", () => {
+    expect(
+      parseInteractiveArgs(
+        ["--extension", "/c/Users/dev/ext.ts", "--extension=/mnt/d/extensions/ext"],
+        "C:\\work",
+        "win32",
+      ),
+    ).toMatchObject({
+      ok: true,
+      args: {
+        extensions: ["C:\\Users\\dev\\ext.ts", "D:\\extensions\\ext"],
+      },
+    });
+    expect(
+      parseInteractiveArgs(["--extension", "/c/Users/dev/ext.ts"], "/work", "linux"),
+    ).toMatchObject({
+      ok: true,
+      args: { extensions: ["/c/Users/dev/ext.ts"] },
+    });
+  });
 });
 
 describe("refusing a bad interactive invocation", () => {
@@ -330,6 +375,36 @@ describe("refusing a bad interactive invocation", () => {
       flag,
       message: `unknown flag "${flag}"`,
     })),
+    {
+      name: "an empty --extension=",
+      argv: [...valid, "--extension="],
+      flag: "--extension",
+      message: "--extension requires a value",
+    },
+    {
+      name: "a value for --no-extensions",
+      argv: [...valid, "--no-extensions=yes"],
+      flag: "--no-extensions",
+      message: "--no-extensions takes no value",
+    },
+    {
+      name: "a repeated --no-extensions",
+      argv: [...valid, "--no-extensions", "--no-extensions"],
+      flag: "--no-extensions",
+      message: "--no-extensions was given more than once",
+    },
+    {
+      name: "a value for --trust-repo-extensions",
+      argv: [...valid, "--trust-repo-extensions=yes"],
+      flag: "--trust-repo-extensions",
+      message: "--trust-repo-extensions takes no value",
+    },
+    {
+      name: "a repeated --trust-repo-extensions",
+      argv: [...valid, "--trust-repo-extensions", "--trust-repo-extensions"],
+      flag: "--trust-repo-extensions",
+      message: "--trust-repo-extensions was given more than once",
+    },
   ] satisfies { name: string; argv: string[]; flag?: string; message: string }[])(
     "exits with a usage error on $name",
     ({ argv, flag, message }) => {
@@ -348,6 +423,9 @@ describe("the interactive usage text", () => {
       "-c, --continue",
       "-r, --resume",
       "--session <id>",
+      "--extension <path>",
+      "--no-extensions",
+      "--trust-repo-extensions",
     ]) {
       expect(INTERACTIVE_USAGE).toContain(flag);
     }

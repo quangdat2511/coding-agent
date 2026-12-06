@@ -11,16 +11,21 @@ import {
   symlink,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import type { RunArgs } from "../src/run-args.ts";
 import {
+  captureCredentialSnapshot,
   MAX_TASK_FILE_BYTES,
   parentIsFile,
+  prepareProcessCredentials,
   RUN_LIMITS_BY_PROFILE,
   type RunConfig,
   resolveAgentRunSettings,
   resolveRunConfig,
+  scrubCredentialRecord,
+  scrubProcessCredentials,
 } from "../src/run-config.ts";
+import { codingAgentHome } from "../src/sessions-folder.ts";
 import { noFifos, permissionsIgnored } from "./support/platform.ts";
 import { withoutProfile } from "./support/profile.ts";
 
@@ -560,5 +565,117 @@ describe("resolving an Evaluation Profile", () => {
     expect(Object.isFrozen(RUN_LIMITS_BY_PROFILE)).toBe(true);
     expect(Object.isFrozen(RUN_LIMITS_BY_PROFILE.default)).toBe(true);
     expect(Object.isFrozen(RUN_LIMITS_BY_PROFILE.terminalbench)).toBe(true);
+  });
+});
+
+describe("credential snapshot and scrubbing", () => {
+  it("captures present credentials inside a closure without exposing them to serialization or inspect", () => {
+    const env: Record<string, string | undefined> = {
+      ANTHROPIC_API_KEY: "  sk-ant-secret  ",
+      GOOGLE_API_KEY: "   ",
+      GEMINI_API_KEY: "sk-gem-secret",
+      UNRELATED_VAR: "visible",
+    };
+
+    const snapshot = captureCredentialSnapshot(env, "linux");
+
+    expect(JSON.stringify(snapshot)).not.toContain("sk-ant-secret");
+    expect(JSON.stringify(snapshot)).not.toContain("sk-gem-secret");
+    expect(Bun.inspect(snapshot)).not.toContain("sk-ant-secret");
+    expect(Bun.inspect(snapshot)).not.toContain("sk-gem-secret");
+    expect(snapshot.resolve(["ANTHROPIC_API_KEY"])?.reveal()).toBe("sk-ant-secret");
+    expect(snapshot.resolve(["GOOGLE_API_KEY", "GEMINI_API_KEY"])).toMatchObject({
+      variable: "GEMINI_API_KEY",
+    });
+    expect(snapshot.resolve(["GOOGLE_API_KEY", "GEMINI_API_KEY"])?.reveal()).toBe("sk-gem-secret");
+    expect(snapshot.all().map((item) => item.reveal())).toEqual(["sk-ant-secret", "sk-gem-secret"]);
+  });
+
+  it("matches and scrubs provider credential variables case-insensitively on win32 only", () => {
+    const winEnv: Record<string, string | undefined> = {
+      anthropic_api_key: "sk-win-ant",
+      Gemini_Api_Key: "sk-win-gem",
+      PATH: "C:\\Windows",
+    };
+    const snapshot = captureCredentialSnapshot(winEnv, "win32");
+    expect(snapshot.resolve(["ANTHROPIC_API_KEY"])?.reveal()).toBe("sk-win-ant");
+    expect(snapshot.resolve(["GOOGLE_API_KEY", "GEMINI_API_KEY"])?.reveal()).toBe("sk-win-gem");
+
+    scrubProcessCredentials(winEnv, "win32");
+    expect(winEnv).toEqual({ PATH: "C:\\Windows" });
+
+    const posixEnv: Record<string, string | undefined> = {
+      anthropic_api_key: "lowercase-ignored",
+      ANTHROPIC_API_KEY: "sk-posix-ant",
+      PATH: "/usr/bin",
+    };
+    const posixSnapshot = captureCredentialSnapshot(posixEnv, "linux");
+    expect(posixSnapshot.resolve(["ANTHROPIC_API_KEY"])?.reveal()).toBe("sk-posix-ant");
+    scrubProcessCredentials(posixEnv, "linux");
+    expect(posixEnv).toEqual({ anthropic_api_key: "lowercase-ignored", PATH: "/usr/bin" });
+  });
+
+  it("scrubCredentialRecord returns a clean copy without mutating its input", () => {
+    const original = {
+      OPENAI_API_KEY: "sk-openai",
+      CODING_AGENT_HOME: "/home/u/.coding-agent",
+    };
+    const scrubbed = scrubCredentialRecord(original, "linux");
+
+    expect(scrubbed).toEqual({ CODING_AGENT_HOME: "/home/u/.coding-agent" });
+    expect(original.OPENAI_API_KEY).toBe("sk-openai");
+  });
+
+  it("resolves AgentRunSettings from the closure snapshot after process env is scrubbed", async () => {
+    const processEnv: Record<string, string | undefined> = {
+      ANTHROPIC_API_KEY: secret,
+    };
+    const credentials = captureCredentialSnapshot(processEnv);
+    scrubProcessCredentials(processEnv);
+
+    const resolved = await resolveAgentRunSettings(
+      { provider: "anthropic", model: "claude-haiku-4-5", repoRoot: "repo" },
+      { cwd: directory, env: processEnv, credentials },
+    );
+
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    expect(resolved.value.credential.reveal()).toBe(secret);
+    expect(processEnv.ANTHROPIC_API_KEY).toBeUndefined();
+  });
+
+  it("preserves case-insensitive win32 lookups on safeEnv while scrubbing mixed-case credentials", async () => {
+    const rawEnv: Record<string, string | undefined> = {
+      Coding_Agent_Home: "custom-home",
+      coding_agent_verification_command: "bun test",
+      anthropic_api_key: "sk-win-mixed-secret",
+    };
+    const prevAnt = process.env.ANTHROPIC_API_KEY;
+    try {
+      const {
+        credentials,
+        env: safeEnv,
+        redact,
+      } = prepareProcessCredentials(rawEnv, undefined, "win32");
+
+      expect(credentials.resolve(["ANTHROPIC_API_KEY"])?.reveal()).toBe("sk-win-mixed-secret");
+      expect(redact("leaked sk-win-mixed-secret")).toBe("leaked [redacted]");
+      expect(safeEnv.anthropic_api_key).toBeUndefined();
+      expect(safeEnv.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(codingAgentHome(safeEnv, "C:\\work", "C:\\home", "win32")).toBe(
+        win32.resolve("C:\\work", "custom-home"),
+      );
+
+      const resolved = await resolveAgentRunSettings(
+        { provider: "anthropic", model: "claude-haiku-4-5", repoRoot: "repo" },
+        { cwd: directory, env: safeEnv, credentials },
+      );
+      expect(resolved.ok).toBe(true);
+      if (!resolved.ok) return;
+      expect(resolved.value.verification.command).toBe("bun test");
+    } finally {
+      if (prevAnt === undefined) delete process.env.ANTHROPIC_API_KEY;
+      else process.env.ANTHROPIC_API_KEY = prevAnt;
+    }
   });
 });

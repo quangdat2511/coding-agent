@@ -40,6 +40,25 @@ export const agentRunFlagHelp = {
   repoRoot: [`${agentRunFlagOf.repoRoot} <dir>`, "optional  defaults to the working directory"],
 } as const satisfies Record<keyof AgentRunFlags, readonly [string, string]>;
 
+export const EXTENSION_FLAG = "--extension";
+export const NO_EXTENSIONS_FLAG = "--no-extensions";
+export const TRUST_REPO_EXTENSIONS_FLAG = "--trust-repo-extensions";
+
+export const extensionFlagHelp = {
+  extension: [
+    `${EXTENSION_FLAG} <path>`,
+    "optional  load an extension file or directory (repeatable)",
+  ],
+  noExtensions: [
+    NO_EXTENSIONS_FLAG,
+    `optional  disable extension auto-discovery (explicit ${EXTENSION_FLAG} still loads)`,
+  ],
+  trustRepoExtensions: [
+    TRUST_REPO_EXTENSIONS_FLAG,
+    "optional  allow repository-local extensions in .coding-agent/extensions/",
+  ],
+} as const;
+
 // A usage's list of flags, each followed by its description, in aligned columns.
 export function flagTable(rows: readonly (readonly [flag: string, description: string])[]): string {
   const width = Math.max(...rows.map(([flag]) => flag.length)) + 2;
@@ -99,14 +118,24 @@ export function fieldsOf<Field extends string>(
 // Reads `--flag value` and `--flag=value` tokens into the field each flag names. A flag in
 // `optionalValue` may also stand alone, as `--worktree` does, and then reads as the empty string;
 // `--flag=` with nothing after it still requires a value. A flag in `valueless` always stands alone,
-// as `--continue` does, and reads as the empty string too.
+// as `--continue` does, and reads as the empty string too. A flag in `repeatable` may be passed
+// multiple times and collects its values in flag order into `repeated`.
+export type ReadFlagsResult<Field extends string> =
+  | {
+      readonly raw: Partial<Record<Field, string>>;
+      readonly repeated?: Partial<Record<Field, readonly string[]>>;
+    }
+  | { readonly problem: UsageProblem };
+
 export function readFlags<Field extends string>(
   tokens: readonly string[],
   fieldOf: ReadonlyMap<string, Field>,
   optionalValue: ReadonlySet<string> = new Set(),
   valueless: ReadonlySet<string> = new Set(),
-): { readonly raw: Partial<Record<Field, string>> } | { readonly problem: UsageProblem } {
+  repeatable: ReadonlySet<string> = new Set(),
+): ReadFlagsResult<Field> {
   const raw: Partial<Record<Field, string>> = {};
+  const repeated: Partial<Record<Field, string[]>> = {};
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
     if (token === undefined) break;
@@ -121,8 +150,10 @@ export function readFlags<Field extends string>(
           : problem(undefined, `unexpected argument "${token}"`),
       };
     }
-    if (raw[field] !== undefined)
+    const isRepeatable = repeatable.has(flag);
+    if (!isRepeatable && raw[field] !== undefined) {
       return { problem: problem(flag, `${flag} was given more than once`) };
+    }
 
     if (valueless.has(flag)) {
       if (separator !== -1) return { problem: problem(flag, `${flag} takes no value`) };
@@ -143,7 +174,13 @@ export function readFlags<Field extends string>(
     if (value === undefined || value.trim() === "") {
       return { problem: problem(flag, `${flag} requires a value`) };
     }
-    raw[field] = value;
+    if (isRepeatable) {
+      const list = repeated[field] ?? [];
+      list.push(value);
+      repeated[field] = list;
+    } else {
+      raw[field] = value;
+    }
   }
-  return { raw };
+  return repeatable.size > 0 ? { raw, repeated } : { raw };
 }

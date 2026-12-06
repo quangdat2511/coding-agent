@@ -86,13 +86,38 @@ describe("choosing between the two entry points", () => {
     }
   });
 
-  it.each(["--continue", "-c", "--session"])("refuses %s on a run line", (flag) => {
-    expect(parseCommandLine([...run, flag], cwd)).toMatchObject({
+  it.each(["--worktree", "--continue", "-c", "--session", "--trust-repo-extensions"])(
+    "refuses %s on a run line",
+    (flag) => {
+      expect(parseCommandLine([...run, flag], cwd)).toMatchObject({
+        ok: false,
+        code: "USAGE_ERROR",
+        flag,
+        message: `unknown flag "${flag}"`,
+        usage: USAGE,
+      });
+    },
+  );
+
+  it("refuses --extension with --profile terminalbench using run usage", () => {
+    expect(
+      parseCommandLine([...run, "--profile", "terminalbench", "--extension", "./ext.ts"], cwd),
+    ).toMatchObject({
       ok: false,
       code: "USAGE_ERROR",
-      flag,
-      message: `unknown flag "${flag}"`,
+      flag: "--extension",
+      message: "--extension cannot be used with --profile terminalbench",
       usage: USAGE,
+    });
+  });
+
+  it("forwards platform when normalizing --extension paths", () => {
+    expect(
+      parseCommandLine(["--extension", "/c/Users/dev/ext.ts"], "C:\\work", "win32"),
+    ).toMatchObject({
+      ok: true,
+      command: "interactive",
+      args: { extensions: ["C:\\Users\\dev\\ext.ts"] },
     });
   });
 

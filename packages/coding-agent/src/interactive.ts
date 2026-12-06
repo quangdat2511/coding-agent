@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import type { ChildProcessLauncher, ToolAcquirer } from "@coding-agent/tools";
 import { renderTui } from "@coding-agent/tui";
 import {
+  type AgentRunExtensionsBinding,
   type AgentRunsConfig,
   type PreparedAgentRuns,
   prepareAgentRuns as prepareRealAgentRuns,
@@ -9,14 +10,19 @@ import {
 import { BUILD_INFO } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import { pickLatest } from "./continue-latest.ts";
-import { diagnostic, type Redact, redactorOfAll } from "./diagnostics.ts";
+import { diagnostic, type Redact } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
+import {
+  createStartupExtensionRuntime,
+  type StartupExtensionRuntime,
+} from "./extensions/runtime.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
 import { type PickedSession, type ReadSession, resumeSession } from "./resume-session.ts";
 import {
+  type CredentialSnapshot,
   givenModelRefusal,
-  providerCredentials,
+  prepareProcessCredentials,
   RUN_LIMITS_BY_PROFILE,
   resolveModelSettings,
   resolveWorkspaceSettings,
@@ -75,6 +81,7 @@ export interface InteractiveOptions {
   readonly args: InteractiveArgs;
   readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
+  readonly credentials?: CredentialSnapshot;
   // The line printed after the TUI closes: the command that resumes a saved Session, or what
   // cleanup at Quit did to a Worktree.
   readonly stdout: (text: string) => void;
@@ -97,6 +104,7 @@ export interface InteractiveOptions {
     launcher: ChildProcessLauncher,
     env: Readonly<Record<string, string | undefined>>,
     cwd: string,
+    extensions?: AgentRunExtensionsBinding,
   ) => Promise<PreparedAgentRuns>;
   // Issues a new Session's id, which also names its lock. Defaults to a UUIDv4.
   readonly newSessionId?: () => string;
@@ -107,16 +115,22 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   const render = options.render ?? renderTui;
   const prepareAgentRuns = options.prepareAgentRuns ?? prepareRealAgentRuns;
 
-  // Session files are read before the model, and so its credential, is known.
-  const redact = redactorOfAll(providerCredentials(options.env));
+  // Capture credentials in a closure before scrubbing `process.env` and downstream environments, so
+  // User Extensions cannot read keys out of `process.env` while Ctrl+R resume checks still work.
+  const {
+    credentials,
+    env: safeEnv,
+    redact,
+  } = prepareProcessCredentials(options.env, options.credentials);
+  const safeOptions: InteractiveOptions = { ...options, env: safeEnv, credentials };
   const refuse = (message: string): ExitCode => {
     stderr(diagnostic(redact(message)));
     return 2;
   };
-  const home = codingAgentHome(options.env, options.cwd);
+  const home = codingAgentHome(safeEnv, options.cwd);
   // Configuration is resolved before the TUI takes the screen, so a refusal reads as a plain error
   // on the terminal and exits 2. The Session's model is chosen only once its file is read.
-  const start = await pickStart(options, home, redact);
+  const start = await pickStart(safeOptions, home, redact);
   if (!start.ok) return refuse(start.message);
   let { picked } = start;
   if (!options.isTerminal) {
@@ -132,7 +146,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   // Given flags depend on no Session file, so a typo is refused before a lock or a Worktree.
   const given = options.args.model;
   if (given !== undefined) {
-    const checked = resolveModelSettings(given, options.env);
+    const checked = resolveModelSettings(given, credentials);
     if (!checked.ok) return refuse(givenModelRefusal(given, checked.problem).message);
   }
 
@@ -157,6 +171,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   // A Session switch replaces the lock, and one taken by a switch the controller has not committed
   // yet is released too.
   let switcher: InteractiveSessionSwitcher | undefined;
+  let extensionRuntime: StartupExtensionRuntime | undefined;
   const release = () => {
     switcher?.releasePending();
     lock.taken?.lock?.release();
@@ -193,7 +208,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       startupNotices.push(opened.worktree.notice);
       if (signal.aborted) return 130;
       // The Session flag picks from the Worktree's own list, now that its root exists (§6.10).
-      const inWorktree = await pickInWorktree(options, root, home, redact);
+      const inWorktree = await pickInWorktree(safeOptions, root, home, redact);
       if (!inWorktree.ok) return refuse(inWorktree.message);
       picked = inWorktree.picked;
     } else {
@@ -207,16 +222,67 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       }
     }
 
+    let activeController: SessionController | undefined;
+    const emitExtensionNotice = (message: string): void => {
+      const redacted = redact(message);
+      if (activeController !== undefined) {
+        activeController.notice(redacted);
+      } else {
+        startupNotices.push(redacted);
+      }
+    };
+
+    const needsExtensions =
+      options.args.noExtensions !== true || (options.args.extensions?.length ?? 0) > 0;
+    if (needsExtensions) {
+      extensionRuntime = await createStartupExtensionRuntime({
+        mode: "interactive",
+        sessionId: picked?.id ?? sessionId,
+        codingAgentHome: home,
+        repoRoot: settings.repoRoot,
+        cwd: options.cwd,
+        noExtensions: options.args.noExtensions === true,
+        trustRepoExtensions: options.args.trustRepoExtensions === true,
+        ...(options.args.extensions !== undefined
+          ? { cliExtensions: options.args.extensions }
+          : {}),
+        redact,
+        cancelRun: async () => {
+          const activeRun = activeController?.state().run;
+          if (activeController === undefined || activeRun === undefined) return false;
+          const reply = await activeController.act("run.cancel", { runId: activeRun.id });
+          return reply.ok;
+        },
+        onDiagnostic: (diag) => {
+          const prefix = `[${diag.extensionId}] `;
+          emitExtensionNotice(
+            diag.message.startsWith(prefix) ? diag.message : `${prefix}${diag.message}`,
+          );
+        },
+        onToolDiagnostic: (diag) => {
+          emitExtensionNotice(`[${diag.extensionId}] tool "${diag.toolName}": ${diag.message}`);
+        },
+        onUiNotify: (extensionId, text) => {
+          emitExtensionNotice(`[${extensionId}] ${text}`);
+        },
+      });
+      if (extensionRuntime.fatalError !== undefined) return refuse(extensionRuntime.fatalError);
+    }
+
     // The Session is opened here: its tools and workspace are built once and reused by every Agent
     // Run in it, as is the system prompt of a new one. A failure exits 2 before the TUI draws
     // (ADR 0009 §7.7).
     const prepared = await prepareAgentRuns(
       { ...settings, approvalPolicy: options.args.approvalPolicy },
       options.launcher,
-      options.env,
+      safeEnv,
       options.cwd,
+      extensionRuntime?.binding,
     );
-    if (!prepared.ok) return refuse(prepared.message);
+    if (!prepared.ok) {
+      return refuse(prepared.message);
+    }
+    if (extensionRuntime !== undefined) startupNotices.push(...extensionRuntime.notices);
     if (signal.aborted) return 130;
 
     const builtNow = {
@@ -254,7 +320,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       options.args.model,
       resumed ?? { id: sessionId },
       createSessionLocks({ home, repoRoot: settings.repoRoot }),
-      options.env,
+      credentials,
       redact,
       worktree === undefined
         ? undefined
@@ -262,6 +328,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
     );
     if (!chosen.ok) return refuse(chosen.message);
     const runs = prepared.withModel(chosen.value);
+    await extensionRuntime?.dispatchSessionStart("startup");
     const taken = lock.taken;
     let session: OpenedSession;
     if (resumed === undefined) {
@@ -300,7 +367,8 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       model: { provider, id },
       runs,
       given: options.args.model !== undefined,
-      env: options.env,
+      env: safeEnv,
+      credentials,
       redact,
       newSessionId: options.newSessionId ?? (() => crypto.randomUUID()),
       onCommit(held) {
@@ -321,7 +389,8 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       redact,
       sessions: switcher,
     });
-    const code = await runSession(controller, prepared.acquirer, options, render);
+    activeController = controller;
+    const code = await runSession(controller, prepared.acquirer, safeOptions, render);
     if (worktree === undefined) {
       // The Session the TUI ended on, which Ctrl+N or Ctrl+R may have switched to.
       const { id, name } = controller.state().session;
@@ -333,10 +402,12 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       // Cleanup runs only after Quit, once the last Session line is written and before the lock is
       // released. A signal keeps the Worktree, and cleanup never changes the exit code (§6.8).
       const current = controller.state().session.id;
-      options.stdout(`${await cleanUpAtQuit(worktree, home, current, options)}\n`);
+      options.stdout(`${await cleanUpAtQuit(worktree, home, current, safeOptions)}\n`);
     }
     return code;
   } finally {
+    await extensionRuntime?.waitForObservers().catch(() => undefined);
+    await extensionRuntime?.shutdown("quit").catch(() => undefined);
     release();
     process.off("exit", release);
   }

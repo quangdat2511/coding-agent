@@ -333,11 +333,26 @@ function unreadable(name: ProjectInstructionsFile, reason: string): SystemPrompt
   };
 }
 
+export interface SystemPromptToolMetadata {
+  readonly name: string;
+  readonly promptSnippet: string;
+  readonly promptGuidelines?: readonly string[];
+}
+
+export interface SystemPromptExtensionSection {
+  readonly extensionId: string;
+  readonly id: string;
+  readonly title?: string;
+  readonly content: string;
+}
+
 export interface SystemPromptEnvironment {
   // The Repository Root, which every tool path is relative to.
   readonly workingDirectory: string;
   readonly platform: string;
   readonly tools: readonly Pick<ExecutableTool, "name" | "mutation">[];
+  readonly toolPromptMetadata?: readonly SystemPromptToolMetadata[];
+  readonly extensionSections?: readonly SystemPromptExtensionSection[];
 }
 
 // ADR 0003 §2's planning requirement. It names the registered mutating tools, so it never names a
@@ -404,10 +419,65 @@ export function escapeAttribute(value: string): string {
   return value.replace(/[&<>"\n\r]/g, (character) => ATTRIBUTE_ENTITIES[character] ?? character);
 }
 
+function formatToolsSection(
+  tools: SystemPromptEnvironment["tools"],
+  toolPromptMetadata: readonly SystemPromptToolMetadata[] | undefined,
+): string {
+  if (toolPromptMetadata === undefined || toolPromptMetadata.length === 0) {
+    return ["# Tools", "", ...tools.map(({ name }) => `- ${name}`), "", TOOLS_NOTE].join("\n");
+  }
+  const metadataByName = new Map(toolPromptMetadata.map((item) => [item.name, item]));
+  const toolLines = tools.map(({ name }) => {
+    const snippet = metadataByName.get(name)?.promptSnippet.replace(/\s+/g, " ").trim();
+    return snippet !== undefined && snippet.length > 0 ? `- ${name}: ${snippet}` : `- ${name}`;
+  });
+  const guidelines: string[] = [];
+  const seenGuidelines = new Set<string>();
+  for (const { name } of tools) {
+    for (const raw of metadataByName.get(name)?.promptGuidelines ?? []) {
+      const line = raw.replace(/\s+/g, " ").trim();
+      if (line.length === 0 || seenGuidelines.has(line)) continue;
+      seenGuidelines.add(line);
+      guidelines.push(`- ${line}`);
+    }
+  }
+  return [
+    "# Tools",
+    "",
+    ...toolLines,
+    ...(guidelines.length > 0 ? ["", "Tool guidelines:", ...guidelines] : []),
+    "",
+    TOOLS_NOTE,
+  ].join("\n");
+}
+
+function formatExtensionSections(
+  extensionSections: readonly SystemPromptExtensionSection[] | undefined,
+): string[] {
+  if (extensionSections === undefined || extensionSections.length === 0) return [];
+  const blocks: string[] = [];
+  for (const section of extensionSections) {
+    if (section.content.length === 0) continue;
+    const title = section.title?.trim();
+    blocks.push(
+      title !== undefined && title.length > 0
+        ? `# ${title}\n\n${section.content}`
+        : section.content,
+    );
+  }
+  return blocks;
+}
+
 // Builds the prompt from what discovery found. It reads nothing, so the same inputs always give
 // the same prompt, which run.json records.
 export function buildSystemPrompt(
-  { workingDirectory, platform, tools }: SystemPromptEnvironment,
+  {
+    workingDirectory,
+    platform,
+    tools,
+    toolPromptMetadata,
+    extensionSections,
+  }: SystemPromptEnvironment,
   instructions: ProjectInstructions | null,
 ): string {
   const sections = [
@@ -418,13 +488,14 @@ export function buildSystemPrompt(
     COMPLETION,
     OUTCOME_NOTES,
     MESSAGES_DURING_A_TASK,
-    ["# Tools", "", ...tools.map(({ name }) => `- ${name}`), "", TOOLS_NOTE].join("\n"),
+    formatToolsSection(tools, toolPromptMetadata),
     [
       "# Environment",
       "",
       `Working directory: ${workingDirectory} (the repository root; tool paths are relative to it)`,
       `Platform: ${platform}`,
     ].join("\n"),
+    ...formatExtensionSections(extensionSections),
   ];
   if (instructions !== null) {
     sections.push(
@@ -446,6 +517,8 @@ export interface SystemPromptSources {
   readonly tools: ToolRegistry;
   // The host platform, such as process.platform.
   readonly platform: string;
+  readonly toolPromptMetadata?: readonly SystemPromptToolMetadata[];
+  readonly extensionSections?: readonly SystemPromptExtensionSection[];
 }
 
 // The one entry point the Agent Run factory calls: discovers the Project Instructions and builds
@@ -454,10 +527,18 @@ export async function assembleSystemPrompt({
   workspace,
   tools,
   platform,
+  toolPromptMetadata,
+  extensionSections,
 }: SystemPromptSources): Promise<AssembleSystemPromptResult> {
   const found = await discoverProjectInstructions(workspace);
   if (!found.ok) return found;
-  const environment = { workingDirectory: workspace.repoRoot, platform, tools: tools.list() };
+  const environment: SystemPromptEnvironment = {
+    workingDirectory: workspace.repoRoot,
+    platform,
+    tools: tools.list(),
+    ...(toolPromptMetadata !== undefined ? { toolPromptMetadata } : {}),
+    ...(extensionSections !== undefined ? { extensionSections } : {}),
+  };
   return {
     ok: true,
     systemPrompt: buildSystemPrompt(environment, found.instructions),

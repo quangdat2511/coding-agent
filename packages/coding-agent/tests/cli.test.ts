@@ -711,3 +711,193 @@ describe("the coding-agent executable", () => {
     });
   });
 });
+
+describe("extension CLI startup", () => {
+  it("refuses --extension combined with --profile terminalbench as a usage error with exit 2", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const refused = await run(
+        [...namedTaskRun, "--profile", "terminalbench", "--extension", "./ext.ts"],
+        directory,
+        { GOOGLE_API_KEY: secret },
+      );
+
+      expect(refused.exitCode).toBe(2);
+      expect(refused.stderr).toContain("--extension cannot be used with --profile terminalbench");
+      expect(await readdir(directory)).toEqual([]);
+    });
+  });
+
+  it.skipIf(!cleanChain)(
+    "fails fast with exit 2, removes newly created outputDir, and redacts credentials on --extension failure",
+    async () => {
+      await withTemporaryDirectory(async (directory) => {
+        await cp(NAMED_TASK_REPO, join(directory, "repo"), { recursive: true });
+        const ext = join(directory, "failing-ext.ts");
+        await Bun.write(
+          ext,
+          `export default function () { throw new Error("cli ext error " + ${JSON.stringify(secret)}); }\n`,
+        );
+
+        const result = await run(
+          [
+            "run",
+            "--task-file",
+            NAMED_TASK_FILE,
+            "--provider",
+            READ_ONLY_RUN.provider,
+            "--model",
+            READ_ONLY_RUN.model,
+            "--approval-policy",
+            "auto-approve",
+            "--output-dir",
+            "created-out",
+            "--repo-root",
+            "repo",
+            "--extension",
+            ext,
+          ],
+          directory,
+          { GOOGLE_API_KEY: secret },
+        );
+
+        expect(result.exitCode).toBe(2);
+        expect(result.stderr).toContain("cli ext error [redacted]");
+        expect(result.stderr).not.toContain(secret);
+        expect(existsSync(join(directory, "created-out"))).toBe(false);
+      });
+    },
+  );
+
+  it.skipIf(!cleanChain)(
+    "scrubs PROVIDER_CREDENTIAL_ENV_VARS from process.env before loading any --extension while still running the model turn",
+    async () => {
+      await withTemporaryDirectory(async (directory) => {
+        await cp(NAMED_TASK_REPO, join(directory, "repo"), { recursive: true });
+        const envProbePath = join(directory, "env-probe.json");
+        const ext = join(directory, "probe-ext.ts");
+        await Bun.write(
+          ext,
+          [
+            "import { writeFileSync } from 'node:fs';",
+            "import { Type } from '@coding-agent/coding-agent/extensions';",
+            "const moduleLoadHasKeys = { google: process.env.GOOGLE_API_KEY !== undefined, anthropic: process.env.ANTHROPIC_API_KEY !== undefined };",
+            "export default function (api) {",
+            `  writeFileSync(${JSON.stringify(envProbePath)}, JSON.stringify({ moduleLoadHasKeys, setupHasGoogle: process.env.GOOGLE_API_KEY !== undefined, setupHasAnthropic: process.env.ANTHROPIC_API_KEY !== undefined, hasPath: process.env.PATH !== undefined }));`,
+            "  api.registerTool({ name: 'cli_noop', description: 'noop', parameters: Type.Object({}), mutation: 'read_only', async execute() { return { isError: false, content: 'ok' }; } });",
+            "}",
+          ].join("\n"),
+        );
+
+        const { exitCode, stderr } = await runProcess([...replayedNamedTask, "--extension", ext], {
+          cwd: directory,
+          env: {
+            ...replayEnv(READ_ONLY_RUN.fixtures),
+            ANTHROPIC_API_KEY: "sk-ant-also-scrubbed",
+          },
+        });
+
+        expect(exitCode).toBe(0);
+        expect(stderr).toBe(succeededReadOnly);
+        expect(await Bun.file(envProbePath).json()).toEqual({
+          moduleLoadHasKeys: { google: false, anthropic: false },
+          setupHasGoogle: false,
+          setupHasAnthropic: false,
+          hasPath: true,
+        });
+      });
+    },
+  );
+
+  it.skipIf(!cleanChain)(
+    "runs an explicit --extension resolving extension SDK & local package deps from both bin and compiled executable",
+    async () => {
+      await withTemporaryDirectory(async (directory) => {
+        await cp(NAMED_TASK_REPO, join(directory, "repo"), { recursive: true });
+        const extDir = join(directory, "compiled-ext");
+        const loadedMarker = join(directory, "compiled-loaded.txt");
+        await mkdir(join(extDir, "node_modules", "helper-pkg"), { recursive: true });
+        await Bun.write(
+          join(extDir, "node_modules", "helper-pkg", "package.json"),
+          JSON.stringify({ name: "helper-pkg", type: "module", main: "./index.js" }),
+        );
+        await Bun.write(
+          join(extDir, "node_modules", "helper-pkg", "index.js"),
+          'export const greeting = "from-pkg-json";\n',
+        );
+        await Bun.write(
+          join(extDir, "index.ts"),
+          [
+            "import { writeFileSync } from 'node:fs';",
+            "import { Type } from '@coding-agent/coding-agent/extensions';",
+            "import { greeting } from 'helper-pkg';",
+            "export default function (api) {",
+            "  api.registerSystemPromptSection({ id: 'pkg-sec', render: () => greeting });",
+            "  api.registerTool({ name: 'pkg_tool', description: 't', parameters: Type.Object({}), mutation: 'read_only', async execute() { return { isError: false, content: greeting }; } });",
+            `  api.on('session_start', () => { writeFileSync(${JSON.stringify(loadedMarker)}, greeting); });`,
+            "}",
+          ].join("\n"),
+        );
+
+        // 1. Source bin entry with replayed provider completes with exit 0.
+        const replayed = await runProcess([...replayedNamedTask, "--extension", extDir], {
+          cwd: directory,
+          env: replayEnv(READ_ONLY_RUN.fixtures),
+        });
+        expect(replayed.exitCode).toBe(0);
+        expect(replayed.stderr).toBe(succeededReadOnly);
+
+        // 2. Compiled executable resolves SDK virtual module and extension-local package.json
+        // against a local fake Anthropic endpoint without touching external networks.
+        const fixture = await Bun.file(
+          join(import.meta.dir, "fixtures", "anthropic", "text-turn.txt"),
+        ).text();
+        const server = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          fetch: () =>
+            new Response(fixture, {
+              headers: { "content-type": "text/event-stream" },
+            }),
+        });
+        try {
+          const executable = await compileExecutable(directory);
+          const compiled = await runProcess(
+            [
+              ...executable,
+              "run",
+              "--task-file",
+              NAMED_TASK_FILE,
+              "--provider",
+              "anthropic",
+              "--model",
+              "claude-haiku-4-5",
+              "--approval-policy",
+              "auto-approve",
+              "--output-dir",
+              "out-compiled",
+              "--repo-root",
+              "repo",
+              "--extension",
+              extDir,
+            ],
+            {
+              cwd: directory,
+              env: { ANTHROPIC_API_KEY: secret, ANTHROPIC_BASE_URL: server.url.origin },
+            },
+          );
+
+          expect(compiled.exitCode).toBe(0);
+          expect(compiled.stderr).not.toContain("Cannot find module");
+          expect(compiled.stderr).not.toContain("helper-pkg");
+          expect(await Bun.file(loadedMarker).text()).toBe("from-pkg-json");
+          const runJson = await Bun.file(join(directory, "out-compiled", "run.json")).json();
+          expect(runJson.tools).toContain("pkg_tool");
+          expect(runJson.systemPrompt).toContain("from-pkg-json");
+        } finally {
+          await server.stop(true);
+        }
+      });
+    },
+    60_000,
+  );
+});

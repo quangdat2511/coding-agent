@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  AUTOLOAD_FLAGS,
   copyNotices,
   heldProviderCredential,
   hostTarget,
@@ -169,5 +170,15 @@ describe("copyNotices", () => {
     const outDir = await tempDirectory();
     await expect(copyNotices(outDir, emptyRoot)).rejects.toThrow("the artifact has no notices");
     expect(existsSync(join(outDir, NOTICES_FILE))).toBe(false);
+  });
+});
+
+describe("AUTOLOAD_FLAGS", () => {
+  it("disables dotenv/bunfig autoloading while enabling package.json autoloading for extension-local deps", () => {
+    expect(AUTOLOAD_FLAGS).toEqual([
+      "--no-compile-autoload-dotenv",
+      "--no-compile-autoload-bunfig",
+      "--compile-autoload-package-json",
+    ]);
   });
 });

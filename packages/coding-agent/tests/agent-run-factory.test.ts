@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { prepareAgentRuns } from "../src/agent-run-factory.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
+import { createStartupExtensionRuntime } from "../src/extensions/runtime.ts";
 import { RUN_LIMITS_BY_PROFILE, resolveAgentRunSettings } from "../src/run-config.ts";
-import { READ_ONLY_RUN } from "./support/named-task.ts";
+import { NAMED_TASK_REPO, READ_ONLY_RUN } from "./support/named-task.ts";
 import { onWindows } from "./support/platform.ts";
+import { hang, replayInOrder, withProvider } from "./support/recorded-provider.ts";
 
 let repoRoot: string;
 
@@ -103,4 +106,192 @@ describe("preparing a Session's Agent Runs", () => {
       });
     },
   );
+
+  it("integrates extension tools, prompt metadata/sections, and synchronous toolCallId lookup into prepared runs", async () => {
+    await cp(NAMED_TASK_REPO, repoRoot, { recursive: true });
+    const extPath = join(repoRoot, "ext-tool.ts");
+    const toolCallLogPath = join(repoRoot, "tool-calls.jsonl");
+    const queuedCallLogPath = join(repoRoot, "queued-calls.jsonl");
+    await writeFile(
+      extPath,
+      [
+        "import { appendFileSync } from 'node:fs';",
+        "import { Type } from '@coding-agent/coding-agent/extensions';",
+        "export default function (api) {",
+        "  api.registerSystemPromptSection({ id: 'notes', title: 'ExtNotes', render: () => 'Keep tests fast.' });",
+        "  api.registerTool({",
+        "    name: 'ping_ext',",
+        "    description: 'Ping extension tool',",
+        "    promptSnippet: 'Ping extension snippet',",
+        "    promptGuidelines: ['Use ping_ext only when greeting'],",
+        "    parameters: Type.Object({ message: Type.String() }),",
+        "    mutation: 'read_only',",
+        "    async execute(prepared) {",
+        "      return { isError: false, content: 'pong:' + prepared.input.message };",
+        "    },",
+        "  });",
+        "  api.on('tool_call', (ev) => {",
+        `    appendFileSync(${JSON.stringify(toolCallLogPath)}, JSON.stringify({ toolName: ev.toolName, toolCallId: ev.toolCallId }) + '\\n');`,
+        "  });",
+        "  api.on('run_event', (ev) => {",
+        "    if (ev.type === 'tool_call_queued') {",
+        `      appendFileSync(${JSON.stringify(queuedCallLogPath)}, JSON.stringify({ toolName: ev.data.toolCall.name, toolCallId: ev.data.toolCall.id }) + '\\n');`,
+        "    }",
+        "  });",
+        "}",
+      ].join("\n"),
+    );
+    const launcher = createConfiguredChildLauncher();
+    if (!launcher.ok) throw new Error(launcher.message);
+    const runtime = await createStartupExtensionRuntime({
+      mode: "headless",
+      sessionId: "factory-ext-test",
+      codingAgentHome: join(repoRoot, "home"),
+      repoRoot,
+      cwd: repoRoot,
+      noExtensions: true,
+      cliExtensions: [extPath],
+      redact: (text) => text,
+      cancelRun: async () => false,
+    });
+    const prepared = await prepareAgentRuns(
+      { ...(await resolvedSettings({})), approvalPolicy: "auto-approve" },
+      launcher.launcher,
+      {},
+      repoRoot,
+      runtime.binding,
+    );
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+
+    expect(prepared.toolNames).toContain("ping_ext");
+    expect(prepared.systemPrompt).toContain("- ping_ext: Ping extension snippet");
+    expect(prepared.systemPrompt).toContain("Use ping_ext only when greeting");
+    expect(prepared.systemPrompt).toContain("# ExtNotes\n\nKeep tests fast.");
+    const rebuiltForNew = await prepared.rebuildSystemPrompt("new");
+    expect(rebuiltForNew.ok).toBe(true);
+
+    await withProvider(replayInOrder(READ_ONLY_RUN.fixtures), async () => {
+      const opened = prepared.withModel(await resolvedSettings({})).open({
+        systemPrompt: prepared.systemPrompt,
+        limits: RUN_LIMITS_BY_PROFILE.default,
+      });
+      if (!opened.ok) throw new Error(opened.message);
+      await runtime.dispatchSessionStart("startup");
+      expect(
+        await opened.run.dispatch({ type: "start", task: { objective: "read src/slugify.ts" } }),
+      ).toMatchObject({ accepted: true });
+      expect(await opened.run.result()).toMatchObject({ outcome: "succeeded" });
+      await runtime.waitForObservers();
+      await runtime.shutdown("quit");
+    });
+
+    const seenToolCalls = (await Bun.file(toolCallLogPath).text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { toolName: string; toolCallId: string });
+    const queuedToolCalls = (await Bun.file(queuedCallLogPath).text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { toolName: string; toolCallId: string });
+    expect(seenToolCalls).toHaveLength(2);
+    expect(
+      seenToolCalls.every((entry) => entry.toolName === "read" && entry.toolCallId !== ""),
+    ).toBe(true);
+    expect(new Set(seenToolCalls.map((entry) => entry.toolCallId)).size).toBe(2);
+    expect(seenToolCalls).toEqual(queuedToolCalls);
+  });
+
+  it("observes pre-start cancel and keeps active run attached when a duplicate start is rejected", async () => {
+    const extPath = join(repoRoot, "lifecycle-ext.ts");
+    const settledPath = join(repoRoot, "settled.jsonl");
+    await writeFile(
+      extPath,
+      [
+        "import { appendFileSync } from 'node:fs';",
+        "export let getActiveRunId;",
+        "export default function (api) {",
+        "  api.on('session_start', (_ev, ctx) => { getActiveRunId = () => ctx.runId; });",
+        "  api.on('run_event', (ev) => {",
+        "    if (ev.type === 'run_settled') {",
+        `      appendFileSync(${JSON.stringify(settledPath)}, JSON.stringify({ runId: ev.runId, outcome: ev.data.result.outcome }) + '\\n');`,
+        "    }",
+        "  });",
+        "}",
+      ].join("\n"),
+    );
+
+    const launcher = createConfiguredChildLauncher();
+    if (!launcher.ok) throw new Error(launcher.message);
+    const runtime = await createStartupExtensionRuntime({
+      mode: "headless",
+      sessionId: "factory-lifecycle-test",
+      codingAgentHome: join(repoRoot, "home"),
+      repoRoot,
+      cwd: repoRoot,
+      noExtensions: true,
+      cliExtensions: [extPath],
+      redact: (text) => text,
+      cancelRun: async () => false,
+    });
+    const prepared = await prepareAgentRuns(
+      { ...(await resolvedSettings({})), approvalPolicy: "auto-approve" },
+      launcher.launcher,
+      {},
+      repoRoot,
+      runtime.binding,
+    );
+    if (!prepared.ok) throw new Error(prepared.message);
+    const runs = prepared.withModel(await resolvedSettings({}));
+    await runtime.dispatchSessionStart("startup");
+    const loadedModule = await import(pathToFileURL(extPath).href);
+
+    // 1. Pre-start cancel must still attach observers so run_settled is delivered.
+    const preCancel = runs.open({
+      systemPrompt: prepared.systemPrompt,
+      limits: RUN_LIMITS_BY_PROFILE.default,
+    });
+    if (!preCancel.ok) throw new Error(preCancel.message);
+    const preCancelId = preCancel.run.snapshot().runId;
+    expect(await preCancel.run.dispatch({ type: "cancel", reason: "aborted" })).toMatchObject({
+      accepted: true,
+    });
+    expect(await preCancel.run.result()).toMatchObject({ outcome: "cancelled" });
+    await runtime.waitForObservers();
+
+    // 2. Rejected duplicate start must not detach the still-running first run.
+    let activeRunId = "";
+    await withProvider(hang, async () => {
+      const activeRun = runs.open({
+        systemPrompt: prepared.systemPrompt,
+        limits: RUN_LIMITS_BY_PROFILE.default,
+      });
+      if (!activeRun.ok) throw new Error(activeRun.message);
+      activeRunId = activeRun.run.snapshot().runId;
+      expect(
+        await activeRun.run.dispatch({ type: "start", task: { objective: "hang once" } }),
+      ).toMatchObject({ accepted: true });
+      expect(loadedModule.getActiveRunId()).toBe(activeRunId);
+      expect(
+        await activeRun.run.dispatch({ type: "start", task: { objective: "duplicate" } }),
+      ).toMatchObject({ accepted: false });
+      expect(loadedModule.getActiveRunId()).toBe(activeRunId);
+      expect(await activeRun.run.dispatch({ type: "cancel", reason: "done" })).toMatchObject({
+        accepted: true,
+      });
+      expect(await activeRun.run.result()).toMatchObject({ outcome: "cancelled" });
+      await runtime.waitForObservers();
+      expect(loadedModule.getActiveRunId()).toBeUndefined();
+    });
+
+    await runtime.shutdown("quit");
+    const settled = (await Bun.file(settledPath).text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { runId: string; outcome: string });
+    expect(settled).toEqual([
+      { runId: preCancelId, outcome: "cancelled" },
+      { runId: activeRunId, outcome: "cancelled" },
+    ]);
+  });
 });

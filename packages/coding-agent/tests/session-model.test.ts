@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { redactorOfAll } from "../src/diagnostics.ts";
+import { captureCredentialSnapshot, scrubProcessCredentials } from "../src/run-config.ts";
 import type { SessionListEntry } from "../src/session-list.ts";
 import { type ChosenModel, checkModel, chooseModel } from "../src/session-model.ts";
 
@@ -161,5 +162,25 @@ describe("checking the chosen model", () => {
       ok: false,
       message: `anthropic/claude-sonnet-4-5, the model of Session "${"x".repeat(55)} [re…", has no credential: set ANTHROPIC_API_KEY`,
     });
+  });
+
+  it("checks a resumed Session model for another provider from a scrubbed startup CredentialSnapshot", () => {
+    const mutableEnv: Record<string, string | undefined> = {
+      GOOGLE_API_KEY: "sk-google",
+      ANTHROPIC_API_KEY: "sk-ant-for-resume",
+    };
+    const snapshot = captureCredentialSnapshot(mutableEnv);
+    scrubProcessCredentials(mutableEnv);
+
+    const checked = checkModel(
+      ofSession(sonnet, "resumed anthropic session"),
+      snapshot,
+      redactorOfAll(snapshot),
+    );
+
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    expect(checked.value.credential.variable).toBe("ANTHROPIC_API_KEY");
+    expect(checked.value.credential.reveal()).toBe("sk-ant-for-resume");
   });
 });
