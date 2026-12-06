@@ -7,7 +7,6 @@ import { loggedEvents } from "./support/event-log.ts";
 import {
   NAMED_TASK_FILE,
   NAMED_TASK_REPO,
-  NO_USAGE_LINE,
   READ_ONLY_RUN,
   READ_ONLY_RUN_USAGE_LINE,
 } from "./support/named-task.ts";
@@ -27,9 +26,10 @@ import { HANG_QUIESCE_MS_ENV_VAR, REPLAY_FIXTURES_ENV_VAR } from "./support/reco
 const cleanChain = await runnerChainIsClean();
 
 // What a run prints on standard error: its outcome, then the usage line. A run cancelled in its
-// first Model Turn uses no tokens.
+// first Model Turn uses no tokens and has a known $0 Turn Cost.
 const succeededReadOnly = `coding-agent: succeeded; workspace changed: no\n${READ_ONLY_RUN_USAGE_LINE}`;
-const cancelledInFirstTurn = `coding-agent: cancelled; workspace changed: no\n${NO_USAGE_LINE}`;
+const cancelledInFirstTurn =
+  "coding-agent: cancelled; workspace changed: no\ncoding-agent: usage: ↑0 ↓0 $0.00\n";
 
 const packageRoot = join(import.meta.dir, "..");
 
