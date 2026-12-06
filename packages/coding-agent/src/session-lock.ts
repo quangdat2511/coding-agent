@@ -298,6 +298,10 @@ export interface SessionLocksOptions {
 export const PROCESS_INSTANCE_ID = randomUUID();
 
 const LOCK_SUFFIX = ".lock";
+
+// A Session's lock, beside its Session file in `folder`.
+export const lockPathOf = (folder: string, sessionId: string): string =>
+  join(folder, `${sessionId}${LOCK_SUFFIX}`);
 // How often `wx` is tried again when the lock it lost to is gone by the time it is read.
 const VANISHED_LOCK_ATTEMPTS = 5;
 const GUARD_SUFFIX = ".guard";
@@ -393,7 +397,7 @@ export function createSessionLocks(options: SessionLocksOptions): SessionLocks {
     };
   }
 
-  const pathOf = (sessionId: string) => join(folder, `${sessionId}${LOCK_SUFFIX}`);
+  const pathOf = (sessionId: string) => lockPathOf(folder, sessionId);
 
   function holderOf(sessionId: string): SessionHolder | "this_process" | undefined {
     try {

@@ -1,6 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { homedir, hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -19,7 +29,7 @@ import { prepareAgentRuns as prepareRealAgentRuns } from "../src/agent-run-facto
 import { BUILD_INFO } from "../src/build-info.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import { type InteractiveOptions, runInteractive } from "../src/interactive.ts";
-import type { WorktreeRequest } from "../src/interactive-args.ts";
+import type { SessionRequest, WorktreeRequest } from "../src/interactive-args.ts";
 import type { ModelPortConfig } from "../src/model-port.ts";
 import { nodeHostProbes, shownPath } from "../src/session-lock.ts";
 import { NAMING_SYSTEM_PROMPT } from "../src/session-name.ts";
@@ -33,13 +43,15 @@ import {
   NAMED_TASK_RUN,
   READ_ONLY_RUN,
 } from "./support/named-task.ts";
-import { noModeBits } from "./support/platform.ts";
+import { noModeBits, permissionsIgnored } from "./support/platform.ts";
 import { replayInOrder, type SentRequest, withProvider } from "./support/recorded-provider.ts";
 import { SCRIPTED_SYSTEM_PROMPT, scriptedAgent } from "./support/scripted-agent.ts";
+import { anyAge, candidateRowsOf } from "./support/session-candidates.ts";
 import {
   cutOffRunLines,
   headerLine,
   promptLine,
+  recordLine,
   runLines,
   type SavedLine,
   savedLines,
@@ -99,9 +111,12 @@ interface Setup {
   readonly worktree?: WorktreeRequest;
   readonly continueLatest?: true;
   readonly pickSession?: true;
+  readonly session?: SessionRequest;
   readonly sessionId?: string;
   // Issues each Session's id in turn, the startup Session's first.
   readonly sessionIds?: readonly string[];
+  // The working directory, the Repository Root's by default.
+  readonly cwd?: string;
 }
 
 // A scripted Agent Run starts no child, so it needs no launcher.
@@ -130,8 +145,9 @@ function start(setup: Setup = {}) {
       ...(setup.worktree === undefined ? {} : { worktree: setup.worktree }),
       ...(setup.continueLatest === undefined ? {} : { continueLatest: setup.continueLatest }),
       ...(setup.pickSession === undefined ? {} : { pickSession: setup.pickSession }),
+      ...(setup.session === undefined ? {} : { session: setup.session }),
     },
-    cwd: repoRoot,
+    cwd: setup.cwd ?? repoRoot,
     // The Session lock goes to a temporary CODING_AGENT_HOME, never the developer's.
     env: { CODING_AGENT_HOME: agentHome, ...(setup.env ?? offlineEnv()) },
     stdout: (text) => stdout.push(text),
@@ -178,6 +194,16 @@ const decide = (tui: FakeTui, decision: "allow" | "deny", reason?: string) =>
 // The test runner's parent stands in for another Coding Agent: a live process on this host.
 const holdLockElsewhere = (sessionId: string) =>
   writeLockOf(sessionsFolder(agentHome, repoRoot), repoRoot, sessionId, { pid: process.ppid });
+
+const folderOf = (root: string) => sessionsFolder(agentHome, root);
+// A Session of `root` with one Coding Task, answered at `minute`.
+const sessionLinesOf = (root: string, sessionId: string, objective: string, minute = "11:00") => [
+  headerLine(sessionId, root),
+  promptLine(),
+  ...runLines("run-1", objective, minute),
+];
+const saveSession = (root: string, sessionId: string, objective: string, minute = "11:00") =>
+  writeSessionLines(folderOf(root), sessionId, sessionLinesOf(root, sessionId, objective, minute));
 
 // Ends a run whose Coding Task has settled.
 async function finish(run: ReturnType<typeof start>): Promise<void> {
@@ -1350,6 +1376,22 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
     await quit(run);
   });
 
+  it("prints the resume line of the Session that Ctrl+R switched to", async () => {
+    await save(SAVED_ID, "fix login redirect", lite);
+    const run = start();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    await runCodingTask(run.tui, "first");
+
+    expect(await run.tui.act("session.resume", { sessionId: SAVED_ID, discard: 0 })).toEqual({
+      ok: true,
+    });
+    await quit(run);
+
+    expect(run.stdout).toEqual([
+      'Session "fix login redirect" saved. Resume: coding-agent --session 9f8e7d6c\n',
+    ]);
+  });
+
   it("refuses a Session open in another terminal, and stays in the current one", async () => {
     await save(SAVED_ID, "fix login redirect", lite);
     await holdLockElsewhere(SAVED_ID);
@@ -1445,6 +1487,355 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
     await waitFor(() => plain.tui.mounted(), "the TUI");
     expect(plain.tui.startedInPicker()).toBe(false);
     await quit(plain);
+  });
+});
+
+describe("--session", () => {
+  const NEW_ID = "9f8e7d6c-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+
+  const opened = async (setup: Setup) => {
+    const run = start({ sessionId: NEW_ID, ...setup });
+    await waitFor(() => run.tui.mounted() || run.stderr.length > 0, "the TUI or a refusal");
+    if (!run.tui.mounted()) throw new Error(run.stderr.join(""));
+    return run;
+  };
+
+  // What the refusal printed. It comes before the TUI draws, and takes no lock.
+  const refused = async (setup: Setup) => {
+    const run = start({ sessionId: NEW_ID, ...setup });
+    expect(await run.exited).toBe(2);
+    expect(run.tui.mounted()).toBe(false);
+    return run.stderr.join("");
+  };
+
+  it("reopens a Session of this Repository Root by the start of its id, in any case", async () => {
+    await saveSession(repoRoot, SESSION_ID, "fix login redirect");
+    await saveSession(repoRoot, NEW_ID, "add retry to fetch", "12:00");
+    const requests: AgentRunRequest[] = [];
+
+    const run = await opened({
+      session: { id: "0B8F", anyRoot: true },
+      prepare: scriptedAgent({ requests }).prepare,
+    });
+
+    expect(run.tui.latest().session).toMatchObject({
+      id: SESSION_ID,
+      name: "fix login redirect",
+      root: repoRoot,
+    });
+    expect(tasks(run.tui.latest())).toEqual(["fix login redirect"]);
+    expect(existsSync(join(folderOf(repoRoot), `${SESSION_ID}.lock`))).toBe(true);
+    await runCodingTask(run.tui, "And commit");
+    expect(requests[0]?.transcript?.[0]).toEqual({ role: "user", content: "fix login redirect" });
+    await quit(run);
+  });
+
+  it("opens a Session of another Repository Root in that root, from any folder", async () => {
+    const api = join(repoRoot, "api");
+    const docs = join(repoRoot, "docs");
+    await mkdir(api);
+    await mkdir(docs);
+    await saveSession(api, SESSION_ID, "fix login redirect");
+    const configs: AgentRunsConfig[] = [];
+
+    const run = await opened({
+      session: { id: "0b8f7a2e", anyRoot: true },
+      cwd: docs,
+      repoRoot: docs,
+      prepare: scriptedAgent({ configs }).prepare,
+    });
+
+    expect(run.tui.latest().session).toMatchObject({ id: SESSION_ID, root: api });
+    expect(configs[0]).toMatchObject({ repoRoot: api, givenRepoRoot: api });
+    expect(existsSync(join(folderOf(api), `${SESSION_ID}.lock`))).toBe(true);
+    expect(existsSync(folderOf(docs))).toBe(false);
+    await quit(run);
+  });
+
+  it.skipIf(permissionsIgnored)(
+    "opens it from a folder that is no usable Repository Root",
+    async () => {
+      const api = join(repoRoot, "api");
+      const readOnly = join(repoRoot, "read-only");
+      await mkdir(api);
+      await mkdir(readOnly, { mode: 0o555 });
+      await saveSession(api, SESSION_ID, "fix login redirect");
+
+      const run = await opened({
+        session: { id: "0b8f", anyRoot: true },
+        cwd: readOnly,
+        repoRoot: readOnly,
+      });
+
+      expect(run.tui.latest().session).toMatchObject({ id: SESSION_ID, root: api });
+      await quit(run);
+    },
+  );
+
+  it.skipIf(permissionsIgnored)(
+    "passes over this root's unreadable Sessions without a root flag, and refuses with one",
+    async () => {
+      const api = join(repoRoot, "api");
+      await mkdir(api);
+      await saveSession(api, SESSION_ID, "fix login redirect");
+      await saveSession(repoRoot, "1a2b3c4d-4c1d-4e5f-9a6b-7c8d9e0f1a2b", "tidy the docs");
+      await chmod(folderOf(repoRoot), 0o000);
+      try {
+        const run = await opened({ session: { id: "0b8f", anyRoot: true } });
+        expect(run.tui.latest().session).toMatchObject({ id: SESSION_ID, root: api });
+        await quit(run);
+
+        const shown = await refused({ session: { id: "0b8f", anyRoot: false } });
+        expect(shown).toStartWith(
+          `coding-agent: The Sessions of ${shownPath(repoRoot, homedir())} cannot be read: `,
+        );
+      } finally {
+        await chmod(folderOf(repoRoot), 0o700);
+      }
+    },
+  );
+
+  describe("an ambiguous or misplaced id", () => {
+    const RETRY_ID = "0b8f9999-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+
+    it("lists the candidates newest first, from the root that matched", async () => {
+      const api = join(repoRoot, "api");
+      await mkdir(api);
+      await saveSession(repoRoot, SESSION_ID, "fix login redirect", "11:00");
+      await saveSession(repoRoot, RETRY_ID, "add retry to fetch", "12:00");
+      await saveSession(api, "0b8f7a2e-9999-4e5f-9a6b-7c8d9e0f1a2b", "tidy the api", "13:00");
+
+      const shown = await refused({ session: { id: "0B8F", anyRoot: true } });
+
+      expect(shown).toStartWith("coding-agent: Session 0B8F is ambiguous. The candidates are:\n");
+      const here = shownPath(repoRoot, homedir());
+      expect(candidateRowsOf(shown)).toEqual([
+        ["0b8f9999", '"add retry to fetch"', here, anyAge],
+        ["0b8f7a2e-4", '"fix login redirect"', here, anyAge],
+      ]);
+    });
+
+    it("lines the columns up by their width on the terminal", async () => {
+      await saveSession(repoRoot, SESSION_ID, "修复登录", "11:00");
+      await saveSession(repoRoot, RETRY_ID, "add retry to fetch", "12:00");
+
+      const shown = await refused({ session: { id: "0b8f", anyRoot: true } });
+
+      // Where the age column starts in each row, in terminal columns.
+      const ageStarts = shown
+        .split("\n")
+        .filter((line) => line.startsWith("  "))
+        .map((line) => Bun.stringWidth(line.replace(/(?:now|\d+[mhd] ago)$/, "")));
+      expect(ageStarts).toHaveLength(2);
+      expect(ageStarts[0]).toBe(ageStarts[1]);
+    });
+
+    it("shows the newest 5 of the candidates under other roots", async () => {
+      const api = join(repoRoot, "api");
+      await mkdir(api);
+      for (const hour of [10, 11, 12, 13, 14, 15, 16]) {
+        await saveSession(
+          api,
+          `0b8f${hour}00-4c1d-4e5f-9a6b-7c8d9e0f1a2b`,
+          `task ${hour}`,
+          `${hour}:00`,
+        );
+      }
+
+      const shown = await refused({ session: { id: "0b8f", anyRoot: true } });
+
+      expect(candidateRowsOf(shown).map(([first]) => first)).toEqual([
+        "0b8f1600",
+        "0b8f1500",
+        "0b8f1400",
+        "0b8f1300",
+        "0b8f1200",
+        "and 2 more",
+      ]);
+    });
+
+    it("names the other root of a Session that is not in the one given", async () => {
+      const api = join(repoRoot, "api");
+      await mkdir(api);
+      await saveSession(api, SESSION_ID, "fix login redirect");
+
+      const shown = await refused({ session: { id: "0b8f", anyRoot: false } });
+
+      expect(shown).toStartWith(
+        `coding-agent: No Session 0b8f in ${shownPath(repoRoot, homedir())}. ` +
+          "Found in other Repository Roots:\n",
+      );
+      expect(candidateRowsOf(shown)).toEqual([
+        ["0b8f7a2e", '"fix login redirect"', shownPath(api, homedir()), anyAge],
+      ]);
+    });
+  });
+
+  it("follows the Session's model, or its own root's newest when it has no Model Turn", async () => {
+    const api = join(repoRoot, "api");
+    await mkdir(api);
+    const flash = { provider: "google", id: "gemini-2.5-flash", name: "Flash" };
+    const lite = { provider: "google", id: READ_ONLY_RUN.model, name: "Flash-Lite" };
+    const OLDER_ID = "5a6b7c8d-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+    await writeSessionLines(folderOf(api), OLDER_ID, [
+      headerLine(OLDER_ID, api),
+      promptLine(),
+      ...runLines("run-1", "tidy the api", "11:00", { model: flash }),
+    ]);
+    await writeSessionLines(folderOf(api), SESSION_ID, [
+      headerLine(SESSION_ID, api),
+      promptLine({ occurredAt: "2026-12-02T12:00:00.000Z" }),
+    ]);
+    await writeSessionLines(folderOf(repoRoot), NEW_ID, [
+      headerLine(NEW_ID, repoRoot),
+      promptLine(),
+      ...runLines("run-1", "fix login redirect", "13:00", { model: lite }),
+    ]);
+
+    const withoutTurn = await opened({
+      session: { id: "0b8f", anyRoot: true },
+      withoutModel: true,
+    });
+    expect(withoutTurn.tui.latest().session).toMatchObject({
+      id: SESSION_ID,
+      model: { provider: "google", id: flash.id },
+    });
+    await quit(withoutTurn);
+
+    const withTurn = await opened({
+      session: { id: "9F8E", anyRoot: false },
+      withoutModel: true,
+      sessionId: crypto.randomUUID(),
+    });
+    expect(withTurn.tui.latest().session).toMatchObject({
+      id: NEW_ID,
+      model: { provider: "google", id: lite.id },
+    });
+    expect(tasks(withTurn.tui.latest())).toEqual(["fix login redirect"]);
+    await quit(withTurn);
+  });
+
+  it("refuses a Session that another terminal holds, in that Session's own root", async () => {
+    const api = join(repoRoot, "api");
+    await mkdir(api);
+    await saveSession(api, SESSION_ID, "fix login redirect");
+    const lock = await writeLockOf(folderOf(api), api, SESSION_ID, { pid: process.ppid });
+
+    expect(await refused({ session: { id: "0b8f", anyRoot: true } })).toBe(
+      `coding-agent: Session "fix login redirect" is open in another terminal (PID ${process.ppid}). ` +
+        "Quit it there, or use --resume to pick another Session. " +
+        `If no Coding Agent is running as PID ${process.ppid}, delete ${lock}.\n`,
+    );
+    expect(existsSync(lock)).toBe(true);
+  });
+
+  it("refuses a Session whose Repository Root is gone, naming the path", async () => {
+    const gone = join(repoRoot, "gone");
+    await saveSession(gone, SESSION_ID, "fix login redirect");
+
+    expect(await refused({ session: { id: "0b8f", anyRoot: true } })).toBe(
+      'coding-agent: Session "fix login redirect" cannot be opened: its Repository Root ' +
+        `${shownPath(gone, homedir())} does not exist\n`,
+    );
+  });
+
+  it.each([
+    {
+      condition: "damaged",
+      change: (lines: string[]) => lines.toSpliced(4, 0, "{"),
+      shown: '"fix login redirect" is damaged. Use --resume to pick another.',
+    },
+    {
+      condition: "without a header",
+      change: (lines: string[]) => lines.slice(1),
+      shown: "0b8f7a2e is damaged. Use --resume to pick another.",
+    },
+    {
+      condition: "newer",
+      change: (lines: string[]) => [
+        ...lines,
+        recordLine("event", {}).replace('"schemaVersion":1', '"schemaVersion":2'),
+      ],
+      shown: "0b8f7a2e was saved by a newer Coding Agent. Use --resume to pick another.",
+    },
+  ])("refuses a Session $condition, and leaves its file as it was", async ({ change, shown }) => {
+    const path = await writeSessionLines(
+      folderOf(repoRoot),
+      SESSION_ID,
+      change(sessionLinesOf(repoRoot, SESSION_ID, "fix login redirect")),
+    );
+    const before = await Bun.file(path).text();
+
+    expect(await refused({ session: { id: "0b8f", anyRoot: true } })).toBe(
+      `coding-agent: Session ${shown}\n`,
+    );
+    expect(await Bun.file(path).text()).toBe(before);
+    expect(existsSync(join(folderOf(repoRoot), `${SESSION_ID}.lock`))).toBe(false);
+  });
+
+  it("exits 2 when no Repository Root has a Session with that id", async () => {
+    const api = join(repoRoot, "api");
+    await mkdir(api);
+    await saveSession(api, NEW_ID, "add retry to fetch");
+
+    expect(await refused({ session: { id: "0b8f", anyRoot: true } })).toBe(
+      "coding-agent: No Session 0b8f in any Repository Root\n",
+    );
+    expect(await refused({ session: { id: "0b8f", anyRoot: false } })).toBe(
+      `coding-agent: No Session 0b8f in ${shownPath(repoRoot, homedir())}\n`,
+    );
+  });
+});
+
+describe("the resume line", () => {
+  it("is not printed for a Session with no file", async () => {
+    const run = start();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    await quit(run);
+
+    expect(run.stdout).toEqual([]);
+  });
+
+  it("names the Session and the command that opens it again, after Quit", async () => {
+    const run = start({ prepare: scriptedAgent({ sessionName: "fix login redirect" }).prepare });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    await runCodingTask(run.tui, "Make the tests pass");
+    await waitFor(() => run.tui.latest().session.name === "fix login redirect", "the name");
+    await quit(run);
+
+    expect(run.stdout).toEqual([
+      'Session "fix login redirect" saved. Resume: coding-agent --session 0b8f7a2e\n',
+    ]);
+  });
+
+  it("is printed after a signal too, with no credential in the name", async () => {
+    await saveSession(repoRoot, SESSION_ID, `fix ${secret}`);
+    const run = start({
+      session: { id: "0b8f", anyRoot: true },
+      sessionId: "9f8e7d6c-4c1d-4e5f-9a6b-7c8d9e0f1a2b",
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    run.controller.abort();
+    expect(await run.exited).toBe(130);
+    expect(run.stdout).toEqual([
+      'Session "fix [redacted]" saved. Resume: coding-agent --session 0b8f7a2e\n',
+    ]);
+  });
+
+  it("gives an id start that no Session of another root shares", async () => {
+    const api = join(repoRoot, "api");
+    await mkdir(api);
+    await saveSession(repoRoot, SESSION_ID, "fix login redirect");
+    await saveSession(api, "0b8f7a2e-9999-4e5f-9a6b-7c8d9e0f1a2b", "tidy the api");
+
+    const run = start({ continueLatest: true, sessionId: "9f8e7d6c-4c1d-4e5f-9a6b-7c8d9e0f1a2b" });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    await quit(run);
+
+    expect(run.stdout).toEqual([
+      'Session "fix login redirect" saved. Resume: coding-agent --session 0b8f7a2e-4\n',
+    ]);
   });
 });
 
@@ -1688,6 +2079,17 @@ describe("a Session started with --worktree", () => {
     expect(existsSync(path)).toBe(false);
     expect(git(repoRoot, "branch", "--list", "coding-agent/fix-login")).toBe("");
     expect(await lockNamesIn(path)).toEqual([]);
+  }, 30_000);
+
+  it("prints only the Worktree line at Quit, though its Session has a file", async () => {
+    const run = start({ launcher: realLauncher(), worktree: { name: "fix-login" } });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    await runCodingTask(run.tui, "Make the tests pass");
+    expect(await sessionFileNames(folderOf(await worktreePath()))).toHaveLength(1);
+
+    expect(run.tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+    expect(await run.exited).toBe(0);
+    expect(run.stdout).toEqual(["Worktree fix-login removed: nothing in it would be lost\n"]);
   }, 30_000);
 
   it("keeps the Worktree at Quit, with the reason and the resume command", async () => {

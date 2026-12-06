@@ -18,7 +18,7 @@ import {
   type SessionFileSystem,
   type SystemPromptRecord,
 } from "./session-file.ts";
-import { type HeldLock, holderFrom, type SessionLocks } from "./session-lock.ts";
+import { type HeldLock, holderFrom, type SessionLocks, shownPid } from "./session-lock.ts";
 import type { SavedLogEntry } from "./session-log.ts";
 
 export interface ResumeSessionOptions {
@@ -43,6 +43,45 @@ export type ResumeSessionResult = Reply<
   { readonly read: ReadSession; readonly lock: HeldLock },
   ResumeRefusal
 >;
+
+// The saved Session that a Session flag picked from the command line, before its lock is taken.
+export interface PickedSession {
+  readonly id: string;
+  readonly locks: SessionLocks;
+  // Another terminal can take it, or its file can change, after the pick.
+  refusalMessage(reason: ResumeRefusal): string;
+}
+
+// The refusal of a resume, about `subject`, such as `The latest Session, "fix login redirect",` or
+// `Session "fix login redirect"`.
+export function resumeRefusedMessage(
+  subject: string,
+  reason: ResumeRefusal,
+  lockPath: string,
+): string {
+  switch (reason.code) {
+    case "held": {
+      const known = reason.pid !== undefined;
+      return (
+        `${subject} is open in another terminal${known ? ` (${shownPid(reason)})` : ""}. ` +
+        "Quit it there, or use --resume to pick another Session. " +
+        `If no Coding Agent is running${known ? ` as ${shownPid(reason)}` : " there"}, delete ${lockPath}.`
+      );
+    }
+    case "damaged":
+      return `${subject} is damaged. Use --resume to pick another.`;
+    case "newer":
+      return `${subject} was saved by a newer Coding Agent. Use --resume to pick another.`;
+    case "not_found":
+      return `${subject} cannot be opened: its Session file is gone`;
+    case "failed":
+      return `${subject} cannot be opened: ${reason.message}`;
+    default: {
+      const unhandled: never = reason;
+      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
 
 const LAST_RUN_CUT_OFF_NOTICE =
   "The last Coding Task was cut off when Coding Agent stopped unexpectedly. Its unfinished Tool " +

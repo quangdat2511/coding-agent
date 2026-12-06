@@ -85,7 +85,7 @@ describe("choosing between the two entry points", () => {
     }
   });
 
-  it.each(["--continue", "-c"])("refuses %s on a run line", (flag) => {
+  it.each(["--continue", "-c", "--session"])("refuses %s on a run line", (flag) => {
     expect(parseCommandLine([...run, flag], cwd)).toMatchObject({
       ok: false,
       code: "USAGE_ERROR",

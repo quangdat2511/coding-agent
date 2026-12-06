@@ -3,8 +3,8 @@
 // --approval-policy (the interactive path always asks), no --task-file (the person types the
 // Coding Task) and no --output-dir or --profile (it saves only the Session file, under
 // CODING_AGENT_HOME, and runs the default Run Limits), so ADR 0005 §3's command line for `run` is
-// untouched. `--worktree [name]`, `--continue` and `--resume` are the interactive path's own
-// (ADR 0009 §6.4, §9.1), so they stay unknown flags of `coding-agent run`.
+// untouched. `--worktree [name]`, `--continue`, `--resume` and `--session` are the interactive
+// path's own (ADR 0009 §6.4, §9.1), so they stay unknown flags of `coding-agent run`.
 import {
   type AgentRunFlags,
   agentRunFlagHelp,
@@ -19,12 +19,19 @@ import {
   requireOneOf,
   type UsageError,
 } from "./flags.ts";
+import { sessionIdProblem } from "./session-id.ts";
 import { worktreeNameProblem } from "./worktree-name.ts";
 
 // `--worktree` was given: with the name to create or reopen, or without one, so that Coding Agent
 // generates a new name.
 export interface WorktreeRequest {
   readonly name?: string;
+}
+
+export interface SessionRequest {
+  // A Session id or its start, as given.
+  readonly id: string;
+  readonly anyRoot: boolean;
 }
 
 export type InteractiveArgs = Pick<AgentRunFlags, "repoRoot"> & {
@@ -35,6 +42,7 @@ export type InteractiveArgs = Pick<AgentRunFlags, "repoRoot"> & {
   readonly continueLatest?: true;
   // `--resume`: a new Session, with the TUI opening on the Session picker (ADR 0009 §9.4).
   readonly pickSession?: true;
+  readonly session?: SessionRequest;
 };
 
 export type ParseInteractiveArgsResult =
@@ -48,6 +56,7 @@ const CONTINUE_SHORT_FLAG = "-c";
 
 const RESUME_FLAG = "--resume";
 const RESUME_SHORT_FLAG = "-r";
+const SESSION_FLAG = "--session";
 
 const fieldOf = new Map([
   ...fieldsOf({
@@ -55,6 +64,7 @@ const fieldOf = new Map([
     worktree: WORKTREE_FLAG,
     continueLatest: CONTINUE_FLAG,
     pickSession: RESUME_FLAG,
+    session: SESSION_FLAG,
   }),
   [CONTINUE_SHORT_FLAG, "continueLatest"] as const,
   [RESUME_SHORT_FLAG, "pickSession"] as const,
@@ -64,7 +74,7 @@ const UNPAIRED_FLAGS_MESSAGE = `${agentRunFlagOf.provider} and ${agentRunFlagOf.
 
 export const INTERACTIVE_USAGE = `usage: coding-agent [${agentRunFlagOf.provider} <provider> ${agentRunFlagOf.model} <model-id>]
                     [${agentRunFlagOf.repoRoot} <dir>]
-                    [${WORKTREE_FLAG} [name] | ${CONTINUE_SHORT_FLAG} | ${CONTINUE_FLAG} | ${RESUME_SHORT_FLAG} | ${RESUME_FLAG}]
+                    [${WORKTREE_FLAG} [name] | ${CONTINUE_SHORT_FLAG} | ${CONTINUE_FLAG} | ${RESUME_SHORT_FLAG} | ${RESUME_FLAG} | ${SESSION_FLAG} <id>]
 
 ${flagTable([
   [
@@ -88,6 +98,7 @@ ${flagTable([
     `${RESUME_SHORT_FLAG}, ${RESUME_FLAG}`,
     "optional  start with the Session picker, to resume a Session of the Repository Root",
   ],
+  [`${SESSION_FLAG} <id>`, "optional  reopen a Session by its id, or the start of it"],
 ])}`;
 
 export function parseInteractiveArgs(
@@ -127,18 +138,35 @@ export function parseInteractiveArgs(
     }
   }
 
-  const continueLatest = raw.continueLatest !== undefined;
-  if (continueLatest && worktree !== undefined) {
-    return fail(problem(CONTINUE_FLAG, `${CONTINUE_FLAG} and ${WORKTREE_FLAG} cannot be combined`));
+  let session: SessionRequest | undefined;
+  if (raw.session !== undefined) {
+    const unfit = sessionIdProblem(raw.session);
+    if (unfit !== undefined) {
+      return fail(problem(SESSION_FLAG, `${SESSION_FLAG} "${raw.session}" ${unfit}`));
+    }
+    session = { id: raw.session, anyRoot: raw.repoRoot === undefined };
   }
-  // At most one Session flag (ADR 0009 §9.1). `--worktree <name>` with a Session flag waits for
-  // §6.10's resume of a Worktree, as with `--continue`.
+
+  // At most one Session flag (ADR 0009 §9.1), and none with --worktree until §6.10's resume of a
+  // Worktree.
+  const continueLatest = raw.continueLatest !== undefined;
   const pickSession = raw.pickSession !== undefined;
   if (pickSession && continueLatest) {
     return fail(problem(RESUME_FLAG, `${CONTINUE_FLAG} and ${RESUME_FLAG} cannot be combined`));
   }
-  if (pickSession && worktree !== undefined) {
-    return fail(problem(RESUME_FLAG, `${RESUME_FLAG} and ${WORKTREE_FLAG} cannot be combined`));
+  if (pickSession && session !== undefined) {
+    return fail(problem(RESUME_FLAG, `${RESUME_FLAG} and ${SESSION_FLAG} cannot be combined`));
+  }
+  if (continueLatest && session !== undefined) {
+    return fail(problem(CONTINUE_FLAG, `${CONTINUE_FLAG} and ${SESSION_FLAG} cannot be combined`));
+  }
+  const sessionFlag = continueLatest
+    ? CONTINUE_FLAG
+    : pickSession
+      ? RESUME_FLAG
+      : session && SESSION_FLAG;
+  if (sessionFlag !== undefined && worktree !== undefined) {
+    return fail(problem(sessionFlag, `${sessionFlag} and ${WORKTREE_FLAG} cannot be combined`));
   }
 
   return {
@@ -150,6 +178,7 @@ export function parseInteractiveArgs(
       ...(worktree === undefined ? {} : { worktree }),
       ...(continueLatest ? { continueLatest } : {}),
       ...(pickSession ? { pickSession } : {}),
+      ...(session === undefined ? {} : { session }),
     },
   };
 }

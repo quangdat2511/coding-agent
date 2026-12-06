@@ -9,6 +9,7 @@ import {
   bunLikeShebang,
   firstLine,
   runProcess,
+  startOnTerminal,
   withTemporaryDirectory,
 } from "./support/process.ts";
 import {
@@ -41,22 +42,11 @@ const run = (args: readonly string[], env: Record<string, string> = {}) =>
 
 // The model is checked once the Session is opened, after the check for a terminal, so its refusals
 // show only on one.
-function startOnTerminal(args: readonly string[], cwd: string, env: Record<string, string>) {
-  let output = "";
-  const decoder = new TextDecoder();
-  const child = Bun.spawn([...command, ...args], {
+const startCliOnTerminal = (args: readonly string[], cwd: string, env: Record<string, string>) =>
+  startOnTerminal([...command, ...args], {
     cwd,
-    env: { PATH: process.env.PATH ?? "", CODING_AGENT_OFFLINE: "1", ...agentHome(cwd), ...env },
-    terminal: {
-      cols: 200,
-      rows: 30,
-      data(_terminal, data) {
-        output += decoder.decode(data, { stream: true });
-      },
-    },
+    env: { CODING_AGENT_OFFLINE: "1", ...agentHome(cwd), ...env },
   });
-  return { child, output: () => output };
-}
 
 describe("the coding-agent executable on the interactive path", () => {
   it("exits 2 with the usage of both entry points on --provider without --model", async () => {
@@ -103,6 +93,16 @@ describe("the coding-agent executable on the interactive path", () => {
       expected: 'unknown flag "--worktree"',
     },
     {
+      name: "two Session flags",
+      args: [...provider, "--continue", "--session", "0b8f"],
+      expected: "--continue and --session cannot be combined",
+    },
+    {
+      name: "a path given as a Session id",
+      args: [...provider, "--session", "./0b8f7a2e.jsonl"],
+      expected: '--session "./0b8f7a2e.jsonl" must be a Session id or its start: hex digits and -',
+    },
+    {
       name: "a bare word that is no command",
       args: ["serve"],
       expected: 'unknown command "serve"',
@@ -144,7 +144,7 @@ describe("the coding-agent executable on the interactive path", () => {
     "exits 2 on $name before it takes the screen",
     async ({ args, env, expected }) => {
       await withTemporaryDirectory(async (cwd) => {
-        const { child, output } = startOnTerminal(args, cwd, env);
+        const { child, output } = startCliOnTerminal(args, cwd, env);
 
         expect(await child.exited).toBe(2);
         expect(output()).toStartWith(expected);
@@ -168,7 +168,7 @@ describe("the coding-agent executable on the interactive path", () => {
             ...runLines("run-1", "fix login redirect", "11:00", { model }),
           ],
         );
-        const { child, output } = startOnTerminal([], root, { GOOGLE_API_KEY: secret });
+        const { child, output } = startCliOnTerminal([], root, { GOOGLE_API_KEY: secret });
         try {
           const shown = `google/${READ_ONLY_RUN.model}`;
           for (const end = Date.now() + 15_000; !output().includes(shown); await Bun.sleep(20)) {

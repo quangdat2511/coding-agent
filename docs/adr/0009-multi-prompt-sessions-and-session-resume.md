@@ -1087,15 +1087,22 @@ coding-agent sessions [--repo-root <dir>] [--worktree <name>] [--json]
   against the `<id>` in `<time>_<id>.jsonl` file names, so the lookup reads names only. Anything
   else is a usage error. A full id always wins over a prefix.
 - With no root flag it searches this Repository Root's folder first and, only when nothing matches
-  there, every folder under `sessions/`. A match found elsewhere opens the Session in its header
+  there, every folder under `sessions/`. A prefix that matches there therefore wins over a full id
+  under another root (CDA-196). A match found elsewhere opens the Session in its header
   `repoRoot`, which becomes the process's Repository Root; §6.6's rule that the root never changes
-  within a process still holds.
+  within a process still holds. A working directory that is no usable Repository Root, such as a
+  read-only folder, has no Sessions of its own, so a Session still opens from it (CDA-196).
 - With `--repo-root` or `--worktree <name>` it searches only that root. A Session that exists only
-  under another root exits 2 and names that root.
+  under another root exits 2 and names that root, listed as a candidate: "No Session 1a2b in
+  ~/shop. Found in other Repository Roots:" (CDA-196).
 - An ambiguous prefix, judged within the scope that matched, exits 2 and lists up to 5 candidates
   (short id, name, root, last activity). No match exits 2: "No Session 1a2b in any Repository Root",
-  or "No Session 1a2b in ~/shop" with a root flag.
-- A held Session gets §5.6's refusal, and a gone `repoRoot` gets §6.10's.
+  or "No Session 1a2b in ~/shop" with a root flag. The candidates are listed newest first by last
+  activity, then "and 2 more" when there are more (CDA-196).
+- A held Session gets §5.6's refusal, and a gone `repoRoot` gets §6.10's. A damaged or newer file
+  gets §9.3's, naming `Session "fix login redirect"`, and so does a file whose name looks like a
+  Session file's but whose first line is no header. All of them come before the check for a
+  terminal, as for `--continue` (CDA-196).
 
 #### 9.3 `--continue`
 
@@ -1172,6 +1179,9 @@ ID        ACTIVE   TASKS  MODEL                        STATUS                   
 - After the TUI closes, when the Session has a file, Coding Agent prints to stdout:
   `Session "fix login redirect" saved. Resume: coding-agent --session 1a2b3c4d`. With §9.2 and §9.5
   the command works as it stands from any folder.
+- It prints after a Quit and after a signal. The id is the shortest start of the Session id, at
+  least 8 characters long, that no other Session under `sessions/` starts with, matched without
+  case, and the whole id when `sessions/` cannot be read (CDA-196).
 - In a process started with `--worktree`, only §6.8's line prints. A removed Worktree prints no
   resume line, since its root is gone.
 
