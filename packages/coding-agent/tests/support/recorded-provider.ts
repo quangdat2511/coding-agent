@@ -32,6 +32,9 @@ export function replayRejection(fixture: string, status: number): Respond {
 // Read by replay-provider.ts: the fixtures to replay, in order, separated by commas.
 export const REPLAY_FIXTURES_ENV_VAR = "CODING_AGENT_TEST_REPLAY_FIXTURES";
 
+// Read by replay-provider.ts: a directory to write each request body to, as request-<n>.json.
+export const SENT_REQUESTS_ENV_VAR = "CODING_AGENT_TEST_SENT_REQUESTS_DIR";
+
 export function inOrder(responses: readonly Respond[]): Respond {
   const remaining = [...responses];
   return (request) => {

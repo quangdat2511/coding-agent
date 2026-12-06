@@ -45,6 +45,14 @@ file for each Model Turn. The run used `gemini-3.5-flash-lite` on 2026-11-10 wit
 registered tool. The model reads `src/slugify.ts`, tries `src/slugify.test.ts`, which does not
 exist, and then answers. `tests/headless.test.ts` and `tests/cli.test.ts` replay them.
 
+`tests/sessions-end-to-end.test.ts` replays turns of both recordings in Coding Agent processes on
+the interactive path (ADR 0009 §10). It takes each turn for its Tool Calls, not for the task that
+the test submits. The read-only run settles a Coding Task with no Approval, and its last turn, a
+text answer, settles a later Coding Task at once. Turn 1 of `../google/named-task/` is a `bash` call
+that waits on its Approval, so a process can be killed in the middle of it. Turn 6 is an `edit` of
+`src/slugify.ts`, which leaves a Worktree with uncommitted changes. A new recording of either
+directory must keep those Tool Calls at those turns, or that test must take other turns.
+
 `../opencode/named-task-read-only/` holds two OpenCode Go responses for the same task. Unlike the
 Google ones they are not a live run: they are written by hand in the gateway's Chat Completions
 chunk format (a `read` of `src/slugify.ts`, then a text answer), because the Go credential was
