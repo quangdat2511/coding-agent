@@ -68,12 +68,13 @@ const LIMITS: RunLimits = { ...RUN_LIMITS_BY_PROFILE.default, maxModelTurns: 7 }
 const SYSTEM_PROMPT = "You are Coding Agent, built once for this Session.";
 
 type StartOptions = Partial<Omit<SessionControllerOptions, "session">> & {
+  readonly savedSession?: Partial<OpenedSession>;
   readonly sessionFile?: SessionFile;
   readonly notices?: readonly string[];
   readonly nameSession?: NameSession;
 };
 
-function start({ sessionFile, notices, nameSession, ...options }: StartOptions = {}) {
+function start({ savedSession, sessionFile, notices, nameSession, ...options }: StartOptions = {}) {
   const requests: AgentRunRequest[] = [];
   const agent = scriptedAgent({ requests });
   const controller = createSessionController({
@@ -83,6 +84,7 @@ function start({ sessionFile, notices, nameSession, ...options }: StartOptions =
       file: sessionFile,
       notices,
       ...(nameSession === undefined ? {} : { nameSession }),
+      ...savedSession,
     },
     root: "/repo",
     model: { provider: "google", id: "gemini-test" },
@@ -1883,6 +1885,176 @@ function preStreamError(): ModelStream {
 }
 
 describe("Session Usage", () => {
+  const savedTurn = (runId: string, usage: Usage): RunEvent => ({
+    runId,
+    sequence: 1,
+    occurredAt: "2026-12-03T00:00:00.000Z",
+    type: "model_turn_completed",
+    data: { modelTurnId: `${runId}-turn`, outcome: "completed", usage },
+  });
+  const priced = (inputTokens: number, outputTokens: number, total: number): Usage => ({
+    inputTokens,
+    outputTokens,
+    cost: { input: total, output: 0, cacheRead: 0, cacheWrite: 0, total },
+  });
+
+  it("opens with all saved Model Turns and adds the next Agent Run without counting settled totals", async () => {
+    const started = start({
+      savedSession: {
+        log: [
+          savedTurn("saved-1", {
+            ...priced(100, 20, 1),
+            cachedInputTokens: 30,
+            cost: {
+              input: 1,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              total: 1,
+              totalFromProvider: 0.25,
+            },
+          }),
+          savedTurn("saved-2", { ...priced(200, 40, 0.5), cacheWriteTokens: 10 }),
+          savedTurn("saved-3", {
+            ...priced(50, 5, 9),
+            cost: {
+              input: 9,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              total: 9,
+              totalFromProvider: 0,
+            },
+          }),
+          {
+            runId: "saved-3",
+            sequence: 2,
+            occurredAt: "2026-12-03T00:00:00.000Z",
+            type: "run_settled",
+            data: { result: { ...SUCCEEDED, usage: priced(9000, 8000, 100) } },
+          },
+          {
+            type: "interrupted",
+            runId: "cut-off",
+            toolResults: [],
+            outcomeNote: { role: "user", content: "Cut off." },
+            workspaceChanged: false,
+          },
+        ],
+      },
+      openRun: openUsageRuns([() => textTurnStream("next", priced(10, 2, 0.125))]),
+    });
+    const expected = {
+      inputTokens: 350,
+      outputTokens: 65,
+      cacheReadTokens: 30,
+      cacheWriteTokens: 10,
+      costUsd: 0.75,
+    };
+    expect(started.updates[0]).toMatchObject({
+      type: "opened",
+      state: { session: { usage: expected } },
+    });
+    expect(started.controller.state().session.usage).toEqual(expected);
+    const late: ControllerUpdate[] = [];
+    started.controller.subscribe((update) => late.push(update));
+    expect(late[0]).toMatchObject({ type: "opened", state: { session: { usage: expected } } });
+
+    await started.controller.act("session.submit", { text: "continue", kind: "steer" });
+    await started.controller.idle();
+    expect(started.controller.state().session.usage).toEqual({
+      ...expected,
+      inputTokens: 360,
+      outputTokens: 67,
+      costUsd: 0.875,
+    });
+  });
+
+  it("keeps a saved unknown Turn Cost unknown after a priced Agent Run", async () => {
+    const started = start({
+      savedSession: {
+        log: [
+          savedTurn("priced", priced(10, 2, 0.5)),
+          savedTurn("unknown", { inputTokens: 20, outputTokens: 3 }),
+        ],
+      },
+      openRun: openUsageRuns([() => textTurnStream("priced again", priced(5, 1, 0.25))]),
+    });
+    expect(started.updates[0]).toMatchObject({
+      type: "opened",
+      state: { session: { usage: { inputTokens: 30, outputTokens: 5 } } },
+    });
+    expect(started.controller.state().session.usage).toEqual({ inputTokens: 30, outputTokens: 5 });
+    await started.controller.act("session.submit", { text: "continue", kind: "steer" });
+    await started.controller.idle();
+    expect(started.controller.state().session.usage).toEqual({ inputTokens: 35, outputTokens: 6 });
+  });
+
+  it("replaces Session Usage on a switch and clears it for a new Session", async () => {
+    const switcher = fakeSwitcher({ saved: { log: [savedTurn("other", priced(70, 8, 0.25))] } });
+    const started = start({
+      savedSession: { log: [savedTurn("initial", priced(10, 2, 0.5))] },
+      sessions: switcher.sessions,
+    });
+    expect(started.controller.state().session.usage).toEqual({
+      inputTokens: 10,
+      outputTokens: 2,
+      costUsd: 0.5,
+    });
+    expect(
+      await started.controller.act("session.resume", { sessionId: RESUMED_ID, discard: 0 }),
+    ).toEqual({ ok: true });
+    expect(started.updates.at(-1)).toMatchObject({
+      type: "opened",
+      state: {
+        session: { id: RESUMED_ID, usage: { inputTokens: 70, outputTokens: 8, costUsd: 0.25 } },
+      },
+    });
+    expect(started.controller.state().session.usage).toEqual({
+      inputTokens: 70,
+      outputTokens: 8,
+      costUsd: 0.25,
+    });
+    expect(await started.controller.act("session.new", { discard: 0 })).toMatchObject({ ok: true });
+    expect(started.controller.state().session).not.toHaveProperty("usage");
+    expect(started.updates.at(-1)).toMatchObject({
+      type: "opened",
+      state: { session: started.controller.state().session },
+    });
+  });
+
+  it("opens a saved noUsage turn with known zero cost", () => {
+    const started = start({
+      savedSession: { log: [savedTurn("noUsage", { inputTokens: 0, outputTokens: 0 })] },
+    });
+    expect(started.controller.state().session.usage).toEqual({
+      inputTokens: 0,
+      outputTokens: 0,
+      costUsd: 0,
+    });
+    expect(started.updates[0]).toMatchObject({
+      type: "opened",
+      state: { session: { usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 } } },
+    });
+  });
+
+  it.each(["damaged", "newer"] as const)(
+    "keeps the current Session Usage when another Session is %s",
+    async (code) => {
+      const switcher = fakeSwitcher({ resume: () => ({ code }) });
+      const started = start({
+        savedSession: { log: [savedTurn("current", priced(10, 2, 0.5))] },
+        sessions: switcher.sessions,
+      });
+      const before = started.controller.state();
+      expect(
+        await started.controller.act("session.resume", { sessionId: RESUMED_ID, discard: 0 }),
+      ).toEqual({ ok: false, reason: { code } });
+      expect(started.controller.state()).toEqual(before);
+      expect(started.updates.filter((update) => update.type === "opened")).toHaveLength(1);
+    },
+  );
+
   it("sums totalFromProvider ?? total across turns and Agent Runs, keeping cache fields absent until reported", async () => {
     const started = start({
       openRun: openUsageRuns([

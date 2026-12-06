@@ -191,6 +191,45 @@ function startAgent(
 
 type Agent = ReturnType<typeof startAgent>;
 
+describe("Session Usage after Resume", () => {
+  it(
+    "resumes recorded Model Turns, renders their usage row, and adds the next Agent Run",
+    async () => {
+      await withFolders(false, async (folders) => {
+        const a = startAgent(provider, folders, READ_ONLY_RUN.fixtures);
+        let b: Agent | undefined;
+        try {
+          const first = await runCodingTask(a, READ_TASK);
+          expect(first.session.usage).toMatchObject({ inputTokens: 3543, outputTokens: 1277 });
+          await quit(a);
+
+          b = startAgent([...provider, "--continue"], folders, [TEXT_ANSWER]);
+          const resumed = await mounted(b);
+          expect(resumed.session.id).toBe(first.session.id);
+          expect(resumed.session.usage).toEqual(first.session.usage);
+          const rendered = await runProcess([
+            ...bunLikeShebang,
+            join(support, "render-session-process.ts"),
+            JSON.stringify(resumed),
+          ]);
+          expect(rendered.exitCode).toBe(0);
+          const screen: string[] = JSON.parse(rendered.stdout);
+          expect(screen.at(-3)).toContain("›");
+          expect(screen.at(-2)).toContain("↑3.5k ↓1.3k");
+          const next = await runCodingTask(b, "Now say what you read.");
+          // turn-3.txt's final usageMetadata reports 1,982 input and 157 output tokens.
+          expect(next.session.usage).toMatchObject({ inputTokens: 5525, outputTokens: 1434 });
+          await quit(b);
+        } finally {
+          await a.stop();
+          await b?.stop();
+        }
+      });
+    },
+    TEST_MS,
+  );
+});
+
 const outcomes = (model: TuiModel) =>
   model.sessionView.flatMap((entry) => (entry.kind === "outcome" ? [entry.status] : []));
 const notices = (model: TuiModel) =>
