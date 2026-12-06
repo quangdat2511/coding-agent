@@ -6,7 +6,7 @@ import type { EditorView } from "./editor.ts";
 import { formatCost, formatTokens } from "./format.ts";
 import type { KeyPress } from "./input.ts";
 import { ApprovalOverlay, type OverlayGeometry } from "./overlay.tsx";
-import type { PickerRow } from "./picker.ts";
+import type { PickerMark, PickerRow } from "./picker.ts";
 import { BADGE_COLUMNS, EDIT_MARKER, type QueueStripRow, textColumn } from "./queue-strip.ts";
 import { type SessionViewRow, TASK_CONTINUATION, TASK_MARKER } from "./rows.ts";
 import { SessionView } from "./session-view.tsx";
@@ -345,7 +345,7 @@ function PickerView({ rows, height }: { rows: readonly PickerRow[]; height: numb
           case "session":
             return (
               <Text key={row.id} wrap="truncate-end" dimColor={row.dimmed} inverse={row.selected}>
-                <Text color={row.mark.color}>{row.mark.text}</Text>
+                <StatusMark mark={row.mark} />
                 {` ${row.text}`}
               </Text>
             );
@@ -357,6 +357,12 @@ function PickerView({ rows, height }: { rows: readonly PickerRow[]; height: numb
       })}
     </Box>
   );
+}
+
+// The mark of a Session row, in the color of its status unless the styling gate is closed.
+function StatusMark({ mark }: { mark: PickerMark }) {
+  const color = useColor(mark.color);
+  return <Text color={color}>{mark.text}</Text>;
 }
 
 function Separator({ columns }: { columns: number }) {

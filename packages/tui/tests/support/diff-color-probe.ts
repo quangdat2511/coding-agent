@@ -5,7 +5,7 @@
 // environment.
 import { writeSync } from "node:fs";
 import { colorOf, createTestTerminal } from "./terminal.ts";
-import { mountOn, recordingHandlers, unmountTui } from "./tui.ts";
+import { HOME, mountOn, recordingHandlers, SESSION, unmountTui } from "./tui.ts";
 
 const ENVIRONMENTS: Record<string, NodeJS.ProcessEnv> = {
   terminal: {},
@@ -56,7 +56,17 @@ for (const [name, env] of Object.entries(ENVIRONMENTS)) {
         ],
       },
     },
-    recordingHandlers().handlers,
+    recordingHandlers({
+      "session.list": () =>
+        Promise.resolve({
+          ok: true as const,
+          root: `${HOME}/shop`,
+          sessions: [
+            { id: "s-1", name: "current one", lastActivity: 0, status: { kind: "current" } },
+            { id: "s-2", name: "cut one", lastActivity: 0, status: { kind: "interrupted" } },
+          ],
+        }),
+    }).handlers,
     {},
     { env },
   );
@@ -74,6 +84,15 @@ for (const [name, env] of Object.entries(ENVIRONMENTS)) {
     steer: colorOf(terminal, "STEER"),
     next: colorOf(terminal, "NEXT"),
   };
+  // The Session picker's marks, drawn in place of the Session view once no run is going.
+  tui.update({ sessionView: [], session: { ...SESSION, root: `${HOME}/shop` } });
+  await terminal.press("\u0012");
+  await Bun.sleep(0);
+  await tui.flush();
+  Object.assign(result[name] ?? {}, {
+    pickerCurrent: colorOf(terminal, "● current one"),
+    pickerInterrupted: colorOf(terminal, "● cut one"),
+  });
   await unmountTui();
 }
 writeSync(1, `${JSON.stringify(result)}\n`);

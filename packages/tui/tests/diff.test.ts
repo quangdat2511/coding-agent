@@ -420,6 +420,8 @@ describe("the colors of an edit diff", () => {
       running: 4,
       steer: 5,
       next: 6,
+      pickerCurrent: 2,
+      pickerInterrupted: 1,
     };
     const plain = {
       header: null,
@@ -433,6 +435,8 @@ describe("the colors of an edit diff", () => {
       running: null,
       steer: null,
       next: null,
+      pickerCurrent: null,
+      pickerInterrupted: null,
     };
     expect(JSON.parse(output)).toEqual({
       terminal: colored,
