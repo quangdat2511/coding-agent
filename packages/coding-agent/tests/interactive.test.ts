@@ -3050,4 +3050,108 @@ describe("interactive extension discovery, trust gate, notices, and scrubbed res
       .map((line) => JSON.parse(line));
     expect(reasons).toEqual(["startup", "new"]);
   });
+
+  it("passes the resumed sessionId on --continue to extension hooks and Extension Tool execution", async () => {
+    const SAVED_ID = "8d7c6b5a-1f2e-4a3b-9c8d-7e6f5a4b3c2d";
+    await cp(NAMED_TASK_REPO, repoRoot, { recursive: true });
+    await writeSessionLines(folderOf(repoRoot), SAVED_ID, [
+      headerLine(SAVED_ID, repoRoot),
+      promptLine(),
+      ...runLines("run-saved", "prior task", "10:00", {
+        model: { provider: "google", id: READ_ONLY_RUN.model, name: "Flash-Lite" },
+      }),
+    ]);
+
+    const extPath = join(agentHome, "continue-session-ext.ts");
+    const logPath = join(agentHome, "ext-session-ids.jsonl");
+    await writeFile(
+      extPath,
+      [
+        "import { appendFileSync } from 'node:fs';",
+        "export default function (api) {",
+        `  const record = (hook, sessionId) => appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ hook, sessionId }) + '\\n');`,
+        "  api.on('session_start', (_ev, ctx) => { record('session_start', ctx.sessionId); });",
+        "  api.on('run_event', (ev, ctx) => { if (ev.type === 'run_started') record('run_event', ctx.sessionId); });",
+        "  api.on('tool_call', (_ev, ctx) => { record('tool_call', ctx.sessionId); });",
+        "  api.on('session_shutdown', (_ev, ctx) => { record('session_shutdown', ctx.sessionId); });",
+        "  api.wrapTool('read', (base) => ({",
+        "    execute(prepared, ctx) {",
+        "      record('wrap_execute', ctx.sessionId);",
+        "      return base.execute(prepared, ctx);",
+        "    },",
+        "  }));",
+        "}",
+      ].join("\n"),
+    );
+
+    await withProvider(replayInOrder(READ_ONLY_RUN.fixtures), async () => {
+      const run = start({
+        continueLatest: true,
+        withoutModel: true,
+        sessionId: SESSION_ID,
+        prepare: undefined,
+        launcher: realLauncher(),
+        noExtensions: true,
+        extensions: [extPath],
+      });
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      await submit(run.tui, "Read the fixture");
+      await awaitOutcomes(run.tui, 1);
+      await awaitIdle(run.tui);
+      await finish(run);
+    });
+
+    const recorded = (await Bun.file(logPath).text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { hook: string; sessionId: string });
+    expect(recorded.map((entry) => entry.hook)).toContain("session_start");
+    expect(recorded.map((entry) => entry.hook)).toContain("run_event");
+    expect(recorded.map((entry) => entry.hook)).toContain("tool_call");
+    expect(recorded.map((entry) => entry.hook)).toContain("wrap_execute");
+    expect(recorded.map((entry) => entry.hook)).toContain("session_shutdown");
+    expect(recorded.every((entry) => entry.sessionId === SAVED_ID)).toBe(true);
+  });
+
+  it("does not fire session_shutdown when startup exits early in resolveSessionModel before session_start", async () => {
+    const extPath = join(agentHome, "early-fail-ext.ts");
+    const eventsPath = join(agentHome, "early-fail-events.jsonl");
+    await writeFile(
+      extPath,
+      [
+        "import { appendFileSync } from 'node:fs';",
+        "export default function (api) {",
+        `  const append = (name) => appendFileSync(${JSON.stringify(eventsPath)}, JSON.stringify(name) + '\\n');`,
+        "  append('setup');",
+        "  api.registerSystemPromptSection({",
+        "    id: 'startup-probe',",
+        "    render() { append('render'); return 'probe'; },",
+        "  });",
+        "  api.on('session_start', () => { append('session_start'); });",
+        "  api.on('session_shutdown', () => { append('session_shutdown'); });",
+        "}",
+      ].join("\n"),
+    );
+
+    const run = start({
+      withoutModel: true,
+      prepare: undefined,
+      launcher: realLauncher(),
+      noExtensions: true,
+      extensions: [extPath],
+      env: {
+        CODING_AGENT_OFFLINE: "1",
+        CODING_AGENT_CACHE_DIR: join(repoRoot, "cache"),
+      },
+    });
+
+    expect(await run.exited).toBe(2);
+    expect(run.tui.mounted()).toBe(false);
+
+    const events = (await Bun.file(eventsPath).text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(events).toEqual(["setup", "render"]);
+  });
 });

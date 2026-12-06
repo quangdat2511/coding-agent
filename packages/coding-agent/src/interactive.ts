@@ -237,7 +237,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
     if (needsExtensions) {
       extensionRuntime = await createStartupExtensionRuntime({
         mode: "interactive",
-        sessionId,
+        sessionId: picked?.id ?? sessionId,
         codingAgentHome: home,
         repoRoot: settings.repoRoot,
         cwd: options.cwd,
@@ -280,7 +280,6 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       extensionRuntime?.binding,
     );
     if (!prepared.ok) {
-      extensionRuntime = undefined;
       return refuse(prepared.message);
     }
     if (extensionRuntime !== undefined) startupNotices.push(...extensionRuntime.notices);

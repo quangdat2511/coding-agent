@@ -1071,14 +1071,17 @@ coding-agent sessions [--repo-root <dir>] [--worktree <name>] [--json]
   and --model go together".
 - `-c` and `-r` are the only short flags, as in Pi and Claude Code. The parser gains valueless flags
   and `--worktree`'s optional value.
-- `coding-agent run` takes none of these: it still answers "unknown flag", and its `--provider` and
-  `--model` stay required (ADR 0005 §3), except `--extension <path>` (repeatable) which is
-  accepted in Headless mode unless `--profile terminalbench` is set ([ADR 0011](./0011-extensions-api.md)
-  §2.4–§2.5).
+- `coding-agent run` takes none of the root (`--worktree`), Session, or `--trust-repo-extensions`
+  flags (still answering "unknown flag"), and its `--provider` and `--model` stay required
+  (ADR 0005 §3). Among the Extension flags ([ADR 0011](./0011-extensions-api.md) §2.4–§2.5), it
+  accepts repeatable `--extension <path>` unless `--profile terminalbench` is set, and
+  `--no-extensions` as a no-op (auto-discovery is already off in Headless mode, including under
+  `--profile terminalbench`) so shared invocation scripts work across modes.
 - Extension flags ([ADR 0011](./0011-extensions-api.md) §2.4): `--extension <path>` is repeatable
   and loads a specific file or extension directory; `--no-extensions` disables auto-discovery while
-  still loading explicit `--extension <path>` entries; `--trust-repo-extensions` opts in to loading
-  repository-local extensions under `<repoRoot>/.coding-agent/extensions/` in Interactive mode.
+  still loading explicit `--extension <path>` entries (accepted as a no-op on `coding-agent run`);
+  `--trust-repo-extensions` opts in to loading repository-local extensions under
+  `<repoRoot>/.coding-agent/extensions/` in Interactive mode.
 - There is no `--no-session` in stage 1.
 
 #### 9.2 `--session <id>`
@@ -1342,6 +1345,14 @@ On 2026-12-06, [CDA-202](https://datn-fit-hcmus.atlassian.net/browse/CDA-202) am
 - **`sessions --worktree`** (§9.6): it starts git to find the repository's Worktree folder, so it
   goes through ADR 0001 §8's hardening first and starts git as §6.12 does. A Worktree folder that
   exists is listed by its path, whether or not git still registers it.
+
+On 2026-12-06, [CDA-235](https://datn-fit-hcmus.atlassian.net/browse/CDA-235) ([ADR 0011](./0011-extensions-api.md))
+amended this record:
+
+- **Headless `--no-extensions` flag** (§9.1): `coding-agent run` accepts `--no-extensions` as a
+  no-op (auto-discovery is already off in Headless mode, including under `--profile terminalbench`)
+  so shared invocation scripts work across Interactive and Headless modes, while `--extension <path>`
+  remains rejected under `--profile terminalbench`.
 
 ## Considered options
 

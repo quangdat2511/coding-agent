@@ -197,7 +197,6 @@ export async function runHeadless(options: HeadlessOptions): Promise<HeadlessRes
       options.signal,
     );
     if (!opened.ok) {
-      extensionRuntime = undefined;
       await removeCreated(createdDirectories);
       return refuse(opened, stderr);
     }
@@ -225,7 +224,6 @@ export async function runHeadless(options: HeadlessOptions): Promise<HeadlessRes
         (res) => res.accepted,
         () => false,
       );
-    extensionRuntime?.setCancelRun(activeCancel);
     const onAbort = () => {
       cancel().catch((error: unknown) =>
         stderr(internalError(`cancel was not dispatched: ${messageOf(error)}`)),

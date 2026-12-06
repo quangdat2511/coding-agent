@@ -10,7 +10,7 @@ import {
   discoverExtensions,
   type ResolvedExtensionCandidate,
 } from "./discovery.ts";
-import { type LoadedExtension, loadExtensions } from "./loader.ts";
+import { type BuiltinExtensionDescriptor, type LoadedExtension, loadExtensions } from "./loader.ts";
 import type {
   ExtensionAPI,
   ExtensionNotifyLevel,
@@ -43,7 +43,9 @@ import {
   type ExtensionToolManager,
   type ExtensionToolPromptMetadata,
 } from "./tools.ts";
-import { createPreProjectTrustGate } from "./trust.ts";
+import { createPreProjectTrustGate, type ExtensionTrustGate } from "./trust.ts";
+
+const ALREADY_TRUSTED_GATE: ExtensionTrustGate = { evaluate: () => ({ allowed: true }) };
 
 const DEFAULT_OBSERVER_DRAIN_GRACE_MS = 50;
 
@@ -91,6 +93,7 @@ export interface StartupExtensionsOptions {
   readonly repoRoot: string;
   readonly cwd: string;
   readonly cliExtensions?: readonly string[];
+  readonly builtins?: readonly BuiltinExtensionDescriptor[];
   readonly noExtensions?: boolean;
   readonly trustRepoExtensions?: boolean;
   readonly redact: (text: string) => string;
@@ -106,9 +109,7 @@ export interface StartupExtensionRuntime {
   readonly notices: readonly string[];
   readonly binding?: AgentRunExtensionsBinding;
   dispatchSessionStart(reason: SessionStartReason): Promise<void>;
-  observeRunEvent(event: RunEvent): void;
   waitForObservers(graceMs?: number): Promise<void>;
-  setCancelRun(handler: () => Promise<boolean>): void;
   shutdown(reason: SessionShutdownReason): Promise<void>;
 }
 
@@ -160,24 +161,24 @@ function createCompositeExtensionTransaction(params: {
 
   const api: ExtensionAPI = {
     on(event: ExtensionHookEventName, handler: (...args: never[]) => unknown): void {
-      registerHook(staging.api, event, handler);
       registerHook(runnerTx.api, event, handler);
+      registerHook(staging.api, event, handler);
     },
     registerTool<S extends TObject>(definition: ExtensionToolDefinition<S>): void {
-      staging.api.registerTool(definition);
       toolTx.api.registerTool(definition);
+      staging.api.registerTool(definition);
     },
     wrapTool(name: string, wrapper: (base: WrappedToolBase) => ExtensionToolWrapper): void {
-      staging.api.wrapTool(name, wrapper);
       toolTx.api.wrapTool(name, wrapper);
+      staging.api.wrapTool(name, wrapper);
     },
     unregisterTool(name: string): void {
-      staging.api.unregisterTool(name);
       toolTx.api.unregisterTool(name);
+      staging.api.unregisterTool(name);
     },
     registerSystemPromptSection(section: ExtensionSystemPromptSection): void {
-      staging.api.registerSystemPromptSection(section);
       runnerTx.api.registerSystemPromptSection(section);
+      staging.api.registerSystemPromptSection(section);
     },
     registerShortcut(name: string, options: ExtensionShortcutOptions): void {
       staging.api.registerShortcut(name, options);
@@ -250,9 +251,7 @@ export async function createStartupExtensionRuntime(
     ...(fatalError !== undefined ? { fatalError } : {}),
     notices,
     dispatchSessionStart: async () => undefined,
-    observeRunEvent: () => undefined,
     waitForObservers: async () => undefined,
-    setCancelRun: () => undefined,
     shutdown: async () => undefined,
   });
 
@@ -285,14 +284,16 @@ export async function createStartupExtensionRuntime(
     notices.push(untrustedRepoNotice(untrustedRepoPaths, options.redact));
   }
 
-  if (allowedCandidates.length === 0) {
+  const builtins = options.builtins ?? [];
+
+  if (allowedCandidates.length === 0 && builtins.length === 0) {
     return emptyRuntime();
   }
 
   let runner: ExtensionRunner | undefined;
   let toolManager: ExtensionToolManager | undefined;
   let loadedHandles: readonly LoadedExtension[] = [];
-  let cancelRunHandler = options.cancelRun;
+  let sessionStarted = false;
   let attachedRunId: string | undefined;
   let toolCallIdLookup: ((toolName: string) => string | undefined) | undefined;
   const activeEventStreams = new Set<Promise<void>>();
@@ -325,7 +326,7 @@ export async function createStartupExtensionRuntime(
         ui: defaultUI,
         getUI: getUIFor,
         getCurrentToolCallId: (toolName) => toolCallIdLookup?.(toolName),
-        cancelRun: () => cancelRunHandler(),
+        cancelRun: () => options.cancelRun(),
         redact: options.redact,
         ...(options.onDiagnostic !== undefined ? { onDiagnostic: options.onDiagnostic } : {}),
       });
@@ -343,7 +344,9 @@ export async function createStartupExtensionRuntime(
 
       const loadedResult = await loadExtensions({
         candidates: allowedCandidates,
-        trustGate,
+        ...(builtins.length > 0 ? { builtins } : {}),
+        // Candidates were already trust-checked before `emptyRuntime()` short-circuiting.
+        trustGate: ALREADY_TRUSTED_GATE,
         createTransaction: ({ id, source, replaceable }) =>
           createCompositeExtensionTransaction({
             id,
@@ -395,9 +398,10 @@ export async function createStartupExtensionRuntime(
           attachedRunId = runId;
           toolCallIdLookup = getToolCallId;
           createdRunner.setActiveRun(runId, signal);
-          activeEventStreams.add(events);
-          void events.finally(() => {
-            activeEventStreams.delete(events);
+          const trackedEvents = events.catch(() => undefined);
+          activeEventStreams.add(trackedEvents);
+          void trackedEvents.finally(() => {
+            activeEventStreams.delete(trackedEvents);
           });
           return () => {
             if (attachedRunId !== runId) return;
@@ -419,10 +423,8 @@ export async function createStartupExtensionRuntime(
     binding,
     async dispatchSessionStart(reason) {
       if (runner === undefined) return;
+      sessionStarted = true;
       await runner.dispatchSessionStart({ reason });
-    },
-    observeRunEvent(event) {
-      runner?.observeRunEvent(event);
     },
     async waitForObservers(graceMs = DEFAULT_OBSERVER_DRAIN_GRACE_MS) {
       if (runner === undefined) return;
@@ -443,11 +445,8 @@ export async function createStartupExtensionRuntime(
         if (timer !== undefined) clearTimeout(timer);
       }
     },
-    setCancelRun(handler) {
-      cancelRunHandler = handler;
-    },
     async shutdown(reason) {
-      if (runner !== undefined) {
+      if (runner !== undefined && sessionStarted) {
         await runner.shutdown({ reason });
       }
       invalidateAll();

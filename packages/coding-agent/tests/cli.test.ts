@@ -846,38 +846,58 @@ describe("extension CLI startup", () => {
         expect(replayed.exitCode).toBe(0);
         expect(replayed.stderr).toBe(succeededReadOnly);
 
-        // 2. Compiled executable resolves SDK virtual module and extension-local package.json.
-        const executable = await compileExecutable(directory);
-        const compiled = await runProcess(
-          [
-            ...executable,
-            "run",
-            "--task-file",
-            NAMED_TASK_FILE,
-            "--provider",
-            READ_ONLY_RUN.provider,
-            "--model",
-            READ_ONLY_RUN.model,
-            "--approval-policy",
-            "auto-approve",
-            "--output-dir",
-            "out-compiled",
-            "--repo-root",
-            "repo",
-            "--extension",
-            extDir,
-          ],
-          { cwd: directory, env: { GOOGLE_API_KEY: secret } },
-        );
+        // 2. Compiled executable resolves SDK virtual module and extension-local package.json
+        // against a local fake Anthropic endpoint without touching external networks.
+        const fixture = await Bun.file(
+          join(import.meta.dir, "fixtures", "anthropic", "text-turn.txt"),
+        ).text();
+        const server = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          fetch: () =>
+            new Response(fixture, {
+              headers: { "content-type": "text/event-stream" },
+            }),
+        });
+        try {
+          const executable = await compileExecutable(directory);
+          const compiled = await runProcess(
+            [
+              ...executable,
+              "run",
+              "--task-file",
+              NAMED_TASK_FILE,
+              "--provider",
+              "anthropic",
+              "--model",
+              "claude-haiku-4-5",
+              "--approval-policy",
+              "auto-approve",
+              "--output-dir",
+              "out-compiled",
+              "--repo-root",
+              "repo",
+              "--extension",
+              extDir,
+            ],
+            {
+              cwd: directory,
+              env: { ANTHROPIC_API_KEY: secret, ANTHROPIC_BASE_URL: server.url.origin },
+            },
+          );
 
-        expect(compiled.stderr).not.toContain("Cannot find module");
-        expect(compiled.stderr).not.toContain("helper-pkg");
-        expect(await Bun.file(loadedMarker).text()).toBe("from-pkg-json");
-        const runJson = await Bun.file(join(directory, "out-compiled", "run.json")).json();
-        expect(runJson.tools).toContain("pkg_tool");
-        expect(runJson.systemPrompt).toContain("from-pkg-json");
+          expect(compiled.exitCode).toBe(0);
+          expect(compiled.stderr).not.toContain("Cannot find module");
+          expect(compiled.stderr).not.toContain("helper-pkg");
+          expect(await Bun.file(loadedMarker).text()).toBe("from-pkg-json");
+          const runJson = await Bun.file(join(directory, "out-compiled", "run.json")).json();
+          expect(runJson.tools).toContain("pkg_tool");
+          expect(runJson.systemPrompt).toContain("from-pkg-json");
+        } finally {
+          await server.stop(true);
+        }
       });
     },
-    30_000,
+    60_000,
   );
 });

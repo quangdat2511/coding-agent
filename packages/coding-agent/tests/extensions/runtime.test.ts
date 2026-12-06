@@ -252,4 +252,104 @@ describe("createStartupExtensionRuntime", () => {
     expect(loadedModule.latestRunId()).toBeUndefined();
     await runtime.shutdown("quit");
   });
+
+  it("invalidates loaded handles on shutdown without firing session_shutdown when dispatchSessionStart was never called", async () => {
+    const cliExt = join(sandbox, "early-exit.ts");
+    await writeFile(
+      cliExt,
+      [
+        "export let capturedApi;",
+        "export let events = [];",
+        "export default function (api) {",
+        "  capturedApi = api;",
+        "  api.on('session_shutdown', (ev) => { events.push('shutdown:' + ev.reason); });",
+        "}",
+      ].join("\n"),
+    );
+
+    const runtime = await createStartupExtensionRuntime({
+      mode: "interactive",
+      sessionId: "sess-5",
+      codingAgentHome: homeDir,
+      repoRoot: repoDir,
+      cwd: repoDir,
+      noExtensions: true,
+      cliExtensions: [cliExt],
+      redact: (text) => text,
+      cancelRun: async () => false,
+    });
+    const workspace = await createWorkspaceResolver(repoDir);
+    if (!workspace.ok) throw new Error(workspace.message);
+    if (runtime.binding === undefined) throw new Error("expected binding");
+    const prepared = await runtime.binding.prepare({
+      workspace: workspace.workspace,
+      baseTools: createBaseTools(),
+    });
+    if (!prepared.ok) throw new Error(prepared.message);
+
+    await runtime.shutdown("quit");
+
+    const loadedModule = await import(pathToFileURL(cliExt).href);
+    expect(loadedModule.events).toEqual([]);
+    expect(() => loadedModule.capturedApi.unregisterTool("read")).toThrow(/stale/i);
+  });
+
+  it("loads built-in extensions before user/cli extensions when no file candidates exist", async () => {
+    const order: string[] = [];
+    const cliExt = join(sandbox, "cli-after-builtin.ts");
+    await writeFile(
+      cliExt,
+      [
+        "export default {",
+        "  id: 'custom-after-builtin',",
+        "  replaces: ['builtin:replaceable'],",
+        "  setup(api) {",
+        "    api.registerSystemPromptSection({ id: 'cli-sec', render: () => 'cli' });",
+        "  },",
+        "};",
+      ].join("\n"),
+    );
+
+    const runtime = await createStartupExtensionRuntime({
+      mode: "headless",
+      sessionId: "sess-6",
+      codingAgentHome: homeDir,
+      repoRoot: repoDir,
+      cwd: repoDir,
+      noExtensions: true,
+      cliExtensions: [cliExt],
+      builtins: [
+        {
+          id: "builtin:core",
+          setup: (api) => {
+            order.push("builtin:core");
+            api.registerSystemPromptSection({ id: "core-sec", render: () => "core" });
+          },
+        },
+        {
+          id: "builtin:replaceable",
+          replaceable: true,
+          setup: () => {
+            order.push("builtin:replaceable");
+          },
+        },
+      ],
+      redact: (text) => text,
+      cancelRun: async () => false,
+    });
+
+    const workspace = await createWorkspaceResolver(repoDir);
+    if (!workspace.ok) throw new Error(workspace.message);
+    if (runtime.binding === undefined) throw new Error("expected binding");
+    const prepared = await runtime.binding.prepare({
+      workspace: workspace.workspace,
+      baseTools: createBaseTools(),
+    });
+    if (!prepared.ok) throw new Error(prepared.message);
+
+    const sections = await prepared.active.renderSystemPromptSections("startup");
+    expect(order).toEqual(["builtin:core"]);
+    expect(sections.map((section) => section.id)).toEqual(["core-sec", "cli-sec"]);
+    await runtime.shutdown("quit");
+  });
 });

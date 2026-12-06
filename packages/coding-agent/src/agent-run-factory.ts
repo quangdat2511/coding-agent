@@ -249,11 +249,13 @@ export async function prepareAgentRuns(
 
           const wrappedRun: AgentRun = {
             dispatch: async (command) => {
-              if (command.type === "start") {
+              const activatedNow =
+                detachRun === undefined && (command.type === "start" || command.type === "cancel");
+              if (activatedNow) {
                 activateRun();
               }
               const res = await rawRun.dispatch(command);
-              if (command.type === "start" && !res.accepted) {
+              if (activatedNow && !res.accepted) {
                 deactivateRun();
               }
               return res;

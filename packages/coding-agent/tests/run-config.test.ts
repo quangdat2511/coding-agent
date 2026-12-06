@@ -11,12 +11,13 @@ import {
   symlink,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import type { RunArgs } from "../src/run-args.ts";
 import {
   captureCredentialSnapshot,
   MAX_TASK_FILE_BYTES,
   parentIsFile,
+  prepareProcessCredentials,
   RUN_LIMITS_BY_PROFILE,
   type RunConfig,
   resolveAgentRunSettings,
@@ -24,6 +25,7 @@ import {
   scrubCredentialRecord,
   scrubProcessCredentials,
 } from "../src/run-config.ts";
+import { codingAgentHome } from "../src/sessions-folder.ts";
 import { noFifos, permissionsIgnored } from "./support/platform.ts";
 import { withoutProfile } from "./support/profile.ts";
 
@@ -640,5 +642,40 @@ describe("credential snapshot and scrubbing", () => {
     if (!resolved.ok) return;
     expect(resolved.value.credential.reveal()).toBe(secret);
     expect(processEnv.ANTHROPIC_API_KEY).toBeUndefined();
+  });
+
+  it("preserves case-insensitive win32 lookups on safeEnv while scrubbing mixed-case credentials", async () => {
+    const rawEnv: Record<string, string | undefined> = {
+      Coding_Agent_Home: "custom-home",
+      coding_agent_verification_command: "bun test",
+      anthropic_api_key: "sk-win-mixed-secret",
+    };
+    const prevAnt = process.env.ANTHROPIC_API_KEY;
+    try {
+      const {
+        credentials,
+        env: safeEnv,
+        redact,
+      } = prepareProcessCredentials(rawEnv, undefined, "win32");
+
+      expect(credentials.resolve(["ANTHROPIC_API_KEY"])?.reveal()).toBe("sk-win-mixed-secret");
+      expect(redact("leaked sk-win-mixed-secret")).toBe("leaked [redacted]");
+      expect(safeEnv.anthropic_api_key).toBeUndefined();
+      expect(safeEnv.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(codingAgentHome(safeEnv, "C:\\work", "C:\\home", "win32")).toBe(
+        win32.resolve("C:\\work", "custom-home"),
+      );
+
+      const resolved = await resolveAgentRunSettings(
+        { provider: "anthropic", model: "claude-haiku-4-5", repoRoot: "repo" },
+        { cwd: directory, env: safeEnv, credentials },
+      );
+      expect(resolved.ok).toBe(true);
+      if (!resolved.ok) return;
+      expect(resolved.value.verification.command).toBe("bun test");
+    } finally {
+      if (prevAnt === undefined) delete process.env.ANTHROPIC_API_KEY;
+      else process.env.ANTHROPIC_API_KEY = prevAnt;
+    }
   });
 });

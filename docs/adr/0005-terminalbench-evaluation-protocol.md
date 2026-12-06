@@ -336,11 +336,20 @@ Extensions, so `--compile-autoload-package-json` has zero effect during `Termina
 On 2026-12-03, [CDA-215](https://datn-fit-hcmus.atlassian.net/browse/CDA-215) amended §2 and §9
 criterion 2: the artifact directory also holds `THIRD_PARTY_NOTICES.md` next to the executables.
 
+On 2026-12-06, [CDA-235](https://datn-fit-hcmus.atlassian.net/browse/CDA-235) ([ADR 0011](./0011-extensions-api.md))
+amended §2, §3, and §5 of this record:
+
+- The artifact build and documentation updates for `--compile-autoload-package-json` (§2) are
+  applied in `scripts/build-artifact.ts`, `AGENTS.md`, `scripts/README.md`, and
+  `packages/coding-agent/README.md`.
+- `coding-agent run` (§3) accepts repeatable `--extension <path>` (rejected with exit code `2` when
+  `--profile terminalbench` is set) and `--no-extensions` as a no-op across profiles (§5; Headless
+  auto-discovery stays disabled by default) so shared invocation scripts work uniformly across modes.
+
 ### 2. Coding Agent artifact
 
 A recorded job evaluates a standalone executable, not a source checkout. It is built from a commit
-on `main` with a clean working tree, for two targets (the `--compile-autoload-package-json` flag
-takes effect once [CDA-235](https://datn-fit-hcmus.atlassian.net/browse/CDA-235) merges):
+on `main` with a clean working tree, for two targets:
 
 ```sh
 bun build <coding-agent bin entry> --compile --target=bun-linux-x64-baseline \
@@ -385,6 +394,8 @@ coding-agent run
   --output-dir <dir>              required  created when missing
   --profile <name>                optional  default | terminalbench; defaults to default
   --repo-root <dir>               optional  defaults to the process working directory
+  --extension <path>              optional  repeatable; loads explicit extension (rejected under terminalbench)
+  --no-extensions                 optional  accepted no-op in Headless mode (auto-discovery is off by default)
 ```
 
 `--approval-policy auto-approve` is required rather than implied. ADR 0004 §6 selects
@@ -478,9 +489,10 @@ Inside a task container:
   instruction, skill, or MCP configuration is passed, and task-declared MCP servers and skills
   directories are ignored, because MCP and skill loading are outside the MVP. The two affected
   tasks stay in the dataset.
-- **No User Extensions ([ADR 0011](./0011-extensions-api.md) §2.5, [CDA-230](https://datn-fit-hcmus.atlassian.net/browse/CDA-230), 2026-12-02)**:
-  `--profile terminalbench` rejects `--extension` with a usage error (exit code `2`) and loads
-  zero User Extensions, guaranteeing zero behavior change under evaluation.
+- **No User Extensions ([ADR 0011](./0011-extensions-api.md) §2.5, [CDA-230](https://datn-fit-hcmus.atlassian.net/browse/CDA-230), amended [CDA-235](https://datn-fit-hcmus.atlassian.net/browse/CDA-235))**:
+  `--profile terminalbench` rejects `--extension` with a usage error (exit code `2`), accepts
+  `--no-extensions` as a no-op, and loads zero User Extensions, guaranteeing zero behavior change
+  under evaluation.
 - The headless agent acquires `rg` on the first `grep` call and `fd` on the first `find` call
   inside the task container. It checks the per-trial cache and then `PATH` for the pinned version.
   When neither has that version and the agent is online, it downloads the pinned asset under the

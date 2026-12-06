@@ -7,7 +7,6 @@ import {
   type Model,
   PROVIDER_CREDENTIAL_ENV_VARS,
   PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER,
-  readEnvCredential,
 } from "@coding-agent/ai";
 import { errnoOf, normalizeWindowsShellPath } from "@coding-agent/tools";
 import { type Redact, redactorOfAll } from "./diagnostics.ts";
@@ -161,14 +160,40 @@ export function scrubProcessCredentials(
   }
 }
 
+function createCaseInsensitiveEnvProxy(
+  record: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+  const keysByUpper = new Map<string, string>();
+  for (const key of Object.keys(record)) {
+    keysByUpper.set(key.toUpperCase(), key);
+  }
+  return new Proxy(record, {
+    get(target, prop, receiver) {
+      if (typeof prop === "string" && !Object.hasOwn(target, prop)) {
+        const mapped = keysByUpper.get(prop.toUpperCase());
+        if (mapped !== undefined) return target[mapped];
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+    has(target, prop) {
+      if (typeof prop === "string" && !Object.hasOwn(target, prop)) {
+        return keysByUpper.has(prop.toUpperCase());
+      }
+      return Reflect.has(target, prop);
+    },
+  });
+}
+
 export function scrubCredentialRecord(
   env: Readonly<Record<string, string | undefined>>,
   platform: NodeJS.Platform = process.platform,
 ): Record<string, string | undefined> {
   const targetKeys = credentialKeysByPlatform(platform);
-  return Object.fromEntries(
+  const clean = Object.fromEntries(
     Object.entries(env).filter(([key]) => !targetKeys.has(envKeyOf(key, platform))),
   );
+  // Preserve Windows `process.env` case-insensitive property lookup semantics after copying.
+  return platform === "win32" ? createCaseInsensitiveEnvProxy(clean) : clean;
 }
 
 export interface ProcessCredentials {
@@ -184,12 +209,13 @@ export interface ProcessCredentials {
 export function prepareProcessCredentials(
   env: Readonly<Record<string, string | undefined>>,
   provided?: CredentialSnapshot,
+  platform: NodeJS.Platform = process.platform,
 ): ProcessCredentials {
-  const credentials = provided ?? captureCredentialSnapshot(env);
-  scrubProcessCredentials();
+  const credentials = provided ?? captureCredentialSnapshot(env, platform);
+  scrubProcessCredentials(process.env, platform);
   return {
     credentials,
-    env: scrubCredentialRecord(env),
+    env: scrubCredentialRecord(env, platform),
     redact: redactorOfAll(credentials),
   };
 }
@@ -512,14 +538,7 @@ export function resolveModelSettings(
   if (model === undefined) return unknown;
 
   const variables = PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER[provider];
-  const resolvedCredential = isCredentialSnapshot(source)
-    ? source.resolve(variables)
-    : (() => {
-        const found = readEnvCredential(variables, source);
-        return found === undefined
-          ? undefined
-          : { variable: found.variable, reveal: () => found.value };
-      })();
+  const resolvedCredential = snapshotOf(source).resolve(variables);
   if (resolvedCredential === undefined) {
     return { ok: false, problem: { code: "no_credential", variables } };
   }

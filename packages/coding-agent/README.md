@@ -42,6 +42,7 @@ cancels with one key. `runInteractive` in `src/interactive.ts` implements this.
 ```text
 coding-agent [--provider <provider> --model <model-id>] [--repo-root <dir>] [--worktree [name]]
              [-c | --continue | -r | --resume | --session <id>]
+             [--extension <path>]... [--no-extensions] [--trust-repo-extensions]
 ```
 
 | Option | | |
@@ -53,13 +54,17 @@ coding-agent [--provider <provider> --model <model-id>] [--repo-root <dir>] [--w
 | `-c`, `--continue` | optional | reopen the newest Session of the Repository Root, or of the Worktree that `--worktree <name>` names |
 | `-r`, `--resume` | optional | start a new Session with [the Session picker](#switching-sessions) open |
 | `--session <id>` | optional | reopen a Session by its id, or the start of it, from any folder |
+| `--extension <path>` | optional | repeatable; load an extension file or directory |
+| `--no-extensions` | optional | disable auto-discovery while keeping explicit `--extension <path>` entries |
+| `--trust-repo-extensions` | optional | opt in to loading repository-local extensions under `.coding-agent/extensions/` |
 
 The provider credential is read from the environment, as for `coding-agent run`. The options are
-the three of `run` that make sense without a task file, plus `--worktree`, `--continue`, `--resume`
-and `--session`, and nothing else is accepted. `--provider` and `--model` go together: one alone exits 2 with
-"--provider and --model go together". The
-[ADR 0005 §3](../../docs/adr/0005-terminalbench-evaluation-protocol.md) command line of
-`coding-agent run` is unchanged, so both are unknown flags there.
+the base flags shared with `run`, plus `--worktree`, `--continue`, `--resume`, `--session`, and
+`--trust-repo-extensions`, and nothing else is accepted. `--provider` and `--model` go together:
+one alone exits 2 with "--provider and --model go together". `coding-agent run` accepts only its
+[ADR 0005 §3](../../docs/adr/0005-terminalbench-evaluation-protocol.md) flags plus repeatable
+`--extension <path>` (rejected under `--profile terminalbench`) and `--no-extensions` (no-op in
+Headless mode).
 
 - **No `--approval-policy`.** The interactive path always runs under `ask`, because ADR 0004 §6
   selects `auto-approve` only on the headless path. The ancestor check of ADR 0001 §8 applies to
@@ -837,9 +842,10 @@ provider.
 
 ## Configuring a run
 
-`coding-agent run` takes exactly the flags ADR 0005 §3 lists, and everything else comes from the
-environment. No file in the repository or the working directory can configure the agent: the
-executable does not autoload `.env` or `bunfig.toml`.
+`coding-agent run` takes the flags ADR 0005 §3 lists (plus repeatable `--extension <path>` outside
+`--profile terminalbench` and `--no-extensions` as a Headless no-op per ADR 0011 §2.4–§2.5), and
+everything else comes from the environment. No file in the repository or the working directory can
+configure the agent: the executable does not autoload `.env` or `bunfig.toml`.
 
 On Linux and macOS the `coding-agent` bin entry does this through its shebang,
 `bun --no-env-file --config=/dev/null --no-install`. On Windows, run the executable compiled with the ADR 0005 §2
