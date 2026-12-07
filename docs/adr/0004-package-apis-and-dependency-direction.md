@@ -1094,6 +1094,29 @@ On 2026-12-07, [CDA-238](https://datn-fit-hcmus.atlassian.net/browse/CDA-238) an
   `{ kind: "extension_lines", lines }` for own-tool `renderResult` output (`ADR 0011 §5.3`).
   `@coding-agent/tui`'s public exports remain unchanged with zero new sibling dependencies.
 
+On 2026-12-07, [CDA-284](https://datn-fit-hcmus.atlassian.net/browse/CDA-284) ([ADR 0012](./0012-prompt-cache-warming.md))
+amended this record:
+
+- **Prompt caching and pure Cache Warming policy in `@coding-agent/ai`** (§2): `ai` exports
+  `CacheRetention`, `PromptCacheLifetime`, `resolveCacheRetention`, `Usage.cacheWrite1hTokens?`,
+  `Model.promptCache?`, wire-level cache flags on `ModelCapabilities` (`promptCacheKey?`,
+  `longCacheRetention?`, `cacheControlBreakpoints?`), and pure cache-warming policy/economic
+  helpers (`CACHE_WARMING_MAX_AGE_MS`, `CACHE_WARMING_MAX_IDLE_AGE_MS`,
+  `CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS`, `CACHE_WARMING_IDLE_CONTINUATION_PROBABILITY`,
+  `getPromptCacheTtlMs`, `getCacheWarmingDelayMs`, `isCacheWarmingReplayable`,
+  `getCacheWarmingRequestOptions`, `evaluateCacheWarming`) with zero timers or `process.env`
+  reads inside `stream()`.
+- **`UsageTotals.cacheWrite1hTokens?` in `@coding-agent/agent-core`** (§3): `UsageTotals` adds
+  optional `readonly cacheWrite1hTokens?: number` (pure token accounting; `agent-core` stays
+  unaware of `Cache Warming`).
+- **TUI notice tone** (§5): `SessionViewEntry` (`kind: "notice"`) gains optional
+  `readonly tone?: "warning" | "meta"`, defaulting to `"warning"` and rendering `"meta"` in gray
+  with zero cache-warming awareness in `tui`.
+- **Stateful `CacheWarmer` and Pi v1.8.0 audit** (§6, §8): `@coding-agent/coding-agent` owns
+  `CacheWarmer`, `WarmingClock`, `<CODING_AGENT_HOME>/settings.json`, `formatCacheWarmingStatus`,
+  and `SessionController.cacheWarmingStatus()`; intentional divergences from Pi v1.8.0 (`00ba0b0`)
+  and kept symbol names are recorded in `ADR 0012 §9`.
+
 On 2026-12-08, [CDA-290](https://datn-fit-hcmus.atlassian.net/browse/CDA-290),
 [CDA-291](https://datn-fit-hcmus.atlassian.net/browse/CDA-291) and
 [CDA-293](https://datn-fit-hcmus.atlassian.net/browse/CDA-293), recorded in
