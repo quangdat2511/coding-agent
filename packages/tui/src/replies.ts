@@ -24,10 +24,34 @@ export function quitConfirmation(followUps: number): string {
 
 const STOPPING = "Coding Agent is stopping.";
 
+// PROTOTYPE (CDA-297): the words of the compaction refusals (CDA-296 §4 and §7). Each names what
+// to do next, as the other "during a run" refusals do.
+export const COMPACTING = {
+  submit: "A compaction is running; send this again once it ends.",
+  sendNow: "A compaction is running; this Follow-up can start once it ends.",
+  newSession: "A compaction is running; start a new Session once it ends.",
+  resume: "A compaction is running; resume a Session once it ends.",
+  quit: "A compaction is running; cancel it before quitting.",
+  compact: "A compaction is already running.",
+} as const;
+export const COMPACT_DURING_RUN = "A Coding Task is running; compact the Session once it ends.";
+export const NOTHING_TO_COMPACT = "There is nothing to compact yet.";
+export function focusTooLong(limit: number): string {
+  return `The focus text is longer than ${limit.toLocaleString("en-US")} characters.`;
+}
+
 export function describeSubmitRefusal(reason: Refusal<"session.submit">): string {
   switch (reason.code) {
     case "empty_text":
       return "There is no Coding Task to run.";
+    case "compacting":
+      return COMPACTING.submit;
+    case "run_active":
+      return COMPACT_DURING_RUN;
+    case "focus_too_long":
+      return focusTooLong(reason.limit);
+    case "nothing_to_compact":
+      return NOTHING_TO_COMPACT;
     case "failed":
       return `The Coding Task could not start: ${reason.message}`;
     case "stopping":
@@ -119,6 +143,8 @@ export function describeSendNowRefusal(reason: Refusal<"queue.sendNow">): string
       return describeGone(reason);
     case "not_follow_up":
       return STEER_GOES_FIRST;
+    case "compacting":
+      return COMPACTING.sendNow;
     case "editing":
       return EDITING;
     case "stopping":
@@ -274,6 +300,8 @@ export function describeNewSessionRefusal(reason: Refusal<"session.new">): strin
   switch (reason.code) {
     case "run_active":
       return NEW_SESSION_DURING_RUN;
+    case "compacting":
+      return COMPACTING.newSession;
     case "follow_ups_waiting":
       return newSessionConfirmation(reason.count);
     case "failed":
@@ -309,6 +337,8 @@ export function describeResumeRefusal(
   switch (reason.code) {
     case "run_active":
       return RESUME_DURING_RUN;
+    case "compacting":
+      return COMPACTING.resume;
     case "follow_ups_waiting":
       return resumeConfirmation(reason.count);
     case "current":
@@ -338,6 +368,8 @@ export function describeQuitRefusal(reason: Refusal<"app.quit">): string {
   switch (reason.code) {
     case "run_active":
       return "A Coding Task is running; cancel it before quitting.";
+    case "compacting":
+      return COMPACTING.quit;
     case "follow_ups_waiting":
       return quitConfirmation(reason.count);
     case "stopping":

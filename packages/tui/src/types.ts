@@ -29,6 +29,9 @@ export interface TuiModel {
   // context unless a built-in binding has its key, and binds them again when this list changes, as
   // it does after an Extension Reload.
   readonly shortcuts?: readonly ExtensionShortcut[];
+  // PROTOTYPE (CDA-297): the running Manual Compaction, from ControllerState.compaction (CDA-296
+  // §5). startedAt (epoch ms) is the field CDA-296 left to this prototype, for a timer.
+  readonly compaction?: { readonly id: string; readonly startedAt?: number };
 }
 
 // What a span of an Extension's text means (ADR 0011 §5.1). tui's own mirror of Coding Agent's
@@ -146,6 +149,14 @@ export interface TuiSession {
   // Cumulative tokens and cost across completed Model Turns of this Session. Absent until the
   // first Model Turn completes (ADR 0009 §8.1 and §12).
   readonly usage?: SessionUsage;
+  // PROTOTYPE (CDA-297): Context Tokens as Coding Agent measures them (CDA-291 §2) and the Context
+  // Window, absent while none is known (CDA-294). `estimated` is true until a Model Turn after the
+  // latest compaction reports usage.
+  readonly context?: {
+    readonly tokens: number;
+    readonly window?: number;
+    readonly estimated: boolean;
+  };
 }
 
 // Not exported from index.ts. Consumers derive it with NonNullable<TuiModel["run"]>.
@@ -239,6 +250,26 @@ export type SessionViewEntry =
       readonly tone?: ExtensionTone;
     }
   | {
+      // PROTOTYPE (CDA-297): one compaction. An Automatic Compaction comes from compaction_started
+      // and compaction_completed, a Manual Compaction from the compaction Session log entry
+      // (CDA-293 §8). A crash redraws a running one as cancelled (CDA-293 §9).
+      readonly kind: "compaction";
+      readonly id: string;
+      readonly reason: "threshold" | "overflow" | "manual";
+      readonly status: "running" | "completed" | "failed" | "cancelled";
+      readonly failure?: { readonly message: string };
+      // From details (CDA-293 §3), present once it completed.
+      readonly contextTokensBefore?: number;
+      readonly contextTokensAfter?: number;
+      readonly notes?: string;
+      readonly readFiles?: readonly string[];
+      readonly modifiedFiles?: readonly string[];
+      // The summary request's Turn Cost, when the model's price is known.
+      readonly costUsd?: number;
+      // Variant B's temporary running row only.
+      readonly timer?: string;
+    }
+  | {
       // The settled Agent Result, the last entry of its Agent Run, or "interrupted" when a crash cut
       // the Agent Run off.
       readonly kind: "outcome";
@@ -298,6 +329,15 @@ type Gone =
   | { readonly code: "not_queued" };
 
 type FollowUpsWaiting = { readonly code: "follow_ups_waiting"; readonly count: number };
+// PROTOTYPE (CDA-297): a Manual Compaction is running (CDA-296 §7).
+type Compacting = { readonly code: "compacting" };
+// PROTOTYPE (CDA-297): the refusals of session.compact (CDA-296 §4). The prototype's driver plays
+// Group 2's router, so `/compact` reaches it as session.submit and these come back on that reply.
+type CompactRefusal =
+  | RunActive
+  | Compacting
+  | { readonly code: "focus_too_long"; readonly limit: number }
+  | { readonly code: "nothing_to_compact" };
 
 // Another process holds a Session (ADR 0009 §5.6): its PID, absent when its lock names no owner the
 // controller can read, and its host, present only for another host.
@@ -349,7 +389,7 @@ export interface TuiActions {
     readonly reply: Promise<
       TuiReply<
         { readonly sessionId: string; readonly previousSaved: boolean },
-        RunActive | FollowUpsWaiting | Failed | Stopping
+        RunActive | FollowUpsWaiting | Compacting | Failed | Stopping
       >
     >;
   };
@@ -367,7 +407,10 @@ export interface TuiActions {
   readonly "session.resume": {
     readonly args: { readonly sessionId: string; readonly discard: number };
     readonly reply: Promise<
-      TuiReply<object, RunActive | FollowUpsWaiting | ResumeRefusal | Failed | Stopping>
+      TuiReply<
+        object,
+        RunActive | FollowUpsWaiting | Compacting | ResumeRefusal | Failed | Stopping
+      >
     >;
   };
   // Runs the text as a Coding Task with no run active, and carries the run's id. During a run,
@@ -377,7 +420,7 @@ export interface TuiActions {
     readonly reply: Promise<
       TuiReply<
         { readonly runId: string } | { readonly itemId: string } | { readonly handled: true },
-        EmptyText | Failed | Stopping
+        EmptyText | CompactRefusal | Failed | Stopping
       >
     >;
   };
@@ -386,7 +429,7 @@ export interface TuiActions {
     readonly args: { readonly itemId: string };
     readonly reply: TuiReply<
       object,
-      Gone | { readonly code: "not_follow_up" } | Editing | Stopping
+      Gone | { readonly code: "not_follow_up" } | Editing | Compacting | Stopping
     >;
   };
   // Locks an item for an edit.
@@ -433,7 +476,7 @@ export interface TuiActions {
   // is refused with the count that waits.
   readonly "app.quit": {
     readonly args: { readonly discard: number };
-    readonly reply: TuiReply<object, RunActive | FollowUpsWaiting | Stopping>;
+    readonly reply: TuiReply<object, RunActive | FollowUpsWaiting | Compacting | Stopping>;
   };
 }
 

@@ -8,6 +8,7 @@ import { formatCost, formatTokens } from "./format.ts";
 import type { KeyPress } from "./input.ts";
 import { ApprovalOverlay, ExtensionDialogOverlay, type OverlayGeometry } from "./overlay.tsx";
 import type { PickerMark, PickerRow } from "./picker.ts";
+import { prototypeUsageLine } from "./prototype-cda-297.ts";
 import { BADGE_COLUMNS, EDIT_MARKER, type QueueStripRow, textColumn } from "./queue-strip.ts";
 import { type RowSpan, type SessionViewRow, TASK_CONTINUATION, TASK_MARKER } from "./rows.ts";
 import { SessionView, ToneText } from "./session-view.tsx";
@@ -31,6 +32,11 @@ const PROMPT_SHARE = 0.3;
 // The spinner of the running run state, one frame every SPINNER_MS.
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 export const SPINNER_MS = 80;
+
+// PROTOTYPE (CDA-297): the spinner frame at `now`, for the compaction state and status row.
+export function spinnerAt(now: number): string {
+  return SPINNER[Math.floor(now / SPINNER_MS) % SPINNER.length] ?? "⠋";
+}
 
 // How the frame shares out the rows of the terminal.
 export interface FrameLayout {
@@ -237,6 +243,7 @@ export function Frame({
   queue,
   prompt,
   usage,
+  context,
   hints,
   counts,
   notice,
@@ -265,6 +272,8 @@ export function Frame({
   prompt: EditorView;
   // The Session Usage to show directly under the Prompt, when the layout gives it a row.
   usage: SessionUsage | undefined;
+  // PROTOTYPE (CDA-297): Context Tokens and the Context Window, for variant B's Session Usage row.
+  context: TuiSession["context"];
   // The key hints of the current mode.
   hints: string;
   // The queue's counts, on the right of the bottom border, or nothing.
@@ -353,7 +362,7 @@ export function Frame({
       </Sides>
       {layout.usage ? (
         <Sides height={1} inner={inner}>
-          <Text dimColor>{sessionUsageLine(usage, inner)}</Text>
+          <Text dimColor>{prototypeUsageLine(usage, context, inner, sessionUsageLine)}</Text>
         </Sides>
       ) : null}
       {layout.bottom ? (

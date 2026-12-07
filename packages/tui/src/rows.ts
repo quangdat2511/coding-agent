@@ -2,6 +2,7 @@ import stringWidth from "string-width";
 import wrapAnsi from "wrap-ansi";
 import type { Tone } from "./colors.ts";
 import { diffLines } from "./diff-rows.ts";
+import { compactionLines, layoutKey } from "./prototype-cda-297.ts";
 import { oneRow } from "./text.ts";
 import type { ExtensionStyledLine, SessionViewEntry } from "./types.ts";
 
@@ -38,7 +39,11 @@ export const TASK_CONTINUATION = " ".repeat(TASK_MARKER.length);
 
 // TuiModel entries are readonly, so an entry object keeps its rows until the width changes and an
 // update only wraps the entries it replaced.
-const cache = new WeakMap<SessionViewEntry, { columns: number; lines: readonly Line[] }>();
+// PROTOTYPE (CDA-297): `key` lays the rows out again after a variant switch or Ctrl+O.
+const cache = new WeakMap<
+  SessionViewEntry,
+  { columns: number; key: string; lines: readonly Line[] }
+>();
 
 // Lays out the whole Session view at the given width. Consecutive entries are separated by one
 // blank row, which belongs to the entry above it.
@@ -61,11 +66,12 @@ const NO_SPANS: Line = [];
 
 function entryLines(entry: SessionViewEntry, columns: number): readonly Line[] {
   const cached = cache.get(entry);
-  if (cached?.columns === columns) {
+  const key = layoutKey();
+  if (cached?.columns === columns && cached.key === key) {
     return cached.lines;
   }
   const lines = layoutEntry(entry, columns);
-  cache.set(entry, { columns, lines });
+  cache.set(entry, { columns, key, lines });
   return lines;
 }
 
@@ -92,6 +98,8 @@ function layoutEntry(entry: SessionViewEntry, columns: number): Line[] {
       return wrap(entry.text, columns).map((text) => [{ text, tone: entry.tone ?? "warning" }]);
     case "outcome":
       return plain(outcomeLines(entry, columns));
+    case "compaction":
+      return compactionLines(entry, columns, wrap);
     default: {
       const unhandled: never = entry;
       throw new Error(`Unhandled Session view entry: ${JSON.stringify(unhandled)}`);

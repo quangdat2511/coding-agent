@@ -24,6 +24,7 @@ import {
   SPINNER_MS,
   sessionTitle,
   sessionViewCell,
+  spinnerAt,
 } from "./frame.tsx";
 import { type HintMode, keyHints } from "./hints.ts";
 import {
@@ -49,6 +50,13 @@ import {
 } from "./keys.ts";
 import { canAllow, overlayGeometry } from "./overlay.tsx";
 import { initialSelection, type PickerRow, pickerRows } from "./picker.ts";
+import {
+  compactionShown,
+  prototypeHints,
+  prototypeRunState,
+  statusRow,
+  withRunningRow,
+} from "./prototype-cda-297.ts";
 import {
   type QueueStripView,
   queueCounts,
@@ -128,6 +136,10 @@ export interface TuiProps {
   // are props and the shortcuts themselves are in the model.
   readonly onExtensionShortcut?: (command: string) => void | Promise<void>;
   readonly onShortcutConflicts?: (conflicts: readonly ShortcutConflict[]) => void;
+  // PROTOTYPE (CDA-297): stands in for the compaction.cancel Action of CDA-296 §6, which TuiActions
+  // cannot gain on this branch without the controller, because a type test in coding-agent checks
+  // that every TuiAction is a controller Action.
+  readonly onPrototypeCompactionCancel?: (compactionId: string) => void;
 }
 
 export interface MountedTui extends TuiHandle {
@@ -352,7 +364,11 @@ export function mountTui(
     // Dialog, like the Approval overlay, gets the rows the strip and the Extension Widgets would
     // take.
     const stripHidden = approvalOpen || mode === "dialog" || mode === "picker";
-    const widgets = stripHidden ? [] : widgetRows(model.widgets, inner);
+    // PROTOTYPE (CDA-297): variant C's status row takes the first row of the Extension Widgets.
+    const status = statusRow(model, now(), spinnerAt(now()));
+    const widgets = stripHidden
+      ? []
+      : [...(status === undefined ? [] : [[...status]]), ...widgetRows(model.widgets, inner)];
     // The selected item expands, and an edit grows, to as many rows as the Prompt does.
     const maxItemRows = maxPromptRows(screenRows);
     const editLayout = (rows: number): EditorLayout => ({
@@ -411,7 +427,7 @@ export function mountTui(
 
   // The spinner turns only while a run is shown. unmount stops it, and draw never starts it again.
   function turnSpinner() {
-    if (model.run !== undefined) {
+    if (model.run !== undefined || compactionShown(model)) {
       if (spinner === undefined) {
         spinner = setInterval(() => draw(), SPINNER_MS);
         spinner.unref?.();
@@ -465,7 +481,7 @@ export function mountTui(
     const { columns, inner, prompt, frame, overlay, reasonLayout, strip, widgets, dialogBox } =
       measure();
     const viewportHeight = frame.sessionViewHeight;
-    const rows = sessionViewRows(model.sessionView, inner);
+    const rows = sessionViewRows(withRunningRow(model, now()), inner);
     // With no Session view row in view there is nothing to scroll. Moving would anchor the viewport
     // out of sight, and once the terminal grew it would not follow new rows.
     if (viewportHeight > 0) {
@@ -546,17 +562,26 @@ export function mountTui(
           layout={frame}
           columns={columns}
           title={sessionTitle(model.session, home)}
-          state={runState(model.run, now(), model.queue.waiting)}
+          state={prototypeRunState(
+            model,
+            spinnerAt(now()),
+            runState(model.run, now(), model.queue.waiting),
+          )}
           picker={picker}
           widgets={frame.widgets > 0 ? widgets : []}
           queue={queueRows}
           prompt={prompt}
           usage={model.session.usage}
-          hints={keyHints(
+          context={model.session.context}
+          hints={prototypeHints(
+            model,
+            keyHints(
+              hintMode(mode, overlay.summaryRows, dialogBox.rows),
+              bindings,
+              hints,
+              model.queue.items.length > 0,
+            ),
             hintMode(mode, overlay.summaryRows, dialogBox.rows),
-            bindings,
-            hints,
-            model.queue.items.length > 0,
           )}
           // A notice takes the whole bottom border, so a confirmation is never cut for the counts.
           counts={input.notice === undefined ? queueCounts(model.queue) : ""}
@@ -1184,6 +1209,12 @@ export function mountTui(
     const run = model.run;
     if (run !== undefined) {
       settle(handlers.onAction("run.cancel", { runId: run.id }), describeCancelRefusal);
+      return;
+    }
+    // PROTOTYPE (CDA-297): while a Manual Compaction is shown, the cancel key cancels it (CDA-296
+    // §6), and "Press again to quit" comes only once neither is shown.
+    if (model.compaction !== undefined) {
+      props.onPrototypeCompactionCancel?.(model.compaction.id);
       return;
     }
     if (quitPending === undefined) {
