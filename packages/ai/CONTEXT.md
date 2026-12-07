@@ -62,3 +62,11 @@ _Avoid_: Bill, charge, spend
 The normalized token counts (uncached input, output, cache read, cache write, and reasoning) and Usage Cost of one Model Interaction response.
 _Avoid_: Token usage, response stats, metrics
 
+**Cache Retention**:
+A caller-supplied tier (`none`, `short`, or `long`) expressing how long a Model Provider should retain a request's prompt cache.
+_Avoid_: Cache policy, TTL tier, retention mode
+
+**Prompt Cache Lifetime**:
+A model's best-effort server-side prompt cache duration in seconds for its `short` and `long` Cache Retention tiers.
+_Avoid_: Cache TTL, cache expiry, warm window
+
