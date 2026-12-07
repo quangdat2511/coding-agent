@@ -51,6 +51,12 @@ holder writes the Session file; every other process sees the Session as open els
 open it.
 _Avoid_: Lockfile, mutex, in use, busy
 
+**Cache Warming**:
+Best-effort periodic replay of a Session's latest Model Interaction within bounded streaming or idle
+windows to keep server-side prompt caches alive across long Model Turns or pauses between Coding
+Tasks.
+_Avoid_: Keepalive ping, cache prefill, background prompt
+
 **Worktree**:
 A separate checkout of the repository that Coding Agent creates on a branch of its own, so Sessions
 can change files without touching the person's checkout and several Coding Agents can work on one
