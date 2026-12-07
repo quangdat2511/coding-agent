@@ -9,7 +9,13 @@ import {
   WIDGET_MAX_LINES,
   widgetRows,
 } from "../src/extension-ui.ts";
-import type { ExtensionTone, ExtensionWidgetEntry, PendingExtensionDialog } from "../src/types.ts";
+import { sessionViewRows } from "../src/rows.ts";
+import type {
+  ExtensionTone,
+  ExtensionWidgetEntry,
+  PendingExtensionDialog,
+  SessionViewEntry,
+} from "../src/types.ts";
 
 // The tone sets of tui and of Extensions are one set: a tone an Extension names is one the TUI draws.
 const toneIsExtensionTone: Tone extends ExtensionTone ? true : never = true;
@@ -387,5 +393,53 @@ describe("an editor dialog", () => {
     // The title, then the last three lines, with the cursor on the last row in view.
     expect(texts(view)).toEqual(["Edit the message", "line 9", "line 10", "line 11"]);
     expect(view.cursor).toEqual({ row: 3, column: 7 });
+  });
+});
+
+describe("extension_lines tool result and toned notice rows", () => {
+  it("renders extension_lines indented with tones preserved and control chars sanitized", () => {
+    const entry: SessionViewEntry = {
+      kind: "tool_call",
+      id: "run-1/tool_call/c1",
+      toolName: "custom",
+      summary: "summary",
+      status: "succeeded",
+      result: {
+        content: "fallback",
+        isError: false,
+        details: {
+          kind: "extension_lines",
+          lines: [
+            [
+              { text: "ok", tone: "added" },
+              { text: " \u001b[31mdetail", tone: "meta" },
+            ],
+            [],
+          ],
+        },
+      },
+    };
+    const rows = sessionViewRows([entry], 40);
+    expect(rows.map((r) => r.spans)).toEqual([
+      [{ text: "custom summary [succeeded]" }],
+      [{ text: "  " }, { text: "ok", tone: "added" }, { text: " [31mdetail", tone: "meta" }],
+      [],
+    ]);
+  });
+
+  it("renders a notice with its own tone when provided, defaulting to warning", () => {
+    const rows = sessionViewRows(
+      [
+        { kind: "notice", id: "n1", text: "default" },
+        { kind: "notice", id: "n2", text: "info msg", tone: "accent" },
+        { kind: "notice", id: "n3", text: "err msg", tone: "error" },
+      ],
+      40,
+    );
+    expect(rows.filter((r) => r.spans.length > 0).map((r) => r.spans)).toEqual([
+      [{ text: "default", tone: "warning" }],
+      [{ text: "info msg", tone: "accent" }],
+      [{ text: "err msg", tone: "error" }],
+    ]);
   });
 });

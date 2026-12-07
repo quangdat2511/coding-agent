@@ -1,7 +1,8 @@
+import stringWidth from "string-width";
 import wrapAnsi from "wrap-ansi";
 import type { Tone } from "./colors.ts";
 import { diffLines } from "./diff-rows.ts";
-import type { SessionViewEntry } from "./types.ts";
+import type { ExtensionStyledLine, SessionViewEntry } from "./types.ts";
 
 // A run of text in one tone. Without a tone the text keeps the terminal's default foreground.
 export interface RowSpan {
@@ -85,9 +86,9 @@ function layoutEntry(entry: SessionViewEntry, columns: number): Line[] {
         ...wrap(`verification [${entry.status}]`, columns),
         ...(entry.evidence ?? []).flatMap((line) => indented(line, columns)),
       ]);
-    // A notice is a warning, drawn in amber.
+    // A built-in notice is a warning, drawn in amber; an Extension notice carries its own tone.
     case "notice":
-      return wrap(entry.text, columns).map((text) => [{ text, tone: "warning" }]);
+      return wrap(entry.text, columns).map((text) => [{ text, tone: entry.tone ?? "warning" }]);
     case "outcome":
       return plain(outcomeLines(entry, columns));
     default: {
@@ -119,14 +120,71 @@ function toolCallLines(entry: Entry<"tool_call">, columns: number): Line[] {
   const header = [entry.toolName, entry.summary, `[${details}]`].filter(Boolean).join(" ");
   // The header covers the whole diff. A diff that has no row shows the content as any other
   // result does.
-  const diff = result?.details?.kind === "edit_diff" ? result.details.rows : [];
+  const detailsView = result?.details;
   const output: Line[] =
     result === undefined
       ? plain(progressLines(entry.progress, columns))
-      : diff.length > 0
-        ? diffLines(diff, columns)
-        : plain(indented(result.content, columns));
+      : detailsView?.kind === "edit_diff" && detailsView.rows.length > 0
+        ? diffLines(detailsView.rows, columns)
+        : detailsView?.kind === "extension_lines"
+          ? extensionResultLines(detailsView.lines, columns)
+          : plain(indented(result.content, columns));
   return [...plain(wrap(header, columns)), ...output];
+}
+
+// Lays out styled lines from an Extension Tool's `renderResult` (ADR 0011 §5.3): indented under
+// the Tool Call header, wrapped to `columns` while preserving each span's tone, and stripped of
+// control characters so extension text cannot move the cursor or emit raw escapes.
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function sanitizeSpanText(text: string): string {
+  return text
+    .replace(/\r\n?|\n/g, " ")
+    .replace(/\t/g, TAB)
+    .replace(/\p{Cc}/gu, "");
+}
+
+function extensionResultLines(lines: readonly ExtensionStyledLine[], columns: number): Line[] {
+  const maxWidth = Math.max(1, columns - INDENT.length);
+  const out: Line[] = [];
+  for (const styledLine of lines) {
+    if (styledLine.length === 0) {
+      out.push(NO_SPANS);
+      continue;
+    }
+    let current: RowSpan[] = [];
+    let used = 0;
+    const flush = () => {
+      out.push(current.length === 0 ? NO_SPANS : [{ text: INDENT }, ...current]);
+      current = [];
+      used = 0;
+    };
+    const appendChunk = (text: string, tone: Tone | undefined) => {
+      if (text === "") return;
+      const last = current.at(-1);
+      if (last !== undefined && last.tone === tone) {
+        current[current.length - 1] =
+          tone === undefined ? { text: last.text + text } : { text: last.text + text, tone };
+      } else {
+        current.push(tone === undefined ? { text } : { text, tone });
+      }
+    };
+    for (const span of styledLine) {
+      const clean = sanitizeSpanText(span.text);
+      for (const { segment } of graphemes.segment(clean)) {
+        const w = stringWidth(segment);
+        const cells = w <= maxWidth ? w : 1;
+        const shown = w <= maxWidth ? segment : "?";
+        if (used > 0 && used + cells > maxWidth) {
+          flush();
+        }
+        appendChunk(shown, span.tone);
+        used += cells;
+      }
+    }
+    flush();
+  }
+  return out;
 }
 
 // Reasoning comes before the text, indented under the header, so it reads as the model thinking

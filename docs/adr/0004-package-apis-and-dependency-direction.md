@@ -1082,6 +1082,18 @@ On 2026-12-03, [CDA-212](https://datn-fit-hcmus.atlassian.net/browse/CDA-212) am
   `LimitKind = Exclude<keyof RunLimits, "cancellationGraceMs">` automatically includes
   `"maxCostUsd"`. No new public symbol name is exported.
 
+On 2026-12-07, [CDA-238](https://datn-fit-hcmus.atlassian.net/browse/CDA-238) and
+[CDA-239](https://datn-fit-hcmus.atlassian.net/browse/CDA-239) amended this record:
+
+- **TUI Extension UI surface** (§5): `renderTui` accepts optional `onExtensionShortcut(command)`
+  and `onShortcutConflicts(conflicts)` callbacks alongside `{ model, handlers, keySet?, hints?,
+  startInPicker? }` so Extension Shortcut handlers and conflict notices stay outside
+  `SessionController`'s JSON-only boundary (`ADR 0009 §7.1`). `TuiModel` carries optional
+  `pendingDialogs`, `statuses`, `widgets`, and `shortcuts`; `TuiActions` adds `dialog.resolve`;
+  `SessionViewEntry` (`kind: "notice"`) carries optional `tone`; and `ToolResultDetails` adds
+  `{ kind: "extension_lines", lines }` for own-tool `renderResult` output (`ADR 0011 §5.3`).
+  `@coding-agent/tui`'s public exports remain unchanged with zero new sibling dependencies.
+
 ## Consequences
 
 - `ai` tests against recorded provider fixtures with no other package present. Agent Core tests use

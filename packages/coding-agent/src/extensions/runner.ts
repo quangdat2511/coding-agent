@@ -15,6 +15,7 @@ import type {
   ExtensionContext,
   ExtensionNotifyLevel,
   ExtensionSessionStore,
+  ExtensionShortcutOptions,
   ExtensionSystemPromptContext,
   ExtensionSystemPromptSection,
   ExtensionUIContext,
@@ -33,12 +34,21 @@ export const DEFAULT_SESSION_SHUTDOWN_TIMEOUT_MS = 5_000;
 export const DEFAULT_INPUT_HOOK_TIMEOUT_MS = 5_000;
 export const DEFAULT_SYSTEM_PROMPT_SECTION_TIMEOUT_MS = 5_000;
 export const MAX_OBSERVER_QUEUE_SIZE = 1024;
+const SHORTCUT_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
 export interface ExtensionDiagnostic {
   readonly level: "warning" | "error";
   readonly extensionId: string;
-  readonly hook: ExtensionHookEventName | "system_prompt_section";
+  readonly hook: ExtensionHookEventName | "system_prompt_section" | "shortcut";
   readonly message: string;
+}
+
+export interface RegisteredExtensionShortcut {
+  readonly command: string;
+  readonly extensionId: string;
+  readonly name: string;
+  readonly key: string;
+  readonly description: string;
 }
 
 export interface ExtensionNotice {
@@ -47,7 +57,10 @@ export interface ExtensionNotice {
   readonly message: string;
 }
 
-export type ExtensionRunnerAPI = Pick<ExtensionAPI, "on" | "registerSystemPromptSection">;
+export type ExtensionRunnerAPI = Pick<
+  ExtensionAPI,
+  "on" | "registerSystemPromptSection" | "registerShortcut"
+>;
 
 export interface ExtensionRunnerLoadTransaction {
   readonly api: ExtensionRunnerAPI;
@@ -121,6 +134,8 @@ export interface ExtensionRunner {
   renderSystemPromptSections(
     ctx: ExtensionSystemPromptContext,
   ): Promise<readonly RenderedSystemPromptSection[]>;
+  listShortcuts(): readonly RegisteredExtensionShortcut[];
+  dispatchShortcut(command: string): Promise<void>;
   shutdown(event: SessionShutdownEvent): Promise<void>;
 }
 
@@ -190,6 +205,54 @@ function validateSection(extensionId: string, section: ExtensionSystemPromptSect
       `Extension "${extensionId}" system prompt section "${section.id}" must define a render(ctx) function`,
     );
   }
+}
+
+function validateShortcut(
+  extensionId: string,
+  name: unknown,
+  options: unknown,
+): { readonly name: string; readonly options: ExtensionShortcutOptions } {
+  if (typeof name !== "string" || !SHORTCUT_NAME_PATTERN.test(name)) {
+    throw new Error(
+      `Invalid extension shortcut name ${JSON.stringify(name)} for extension "${extensionId}": must match ${SHORTCUT_NAME_PATTERN.source}`,
+    );
+  }
+  if (typeof options !== "object" || options === null || Array.isArray(options)) {
+    throw new Error(`Extension "${extensionId}" shortcut "${name}" options must be an object`);
+  }
+  const record = options as Record<string, unknown>;
+  if (typeof record.key !== "string" || record.key.trim().length === 0) {
+    throw new Error(`Extension "${extensionId}" shortcut "${name}" key must be a non-empty string`);
+  }
+  if (typeof record.description !== "string") {
+    throw new Error(`Extension "${extensionId}" shortcut "${name}" description must be a string`);
+  }
+  if (typeof record.handler !== "function") {
+    throw new Error(
+      `Extension "${extensionId}" shortcut "${name}" must define a handler(ctx) function`,
+    );
+  }
+  return {
+    name,
+    options: {
+      key: record.key,
+      description: record.description,
+      handler: record.handler as ExtensionShortcutOptions["handler"],
+    },
+  };
+}
+
+function parseShortcutCommand(
+  command: string,
+): { readonly extensionId: string; readonly name: string } | undefined {
+  if (!command.startsWith("ext.")) return undefined;
+  const rest = command.slice(4);
+  const lastDot = rest.lastIndexOf(".");
+  if (lastDot <= 0 || lastDot === rest.length - 1) return undefined;
+  const extensionId = rest.slice(0, lastDot);
+  const name = rest.slice(lastDot + 1);
+  if (!SHORTCUT_NAME_PATTERN.test(name)) return undefined;
+  return { extensionId, name };
 }
 
 function combineAbortSignals(signals: readonly AbortSignal[]): AbortSignal {
@@ -303,6 +366,7 @@ interface RegisteredExtensionState {
   readonly extensionId: string;
   readonly hooks: ExtensionHookRegistration[];
   readonly sections: Map<string, ExtensionSystemPromptSection>;
+  readonly shortcuts: Map<string, ExtensionShortcutOptions>;
   readonly invalidators: Array<() => void>;
   readonly observerQueue: ExtensionObserverQueue;
 }
@@ -598,6 +662,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
         extensionId,
         hooks,
         sections: new Map(),
+        shortcuts: new Map(),
         invalidators: [],
         observerQueue,
       };
@@ -620,11 +685,24 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
     target.set(section.id, section);
   };
 
+  const addShortcutUnique = (
+    target: Map<string, ExtensionShortcutOptions>,
+    extensionId: string,
+    name: string,
+    shortcutOptions: ExtensionShortcutOptions,
+  ): void => {
+    if (target.has(name)) {
+      throw new Error(`Duplicate shortcut name "${name}" registered by extension "${extensionId}"`);
+    }
+    target.set(name, shortcutOptions);
+  };
+
   const createLoadTransaction = (extensionId: string) => {
     assertNotInvalidated(extensionId, "API");
     let phase: "loading" | "committed" | "rolled_back" = "loading";
     const stagedHooks: ExtensionHookRegistration[] = [];
     const stagedSections = new Map<string, ExtensionSystemPromptSection>();
+    const stagedShortcuts = new Map<string, ExtensionShortcutOptions>();
 
     const assertUsable = (action: string): void => {
       assertNotInvalidated(extensionId, "API");
@@ -637,6 +715,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       if (phase !== "loading") return;
       stagedHooks.length = 0;
       stagedSections.clear();
+      stagedShortcuts.clear();
       phase = "rolled_back";
     };
 
@@ -669,6 +748,21 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
         }
         addSectionUnique(getOrCreateExtensionState(extensionId).sections, extensionId, section);
       },
+
+      registerShortcut(name: string, shortcutOptions: ExtensionShortcutOptions): void {
+        assertUsable("register shortcuts");
+        const validated = validateShortcut(extensionId, name, shortcutOptions);
+        if (phase === "loading") {
+          addShortcutUnique(stagedShortcuts, extensionId, validated.name, validated.options);
+          return;
+        }
+        addShortcutUnique(
+          getOrCreateExtensionState(extensionId).shortcuts,
+          extensionId,
+          validated.name,
+          validated.options,
+        );
+      },
     };
 
     return {
@@ -686,9 +780,20 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
             );
           }
         }
+        for (const name of stagedShortcuts.keys()) {
+          if (state.shortcuts.has(name)) {
+            rollback();
+            throw new Error(
+              `Duplicate shortcut name "${name}" registered by extension "${extensionId}"`,
+            );
+          }
+        }
         state.hooks.push(...stagedHooks);
         for (const [id, section] of stagedSections) {
           state.sections.set(id, section);
+        }
+        for (const [name, shortcutOptions] of stagedShortcuts) {
+          state.shortcuts.set(name, shortcutOptions);
         }
         phase = "committed";
       },
@@ -713,6 +818,9 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       }
       for (const section of extension.registrations.systemPromptSections) {
         tx.api.registerSystemPromptSection(section);
+      }
+      for (const shortcut of extension.registrations.shortcuts) {
+        tx.api.registerShortcut(shortcut.name, shortcut.options);
       }
       tx.commit();
       getOrCreateExtensionState(extension.id).invalidators.push(() => extension.invalidate());
@@ -979,6 +1087,41 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       }
 
       return rendered;
+    },
+    listShortcuts(): readonly RegisteredExtensionShortcut[] {
+      if (invalidated) return [];
+      const result: RegisteredExtensionShortcut[] = [];
+      for (const ext of extensions) {
+        for (const [name, shortcut] of ext.shortcuts) {
+          result.push({
+            command: `ext.${ext.extensionId}.${name}`,
+            extensionId: ext.extensionId,
+            name,
+            key: shortcut.key,
+            description: shortcut.description,
+          });
+        }
+      }
+      return result;
+    },
+    async dispatchShortcut(command: string): Promise<void> {
+      // Shortcuts are unused in Headless mode (`hasUI: false`, ADR 0011 §5.5).
+      if (invalidated || shutdownPromise !== undefined || !options.hasUI) return;
+      const parsed = parseShortcutCommand(command);
+      if (parsed === undefined) return;
+      const ext = extensionsById.get(parsed.extensionId);
+      const shortcut = ext?.shortcuts.get(parsed.name);
+      if (shortcut === undefined) return;
+      const ctx = getExtensionContext(parsed.extensionId);
+      try {
+        await shortcut.handler(ctx);
+      } catch (error) {
+        emitIssue(
+          parsed.extensionId,
+          "shortcut",
+          `Extension "${parsed.extensionId}" shortcut "${command}" failed: ${sanitizeErrorMessage(error, redact, "extension error")}`,
+        );
+      }
     },
     async transitionShutdown(reason: "new" | "resume"): Promise<void> {
       if (invalidated || shutdownPromise !== undefined) return;

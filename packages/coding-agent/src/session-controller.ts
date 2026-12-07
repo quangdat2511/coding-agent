@@ -2,8 +2,15 @@ import type { AgentResult, AgentRun, RunEvent, RunLimits } from "@coding-agent/a
 import type { Message } from "@coding-agent/ai";
 import type { OpenAgentRun } from "./agent-run-factory.ts";
 import { messageOf, redactValue } from "./diagnostics.ts";
+import type {
+  ExtensionShortcutEntry,
+  ExtensionStatusEntry,
+  ExtensionUiHost,
+  ExtensionWidgetEntry,
+  PendingExtensionDialog,
+} from "./extension-ui.ts";
 import type { SessionEntryBinding, StoredExtensionEntry } from "./extensions/entries.ts";
-import type { InputEvent } from "./extensions/public.ts";
+import type { ExtensionTone, InputEvent } from "./extensions/public.ts";
 import type { InputDispatchOutcome } from "./extensions/runner.ts";
 import type { ExtensionReloadSummary } from "./extensions/runtime.ts";
 import {
@@ -67,6 +74,16 @@ export interface ControllerState {
     // Why the Follow-ups do not start. Present only while Follow-ups wait and no run is active.
     readonly waiting?: WaitingReason;
   };
+  // What Extensions put on screen, as JSON (ADR 0011 §5.5). Each is left out while it is empty, so
+  // with no Extension loaded the state is what it always was.
+  // The Extension Dialogs waiting for an answer, in arrival order. The Approval of a run shares
+  // their queue, and the client shows whichever came first.
+  readonly pendingDialogs?: readonly PendingExtensionDialog[];
+  // Extension load order, then key.
+  readonly statuses?: readonly ExtensionStatusEntry[];
+  readonly widgets?: readonly ExtensionWidgetEntry[];
+  // The Extension Shortcuts, as `ext.<extension>.<name>` with their default key (ADR 0011 §5.4).
+  readonly shortcuts?: readonly ExtensionShortcutEntry[];
 }
 
 export type ControllerUpdate =
@@ -190,6 +207,15 @@ export interface ControllerActions {
     readonly args: Readonly<Record<string, never>>;
     readonly reply: Promise<Reply<ExtensionReloadSummary, RunActive | Stopping | Failed>>;
   };
+  readonly "dialog.resolve": {
+    // Answers the Extension Dialog `dialogId` (ADR 0011 §5.5). `confirm` takes a boolean and the
+    // other kinds a string, and `null` is no answer, as when the person presses Esc, because
+    // `undefined` cannot cross JSON: the Extension is given `false` for a confirm and `undefined`
+    // for the others. A value that does not suit the dialog's kind is refused with `failed`, and the
+    // dialog stays open. `settled` is a dialog that has closed.
+    readonly args: { readonly dialogId: string; readonly value: string | boolean | null };
+    readonly reply: Promise<Reply<object, Settled | Failed | Stopping>>;
+  };
   readonly "app.quit": {
     // The number of waiting Follow-ups the person agreed to discard, 0 when nothing waits. While
     // Follow-ups wait and it differs from their count, the quit is refused with that count, so a
@@ -212,13 +238,18 @@ export interface SessionController {
   // is cancelled with `reason`.
   stop(reason?: string): void;
   // Adds a Session notice for something Coding Agent did outside any Agent Run, such as fetching a
-  // Managed Binary.
-  notice(text: string): void;
+  // Managed Binary, or an Extension's `ctx.ui.notify` with its mapped tone.
+  notice(text: string, tone?: ExtensionTone): void;
   // Resolves once app.quit has been accepted.
   readonly quitRequested: Promise<void>;
   // Resolves once no Agent Run is active. A Follow-up that opens its run as the last one settles
   // keeps it pending.
   idle(): Promise<void>;
+  // Runs the handler of an Extension Shortcut, `ext.<extension>.<name>` (ADR 0011 §5.4). It is not
+  // an Action: the client's key table binds the key, and a handler that waits for a dialog keeps
+  // this pending until the dialog closes. Nothing runs while the controller is stopping or a
+  // Session switch or an Extension Reload is under way.
+  runShortcut(command: string): Promise<void>;
 }
 
 export interface OpenedSession {
@@ -231,7 +262,7 @@ export interface OpenedSession {
   readonly transcript?: readonly Message[];
   readonly log?: readonly SessionLogEntry[];
   readonly extensionEntries?: readonly StoredExtensionEntry[];
-  readonly notices?: readonly string[];
+  readonly notices?: readonly (string | { readonly text: string; readonly tone?: ExtensionTone })[];
   // Sends the naming request (ADR 0009 §4.10), once, right after the Session's first run_started.
   // Only a Session created in this process has it: a resumed one never asks again. Left out, the
   // first line stays the name.
@@ -286,6 +317,7 @@ export type SessionExtensionsReloadResult =
 
 export interface SessionExtensions {
   dispatchInput(event: InputEvent): Promise<InputDispatchOutcome>;
+  runShortcut?(command: string): Promise<void>;
   onSessionShutdown?(reason: "new" | "resume"): Promise<void>;
   onSessionStart?(reason: "new" | "resume", sessionId: string): Promise<void>;
   bindSession?(input: SessionEntryBinding): readonly string[];
@@ -310,6 +342,10 @@ export interface SessionControllerOptions {
   // Left out, the Session Actions are refused with `failed`.
   readonly sessions?: SessionSwitcher;
   readonly extensions?: SessionExtensions;
+  // What Extensions put on screen and the Extension Dialogs they ask. The controller publishes its
+  // state, answers `dialog.resolve` through it and tells it what the Agent Run does (an Approval
+  // asked, a cancellation, a Session switch).
+  readonly extensionUi?: ExtensionUiHost;
 }
 
 // The message of a Session Action's `failed` refusal when the controller has no SessionSwitcher.
@@ -427,6 +463,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   function state(): ControllerState {
     const shownWaiting = active === undefined && queue.followUps() > 0 ? waiting : undefined;
     const editing = queue.editing();
+    const ui = options.extensionUi?.state();
     return {
       session: {
         id: session.id,
@@ -449,6 +486,16 @@ export function createSessionController(options: SessionControllerOptions): Sess
         ...(editing === undefined ? {} : { editing }),
         ...(shownWaiting === undefined ? {} : { waiting: shownWaiting }),
       },
+      ...(ui === undefined || ui.pendingDialogs.length === 0
+        ? {}
+        : { pendingDialogs: redactValue(ui.pendingDialogs, redact) }),
+      ...(ui === undefined || ui.statuses.length === 0
+        ? {}
+        : { statuses: redactValue(ui.statuses, redact) }),
+      ...(ui === undefined || ui.widgets.length === 0
+        ? {}
+        : { widgets: redactValue(ui.widgets, redact) }),
+      ...(ui === undefined || ui.shortcuts.length === 0 ? {} : { shortcuts: ui.shortcuts }),
     };
   }
 
@@ -467,14 +514,15 @@ export function createSessionController(options: SessionControllerOptions): Sess
     publish({ type: "appended", entry: shown });
   }
 
-  const noticeEntry = (text: string): SessionLogEntry => ({
+  const noticeEntry = (text: string, tone?: ExtensionTone): SessionLogEntry => ({
     type: "session_notice",
     id: `coding-agent/notice-${++notices}`,
     text,
+    ...(tone === undefined ? {} : { tone }),
   });
 
-  function notify(text: string): void {
-    append(noticeEntry(text));
+  function notify(text: string, tone?: ExtensionTone): void {
+    append(noticeEntry(text, tone));
   }
 
   function stopSaving(reason: string): void {
@@ -506,7 +554,13 @@ export function createSessionController(options: SessionControllerOptions): Sess
     publish({ type: "state", state: state() });
   }
 
-  for (const text of opened.notices ?? []) notify(text);
+  for (const item of opened.notices ?? []) {
+    if (typeof item === "string") notify(item);
+    else notify(item.text, item.tone);
+  }
+
+  // A change of what Extensions show, or of the dialogs they wait on, is a new state.
+  options.extensionUi?.subscribe(publishState);
 
   // Sends the naming request beside the run, not inside it, so it counts against no Run Limit and
   // emits no Run Event. A failure, the timeout, an empty answer or a Quit first adds nothing, and
@@ -535,6 +589,32 @@ export function createSessionController(options: SessionControllerOptions): Sess
       .catch(() => undefined);
   }
 
+  // What the Agent Run does to the Extension Dialogs (ADR 0011 §5.2): an Approval the person is
+  // asked for joins their queue and leaves it when decided, and a cancellation or a Run Limit closes
+  // every open dialog with its no-answer value, so a `tool_call` hook that waits on one goes on.
+  function followExtensionUi(event: RunEvent): void {
+    const ui = options.extensionUi;
+    if (ui === undefined) return;
+    switch (event.type) {
+      case "approval_requested":
+        // Under auto-approve nobody is asked.
+        if (event.data.policy !== "auto-approve") ui.approvalRequested(event.data.approvalId);
+        break;
+      case "approval_resolved":
+        ui.approvalSettled(event.data.approvalId);
+        break;
+      case "cancellation_requested":
+      case "runtime_limit_reached":
+        ui.closeDialogs();
+        break;
+      case "run_settled":
+        ui.clearApprovals();
+        break;
+      default:
+        break;
+    }
+  }
+
   function receive(current: ActiveRun, event: RunEvent): void {
     if (event.type === "model_turn_started") current.modelTurn = event.data.index + 1;
     append(event);
@@ -542,6 +622,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       session.usage = accumulateSessionUsage(session.usage, event.data.usage);
     }
     save(event);
+    followExtensionUi(event);
     // After the save, which creates the Session file at the first run_started.
     if (event.type === "run_started") askName(event.data.task.objective);
     // A taken Steer has left the queue (ADR 0009 §3.2), and a completed Model Turn updates the
@@ -826,6 +907,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     stopping = true;
     queue.discard();
     naming.abort();
+    options.extensionUi?.closeDialogs();
     quit.resolve();
     return ok;
   }
@@ -947,7 +1029,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
     log = (opened.log ?? []).map((entry) => redactValue(entry, redact));
     session.usage = usageOf(log);
     onDisk = hasCodingTask(log);
-    for (const text of opened.notices ?? []) log.push(redactValue(noticeEntry(text), redact));
+    for (const item of opened.notices ?? []) {
+      const entry =
+        typeof item === "string" ? noticeEntry(item) : noticeEntry(item.text, item.tone);
+      log.push(redactValue(entry, redact));
+    }
     sessionFile = opened.file;
     const unloadedNotices =
       options.extensions?.bindSession?.({
@@ -989,6 +1075,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
       return { ok: false, reason: after };
     }
     transitioning = true;
+    // The dialogs of the Session that goes close with their no-answer values (ADR 0011 §5.2).
+    options.extensionUi?.closeDialogs();
     try {
       await options.extensions?.onSessionShutdown?.(reason);
       if (stopping) {
@@ -1051,6 +1139,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (reload === undefined) return failed(NO_EXTENSION_RELOAD);
 
     reloading = true;
+    // The dialogs of the Extensions that go close with their no-answer values (ADR 0011 §2.7).
+    options.extensionUi?.closeDialogs();
     try {
       const result = await reload(session.id);
       if (stopping) return refused("stopping");
@@ -1059,11 +1149,34 @@ export function createSessionController(options: SessionControllerOptions): Sess
       session.systemPrompt = result.systemPrompt;
       for (const text of result.notices ?? []) notify(text);
       const { loaded, failed: failedEntries, skipped } = result;
+      // The shortcuts the reloaded Extensions registered are in the state now.
+      publishState();
       return redactValue({ ok: true, loaded, failed: failedEntries, skipped }, redact);
     } catch (error) {
       return failed(messageOf(error));
     } finally {
       reloading = false;
+    }
+  }
+
+  async function resolveDialog({
+    dialogId,
+    value,
+  }: ControllerActions["dialog.resolve"]["args"]): ControllerActions["dialog.resolve"]["reply"] {
+    if (stopping) return refused("stopping");
+    const answered = options.extensionUi?.resolveDialog(dialogId, value);
+    // Without Extension UI no dialog was ever pending.
+    if (answered === undefined) return refused("settled");
+    if (answered.ok) return ok;
+    return answered.code === "settled" ? refused("settled") : failed(answered.message);
+  }
+
+  async function runShortcut(command: string): Promise<void> {
+    if (stopping || transitioning || reloading) return;
+    try {
+      await options.extensions?.runShortcut?.(command);
+    } catch (error) {
+      notify(`Extension Shortcut ${command} failed: ${messageOf(error)}`);
     }
   }
 
@@ -1082,6 +1195,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     "queue.delete": deleteItem,
     "queue.dequeue": dequeue,
     "extensions.reload": reloadExtensions,
+    "dialog.resolve": resolveDialog,
     "app.quit": quitApp,
   };
 
@@ -1101,6 +1215,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       stopping = true;
       queue.discard();
       naming.abort();
+      options.extensionUi?.closeDialogs();
       publishState();
       const current = active;
       if (current === undefined) return;
@@ -1111,5 +1226,6 @@ export function createSessionController(options: SessionControllerOptions): Sess
     notice: notify,
     quitRequested: quit.promise,
     idle: () => idle?.promise ?? Promise.resolve(),
+    runShortcut,
   };
 }

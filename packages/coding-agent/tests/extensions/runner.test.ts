@@ -1312,4 +1312,83 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
       "clearUi:2",
     ]);
   });
+
+  it("registers, validates, lists, and dispatches Extension Shortcuts with UI dialogs allowed and fail-open error isolation", async () => {
+    const diagnostics: ExtensionDiagnostic[] = [];
+    const seen: string[] = [];
+    const ui: ExtensionUIContext = {
+      ...createStubUI(),
+      confirm: async (title) => {
+        seen.push(`confirm:${title}`);
+        return true;
+      },
+    };
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui,
+      cancelRun: async () => false,
+      onDiagnostic: (diag) => diagnostics.push(diag),
+    });
+
+    // Supports scoped extension ids containing '.', '@', and '/' by splitting on the last '.'.
+    const tx = runner.beginExtensionLoad("@acme/tools.v1");
+    tx.api.registerShortcut("ping", {
+      key: "ctrl+p",
+      description: "Ping",
+      handler: async (ctx) => {
+        const ok = await ctx.ui.confirm("Ping?");
+        seen.push(`handled:${String(ok)}:${ctx.sessionId}`);
+      },
+    });
+    tx.api.registerShortcut("boom", {
+      key: "ctrl+b",
+      description: "Throws",
+      handler: () => {
+        throw new Error("shortcut exploded");
+      },
+    });
+    tx.commit();
+
+    // Invalid shortcut name (contains '.') throws during registration.
+    const badTx = runner.beginExtensionLoad("bad-ext");
+    expect(() =>
+      badTx.api.registerShortcut("bad.name", {
+        key: "ctrl+x",
+        description: "Invalid",
+        handler: () => undefined,
+      }),
+    ).toThrow(/Invalid extension shortcut name/);
+    badTx.rollback();
+
+    expect(runner.listShortcuts()).toEqual([
+      {
+        command: "ext.@acme/tools.v1.ping",
+        extensionId: "@acme/tools.v1",
+        name: "ping",
+        key: "ctrl+p",
+        description: "Ping",
+      },
+      {
+        command: "ext.@acme/tools.v1.boom",
+        extensionId: "@acme/tools.v1",
+        name: "boom",
+        key: "ctrl+b",
+        description: "Throws",
+      },
+    ]);
+
+    await runner.dispatchShortcut("ext.@acme/tools.v1.ping");
+    expect(seen).toEqual(["confirm:Ping?", "handled:true:sess-1"]);
+
+    await runner.dispatchShortcut("ext.@acme/tools.v1.boom");
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]).toMatchObject({
+      level: "error",
+      extensionId: "@acme/tools.v1",
+      hook: "shortcut",
+    });
+    expect(diagnostics[0]?.message).toContain("shortcut exploded");
+  });
 });

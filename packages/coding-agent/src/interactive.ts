@@ -12,11 +12,14 @@ import { systemClock } from "./clock-and-ids.ts";
 import { pickLatest } from "./continue-latest.ts";
 import { diagnostic, messageOf, type Redact } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
+import { createExtensionUiHost } from "./extension-ui.ts";
 import type { StoredExtensionEntry } from "./extensions/entries.ts";
+import type { ExtensionNotifyLevel, ExtensionTone } from "./extensions/public.ts";
 import {
   createStartupExtensionRuntime,
   type StartupExtensionRuntime,
 } from "./extensions/runtime.ts";
+import type { ExtensionToolRenderers } from "./extensions/tools.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
 import { type PickedSession, type ReadSession, resumeSession } from "./resume-session.ts";
@@ -180,7 +183,8 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   process.on("exit", release);
   try {
     let settings = start.settings;
-    const startupNotices: string[] = [];
+    const startupNotices: Array<string | { readonly text: string; readonly tone?: ExtensionTone }> =
+      [];
     let worktree: OpenedWorktree | undefined;
     // `--worktree` moves the Repository Root into a Worktree of its own (ADR 0009 §6). The first
     // Session lock is taken on that root before the Worktree is looked at, and a refusal releases
@@ -223,15 +227,28 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       }
     }
 
+    const notifyTone = (level: ExtensionNotifyLevel): ExtensionTone =>
+      level === "error" ? "error" : level === "warning" ? "warning" : "accent";
+
     let activeController: SessionController | undefined;
-    const emitExtensionNotice = (message: string): void => {
+    const emitExtensionNotice = (message: string, tone?: ExtensionTone): void => {
       const redacted = redact(message);
       if (activeController !== undefined) {
-        activeController.notice(redacted);
+        activeController.notice(redacted, tone);
       } else {
-        startupNotices.push(redacted);
+        startupNotices.push(tone === undefined ? redacted : { text: redacted, tone });
       }
     };
+
+    const extensionUi = createExtensionUiHost({
+      loadOrder: () => extensionRuntime?.listLoadedExtensionIds() ?? [],
+      onNotify: (extensionId, text, level) => {
+        emitExtensionNotice(`[${extensionId}] ${text}`, notifyTone(level));
+      },
+      onDiagnostic: (extensionId, message) => {
+        emitExtensionNotice(`[${extensionId}] ${message}`, "warning");
+      },
+    });
 
     extensionRuntime = await createStartupExtensionRuntime({
       mode: "interactive",
@@ -258,9 +275,12 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       onToolDiagnostic: (diag) => {
         emitExtensionNotice(`[${diag.extensionId}] tool "${diag.toolName}": ${diag.message}`);
       },
-      onUiNotify: (extensionId, text) => {
-        emitExtensionNotice(`[${extensionId}] ${text}`);
+      onUiNotify: (extensionId, text, level) => {
+        emitExtensionNotice(`[${extensionId}] ${text}`, notifyTone(level));
       },
+      getUI: (extensionId) => extensionUi.contextFor(extensionId),
+      onShortcutsChanged: (shortcuts) => extensionUi.setShortcuts(shortcuts),
+      onClearUi: () => extensionUi.clear(),
     });
     if (extensionRuntime.fatalError !== undefined) return refuse(extensionRuntime.fatalError);
 
@@ -405,8 +425,10 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       openRun: runs.open,
       redact,
       sessions: switcher,
+      extensionUi,
       extensions: {
         dispatchInput: runtime.dispatchInput,
+        runShortcut: runtime.dispatchShortcut,
         onSessionShutdown: runtime.onSessionShutdown,
         onSessionStart: runtime.onSessionStart,
         bindSession: runtime.bindSession,
@@ -435,7 +457,14 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       },
     });
     activeController = controller;
-    const code = await runSession(controller, prepared.acquirer, safeOptions, render);
+    const code = await runSession(
+      controller,
+      prepared.acquirer,
+      safeOptions,
+      render,
+      runtime.renderersOf,
+      redact,
+    );
     if (worktree === undefined) {
       // The Session the TUI ended on, which Ctrl+N or Ctrl+R may have switched to.
       const { id, name } = controller.state().session;
@@ -592,11 +621,15 @@ async function runSession(
   acquirer: ToolAcquirer,
   options: InteractiveOptions,
   render: RenderTui,
+  renderersOf?: (toolName: string) => ExtensionToolRenderers | undefined,
+  redact?: Redact,
 ): Promise<ExitCode> {
   const { signal } = options;
   // `--resume` starts a new Session, as a plain start does, with the Session picker showing (§9.4).
   const { handle, detach } = attachTui(controller, render, {
     startInPicker: options.args.pickSession === true,
+    ...(renderersOf === undefined ? {} : { renderersOf }),
+    ...(redact === undefined ? {} : { redact }),
   });
   // After the TUI is up, and not awaited: the Prompt takes input while rg and fd download.
   const prefetch = prefetchManagedBinaries(acquirer, controller.notice);

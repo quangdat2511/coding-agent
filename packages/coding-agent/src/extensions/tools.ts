@@ -16,9 +16,12 @@ import { extractErrorFirstLine, sanitizeErrorMessage } from "./errors.ts";
 import type {
   ExtensionAPI,
   ExtensionContext,
+  ExtensionStyledLine,
   ExtensionToolDefinition,
   ExtensionToolExecuteContext,
+  ExtensionToolRenderResultOptions,
   ExtensionToolWrapper,
+  JsonValue,
   WrappedToolBase,
 } from "./public.ts";
 
@@ -73,6 +76,16 @@ export interface ExtensionToolPromptMetadata {
   readonly promptGuidelines?: readonly string[];
 }
 
+// The renderers an Extension gave its own tool (ADR 0011 §5.3), which Coding Agent's projection runs.
+export interface ExtensionToolRenderers {
+  readonly extensionId: string;
+  readonly renderCall?: (args: unknown) => string;
+  readonly renderResult?: (
+    details: Readonly<Record<string, JsonValue>> | undefined,
+    options: ExtensionToolRenderResultOptions,
+  ) => readonly ExtensionStyledLine[];
+}
+
 export interface ExtensionToolSnapshot {
   readonly registry: ToolRegistry;
   readonly promptMetadata: readonly ExtensionToolPromptMetadata[];
@@ -103,6 +116,9 @@ export interface CreateExtensionToolManagerOptions {
 export interface ExtensionToolManager {
   beginExtensionLoad(owner: ExtensionToolOwner): ExtensionToolLoadTransaction;
   snapshot(): ExtensionToolSnapshot;
+  // The renderers of the tool as it is registered now, absent for a tool that has none, such as the
+  // built-in ones.
+  renderersOf(toolName: string): ExtensionToolRenderers | undefined;
   invalidate(): void;
 }
 
@@ -116,6 +132,7 @@ interface RegisteredToolEntry {
   readonly inheritedMutationFloor?: ToolMutation;
   readonly wrappedBy: readonly string[];
   readonly promptMetadata?: ExtensionToolPromptMetadata;
+  readonly renderers?: ExtensionToolRenderers;
 }
 
 interface CommitContext {
@@ -231,7 +248,7 @@ function validateCommonFields(
   fields: Record<string, unknown>,
   required: boolean,
 ): void {
-  const { description, parameters, mutation, prepare, execute } = fields;
+  const { description, parameters, mutation, prepare, execute, renderCall, renderResult } = fields;
   if (
     (required || description !== undefined) &&
     (typeof description !== "string" || description.trim().length === 0)
@@ -250,6 +267,38 @@ function validateCommonFields(
   if ((required || execute !== undefined) && typeof execute !== "function") {
     throw new Error(`Invalid ${label}: execute must be a function`);
   }
+  if (renderCall !== undefined && typeof renderCall !== "function") {
+    throw new Error(`Invalid ${label}: renderCall must be a function when provided`);
+  }
+  if (renderResult !== undefined && typeof renderResult !== "function") {
+    throw new Error(`Invalid ${label}: renderResult must be a function when provided`);
+  }
+}
+
+function renderersOfRegistration(
+  extensionId: string,
+  source: {
+    renderCall?(args: never): string;
+    readonly renderResult?: ExtensionToolRenderers["renderResult"];
+  },
+  inherited?: ExtensionToolRenderers,
+): ExtensionToolRenderers | undefined {
+  const renderCall = source.renderCall as ((args: unknown) => string) | undefined;
+  const { renderResult } = source;
+  if (renderCall === undefined && renderResult === undefined) return inherited;
+  return {
+    extensionId,
+    ...(renderCall !== undefined
+      ? { renderCall }
+      : inherited?.renderCall !== undefined
+        ? { renderCall: inherited.renderCall }
+        : {}),
+    ...(renderResult !== undefined
+      ? { renderResult }
+      : inherited?.renderResult !== undefined
+        ? { renderResult: inherited.renderResult }
+        : {}),
+  };
 }
 
 function validateToolDefinition(definition: unknown): ExtensionToolDefinition<TObject> {
@@ -665,6 +714,7 @@ export function createExtensionToolManager(
             ? existing.tool.mutation
             : undefined);
 
+        const renderers = renderersOfRegistration(owner.extensionId, definition);
         targetEntries.set(definition.name, {
           tool: adapted,
           source: owner.kind,
@@ -674,6 +724,7 @@ export function createExtensionToolManager(
           ...(inheritedMutationFloor !== undefined ? { inheritedMutationFloor } : {}),
           wrappedBy: [],
           promptMetadata,
+          ...(renderers !== undefined ? { renderers } : {}),
         });
       };
 
@@ -779,11 +830,17 @@ export function createExtensionToolManager(
           ? existing.wrappedBy
           : [...existing.wrappedBy, owner.extensionId];
 
+        const nextRenderers = renderersOfRegistration(
+          owner.extensionId,
+          validatedWrapper,
+          existing.renderers,
+        );
         commitCtx.entries.set(name, {
           ...existing,
           tool: wrappedTool,
           wrappedBy: nextWrappedBy,
           promptMetadata: nextPromptMetadata,
+          ...(nextRenderers !== undefined ? { renderers: nextRenderers } : {}),
         });
         return true;
       };
@@ -935,6 +992,10 @@ export function createExtensionToolManager(
 
     snapshot(): ExtensionToolSnapshot {
       return buildSnapshot();
+    },
+
+    renderersOf(toolName: string): ExtensionToolRenderers | undefined {
+      return entries.get(toolName)?.renderers;
     },
 
     invalidate(): void {
