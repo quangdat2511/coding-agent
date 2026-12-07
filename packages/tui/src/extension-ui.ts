@@ -2,7 +2,7 @@ import stringWidth from "string-width";
 import { BORDER, type BoxGeometry, boxGeometry } from "./box.ts";
 import { type Editor, type EditorLayout, editorView } from "./editor.ts";
 import { wrap } from "./rows.ts";
-import { truncate } from "./text.ts";
+import { oneRow, truncate } from "./text.ts";
 import type {
   ExtensionStyledLine,
   ExtensionStyledSpan,
@@ -28,16 +28,6 @@ function orderedWidgets(widgets: readonly ExtensionWidgetEntry[]): ExtensionWidg
     }
     return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
   });
-}
-
-// An Extension's text on one terminal row: a line break becomes a space, a tab four, and any other
-// control character, an escape sequence included, is dropped, because an Extension's text may not
-// move the cursor or draw colors of its own.
-function oneRow(text: string): string {
-  return text
-    .replace(/\r\n?|\n/g, " ")
-    .replace(/\t/g, "    ")
-    .replace(/\p{Cc}/gu, "");
 }
 
 // A styled line cut to `columns` columns, ending in an ellipsis where it is cut. A widget line

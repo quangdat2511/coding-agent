@@ -1,21 +1,33 @@
-import type { TuiHandle, TuiHandlers, TuiModel } from "@coding-agent/tui";
+import type { renderTui, TuiHandle, TuiHandlers, TuiModel } from "@coding-agent/tui";
 import { messageOf } from "./diagnostics.ts";
-import { projectSessionLogEntry } from "./projection.ts";
+import type { ExtensionToolRenderers } from "./extensions/tools.ts";
+import { type ProjectionOptions, projectSessionLogEntry } from "./projection.ts";
 import type { ControllerState, ControllerUpdate, SessionController } from "./session-controller.ts";
 import type { SessionLogEntry } from "./session-log.ts";
 
 // The TUI adapter (ADR 0009 §7.1 and §7.2): it projects the Session Controller's updates into
 // TuiModel and passes the TUI's Actions through unchanged. It decides nothing.
 
+type RenderTuiProps = Parameters<typeof renderTui>[0];
+export type ShortcutConflict = Parameters<
+  NonNullable<RenderTuiProps["onShortcutConflicts"]>
+>[0][number];
+
 export type RenderTui = (props: {
   model: TuiModel;
   handlers: TuiHandlers;
   startInPicker?: boolean;
+  onExtensionShortcut?: (command: string) => void | Promise<void>;
+  onShortcutConflicts?: (conflicts: readonly ShortcutConflict[]) => void;
 }) => TuiHandle;
 
 export interface AttachOptions {
   // Opens the TUI with the Session picker showing, as `--resume` does (ADR 0009 §9.4).
   readonly startInPicker?: boolean;
+  // Looks up synchronous own-tool renderers (`renderCall` / `renderResult`) for projection
+  // (ADR 0011 §5.3).
+  readonly renderersOf?: (toolName: string) => ExtensionToolRenderers | undefined;
+  readonly redact?: (text: string) => string;
 }
 
 export interface AttachedTui {
@@ -35,12 +47,46 @@ function emptyModel(state: ControllerState): TuiModel {
   return withState({ sessionView: [], session: state.session, queue: state.queue }, state);
 }
 
-// Maps the controller's state onto `session`, `run` and `queue`.
+// Maps the controller's state onto `session`, `run`, `queue`, and Extension UI JSON state.
 function withState(model: TuiModel, state: ControllerState): TuiModel {
-  const { run: _shown, ...rest } = model;
-  return state.run === undefined
-    ? { ...rest, session: state.session, queue: state.queue }
-    : { ...rest, session: state.session, run: state.run, queue: state.queue };
+  const {
+    run: _shownRun,
+    pendingDialogs: _shownDialogs,
+    statuses: _shownStatuses,
+    widgets: _shownWidgets,
+    shortcuts: _shownShortcuts,
+    ...rest
+  } = model;
+  return {
+    ...rest,
+    session: state.session,
+    ...(state.run === undefined ? {} : { run: state.run }),
+    queue: state.queue,
+    ...(state.pendingDialogs === undefined ? {} : { pendingDialogs: state.pendingDialogs }),
+    ...(state.statuses === undefined ? {} : { statuses: state.statuses }),
+    ...(state.widgets === undefined ? {} : { widgets: state.widgets }),
+    ...(state.shortcuts === undefined ? {} : { shortcuts: state.shortcuts }),
+  };
+}
+
+export function describeShortcutConflict(conflict: ShortcutConflict): string {
+  switch (conflict.reason) {
+    case "builtin":
+      if (conflict.winner?.startsWith("ext.")) {
+        return `Extension shortcut "${conflict.command}" (${conflict.key}) conflicts with "${conflict.winner}"; the earlier binding won.`;
+      }
+      return `Extension shortcut "${conflict.command}" (${conflict.key}) conflicts with built-in binding${conflict.winner === undefined ? "" : ` "${conflict.winner}"`}; built-in binding won.`;
+    case "fixed":
+      return `Extension shortcut "${conflict.command}" (${conflict.key}) conflicts with a reserved Prompt key; built-in binding won.`;
+    case "unsupported":
+      return `Extension shortcut "${conflict.command}" (${conflict.key}) was not bound: unsupported key.`;
+    case "invalid":
+      return `Extension shortcut "${conflict.command}" (${conflict.key}) was not bound: invalid command name.`;
+    default: {
+      const unhandled: never = conflict.reason;
+      throw new Error(`Unhandled shortcut conflict reason: ${String(unhandled)}`);
+    }
+  }
 }
 
 export function attachTui(
@@ -60,10 +106,26 @@ export function attachTui(
     } catch {}
   }
 
+  const projectionOptions: ProjectionOptions | undefined =
+    options.renderersOf === undefined
+      ? undefined
+      : {
+          renderersOf: options.renderersOf,
+          ...(options.redact === undefined ? {} : { redact: options.redact }),
+          onDiagnostic: (diag) => {
+            queueMicrotask(() => {
+              controller.notice(
+                `[${diag.extensionId}] tool "${diag.toolName}": ${diag.message}`,
+                "warning",
+              );
+            });
+          },
+        };
+
   // A failure here loses one entry from the display and never reaches the Agent Run.
   function project(entry: SessionLogEntry, prev: TuiModel): TuiModel {
     try {
-      return projectSessionLogEntry(entry, prev);
+      return projectSessionLogEntry(entry, prev, projectionOptions);
     } catch (error) {
       const shown =
         "sequence" in entry ? `Event ${entry.sequence} (${entry.type})` : shownEntry[entry.type];
@@ -104,22 +166,21 @@ export function attachTui(
     draw();
   }
 
-  // The controller carries out every Action but dialog.resolve, which CDA-239 gives it together
-  // with the dialogs it answers. Until then the model holds no dialog, so the TUI never sends it.
-  const onAction: TuiHandlers["onAction"] = (id, args) => {
-    if (id === "dialog.resolve") {
-      return Promise.resolve({
-        ok: false,
-        reason: { code: "failed", message: "Extension Dialogs are not available yet" },
-      }) as ReturnType<TuiHandlers["onAction"]>;
-    }
-    return controller.act(id, args as never) as ReturnType<TuiHandlers["onAction"]>;
-  };
+  const onAction: TuiHandlers["onAction"] = (id, args) =>
+    controller.act(id, args as never) as ReturnType<TuiHandlers["onAction"]>;
 
   const handle = render({
     model,
     handlers: { onAction },
     ...(options.startInPicker === true ? { startInPicker: true } : {}),
+    onExtensionShortcut: (command) => controller.runShortcut(command),
+    onShortcutConflicts: (conflicts) => {
+      for (const conflict of conflicts) {
+        queueMicrotask(() => {
+          controller.notice(describeShortcutConflict(conflict), "warning");
+        });
+      }
+    },
   });
   const detach = controller.subscribe(receive);
   return { handle, detach };

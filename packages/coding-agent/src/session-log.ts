@@ -1,5 +1,6 @@
 import type { RunEvent } from "@coding-agent/agent-core";
 import type { UserMessage } from "@coding-agent/ai";
+import type { ExtensionTone } from "./extensions/public.ts";
 
 // A Session notice: a row of the Session view in the Session Controller's own words (ADR 0009
 // §7.2). Notices are published, never stored in the Session file.
@@ -8,6 +9,9 @@ export interface SessionNotice {
   // Unique across the Session's log.
   readonly id: string;
   readonly text: string;
+  // Optional tone mapped from `ctx.ui.notify(text, level)` (ADR 0011 §5.2). Absent for built-in
+  // notices, which draw as warnings.
+  readonly tone?: ExtensionTone;
 }
 
 // Read back from the Session file: a live run streams the same text in deltas, which are not stored.

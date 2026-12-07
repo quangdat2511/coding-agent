@@ -1506,4 +1506,88 @@ describe("headless extension defaults and --extension wiring", () => {
       expect(entries.some((e) => e.phase === "input_should_not_run")).toBe(false);
     });
   });
+
+  it("degrades Extension UI with hasUI: false so tool_call confirm guards fail closed and status/widget/shortcut/renderers are unused", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const repoRoot = join(directory, "repo");
+      await cp(NAMED_TASK_REPO, repoRoot, { recursive: true });
+      const outputDir = join(directory, "out");
+      const extPath = join(directory, "guard-ext.ts");
+
+      await Bun.write(
+        extPath,
+        [
+          "import { Type } from '@coding-agent/coding-agent/extensions';",
+          "export default function (api) {",
+          "  api.registerTool({",
+          "    name: 'guarded_tool',",
+          "    description: 'Guarded tool',",
+          "    parameters: Type.Object({}),",
+          "    mutation: 'read_only',",
+          "    execute: async () => ({ isError: false, content: 'should not execute' }),",
+          "    renderCall: () => { throw new Error('renderCall must not run in headless'); },",
+          "    renderResult: () => { throw new Error('renderResult must not run in headless'); },",
+          "  });",
+          "  api.registerShortcut('unused', {",
+          "    key: 'ctrl+g',",
+          "    description: 'Unused in headless',",
+          "    handler: () => { throw new Error('shortcut must not run in headless'); },",
+          "  });",
+          "  api.on('session_start', (_ev, ctx) => {",
+          "    ctx.ui.setStatus('k', [{ text: 'noop' }]);",
+          "    ctx.ui.setWidget('w', [[{ text: 'noop' }]]);",
+          "    ctx.ui.notify('guard ready', 'warning');",
+          "  });",
+          "  api.on('tool_call', async (ev, ctx) => {",
+          "    if (ev.toolName === 'guarded_tool') {",
+          "      const allowed = await ctx.ui.confirm('Allow guarded_tool?');",
+          "      if (!allowed) return { block: true, reason: 'confirm denied in headless' };",
+          "    }",
+          "  });",
+          "}",
+        ].join("\n"),
+      );
+
+      let stdout = "";
+      let stderr = "";
+      await withProvider(
+        inOrder([
+          googleTurn({
+            functionCall: { id: "call-guard", name: "guarded_tool", args: {} },
+          }),
+          googleTurn({ text: "Blocked as expected." }),
+        ]),
+        async (sent) => {
+          const res = await runHeadless({
+            args: {
+              taskFile: NAMED_TASK_FILE,
+              provider: READ_ONLY_RUN.provider,
+              model: READ_ONLY_RUN.model,
+              approvalPolicy: "auto-approve",
+              outputDir,
+              profile: "default",
+              repoRoot,
+              extensions: [extPath],
+            },
+            cwd: directory,
+            env: { GOOGLE_API_KEY: "test-key" },
+            signal: new AbortController().signal,
+            stdout: (t) => {
+              stdout += t;
+            },
+            stderr: (t) => {
+              stderr += t;
+            },
+            launcher,
+          });
+          expect(res.exitCode).toBe(0);
+          expect(stdout).toBe("Blocked as expected.\n");
+          expect(stderr).toContain("guard-ext: guard ready");
+          const responses = toolResponses(sent[1]);
+          expect(JSON.stringify(responses)).toContain("confirm denied in headless");
+          expect(JSON.stringify(responses)).not.toContain("should not execute");
+        },
+      );
+    });
+  });
 });

@@ -51,6 +51,7 @@ import {
   type ExtensionToolDiagnostic,
   type ExtensionToolManager,
   type ExtensionToolPromptMetadata,
+  type ExtensionToolRenderers,
 } from "./tools.ts";
 import { createPreProjectTrustGate, type ExtensionTrustGate } from "./trust.ts";
 
@@ -96,6 +97,11 @@ export interface AgentRunExtensionsBinding {
   >;
 }
 
+export interface ExtensionShortcutBinding {
+  readonly command: string;
+  readonly key: string;
+}
+
 export interface StartupExtensionsOptions {
   readonly mode: "headless" | "interactive";
   readonly sessionId: string;
@@ -111,6 +117,10 @@ export interface StartupExtensionsOptions {
   readonly onDiagnostic?: (diagnostic: ExtensionDiagnostic) => void;
   readonly onToolDiagnostic?: (diagnostic: ExtensionToolDiagnostic) => void;
   readonly onUiNotify?: (extensionId: string, text: string, level: ExtensionNotifyLevel) => void;
+  /** Optional per-extension UI provider (ADR 0011 §5.2, §5.5); defaults to headless no-op UI. */
+  readonly getUI?: (extensionId: string) => ExtensionUIContext;
+  /** Optional callback invoked when the active Extension Shortcuts list changes (load / reload). */
+  readonly onShortcutsChanged?: (shortcuts: readonly ExtensionShortcutBinding[]) => void;
   /** Optional UI state teardown hook invoked on session_shutdown and Extension Reload (CDA-239). */
   readonly onClearUi?: () => void;
 }
@@ -159,6 +169,10 @@ export interface StartupExtensionRuntime {
   bindSession(input: SessionEntryBinding): readonly string[];
   setEntrySink(writeEntry: ((entry: StoredExtensionEntry) => void) | undefined): void;
   reload(sessionId: string): Promise<ExtensionRuntimeReloadResult>;
+  listLoadedExtensionIds(): readonly string[];
+  listShortcuts(): readonly ExtensionShortcutBinding[];
+  dispatchShortcut(command: string): Promise<void>;
+  renderersOf(toolName: string): ExtensionToolRenderers | undefined;
   waitForObservers(graceMs?: number): Promise<void>;
   shutdown(reason: SessionShutdownReason): Promise<void>;
 }
@@ -234,6 +248,7 @@ function createCompositeExtensionTransaction(params: {
       staging.api.registerSystemPromptSection(section);
     },
     registerShortcut(name: string, options: ExtensionShortcutOptions): void {
+      runnerTx.api.registerShortcut(name, options);
       staging.api.registerShortcut(name, options);
     },
     appendEntry(customType: string, data: JsonValue): void {
@@ -417,6 +432,10 @@ export async function createStartupExtensionRuntime(
       bindSession: () => [],
       setEntrySink: () => undefined,
       reload: async () => ({ loaded: [], failed: [], skipped: [], notices: [] }),
+      listLoadedExtensionIds: () => [],
+      listShortcuts: () => [],
+      dispatchShortcut: async () => undefined,
+      renderersOf: () => undefined,
       waitForObservers: async () => undefined,
       shutdown: async () => undefined,
     };
@@ -442,6 +461,9 @@ export async function createStartupExtensionRuntime(
   });
 
   const getUIFor = (extensionId: string): ExtensionUIContext => {
+    if (options.getUI !== undefined) {
+      return options.getUI(extensionId);
+    }
     const cached = uiByExtension.get(extensionId);
     if (cached !== undefined) return cached;
     const ui = createHeadlessExtensionUI((text, level) => {
@@ -449,6 +471,13 @@ export async function createStartupExtensionRuntime(
     });
     uiByExtension.set(extensionId, ui);
     return ui;
+  };
+
+  const currentShortcuts = (): readonly ExtensionShortcutBinding[] =>
+    runner?.listShortcuts().map(({ command, key }) => ({ command, key })) ?? [];
+
+  const publishShortcuts = (): void => {
+    options.onShortcutsChanged?.(currentShortcuts());
   };
 
   const invalidateAll = (): void => {
@@ -469,6 +498,7 @@ export async function createStartupExtensionRuntime(
       toolManager = undefined;
       loadedHandles = [];
       hasLoadedOnce = true;
+      publishShortcuts();
       return {
         ok: true as const,
         loaded: [] as ExtensionRuntimeReloadLoadedEntry[],
@@ -557,6 +587,8 @@ export async function createStartupExtensionRuntime(
       source: ext.source,
       ...(ext.entryPath !== undefined ? { path: options.redact(ext.entryPath) } : {}),
     }));
+
+    publishShortcuts();
 
     return {
       ok: true as const,
@@ -693,6 +725,8 @@ export async function createStartupExtensionRuntime(
       currentSessionId = sessionId;
       if (runner !== undefined && sessionStarted) {
         await runner.shutdown({ reason: "reload" });
+      } else {
+        options.onClearUi?.();
       }
       invalidateAll();
       attachedRunId = undefined;
@@ -715,6 +749,7 @@ export async function createStartupExtensionRuntime(
       });
 
       if (boundWorkspace === undefined || boundBaseTools === undefined) {
+        publishShortcuts();
         return evaluatedOnlyResult();
       }
 
@@ -725,6 +760,7 @@ export async function createStartupExtensionRuntime(
         isReload: true,
       });
       if (!loaded.ok) {
+        publishShortcuts();
         return evaluatedOnlyResult();
       }
 
@@ -739,6 +775,19 @@ export async function createStartupExtensionRuntime(
         skipped: [...evaluated.skipped, ...loaded.skipped],
         notices: [...evaluated.notices, ...loaded.notices],
       };
+    },
+    listLoadedExtensionIds(): readonly string[] {
+      return loadedHandles.map((ext) => ext.id);
+    },
+    listShortcuts(): readonly ExtensionShortcutBinding[] {
+      return currentShortcuts();
+    },
+    async dispatchShortcut(command: string): Promise<void> {
+      if (runner === undefined) return;
+      await runner.dispatchShortcut(command);
+    },
+    renderersOf(toolName: string): ExtensionToolRenderers | undefined {
+      return toolManager?.renderersOf(toolName);
     },
     waitForObservers,
     async shutdown(reason) {

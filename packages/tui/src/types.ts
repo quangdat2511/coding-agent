@@ -19,6 +19,9 @@ export interface TuiModel {
   // pendingDialogs (ADR 0011 §5.5). The overlay shows one at a time, in the slot it shares with the
   // Approval overlay, and the answer goes to dialog.resolve with this dialogId.
   readonly pendingDialogs?: readonly PendingExtensionDialog[];
+  // The Extension Statuses, from the controller's statuses: Extension load order, then key
+  // (ADR 0011 §5.2, §5.5).
+  readonly statuses?: readonly ExtensionStatusEntry[];
   // The Extension Widgets, from the controller's widgets: each in the order the controller lists
   // them, which is Extension load order, and by key within an Extension.
   readonly widgets?: readonly ExtensionWidgetEntry[];
@@ -81,6 +84,13 @@ export type PendingExtensionDialog =
       readonly prefill?: string;
       readonly deadlineMs?: number;
     };
+
+// Not exported from index.ts. Consumers derive it with NonNullable<TuiModel["statuses"]>[number].
+export interface ExtensionStatusEntry {
+  readonly extensionId: string;
+  readonly key: string;
+  readonly spans: ExtensionStyledLine;
+}
 
 // Not exported from index.ts. Consumers derive it with NonNullable<TuiModel["widgets"]>[number].
 export interface ExtensionWidgetEntry {
@@ -224,6 +234,9 @@ export type SessionViewEntry =
       readonly kind: "notice";
       readonly id: string;
       readonly text: string;
+      // Absent for built-in notices, which draw as warnings. Extension notifications carry the
+      // tone mapped from their level (ADR 0011 §5.2).
+      readonly tone?: ExtensionTone;
     }
   | {
       // The settled Agent Result, the last entry of its Agent Run, or "interrupted" when a crash cut
@@ -239,10 +252,15 @@ export type SessionViewEntry =
 
 // The display variants of a Tool Result (ADR 0004 §5). Not exported from index.ts, like
 // SessionViewEntry. EditDiffRow, the row of an edit diff, is exported for the layout that draws it.
-type ToolResultDetails = {
-  readonly kind: "edit_diff";
-  readonly rows: readonly EditDiffRow[];
-};
+type ToolResultDetails =
+  | {
+      readonly kind: "edit_diff";
+      readonly rows: readonly EditDiffRow[];
+    }
+  | {
+      readonly kind: "extension_lines";
+      readonly lines: readonly ExtensionStyledLine[];
+    };
 
 // An addition and a context row carry their new line number, and a removal its old one. A gap marks
 // omitted unchanged lines and truncated marks omitted diff output, in any position.

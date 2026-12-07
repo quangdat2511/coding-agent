@@ -20,6 +20,7 @@ import type {
 import { BashParams, createWorkspaceResolver, editTool } from "@coding-agent/tools";
 import type { TuiModel } from "@coding-agent/tui";
 import { projectSessionLogEntry, type SessionLogEntry } from "../src/index.ts";
+import { MAX_RENDER_RESULT_LINES, type ProjectionDiagnostic } from "../src/projection.ts";
 import { transcriptWording } from "../src/transcript-wording.ts";
 import type { SessionUsage } from "../src/turn-cost.ts";
 
@@ -355,12 +356,14 @@ describe("projectSessionLogEntry", () => {
       const entry = completedToolCall("succeeded", { details: { diff } });
       const projected = entry.result?.details;
 
+      expect(projected?.kind).toBe("edit_diff");
+      if (projected?.kind !== "edit_diff") throw new Error("expected edit_diff");
       expect(Object.isFrozen(projected)).toBe(true);
-      expect(Object.isFrozen(projected?.rows)).toBe(true);
-      expect(projected?.rows.every((row) => Object.isFrozen(row))).toBe(true);
-      expect(projected?.rows).not.toBe(diff);
+      expect(Object.isFrozen(projected.rows)).toBe(true);
+      expect(projected.rows.every((row) => Object.isFrozen(row))).toBe(true);
+      expect(projected.rows).not.toBe(diff);
       (diff[0] as { text: string }).text = "changed";
-      expect(projected?.rows[0]).toEqual({ kind: "context", lineNumber: 1, text: "const a = 1;" });
+      expect(projected.rows[0]).toEqual({ kind: "context", lineNumber: 1, text: "const a = 1;" });
     });
 
     it("projects the details the real edit tool produces", async () => {
@@ -1193,5 +1196,236 @@ describe("a recorded event sequence", () => {
 describe("Session Usage types", () => {
   it("keeps SessionUsage and TuiModel's session usage the same type", () => {
     expectTypeOf<SessionUsage>().toEqualTypeOf<NonNullable<TuiModel["session"]["usage"]>>();
+  });
+});
+
+describe("own-tool renderers (renderCall / renderResult) and notice tones", () => {
+  it("runs renderCall and renderResult, enforces the 200-line cap with one meta truncation line, and redacts output", () => {
+    const secret = "sk-top-secret";
+    const diagnostics: ProjectionDiagnostic[] = [];
+    const options = {
+      redact: (text: string) => text.replaceAll(secret, "[redacted]"),
+      onDiagnostic: (diag: ProjectionDiagnostic) => diagnostics.push(diag),
+      renderersOf: (toolName: string) =>
+        toolName === "ext_tool"
+          ? {
+              renderCall: {
+                extensionId: "my-ext",
+                render: (args: unknown) =>
+                  `query=${String((args as { q?: string }).q ?? "")} key=${secret}`,
+              },
+              renderResult: {
+                extensionId: "my-ext",
+                render: (
+                  details: Readonly<Record<string, unknown>> | undefined,
+                  { isError }: { readonly isError: boolean },
+                ) => {
+                  const count = Number(details?.count ?? 0);
+                  return Array.from({ length: count }, (_, i) => [
+                    {
+                      text: `row ${i + 1} err=${String(isError)} ${secret}`,
+                      tone: i === 0 ? ("accent" as const) : undefined,
+                    },
+                  ]);
+                },
+              },
+            }
+          : undefined,
+    };
+
+    const queued = event("tool_call_queued", {
+      modelTurnId: "t1",
+      queueIndex: 0,
+      toolCall: {
+        id: "c1",
+        providerId: "p1",
+        name: "ext_tool",
+        arguments: JSON.stringify({ q: "hello" }),
+      },
+    });
+    const completed = event("tool_call_completed", {
+      toolCallId: "c1",
+      outcome: "succeeded",
+      result: {
+        toolCallId: "c1",
+        toolName: "ext_tool",
+        content: "plain fallback content",
+        isError: false,
+        details: { count: 205 },
+      },
+    });
+
+    let model = projectSessionLogEntry(queued, EMPTY, options);
+    model = projectSessionLogEntry(completed, model, options);
+
+    expect(diagnostics).toEqual([]);
+    const entry = model.sessionView[0];
+    expect(entry?.kind).toBe("tool_call");
+    if (entry?.kind !== "tool_call") throw new Error("expected tool_call");
+    expect(entry.summary).toBe("query=hello key=[redacted]");
+    expect(entry.result?.details?.kind).toBe("extension_lines");
+    if (entry.result?.details?.kind !== "extension_lines")
+      throw new Error("expected extension_lines");
+    // 200 content lines + 1 meta truncation line = 201
+    expect(entry.result.details.lines).toHaveLength(MAX_RENDER_RESULT_LINES + 1);
+    expect(entry.result.details.lines[0]).toEqual([
+      { text: "row 1 err=false [redacted]", tone: "accent" },
+    ]);
+    expect(entry.result.details.lines[200]).toEqual([{ text: "… 5 more lines", tone: "meta" }]);
+  });
+
+  it("falls back to default summary / result.content and records a diagnostic when renderCall or renderResult throws or returns malformed data", () => {
+    const diagnostics: ProjectionDiagnostic[] = [];
+    const options = {
+      onDiagnostic: (diag: ProjectionDiagnostic) => diagnostics.push(diag),
+      renderersOf: (toolName: string) => {
+        if (toolName === "throwing_tool") {
+          return {
+            renderCall: {
+              extensionId: "outer-ext",
+              render: () => {
+                throw new Error("boom call");
+              },
+            },
+            renderResult: {
+              extensionId: "inner-ext",
+              render: () => {
+                throw new Error("boom result");
+              },
+            },
+          };
+        }
+        if (toolName === "malformed_tool") {
+          return {
+            renderCall: {
+              extensionId: "bad-ext",
+              render: () => 42 as unknown as string,
+            },
+            renderResult: {
+              extensionId: "bad-ext",
+              render: () => [[{ text: "ok", tone: "not-a-tone" }]] as unknown as never,
+            },
+          };
+        }
+        return undefined;
+      },
+    };
+
+    for (const toolName of ["throwing_tool", "malformed_tool"]) {
+      const queued = event("tool_call_queued", {
+        modelTurnId: "t1",
+        queueIndex: 0,
+        toolCall: {
+          id: `${toolName}-1`,
+          providerId: `p-${toolName}-1`,
+          name: toolName,
+          arguments: JSON.stringify({ x: 1 }),
+        },
+      });
+      const completed = event("tool_call_completed", {
+        toolCallId: `${toolName}-1`,
+        outcome: "succeeded",
+        result: {
+          toolCallId: `${toolName}-1`,
+          toolName,
+          content: "fallback text",
+          isError: false,
+          details: { ok: true },
+        },
+      });
+      let model = projectSessionLogEntry(queued, EMPTY, options);
+      model = projectSessionLogEntry(completed, model, options);
+      const entry = model.sessionView[0];
+      if (entry?.kind !== "tool_call") throw new Error("expected tool_call");
+      expect(entry.summary).toBe("x=1");
+      expect(entry.result?.details).toBeUndefined();
+      expect(entry.result?.content).toBe("fallback text");
+    }
+
+    expect(diagnostics).toHaveLength(4);
+    expect(diagnostics[0]).toMatchObject({ extensionId: "outer-ext" });
+    expect(diagnostics[0]?.message).toContain("boom call");
+    expect(diagnostics[1]).toMatchObject({ extensionId: "inner-ext" });
+    expect(diagnostics[1]?.message).toContain("boom result");
+    expect(diagnostics[2]?.message).toContain("malformed");
+    expect(diagnostics[3]?.message).toContain("malformed");
+  });
+
+  it("re-runs renderResult on Resume against stored details when loaded, and falls back to result.content when unloaded", () => {
+    const queued = event("tool_call_queued", {
+      modelTurnId: "t1",
+      queueIndex: 0,
+      toolCall: {
+        id: "r1",
+        providerId: "pr1",
+        name: "my_tool",
+        arguments: JSON.stringify({ id: 7 }),
+      },
+    });
+    const completed = event("tool_call_completed", {
+      toolCallId: "r1",
+      outcome: "succeeded",
+      result: {
+        toolCallId: "r1",
+        toolName: "my_tool",
+        content: "stored plain content",
+        isError: false,
+        details: { badge: "resumed-ok" },
+      },
+    });
+
+    // Resume with extension loaded: renderCall + renderResult re-run against stored details.
+    const loadedOptions = {
+      renderersOf: (name: string) =>
+        name === "my_tool"
+          ? {
+              renderCall: {
+                extensionId: "my-ext",
+                render: (args: unknown) => `item #${String((args as { id: number }).id)}`,
+              },
+              renderResult: {
+                extensionId: "my-ext",
+                render: (details: Readonly<Record<string, unknown>> | undefined) => [
+                  [{ text: String(details?.badge ?? ""), tone: "added" as const }],
+                ],
+              },
+            }
+          : undefined,
+    };
+    const resumedLoaded = [queued, completed].reduce(
+      (model, entry) => projectSessionLogEntry(entry, model, loadedOptions),
+      EMPTY,
+    );
+    const loadedEntry = resumedLoaded.sessionView[0];
+    if (loadedEntry?.kind !== "tool_call") throw new Error("expected tool_call");
+    expect(loadedEntry.summary).toBe("item #7");
+    expect(loadedEntry.result?.details).toEqual({
+      kind: "extension_lines",
+      lines: [[{ text: "resumed-ok", tone: "added" }]],
+    });
+
+    // Resume with extension unloaded: falls back to default summary and result.content.
+    const resumedUnloaded = [queued, completed].reduce(
+      (model, entry) => projectSessionLogEntry(entry, model, { renderersOf: () => undefined }),
+      EMPTY,
+    );
+    const unloadedEntry = resumedUnloaded.sessionView[0];
+    if (unloadedEntry?.kind !== "tool_call") throw new Error("expected tool_call");
+    expect(unloadedEntry.summary).toBe("id=7");
+    expect(unloadedEntry.result?.details).toBeUndefined();
+    expect(unloadedEntry.result?.content).toBe("stored plain content");
+  });
+
+  it("preserves optional tone on session_notice entries", () => {
+    const model = projectSessionLogEntry(
+      { type: "session_notice", id: "n1", text: "[ext] alert", tone: "error" },
+      EMPTY,
+    );
+    expect(model.sessionView[0]).toEqual({
+      kind: "notice",
+      id: "n1",
+      text: "[ext] alert",
+      tone: "error",
+    });
   });
 });

@@ -6,6 +6,10 @@ import type {
 } from "@coding-agent/agent-core";
 import type { AssistantMessage, UserMessage } from "@coding-agent/ai";
 import type { TuiModel } from "@coding-agent/tui";
+import { messageOf } from "./diagnostics.ts";
+import { styledLineOf } from "./extension-ui.ts";
+import type { ExtensionStyledLine } from "./extensions/public.ts";
+import type { ExtensionToolRenderers } from "./extensions/tools.ts";
 import type {
   SessionInterruptedRun,
   SessionLogEntry,
@@ -24,11 +28,29 @@ type EntryKind = SessionViewEntry["kind"];
 type Entry<Kind extends EntryKind> = Extract<SessionViewEntry, { kind: Kind }>;
 type ToolResultView = NonNullable<Entry<"tool_call">["result"]>;
 type ToolResultDetails = NonNullable<ToolResultView["details"]>;
-type EditDiffRow = ToolResultDetails["rows"][number];
+type EditDiffDetails = Extract<ToolResultDetails, { kind: "edit_diff" }>;
+type EditDiffRow = EditDiffDetails["rows"][number];
+type ExtensionLinesDetails = Extract<ToolResultDetails, { kind: "extension_lines" }>;
 type ToolCallOutcome = Extract<RunEvent, { type: "tool_call_completed" }>["data"]["outcome"];
 
 // The longest Tool Call summary, in characters. A summary is one line under the TUI's width.
 const SUMMARY_LENGTH = 120;
+
+// Own-tool `renderResult` output cap (ADR 0011 §5.3): at most 200 lines followed by one `meta`
+// truncation line when overflowed.
+export const MAX_RENDER_RESULT_LINES = 200;
+
+export interface ProjectionDiagnostic {
+  readonly extensionId: string;
+  readonly toolName: string;
+  readonly message: string;
+}
+
+export interface ProjectionOptions {
+  readonly renderersOf?: (toolName: string) => ExtensionToolRenderers | undefined;
+  readonly onDiagnostic?: (diagnostic: ProjectionDiagnostic) => void;
+  readonly redact?: (text: string) => string;
+}
 
 // The argument that names what a known tool acts on. Other tools show all their arguments.
 const SUMMARY_ARGUMENT: Readonly<Record<string, string>> = {
@@ -41,7 +63,11 @@ const SUMMARY_ARGUMENT: Readonly<Record<string, string>> = {
   ls: "path",
 };
 
-export function projectSessionLogEntry(entry: SessionLogEntry, prev: TuiModel): TuiModel {
+export function projectSessionLogEntry(
+  entry: SessionLogEntry,
+  prev: TuiModel,
+  options?: ProjectionOptions,
+): TuiModel {
   switch (entry.type) {
     case "session_notice":
       return projectNotice(entry, prev);
@@ -50,12 +76,17 @@ export function projectSessionLogEntry(entry: SessionLogEntry, prev: TuiModel): 
     case "interrupted":
       return projectInterruptedRun(entry, prev);
     default:
-      return projectRunEvent(entry, prev);
+      return projectRunEvent(entry, prev, options);
   }
 }
 
 function projectNotice(notice: SessionNotice, prev: TuiModel): TuiModel {
-  return append(prev, { kind: "notice", id: notice.id, text: notice.text });
+  return append(prev, {
+    kind: "notice",
+    id: notice.id,
+    text: notice.text,
+    ...(notice.tone === undefined ? {} : { tone: notice.tone }),
+  });
 }
 
 function projectReasoning(stored: SessionReasoning, prev: TuiModel): TuiModel {
@@ -114,7 +145,7 @@ function closingResultOf({ content }: UserMessage): ToolResultView | undefined {
     : undefined;
 }
 
-function projectRunEvent(event: RunEvent, prev: TuiModel): TuiModel {
+function projectRunEvent(event: RunEvent, prev: TuiModel, options?: ProjectionOptions): TuiModel {
   switch (event.type) {
     case "run_started":
       // A TUI runs one Agent Run after another, so the Session view keeps earlier Agent Runs.
@@ -183,7 +214,7 @@ function projectRunEvent(event: RunEvent, prev: TuiModel): TuiModel {
         kind: "tool_call",
         id: entryId(event, "tool_call", toolCall.id),
         toolName: toolCall.name,
-        summary: summarizeArguments(toolCall.name, toolCall.arguments),
+        summary: renderToolCallSummary(toolCall.name, toolCall.arguments, options),
         status: "queued",
       });
     }
@@ -249,7 +280,7 @@ function projectRunEvent(event: RunEvent, prev: TuiModel): TuiModel {
       const { data } = event;
       return replace(prev, "tool_call", entryId(event, "tool_call", data.toolCallId), (entry) => {
         const { progress: _cleared, ...call } = entry;
-        const result = toolResultOf(data.result, data.outcome);
+        const result = toolResultOf(data.result, data.outcome, options);
         return data.outcome === "skipped"
           ? { ...call, status: "skipped", skipReason: data.reason, result }
           : { ...call, status: data.outcome, result };
@@ -356,8 +387,17 @@ function textOf({ content }: AssistantMessage | UserMessage): string {
     : content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
 }
 
-function toolResultOf(result: ToolResult, outcome: ToolCallOutcome): ToolResultView {
-  const details = outcome === "succeeded" && result.toolName === "edit" ? editDiffOf(result) : null;
+function toolResultOf(
+  result: ToolResult,
+  outcome: ToolCallOutcome,
+  options?: ProjectionOptions,
+): ToolResultView {
+  // Built-in `edit` diff rendering stays unchanged (ADR 0011 §5.3).
+  let details: ToolResultDetails | null =
+    outcome === "succeeded" && result.toolName === "edit" ? editDiffOf(result) : null;
+  if (details === null) {
+    details = extensionResultOf(result, options);
+  }
   return {
     content: result.content,
     isError: result.isError,
@@ -365,6 +405,111 @@ function toolResultOf(result: ToolResult, outcome: ToolCallOutcome): ToolResultV
     ...(result.metadata?.truncated ? { truncated: true } : {}),
     ...(details === null ? {} : { details }),
   };
+}
+
+function renderToolCallSummary(
+  toolName: string,
+  args: string,
+  options?: ProjectionOptions,
+): string {
+  const callRenderer = options?.renderersOf?.(toolName)?.renderCall;
+  if (callRenderer === undefined) {
+    return summarizeArguments(toolName, args);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(args);
+  } catch {
+    return summarizeArguments(toolName, args);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return summarizeArguments(toolName, args);
+  }
+  const redact = options?.redact ?? ((text: string) => text);
+  let rendered: unknown;
+  try {
+    rendered = callRenderer.render(parsed);
+  } catch (error) {
+    options?.onDiagnostic?.({
+      extensionId: callRenderer.extensionId,
+      toolName,
+      message: redact(`renderCall failed: ${messageOf(error)}`),
+    });
+    return summarizeArguments(toolName, args);
+  }
+  if (typeof rendered !== "string" || rendered.trim() === "") {
+    options?.onDiagnostic?.({
+      extensionId: callRenderer.extensionId,
+      toolName,
+      message: "renderCall returned a malformed value (expected non-empty string)",
+    });
+    return summarizeArguments(toolName, args);
+  }
+  return oneLine(redact(rendered));
+}
+
+function extensionResultOf(
+  result: ToolResult,
+  options?: ProjectionOptions,
+): ExtensionLinesDetails | null {
+  const resultRenderer = options?.renderersOf?.(result.toolName)?.renderResult;
+  if (resultRenderer === undefined) return null;
+  const redact = options?.redact ?? ((text: string) => text);
+  let raw: unknown;
+  try {
+    raw = resultRenderer.render(result.details, { isError: result.isError });
+  } catch (error) {
+    options?.onDiagnostic?.({
+      extensionId: resultRenderer.extensionId,
+      toolName: result.toolName,
+      message: redact(`renderResult failed: ${messageOf(error)}`),
+    });
+    return null;
+  }
+  if (!Array.isArray(raw)) {
+    options?.onDiagnostic?.({
+      extensionId: resultRenderer.extensionId,
+      toolName: result.toolName,
+      message: "renderResult returned a malformed value (expected array of styled lines)",
+    });
+    return null;
+  }
+  const validated: ExtensionStyledLine[] = [];
+  for (const candidate of raw as unknown[]) {
+    const line = styledLineOf(candidate);
+    if (line === undefined) {
+      options?.onDiagnostic?.({
+        extensionId: resultRenderer.extensionId,
+        toolName: result.toolName,
+        message: "renderResult returned a malformed styled line",
+      });
+      return null;
+    }
+    validated.push(
+      Object.freeze(
+        line.map((span) =>
+          Object.freeze(
+            span.tone === undefined
+              ? { text: redact(span.text) }
+              : { text: redact(span.text), tone: span.tone },
+          ),
+        ),
+      ),
+    );
+  }
+  const truncated = validated.length > MAX_RENDER_RESULT_LINES;
+  const lines: ExtensionStyledLine[] = truncated
+    ? [
+        ...validated.slice(0, MAX_RENDER_RESULT_LINES),
+        Object.freeze([
+          Object.freeze({
+            text: `… ${validated.length - MAX_RENDER_RESULT_LINES} more lines`,
+            tone: "meta" as const,
+          }),
+        ]),
+      ]
+    : validated;
+  return Object.freeze({ kind: "extension_lines", lines: Object.freeze(lines) });
 }
 
 // The edit_diff display variant of a successful edit's details.diff, or null when the diff is
