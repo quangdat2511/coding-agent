@@ -1209,20 +1209,25 @@ describe("own-tool renderers (renderCall / renderResult) and notice tones", () =
       renderersOf: (toolName: string) =>
         toolName === "ext_tool"
           ? {
-              extensionId: "my-ext",
-              renderCall: (args: unknown) =>
-                `query=${String((args as { q?: string }).q ?? "")} key=${secret}`,
-              renderResult: (
-                details: Readonly<Record<string, unknown>> | undefined,
-                { isError }: { readonly isError: boolean },
-              ) => {
-                const count = Number(details?.count ?? 0);
-                return Array.from({ length: count }, (_, i) => [
-                  {
-                    text: `row ${i + 1} err=${String(isError)} ${secret}`,
-                    tone: i === 0 ? ("accent" as const) : undefined,
-                  },
-                ]);
+              renderCall: {
+                extensionId: "my-ext",
+                render: (args: unknown) =>
+                  `query=${String((args as { q?: string }).q ?? "")} key=${secret}`,
+              },
+              renderResult: {
+                extensionId: "my-ext",
+                render: (
+                  details: Readonly<Record<string, unknown>> | undefined,
+                  { isError }: { readonly isError: boolean },
+                ) => {
+                  const count = Number(details?.count ?? 0);
+                  return Array.from({ length: count }, (_, i) => [
+                    {
+                      text: `row ${i + 1} err=${String(isError)} ${secret}`,
+                      tone: i === 0 ? ("accent" as const) : undefined,
+                    },
+                  ]);
+                },
               },
             }
           : undefined,
@@ -1276,20 +1281,30 @@ describe("own-tool renderers (renderCall / renderResult) and notice tones", () =
       renderersOf: (toolName: string) => {
         if (toolName === "throwing_tool") {
           return {
-            extensionId: "bad-ext",
-            renderCall: () => {
-              throw new Error("boom call");
+            renderCall: {
+              extensionId: "outer-ext",
+              render: () => {
+                throw new Error("boom call");
+              },
             },
-            renderResult: () => {
-              throw new Error("boom result");
+            renderResult: {
+              extensionId: "inner-ext",
+              render: () => {
+                throw new Error("boom result");
+              },
             },
           };
         }
         if (toolName === "malformed_tool") {
           return {
-            extensionId: "bad-ext",
-            renderCall: () => 42 as unknown as string,
-            renderResult: () => [[{ text: "ok", tone: "not-a-tone" }]] as unknown as never,
+            renderCall: {
+              extensionId: "bad-ext",
+              render: () => 42 as unknown as string,
+            },
+            renderResult: {
+              extensionId: "bad-ext",
+              render: () => [[{ text: "ok", tone: "not-a-tone" }]] as unknown as never,
+            },
           };
         }
         return undefined;
@@ -1328,7 +1343,9 @@ describe("own-tool renderers (renderCall / renderResult) and notice tones", () =
     }
 
     expect(diagnostics).toHaveLength(4);
+    expect(diagnostics[0]).toMatchObject({ extensionId: "outer-ext" });
     expect(diagnostics[0]?.message).toContain("boom call");
+    expect(diagnostics[1]).toMatchObject({ extensionId: "inner-ext" });
     expect(diagnostics[1]?.message).toContain("boom result");
     expect(diagnostics[2]?.message).toContain("malformed");
     expect(diagnostics[3]?.message).toContain("malformed");
@@ -1362,11 +1379,16 @@ describe("own-tool renderers (renderCall / renderResult) and notice tones", () =
       renderersOf: (name: string) =>
         name === "my_tool"
           ? {
-              extensionId: "my-ext",
-              renderCall: (args: unknown) => `item #${String((args as { id: number }).id)}`,
-              renderResult: (details: Readonly<Record<string, unknown>> | undefined) => [
-                [{ text: String(details?.badge ?? ""), tone: "added" as const }],
-              ],
+              renderCall: {
+                extensionId: "my-ext",
+                render: (args: unknown) => `item #${String((args as { id: number }).id)}`,
+              },
+              renderResult: {
+                extensionId: "my-ext",
+                render: (details: Readonly<Record<string, unknown>> | undefined) => [
+                  [{ text: String(details?.badge ?? ""), tone: "added" as const }],
+                ],
+              },
             }
           : undefined,
     };

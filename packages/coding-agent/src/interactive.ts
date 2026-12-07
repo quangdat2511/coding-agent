@@ -12,7 +12,7 @@ import { systemClock } from "./clock-and-ids.ts";
 import { pickLatest } from "./continue-latest.ts";
 import { diagnostic, messageOf, type Redact } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
-import { createExtensionUiHost } from "./extension-ui.ts";
+import { createExtensionUiStore } from "./extension-ui.ts";
 import type { StoredExtensionEntry } from "./extensions/entries.ts";
 import type { ExtensionNotifyLevel, ExtensionTone } from "./extensions/public.ts";
 import {
@@ -240,7 +240,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       }
     };
 
-    const extensionUi = createExtensionUiHost({
+    const extensionUi = createExtensionUiStore({
       loadOrder: () => extensionRuntime?.listLoadedExtensionIds() ?? [],
       onNotify: (extensionId, text, level) => {
         emitExtensionNotice(`[${extensionId}] ${text}`, notifyTone(level));
@@ -274,9 +274,6 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       },
       onToolDiagnostic: (diag) => {
         emitExtensionNotice(`[${diag.extensionId}] tool "${diag.toolName}": ${diag.message}`);
-      },
-      onUiNotify: (extensionId, text, level) => {
-        emitExtensionNotice(`[${extensionId}] ${text}`, notifyTone(level));
       },
       getUI: (extensionId) => extensionUi.contextFor(extensionId),
       onShortcutsChanged: (shortcuts) => extensionUi.setShortcuts(shortcuts),
@@ -345,7 +342,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
     const runs = prepared.withModel(chosen.value);
     const taken = lock.taken;
     let session: OpenedSession;
-    let baseNotices: readonly string[];
+    let baseNotices: NonNullable<OpenedSession["notices"]>;
     if (resumed === undefined) {
       const file =
         taken?.lock === undefined

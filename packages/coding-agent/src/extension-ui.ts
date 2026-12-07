@@ -7,11 +7,11 @@ import type {
   ExtensionUIContext,
 } from "./extensions/public.ts";
 
-// The Extension UI host (ADR 0011 §5.2, §5.5): it holds what Extensions put on screen as plain JSON
-// (no function crosses the Session Controller's boundary, ADR 0009 §7.1) and settles the Extension
-// Dialogs. The Session Controller publishes its state, and `dialog.resolve` answers through it.
-// `src/extensions/` never imports this file: the composition root hands it to the Extension runtime
-// as a per-extension `ExtensionUIContext`.
+// The Extension UI store (ADR 0011 §5.2, §5.5): it holds what Extensions put on screen as plain
+// JSON (no function crosses the Session Controller's boundary, ADR 0009 §7.1) and settles the
+// Extension Dialogs. The Session Controller publishes its state, and `dialog.resolve` answers
+// through it. `src/extensions/` never imports this file: the composition root hands it to the
+// Extension runtime as a per-extension `ExtensionUIContext`.
 
 export type PendingExtensionDialog =
   | {
@@ -83,7 +83,7 @@ export type ResolveDialogResult =
   | { readonly ok: false; readonly code: "settled" }
   | { readonly ok: false; readonly code: "failed"; readonly message: string };
 
-export interface ExtensionUiHost {
+export interface ExtensionUiStore {
   // The UI of one Extension. Its dialogs queue by arrival, with the Approvals the controller reports.
   contextFor(extensionId: string): ExtensionUIContext;
   state(): ExtensionUiState;
@@ -103,13 +103,13 @@ export interface ExtensionUiHost {
   setShortcuts(shortcuts: readonly ExtensionShortcutEntry[]): void;
 }
 
-export interface ExtensionUiHostOptions {
+export interface ExtensionUiStoreOptions {
   // The Extension ids in load order, which orders statuses and widgets. An id it does not list
   // goes after those it does, in the order it first set one.
   readonly loadOrder?: () => readonly string[];
   // `ctx.ui.notify`: the Session notice is the caller's to word and redact.
   readonly onNotify: (extensionId: string, text: string, level: ExtensionNotifyLevel) => void;
-  // Something an Extension did that the host could not honor, such as a malformed status.
+  // Something an Extension did that the store could not honor, such as a malformed status.
   readonly onDiagnostic?: (extensionId: string, message: string) => void;
   readonly newDialogId?: () => string;
   // The clock the dialog deadline is measured on, in epoch ms. Defaults to the system clock.
@@ -211,7 +211,7 @@ type QueueItem =
 
 const byKey = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-export function createExtensionUiHost(options: ExtensionUiHostOptions): ExtensionUiHost {
+export function createExtensionUiStore(options: ExtensionUiStoreOptions): ExtensionUiStore {
   const now = options.now ?? (() => Date.now());
   let dialogs = 0;
   const newDialogId = options.newDialogId ?? (() => `dialog-${++dialogs}`);
@@ -316,7 +316,6 @@ export function createExtensionUiHost(options: ExtensionUiHostOptions): Extensio
     value === undefined || typeof value === "string";
 
   function create(extensionId: string): ExtensionUIContext {
-    const keyed = (key: unknown): key is string => typeof key === "string" && key !== "";
     return Object.freeze<ExtensionUIContext>({
       select(title, selectOptions, dialogOptions) {
         const normalized = selectOptionsOf(selectOptions);
@@ -373,52 +372,64 @@ export function createExtensionUiHost(options: ExtensionUiHostOptions): Extensio
         options.onNotify(extensionId, text, shown);
       },
       setStatus(key, spans) {
-        if (!keyed(key)) {
-          diagnose(extensionId, "ctx.ui.setStatus needs a non-empty key");
-          return;
-        }
-        const id = `${extensionId}\u0000${key}`;
-        if (spans === undefined) {
-          if (statuses.delete(id)) changed();
-          return;
-        }
-        const line = styledLineOf(spans);
-        if (line === undefined) {
-          diagnose(extensionId, `ctx.ui.setStatus("${key}") was given malformed spans`);
-          return;
-        }
-        // Nothing to show is the same as no status.
-        if (line.length === 0) {
-          if (statuses.delete(id)) changed();
-          return;
-        }
-        statuses.set(id, { extensionId, key, spans: line });
-        changed();
+        updateKeyedEntry({
+          extensionId,
+          key,
+          value: spans,
+          target: statuses,
+          method: "setStatus",
+          malformedLabel: "spans",
+          parse: styledLineOf,
+          build: (line) => ({ extensionId, key, spans: line }),
+        });
       },
       setWidget(key, lines) {
-        if (!keyed(key)) {
-          diagnose(extensionId, "ctx.ui.setWidget needs a non-empty key");
-          return;
-        }
-        const id = `${extensionId}\u0000${key}`;
-        if (lines === undefined) {
-          if (widgets.delete(id)) changed();
-          return;
-        }
-        const copied = styledLinesOf(lines);
-        if (copied === undefined) {
-          diagnose(extensionId, `ctx.ui.setWidget("${key}") was given malformed lines`);
-          return;
-        }
-        // Nothing to show is the same as no widget.
-        if (copied.length === 0) {
-          if (widgets.delete(id)) changed();
-          return;
-        }
-        widgets.set(id, { extensionId, key, lines: copied });
-        changed();
+        updateKeyedEntry({
+          extensionId,
+          key,
+          value: lines,
+          target: widgets,
+          method: "setWidget",
+          malformedLabel: "lines",
+          parse: styledLinesOf,
+          build: (copied) => ({ extensionId, key, lines: copied }),
+        });
       },
     });
+  }
+
+  function updateKeyedEntry<TValue extends readonly unknown[], TEntry>(params: {
+    readonly extensionId: string;
+    readonly key: unknown;
+    readonly value: unknown;
+    readonly target: Map<string, TEntry>;
+    readonly method: "setStatus" | "setWidget";
+    readonly malformedLabel: string;
+    readonly parse: (value: unknown) => TValue | undefined;
+    readonly build: (parsed: TValue) => TEntry;
+  }): void {
+    const { extensionId, key, value, target, method, malformedLabel, parse, build } = params;
+    if (typeof key !== "string" || key === "") {
+      diagnose(extensionId, `ctx.ui.${method} needs a non-empty key`);
+      return;
+    }
+    const id = `${extensionId}\u0000${key}`;
+    if (value === undefined) {
+      if (target.delete(id)) changed();
+      return;
+    }
+    const parsed = parse(value);
+    if (parsed === undefined) {
+      diagnose(extensionId, `ctx.ui.${method}("${key}") was given malformed ${malformedLabel}`);
+      return;
+    }
+    // Nothing to show is the same as no status/widget.
+    if (parsed.length === 0) {
+      if (target.delete(id)) changed();
+      return;
+    }
+    target.set(id, build(parsed));
+    changed();
   }
 
   function ordered<T extends { readonly extensionId: string; readonly key: string }>(
@@ -480,9 +491,39 @@ export function createExtensionUiHost(options: ExtensionUiHostOptions): Extensio
     }
   }
 
+  // Removes every queued dialog in one pass without transiently activating or emitting intermediate
+  // states for dialogs that are about to close too.
+  function removeAllDialogs(): boolean {
+    const open: QueuedDialog[] = [];
+    for (let index = queue.length - 1; index >= 0; index -= 1) {
+      const item = queue[index];
+      if (item?.type === "dialog") {
+        queue.splice(index, 1);
+        open.push(item.dialog);
+      }
+    }
+    if (open.length === 0) return false;
+    open.reverse();
+    for (const dialog of open) {
+      if (dialog.timer !== undefined) clearTimeout(dialog.timer);
+      dialog.dispose();
+      dialog.settle(dialog.noAnswer);
+    }
+    return true;
+  }
+
   function closeAll(): void {
-    const open = queue.flatMap((item) => (item.type === "dialog" ? [item.dialog] : []));
-    for (const dialog of open) close(dialog, dialog.noAnswer);
+    if (!removeAllDialogs()) return;
+    activate();
+    changed();
+  }
+
+  // After one or more Approvals leave the queue, a dialog that was waiting behind them is shown
+  // now, with its deadline computed from this moment.
+  function activateAfterApprovalRemoval(): void {
+    const head = queue[0];
+    activate();
+    if (head?.type === "dialog") changed();
   }
 
   return {
@@ -542,10 +583,7 @@ export function createExtensionUiHost(options: ExtensionUiHostOptions): Extensio
       );
       if (index === -1) return;
       queue.splice(index, 1);
-      const before = queue[0];
-      activate();
-      // A dialog that was waiting behind the Approval is shown now, with its deadline.
-      if (before?.type === "dialog") changed();
+      activateAfterApprovalRemoval();
     },
     clearApprovals() {
       let any = false;
@@ -556,17 +594,16 @@ export function createExtensionUiHost(options: ExtensionUiHostOptions): Extensio
         }
       }
       if (!any) return;
-      const before = queue[0];
-      activate();
-      if (before?.type === "dialog") changed();
+      activateAfterApprovalRemoval();
     },
     closeDialogs: closeAll,
     clear() {
-      closeAll();
-      const had = statuses.size > 0 || widgets.size > 0;
+      const closedDialogs = removeAllDialogs();
+      const hadEntries = statuses.size > 0 || widgets.size > 0;
       statuses.clear();
       widgets.clear();
-      if (had) changed();
+      if (closedDialogs) activate();
+      if (closedDialogs || hadEntries) changed();
     },
     setShortcuts(next) {
       shortcuts = next.map(({ command, key }) => ({ command, key }));

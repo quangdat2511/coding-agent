@@ -76,14 +76,25 @@ export interface ExtensionToolPromptMetadata {
   readonly promptGuidelines?: readonly string[];
 }
 
-// The renderers an Extension gave its own tool (ADR 0011 §5.3), which Coding Agent's projection runs.
-export interface ExtensionToolRenderers {
+// The renderers an Extension gave its own tool (ADR 0011 §5.3), which Coding Agent's projection
+// runs. Each function keeps the `extensionId` of the Extension that supplied it, so a wrapper that
+// overrides only one renderer does not misattribute diagnostics from the inherited one.
+export interface ExtensionToolCallRenderer {
   readonly extensionId: string;
-  readonly renderCall?: (args: unknown) => string;
-  readonly renderResult?: (
+  readonly render: (args: unknown) => string;
+}
+
+export interface ExtensionToolResultRenderer {
+  readonly extensionId: string;
+  readonly render: (
     details: Readonly<Record<string, JsonValue>> | undefined,
     options: ExtensionToolRenderResultOptions,
   ) => readonly ExtensionStyledLine[];
+}
+
+export interface ExtensionToolRenderers {
+  readonly renderCall?: ExtensionToolCallRenderer;
+  readonly renderResult?: ExtensionToolResultRenderer;
 }
 
 export interface ExtensionToolSnapshot {
@@ -279,25 +290,22 @@ function renderersOfRegistration(
   extensionId: string,
   source: {
     renderCall?(args: never): string;
-    readonly renderResult?: ExtensionToolRenderers["renderResult"];
+    readonly renderResult?: ExtensionToolResultRenderer["render"];
   },
   inherited?: ExtensionToolRenderers,
 ): ExtensionToolRenderers | undefined {
-  const renderCall = source.renderCall as ((args: unknown) => string) | undefined;
-  const { renderResult } = source;
-  if (renderCall === undefined && renderResult === undefined) return inherited;
+  const renderCallFn = source.renderCall as ((args: unknown) => string) | undefined;
+  const { renderResult: renderResultFn } = source;
+  const renderCall =
+    renderCallFn !== undefined ? { extensionId, render: renderCallFn } : inherited?.renderCall;
+  const renderResult =
+    renderResultFn !== undefined
+      ? { extensionId, render: renderResultFn }
+      : inherited?.renderResult;
+  if (renderCall === undefined && renderResult === undefined) return undefined;
   return {
-    extensionId,
-    ...(renderCall !== undefined
-      ? { renderCall }
-      : inherited?.renderCall !== undefined
-        ? { renderCall: inherited.renderCall }
-        : {}),
-    ...(renderResult !== undefined
-      ? { renderResult }
-      : inherited?.renderResult !== undefined
-        ? { renderResult: inherited.renderResult }
-        : {}),
+    ...(renderCall !== undefined ? { renderCall } : {}),
+    ...(renderResult !== undefined ? { renderResult } : {}),
   };
 }
 

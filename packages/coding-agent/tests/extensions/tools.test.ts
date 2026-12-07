@@ -1275,4 +1275,36 @@ describe("Extension Tool Manager — prompt metadata, dynamic updates, and stale
       expect(res.content).toBe("[R:first line\nsecond line]");
     }
   });
+
+  it("preserves per-renderer extensionId when wrapTool overrides only renderCall", () => {
+    const manager = createExtensionToolManager({
+      baseTools: createBaseRegistry(),
+      getExtensionContext: () => createStubExtensionContext(),
+      redact: (text) => text,
+    });
+
+    const txA = manager.beginExtensionLoad({ extensionId: "ext-a", kind: "user" });
+    txA.api.registerTool(
+      makeToolDef({
+        name: "shared_tool",
+        renderCall: () => "from-a",
+        renderResult: () => [[{ text: "res-a" }]],
+      }),
+    );
+    txA.commit();
+
+    const txB = manager.beginExtensionLoad({ extensionId: "ext-b", kind: "user" });
+    txB.api.wrapTool("shared_tool", () => ({
+      renderCall: () => "from-b",
+    }));
+    txB.commit();
+
+    const renderers = manager.renderersOf("shared_tool");
+    expect(renderers?.renderCall?.extensionId).toBe("ext-b");
+    expect(renderers?.renderCall?.render({})).toBe("from-b");
+    expect(renderers?.renderResult?.extensionId).toBe("ext-a");
+    expect(renderers?.renderResult?.render(undefined, { isError: false })).toEqual([
+      [{ text: "res-a" }],
+    ]);
+  });
 });

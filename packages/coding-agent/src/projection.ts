@@ -412,8 +412,8 @@ function renderToolCallSummary(
   args: string,
   options?: ProjectionOptions,
 ): string {
-  const renderers = options?.renderersOf?.(toolName);
-  if (renderers?.renderCall === undefined) {
+  const callRenderer = options?.renderersOf?.(toolName)?.renderCall;
+  if (callRenderer === undefined) {
     return summarizeArguments(toolName, args);
   }
   let parsed: unknown;
@@ -428,10 +428,10 @@ function renderToolCallSummary(
   const redact = options?.redact ?? ((text: string) => text);
   let rendered: unknown;
   try {
-    rendered = renderers.renderCall(parsed);
+    rendered = callRenderer.render(parsed);
   } catch (error) {
     options?.onDiagnostic?.({
-      extensionId: renderers.extensionId,
+      extensionId: callRenderer.extensionId,
       toolName,
       message: redact(`renderCall failed: ${messageOf(error)}`),
     });
@@ -439,7 +439,7 @@ function renderToolCallSummary(
   }
   if (typeof rendered !== "string" || rendered.trim() === "") {
     options?.onDiagnostic?.({
-      extensionId: renderers.extensionId,
+      extensionId: callRenderer.extensionId,
       toolName,
       message: "renderCall returned a malformed value (expected non-empty string)",
     });
@@ -452,15 +452,15 @@ function extensionResultOf(
   result: ToolResult,
   options?: ProjectionOptions,
 ): ExtensionLinesDetails | null {
-  const renderers = options?.renderersOf?.(result.toolName);
-  if (renderers?.renderResult === undefined) return null;
+  const resultRenderer = options?.renderersOf?.(result.toolName)?.renderResult;
+  if (resultRenderer === undefined) return null;
   const redact = options?.redact ?? ((text: string) => text);
   let raw: unknown;
   try {
-    raw = renderers.renderResult(result.details, { isError: result.isError });
+    raw = resultRenderer.render(result.details, { isError: result.isError });
   } catch (error) {
     options?.onDiagnostic?.({
-      extensionId: renderers.extensionId,
+      extensionId: resultRenderer.extensionId,
       toolName: result.toolName,
       message: redact(`renderResult failed: ${messageOf(error)}`),
     });
@@ -468,7 +468,7 @@ function extensionResultOf(
   }
   if (!Array.isArray(raw)) {
     options?.onDiagnostic?.({
-      extensionId: renderers.extensionId,
+      extensionId: resultRenderer.extensionId,
       toolName: result.toolName,
       message: "renderResult returned a malformed value (expected array of styled lines)",
     });
@@ -479,7 +479,7 @@ function extensionResultOf(
     const line = styledLineOf(candidate);
     if (line === undefined) {
       options?.onDiagnostic?.({
-        extensionId: renderers.extensionId,
+        extensionId: resultRenderer.extensionId,
         toolName: result.toolName,
         message: "renderResult returned a malformed styled line",
       });

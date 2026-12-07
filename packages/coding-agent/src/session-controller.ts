@@ -5,7 +5,7 @@ import { messageOf, redactValue } from "./diagnostics.ts";
 import type {
   ExtensionShortcutEntry,
   ExtensionStatusEntry,
-  ExtensionUiHost,
+  ExtensionUiStore,
   ExtensionWidgetEntry,
   PendingExtensionDialog,
 } from "./extension-ui.ts";
@@ -345,7 +345,7 @@ export interface SessionControllerOptions {
   // What Extensions put on screen and the Extension Dialogs they ask. The controller publishes its
   // state, answers `dialog.resolve` through it and tells it what the Agent Run does (an Approval
   // asked, a cancellation, a Session switch).
-  readonly extensionUi?: ExtensionUiHost;
+  readonly extensionUi?: ExtensionUiStore;
 }
 
 // The message of a Session Action's `failed` refusal when the controller has no SessionSwitcher.
@@ -643,6 +643,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
   function finish(current: ActiveRun, result: AgentResult | undefined): void {
     if (current.settled) return;
     current.settled = true;
+    // Clear any pending Approval even when the event stream ended abnormally before `run_settled`,
+    // so queued Extension Dialogs behind it are never blocked.
+    options.extensionUi?.clearApprovals();
     if (result?.outcome === "failed" && result.failure.code === "CANCELLATION_TIMEOUT") {
       notify(CANCELLATION_TIMEOUT_NOTICE);
     }

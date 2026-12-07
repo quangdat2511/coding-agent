@@ -9,7 +9,7 @@ import type {
 import type { Message } from "@coding-agent/ai";
 import type { TuiHandle, TuiHandlers, TuiModel } from "@coding-agent/tui";
 import type { OpenAgentRun } from "../src/agent-run-factory.ts";
-import { createExtensionUiHost } from "../src/extension-ui.ts";
+import { createExtensionUiStore } from "../src/extension-ui.ts";
 import { RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
 import { createSessionController, type SessionSwitcher } from "../src/session-controller.ts";
 import { attachTui, type ShortcutConflict } from "../src/tui-adapter.ts";
@@ -95,10 +95,10 @@ function createControllableRun(runId = "run-1") {
   return { runId, openRun, push, finish };
 }
 
-describe("ExtensionUiHost and SessionController Extension UI transport", () => {
+describe("ExtensionUiStore and SessionController Extension UI transport", () => {
   it("queues Approvals and Extension Dialogs in a single FIFO queue and starts dialog timeout only at queue head", async () => {
     let clock = 1_000;
-    const ui = createExtensionUiHost({
+    const ui = createExtensionUiStore({
       onNotify: () => undefined,
       now: () => clock,
     });
@@ -164,7 +164,7 @@ describe("ExtensionUiHost and SessionController Extension UI transport", () => {
   });
 
   it("validates dialog.resolve value types by dialog kind, maps null to no-answer, and refuses settled dialogs", async () => {
-    const ui = createExtensionUiHost({ onNotify: () => undefined });
+    const ui = createExtensionUiStore({ onNotify: () => undefined });
     const fake = createControllableRun();
     const controller = createSessionController({
       session: { id: SAVED_SESSION_ID, systemPrompt: "sys" },
@@ -236,7 +236,7 @@ describe("ExtensionUiHost and SessionController Extension UI transport", () => {
 
   it("closes dialogs with no-answer on timeout, aborted signal (queued or active), run cancel, reload, and session switch", async () => {
     let statusesClearedOnReload = false;
-    const ui = createExtensionUiHost({ onNotify: () => undefined });
+    const ui = createExtensionUiStore({ onNotify: () => undefined });
     const fake = createControllableRun();
 
     const switcher: SessionSwitcher = {
@@ -345,7 +345,7 @@ describe("ExtensionUiHost and SessionController Extension UI transport", () => {
 
   it("orders statuses and widgets by extension load order then key, and redacts credentials in state", () => {
     const secret = "sk-super-secret-value";
-    const ui = createExtensionUiHost({
+    const ui = createExtensionUiStore({
       loadOrder: () => ["ext-first", "ext-second"],
       onNotify: () => undefined,
     });
@@ -394,11 +394,89 @@ describe("ExtensionUiHost and SessionController Extension UI transport", () => {
       "ext-second:w",
     ]);
   });
+
+  it("closes multiple queued dialogs in one pass without transient activation or intermediate state emissions", async () => {
+    const ui = createExtensionUiStore({ onNotify: () => undefined });
+    const extUi = ui.contextFor("ext-a");
+    const first = extUi.confirm("First", undefined, { timeout: 60_000 });
+    const second = extUi.input("Second", undefined, { timeout: 60_000 });
+
+    const observedStates: Array<readonly string[]> = [];
+    ui.subscribe(() => {
+      observedStates.push(
+        ui.state().pendingDialogs.map((d) => `${d.dialogId}:${d.deadlineMs ?? "none"}`),
+      );
+    });
+
+    ui.closeDialogs();
+    expect(await first).toBe(false);
+    expect(await second).toBeUndefined();
+    // Emitted exactly once with empty pendingDialogs (never transiently activated dialog-2).
+    expect(observedStates).toEqual([[]]);
+  });
+
+  it("clears pending Approvals in finish() when a run event stream fails before run_settled", async () => {
+    let clock = 2_000;
+    const ui = createExtensionUiStore({ onNotify: () => undefined, now: () => clock });
+    const settled = Promise.withResolvers<AgentResult>();
+    const streamGate = Promise.withResolvers<void>();
+    const run: AgentRun = {
+      dispatch: async () => ({ accepted: true, sequence: 1 }),
+      snapshot: () => ({ runId: "run-err", lastSequence: 0, transcript: [] as Message[] }) as never,
+      events: () => ({
+        async *[Symbol.asyncIterator]() {
+          yield {
+            runId: "run-err",
+            sequence: 1,
+            occurredAt: "2026-12-07T00:00:00.000Z",
+            type: "approval_requested",
+            data: {
+              approvalId: "appr-stuck",
+              toolCallId: "tc-1",
+              summary: "Run cmd",
+              policy: "ask",
+            },
+          } satisfies RunEvent;
+          await streamGate.promise;
+          throw new Error("stream broken");
+        },
+      }),
+      result: () => settled.promise,
+    };
+
+    const controller = createSessionController({
+      session: { id: SAVED_SESSION_ID, systemPrompt: "sys" },
+      root: "/repo",
+      model: { provider: "google", id: "gemini-test" },
+      limits: LIMITS,
+      openRun: () => ({ ok: true, run }),
+      extensionUi: ui,
+    });
+
+    await controller.act("session.submit", { text: "task", kind: "steer" });
+    await Bun.sleep(10);
+
+    // Dialog waits behind the pending Approval (no deadlineMs yet).
+    const dialogP = ui.contextFor("ext-a").confirm("After approval", undefined, { timeout: 5_000 });
+    expect(controller.state().pendingDialogs?.[0]?.deadlineMs).toBeUndefined();
+
+    // Event stream fails without run_settled; finish() clears pending Approvals so dialog activates.
+    clock = 9_000;
+    streamGate.resolve();
+    settled.resolve(SUCCEEDED);
+    await controller.idle();
+
+    expect(controller.state().pendingDialogs?.[0]?.deadlineMs).toBe(14_000);
+    expect(await controller.act("dialog.resolve", { dialogId: "dialog-1", value: true })).toEqual({
+      ok: true,
+    });
+    expect(await dialogP).toBe(true);
+  });
 });
 
 describe("attachTui Extension UI wiring", () => {
   it("projects pendingDialogs, statuses, widgets, and shortcuts into TuiModel and wires dialog.resolve, shortcuts, and conflict notices", async () => {
-    const ui = createExtensionUiHost({ onNotify: () => undefined });
+    const ui = createExtensionUiStore({ onNotify: () => undefined });
     const dispatchedShortcuts: string[] = [];
     const fake = createControllableRun();
     const controller = createSessionController({

@@ -97,6 +97,11 @@ export interface AgentRunExtensionsBinding {
   >;
 }
 
+export interface ExtensionShortcutBinding {
+  readonly command: string;
+  readonly key: string;
+}
+
 export interface StartupExtensionsOptions {
   readonly mode: "headless" | "interactive";
   readonly sessionId: string;
@@ -115,9 +120,7 @@ export interface StartupExtensionsOptions {
   /** Optional per-extension UI provider (ADR 0011 §5.2, §5.5); defaults to headless no-op UI. */
   readonly getUI?: (extensionId: string) => ExtensionUIContext;
   /** Optional callback invoked when the active Extension Shortcuts list changes (load / reload). */
-  readonly onShortcutsChanged?: (
-    shortcuts: readonly { readonly command: string; readonly key: string }[],
-  ) => void;
+  readonly onShortcutsChanged?: (shortcuts: readonly ExtensionShortcutBinding[]) => void;
   /** Optional UI state teardown hook invoked on session_shutdown and Extension Reload (CDA-239). */
   readonly onClearUi?: () => void;
 }
@@ -167,7 +170,7 @@ export interface StartupExtensionRuntime {
   setEntrySink(writeEntry: ((entry: StoredExtensionEntry) => void) | undefined): void;
   reload(sessionId: string): Promise<ExtensionRuntimeReloadResult>;
   listLoadedExtensionIds(): readonly string[];
-  listShortcuts(): readonly { readonly command: string; readonly key: string }[];
+  listShortcuts(): readonly ExtensionShortcutBinding[];
   dispatchShortcut(command: string): Promise<void>;
   renderersOf(toolName: string): ExtensionToolRenderers | undefined;
   waitForObservers(graceMs?: number): Promise<void>;
@@ -470,7 +473,7 @@ export async function createStartupExtensionRuntime(
     return ui;
   };
 
-  const currentShortcuts = (): readonly { readonly command: string; readonly key: string }[] =>
+  const currentShortcuts = (): readonly ExtensionShortcutBinding[] =>
     runner?.listShortcuts().map(({ command, key }) => ({ command, key })) ?? [];
 
   const publishShortcuts = (): void => {
@@ -776,7 +779,7 @@ export async function createStartupExtensionRuntime(
     listLoadedExtensionIds(): readonly string[] {
       return loadedHandles.map((ext) => ext.id);
     },
-    listShortcuts(): readonly { readonly command: string; readonly key: string }[] {
+    listShortcuts(): readonly ExtensionShortcutBinding[] {
       return currentShortcuts();
     },
     async dispatchShortcut(command: string): Promise<void> {

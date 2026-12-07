@@ -2,6 +2,7 @@ import stringWidth from "string-width";
 import wrapAnsi from "wrap-ansi";
 import type { Tone } from "./colors.ts";
 import { diffLines } from "./diff-rows.ts";
+import { oneRow } from "./text.ts";
 import type { ExtensionStyledLine, SessionViewEntry } from "./types.ts";
 
 // A run of text in one tone. Without a tone the text keeps the terminal's default foreground.
@@ -137,13 +138,6 @@ function toolCallLines(entry: Entry<"tool_call">, columns: number): Line[] {
 // control characters so extension text cannot move the cursor or emit raw escapes.
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
-function sanitizeSpanText(text: string): string {
-  return text
-    .replace(/\r\n?|\n/g, " ")
-    .replace(/\t/g, TAB)
-    .replace(/\p{Cc}/gu, "");
-}
-
 function extensionResultLines(lines: readonly ExtensionStyledLine[], columns: number): Line[] {
   const maxWidth = Math.max(1, columns - INDENT.length);
   const out: Line[] = [];
@@ -170,7 +164,7 @@ function extensionResultLines(lines: readonly ExtensionStyledLine[], columns: nu
       }
     };
     for (const span of styledLine) {
-      const clean = sanitizeSpanText(span.text);
+      const clean = oneRow(span.text);
       for (const { segment } of graphemes.segment(clean)) {
         const w = stringWidth(segment);
         const cells = w <= maxWidth ? w : 1;
