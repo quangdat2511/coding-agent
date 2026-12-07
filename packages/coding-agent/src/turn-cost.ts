@@ -89,6 +89,8 @@ export function accumulateSessionUsage(
 /**
  * Consumes an AsyncIterable of RunEvents, accumulating cost over model_turn_completed.
  * Model Turns determine cost independently of Model Cost availability.
+ * A noUsage turn has known $0 cost; a turn with tokens but no cost makes the
+ * accumulated cost unknown, and later turns cannot make it known again.
  * With no Model Turns, only a priced model has a known $0 cost.
  */
 export async function collectTurnCost(
