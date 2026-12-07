@@ -1,0 +1,2 @@
+data: {"candidates":[{"content":{"parts":[{"text":"Cached response."}],"role":"model"},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":30,"thoughtsTokenCount":12,"totalTokenCount":142,"cachedContentTokenCount":35},"modelVersion":"gemini-3.6-flash"}
+

@@ -11,9 +11,10 @@ import { loggedEvents, verificationsOf } from "./support/event-log.ts";
 import {
   NAMED_TASK_FILE,
   NAMED_TASK_REPO,
-  NO_USAGE_LINE,
   READ_ONLY_RUN,
   READ_ONLY_RUN_USAGE_LINE,
+  ZERO_USAGE_PRICED_LINE,
+  ZERO_USAGE_UNPRICED_LINE,
 } from "./support/named-task.ts";
 import { noFullDevice } from "./support/platform.ts";
 import { withTemporaryDirectory } from "./support/process.ts";
@@ -556,11 +557,77 @@ describe("a headless run of the named task on Anthropic", () => {
 
         const resultJson = await Bun.file(join(outputDir, "result.json")).json();
         expect("costUsd" in resultJson).toBe(false);
-        expect(stderr).toBe(`coding-agent: cancelled; workspace changed: no\n${NO_USAGE_LINE}`);
+        expect(stderr).toBe(
+          `coding-agent: cancelled; workspace changed: no\n${ZERO_USAGE_UNPRICED_LINE}`,
+        );
       },
       { target: unpricedTarget, env: { ANTHROPIC_API_KEY: secret }, signal: cancellation.signal },
     );
   });
+});
+
+describe("headless baseline pricing on OpenAI and xAI", () => {
+  for (const sample of [
+    {
+      provider: "openai",
+      model: "gpt-5.6-sol",
+      apiKeyEnv: "OPENAI_API_KEY",
+      pricing: { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 6.25 },
+      costUsd: 0.001625,
+      usageLine: "coding-agent: usage: ↑70 ↓42 R30 $0.0016\n",
+    },
+    {
+      provider: "xai",
+      model: "grok-4.5",
+      apiKeyEnv: "XAI_API_KEY",
+      pricing: { input: 2, output: 6, cacheRead: 0.3, cacheWrite: 0 },
+      costUsd: 0.000401,
+      usageLine: "coding-agent: usage: ↑70 ↓42 R30 $0.0004\n",
+    },
+  ] as const) {
+    it(`records ${sample.provider} pricing, costUsd and formatted Usage on cached input`, async () => {
+      // Hand-written Chat Completions SSE: 100 prompt tokens include 30 cached tokens.
+      const response: Respond = () =>
+        new Response(
+          `data: ${JSON.stringify({
+            id: "headless-baseline-cost",
+            object: "chat.completion.chunk",
+            created: 1700000004,
+            model: sample.model,
+            choices: [
+              { index: 0, delta: { role: "assistant", content: "Done." }, finish_reason: "stop" },
+            ],
+            usage: {
+              prompt_tokens: 100,
+              completion_tokens: 42,
+              total_tokens: 142,
+              prompt_tokens_details: { cached_tokens: 30 },
+            },
+          })}\n\ndata: [DONE]\n\n`,
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      await runNamedTask(
+        response,
+        async ({ result, outputDir, stderr }) => {
+          expect(result.exitCode).toBe(0);
+          expect(result.result?.usage).toMatchObject({
+            inputTokens: 70,
+            outputTokens: 42,
+            cachedInputTokens: 30,
+          });
+          const runJson = await Bun.file(join(outputDir, "run.json")).json();
+          expect(runJson.pricing).toEqual(sample.pricing);
+          const resultJson = await Bun.file(join(outputDir, "result.json")).json();
+          expect(resultJson.costUsd).toBeCloseTo(sample.costUsd, 14);
+          expect(stderr).toEndWith(sample.usageLine);
+        },
+        {
+          target: { provider: sample.provider, model: sample.model },
+          env: { [sample.apiKeyEnv]: secret },
+        },
+      );
+    });
+  }
 });
 
 describe("a headless run of the named task on Google", () => {
@@ -620,7 +687,7 @@ describe("a headless run of the named task on Google", () => {
       expect(stderr).toContain("coding-agent: MODEL_FAILURE: ");
       expect(stderr).toContain("quota exhausted");
       // A request refused before its stream opened incurred no tokens.
-      expect(stderr).toEndWith(NO_USAGE_LINE.replace("\n", " $0.00\n"));
+      expect(stderr).toEndWith(ZERO_USAGE_PRICED_LINE);
     });
   });
 
@@ -733,6 +800,7 @@ describe("a headless run of the named task on Google", () => {
           codingAgent: { version: "0.0.1", commit: null },
           provider: "google",
           model: "gemini-3.5-flash-lite",
+          pricing: { input: 0.3, output: 2.5, cacheRead: 0.03, cacheWrite: 0 },
           sampling: { maxOutputTokens: null, temperature: null },
           transportRetryBound: 2,
           repoRoot,
@@ -828,6 +896,7 @@ describe("a headless run of the named task on Google", () => {
       expect(written).toEqual({
         schemaVersion: 2,
         exitCode: 0,
+        costUsd: expect.closeTo(0.0042554, 14),
         result: JSON.parse(JSON.stringify(result.result)),
         finishedAt: expect.any(String),
       });
@@ -1024,7 +1093,7 @@ describe("a headless run of the named task on Google", () => {
         expect(sent).toHaveLength(1);
         expect(stdout).toBe("");
         expect(stderr).toBe(
-          `coding-agent: cancelled; workspace changed: no\n${NO_USAGE_LINE.replace("\n", " $0.00\n")}`,
+          `coding-agent: cancelled; workspace changed: no\n${ZERO_USAGE_PRICED_LINE}`,
         );
 
         expect((await readdir(outputDir)).sort()).toEqual([
@@ -1069,7 +1138,9 @@ describe("a headless run of the named task on Google", () => {
           cancellation: { reason: "SIGTERM" },
         });
         expect(sent).toHaveLength(0);
-        expect(stderr).toBe(`coding-agent: cancelled; workspace changed: no\n${NO_USAGE_LINE}`);
+        expect(stderr).toBe(
+          `coding-agent: cancelled; workspace changed: no\n${ZERO_USAGE_PRICED_LINE}`,
+        );
         expect((await readdir(outputDir)).sort()).toEqual([
           "events.jsonl",
           "result.json",
@@ -1103,7 +1174,7 @@ describe("a headless run of the named task on Google", () => {
         });
         expect(stderr).toStartWith("coding-agent: failed; workspace changed: no\n");
         expect(stderr).toContain("coding-agent: CANCELLATION_TIMEOUT: ");
-        expect(stderr).toEndWith(NO_USAGE_LINE.replace("\n", " $0.00\n"));
+        expect(stderr).toEndWith(ZERO_USAGE_PRICED_LINE);
         expect((await readdir(outputDir)).sort()).toEqual([
           "events.jsonl",
           "result.json",

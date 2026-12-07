@@ -15,6 +15,7 @@
  * - Usage fields: `promptTokenCount` / `candidatesTokenCount` (+ `thoughtsTokenCount`, counted as output)
  */
 
+import { calculateCost } from "../cost.ts";
 import type {
   AssistantMessage,
   Context,
@@ -527,6 +528,13 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       );
       if (hasToolCalls && finishReason.reason === "end_turn") {
         finishReason = { reason: "tool_call", rawReason: finishReason.rawReason };
+      }
+
+      if (usage !== undefined) {
+        const cost = calculateCost(model.cost, usage);
+        if (cost !== undefined) {
+          usage = { ...usage, cost };
+        }
       }
 
       eventStream.push({
