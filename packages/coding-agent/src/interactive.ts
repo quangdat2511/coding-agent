@@ -14,6 +14,7 @@ import { diagnostic, messageOf, type Redact } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import { createExtensionUiStore } from "./extension-ui.ts";
 import type { StoredExtensionEntry } from "./extensions/entries.ts";
+import type { BuiltinExtensionDescriptor } from "./extensions/loader.ts";
 import type { ExtensionNotifyLevel, ExtensionTone } from "./extensions/public.ts";
 import {
   createStartupExtensionRuntime,
@@ -112,6 +113,8 @@ export interface InteractiveOptions {
   ) => Promise<PreparedAgentRuns>;
   // Issues a new Session's id, which also names its lock. Defaults to a UUIDv4.
   readonly newSessionId?: () => string;
+  // Built-in Extensions loaded before User Extensions (ADR 0011 §2.2).
+  readonly builtins?: readonly BuiltinExtensionDescriptor[];
 }
 
 export async function runInteractive(options: InteractiveOptions): Promise<ExitCode> {
@@ -259,6 +262,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       noExtensions: options.args.noExtensions === true,
       trustRepoExtensions: options.args.trustRepoExtensions === true,
       ...(options.args.extensions !== undefined ? { cliExtensions: options.args.extensions } : {}),
+      ...(options.builtins !== undefined ? { builtins: options.builtins } : {}),
       redact,
       cancelRun: async () => {
         const activeRun = activeController?.state().run;
