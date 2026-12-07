@@ -248,8 +248,6 @@ export function createExtensionUiHost(options: ExtensionUiHostOptions): Extensio
     const { timeoutMs } = dialog;
     dialog.deadlineMs = now() + timeoutMs;
     dialog.timer = setTimeout(() => close(dialog, dialog.noAnswer), timeoutMs);
-    // A pending dialog never keeps the process alive.
-    dialog.timer.unref?.();
   }
 
   // Takes the dialog out of the queue and gives the Extension its answer. Does nothing when it has
