@@ -78,7 +78,6 @@ describe("Extension Entry validation, bounds, and redaction", () => {
   it("rejects invalid customType values synchronously with zero write", () => {
     const written: unknown[] = [];
     const store = createExtensionEntryStore({
-      schemaVersion: SCHEMA_VERSION,
       redact,
       now: () => "2026-12-06T10:00:00.000Z",
     });
@@ -103,7 +102,6 @@ describe("Extension Entry validation, bounds, and redaction", () => {
   it("rejects non-JSON data synchronously with zero write", () => {
     const written: unknown[] = [];
     const store = createExtensionEntryStore({
-      schemaVersion: SCHEMA_VERSION,
       redact,
       now: () => "2026-12-06T10:00:00.000Z",
     });
@@ -140,7 +138,6 @@ describe("Extension Entry validation, bounds, and redaction", () => {
   it("enforces the 64 KiB UTF-8 serialized JSONL line limit synchronously with zero write", () => {
     const written: unknown[] = [];
     const store = createExtensionEntryStore({
-      schemaVersion: SCHEMA_VERSION,
       redact,
       now: () => "2026-12-06T10:00:00.000Z",
     });
@@ -178,7 +175,6 @@ describe("Extension Entry validation, bounds, and redaction", () => {
   it("redacts credentials in string values and property names without mutating extension or customType", () => {
     const overlapRedact = redactorOf({ reveal: () => "my-ext" });
     const entry = prepareExtensionEntry({
-      schemaVersion: SCHEMA_VERSION,
       extension: "my-ext",
       customType: "my-ext.v1",
       data: { [`key-${secret}`]: `token=${secret}`, nested: [secret] },
@@ -194,7 +190,6 @@ describe("Extension Entry validation, bounds, and redaction", () => {
 
     // Even if a secret substring matches extension or customType, owner & customType stay intact in memory.
     const overlapping = prepareExtensionEntry({
-      schemaVersion: SCHEMA_VERSION,
       extension: "my-ext",
       customType: "my-ext.v1",
       data: { value: "my-ext" },
@@ -204,11 +199,27 @@ describe("Extension Entry validation, bounds, and redaction", () => {
     expect(overlapping.extension).toBe("my-ext");
     expect(overlapping.customType).toBe("my-ext.v1");
     expect(overlapping.data).toEqual({ value: "[redacted]" });
+
+    // A `"__proto__"` key stays an own enumerable data property without triggering prototype mutation.
+    const protoPayload = JSON.parse(
+      `{"__proto__":{"token":${JSON.stringify(secret)}}}`,
+    ) as JsonValue;
+    const protoEntry = prepareExtensionEntry({
+      extension: "my-ext",
+      customType: "proto.v1",
+      data: protoPayload,
+      occurredAt: "2026-12-06T10:00:00.000Z",
+      redact,
+    });
+    expect(Object.getPrototypeOf(protoEntry.data)).toBe(Object.prototype);
+    expect(Object.hasOwn(protoEntry.data as object, "__proto__")).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(protoEntry.data, "__proto__")?.value).toEqual({
+      token: "[redacted]",
+    });
   });
 
   it("isolates entries by owner extension id, filters by customType, and clones returned data", () => {
     const store = createExtensionEntryStore({
-      schemaVersion: SCHEMA_VERSION,
       redact: (t) => t,
       now: () => "2026-12-06T10:00:00.000Z",
     });

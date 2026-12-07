@@ -1,7 +1,10 @@
 import type { JsonValue } from "@coding-agent/agent-core";
+import { errorMessage } from "./errors.ts";
 import type { ExtensionEntry, ExtensionSessionStore } from "./public.ts";
 
-export const EXTENSION_ENTRY_SCHEMA_VERSION = 1;
+// Kept local to `src/extensions/` because the extensions import boundary forbids importing
+// `../session-file.ts` or `../diagnostics.ts`.
+const SESSION_SCHEMA_VERSION = 1;
 export const EXTENSION_ENTRY_CUSTOM_TYPE_PATTERN = /^[a-zA-Z0-9_.-]{1,64}$/;
 export const MAX_EXTENSION_ENTRY_LINE_BYTES = 64 * 1024;
 
@@ -13,10 +16,16 @@ function redactJsonValue<T>(value: T, redact: Redact): T {
     return value.map((item) => redactJsonValue(item, redact)) as T;
   }
   if (value === null || typeof value !== "object") return value;
-  const entries = Object.entries(value).map(
-    ([name, item]) => [redact(name), redactJsonValue(item, redact)] as const,
-  );
-  return Object.fromEntries(entries) as T;
+  const out: Record<string, unknown> = {};
+  for (const [name, item] of Object.entries(value)) {
+    Object.defineProperty(out, redact(name), {
+      value: redactJsonValue(item, redact),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return out as T;
 }
 
 export interface StoredExtensionEntry {
@@ -27,7 +36,6 @@ export interface StoredExtensionEntry {
 }
 
 export interface PrepareExtensionEntryInput {
-  readonly schemaVersion: number;
   readonly extension: string;
   readonly customType: string;
   readonly data: JsonValue;
@@ -36,7 +44,6 @@ export interface PrepareExtensionEntryInput {
 }
 
 export interface ExtensionEntryStoreOptions {
-  readonly schemaVersion: number;
   readonly redact: Redact;
   readonly now?: () => string;
 }
@@ -125,8 +132,7 @@ function roundTripJsonData(data: unknown): JsonValue {
   try {
     serialized = JSON.stringify(data);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Extension Entry data failed JSON.stringify: ${message}`);
+    throw new Error(`Extension Entry data failed JSON.stringify: ${errorMessage(error)}`);
   }
   if (typeof serialized !== "string") {
     throw new Error("Extension Entry data must survive JSON.stringify/JSON.parse");
@@ -134,8 +140,7 @@ function roundTripJsonData(data: unknown): JsonValue {
   try {
     return JSON.parse(serialized) as JsonValue;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Extension Entry data failed JSON.parse: ${message}`);
+    throw new Error(`Extension Entry data failed JSON.parse: ${errorMessage(error)}`);
   }
 }
 
@@ -148,18 +153,16 @@ export function prepareExtensionEntry(input: PrepareExtensionEntryInput): Stored
   validateCustomType(input.customType);
   const roundTripped = roundTripJsonData(input.data);
   const redactedData = redactJsonValue(roundTripped, input.redact);
-  // Measure the full serialized JSONL line through the same redaction pass as session-file.ts.
-  const serializedRecord = redactJsonValue(
-    {
-      schemaVersion: input.schemaVersion,
-      record: "extension_entry" as const,
-      occurredAt: input.occurredAt,
-      extension: input.extension,
-      customType: input.customType,
-      data: redactedData,
-    },
-    input.redact,
-  );
+  // Measure the full serialized JSONL line with the same redaction applied as session-file.ts,
+  // without re-traversing `redactedData`.
+  const serializedRecord = {
+    schemaVersion: SESSION_SCHEMA_VERSION,
+    record: "extension_entry" as const,
+    occurredAt: input.redact(input.occurredAt),
+    extension: input.redact(input.extension),
+    customType: input.redact(input.customType),
+    data: redactedData,
+  };
   const line = `${JSON.stringify(serializedRecord)}\n`;
   const byteLength = Buffer.byteLength(line, "utf8");
   if (byteLength > MAX_EXTENSION_ENTRY_LINE_BYTES) {
@@ -193,7 +196,6 @@ export function createExtensionEntryStore(
     data: JsonValue,
   ): StoredExtensionEntry => {
     const entry = prepareExtensionEntry({
-      schemaVersion: options.schemaVersion,
       extension: extensionId,
       customType,
       data,

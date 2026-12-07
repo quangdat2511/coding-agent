@@ -14,7 +14,6 @@ import {
 } from "./discovery.ts";
 import {
   createExtensionEntryStore,
-  EXTENSION_ENTRY_SCHEMA_VERSION,
   type ExtensionEntryStore,
   type SessionEntryBinding,
   type StoredExtensionEntry,
@@ -439,7 +438,6 @@ export async function createStartupExtensionRuntime(
   const uiByExtension = new Map<string, ExtensionUIContext>();
   const defaultUI = createHeadlessExtensionUI();
   const entryStore = createExtensionEntryStore({
-    schemaVersion: EXTENSION_ENTRY_SCHEMA_VERSION,
     redact: options.redact,
   });
 
