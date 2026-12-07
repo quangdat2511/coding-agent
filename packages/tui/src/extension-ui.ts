@@ -107,6 +107,9 @@ function truncateStatusSpans(
     for (const { segment } of new Intl.Segmenter().segment(span.text)) {
       const next = stringWidth(segment);
       if (used + next > limit) {
+        if (used === 0) {
+          return [];
+        }
         if (chunk !== "") {
           kept.push(makeSpan(`${chunk}…`, span.tone));
         } else {
@@ -149,12 +152,12 @@ export function bottomRightSpans(
   if (remaining > 0 && statuses !== undefined && statuses.length > 0) {
     for (const entry of orderedEntries(statuses)) {
       const cleaned = normalizeStatusSpans(entry.spans);
-      if (cleaned.length === 0) {
+      const width = spansWidth(cleaned);
+      if (cleaned.length === 0 || width === 0) {
         continue;
       }
       const sep = keptStatuses.length > 0 ? STATUS_SEPARATOR_WIDTH : 0;
       const available = remaining - sep;
-      const width = spansWidth(cleaned);
       if (width <= available) {
         keptStatuses.push(cleaned);
         remaining -= sep + width;

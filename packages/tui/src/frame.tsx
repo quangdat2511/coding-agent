@@ -523,11 +523,19 @@ interface Segment {
   readonly color?: string;
 }
 
-// The maximum display width of right-side content on a BorderRow: total columns minus the two
-// corner-dash pairs ("╰─" and "─╯", 4 cols), the two spaces around the right text (2 cols), and
-// at least one dash before it (1 col).
+// BorderRow chrome widths: each corner-dash pair ("╰─" / "─╯"), the single space padding each
+// side of a border text, and the minimum dash separating text from the rest of the border.
+const BORDER_CORNER_WIDTH = 2;
+const BORDER_TEXT_PADDING = 2;
+const BORDER_MIN_DASHES = 1;
+
+function borderRoom(columns: number): number {
+  return columns - 2 * BORDER_CORNER_WIDTH;
+}
+
+// The maximum display width of right-side content on a BorderRow.
 function borderRightBudget(columns: number): number {
-  return columns - 4 - 2 - 1;
+  return borderRoom(columns) - BORDER_TEXT_PADDING - BORDER_MIN_DASHES;
 }
 
 // A border row: a corner and a dash, the left text, dashes to the right text, then a dash and the
@@ -551,16 +559,21 @@ function BorderRow({
   const start = `${corners[0]}─`;
   const end = `─${corners[1]}`;
   // The space around each text.
-  const room = columns - start.length - end.length;
+  const room = borderRoom(columns);
+  const rightBudget = borderRightBudget(columns);
   const hasSpans = rightSpans !== undefined && rightSpans.length > 0;
   const spansContentWidth = hasSpans ? spansWidth(rightSpans) : 0;
-  const keepSpans = hasSpans && spansContentWidth + 2 + 1 <= room;
+  const keepSpans = hasSpans && spansContentWidth <= rightBudget;
   const rightLine = keepSpans ? "" : oneLine(right?.text ?? "");
   const rightText = rightLine === "" ? "" : ` ${rightLine} `;
-  const keepRight = !keepSpans && rightText !== "" && stringWidth(rightText) + 1 <= room;
-  const rightWidth = keepSpans ? spansContentWidth + 2 : keepRight ? stringWidth(rightText) : 0;
+  const keepRight = !keepSpans && rightText !== "" && stringWidth(rightLine) <= rightBudget;
+  const rightWidth = keepSpans
+    ? spansContentWidth + BORDER_TEXT_PADDING
+    : keepRight
+      ? stringWidth(rightText)
+      : 0;
   // The left text with a space each side, and at least one dash after it.
-  const leftRoom = room - rightWidth - 1 - 2;
+  const leftRoom = room - rightWidth - BORDER_MIN_DASHES - BORDER_TEXT_PADDING;
   const leftLine = oneLine(left.text);
   const leftText = leftLine === "" || leftRoom < 1 ? "" : ` ${truncate(leftLine, leftRoom)} `;
   const dashes = Math.max(0, room - stringWidth(leftText) - rightWidth);

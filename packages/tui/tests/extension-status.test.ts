@@ -61,14 +61,37 @@ describe("bottomRightSpans", () => {
     expect(spans.at(-1)).toEqual({ text: "1 steer · 2 next" });
   });
 
-  it("sanitizes line breaks, tabs, and control characters and skips blank statuses", () => {
+  it("sanitizes line breaks, tabs, and control characters and skips blank or zero-width statuses", () => {
     const spans = bottomRightSpans(
-      [status("ext", "a", "   \n\t  "), status("ext", "b", [{ text: "line1\nline2\u001b[31m" }])],
+      [
+        status("ext", "a", "   \n\t  "),
+        status("ext", "b", "\u200b\u200c"),
+        status("ext", "c", [{ text: "line1\nline2\u001b[31m" }]),
+      ],
       "",
       80,
     );
     // ESC (0x1b) is a control character (\p{Cc}) and is stripped; newline collapses to a space.
+    // Zero-width-only statuses are skipped without inserting a dangling separator.
     expect(plainText(spans)).toBe("line1 line2[31m");
+  });
+
+  it("drops a status when only zero-width characters fit before a wide character at budget 2", () => {
+    expect(
+      bottomRightSpans(
+        [
+          status("ext", "a", [
+            { text: "\u200b", tone: "meta" },
+            { text: "漢字", tone: "accent" },
+          ]),
+        ],
+        "",
+        2,
+      ),
+    ).toEqual([]);
+    expect(
+      bottomRightSpans([status("ext", "a", [{ text: "\u200b漢字", tone: "accent" }])], "", 2),
+    ).toEqual([]);
   });
 
   it("preserves spaces between spans while trimming outer whitespace", () => {
