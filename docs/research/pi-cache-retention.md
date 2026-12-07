@@ -2,16 +2,17 @@
 
 Research for [CDA-275](https://datn-fit-hcmus.atlassian.net/browse/CDA-275) (parent CDA-274).
 
+> [!NOTE]
+> **Superseded for v1.8.0**: This note documents Pi **v0.84.1** (`Ref-repo/pi`, HEAD `936aff009`), which predated cache warming. See [pi-cache-warming.md](./pi-cache-warming.md) as the **authoritative** reference for Pi **v1.8.0** (upstream `earendil-works/pi` commit `00ba0b0`), including the full cache warming implementation and `cacheRetention` changes since v0.84.1.
+
 **Source**: the local Pi checkout at `Ref-repo/pi` (outside this repo), `packages/coding-agent`
 version **0.84.1**, HEAD `936aff009`. All paths below are relative to its `packages/` directory and
 line numbers refer to that checkout. No network access was used.
 
 > [!IMPORTANT]
-> **Cache warming is NOT present in this checkout.** CDA-275 was opened to research Pi's cache
-> warming (PR #9668, released in v0.86.0). The local copy is v0.84.1, which predates it. A
-> case-insensitive search of `packages/` for `cacheWarming`, `cache_warming`, `cache warming` and
-> `warm` finds nothing relevant (only an unrelated TUI benchmark, `tui/test/render-churn-bench.ts`).
-> Nothing in section 1-9 describes warming. See section 10 for the unverified secondary claims.
+> **Cache warming is NOT present in the v0.84.1 checkout.** CDA-275 initially inspected `Ref-repo/pi`
+> (v0.84.1), which predates PR #9668 (v0.86.0). Nothing in sections 1–9 describes warming; see
+> [pi-cache-warming.md](./pi-cache-warming.md) for the v1.8.0 warming implementation.
 
 ## 1. Types, defaults, resolution
 
@@ -160,20 +161,10 @@ The Codex socket cache is a connection reuse optimisation, not a prompt-cache re
 - 1h writes cost 2x input and must be tracked via `cacheWrite1h`, otherwise cost is under-reported.
 - A TTL/lifetime field would have to be added to our model metadata; Pi has none.
 
-## 10. Unverified secondary claims about cache warming (do not rely on)
+## 10. Historical note on earlier secondary claims
 
-These come from a single web-search summary (search engine output, with redirect links, not the
-repository, PR or release notes). **None of it was checked against source.** Treat as hypotheses to be
-confirmed against Pi v0.86.0 when it is available.
-
-- A user setting `cacheWarming: "off" | "streaming" | "idle"`.
-- `streaming` keeps caches warm only during active runs; `idle` continues for a default window (said to be
-  about 30 minutes) between inputs.
-- Shortly before expiry Pi re-sends the last request with a minimal output budget, gated by expected savings versus refresh cost.
-- A `cache_warming_decision` extension event that can override whether a refresh is sent.
-
-The summary gave **no** verifiable values for: lead time before expiry, tick cadence, max output tokens
-of the refresh, the economic formula or the \$0.05 threshold, models.json cache-lifetime fields, refresh
-usage accounting, `/session` diagnostics, the transcript notices, the event payload or override
-semantics, or per-provider retention under warming. Those requested items remain **unanswered**
-until v0.86.0 source is read.
+Before upstream v1.8.0 source was inspected, an unverified secondary summary described `cacheWarming`,
+the 30-minute idle window, minimal-output replay, and `cache_warming_decision`. Those mechanisms
+have since been verified directly against upstream Pi v1.8.0 (`00ba0b0`) and are documented in full
+in [pi-cache-warming.md](./pi-cache-warming.md) (note: in v1.8.0 `cacheWarming` defaults to `"idle"`
+and `showCacheMissNotices` was replaced by `notices.{cacheMisses,cacheWarming,compactionCosts,reasoningDrops}`).
