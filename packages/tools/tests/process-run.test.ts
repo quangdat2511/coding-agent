@@ -3,7 +3,11 @@ import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RepoPath } from "@coding-agent/agent-core";
-import { createChildProcessLauncher, createWorkspaceResolver } from "../src/index.ts";
+import {
+  type ChildProcessLauncher,
+  createChildProcessLauncher,
+  createWorkspaceResolver,
+} from "../src/index.ts";
 import {
   combinedOutputArgv,
   runSupervised,
@@ -149,13 +153,27 @@ describe("supervising a command", () => {
     expect(elapsedMs).toBeLessThan(3_000);
   });
 
-  it("stops a command at once when the signal had already aborted", async () => {
+  it("starts nothing when the signal had already aborted", async () => {
     const controller = new AbortController();
     controller.abort();
-    const { exit, elapsedMs } = await supervise("sleep 10", { signal: controller.signal });
+    let launched = false;
+    const recordingLauncher: ChildProcessLauncher = {
+      launch: (argv, options) => {
+        launched = true;
+        return launcher.launch(argv, options);
+      },
+    };
 
-    expect(exit.stopReason).toBe("cancelled");
-    expect(elapsedMs).toBeLessThan(3_000);
+    const exit = await runSupervised(recordingLauncher, {
+      argv: combinedOutputArgv(shell, "sleep 10"),
+      cwd: repoRoot,
+      timeoutMs: 10_000,
+      signal: controller.signal,
+      onOutput: () => undefined,
+    });
+
+    expect(exit).toEqual({ stopReason: "cancelled", exitCode: null, signalCode: null });
+    expect(launched).toBe(false);
   });
 
   it.skipIf(noPosixSignals)(

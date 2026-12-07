@@ -66,6 +66,13 @@ export async function runSupervised(
   launcher: ChildProcessLauncher,
   run: SupervisedRun,
 ): Promise<SupervisedExit> {
+  // A command whose signal has already aborted is not started. On the Windows CI runners, a command
+  // started and ended at once kept its working directory busy (EBUSY) after this returned: taskkill
+  // /T ends the tree it sees, and a tree that is still starting, such as Git Bash's bin\bash.exe
+  // launcher starting usr\bin\bash.exe, can have a process it does not see yet. Nothing is awaited
+  // between this check and the abort listener below, so a later abort reaches the listener.
+  if (run.signal.aborted) return { stopReason: "cancelled", exitCode: null, signalCode: null };
+
   const posix = process.platform !== "win32";
   const child = launcher.launch(run.argv, {
     cwd: run.cwd,
@@ -106,9 +113,6 @@ export async function runSupervised(
     run.timeoutMs === undefined ? undefined : setTimeout(() => terminate("timeout"), run.timeoutMs);
   const onAbort = () => terminate("cancelled");
   run.signal.addEventListener("abort", onAbort, { once: true });
-  // A listener added to a signal that has already aborted never runs, so a caller that awaited
-  // something between its own check and this call would otherwise start a command nobody stops.
-  if (run.signal.aborted) terminate("cancelled");
 
   try {
     await child.exited;
