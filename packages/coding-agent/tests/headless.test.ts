@@ -257,22 +257,92 @@ describe("a headless run of the named task on OpenCode Go", () => {
     );
   });
 
-  it("records provider opencode, the model id and the sampling entry in run.json, omitting pricing and costUsd", async () => {
+  it("records provider opencode, the model id and pricing in run.json and the Go provider total in result.json", async () => {
     await runNamedTask(
       replayInOrder(turns),
-      async ({ outputDir }) => {
+      async ({ outputDir, stderr }) => {
         const written = await Bun.file(join(outputDir, "run.json")).json();
         expect(written).toMatchObject({
           provider: "opencode",
           model: "deepseek-v4.1-flash",
           sampling: { maxOutputTokens: null, temperature: null },
         });
-        expect("pricing" in written).toBe(false);
+        expect(written.pricing).toEqual({
+          input: 0.3,
+          output: 1.2,
+          cacheRead: 0.006,
+          cacheWrite: 0,
+        });
 
         const resultJson = await Bun.file(join(outputDir, "result.json")).json();
-        expect("costUsd" in resultJson).toBe(false);
+        expect(resultJson.costUsd).toBe(0);
+        expect(stderr).toContain("$0.00");
       },
       { target, env: { OPENCODE_API_KEY: secret } },
+    );
+  });
+  it("sums provider and Model Cost per turn when only the first turn has a provider total", async () => {
+    const secondWithoutCost: Respond = async (request) => {
+      const response = await replay(turns[1] ?? "")(request);
+      const body = (await response.text()).replace(/"cost":0,/g, "");
+      return new Response(body, { headers: { "content-type": "text/event-stream" } });
+    };
+    await runNamedTask(
+      inOrder([replay(turns[0] ?? ""), secondWithoutCost]),
+      async ({ outputDir }) => {
+        const result = await Bun.file(join(outputDir, "result.json")).json();
+        // Second turn: 240 uncached input, 320 cache reads and 20 output tokens.
+        expect(result.costUsd).toBeCloseTo(0.00009792, 12);
+      },
+      { target, env: { OPENCODE_API_KEY: secret } },
+    );
+  });
+});
+
+describe("headless Pro provider totals without Model Cost", () => {
+  for (const providerTotal of [0, 0.025]) {
+    it(`records provider total ${providerTotal} on Pro`, async () => {
+      const respond: Respond = async (request) => {
+        const response = await replay("opencode/named-task-read-only/turn-2.txt")(request);
+        const body = (await response.text())
+          .replace('"cost":0', `"cost":${providerTotal}`)
+          .replaceAll("deepseek-v4.1-flash", "deepseek-v4-pro");
+        return new Response(body, { headers: { "content-type": "text/event-stream" } });
+      };
+      await runNamedTask(
+        respond,
+        async ({ outputDir, stderr, result }) => {
+          expect(result.exitCode).toBe(0);
+          const written = await Bun.file(join(outputDir, "result.json")).json();
+          expect(written.costUsd).toBe(providerTotal);
+          expect(stderr).toContain(providerTotal === 0 ? "$0.00" : "$0.025");
+          const run = await Bun.file(join(outputDir, "run.json")).json();
+          expect("pricing" in run).toBe(false);
+        },
+        {
+          target: { provider: "opencode", model: "deepseek-v4-pro" },
+          env: { OPENCODE_API_KEY: secret },
+        },
+      );
+    });
+  }
+
+  it("keeps cost unknown when a later Pro turn uses tokens without cost", async () => {
+    await runNamedTask(
+      replayInOrder([
+        "opencode/named-task-read-only/turn-1.txt",
+        "opencode/named-task-read-only/turn-2-unpriced.synthetic.txt",
+      ]),
+      async ({ outputDir, stderr, result }) => {
+        expect(result.exitCode).toBe(0);
+        const written = await Bun.file(join(outputDir, "result.json")).json();
+        expect("costUsd" in written).toBe(false);
+        expect(stderr).not.toContain("$");
+      },
+      {
+        target: { provider: "opencode", model: "deepseek-v4-pro" },
+        env: { OPENCODE_API_KEY: secret },
+      },
     );
   });
 });
@@ -550,7 +620,7 @@ describe("a headless run of the named task on Google", () => {
       expect(stderr).toContain("coding-agent: MODEL_FAILURE: ");
       expect(stderr).toContain("quota exhausted");
       // A request refused before its stream opened incurred no tokens.
-      expect(stderr).toEndWith(NO_USAGE_LINE);
+      expect(stderr).toEndWith(NO_USAGE_LINE.replace("\n", " $0.00\n"));
     });
   });
 
@@ -953,7 +1023,9 @@ describe("a headless run of the named task on Google", () => {
         });
         expect(sent).toHaveLength(1);
         expect(stdout).toBe("");
-        expect(stderr).toBe(`coding-agent: cancelled; workspace changed: no\n${NO_USAGE_LINE}`);
+        expect(stderr).toBe(
+          `coding-agent: cancelled; workspace changed: no\n${NO_USAGE_LINE.replace("\n", " $0.00\n")}`,
+        );
 
         expect((await readdir(outputDir)).sort()).toEqual([
           "events.jsonl",
@@ -1031,7 +1103,7 @@ describe("a headless run of the named task on Google", () => {
         });
         expect(stderr).toStartWith("coding-agent: failed; workspace changed: no\n");
         expect(stderr).toContain("coding-agent: CANCELLATION_TIMEOUT: ");
-        expect(stderr).toEndWith(NO_USAGE_LINE);
+        expect(stderr).toEndWith(NO_USAGE_LINE.replace("\n", " $0.00\n"));
         expect((await readdir(outputDir)).sort()).toEqual([
           "events.jsonl",
           "result.json",

@@ -186,14 +186,14 @@ describe("collectTurnCost", () => {
     expect(total).toBeUndefined();
   });
 
-  it("returns undefined when unpriced (priced: false) even on 0 turns or noUsage turns", async () => {
+  it("keeps an unpriced model unknown with no turns, but counts noUsage as known zero", async () => {
     async function* emptyEvents(): AsyncIterable<RunEvent> {}
     expect(await collectTurnCost(emptyEvents(), false)).toBeUndefined();
 
     async function* noUsageEvents(): AsyncIterable<RunEvent> {
       yield turnCompletedEvent(1, { inputTokens: 0, outputTokens: 0 });
     }
-    expect(await collectTurnCost(noUsageEvents(), false)).toBeUndefined();
+    expect(await collectTurnCost(noUsageEvents(), false)).toBe(0);
   });
 });
 
