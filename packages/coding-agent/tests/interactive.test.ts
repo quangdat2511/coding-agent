@@ -981,6 +981,50 @@ describe("the Session file", () => {
   });
 });
 
+describe("Session Usage from a Session file", () => {
+  const opening: { name: string; setup: Setup; picker?: true }[] = [
+    { name: "--continue", setup: { continueLatest: true } },
+    { name: "--session", setup: { session: { id: SESSION_ID, anyRoot: false } } },
+    {
+      name: "the Session picker",
+      setup: { pickSession: true, sessionId: "9f8e7d6c-4c1d-4e5f-9a6b-7c8d9e0f1a2b" },
+      picker: true,
+    },
+  ];
+
+  it.each(opening)("opens through $name with Model Turn usage only", async ({ setup, picker }) => {
+    const namingUsage = { inputTokens: 9000, outputTokens: 8000 };
+    await writeSessionLines(sessionsFolder(agentHome, repoRoot), SESSION_ID, [
+      headerLine(SESSION_ID, repoRoot),
+      promptLine(),
+      ...runLines("saved-1", "first", "11:00"),
+      recordLine("name", {
+        occurredAt: "2026-12-02T11:01:00.000Z",
+        name: "Saved name",
+        usage: namingUsage,
+      }),
+      ...runLines("saved-2", "second", "12:00"),
+    ]);
+    const run = start(setup);
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      if (picker) {
+        expect(await run.tui.act("session.resume", { sessionId: SESSION_ID, discard: 0 })).toEqual({
+          ok: true,
+        });
+      }
+      // Two saved turns, each with 1 input and 1 output token. Naming and settled totals add nothing.
+      expect(run.tui.latest().session).toMatchObject({ id: SESSION_ID, name: "Saved name" });
+      expect(run.tui.latest().session.usage).toEqual({ inputTokens: 2, outputTokens: 2 });
+      await runCodingTask(run.tui, "next");
+      // The scripted Agent Run completes two more Model Turns; its cost cannot make the old cost known.
+      expect(run.tui.latest().session.usage).toEqual({ inputTokens: 4, outputTokens: 4 });
+    } finally {
+      await finish(run);
+    }
+  });
+});
+
 describe("--continue", () => {
   const folder = () => sessionsFolder(agentHome, repoRoot);
   const shownRoot = () => shownPath(repoRoot, homedir());
