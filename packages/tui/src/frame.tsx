@@ -3,7 +3,12 @@ import type { ReactNode } from "react";
 import stringWidth from "string-width";
 import { AMBER, BLUE, GREEN, useColor } from "./colors.ts";
 import type { EditorView } from "./editor.ts";
-import type { DialogGeometry, DialogView } from "./extension-ui.ts";
+import {
+  bottomRightSpans,
+  type DialogGeometry,
+  type DialogView,
+  spansWidth,
+} from "./extension-ui.ts";
 import { formatCost, formatTokens } from "./format.ts";
 import type { KeyPress } from "./input.ts";
 import { ApprovalOverlay, ExtensionDialogOverlay, type OverlayGeometry } from "./overlay.tsx";
@@ -12,8 +17,16 @@ import { BADGE_COLUMNS, EDIT_MARKER, type QueueStripRow, textColumn } from "./qu
 import { type RowSpan, type SessionViewRow, TASK_CONTINUATION, TASK_MARKER } from "./rows.ts";
 import { SessionView, ToneText } from "./session-view.tsx";
 import { useTerminalInput, type WheelDirection } from "./terminal-input.ts";
-import { truncate } from "./text.ts";
-import type { PendingApproval, SessionUsage, TuiQueue, TuiRun, TuiSession } from "./types.ts";
+import { oneLine, truncate } from "./text.ts";
+import type {
+  ExtensionStatusEntry,
+  ExtensionStyledSpan,
+  PendingApproval,
+  SessionUsage,
+  TuiQueue,
+  TuiRun,
+  TuiSession,
+} from "./types.ts";
 
 // The stage 1 frame (ADR 0009 §8.2): a border around the whole screen. The top border names the
 // Session, its Repository Root and its model, with the run state on the right. Inside, top to
@@ -239,6 +252,7 @@ export function Frame({
   usage,
   hints,
   counts,
+  statuses,
   notice,
   overlay,
   dialog,
@@ -269,6 +283,8 @@ export function Frame({
   hints: string;
   // The queue's counts, on the right of the bottom border, or nothing.
   counts: string;
+  // The Extension Statuses, on the right of the bottom border alongside counts, or undefined.
+  statuses?: readonly ExtensionStatusEntry[];
   // A refusal, a confirmation or the request to press again for Quit, shown in amber in place of
   // the key hints.
   notice: string | undefined;
@@ -360,7 +376,7 @@ export function Frame({
         <BorderRow
           corners={["╰", "╯"]}
           left={notice === undefined ? { text: hints } : { text: notice, color: AMBER }}
-          right={{ text: counts }}
+          rightSpans={bottomRightSpans(statuses, counts, borderRightBudget(columns))}
           columns={columns}
         />
       ) : null}
@@ -507,6 +523,13 @@ interface Segment {
   readonly color?: string;
 }
 
+// The maximum display width of right-side content on a BorderRow: total columns minus the two
+// corner-dash pairs ("╰─" and "─╯", 4 cols), the two spaces around the right text (2 cols), and
+// at least one dash before it (1 col).
+function borderRightBudget(columns: number): number {
+  return columns - 4 - 2 - 1;
+}
+
 // A border row: a corner and a dash, the left text, dashes to the right text, then a dash and the
 // other corner. The left text is cut to make room for the right one, and the right one is dropped
 // when nothing else fits.
@@ -514,11 +537,13 @@ function BorderRow({
   corners,
   left,
   right,
+  rightSpans,
   columns,
 }: {
   corners: readonly [string, string];
   left: Segment;
   right?: Segment;
+  rightSpans?: readonly ExtensionStyledSpan[];
   columns: number;
 }) {
   const leftColor = useColor(left.color);
@@ -527,10 +552,13 @@ function BorderRow({
   const end = `─${corners[1]}`;
   // The space around each text.
   const room = columns - start.length - end.length;
-  const rightLine = oneLine(right?.text ?? "");
+  const hasSpans = rightSpans !== undefined && rightSpans.length > 0;
+  const spansContentWidth = hasSpans ? spansWidth(rightSpans) : 0;
+  const keepSpans = hasSpans && spansContentWidth + 2 + 1 <= room;
+  const rightLine = keepSpans ? "" : oneLine(right?.text ?? "");
   const rightText = rightLine === "" ? "" : ` ${rightLine} `;
-  const keepRight = rightText !== "" && stringWidth(rightText) + 1 <= room;
-  const rightWidth = keepRight ? stringWidth(rightText) : 0;
+  const keepRight = !keepSpans && rightText !== "" && stringWidth(rightText) + 1 <= room;
+  const rightWidth = keepSpans ? spansContentWidth + 2 : keepRight ? stringWidth(rightText) : 0;
   // The left text with a space each side, and at least one dash after it.
   const leftRoom = room - rightWidth - 1 - 2;
   const leftLine = oneLine(left.text);
@@ -541,21 +569,21 @@ function BorderRow({
       <Text dimColor>{start}</Text>
       {leftText === "" ? null : <Text color={leftColor}>{leftText}</Text>}
       <Text dimColor>{"─".repeat(dashes)}</Text>
-      {keepRight && right !== undefined ? <Text color={rightColor}>{rightText}</Text> : null}
+      {keepSpans ? (
+        <>
+          <Text> </Text>
+          {rightSpans.map((span, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: a border has a few spans, laid out again each frame
+            <ToneText key={index} span={span} />
+          ))}
+          <Text> </Text>
+        </>
+      ) : keepRight && right !== undefined ? (
+        <Text color={rightColor}>{rightText}</Text>
+      ) : null}
       <Text dimColor>{end}</Text>
     </Text>
   );
-}
-
-// A border is one row, so the text in it is too: a line break or a tab, as in an error message
-// that a refusal quotes, would split the border across two rows and push the frame past the
-// screen. Each run of white space becomes one space, and other control characters, which would
-// move the cursor as they do in the Session view (rows.ts), are dropped.
-function oneLine(text: string): string {
-  return text
-    .replace(/\s+/g, " ")
-    .replace(/\p{Cc}/gu, "")
-    .trim();
 }
 
 // The position to give Ink for the cell at column `x` of frame row `y`. Ink moves the cursor up

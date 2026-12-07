@@ -558,8 +558,10 @@ export function mountTui(
             hints,
             model.queue.items.length > 0,
           )}
-          // A notice takes the whole bottom border, so a confirmation is never cut for the counts.
+          // A notice takes the whole bottom border, so a confirmation is never cut for the counts
+          // or Extension Statuses.
           counts={input.notice === undefined ? queueCounts(model.queue) : ""}
+          statuses={input.notice === undefined ? model.statuses : undefined}
           notice={input.notice}
           overlay={overlayProps}
           dialog={dialogProps}

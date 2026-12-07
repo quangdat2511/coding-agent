@@ -556,4 +556,61 @@ describe("attachTui Extension UI wiring", () => {
 
     detach();
   });
+
+  it("clears statuses in TuiModel on setStatus(key, undefined) and extensions.reload", async () => {
+    const ui = createExtensionUiStore({ onNotify: () => undefined });
+    const fake = createControllableRun();
+    const controller = createSessionController({
+      session: { id: SAVED_SESSION_ID, systemPrompt: "sys" },
+      root: "/repo",
+      model: { provider: "google", id: "gemini-test" },
+      limits: LIMITS,
+      openRun: fake.openRun,
+      extensionUi: ui,
+      extensions: {
+        dispatchInput: async (ev) => ({ action: "continue", text: ev.text, transformed: false }),
+        reload: async () => {
+          ui.clear();
+          return {
+            ok: true,
+            loaded: [],
+            failed: [],
+            skipped: [],
+            systemPrompt: "sys",
+          };
+        },
+      },
+    });
+
+    let latestModel: TuiModel | undefined;
+    const { detach } = attachTui(controller, (props): TuiHandle => {
+      latestModel = props.model;
+      return {
+        update(next) {
+          latestModel = next;
+        },
+        async unmount() {},
+      };
+    });
+
+    expect(latestModel?.statuses).toBeUndefined();
+
+    ui.contextFor("demo").setStatus("a", [{ text: "first", tone: "added" }]);
+    ui.contextFor("demo").setStatus("b", [{ text: "second" }]);
+    expect(latestModel?.statuses).toEqual([
+      { extensionId: "demo", key: "a", spans: [{ text: "first", tone: "added" }] },
+      { extensionId: "demo", key: "b", spans: [{ text: "second" }] },
+    ]);
+
+    ui.contextFor("demo").setStatus("a", undefined);
+    expect(latestModel?.statuses).toEqual([
+      { extensionId: "demo", key: "b", spans: [{ text: "second" }] },
+    ]);
+
+    const reloadReply = await controller.act("extensions.reload", {});
+    expect(reloadReply.ok).toBe(true);
+    expect(latestModel?.statuses).toBeUndefined();
+
+    detach();
+  });
 });
