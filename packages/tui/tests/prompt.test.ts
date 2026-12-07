@@ -370,6 +370,11 @@ describe("Prompt", () => {
         callback();
       },
     }) as unknown as NodeJS.WriteStream;
+    // Without a size, Ink asks terminal-size for one at each layout, which on Linux opens /dev/tty
+    // and runs tput with execFileSync. The test only needs isTTY to be false. A blocked synchronous
+    // call is out of reach of the test timeout, and three Linux CI runs hung in this test until the
+    // 15-minute job limit.
+    Object.assign(stdout, { columns: COLUMNS + FRAME_COLUMNS, rows: SCREEN_ROWS });
     const { tui, terminal } = mount([], COLUMNS, SCREEN_ROWS, { stdout });
     await tui.flush();
     expect(terminal.isRawMode()).toBe(false);

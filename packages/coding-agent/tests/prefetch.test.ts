@@ -154,6 +154,9 @@ describe.skipIf(onWindows)("prefetching the Managed Binaries over the real acqui
     await Bun.sleep(20);
     net.release();
     const result = await toolCall;
+    // stop() aborts what is still in flight. The Tool Call waited for rg only, and fd can still be
+    // installing, so wait for both notices before stopping the prefetch.
+    await until(() => notices.length === 2);
     await prefetch.stop();
 
     expect(result).toMatchObject({ ok: true, version: "16.0.0" });

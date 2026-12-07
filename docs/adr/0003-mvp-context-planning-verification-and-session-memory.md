@@ -2,7 +2,7 @@
 
 Status: accepted
 
-Date: 2026-09-13 (Amended: 2026-09-16, 2026-11-05, 2026-11-15, 2026-11-24, 2026-11-26)
+Date: 2026-09-13 (Amended: 2026-09-16, 2026-11-05, 2026-11-15, 2026-11-24, 2026-11-26, 2026-12-07)
 
 ## Context
 
@@ -291,6 +291,31 @@ On 2026-11-26, [CDA-138](https://datn-fit-hcmus.atlassian.net/browse/CDA-138),
   Runs of a Session, not only within one. Compaction stays deferred and is Group 1's next stage.
   Run Limits still bound each Agent Run, and nothing limits a whole Session.
 - **Consequences**: persistent Sessions are no longer a follow-up; ADR 0009 decides them.
+
+On 2026-12-07, [CDA-299](https://datn-fit-hcmus.atlassian.net/browse/CDA-299) amended this record:
+
+- **Aborts before a launch** (§3): the shared supervisor starts nothing for a command whose signal
+  had already aborted, and reports it as cancelled. This replaces the last clause of the CDA-74
+  amendment's Aborts before a launch item, in which the supervisor stopped such a command at its
+  start. The runner
+  still asks the abort signal again right before each launch, and a cancelled run still has the
+  fourth result member. `bash`, `grep`, `find` and the Managed Binaries' extraction use the same
+  supervisor, and each already reports a cancelled exit as cancelled.
+
+Evidence behind this amendment:
+
+- *Run in CI:* from 2026-11-30 to 2026-12-06, eight `windows-2025` test jobs failed the supervisor
+  test that started `sleep 10` with a signal that had already aborted. Each time, after the
+  supervisor returned, the test's cleanup failed to remove the command's working directory with
+  `EBUSY`.
+- *Read in source:* on Windows the supervisor ends a command with `taskkill /T /F`, which ends the
+  process tree it sees. Git Bash's `bin\bash.exe` is a launcher that starts `usr\bin\bash.exe`, so
+  a command ended while it starts runs through a tree that is still growing.
+- *Not reproduced:* on a Windows 11 machine, 140 runs of the same start and stop, 100 of them under
+  full CPU load, left the directory free each time. That a process taskkill did not see kept the
+  directory busy is the explanation the evidence supports, not an observation.
+- *Prescriptions:* starting nothing is a decision. It removes that window for a signal that had
+  already aborted. An abort that arrives while the shell starts still ends the tree with taskkill.
 
 ## Consequences
 
