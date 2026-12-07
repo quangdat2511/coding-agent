@@ -3429,4 +3429,210 @@ describe("interactive extension discovery, trust gate, notices, and scrubbed res
       expect(events).toEqual(["shutdown:quit"]);
     },
   );
+
+  it("persists extension entries, hides them from Session view and model prompt, emits one unloaded notice on Resume, and preserves them across reload", async () => {
+    await cp(NAMED_TASK_REPO, repoRoot, { recursive: true });
+    const SAVED_ID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const savedSessionLines = [
+      headerLine(SAVED_ID, repoRoot),
+      promptLine(),
+      JSON.stringify({
+        schemaVersion: 1,
+        record: "extension_entry",
+        occurredAt: "2026-12-06T09:59:00.000Z",
+        extension: "state-ext",
+        customType: "todo.v1",
+        data: { items: ["saved-task"] },
+      }),
+      JSON.stringify({
+        schemaVersion: 1,
+        record: "extension_entry",
+        occurredAt: "2026-12-06T09:59:01.000Z",
+        extension: "missing-ext",
+        customType: "legacy.v1",
+        data: { kept: 1 },
+      }),
+      JSON.stringify({
+        schemaVersion: 1,
+        record: "extension_entry",
+        occurredAt: "2026-12-06T09:59:02.000Z",
+        extension: "missing-ext",
+        customType: "legacy.v1",
+        data: { kept: 2 },
+      }),
+      ...runLines("run-prev", "previous", "10:00", {
+        model: { provider: "google", id: READ_ONLY_RUN.model, name: "Flash-Lite" },
+      }),
+    ];
+    await writeSessionLines(folderOf(repoRoot), SAVED_ID, savedSessionLines);
+
+    const extPath = join(repoRoot, "state-ext.ts");
+    const tracePath = join(repoRoot, "state-ext-trace.jsonl");
+    await writeFile(
+      extPath,
+      [
+        "import { appendFileSync } from 'node:fs';",
+        "export default {",
+        "  id: 'state-ext',",
+        "  setup(api) {",
+        `    const log = (row) => appendFileSync(${JSON.stringify(tracePath)}, JSON.stringify(row) + '\\n');`,
+        "    api.on('session_start', (ev, ctx) => {",
+        "      log({ reason: ev.reason, sessionId: ctx.sessionId, entries: ctx.session.getEntries() });",
+        "      if (ev.reason === 'startup') api.appendEntry('boot.v1', { booted: true });",
+        "    });",
+        "    api.on('input', (ev) => {",
+        "      api.appendEntry('input.v1', { text: ev.text });",
+        "      return { action: 'continue' };",
+        "    });",
+        "  },",
+        "};",
+      ].join("\n"),
+    );
+
+    const reload = (tui: FakeTui) =>
+      (tui.handlers().onAction as unknown as SessionController["act"])("extensions.reload", {});
+
+    await withProvider(replayInOrder(READ_ONLY_RUN.fixtures), async (sent) => {
+      const run = start({
+        prepare: undefined,
+        launcher: realLauncher(),
+        noExtensions: true,
+        extensions: [extPath],
+      });
+      await waitFor(() => run.tui.mounted(), "the TUI");
+
+      // Submit a task so buffered pre-file entries flush to the Session file.
+      expect(await submit(run.tui, "run once")).toMatchObject({ ok: true });
+      await awaitOutcomes(run.tui, 1);
+      await awaitIdle(run.tui);
+
+      // Extension entries never appear in the Session view or in the model prompt.
+      expect(JSON.stringify(run.tui.latest())).not.toContain("boot.v1");
+      expect(JSON.stringify(run.tui.latest())).not.toContain("extension_entry");
+      expect(JSON.stringify(sent)).not.toContain("boot.v1");
+      expect(JSON.stringify(sent)).not.toContain("extension_entry");
+
+      // Reload preserves pre-reload entries in the current Session without touching its file.
+      const reloadReply = await reload(run.tui);
+      expect(reloadReply.ok).toBe(true);
+
+      // Resume the saved Session: emits ONE notice for `missing-ext` and rebuilds `state-ext`.
+      expect(await run.tui.act("session.resume", { sessionId: SAVED_ID, discard: 0 })).toEqual({
+        ok: true,
+      });
+      const resumeNotices = notices(run.tui.latest()).filter((text) =>
+        text.includes("missing-ext"),
+      );
+      expect(resumeNotices).toHaveLength(1);
+      expect(resumeNotices[0]).not.toContain("state-ext");
+
+      // Switch to a brand new Session: getEntries() returns [].
+      const newReply = await run.tui.act("session.new", { discard: 0 });
+      expect(newReply.ok).toBe(true);
+
+      await finish(run);
+    });
+
+    const trace = (await Bun.file(tracePath).text())
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            reason: string;
+            sessionId: string;
+            entries: Array<{ customType: string; data: unknown }>;
+          },
+      );
+    expect(trace.map((t) => t.reason)).toEqual(["startup", "reload", "resume", "new"]);
+    expect(trace[0]?.entries).toEqual([]);
+    expect(trace[1]?.entries.map((e) => e.customType)).toEqual(["boot.v1", "input.v1"]);
+    expect(trace[2]?.entries.map(({ customType, data }) => ({ customType, data }))).toEqual([
+      { customType: "todo.v1", data: { items: ["saved-task"] } },
+    ]);
+    expect(trace[3]?.entries).toEqual([]);
+
+    // Unloaded `missing-ext` entries remain untouched in the resumed Session file.
+    const savedFiles = await readdir(folderOf(repoRoot));
+    const resumedFile = savedFiles.find((name) => name.includes(SAVED_ID));
+    const resumedRaw = await Bun.file(join(folderOf(repoRoot), resumedFile ?? "")).text();
+    expect(resumedRaw.split("missing-ext")).toHaveLength(3);
+  });
+
+  it("rebuilds extension entries and emits one unloaded-extension notice on startup --session resume", async () => {
+    await cp(NAMED_TASK_REPO, repoRoot, { recursive: true });
+    const SAVED_ID = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+    await writeSessionLines(folderOf(repoRoot), SAVED_ID, [
+      headerLine(SAVED_ID, repoRoot),
+      promptLine(),
+      JSON.stringify({
+        schemaVersion: 1,
+        record: "extension_entry",
+        occurredAt: "2026-12-06T09:59:00.000Z",
+        extension: "startup-resume-ext",
+        customType: "state.v1",
+        data: { step: 42 },
+      }),
+      JSON.stringify({
+        schemaVersion: 1,
+        record: "extension_entry",
+        occurredAt: "2026-12-06T09:59:01.000Z",
+        extension: "absent-ext",
+        customType: "old.v1",
+        data: { ok: true },
+      }),
+      ...runLines("run-prev", "previous", "10:00", {
+        model: { provider: "google", id: READ_ONLY_RUN.model, name: "Flash-Lite" },
+      }),
+    ]);
+
+    const extPath = join(repoRoot, "startup-resume-ext.ts");
+    const tracePath = join(repoRoot, "startup-resume-trace.jsonl");
+    await writeFile(
+      extPath,
+      [
+        "import { appendFileSync } from 'node:fs';",
+        "export default {",
+        "  id: 'startup-resume-ext',",
+        "  setup(api) {",
+        `    const log = (row) => appendFileSync(${JSON.stringify(tracePath)}, JSON.stringify(row) + '\\n');`,
+        "    api.on('session_start', (ev, ctx) => {",
+        "      log({ reason: ev.reason, entries: ctx.session.getEntries() });",
+        "    });",
+        "  },",
+        "};",
+      ].join("\n"),
+    );
+
+    const run = start({
+      prepare: undefined,
+      launcher: realLauncher(),
+      noExtensions: true,
+      extensions: [extPath],
+      session: { id: SAVED_ID, anyRoot: false },
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    const unloaded = notices(run.tui.latest()).filter((text) => text.includes("absent-ext"));
+    expect(unloaded).toHaveLength(1);
+    expect(unloaded[0]).not.toContain("startup-resume-ext");
+
+    await finish(run);
+
+    const trace = (await Bun.file(tracePath).text())
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            reason: string;
+            entries: Array<{ customType: string; data: unknown }>;
+          },
+      );
+    expect(trace).toHaveLength(1);
+    expect(trace[0]?.reason).toBe("resume");
+    expect(trace[0]?.entries.map(({ customType, data }) => ({ customType, data }))).toEqual([
+      { customType: "state.v1", data: { step: 42 } },
+    ]);
+  });
 });

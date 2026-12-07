@@ -10,8 +10,9 @@ import {
 import { BUILD_INFO } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import { pickLatest } from "./continue-latest.ts";
-import { diagnostic, type Redact } from "./diagnostics.ts";
+import { diagnostic, messageOf, type Redact } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
+import type { StoredExtensionEntry } from "./extensions/entries.ts";
 import {
   createStartupExtensionRuntime,
   type StartupExtensionRuntime,
@@ -35,7 +36,7 @@ import {
   type OpenedSession,
   type SessionController,
 } from "./session-controller.ts";
-import { createSessionFile } from "./session-file.ts";
+import { createSessionFile, noLongerSavedNotice } from "./session-file.ts";
 import {
   createSessionLocks,
   type HeldLock,
@@ -322,9 +323,9 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
     );
     if (!chosen.ok) return refuse(chosen.message);
     const runs = prepared.withModel(chosen.value);
-    await extensionRuntime?.dispatchSessionStart("startup");
     const taken = lock.taken;
     let session: OpenedSession;
+    let baseNotices: readonly string[];
     if (resumed === undefined) {
       const file =
         taken?.lock === undefined
@@ -337,20 +338,41 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
               repoRoot: settings.repoRoot,
               redact,
             });
+      baseNotices = [...builtNowNotices, ...(taken?.notices ?? [])];
       session = {
         id: sessionId,
         systemPrompt: prepared.systemPrompt,
         file,
-        notices: [...startupNotices, ...builtNowNotices, ...(taken?.notices ?? [])],
         nameSession: sessionNamer({ model: runs.model, redact }),
       };
     } else {
       const opened = resumed.open();
-      session = {
-        ...opened,
-        notices: [...startupNotices, ...(opened.notices ?? []), ...(taken?.notices ?? [])],
-      };
+      baseNotices = [...(opened.notices ?? []), ...(taken?.notices ?? [])];
+      session = opened;
     }
+    let startupFile = session.file;
+    const saveStartupEntry = (entry: StoredExtensionEntry): void => {
+      try {
+        startupFile?.saveExtensionEntry(entry);
+      } catch (error) {
+        if (startupFile !== undefined) {
+          startupFile = undefined;
+          startupNotices.push(noLongerSavedNotice(messageOf(error)));
+        }
+      }
+    };
+    const unloadedNotices =
+      extensionRuntime?.bindSession({
+        entries: session.extensionEntries ?? [],
+        writeEntry: saveStartupEntry,
+        checkUnloaded: resumed !== undefined,
+      }) ?? [];
+    await extensionRuntime?.dispatchSessionStart(resumed !== undefined ? "resume" : "startup");
+    session = {
+      ...session,
+      file: startupFile,
+      notices: [...startupNotices, ...baseNotices, ...unloadedNotices],
+    };
     const { provider, id } = chosen.value.model;
     const rootLocks = createSessionLocks({ home, repoRoot: settings.repoRoot });
     // Ctrl+N and Ctrl+R take the new Session's lock first, and the controller releases the
@@ -387,6 +409,8 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
         dispatchInput: runtime.dispatchInput,
         onSessionShutdown: runtime.onSessionShutdown,
         onSessionStart: runtime.onSessionStart,
+        bindSession: runtime.bindSession,
+        setEntrySink: runtime.setEntrySink,
         async reload(currentSessionId) {
           const preflight = await prepared.checkProjectInstructions?.();
           if (preflight !== undefined && !preflight.ok) {

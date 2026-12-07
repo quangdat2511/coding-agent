@@ -5,6 +5,7 @@ import type { Usage } from "@coding-agent/ai";
 import { errnoOf } from "@coding-agent/tools";
 import type { BuildInfo } from "./build-info.ts";
 import type { Redact } from "./diagnostics.ts";
+import type { StoredExtensionEntry } from "./extensions/entries.ts";
 import { createOwnerOnlyFile } from "./files.ts";
 import type { InterruptedRun } from "./interrupted-run.ts";
 import type { SessionNaming } from "./session-name.ts";
@@ -53,6 +54,10 @@ interface InterruptedRecord extends InterruptedRun {
   readonly occurredAt: string;
 }
 
+export interface ExtensionEntryRecord extends StoredExtensionEntry {
+  readonly record: "extension_entry";
+}
+
 type EventRecord = { readonly record: "event" } & RunEvent;
 
 type SessionFileRecord =
@@ -61,6 +66,7 @@ type SessionFileRecord =
   | NameRecord
   | ReasoningRecord
   | InterruptedRecord
+  | ExtensionEntryRecord
   | EventRecord;
 
 export interface SessionFileSystem {
@@ -73,6 +79,8 @@ export interface SessionFile {
   save(event: RunEvent): void;
   // Appends a `name` record. Only after the first run_started, which creates the file.
   saveName(naming: SessionNaming, occurredAt: string): void;
+  // Appends an `extension_entry` record, or buffers it until the first run_started creates the file.
+  saveExtensionEntry(entry: StoredExtensionEntry): void;
 }
 
 interface SessionFileAccess {
@@ -202,6 +210,14 @@ export function createSessionFile(options: SessionFileOptions): SessionFile {
       const text = line(nameRecord(naming, occurredAt));
       write(() => files.append(path, text));
     },
+    saveExtensionEntry(entry) {
+      const text = line({ record: "extension_entry", ...entry });
+      if (held === undefined) {
+        write(() => files.append(path, text));
+        return;
+      }
+      held += text;
+    },
   };
 }
 
@@ -237,5 +253,6 @@ export function reopenSessionFile(options: ReopenSessionFileOptions): ReopenedSe
     saveSystemPrompt: (prompt, occurredAt) => append(line(systemPromptRecord(prompt, occurredAt))),
     // A resumed Session never asks for a name (ADR 0009 §4.10), so this only keeps the contract.
     saveName: (naming, occurredAt) => append(line(nameRecord(naming, occurredAt))),
+    saveExtensionEntry: (entry) => append(line({ record: "extension_entry", ...entry })),
   };
 }
