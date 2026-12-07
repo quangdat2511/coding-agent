@@ -38,3 +38,17 @@ export function oneRow(text: string): string {
     .replace(/\t/g, "    ")
     .replace(/\p{Cc}/gu, "");
 }
+
+// Collapses each run of whitespace into one space and drops other control characters, without
+// trimming outer spaces so adjacent styled spans keep spaces between them.
+export function collapseInline(text: string): string {
+  return text.replace(/\s+/g, " ").replace(/\p{Cc}/gu, "");
+}
+
+// A border is one row, so the text in it is too: a line break or a tab, as in an error message
+// that a refusal quotes, would split the border across two rows and push the frame past the
+// screen. Each run of white space becomes one space, and other control characters, which would
+// move the cursor as they do in the Session view (rows.ts), are dropped.
+export function oneLine(text: string): string {
+  return collapseInline(text).trim();
+}
