@@ -2,6 +2,7 @@ import type { AgentResult, AgentRun, RunEvent, RunLimits } from "@coding-agent/a
 import type { Message } from "@coding-agent/ai";
 import type { OpenAgentRun } from "./agent-run-factory.ts";
 import { messageOf, redactValue } from "./diagnostics.ts";
+import type { SessionEntryBinding, StoredExtensionEntry } from "./extensions/entries.ts";
 import type { InputEvent } from "./extensions/public.ts";
 import type { InputDispatchOutcome } from "./extensions/runner.ts";
 import type { ExtensionReloadSummary } from "./extensions/runtime.ts";
@@ -229,6 +230,7 @@ export interface OpenedSession {
   readonly name?: string;
   readonly transcript?: readonly Message[];
   readonly log?: readonly SessionLogEntry[];
+  readonly extensionEntries?: readonly StoredExtensionEntry[];
   readonly notices?: readonly string[];
   // Sends the naming request (ADR 0009 §4.10), once, right after the Session's first run_started.
   // Only a Session created in this process has it: a resumed one never asks again. Left out, the
@@ -286,6 +288,8 @@ export interface SessionExtensions {
   dispatchInput(event: InputEvent): Promise<InputDispatchOutcome>;
   onSessionShutdown?(reason: "new" | "resume"): Promise<void>;
   onSessionStart?(reason: "new" | "resume", sessionId: string): Promise<void>;
+  bindSession?(input: SessionEntryBinding): readonly string[];
+  setEntrySink?(writeEntry: ((entry: StoredExtensionEntry) => void) | undefined): void;
   reload?(sessionId: string): Promise<SessionExtensionsReloadResult>;
 }
 
@@ -487,6 +491,16 @@ export function createSessionController(options: SessionControllerOptions): Sess
       stopSaving(messageOf(error));
     }
   }
+
+  function saveExtensionEntry(entry: StoredExtensionEntry): void {
+    try {
+      sessionFile?.saveExtensionEntry(entry);
+    } catch (error) {
+      stopSaving(messageOf(error));
+    }
+  }
+
+  options.extensions?.setEntrySink?.(saveExtensionEntry);
 
   function publishState(): void {
     publish({ type: "state", state: state() });
@@ -918,7 +932,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // Makes `next` the current Session: the Prompt Queue is discarded, the previous Session's naming
   // request is aborted, and every subscriber gets another `opened` (ADR 0009 §7.2). Only then is
   // the previous Session's lock released, after its last line (§5.5).
-  function adopt(next: SessionSwitch): void {
+  function adopt(next: SessionSwitch, reason: "new" | "resume"): void {
     naming.abort();
     naming = new AbortController();
     queue.discard();
@@ -935,6 +949,13 @@ export function createSessionController(options: SessionControllerOptions): Sess
     onDisk = hasCodingTask(log);
     for (const text of opened.notices ?? []) log.push(redactValue(noticeEntry(text), redact));
     sessionFile = opened.file;
+    const unloadedNotices =
+      options.extensions?.bindSession?.({
+        entries: opened.extensionEntries ?? [],
+        writeEntry: saveExtensionEntry,
+        checkUnloaded: reason === "resume",
+      }) ?? [];
+    for (const text of unloadedNotices) log.push(redactValue(noticeEntry(text), redact));
     nameSession = opened.nameSession;
     openRun = next.openRun;
     publish({ type: "opened", log: [...log], state: state() });
@@ -974,7 +995,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         switched.opened.abandon();
         return { ok: false, reason: { code: "stopping" } };
       }
-      adopt(switched.opened);
+      adopt(switched.opened, reason);
       await options.extensions?.onSessionStart?.(reason, session.id);
     } finally {
       transitioning = false;

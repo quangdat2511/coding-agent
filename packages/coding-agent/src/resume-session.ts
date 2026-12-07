@@ -130,7 +130,13 @@ function readSaved(
     return { run, entry: interruptedEntryOf(run, runEvents) };
   });
   const log = [...saved.log, ...interrupted.map(({ entry }) => entry)];
-  const session = { id: sessionId, name: saved.name, transcript: transcriptOf(log), log };
+  const session = {
+    id: sessionId,
+    name: saved.name,
+    transcript: transcriptOf(log),
+    log,
+    extensionEntries: saved.extensionEntries,
+  };
   const reason = rebuildReason(saved.systemPrompt, builtNow);
   const kept = reason === undefined ? saved.systemPrompt : undefined;
   const systemPrompt = kept?.text ?? builtNow.systemPrompt;

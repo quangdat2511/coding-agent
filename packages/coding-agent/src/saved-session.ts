@@ -2,6 +2,10 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type RunEvent, transcriptFromRunEvents } from "@coding-agent/agent-core";
 import type { Message } from "@coding-agent/ai";
+import {
+  EXTENSION_ENTRY_CUSTOM_TYPE_PATTERN,
+  type StoredExtensionEntry,
+} from "./extensions/entries.ts";
 import { type InterruptedRun, interruptedEntryOf } from "./interrupted-run.ts";
 import type { ModelId } from "./run-config.ts";
 import { SCHEMA_VERSION, type SystemPromptRecord } from "./session-file.ts";
@@ -28,6 +32,7 @@ export interface SavedSession {
   readonly name: string;
   readonly events: readonly RunEvent[];
   readonly log: readonly SavedLogEntry[];
+  readonly extensionEntries: readonly StoredExtensionEntry[];
   readonly systemPrompt?: SystemPromptRecord;
   readonly openRunIds: readonly string[];
   // Where the last well-formed line ends, when the file does not end in that line and a newline.
@@ -83,6 +88,16 @@ function isWellFormed(fields: Fields): boolean {
             isObject(result) && areStrings(result.providerToolCallId) && isObject(result.message),
         )
       );
+    case "extension_entry":
+      return (
+        typeof fields.occurredAt === "string" &&
+        typeof fields.extension === "string" &&
+        typeof fields.customType === "string" &&
+        fields.extension.length > 0 &&
+        EXTENSION_ENTRY_CUSTOM_TYPE_PATTERN.test(fields.customType) &&
+        !Number.isNaN(Date.parse(fields.occurredAt)) &&
+        "data" in fields
+      );
     default:
       return areStrings(fields.record);
   }
@@ -128,6 +143,7 @@ export function parseSavedSession(bytes: Buffer): SavedSession | undefined {
   let systemPrompt: SystemPromptRecord | undefined;
   const events: RunEvent[] = [];
   const log: SavedLogEntry[] = [];
+  const extensionEntries: StoredExtensionEntry[] = [];
   const openRunIds = new Set<string>();
 
   for (const { line } of lines) {
@@ -165,6 +181,12 @@ export function parseSavedSession(bytes: Buffer): SavedSession | undefined {
         openRunIds.delete(interrupted.runId);
         break;
       }
+      case "extension_entry": {
+        const { occurredAt, extension, customType, data } =
+          fields as unknown as StoredExtensionEntry;
+        extensionEntries.push({ occurredAt, extension, customType, data });
+        break;
+      }
     }
   }
 
@@ -176,6 +198,7 @@ export function parseSavedSession(bytes: Buffer): SavedSession | undefined {
     name: name ?? provisionalSessionName(firstTask ?? ""),
     events,
     log,
+    extensionEntries,
     ...(systemPrompt === undefined ? {} : { systemPrompt }),
     openRunIds: [...openRunIds],
     ...(end + 1 === bytes.length ? {} : { cutAt: end }),

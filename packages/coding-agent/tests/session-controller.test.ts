@@ -2539,7 +2539,11 @@ const listed = (id: string, status: SessionListEntry["status"]): SessionListEntr
 describe("the Session Actions", () => {
   it("says whether the Session left behind has a Session file, which its first Coding Task creates", async () => {
     const saved: string[] = [];
-    const file: SessionFile = { save: (event) => saved.push(event.type), saveName: () => {} };
+    const file: SessionFile = {
+      save: (event) => saved.push(event.type),
+      saveName: () => {},
+      saveExtensionEntry: () => {},
+    };
     const startOn = (sessionFile: SessionFile | undefined) =>
       start({ sessionFile, sessions: fakeSwitcher().sessions });
     const previousSaved = async (started: ReturnType<typeof start>) => {
@@ -3048,7 +3052,11 @@ describe("SessionController extensions.reload", () => {
   it("refreshes next-run systemPrompt while preserving Session, Transcript, Session file, and Prompt Queue", async () => {
     const fakes = fakeRuns();
     const saved: string[] = [];
-    const file: SessionFile = { save: (event) => saved.push(event.type), saveName: () => {} };
+    const file: SessionFile = {
+      save: (event) => saved.push(event.type),
+      saveName: () => {},
+      saveExtensionEntry: () => {},
+    };
     const started = start({
       openRun: fakes.openRun,
       sessionFile: file,

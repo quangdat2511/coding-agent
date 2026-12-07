@@ -12,6 +12,13 @@ import {
   type ExtensionSource,
   type ResolvedExtensionCandidate,
 } from "./discovery.ts";
+import {
+  createExtensionEntryStore,
+  type ExtensionEntryStore,
+  type SessionEntryBinding,
+  type StoredExtensionEntry,
+  unloadedExtensionEntriesNotice,
+} from "./entries.ts";
 import { type BuiltinExtensionDescriptor, type LoadedExtension, loadExtensions } from "./loader.ts";
 import type {
   ExtensionAPI,
@@ -149,6 +156,8 @@ export interface StartupExtensionRuntime {
   >;
   onSessionShutdown(reason: "new" | "resume"): Promise<void>;
   onSessionStart(reason: "new" | "resume", sessionId: string): Promise<void>;
+  bindSession(input: SessionEntryBinding): readonly string[];
+  setEntrySink(writeEntry: ((entry: StoredExtensionEntry) => void) | undefined): void;
   reload(sessionId: string): Promise<ExtensionRuntimeReloadResult>;
   waitForObservers(graceMs?: number): Promise<void>;
   shutdown(reason: SessionShutdownReason): Promise<void>;
@@ -180,6 +189,7 @@ function createCompositeExtensionTransaction(params: {
   readonly replaceable: boolean;
   readonly runner: ExtensionRunner;
   readonly toolManager: ExtensionToolManager;
+  readonly entryStore: ExtensionEntryStore;
 }): ExtensionTransaction {
   const staging = createStagingTransaction(params.id);
   const runnerTx = params.runner.beginExtensionLoad(params.id);
@@ -188,6 +198,8 @@ function createCompositeExtensionTransaction(params: {
     kind: params.source === "builtin" ? "builtin" : "user",
     replaceable: params.replaceable,
   });
+  let phase: "loading" | "committed" | "rolled_back" = "loading";
+  let invalidated = false;
 
   const registerHook = (
     target: Pick<ExtensionAPI, "on">,
@@ -225,11 +237,20 @@ function createCompositeExtensionTransaction(params: {
       staging.api.registerShortcut(name, options);
     },
     appendEntry(customType: string, data: JsonValue): void {
-      staging.api.appendEntry(customType, data);
+      if (invalidated || phase === "rolled_back") {
+        throw new Error(`Extension "${params.id}" API handle is stale`);
+      }
+      if (phase === "loading") {
+        throw new Error(
+          `Extension "${params.id}" cannot call appendEntry during setup(); call it from a hook, tool execute, or shortcut handler`,
+        );
+      }
+      params.entryStore.append(params.id, customType, data);
     },
   };
 
   const rollback = (): void => {
+    phase = "rolled_back";
     staging.rollback();
     toolTx.rollback();
     runnerTx.rollback();
@@ -247,10 +268,12 @@ function createCompositeExtensionTransaction(params: {
         rollback();
         throw error;
       }
+      phase = "committed";
       return staging.commit();
     },
     rollback,
     invalidate(): void {
+      invalidated = true;
       staging.invalidate();
     },
   };
@@ -391,6 +414,8 @@ export async function createStartupExtensionRuntime(
       }),
       onSessionShutdown: async () => undefined,
       onSessionStart: async () => undefined,
+      bindSession: () => [],
+      setEntrySink: () => undefined,
       reload: async () => ({ loaded: [], failed: [], skipped: [], notices: [] }),
       waitForObservers: async () => undefined,
       shutdown: async () => undefined,
@@ -412,6 +437,9 @@ export async function createStartupExtensionRuntime(
   const activeEventStreams = new Set<Promise<void>>();
   const uiByExtension = new Map<string, ExtensionUIContext>();
   const defaultUI = createHeadlessExtensionUI();
+  const entryStore = createExtensionEntryStore({
+    redact: options.redact,
+  });
 
   const getUIFor = (extensionId: string): ExtensionUIContext => {
     const cached = uiByExtension.get(extensionId);
@@ -456,6 +484,7 @@ export async function createStartupExtensionRuntime(
       hasUI: options.mode === "interactive",
       ui: defaultUI,
       getUI: getUIFor,
+      getSessionStore: (extensionId) => entryStore.forExtension(extensionId),
       getCurrentToolCallId: (toolName) => toolCallIdLookup?.(toolName),
       cancelRun: () => options.cancelRun(),
       redact: options.redact,
@@ -484,6 +513,7 @@ export async function createStartupExtensionRuntime(
           replaceable: replaceable === true,
           runner: createdRunner,
           toolManager: createdToolManager,
+          entryStore,
         }),
     });
     loadedHandles = loadedResult.loaded;
@@ -648,6 +678,16 @@ export async function createStartupExtensionRuntime(
       if (runner === undefined) return;
       runner.setSessionId(sessionId);
       await runner.dispatchSessionStart({ reason });
+    },
+    bindSession({ entries, writeEntry, checkUnloaded }) {
+      entryStore.reset(entries, writeEntry);
+      if (checkUnloaded !== true) return [];
+      const loadedIds = new Set(loadedHandles.map((handle) => handle.id));
+      const missing = entryStore.unloadedExtensionIds(loadedIds);
+      return missing.length === 0 ? [] : [unloadedExtensionEntriesNotice(missing)];
+    },
+    setEntrySink(writeEntry) {
+      entryStore.setSink(writeEntry);
     },
     async reload(sessionId) {
       currentSessionId = sessionId;

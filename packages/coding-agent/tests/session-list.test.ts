@@ -106,7 +106,7 @@ describe("listing a Repository Root's Sessions", () => {
       headerLine(FIRST, root),
       promptLine(),
       ...runLines("run-1", "Fix it", "11:00"),
-      recordLine("extension_entry", { occurredAt: "2026-12-02T13:00:00.000Z", extension: "todo" }),
+      recordLine("future_record", { occurredAt: "2026-12-02T13:00:00.000Z", detail: "unknown" }),
     ]);
 
     expect(await list()).toMatchObject([
