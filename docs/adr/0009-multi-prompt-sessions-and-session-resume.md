@@ -1472,6 +1472,31 @@ amended this record:
   `{ action: "handled" }` (`ADR 0011 §4.1`), `session.submit` short-circuits without opening an
   Agent Run or queuing and replies with `{ ok: true, handled: true }` (mirrored in `TuiActions`).
 
+On 2026-12-07, [CDA-284](https://datn-fit-hcmus.atlassian.net/browse/CDA-284) ([ADR 0012](./0012-prompt-cache-warming.md))
+amended this record:
+
+- **Session file `usage` record** (§4.2): added
+  `{ schemaVersion: 1, record: "usage", occurredAt, kind: "cache_warm", provider, model, usage, note? }`
+  without bumping `SCHEMA_VERSION` (`1`). `usage` strips `Usage.raw` and passes through
+  `redactValue`. Only completed, non-aborted refreshes are written; failed/aborted refreshes are
+  dropped. Excluded from `transcriptOf(log)`, `lastModelOf(saved)`, and `Run Limits`.
+- **Listing `lastActivity` exclusion** (§4.12): `record: "usage"` (`kind: "cache_warm"`) entries
+  do **not** advance `lastActivity`, so background `idle` Cache Warming never reorders `--continue`
+  or the Session picker ahead of recent interactive work.
+- **Session Usage and Session lock safety** (§5.5, §7.2): successful `cache_warm` refreshes fold
+  into `ControllerState.session.usage` (`Session Usage`) both live and on Resume (`usageOf(log)`),
+  while `name` record usage remains excluded (§4.10). `CacheWarmer` runs synchronous
+  fire-and-forget abort before `onSessionShutdown`, inside `adopt(next)` before `next.commit()`
+  releases the old `Session lock`, on `extensions.reload` before the old `ExtensionRunner` is
+  invalidated, and in `stop()` before releasing `<id>.lock`.
+- **Cache warming status pull getter and coalesced `"meta"` notices** (§7.2, §8.1):
+  `SessionController` exposes synchronous `cacheWarmingStatus()` without altering `ControllerState`
+  or `TuiModel`. When `notices.cacheWarming` is enabled (`<CODING_AGENT_HOME>/settings.json` or
+  `CODING_AGENT_CACHE_WARMING_NOTICES`), `projectSessionLogEntry` tail-coalesces consecutive
+  `cache_warm` entries with matching `note` into a `"meta"` notice.
+- **`sessionNamer` cache retention** (§4.10): naming requests pass `cacheRetention: "none"`, omit
+  `sessionId`, and bypass `CacheWarmer` interception.
+
 On 2026-12-08, [CDA-292](https://datn-fit-hcmus.atlassian.net/browse/CDA-292),
 [CDA-293](https://datn-fit-hcmus.atlassian.net/browse/CDA-293),
 [CDA-294](https://datn-fit-hcmus.atlassian.net/browse/CDA-294),

@@ -974,6 +974,22 @@ Zero Pi code is copied; any future file adapting Pi code must carry the MIT noti
 
 ### 9. Amendments
 
+On 2026-12-07, [CDA-284](https://datn-fit-hcmus.atlassian.net/browse/CDA-284) ([ADR 0012](./0012-prompt-cache-warming.md))
+amended this record:
+
+- **`cache_warming_decision` Extension Hook** (§4.1, §4.3, §8.1): added
+  `api.on("cache_warming_decision", handler)` (`CacheWarmingAction = "warm" | "stop"`,
+  `CacheWarmingDecisionEvent { warmCost, missCost, continuationProbability, action }`,
+  `CacheWarmingDecisionEventResult { action? }`) and added `"cache_warming_decision"` to
+  `ExtensionHookEventName` and `DialogDisallowedHook`.
+- **Sequential last-override-wins dispatch and isolation** (§4.2, §4.3): `ExtensionRunner` and
+  `StartupExtensionRuntime` expose `dispatchCacheWarmingDecision(event, signal?)`, running
+  snapshotted handlers sequentially against a frozen `event` in load + registration order with
+  last-override-wins semantics, a `5_000 ms` per-handler timeout
+  (`CreateExtensionRunnerOptions.cacheWarmingDecisionTimeoutMs`), fail-open error/timeout
+  isolation via `emitIssue`, and short-circuiting on `invalidated`, `shutdownPromise`, or
+  `signal?.aborted`.
+
 On 2026-12-08, [CDA-290](https://datn-fit-hcmus.atlassian.net/browse/CDA-290), recorded in
 [ADR 0013](./0013-context-compaction.md) §15, amended this record:
 
