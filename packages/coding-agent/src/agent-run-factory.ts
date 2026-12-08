@@ -37,7 +37,12 @@ export type AgentRunsConfig = Pick<RunConfig, "givenRepoRoot" | "verification"> 
   readonly approvalPolicy: ApprovalPolicy;
 };
 
-export type AgentRunConfig = AgentRunsConfig & ModelPortConfig & Pick<RunConfig, "limits">;
+export type AgentRunConfig = AgentRunsConfig &
+  ModelPortConfig &
+  Pick<RunConfig, "limits"> & {
+    readonly sessionId?: string;
+    readonly cacheRetention?: CacheRetention;
+  };
 
 // What changes from one Agent Run of a Session to the next.
 export interface AgentRunRequest {

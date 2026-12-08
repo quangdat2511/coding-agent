@@ -194,20 +194,17 @@ export function buildParams(
   }
 
   if (cacheControl) {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const message = messages[i];
-      if (message?.role !== "user") continue;
-      const blocks = asBlocks(message.content);
-      if (blocks.length === 0) break;
-      const last = blocks[blocks.length - 1];
+    const lastMessage = messages.at(-1);
+    if (lastMessage?.role === "user") {
+      const blocks = asBlocks(lastMessage.content);
+      const last = blocks.at(-1);
       if (last) {
         blocks[blocks.length - 1] = withCacheControl(
           last as Anthropic.ContentBlockParam & Record<string, unknown>,
           cacheControl,
         );
-        message.content = blocks;
+        lastMessage.content = blocks;
       }
-      break;
     }
   }
 

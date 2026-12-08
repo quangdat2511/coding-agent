@@ -152,7 +152,6 @@ async function answerOf(
       signal,
       parallelToolCalls: false,
       cacheRetention: "none",
-      sessionId: null,
       ...(cap === undefined ? {} : { maxOutputTokens: cap }),
     },
   );

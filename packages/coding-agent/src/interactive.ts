@@ -345,7 +345,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
     );
     if (!chosen.ok) return refuse(chosen.message);
     const cacheRetention = resolveCacheRetention(undefined, safeEnv);
-    const runs = prepared.withModel({ ...chosen.value, sessionId, cacheRetention });
+    const runs = prepared.withModel(chosen.value);
     const taken = lock.taken;
     let session: OpenedSession;
     let baseNotices: NonNullable<OpenedSession["notices"]>;
@@ -405,7 +405,6 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       prepared,
       model: { provider, id },
       runs,
-      modelConfig: { ...chosen.value, sessionId, cacheRetention },
       given: options.args.model !== undefined,
       env: safeEnv,
       credentials,

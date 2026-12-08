@@ -440,15 +440,13 @@ describe("a model that declares no capabilities", () => {
 });
 
 describe("prompt cache options on a ModelPort", () => {
-  it("forwards configured sessionId and cacheRetention, and suppresses sessionId when null", async () => {
-    const port = createModelPort({
-      ...configFor("openai", "gpt-4o-mini"),
-      sessionId: "sess-configured",
-      cacheRetention: "long",
-    });
+  it("forwards per-request sessionId and cacheRetention, and omits them when unset", async () => {
+    const port = createModelPort(configFor("openai", "gpt-4o-mini"));
 
     await withProvider(replay("openai/tool-call.txt"), async (sent) => {
-      await port.stream(context, request()).result();
+      await port
+        .stream(context, { ...request(), sessionId: "sess-configured", cacheRetention: "long" })
+        .result();
       expect(sent[0]?.body).toMatchObject({
         prompt_cache_key: "sess-configured",
         prompt_cache_retention: "24h",
@@ -456,11 +454,29 @@ describe("prompt cache options on a ModelPort", () => {
     });
 
     await withProvider(replay("openai/tool-call.txt"), async (sent) => {
-      await port
-        .stream(context, { ...request(), cacheRetention: "none", sessionId: null })
-        .result();
+      await port.stream(context, { ...request(), cacheRetention: "none" }).result();
       expect(sent[0]?.body).not.toHaveProperty("prompt_cache_key");
       expect(sent[0]?.body).not.toHaveProperty("prompt_cache_retention");
     });
   });
+
+  it.each([
+    ["google", "gemini-2.5-flash"],
+    ["openrouter", "openai/gpt-4o-mini"],
+    ["xai", "grok-4.3"],
+    ["opencode", "deepseek-v4.1-flash"],
+  ] as const)(
+    "ignores cacheRetention and sessionId on unsupported provider %s without throwing",
+    async (provider, model) => {
+      const port = createModelPort(configFor(provider, model));
+      await withProvider(replay(`${provider}/tool-call.txt`), async (sent) => {
+        await port
+          .stream(context, { ...request(), sessionId: "sess-ignored", cacheRetention: "long" })
+          .result();
+        expect(sent[0]?.body).not.toHaveProperty("prompt_cache_key");
+        expect(sent[0]?.body).not.toHaveProperty("prompt_cache_retention");
+        expect(sent[0]?.body).not.toHaveProperty("cache_control");
+      });
+    },
+  );
 });

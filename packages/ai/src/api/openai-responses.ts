@@ -175,7 +175,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
           : undefined;
       const promptCacheRetention =
         model.capabilities?.longCacheRetention === true && cacheRetention === "long"
-          ? "24h"
+          ? ("24h" as const)
           : undefined;
 
       const response = await client.chat.completions.create(
@@ -192,7 +192,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
           max_tokens: options?.maxTokens,
           stream: true,
           stream_options: { include_usage: true },
-        } as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming,
+        },
         { signal: options?.signal },
       );
 

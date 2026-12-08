@@ -1,4 +1,4 @@
-import type { ModelCapabilities } from "./types.ts";
+import type { ModelCapabilities, PromptCacheLifetime } from "./types.ts";
 
 // ---------------------------------------------------------------------------
 // Default capabilities per (Provider × API Variant)
@@ -114,6 +114,18 @@ export const OPENCODE_GO_CHAT_COMPLETIONS_CAPABILITIES: ModelCapabilities = Obje
   cacheControlBreakpoints: false,
 });
 
+/** Custom Chat Completions API (OpenAI-compatible endpoints without OpenAI prompt caching). */
+export const CUSTOM_CHAT_COMPLETIONS_CAPABILITIES: ModelCapabilities = Object.freeze({
+  parallelToolCallControl: true,
+  cancellation: "client_abort_only",
+  toolArgumentDelivery: "streamed",
+  usageTiming: "final",
+  serverSideTools: false,
+  promptCacheKey: false,
+  longCacheRetention: false,
+  cacheControlBreakpoints: false,
+});
+
 // ---------------------------------------------------------------------------
 // Per-model override mechanism & shared attacher
 // ---------------------------------------------------------------------------
@@ -146,13 +158,25 @@ export function withModelOverrides(
 export function applyCapabilities<T extends { id: string; name: string; provider: string }>(
   models: readonly T[],
   defaultCapabilities: ModelCapabilities,
-  overrides?: Record<string, Partial<ModelCapabilities>>,
-): (T & { capabilities: ModelCapabilities })[] {
+  overrides?: Record<
+    string,
+    Partial<ModelCapabilities> & { readonly promptCache?: PromptCacheLifetime }
+  >,
+  defaultPromptCache?: PromptCacheLifetime,
+): (T & { capabilities: ModelCapabilities; promptCache?: PromptCacheLifetime })[] {
   return models.map((m) => {
     const modelOverride = overrides?.[m.id];
     const capabilities = modelOverride
-      ? withModelOverrides(defaultCapabilities, modelOverride)
+      ? withModelOverrides(defaultCapabilities, {
+          ...modelOverride,
+          promptCache: undefined,
+        } as Partial<ModelCapabilities>)
       : defaultCapabilities;
-    return { ...m, capabilities };
+    const promptCache = modelOverride?.promptCache ?? defaultPromptCache;
+    return {
+      ...m,
+      capabilities,
+      ...(promptCache !== undefined ? { promptCache } : {}),
+    };
   });
 }

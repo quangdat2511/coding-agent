@@ -12,10 +12,7 @@ import type { RunConfig } from "./run-config.ts";
 export type ModelPortConfig = Pick<
   RunConfig,
   "model" | "credential" | "sampling" | "transportRetryBound"
-> & {
-  readonly sessionId?: string;
-  readonly cacheRetention?: CacheRetention;
-};
+>;
 
 // The Session's ModelPort. Agent Core sees a plain ModelPort. Coding Agent also sends the naming
 // request through it (ADR 0009 §4.10), which caps the output below the configured limit.
@@ -28,7 +25,7 @@ export interface SessionModelPort extends ModelPort {
       // Replaces the configured `maxOutputTokens` for this request only.
       readonly maxOutputTokens?: number;
       readonly cacheRetention?: CacheRetention;
-      readonly sessionId?: string | null;
+      readonly sessionId?: string;
     },
   ): ModelStream;
 }
@@ -38,8 +35,6 @@ export function createModelPort({
   credential,
   sampling,
   transportRetryBound,
-  sessionId,
-  cacheRetention,
 }: ModelPortConfig): SessionModelPort {
   const { capabilities, ...identity } = model;
   if (capabilities === undefined) {
@@ -58,22 +53,15 @@ export function createModelPort({
   return {
     identity,
     capabilities,
-    stream: (context, request) => {
-      const { signal, parallelToolCalls, maxOutputTokens } = request;
-      const effectiveSessionId =
-        request.sessionId === null ? undefined : (request.sessionId ?? sessionId);
-      const effectiveCacheRetention = request.cacheRetention ?? cacheRetention;
-      return directory.stream(model, context, {
+    stream: (context, { signal, parallelToolCalls, maxOutputTokens, cacheRetention, sessionId }) =>
+      directory.stream(model, context, {
         ...settings,
         ...(maxOutputTokens === undefined ? {} : { maxTokens: maxOutputTokens }),
         apiKey: credential.reveal(),
         signal,
         ...(capabilities.parallelToolCallControl ? { parallelToolCalls } : {}),
-        ...(effectiveSessionId === undefined ? {} : { sessionId: effectiveSessionId }),
-        ...(effectiveCacheRetention === undefined
-          ? {}
-          : { cacheRetention: effectiveCacheRetention }),
-      });
-    },
+        ...(sessionId === undefined ? {} : { sessionId }),
+        ...(cacheRetention === undefined ? {} : { cacheRetention }),
+      }),
   };
 }

@@ -5,6 +5,7 @@ import type {
   Model,
   ModelCapabilities,
   ModelStream,
+  PromptCacheLifetime,
   StreamOptions,
 } from "./types.ts";
 
@@ -16,9 +17,13 @@ import type {
  * literal (e.g. `BaseProviderOptions<"messages">` for Anthropic), so callers
  * get a compile-time error if they pass an unsupported variant.
  */
+export type ModelOverride = Partial<ModelCapabilities> & {
+  readonly promptCache?: PromptCacheLifetime;
+};
+
 export interface BaseProviderOptions<V extends ApiVariant = ApiVariant> {
   variant?: V;
-  modelOverrides?: Record<string, Partial<ModelCapabilities>>;
+  modelOverrides?: Record<string, ModelOverride>;
 }
 
 export interface Provider {

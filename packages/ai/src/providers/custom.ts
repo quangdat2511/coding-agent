@@ -6,7 +6,7 @@ import { apiKeyFromEnv } from "../auth/helpers.ts";
 import type { ProviderCredentials } from "../auth/types.ts";
 import {
   ANTHROPIC_MESSAGES_CAPABILITIES,
-  OPENAI_CHAT_COMPLETIONS_CAPABILITIES,
+  CUSTOM_CHAT_COMPLETIONS_CAPABILITIES,
   withModelOverrides,
 } from "../capabilities.ts";
 import { defineProvider, type Provider, type ProviderApi } from "../models.ts";
@@ -29,21 +29,11 @@ interface CustomVariantDefinition {
 
 const CUSTOM_VARIANT_DEFINITIONS: Record<CustomProviderVariant, CustomVariantDefinition> = {
   chat_completions: {
-    defaultCapabilities: {
-      ...OPENAI_CHAT_COMPLETIONS_CAPABILITIES,
-      promptCacheKey: false,
-      longCacheRetention: false,
-      cacheControlBreakpoints: false,
-    },
+    defaultCapabilities: CUSTOM_CHAT_COMPLETIONS_CAPABILITIES,
     stream: openaiStream,
   },
   messages: {
-    defaultCapabilities: {
-      ...ANTHROPIC_MESSAGES_CAPABILITIES,
-      promptCacheKey: false,
-      longCacheRetention: true,
-      cacheControlBreakpoints: true,
-    },
+    defaultCapabilities: ANTHROPIC_MESSAGES_CAPABILITIES,
     stream: anthropicStream,
   },
 };
@@ -66,6 +56,15 @@ export const CustomModelConfigSchema = Type.Object(
     id: Type.String({ minLength: 1, pattern: "^\\S(?:.*\\S)?$" }),
     name: Type.Optional(Type.String({ minLength: 1 })),
     cost: Type.Optional(CustomModelCostSchema),
+    promptCache: Type.Optional(
+      Type.Object(
+        {
+          short: Type.Optional(Type.Number({ minimum: 0 })),
+          long: Type.Optional(Type.Number({ minimum: 0 })),
+        },
+        { additionalProperties: false },
+      ),
+    ),
     capabilities: Type.Optional(
       Type.Partial(
         Type.Object(
@@ -163,6 +162,7 @@ export function createCustomProvider(config: CustomProviderConfig): Provider {
       provider: config.id,
       capabilities,
       ...(cost !== undefined ? { cost } : {}),
+      ...(modelConfig.promptCache !== undefined ? { promptCache: modelConfig.promptCache } : {}),
     };
   });
 

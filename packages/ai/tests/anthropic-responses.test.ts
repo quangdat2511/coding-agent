@@ -695,6 +695,56 @@ describe("Anthropic stream finishReason handling", () => {
     expect(body.messages?.[0]?.content).toBe("hi");
   });
 
+  it("preserves maxTokens: 1 and falls back to ephemeral when longCacheRetention is false", async () => {
+    mockEvents = [
+      { type: "content_block_start", index: 0, content_block: { type: "text" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null } },
+      { type: "message_stop" },
+    ];
+    await collectTurnEndEvent(
+      stream(
+        {
+          id: "claude-sonnet-4-6",
+          name: "Claude Sonnet 4.6",
+          provider: "anthropic",
+          capabilities: {
+            parallelToolCallControl: true,
+            cancellation: "client_abort_only",
+            toolArgumentDelivery: "streamed",
+            usageTiming: "incremental",
+            serverSideTools: false,
+            cacheControlBreakpoints: true,
+            longCacheRetention: false,
+          },
+        },
+        {
+          systemPrompt: "sys",
+          messages: [
+            { role: "user", content: "hi" },
+            {
+              role: "assistant",
+              model: "claude-sonnet-4-6",
+              finishReason: { reason: "end_turn", rawReason: "end_turn" },
+              content: [{ type: "text", text: "hello" }],
+            },
+          ],
+        },
+        { apiKey: "k", maxTokens: 1, cacheRetention: "long" },
+      ),
+    );
+    const body = lastCreateBody as unknown as {
+      max_tokens?: number;
+      system?: Array<{ cache_control?: unknown }>;
+      messages?: Array<{ content?: unknown }>;
+    };
+    expect(body.max_tokens).toBe(1);
+    expect(body.system?.[0]?.cache_control).toEqual({ type: "ephemeral" });
+    // Last message is assistant, so earlier user message must not receive cache_control.
+    expect(body.messages?.[0]?.content).toBe("hi");
+  });
+
   it("parses ephemeral_1h_input_tokens into cacheWrite1hTokens and bills it", async () => {
     mockEvents = [
       {
