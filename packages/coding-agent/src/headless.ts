@@ -1,4 +1,5 @@
 import type { AgentResult, UsageTotals } from "@coding-agent/agent-core";
+import { resolveCacheRetention } from "@coding-agent/ai";
 import type { ChildProcessLauncher } from "@coding-agent/tools";
 import { formatCost, formatTokens } from "@coding-agent/tui/format";
 import { openRun } from "./agent-run-factory.ts";
@@ -189,7 +190,11 @@ export async function runHeadless(options: HeadlessOptions): Promise<HeadlessRes
     }
 
     const opened = await openRun(
-      config,
+      {
+        ...config,
+        cacheRetention: resolveCacheRetention(undefined, safeEnv),
+        sessionId: crypto.randomUUID(),
+      },
       options.launcher,
       safeEnv,
       options.cwd,

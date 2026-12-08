@@ -23,12 +23,14 @@ describe("addUsage", () => {
       inputTokens: 10,
       outputTokens: 5,
       cachedInputTokens: 20,
+      cacheWrite1hTokens: 3,
       reasoningTokens: 8,
     };
     const b: UsageTotals = {
       inputTokens: 15,
       outputTokens: 10,
       cacheWriteTokens: 30,
+      cacheWrite1hTokens: 2,
     };
 
     const result = addUsage(a, b);
@@ -37,6 +39,7 @@ describe("addUsage", () => {
     expect(result.outputTokens).toBe(15);
     expect(result.cachedInputTokens).toBe(20);
     expect(result.cacheWriteTokens).toBe(30);
+    expect(result.cacheWrite1hTokens).toBe(5);
     expect(result.reasoningTokens).toBe(8);
   });
 

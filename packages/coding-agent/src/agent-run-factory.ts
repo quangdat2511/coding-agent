@@ -7,7 +7,7 @@ import {
   type RunLimits,
   type SteerSource,
 } from "@coding-agent/agent-core";
-import type { Message } from "@coding-agent/ai";
+import type { CacheRetention, Message } from "@coding-agent/ai";
 import {
   type ChildProcessLauncher,
   createDefaultTools,
@@ -50,6 +50,8 @@ export interface AgentRunRequest {
   readonly steers?: SteerSource;
   // Optional caller cancellation signal forwarded into ExtensionContext during this run.
   readonly signal?: AbortSignal;
+  readonly sessionId?: string;
+  readonly cacheRetention?: CacheRetention;
 }
 
 // Opens one Agent Run. It is synchronous: everything that reads files ran when the Session was
@@ -182,11 +184,26 @@ export async function prepareAgentRuns(
       const model = createModelPort(modelConfig);
       return {
         model,
-        open: ({ systemPrompt, transcript, limits, steers, signal }) => {
+        open: ({ systemPrompt, transcript, limits, steers, signal, sessionId, cacheRetention }) => {
+          const runModel =
+            sessionId === undefined && cacheRetention === undefined
+              ? model
+              : {
+                  ...model,
+                  stream: (
+                    context: Parameters<SessionModelPort["stream"]>[0],
+                    request: Parameters<SessionModelPort["stream"]>[1],
+                  ) =>
+                    model.stream(context, {
+                      ...request,
+                      ...(sessionId === undefined ? {} : { sessionId }),
+                      ...(cacheRetention === undefined ? {} : { cacheRetention }),
+                    }),
+                };
           const active = getActiveExtensions();
           if (active === undefined) {
             return openAgentRun({
-              model,
+              model: runModel,
               systemPrompt,
               tools: baseTools,
               workspace: workspace.workspace,
@@ -210,7 +227,7 @@ export async function prepareAgentRuns(
             },
           };
           const opened = openAgentRun({
-            model,
+            model: runModel,
             systemPrompt,
             tools: currentTools().registry,
             workspace: workspace.workspace,
@@ -312,6 +329,8 @@ export async function openRun(
     systemPrompt,
     limits: config.limits,
     ...(signal !== undefined ? { signal } : {}),
+    ...(config.sessionId === undefined ? {} : { sessionId: config.sessionId }),
+    ...(config.cacheRetention === undefined ? {} : { cacheRetention: config.cacheRetention }),
   });
   if (!opened.ok) return opened;
   return { ...opened, systemPrompt, toolNames, skippedInstructions };

@@ -3635,4 +3635,17 @@ describe("interactive extension discovery, trust gate, notices, and scrubbed res
       { customType: "state.v1", data: { step: 42 } },
     ]);
   });
+
+  it("wires sessionId and CODING_AGENT_CACHE_RETENTION=long into interactive ModelPort", async () => {
+    const models: ModelPortConfig[] = [];
+    const run = start({
+      prepare: scriptedAgent({ models }).prepare,
+      env: offlineEnv({ CODING_AGENT_CACHE_RETENTION: "long" }),
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    expect(models).toHaveLength(1);
+    expect(models[0]?.cacheRetention).toBe("long");
+    expect(models[0]?.sessionId).toBe(run.tui.latest().session.id);
+    await quit(run);
+  });
 });

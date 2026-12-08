@@ -148,7 +148,13 @@ async function answerOf(
   const cap = namingOutputCap(model.identity.provider);
   const stream = model.stream(
     { systemPrompt: NAMING_SYSTEM_PROMPT, messages: [{ role: "user", content: objective }] },
-    { signal, parallelToolCalls: false, ...(cap === undefined ? {} : { maxOutputTokens: cap }) },
+    {
+      signal,
+      parallelToolCalls: false,
+      cacheRetention: "none",
+      sessionId: null,
+      ...(cap === undefined ? {} : { maxOutputTokens: cap }),
+    },
   );
   let message: AssistantMessage | undefined;
   for await (const event of stream) {

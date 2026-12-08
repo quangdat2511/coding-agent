@@ -17,6 +17,15 @@ import { createModelEventStream } from "../utils/event-stream.ts";
 import { numberOrUndefined } from "../utils/number.ts";
 import { sanitizeMaxRetries } from "../utils/retry.ts";
 
+const PROMPT_CACHE_KEY_MAX = 64;
+
+function clampPromptCacheKey(sessionId: string | undefined): string | undefined {
+  if (!sessionId) return undefined;
+  return sessionId.length <= PROMPT_CACHE_KEY_MAX
+    ? sessionId
+    : sessionId.slice(0, PROMPT_CACHE_KEY_MAX);
+}
+
 export type OpenAIRawFinishReason =
   | OpenAI.Chat.Completions.ChatCompletionChunk.Choice["finish_reason"]
   | (string & {});
@@ -159,6 +168,16 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       const messages = buildParams(context);
       const tools = buildTools(context.tools);
 
+      const cacheRetention = options?.cacheRetention ?? "short";
+      const promptCacheKey =
+        model.capabilities?.promptCacheKey === true && cacheRetention !== "none"
+          ? clampPromptCacheKey(options?.sessionId)
+          : undefined;
+      const promptCacheRetention =
+        model.capabilities?.longCacheRetention === true && cacheRetention === "long"
+          ? "24h"
+          : undefined;
+
       const response = await client.chat.completions.create(
         {
           model: model.id,
@@ -167,11 +186,13 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
           ...(tools && options?.parallelToolCalls !== undefined
             ? { parallel_tool_calls: options.parallelToolCalls }
             : {}),
+          ...(promptCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
+          ...(promptCacheRetention ? { prompt_cache_retention: promptCacheRetention } : {}),
           temperature: options?.temperature,
           max_tokens: options?.maxTokens,
           stream: true,
           stream_options: { include_usage: true },
-        },
+        } as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming,
         { signal: options?.signal },
       );
 

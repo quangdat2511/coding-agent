@@ -1590,4 +1590,39 @@ describe("headless extension defaults and --extension wiring", () => {
       );
     });
   });
+
+  it("wires CODING_AGENT_CACHE_RETENTION=long into headless Anthropic requests", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const repoRoot = join(directory, "repo");
+      const outputDir = join(directory, "output");
+      await cp(NAMED_TASK_REPO, repoRoot, deep);
+      await mkdir(outputDir, deep);
+
+      await withProvider(replay("anthropic/text-turn.txt"), async (sent) => {
+        const res = await runHeadless({
+          args: {
+            taskFile: NAMED_TASK_FILE,
+            provider: "anthropic",
+            model: "claude-haiku-4-5",
+            approvalPolicy: "auto-approve",
+            outputDir,
+            profile: "default",
+            repoRoot,
+          },
+          cwd: directory,
+          env: { ANTHROPIC_API_KEY: "test-key", CODING_AGENT_CACHE_RETENTION: "long" },
+          signal: new AbortController().signal,
+          stdout: () => {},
+          stderr: () => {},
+          launcher,
+        });
+        expect(res.exitCode).toBe(0);
+        expect(sent).toHaveLength(1);
+        const body = sent[0]?.body as {
+          system?: Array<{ cache_control?: unknown }>;
+        };
+        expect(body.system?.[0]?.cache_control).toEqual({ type: "ephemeral", ttl: "1h" });
+      });
+    });
+  });
 });

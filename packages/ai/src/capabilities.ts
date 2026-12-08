@@ -26,6 +26,9 @@ export const ANTHROPIC_MESSAGES_CAPABILITIES: ModelCapabilities = Object.freeze(
   toolArgumentDelivery: "streamed",
   usageTiming: "incremental",
   serverSideTools: false,
+  promptCacheKey: false,
+  cacheControlBreakpoints: true,
+  longCacheRetention: true,
 });
 
 /** OpenAI Chat Completions API (GPT / o-series via `openai` SDK). */
@@ -35,6 +38,9 @@ export const OPENAI_CHAT_COMPLETIONS_CAPABILITIES: ModelCapabilities = Object.fr
   toolArgumentDelivery: "streamed",
   usageTiming: "final",
   serverSideTools: false,
+  promptCacheKey: true,
+  longCacheRetention: true,
+  cacheControlBreakpoints: false,
 });
 
 /**
@@ -53,6 +59,9 @@ export const GOOGLE_GENERATE_CONTENT_CAPABILITIES: ModelCapabilities = Object.fr
   toolArgumentDelivery: "whole",
   usageTiming: "final",
   serverSideTools: true,
+  promptCacheKey: false,
+  longCacheRetention: false,
+  cacheControlBreakpoints: false,
 });
 
 /** OpenRouter Chat Completions API (proxies multiple upstream providers). */
@@ -62,6 +71,9 @@ export const OPENROUTER_CHAT_COMPLETIONS_CAPABILITIES: ModelCapabilities = Objec
   toolArgumentDelivery: "streamed",
   usageTiming: "final",
   serverSideTools: false,
+  promptCacheKey: false,
+  longCacheRetention: false,
+  cacheControlBreakpoints: false,
 });
 
 /**
@@ -76,6 +88,9 @@ export const XAI_CHAT_COMPLETIONS_CAPABILITIES: ModelCapabilities = Object.freez
   toolArgumentDelivery: "whole",
   usageTiming: "final",
   serverSideTools: false,
+  promptCacheKey: false,
+  longCacheRetention: false,
+  cacheControlBreakpoints: false,
 });
 
 /**
@@ -94,6 +109,9 @@ export const OPENCODE_GO_CHAT_COMPLETIONS_CAPABILITIES: ModelCapabilities = Obje
   toolArgumentDelivery: "streamed",
   usageTiming: "final",
   serverSideTools: false,
+  promptCacheKey: false,
+  longCacheRetention: false,
+  cacheControlBreakpoints: false,
 });
 
 // ---------------------------------------------------------------------------

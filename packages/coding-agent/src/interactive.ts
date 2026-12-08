@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { resolveCacheRetention } from "@coding-agent/ai";
 import type { ChildProcessLauncher, ToolAcquirer } from "@coding-agent/tools";
 import { renderTui } from "@coding-agent/tui";
 import {
@@ -343,7 +344,8 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
         : createSessionLocks({ home, repoRoot: start.settings.repoRoot }),
     );
     if (!chosen.ok) return refuse(chosen.message);
-    const runs = prepared.withModel(chosen.value);
+    const cacheRetention = resolveCacheRetention(undefined, safeEnv);
+    const runs = prepared.withModel({ ...chosen.value, sessionId, cacheRetention });
     const taken = lock.taken;
     let session: OpenedSession;
     let baseNotices: NonNullable<OpenedSession["notices"]>;
@@ -403,6 +405,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       prepared,
       model: { provider, id },
       runs,
+      modelConfig: { ...chosen.value, sessionId, cacheRetention },
       given: options.args.model !== undefined,
       env: safeEnv,
       credentials,
@@ -427,6 +430,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       redact,
       sessions: switcher,
       extensionUi,
+      cacheRetention,
       extensions: {
         dispatchInput: runtime.dispatchInput,
         runShortcut: runtime.dispatchShortcut,

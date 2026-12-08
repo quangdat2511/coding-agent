@@ -1,5 +1,6 @@
 import type { ModelPort } from "@coding-agent/agent-core";
 import {
+  type CacheRetention,
   type Context,
   createProviderDirectory,
   type ModelStream,
@@ -11,7 +12,10 @@ import type { RunConfig } from "./run-config.ts";
 export type ModelPortConfig = Pick<
   RunConfig,
   "model" | "credential" | "sampling" | "transportRetryBound"
->;
+> & {
+  readonly sessionId?: string;
+  readonly cacheRetention?: CacheRetention;
+};
 
 // The Session's ModelPort. Agent Core sees a plain ModelPort. Coding Agent also sends the naming
 // request through it (ADR 0009 §4.10), which caps the output below the configured limit.
@@ -23,6 +27,8 @@ export interface SessionModelPort extends ModelPort {
       readonly parallelToolCalls: false;
       // Replaces the configured `maxOutputTokens` for this request only.
       readonly maxOutputTokens?: number;
+      readonly cacheRetention?: CacheRetention;
+      readonly sessionId?: string | null;
     },
   ): ModelStream;
 }
@@ -32,6 +38,8 @@ export function createModelPort({
   credential,
   sampling,
   transportRetryBound,
+  sessionId,
+  cacheRetention,
 }: ModelPortConfig): SessionModelPort {
   const { capabilities, ...identity } = model;
   if (capabilities === undefined) {
@@ -50,13 +58,22 @@ export function createModelPort({
   return {
     identity,
     capabilities,
-    stream: (context, { signal, parallelToolCalls, maxOutputTokens }) =>
-      directory.stream(model, context, {
+    stream: (context, request) => {
+      const { signal, parallelToolCalls, maxOutputTokens } = request;
+      const effectiveSessionId =
+        request.sessionId === null ? undefined : (request.sessionId ?? sessionId);
+      const effectiveCacheRetention = request.cacheRetention ?? cacheRetention;
+      return directory.stream(model, context, {
         ...settings,
         ...(maxOutputTokens === undefined ? {} : { maxTokens: maxOutputTokens }),
         apiKey: credential.reveal(),
         signal,
         ...(capabilities.parallelToolCallControl ? { parallelToolCalls } : {}),
-      }),
+        ...(effectiveSessionId === undefined ? {} : { sessionId: effectiveSessionId }),
+        ...(effectiveCacheRetention === undefined
+          ? {}
+          : { cacheRetention: effectiveCacheRetention }),
+      });
+    },
   };
 }

@@ -43,6 +43,9 @@ describe("Model Capabilities Constants", () => {
       toolArgumentDelivery: "streamed",
       usageTiming: "incremental",
       serverSideTools: false,
+      promptCacheKey: false,
+      cacheControlBreakpoints: true,
+      longCacheRetention: true,
     });
   });
 
@@ -53,6 +56,9 @@ describe("Model Capabilities Constants", () => {
       toolArgumentDelivery: "streamed",
       usageTiming: "final",
       serverSideTools: false,
+      promptCacheKey: true,
+      longCacheRetention: true,
+      cacheControlBreakpoints: false,
     });
   });
 
@@ -63,6 +69,9 @@ describe("Model Capabilities Constants", () => {
       toolArgumentDelivery: "whole",
       usageTiming: "final",
       serverSideTools: true,
+      promptCacheKey: false,
+      longCacheRetention: false,
+      cacheControlBreakpoints: false,
     });
   });
 
@@ -73,6 +82,9 @@ describe("Model Capabilities Constants", () => {
       toolArgumentDelivery: "streamed",
       usageTiming: "final",
       serverSideTools: false,
+      promptCacheKey: false,
+      longCacheRetention: false,
+      cacheControlBreakpoints: false,
     });
   });
 
@@ -83,6 +95,9 @@ describe("Model Capabilities Constants", () => {
       toolArgumentDelivery: "whole",
       usageTiming: "final",
       serverSideTools: false,
+      promptCacheKey: false,
+      longCacheRetention: false,
+      cacheControlBreakpoints: false,
     });
   });
 });

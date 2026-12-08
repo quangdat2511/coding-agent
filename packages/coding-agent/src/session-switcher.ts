@@ -1,3 +1,4 @@
+import { resolveCacheRetention } from "@coding-agent/ai";
 import type { ModelAgentRuns, PreparedAgentRuns } from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
@@ -28,6 +29,7 @@ export interface SessionSwitcherOptions {
   // The current Session's model and the Agent Runs opened with it.
   readonly model: ModelId;
   readonly runs: ModelAgentRuns;
+  readonly modelConfig: Parameters<ReadyAgentRuns["withModel"]>[0];
   // Whether `model` came from --provider and --model, which every Session then keeps.
   readonly given: boolean;
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -62,9 +64,14 @@ const failed = (message: string) => ({ ok: false, reason: { code: "failed", mess
 
 export function createSessionSwitcher(options: SessionSwitcherOptions): InteractiveSessionSwitcher {
   const { locks, prepared, env, redact } = options;
-  let current = { model: options.model, runs: options.runs };
+  let current = { model: options.model, runs: options.runs, modelConfig: options.modelConfig };
   // The lock a switch took that is neither committed nor abandoned.
   let pending: HeldLock | undefined;
+  const cacheRetention = resolveCacheRetention(undefined, env);
+  const runsFor = (
+    modelConfig: Parameters<ReadyAgentRuns["withModel"]>[0],
+    sessionId: string,
+  ): ModelAgentRuns => prepared.withModel({ ...modelConfig, sessionId, cacheRetention });
 
   async function builtNow(reason: "new" | "resume") {
     const built = await prepared.rebuildSystemPrompt(reason);
@@ -82,7 +89,11 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
 
   function switchOf(
     lock: HeldLock | undefined,
-    next: { readonly model: ModelId; readonly runs: ModelAgentRuns },
+    next: {
+      readonly model: ModelId;
+      readonly runs: ModelAgentRuns;
+      readonly modelConfig: Parameters<ReadyAgentRuns["withModel"]>[0];
+    },
     open: () => OpenedSession,
   ): SessionSwitch {
     pending = lock;
@@ -122,10 +133,10 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
         );
       }
       const lock = taken.ok ? taken.lock : undefined;
-      const { runs } = current;
+      const next = { ...current, runs: runsFor(current.modelConfig, sessionId) };
       return {
         ok: true,
-        opened: switchOf(lock, current, () => ({
+        opened: switchOf(lock, next, () => ({
           id: sessionId,
           systemPrompt: built.builtNow.systemPrompt,
           file:
@@ -140,7 +151,7 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
                   redact,
                 }),
           notices,
-          nameSession: sessionNamer({ model: runs.model, redact }),
+          nameSession: sessionNamer({ model: next.runs.model, redact }),
         })),
       };
     },
@@ -157,12 +168,12 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
       });
       if (!read.ok) return read;
       const { model, name } = read.read;
-      let next = current;
+      let next: typeof current | undefined;
       let kept: string | undefined;
       try {
         // A given model wins with no notice, as it does for --continue, so it skips these steps.
         if (options.given) {
-          next = current;
+          next = { ...current, runs: runsFor(current.modelConfig, sessionId) };
         } else if (model === undefined) {
           kept = keptModelNotice(current.model, undefined);
         } else if (model.provider !== current.model.provider || model.id !== current.model.id) {
@@ -172,11 +183,12 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
             redact,
           );
           if (checked.ok) {
-            next = { model, runs: prepared.withModel(checked.value) };
+            next = { model, runs: runsFor(checked.value, sessionId), modelConfig: checked.value };
           } else {
             kept = keptModelNotice(current.model, checked.message);
           }
         }
+        next ??= { ...current, runs: runsFor(current.modelConfig, sessionId) };
       } catch (error) {
         // The lock is not the controller's yet, so nothing else would release it.
         read.lock.release();

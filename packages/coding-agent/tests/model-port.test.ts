@@ -126,7 +126,9 @@ const providers = [
     credentialHeader: ["x-api-key", secret],
     disableParallel: { tool_choice: { type: "auto", disable_parallel_tool_use: true } },
     wire: {
-      system: "You are a coding agent.",
+      system: [
+        { type: "text", text: "You are a coding agent.", cache_control: { type: "ephemeral" } },
+      ],
       messages: [
         { role: "user", content: "Read a.txt and b.txt" },
         {
@@ -146,11 +148,19 @@ const providers = [
               tool_use_id: "call_b",
               content: "b.txt does not exist",
               is_error: true,
+              cache_control: { type: "ephemeral" },
             },
           ],
         },
       ],
-      tools: [{ name: "read", description: "Read a file", input_schema: readSchema }],
+      tools: [
+        {
+          name: "read",
+          description: "Read a file",
+          input_schema: readSchema,
+          cache_control: { type: "ephemeral" },
+        },
+      ],
     },
   },
   {
@@ -426,5 +436,31 @@ describe("a model that declares no capabilities", () => {
     expect(() => createModelPort(configFor("google", "gemini-2.5-flash", { model }))).toThrow(
       'google model "custom" declares no Model Capabilities',
     );
+  });
+});
+
+describe("prompt cache options on a ModelPort", () => {
+  it("forwards configured sessionId and cacheRetention, and suppresses sessionId when null", async () => {
+    const port = createModelPort({
+      ...configFor("openai", "gpt-4o-mini"),
+      sessionId: "sess-configured",
+      cacheRetention: "long",
+    });
+
+    await withProvider(replay("openai/tool-call.txt"), async (sent) => {
+      await port.stream(context, request()).result();
+      expect(sent[0]?.body).toMatchObject({
+        prompt_cache_key: "sess-configured",
+        prompt_cache_retention: "24h",
+      });
+    });
+
+    await withProvider(replay("openai/tool-call.txt"), async (sent) => {
+      await port
+        .stream(context, { ...request(), cacheRetention: "none", sessionId: null })
+        .result();
+      expect(sent[0]?.body).not.toHaveProperty("prompt_cache_key");
+      expect(sent[0]?.body).not.toHaveProperty("prompt_cache_retention");
+    });
   });
 });

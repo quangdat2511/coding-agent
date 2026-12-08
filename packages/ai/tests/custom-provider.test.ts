@@ -508,7 +508,12 @@ describe("Model Capabilities & Directory Compatibility", () => {
     expect(models).toHaveLength(1);
     expect(models[0]?.name).toBe("Custom GPT");
     expect(models[0]?.provider).toBe("custom-openai");
-    expect(models[0]?.capabilities).toEqual(OPENAI_CHAT_COMPLETIONS_CAPABILITIES);
+    expect(models[0]?.capabilities).toEqual({
+      ...OPENAI_CHAT_COMPLETIONS_CAPABILITIES,
+      promptCacheKey: false,
+      longCacheRetention: false,
+      cacheControlBreakpoints: false,
+    });
   });
 
   it("defaults capabilities to ANTHROPIC_MESSAGES_CAPABILITIES for messages", () => {
@@ -522,7 +527,12 @@ describe("Model Capabilities & Directory Compatibility", () => {
     const models = provider.getModels();
     expect(models).toHaveLength(1);
     expect(models[0]?.provider).toBe("custom-anthropic");
-    expect(models[0]?.capabilities).toEqual(ANTHROPIC_MESSAGES_CAPABILITIES);
+    expect(models[0]?.capabilities).toEqual({
+      ...ANTHROPIC_MESSAGES_CAPABILITIES,
+      promptCacheKey: false,
+      longCacheRetention: true,
+      cacheControlBreakpoints: true,
+    });
   });
 
   it("applies per-model capability overrides accurately", () => {

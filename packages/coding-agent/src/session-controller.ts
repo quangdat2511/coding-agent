@@ -1,5 +1,5 @@
 import type { AgentResult, AgentRun, RunEvent, RunLimits } from "@coding-agent/agent-core";
-import type { Message } from "@coding-agent/ai";
+import type { CacheRetention, Message } from "@coding-agent/ai";
 import type { OpenAgentRun } from "./agent-run-factory.ts";
 import { messageOf, redactValue } from "./diagnostics.ts";
 import type {
@@ -346,6 +346,7 @@ export interface SessionControllerOptions {
   // state, answers `dialog.resolve` through it and tells it what the Agent Run does (an Approval
   // asked, a cancellation, a Session switch).
   readonly extensionUi?: ExtensionUiStore;
+  readonly cacheRetention?: CacheRetention;
 }
 
 // The message of a Session Action's `failed` refusal when the controller has no SessionSwitcher.
@@ -716,6 +717,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
         transcript: session.transcript,
         limits: options.limits,
         steers,
+        ...(session.id ? { sessionId: session.id } : {}),
+        ...(options.cacheRetention === undefined ? {} : { cacheRetention: options.cacheRetention }),
       });
     } catch (error) {
       return { ok: false, message: messageOf(error) };

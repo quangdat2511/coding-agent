@@ -65,6 +65,7 @@ export interface Usage {
   outputTokens: number;
   cachedInputTokens?: number;
   cacheWriteTokens?: number;
+  cacheWrite1hTokens?: number;
   reasoningTokens?: number;
   cost?: UsageCost;
   raw?: Record<string, unknown>;
@@ -77,6 +78,16 @@ export interface ModelCapabilities {
   readonly toolArgumentDelivery: "streamed" | "whole";
   readonly usageTiming: "incremental" | "final";
   readonly serverSideTools: boolean;
+  readonly promptCacheKey?: boolean;
+  readonly longCacheRetention?: boolean;
+  readonly cacheControlBreakpoints?: boolean;
+}
+
+export type CacheRetention = "none" | "short" | "long";
+
+export interface PromptCacheLifetime {
+  readonly short?: number;
+  readonly long?: number;
 }
 
 // API-variant selector (ADR 0004 §2, ADR 0006 §2)
@@ -99,6 +110,7 @@ export interface Model {
   provider: string;
   capabilities?: ModelCapabilities;
   cost?: ModelCost;
+  promptCache?: PromptCacheLifetime;
 }
 
 // Messages
@@ -142,6 +154,8 @@ export interface StreamOptions {
   signal?: AbortSignal;
   // Honoured only where the model declares parallelToolCallControl.
   parallelToolCalls?: boolean;
+  cacheRetention?: CacheRetention;
+  sessionId?: string;
 }
 
 export type ContentBlockDelta = { type: "text_delta"; text: string };

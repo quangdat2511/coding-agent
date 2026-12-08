@@ -29,11 +29,21 @@ interface CustomVariantDefinition {
 
 const CUSTOM_VARIANT_DEFINITIONS: Record<CustomProviderVariant, CustomVariantDefinition> = {
   chat_completions: {
-    defaultCapabilities: OPENAI_CHAT_COMPLETIONS_CAPABILITIES,
+    defaultCapabilities: {
+      ...OPENAI_CHAT_COMPLETIONS_CAPABILITIES,
+      promptCacheKey: false,
+      longCacheRetention: false,
+      cacheControlBreakpoints: false,
+    },
     stream: openaiStream,
   },
   messages: {
-    defaultCapabilities: ANTHROPIC_MESSAGES_CAPABILITIES,
+    defaultCapabilities: {
+      ...ANTHROPIC_MESSAGES_CAPABILITIES,
+      promptCacheKey: false,
+      longCacheRetention: true,
+      cacheControlBreakpoints: true,
+    },
     stream: anthropicStream,
   },
 };
@@ -68,6 +78,9 @@ export const CustomModelConfigSchema = Type.Object(
             toolArgumentDelivery: Type.Union([Type.Literal("streamed"), Type.Literal("whole")]),
             usageTiming: Type.Union([Type.Literal("incremental"), Type.Literal("final")]),
             serverSideTools: Type.Boolean(),
+            promptCacheKey: Type.Boolean(),
+            longCacheRetention: Type.Boolean(),
+            cacheControlBreakpoints: Type.Boolean(),
           },
           { additionalProperties: false },
         ),

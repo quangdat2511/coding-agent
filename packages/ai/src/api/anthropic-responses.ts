@@ -2,6 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { calculateCost } from "../cost.ts";
 import type {
   AssistantMessage,
+  CacheRetention,
   Context,
   FinishReason,
   Model,
@@ -39,18 +40,46 @@ export function mapAnthropicFinishReason(
   }
 }
 
-export function buildTools(tools?: readonly ToolDeclaration[]): Anthropic.Tool[] | undefined {
+type CacheControl = { type: "ephemeral" } | { type: "ephemeral"; ttl: "1h" };
+
+function cacheControlOf(
+  cacheRetention: CacheRetention,
+  longCacheRetention: boolean | undefined,
+): CacheControl | undefined {
+  if (cacheRetention === "none") return undefined;
+  if (cacheRetention === "long" && longCacheRetention) return { type: "ephemeral", ttl: "1h" };
+  return { type: "ephemeral" };
+}
+
+function withCacheControl<T extends Record<string, unknown>>(
+  block: T,
+  cacheControl: CacheControl | undefined,
+): T {
+  if (!cacheControl) return block;
+  return { ...block, cache_control: cacheControl } as T;
+}
+
+export function buildTools(
+  tools?: readonly ToolDeclaration[],
+  cacheControl?: CacheControl,
+): Anthropic.Messages.Tool[] | undefined {
   if (!tools || tools.length === 0) return undefined;
-  return tools.map((t) => ({
-    name: t.name,
-    description: t.description,
-    input_schema: t.parameters as Anthropic.Tool.InputSchema,
-  }));
+  return tools.map((t, index) => {
+    const tool: Anthropic.Messages.Tool = {
+      name: t.name,
+      description: t.description,
+      input_schema: t.parameters as Anthropic.Tool.InputSchema,
+    };
+    return index === tools.length - 1
+      ? withCacheControl(tool as Anthropic.Messages.Tool & Record<string, unknown>, cacheControl)
+      : tool;
+  });
 }
 
 interface UsageMetadataContainer {
   cachedInputTokens?: number;
   cacheWriteTokens?: number;
+  cacheWrite1hTokens?: number;
   rawUsage?: Record<string, unknown>;
 }
 
@@ -64,6 +93,12 @@ function mergeUsageMetadata(container: UsageMetadataContainer, wireUsage: unknow
   const cacheWrite = usageRecord.cache_creation_input_tokens;
   if (typeof cacheWrite === "number") {
     container.cacheWriteTokens = cacheWrite;
+  }
+  const cacheCreation = usageRecord.cache_creation as
+    | { ephemeral_1h_input_tokens?: unknown; ephemeral_5m_input_tokens?: unknown }
+    | undefined;
+  if (typeof cacheCreation?.ephemeral_1h_input_tokens === "number") {
+    container.cacheWrite1hTokens = cacheCreation.ephemeral_1h_input_tokens;
   }
   container.rawUsage = {
     ...container.rawUsage,
@@ -94,7 +129,10 @@ function pushUserMessage(
   }
 }
 
-export function buildParams(context: Context): Anthropic.MessageParam[] {
+export function buildParams(
+  context: Context,
+  cacheControl?: CacheControl,
+): Anthropic.MessageParam[] {
   const messages: Anthropic.MessageParam[] = [];
 
   for (const msg of context.messages) {
@@ -155,6 +193,24 @@ export function buildParams(context: Context): Anthropic.MessageParam[] {
     }
   }
 
+  if (cacheControl) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i];
+      if (message?.role !== "user") continue;
+      const blocks = asBlocks(message.content);
+      if (blocks.length === 0) break;
+      const last = blocks[blocks.length - 1];
+      if (last) {
+        blocks[blocks.length - 1] = withCacheControl(
+          last as Anthropic.ContentBlockParam & Record<string, unknown>,
+          cacheControl,
+        );
+        message.content = blocks;
+      }
+      break;
+    }
+  }
+
   return messages;
 }
 
@@ -189,6 +245,9 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         ...(usageMeta.cacheWriteTokens !== undefined
           ? { cacheWriteTokens: usageMeta.cacheWriteTokens }
           : {}),
+        ...(usageMeta.cacheWrite1hTokens !== undefined
+          ? { cacheWrite1hTokens: usageMeta.cacheWrite1hTokens }
+          : {}),
         ...(usageMeta.rawUsage ? { raw: usageMeta.rawUsage } : {}),
       };
       const cost = calculateCost(model.cost, baseUsage);
@@ -220,20 +279,31 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         // and environment proxies are resolved on each request rather than frozen at module load.
         fetch: (url, init) => globalThis.fetch(url, init),
       });
-      const messages = buildParams(context);
-      const tools = buildTools(context.tools);
+      const cacheRetention = options?.cacheRetention ?? "short";
+      const cacheControl =
+        model.capabilities?.cacheControlBreakpoints === true
+          ? cacheControlOf(cacheRetention, model.capabilities.longCacheRetention)
+          : undefined;
+      const messages = buildParams(context, cacheControl);
+      const tools = buildTools(context.tools, cacheControl);
+      const system =
+        context.systemPrompt && context.systemPrompt.length > 0
+          ? cacheControl
+            ? [{ type: "text" as const, text: context.systemPrompt, cache_control: cacheControl }]
+            : context.systemPrompt
+          : undefined;
 
       const anthropicStream = await client.messages.create(
         {
           model: model.id,
           messages: messages,
-          system: context.systemPrompt,
+          ...(system !== undefined ? { system } : {}),
           ...(tools ? { tools } : {}),
           ...(tools && options?.parallelToolCalls === false
             ? { tool_choice: { type: "auto", disable_parallel_tool_use: true } }
             : {}),
           temperature: options?.temperature,
-          max_tokens: options?.maxTokens || 4096,
+          max_tokens: options?.maxTokens ?? 4096,
           stream: true,
         },
         { signal: options?.signal },
