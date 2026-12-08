@@ -731,7 +731,7 @@ every compaction rule, and Agent Core commits what the port returns.
   keeps the provider's raw value in `rawReason`.
 - **Run Events** (§6): the union gains two types and grows from 20 to 22. As §6 requires, each
   `compaction_started` has exactly one `compaction_completed`. Agent Core measures no tokens, so
-  token counts go in `details`.
+  Coding Agent puts the Context Tokens before and after in `details`.
 
   ```typescript
   compaction_started: { compactionId: string; reason: "threshold" | "overflow" }

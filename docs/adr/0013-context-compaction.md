@@ -88,7 +88,8 @@ Two terms belong to `packages/ai/CONTEXT.md`. Group 1 proposes them to Group 3, 
   `session.compact` Action. Its pure functions live in `packages/coding-agent/src/compaction/`.
 - Agent Core holds no compaction logic. It calls the `TranscriptCompactor` port at fixed points,
   checks the result with `applyCompaction`, replaces the start of the Transcript, and emits the Run
-  Events. ADR 0004 §3 gives the port, and ADR 0002 gives the phase, the Run Events and their order.
+  Events. ADR 0004 §10 gives the port, in its 2026-12-08 amendment of §3. ADR 0002 §8 gives the
+  phase, the Run Events and their order, in its 2026-12-08 amendment.
 - Automatic Compaction happens inside an Agent Run. Agent Core calls the port before every Model
   Turn, the first one included, so the threshold between Coding Tasks and the threshold between
   Model Turns share one path. Overflow Recovery also runs inside the Agent Run.
@@ -103,7 +104,7 @@ Each part of the decision is recorded once:
 
 | Part | Record |
 | --- | --- |
-| The `TranscriptCompactor` port, `applyCompaction`, the fold of `transcriptFromRunEvents`, the `context_overflow` contract of `ai` | ADR 0004 §2, §3 and §10, 2026-12-08 amendment |
+| The `TranscriptCompactor` port, `applyCompaction`, the fold of `transcriptFromRunEvents`, the `context_overflow` contract of `ai` | ADR 0004 §10, 2026-12-08 amendment of §2 and §3 |
 | The `compacting` phase, the two Run Events, their order, the invariants, Overflow Recovery inside an Agent Run | ADR 0002 §8, 2026-12-08 amendment |
 | Memory and the system prompt paragraph | ADR 0003 §5, 2026-12-08 amendment |
 | The Compaction Summary wording and the summary request's texts | ADR 0009 §2 |
@@ -195,7 +196,7 @@ Window".
   model compacts above 183,616 tokens, and a long task then compacts where Pi does not.
 - Cost of the default: on a model with a smaller window, the threshold does not start a compaction
   before the provider refuses the request at the real window. Overflow Recovery then compacts and
-  retries once. Until Group 3 builds the classifier of §7, that refusal settles `MODEL_FAILURE`, as
+  retries once. Until Group 3 builds the classifier of §13, that refusal settles `MODEL_FAILURE`, as
   it does today. A person on such a model sets the value, for example 200,000 for Claude. A demo can
   set 32,000 to show a compaction.
 - A model change between Agent Runs resolves the Context Window again for the next Agent Run, from
@@ -255,6 +256,9 @@ An invalid value:
   the value. A missing file is not an error. Nobody reads a notice in an unattended
   run, and a typo such as `CODING_AGENT_COMPACTION=fasle` must not run a whole comparison job with
   compaction on.
+- Headless reads only the `compaction` part of the file. `cacheWarming` stays `"off"` in headless
+  ([CDA-280](https://datn-fit-hcmus.atlassian.net/browse/CDA-280) §2),
+  so headless does not check that key. An invalid `cacheWarming` does not stop the run.
 
 | Problem | Text |
 | --- | --- |
@@ -322,7 +326,7 @@ ends in a Context Overflow. ADR 0002 gives its order inside an Agent Run.
   way.
 - Run Limits bound the cost: each attempt counts as a Model Turn, and the compaction counts toward
   `maxDurationMs` and `maxCostUsd`.
-- Until Group 3 builds the classifier of ADR 0004 §2 (as amended), no signal reaches Agent Core, and
+- Until Group 3 builds the classifier of §13, no signal reaches Agent Core, and
   a Context Overflow settles `MODEL_FAILURE` as today. The threshold path does not wait for `ai`.
   Overflow Recovery is built and tested against a fake `ModelPort` that emits the new signals.
 
@@ -379,7 +383,8 @@ One summary request on the Session's model turns the replaced messages into note
   cache writes, so the request sets neither.
 - Only a finished answer counts: finish reason `end_turn` or `stop_sequence`, as for the naming
   request. The port returns `failed` for a stop at the output cap, `content_filter`, an error,
-  empty text after trimming, or any Tool Call. A cut summary must never replace the history.
+  empty text after trimming, or any Tool Call. A cut summary must never replace part of the
+  Transcript.
 - The whole request has a timeout of 120,000 ms. Like the naming request, it races the stream
   against an abort, so a stream that ignores its signal still ends. A timeout makes the port return
   `failed`. Inside an Agent Run, `maxDurationMs` also applies.
@@ -410,7 +415,7 @@ The read and modified file lists:
   Call whose Tool Result has `isError: false`. `read` adds its path to the read list. `write` and
   `edit` add their path to the modified list. A path in both lists stays in the modified list only.
   `bash`, `grep`, `find` and `ls` add nothing.
-- A path inside the workspace is written relative to the workspace.
+- A path inside the Repository Root is written relative to the Repository Root.
 - The lists merge with the lists of the previous Compaction Summary. Each list keeps its 100
   newest paths.
 
@@ -498,7 +503,8 @@ TUI. In short:
 
 ### 13. What `packages/ai` must classify
 
-Group 3 builds this in `packages/ai`, and ADR 0004 §2 (2026-12-08 amendment) records the contract:
+Group 3 builds this in `packages/ai`. ADR 0004 §10 records the contract in its 2026-12-08
+amendment of §2:
 
 1. `NormalizedFinishReason` gains `"context_overflow"`. Anthropic's `model_context_window_exceeded`
    maps to it.

@@ -1511,7 +1511,7 @@ These sections changed in place: §2, §4.2, §7.2, §7.3, §8.1 and §8.7.
   older build that meets a version 2 line lists the file as newer and refuses its resume. A
   Session that never compacted stays readable by an older build. Earlier records kept version 1,
   because a reader that skips them stays correct. A reader that skips a compaction sends the
-  replaced history again, and today's `transcriptFromRunEvents` throws on an unknown Run Event
+  replaced messages again, and today's `transcriptFromRunEvents` throws on an unknown Run Event
   type. Version 2 on every line was rejected, because no Session file of the new build then opens
   in an older one. `events.jsonl` keeps its own rule (ADR 0005 §1, 2026-12-08 amendment).
 - **Deriving the Transcript** (§4.6): `transcriptOf(log)` becomes a fold over the log in file order.
@@ -1531,7 +1531,7 @@ These sections changed in place: §2, §4.2, §7.2, §7.3, §8.1 and §8.7.
 - **A compaction that cannot be applied** (§4.6): examples are a `cutPoint` out of range, a summary
   that is not a `UserMessage` with text, and a result that fails I3. The resume of such a file is
   refused as damaged. The fold never skips such a compaction, because that sends the replaced
-  history and can overflow. `interruptedRunOf` also folds the open run from its carried Transcript,
+  messages and can overflow. `interruptedRunOf` also folds the open run from its carried Transcript,
   because a compaction inside the run indexes into the whole Transcript.
 - **The latest compaction in a live Session** (§4.6, §7): the Session Controller computes the latest
   compaction with the same fold over its own log, after each Agent Run settles and after each

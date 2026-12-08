@@ -359,6 +359,10 @@ compacts its Transcript like an interactive Agent Run, under both Evaluation Pro
   `CODING_AGENT_COMPACTION`, an invalid `compaction` key, or a Settings File that is not valid JSON
   or cannot be read. The process exits before any Agent Run opens. The line names the variable or
   the key, never the value (ADR 0013 §5).
+- **Settings File** (§3, §5): headless reads only the `compaction` part of the Settings File.
+  `cacheWarming` stays `"off"` in headless
+  ([CDA-280](https://datn-fit-hcmus.atlassian.net/browse/CDA-280) §2), so headless does not
+  check that key. An invalid `cacheWarming` does not stop the run.
 - **Versions** (§4): `events.jsonl` raises its version only for a change that makes a reader of the
   current version misread a line that it knows. Examples are a change of the envelope, and a known
   field that changes its name, its type or its meaning. A new Run Event type or a new payload field
@@ -368,9 +372,9 @@ compacts its Transcript like an interactive Agent Run, under both Evaluation Pro
   because the envelope does not change.
 - **Compaction events** (§4): the writer writes `compaction_started` and `compaction_completed` like
   the other stored Run Events. It keeps `compaction_completed.details` whole: the notes, the file
-  lists and the two token counts. The token counts are the only measure of what a compaction freed.
-  The writer still omits only the `details` of a Tool Result, and the redactor applies to these
-  lines as to every line.
+  lists, and the Context Tokens before and after. These two numbers are the only measure of what a
+  compaction freed. The writer still omits only the `details` of a Tool Result, and the redactor
+  applies to these lines as to every line.
 - **`run.json`** (§4): `run.json` gains the values that Coding Agent bound into the port. It is
   written also with `enabled: false`. `contextWindow` is always present, because a configured value
   always exists (ADR 0013 §4). The output cap stays in `sampling`.
