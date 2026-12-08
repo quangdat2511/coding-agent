@@ -35,6 +35,7 @@ import type { SessionController } from "../src/session-controller.ts";
 import { nodeHostProbes, shownPath } from "../src/session-lock.ts";
 import { NAMING_SYSTEM_PROMPT } from "../src/session-name.ts";
 import { sessionsFolder } from "../src/sessions-folder.ts";
+import type { ReadSettingsText } from "../src/settings-file.ts";
 import { worktreeFolderName } from "../src/worktree.ts";
 import { type FakeTui, fakeTui, waitFor } from "./support/fake-tui.ts";
 import { git, initRepository } from "./support/git.ts";
@@ -121,6 +122,7 @@ interface Setup {
   readonly extensions?: readonly string[];
   readonly noExtensions?: true;
   readonly trustRepoExtensions?: true;
+  readonly readSettingsText?: ReadSettingsText;
 }
 
 // A scripted Agent Run starts no child, so it needs no launcher.
@@ -174,6 +176,7 @@ function start(setup: Setup = {}) {
         ? {}
         : { prepareAgentRuns: setup.prepare }
       : { prepareAgentRuns: scriptedAgent().prepare }),
+    ...(setup.readSettingsText === undefined ? {} : { readSettingsText: setup.readSettingsText }),
   });
   return { tui, stdout, stderr, controller, exited };
 }
@@ -271,6 +274,96 @@ describe("the Session", () => {
       "coding-agent: the Project Instructions file AGENTS.md cannot be read: [redacted]\n",
     );
     expect(run.tui.mounted()).toBe(false);
+  });
+});
+
+describe("the Settings File", () => {
+  const settingsPath = () => join(agentHome, "settings.json");
+
+  // Reads the real file and records each path read.
+  const recordingRead = (paths: string[]): ReadSettingsText => {
+    return async (path) => {
+      paths.push(path);
+      return await Bun.file(path).text();
+    };
+  };
+
+  it("is one startup notice, without the value, when it is not valid JSON, and the start goes on", async () => {
+    await writeFile(settingsPath(), `{"compaction": {"enabled": ${secret}}}`);
+    const run = start();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(notices(run.tui.latest())).toEqual([
+      "Ignored settings.json: it is not valid JSON. Using the default values.",
+    ]);
+    expect(run.stderr).toEqual([]);
+    await finish(run);
+  });
+
+  it("is one startup notice with the error code when it cannot be read", async () => {
+    const run = start({
+      readSettingsText: async () => {
+        throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+      },
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(notices(run.tui.latest())).toEqual([
+      "Ignored settings.json: it cannot be read (EACCES). Using the default values.",
+    ]);
+    await finish(run);
+  });
+
+  it("gives no notice when it is missing, or holds keys that no feature reads yet", async () => {
+    const missing = start();
+    await waitFor(() => missing.tui.mounted(), "the TUI");
+    expect(notices(missing.tui.latest())).toEqual([]);
+    await finish(missing);
+
+    await writeFile(settingsPath(), JSON.stringify({ cacheWarming: "bogus", unknown: { a: 1 } }));
+    const known = start();
+    await waitFor(() => known.tui.mounted(), "the TUI");
+    expect(notices(known.tui.latest())).toEqual([]);
+    await finish(known);
+  });
+
+  it("is never read from the repository", async () => {
+    await writeFile(join(repoRoot, "settings.json"), "not json");
+    await mkdir(join(repoRoot, ".coding-agent"));
+    await writeFile(join(repoRoot, ".coding-agent", "settings.json"), "not json");
+    const paths: string[] = [];
+    const run = start({ readSettingsText: recordingRead(paths) });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(paths).toEqual([settingsPath()]);
+    expect(notices(run.tui.latest())).toEqual([]);
+    await finish(run);
+  });
+
+  it("is read once at startup, and Ctrl+N and Ctrl+R do not read it again", async () => {
+    const SAVED_ID = "9f8e7d6c-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+    await saveSession(repoRoot, SAVED_ID, "fix login redirect");
+    await writeFile(settingsPath(), "{}");
+    const paths: string[] = [];
+    const run = start({
+      sessionIds: [SESSION_ID, "7c6b5a49-4c1d-4e5f-9a6b-7c8d9e0f1a2b"],
+      readSettingsText: recordingRead(paths),
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    await runCodingTask(run.tui, "first");
+    // A change to the file takes effect only at the next start.
+    await writeFile(settingsPath(), "not json");
+
+    expect(await run.tui.act("session.new", { discard: 0 })).toMatchObject({ ok: true });
+    expect(await run.tui.act("session.resume", { sessionId: SAVED_ID, discard: 0 })).toEqual({
+      ok: true,
+    });
+
+    expect(paths).toEqual([settingsPath()]);
+    expect(notices(run.tui.latest())).not.toContain(
+      "Ignored settings.json: it is not valid JSON. Using the default values.",
+    );
+    await quit(run);
   });
 });
 

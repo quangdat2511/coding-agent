@@ -356,9 +356,9 @@ compacts its Transcript like an interactive Agent Run, under both Evaluation Pro
   line, at most once per run: "Automatic compaction stopped for the rest of this Coding Task: two
   compactions in a row did not free enough of the Context Window." No line is printed for each
   compaction. Exit code 2 also covers an invalid compaction setting: an invalid
-  `CODING_AGENT_COMPACTION`, an invalid `compaction` key, or a Settings File that is not valid JSON
-  or cannot be read. The process exits before any Agent Run opens. The line names the variable or
-  the key, never the value (ADR 0013 §5).
+  `CODING_AGENT_COMPACTION`, an invalid `compaction` key, or a Settings File that is not valid JSON,
+  is not a JSON object, or cannot be read. The process exits before any Agent Run opens. The line
+  names the variable or the key, never the value (ADR 0013 §5).
 - **Settings File** (§3, §5): headless reads only the `compaction` part of the Settings File.
   `cacheWarming` stays `"off"` in headless
   ([CDA-280](https://datn-fit-hcmus.atlassian.net/browse/CDA-280) §2), so headless does not

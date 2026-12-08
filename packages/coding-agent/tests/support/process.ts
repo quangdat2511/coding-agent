@@ -52,15 +52,25 @@ export async function withTemporaryDirectory<T>(
   }
 }
 
-// Children get only PATH (to find bun) plus what a test adds, so a developer's own provider keys
-// never decide whether a credential is present.
+// A child without a CODING_AGENT_HOME of its test gets this one, so the developer's own Settings
+// File, Sessions and Extensions never take part in a run.
+const TEST_CODING_AGENT_HOME = join(tmpdir(), "coding-agent-test-home");
+
+// Children get only PATH (to find bun) and a CODING_AGENT_HOME of the tests, plus what a test adds,
+// so a developer's own provider keys never decide whether a credential is present.
+const childEnv = (env: Record<string, string> = {}): Record<string, string> => ({
+  PATH: process.env.PATH ?? "",
+  CODING_AGENT_HOME: TEST_CODING_AGENT_HOME,
+  ...env,
+});
+
 export function startProcess(
   command: readonly string[],
   options: { readonly cwd?: string; readonly env?: Record<string, string> } = {},
 ) {
   const child = Bun.spawn([...command], {
     cwd: options.cwd,
-    env: { PATH: process.env.PATH ?? "", ...options.env },
+    env: childEnv(options.env),
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -92,7 +102,7 @@ export function startOnTerminal(
   const decoder = new TextDecoder();
   const child = Bun.spawn([...command], {
     cwd: options.cwd,
-    env: { PATH: process.env.PATH ?? "", ...options.env },
+    env: childEnv(options.env),
     terminal: {
       cols: TERMINAL_COLUMNS,
       rows: 30,

@@ -247,15 +247,15 @@ decided:
 An invalid value:
 
 - On the TUI path, an invalid value never stops the start. The value falls back to the next tier,
-  and Coding Agent shows one startup notice for each problem. If the file is not valid JSON or
-  cannot be read, Coding Agent shows one notice, and every file value falls back to its default. A
-  missing file gives no notice. This is the policy of CDA-280.
+  and Coding Agent shows one startup notice for each problem. If the file is not valid JSON, is not
+  a JSON object, or cannot be read, Coding Agent shows one notice, and every file value falls back
+  to its default. A missing file gives no notice. This is the policy of CDA-280.
 - In headless, three problems end the process with exit code 2 before any Agent Run opens. They
-  are an invalid value of the variable or of a `compaction` key, and a file that is not valid JSON
-  or cannot be read. One line on standard error names the variable or the key and its rule, never
-  the value. A missing file is not an error. Nobody reads a notice in an unattended
-  run, and a typo such as `CODING_AGENT_COMPACTION=fasle` must not run a whole comparison job with
-  compaction on.
+  are an invalid value of the variable or of a `compaction` key, and a file that is not valid JSON,
+  is not a JSON object, or cannot be read. One line on standard error names the variable or the key
+  and its rule, never the value. A missing file is not an error. Nobody reads a notice in an
+  unattended run, and a typo such as `CODING_AGENT_COMPACTION=fasle` must not run a whole
+  comparison job with compaction on.
 - Headless reads only the `compaction` part of the file. `cacheWarming` stays `"off"` in headless
   ([CDA-280](https://datn-fit-hcmus.atlassian.net/browse/CDA-280) §2),
   so headless does not check that key. An invalid `cacheWarming` does not stop the run.
@@ -271,7 +271,8 @@ The loader and the build order:
 
 - `packages/coding-agent/src/settings-file.ts` reads `<CODING_AGENT_HOME>/settings.json` once. A
   missing file counts as an empty object. The loader parses the JSON and returns the object and a
-  list of problems. A problem names a key, never a value.
+  list of problems. A file that is valid JSON but not an object, such as `[]`, is a problem of the
+  whole file, like a file that is not valid JSON. A problem names a key, never a value.
 - Each feature reads its own part. `compactionSettingsOf(file, env)` returns the four values and
   its own problems. The TUI path turns problems into startup notices, and headless turns them into
   exit code 2.

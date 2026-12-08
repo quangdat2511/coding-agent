@@ -95,7 +95,8 @@ async function runNamedTask(
           ...(scenario.noExtensions !== undefined ? { noExtensions: scenario.noExtensions } : {}),
         },
         cwd: directory,
-        env: { GOOGLE_API_KEY: secret, ...env },
+        // The Settings File comes from a temporary CODING_AGENT_HOME, never the developer's.
+        env: { GOOGLE_API_KEY: secret, CODING_AGENT_HOME: "agent-home", ...env },
         signal: signal ?? new AbortController().signal,
         stdout:
           stdout ??
@@ -1275,6 +1276,87 @@ describe("a headless run with a verification command configured", () => {
         });
       },
       { env },
+    );
+  });
+});
+
+describe("a headless run and the Settings File", () => {
+  // Writes the Settings File of the run's CODING_AGENT_HOME with `write`, and keeps its path.
+  const withSettings = (write: (path: string) => Promise<unknown>) => {
+    const settings = { path: "" };
+    const prepare = async (_repoRoot: string, _outputDir: string, directory: string) => {
+      await mkdir(join(directory, "agent-home"), deep);
+      settings.path = join(directory, "agent-home", "settings.json");
+      await write(settings.path);
+    };
+    return { settings, prepare };
+  };
+
+  it.each(["default", "terminalbench"] as const)(
+    "exits 2 before any Agent Run under --profile %s when it is not valid JSON, naming the path and not the value",
+    async (profile) => {
+      const { settings, prepare } = withSettings((path) =>
+        Bun.write(path, `{"compaction": {"enabled": "${secret}"`),
+      );
+      await runNamedTask(
+        inOrder([googleTurn({ text: "never reached" })]),
+        ({ result, stderr, sent, outputDir }) => {
+          expect(result).toEqual({ exitCode: 2 });
+          expect(stderr).toBe(
+            `coding-agent: invalid configuration: ${settings.path} is not valid JSON\n`,
+          );
+          expect(sent).toHaveLength(0);
+          expect(existsSync(outputDir)).toBe(false);
+        },
+        { prepare, profile },
+      );
+    },
+  );
+
+  it("exits 2 before any Agent Run when it cannot be read", async () => {
+    const { settings, prepare } = withSettings((path) => mkdir(path));
+    await runNamedTask(
+      inOrder([googleTurn({ text: "never reached" })]),
+      ({ result, stderr, sent, outputDir }) => {
+        expect(result).toEqual({ exitCode: 2 });
+        expect(stderr).toBe(
+          `coding-agent: invalid configuration: ${settings.path} cannot be read (EISDIR)\n`,
+        );
+        expect(sent).toHaveLength(0);
+        expect(existsSync(outputDir)).toBe(false);
+      },
+      { prepare },
+    );
+  });
+
+  it("runs when it holds keys that headless does not read, such as an invalid cacheWarming", async () => {
+    const { prepare } = withSettings((path) =>
+      Bun.write(path, JSON.stringify({ cacheWarming: "bogus", unknown: [1] })),
+    );
+    await runNamedTask(
+      inOrder([googleTurn({ text: "done" })]),
+      ({ result, stderr }) => {
+        expect(result.exitCode).toBe(0);
+        expect(stderr).not.toContain("invalid configuration");
+      },
+      { prepare },
+    );
+  });
+
+  it("is never read from the repository or the working directory", async () => {
+    await runNamedTask(
+      inOrder([googleTurn({ text: "done" })]),
+      ({ result, stderr }) => {
+        expect(result.exitCode).toBe(0);
+        expect(stderr).not.toContain("invalid configuration");
+      },
+      {
+        prepare: async (repoRoot, _outputDir, directory) => {
+          await Bun.write(join(repoRoot, "settings.json"), "not json");
+          await Bun.write(join(repoRoot, ".coding-agent", "settings.json"), "not json");
+          await Bun.write(join(directory, "settings.json"), "not json");
+        },
+      },
     );
   });
 });
