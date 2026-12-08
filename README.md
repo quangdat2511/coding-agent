@@ -32,7 +32,7 @@ Hệ thống được thiết kế **language-agnostic** — dựa trên khả n
 - **Hai cách chạy:** TUI toàn màn hình để làm việc tương tác, và `coding-agent run` chạy headless cho script và benchmark.
 - **Công cụ:** `read`, `grep`, `find`, `ls` để đọc codebase; `write`, `edit`, `bash` để thay đổi.
 - **Ngữ cảnh:** nạp `AGENTS.md` hoặc `CLAUDE.md` của repository, phần còn lại agent tự đọc khi cần.
-- **Planning:** agent phải lập kế hoạch đánh số trước thao tác thay đổi đầu tiên.
+- **Planning:** system prompt yêu cầu agent lập kế hoạch đánh số trước khi gọi tool thay đổi đầu tiên; đây là chỉ dẫn cho model, runtime không chặn nếu model bỏ qua.
 - **Verification:** chạy lệnh test/lint bạn cấu hình mỗi khi agent báo xong; nếu lệnh fail, agent tiếp tục sửa.
 - **Safety:** trong TUI, mỗi lần `write`, `edit`, `bash` đều chờ bạn duyệt; các tool file bị giữ trong repository; API key bị loại khỏi môi trường của tiến trình con; mỗi lượt chạy có giới hạn số lượt model, số tool call và thời gian. Lệnh `bash` **không** chạy trong sandbox.
 - **Session:** lưu lại và mở tiếp (`--continue`, `--resume`, `--session`); khi agent đang chạy có thể gõ thêm chỉ dẫn (Steer) hoặc xếp việc tiếp theo (Follow-up).
@@ -146,7 +146,7 @@ Các hạng mục dưới đây nằm trong đề xuất ban đầu hoặc đã 
 
 ## Thông tin dự án
 
-**Giảng viên hướng dẫn:** Ngô Ngọc Đăng Khoa
+**Giảng viên hướng dẫn:** ThS. Ngô Ngọc Đăng Khoa và ThS. Trần Duy Thảo
 
 **Nhóm thực hiện:**
 
