@@ -1,17 +1,23 @@
 // A stand-in for the Full-screen TUI: it records every model it is given and hands the test the
 // handlers the host registered, so a test asks for Actions by calling them.
 import type { TuiActions, TuiHandle, TuiHandlers, TuiModel } from "@coding-agent/tui";
+import type { ControllerActions } from "../../src/session-controller.ts";
 
 export interface FakeTui {
   readonly render: (props: {
     model: TuiModel;
     handlers: TuiHandlers;
     startInPicker?: boolean;
+    onExtensionShortcut?: (command: string) => void | Promise<void>;
   }) => TuiHandle;
   readonly mounted: () => boolean;
   // Whether the host asked for the Session picker to show at mount.
   readonly startedInPicker: () => boolean;
   readonly handlers: () => TuiHandlers;
+  // Invokes a registered Extension Shortcut callback, as a key press would.
+  readonly triggerShortcut: (command: string) => Promise<void>;
+  // Invokes `extensions.reload` on the Session Controller without an intermediate cast in tests.
+  readonly reloadExtensions: () => ControllerActions["extensions.reload"]["reply"];
   // Asks for an Action, as a key would.
   readonly act: <K extends keyof TuiActions>(
     id: K,
@@ -26,6 +32,7 @@ export interface FakeTui {
 // `onUpdate` runs after the model is recorded, and a throw from it is a draw that failed.
 export function fakeTui(onUpdate?: (model: TuiModel, count: number) => void): FakeTui {
   let registered: TuiHandlers | undefined;
+  let onShortcut: ((command: string) => void | Promise<void>) | undefined;
   let mounted = false;
   let latest: TuiModel | undefined;
   let atUnmount: TuiModel | undefined;
@@ -36,8 +43,9 @@ export function fakeTui(onUpdate?: (model: TuiModel, count: number) => void): Fa
     return registered;
   };
   return {
-    render({ model, handlers, startInPicker }) {
+    render({ model, handlers, startInPicker, onExtensionShortcut }) {
       registered = handlers;
+      onShortcut = onExtensionShortcut;
       inPicker = startInPicker === true;
       mounted = true;
       latest = model;
@@ -54,6 +62,17 @@ export function fakeTui(onUpdate?: (model: TuiModel, count: number) => void): Fa
     mounted: () => mounted,
     startedInPicker: () => inPicker,
     handlers,
+    async triggerShortcut(command) {
+      if (onShortcut === undefined) throw new Error("no extension shortcut handler was registered");
+      await onShortcut(command);
+    },
+    reloadExtensions: () =>
+      (
+        handlers().onAction as (
+          id: "extensions.reload",
+          args: ControllerActions["extensions.reload"]["args"],
+        ) => ControllerActions["extensions.reload"]["reply"]
+      )("extensions.reload", {}),
     act: (id, args) => handlers().onAction(id, args),
     latest() {
       if (latest === undefined) throw new Error("the TUI was never mounted");
