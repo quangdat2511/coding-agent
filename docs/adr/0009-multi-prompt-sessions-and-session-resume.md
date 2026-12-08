@@ -103,6 +103,95 @@ consecutive failed tool calls". {failure message} is the `VERIFICATION_FAILED` m
 task. Reply with the name only: at most 6 words, in the language of the task, with no quotes and no
 full stop." Its one user message is the first Coding Task's objective.
 
+**Compaction Summary** (ADR 0013 §10). It is a `UserMessage` with string content, worded by Coding
+Agent. A block that does not apply is left out, and no sentence comes before the notes. The system
+prompt explains the tag (ADR 0003 §5). Coding Agent escapes the tags in the text that it wraps, as
+ADR 0013 §10 says.
+
+```text
+<compaction_summary>
+{the notes the model wrote, trimmed}
+<current_task>
+{the current Coding Task's prompt, word for word, when ADR 0013 §10 copies it}
+</current_task>
+<read_files>
+{one path per line}
+</read_files>
+<modified_files>
+{one path per line}
+</modified_files>
+</compaction_summary>
+```
+
+**Summary request** (ADR 0013 §9). Its system prompt is:
+
+```text
+You write the notes that replace the earlier part of a conversation between a person and a coding agent. The agent will see only your notes and the newest messages, and must carry on the work from them. Do not continue the conversation, do not answer anything in it, and do not call tools. Reply with the notes only.
+```
+
+Its one user message holds the blocks below, in this order. A block that does not apply is left out.
+`<current_task>` goes in whenever a Coding Task is current and its prompt is at most 8,000
+estimated tokens. This also holds for a prompt among the Kept Messages, because the Transcript
+cannot tell a Coding Task from a Steer. The escaping of the Compaction Summary applies to every
+block.
+
+```text
+<conversation>
+{the replaced messages, serialized as ADR 0013 §9 says}
+</conversation>
+
+<previous_summary>
+{the notes of the previous Compaction Summary, without its file lists or current_task}
+</previous_summary>
+
+<current_task>
+{the current Coding Task's prompt}
+</current_task>
+
+{the instructions}
+
+{the focus block}
+```
+
+The instructions of a first compaction:
+
+```text
+Write notes on the conversation in <conversation>, so that the agent can carry on without it. Use these Markdown headings, in this order:
+
+## Goal
+What the person wants. When <current_task> is present, it is the Coding Task in progress.
+## Constraints and preferences
+Every instruction and preference the person gave, including messages sent while a Coding Task ran. Where two conflict, keep the later one.
+## Progress
+### Done
+### In progress
+### Blocked
+Include each earlier Coding Task and how it ended. A <task_outcome> message says when one did not finish.
+## Key decisions
+What was decided, and why.
+## Next steps
+What to do next, in order.
+## Critical context
+The exact file paths, names, commands, error messages and test results that the work depends on.
+
+Keep paths, names, commands and error text exactly as they appear. Leave out finished work that later work does not need. Write in the language the person writes in, in at most about 1,500 words.
+```
+
+A repeated compaction uses the same instructions, with this first paragraph instead:
+
+```text
+<previous_summary> holds the notes written when this conversation was compacted before. Update them with the conversation in <conversation>: keep what is still true, add what is new, move finished items to Done, and remove what is no longer true. Use these Markdown headings, in this order:
+```
+
+The focus block comes only with a Manual Compaction whose focus text is not empty (ADR 0013 §11):
+
+```text
+<focus>
+{the person's text}
+</focus>
+The person asked for this compaction and wants the notes to keep the points in <focus> in particular.
+```
+
 ### 3. Prompt Queue
 
 #### 3.1 Shape and ids
@@ -206,7 +295,8 @@ move on after it succeeds.
 
 #### 4.2 Lines and versions
 
-Every line is a JSON object with `schemaVersion: 1` and `record`:
+Every line is a JSON object with `schemaVersion` and `record`. The version is 1, except on the
+three compaction lines that the last bullet below names:
 
 | `record` | Fields beside `schemaVersion` and `record` | Written |
 | --- | --- | --- |
@@ -215,6 +305,7 @@ Every line is a JSON object with `schemaVersion: 1` and `record`:
 | `system_prompt` | `occurredAt`, `text`, `codingAgent` (`version`, `commit`), `tools` (the sorted registered tool names) | at creation, and when rebuilt (§4.7) |
 | `name` | `occurredAt`, `name`, `usage` (the naming request's) | when the model names the Session (§4.10) |
 | `interrupted` | `occurredAt`, `runId`, `toolResults` (one `{ providerToolCallId, message }` per call it closes), `outcomeNote` | once for each run a crash cut off (§4.8) |
+| `compaction` | `occurredAt`, then the data of `compaction_completed`: `compactionId`, `outcome`, `summary` and `cutPoint` on `completed`, `failure` on `failed`, `usage?` and `details?` | at the end of each Manual Compaction, whatever its outcome (§12) |
 | `reasoning` | `occurredAt`, `assistantMessageId`, `text` | just before the `assistant_message_completed` of a message whose reasoning streamed (§4.9) |
 | `extension_entry` | `occurredAt`, `extension`, `customType`, `data` | when an Extension appends state via `api.appendEntry` ([ADR 0011](./0011-extensions-api.md) §6); never shown to the model or in the Session view |
 
@@ -231,6 +322,9 @@ Every line is a JSON object with `schemaVersion: 1` and `record`:
   on `tool_call_completed`, as optional JSON beside the rest of the Tool Result, as
   [CDA-155](https://datn-fit-hcmus.atlassian.net/browse/CDA-155) decided for saved Sessions. The
   model never sees them, so the Transcript does not depend on them.
+- The `compaction` record and the `event` lines of `compaction_started` and `compaction_completed`
+  carry `schemaVersion: 2`. Every other line keeps `schemaVersion: 1`, and the reader's
+  `SCHEMA_VERSION` is 2 (§12, 2026-12-08 amendment).
 
 #### 4.3 Location and file name
 
@@ -728,6 +822,10 @@ interface ControllerState {
   };
   // From the run's start until it settles.
   run?: { id: string; modelTurn: number; maxModelTurns: number };
+  // From the start of a Manual Compaction until its `compaction` entry is published (§12).
+  compaction?: { id: string; startedAt: number }; // startedAt in epoch ms
+  // The Context Tokens of the next request against the Context Window (§12).
+  context?: { tokens: number; window?: number; estimated: boolean };
   queue: {
     items: { id: string; kind: "steer" | "followUp"; text: string }[]; // Steers, then Follow-ups
     editing?: string; // the item locked for an edit
@@ -748,15 +846,16 @@ type ControllerUpdate =
 - The `SessionController` has `state()` and `subscribe(listener)`. `subscribe` sends an `opened`
   with the current log and state at once, then every later update, so a client that attaches at any
   time can redraw. A new or resumed Session sends another `opened`.
-- A `SessionLogEntry` is a Run Event, deltas and progress included; an `interrupted` or `reasoning`
-  record (§4.2); or a Session notice `{ id, text }`. Deltas and progress are published but never
-  written to the Session file.
+- A `SessionLogEntry` is a Run Event, deltas and progress included; an `interrupted`, `reasoning` or
+  `compaction` record (§4.2); or a Session notice `{ id, text }`. Deltas and progress are published
+  but never written to the Session file.
 - `maxModelTurns` comes from the Run Limits the run was opened with, since `run_started` carries
   only the task.
 - The adapter redraws on `opened` from an empty `TuiModel`, projects each `appended` entry with
   `projectSessionLogEntry` (ADR 0004 §10), and maps each `state` onto `TuiModel`'s `session`, `run`,
   `queue`, `pendingDialogs`, `statuses`, and `widgets` (the last three shaped in
-  [ADR 0011](./0011-extensions-api.md) §5.5).
+  [ADR 0011](./0011-extensions-api.md) §5.5). `compaction` maps onto `TuiModel.compaction`, and
+  `context` onto `TuiModel.session.context`.
 - Session notices belong to the Session's history and show as rows of the Session view, as text the
   controller writes:
 
@@ -775,6 +874,7 @@ type ControllerUpdate =
 | an Extension's `run_event` observer queue overflows advisory events (ADR 0011 §4.2) | At most once per Agent Run, names the lagging Extension id. |
 | a resumed Session file holds `extension_entry` records whose owning Extension is not loaded (ADR 0011 §6.3) | Lists the unloaded Extension ids whose entries were preserved untouched in the Session file. |
 | an Extension Shortcut default key conflicts with a built-in binding (ADR 0011 §5.4) | Names the conflicting `ext.<extension>.<name>` command and notes that the built-in binding won. |
+| the thrash guard stops Automatic Compaction, at most once per Agent Run ([ADR 0013](./0013-context-compaction.md) §6) | Automatic compaction stopped for the rest of this Coding Task: two compactions in a row did not free enough of the Context Window. |
 
 Only the crash and rebuild notices come back after a resume (§4.9).
 
@@ -789,20 +889,22 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 
 | Action | Args | Reply | `ok` carries | Refusals |
 | --- | --- | --- | --- | --- |
-| `session.submit` | `text`, `kind` | Promise | `runId`, `itemId`, or `handled: true` | `empty_text`, `failed {message}` |
-| `session.new` | `discard` | Promise | `sessionId` | `run_active`, `follow_ups_waiting {count}`, `failed {message}` |
+| `session.submit` | `text`, `kind` | Promise | `runId`, `itemId`, or `handled: true` | `empty_text`, `compacting`, `failed {message}` |
+| `session.new` | `discard` | Promise | `sessionId` | `run_active`, `compacting`, `follow_ups_waiting {count}`, `failed {message}` |
 | `session.list` | none | Promise | `root`, `sessions` | `failed {message}` |
-| `session.resume` | `sessionId`, `discard` | Promise | nothing | `run_active`, `follow_ups_waiting {count}`, `current`, `held {pid?, hostname?}`, `damaged`, `newer`, `not_found`, `failed {message}` |
+| `session.resume` | `sessionId`, `discard` | Promise | nothing | `run_active`, `compacting`, `follow_ups_waiting {count}`, `current`, `held {pid?, hostname?}`, `damaged`, `newer`, `not_found`, `failed {message}` |
 | `run.cancel` | `runId` | Promise | nothing | `settled`, `failed {message}` |
 | `run.resolveApproval` | `runId`, `approvalId`, `decision`, `reason?` | Promise | nothing | `settled`, `failed {message}` |
-| `queue.sendNow` | `itemId` | sync | nothing | `already_taken`, `already_started`, `not_queued`, `not_follow_up`, `editing` |
+| `session.compact` | `focus?` | Promise | `compactionId` | `stopping`, `failed {message}`, `run_active`, `compacting`, `focus_too_long {limit}`, `nothing_to_compact` |
+| `compaction.cancel` | `compactionId` | Promise | nothing | `settled`, `stopping` |
+| `queue.sendNow` | `itemId` | sync | nothing | `already_taken`, `already_started`, `not_queued`, `not_follow_up`, `editing`, `compacting` |
 | `queue.edit` | `itemId` | sync | nothing | `already_taken`, `already_started`, `not_queued`, `editing` |
 | `queue.editEnd` | `itemId`, `text?` | sync | nothing | `not_editing`, `empty_text` |
 | `queue.delete` | `itemId` | sync | nothing | `already_taken`, `already_started`, `not_queued` |
 | `queue.dequeue` | none | sync | `texts`, Steers then Follow-ups | `editing` |
-| `extensions.reload` | none | Promise | `loaded`, `failed`, `skipped` ([ADR 0011](./0011-extensions-api.md) §2.7) | `run_active`, `stopping`, `failed {message}` |
+| `extensions.reload` | none | Promise | `loaded`, `failed`, `skipped` ([ADR 0011](./0011-extensions-api.md) §2.7) | `run_active`, `compacting`, `stopping`, `failed {message}` |
 | `dialog.resolve` | `dialogId`, `value` (`confirm`: `boolean \| null`; `select`/`input`/`editor`: `string \| null`) | Promise | nothing ([ADR 0011](./0011-extensions-api.md) §5.5) | `settled`, `stopping`, `failed {message}` (includes type mismatch for `kind`) |
-| `app.quit` | `discard` | sync | nothing | `run_active`, `follow_ups_waiting {count}` |
+| `app.quit` | `discard` | sync | nothing | `run_active`, `compacting`, `follow_ups_waiting {count}` |
 
 - `session.submit`'s `kind`, `"steer"` or `"followUp"`, says what the text becomes during a run.
   With no run active, either kind opens a run at once (§3.8). A failed open is refused with `failed`
@@ -877,8 +979,15 @@ export interface TuiModel {
   // Was transcript of TranscriptEntry; the outcome status gains "interrupted".
   sessionView: readonly SessionViewEntry[];
   pendingApproval?: PendingApproval;
-  session: { id: string; name: string; root: string; model: { provider: string; id: string } };
+  session: {
+    id: string;
+    name: string;
+    root: string;
+    model: { provider: string; id: string };
+    context?: { tokens: number; window?: number; estimated: boolean }; // §7.2
+  };
   run?: { id: string; modelTurn: number; maxModelTurns: number };
+  compaction?: { id: string; startedAt: number }; // §7.2
   queue: {
     items: readonly QueuedItem[];
     editing?: string;
@@ -995,7 +1104,8 @@ export interface TuiModel {
 
 The key table is data in `tui`, by context, as Pi-style key strings, with a standard and a Windows
 set. Each binding is named by an Action id or by a TUI command id: `prompt.submit`,
-`prompt.followUp`, `prompt.newLine`, `queue.select`, `picker.open`, `mode.leave` or `run.cancel`.
+`prompt.followUp`, `prompt.newLine`, `queue.select`, `picker.open`, `mode.leave`, `run.cancel` or
+`notes.toggle`.
 
 | Context | Binding | macOS, Linux | Windows, WSL |
 | --- | --- | --- | --- |
@@ -1007,6 +1117,7 @@ set. Each binding is named by an Action id or by a TUI command id: `prompt.submi
 | Prompt | `session.new` | ctrl+n | ctrl+n |
 | Prompt | `picker.open` | ctrl+r | ctrl+r |
 | Prompt | `run.cancel` | escape, ctrl+c | escape, ctrl+c |
+| Prompt | `notes.toggle` | ctrl+o | ctrl+o |
 | Queue selection | `queue.sendNow` | enter | enter |
 | Queue selection | `queue.edit` | e | e |
 | Queue selection | `queue.delete` | d | d |
@@ -1360,6 +1471,232 @@ amended this record:
 - **`session.submit` handled reply** (§7.3): when an Extension's `input` hook returns
   `{ action: "handled" }` (`ADR 0011 §4.1`), `session.submit` short-circuits without opening an
   Agent Run or queuing and replies with `{ ok: true, handled: true }` (mirrored in `TuiActions`).
+
+On 2026-12-08, [CDA-292](https://datn-fit-hcmus.atlassian.net/browse/CDA-292),
+[CDA-293](https://datn-fit-hcmus.atlassian.net/browse/CDA-293),
+[CDA-294](https://datn-fit-hcmus.atlassian.net/browse/CDA-294),
+[CDA-296](https://datn-fit-hcmus.atlassian.net/browse/CDA-296) and
+[CDA-297](https://datn-fit-hcmus.atlassian.net/browse/CDA-297), recorded in
+[ADR 0013](./0013-context-compaction.md), amended this record. A Session compacts its Transcript
+inside its Agent Runs, and the person can ask for a Manual Compaction while no Agent Run is active.
+These sections changed in place: §2, §4.2, §7.2, §7.3, §8.1 and §8.7.
+
+- **Model-facing wording** (§2): §2 gains the Compaction Summary and the texts of the summary
+  request: its system prompt, the blocks of its user message, the instructions and the focus
+  block.
+- **Prompt Queue during a Manual Compaction** (§3.3, §3.6, §3.8): while a Manual Compaction runs,
+  no Agent Run opens and the Session does not change. Waiting Follow-ups keep waiting, and
+  `waiting` does not change. A submission is refused with `compacting`, and the TUI puts its text
+  back in the Prompt. The person presses Enter again after the compaction, at most 120 seconds
+  later. Sometimes the edit of the head Follow-up ends during the compaction, after a run that
+  succeeded. Then that Follow-up's run opens as soon as the compaction ends, whatever its outcome.
+  Holding the text and sending it after the compaction, like Pi's third queue, was rejected. It
+  needs a new kind of queued item with its own edit and delete rules.
+- **The `compaction` record** (§4.1, §4.2): at the end of a Manual Compaction, Coding Agent writes
+  one `compaction` record, whatever its outcome. The record holds the data of
+  `compaction_completed` (ADR 0002 §8, as amended), so one fold and one usage sum serve both forms
+  of compaction. All three outcomes are written, because a failed or cancelled summary request can
+  cost money. No line marks the start. One line is atomic, so a crash cannot leave a summary
+  without its usage. A request that the Action refuses writes nothing, and the focus text is not
+  stored. The Session file keeps the `details` of `compaction_completed`, as it keeps Tool Result
+  `details`, and ADR 0013 §10 gives their fields.
+  - Rejected: a `compaction` record plus the `usage` record of
+    [CDA-281](https://datn-fit-hcmus.atlassian.net/browse/CDA-281), because a crash can split the
+    two lines.
+  - Rejected: writing completed compactions only, because the cost of a failed summary request then
+    vanishes.
+- **Versions** (§4.2): the `compaction` record and the `event` lines of `compaction_started` and
+  `compaction_completed` carry `schemaVersion: 2`. Every other line keeps `schemaVersion: 1`. The
+  reader's `SCHEMA_VERSION` becomes 2, and `versionedSerializer` takes the version per record. An
+  older build that meets a version 2 line lists the file as newer and refuses its resume. A
+  Session that never compacted stays readable by an older build. Earlier records kept version 1,
+  because a reader that skips them stays correct. A reader that skips a compaction sends the
+  replaced messages again, and today's `transcriptFromRunEvents` throws on an unknown Run Event
+  type. Version 2 on every line was rejected, because no Session file of the new build then opens
+  in an older one. `events.jsonl` keeps its own rule (ADR 0005 §1, 2026-12-08 amendment).
+- **Deriving the Transcript** (§4.6): `transcriptOf(log)` becomes a fold over the log in file order.
+  Each entry changes the current Transcript:
+  - An Agent Run folds its Run Events from the current Transcript,
+    `transcriptFromRunEvents(carried, events)` (ADR 0004 §10, as amended).
+  - An `interrupted` record appends its Closing Tool Results, then its Outcome Note, as today.
+  - A `compaction` record with outcome `completed` replaces the Transcript with
+    `[summary, ...transcript.slice(cutPoint)]`. Failed and cancelled records change nothing.
+
+  In both forms, `cutPoint` is an index into the Transcript at that point of the fold. The fold
+  rebuilds the Transcript that the compactor saw, and redaction does not change the number of
+  messages, so no id pointer is needed. The fold also returns the latest compaction: its `details`,
+  and the length of the Transcript right after it. That length is where the messages after the
+  latest compaction begin (ADR 0013 §3). Message 0 is a Compaction Summary in every Session that
+  holds a completed compaction, and in no other Session.
+- **A compaction that cannot be applied** (§4.6): examples are a `cutPoint` out of range, a summary
+  that is not a `UserMessage` with text, and a result that fails I3. The resume of such a file is
+  refused as damaged. The fold never skips such a compaction, because that sends the replaced
+  messages and can overflow. `interruptedRunOf` also folds the open run from its carried Transcript,
+  because a compaction inside the run indexes into the whole Transcript.
+- **The latest compaction in a live Session** (§4.6, §7): the Session Controller computes the latest
+  compaction with the same fold over its own log, after each Agent Run settles and after each
+  Manual Compaction. It binds the result into the port of the next Agent Run. Resume and the live
+  Session use one function.
+- **After a crash** (§4.8): a crash between `compaction_started` and `compaction_completed`
+  replaces nothing, and the run gets an `interrupted` record, as today. A compaction runs after the
+  Tool Results of its batch, so no Tool Call is unanswered at that time. The record holds only
+  the Outcome Note. A crash during a Manual Compaction leaves no line, so nothing needs repair. A
+  failed write reads like a crash at that point.
+- **Redraw** (§4.9): every row stays. A compaction adds one row where it happened, and the
+  compacted rows stay above it. The `compaction` record becomes a Session log entry like
+  `interrupted`: `SavedLogEntry` gains `{ type: "compaction", ... }`. The live Session Controller
+  publishes the same entry at the end of a Manual Compaction, so the live view and the redraw
+  match. An `interrupted` record ends a running compaction, and its row becomes `cancelled`, like a
+  running Verification. Pi's resumed view, which draws only the summary and the Kept Messages, was
+  rejected. The Session view is the person's record, not the model's context.
+- **Listing** (§4.12): a `compaction` record advances the last activity, because the person asked
+  for the compaction. Coding Tasks still count the `run_started` lines, which stay in the file.
+  There is no "compacted N times" field.
+- **Accepted limits** (§4.13): a crash during a Manual Compaction loses the cost of its summary
+  request from Session Usage. The listing parses lines and does not fold. So a well-formed
+  compaction line that cannot be applied shows only at its resume, which is refused. Only a bug or
+  a hand edit writes such a line, because `applyCompaction` checks the result before the write. A
+  fold of every file on each listing was rejected for its cost.
+- **State** (§7.2): `ControllerState` gains `compaction` and `context`.
+  - `compaction` is present from the start of a Manual Compaction until its `compaction` entry is
+    published. The controller appends the entry before it clears the field, so a client never sees
+    the field go without the row. Automatic Compaction adds no field, because its rows show it.
+  - `context` holds the Context Tokens of the next request, measured as `shouldCompact` measures
+    them (ADR 0013 §3), and `window` from `contextWindowFor` (ADR 0013 §4). Coding Agent updates it
+    after each Model Turn, after each compaction, after a Session switch and on resume. `estimated`
+    is true after a compaction until a later Model Turn reports usage, and while no usage exists.
+    `context` changes with `session.model`, because each Agent Run resolves its own Context Window.
+  - The adapter maps them to `TuiModel.compaction` and `TuiModel.session.context`.
+- **Session notices** (§7.2): no Session notice reports the outcome of a compaction, because the
+  compaction row shows it. One new notice reports the thrash guard, at most once per Agent Run. The
+  port reports the guard through a callback that Coding Agent binds as it composes the run. Like
+  the other live notices, it does not come back after a resume. A failed write of the `compaction`
+  record adds the existing notice "This Session is no longer saved". The live Session keeps the
+  compacted Transcript, as a run goes on after a failed write.
+- **Actions** (§7.3): `session.compact` and `compaction.cancel` join the table, and `compacting`
+  joins the refusals of the Actions that open a run or change the Session.
+  - `session.compact` runs only while no Agent Run is active. Automatic Compaction already covers a
+    run. Its checks run in the order of the table. `failed` covers a Session switch or an Extension
+    Reload under way, with the messages of the other Actions.
+  - The controller trims the focus text, and empty text means no focus. The limit is 2,000 Unicode
+    code points of the trimmed text, not UTF-16 units. Longer text is refused, never cut.
+  - `nothing_to_compact` follows ADR 0013 §11, and the refusal calls no model.
+  - The reply carries `compactionId` as soon as the compaction starts, as `session.submit` carries
+    `runId`. Coding Agent issues the id with its `IdSource`, as `compaction-<uuid>`. The outcome
+    arrives as the `compaction` entry and in the state.
+  - `compaction.cancel` aborts the signal of the summary request. The record is written as
+    `cancelled`, with the usage reported. The Action is refused with `settled` for a compaction
+    that is not the one running.
+  - `compacting` refuses `session.submit`, `queue.sendNow`, `session.new`, `session.resume`,
+    `extensions.reload`, `app.quit` and a second `session.compact`. `session.submit` checks it
+    before and after the Extension `input` hooks, as it checks a Session switch.
+  - Allowed during a Manual Compaction: `queue.edit`, `queue.editEnd`, `queue.delete`,
+    `queue.dequeue`, `session.list` and `dialog.resolve`. Extension Shortcuts still run.
+  - `ControllerActions` and `TuiActions` gain both Actions. `extensions.reload` gets `compacting`
+    in `ControllerActions` only, because `TuiActions` does not mirror it.
+  - Queuing a Manual Compaction into the running Agent Run, as OpenCode does, was rejected for now.
+    Cancelling the run and compacting at once, as Pi does, was rejected, because it loses the work
+    of the Coding Task.
+- **Quit and signals** (§7.4): `app.quit` is refused with `compacting`, as it is with
+  `run_active`. To quit, the person cancels first. A signal aborts the Manual Compaction like a
+  cancel. The controller writes the `cancelled` record, and `idle()` waits for it as for a run, so
+  the process exits with 130 after the line. `stop()` aborts the compaction, and the controller
+  calls `moveOn()` at its end.
+- **Frame** (§8.2):
+  - While `TuiModel.compaction` is present, the top border shows `⠋ compacting` in blue with a
+    turning spinner, in place of `● idle` and `! waiting`.
+  - During a Manual Compaction, the TUI draws a temporary row at the end of the Session view,
+    `compaction [running, manual] 0:07`, with an `m:ss` timer from `startedAt`. The projection never
+    makes this row. The TUI hides it as soon as the Session view holds an entry with the same id,
+    so no frame shows both rows.
+  - The Session Usage row ends with a context part, such as `context 171k of 200k (86%)`. A `~`
+    marks an estimate, as in `context ~20k of 200k (~10%)`. On a narrower terminal the part becomes
+    `context 86%`, and then it drops, before any usage field narrows. Without a known Context
+    Window, the part shows the tokens only. The percentage is not capped, so a Context Overflow can
+    show more than 100%. The part is absent until the Session holds a Model Turn or a compaction.
+  - The drop order of the frame does not change.
+  - A status row above the Prompt and a gauge in the top border were rejected. The status row adds
+    a frame element and repeats the row of an Automatic Compaction. The top border already
+    truncates on narrow terminals.
+- **Compaction rows** (§8.1, §8.2): each compaction is one Session view entry where it happened.
+  Its header follows the `verification` and `run` rows:
+
+  ```text
+  compaction [completed, automatic] 171k → 22k tokens · $0.041
+    ▸ 9 lines of notes, 4 files read, 3 modified · Ctrl+O shows them
+
+  compaction [failed, automatic] $0.0040
+    The summary request failed: 529 overloaded_error.
+    Automatic compaction is off for the rest of this Coding Task; Overflow Recovery still runs.
+
+  compaction [completed, overflow recovery] 152k → 19k tokens · $0.037
+  compaction [cancelled, manual] $0.0060
+  compaction [running, automatic]
+  ```
+
+  - The status is `running`, `completed`, `failed` or `cancelled`. A crash redraws `running` as
+    `cancelled`.
+  - The reason words are `automatic` for `threshold`, `overflow recovery` for `overflow`, and
+    `manual` for a Manual Compaction.
+  - The token change shows only on `completed`, from `details.contextTokensBefore` and
+    `contextTokensAfter`, with `formatTokens`. After a Context Overflow the first number is too
+    low, and the row shows it as it is.
+  - The cost is the Turn Cost of the compaction's `usage`, with `formatCost`. It shows on every
+    outcome with a known cost.
+  - A failed row adds the failure message on an indented line. A failed `threshold` row also adds
+    the amber line about Automatic Compaction above. A failed `overflow` row does not.
+  - A completed row with notes adds the collapsed line in the `meta` tone. "Lines of notes" counts
+    the non-empty lines of `details.notes`. A row without `details` has no token change and no
+    collapsed line.
+  - A running Automatic Compaction has no timer, like `verification [running]`. The top border
+    keeps `running · turn n/m`, because Automatic Compaction adds no state.
+  - The header has no tone, like the other rows. The collapsed line and the notes are `meta`, and
+    the line about Automatic Compaction is `warning`.
+- **Cancel and refusals** (§8.6): while a Manual Compaction is shown, every cancel key calls
+  `compaction.cancel`, in every mode. "Press again to quit" comes only while neither a run nor a
+  Manual Compaction is shown. In the Prompt, the hints are only `Esc cancel compaction`. In the
+  queue selection mode, the edit and the Session picker, the cancel-key hint reads
+  `cancel compaction` instead of `quit`. A refused `/compact` puts its text back in the Prompt, as
+  any refused submission does. The TUI words the new refusals:
+
+  | Refusal | Words |
+  | --- | --- |
+  | `compacting` on `session.submit` | `A compaction is running; send this again once it ends.` |
+  | `compacting` on `queue.sendNow` | `A compaction is running; this Follow-up can start once it ends.` |
+  | `compacting` on `session.new` | `A compaction is running; start a new Session once it ends.` |
+  | `compacting` on `session.resume` | `A compaction is running; resume a Session once it ends.` |
+  | `compacting` on `app.quit` | `A compaction is running; cancel it before quitting.` |
+  | `compacting` on `session.compact` | `A compaction is already running.` |
+  | `run_active` on `session.compact` | `A Coding Task is running; compact the Session once it ends.` |
+  | `focus_too_long` | `The focus text is longer than 2,000 characters.` |
+  | `nothing_to_compact` | `There is nothing to compact yet.` |
+  | `settled` on `compaction.cancel` | `That compaction had already ended.` |
+
+- **Ctrl+O and hints** (§8.7, §8.8): Ctrl+O, the TUI command `notes.toggle` in the Prompt context
+  of both key sets, toggles every compaction row between collapsed and expanded. It is not an
+  Action.
+  - Expanded, the collapsed line becomes the notes, word for word and indented, then `read: …` and
+    `modified: …`, each wrapped.
+  - The rows start collapsed as the TUI mounts. The state lasts until the TUI ends, across Session
+    switches, and the viewport keeps its place.
+  - The hint is `Ctrl+O notes`, or `Ctrl+O hide notes` while the rows are expanded, in the `idle`
+    and `prompt` modes. It shows only while the Session view holds a compaction row with notes. It
+    is the last hint, so a narrow terminal cuts it first.
+  - No key starts a compaction. `/compact [focus]` through Group 2's slash-command router is the
+    only way, and during a run the router catches `/compact` before the text becomes a Steer. Ctrl+K
+    was rejected: Automatic Compaction covers the usual case, a key cannot carry focus text, and the
+    Windows set has few free keys.
+  - Expanding one row at a time was rejected, because the Session view has no selection. Rows that
+    are always expanded were rejected, because a compaction then takes 20 to 40 rows. One line with
+    no notes was rejected, because the person then cannot see what the model kept.
+- **The model follows the Session** (§9.5): a model change resolves the Context Window again for
+  the next Agent Run (ADR 0013 §4), and `ControllerState.context` follows it.
+- **Session Usage** (the CDA-130 item above): Session Usage adds the usage of every compaction,
+  whatever its outcome: the `usage` of `compaction_completed` and of the `compaction` record. It
+  applies the turn-cost rule, so tokens without a cost make the cost unknown. This holds live and on
+  resume (`usageOf` in `packages/coding-agent/src/session-controller.ts`). The naming request stays
+  out. The `usage` record of CDA-281 also changes `usageOf`, and the build that merges second adds
+  its case.
 
 ## Considered options
 

@@ -972,6 +972,23 @@ single source of truth: 0 runtime value collisions (`defineExtension`, `Type`), 
 types, and intentionally kept Pi-matching domain/hook/UI names over structurally divergent shapes.
 Zero Pi code is copied; any future file adapting Pi code must carry the MIT notice recorded there.
 
+### 9. Amendments
+
+On 2026-12-08, [CDA-290](https://datn-fit-hcmus.atlassian.net/browse/CDA-290), recorded in
+[ADR 0013](./0013-context-compaction.md) §15, amended this record:
+
+- **Compaction seam** (§4.1): no Extension hook is added for compaction. Extensions see each
+  compaction inside an Agent Run through `run_event`. A later intercepting hook, like Pi's
+  `session_before_compact`, decorates the `TranscriptCompactor` port (ADR 0004 §10, as amended), as
+  §4.1 does for the other ports. The Manual Compaction path calls the same Coding Agent function, so
+  one decorator covers both paths. The rule that the model sees the recorded Transcript still
+  holds, because every compaction is recorded. No Extension API asks for a compaction, as Pi's
+  `ctx.compact` does.
+- **`RunEvent`** (§8.1): the `RunEvent` union that the public contract exports gains
+  `compaction_started` and `compaction_completed` (ADR 0002 §8, as amended), and the `run_event`
+  hook forwards both. A Manual Compaction runs outside any Agent Run, so it emits no Run Event. The
+  Session view shows it from its `compaction` record (ADR 0009 §12, as amended).
+
 ## Considered options
 
 - **Creating a sixth workspace package (`@coding-agent/extensions`)**: rejected because Extensions

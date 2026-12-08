@@ -194,6 +194,21 @@ Harbor writes each `--ae` value to the job's `config.json` in one of these forms
   first 4 and its last 3 characters, as in `sk-o****xyz`. A shorter value becomes `****`.
 - A literal of any other variable stays as it is written.
 
+### Compaction switch
+
+Coding Agent compacts its Transcript in a trial as it does in the TUI (ADR 0013). A TerminalBench
+container has no Settings File, so a trial uses the default compaction settings. To compare runs
+with and without compaction, add this flag to the job command:
+
+```sh
+--ae CODING_AGENT_COMPACTION=false
+```
+
+The value is a literal, and the job's `config.json` keeps it as written. The name does not match
+the sensitive pattern above, so Harbor neither masks nor replaces the value. The provider key check
+reads only provider keys, so this variable needs no change in the adapter. An invalid value, such as
+`fasle`, ends `coding-agent run` with exit code 2 before any Agent Run opens.
+
 ## Trial context and trajectory
 
 Harbor downloads the logs of a trial after its agent phase and calls `populate_context_post_run`
@@ -203,13 +218,16 @@ of ADR 0005 §4 from `coding-agent/` in the downloaded logs, and fills the trial
 - `n_input_tokens` (cached tokens included, as Harbor defines it:
   `inputTokens + cachedInputTokens`), `n_cache_tokens`, and `n_output_tokens` come from the Agent
   Result, or, when the event log is truncated because a killed process lost its tail, from the usage
-  that each `model_turn_completed` event carries. `cost_usd` is set from `result.json`'s `costUsd`
+  that each `model_turn_completed` and `compaction_completed` event carries. Both sources count the
+  usage of every compaction, whatever its outcome. `cost_usd` is set from `result.json`'s `costUsd`
   (and left unset when absent, such as when pricing is unknown or when `result.json` was not
   written).
 - `metadata` names the Agent Result outcome and failure code, any runtime limit that ended the
   Agent Run, the Model Turn and Tool Call counts, the Evaluation Profile, the SHA-256 of every
   executable in the artifact, the file that `install()` put in the container
-  (`installed_executable`), and whether the log was truncated.
+  (`installed_executable`), and whether the log was truncated. It also names whether compaction was
+  on (`compaction_enabled`, from `run.json`) and the number of completed compactions
+  (`compactions`). A compaction is not a Model Turn, so the Model Turn count leaves it out.
 - `trajectory.json` is written beside the `coding-agent/` directory, at the path Harbor reads a
   trajectory from. It is the event log converted to ATIF following the table of ADR 0005 §6:
   `run.json`'s system prompt is the system step, the Coding Task and Verification feedback are
@@ -221,6 +239,11 @@ of ADR 0005 §4 from `coding-agent/` in the downloaded logs, and fills the trial
   reasoning is always absent: an Assistant Message carries text and Tool Calls only, and no
   provider of this repository produces reasoning content. The document is validated with Harbor's
   `Trajectory` model before it is written, and follows the ATIF version that model defaults to.
+- Each `compaction_completed` becomes an agent step at its place in the trajectory. Its message is
+  the Compaction Summary text for a completed compaction, and empty otherwise. Its metrics hold the
+  usage of the summary request. `extra.compaction` holds the reason, the outcome, the failure,
+  `cutPoint`, `contextTokensBefore` and `contextTokensAfter`. A field that the log lacks is left
+  out. A `compaction_started` with no completion, in a truncated log, adds no step.
 
 Three modules do this. `run_log.py` reads and checks the three files, and marks a log that does
 not end with `run_settled` as truncated. `trajectory.py` converts a `RunLog` into Harbor's

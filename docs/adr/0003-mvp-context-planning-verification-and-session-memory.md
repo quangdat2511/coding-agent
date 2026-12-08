@@ -2,7 +2,7 @@
 
 Status: accepted
 
-Date: 2026-09-13 (Amended: 2026-09-16, 2026-11-05, 2026-11-15, 2026-11-24, 2026-11-26, 2026-12-07)
+Date: 2026-09-13 (Amended: 2026-09-16, 2026-11-05, 2026-11-15, 2026-11-24, 2026-11-26, 2026-12-07, 2026-12-08)
 
 ## Context
 
@@ -316,6 +316,31 @@ Evidence behind this amendment:
   directory busy is the explanation the evidence supports, not an observation.
 - *Prescriptions:* starting nothing is a decision. It removes that window for a signal that had
   already aborted. An abort that arrives while the shell starts still ends the tree with taskkill.
+
+On 2026-12-08, [CDA-290](https://datn-fit-hcmus.atlassian.net/browse/CDA-290) and
+[CDA-292](https://datn-fit-hcmus.atlassian.net/browse/CDA-292), recorded in
+[ADR 0013](./0013-context-compaction.md), amended this record:
+
+- **Compaction** (§4, and the Memory item of the 2026-11-26 amendment): "No Dynamic LLM Compaction"
+  and "Compaction stays deferred" no longer hold. Memory is still the Session's Transcript, and
+  Coding Agent compacts it. If Context Tokens pass the Compaction Threshold before a Model Turn,
+  Coding Agent compacts. It replaces the messages before the Cut Point with one Compaction Summary,
+  which the Session's model writes. It also compacts once after a Context Overflow, and for a
+  Manual Compaction that the person asks for. Agent Core holds no compaction logic and commits the
+  result of a port (ADR 0002 §8 and ADR 0004 §10, as amended). Tool Output Budgets and Run Limits do
+  not change, and nothing limits a whole Session.
+- **Compaction Summaries** (§2): a new paragraph follows the paragraph about Outcome Notes, the
+  `OUTCOME_NOTES` section of `packages/coding-agent/src/system-prompt.ts`. It is always present,
+  also in a Session that never compacts and with automatic compaction switched off, so the request
+  prefix stays stable. Its tag names are formatted as `OUTCOME_NOTES` formats `<task_outcome>`:
+
+  ```text
+  A message wrapped in `<compaction_summary>` comes from Coding Agent, not from the person: it replaces the earlier part of this conversation, which no longer fit. Read it as your own notes on the work so far, and carry on from the messages after it without answering it. Inside it, `<current_task>` holds the person's request for the current Coding Task word for word, and `<read_files>` and `<modified_files>` list the files you read and changed in the replaced part.
+  ```
+
+  ADR 0009 §2 gives the form of the Compaction Summary.
+- **Consequences**: compaction is no longer a follow-up. ADR 0013 decides it. Vector stores and AST
+  indexing remain follow-ups.
 
 ## Consequences
 
