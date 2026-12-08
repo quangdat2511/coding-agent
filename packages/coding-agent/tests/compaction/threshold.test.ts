@@ -1,0 +1,90 @@
+import { describe, expect, it } from "bun:test";
+import type { Message } from "@coding-agent/ai";
+import { compactionThreshold, isCompactionDue } from "../../src/compaction/threshold.ts";
+import { SAMPLING_BY_PROVIDER } from "../../src/run-config.ts";
+
+// The default of the `outputReserve` setting (ADR 0013 §5).
+const outputReserve = 16_384;
+
+describe("compactionThreshold", () => {
+  it("subtracts the output cap when it is larger than the configured Output Reserve", () => {
+    expect(compactionThreshold({ contextWindow: 200_000, outputReserve, outputCap: 32_000 })).toBe(
+      168_000,
+    );
+  });
+
+  it("subtracts the configured Output Reserve with no output cap", () => {
+    expect(compactionThreshold({ contextWindow: 128_000, outputReserve, outputCap: null })).toBe(
+      111_616,
+    );
+  });
+
+  it("subtracts the configured Output Reserve when it is larger than the output cap", () => {
+    expect(
+      compactionThreshold({ contextWindow: 200_000, outputReserve: 40_000, outputCap: 32_000 }),
+    ).toBe(160_000);
+  });
+
+  it("never falls below half the Context Window", () => {
+    expect(compactionThreshold({ contextWindow: 24_000, outputReserve, outputCap: null })).toBe(
+      12_000,
+    );
+    expect(compactionThreshold({ contextWindow: 24_001, outputReserve, outputCap: null })).toBe(
+      12_000,
+    );
+  });
+
+  it("uses the output cap that Coding Agent sends for each provider", () => {
+    const threshold = (provider: keyof typeof SAMPLING_BY_PROVIDER) =>
+      compactionThreshold({
+        contextWindow: 1_000_000,
+        outputReserve,
+        outputCap: SAMPLING_BY_PROVIDER[provider].maxOutputTokens,
+      });
+    expect(threshold("opencode")).toBe(983_616);
+    expect(threshold("anthropic")).toBe(968_000);
+  });
+
+  it("is undefined with no Context Window", () => {
+    expect(
+      compactionThreshold({ contextWindow: undefined, outputReserve, outputCap: 32_000 }),
+    ).toBeUndefined();
+  });
+});
+
+describe("isCompactionDue", () => {
+  const reported = (inputTokens: number): Message[] => [
+    { role: "user", content: "Fix the bug." },
+    {
+      role: "assistant",
+      content: [{ type: "text", text: "Done." }],
+      model: "deepseek-v4.1-flash",
+      finishReason: { reason: "end_turn", rawReason: "stop" },
+      usage: { inputTokens, outputTokens: 0 },
+    },
+  ];
+  const check = (transcript: readonly Message[], contextWindow: number | undefined) => ({
+    transcript,
+    firstAfterCompaction: 0,
+    systemPromptAndTools: 0,
+    contextWindow,
+    outputReserve,
+    outputCap: null,
+  });
+
+  it("is due only when Context Tokens are above the Compaction Threshold", () => {
+    expect(isCompactionDue(check(reported(111_616), 128_000))).toBe(false);
+    expect(isCompactionDue(check(reported(111_617), 128_000))).toBe(true);
+  });
+
+  it("is never due with no Context Window", () => {
+    expect(isCompactionDue(check(reported(5_000_000), undefined))).toBe(false);
+  });
+
+  it("measures the estimate, system prompt and Tool Declarations included, when no usage exists", () => {
+    const transcript: Message[] = [{ role: "user", content: "x".repeat(4 * 12_001) }];
+    expect(isCompactionDue(check(transcript, 24_000))).toBe(true);
+    expect(isCompactionDue({ ...check([], 24_000), systemPromptAndTools: 12_001 })).toBe(true);
+    expect(isCompactionDue({ ...check([], 24_000), systemPromptAndTools: 12_000 })).toBe(false);
+  });
+});
