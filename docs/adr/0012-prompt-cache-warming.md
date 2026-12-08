@@ -215,29 +215,40 @@ Defaults per `(Provider × API Variant)` (overridable via `BaseProviderOptions.m
 
 ### 5. Settings Surface and Headless Deviation
 
-- **Global-Only `<CODING_AGENT_HOME>/settings.json`**:
-  - Stores optional `{ cacheWarming?: "off" | "streaming" | "idle"; notices?: { cacheWarming?: boolean } }`.
+- **Global-Only Settings File (`<CODING_AGENT_HOME>/settings.json`)**:
+  - Cache warming uses the shared global **Settings File** (`<CODING_AGENT_HOME>/settings.json`,
+    also carrying `compaction` per `ADR 0013 §5`), adding optional
+    `{ cacheWarming?: "off" | "streaming" | "idle"; notices?: { cacheWarming?: boolean } }`.
   - Repository-local settings are intentionally ignored because `Cache Warming` incurs spend (Pi
     v1.8.0 parity).
-  - Loaded once at interactive startup into an in-memory settings holder (`getCacheWarmingMode` /
+  - Read once at startup through the shared Settings File loader (`CDA-303`, which returns the
+    parsed object and file-level problems naming the file or key, never a value; missing file counts
+    as `{}`). `cacheWarmingSettingsOf(file, env)` reads cache warming's keys (ignoring unknown keys
+    such as `compaction`) into an in-memory settings holder (`getCacheWarmingMode` /
     `setCacheWarmingMode`, `getCacheWarmingNotices` / `setCacheWarmingNotices`) so live changes
     persist across `Ctrl+N` / `Ctrl+R` without mid-session disk re-reads.
 - **Environment Overrides and Non-Fatal Fallback**:
   - `CODING_AGENT_CACHE_WARMING` (`"off" | "streaming" | "idle"`, blank unset) overrides
     `settings.json` `cacheWarming` (default `"idle"`).
   - `CODING_AGENT_CACHE_WARMING_NOTICES` (`"true" | "1" | "false" | "0"`, case-insensitive, blank
-    unset) overrides `settings.json` `notices.cacheWarming` (default `false`).
-  - Malformed/unreadable `settings.json` or invalid env values emit a `startupNotice` and fall back
-    non-fatally to the next tier.
+    unset, parsed by the same shared boolean env parser used by `CODING_AGENT_COMPACTION` per
+    `ADR 0013 §5`) overrides `settings.json` `notices.cacheWarming` (default `false`).
+  - Malformed/unreadable `settings.json` or invalid `cacheWarming` / `notices.cacheWarming` / env
+    values emit a `startupNotice` (naming the file, key, or variable and its rule, never echoing an
+    invalid value) and fall back non-fatally to the next tier on the interactive path.
 - **CLI Flags and `runHeadless` Deviation**:
   - Add no new CLI flags to interactive or `coding-agent run`.
   - Wire `sessionId` and `cacheRetention: resolveCacheRetention(undefined, safeEnv)` into both
     interactive `Session`s and `runHeadless` (`sessionNamer` uses `cacheRetention: "none"` without
     `sessionId`).
   - `runHeadless` fixes `Cache Warming` to `"off"` across both `default` and `terminalbench`
-    profiles (leaving `CacheWarmer` unwired). This intentionally deviates from Pi v1.8.0 (which
-    defaults to `"idle"` in print/SDK modes) to preserve `ADR 0005 §5` (`--profile terminalbench`
-    alters only `Run Limits`) and avoid unattended background spend.
+    profiles (leaving `CacheWarmer` unwired). While `runHeadless` reads the shared Settings File
+    for `compaction` (`ADR 0013 §5`), it does not read or validate `cacheWarming` or
+    `notices.cacheWarming` (so invalid cache-warming settings never fail headless; only broken/unreadable
+    JSON or invalid `compaction` exits 2). Fixing `Cache Warming` to `"off"` in headless
+    intentionally deviates from Pi v1.8.0 (which defaults to `"idle"` in print/SDK modes) to
+    preserve `ADR 0005 §5` (`--profile terminalbench` alters only `Run Limits`) and avoid
+    unattended background spend.
 
 ### 6. `cache_warm` Usage Persistence and `Session Usage` Accounting
 
@@ -253,8 +264,9 @@ Defaults per `(Provider × API Variant)` (overridable via `BaseProviderOptions.m
   - `SessionController` folds successful `cache_warm` entries into `ControllerState.session.usage`,
     appends to `log`, emits `{ type: "appended", entry }` + `publishState()`, and calls
     `sessionFile?.saveUsage(...)`.
-  - On `Resume`, `usageOf(log)` sums both `model_turn_completed` events and `usage`
-    (`kind: "cache_warm"`) entries (`name` record usage stays excluded).
+  - On `Resume`, `usageOf(log)` sums `model_turn_completed` events and `usage` (`kind: "cache_warm"`)
+    entries alongside any `compaction` summary usage from `ADR 0013` (`name` record usage stays
+    excluded).
   - `SessionUsage` shape (`↑ ↓ R W $`) stays unchanged; `cacheWrite1hTokens` is already included in
     `cacheWriteTokens` and `costUsd`.
 
