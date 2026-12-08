@@ -1,6 +1,7 @@
 // A stand-in for the Full-screen TUI: it records every model it is given and hands the test the
 // handlers the host registered, so a test asks for Actions by calling them.
 import type { TuiActions, TuiHandle, TuiHandlers, TuiModel } from "@coding-agent/tui";
+import type { ControllerActions } from "../../src/session-controller.ts";
 
 export interface FakeTui {
   readonly render: (props: {
@@ -15,6 +16,8 @@ export interface FakeTui {
   readonly handlers: () => TuiHandlers;
   // Invokes a registered Extension Shortcut callback, as a key press would.
   readonly triggerShortcut: (command: string) => Promise<void>;
+  // Invokes `extensions.reload` on the Session Controller without an intermediate cast in tests.
+  readonly reloadExtensions: () => ControllerActions["extensions.reload"]["reply"];
   // Asks for an Action, as a key would.
   readonly act: <K extends keyof TuiActions>(
     id: K,
@@ -63,6 +66,13 @@ export function fakeTui(onUpdate?: (model: TuiModel, count: number) => void): Fa
       if (onShortcut === undefined) throw new Error("no extension shortcut handler was registered");
       await onShortcut(command);
     },
+    reloadExtensions: () =>
+      (
+        handlers().onAction as (
+          id: "extensions.reload",
+          args: ControllerActions["extensions.reload"]["args"],
+        ) => ControllerActions["extensions.reload"]["reply"]
+      )("extensions.reload", {}),
     act: (id, args) => handlers().onAction(id, args),
     latest() {
       if (latest === undefined) throw new Error("the TUI was never mounted");
