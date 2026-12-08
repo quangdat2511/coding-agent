@@ -39,17 +39,18 @@ Transcript.
 _Avoid_: Restore, reload, replay
 
 **Turn Cost**:
-The USD that one Model Turn or one Compaction cost: the total its Model Provider reported, or else
-the total from its Model Cost. It is unknown when it used tokens without either, and zero when it
-used no tokens and has neither. The cost shown for an Agent Run is the sum of the Turn Costs of its
-Model Turns and Compactions, not the Usage Cost total in its Usage Totals, and is unknown once any
-Turn Cost is unknown.
+The USD that one Model Turn, one Compaction or one Cache Warming refresh cost: the total its Model
+Provider reported, or else the total from its Model Cost. It is unknown when it used tokens without
+either, and zero when it used no tokens and has neither. The cost shown for an Agent Run is the sum
+of the Turn Costs of its Model Turns and Compactions, not the Usage Cost total in its Usage Totals,
+and is unknown once any Turn Cost is unknown.
 _Avoid_: Charged cost, Usage Cost total
 
 **Session Usage**:
-The tokens and cost of every Model Turn and every Compaction in a Session, summed across its Agent
-Runs and the Compactions between them. Its cost is the sum of their Turn Costs, and is unknown, not
-zero, once any Turn Cost is unknown.
+The tokens and cost of every Model Turn, every Compaction and every Cache Warming refresh in a
+Session (excluding Session naming requests), summed across its Agent Runs and the pauses between
+them. Its cost is the sum of their Turn Costs, and is unknown, not zero, once any Turn Cost is
+unknown.
 _Avoid_: Run Usage, Usage Totals (one Agent Run's)
 
 **Session lock**:

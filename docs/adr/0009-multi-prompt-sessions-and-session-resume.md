@@ -1487,7 +1487,8 @@ amended this record:
   into `ControllerState.session.usage` (`Session Usage`) both live and on Resume (`usageOf(log)`),
   while `name` record usage remains excluded (§4.10). `CacheWarmer` runs synchronous
   fire-and-forget abort before `onSessionShutdown`, inside `adopt(next)` before `next.commit()`
-  releases the old `Session lock`, and in `stop()` before releasing `<id>.lock`.
+  releases the old `Session lock`, on `extensions.reload` before the old `ExtensionRunner` is
+  invalidated, and in `stop()` before releasing `<id>.lock`.
 - **Cache warming status pull getter and coalesced `"meta"` notices** (§7.2, §8.1):
   `SessionController` exposes synchronous `cacheWarmingStatus()` without altering `ControllerState`
   or `TuiModel`. When `notices.cacheWarming` is enabled (`<CODING_AGENT_HOME>/settings.json` or

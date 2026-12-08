@@ -206,9 +206,11 @@ Defaults per `(Provider × API Variant)` (overridable via `BaseProviderOptions.m
   - Both before and after `await decide(...)`, check `clock.nowMs() > refreshDeadlineAt` (stopping
     with `"cache refresh deadline missed"`) and `isCurrent()` over
     `(sessionId, sessionGeneration, reloadGeneration, model, runNonce)`.
-- **Synchronous Abort Before `Session lock` Release**:
+- **Synchronous Abort Before `Session lock` Release or `Extension Reload`**:
   - `cacheWarmer.cancel()` runs synchronously before `onSessionShutdown` (once `switchTo` checks pass)
     and inside `adopt(next)` before `next.commit()` releases the old `Session lock`.
+  - `cacheWarmer.cancel()` also runs synchronously on `extensions.reload` before the old
+    `ExtensionRunner` is invalidated.
   - `cacheWarmer.dispose()` runs synchronously in `stop()` before `release()` unlinks `<id>.lock`.
   - Late microtask completions check `signal.aborted`, `isCurrent()`, and `!stopping` before
     persisting usage, dropping stale or aborted refreshes without blocking `Ctrl+N`, `Ctrl+R`, or Quit.
@@ -331,9 +333,9 @@ Defaults per `(Provider × API Variant)` (overridable via `BaseProviderOptions.m
   4. `CODING_AGENT_CACHE_WARMING` and `CODING_AGENT_CACHE_WARMING_NOTICES` provide env overrides
      alongside `<CODING_AGENT_HOME>/settings.json`.
   5. Unknown **Turn Cost** in a coalesced notice streak renders `cost unknown` rather than `$0.000`.
-- Zero Pi source files are copied verbatim in this design record; per `ADR 0006 §8`, any future
-  implementation file that adapts code from Pi carries the `Copyright (c) 2026 Earendil Inc.` MIT
-  notice.
+- Zero Pi source files are copied verbatim in this design record; per `ADR 0006 §8`, any pull
+  request that adapts code from Pi names the adapted files, and the `Copyright (c) 2026 Earendil
+  Inc.` MIT notice is added in the post-MVP attribution pass.
 
 ## Considered options
 
@@ -355,22 +357,24 @@ Defaults per `(Provider × API Variant)` (overridable via `BaseProviderOptions.m
 ## Consequences
 
 - **Targeted ADR amendments** (each recorded with a dated note):
-  - `ADR 0004 §2, §5, §6, §8, §10`: `CacheRetention`, `PromptCacheLifetime`, `ModelCapabilities`
+  - `ADR 0004 §2, §3, §5, §6, §8, §10`: `CacheRetention`, `PromptCacheLifetime`, `ModelCapabilities`
     cache flags, `Usage.cacheWrite1hTokens?`, `resolveCacheRetention`, pure cache-warming policy in
-    `ai`; `SessionViewEntry` (`kind: "notice"`) `tone?: "warning" | "meta"` in `tui`;
-    `CacheWarmer`, `settings.json`, and `formatCacheWarmingStatus` in `coding-agent`; Pi v1.8.0
-    name/deviation audit.
-  - `ADR 0009 §4.2, §4.12, §7.2, §12`: `record: "usage"` (`kind: "cache_warm"`) in `Session file`
-    keeping `SCHEMA_VERSION = 1`, exclusion from `lastActivity` / `Transcript` / `Run Limits`,
-    inclusion in `Session Usage`, and synchronous `CacheWarmer` abort before `Session lock` release.
-  - `ADR 0011 §4.1, §4.3, §8.1, §9`: `cache_warming_decision` Extension Hook on `ExtensionAPI`,
-    sequential last-override-wins dispatch, `5_000 ms` timeout, fail-open isolation, and
-    `DialogDisallowedHook` membership.
+    `ai`; `UsageTotals.cacheWrite1hTokens?` in `agent-core`; `SessionViewEntry` (`kind: "notice"`)
+    `tone?: "warning" | "meta"` in `tui`; `CacheWarmer`, `settings.json`, and
+    `formatCacheWarmingStatus` in `coding-agent`; Pi v1.8.0 name/deviation audit.
+  - `ADR 0009 §4.2, §4.10, §4.12, §5.5, §7.2, §8.1, §12`: `record: "usage"` (`kind: "cache_warm"`)
+    in `Session file` keeping `SCHEMA_VERSION = 1`, exclusion from `lastActivity` / `Transcript` /
+    `Run Limits`, inclusion in `Session Usage`, `sessionNamer` `cacheRetention: "none"`,
+    synchronous `CacheWarmer` abort before `Session lock` release (including `extensions.reload`),
+    the `cacheWarmingStatus()` pull getter, and coalesced `"meta"` notices.
+  - `ADR 0011 §4.1, §4.2, §4.3, §8.1, §9`: `cache_warming_decision` Extension Hook on
+    `ExtensionAPI`, sequential last-override-wins dispatch, `5_000 ms` timeout, fail-open isolation,
+    and `DialogDisallowedHook` membership.
 - **Domain glossaries**: `packages/ai/CONTEXT.md` (`Cache Retention`, `Prompt Cache Lifetime`,
   [PR #201](https://github.com/quangdat2511/coding-agent/pull/201)) and
   `packages/coding-agent/CONTEXT.md` (`Cache Warming`,
-  [PR #202](https://github.com/quangdat2511/coding-agent/pull/202), plus `Session Usage` update on
-  `CDA-281`).
+  [PR #202](https://github.com/quangdat2511/coding-agent/pull/202); `Turn Cost` and `Session Usage`
+  are updated in this pull request to include `Cache Warming` refreshes).
 - **Implementation handoff**: tracked in Jira specification [CDA-284](https://datn-fit-hcmus.atlassian.net/browse/CDA-284).
 - **Deferred items**: OpenAI `/v1/responses` adapter (`prewarm` / `prompt_cache_options`),
   cache-miss detection (`notices.cacheMisses`), non-Anthropic/OpenAI providers, Anthropic
