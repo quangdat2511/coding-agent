@@ -1094,6 +1094,88 @@ On 2026-12-07, [CDA-238](https://datn-fit-hcmus.atlassian.net/browse/CDA-238) an
   `{ kind: "extension_lines", lines }` for own-tool `renderResult` output (`ADR 0011 §5.3`).
   `@coding-agent/tui`'s public exports remain unchanged with zero new sibling dependencies.
 
+On 2026-12-08, [CDA-290](https://datn-fit-hcmus.atlassian.net/browse/CDA-290),
+[CDA-291](https://datn-fit-hcmus.atlassian.net/browse/CDA-291) and
+[CDA-293](https://datn-fit-hcmus.atlassian.net/browse/CDA-293), recorded in
+[ADR 0013](./0013-context-compaction.md), amended this record:
+
+- **Context Overflow in `ai`** (§2): `ai` marks a Context Overflow with one typed value, and Group
+  3 builds it. `NormalizedFinishReason` gains `"context_overflow"`, and Anthropic's
+  `model_context_window_exceeded` maps to it instead of `other`. The `code` of the error event
+  becomes `code?: "context_overflow"`, a code of `ai`'s own. One shared classifier sets it for a
+  refusal or a mid-stream error that is a Context Overflow. It never sets it for an HTTP 429 or a
+  rate-limit text. ADR 0013 §13 gives the classifier's rules and tests.
+- **Agent Run construction** (§3): the argument of `openAgentRun` gains one optional field,
+  checked before `ready` with the rest (ADR 0002 §8). `IdKind` gains `"compaction"`.
+
+  ```typescript
+  export function openAgentRun(config: {
+    // ...the fields above, unchanged
+    compactor?: TranscriptCompactor; // absent: the run never compacts
+  }): OpenRunResult;
+
+  export interface TranscriptCompactor {
+    // Synchronous, with no side effects: is a compaction due before this Model Turn?
+    shouldCompact(input: { transcript: readonly Message[] }): boolean;
+    compact(
+      request: {
+        transcript: readonly Message[];
+        reason: "threshold" | "overflow";
+        keepFrom: number;
+      },
+      ctx: { signal: AbortSignal },
+    ): Promise<CompactionOutcome>;
+  }
+
+  export type CompactionOutcome =
+    | {
+        outcome: "compacted";
+        summary: UserMessage; // the Compaction Summary, worded by Coding Agent
+        cutPoint: number; // index of the first Kept Message in request.transcript
+        usage?: UsageTotals;
+        details?: Readonly<Record<string, JsonValue>>;
+      }
+    | { outcome: "failed"; message: string; usage?: UsageTotals }
+    | { outcome: "cancelled"; usage?: UsageTotals };
+  ```
+
+  - `shouldCompact` reads the Transcript, because `AssistantMessage` carries `usage`, and the
+    port's record of its own compactions. Coding Agent binds the Context Window, the threshold and
+    the summary model into the port as it composes the run. It binds the sampling values into
+    `ModelPort` the same way.
+  - Agent Core builds the new Transcript as `[summary, ...transcript.slice(cutPoint)]`. The port
+    can drop a prefix and insert one Compaction Summary, and nothing else.
+  - `usage` is present on `failed` and `cancelled` too, because the summary request can cost money
+    before it fails, as [CDA-205](https://datn-fit-hcmus.atlassian.net/browse/CDA-205) decided for
+    Model Turns.
+- **`applyCompaction`** (§3): Agent Core exports one pure function,
+  `applyCompaction(transcript, keepFrom, outcome)`. It applies the three acceptance rules of ADR 0002
+  §8 (as amended) and the `details` rule. It returns the new Transcript or the reason for a
+  refusal. It reuses `findTranscriptProblem` of `packages/agent-core/src/carried-transcript.ts`,
+  which is internal today. Three callers use it: Agent Core inside an Agent Run, the fold of
+  `transcriptFromRunEvents`, and the manual path of Coding Agent before it writes its record. A copy
+  of the rules in Coding Agent was rejected, because two copies can differ.
+- **`transcriptFromRunEvents`** (§3, the 2026-11-26 amendment): it becomes a fold,
+  `transcriptFromRunEvents(carried: readonly Message[], events: readonly RunEvent[]): Message[]`,
+  and returns the whole Transcript, not only the messages that the run appended. Its two callers,
+  `packages/coding-agent/src/saved-session.ts` and `packages/coding-agent/src/interrupted-run.ts`,
+  move to the fold. The Agent Core test compares the fold with the whole `snapshot().transcript`.
+- **Retry, recovery and compaction in Agent Core** (§3): "Agent Core performs no automatic retry or
+  recovery (ADR 0002 §4) and no history compaction" becomes: Agent Core performs no automatic retry
+  or recovery except Overflow Recovery, once per Model Turn (ADR 0002 §8, as amended), and holds no
+  compaction logic. It commits a compaction that a port supplies. `failedFinishReasons` in
+  `packages/agent-core/src/model-response.ts` gains `"context_overflow"`.
+- **Placement** (§7): in-run memory is the canonical Transcript, which Coding Agent's
+  `TranscriptCompactor` can compact (ADR 0013). The composition root composes the port, as it
+  assembles the `systemPrompt`.
+- **Coding Agent** (§6): Coding Agent owns the compaction policy in
+  `packages/coding-agent/src/compaction/`, the Settings File loader, the `compaction` record of the
+  Session file, and the `session.compact` Action (ADR 0009 §12, as amended).
+- **Run Events and states** (§3, Consequences): ADR 0002 now fixes ten states, `compacting`
+  included, and twenty-two Run Event types, `compaction_started` and `compaction_completed`
+  included.
+- **Pi names** (§8): ADR 0013 §16 records which new names share Pi's names.
+
 ## Consequences
 
 - `ai` tests against recorded provider fixtures with no other package present. Agent Core tests use

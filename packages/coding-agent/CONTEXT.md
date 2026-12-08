@@ -10,6 +10,11 @@ The application that accepts a Coding Task and coordinates model interaction, co
 Agent Runs, and the Full-screen TUI.
 _Avoid_: Chatbot, assistant, model
 
+**Settings File**:
+The person's own file of Coding Agent settings, read once when Coding Agent starts. A repository
+never supplies one.
+_Avoid_: Config file, preferences, project settings
+
 ### Sessions
 
 **Session**:
@@ -34,15 +39,17 @@ Transcript.
 _Avoid_: Restore, reload, replay
 
 **Turn Cost**:
-The USD one Model Turn cost: the total its Model Provider reported, or else the total from its Model
-Cost. It is unknown when the turn used tokens without either, and zero when it used no tokens and
-has neither. The cost shown for an Agent Run is the sum of its Turn Costs, not the Usage Cost total
-in its Usage Totals, and is unknown once any Turn Cost is unknown.
+The USD that one Model Turn or one Compaction cost: the total its Model Provider reported, or else
+the total from its Model Cost. It is unknown when it used tokens without either, and zero when it
+used no tokens and has neither. The cost shown for an Agent Run is the sum of the Turn Costs of its
+Model Turns and Compactions, not the Usage Cost total in its Usage Totals, and is unknown once any
+Turn Cost is unknown.
 _Avoid_: Charged cost, Usage Cost total
 
 **Session Usage**:
-The tokens and cost of every Model Turn in a Session, summed across its Agent Runs. Its cost is the
-sum of their Turn Costs, and is unknown, not zero, once any Turn Cost is unknown.
+The tokens and cost of every Model Turn and every Compaction in a Session, summed across its Agent
+Runs and the Compactions between them. Its cost is the sum of their Turn Costs, and is unknown, not
+zero, once any Turn Cost is unknown.
 _Avoid_: Run Usage, Usage Totals (one Agent Run's)
 
 **Session lock**:
@@ -92,6 +99,30 @@ _Avoid_: Command (an Agent Run's commands), event
 **Client**:
 What drives the Session Controller for a person; in stage 1, only the Full-screen TUI.
 _Avoid_: Frontend, host
+
+### Compaction
+
+**Context Tokens**:
+The tokens that the next model request of a Session would send.
+_Avoid_: Prompt size, context usage, token count
+
+**Compaction Threshold**:
+The number of Context Tokens above which Coding Agent compacts before the next Model Turn.
+_Avoid_: Reserve tokens, compaction limit
+
+**Output Reserve**:
+The tokens that the Compaction Threshold leaves free below the Context Window for the model's reply.
+_Avoid_: Reserve tokens, headroom, buffer
+
+**Manual Compaction**:
+A Compaction that the person asks for while no Agent Run is active. It can carry focus text that
+tells the notes what to keep. It runs outside any Agent Run.
+_Avoid_: Forced compaction, compress, `/compact` (the command that asks for it)
+
+**Automatic Compaction**:
+A Compaction that Coding Agent starts inside an Agent Run: before a Model Turn when Context Tokens
+pass the Compaction Threshold, or as part of Overflow Recovery.
+_Avoid_: Auto-compact, proactive compaction, background compaction
 
 ### Extensions
 

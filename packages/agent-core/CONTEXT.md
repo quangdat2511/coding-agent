@@ -15,8 +15,8 @@ _Avoid_: Session, conversation, Agent Session
 
 **Transcript**:
 The ordered messages the model is given: each Coding Task, the model's completed Assistant
-Messages, Tool Results, Verification feedback, Steers and Outcome Notes. An Agent Run starts from a
-given Transcript and extends it.
+Messages, Tool Results, Verification feedback, Steers, Outcome Notes and Compaction Summaries. An
+Agent Run starts from a given Transcript and extends it, and a Compaction replaces its older part.
 _Avoid_: History, context (the whole model request), conversation, chat log
 
 **Model Turn**:
@@ -53,13 +53,37 @@ evidence or failure reason.
 _Avoid_: Exit code, final message, summary
 
 **Usage Totals**:
-The cumulative tokens and cost incurred across all Model Turns of an Agent Run, carried on Agent State and the Agent Result.
+The cumulative tokens and cost incurred across all Model Turns and Compactions of an Agent Run, carried on Agent State and the Agent Result.
 _Avoid_: Run usage, total tokens, Session Usage (a Session's, across its Agent Runs)
 
 **Outcome Note**:
 The message added to the Transcript when an Agent Run settles without success or a crash cuts it off,
 telling the model how that Coding Task ended.
 _Avoid_: System message, interruption marker, status message
+
+**Compaction**:
+Replacing the messages before the Cut Point of a Transcript with one Compaction Summary, so that
+later model requests fit the Context Window.
+_Avoid_: Summarization, truncation, pruning, memory
+
+**Compaction Summary**:
+The user message, normally written by the model, that stands in for the messages a Compaction
+replaced.
+_Avoid_: Summary (alone), checkpoint, recap
+
+**Cut Point**:
+The first message a Compaction keeps. Every message before it is replaced.
+_Avoid_: Boundary, split point, first kept entry
+
+**Kept Messages**:
+The messages from the Cut Point on, which a Compaction keeps word for word.
+_Avoid_: Kept tail, recent history
+
+**Overflow Recovery**:
+Compacting the Transcript and running a Model Turn again, once, after that Model Turn ends in a
+Context Overflow.
+_Avoid_: Retry (alone), auto-retry, reactive compaction, recoverable failure (a Run Limits counter of
+failed Tool Calls)
 
 **Run Limits**:
 The bounded runtime constraints (model turns, tool calls, active execution duration, cumulative cost, and consecutive recoverable failures) enforced on an Agent Run to guarantee termination.

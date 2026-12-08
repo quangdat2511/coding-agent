@@ -346,6 +346,82 @@ amended §2, §3, and §5 of this record:
   `--profile terminalbench` is set) and `--no-extensions` as a no-op across profiles (§5; Headless
   auto-discovery stays disabled by default) so shared invocation scripts work uniformly across modes.
 
+On 2026-12-08, [CDA-298](https://datn-fit-hcmus.atlassian.net/browse/CDA-298),
+[CDA-294](https://datn-fit-hcmus.atlassian.net/browse/CDA-294) and
+[CDA-295](https://datn-fit-hcmus.atlassian.net/browse/CDA-295), recorded in
+[ADR 0013](./0013-context-compaction.md), amended §3 to §7 of this record. `coding-agent run`
+compacts its Transcript like an interactive Agent Run, under both Evaluation Profiles:
+
+- **Standard error and exit codes** (§3): the thrash guard (ADR 0013 §6) prints one diagnostic
+  line, at most once per run: "Automatic compaction stopped for the rest of this Coding Task: two
+  compactions in a row did not free enough of the Context Window." No line is printed for each
+  compaction. Exit code 2 also covers an invalid compaction setting: an invalid
+  `CODING_AGENT_COMPACTION`, an invalid `compaction` key, or a Settings File that is not valid JSON
+  or cannot be read. The process exits before any Agent Run opens. The line names the variable or
+  the key, never the value (ADR 0013 §5).
+- **Versions** (§4): `events.jsonl` raises its version only for a change that makes a reader of the
+  current version misread a line that it knows. Examples are a change of the envelope, and a known
+  field that changes its name, its type or its meaning. A new Run Event type or a new payload field
+  keeps the version, and a reader skips event types that it does not know. All three files stay at
+  `schemaVersion: 2`. Version 3 on the two compaction lines was rejected, because an older adapter
+  then refuses the whole log of a run that compacted. Version 3 on all three files was rejected,
+  because the envelope does not change.
+- **Compaction events** (§4): the writer writes `compaction_started` and `compaction_completed` like
+  the other stored Run Events. It keeps `compaction_completed.details` whole: the notes, the file
+  lists and the two token counts. The token counts are the only measure of what a compaction freed.
+  The writer still omits only the `details` of a Tool Result, and the redactor applies to these
+  lines as to every line.
+- **`run.json`** (§4): `run.json` gains the values that Coding Agent bound into the port. It is
+  written also with `enabled: false`. `contextWindow` is always present, because a configured value
+  always exists (ADR 0013 §4). The output cap stays in `sampling`.
+
+  ```typescript
+  compaction: {
+    enabled: boolean;
+    contextWindow: number;
+    outputReserve: number;
+    keptMessagesBudget: number;
+  }
+  ```
+
+- **Cost** (§4, the CDA-205 paragraph above): `collectTurnCost` in
+  `packages/coding-agent/src/turn-cost.ts` becomes `collectRunCost`. `costUsd` adds the `usage` of
+  every `compaction_completed`, whatever its outcome, with the same rule: tokens without a known cost
+  make `costUsd` absent. So `costUsd` and the `usage:` line on standard error cover the same tokens
+  as `result.usage`.
+- **Profiles** (§5): headless compacts under both Evaluation Profiles, with the Compaction
+  Threshold before each Model Turn and Overflow Recovery. It has no Manual Compaction.
+  `--profile terminalbench` still changes only `RunLimits`. Both profiles read the same Settings
+  File and the same `CODING_AGENT_COMPACTION`. A TerminalBench container has no Settings File, so an
+  evaluation uses the defaults unless the job passes the variable. Compaction off under
+  `terminalbench` was rejected, because the evaluated agent then differs from the agent that people
+  use.
+- **Adapter** (§6):
+  - For a log without `result.json`, `RunLog.usage` sums the usage of `model_turn_completed` and
+    `compaction_completed`.
+  - Each `compaction_completed` becomes one ATIF `agent` step at its place in the log. Its `message`
+    is the Compaction Summary text on `completed`, and `""` otherwise. Its `metrics` hold its usage.
+  - `extra.compaction` holds `reason`, from the `compaction_started` with the same `compactionId`.
+    It also holds `outcome`, `failure`, `cutPoint`, `contextTokensBefore` and `contextTokensAfter`.
+    A field that the event lacks is left out.
+  - A `compaction_started` without its completion, in a truncated log, adds no step. The step is
+    `agent` because Harbor's `Step` accepts `metrics` only from the agent, and the agent paid for
+    the summary request.
+  - The trial metadata gains `compaction_enabled`, from `run.json`, and `compactions`, the number of
+    completed compactions. `model_turns` does not change, because a compaction is not a Model Turn.
+  - `n_input_tokens`, `n_cache_tokens` and `n_output_tokens` come from the Agent Result, so they
+    already count compactions.
+- **Execution** (§7): a job that compares runs with and without compaction adds
+  `--ae CODING_AGENT_COMPACTION=false`, and the job's `config.json` keeps the literal value. Harbor
+  at `1e5c5c6` replaces only the values of variables whose names match
+  `KEY|SECRET|TOKEN(?!S)|PASSWORD|CREDENTIAL|AUTH` (`is_sensitive_env_key` in
+  `src/harbor/utils/env.py`). `CODING_AGENT_COMPACTION` does not match. The name of a later
+  compaction variable must not match either.
+- **Recorded runs**: the runs recorded before this build have no compaction. Later runs carry the
+  system prompt paragraph about Compaction Summaries (ADR 0003 §5, as amended), also with
+  compaction switched off. The threshold of the evaluation model is 983,616 tokens, so compaction
+  does not start on the recorded tasks (ADR 0013 §12).
+
 ### 2. Coding Agent artifact
 
 A recorded job evaluates a standalone executable, not a source checkout. It is built from a commit

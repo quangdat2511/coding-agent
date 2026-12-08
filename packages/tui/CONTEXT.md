@@ -23,7 +23,8 @@ _Avoid_: Keymap, shortcuts, key bindings file
 
 **Session view**:
 The area above the Prompt where the Full-screen TUI presents the Session: its Coding Tasks and
-Steers, the model's replies, Tool Calls, Verification, each Agent Run's outcome, and notices.
+Steers, the model's replies, Tool Calls, Verification, each Agent Run's outcome, each Compaction,
+and notices.
 _Avoid_: Transcript, chat log, scrollback
 
 **Prompt**:
@@ -34,7 +35,8 @@ _Avoid_: Input box, command line, system prompt
 
 **Session Usage row**:
 The row directly under the Prompt showing the Session Usage of `coding-agent` (defined in
-`packages/coding-agent/CONTEXT.md`) as `↑ ↓ R W $`, narrowed on narrow terminals. It is not the
+`packages/coding-agent/CONTEXT.md`) as `↑ ↓ R W $`, then the Context Tokens against the Context
+Window, narrowed on narrow terminals. It is not the
 dedicated footer row yet: Group 3 `#17` owns whether it grows into one that also carries Extension
 Statuses.
 _Avoid_: Usage footer row, usage line, status bar

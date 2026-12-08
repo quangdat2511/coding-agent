@@ -665,6 +665,130 @@ following [CDA-180](https://datn-fit-hcmus.atlassian.net/browse/CDA-180) decisio
   where `basis` is `"provider"` when `totalFromProvider` is present and `>= total`, and `"catalog"`
   otherwise; `details` is `{ kind: "maxCostUsd", limit, observed, basis, catalogUsd, providerUsd? }`.
 
+On 2026-12-08, [CDA-290](https://datn-fit-hcmus.atlassian.net/browse/CDA-290),
+[CDA-291](https://datn-fit-hcmus.atlassian.net/browse/CDA-291) and
+[CDA-293](https://datn-fit-hcmus.atlassian.net/browse/CDA-293), recorded in
+[ADR 0013](./0013-context-compaction.md), amended this record. An Agent Run can compact its
+Transcript through an optional port, which ADR 0004 §10 gives with its types. Coding Agent holds
+every compaction rule, and Agent Core commits what the port returns.
+
+- **Compaction in an Agent Run** (§1, §3): Agent Core calls the optional `TranscriptCompactor` port
+  before every Model Turn, the first one included, and once after a Context Overflow. The port
+  says whether a compaction is due, and returns a Compaction Summary and a Cut Point. Agent Core
+  checks the result and replaces the messages before the Cut Point with the Compaction Summary.
+  Without the port, the run never compacts. `keepFrom` is the index just after the latest Assistant
+  Message, so a compaction never replaces a message that the model has not answered. With no
+  Assistant Message in the Transcript, Agent Core does not call `compact`.
+- **Acceptance** (§3): Agent Core accepts a `compacted` outcome only with all three rules below.
+  Any other result counts as a failed compaction.
+  1. `1 <= cutPoint <= keepFrom`.
+  2. The summary is a `UserMessage` with non-empty text.
+  3. The new Transcript, `[summary, ...transcript.slice(cutPoint)]`, passes check I3.
+
+  `details` follows the rules of Tool Result `details`: a JSON object of at most 40 KiB. Agent Core
+  drops an invalid one and keeps the compaction.
+- **Failure and cancellation** (§4, §5):
+  - If `shouldCompact` throws or returns a non-boolean, the run settles `INTERNAL_ERROR`, as for
+    `SteerSource.take`.
+  - If `compact` returns `failed`, throws, rejects or breaks the acceptance rules,
+    `compaction_completed` records `failed` with the message. The Transcript does not change, and
+    reported usage still counts. With reason `threshold`, the Model Turn goes ahead uncompacted,
+    and Agent Core does not call `shouldCompact` again in that Agent Run. With reason `overflow`,
+    the run settles `MODEL_FAILURE` with the original overflow failure and its Outcome Note.
+  - An accepted `cancel` aborts the port's signal. The port returns `cancelled`,
+    `compaction_completed` records `cancelled`, and the run settles cancelled. If the port ignores
+    the abort past the Cancellation Grace Period, the run settles `CANCELLATION_TIMEOUT`. A breach
+    of `maxDurationMs` aborts the compaction, records `cancelled` and settles `LIMIT_EXCEEDED`. A
+    `cancelled` report while the signal is not aborted counts as failed.
+- **Agent State** (§2): Agent State gains the phase `compacting`, with `{ compactionId, reason }`.
+  The common data gains compaction ids beside the other locally generated ids. The transition graph
+  gains these edges:
+
+  ```text
+  ready            -> compacting
+  streaming_model  -> compacting
+  compacting       -> streaming_model
+  compacting       -> cancelling
+  compacting       -> failed
+  ```
+
+- **Run Limits** (§4): a compaction is not a Model Turn. It does not count toward `maxModelTurns`
+  and emits no `model_turn_started`. Its time counts toward `maxDurationMs`, under the same deadline
+  as the other effects. Its usage is added to Usage Totals, so it counts toward `maxCostUsd`. The
+  consecutive recoverable failure counter does not change.
+- **Overflow Recovery** (§4): §4's sentence "No automatic retry ... or recovery exists in this MVP"
+  gains one exception. If a Model Turn ends in a Context Overflow, Agent Core calls the port with
+  reason `overflow` and runs that Model Turn again, once. A Context Overflow is a `MODEL_FAILURE`
+  whose `details.reason` is `"context_overflow"`, and Overflow Recovery reads only that field. A
+  `length` stop does not start it. A failed Assistant Message never enters the Transcript (§3), so
+  no omission record is needed. Agent Core keeps one recovery flag per Model Turn: Overflow Recovery
+  sets it at its start, and a completed Model Turn clears it. So a Context Overflow on the retry
+  settles `MODEL_FAILURE` with that failure, and a Context Overflow in a later Model Turn recovers
+  again. The failed Model Turn counts as a Model Turn, and so does its retry.
+- **`MODEL_FAILURE` details** (§8, the CDA-83 amendment): `ModelFailureDetails.reason` can be
+  `"context_overflow"`. An error event with `code: "context_overflow"` becomes
+  `reason: "context_overflow"` with no `rawReason`. A finish with the reason `context_overflow`
+  keeps the provider's raw value in `rawReason`.
+- **Run Events** (§6): the union gains two types and grows from 20 to 22. As §6 requires, each
+  `compaction_started` has exactly one `compaction_completed`. Agent Core measures no tokens, so
+  token counts go in `details`.
+
+  ```typescript
+  compaction_started: { compactionId: string; reason: "threshold" | "overflow" }
+
+  compaction_completed:
+    | {
+        compactionId: string;
+        outcome: "completed";
+        summary: UserMessage;
+        cutPoint: number;
+        usage?: UsageTotals;
+        details?: Readonly<Record<string, JsonValue>>;
+      }
+    | { compactionId: string; outcome: "failed"; failure: { message: string }; usage?: UsageTotals }
+    | { compactionId: string; outcome: "cancelled"; usage?: UsageTotals };
+  ```
+
+- **Order before a Model Turn** (§3, §6, the Steers item of the 2026-11-26 amendment): at the top of
+  the loop, the order is:
+  1. The cancellation check and the Run Limit check.
+  2. `shouldCompact`, then the compaction that it asks for.
+  3. The cancellation check and the Run Limit check again.
+  4. `SteerSource.take`, then `model_turn_started`.
+
+   A breach found before the compaction settles
+  `LIMIT_EXCEEDED` without paying for the compaction. A Steer typed during the compaction joins this
+  Model Turn. In these orders, the compaction pair and `steer_taken` appear only as they occur:
+  - After a batch: `tool_call_completed`, `model_turn_completed`, `compaction_started`,
+    `compaction_completed`, `steer_taken`, `model_turn_started`.
+  - On the first Model Turn: `run_started`, the compaction pair, `steer_taken`,
+    `model_turn_started`.
+  - After a Verification `continue`: `verification_completed`, the compaction pair, `steer_taken`,
+    `model_turn_started`.
+  - In Overflow Recovery: `model_turn_completed` (failed), the compaction pair with reason
+    `overflow`, the top of the loop without `shouldCompact` for that Model Turn, `steer_taken` for a
+    waiting Steer, then the retried `model_turn_started`.
+- **A Candidate Completion with a Steer taken** (§4, the 2026-11-26 amendment): the Model Turn that
+  carries the Steer skips the compaction check. The next Model Turn checks again, and Overflow
+  Recovery covers the skipped Model Turn. This keeps the rule that a late Steer never turns a
+  verifiable run into `LIMIT_EXCEEDED`.
+- **Invariants** (§3, §8, the 2026-11-26 amendment): I1 becomes "a run changes its Transcript in two
+  ways only: it appends, and a compaction replaces the messages before the Cut Point with one
+  Compaction Summary". The carried Transcript stays an unchanged prefix until the run's first
+  compaction. I2 and I3 do not change, and I3 applies to every compacted Transcript. I4 adds that
+  `compaction_completed` carries the Compaction Summary, together with `cutPoint`. `carriedMessages`
+  keeps its meaning, the length of the carried Transcript at `run_started`. "The run's own messages
+  are `transcript.slice(carriedMessages)`" holds only until the run's first compaction.
+- **Derivation** (§7, the Persistence item of the 2026-11-26 amendment):
+  `transcriptFromRunEvents` becomes a fold, `transcriptFromRunEvents(carried, events)`. It starts
+  from `carried` and appends for each event that carries a message. On a `compaction_completed`
+  with outcome `completed`, it replaces the Transcript with `[summary, ...transcript.slice(cutPoint)]`.
+  A crash between `compaction_started` and `compaction_completed` replaces nothing. Take an Agent Run
+  that holds a compaction, an interrupted run included. The fold of its Run Events from its carried
+  Transcript gives exactly its `snapshot().transcript`.
+- **Consequences**: compaction is decided by this amendment and ADR 0013. Replay recovery, remote
+  operation, concurrent tools and other retries still need later decisions.
+
 ## Consequences
 
 - TUI, headless evaluation, and tests consume the same ordered protocol without knowing provider
