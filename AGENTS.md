@@ -12,8 +12,11 @@ target architecture has controlled components: Agent Runtime, Context Intelligen
 Verification, Safety, and Memory, and is designed to be language-agnostic (relies on the base
 LLM's code understanding rather than per-language parsers).
 
-The codebase is currently in early scaffolding: a Bun/TypeScript monorepo with a single
-`packages/ai` workspace package containing placeholder code.
+The codebase is a working Bun/TypeScript monorepo of five packages: the `coding-agent` executable
+runs a Full-screen TUI and a headless `coding-agent run` command, with seven tools (`read`, `grep`,
+`find`, `ls`, `write`, `edit`, `bash`), saved Sessions, Worktrees and TypeScript Extensions. Context
+Intelligence is so far Project Instructions plus on-demand reads: there is no embedding, retrieval,
+MCP or LSP support.
 
 ### Reference architecture: Pi
 
@@ -24,10 +27,9 @@ as Pi (see README). Pi is relevant background for design decisions here:
 - Pi ships as a set of independent packages: `pi-ai` (unified multi-provider LLM API — OpenAI,
   Anthropic, Google, etc.), `pi-agent-core` (agent runtime/loop with tool calling and state
   management), `pi-tui` (terminal UI components), and `pi-coding-agent` (the CLI that composes
-  them). This repo's `packages/ai` corresponds to Pi's `pi-ai` role: a model-agnostic LLM
-  provider abstraction, matching the multi-provider goal in the tech stack table below
-  (`AGENT_PROVIDER` / `OPENROUTER_API_KEY` / etc. in `.env.example`) rather than a
-  single-provider integration.
+  them). This repo's `packages/ai`, `packages/agent-core`, `packages/tui` and
+  `packages/coding-agent` take those four roles, and `packages/tools` holds the filesystem and
+  process work behind the tools.
 - Pi's design philosophy is a deliberately minimal core (four basic tools: read, write, edit,
   bash) kept extensible via TypeScript extensions/skills rather than baking features into the
   core — expect this repo to favor the same "small core + extensions" shape as it grows, rather
@@ -43,12 +45,16 @@ This is a Bun workspace monorepo (`packages/*`). Run all commands from the repo 
 - `bun test` — run all Bun tests (Bun's built-in test runner, uses `bun:test`). The Python tests of
   `evaluation/terminalbench/` run with uv, see below
 - `bun test <path>` — run a single test file
-- `bun --filter '*' typecheck` — typecheck all workspace packages (each package defines its own `typecheck` script, e.g. `tsc --noEmit`)
-- `biome check .` — lint + format check (Biome, not ESLint/Prettier)
-- `biome check --write .` — lint + format, autofixing
-- `biome format --write .` — format only
-
-There is no build step defined yet.
+- `bun run typecheck` — typecheck all workspace packages (each package defines its own `typecheck`
+  script, e.g. `tsc --noEmit`) and `scripts/`
+- `bun run check` — lint + format check (Biome, not ESLint/Prettier)
+- `bun run check:fix` — lint + format, autofixing
+- `bun run format` — format only
+- `bun run check:import-boundaries` and `bun run check:runtime-imports` — the package dependency
+  checks that CI runs (see `scripts/README.md`)
+- `bun run build` — emits `packages/ai`, the only package with a build step. The others run from
+  TypeScript source
+- `bun run build:artifact` — compiles the evaluation executables; it refuses a dirty tree
 
 `evaluation/terminalbench/` is the Harbor adapter for TerminalBench (ADR 0005 §6). It is a Python
 project with its own `uv.lock`, outside the Bun workspaces. Biome, the import boundary check,
@@ -58,8 +64,9 @@ project with its own `uv.lock`, outside the Bun workspaces. Biome, the import bo
 
 **Platforms**: Linux, macOS, and Windows. Windows follows Pi's native-Windows approach: Git Bash,
 MSYS, Cygwin, and WSL drive paths are normalized before resolution, junctions are rejected like
-symbolic links, and the future `bash` tool should resolve Git Bash first with an optional
-PowerShell tool, without requiring WSL. Windows-specific path handling is unit-tested on every
+symbolic links, and the `bash` tool runs Git Bash, or the first `bash.exe` on `PATH` that is not
+WSL's, so WSL is not required. There is no PowerShell tool. Windows-specific path handling is
+unit-tested on every
 host. CI runs the test suite on Linux and Windows for each pull request. It runs on macOS only
 after each push to `main`, because macOS minutes cost ten times as much. For a platform-specific
 change, run the CI workflow by hand on the branch to add macOS. A test that cannot run on Windows
@@ -76,8 +83,16 @@ there accepts no empty device as `--config`. On Windows, run the executable comp
 - **Monorepo layout**: root `package.json` declares `workspaces: ["packages/*"]`. Each package
   under `packages/` is an independent workspace with its own `package.json` and `tsconfig.json`
   extending the root `tsconfig.base.json`.
-- **`packages/ai`**: the first (and currently only) package (`@coding-agent/ai`). Entry point is
-  `src/index.ts`.
+- **Packages** (`@coding-agent/<name>`, entry point `src/index.ts`):
+  - `ai` — provider-neutral model interaction; depends on no sibling
+  - `agent-core` — the Agent Run loop, states, Run Limits and Verification; imports `ai` for types
+    only
+  - `tools` — the tools and the workspace behind Agent Core's ports; imports `agent-core` for types
+    only
+  - `tui` — the Full-screen TUI (Ink); depends on no sibling
+  - `coding-agent` — composes the four into the executable, and owns Sessions and Extensions
+    (public API at `@coding-agent/coding-agent/extensions`)
+  ADR 0004 defines the package APIs and this dependency direction.
 - **Imports**: within a package, import its own files by relative path with the source extension
   (`./types.ts`, `../api/openai-responses.ts`, `./render.tsx`, `./anthropic.models.json`); import
   another package only by its `@coding-agent/*` name. Keep `tsconfig.json` free of `paths`
@@ -101,8 +116,9 @@ there accepts no empty device as `--config`. On Windows, run the executable comp
 - **Git hooks (lefthook)**: pre-commit runs, in order: Biome check --write on staged files, the
   import boundary check described above, and `bun run typecheck` — all scoped to staged files
   where applicable. Expect commits to fail if any of these fail.
-- **Env vars**: see `.env.example` for LLM provider config (`OPENAI_API_KEY` /
-  `OPENCODE_API_KEY` / `OPENROUTER_API_KEY`, `AGENT_PROVIDER`). Never commit `.env`.
+- **Env vars**: see `.env.example` for provider API keys and the `CODING_AGENT_*` settings. The
+  `coding-agent` executable does not load `.env`; export the variables in the shell. Never commit
+  `.env`.
 
 ## Git workflow (see CONTRIBUTING.md for full detail, in Vietnamese)
 
