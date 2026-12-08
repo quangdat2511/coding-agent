@@ -108,7 +108,7 @@ When calling `models.stream()`, the returned object is a structural `ModelStream
 - **`content_block_stop`**: Emitted when a content block finishes.
 - **`turn_delta`**: Emitted with incremental `usage` and/or `finishReason`.
 - **`turn_end`**: Emitted at turn completion with the final, complete `AssistantMessage`.
-- **`error`**: Emitted with `{ message: string, code?: string }` if a mid-stream or request error occurs.
+- **`error`**: Emitted with `{ message: string, code?: string, httpStatus?: number }` if a mid-stream or request error occurs. `httpStatus` is set only by the Chat Completions adapter, for a request refused before the stream opened.
 
 ### 3. `ToolDeclaration`
 
@@ -157,6 +157,8 @@ export interface StreamOptions {
   headers?: Record<string, string>;
   maxRetries?: number;
   signal?: AbortSignal;
+  // Honoured only where the model declares parallelToolCallControl.
+  parallelToolCalls?: boolean;
 }
 
 // Usage:
@@ -260,6 +262,8 @@ bun run example:custom http://localhost:11434/v1 llama3 "Explain event loop"
 Fixtures are stored under `packages/ai/tests/fixtures/<family>/`:
 - `anthropic/`: Fixtures for Anthropic Messages API.
 - `openai/`: Fixtures for OpenAI Chat Completions-compatible streaming.
+- `openrouter/`: Fixtures for the OpenRouter provider (Chat Completions-compatible).
+- `google/`: Fixtures for Google's `generate_content` API.
 - `xai/`: Fixtures for providers delivering whole tool arguments (e.g. xAI).
 - `opencode/`: Fixtures recorded from the OpenCode Go gateway with
   `examples/opencode-record-fixtures.ts`. The text and usage values of `text-streaming.txt` and

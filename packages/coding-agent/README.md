@@ -501,8 +501,9 @@ file lacks events that the Transcript needs. Every provider credential is replac
 in everything the Session view shows.
 
 The interactive path registers the same seven tools and the same Verification Policy as
-`coding-agent run`. Under `ask`, every `write`, `edit` and `bash` Tool Call waits for an Approval in
-the overlay; `read`, `grep`, `find` and `ls` are read-only and never do. Once the TUI is up, it
+`coding-agent run`, and loaded [Extensions](#extensions) can add to or change the tools. Under `ask`,
+every `write`, `edit` and `bash` Tool Call waits for an Approval in the overlay, as does every
+`mutating` Extension Tool; `read`, `grep`, `find` and `ls` are read-only and never do. Once the TUI is up, it
 fetches the [Managed binaries](#managed-binaries) in the background. The Verification command is the one of
 [Verification command](#verification-command): `CODING_AGENT_VERIFICATION_COMMAND`, or none.
 
@@ -535,6 +536,7 @@ writes them:
 | `name` | the Session `name` the model gave, and the `usage` of the naming request when the provider reported it. The latest `name` record wins |
 | `event` | one Run Event, in the envelope of [`events.jsonl`](#files-written) and without the same three types. Unlike there, a Tool Result keeps its `details`, from which an edit's diff can be drawn again |
 | `reasoning` | the reasoning that streamed for one Assistant Message, just before its `assistant_message_completed` |
+| `extension_entry` | state that an [Extension](#extensions) saved: the `extension` id, its `customType` and `data` |
 | `interrupted` | what closes an Agent Run that was cut off, added when the Session is reopened: its `runId`, one entry in `toolResults` for each Tool Call that had no result, and the `outcomeNote` for the model |
 
 Each line is appended as its event arrives, without an fsync, so a killed process loses at most the
@@ -548,6 +550,127 @@ to the file. A Session that could not take its lock writes no file at all.
 line is what a killed process left: it is ignored, and a reopened Session drops it before it appends
 its first line. A malformed line anywhere else makes the file damaged, and a `schemaVersion` above 1
 makes it newer. Neither is ever written to.
+
+## Extensions
+
+An Extension is a TypeScript or JavaScript module that Coding Agent loads into its own process to
+add or wrap tools, intercept input and Tool Calls, observe Agent Runs and show UI.
+[ADR 0011](../../docs/adr/0011-extensions-api.md) is the design, and `src/extensions/public.ts` is
+the public API, imported as `@coding-agent/coding-agent/extensions`.
+
+**An Extension is not sandboxed.** It runs with your user's rights, so load only code that you
+trust. Provider credentials are removed from `process.env` before any Extension loads, which is
+defense in depth and not isolation.
+
+### Writing an Extension
+
+A module default-exports a factory `(api) => void | Promise<void>`, or an object
+`{ id?, replaces?, setup(api) }`. `defineExtension` wraps either one for type checking.
+
+```ts
+import { defineExtension, Type } from "@coding-agent/coding-agent/extensions";
+
+export default defineExtension((api) => {
+  api.registerTool({
+    name: "word_count",
+    description: "Count the words in a piece of text.",
+    parameters: Type.Object({ text: Type.String() }),
+    mutation: "read_only",
+    async execute(prepared) {
+      const words = prepared.input.text.split(/\s+/).filter(Boolean).length;
+      return { isError: false, content: `${words} words` };
+    },
+  });
+
+  api.on("tool_call", (event) => {
+    if (event.toolName === "bash" && String(event.input.command).includes("git push")) {
+      return { block: true, reason: "Pushing is left to the person." };
+    }
+  });
+});
+```
+
+Load it with `coding-agent --extension ./repo-guard.ts`. The string match above only shows the hook,
+and a command can easily get around it. The module can import `@coding-agent/coding-agent/extensions`,
+which also re-exports TypeBox's `Type`. Any other package must be installed where the Extension can
+resolve it, because Coding Agent never installs one.
+
+### Where Extensions come from
+
+| Source | Location | Interactive | `coding-agent run` |
+| --- | --- | --- | --- |
+| user-global | `<CODING_AGENT_HOME>/extensions/` | loaded | not loaded |
+| repository | `<repoRoot>/.coding-agent/extensions/` | only with `--trust-repo-extensions` | not loaded |
+| command line | `--extension <path>`, repeatable | loaded | loaded, except under `--profile terminalbench`, which refuses the flag |
+
+They load in that order, each folder alphabetically and the flags in the order given. A file
+reached twice loads once. `--no-extensions` turns off the two folders and keeps `--extension`.
+
+A folder is scanned one level deep. It takes files ending in `.ts`, `.js`, `.mts`, `.mjs` or `.cjs`,
+and subfolders. A subfolder loads the entries that its `package.json` lists in
+`codingAgent.extensions`, or else its `index.ts` or `index.js`. The listed entries must stay inside
+the subfolder, and a repository Extension must stay inside the Repository Root.
+
+An error in a `--extension` path exits 2. An error in a discovered Extension drops that Extension
+only, with a Session notice.
+
+### What the API offers
+
+| Call | Effect |
+| --- | --- |
+| `registerTool` | adds a tool, or overrides a built-in one by name. `mutation` is required, and a `mutating` built-in cannot become `read_only` |
+| `wrapTool` | wraps a registered tool, keeping its internals |
+| `unregisterTool` | removes a tool of this Extension |
+| `on("tool_call")` | runs before the Approval, and `{ block: true, reason }` refuses the call. A handler that throws blocks it too |
+| `on("input")` | interactive only: passes on, rewrites or consumes what the person submits |
+| `on("session_start")`, `on("session_shutdown")` | follow the Session's life |
+| `on("run_event")` | observes each Run Event, without the Agent Run waiting |
+| `registerSystemPromptSection` | adds a section to the Session's [system prompt](#system-prompt) |
+| `registerShortcut` | binds a key at the Prompt |
+| `appendEntry` | saves state in the [Session file](#session-files), which `ctx.session.getEntries` reads back |
+
+A `mutating` Extension Tool waits for an Approval under `ask`, like `write`. Its output is cut at
+40 KiB. Extension Tools reach repository files safely only if they resolve paths through
+`ctx.workspace`; nothing forces them to. Of two Extensions that register one tool name, the first
+loaded wins. A tool registered after loading takes effect from the next Agent Run.
+
+Apart from `tool_call`, a handler that throws or runs out of time gets a Session notice and Coding
+Agent goes on without its result. Loading and `session_start` have 10 s. `session_shutdown`,
+`input` and each system prompt section have 5 s. `tool_call` is bounded by the Run Limits.
+
+### UI
+
+Hooks and tools get a `ctx.ui`:
+
+- `select`, `confirm`, `input` and `editor` open a dialog over the Session view, one at a time with
+  the Approvals. Call them from `tool_call`, from a tool's `execute` or from a shortcut; elsewhere
+  they answer at once with nothing. `Esc` closes a dialog, and `confirm` then gives `false`.
+- `notify` shows a Session notice.
+- `setStatus` puts a short text on the right of the bottom border.
+- `setWidget` keeps a block of up to 10 lines above the Prompt.
+
+A tool can also draw its own call and result with `renderCall` and `renderResult`. UI is plain data,
+lines of text spans with a tone, and never an Ink or React component.
+
+A shortcut works at the Prompt only. A built-in key wins over it, as does an earlier shortcut. A key
+that would type a character without `Ctrl` or `Alt`, and an unmodified `Up` or `Down`, are refused.
+A refused key shows a notice.
+
+In `coding-agent run`, `ctx.hasUI` is `false`: dialogs answer at once with nothing, so a guard that
+asks `confirm` blocks, `notify` goes to standard error, and statuses, widgets, shortcuts and
+renderers do nothing.
+
+### Extension state and reload
+
+`appendEntry(customType, data)` writes JSON that only the same Extension reads back. It is never
+shown or sent to the model, and one line is at most 64 KiB. The Extension rebuilds its state from
+`ctx.session.getEntries` in `session_start`. The owner is the Extension's id: the one it declares,
+else its `package.json` name, else its file or folder name. `coding-agent run` writes no Session
+file, so there the entries last for the run only.
+
+The Session Controller has an `extensions.reload` Action that loads the Extensions again between
+Agent Runs. No key or command of the Full-screen TUI runs it yet, so restart Coding Agent to pick up
+a changed Extension.
 
 ## Listing Sessions
 
@@ -768,13 +891,14 @@ These rules apply to all three files:
 
 ### Agent Run factory
 
-`openRun` in `src/agent-run-factory.ts` is the one place that builds an Agent Run.
-`runHeadless` uses it now, and the interactive entry point will use it too. It builds the Workspace
-Resolver, the tool registry, the system prompt, the Verification Policy and the `ModelPort`, and it
-supplies the clock and the identifiers:
+`src/agent-run-factory.ts` is the one place that builds an Agent Run. `prepareAgentRuns` builds
+what every run of a Session shares and returns the function that opens one, which the interactive
+path uses. `runHeadless` calls `openRun`, which does both for its single run. The factory builds the
+Workspace Resolver, the tool registry, the system prompt, the Verification Policy and the
+`ModelPort`, and it supplies the clock and the identifiers:
 
 - It registers `read`, `grep`, `find`, `ls`, `write`, `edit` and `bash`, in that order, through
-  `createDefaultTools`.
+  `createDefaultTools`, and then applies the tools of any loaded [Extensions](#extensions).
 - It builds one tool acquirer from the environment, which `grep` and `find` take their
   [Managed binaries](#managed-binaries) from. `prepareAgentRuns` returns it, so the interactive
   path can fetch them early.
@@ -952,6 +1076,9 @@ parts:
 - the Scratchpad convention, which is the `.scratch/` directory in the repository root
 - the name of each registered tool
 - the working directory, which is the Repository Root, and the platform
+
+Loaded [Extensions](#extensions) add their system prompt sections, and the one-line snippets and
+guidelines of their tools.
 
 The planning requirement names only the mutating tools that are registered. With `write`, `edit`
 and `bash` registered, it is the sentence of ADR 0003 §2 word for word. The prompt does not repeat

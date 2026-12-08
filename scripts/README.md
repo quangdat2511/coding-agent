@@ -88,8 +88,8 @@ access. Both Lefthook and CI run this check; `child-process.ts` is the single tr
 Tests can still use `bun:test` and Bun's test-fixture APIs.
 
 The composition root passes AI's complete credential-name set to `createChildProcessLauncher`.
-Future bash and Verification adapters receive that configured launcher and use `launch` rather
-than spawning directly. Its interface has no environment override, and it copies and filters the
+The `bash` tool and the Verification Runner receive that configured launcher and use `launch`
+rather than spawning directly. Its interface has no environment override, and it copies and filters the
 current parent environment for every child. The one permitted launch module is responsible for
 passing that filtered environment to Bun; review and process-level tests cover that module.
 These lint rules constrain ordinary source code; they are not a sandbox for arbitrary generated

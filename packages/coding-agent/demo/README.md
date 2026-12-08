@@ -160,9 +160,12 @@ expected outcome: the report promises no more than a possible change.
 | Demo repository afterwards | `git status --short` empty: the cancelled write never ran |
 
 The first recording, made on 2026-11-20 on WSL2 with `opencode` and `deepseek-v4.1-flash` at commit
-`1e93f8e`, and the checks around it exposed two defects of the Full-screen TUI. Both are filed
+`1e93f8e`, and the checks around it exposed two defects of the Full-screen TUI. Both were filed
 rather than fixed here, because they change `packages/tui` and not the demo, and neither touches an
-Approval or a Cancellation:
+Approval or a Cancellation. Both have since been fixed, CDA-119 in
+[#135](https://github.com/quangdat2511/coding-agent/pull/135) and CDA-120 in
+[#137](https://github.com/quangdat2511/coding-agent/pull/137). The list describes what was seen
+before those fixes:
 
 - [CDA-119](https://datn-fit-hcmus.atlassian.net/browse/CDA-119): the terminal's answer to the
   TUI's kitty keyboard protocol query is echoed as the text `^[[?0u`, because Ink asks before it

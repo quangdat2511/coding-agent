@@ -290,7 +290,7 @@ Mục đích: mỗi lần reviewer được gọi vào là một lần PR thực
 
 - **Tất cả reviewer** của PR phải approve, kể cả người không trực tiếp phụ trách task nhưng chủ động yêu cầu được review.
 - **Tất cả conversation trên PR phải được resolve** (xem [Bước 7](#bước-7-review)).
-- CI pass toàn bộ. Repo hiện có các check **PR title, Biome, import boundary, typecheck, test và build**.
+- CI pass toàn bộ. Repo hiện có các check **PR title, runtime sibling imports, Biome, import boundary, typecheck, test (Linux và Windows), build, Evaluation artifact và TerminalBench adapter**. Test trên macOS chỉ chạy sau khi push lên `main` hoặc khi chạy workflow CI bằng tay.
 - Không còn conflict với `main` (xem [Bước 5](#bước-5-đồng-bộ-với-main)).
 
 ### Cách merge
