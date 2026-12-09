@@ -35,11 +35,11 @@ preserve:
 
 This record consolidates the settled design decisions from the wayfinder map
 [CDA-321](https://datn-fit-hcmus.atlassian.net/browse/CDA-321) and its decision tickets, modeled
-on Pi (`earendil-works/pi` `main` commit `0e971d1d`, dated 2026-12-08, `package.json` version
-`1.8.0` — a newer `main` snapshot than `00ba0b0` used in ADRs 0012 and 0013):
+on Pi `main` @ `0e971d1d` (`earendil-works/pi`, 2026-12-08; `package.json` still reports `1.8.0`,
+distinct from tag `v1.8.0` / `867444a` and newer than `00ba0b0` used in ADRs 0012 and 0013):
 
-- [CDA-322](https://datn-fit-hcmus.atlassian.net/browse/CDA-322): research of Pi v1.8.0 slash
-  commands, prompt templates, extension commands, and TUI autocomplete
+- [CDA-322](https://datn-fit-hcmus.atlassian.net/browse/CDA-322): research of Pi `main` @ `0e971d1d`
+  slash commands, prompt templates, extension commands, and TUI autocomplete
   (`docs/research/pi-slash-commands.md` on `research/pi-slash-commands`).
 - [CDA-323](https://datn-fit-hcmus.atlassian.net/browse/CDA-323): slash-command taxonomy, built-in
   catalog, `Session Controller` single-pass dispatch, `Client Action` seam, and `SlashCommandRegistry`.
@@ -47,7 +47,8 @@ on Pi (`earendil-works/pi` `main` commit `0e971d1d`, dated 2026-12-08, `package.
   `ExtensionCommandContext`, `ExtensionCommandActionResult`, `Extension Message`, and execution
   lifecycle.
 - [CDA-325](https://datn-fit-hcmus.atlassian.net/browse/CDA-325): `Prompt Template` discovery,
-  repository trust, file format, Pi v1.8.0 argument syntax, CLI flags, and failure policy.
+  repository trust, file format, Pi `main` @ `0e971d1d` argument syntax, CLI flags, and failure
+  policy.
 - [CDA-326](https://datn-fit-hcmus.atlassian.net/browse/CDA-326): `Full-screen TUI` autocomplete
   placement, keyboard behavior, narrow/short degradation, and command feedback (validated on
   `prototype/cda-326-slash-autocomplete`).
@@ -176,8 +177,9 @@ hooks run before slash-command dispatch).
 - **While `Manual Compaction` is active (`compacting`)**: `session.submit` refuses every
   submission (including `/help`, `Prompt Template`s, and `Extension Command`s) with `compacting`
   at step 1 / step 3, restoring the text to the `Prompt` (preserving ADR 0009 §12; no `Agent Run`
-  exists to receive a `Steer`, and only `compaction.cancel` and `Extension Shortcut`s remain
-  active).
+  exists to receive a `Steer`, while the Actions that ADR 0009 §12 allows during a
+  `Manual Compaction` — such as `compaction.cancel`, `queue.edit`, `queue.editEnd`, `queue.delete`,
+  `queue.dequeue`, `session.list`, and `dialog.resolve` — and `Extension Shortcut`s remain active).
 - **While an `Agent Run` is active**:
   - **State-mutating built-ins** (`/new`, `/resume`, `/compact`, `/reload`, `/quit`): intercepted
     **before** `Prompt Queue` (never queued as a `Steer` or `Follow-up`), refused with `run_active`,
@@ -204,8 +206,10 @@ export type ClientAction =
 `session.submit`'s reply union extends `ADR 0009 §7.3` additively:
 
 - **Ok**: `{ readonly runId: string } | { readonly itemId: string } | { readonly handled: true; readonly clientAction?: ClientAction }`
-- **Refusal**: adds `{ readonly code: "run_active" }` and
-  `{ readonly code: "invalid_args"; readonly command: string; readonly message: string }` alongside
+- **Refusal**: adds `{ readonly code: "run_active" }`,
+  `{ readonly code: "invalid_args"; readonly command: string; readonly message: string }`, and
+  `{ readonly code: "ambiguous_command"; readonly command: string; readonly candidates: readonly string[]; readonly message: string }`
+  (for bare names reserved by cross-extension `:1`/`:2` disambiguation; see §3.2) alongside
   existing `empty_text`, `compacting`, `reloading`, `failed`, and `stopping`.
 
 ---
@@ -241,8 +245,10 @@ additively:
   in load order (skipping any already-taken suffix), emitting a warning diagnostic and a
   `Session notice`. The bare `<name>` is unbound **and remains reserved** in
   `SlashCommandRegistry` so no lower-precedence `Prompt Template` (such as a repository-local
-  `.coding-agent/prompts/<name>.md`) can silently claim it (§4.5); typing `/<name>` falls through
-  as unknown input.
+  `.coding-agent/prompts/<name>.md`) can silently claim it (§4.5). Invoking `/<name>` directly is
+  **refused** with `{ code: "ambiguous_command", command: name, candidates, message }` (listing
+  the disambiguated `/<name>:1`, `/<name>:2`, … candidates and restoring the text to the `Prompt`
+  without forwarding it to the model as a Coding Task).
 
 #### 3.3 Argument completions (`getArgumentCompletions`)
 
@@ -450,9 +456,9 @@ Future `#16 Project trust` may revisit this default.
 - Unknown frontmatter keys are ignored. Malformed YAML skips the file with a `Session notice` (or
   fails startup for explicit CLI paths).
 
-#### 4.4 Argument parsing and placeholder substitution (Pi v1.8.0)
+#### 4.4 Argument parsing and placeholder substitution (Pi `main` @ `0e971d1d`)
 
-Argument parsing and substitution adopt Pi v1.8.0 (`0e971d1d`) semantics as-is:
+Argument parsing and substitution adopt Pi `main` @ `0e971d1d` semantics as-is:
 
 - **Bash-like quoting**:
   - Whitespace separates tokens outside quotes.
@@ -533,8 +539,9 @@ displays exactly what the model received.
     source (`ext:<extensionId>`, `repo`, `user`, or `cli`; Built-in Slash Commands show no source).
     Shadowed `Prompt Template`s are hidden.
   - The selected row shows a `▸` marker with `/name` in inverse video.
-  - Filtering follows Pi's `fuzzyFilter`: prefix matches, then substring matches, then subsequence
-    matches. Ties preserve `SlashCommandRegistry` order (built-ins first).
+  - Filtering uses a case-insensitive three-tier ranking validated in CDA-326: prefix matches
+    first, then substring matches, then subsequence matches. Ties preserve `SlashCommandRegistry`
+    order (built-ins first). (This intentionally simplifies Pi's `fuzzyFilter`; see §6.)
 - **Argument phase** (after `/<name> `):
   - For an Extension Command with `getArgumentCompletions`, the TUI requests completions via
     `renderTui`'s `onRequestArgumentCompletions` callback and renders the returned items.
@@ -594,17 +601,18 @@ While the autocomplete list is open, four keys are handled **before** the `Key t
   `onRequestArgumentCompletions?: (command: string, argumentPrefix: string, signal: AbortSignal) => Promise<readonly TuiArgumentCompletionItem[] | null>`
   callback alongside `onExtensionShortcut` and `onShortcutConflicts`, keeping transient keystroke
   completion queries outside `Session Controller`'s JSON-only state. `TuiArgumentCompletionItem`
-  is likewise unexported; consumers derive it from
-  `Parameters<typeof renderTui>[0]["onRequestArgumentCompletions"]`.
+  is likewise unexported; consumers derive it via
+  `NonNullable<Awaited<ReturnType<NonNullable<Parameters<typeof renderTui>[0]["onRequestArgumentCompletions"]>>>>[number]`.
 
 ---
 
-### 6. Relationship to Pi v1.8.0 and MIT attribution
+### 6. Relationship to Pi `main` @ `0e971d1d` and MIT attribution
 
 This design was researched against `earendil-works/pi` `main` commit `0e971d1d`
 (`0e971d1d6448327c2533f40e13220f0675b7ae88`, dated 2026-12-08, MIT license,
-`Copyright (c) 2026 Earendil Inc.`), where `packages/coding-agent/package.json` reports version
-`1.8.0` (a newer `main` snapshot than `00ba0b0` used in ADRs 0012 and 0013).
+`Copyright (c) 2026 Earendil Inc.`), where `packages/coding-agent/package.json` still reports
+`1.8.0` (1,033 commits after tag `v1.8.0` / `867444a`, and newer than `00ba0b0` used in ADRs 0012
+and 0013).
 
 **Adopted conventions and shared names**:
 
@@ -614,9 +622,15 @@ This design was researched against `earendil-works/pi` `main` commit `0e971d1d`
 - Non-recursive `.md` `Prompt Template` format (`description`, `argument-hint`), bash-like argument
   quoting with unclosed-quote fallback, and single-pass `$1` / `$@` / `$ARGUMENTS` /
   `${N:-default}` / `${@:N[:L]}` substitution.
-- `fuzzyFilter` ranking (prefix → substring → subsequence) and 5-row autocomplete window.
+- 5-row autocomplete window.
 
-**Intentional divergences from Pi v1.8.0**:
+**Intentional divergences from Pi `main` @ `0e971d1d`**:
+
+- **Three-tier autocomplete filtering instead of Pi's `fuzzyFilter`**: Pi's `fuzzyFilter`
+  (`packages/tui/src/fuzzy.ts`) uses numeric scoring (exact match `-100`, word boundaries `-10`,
+  streaks, gap penalties), whitespace/`/` tokenization, and alphanumeric swapping (`ab12` ↔ `12ab`).
+  Coding Agent uses a simpler, predictable three-tier ranking (case-insensitive prefix → substring
+  → subsequence, with registry-order tie-breaking) validated in `CDA-326`.
 
 - **`input` hook before slash-command dispatch** (ADR 0011 §4/§7): Pi runs extension commands
   before `input` hooks; Coding Agent runs `input` hooks first so extensions can intercept or
@@ -648,9 +662,10 @@ All four records below are amended with dated notes on 2026-12-09 by
 - **[ADR 0004](./0004-package-apis-and-dependency-direction.md) §10**: `@coding-agent/tui` and
   `@coding-agent/coding-agent` boundary additions in §1.3, §2.3, §3.7, and §5.6.
 - **[ADR 0009](./0009-multi-prompt-sessions-and-session-resume.md) §12**: `session.submit` gains
-  `clientAction`, `run_active`, and `invalid_args` (§2.3), while preserving `compacting` refusal
-  during `Manual Compaction` and post-`input`-hook guard re-checking (§2.1–§2.2); `Session file`
-  (`schemaVersion: 1`) gains the additive `record: "extension_message"` line (§3.5).
+  `clientAction`, `run_active`, `invalid_args`, and `ambiguous_command` (§2.3, §3.2), while
+  preserving `compacting` refusal during `Manual Compaction` and post-`input`-hook guard
+  re-checking (§2.1–§2.2); `Session file` (`schemaVersion: 1`) gains the additive
+  `record: "extension_message"` line (§3.5).
 - **[ADR 0011](./0011-extensions-api.md) §9**: §7's reserved `#8 Slash commands` seam is now
   specified in §3 (`api.registerCommand`, `ExtensionCommandContext`, `ExtensionCommandActionResult`,
   `Extension Message`); §9's 2026-12-08 note that "No Extension API asks for a compaction" is

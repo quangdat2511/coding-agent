@@ -1209,9 +1209,11 @@ amended this record:
   `onExtensionShortcut` and `onShortcutConflicts` (keeping async completion queries outside
   `SessionController`'s JSON-only state), and `TuiActions["session.submit"]` extends its ok reply
   with optional `clientAction` (`open_picker` | `confirm_new` | `confirm_quit`) and its refusal
-  union with `run_active` and `invalid_args`. The item types (`TuiSlashCommand`,
-  `TuiArgumentCompletionItem`) are internal (not exported from `packages/tui/src/index.ts`;
-  consumers derive them from `TuiModel["slashCommands"]` and `Parameters<typeof renderTui>[0]`),
+  union with `run_active`, `invalid_args`, and `ambiguous_command`. The item types
+  (`TuiSlashCommand`, `TuiArgumentCompletionItem`) are internal (not exported from
+  `packages/tui/src/index.ts`; consumers derive them via
+  `NonNullable<TuiModel["slashCommands"]>[number]` and
+  `NonNullable<Awaited<ReturnType<NonNullable<Parameters<typeof renderTui>[0]["onRequestArgumentCompletions"]>>>>[number]`),
   so `@coding-agent/tui`'s public exports remain unchanged with zero new sibling dependencies.
 - **Coding Agent slash commands, Prompt Templates, and `./extensions` additions** (§6, §9):
   `@coding-agent/coding-agent` owns `SlashCommandRegistry`, the six Built-in Slash Commands,
@@ -1222,9 +1224,10 @@ amended this record:
   `ExtensionMessageInput`, and `ExtensionSendMessageOptions` while keeping the same two runtime
   exports (`defineExtension` and `Type`). The five-package dependency graph (§1) and the
   unidirectional `packages/coding-agent/src/extensions/` internal boundary (§9) are unchanged.
-- **Pi `1.8.0` audit** (§8): ADR 0014 §6 records the kept names and intentional divergences against
-  Pi `main` commit `0e971d1d` (2026-12-08, `package.json` version `1.8.0`, a newer `main` snapshot
-  than `00ba0b0` used in ADRs 0012 and 0013).
+- **Pi `main` @ `0e971d1d` audit** (§8): ADR 0014 §6 records the kept names and intentional
+  divergences against Pi `main` commit `0e971d1d` (2026-12-08; `package.json` still reports
+  `1.8.0`, distinct from tag `v1.8.0` / `867444a` and newer than `00ba0b0` used in ADRs 0012 and
+  0013).
 
 ## Consequences
 

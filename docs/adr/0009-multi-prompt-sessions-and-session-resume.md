@@ -1733,8 +1733,9 @@ amended this record:
   `compacting` (preserving the 2026-12-08 amendment). `session.submit`'s ok reply adds optional
   `clientAction` (`{ type: "open_picker" }` | `{ type: "confirm_new", count }` |
   `{ type: "confirm_quit", count }`), and its refusal union adds `run_active` (for state-mutating
-  built-ins during an active `Agent Run`) and `invalid_args` (`{ code: "invalid_args", command,
-  message }`).
+  built-ins during an active `Agent Run`), `invalid_args` (`{ code: "invalid_args", command,
+  message }`), and `ambiguous_command` (`{ code: "ambiguous_command", command, candidates,
+  message }` for bare names reserved by cross-extension `:1`/`:2` disambiguation).
 - **`Extension Message` record in `Session file`** (§4.2): adds the `schemaVersion: 1` record
   `record: "extension_message"` (`{ occurredAt, extension, customType, content, display, details? }`,
   64 KiB UTF-8 line cap, credential-redacted, buffered before the first `run_started`). On `Resume`
