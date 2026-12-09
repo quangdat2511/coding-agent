@@ -76,7 +76,8 @@ Name and parsing rules:
 - Matching is **case-sensitive** on the first whitespace-delimited token after a leading `/`.
 - **Unknown `/...` fallthrough**: if the token after `/` does not match any registered command
   (for example, `/etc/hosts` or `/usr/local/bin`), the input is never rejected as an error; it
-  falls through untouched as normal prompt text.
+  falls through untouched as normal prompt text — **except** for bare names reserved by
+  cross-extension `:1`/`:2` disambiguation, which are refused with `ambiguous_command` (§3.2).
 
 #### 1.2 Built-in Slash Command catalog for `#8`
 
@@ -166,6 +167,9 @@ hooks run before slash-command dispatch).
      clears and the `Full-screen TUI` remains responsive.
    - **Prompt Template**: expand arguments (§4.4) at submit time. If the expanded text trims to
      empty, refuse with `empty_text` (restoring the original `/...` text to the `Prompt`).
+   - **Reserved bare name**: if the token matches a bare name reserved by cross-extension `:1`/`:2`
+     disambiguation (§3.2), refuse with `{ code: "ambiguous_command", command, candidates, message }`
+     and restore the text to the `Prompt`.
    - **Unknown `/...`**: fall through untouched as normal prompt text.
 5. **No re-dispatch**: expanded `Prompt Template` text proceeds directly to `Prompt Queue` or a
    new `Agent Run` without re-running `Extension Hook` `input` and without re-parsing a leading `/`.
@@ -539,9 +543,11 @@ displays exactly what the model received.
     source (`ext:<extensionId>`, `repo`, `user`, or `cli`; Built-in Slash Commands show no source).
     Shadowed `Prompt Template`s are hidden.
   - The selected row shows a `▸` marker with `/name` in inverse video.
-  - Filtering uses a case-insensitive three-tier ranking validated in CDA-326: prefix matches
-    first, then substring matches, then subsequence matches. Ties preserve `SlashCommandRegistry`
-    order (built-ins first). (This intentionally simplifies Pi's `fuzzyFilter`; see §6.)
+  - Filtering uses a case-insensitive three-tier scoring validated in CDA-326: prefix matches
+    (score `0`), then substring matches (score `10 + index`, earlier match ranks higher), then
+    subsequence matches (score `100 + gaps`, fewer skipped characters rank higher). Equal scores
+    preserve `SlashCommandRegistry` order (built-ins first). (This intentionally simplifies Pi's
+    `fuzzyFilter`; see §6.)
 - **Argument phase** (after `/<name> `):
   - For an Extension Command with `getArgumentCompletions`, the TUI requests completions via
     `renderTui`'s `onRequestArgumentCompletions` callback and renders the returned items.
@@ -595,8 +601,9 @@ While the autocomplete list is open, four keys are handled **before** the `Key t
   `NonNullable<TuiModel["slashCommands"]>[number]`.
 - `SessionViewEntry` gains plain-text display support for `Extension Message` (when `display: true`,
   labeled `[<extensionId>]`).
-- `TuiActions["session.submit"]` mirrors §2.3's `clientAction` and `run_active` / `invalid_args`
-  refusals.
+- `TuiActions["session.submit"]` mirrors §2.3's `clientAction` and `run_active`, `invalid_args`,
+  and `ambiguous_command` (carrying `candidates` so the bottom-border notice lists the
+  disambiguated commands) refusals.
 - `renderTui` accepts an optional
   `onRequestArgumentCompletions?: (command: string, argumentPrefix: string, signal: AbortSignal) => Promise<readonly TuiArgumentCompletionItem[] | null>`
   callback alongside `onExtensionShortcut` and `onShortcutConflicts`, keeping transient keystroke
@@ -629,8 +636,9 @@ and 0013).
 - **Three-tier autocomplete filtering instead of Pi's `fuzzyFilter`**: Pi's `fuzzyFilter`
   (`packages/tui/src/fuzzy.ts`) uses numeric scoring (exact match `-100`, word boundaries `-10`,
   streaks, gap penalties), whitespace/`/` tokenization, and alphanumeric swapping (`ab12` ↔ `12ab`).
-  Coding Agent uses a simpler, predictable three-tier ranking (case-insensitive prefix → substring
-  → subsequence, with registry-order tie-breaking) validated in `CDA-326`.
+  Coding Agent uses a simpler, predictable three-tier scoring (case-insensitive prefix `0`,
+  substring `10 + index`, subsequence `100 + gaps`, with registry-order tie-breaking on equal
+  scores) validated in `CDA-326`.
 
 - **`input` hook before slash-command dispatch** (ADR 0011 §4/§7): Pi runs extension commands
   before `input` hooks; Coding Agent runs `input` hooks first so extensions can intercept or
@@ -701,8 +709,10 @@ All four records below are amended with dated notes on 2026-12-09 by
     and feedback styles 1 (bottom-border notice), 2 (`Session view` rows), and 3 (toast above
     `Prompt`).
   - Verified narrow-terminal column dropping (`description` then `source`), 8-row short-terminal
-    degradation (4 candidates + counter + `Prompt` + borders), `Enter` required-`<arg>` guard, and
-    `Esc` closing only the list without cancelling an active `Agent Run`.
+    degradation (4 candidates + counter + `Prompt` + borders), `Enter` required-`<arg>` guard,
+    `Esc` closing only the list without cancelling an active `Agent Run`, and three-tier command
+    scoring (`packages/tui/src/prototype-cda-326.ts`, `score`, lines 149–165: prefix `0`, substring
+    `10 + index`, subsequence `100 + gaps`, stable registry-order tie-break).
 - **Unrun assumptions** (to be verified by implementation and tests in `#8`):
   - `1_000 ms` per-call `getArgumentCompletions` timeout and stale-response cancellation under slow
     async extension completers.
