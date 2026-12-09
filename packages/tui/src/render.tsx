@@ -49,6 +49,7 @@ import {
 } from "./keys.ts";
 import { canAllow, overlayGeometry } from "./overlay.tsx";
 import { initialSelection, type PickerRow, pickerRows } from "./picker.ts";
+import * as proto from "./prototype-cda-326.ts";
 import {
   type QueueStripView,
   queueCounts,
@@ -366,12 +367,20 @@ export function mountTui(
       columns: inner,
       maxItemRows,
     });
+    // PROTOTYPE (CDA-326): autocomplete only while the Prompt has the keys; a toast wins over it.
+    const completion =
+      mode === "prompt" ? proto.completionFor(input.prompt.text, input.prompt.cursor) : undefined;
+    const toast = proto.currentToast();
+    const popupWanted = toast !== undefined ? toast.lines.length : proto.wantedRows(completion);
+    const popupBelow = toast === undefined && proto.prototypeVariant() === "B";
     const layoutFor = (view: QueueStripView) =>
       frameLayout(
         screenRows,
         prompt.rows.length,
         stripHidden ? 0 : queueStripHeight(model.queue, view),
         widgets.length,
+        popupWanted,
+        popupBelow,
       );
     let edited = editLayout(maxItemRows);
     let strip = stripView(edited);
@@ -395,6 +404,8 @@ export function mountTui(
     const reasonLayout: EditorLayout = { kind: "row", columns: overlay.reasonColumns };
     const dialogBox = dialogGeometry(inner, frame.sessionViewHeight);
     return {
+      completion,
+      toast,
       widgets,
       dialogBox,
       columns,
@@ -462,8 +473,35 @@ export function mountTui(
       return;
     }
     turnSpinner();
-    const { columns, inner, prompt, frame, overlay, reasonLayout, strip, widgets, dialogBox } =
-      measure();
+    const pending = proto.takePendingNotice();
+    if (pending !== undefined) {
+      input = { ...input, notice: pending };
+    }
+    const {
+      columns,
+      inner,
+      prompt,
+      frame,
+      overlay,
+      reasonLayout,
+      strip,
+      widgets,
+      dialogBox,
+      completion,
+      toast,
+    } = measure();
+    // PROTOTYPE (CDA-326)
+    const popup =
+      toast !== undefined
+        ? toast.lines.map((line) => [{ text: line.text, tone: line.tone }])
+        : proto.popupRows(completion, frame.popup, inner);
+    const ghost = toast === undefined ? proto.ghostText(completion) : "";
+    const protoHints =
+      completion === undefined
+        ? undefined
+        : proto.prototypeVariant() === "C"
+          ? proto.borderLine(completion)
+          : proto.LIST_HINTS;
     const viewportHeight = frame.sessionViewHeight;
     const rows = sessionViewRows(model.sessionView, inner);
     // With no Session view row in view there is nothing to scroll. Moving would anchor the viewport
@@ -552,12 +590,17 @@ export function mountTui(
           queue={queueRows}
           prompt={prompt}
           usage={model.session.usage}
-          hints={keyHints(
-            hintMode(mode, overlay.summaryRows, dialogBox.rows),
-            bindings,
-            hints,
-            model.queue.items.length > 0,
-          )}
+          popup={popup}
+          ghost={ghost}
+          hints={
+            protoHints ??
+            keyHints(
+              hintMode(mode, overlay.summaryRows, dialogBox.rows),
+              bindings,
+              hints,
+              model.queue.items.length > 0,
+            )
+          }
           // A notice takes the whole bottom border, so a confirmation is never cut for the counts
           // or Extension Statuses.
           counts={input.notice === undefined ? queueCounts(model.queue) : ""}
@@ -567,16 +610,69 @@ export function mountTui(
           dialog={dialogProps}
           cursor={cursor}
           interactive={interactive}
-          onKey={(text: string, key: KeyPress) =>
+          onKey={(text: string, key: KeyPress) => {
+            if (prototypeKey(text, key)) {
+              return;
+            }
             perform(
               routeKey(resting() ? "queue" : modeNow(), text, key, bindings, dialogOnTop()?.kind),
-            )
-          }
+            );
+          }}
           onPaste={(text: string) => perform(routePaste(modeNow(), text, dialogOnTop()?.kind))}
           onWheel={(direction) => draw(direction * WHEEL_ROWS)}
         />
       </StylingProvider>,
     );
+  }
+
+  // PROTOTYPE (CDA-326): the keys of the open autocomplete, ahead of the key table. A toast closes
+  // at the next key, as a notice does.
+  function prototypeKey(text: string, key: KeyPress): boolean {
+    if (proto.currentToast() !== undefined) {
+      proto.setToast(undefined);
+      if (key.escape === true) {
+        draw();
+        return true;
+      }
+    }
+    if (modeNow() !== "prompt" || resting()) {
+      return false;
+    }
+    const completion = proto.completionFor(input.prompt.text, input.prompt.cursor);
+    if (completion === undefined) {
+      return false;
+    }
+    const tab = text === "\t" || (key as { tab?: boolean }).tab === true;
+    const notice = input.notice;
+    input = { ...input, notice: undefined };
+    const set = (value: string) => {
+      input = {
+        ...input,
+        notice: undefined,
+        prompt: { text: value, cursor: value.length, start: 0 },
+      };
+    };
+    if (key.upArrow === true || key.downArrow === true) {
+      proto.moveSelection(completion, key.upArrow === true ? -1 : 1);
+    } else if (tab) {
+      const value = proto.tabText(completion);
+      if (value === undefined) return false;
+      set(value);
+    } else if (key.escape === true) {
+      proto.dismiss(input.prompt.text);
+    } else if (key.return === true && key.shift !== true && key.meta !== true) {
+      const accepted = proto.accept(completion);
+      if (accepted === undefined) return false;
+      set(accepted.text);
+      if (accepted.submit) {
+        submitTask("steer");
+      }
+    } else {
+      input = { ...input, notice };
+      return false;
+    }
+    draw();
+    return true;
   }
 
   // Whether the keys rest because the selected item left by itself less than QUIET_MS ago. While
@@ -856,6 +952,26 @@ export function mountTui(
       return;
     }
     const text = task.normalize("NFC");
+    proto.resetCompletion();
+    // PROTOTYPE (CDA-326): a slash command's refusal restores the text (CDA-323); feedback 1 words
+    // it in the bottom border, 2 and 3 leave it to the driver (Session view rows or a toast).
+    if (text.startsWith("/")) {
+      const reply = handlers.onAction("session.submit", { text, kind }) as Promise<
+        { ok: true } | { ok: false; reason: { code: string; message?: string } }
+      >;
+      void reply.then((answer) => {
+        if (answer.ok) return;
+        restorePrompt(text);
+        // The restored text does not open the list again until the person edits it.
+        proto.dismiss(input.prompt.text);
+        if (proto.prototypeFeedback() === "1") {
+          showNotice(answer.reason.message ?? answer.reason.code);
+        } else {
+          draw();
+        }
+      });
+      return;
+    }
     settle(handlers.onAction("session.submit", { text, kind }), (reason) => {
       restorePrompt(text);
       return describeSubmitRefusal(reason);

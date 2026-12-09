@@ -1,7 +1,7 @@
 import { Box, Text, useCursor } from "ink";
 import type { ReactNode } from "react";
 import stringWidth from "string-width";
-import { AMBER, BLUE, GREEN, useColor } from "./colors.ts";
+import { AMBER, BLUE, GREEN, TONE_COLOR, useColor } from "./colors.ts";
 import type { EditorView } from "./editor.ts";
 import {
   bottomRightSpans,
@@ -13,6 +13,7 @@ import { formatCost, formatTokens } from "./format.ts";
 import type { KeyPress } from "./input.ts";
 import { ApprovalOverlay, ExtensionDialogOverlay, type OverlayGeometry } from "./overlay.tsx";
 import type { PickerMark, PickerRow } from "./picker.ts";
+import type { PopupRow, PopupSpan } from "./prototype-cda-326.ts";
 import { BADGE_COLUMNS, EDIT_MARKER, type QueueStripRow, textColumn } from "./queue-strip.ts";
 import { type RowSpan, type SessionViewRow, TASK_CONTINUATION, TASK_MARKER } from "./rows.ts";
 import { SessionView, ToneText } from "./session-view.tsx";
@@ -70,6 +71,11 @@ export interface FrameLayout {
   readonly promptTop: number;
   // The rows of the whole frame, always the terminal's rows.
   readonly height: number;
+  // PROTOTYPE (CDA-326): the autocomplete list or toast, its separator, where it is, and its top.
+  readonly popup: number;
+  readonly popupSeparator: boolean;
+  readonly popupBelow: boolean;
+  readonly popupTop: number;
 }
 
 // The most rows the Prompt shows on a terminal `screenRows` tall, one at least.
@@ -96,12 +102,25 @@ export function frameLayout(
   promptRows = 1,
   queueRows = 0,
   widgetRows = 0,
+  // PROTOTYPE (CDA-326): the rows the autocomplete list asks for, and whether it goes below the
+  // Prompt. It comes right after the borders: it takes rows from everything but the Prompt.
+  popupRows = 0,
+  popupBelow = false,
 ): FrameLayout {
   const prompt = Math.max(1, Math.min(promptRows, screenRows));
   const spare = Math.max(0, screenRows - prompt);
   const bottom = spare >= 1;
   const top = spare >= 2;
-  const inside = Math.max(0, spare - (bottom ? 1 : 0) - (top ? 1 : 0));
+  const beforePopup = Math.max(0, spare - (bottom ? 1 : 0) - (top ? 1 : 0));
+  // Above the Prompt the separator over the Queue strip or the Session view already closes the
+  // list off; below it the list gets its own separator under the Prompt.
+  const popupTake = Math.min(
+    Math.max(0, popupRows) + (popupRows > 0 && popupBelow ? 1 : 0),
+    beforePopup,
+  );
+  const popupSeparator = popupBelow && popupTake >= 2;
+  const popup = popupTake - (popupSeparator ? 1 : 0);
+  const inside = beforePopup - popupTake;
   const queue = Math.min(Math.max(0, queueRows), inside);
   const stripSeparator = queue > 0 && inside - queue >= 1;
   const afterQueue = inside - queue - (stripSeparator ? 1 : 0);
@@ -119,8 +138,16 @@ export function frameLayout(
   const sessionViewTop = top ? 1 : 0;
   const widgetsTop = sessionViewTop + sessionViewHeight + (separator ? 1 : 0);
   const queueTop = widgetsTop + widgets;
-  const promptTop = queueTop + queue + (queueSeparator ? 1 : 0);
+  const aboveTop = queueTop + queue + (queueSeparator ? 1 : 0);
+  const popupTop = popupBelow
+    ? aboveTop + prompt + (popupSeparator ? 1 : 0)
+    : aboveTop + (popupSeparator ? 1 : 0);
+  const promptTop = popupBelow ? aboveTop : aboveTop + popupTake;
   return {
+    popup,
+    popupSeparator,
+    popupBelow,
+    popupTop,
     top,
     separator,
     queueSeparator,
@@ -134,7 +161,7 @@ export function frameLayout(
     widgetsTop,
     queueTop,
     promptTop,
-    height: promptTop + prompt + (usage ? 1 : 0) + (bottom ? 1 : 0),
+    height: promptTop + prompt + (popupBelow ? popupTake : 0) + (usage ? 1 : 0) + (bottom ? 1 : 0),
   };
 }
 
@@ -261,7 +288,12 @@ export function Frame({
   onKey,
   onPaste,
   onWheel,
+  popup,
+  ghost,
 }: {
+  // PROTOTYPE (CDA-326): the autocomplete list or the toast, and the ghost text after the cursor.
+  popup?: readonly PopupRow[];
+  ghost?: string;
   rows: readonly SessionViewRow[];
   layout: FrameLayout;
   // The width of the terminal.
@@ -359,14 +391,23 @@ export function Frame({
         </Sides>
       ) : null}
       {layout.queueSeparator ? <Separator columns={columns} /> : null}
+      {layout.popupBelow ? null : (
+        <Popup layout={layout} rows={popup} columns={columns} inner={inner} />
+      )}
       <Sides height={layout.prompt} inner={inner}>
         {prompt.rows.map((text, index) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: the rows are laid out again each frame
           <Text key={index} wrap="truncate-end">
             {(prompt.firstRow + index === 0 ? TASK_MARKER : TASK_CONTINUATION) + text}
+            {ghost !== undefined && ghost !== "" && index === prompt.cursor.row ? (
+              <Text dimColor>{ghost}</Text>
+            ) : null}
           </Text>
         ))}
       </Sides>
+      {layout.popupBelow ? (
+        <Popup layout={layout} rows={popup} columns={columns} inner={inner} />
+      ) : null}
       {layout.usage ? (
         <Sides height={1} inner={inner}>
           <Text dimColor>{sessionUsageLine(usage, inner)}</Text>
@@ -381,6 +422,51 @@ export function Frame({
         />
       ) : null}
     </Box>
+  );
+}
+
+// PROTOTYPE (CDA-326): the autocomplete list or the toast, with a separator when it has room.
+function Popup({
+  layout,
+  rows,
+  columns,
+  inner,
+}: {
+  layout: FrameLayout;
+  rows: readonly PopupRow[] | undefined;
+  columns: number;
+  inner: number;
+}) {
+  if (layout.popup <= 0) {
+    return layout.popupSeparator ? <Separator columns={columns} /> : null;
+  }
+  return (
+    <>
+      {layout.popupSeparator ? <Separator columns={columns} /> : null}
+      <Sides height={layout.popup} inner={inner}>
+        {(rows ?? []).slice(0, layout.popup).map((row, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: PROTOTYPE
+          <Text key={index} wrap="truncate-end">
+            {row.map((span, i) => (
+              <PopupText
+                // biome-ignore lint/suspicious/noArrayIndexKey: PROTOTYPE
+                key={i}
+                span={span}
+              />
+            ))}
+          </Text>
+        ))}
+      </Sides>
+    </>
+  );
+}
+
+function PopupText({ span }: { span: PopupSpan }) {
+  const color = useColor(span.tone === undefined ? undefined : TONE_COLOR[span.tone]);
+  return (
+    <Text dimColor={span.dim === true} inverse={span.inverse === true} color={color}>
+      {span.text}
+    </Text>
   );
 }
 
