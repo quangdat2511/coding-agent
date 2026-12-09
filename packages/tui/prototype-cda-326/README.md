@@ -53,3 +53,19 @@ the command takes no argument), Esc closes the list for this text (it does not c
 2. **Session view rows.** An echo row `› /reload` and the result row, refusals included.
 3. **Toast above the Prompt.** One row `/reload → Reloaded ...` in the popup slot until the next
    key; `/help` as the whole list there, closed by Esc.
+
+## Verdict (2026-12-09)
+
+- **Placement: A**, the list above the Prompt, at most 5 rows plus the `n/N ↑↓ more` row.
+- **Feedback: 1.** A result or refusal shows in the bottom border in place of the key hints until
+  the next key; `/help` shows as ephemeral notice rows in the Session view.
+- **Enter:** runs a command with no argument or an optional one (`[focus]`); on a command whose
+  argument is required (`<env>`) it only completes `/deploy ` and waits for the argument.
+- **Kept:** Esc closes only the list (a second Esc reaches `run.cancel`); the text a refusal
+  restores does not reopen the list until it is edited; a narrow terminal drops the description,
+  then the source; a short one takes the list's rows from the Session view first; the source shows
+  on the right (none for built-ins), and shadowed templates are hidden.
+- Rejected: B (moves the Prompt and the Session Usage row), C (one candidate at a time), feedback 2
+  (fills the Session view) and 3 (a second transient slot).
+
+Defaults of the driver follow the verdict: A, feedback 1, Enter `unless-args`.

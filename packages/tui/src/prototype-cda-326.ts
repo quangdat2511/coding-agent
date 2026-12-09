@@ -105,7 +105,8 @@ let toast: { readonly lines: readonly ToastLine[] } | undefined;
 // Feedback 1: a notice for the bottom border, picked up by the next draw.
 let pendingNotice: string | undefined;
 // Whether Enter on a name completion also submits (Pi) or only completes when args are expected.
-let enterSubmits: "always" | "unless-args" = "always";
+// VERDICT (CDA-326): Enter only completes a command whose argument is required ("<...>").
+let enterSubmits: "always" | "unless-args" = "unless-args";
 
 export interface ToastLine {
   readonly text: string;
@@ -238,10 +239,9 @@ export function accept(completion: Completion): { text: string; submit: boolean 
     case "name": {
       const entry = completion.items[completion.selected];
       if (entry === undefined) return undefined;
-      const takesArgs = entry.argumentHint !== undefined;
-      const text = takesArgs ? `/${entry.name} ` : `/${entry.name}`;
-      const submit = enterSubmits === "always" || !takesArgs;
-      return { text: submit ? `/${entry.name}` : text, submit };
+      const required = entry.argumentHint?.startsWith("<") === true;
+      const submit = enterSubmits === "always" || !required;
+      return { text: submit ? `/${entry.name}` : `/${entry.name} `, submit };
     }
     case "arg": {
       const arg = completion.items[completion.selected];
