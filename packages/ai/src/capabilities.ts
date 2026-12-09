@@ -1,4 +1,4 @@
-import type { ModelCapabilities } from "./types.ts";
+import type { ModelCapabilities, PromptCacheLifetime } from "./types.ts";
 
 // ---------------------------------------------------------------------------
 // Default capabilities per (Provider × API Variant)
@@ -26,6 +26,9 @@ export const ANTHROPIC_MESSAGES_CAPABILITIES: ModelCapabilities = Object.freeze(
   toolArgumentDelivery: "streamed",
   usageTiming: "incremental",
   serverSideTools: false,
+  promptCacheKey: false,
+  cacheControlBreakpoints: true,
+  longCacheRetention: true,
 });
 
 /** OpenAI Chat Completions API (GPT / o-series via `openai` SDK). */
@@ -35,6 +38,9 @@ export const OPENAI_CHAT_COMPLETIONS_CAPABILITIES: ModelCapabilities = Object.fr
   toolArgumentDelivery: "streamed",
   usageTiming: "final",
   serverSideTools: false,
+  promptCacheKey: true,
+  longCacheRetention: true,
+  cacheControlBreakpoints: false,
 });
 
 /**
@@ -53,6 +59,9 @@ export const GOOGLE_GENERATE_CONTENT_CAPABILITIES: ModelCapabilities = Object.fr
   toolArgumentDelivery: "whole",
   usageTiming: "final",
   serverSideTools: true,
+  promptCacheKey: false,
+  longCacheRetention: false,
+  cacheControlBreakpoints: false,
 });
 
 /** OpenRouter Chat Completions API (proxies multiple upstream providers). */
@@ -62,6 +71,9 @@ export const OPENROUTER_CHAT_COMPLETIONS_CAPABILITIES: ModelCapabilities = Objec
   toolArgumentDelivery: "streamed",
   usageTiming: "final",
   serverSideTools: false,
+  promptCacheKey: false,
+  longCacheRetention: false,
+  cacheControlBreakpoints: false,
 });
 
 /**
@@ -76,6 +88,9 @@ export const XAI_CHAT_COMPLETIONS_CAPABILITIES: ModelCapabilities = Object.freez
   toolArgumentDelivery: "whole",
   usageTiming: "final",
   serverSideTools: false,
+  promptCacheKey: false,
+  longCacheRetention: false,
+  cacheControlBreakpoints: false,
 });
 
 /**
@@ -94,6 +109,21 @@ export const OPENCODE_GO_CHAT_COMPLETIONS_CAPABILITIES: ModelCapabilities = Obje
   toolArgumentDelivery: "streamed",
   usageTiming: "final",
   serverSideTools: false,
+  promptCacheKey: false,
+  longCacheRetention: false,
+  cacheControlBreakpoints: false,
+});
+
+/** Custom Chat Completions API (OpenAI-compatible endpoints without OpenAI prompt caching). */
+export const CUSTOM_CHAT_COMPLETIONS_CAPABILITIES: ModelCapabilities = Object.freeze({
+  parallelToolCallControl: true,
+  cancellation: "client_abort_only",
+  toolArgumentDelivery: "streamed",
+  usageTiming: "final",
+  serverSideTools: false,
+  promptCacheKey: false,
+  longCacheRetention: false,
+  cacheControlBreakpoints: false,
 });
 
 // ---------------------------------------------------------------------------
@@ -109,10 +139,28 @@ export function withModelOverrides(
   defaults: ModelCapabilities,
   overrides: Partial<ModelCapabilities>,
 ): ModelCapabilities {
-  const definedOverrides = Object.fromEntries(
-    Object.entries(overrides).filter(([_, value]) => value !== undefined),
-  );
-  return Object.freeze({ ...defaults, ...definedOverrides });
+  return Object.freeze({ ...defaults, ...definedEntries(overrides) });
+}
+
+/** Drops explicit `undefined` entries so a partial override cannot erase a default. */
+function definedEntries<T extends object>(value: T): Partial<T> {
+  return Object.fromEntries(
+    Object.entries(value).filter(([_, entry]) => entry !== undefined),
+  ) as Partial<T>;
+}
+
+/**
+ * Merges a per-model `promptCache` override onto the variant default field by
+ * field, so overriding only `short` or `long` keeps the other default lifetime
+ * (mirroring Pi's `modelOverrides` behaviour).
+ */
+function mergePromptCache(
+  defaults: PromptCacheLifetime | undefined,
+  override: PromptCacheLifetime | undefined,
+): PromptCacheLifetime | undefined {
+  if (override === undefined) return defaults;
+  const merged = { ...defaults, ...definedEntries(override) };
+  return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
 /**
@@ -128,13 +176,23 @@ export function withModelOverrides(
 export function applyCapabilities<T extends { id: string; name: string; provider: string }>(
   models: readonly T[],
   defaultCapabilities: ModelCapabilities,
-  overrides?: Record<string, Partial<ModelCapabilities>>,
-): (T & { capabilities: ModelCapabilities })[] {
+  overrides?: Record<
+    string,
+    Partial<ModelCapabilities> & { readonly promptCache?: PromptCacheLifetime }
+  >,
+  defaultPromptCache?: PromptCacheLifetime,
+): (T & { capabilities: ModelCapabilities; promptCache?: PromptCacheLifetime })[] {
   return models.map((m) => {
     const modelOverride = overrides?.[m.id];
+    const { promptCache: promptCacheOverride, ...capabilityOverrides } = modelOverride ?? {};
     const capabilities = modelOverride
-      ? withModelOverrides(defaultCapabilities, modelOverride)
+      ? withModelOverrides(defaultCapabilities, capabilityOverrides)
       : defaultCapabilities;
-    return { ...m, capabilities };
+    const promptCache = mergePromptCache(defaultPromptCache, promptCacheOverride);
+    return {
+      ...m,
+      capabilities,
+      ...(promptCache !== undefined ? { promptCache } : {}),
+    };
   });
 }

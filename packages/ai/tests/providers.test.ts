@@ -193,6 +193,47 @@ describe("Built-in Providers & Registry", () => {
     });
   });
 
+  describe("Model.promptCache", () => {
+    it("gives every Anthropic model the 5-minute/1-hour default lifetimes", () => {
+      const models = createAnthropicProvider().getModels();
+      expect(models.length).toBeGreaterThan(0);
+      for (const model of models) {
+        expect(model.promptCache).toEqual({ short: 300, long: 3600 });
+      }
+    });
+
+    it.each([
+      ["openai", createOpenAIProvider],
+      ["google", createGoogleProvider],
+      ["openrouter", createOpenRouterProvider],
+      ["xai", createXaiProvider],
+      ["opencode", createOpencodeProvider],
+    ] as const)("leaves promptCache undefined for %s models", (_name, factory) => {
+      const models = factory().getModels();
+      expect(models.length).toBeGreaterThan(0);
+      for (const model of models) {
+        expect(model.promptCache).toBeUndefined();
+      }
+    });
+
+    it("merges a modelOverrides promptCache with the Anthropic default", () => {
+      const provider = createAnthropicProvider({
+        modelOverrides: {
+          "claude-sonnet-4-5": { promptCache: { short: 60 } },
+        },
+      });
+      const models = provider.getModels();
+      expect(models.find((m) => m.id === "claude-sonnet-4-5")?.promptCache).toEqual({
+        short: 60,
+        long: 3600,
+      });
+      expect(models.find((m) => m.id !== "claude-sonnet-4-5")?.promptCache).toEqual({
+        short: 300,
+        long: 3600,
+      });
+    });
+  });
+
   describe("createOpencodeProvider", () => {
     it("should initialize OpenCode Go provider with correct metadata and base URL", () => {
       const provider = createOpencodeProvider();

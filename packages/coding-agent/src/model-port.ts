@@ -1,5 +1,6 @@
 import type { ModelPort } from "@coding-agent/agent-core";
 import {
+  type CacheRetention,
   type Context,
   createProviderDirectory,
   type ModelStream,
@@ -23,6 +24,8 @@ export interface SessionModelPort extends ModelPort {
       readonly parallelToolCalls: false;
       // Replaces the configured `maxOutputTokens` for this request only.
       readonly maxOutputTokens?: number;
+      readonly cacheRetention?: CacheRetention;
+      readonly sessionId?: string;
     },
   ): ModelStream;
 }
@@ -50,13 +53,15 @@ export function createModelPort({
   return {
     identity,
     capabilities,
-    stream: (context, { signal, parallelToolCalls, maxOutputTokens }) =>
+    stream: (context, { signal, parallelToolCalls, maxOutputTokens, cacheRetention, sessionId }) =>
       directory.stream(model, context, {
         ...settings,
         ...(maxOutputTokens === undefined ? {} : { maxTokens: maxOutputTokens }),
         apiKey: credential.reveal(),
         signal,
         ...(capabilities.parallelToolCallControl ? { parallelToolCalls } : {}),
+        ...(sessionId === undefined ? {} : { sessionId }),
+        ...(cacheRetention === undefined ? {} : { cacheRetention }),
       }),
   };
 }

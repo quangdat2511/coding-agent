@@ -449,6 +449,150 @@ describe("OpenAI stream finishReason handling", () => {
     await expect(streamObj.result()).rejects.toThrow("Stream ended without a finish reason");
   });
 
+  it("sends prompt_cache_key and 24h retention for long cache on supported model", async () => {
+    lastCreateBody = undefined;
+    mockChunks = [
+      { choices: [{ delta: { content: "ok" } }] },
+      {
+        choices: [{ delta: {}, finish_reason: "stop" }],
+        usage: { prompt_tokens: 1, completion_tokens: 1 },
+      },
+    ];
+    const cacheModel: Model = {
+      id: "gpt-4o-mini",
+      name: "GPT-4o mini",
+      provider: "openai",
+      capabilities: {
+        parallelToolCallControl: true,
+        cancellation: "client_abort_only",
+        toolArgumentDelivery: "streamed",
+        usageTiming: "final",
+        serverSideTools: false,
+        promptCacheKey: true,
+        longCacheRetention: true,
+      },
+    };
+    await collectTurnEndEvent(
+      stream(
+        cacheModel,
+        { messages: [{ role: "user", content: "hi" }] },
+        { apiKey: "k", sessionId: "s".repeat(100), cacheRetention: "long" },
+      ),
+    );
+    const body = lastCreateBody as unknown as {
+      prompt_cache_key?: unknown;
+      prompt_cache_retention?: unknown;
+    };
+    expect(body.prompt_cache_key).toBe("s".repeat(64));
+    expect(body.prompt_cache_retention).toBe("24h");
+  });
+
+  it("sends prompt_cache_retention 24h when longCacheRetention is enabled even without promptCacheKey", async () => {
+    const longOnlyModel: Model = {
+      id: "gpt-4o-mini",
+      name: "GPT-4o mini",
+      provider: "openai",
+      capabilities: {
+        parallelToolCallControl: true,
+        cancellation: "client_abort_only",
+        toolArgumentDelivery: "streamed",
+        usageTiming: "final",
+        serverSideTools: false,
+        longCacheRetention: true,
+      },
+    };
+    lastCreateBody = undefined;
+    mockChunks = [
+      { choices: [{ delta: { content: "ok" } }] },
+      {
+        choices: [{ delta: {}, finish_reason: "stop" }],
+        usage: { prompt_tokens: 1, completion_tokens: 1 },
+      },
+    ];
+    await collectTurnEndEvent(
+      stream(
+        longOnlyModel,
+        { messages: [{ role: "user", content: "hi" }] },
+        { apiKey: "k", sessionId: "sess-1", cacheRetention: "long" },
+      ),
+    );
+    const body = lastCreateBody as unknown as {
+      prompt_cache_key?: unknown;
+      prompt_cache_retention?: unknown;
+    };
+    expect(body.prompt_cache_key).toBeUndefined();
+    expect(body.prompt_cache_retention).toBe("24h");
+  });
+
+  it("omits prompt cache fields when cacheRetention is none or sessionId missing", async () => {
+    const cacheModel: Model = {
+      id: "gpt-4o-mini",
+      name: "GPT-4o mini",
+      provider: "openai",
+      capabilities: {
+        parallelToolCallControl: true,
+        cancellation: "client_abort_only",
+        toolArgumentDelivery: "streamed",
+        usageTiming: "final",
+        serverSideTools: false,
+        promptCacheKey: true,
+        longCacheRetention: true,
+      },
+    };
+    lastCreateBody = undefined;
+    mockChunks = [
+      { choices: [{ delta: { content: "ok" } }] },
+      {
+        choices: [{ delta: {}, finish_reason: "stop" }],
+        usage: { prompt_tokens: 1, completion_tokens: 1 },
+      },
+    ];
+    await collectTurnEndEvent(
+      stream(
+        cacheModel,
+        { messages: [{ role: "user", content: "hi" }] },
+        { apiKey: "k", cacheRetention: "none", sessionId: "sess" },
+      ),
+    );
+    const body = lastCreateBody as unknown as {
+      prompt_cache_key?: unknown;
+      prompt_cache_retention?: unknown;
+    };
+    expect(body.prompt_cache_key).toBeUndefined();
+    expect(body.prompt_cache_retention).toBeUndefined();
+
+    lastCreateBody = undefined;
+    mockChunks = [
+      { choices: [{ delta: { content: "ok" } }] },
+      {
+        choices: [{ delta: {}, finish_reason: "stop" }],
+        usage: { prompt_tokens: 1, completion_tokens: 1 },
+      },
+    ];
+    await collectTurnEndEvent(
+      stream(
+        cacheModel,
+        { messages: [{ role: "user", content: "hi" }] },
+        { apiKey: "k", cacheRetention: "short" },
+      ),
+    );
+    expect(
+      (
+        lastCreateBody as unknown as {
+          prompt_cache_key?: unknown;
+          prompt_cache_retention?: unknown;
+        }
+      ).prompt_cache_key,
+    ).toBeUndefined();
+    expect(
+      (
+        lastCreateBody as unknown as {
+          prompt_cache_key?: unknown;
+          prompt_cache_retention?: unknown;
+        }
+      ).prompt_cache_retention,
+    ).toBeUndefined();
+  });
   it("passes maxRetries to client and stream_options and signal to create", async () => {
     const controller = new AbortController();
     mockChunks = [{ choices: [{ delta: { content: "Hi" }, finish_reason: "stop" }] }];

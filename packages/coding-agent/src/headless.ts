@@ -1,4 +1,5 @@
 import type { AgentResult, UsageTotals } from "@coding-agent/agent-core";
+import { resolveCacheRetention } from "@coding-agent/ai";
 import type { ChildProcessLauncher } from "@coding-agent/tools";
 import { formatCost, formatTokens } from "@coding-agent/tui/format";
 import { openRun } from "./agent-run-factory.ts";
@@ -161,13 +162,14 @@ export async function runHeadless(options: HeadlessOptions): Promise<HeadlessRes
   let extensionRuntime: StartupExtensionRuntime | undefined;
   let activeCancel: () => Promise<boolean> = async () => false;
   try {
+    const sessionId = crypto.randomUUID();
     const cliExtensions = options.args.extensions ?? [];
     // Zero-extension fast path (ADR 0005 §5, ADR 0011 §2.3): Headless auto-discovery stays off
     // by default, and skips runner/tool/plugin setup altogether when no `--extension` is passed.
     if (cliExtensions.length > 0) {
       extensionRuntime = await createStartupExtensionRuntime({
         mode: "headless",
-        sessionId: crypto.randomUUID(),
+        sessionId,
         codingAgentHome: codingAgentHome(safeEnv, options.cwd),
         repoRoot: config.repoRoot,
         cwd: options.cwd,
@@ -189,7 +191,11 @@ export async function runHeadless(options: HeadlessOptions): Promise<HeadlessRes
     }
 
     const opened = await openRun(
-      config,
+      {
+        ...config,
+        cacheRetention: resolveCacheRetention(undefined, safeEnv),
+        sessionId,
+      },
       options.launcher,
       safeEnv,
       options.cwd,

@@ -3635,4 +3635,70 @@ describe("interactive extension discovery, trust gate, notices, and scrubbed res
       { customType: "state.v1", data: { step: 42 } },
     ]);
   });
+
+  it("wires sessionId and CODING_AGENT_CACHE_RETENTION=long per run and updates sessionId on Ctrl+R and Ctrl+N", async () => {
+    const savedId = "a1b2c3d4-0000-4000-8000-000000000099";
+    const newId = "b2c3d4e5-0000-4000-8000-000000000088";
+    await writeSessionLines(folderOf(repoRoot), savedId, [
+      headerLine(savedId, repoRoot),
+      promptLine(),
+      ...runLines("run-saved", "saved session", "10:00", {
+        model: { provider: "google", id: READ_ONLY_RUN.model, name: "Gemini 3.5 Flash Lite" },
+      }),
+    ]);
+    const requests: Array<{ sessionId?: string; cacheRetention?: string }> = [];
+    const basePrepare = scriptedAgent().prepare;
+    const run = start({
+      sessionIds: [SESSION_ID, newId],
+      prepare: async (opts) => {
+        const prepared = await basePrepare(opts);
+        if (!prepared.ok) return prepared;
+        return {
+          ...prepared,
+          withModel: (cfg) => {
+            const runs = prepared.withModel(cfg);
+            return {
+              ...runs,
+              open: (req) => {
+                requests.push({ sessionId: req.sessionId, cacheRetention: req.cacheRetention });
+                return runs.open(req);
+              },
+            };
+          },
+        };
+      },
+      env: offlineEnv({ CODING_AGENT_CACHE_RETENTION: "long" }),
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    const firstId = run.tui.latest().session.id;
+    await submit(run.tui, "first");
+    await waitFor(() => requests.length === 1, "first run");
+    expect(requests[0]).toEqual({ sessionId: firstId, cacheRetention: "long" });
+    await run.tui.act("run.cancel", { runId: runId(run.tui) });
+    await waitFor(() => run.tui.latest().run === undefined, "idle");
+
+    expect(await run.tui.act("session.resume", { sessionId: savedId, discard: 0 })).toMatchObject({
+      ok: true,
+    });
+    const secondId = run.tui.latest().session.id;
+    expect(secondId).toBe(savedId);
+    expect(secondId).not.toBe(firstId);
+    await submit(run.tui, "second");
+    await waitFor(() => requests.length === 2, "second run");
+    expect(requests[1]).toEqual({ sessionId: secondId, cacheRetention: "long" });
+    await run.tui.act("run.cancel", { runId: runId(run.tui) });
+    await waitFor(() => run.tui.latest().run === undefined, "idle");
+
+    expect(await run.tui.act("session.new", { discard: 0 })).toMatchObject({
+      ok: true,
+      sessionId: newId,
+    });
+    expect(run.tui.latest().session.id).toBe(newId);
+    await submit(run.tui, "third");
+    await waitFor(() => requests.length === 3, "third run");
+    expect(requests[2]).toEqual({ sessionId: newId, cacheRetention: "long" });
+    await run.tui.act("run.cancel", { runId: runId(run.tui) });
+    await waitFor(() => run.tui.latest().run === undefined, "idle");
+    await quit(run);
+  });
 });

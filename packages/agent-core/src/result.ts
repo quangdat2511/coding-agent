@@ -7,6 +7,7 @@ export interface UsageTotals {
   readonly outputTokens: number;
   readonly cachedInputTokens?: number;
   readonly cacheWriteTokens?: number;
+  readonly cacheWrite1hTokens?: number;
   readonly reasoningTokens?: number;
   readonly cost?: UsageCost;
 }

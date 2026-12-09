@@ -34,7 +34,10 @@ export function createAnthropicProvider(options?: AnthropicProviderOptions): Pro
         PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER.anthropic,
       ),
     },
-    models: applyCapabilities(ANTHROPIC_MODELS, defaultCaps, options?.modelOverrides),
+    models: applyCapabilities(ANTHROPIC_MODELS, defaultCaps, options?.modelOverrides, {
+      short: 300,
+      long: 3600,
+    }),
     api: { stream },
   });
 }

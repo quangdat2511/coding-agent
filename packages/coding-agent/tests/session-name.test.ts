@@ -139,6 +139,8 @@ describe("the naming request", () => {
     });
     expect(sent[0]?.context.tools).toBeUndefined();
     expect(sent[0]?.request.parallelToolCalls).toBe(false);
+    expect(sent[0]?.request.cacheRetention).toBe("none");
+    expect(sent[0]?.request.sessionId).toBeUndefined();
     // An OpenAI reasoning model rejects `max_tokens`, so only Anthropic gets a cap.
     expect(sent[0]?.request.maxOutputTokens).toBeUndefined();
     expect(NAMING_TIMEOUT_MS).toBe(30_000);

@@ -508,7 +508,12 @@ describe("Model Capabilities & Directory Compatibility", () => {
     expect(models).toHaveLength(1);
     expect(models[0]?.name).toBe("Custom GPT");
     expect(models[0]?.provider).toBe("custom-openai");
-    expect(models[0]?.capabilities).toEqual(OPENAI_CHAT_COMPLETIONS_CAPABILITIES);
+    expect(models[0]?.capabilities).toEqual({
+      ...OPENAI_CHAT_COMPLETIONS_CAPABILITIES,
+      promptCacheKey: false,
+      longCacheRetention: false,
+      cacheControlBreakpoints: false,
+    });
   });
 
   it("defaults capabilities to ANTHROPIC_MESSAGES_CAPABILITIES for messages", () => {
@@ -522,7 +527,12 @@ describe("Model Capabilities & Directory Compatibility", () => {
     const models = provider.getModels();
     expect(models).toHaveLength(1);
     expect(models[0]?.provider).toBe("custom-anthropic");
-    expect(models[0]?.capabilities).toEqual(ANTHROPIC_MESSAGES_CAPABILITIES);
+    expect(models[0]?.capabilities).toEqual({
+      ...ANTHROPIC_MESSAGES_CAPABILITIES,
+      promptCacheKey: false,
+      longCacheRetention: true,
+      cacheControlBreakpoints: true,
+    });
   });
 
   it("applies per-model capability overrides accurately", () => {
@@ -547,6 +557,34 @@ describe("Model Capabilities & Directory Compatibility", () => {
     expect(model?.capabilities?.parallelToolCallControl).toBe(
       OPENAI_CHAT_COMPLETIONS_CAPABILITIES.parallelToolCallControl,
     );
+  });
+
+  it("carries a custom model promptCache and leaves it undefined when omitted", () => {
+    const provider = createCustomProvider({
+      id: "custom-cache",
+      variant: "chat_completions",
+      apiKey: "test-key",
+      models: [{ id: "cached", promptCache: { short: 120, long: 1200 } }, { id: "uncached" }],
+    });
+
+    const models = provider.getModels();
+    expect(models.find((m) => m.id === "cached")?.promptCache).toEqual({
+      short: 120,
+      long: 1200,
+    });
+    expect(models.find((m) => m.id === "uncached")?.promptCache).toBeUndefined();
+  });
+
+  it("leaves promptCache undefined for both variants when the config omits it", () => {
+    for (const variant of ["chat_completions", "messages"] as const) {
+      const provider = createCustomProvider({
+        id: `custom-${variant}`,
+        variant,
+        apiKey: "test-key",
+        models: [{ id: "model-1" }],
+      });
+      expect(provider.getModels()[0]?.promptCache).toBeUndefined();
+    }
   });
 
   it("integrates seamlessly with ProviderDirectory", () => {

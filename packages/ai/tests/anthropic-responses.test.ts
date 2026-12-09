@@ -118,6 +118,24 @@ describe("mapAnthropicFinishReason", () => {
 });
 
 describe("buildTools", () => {
+  it("adds cache_control only to the last tool when provided", () => {
+    const tools: ToolDeclaration[] = [
+      { name: "a", description: "A", parameters: Type.Object({}) },
+      { name: "b", description: "B", parameters: Type.Object({}) },
+    ];
+    const built = buildTools(tools, { type: "ephemeral" }) as
+      | Array<Record<string, unknown>>
+      | undefined;
+    expect(built?.[0]?.cache_control).toBeUndefined();
+    expect(built?.[1]?.cache_control).toEqual({ type: "ephemeral" });
+  });
+
+  it("omits cache_control when retention is none/undefined", () => {
+    const tools: ToolDeclaration[] = [{ name: "a", description: "A", parameters: Type.Object({}) }];
+    const built = buildTools(tools, undefined) as Array<Record<string, unknown>> | undefined;
+    expect(built?.[0]?.cache_control).toBeUndefined();
+  });
+
   it("returns undefined when tools is undefined or empty", () => {
     expect(buildTools(undefined)).toBeUndefined();
     expect(buildTools([])).toBeUndefined();
@@ -595,6 +613,182 @@ describe("Anthropic stream finishReason handling", () => {
       reason: "content_filter",
       rawReason: "refusal",
     });
+  });
+
+  it("sends prompt-cache controls by default and preserves maxTokens=0 via ??", async () => {
+    mockEvents = [
+      { type: "content_block_start", index: 0, content_block: { type: "text" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null } },
+      { type: "message_stop" },
+    ];
+
+    await collectTurnEndEvent(
+      stream(
+        {
+          ...model,
+          capabilities: {
+            parallelToolCallControl: true,
+            cancellation: "client_abort_only",
+            toolArgumentDelivery: "streamed",
+            usageTiming: "incremental",
+            serverSideTools: false,
+            cacheControlBreakpoints: true,
+            longCacheRetention: true,
+          },
+        },
+        {
+          systemPrompt: "sys",
+          messages: [{ role: "user", content: "hi" }],
+          tools: [{ name: "t", description: "d", parameters: Type.Object({}) }],
+        },
+        { apiKey: "k", maxTokens: 0, cacheRetention: "long" },
+      ),
+    );
+    const body = lastCreateBody as unknown as {
+      max_tokens?: number;
+      system?: Array<{ cache_control?: unknown }>;
+      tools?: Array<{ cache_control?: unknown }>;
+      messages?: Array<{ content?: Array<{ cache_control?: unknown }> }>;
+    };
+    expect(body.max_tokens).toBe(0);
+    expect(body.system?.[0]?.cache_control).toEqual({ type: "ephemeral", ttl: "1h" });
+    expect(body.tools?.[0]?.cache_control).toEqual({ type: "ephemeral", ttl: "1h" });
+    expect(body.messages?.[0]?.content?.[0]?.cache_control).toEqual({
+      type: "ephemeral",
+      ttl: "1h",
+    });
+  });
+
+  it("omits cache_control when cacheRetention is none", async () => {
+    mockEvents = [
+      { type: "content_block_start", index: 0, content_block: { type: "text" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null } },
+      { type: "message_stop" },
+    ];
+    await collectTurnEndEvent(
+      stream(
+        {
+          ...model,
+          capabilities: {
+            parallelToolCallControl: true,
+            cancellation: "client_abort_only",
+            toolArgumentDelivery: "streamed",
+            usageTiming: "incremental",
+            serverSideTools: false,
+            cacheControlBreakpoints: true,
+            longCacheRetention: true,
+          },
+        },
+        { systemPrompt: "sys", messages: [{ role: "user", content: "hi" }] },
+        { apiKey: "k", cacheRetention: "none" },
+      ),
+    );
+    const body = lastCreateBody as unknown as {
+      system?: string;
+      messages?: Array<{ content?: unknown }>;
+    };
+    expect(body.system).toBe("sys");
+    expect(body.messages?.[0]?.content).toBe("hi");
+  });
+
+  it("preserves maxTokens: 1 and falls back to ephemeral when longCacheRetention is false", async () => {
+    mockEvents = [
+      { type: "content_block_start", index: 0, content_block: { type: "text" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null } },
+      { type: "message_stop" },
+    ];
+    await collectTurnEndEvent(
+      stream(
+        {
+          id: "claude-sonnet-4-6",
+          name: "Claude Sonnet 4.6",
+          provider: "anthropic",
+          capabilities: {
+            parallelToolCallControl: true,
+            cancellation: "client_abort_only",
+            toolArgumentDelivery: "streamed",
+            usageTiming: "incremental",
+            serverSideTools: false,
+            cacheControlBreakpoints: true,
+            longCacheRetention: false,
+          },
+        },
+        {
+          systemPrompt: "sys",
+          messages: [
+            { role: "user", content: "hi" },
+            {
+              role: "assistant",
+              model: "claude-sonnet-4-6",
+              finishReason: { reason: "end_turn", rawReason: "end_turn" },
+              content: [{ type: "text", text: "hello" }],
+            },
+          ],
+        },
+        { apiKey: "k", maxTokens: 1, cacheRetention: "long" },
+      ),
+    );
+    const body = lastCreateBody as unknown as {
+      max_tokens?: number;
+      system?: Array<{ cache_control?: unknown }>;
+      messages?: Array<{ content?: unknown }>;
+    };
+    expect(body.max_tokens).toBe(1);
+    expect(body.system?.[0]?.cache_control).toEqual({ type: "ephemeral" });
+    // Last message is assistant, so earlier user message must not receive cache_control.
+    expect(body.messages?.[0]?.content).toBe("hi");
+  });
+
+  it("parses ephemeral_1h_input_tokens into cacheWrite1hTokens and bills it", async () => {
+    mockEvents = [
+      {
+        type: "message_start",
+        message: {
+          usage: {
+            input_tokens: 10,
+            output_tokens: 0,
+            cache_read_input_tokens: 5,
+            cache_creation_input_tokens: 100,
+          },
+        },
+      },
+      { type: "content_block_start", index: 0, content_block: { type: "text" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+      { type: "content_block_stop", index: 0 },
+      {
+        type: "message_delta",
+        delta: { stop_reason: "end_turn", stop_sequence: null },
+        usage: { output_tokens: 2, cache_read_input_tokens: 5, cache_creation_input_tokens: 100 },
+      },
+      { type: "message_stop" },
+    ];
+    // inject cache_creation breakdown via raw usage; adapter reads from message_start/message_delta usage objects
+    (
+      mockEvents[0] as unknown as { message: { usage: { cache_creation?: unknown } } }
+    ).message.usage.cache_creation = {
+      ephemeral_1h_input_tokens: 40,
+      ephemeral_5m_input_tokens: 60,
+    };
+    (mockEvents[4] as unknown as { usage: { cache_creation?: unknown } }).usage.cache_creation = {
+      ephemeral_1h_input_tokens: 40,
+      ephemeral_5m_input_tokens: 60,
+    };
+    const turnEnd = await collectTurnEndEvent(
+      stream(
+        { ...model, cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 } },
+        context,
+        { apiKey: "k" },
+      ),
+    );
+    expect(turnEnd.message.usage?.cacheWrite1hTokens).toBe(40);
+    // cacheWrite = 60*2.5/1M + 40*4/1M = 0.00015 + 0.00016 = 0.00031
+    expect(turnEnd.message.usage?.cost?.cacheWrite).toBeCloseTo(0.00031, 10);
   });
 
   it("maps message_delta stop_reason end_turn to end_turn on turn_end event and message", async () => {

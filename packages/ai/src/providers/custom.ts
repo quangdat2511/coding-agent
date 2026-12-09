@@ -6,7 +6,7 @@ import { apiKeyFromEnv } from "../auth/helpers.ts";
 import type { ProviderCredentials } from "../auth/types.ts";
 import {
   ANTHROPIC_MESSAGES_CAPABILITIES,
-  OPENAI_CHAT_COMPLETIONS_CAPABILITIES,
+  CUSTOM_CHAT_COMPLETIONS_CAPABILITIES,
   withModelOverrides,
 } from "../capabilities.ts";
 import { defineProvider, type Provider, type ProviderApi } from "../models.ts";
@@ -29,7 +29,7 @@ interface CustomVariantDefinition {
 
 const CUSTOM_VARIANT_DEFINITIONS: Record<CustomProviderVariant, CustomVariantDefinition> = {
   chat_completions: {
-    defaultCapabilities: OPENAI_CHAT_COMPLETIONS_CAPABILITIES,
+    defaultCapabilities: CUSTOM_CHAT_COMPLETIONS_CAPABILITIES,
     stream: openaiStream,
   },
   messages: {
@@ -56,6 +56,15 @@ export const CustomModelConfigSchema = Type.Object(
     id: Type.String({ minLength: 1, pattern: "^\\S(?:.*\\S)?$" }),
     name: Type.Optional(Type.String({ minLength: 1 })),
     cost: Type.Optional(CustomModelCostSchema),
+    promptCache: Type.Optional(
+      Type.Object(
+        {
+          short: Type.Optional(Type.Number({ minimum: 0 })),
+          long: Type.Optional(Type.Number({ minimum: 0 })),
+        },
+        { additionalProperties: false },
+      ),
+    ),
     capabilities: Type.Optional(
       Type.Partial(
         Type.Object(
@@ -68,6 +77,9 @@ export const CustomModelConfigSchema = Type.Object(
             toolArgumentDelivery: Type.Union([Type.Literal("streamed"), Type.Literal("whole")]),
             usageTiming: Type.Union([Type.Literal("incremental"), Type.Literal("final")]),
             serverSideTools: Type.Boolean(),
+            promptCacheKey: Type.Boolean(),
+            longCacheRetention: Type.Boolean(),
+            cacheControlBreakpoints: Type.Boolean(),
           },
           { additionalProperties: false },
         ),
@@ -150,6 +162,7 @@ export function createCustomProvider(config: CustomProviderConfig): Provider {
       provider: config.id,
       capabilities,
       ...(cost !== undefined ? { cost } : {}),
+      ...(modelConfig.promptCache !== undefined ? { promptCache: modelConfig.promptCache } : {}),
     };
   });
 

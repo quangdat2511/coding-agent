@@ -1,7 +1,11 @@
 import type { AssistantMessage, UsageCost } from "@coding-agent/ai";
 import type { UsageTotals } from "./result.ts";
 
-type OptionalCount = "cachedInputTokens" | "cacheWriteTokens" | "reasoningTokens";
+type OptionalCount =
+  | "cachedInputTokens"
+  | "cacheWriteTokens"
+  | "cacheWrite1hTokens"
+  | "reasoningTokens";
 
 export const noUsage: UsageTotals = { inputTokens: 0, outputTokens: 0 };
 
@@ -31,6 +35,7 @@ export function addUsage(a: UsageTotals, b: UsageTotals): UsageTotals {
     outputTokens: a.outputTokens + b.outputTokens,
     ...sumOptional("cachedInputTokens", a, b),
     ...sumOptional("cacheWriteTokens", a, b),
+    ...sumOptional("cacheWrite1hTokens", a, b),
     ...sumOptional("reasoningTokens", a, b),
     ...sumCost(a.cost, b.cost),
   };

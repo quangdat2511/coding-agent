@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { calculateCost } from "../src/cost.ts";
+import { calculateCost, resolveCacheRetention } from "../src/cost.ts";
 import type { ModelCost, Usage } from "../src/types.ts";
 
 describe("calculateCost", () => {
@@ -127,6 +127,47 @@ describe("calculateCost", () => {
     calculateCost(modelCost, usage);
 
     expect(JSON.stringify(usage)).toBe(usageSnapshot);
+  });
+
+  it("bills 1h cache writes at 2x input and remaining at cacheWrite rate", () => {
+    const usage: Usage = {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheWriteTokens: 100,
+      cacheWrite1hTokens: 40,
+    };
+    // short 60 * 2.5/1M = 0.00015, long 40 * 4.0/1M = 0.00016
+    const cost = calculateCost(modelCost, usage);
+    expect(cost?.cacheWrite).toBeCloseTo(0.00031, 10);
+    expect(cost?.total).toBeCloseTo(0.00031, 10);
+  });
+
+  it("clamps 1h cache write tokens to cacheWriteTokens", () => {
+    const usage: Usage = {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheWriteTokens: 10,
+      cacheWrite1hTokens: 50,
+    };
+    const cost = calculateCost(modelCost, usage);
+    expect(cost?.cacheWrite).toBeCloseTo(((2.0 * 2) / 1_000_000) * 10, 10);
+  });
+
+  it("bills 1h cache write tokens at 2x input when cacheWriteTokens is omitted", () => {
+    const usage: Usage = {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheWrite1hTokens: 40,
+    };
+    const cost = calculateCost(modelCost, usage);
+    expect(cost?.cacheWrite).toBeCloseTo(((2.0 * 2) / 1_000_000) * 40, 10);
+  });
+
+  it("resolveCacheRetention defaults from env", () => {
+    expect(resolveCacheRetention(undefined, {})).toBe("short");
+    expect(resolveCacheRetention(undefined, { CODING_AGENT_CACHE_RETENTION: "long" })).toBe("long");
+    expect(resolveCacheRetention("none", { CODING_AGENT_CACHE_RETENTION: "long" })).toBe("none");
+    expect(resolveCacheRetention("short", { CODING_AGENT_CACHE_RETENTION: "long" })).toBe("short");
   });
 
   it("preserves full IEEE 754 precision without intermediate rounding", () => {

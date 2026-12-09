@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import {
   ANTHROPIC_MESSAGES_CAPABILITIES,
   applyCapabilities,
+  CUSTOM_CHAT_COMPLETIONS_CAPABILITIES,
   GOOGLE_GENERATE_CONTENT_CAPABILITIES,
   OPENAI_CHAT_COMPLETIONS_CAPABILITIES,
   OPENROUTER_CHAT_COMPLETIONS_CAPABILITIES,
@@ -20,6 +21,10 @@ describe("Model Capabilities Constants", () => {
       caps: OPENROUTER_CHAT_COMPLETIONS_CAPABILITIES,
     },
     { name: "XAI_CHAT_COMPLETIONS_CAPABILITIES", caps: XAI_CHAT_COMPLETIONS_CAPABILITIES },
+    {
+      name: "CUSTOM_CHAT_COMPLETIONS_CAPABILITIES",
+      caps: CUSTOM_CHAT_COMPLETIONS_CAPABILITIES,
+    },
   ];
 
   for (const { name, caps } of allCapConstants) {
@@ -43,6 +48,9 @@ describe("Model Capabilities Constants", () => {
       toolArgumentDelivery: "streamed",
       usageTiming: "incremental",
       serverSideTools: false,
+      promptCacheKey: false,
+      cacheControlBreakpoints: true,
+      longCacheRetention: true,
     });
   });
 
@@ -53,6 +61,9 @@ describe("Model Capabilities Constants", () => {
       toolArgumentDelivery: "streamed",
       usageTiming: "final",
       serverSideTools: false,
+      promptCacheKey: true,
+      longCacheRetention: true,
+      cacheControlBreakpoints: false,
     });
   });
 
@@ -63,6 +74,9 @@ describe("Model Capabilities Constants", () => {
       toolArgumentDelivery: "whole",
       usageTiming: "final",
       serverSideTools: true,
+      promptCacheKey: false,
+      longCacheRetention: false,
+      cacheControlBreakpoints: false,
     });
   });
 
@@ -73,6 +87,9 @@ describe("Model Capabilities Constants", () => {
       toolArgumentDelivery: "streamed",
       usageTiming: "final",
       serverSideTools: false,
+      promptCacheKey: false,
+      longCacheRetention: false,
+      cacheControlBreakpoints: false,
     });
   });
 
@@ -83,6 +100,9 @@ describe("Model Capabilities Constants", () => {
       toolArgumentDelivery: "whole",
       usageTiming: "final",
       serverSideTools: false,
+      promptCacheKey: false,
+      longCacheRetention: false,
+      cacheControlBreakpoints: false,
     });
   });
 });
@@ -157,5 +177,43 @@ describe("applyCapabilities", () => {
   it("does not mutate original raw models", () => {
     applyCapabilities(rawModels, OPENAI_CHAT_COMPLETIONS_CAPABILITIES);
     expect((rawModels[0] as { capabilities?: unknown } | undefined)?.capabilities).toBeUndefined();
+  });
+
+  it("omits promptCache when no default or override provides it", () => {
+    const models = applyCapabilities(rawModels, OPENAI_CHAT_COMPLETIONS_CAPABILITIES);
+    for (const model of models) {
+      expect(model).not.toHaveProperty("promptCache");
+    }
+  });
+
+  it("attaches the default promptCache to every model", () => {
+    const models = applyCapabilities(rawModels, OPENAI_CHAT_COMPLETIONS_CAPABILITIES, undefined, {
+      short: 300,
+      long: 3600,
+    });
+    expect(models[0]?.promptCache).toEqual({ short: 300, long: 3600 });
+    expect(models[1]?.promptCache).toEqual({ short: 300, long: 3600 });
+  });
+
+  it("merges a per-model promptCache override onto the default", () => {
+    const models = applyCapabilities(
+      rawModels,
+      OPENAI_CHAT_COMPLETIONS_CAPABILITIES,
+      { "model-b": { promptCache: { short: 60 } } },
+      { short: 300, long: 3600 },
+    );
+    expect(models[0]?.promptCache).toEqual({ short: 300, long: 3600 });
+    expect(models[1]?.promptCache).toEqual({ short: 60, long: 3600 });
+  });
+
+  it("keeps the default promptCache when an override only carries capability fields", () => {
+    const models = applyCapabilities(
+      rawModels,
+      OPENAI_CHAT_COMPLETIONS_CAPABILITIES,
+      { "model-a": { serverSideTools: true } },
+      { short: 300 },
+    );
+    expect(models[0]?.promptCache).toEqual({ short: 300 });
+    expect(models[0]?.capabilities?.serverSideTools).toBe(true);
   });
 });
