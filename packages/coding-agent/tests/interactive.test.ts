@@ -3636,8 +3636,9 @@ describe("interactive extension discovery, trust gate, notices, and scrubbed res
     ]);
   });
 
-  it("wires sessionId and CODING_AGENT_CACHE_RETENTION=long per run and updates sessionId on Ctrl+R", async () => {
+  it("wires sessionId and CODING_AGENT_CACHE_RETENTION=long per run and updates sessionId on Ctrl+R and Ctrl+N", async () => {
     const savedId = "a1b2c3d4-0000-4000-8000-000000000099";
+    const newId = "b2c3d4e5-0000-4000-8000-000000000088";
     await writeSessionLines(folderOf(repoRoot), savedId, [
       headerLine(savedId, repoRoot),
       promptLine(),
@@ -3648,6 +3649,7 @@ describe("interactive extension discovery, trust gate, notices, and scrubbed res
     const requests: Array<{ sessionId?: string; cacheRetention?: string }> = [];
     const basePrepare = scriptedAgent().prepare;
     const run = start({
+      sessionIds: [SESSION_ID, newId],
       prepare: async (opts) => {
         const prepared = await basePrepare(opts);
         if (!prepared.ok) return prepared;
@@ -3684,6 +3686,17 @@ describe("interactive extension discovery, trust gate, notices, and scrubbed res
     await submit(run.tui, "second");
     await waitFor(() => requests.length === 2, "second run");
     expect(requests[1]).toEqual({ sessionId: secondId, cacheRetention: "long" });
+    await run.tui.act("run.cancel", { runId: runId(run.tui) });
+    await waitFor(() => run.tui.latest().run === undefined, "idle");
+
+    expect(await run.tui.act("session.new", { discard: 0 })).toMatchObject({
+      ok: true,
+      sessionId: newId,
+    });
+    expect(run.tui.latest().session.id).toBe(newId);
+    await submit(run.tui, "third");
+    await waitFor(() => requests.length === 3, "third run");
+    expect(requests[2]).toEqual({ sessionId: newId, cacheRetention: "long" });
     await run.tui.act("run.cancel", { runId: runId(run.tui) });
     await waitFor(() => run.tui.latest().run === undefined, "idle");
     await quit(run);

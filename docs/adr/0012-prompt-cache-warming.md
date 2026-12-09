@@ -108,6 +108,9 @@ Defaults per `(Provider × API Variant)` (overridable via `BaseProviderOptions.m
 | `CustomProvider` (`messages`) | `true` | `false` | `true` | `undefined` |
 | `CustomProvider` (`chat_completions`) | `false` | `false` | `false` | `undefined` |
 
+A `promptCache` override merges field by field onto the variant default, so overriding only `short`
+(or only `long`) keeps the other default lifetime, mirroring Pi's `modelOverrides` behaviour.
+
 #### 2.3 Anthropic Messages and OpenAI Chat Completions Wire Mapping
 
 - **Anthropic Messages**:
@@ -122,8 +125,10 @@ Defaults per `(Provider × API Variant)` (overridable via `BaseProviderOptions.m
   - Replace `options?.maxTokens || 4096` with `options?.maxTokens ?? 4096` so `maxTokens: 1` (and
     `0`) are preserved.
   - Parse `usage.cache_creation.ephemeral_1h_input_tokens` into `Usage.cacheWrite1hTokens`. In
-    `calculateCost()`, bill `cacheWrite1hTokens` at `2 * modelCost.input` and the remaining
-    `Math.max(0, (cacheWriteTokens ?? 0) - cacheWrite1hTokens)` at `modelCost.cacheWrite`.
+    `calculateCost()`, clamp the 1-hour count to the total cache writes
+    (`longWriteTokens = min(cacheWrite1hTokens, cacheWriteTokens ?? cacheWrite1hTokens)`), bill it at
+    `2 * modelCost.input`, and bill the remaining `cacheWriteTokens - longWriteTokens` at
+    `modelCost.cacheWrite`.
 - **OpenAI Chat Completions** (no separate `/v1/responses` adapter in this scope):
   - Driven by `ModelCapabilities` rather than URL string matching: when `promptCacheKey` is enabled,
     `cacheRetention !== "none"`, and `sessionId` is present, send `prompt_cache_key: clamp64(sessionId)`.

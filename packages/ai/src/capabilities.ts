@@ -139,10 +139,28 @@ export function withModelOverrides(
   defaults: ModelCapabilities,
   overrides: Partial<ModelCapabilities>,
 ): ModelCapabilities {
-  const definedOverrides = Object.fromEntries(
-    Object.entries(overrides).filter(([_, value]) => value !== undefined),
-  );
-  return Object.freeze({ ...defaults, ...definedOverrides });
+  return Object.freeze({ ...defaults, ...definedEntries(overrides) });
+}
+
+/** Drops explicit `undefined` entries so a partial override cannot erase a default. */
+function definedEntries<T extends object>(value: T): Partial<T> {
+  return Object.fromEntries(
+    Object.entries(value).filter(([_, entry]) => entry !== undefined),
+  ) as Partial<T>;
+}
+
+/**
+ * Merges a per-model `promptCache` override onto the variant default field by
+ * field, so overriding only `short` or `long` keeps the other default lifetime
+ * (mirroring Pi's `modelOverrides` behaviour).
+ */
+function mergePromptCache(
+  defaults: PromptCacheLifetime | undefined,
+  override: PromptCacheLifetime | undefined,
+): PromptCacheLifetime | undefined {
+  if (override === undefined) return defaults;
+  const merged = { ...defaults, ...definedEntries(override) };
+  return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
 /**
@@ -166,13 +184,11 @@ export function applyCapabilities<T extends { id: string; name: string; provider
 ): (T & { capabilities: ModelCapabilities; promptCache?: PromptCacheLifetime })[] {
   return models.map((m) => {
     const modelOverride = overrides?.[m.id];
+    const { promptCache: promptCacheOverride, ...capabilityOverrides } = modelOverride ?? {};
     const capabilities = modelOverride
-      ? withModelOverrides(defaultCapabilities, {
-          ...modelOverride,
-          promptCache: undefined,
-        } as Partial<ModelCapabilities>)
+      ? withModelOverrides(defaultCapabilities, capabilityOverrides)
       : defaultCapabilities;
-    const promptCache = modelOverride?.promptCache ?? defaultPromptCache;
+    const promptCache = mergePromptCache(defaultPromptCache, promptCacheOverride);
     return {
       ...m,
       capabilities,

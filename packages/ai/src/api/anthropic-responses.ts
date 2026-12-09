@@ -40,7 +40,11 @@ export function mapAnthropicFinishReason(
   }
 }
 
-type CacheControl = { type: "ephemeral" } | { type: "ephemeral"; ttl: "1h" };
+/**
+ * Anthropic's 1-hour TTL post-dates `@anthropic-ai/sdk@0.33.1`, whose
+ * `CacheControlEphemeral` only declares `type`, so extend it here.
+ */
+export type CacheControl = Anthropic.Messages.CacheControlEphemeral & { ttl?: "1h" };
 
 function cacheControlOf(
   cacheRetention: CacheRetention,
@@ -51,12 +55,11 @@ function cacheControlOf(
   return { type: "ephemeral" };
 }
 
-function withCacheControl<T extends Record<string, unknown>>(
-  block: T,
-  cacheControl: CacheControl | undefined,
-): T {
+function withCacheControl<
+  T extends { cache_control?: Anthropic.Messages.CacheControlEphemeral | null },
+>(block: T, cacheControl: CacheControl | undefined): T {
   if (!cacheControl) return block;
-  return { ...block, cache_control: cacheControl } as T;
+  return { ...block, cache_control: cacheControl };
 }
 
 export function buildTools(
@@ -70,9 +73,7 @@ export function buildTools(
       description: t.description,
       input_schema: t.parameters as Anthropic.Tool.InputSchema,
     };
-    return index === tools.length - 1
-      ? withCacheControl(tool as Anthropic.Messages.Tool & Record<string, unknown>, cacheControl)
-      : tool;
+    return index === tools.length - 1 ? withCacheControl(tool, cacheControl) : tool;
   });
 }
 
@@ -199,10 +200,7 @@ export function buildParams(
       const blocks = asBlocks(lastMessage.content);
       const last = blocks.at(-1);
       if (last) {
-        blocks[blocks.length - 1] = withCacheControl(
-          last as Anthropic.ContentBlockParam & Record<string, unknown>,
-          cacheControl,
-        );
+        blocks[blocks.length - 1] = withCacheControl(last, cacheControl);
         lastMessage.content = blocks;
       }
     }

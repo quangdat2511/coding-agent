@@ -559,6 +559,34 @@ describe("Model Capabilities & Directory Compatibility", () => {
     );
   });
 
+  it("carries a custom model promptCache and leaves it undefined when omitted", () => {
+    const provider = createCustomProvider({
+      id: "custom-cache",
+      variant: "chat_completions",
+      apiKey: "test-key",
+      models: [{ id: "cached", promptCache: { short: 120, long: 1200 } }, { id: "uncached" }],
+    });
+
+    const models = provider.getModels();
+    expect(models.find((m) => m.id === "cached")?.promptCache).toEqual({
+      short: 120,
+      long: 1200,
+    });
+    expect(models.find((m) => m.id === "uncached")?.promptCache).toBeUndefined();
+  });
+
+  it("leaves promptCache undefined for both variants when the config omits it", () => {
+    for (const variant of ["chat_completions", "messages"] as const) {
+      const provider = createCustomProvider({
+        id: `custom-${variant}`,
+        variant,
+        apiKey: "test-key",
+        models: [{ id: "model-1" }],
+      });
+      expect(provider.getModels()[0]?.promptCache).toBeUndefined();
+    }
+  });
+
   it("integrates seamlessly with ProviderDirectory", () => {
     const directory = new ProviderDirectory();
     const provider = createCustomProvider({
