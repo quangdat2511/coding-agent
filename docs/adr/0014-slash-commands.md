@@ -35,7 +35,8 @@ preserve:
 
 This record consolidates the settled design decisions from the wayfinder map
 [CDA-321](https://datn-fit-hcmus.atlassian.net/browse/CDA-321) and its decision tickets, modeled
-on Pi (`earendil-works/pi` v1.8.0, commit `0e971d1d`):
+on Pi (`earendil-works/pi` `main` commit `0e971d1d`, dated 2026-12-08, `package.json` version
+`1.8.0` — a newer `main` snapshot than `00ba0b0` used in ADRs 0012 and 0013):
 
 - [CDA-322](https://datn-fit-hcmus.atlassian.net/browse/CDA-322): research of Pi v1.8.0 slash
   commands, prompt templates, extension commands, and TUI autocomplete
@@ -87,7 +88,7 @@ Stage 3 Group 2 ships **exactly six** Built-in Slash Commands, with no aliases (
 | `/resume` | None | Refused (`run_active` / `compacting`), restores `Prompt` | Returns `Client Action` `open_picker` so the `Client` opens the `Session picker`. |
 | `/compact [focus]` | Optional trimmed text (multi-line allowed) | Refused (`run_active` / `compacting`), restores `Prompt` | Delegates to `session.compact` (ADR 0013 §11); empty/whitespace means no focus. |
 | `/reload` | None | Refused (`run_active` / `compacting`), restores `Prompt` | Delegates to `extensions.reload` (ADR 0011 §2.7), which also reloads `Prompt Template`s and rebuilds `SlashCommandRegistry`. |
-| `/help` | None | **Executes immediately** (read-only) | Emits an ephemeral `Session notice` in `Session view` (not persisted to `Session file`) listing available commands grouped by source. |
+| `/help` | None | **Executes immediately** during an `Agent Run` (read-only); refused with `compacting` during `Manual Compaction` (ADR 0009 §12) | Emits an ephemeral `Session notice` in `Session view` (not persisted to `Session file`) listing available commands grouped by source. |
 | `/quit` | None | Refused (`run_active` / `compacting`), restores `Prompt` | Quits immediately (`app.quit({ discard: 0 })`) when `followUps === 0` (no double-confirmation prompt); returns `Client Action` `confirm_quit` when `followUps > 0`. |
 
 Argument and confirmation rules:
@@ -143,42 +144,51 @@ hooks run before slash-command dispatch).
 
 `session.submit({ text, kind })` executes a **single-pass** pipeline:
 
-1. **Controller guards and empty check**: reject with `stopping`, `transitioning`, `reloading`,
-   `compacting` (except `/help`, which is allowed while an `Agent Run` or `Manual Compaction` is
-   active), or `empty_text` when `text.trim()` is empty.
+1. **Pre-hook controller guards and empty check**: reject with `stopping`, `transitioning`,
+   `reloading`, `compacting`, or `empty_text` when `text.trim()` is empty. Every submission —
+   including `/help` — is refused with `compacting` while `Manual Compaction` is active,
+   preserving ADR 0009 §12 without inspecting raw text before `input` hooks run.
 2. **`Extension Hook` `input`**: dispatch `input` on the raw `text`. If a hook returns
    `{ action: "handled" }`, short-circuit and return `{ ok: true, handled: true }`. If a hook
    returns `{ action: "transform", text }`, replace `text` before command parsing.
-3. **Single-pass parse and dispatch**: only when `text.trimStart()` starts with `/`, extract the
+3. **Post-hook guard re-check**: because `input` hooks may run asynchronously (up to their 5 s
+   timeout), re-check `stopping`, `transitioning`, `reloading`, `compacting`, and `empty_text`
+   against the post-hook `text` (preserving ADR 0009 §12) before parsing or dispatching.
+4. **Single-pass parse and dispatch**: only when `text.trimStart()` starts with `/`, extract the
    first whitespace-delimited token after `/` and look it up in `SlashCommandRegistry`:
-   - **Built-in Slash Command**: check active-run/compaction guard (`run_active` / `compacting`
-     for state-mutating built-ins; `/help` runs immediately), validate arguments (`invalid_args`),
-     and execute the corresponding controller operation or return `{ ok: true, handled: true, clientAction }`.
+   - **Built-in Slash Command**: check active-run guard (`run_active` for state-mutating built-ins;
+     `/help` runs immediately during an active `Agent Run`), validate arguments (`invalid_args`),
+     and execute the corresponding controller operation or return
+     `{ ok: true, handled: true, clientAction }`.
    - **Extension Command**: start `handler(args, ctx)` asynchronously under `Extension Runner`
-     error isolation (§3.5) and return `{ ok: true, handled: true }` immediately so the `Prompt`
+     error isolation (§3.6) and return `{ ok: true, handled: true }` immediately so the `Prompt`
      clears and the `Full-screen TUI` remains responsive.
    - **Prompt Template**: expand arguments (§4.4) at submit time. If the expanded text trims to
      empty, refuse with `empty_text` (restoring the original `/...` text to the `Prompt`).
    - **Unknown `/...`**: fall through untouched as normal prompt text.
-4. **No re-dispatch**: expanded `Prompt Template` text proceeds directly to `Prompt Queue` or a
+5. **No re-dispatch**: expanded `Prompt Template` text proceeds directly to `Prompt Queue` or a
    new `Agent Run` without re-running `Extension Hook` `input` and without re-parsing a leading `/`.
-5. **Expanded recording**: `Prompt Template` submissions record and display the **expanded** prompt
+6. **Expanded recording**: `Prompt Template` submissions record and display the **expanded** prompt
    text in both the `Session file` and the `Session view`.
 
-#### 2.2 Active-run and `Manual Compaction` behavior
+#### 2.2 Active `Agent Run` vs `Manual Compaction` behavior
 
-While an `Agent Run` or `Manual Compaction` is active:
-
-- **State-mutating built-ins** (`/new`, `/resume`, `/compact`, `/reload`, `/quit`): intercepted
-  **before** `Prompt Queue` (never queued as a `Steer` or `Follow-up`), refused with `run_active`
-  (or `compacting`), restoring the submitted text to the `Prompt`.
-- **Read-only built-in** (`/help`): executes immediately.
-- **Prompt Templates**: expand at submit time and enqueue into `Prompt Queue` as a `Steer` or
-  `Follow-up` matching `kind`.
-- **Extension Commands**: execute immediately with `ctx.runId` set to the active run's id
-  (matching `Extension Shortcut`). Unhandled throws or rejections are caught by `Extension Runner`,
-  reported via an error `Session notice` naming the `Extension id` and command, and `session.submit`
-  returns `{ ok: true, handled: true }` (no `Prompt` restoration).
+- **While `Manual Compaction` is active (`compacting`)**: `session.submit` refuses every
+  submission (including `/help`, `Prompt Template`s, and `Extension Command`s) with `compacting`
+  at step 1 / step 3, restoring the text to the `Prompt` (preserving ADR 0009 §12; no `Agent Run`
+  exists to receive a `Steer`, and only `compaction.cancel` and `Extension Shortcut`s remain
+  active).
+- **While an `Agent Run` is active**:
+  - **State-mutating built-ins** (`/new`, `/resume`, `/compact`, `/reload`, `/quit`): intercepted
+    **before** `Prompt Queue` (never queued as a `Steer` or `Follow-up`), refused with `run_active`,
+    restoring the submitted text to the `Prompt`.
+  - **Read-only built-in** (`/help`): executes immediately.
+  - **Prompt Templates**: expand at submit time and enqueue into `Prompt Queue` as a `Steer` or
+    `Follow-up` matching `kind`.
+  - **Extension Commands**: execute immediately with `ctx.runId` set to the active run's id
+    (matching `Extension Shortcut`). Unhandled throws or rejections are caught by `Extension Runner`,
+    reported via an error `Session notice` naming the `Extension id` and command, and
+    `session.submit` returns `{ ok: true, handled: true }` (no `Prompt` restoration).
 
 #### 2.3 `ClientAction` and `session.submit` reply contract
 
@@ -229,8 +239,10 @@ additively:
 - **Extension vs Extension**: Pi-style disambiguation in load order. When two or more extensions
   register the same `name`, **every** colliding command is renamed to `<name>:1`, `<name>:2`, …
   in load order (skipping any already-taken suffix), emitting a warning diagnostic and a
-  `Session notice`. The bare `<name>` is no longer bound, preventing silent hijacking across
-  extensions.
+  `Session notice`. The bare `<name>` is unbound **and remains reserved** in
+  `SlashCommandRegistry` so no lower-precedence `Prompt Template` (such as a repository-local
+  `.coding-agent/prompts/<name>.md`) can silently claim it (§4.5); typing `/<name>` falls through
+  as unknown input.
 
 #### 3.3 Argument completions (`getArgumentCompletions`)
 
@@ -462,7 +474,7 @@ Argument parsing and substitution adopt Pi v1.8.0 (`0e971d1d`) semantics as-is:
 | `${N:-default}` | `args[N - 1]` if non-empty, else `default` |
 | `${@:-default}`, `${ARGUMENTS:-default}` | `args.join(" ")` if non-empty, else `default` |
 | `${@:N}` | `args.slice(Math.max(0, N - 1)).join(" ")` (`0` treated as `1`) |
-| `${@:N:L}` | `args.slice(Math.max(0, N - 1), start + L).join(" ")` |
+| `${@:N:L}` | `args.slice(start, start + L).join(" ")`, where `start = Math.max(0, N - 1)` (`0` treated as `1`) |
 
 #### 4.5 Precedence and collisions
 
@@ -470,9 +482,9 @@ Argument parsing and substitution adopt Pi v1.8.0 (`0e971d1d`) semantics as-is:
   sorted alphabetically within each directory; **first wins**. Identical `realpath`s are
   deduplicated silently. Distinct colliding files drop the loser with a `Session notice` naming
   both the winning and losing paths.
-- **Template vs Built-in / Extension Command**: templates shadowed by a Built-in Slash Command or
-  Extension Command (§1.1) are dropped at load time with a `Session notice` and hidden from
-  autocomplete and `/help`.
+- **Template vs Built-in / Extension Command**: templates shadowed by a Built-in Slash Command, an
+  Extension Command, or a bare name reserved by cross-extension `:1`/`:2` disambiguation (§1.1,
+  §3.2) are dropped at load time with a `Session notice` and hidden from autocomplete and `/help`.
 
 #### 4.6 CLI flags and Headless mode
 
@@ -571,7 +583,9 @@ While the autocomplete list is open, four keys are handled **before** the `Key t
 (`renderTui`, `formatCost`, `formatTokens`, `TuiModel`, `TuiActions`, `TuiHandlers`, `TuiHandle`):
 
 - `TuiModel` gains optional `readonly slashCommands?: readonly TuiSlashCommand[]` mirroring
-  `SlashCommandEntry`.
+  `SlashCommandEntry`. `TuiSlashCommand` is **not** exported from `packages/tui/src/index.ts`
+  (matching `SessionViewEntry` and `PendingExtensionDialog`); consumers derive it via
+  `NonNullable<TuiModel["slashCommands"]>[number]`.
 - `SessionViewEntry` gains plain-text display support for `Extension Message` (when `display: true`,
   labeled `[<extensionId>]`).
 - `TuiActions["session.submit"]` mirrors §2.3's `clientAction` and `run_active` / `invalid_args`
@@ -579,14 +593,18 @@ While the autocomplete list is open, four keys are handled **before** the `Key t
 - `renderTui` accepts an optional
   `onRequestArgumentCompletions?: (command: string, argumentPrefix: string, signal: AbortSignal) => Promise<readonly TuiArgumentCompletionItem[] | null>`
   callback alongside `onExtensionShortcut` and `onShortcutConflicts`, keeping transient keystroke
-  completion queries outside `Session Controller`'s JSON-only state.
+  completion queries outside `Session Controller`'s JSON-only state. `TuiArgumentCompletionItem`
+  is likewise unexported; consumers derive it from
+  `Parameters<typeof renderTui>[0]["onRequestArgumentCompletions"]`.
 
 ---
 
 ### 6. Relationship to Pi v1.8.0 and MIT attribution
 
-This design was researched against `earendil-works/pi` v1.8.0 (`0e971d1d`, MIT license,
-`Copyright (c) 2026 Earendil Inc.`).
+This design was researched against `earendil-works/pi` `main` commit `0e971d1d`
+(`0e971d1d6448327c2533f40e13220f0675b7ae88`, dated 2026-12-08, MIT license,
+`Copyright (c) 2026 Earendil Inc.`), where `packages/coding-agent/package.json` reports version
+`1.8.0` (a newer `main` snapshot than `00ba0b0` used in ADRs 0012 and 0013).
 
 **Adopted conventions and shared names**:
 
@@ -624,19 +642,65 @@ This design was researched against `earendil-works/pi` v1.8.0 (`0e971d1d`, MIT l
 
 ### 7. Amendments to earlier ADRs
 
-- **[ADR 0004](./0004-package-apis-and-dependency-direction.md) §10**: amended on 2026-12-09 with
-  the `@coding-agent/tui` and `@coding-agent/coding-agent` boundary additions in §1.3, §2.3, §3.7,
-  and §5.6.
-- **[ADR 0009](./0009-multi-prompt-sessions-and-session-resume.md)**: `session.submit` gains
-  `clientAction`, `run_active`, and `invalid_args` (§2.3); `Session file` (`schemaVersion: 1`)
-  gains the additive `extension_message` record (§3.5).
-- **[ADR 0011](./0011-extensions-api.md)**: §7's reserved `#8 Slash commands` seam is now specified
-  in §3; §9's 2026-12-08 note that "No Extension API asks for a compaction" is superseded for
-  Extension Commands by `ExtensionCommandContext.compact` (§3.4), while `ExtensionContext` for
-  hooks and tools remains unchanged.
-- **[ADR 0013](./0013-context-compaction.md)**: `/compact [focus]` is wired through
-  `SlashCommandRegistry` and `Session Controller` (§1.2, §2.2), and `Extension Message` records
-  participate in Compaction as `role: "user"` messages (§3.5).
+All four records below are amended with dated notes on 2026-12-09 by
+[CDA-335](https://datn-fit-hcmus.atlassian.net/browse/CDA-335):
+
+- **[ADR 0004](./0004-package-apis-and-dependency-direction.md) §10**: `@coding-agent/tui` and
+  `@coding-agent/coding-agent` boundary additions in §1.3, §2.3, §3.7, and §5.6.
+- **[ADR 0009](./0009-multi-prompt-sessions-and-session-resume.md) §12**: `session.submit` gains
+  `clientAction`, `run_active`, and `invalid_args` (§2.3), while preserving `compacting` refusal
+  during `Manual Compaction` and post-`input`-hook guard re-checking (§2.1–§2.2); `Session file`
+  (`schemaVersion: 1`) gains the additive `record: "extension_message"` line (§3.5).
+- **[ADR 0011](./0011-extensions-api.md) §9**: §7's reserved `#8 Slash commands` seam is now
+  specified in §3 (`api.registerCommand`, `ExtensionCommandContext`, `ExtensionCommandActionResult`,
+  `Extension Message`); §9's 2026-12-08 note that "No Extension API asks for a compaction" is
+  superseded for Extension Commands by `ExtensionCommandContext.compact` (§3.4), while
+  `ExtensionContext` for hooks and tools remains unchanged.
+- **[ADR 0013](./0013-context-compaction.md) §17**: `/compact [focus]` is wired through
+  `SlashCommandRegistry` and `Session Controller` (§1.2, §2.2), `ExtensionCommandContext.compact`
+  delegates to `session.compact`, and `Extension Message` records participate in Compaction as
+  `role: "user"` messages (§3.5).
+
+## Evidence behind this record
+
+- **Observed in Pi source** (`earendil-works/pi` `main` commit
+  [`0e971d1d`](https://github.com/earendil-works/pi/commit/0e971d1d6448327c2533f40e13220f0675b7ae88),
+  captured in `docs/research/pi-slash-commands.md` on `research/pi-slash-commands` for
+  [CDA-322](https://datn-fit-hcmus.atlassian.net/browse/CDA-322); source read only, not executed):
+  - `Prompt Template` argument quoting (`parseCommandArgs`), single-pass substitution
+    (`substituteArgs`), and expansion (`expandPromptTemplate`):
+    [`packages/coding-agent/src/core/prompt-templates.ts`](https://github.com/earendil-works/pi/blob/0e971d1d6448327c2533f40e13220f0675b7ae88/packages/coding-agent/src/core/prompt-templates.ts#L25-L124)
+    (and lines 325–341).
+  - Cross-extension `:1`/`:2` disambiguation (`resolveRegisteredCommands`) and command registration
+    (`registerCommand`):
+    [`packages/coding-agent/src/core/extensions/runner.ts`](https://github.com/earendil-works/pi/blob/0e971d1d6448327c2533f40e13220f0675b7ae88/packages/coding-agent/src/core/extensions/runner.ts#L827-L878),
+    [`packages/coding-agent/src/core/extensions/loader.ts`](https://github.com/earendil-works/pi/blob/0e971d1d6448327c2533f40e13220f0675b7ae88/packages/coding-agent/src/core/extensions/loader.ts#L316-L331).
+  - Autocomplete ranking (`fuzzyFilter`) and slash/argument suggestion assembly
+    (`CombinedAutocompleteProvider.getSuggestions`, `applyCompletion`):
+    [`packages/tui/src/fuzzy.ts`](https://github.com/earendil-works/pi/blob/0e971d1d6448327c2533f40e13220f0675b7ae88/packages/tui/src/fuzzy.ts#L12-L159),
+    [`packages/tui/src/autocomplete.ts`](https://github.com/earendil-works/pi/blob/0e971d1d6448327c2533f40e13220f0675b7ae88/packages/tui/src/autocomplete.ts#L312-L482).
+- **Validated in prototype (`CDA-326`)** (throwaway branch `prototype/cda-326-slash-autocomplete`,
+  `packages/tui/prototype-cda-326/` — interactive driver and `snapshots.txt` rendered against the
+  real Ink `Full-screen TUI` behind a fake `Session Controller`):
+  - Compared placements A (above `Prompt`), B (below `Prompt`), and C (ghost text + bottom border)
+    and feedback styles 1 (bottom-border notice), 2 (`Session view` rows), and 3 (toast above
+    `Prompt`).
+  - Verified narrow-terminal column dropping (`description` then `source`), 8-row short-terminal
+    degradation (4 candidates + counter + `Prompt` + borders), `Enter` required-`<arg>` guard, and
+    `Esc` closing only the list without cancelling an active `Agent Run`.
+- **Unrun assumptions** (to be verified by implementation and tests in `#8`):
+  - `1_000 ms` per-call `getArgumentCompletions` timeout and stale-response cancellation under slow
+    async extension completers.
+  - `realpath` containment for repository-local `Prompt Template`s on Windows junctions and
+    symlinks.
+  - Async fire-and-isolate `Extension Command` cancellation (`ctx.signal` abort and stale-handle
+    rejection) racing against `Extension Reload` and `session_shutdown`.
+- **Decisions**: settled in [CDA-323](https://datn-fit-hcmus.atlassian.net/browse/CDA-323),
+  [CDA-324](https://datn-fit-hcmus.atlassian.net/browse/CDA-324),
+  [CDA-325](https://datn-fit-hcmus.atlassian.net/browse/CDA-325), and
+  [CDA-326](https://datn-fit-hcmus.atlassian.net/browse/CDA-326) (with the `Manual Compaction`
+  refusal alignment, post-`input`-hook guard re-check, and reserved disambiguated base name
+  tightened during PR #215 review).
 
 ## Considered options
 
