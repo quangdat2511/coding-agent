@@ -101,6 +101,13 @@ describe("mapAnthropicFinishReason", () => {
     });
   });
 
+  it("maps model_context_window_exceeded to context_overflow", () => {
+    expect(mapAnthropicFinishReason("model_context_window_exceeded")).toEqual({
+      reason: "context_overflow",
+      rawReason: "model_context_window_exceeded",
+    });
+  });
+
   it("maps null, undefined, or unknown to other", () => {
     expect(mapAnthropicFinishReason(null)).toEqual({
       reason: "other",

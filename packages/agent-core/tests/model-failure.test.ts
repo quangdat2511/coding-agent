@@ -81,12 +81,12 @@ describe("settling a failed Model Turn", () => {
       name: "the provider reports an error mid-stream",
       turn: [
         ...opening,
-        { type: "error", error: { message: "overloaded", code: "overloaded_error" } },
+        { type: "error", error: { message: "overloaded", code: "context_overflow" } },
       ],
       failure: {
         code: "MODEL_FAILURE",
         message: expect.stringContaining("overloaded"),
-        details: { phase: "stream", reason: "error", rawReason: "overloaded_error" },
+        details: { phase: "stream", reason: "error", rawReason: "context_overflow" },
       },
     },
     {
@@ -107,7 +107,7 @@ describe("settling a failed Model Turn", () => {
         ...opening,
         {
           type: "error",
-          error: { message: "unavailable", code: "overloaded_error", httpStatus: 503 },
+          error: { message: "unavailable", code: "context_overflow", httpStatus: 503 },
         },
       ],
       failure: {
@@ -116,7 +116,7 @@ describe("settling a failed Model Turn", () => {
         details: {
           phase: "stream",
           reason: "error",
-          rawReason: "overloaded_error",
+          rawReason: "context_overflow",
           httpStatus: 503,
         },
       },

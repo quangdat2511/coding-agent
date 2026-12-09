@@ -35,6 +35,8 @@ export function mapAnthropicFinishReason(
       return { reason: "content_filter", rawReason };
     case "stop_sequence":
       return { reason: "stop_sequence", rawReason };
+    case "model_context_window_exceeded":
+      return { reason: "context_overflow", rawReason };
     default:
       return { reason: "other", rawReason: reason ?? "unknown" };
   }
