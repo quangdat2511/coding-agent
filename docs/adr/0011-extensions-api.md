@@ -1005,6 +1005,22 @@ On 2026-12-08, [CDA-290](https://datn-fit-hcmus.atlassian.net/browse/CDA-290), r
   hook forwards both. A Manual Compaction runs outside any Agent Run, so it emits no Run Event. The
   Session view shows it from its `compaction` record (ADR 0009 §12, as amended).
 
+On 2026-12-09, [CDA-335](https://datn-fit-hcmus.atlassian.net/browse/CDA-335) ([ADR 0014](./0014-slash-commands.md) §3)
+amended this record:
+
+- **Extension Commands and `ExtensionCommandContext`** (§7, §8.1): adds `api.registerCommand`
+  (load-time only, required non-empty `description`, `^[a-z0-9][a-z0-9._-]{0,63}$`, built-in wins,
+  Pi-style `:1`/`:2` cross-extension disambiguation with reserved bare name, fail-open `1_000 ms`
+  `getArgumentCompletions`) and `ExtensionCommandContext` (`waitForIdle`, `newSession`, `compact`,
+  `reload`, non-re-entrant `sendUserMessage`, and model-visible `sendMessage` returning uniform
+  `ExtensionCommandActionResult`) additively to `packages/coding-agent/src/extensions/public.ts`.
+- **Compaction via Extension Command** (§9, 2026-12-08 amendment): supersedes the note that "No
+  Extension API asks for a compaction" for `ExtensionCommandContext.compact(focus?)` only;
+  `ExtensionContext` for lifecycle hooks and Extension Tools remains unchanged.
+- **`Extension Message`** (§6, §8.1): adds model-visible `Extension Message` (`record: "extension_message"`,
+  distinct from state-only `Extension Entry`) with 64 KiB UTF-8 cap, redaction, and plain-text
+  `[<extensionId>]` display when `display: true`.
+
 ## Considered options
 
 - **Creating a sixth workspace package (`@coding-agent/extensions`)**: rejected because Extensions

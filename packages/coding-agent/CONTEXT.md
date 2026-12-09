@@ -101,6 +101,37 @@ _Avoid_: Command (an Agent Run's commands), event
 What drives the Session Controller for a person; in stage 1, only the Full-screen TUI.
 _Avoid_: Frontend, host
 
+**Client Action**:
+A typed UI-local directive returned by `Session Controller` on an accepted Action reply (such as
+opening the Session picker or confirming Follow-up discard) so the Client performs the interface
+effect without duplicating command dispatch.
+_Avoid_: UI event, side effect, callback
+
+### Slash Commands
+
+**Slash Command**:
+A `/<name>` invocation entered in the Prompt during an interactive Session, resolved in strict
+precedence across Built-in Slash Commands, Extension Commands, the reserved `/skill:*` namespace,
+and Prompt Templates.
+_Avoid_: Command, macro, bang command
+
+**Built-in Slash Command**:
+A Slash Command shipped inside Coding Agent (`/new`, `/resume`, `/compact`, `/reload`, `/help`,
+`/quit`) that takes highest precedence and routes directly to Session Controller operations or a
+Client Action.
+_Avoid_: Core command, native command, system command
+
+**Extension Command**:
+A Slash Command registered by an Extension through the Extension API, executed asynchronously under
+Extension Runner error isolation with access to `ExtensionCommandContext`.
+_Avoid_: Custom command, plugin command, user command
+
+**Prompt Template**:
+A Markdown file discovered from CLI flags, user-global, or repository-local prompt directories that
+registers as a Slash Command and expands its positional placeholders into normal prompt text at
+submit time.
+_Avoid_: Snippet, prompt macro, saved prompt, skill
+
 ### Compaction
 
 **Context Tokens**:
@@ -182,6 +213,12 @@ _Avoid_: Custom tool, plugin tool, external tool
 A JSON record an Extension appends to the Session file to keep its own state; the model never sees
 it and the Session view does not show it.
 _Avoid_: Custom record, custom message, plugin state, metadata line
+
+**Extension Message**:
+A model-visible message an Extension injects into a Session through an Extension Command, persisted
+in the Session file, included in the Transcript and Compaction, and optionally displayed in the
+Session view.
+_Avoid_: Custom message, Extension Entry, system note
 
 **Extension Reload**:
 The runtime operation that shuts down active Extensions, invalidates stale handles, clears module

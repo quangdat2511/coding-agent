@@ -586,6 +586,20 @@ kept because they are the plain words for the action. `TranscriptCompactor`, `Co
 `compaction_end`, and its result type is `CompactionResult`. The names were checked against the
 research note only, not against Pi's source.
 
+### 17. Amendments
+
+On 2026-12-09, [CDA-335](https://datn-fit-hcmus.atlassian.net/browse/CDA-335) ([ADR 0014](./0014-slash-commands.md))
+amended this record:
+
+- **Built-in `/compact [focus]` and `ExtensionCommandContext.compact`** (§11, §15): `/compact [focus]`
+  is registered in `SlashCommandRegistry` and dispatched by `Session Controller` (`session.submit`
+  → `session.compact`), and Extension Commands may invoke `ctx.compact(focus?)` through
+  `ExtensionCommandContext` (delegating to the same `session.compact` Action with the same
+  `run_active`, `focus_too_long`, and `nothing_to_compact` refusals).
+- **`Extension Message` in Compaction** (§8–§10): `Extension Message` records (`record: "extension_message"`,
+  ADR 0014 §3.5) project to `role: "user"` messages carrying `content` only (never `details`) and
+  participate normally in Automatic Compaction and Manual Compaction.
+
 ## Considered options
 
 - **Compaction logic in Agent Core**: rejected. Agent Core stays I/O-free (ADR 0004 §3), and the

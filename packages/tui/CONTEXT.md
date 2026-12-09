@@ -33,6 +33,12 @@ Coding Task; during a run, Enter sends it as a Steer and the Follow-up key queue
 Lines start with Shift+Enter or Ctrl+J.
 _Avoid_: Input box, command line, system prompt
 
+**Slash-command autocomplete**:
+The candidate list shown directly above the Prompt when a single-line input starts with `/` and the
+cursor is at its end, listing matching Slash Commands or an Extension Command's argument completions
+without shifting the Prompt or Session Usage row.
+_Avoid_: Command palette, dropdown, suggestion popup
+
 **Session Usage row**:
 The row directly under the Prompt showing the Session Usage of `coding-agent` (defined in
 `packages/coding-agent/CONTEXT.md`) as `↑ ↓ R W $`, then the Context Tokens against the Context

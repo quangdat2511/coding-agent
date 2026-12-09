@@ -1723,6 +1723,26 @@ These sections changed in place: §2, §4.2, §7.2, §7.3, §8.1 and §8.7.
   out. The `usage` record of CDA-281 also changes `usageOf`, and the build that merges second adds
   its case.
 
+On 2026-12-09, [CDA-335](https://datn-fit-hcmus.atlassian.net/browse/CDA-335) ([ADR 0014](./0014-slash-commands.md))
+amended this record:
+
+- **Slash-command dispatch on `session.submit`** (§7.3): `Session Controller` parses and dispatches
+  Slash Commands in a single pass inside `session.submit` after `Extension Hook` `input` and a
+  post-hook guard re-check (`stopping`, `transitioning`, `reloading`, `compacting`, `empty_text`).
+  During `Manual Compaction`, `session.submit` continues to refuse every submission with
+  `compacting` (preserving the 2026-12-08 amendment). `session.submit`'s ok reply adds optional
+  `clientAction` (`{ type: "open_picker" }` | `{ type: "confirm_new", count }` |
+  `{ type: "confirm_quit", count }`), and its refusal union adds `run_active` (for state-mutating
+  built-ins during an active `Agent Run`), `invalid_args` (`{ code: "invalid_args", command,
+  message }`), and `ambiguous_command` (`{ code: "ambiguous_command", command, candidates,
+  message }` for bare names reserved by cross-extension `:1`/`:2` disambiguation).
+- **`Extension Message` record in `Session file`** (§4.2): adds the `schemaVersion: 1` record
+  `record: "extension_message"` (`{ occurredAt, extension, customType, content, display, details? }`,
+  64 KiB UTF-8 line cap, credential-redacted, buffered before the first `run_started`). On `Resume`
+  replay and model requests it projects to a `role: "user"` message carrying `content` only; in the
+  `Session view` it is hidden when `display: false` and shown as plain-text `[<extensionId>]` when
+  `display: true`.
+
 ## Considered options
 
 - **A `steer` command that pushes Steers into the Agent Run**, as the proposal named it. A pushed
