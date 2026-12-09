@@ -78,7 +78,7 @@ describe("cacheWarmingSettingsOf", () => {
     const result = cacheWarmingSettingsOf({}, {});
     expect(result.mode).toBe("idle");
     expect(result.notices).toBe(false);
-    expect(result.noticesList).toEqual([]);
+    expect(result.startupNotices).toEqual([]);
   });
 
   it("reads cacheWarming and notices.cacheWarming from file and ignores unknown keys", () => {
@@ -92,7 +92,7 @@ describe("cacheWarmingSettingsOf", () => {
     );
     expect(result.mode).toBe("streaming");
     expect(result.notices).toBe(true);
-    expect(result.noticesList).toEqual([]);
+    expect(result.startupNotices).toEqual([]);
   });
 
   it("applies precedence: valid env > valid file > default", () => {
@@ -108,7 +108,7 @@ describe("cacheWarmingSettingsOf", () => {
     );
     expect(result.mode).toBe("off");
     expect(result.notices).toBe(false);
-    expect(result.noticesList).toEqual([]);
+    expect(result.startupNotices).toEqual([]);
   });
 
   it("emits non-fatal notices without echoing invalid values and falls back", () => {
@@ -124,8 +124,8 @@ describe("cacheWarmingSettingsOf", () => {
     );
     expect(result.mode).toBe("idle");
     expect(result.notices).toBe(false);
-    expect(result.noticesList.length).toBe(4);
-    for (const notice of result.noticesList) {
+    expect(result.startupNotices.length).toBe(4);
+    for (const notice of result.startupNotices) {
       expect(notice).not.toContain("secret-");
     }
   });
@@ -133,7 +133,7 @@ describe("cacheWarmingSettingsOf", () => {
   it("emits a notice when notices is not an object", () => {
     const result = cacheWarmingSettingsOf({ notices: "bad" }, {});
     expect(result.notices).toBe(false);
-    expect(result.noticesList).toEqual([
+    expect(result.startupNotices).toEqual([
       'Ignored settings.json key "notices": expected a JSON object.',
     ]);
   });

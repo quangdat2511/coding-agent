@@ -42,6 +42,10 @@ function isErrnoCode(error: unknown, code: string): boolean {
   );
 }
 
+export function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /**
  * Reads `<home>/settings.json` once. A missing file counts as an empty object with no problems.
  * Unreadable or invalid JSON produces a single file problem without echoing values.
@@ -76,7 +80,7 @@ export async function loadSettingsFile(
     };
   }
 
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+  if (!isPlainRecord(parsed)) {
     return {
       path,
       values: {},

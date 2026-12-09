@@ -199,7 +199,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       startupNotices.push({ text: problem, tone: "warning" });
     }
     const resolvedCacheWarming = cacheWarmingSettingsOf(loadedSettings.values, options.env);
-    for (const notice of resolvedCacheWarming.noticesList) {
+    for (const notice of resolvedCacheWarming.startupNotices) {
       startupNotices.push({ text: notice, tone: "warning" });
     }
     const cacheWarmingSettings = createCacheWarmingSettingsHolder(resolvedCacheWarming);

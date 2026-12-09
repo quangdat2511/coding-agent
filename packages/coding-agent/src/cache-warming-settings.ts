@@ -1,10 +1,10 @@
 import type { CacheWarmingMode } from "./cache-warmer.ts";
-import { parseBooleanEnv } from "./settings-file.ts";
+import { isPlainRecord, parseBooleanEnv } from "./settings-file.ts";
 
 export interface CacheWarmingSettings {
   readonly mode: CacheWarmingMode;
   readonly notices: boolean;
-  readonly noticesList: readonly string[];
+  readonly startupNotices: readonly string[];
 }
 
 export interface CacheWarmingSettingsHolder {
@@ -20,10 +20,6 @@ function isCacheWarmingMode(value: unknown): value is CacheWarmingMode {
   return typeof value === "string" && VALID_MODES.has(value as CacheWarmingMode);
 }
 
-function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 /**
  * Resolves `cacheWarming` and `notices.cacheWarming` from the parsed Settings File object
  * and environment variables (`CODING_AGENT_CACHE_WARMING`, `CODING_AGENT_CACHE_WARMING_NOTICES`).
@@ -35,7 +31,7 @@ export function cacheWarmingSettingsOf(
   file: Readonly<Record<string, unknown>>,
   env: Readonly<Record<string, string | undefined>>,
 ): CacheWarmingSettings {
-  const noticesList: string[] = [];
+  const startupNotices: string[] = [];
 
   // 1. Resolve cacheWarming mode
   let fileMode: CacheWarmingMode | undefined;
@@ -43,7 +39,7 @@ export function cacheWarmingSettingsOf(
     if (isCacheWarmingMode(file.cacheWarming)) {
       fileMode = file.cacheWarming;
     } else {
-      noticesList.push(
+      startupNotices.push(
         'Ignored settings.json key "cacheWarming": expected "off", "streaming", or "idle".',
       );
     }
@@ -56,7 +52,7 @@ export function cacheWarmingSettingsOf(
     if (isCacheWarmingMode(normalized)) {
       mode = normalized;
     } else {
-      noticesList.push(
+      startupNotices.push(
         'Ignored CODING_AGENT_CACHE_WARMING: expected "off", "streaming", or "idle".',
       );
     }
@@ -66,12 +62,14 @@ export function cacheWarmingSettingsOf(
   let fileNotices: boolean | undefined;
   if ("notices" in file && file.notices !== undefined) {
     if (!isPlainRecord(file.notices)) {
-      noticesList.push('Ignored settings.json key "notices": expected a JSON object.');
+      startupNotices.push('Ignored settings.json key "notices": expected a JSON object.');
     } else if ("cacheWarming" in file.notices && file.notices.cacheWarming !== undefined) {
       if (typeof file.notices.cacheWarming === "boolean") {
         fileNotices = file.notices.cacheWarming;
       } else {
-        noticesList.push('Ignored settings.json key "notices.cacheWarming": expected a boolean.');
+        startupNotices.push(
+          'Ignored settings.json key "notices.cacheWarming": expected a boolean.',
+        );
       }
     }
   }
@@ -81,12 +79,12 @@ export function cacheWarmingSettingsOf(
   if (envNotices.status === "valid") {
     notices = envNotices.value;
   } else if (envNotices.status === "invalid") {
-    noticesList.push(
+    startupNotices.push(
       'Ignored CODING_AGENT_CACHE_WARMING_NOTICES: expected "true", "1", "false", or "0".',
     );
   }
 
-  return { mode, notices, noticesList };
+  return { mode, notices, startupNotices };
 }
 
 /**
