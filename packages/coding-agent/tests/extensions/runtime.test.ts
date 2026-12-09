@@ -744,4 +744,75 @@ describe("createStartupExtensionRuntime", () => {
 
     await runtime.shutdown("quit");
   });
+
+  it("delegates dispatchCacheWarmingDecision to the active runner and updates transparently on reload", async () => {
+    const userExtDir = join(homeDir, "extensions");
+    await mkdir(userExtDir, { recursive: true });
+    const extPath = join(userExtDir, "warming-policy.ts");
+    await writeFile(
+      extPath,
+      [
+        "export default function (api) {",
+        "  api.on('cache_warming_decision', () => ({ action: 'stop' }));",
+        "}",
+      ].join("\n"),
+    );
+
+    const runtime = await createStartupExtensionRuntime({
+      mode: "interactive",
+      sessionId: "sess-warm",
+      codingAgentHome: homeDir,
+      repoRoot: repoDir,
+      cwd: repoDir,
+      noExtensions: false,
+      redact: (text) => text,
+      cancelRun: async () => false,
+    });
+
+    const event = {
+      warmCost: 0.01,
+      missCost: 0.25,
+      continuationProbability: 0.15,
+      action: "warm" as const,
+    };
+
+    // Before prepare(), runner is undefined -> returns default without override.
+    expect(await runtime.dispatchCacheWarmingDecision(event)).toEqual({
+      action: "warm",
+      extensionOverride: false,
+    });
+
+    const workspace = await createWorkspaceResolver(repoDir);
+    if (!workspace.ok) throw new Error(workspace.message);
+    if (runtime.binding === undefined) throw new Error("expected binding");
+    const prepared = await runtime.binding.prepare({
+      workspace: workspace.workspace,
+      baseTools: createBaseTools(),
+    });
+    if (!prepared.ok) throw new Error(prepared.message);
+    await runtime.dispatchSessionStart("startup");
+
+    expect(await runtime.dispatchCacheWarmingDecision(event)).toEqual({
+      action: "stop",
+      extensionOverride: true,
+    });
+
+    // Edit extension on disk and reload -> new handler takes effect transparently.
+    await writeFile(
+      extPath,
+      [
+        "export default function (api) {",
+        "  api.on('cache_warming_decision', () => ({ action: 'warm' }));",
+        "}",
+      ].join("\n"),
+    );
+    await runtime.reload("sess-warm");
+
+    expect(await runtime.dispatchCacheWarmingDecision({ ...event, action: "stop" })).toEqual({
+      action: "warm",
+      extensionOverride: true,
+    });
+
+    await runtime.shutdown("quit");
+  });
 });

@@ -11,6 +11,9 @@ import type { TSchema } from "typebox";
 import { sanitizeErrorMessage } from "./errors.ts";
 import type { LoadedExtension } from "./loader.ts";
 import type {
+  CacheWarmingAction,
+  CacheWarmingDecisionEvent,
+  CacheWarmingDecisionEventResult,
   ExtensionAPI,
   ExtensionCommandActionResult,
   ExtensionCommandCompletionItem,
@@ -44,6 +47,7 @@ import { ExtensionTimeoutError, runWithTimeout } from "./timeout.ts";
 export const DEFAULT_SESSION_START_TIMEOUT_MS = 10_000;
 export const DEFAULT_SESSION_SHUTDOWN_TIMEOUT_MS = 5_000;
 export const DEFAULT_INPUT_HOOK_TIMEOUT_MS = 5_000;
+export const DEFAULT_CACHE_WARMING_DECISION_TIMEOUT_MS = 5_000;
 export const DEFAULT_SYSTEM_PROMPT_SECTION_TIMEOUT_MS = 5_000;
 export const DEFAULT_COMMAND_COMPLETION_TIMEOUT_MS = 1_000;
 export const MAX_OBSERVER_QUEUE_SIZE = 1024;
@@ -136,6 +140,7 @@ export interface CreateExtensionRunnerOptions {
   readonly sessionStartTimeoutMs?: number;
   readonly sessionShutdownTimeoutMs?: number;
   readonly inputTimeoutMs?: number;
+  readonly cacheWarmingDecisionTimeoutMs?: number;
   readonly systemPromptSectionTimeoutMs?: number;
   readonly commandCompletionTimeoutMs?: number;
 }
@@ -143,6 +148,11 @@ export interface CreateExtensionRunnerOptions {
 export type InputDispatchOutcome =
   | { readonly action: "continue"; readonly text: string; readonly transformed: boolean }
   | { readonly action: "handled" };
+
+export interface CacheWarmingDecisionDispatchOutcome {
+  readonly action: CacheWarmingAction;
+  readonly extensionOverride: boolean;
+}
 
 export interface RenderedSystemPromptSection {
   readonly extensionId: string;
@@ -170,6 +180,10 @@ export interface ExtensionRunner {
    * future `#8` slash-command parsing so extensions can transform or handle raw input first.
    */
   dispatchInput(event: InputEvent): Promise<InputDispatchOutcome>;
+  dispatchCacheWarmingDecision(
+    event: CacheWarmingDecisionEvent,
+    signal?: AbortSignal,
+  ): Promise<CacheWarmingDecisionDispatchOutcome>;
   /**
    * Wraps every tool in `registry` so `tool_call` hooks execute outermost in `prepare`
    * (after Agent Core Schema Validation, before any `wrapTool` `prepare` and before Approval).
@@ -221,9 +235,19 @@ interface ExtensionHookHandlerMap {
     // biome-ignore lint/suspicious/noConfusingVoidType: ADR 0011 §8.1 contract allows async handlers to return without a value
   ) => ToolCallEventResult | void | Promise<ToolCallEventResult | void>;
   readonly run_event: (event: RunEvent, ctx: ExtensionContext) => void | Promise<void>;
+  readonly cache_warming_decision: (
+    event: CacheWarmingDecisionEvent,
+    ctx: ExtensionContext,
+    // biome-ignore lint/suspicious/noConfusingVoidType: ADR 0011 §8.1 contract allows async handlers to return without a value
+  ) => CacheWarmingDecisionEventResult | void | Promise<CacheWarmingDecisionEventResult | void>;
 }
 
-type DialogDisallowedHook = "input" | "session_start" | "session_shutdown" | "run_event";
+type DialogDisallowedHook =
+  | "input"
+  | "session_start"
+  | "session_shutdown"
+  | "run_event"
+  | "cache_warming_decision";
 
 type IssueEmitter = (
   extensionId: string,
@@ -554,6 +578,8 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
   const sessionShutdownTimeoutMs =
     options.sessionShutdownTimeoutMs ?? DEFAULT_SESSION_SHUTDOWN_TIMEOUT_MS;
   const inputTimeoutMs = options.inputTimeoutMs ?? DEFAULT_INPUT_HOOK_TIMEOUT_MS;
+  const cacheWarmingDecisionTimeoutMs =
+    options.cacheWarmingDecisionTimeoutMs ?? DEFAULT_CACHE_WARMING_DECISION_TIMEOUT_MS;
   const systemPromptSectionTimeoutMs =
     options.systemPromptSectionTimeoutMs ?? DEFAULT_SYSTEM_PROMPT_SECTION_TIMEOUT_MS;
   const commandCompletionTimeoutMs =
@@ -823,20 +849,34 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
   const getHookContextWithoutDialogs = (
     extensionId: string,
     hook: DialogDisallowedHook,
+    extraSignal?: AbortSignal,
   ): ExtensionContext => {
     const baseCtx = getExtensionContext(extensionId);
     const restrictedUI = createGuardedUI(extensionId, hook);
-    return Object.freeze(
-      Object.create(baseCtx, {
-        ui: {
-          get() {
-            assertNotInvalidated(extensionId, "Context");
-            return restrictedUI;
-          },
-          enumerable: true,
+    const descriptorMap: PropertyDescriptorMap = {
+      ui: {
+        get() {
+          assertNotInvalidated(extensionId, "Context");
+          return restrictedUI;
         },
-      }) as ExtensionContext,
-    );
+        enumerable: true,
+      },
+    };
+    if (extraSignal !== undefined) {
+      const signals: AbortSignal[] = [extraSignal, runnerAbortController.signal];
+      if (activeRunSignal !== undefined) {
+        signals.push(activeRunSignal);
+      }
+      const combinedSignal = combineAbortSignals(signals);
+      descriptorMap.signal = {
+        get() {
+          assertNotInvalidated(extensionId, "Context");
+          return combinedSignal;
+        },
+        enumerable: true,
+      };
+    }
+    return Object.freeze(Object.create(baseCtx, descriptorMap) as ExtensionContext);
   };
 
   const getToolCallContext = (extensionId: string, prepSignal: AbortSignal): ExtensionContext => {
@@ -1295,6 +1335,77 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       }
 
       return { action: "continue", text: currentText, transformed };
+    },
+    async dispatchCacheWarmingDecision(
+      event: CacheWarmingDecisionEvent,
+      signal?: AbortSignal,
+    ): Promise<CacheWarmingDecisionDispatchOutcome> {
+      const fallback: CacheWarmingDecisionDispatchOutcome = {
+        action: event.action,
+        extensionOverride: false,
+      };
+      const isShortCircuited = (): boolean =>
+        invalidated || shutdownPromise !== undefined || signal?.aborted === true;
+
+      if (isShortCircuited()) {
+        return fallback;
+      }
+
+      const handlers = snapshotHandlers("cache_warming_decision");
+      if (handlers.length === 0) {
+        return fallback;
+      }
+
+      const frozenEvent: CacheWarmingDecisionEvent = Object.freeze({
+        warmCost: event.warmCost,
+        missCost: event.missCost,
+        continuationProbability: event.continuationProbability,
+        action: event.action,
+      });
+
+      let resolvedAction: CacheWarmingAction = event.action;
+      for (const { extensionId, handler } of handlers) {
+        if (isShortCircuited()) {
+          return fallback;
+        }
+        const ctx = getHookContextWithoutDialogs(extensionId, "cache_warming_decision", signal);
+        let outcome: unknown;
+        try {
+          outcome = await runWithTimeout(
+            () => handler(frozenEvent, ctx),
+            cacheWarmingDecisionTimeoutMs,
+            `Extension "${extensionId}" cache_warming_decision hook`,
+          );
+        } catch (error) {
+          emitIssue(
+            extensionId,
+            "cache_warming_decision",
+            `Extension "${extensionId}" cache_warming_decision hook failed: ${sanitizeErrorMessage(error, redact, "extension error")}`,
+          );
+          continue;
+        }
+
+        if (isShortCircuited()) {
+          return fallback;
+        }
+
+        if (outcome === undefined || outcome === null || typeof outcome !== "object") {
+          continue;
+        }
+        const candidate = (outcome as Record<string, unknown>).action;
+        if (candidate === "warm" || candidate === "stop") {
+          resolvedAction = candidate;
+        }
+      }
+
+      if (isShortCircuited()) {
+        return fallback;
+      }
+
+      return {
+        action: resolvedAction,
+        extensionOverride: resolvedAction !== event.action,
+      };
     },
     decorateTool<S extends TSchema>(tool: ExecutableTool<S>): ExecutableTool<S> {
       return {

@@ -1,4 +1,7 @@
 import { describe, expect, it } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   type AgentResult,
   type AgentRun,
@@ -19,7 +22,9 @@ import {
   type ModelStream,
   type Usage,
 } from "@coding-agent/ai";
+import { createWorkspaceResolver } from "@coding-agent/tools";
 import type { AgentRunRequest, OpenAgentRun } from "../src/agent-run-factory.ts";
+import { createStartupExtensionRuntime } from "../src/extensions/runtime.ts";
 import type { ProviderId } from "../src/flags.ts";
 import { createModelPort, type SessionModelPort } from "../src/model-port.ts";
 import type { ModelId } from "../src/run-config.ts";
@@ -3849,5 +3854,131 @@ describe("cache warming through the Session Controller", () => {
       cacheWriteTokens: 10,
       costUsd: 0.037,
     });
+  });
+
+  it("wires StartupExtensionRuntime.dispatchCacheWarmingDecision into CacheWarmer transparently across Extension Reload", async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), "cda333-sc-"));
+    const homeDir = join(tempDir, "home");
+    const repoDir = join(tempDir, "repo");
+    const extDir = join(homeDir, "extensions");
+    await mkdir(extDir, { recursive: true });
+    await mkdir(repoDir, { recursive: true });
+    const extPath = join(extDir, "warmer-hook.ts");
+    await writeFile(
+      extPath,
+      [
+        "export default function (api) {",
+        "  api.on('cache_warming_decision', () => ({ action: 'stop' }));",
+        "}",
+      ].join("\n"),
+    );
+
+    try {
+      await withProvider(
+        inOrder([
+          () => anthropicSseResponse(400_000, "First."),
+          () => anthropicSseResponse(10, "Second."),
+          () => anthropicSseResponse(0, "Warmed after reload."),
+        ]),
+        async () => {
+          const runtime = await createStartupExtensionRuntime({
+            mode: "interactive",
+            sessionId: "sess-reload-warm",
+            codingAgentHome: homeDir,
+            repoRoot: repoDir,
+            cwd: repoDir,
+            noExtensions: false,
+            redact: (text) => text,
+            cancelRun: async () => false,
+          });
+          const workspace = await createWorkspaceResolver(repoDir);
+          if (!workspace.ok) throw new Error(workspace.message);
+          const emptyTools: ToolRegistry = { get: () => undefined, list: () => [] };
+          const prepared = await runtime.binding?.prepare({
+            workspace: workspace.workspace,
+            baseTools: emptyTools,
+          });
+          if (!prepared?.ok) throw new Error("expected prepared extensions");
+          await runtime.dispatchSessionStart("startup");
+
+          const clock = new FakeWarmingClock();
+          const savedUsages: unknown[] = [];
+          const file: SessionFile = {
+            save: () => {},
+            saveName: () => {},
+            saveExtensionEntry: () => {},
+            saveExtensionMessage: () => {},
+            saveUsage: (entry) => savedUsages.push(entry),
+          };
+          const started = start({
+            openRun: openWarmingRun(),
+            model: { provider: "anthropic", id: "claude-sonnet-5" },
+            cacheRetention: "short",
+            cacheWarming: {
+              mode: "idle",
+              clock,
+              decide: (event, signal) => runtime.dispatchCacheWarmingDecision(event, signal),
+            },
+            extensions: {
+              dispatchInput: runtime.dispatchInput,
+              reload: async (sessionId) => {
+                const res = await runtime.reload(sessionId);
+                return {
+                  ok: true,
+                  ...res,
+                  systemPrompt: "reloaded",
+                };
+              },
+            },
+            sessionFile: file,
+          });
+
+          // Turn 1: high prompt tokens (policy = "warm"), extension overrides to "stop".
+          await started.controller.act("session.submit", { text: "first", kind: "steer" });
+          await started.controller.idle();
+
+          clock.advanceBy(270_000);
+          clock.fireDue();
+          await settlePendingRefresh();
+
+          expect(started.controller.cacheWarmingStatus()).toMatchObject({
+            state: "inactive",
+            reason: "stopped by extension",
+            extensionOverride: true,
+          });
+          expect(savedUsages).toHaveLength(0);
+
+          // Update extension on disk to force warming even when policy says "stop", then reload.
+          await writeFile(
+            extPath,
+            [
+              "export default function (api) {",
+              "  api.on('cache_warming_decision', () => ({ action: 'warm' }));",
+              "}",
+            ].join("\n"),
+          );
+          const reloaded = await started.controller.act("extensions.reload", {});
+          expect(reloaded.ok).toBe(true);
+
+          // Turn 2: low prompt tokens (policy = "stop"), reloaded extension overrides to "warm".
+          await started.controller.act("session.submit", { text: "second", kind: "steer" });
+          await started.controller.idle();
+
+          clock.advanceBy(270_000);
+          clock.fireDue();
+          await settlePendingRefresh();
+
+          expect(savedUsages).toHaveLength(1);
+          expect(savedUsages[0]).toMatchObject({
+            kind: "cache_warm",
+            note: "extension override",
+          });
+
+          await runtime.shutdown("quit");
+        },
+      );
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
   });
 });

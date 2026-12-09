@@ -9,6 +9,7 @@ import type {
   ToolOutcome,
   WorkspaceResolver,
 } from "@coding-agent/agent-core";
+import type { CacheWarmingAction } from "@coding-agent/ai";
 import type { Static, TObject, TSchema } from "typebox";
 
 export type {
@@ -278,6 +279,19 @@ export interface ToolCallEvent {
   readonly input: Readonly<Record<string, JsonValue>>;
 }
 
+export type { CacheWarmingAction } from "@coding-agent/ai";
+
+export interface CacheWarmingDecisionEvent {
+  readonly warmCost: number;
+  readonly missCost: number;
+  readonly continuationProbability: number;
+  readonly action: CacheWarmingAction;
+}
+
+export interface CacheWarmingDecisionEventResult {
+  readonly action?: CacheWarmingAction;
+}
+
 export interface ToolCallEventResult {
   readonly block: true;
   readonly reason: string;
@@ -313,6 +327,14 @@ export interface ExtensionAPI {
   on(
     event: "run_event",
     handler: (event: RunEvent, ctx: ExtensionContext) => void | Promise<void>,
+  ): void;
+  on(
+    event: "cache_warming_decision",
+    handler: (
+      event: CacheWarmingDecisionEvent,
+      ctx: ExtensionContext,
+      // biome-ignore lint/suspicious/noConfusingVoidType: ADR 0011 §8.1 contract allows async handlers to return without a value
+    ) => CacheWarmingDecisionEventResult | void | Promise<CacheWarmingDecisionEventResult | void>,
   ): void;
 
   registerTool<S extends TObject>(definition: ExtensionToolDefinition<S>): void;
