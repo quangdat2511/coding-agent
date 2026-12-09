@@ -480,3 +480,49 @@ describe("prompt cache options on a ModelPort", () => {
     },
   );
 });
+
+describe("the request a Cache Warmer captures and replays", () => {
+  it("snapshots the turn without the credential or signal, then replays it with the warm overrides", async () => {
+    const port = createModelPort(configFor("anthropic", "claude-haiku-4-5"));
+    await withProvider(replay("anthropic/tool-call.txt"), async (sent) => {
+      const original = request();
+      const captured = port.capture?.(context, {
+        ...original,
+        sessionId: "session-1",
+        cacheRetention: "short",
+      });
+      if (captured === undefined) throw new Error("the port did not capture the request");
+
+      expect(captured.options).toMatchObject({
+        sessionId: "session-1",
+        cacheRetention: "short",
+        maxRetries: 0,
+      });
+      expect(captured.options.apiKey).toBeUndefined();
+      expect(captured.options.signal).toBeUndefined();
+      expect(captured.context.messages).not.toBe(context.messages);
+      expect(captured.context.tools).not.toBe(context.tools);
+
+      const refresh = new AbortController();
+      const message = await captured
+        .replay({ maxTokens: 1, maxRetries: 0, signal: refresh.signal })
+        .result();
+
+      expect(message.finishReason.reason).toBe("tool_call");
+      expect(sent).toHaveLength(1);
+      expect(sent[0]?.headers.get("x-api-key")).toBe(secret);
+      expect(sent[0]?.body).toMatchObject({ max_tokens: 1 });
+      expect(sent[0]?.body).toMatchObject({
+        system: [
+          { type: "text", text: "You are a coding agent.", cache_control: { type: "ephemeral" } },
+        ],
+      });
+      expect(sent[0]?.signal).not.toBe(original.signal);
+      expect(original.signal.aborted).toBe(false);
+      expect(sent[0]?.signal?.aborted).toBe(false);
+      // The refresh signal, not the turn's, is the one the provider watches.
+      refresh.abort();
+      expect(sent[0]?.signal?.aborted).toBe(true);
+    });
+  });
+});

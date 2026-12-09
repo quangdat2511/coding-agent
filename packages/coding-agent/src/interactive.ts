@@ -430,6 +430,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       sessions: switcher,
       extensionUi,
       cacheRetention,
+      cacheWarming: { mode: "idle" },
       extensions: {
         dispatchInput: runtime.dispatchInput,
         runShortcut: runtime.dispatchShortcut,

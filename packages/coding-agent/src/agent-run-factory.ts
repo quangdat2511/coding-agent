@@ -7,7 +7,7 @@ import {
   type RunLimits,
   type SteerSource,
 } from "@coding-agent/agent-core";
-import type { CacheRetention, Message } from "@coding-agent/ai";
+import type { CacheRetention, Context, Message } from "@coding-agent/ai";
 import {
   type ChildProcessLauncher,
   createDefaultTools,
@@ -20,7 +20,13 @@ import {
 import { randomIds, systemClock } from "./clock-and-ids.ts";
 import type { ExtensionSystemPromptReason } from "./extensions/public.ts";
 import type { ActiveAgentRunExtensions, AgentRunExtensionsBinding } from "./extensions/runtime.ts";
-import { createModelPort, type ModelPortConfig, type SessionModelPort } from "./model-port.ts";
+import {
+  createModelPort,
+  type ModelPortConfig,
+  type SessionModelPort,
+  type SessionModelRequest,
+  type WarmableModelRequest,
+} from "./model-port.ts";
 import type { RunConfig } from "./run-config.ts";
 import {
   type AssembleSystemPromptResult,
@@ -57,6 +63,9 @@ export interface AgentRunRequest {
   readonly signal?: AbortSignal;
   readonly sessionId?: string;
   readonly cacheRetention?: CacheRetention;
+  // Called with every real Model Turn's exact request, so a Cache Warmer can keep its prompt cache
+  // entry warm (ADR 0012 §4). The naming request and warm refreshes never reach it.
+  readonly onWarmableRequest?: (captured: WarmableModelRequest) => void;
 }
 
 // Opens one Agent Run. It is synchronous: everything that reads files ran when the Session was
@@ -189,21 +198,36 @@ export async function prepareAgentRuns(
       const model = createModelPort(modelConfig);
       return {
         model,
-        open: ({ systemPrompt, transcript, limits, steers, signal, sessionId, cacheRetention }) => {
+        open: ({
+          systemPrompt,
+          transcript,
+          limits,
+          steers,
+          signal,
+          sessionId,
+          cacheRetention,
+          onWarmableRequest,
+        }) => {
+          const effectiveRequest = (request: SessionModelRequest): SessionModelRequest => ({
+            ...request,
+            ...(sessionId === undefined ? {} : { sessionId }),
+            ...(cacheRetention === undefined ? {} : { cacheRetention }),
+          });
           const runModel =
-            sessionId === undefined && cacheRetention === undefined
+            sessionId === undefined &&
+            cacheRetention === undefined &&
+            onWarmableRequest === undefined
               ? model
               : {
                   ...model,
-                  stream: (
-                    context: Parameters<SessionModelPort["stream"]>[0],
-                    request: Parameters<SessionModelPort["stream"]>[1],
-                  ) =>
-                    model.stream(context, {
-                      ...request,
-                      ...(sessionId === undefined ? {} : { sessionId }),
-                      ...(cacheRetention === undefined ? {} : { cacheRetention }),
-                    }),
+                  stream: (context: Context, request: SessionModelRequest) => {
+                    const effective = effectiveRequest(request);
+                    if (onWarmableRequest !== undefined) {
+                      const captured = model.capture?.(context, effective);
+                      if (captured !== undefined) onWarmableRequest(captured);
+                    }
+                    return model.stream(context, effective);
+                  },
                 };
           const active = getActiveExtensions();
           if (active === undefined) {
