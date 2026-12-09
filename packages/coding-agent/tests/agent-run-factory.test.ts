@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { prepareAgentRuns } from "../src/agent-run-factory.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import { createStartupExtensionRuntime } from "../src/extensions/runtime.ts";
+import type { WarmableModelRequest } from "../src/model-port.ts";
 import { RUN_LIMITS_BY_PROFILE, resolveAgentRunSettings } from "../src/run-config.ts";
 import { NAMED_TASK_REPO, READ_ONLY_RUN } from "./support/named-task.ts";
 import { onWindows } from "./support/platform.ts";
@@ -106,6 +107,39 @@ describe("preparing a Session's Agent Runs", () => {
       });
     },
   );
+
+  it("observes every real Model Turn with a request a Cache Warmer can replay", async () => {
+    await cp(NAMED_TASK_REPO, repoRoot, { recursive: true });
+    const settings = await resolvedSettings();
+    const prepared = await prepare({});
+    const captured: WarmableModelRequest[] = [];
+    await withProvider(replayInOrder(READ_ONLY_RUN.fixtures), async () => {
+      const opened = prepared.withModel(settings).open({
+        systemPrompt: prepared.systemPrompt,
+        limits: RUN_LIMITS_BY_PROFILE.default,
+        sessionId: "warming-session",
+        cacheRetention: "short",
+        onWarmableRequest: (request) => captured.push(request),
+      });
+      if (!opened.ok) throw new Error(opened.message);
+      await opened.run.dispatch({ type: "start", task: { objective: "read src/slugify.ts" } });
+      expect(await opened.run.result()).toMatchObject({ outcome: "succeeded" });
+    });
+
+    expect(captured).toHaveLength(3);
+    for (const request of captured) {
+      expect(request.options).toMatchObject({
+        sessionId: "warming-session",
+        cacheRetention: "short",
+      });
+      expect(request.options.apiKey).toBeUndefined();
+      expect(request.options.signal).toBeUndefined();
+    }
+    // Each turn sends the transcript it grew, so every capture holds that turn's own prompt.
+    expect(captured[2]?.context.messages.length).toBeGreaterThan(
+      captured[0]?.context.messages.length ?? 0,
+    );
+  });
 
   it("integrates extension tools, prompt metadata/sections, and synchronous toolCallId lookup into prepared runs", async () => {
     await cp(NAMED_TASK_REPO, repoRoot, { recursive: true });

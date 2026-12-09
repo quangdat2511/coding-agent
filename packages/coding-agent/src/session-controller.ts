@@ -1,6 +1,13 @@
-import type { AgentResult, AgentRun, RunEvent, RunLimits } from "@coding-agent/agent-core";
+import type {
+  AgentResult,
+  AgentRun,
+  RunEvent,
+  RunLimits,
+  UsageTotals,
+} from "@coding-agent/agent-core";
 import type { CacheRetention, Message } from "@coding-agent/ai";
 import type { OpenAgentRun } from "./agent-run-factory.ts";
+import { CacheWarmer, type CacheWarmingOptions, type CacheWarmingStatus } from "./cache-warmer.ts";
 import { messageOf, redactValue } from "./diagnostics.ts";
 import type {
   ExtensionShortcutEntry,
@@ -250,6 +257,9 @@ export interface SessionController {
   // this pending until the dialog closes. Nothing runs while the controller is stopping or a
   // Session switch or an Extension Reload is under way.
   runShortcut(command: string): Promise<void>;
+  // The Cache Warming status for `/session`, read synchronously so a timer tick never redraws the
+  // TUI (ADR 0012 §8).
+  cacheWarmingStatus(): CacheWarmingStatus;
 }
 
 export interface OpenedSession {
@@ -347,6 +357,8 @@ export interface SessionControllerOptions {
   // asked, a cancellation, a Session switch).
   readonly extensionUi?: ExtensionUiStore;
   readonly cacheRetention?: CacheRetention;
+  // Left out, Cache Warming stays off. The interactive path passes the Session's setting.
+  readonly cacheWarming?: CacheWarmingOptions;
 }
 
 // The message of a Session Action's `failed` refusal when the controller has no SessionSwitcher.
@@ -378,6 +390,15 @@ function usageOf(log: readonly SessionLogEntry[]): SessionUsage | undefined {
 // Whether a Session's log holds a Coding Task, which a resumed Session's file was saved with.
 function hasCodingTask(log: readonly SessionLogEntry[]): boolean {
   return log.some((entry) => entry.type === "run_started");
+}
+
+// The usage of the most recent Model Turn, which is the prompt size a warm refresh would replay.
+function lastModelTurnUsage(log: readonly SessionLogEntry[]): UsageTotals | undefined {
+  for (let index = log.length - 1; index >= 0; index--) {
+    const entry = log[index];
+    if (entry?.type === "model_turn_completed") return entry.data.usage;
+  }
+  return undefined;
 }
 
 // The Session notice a run that settles CANCELLATION_TIMEOUT adds (ADR 0009 §7.2).
@@ -460,6 +481,31 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // One per Session: a switch aborts the previous Session's naming request.
   let naming = new AbortController();
   const now = options.now ?? (() => new Date().toISOString());
+
+  const warming = options.cacheWarming;
+  // The warmer is always present, so `/session` can always report why warming is inactive. Its
+  // identity comes from the Session this controller currently holds.
+  const cacheWarmer = new CacheWarmer({
+    mode: warming?.mode ?? "off",
+    identity: () => ({
+      sessionId: session.id,
+      sessionGeneration,
+      reloadGeneration,
+      model: { ...session.model },
+    }),
+    ...(warming?.clock === undefined ? {} : { clock: warming.clock }),
+    ...(warming?.decide === undefined ? {} : { decide: warming.decide }),
+    ...(warming?.onWarmed === undefined ? {} : { onWarmed: warming.onWarmed }),
+  });
+  seedPromptTokens(log);
+
+  // The prompt size a warm refresh would replay: the last real Model Turn, or none in a fresh
+  // Session, and never a turn from before a compaction replaced the transcript prefix.
+  function seedPromptTokens(from: readonly SessionLogEntry[]): void {
+    cacheWarmer.resetPromptTokens();
+    const usage = lastModelTurnUsage(from);
+    if (usage !== undefined) cacheWarmer.observeModelTurn(usage);
+  }
 
   function state(): ControllerState {
     const shownWaiting = active === undefined && queue.followUps() > 0 ? waiting : undefined;
@@ -621,6 +667,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     append(event);
     if (event.type === "model_turn_completed") {
       session.usage = accumulateSessionUsage(session.usage, event.data.usage);
+      cacheWarmer.observeModelTurn(event.data.usage);
     }
     save(event);
     followExtensionUi(event);
@@ -644,6 +691,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   function finish(current: ActiveRun, result: AgentResult | undefined): void {
     if (current.settled) return;
     current.settled = true;
+    cacheWarmer.onRunSettled();
     // Clear any pending Approval even when the event stream ended abnormally before `run_settled`,
     // so queued Extension Dialogs behind it are never blocked.
     options.extensionUi?.clearApprovals();
@@ -719,6 +767,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
         steers,
         ...(session.id ? { sessionId: session.id } : {}),
         ...(options.cacheRetention === undefined ? {} : { cacheRetention: options.cacheRetention }),
+        // Only a Session that warms captures its real turns; a headless run never reaches here.
+        ...(options.cacheWarming === undefined
+          ? {}
+          : { onWarmableRequest: (captured) => cacheWarmer.start(captured) }),
       });
     } catch (error) {
       return { ok: false, message: messageOf(error) };
@@ -911,6 +963,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
       return { ok: false, reason: { code: "follow_ups_waiting", count } };
     }
     stopping = true;
+    // A normal Quit ends the Session without `stop()`; warming must not outlive the lock.
+    cacheWarmer.dispose();
     queue.discard();
     naming.abort();
     options.extensionUi?.closeDialogs();
@@ -1021,6 +1075,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // request is aborted, and every subscriber gets another `opened` (ADR 0009 §7.2). Only then is
   // the previous Session's lock released, after its last line (§5.5).
   function adopt(next: SessionSwitch, reason: "new" | "resume"): void {
+    // A refresh must never spend for the Session that is going, before its lock is released.
+    cacheWarmer.cancel();
     naming.abort();
     naming = new AbortController();
     queue.discard();
@@ -1034,6 +1090,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     session.transcript = opened.transcript ?? [];
     log = (opened.log ?? []).map((entry) => redactValue(entry, redact));
     session.usage = usageOf(log);
+    seedPromptTokens(log);
     onDisk = hasCodingTask(log);
     for (const item of opened.notices ?? []) {
       const entry =
@@ -1081,6 +1138,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
       return { ok: false, reason: after };
     }
     transitioning = true;
+    // Stop idle warming synchronously before the Extensions that own the prompt go away.
+    cacheWarmer.cancel();
     // The dialogs of the Session that goes close with their no-answer values (ADR 0011 §5.2).
     options.extensionUi?.closeDialogs();
     try {
@@ -1144,6 +1203,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     const reload = options.extensions?.reload;
     if (reload === undefined) return failed(NO_EXTENSION_RELOAD);
 
+    // Idle warming replays the old system prompt, so it stops before that prompt is replaced.
+    cacheWarmer.cancel();
     reloading = true;
     // The dialogs of the Extensions that go close with their no-answer values (ADR 0011 §2.7).
     options.extensionUi?.closeDialogs();
@@ -1219,6 +1280,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     },
     stop(reason) {
       stopping = true;
+      cacheWarmer.dispose();
       queue.discard();
       naming.abort();
       options.extensionUi?.closeDialogs();
@@ -1233,5 +1295,6 @@ export function createSessionController(options: SessionControllerOptions): Sess
     quitRequested: quit.promise,
     idle: () => idle?.promise ?? Promise.resolve(),
     runShortcut,
+    cacheWarmingStatus: () => cacheWarmer.status,
   };
 }

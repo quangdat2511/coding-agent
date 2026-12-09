@@ -3,6 +3,7 @@ import {
   type CacheRetention,
   type Context,
   createProviderDirectory,
+  type Model,
   type ModelStream,
   type StreamOptions,
 } from "@coding-agent/ai";
@@ -14,20 +15,34 @@ export type ModelPortConfig = Pick<
   "model" | "credential" | "sampling" | "transportRetryBound"
 >;
 
+// The per-request options Agent Core and the Session's naming request add to a port's configured
+// `StreamOptions`.
+export interface SessionModelRequest {
+  readonly signal: AbortSignal;
+  readonly parallelToolCalls: false;
+  // Replaces the configured `maxOutputTokens` for this request only.
+  readonly maxOutputTokens?: number;
+  readonly cacheRetention?: CacheRetention;
+  readonly sessionId?: string;
+}
+
+// The exact request a real Model Turn sent, captured so a Cache Warmer can replay it later with a
+// one-token output cap (ADR 0012 §4). `options` never carries the credential or the turn's signal:
+// `replay` reveals the credential freshly and replaces the signal on every call.
+export interface WarmableModelRequest {
+  readonly model: Model;
+  readonly context: Context;
+  readonly options: StreamOptions;
+  replay(overrideOptions?: StreamOptions): ModelStream;
+}
+
 // The Session's ModelPort. Agent Core sees a plain ModelPort. Coding Agent also sends the naming
 // request through it (ADR 0009 §4.10), which caps the output below the configured limit.
 export interface SessionModelPort extends ModelPort {
-  stream(
-    context: Context,
-    request: {
-      readonly signal: AbortSignal;
-      readonly parallelToolCalls: false;
-      // Replaces the configured `maxOutputTokens` for this request only.
-      readonly maxOutputTokens?: number;
-      readonly cacheRetention?: CacheRetention;
-      readonly sessionId?: string;
-    },
-  ): ModelStream;
+  stream(context: Context, request: SessionModelRequest): ModelStream;
+  // Captures what `stream` would send for this request. Test doubles that never warm may leave it
+  // out, and then no warmable request is observed.
+  capture?(context: Context, request: SessionModelRequest): WarmableModelRequest;
 }
 
 export function createModelPort({
@@ -49,19 +64,49 @@ export function createModelPort({
     // these headers over their own, so the caller that knows its version supplies the value.
     headers: { "user-agent": `coding-agent/${BUILD_INFO.version}` },
   };
+  const optionsFor = ({
+    parallelToolCalls,
+    maxOutputTokens,
+    cacheRetention,
+    sessionId,
+  }: SessionModelRequest): StreamOptions => ({
+    ...settings,
+    ...(maxOutputTokens === undefined ? {} : { maxTokens: maxOutputTokens }),
+    ...(capabilities.parallelToolCallControl ? { parallelToolCalls } : {}),
+    ...(sessionId === undefined ? {} : { sessionId }),
+    ...(cacheRetention === undefined ? {} : { cacheRetention }),
+  });
 
   return {
     identity,
     capabilities,
-    stream: (context, { signal, parallelToolCalls, maxOutputTokens, cacheRetention, sessionId }) =>
+    stream: (context, request) =>
       directory.stream(model, context, {
-        ...settings,
-        ...(maxOutputTokens === undefined ? {} : { maxTokens: maxOutputTokens }),
+        ...optionsFor(request),
         apiKey: credential.reveal(),
-        signal,
-        ...(capabilities.parallelToolCallControl ? { parallelToolCalls } : {}),
-        ...(sessionId === undefined ? {} : { sessionId }),
-        ...(cacheRetention === undefined ? {} : { cacheRetention }),
+        signal: request.signal,
       }),
+    capture: (context, request) => {
+      const options = optionsFor(request);
+      // Snapshot the prompt, since the turn that follows may append to the transcript it came
+      // from. A warm refresh must replay the exact request, not a later one (ADR 0012 §4).
+      const snapshot: Context = {
+        ...context,
+        messages: [...context.messages],
+        ...(context.tools === undefined ? {} : { tools: [...context.tools] }),
+      };
+      return {
+        model,
+        context: snapshot,
+        options,
+        replay: (overrideOptions) =>
+          directory.stream(model, snapshot, {
+            ...options,
+            ...overrideOptions,
+            apiKey: credential.reveal(),
+            signal: overrideOptions?.signal ?? request.signal,
+          }),
+      };
+    },
   };
 }

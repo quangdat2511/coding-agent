@@ -16,12 +16,14 @@ import {
   type AssistantMessage,
   createProviderDirectory,
   type Message,
+  type Model,
   type ModelStream,
+  type StreamOptions,
   type Usage,
 } from "@coding-agent/ai";
 import type { AgentRunRequest, OpenAgentRun } from "../src/agent-run-factory.ts";
 import type { ProviderId } from "../src/flags.ts";
-import { createModelPort } from "../src/model-port.ts";
+import { createModelPort, type SessionModelPort } from "../src/model-port.ts";
 import type { ModelId } from "../src/run-config.ts";
 import { RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
 import {
@@ -63,6 +65,7 @@ import {
   sessionFileNames,
   sessionFileOptions,
 } from "./support/session-file.ts";
+import { FakeWarmingClock, settlePendingRefresh } from "./support/warming-clock.ts";
 
 const LIMITS: RunLimits = { ...RUN_LIMITS_BY_PROFILE.default, maxModelTurns: 7 };
 const SYSTEM_PROMPT = "You are Coding Agent, built once for this Session.";
@@ -3181,5 +3184,231 @@ describe("SessionController extensions.reload", () => {
       reason: { code: "failed", message: RELOADED_DURING_SUBMIT },
     });
     expect(fakes.runs).toHaveLength(0);
+  });
+});
+
+// A real Agent Run over a SessionModelPort that captures the request of each turn, so the Session
+// Controller's Cache Warming wiring runs against the same interception the factory performs.
+function openWarmingRun(usage: Usage): {
+  readonly openRun: OpenAgentRun;
+  readonly warmRequests: StreamOptions[];
+} {
+  const warmRequests: StreamOptions[] = [];
+  const identity: Model = {
+    id: "warm-model",
+    name: "Warm Model",
+    provider: "fake",
+    cost: { input: 2.0, output: 10.0, cacheRead: 0.2, cacheWrite: 2.5 },
+    promptCache: { short: 300 },
+  };
+  const capabilities = {
+    parallelToolCallControl: true,
+    cancellation: "client_abort_only",
+    toolArgumentDelivery: "whole",
+    usageTiming: "final",
+    serverSideTools: false,
+  } as const;
+  const warmed: AssistantMessage = {
+    role: "assistant",
+    content: [{ type: "text", text: "" }],
+    model: identity.id,
+    finishReason: { reason: "max_output_tokens", rawReason: "max_tokens" },
+    usage: { inputTokens: 0, outputTokens: 1, cachedInputTokens: 400_000 },
+  };
+  const port: SessionModelPort = {
+    identity,
+    capabilities,
+    stream: () => textTurnStream("Done.", usage),
+    capture: (context, request) => ({
+      model: identity,
+      context: {
+        ...context,
+        messages: [...context.messages],
+        ...(context.tools === undefined ? {} : { tools: [...context.tools] }),
+      },
+      options: {
+        maxTokens: 4096,
+        ...(request.cacheRetention === undefined ? {} : { cacheRetention: request.cacheRetention }),
+        ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
+      },
+      replay: (override) => {
+        warmRequests.push(override ?? {});
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { type: "turn_end", message: warmed } as const;
+          },
+          result: async () => warmed,
+        };
+      },
+    }),
+  };
+  const openRun: OpenAgentRun = (request) => {
+    const observed: ModelPort = {
+      identity,
+      capabilities,
+      stream: (context, turn) => {
+        const effective = {
+          ...turn,
+          ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
+          ...(request.cacheRetention === undefined
+            ? {}
+            : { cacheRetention: request.cacheRetention }),
+        };
+        const captured = port.capture?.(context, effective);
+        if (captured !== undefined) request.onWarmableRequest?.(captured);
+        return port.stream(context, effective);
+      },
+    };
+    return openModelRun(() => observed)(request);
+  };
+  return { openRun, warmRequests };
+}
+
+describe("cache warming through the Session Controller", () => {
+  const WARMING_USAGE: Usage = { inputTokens: 400_000, outputTokens: 20 };
+
+  it("arms on the real turn and warms the idle cache at the timer", async () => {
+    const clock = new FakeWarmingClock();
+    const warming = openWarmingRun(WARMING_USAGE);
+    const started = start({
+      openRun: warming.openRun,
+      model: { provider: "fake", id: "warm-model" },
+      cacheRetention: "short",
+      cacheWarming: { mode: "idle", clock },
+    });
+
+    const reply = await started.controller.act("session.submit", {
+      text: "hi",
+      kind: "steer",
+    });
+    expect(reply.ok).toBe(true);
+    await started.controller.idle();
+
+    expect(started.controller.cacheWarmingStatus()).toMatchObject({
+      state: "scheduled",
+      decision: { phase: "idle", action: "warm" },
+    });
+
+    clock.advanceBy(270_000);
+    clock.fireDue();
+    await settlePendingRefresh();
+
+    expect(warming.warmRequests).toHaveLength(1);
+    expect(warming.warmRequests[0]).toMatchObject({
+      maxTokens: 1,
+      maxRetries: 0,
+      cacheRetention: "short",
+      sessionId: SAVED_SESSION_ID,
+    });
+    expect(warming.warmRequests[0]?.signal?.aborted).toBe(false);
+    expect(started.controller.cacheWarmingStatus().state).toBe("scheduled");
+  });
+
+  it("stops idle warming synchronously when the controller stops", async () => {
+    const clock = new FakeWarmingClock();
+    const warming = openWarmingRun(WARMING_USAGE);
+    const started = start({
+      openRun: warming.openRun,
+      model: { provider: "fake", id: "warm-model" },
+      cacheRetention: "short",
+      cacheWarming: { mode: "idle", clock },
+    });
+
+    await started.controller.act("session.submit", { text: "hi", kind: "steer" });
+    await started.controller.idle();
+    expect(started.controller.cacheWarmingStatus().state).toBe("scheduled");
+
+    started.controller.stop();
+
+    expect(started.controller.cacheWarmingStatus().reason).toBe("inactive");
+    clock.advanceBy(270_000);
+    clock.fireDue();
+    await settlePendingRefresh();
+    expect(warming.warmRequests).toHaveLength(0);
+  });
+
+  it("stops idle warming synchronously when the person quits", async () => {
+    const clock = new FakeWarmingClock();
+    const warming = openWarmingRun(WARMING_USAGE);
+    const started = start({
+      openRun: warming.openRun,
+      model: { provider: "fake", id: "warm-model" },
+      cacheRetention: "short",
+      cacheWarming: { mode: "idle", clock },
+    });
+
+    await started.controller.act("session.submit", { text: "hi", kind: "steer" });
+    await started.controller.idle();
+    expect(clock.pending).toBe(1);
+
+    expect(await started.controller.act("app.quit", { discard: 0 })).toMatchObject({ ok: true });
+
+    expect(clock.pending).toBe(0);
+    expect(started.controller.cacheWarmingStatus().reason).toBe("inactive");
+    clock.advanceBy(270_000);
+    clock.fireDue();
+    await settlePendingRefresh();
+    expect(warming.warmRequests).toHaveLength(0);
+  });
+
+  it("cancels idle warming before a Session switch releases the old lock", async () => {
+    const clock = new FakeWarmingClock();
+    const warming = openWarmingRun(WARMING_USAGE);
+    const switcher = fakeSwitcher();
+    const started = start({
+      openRun: warming.openRun,
+      model: { provider: "fake", id: "warm-model" },
+      cacheRetention: "short",
+      cacheWarming: { mode: "idle", clock },
+      sessions: switcher.sessions,
+    });
+
+    await started.controller.act("session.submit", { text: "hi", kind: "steer" });
+    await started.controller.idle();
+    expect(clock.pending).toBe(1);
+
+    expect(await started.controller.act("session.new", { discard: 0 })).toMatchObject({
+      ok: true,
+    });
+
+    expect(clock.pending).toBe(0);
+    expect(started.controller.cacheWarmingStatus().reason).toBe("inactive");
+  });
+
+  it("cancels idle warming before Extensions rebuild the system prompt", async () => {
+    const clock = new FakeWarmingClock();
+    const warming = openWarmingRun(WARMING_USAGE);
+    const started = start({
+      openRun: warming.openRun,
+      model: { provider: "fake", id: "warm-model" },
+      cacheRetention: "short",
+      cacheWarming: { mode: "idle", clock },
+      extensions: {
+        async dispatchInput(event) {
+          return { action: "continue", text: event.text, transformed: false };
+        },
+        async reload() {
+          return { ok: true, loaded: [], failed: [], skipped: [], systemPrompt: "reloaded" };
+        },
+      },
+    });
+
+    await started.controller.act("session.submit", { text: "hi", kind: "steer" });
+    await started.controller.idle();
+    expect(clock.pending).toBe(1);
+
+    expect(await started.controller.act("extensions.reload", {})).toMatchObject({ ok: true });
+
+    expect(clock.pending).toBe(0);
+    expect(started.controller.cacheWarmingStatus().reason).toBe("inactive");
+  });
+
+  it("reports warming disabled when a Session does not wire it", () => {
+    const started = start();
+
+    expect(started.controller.cacheWarmingStatus()).toEqual({
+      state: "inactive",
+      reason: "cache warming disabled",
+    });
   });
 });
