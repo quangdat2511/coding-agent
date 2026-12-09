@@ -1,4 +1,4 @@
-import type { RunEvent } from "@coding-agent/agent-core";
+import type { RunEvent, UsageTotals } from "@coding-agent/agent-core";
 import type { UserMessage } from "@coding-agent/ai";
 import type { ExtensionTone } from "./extensions/public.ts";
 
@@ -34,7 +34,17 @@ export interface SessionInterruptedRun {
   readonly workspaceChanged: boolean;
 }
 
-export type SavedLogEntry = RunEvent | SessionReasoning | SessionInterruptedRun;
+export interface SessionUsageEntry {
+  readonly type: "usage";
+  readonly occurredAt: string;
+  readonly kind: "cache_warm";
+  readonly provider: string;
+  readonly model: string;
+  readonly usage: UsageTotals;
+  readonly note?: string;
+}
+
+export type SavedLogEntry = RunEvent | SessionReasoning | SessionInterruptedRun | SessionUsageEntry;
 
 // One entry of a Session's log, in the order the Session Controller published it: a Run Event,
 // deltas and progress included, a Session notice, or the stored reasoning or interrupted run of a

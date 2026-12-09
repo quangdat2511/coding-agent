@@ -9,7 +9,7 @@ import {
 import { type InterruptedRun, interruptedEntryOf } from "./interrupted-run.ts";
 import type { ModelId } from "./run-config.ts";
 import { SCHEMA_VERSION, type SystemPromptRecord } from "./session-file.ts";
-import type { SavedLogEntry } from "./session-log.ts";
+import type { SavedLogEntry, SessionUsageEntry } from "./session-log.ts";
 import { provisionalSessionName } from "./session-name.ts";
 import { sameRepoRoot, sessionIdOf } from "./sessions-folder.ts";
 
@@ -98,6 +98,20 @@ function isWellFormed(fields: Fields): boolean {
         !Number.isNaN(Date.parse(fields.occurredAt)) &&
         "data" in fields
       );
+    case "usage":
+      return (
+        fields.kind === "cache_warm" &&
+        typeof fields.occurredAt === "string" &&
+        typeof fields.provider === "string" &&
+        typeof fields.model === "string" &&
+        fields.provider.length > 0 &&
+        fields.model.length > 0 &&
+        !Number.isNaN(Date.parse(fields.occurredAt)) &&
+        isObject(fields.usage) &&
+        typeof fields.usage.inputTokens === "number" &&
+        typeof fields.usage.outputTokens === "number" &&
+        (fields.note === undefined || typeof fields.note === "string")
+      );
     default:
       return areStrings(fields.record);
   }
@@ -152,7 +166,7 @@ export function parseSavedSession(bytes: Buffer): SavedSession | undefined {
     if (line.kind !== "record") continue;
     const { schemaVersion: _version, record, ...fields } = line.fields;
     const time = timeOf(fields);
-    if (!Number.isNaN(time)) lastActivity = time;
+    if (record !== "usage" && !Number.isNaN(time)) lastActivity = time;
     if (condition !== "readable") continue;
     switch (record) {
       case "event": {
@@ -185,6 +199,22 @@ export function parseSavedSession(bytes: Buffer): SavedSession | undefined {
         const { occurredAt, extension, customType, data } =
           fields as unknown as StoredExtensionEntry;
         extensionEntries.push({ occurredAt, extension, customType, data });
+        break;
+      }
+      case "usage": {
+        const { occurredAt, kind, provider, model, usage, note } = fields as unknown as Omit<
+          SessionUsageEntry,
+          "type"
+        >;
+        log.push({
+          type: "usage",
+          occurredAt,
+          kind,
+          provider,
+          model,
+          usage,
+          ...(note === undefined ? {} : { note }),
+        });
         break;
       }
     }

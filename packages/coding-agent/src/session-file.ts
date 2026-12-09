@@ -1,6 +1,6 @@
 import { appendFileSync, closeSync, constants, openSync, truncateSync } from "node:fs";
 import { join } from "node:path";
-import type { AssistantContentDeltaEvent, RunEvent } from "@coding-agent/agent-core";
+import type { AssistantContentDeltaEvent, RunEvent, UsageTotals } from "@coding-agent/agent-core";
 import type { Usage } from "@coding-agent/ai";
 import { errnoOf } from "@coding-agent/tools";
 import type { BuildInfo } from "./build-info.ts";
@@ -58,6 +58,25 @@ export interface ExtensionEntryRecord extends StoredExtensionEntry {
   readonly record: "extension_entry";
 }
 
+export interface SessionUsageInput {
+  readonly occurredAt: string;
+  readonly kind: "cache_warm";
+  readonly provider: string;
+  readonly model: string;
+  readonly usage: Usage;
+  readonly note?: string;
+}
+
+interface UsageRecord {
+  readonly record: "usage";
+  readonly occurredAt: string;
+  readonly kind: "cache_warm";
+  readonly provider: string;
+  readonly model: string;
+  readonly usage: UsageTotals;
+  readonly note?: string;
+}
+
 type EventRecord = { readonly record: "event" } & RunEvent;
 
 type SessionFileRecord =
@@ -67,6 +86,7 @@ type SessionFileRecord =
   | ReasoningRecord
   | InterruptedRecord
   | ExtensionEntryRecord
+  | UsageRecord
   | EventRecord;
 
 export interface SessionFileSystem {
@@ -81,6 +101,8 @@ export interface SessionFile {
   saveName(naming: SessionNaming, occurredAt: string): void;
   // Appends an `extension_entry` record, or buffers it until the first run_started creates the file.
   saveExtensionEntry(entry: StoredExtensionEntry): void;
+  // Appends a `usage` record, or buffers it until the first run_started creates the file.
+  saveUsage(entry: SessionUsageInput): void;
 }
 
 interface SessionFileAccess {
@@ -181,6 +203,29 @@ const nameRecord = ({ name, usage }: SessionNaming, occurredAt: string): NameRec
   ...(usage === undefined ? {} : { usage }),
 });
 
+export function stripRawUsage(usage: Usage | undefined): UsageTotals {
+  if (usage === undefined) return { inputTokens: 0, outputTokens: 0 };
+  const { raw: _raw, ...totals } = usage;
+  return totals;
+}
+
+const usageRecord = ({
+  occurredAt,
+  kind,
+  provider,
+  model,
+  usage,
+  note,
+}: SessionUsageInput): UsageRecord => ({
+  record: "usage",
+  occurredAt,
+  kind,
+  provider,
+  model,
+  usage: stripRawUsage(usage),
+  ...(note === undefined ? {} : { note }),
+});
+
 export function createSessionFile(options: SessionFileOptions): SessionFile {
   const { files = nodeSessionFileSystem, createdAt, sessionId, repoRoot } = options;
   const path = join(options.folder, sessionFileName(createdAt, sessionId));
@@ -190,6 +235,14 @@ export function createSessionFile(options: SessionFileOptions): SessionFile {
   let held: string | undefined =
     line({ record: "header", sessionId, createdAt, repoRoot }) +
     line(systemPromptRecord(options, createdAt));
+
+  function appendOrHold(text: string): void {
+    if (held === undefined) {
+      write(() => files.append(path, text));
+      return;
+    }
+    held += text;
+  }
 
   return {
     save(event) {
@@ -210,14 +263,8 @@ export function createSessionFile(options: SessionFileOptions): SessionFile {
       const text = line(nameRecord(naming, occurredAt));
       write(() => files.append(path, text));
     },
-    saveExtensionEntry(entry) {
-      const text = line({ record: "extension_entry", ...entry });
-      if (held === undefined) {
-        write(() => files.append(path, text));
-        return;
-      }
-      held += text;
-    },
+    saveExtensionEntry: (entry) => appendOrHold(line({ record: "extension_entry", ...entry })),
+    saveUsage: (entry) => appendOrHold(line(usageRecord(entry))),
   };
 }
 
@@ -254,5 +301,6 @@ export function reopenSessionFile(options: ReopenSessionFileOptions): ReopenedSe
     // A resumed Session never asks for a name (ADR 0009 §4.10), so this only keeps the contract.
     saveName: (naming, occurredAt) => append(line(nameRecord(naming, occurredAt))),
     saveExtensionEntry: (entry) => append(line({ record: "extension_entry", ...entry })),
+    saveUsage: (entry) => append(line(usageRecord(entry))),
   };
 }

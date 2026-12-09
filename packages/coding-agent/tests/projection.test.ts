@@ -121,6 +121,23 @@ describe("projectSessionLogEntry", () => {
     expect(next.sessionView).toHaveLength(prev.sessionView.length + 1);
   });
 
+  it("leaves usage entries as no-ops", () => {
+    const prev = deepFreeze(project([started, messageStarted]));
+    const next = projectSessionLogEntry(
+      {
+        type: "usage",
+        occurredAt: "2026-12-02T10:45:00.000Z",
+        kind: "cache_warm",
+        provider: "anthropic",
+        model: "claude-sonnet-5",
+        usage: { inputTokens: 0, outputTokens: 1, cachedInputTokens: 400_000 },
+      },
+      prev,
+    );
+
+    expect(next).toBe(prev);
+  });
+
   it("adds the Coding Task when an Agent Run starts and keeps the Agent Runs before it", () => {
     const second = runEvents("s2");
     const model = project([

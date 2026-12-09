@@ -2544,6 +2544,7 @@ describe("the Session Actions", () => {
       save: (event) => saved.push(event.type),
       saveName: () => {},
       saveExtensionEntry: () => {},
+      saveUsage: () => {},
     };
     const startOn = (sessionFile: SessionFile | undefined) =>
       start({ sessionFile, sessions: fakeSwitcher().sessions });
@@ -3057,6 +3058,7 @@ describe("SessionController extensions.reload", () => {
       save: (event) => saved.push(event.type),
       saveName: () => {},
       saveExtensionEntry: () => {},
+      saveUsage: () => {},
     };
     const started = start({
       openRun: fakes.openRun,
@@ -3480,6 +3482,305 @@ describe("cache warming through the Session Controller", () => {
       mode: "off",
       state: "inactive",
       reason: "cache warming disabled",
+    });
+  });
+
+  it("persists cache_warm usage, folds into Session Usage live, emits appended + state, and leaves Transcript untouched", async () => {
+    await withProvider(
+      inOrder([
+        () => anthropicSseResponse(400_000, "First."),
+        () => anthropicSseResponse(0, "Warmed."),
+      ]),
+      async () => {
+        const clock = new FakeWarmingClock();
+        const savedUsages: unknown[] = [];
+        const file: SessionFile = {
+          save: () => {},
+          saveName: () => {},
+          saveExtensionEntry: () => {},
+          saveUsage: (entry) => savedUsages.push(entry),
+        };
+        const updates: ControllerUpdate[] = [];
+        const started = start({
+          openRun: openWarmingRun(),
+          model: { provider: "anthropic", id: "claude-sonnet-5" },
+          cacheRetention: "short",
+          cacheWarming: {
+            mode: "idle",
+            clock,
+            decide: async () => "warm",
+          },
+          sessionFile: file,
+          now: () => "2026-12-09T10:00:00.000Z",
+        });
+        started.controller.subscribe((update) => updates.push(update));
+
+        await started.controller.act("session.submit", { text: "hi", kind: "steer" });
+        await started.controller.idle();
+        const usageAfterTurn = started.controller.state().session.usage;
+        const updatesBeforeWarm = updates.length;
+
+        clock.advanceBy(270_000);
+        clock.fireDue();
+        await settlePendingRefresh();
+
+        expect(savedUsages).toHaveLength(1);
+        expect(savedUsages[0]).toMatchObject({
+          occurredAt: "2026-12-09T10:00:00.000Z",
+          kind: "cache_warm",
+          provider: "anthropic",
+          model: "claude-sonnet-5",
+        });
+        const warmedUpdates = updates.slice(updatesBeforeWarm);
+        expect(warmedUpdates.some((u) => u.type === "appended" && u.entry.type === "usage")).toBe(
+          true,
+        );
+        expect(warmedUpdates.some((u) => u.type === "state")).toBe(true);
+        const usageAfterWarm = started.controller.state().session.usage;
+        expect(usageAfterWarm).toBeDefined();
+        expect(usageAfterWarm?.outputTokens).toBe((usageAfterTurn?.outputTokens ?? 0) + 9);
+
+        // Next turn sees only the 2 real messages (user + assistant), not the warm refresh, and
+        // Run Limits still permit a fresh turn.
+        await started.controller.act("session.submit", { text: "next", kind: "steer" });
+        await started.controller.idle();
+        const secondRunStarted = updates.findLast(
+          (u): u is Extract<ControllerUpdate, { type: "appended" }> =>
+            u.type === "appended" && u.entry.type === "run_started",
+        );
+        expect(
+          secondRunStarted?.entry.type === "run_started" &&
+            secondRunStarted.entry.data.carriedMessages,
+        ).toBe(2);
+      },
+    );
+  });
+
+  it("marks note as extension override when an extension forces warming and falls back to stopSaving on write failure", async () => {
+    await withProvider(
+      inOrder([() => anthropicSseResponse(10, "First."), () => anthropicSseResponse(0, "Warmed.")]),
+      async () => {
+        const clock = new FakeWarmingClock();
+        const savedUsages: unknown[] = [];
+        const file: SessionFile = {
+          save: () => {},
+          saveName: () => {},
+          saveExtensionEntry: () => {},
+          saveUsage: (entry) => {
+            savedUsages.push(entry);
+            throw new Error("disk full");
+          },
+        };
+        const started = start({
+          openRun: openWarmingRun(),
+          model: { provider: "anthropic", id: "claude-sonnet-5" },
+          cacheRetention: "short",
+          cacheWarming: {
+            mode: "idle",
+            clock,
+            decide: async () => "warm",
+          },
+          sessionFile: file,
+        });
+
+        await started.controller.act("session.submit", { text: "hi", kind: "steer" });
+        await started.controller.idle();
+
+        clock.advanceBy(270_000);
+        clock.fireDue();
+        await settlePendingRefresh();
+
+        expect(savedUsages).toHaveLength(1);
+        expect(savedUsages[0]).toMatchObject({ note: "extension override" });
+        const notices = started.updates.filter(
+          (u): u is Extract<ControllerUpdate, { type: "appended" }> =>
+            u.type === "appended" && u.entry.type === "session_notice",
+        );
+        expect(
+          notices.some(
+            (n) => n.entry.type === "session_notice" && n.entry.text.includes("disk full"),
+          ),
+        ).toBe(true);
+      },
+    );
+  });
+
+  it("drops failed refreshes without persisting or updating Session Usage", async () => {
+    await withProvider(
+      inOrder([
+        () => anthropicSseResponse(400_000, "First."),
+        () => new Response("Internal Server Error", { status: 500 }),
+      ]),
+      async () => {
+        const clock = new FakeWarmingClock();
+        const savedUsages: unknown[] = [];
+        const file: SessionFile = {
+          save: () => {},
+          saveName: () => {},
+          saveExtensionEntry: () => {},
+          saveUsage: (entry) => savedUsages.push(entry),
+        };
+        const started = start({
+          openRun: openWarmingRun(),
+          model: { provider: "anthropic", id: "claude-sonnet-5" },
+          cacheRetention: "short",
+          cacheWarming: { mode: "idle", clock },
+          sessionFile: file,
+        });
+
+        await started.controller.act("session.submit", { text: "hi", kind: "steer" });
+        await started.controller.idle();
+        const usageBefore = started.controller.state().session.usage;
+
+        clock.advanceBy(270_000);
+        clock.fireDue();
+        await settlePendingRefresh();
+
+        expect(savedUsages).toHaveLength(0);
+        expect(started.controller.state().session.usage).toEqual(usageBefore);
+      },
+    );
+  });
+
+  it("drops refreshes completing with finishReason error or aborted by stop/switch without persisting", async () => {
+    await withProvider(
+      inOrder([
+        () => anthropicSseResponse(400_000, "First."),
+        () =>
+          new Response(
+            [
+              `event: message_start\ndata: ${JSON.stringify({
+                type: "message_start",
+                message: {
+                  id: "msg_err",
+                  type: "message",
+                  role: "assistant",
+                  content: [],
+                  model: "claude-sonnet-5",
+                  stop_reason: null,
+                  stop_sequence: null,
+                  usage: { input_tokens: 0, output_tokens: 1 },
+                },
+              })}\n\n`,
+              `event: error\ndata: ${JSON.stringify({
+                type: "error",
+                error: { type: "overloaded_error", message: "Overloaded" },
+              })}\n\n`,
+            ].join(""),
+            { status: 200, headers: { "content-type": "text/event-stream" } },
+          ),
+      ]),
+      async () => {
+        const clock = new FakeWarmingClock();
+        const savedUsages: unknown[] = [];
+        const file: SessionFile = {
+          save: () => {},
+          saveName: () => {},
+          saveExtensionEntry: () => {},
+          saveUsage: (entry) => savedUsages.push(entry),
+        };
+        const started = start({
+          openRun: openWarmingRun(),
+          model: { provider: "anthropic", id: "claude-sonnet-5" },
+          cacheRetention: "short",
+          cacheWarming: { mode: "idle", clock },
+          sessionFile: file,
+        });
+
+        await started.controller.act("session.submit", { text: "hi", kind: "steer" });
+        await started.controller.idle();
+        const usageBefore = started.controller.state().session.usage;
+
+        clock.advanceBy(270_000);
+        clock.fireDue();
+        await settlePendingRefresh();
+
+        expect(savedUsages).toHaveLength(0);
+        expect(started.controller.state().session.usage).toEqual(usageBefore);
+
+        // Switching sessions while a refresh is in flight aborts and drops it.
+        const gate = Promise.withResolvers<void>();
+        const switcher = fakeSwitcher();
+        const inflight = start({
+          openRun: openWarmingRun(),
+          model: { provider: "anthropic", id: "claude-sonnet-5" },
+          cacheRetention: "short",
+          cacheWarming: {
+            mode: "idle",
+            clock,
+            decide: async (event) => {
+              await gate.promise;
+              return event.action;
+            },
+          },
+          sessionFile: file,
+          sessions: switcher.sessions,
+        });
+        await inflight.controller.act("session.submit", { text: "hi", kind: "steer" });
+        await inflight.controller.idle();
+        clock.advanceBy(270_000);
+        clock.fireDue();
+        await inflight.controller.act("session.new", { discard: 0 });
+        gate.resolve();
+        await settlePendingRefresh();
+
+        expect(savedUsages).toHaveLength(0);
+      },
+    );
+  });
+
+  it("sums model_turn_completed and cache_warm usage on Resume", () => {
+    const started = start({
+      savedSession: {
+        log: [
+          {
+            runId: "run-1",
+            sequence: 1,
+            occurredAt: "2026-12-09T10:00:00.000Z",
+            type: "run_started",
+            data: { task: { objective: "hi" }, carriedMessages: 0 },
+          },
+          {
+            runId: "run-1",
+            sequence: 2,
+            occurredAt: "2026-12-09T10:00:01.000Z",
+            type: "model_turn_completed",
+            data: {
+              modelTurnId: "turn-1",
+              outcome: "completed",
+              usage: {
+                inputTokens: 100,
+                outputTokens: 20,
+                cachedInputTokens: 500,
+                cost: { input: 0.01, output: 0.02, cacheRead: 0.001, cacheWrite: 0, total: 0.031 },
+              },
+            },
+          },
+          {
+            type: "usage",
+            occurredAt: "2026-12-09T10:05:00.000Z",
+            kind: "cache_warm",
+            provider: "anthropic",
+            model: "claude-sonnet-5",
+            usage: {
+              inputTokens: 0,
+              outputTokens: 1,
+              cachedInputTokens: 600,
+              cacheWriteTokens: 10,
+              cacheWrite1hTokens: 5,
+              cost: { input: 0, output: 0.001, cacheRead: 0.002, cacheWrite: 0.003, total: 0.006 },
+            },
+          },
+        ],
+      },
+    });
+
+    expect(started.controller.state().session.usage).toEqual({
+      inputTokens: 100,
+      outputTokens: 21,
+      cacheReadTokens: 1100,
+      cacheWriteTokens: 10,
+      costUsd: 0.037,
     });
   });
 });

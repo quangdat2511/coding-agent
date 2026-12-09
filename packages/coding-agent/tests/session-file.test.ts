@@ -1,7 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import { join } from "node:path";
 import type { RunEvent } from "@coding-agent/agent-core";
-import { createSessionFile, type SessionFileSystem } from "../src/session-file.ts";
+import {
+  createSessionFile,
+  reopenSessionFile,
+  SCHEMA_VERSION,
+  type SessionFileSystem,
+} from "../src/session-file.ts";
 import { withTemporaryDirectory } from "./support/process.ts";
 import { savedLines, sessionFileNames, sessionFileOptions } from "./support/session-file.ts";
 
@@ -214,6 +219,88 @@ describe("the name record", () => {
           record: "name",
           occurredAt: "2026-12-02T10:44:06.000Z",
           name: "Fix login",
+        },
+      ]);
+    });
+  });
+});
+
+describe("the usage record", () => {
+  it("writes schemaVersion 1, strips Usage.raw, keeps cacheWrite1hTokens and cost, and redacts values", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const secret = "sk-secret-warm";
+      const file = createSessionFile(
+        sessionFileOptions(folder, {
+          redact: (text) => text.replaceAll(secret, "[redacted]"),
+        }),
+      );
+      file.save(runStarted);
+      file.saveUsage({
+        occurredAt: "2026-12-02T10:45:00.000Z",
+        kind: "cache_warm",
+        provider: "anthropic",
+        model: "claude-sonnet-5",
+        usage: {
+          inputTokens: 10,
+          outputTokens: 1,
+          cachedInputTokens: 400_000,
+          cacheWriteTokens: 500,
+          cacheWrite1hTokens: 200,
+          cost: { input: 0.001, output: 0.002, cacheRead: 0.12, cacheWrite: 0.01, total: 0.133 },
+          raw: { secret, cache_creation: { ephemeral_1h_input_tokens: 200 } },
+        },
+        note: `extension override ${secret}`,
+      });
+
+      expect(SCHEMA_VERSION).toBe(1);
+      expect((await savedLines(folder)).slice(3)).toEqual([
+        {
+          schemaVersion: 1,
+          record: "usage",
+          occurredAt: "2026-12-02T10:45:00.000Z",
+          kind: "cache_warm",
+          provider: "anthropic",
+          model: "claude-sonnet-5",
+          usage: {
+            inputTokens: 10,
+            outputTokens: 1,
+            cachedInputTokens: 400_000,
+            cacheWriteTokens: 500,
+            cacheWrite1hTokens: 200,
+            cost: { input: 0.001, output: 0.002, cacheRead: 0.12, cacheWrite: 0.01, total: 0.133 },
+          },
+          note: "extension override [redacted]",
+        },
+      ]);
+    });
+  });
+
+  it("omits note when absent and supports reopenSessionFile", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const file = createSessionFile(sessionFileOptions(folder));
+      file.save(runStarted);
+      const [fileName] = await sessionFileNames(folder);
+      const reopened = reopenSessionFile({
+        path: join(folder, fileName ?? ""),
+        redact: (text) => text,
+      });
+      reopened.saveUsage({
+        occurredAt: "2026-12-02T10:46:00.000Z",
+        kind: "cache_warm",
+        provider: "anthropic",
+        model: "claude-sonnet-5",
+        usage: { inputTokens: 0, outputTokens: 1, cachedInputTokens: 1000 },
+      });
+
+      expect((await savedLines(folder)).slice(3)).toEqual([
+        {
+          schemaVersion: 1,
+          record: "usage",
+          occurredAt: "2026-12-02T10:46:00.000Z",
+          kind: "cache_warm",
+          provider: "anthropic",
+          model: "claude-sonnet-5",
+          usage: { inputTokens: 0, outputTokens: 1, cachedInputTokens: 1000 },
         },
       ]);
     });
