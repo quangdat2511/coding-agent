@@ -9,9 +9,10 @@ import {
 import { type InterruptedRun, interruptedEntryOf } from "./interrupted-run.ts";
 import type { ModelId } from "./run-config.ts";
 import { SCHEMA_VERSION, type SystemPromptRecord } from "./session-file.ts";
-import type { SavedLogEntry } from "./session-log.ts";
+import type { SavedLogEntry, StoredUsageEntry } from "./session-log.ts";
 import { provisionalSessionName } from "./session-name.ts";
 import { sameRepoRoot, sessionIdOf } from "./sessions-folder.ts";
+import { stripRawUsage } from "./turn-cost.ts";
 
 const NEWLINE = 0x0a;
 
@@ -49,6 +50,35 @@ const isRunEvent = (entry: SavedLogEntry): entry is RunEvent => "sequence" in en
 
 const timeOf = ({ occurredAt, createdAt }: Fields): number =>
   Date.parse(String(occurredAt ?? createdAt));
+
+const isOptionalNumber = (value: unknown): boolean =>
+  value === undefined || typeof value === "number";
+
+function isWellFormedCost(cost: unknown): boolean {
+  if (cost === undefined) return true;
+  if (!isObject(cost)) return false;
+  return (
+    typeof cost.input === "number" &&
+    typeof cost.output === "number" &&
+    typeof cost.cacheRead === "number" &&
+    typeof cost.cacheWrite === "number" &&
+    typeof cost.total === "number" &&
+    isOptionalNumber(cost.totalFromProvider)
+  );
+}
+
+function isWellFormedUsage(usage: unknown): boolean {
+  if (!isObject(usage)) return false;
+  return (
+    typeof usage.inputTokens === "number" &&
+    typeof usage.outputTokens === "number" &&
+    isOptionalNumber(usage.cachedInputTokens) &&
+    isOptionalNumber(usage.cacheWriteTokens) &&
+    isOptionalNumber(usage.cacheWrite1hTokens) &&
+    isOptionalNumber(usage.reasoningTokens) &&
+    isWellFormedCost(usage.cost)
+  );
+}
 
 function isWellFormedEvent({ runId, sequence, occurredAt, type, data }: Fields): boolean {
   if (!areStrings(runId, occurredAt, type) || typeof sequence !== "number" || !isObject(data)) {
@@ -97,6 +127,18 @@ function isWellFormed(fields: Fields): boolean {
         EXTENSION_ENTRY_CUSTOM_TYPE_PATTERN.test(fields.customType) &&
         !Number.isNaN(Date.parse(fields.occurredAt)) &&
         "data" in fields
+      );
+    case "usage":
+      return (
+        fields.kind === "cache_warm" &&
+        typeof fields.occurredAt === "string" &&
+        typeof fields.provider === "string" &&
+        typeof fields.model === "string" &&
+        fields.provider.length > 0 &&
+        fields.model.length > 0 &&
+        !Number.isNaN(Date.parse(fields.occurredAt)) &&
+        isWellFormedUsage(fields.usage) &&
+        (fields.note === undefined || fields.note === "extension override")
       );
     default:
       return areStrings(fields.record);
@@ -152,7 +194,7 @@ export function parseSavedSession(bytes: Buffer): SavedSession | undefined {
     if (line.kind !== "record") continue;
     const { schemaVersion: _version, record, ...fields } = line.fields;
     const time = timeOf(fields);
-    if (!Number.isNaN(time)) lastActivity = time;
+    if (record !== "usage" && !Number.isNaN(time)) lastActivity = time;
     if (condition !== "readable") continue;
     switch (record) {
       case "event": {
@@ -185,6 +227,20 @@ export function parseSavedSession(bytes: Buffer): SavedSession | undefined {
         const { occurredAt, extension, customType, data } =
           fields as unknown as StoredExtensionEntry;
         extensionEntries.push({ occurredAt, extension, customType, data });
+        break;
+      }
+      case "usage": {
+        const { occurredAt, kind, provider, model, usage, note } =
+          fields as unknown as StoredUsageEntry;
+        log.push({
+          type: "usage",
+          occurredAt,
+          kind,
+          provider,
+          model,
+          usage: stripRawUsage(usage),
+          ...(note === undefined ? {} : { note }),
+        });
         break;
       }
     }

@@ -31,9 +31,9 @@ import type { ModelId } from "./run-config.ts";
 import { noLongerSavedNotice, type SessionFile } from "./session-file.ts";
 import type { SessionListEntry } from "./session-list.ts";
 import type { SessionHolder } from "./session-lock.ts";
-import type { SessionLogEntry } from "./session-log.ts";
+import type { CacheWarmUsageEntry, SessionLogEntry } from "./session-log.ts";
 import { type NameSession, provisionalSessionName } from "./session-name.ts";
-import { accumulateSessionUsage, type SessionUsage } from "./turn-cost.ts";
+import { accumulateSessionUsage, type SessionUsage, stripRawUsage } from "./turn-cost.ts";
 
 // The Session Controller (ADR 0009 §7): it owns the current Session and its active Agent Run, and
 // carries out the Actions with every condition on them, so a client only asks and words the
@@ -376,12 +376,15 @@ export const RELOAD_UNDER_WAY = "Extension Reload is already under way";
 // The message of a `session.submit` refusal when `extensions.reload` completed mid-`input`.
 export const RELOADED_DURING_SUBMIT = "Extensions were reloaded while submitting";
 
-// The Session Usage of a Session's log: its completed Model Turns, summed (ADR 0009 §12).
+// The Session Usage of a Session's log: its completed Model Turns and cache_warm entries, summed
+// (ADR 0009 §12, ADR 0012 §6).
 function usageOf(log: readonly SessionLogEntry[]): SessionUsage | undefined {
   let usage: SessionUsage | undefined;
   for (const entry of log) {
     if (entry.type === "model_turn_completed") {
       usage = accumulateSessionUsage(usage, entry.data.usage);
+    } else if (entry.type === "usage" && entry.kind === "cache_warm") {
+      usage = accumulateSessionUsage(usage, entry.usage);
     }
   }
   return usage;
@@ -495,7 +498,24 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }),
     ...(warming?.clock === undefined ? {} : { clock: warming.clock }),
     ...(warming?.decide === undefined ? {} : { decide: warming.decide }),
-    ...(warming?.onWarmed === undefined ? {} : { onWarmed: warming.onWarmed }),
+    onWarmed: (warmed) => {
+      if (stopping) return;
+      const usage = stripRawUsage(warmed.message.usage);
+      const entry: CacheWarmUsageEntry = {
+        type: "usage",
+        occurredAt: now(),
+        kind: "cache_warm",
+        provider: warmed.model.provider,
+        model: warmed.model.id,
+        usage,
+        ...(warmed.extensionOverride ? { note: "extension override" } : {}),
+      };
+      session.usage = accumulateSessionUsage(session.usage, usage);
+      append(entry);
+      saveUsage(entry);
+      publishState();
+      warming?.onWarmed?.(warmed);
+    },
   });
   seedPromptTokens(log);
 
@@ -587,12 +607,21 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
   }
 
-  function saveExtensionEntry(entry: StoredExtensionEntry): void {
+  function trySave(write: (file: SessionFile) => void): void {
+    if (sessionFile === undefined) return;
     try {
-      sessionFile?.saveExtensionEntry(entry);
+      write(sessionFile);
     } catch (error) {
       stopSaving(messageOf(error));
     }
+  }
+
+  function saveExtensionEntry(entry: StoredExtensionEntry): void {
+    trySave((file) => file.saveExtensionEntry(entry));
+  }
+
+  function saveUsage(entry: CacheWarmUsageEntry): void {
+    trySave((file) => file.saveUsage(entry));
   }
 
   options.extensions?.setEntrySink?.(saveExtensionEntry);

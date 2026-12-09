@@ -1,4 +1,11 @@
 import type { RunEvent, UsageTotals } from "@coding-agent/agent-core";
+import type { Usage } from "@coding-agent/ai";
+
+export function stripRawUsage(usage: Usage | undefined): UsageTotals {
+  if (usage === undefined) return { inputTokens: 0, outputTokens: 0 };
+  const { raw: _raw, ...totals } = usage;
+  return totals;
+}
 
 export type TurnCostResult =
   | { readonly known: true; readonly costUsd: number }

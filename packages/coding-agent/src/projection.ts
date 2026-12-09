@@ -75,6 +75,8 @@ export function projectSessionLogEntry(
       return projectReasoning(entry, prev);
     case "interrupted":
       return projectInterruptedRun(entry, prev);
+    case "usage":
+      return prev;
     default:
       return projectRunEvent(entry, prev, options);
   }
