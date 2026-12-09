@@ -1199,6 +1199,30 @@ On 2026-12-08, [CDA-290](https://datn-fit-hcmus.atlassian.net/browse/CDA-290),
   included.
 - **Pi names** (§8): ADR 0013 §16 records which new names share Pi's names.
 
+On 2026-12-09, [CDA-335](https://datn-fit-hcmus.atlassian.net/browse/CDA-335) ([ADR 0014](./0014-slash-commands.md))
+amended this record:
+
+- **TUI slash-command autocomplete and `session.submit` boundary** (§5): `TuiModel` gains optional
+  `slashCommands` (`{ name, source, description, argumentHint? }`), `SessionViewEntry` supports
+  plain-text `[<extensionId>]` display for `display: true` `Extension Message`s, `renderTui`
+  accepts optional `onRequestArgumentCompletions(command, argumentPrefix, signal)` alongside
+  `onExtensionShortcut` and `onShortcutConflicts` (keeping async completion queries outside
+  `SessionController`'s JSON-only state), and `TuiActions["session.submit"]` extends its ok reply
+  with optional `clientAction` (`open_picker` | `confirm_new` | `confirm_quit`) and its refusal
+  union with `run_active` and `invalid_args`. `@coding-agent/tui`'s public exports remain unchanged
+  with zero new sibling dependencies.
+- **Coding Agent slash commands, Prompt Templates, and `./extensions` additions** (§6, §9):
+  `@coding-agent/coding-agent` owns `SlashCommandRegistry`, the six Built-in Slash Commands,
+  `Prompt Template` discovery and expansion, `--prompt-template` / `--no-prompt-templates` flags,
+  and the additive `record: "extension_message"` line in `Session file` (`schemaVersion: 1`).
+  `@coding-agent/coding-agent/extensions` adds `api.registerCommand`, `ExtensionCommandOptions`,
+  `ExtensionCommandCompletionItem`, `ExtensionCommandContext`, `ExtensionCommandActionResult`,
+  `ExtensionMessageInput`, and `ExtensionSendMessageOptions` while keeping the same two runtime
+  exports (`defineExtension` and `Type`). The five-package dependency graph (§1) and the
+  unidirectional `packages/coding-agent/src/extensions/` internal boundary (§9) are unchanged.
+- **Pi `1.8.0` audit** (§8): ADR 0014 §6 records the kept names and intentional divergences against
+  Pi `1.8.0` (`0e971d1d`).
+
 ## Consequences
 
 - `ai` tests against recorded provider fixtures with no other package present. Agent Core tests use
