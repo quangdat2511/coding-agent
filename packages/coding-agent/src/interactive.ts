@@ -9,6 +9,10 @@ import {
   prepareAgentRuns as prepareRealAgentRuns,
 } from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
+import {
+  cacheWarmingSettingsOf,
+  createCacheWarmingSettingsHolder,
+} from "./cache-warming-settings.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import { pickLatest } from "./continue-latest.ts";
 import { diagnostic, messageOf, type Redact } from "./diagnostics.ts";
@@ -59,6 +63,7 @@ import {
   skippedInstructionsNotices,
 } from "./session-switcher.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
+import { loadSettingsFile } from "./settings-file.ts";
 import { attachTui, type RenderTui } from "./tui-adapter.ts";
 import { gitThrough, type OpenedWorktree, openWorktree } from "./worktree.ts";
 import {
@@ -189,6 +194,15 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
     let settings = start.settings;
     const startupNotices: Array<string | { readonly text: string; readonly tone?: ExtensionTone }> =
       [];
+    const loadedSettings = await loadSettingsFile(home);
+    for (const problem of loadedSettings.problems) {
+      startupNotices.push({ text: problem, tone: "warning" });
+    }
+    const resolvedCacheWarming = cacheWarmingSettingsOf(loadedSettings.values, options.env);
+    for (const notice of resolvedCacheWarming.noticesList) {
+      startupNotices.push({ text: notice, tone: "warning" });
+    }
+    const cacheWarmingSettings = createCacheWarmingSettingsHolder(resolvedCacheWarming);
     let worktree: OpenedWorktree | undefined;
     // `--worktree` moves the Repository Root into a Worktree of its own (ADR 0009 §6). The first
     // Session lock is taken on that root before the Worktree is looked at, and a refusal releases
@@ -430,7 +444,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       sessions: switcher,
       extensionUi,
       cacheRetention,
-      cacheWarming: { mode: "idle" },
+      cacheWarming: { mode: () => cacheWarmingSettings.getCacheWarmingMode() },
       extensions: {
         dispatchInput: runtime.dispatchInput,
         runShortcut: runtime.dispatchShortcut,
