@@ -3642,7 +3642,7 @@ describe("cache warming through the Session Controller", () => {
     );
   });
 
-  it("drops refreshes completing with finishReason error or aborted by stop/switch without persisting", async () => {
+  it("drops refreshes completing with finishReason error without persisting", async () => {
     await withProvider(
       inOrder([
         () => anthropicSseResponse(400_000, "First."),
@@ -3697,31 +3697,90 @@ describe("cache warming through the Session Controller", () => {
 
         expect(savedUsages).toHaveLength(0);
         expect(started.controller.state().session.usage).toEqual(usageBefore);
+      },
+    );
+  });
 
-        // Switching sessions while a refresh is in flight aborts and drops it.
-        const gate = Promise.withResolvers<void>();
-        const switcher = fakeSwitcher();
-        const inflight = start({
+  it("drops refreshes when controller stops while replay is in flight", async () => {
+    const replayGate = Promise.withResolvers<void>();
+    await withProvider(
+      inOrder([
+        () => anthropicSseResponse(400_000, "First."),
+        async () => {
+          await replayGate.promise;
+          return anthropicSseResponse(0, "Warmed.");
+        },
+      ]),
+      async () => {
+        const clock = new FakeWarmingClock();
+        const savedUsages: unknown[] = [];
+        const file: SessionFile = {
+          save: () => {},
+          saveName: () => {},
+          saveExtensionEntry: () => {},
+          saveUsage: (entry) => savedUsages.push(entry),
+        };
+        const started = start({
           openRun: openWarmingRun(),
           model: { provider: "anthropic", id: "claude-sonnet-5" },
           cacheRetention: "short",
-          cacheWarming: {
-            mode: "idle",
-            clock,
-            decide: async (event) => {
-              await gate.promise;
-              return event.action;
-            },
-          },
+          cacheWarming: { mode: "idle", clock },
+          sessionFile: file,
+        });
+
+        await started.controller.act("session.submit", { text: "hi", kind: "steer" });
+        await started.controller.idle();
+        const usageBefore = started.controller.state().session.usage;
+
+        clock.advanceBy(270_000);
+        clock.fireDue();
+        await Bun.sleep(0);
+        started.controller.stop("quit");
+        replayGate.resolve();
+        await settlePendingRefresh();
+
+        expect(savedUsages).toHaveLength(0);
+        expect(started.controller.state().session.usage).toEqual(usageBefore);
+      },
+    );
+  });
+
+  it("drops refreshes when switching sessions while replay is in flight", async () => {
+    const replayGate = Promise.withResolvers<void>();
+    await withProvider(
+      inOrder([
+        () => anthropicSseResponse(400_000, "First."),
+        async () => {
+          await replayGate.promise;
+          return anthropicSseResponse(0, "Warmed.");
+        },
+      ]),
+      async () => {
+        const clock = new FakeWarmingClock();
+        const savedUsages: unknown[] = [];
+        const file: SessionFile = {
+          save: () => {},
+          saveName: () => {},
+          saveExtensionEntry: () => {},
+          saveUsage: (entry) => savedUsages.push(entry),
+        };
+        const switcher = fakeSwitcher();
+        const started = start({
+          openRun: openWarmingRun(),
+          model: { provider: "anthropic", id: "claude-sonnet-5" },
+          cacheRetention: "short",
+          cacheWarming: { mode: "idle", clock },
           sessionFile: file,
           sessions: switcher.sessions,
         });
-        await inflight.controller.act("session.submit", { text: "hi", kind: "steer" });
-        await inflight.controller.idle();
+
+        await started.controller.act("session.submit", { text: "hi", kind: "steer" });
+        await started.controller.idle();
         clock.advanceBy(270_000);
         clock.fireDue();
-        await inflight.controller.act("session.new", { discard: 0 });
-        gate.resolve();
+        await Bun.sleep(0);
+        await started.controller.act("session.new", { discard: 0 });
+        replayGate.resolve();
         await settlePendingRefresh();
 
         expect(savedUsages).toHaveLength(0);

@@ -28,12 +28,12 @@ import {
   waitingAfter,
 } from "./prompt-queue.ts";
 import type { ModelId } from "./run-config.ts";
-import { noLongerSavedNotice, type SessionFile, stripRawUsage } from "./session-file.ts";
+import { noLongerSavedNotice, type SessionFile } from "./session-file.ts";
 import type { SessionListEntry } from "./session-list.ts";
 import type { SessionHolder } from "./session-lock.ts";
-import type { SessionLogEntry, SessionUsageEntry } from "./session-log.ts";
+import type { CacheWarmUsageEntry, SessionLogEntry } from "./session-log.ts";
 import { type NameSession, provisionalSessionName } from "./session-name.ts";
-import { accumulateSessionUsage, type SessionUsage } from "./turn-cost.ts";
+import { accumulateSessionUsage, type SessionUsage, stripRawUsage } from "./turn-cost.ts";
 
 // The Session Controller (ADR 0009 §7): it owns the current Session and its active Agent Run, and
 // carries out the Actions with every condition on them, so a client only asks and words the
@@ -501,7 +501,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     onWarmed: (warmed) => {
       if (stopping) return;
       const usage = stripRawUsage(warmed.message.usage);
-      const entry: SessionUsageEntry = {
+      const entry: CacheWarmUsageEntry = {
         type: "usage",
         occurredAt: now(),
         kind: "cache_warm",
@@ -620,7 +620,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     trySave((file) => file.saveExtensionEntry(entry));
   }
 
-  function saveUsage(entry: SessionUsageEntry): void {
+  function saveUsage(entry: CacheWarmUsageEntry): void {
     trySave((file) => file.saveUsage(entry));
   }
 

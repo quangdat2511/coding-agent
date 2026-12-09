@@ -7,6 +7,7 @@ import {
   SCHEMA_VERSION,
   type SessionFileSystem,
 } from "../src/session-file.ts";
+import { stripRawUsage } from "../src/turn-cost.ts";
 import { withTemporaryDirectory } from "./support/process.ts";
 import { savedLines, sessionFileNames, sessionFileOptions } from "./support/session-file.ts";
 
@@ -240,7 +241,7 @@ describe("the usage record", () => {
         kind: "cache_warm",
         provider: "anthropic",
         model: "claude-sonnet-5",
-        usage: {
+        usage: stripRawUsage({
           inputTokens: 10,
           outputTokens: 1,
           cachedInputTokens: 400_000,
@@ -248,8 +249,8 @@ describe("the usage record", () => {
           cacheWrite1hTokens: 200,
           cost: { input: 0.001, output: 0.002, cacheRead: 0.12, cacheWrite: 0.01, total: 0.133 },
           raw: { secret, cache_creation: { ephemeral_1h_input_tokens: 200 } },
-        },
-        note: `extension override ${secret}`,
+        }),
+        note: "extension override",
       });
 
       expect(SCHEMA_VERSION).toBe(1);
@@ -269,7 +270,7 @@ describe("the usage record", () => {
             cacheWrite1hTokens: 200,
             cost: { input: 0.001, output: 0.002, cacheRead: 0.12, cacheWrite: 0.01, total: 0.133 },
           },
-          note: "extension override [redacted]",
+          note: "extension override",
         },
       ]);
     });

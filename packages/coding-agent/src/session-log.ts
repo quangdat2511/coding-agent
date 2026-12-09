@@ -34,17 +34,24 @@ export interface SessionInterruptedRun {
   readonly workspaceChanged: boolean;
 }
 
-export interface SessionUsageEntry {
-  readonly type: "usage";
+export interface StoredUsageEntry {
   readonly occurredAt: string;
   readonly kind: "cache_warm";
   readonly provider: string;
   readonly model: string;
   readonly usage: UsageTotals;
-  readonly note?: string;
+  readonly note?: "extension override";
 }
 
-export type SavedLogEntry = RunEvent | SessionReasoning | SessionInterruptedRun | SessionUsageEntry;
+export interface CacheWarmUsageEntry extends StoredUsageEntry {
+  readonly type: "usage";
+}
+
+export type SavedLogEntry =
+  | RunEvent
+  | SessionReasoning
+  | SessionInterruptedRun
+  | CacheWarmUsageEntry;
 
 // One entry of a Session's log, in the order the Session Controller published it: a Run Event,
 // deltas and progress included, a Session notice, or the stored reasoning or interrupted run of a

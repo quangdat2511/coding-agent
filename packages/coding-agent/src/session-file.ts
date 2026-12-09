@@ -1,6 +1,6 @@
 import { appendFileSync, closeSync, constants, openSync, truncateSync } from "node:fs";
 import { join } from "node:path";
-import type { AssistantContentDeltaEvent, RunEvent, UsageTotals } from "@coding-agent/agent-core";
+import type { AssistantContentDeltaEvent, RunEvent } from "@coding-agent/agent-core";
 import type { Usage } from "@coding-agent/ai";
 import { errnoOf } from "@coding-agent/tools";
 import type { BuildInfo } from "./build-info.ts";
@@ -8,6 +8,7 @@ import type { Redact } from "./diagnostics.ts";
 import type { StoredExtensionEntry } from "./extensions/entries.ts";
 import { createOwnerOnlyFile } from "./files.ts";
 import type { InterruptedRun } from "./interrupted-run.ts";
+import type { StoredUsageEntry } from "./session-log.ts";
 import type { SessionNaming } from "./session-name.ts";
 import { sessionFileName } from "./sessions-folder.ts";
 import { isStored, versionedSerializer } from "./stored-events.ts";
@@ -58,23 +59,8 @@ export interface ExtensionEntryRecord extends StoredExtensionEntry {
   readonly record: "extension_entry";
 }
 
-export interface SessionUsageInput {
-  readonly occurredAt: string;
-  readonly kind: "cache_warm";
-  readonly provider: string;
-  readonly model: string;
-  readonly usage: Usage;
-  readonly note?: string;
-}
-
-interface UsageRecord {
+export interface UsageRecord extends StoredUsageEntry {
   readonly record: "usage";
-  readonly occurredAt: string;
-  readonly kind: "cache_warm";
-  readonly provider: string;
-  readonly model: string;
-  readonly usage: UsageTotals;
-  readonly note?: string;
 }
 
 type EventRecord = { readonly record: "event" } & RunEvent;
@@ -102,7 +88,7 @@ export interface SessionFile {
   // Appends an `extension_entry` record, or buffers it until the first run_started creates the file.
   saveExtensionEntry(entry: StoredExtensionEntry): void;
   // Appends a `usage` record, or buffers it until the first run_started creates the file.
-  saveUsage(entry: SessionUsageInput): void;
+  saveUsage(entry: StoredUsageEntry): void;
 }
 
 interface SessionFileAccess {
@@ -203,12 +189,6 @@ const nameRecord = ({ name, usage }: SessionNaming, occurredAt: string): NameRec
   ...(usage === undefined ? {} : { usage }),
 });
 
-export function stripRawUsage(usage: Usage | undefined): UsageTotals {
-  if (usage === undefined) return { inputTokens: 0, outputTokens: 0 };
-  const { raw: _raw, ...totals } = usage;
-  return totals;
-}
-
 const usageRecord = ({
   occurredAt,
   kind,
@@ -216,13 +196,13 @@ const usageRecord = ({
   model,
   usage,
   note,
-}: SessionUsageInput): UsageRecord => ({
+}: StoredUsageEntry): UsageRecord => ({
   record: "usage",
   occurredAt,
   kind,
   provider,
   model,
-  usage: stripRawUsage(usage),
+  usage,
   ...(note === undefined ? {} : { note }),
 });
 
