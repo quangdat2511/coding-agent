@@ -266,7 +266,7 @@ describe("the CacheWarmer lifecycle", () => {
 
       expect(replays).toHaveLength(0);
       expect(warmer.status.state).toBe("inactive");
-      expect(warmer.status.reason).toBe("conversation context changed");
+      expect(warmer.status.reason).toBe("Session context changed");
     }
   });
 
@@ -298,7 +298,11 @@ describe("the CacheWarmer lifecycle", () => {
     expect(aborted).toEqual([false]);
     expect(warmed).toHaveLength(0);
     expect(warmer.status.state).toBe("inactive");
-    expect(warmer.status.reason).toBe("inactive");
+    expect(warmer.status.reason).toBeUndefined();
+    expect(formatCacheWarmingStatus(warmer.status, clock.nowMs())).toEqual([
+      "Mode: idle",
+      "Status: Inactive",
+    ]);
   });
 
   it("cancels on a mode change to off and to streaming from an idle run", () => {
@@ -317,7 +321,29 @@ describe("the CacheWarmer lifecycle", () => {
     expect(second.warmer.status.reason).toBe("agent run settled");
   });
 
-  it("stops and forgets the prompt size when a compaction replaces the transcript prefix", () => {
+  it("does not reschedule when replay fails after mode becomes off", async () => {
+    const failing: ModelStream = Object.assign((async function* () {})(), {
+      result: async () => {
+        throw new Error("network error");
+      },
+    }) as ModelStream;
+    const { warmer, clock, setMode } = warmerWith();
+    const { request } = warmableRequest({}, failing);
+
+    warmer.start(request);
+    warmer.observeModelTurn(promptUsage);
+    clock.advanceBy(DELAY_SHORT);
+    setMode("off");
+    // Fire before onModeChanged so refresh() starts and hits replay() failure.
+    clock.fireDue();
+    await flush();
+
+    expect(clock.pending).toBe(0);
+    expect(warmer.status.state).toBe("inactive");
+    expect(warmer.status.reason).toBe("cache warming disabled");
+  });
+
+  it("stops and forgets Context Tokens when a compaction replaces the transcript prefix", () => {
     const { warmer } = warmerWith();
     const { request } = warmableRequest();
 
@@ -354,19 +380,38 @@ describe("the CacheWarmer lifecycle", () => {
   });
 
   it("does not start again after dispose", () => {
-    const { warmer } = warmerWith();
+    const { warmer, clock } = warmerWith();
     warmer.dispose();
     warmer.start(warmableRequest().request);
     expect(warmer.status.state).toBe("inactive");
-    expect(warmer.status.reason).toBe("inactive");
+    expect(warmer.status.reason).toBeUndefined();
+    expect(formatCacheWarmingStatus(warmer.status, clock.nowMs())).toEqual([
+      "Mode: idle",
+      "Status: Inactive",
+    ]);
+  });
+
+  it("never adds cacheWrite1hTokens on top of cacheWriteTokens in Context Tokens", () => {
+    const { warmer } = warmerWith();
+    warmer.start(warmableRequest().request);
+    warmer.observeModelTurn({
+      inputTokens: 100_000,
+      outputTokens: 0,
+      cacheWriteTokens: 0,
+      cacheWrite1hTokens: 50_000,
+    });
+    expect(warmer.status.decision?.warmCost).toBeCloseTo(0.02001, 10);
   });
 });
 
 describe("formatCacheWarmingStatus", () => {
   it("names why warming never started", () => {
     expect(
-      formatCacheWarmingStatus({ state: "inactive", reason: "waiting for first request" }),
-    ).toBe("Inactive (waiting for first request)");
+      formatCacheWarmingStatus(
+        { mode: "idle", state: "inactive", reason: "waiting for first request" },
+        1_000_000,
+      ),
+    ).toEqual(["Mode: idle", "Status: Inactive (waiting for first request)"]);
   });
 
   it("renders the scheduled decision in Pi's wording", () => {
@@ -374,9 +419,12 @@ describe("formatCacheWarmingStatus", () => {
     warmer.warmer.start(warmableRequest().request);
     warmer.warmer.observeModelTurn(promptUsage);
 
-    expect(formatCacheWarmingStatus(warmer.warmer.status, 1_000_000)).toBe(
-      "Decision in 4m 30s (100% continuation probability while agent is running, expected savings $0.210 >= $0.050 -> warm)",
-    );
+    expect(formatCacheWarmingStatus(warmer.warmer.status, 1_000_000)).toEqual([
+      "Mode: idle",
+      "Status: Decision in 4m 30s (100% continuation probability while agent is running, expected savings $0.210 >= $0.050 -> warm)",
+      "Cache miss penalty: $0.230",
+      "Refresh cost: $0.020",
+    ]);
   });
 
   it("renders the idle probability without the streaming suffix", () => {
@@ -385,9 +433,12 @@ describe("formatCacheWarmingStatus", () => {
     warmer.warmer.observeModelTurn(promptUsage);
     warmer.warmer.onRunSettled();
 
-    expect(formatCacheWarmingStatus(warmer.warmer.status, 1_000_000)).toBe(
-      "Decision in 4m 30s (15% continuation probability, expected savings $0.014 < $0.050 -> stop)",
-    );
+    expect(formatCacheWarmingStatus(warmer.warmer.status, 1_000_000)).toEqual([
+      "Mode: idle",
+      "Status: Decision in 4m 30s (15% continuation probability, expected savings $0.014 < $0.050 -> stop)",
+      "Cache miss penalty: $0.230",
+      "Refresh cost: $0.020",
+    ]);
   });
 
   it("renders a refresh in flight and a stopped decision", () => {
@@ -397,9 +448,12 @@ describe("formatCacheWarmingStatus", () => {
     warming.clock.advanceBy(DELAY_SHORT);
     warming.clock.fireDue();
     // No flush: the status is read while the refresh is still in flight.
-    expect(formatCacheWarmingStatus(warming.warmer.status, 1_000_000)).toStartWith(
-      "Warming cache (100% continuation probability",
-    );
+    expect(formatCacheWarmingStatus(warming.warmer.status, 1_000_000)).toEqual([
+      "Mode: idle",
+      "Status: Warming cache (100% continuation probability while agent is running, expected savings $0.210 >= $0.050 -> warm)",
+      "Cache miss penalty: $0.230",
+      "Refresh cost: $0.020",
+    ]);
 
     const stopped = warmerWith({ decide: async () => "stop" });
     stopped.warmer.start(warmableRequest().request);
@@ -407,28 +461,38 @@ describe("formatCacheWarmingStatus", () => {
     stopped.clock.advanceBy(DELAY_SHORT);
     stopped.clock.fireDue();
     expect(
-      formatCacheWarmingStatus({
-        state: "inactive",
-        reason: "stopped by extension",
-        decision: {
-          phase: "streaming",
-          warmCost: 0.02,
-          missCost: 0.23,
-          continuationProbability: 1,
-          expectedSavings: 0.21,
-          economicsAvailable: true,
-          action: "warm",
+      formatCacheWarmingStatus(
+        {
+          mode: "idle",
+          state: "inactive",
+          reason: "stopped by extension",
+          decision: {
+            phase: "streaming",
+            warmCost: 0.02,
+            missCost: 0.23,
+            continuationProbability: 1,
+            expectedSavings: 0.21,
+            economicsAvailable: true,
+            action: "warm",
+          },
+          extensionOverride: true,
         },
-        extensionOverride: true,
-      }),
-    ).toBe(
-      "Stopped (extension override, 100% continuation probability while agent is running, expected savings $0.210 >= $0.050)",
-    );
+        1_000_000,
+      ),
+    ).toEqual([
+      "Mode: idle",
+      "Status: Stopped (extension override, 100% continuation probability while agent is running, expected savings $0.210 >= $0.050)",
+      "Cache miss penalty: $0.230",
+      "Refresh cost: $0.020",
+    ]);
   });
 
   it("says economics are unavailable without a decision", () => {
     expect(
-      formatCacheWarmingStatus({ state: "inactive", reason: "cache economics unavailable" }),
-    ).toBe("Inactive (cache economics unavailable)");
+      formatCacheWarmingStatus(
+        { mode: "off", state: "inactive", reason: "cache economics unavailable" },
+        1_000_000,
+      ),
+    ).toEqual(["Mode: off", "Status: Inactive (cache economics unavailable)"]);
   });
 });

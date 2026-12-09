@@ -9,7 +9,6 @@ import {
   getCacheWarmingRequestOptions,
   getPromptCacheTtlMs,
   isCacheWarmingReplayable,
-  promptTokensOfUsage,
 } from "../src/cache-warming.ts";
 import type { Model, ModelCost, StreamOptions } from "../src/types.ts";
 
@@ -105,24 +104,6 @@ describe("isCacheWarmingReplayable", () => {
   });
 });
 
-describe("promptTokensOfUsage", () => {
-  it("sums input, cache reads and cache writes", () => {
-    expect(
-      promptTokensOfUsage({
-        inputTokens: 100,
-        outputTokens: 50,
-        cachedInputTokens: 200,
-        cacheWriteTokens: 10,
-        cacheWrite1hTokens: 4,
-      }),
-    ).toBe(310);
-  });
-
-  it("is zero without usage", () => {
-    expect(promptTokensOfUsage(undefined)).toBe(0);
-  });
-});
-
 describe("evaluateCacheWarming", () => {
   it("warms while streaming when the miss penalty repays the refresh", () => {
     const decision = evaluateCacheWarming(model(anthropicCost), 100_000, "streaming");
@@ -177,17 +158,5 @@ describe("evaluateCacheWarming", () => {
       expect(decision.expectedSavings).toBe(0);
       expect(decision.action).toBe("stop");
     }
-  });
-
-  it("never adds cacheWrite1hTokens on top of cacheWriteTokens", () => {
-    // The 1-hour write is a subset of the writes, so the prompt size is 310, not 314.
-    expect(
-      promptTokensOfUsage({
-        inputTokens: 100,
-        outputTokens: 0,
-        cacheWriteTokens: 210,
-        cacheWrite1hTokens: 4,
-      }),
-    ).toBe(310);
   });
 });

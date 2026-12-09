@@ -1,8 +1,8 @@
-// Prompt cache warming policy shared by the hosts: when a refresh is due, whether a request can be
-// replayed, and whether a refresh pays for itself. Hosts own the scheduling (ADR 0012 §3); this
-// module owns the numbers and stays pure.
+// Prompt cache warming policy: when a refresh is due, whether a request can be replayed, and
+// whether a refresh pays for itself. Callers own the scheduling (ADR 0012 §3); this module owns
+// the numbers and stays pure.
 import { calculateCost } from "./cost.ts";
-import type { CacheRetention, Model, StreamOptions, Usage } from "./types.ts";
+import type { CacheRetention, Model, StreamOptions } from "./types.ts";
 
 /** Whether a refresh is sent ("warm") or warming ends until the next real request ("stop"). */
 export type CacheWarmingAction = "warm" | "stop";
@@ -24,7 +24,7 @@ export interface CacheWarmingDecision {
   readonly continuationProbability: number;
   /** `continuationProbability * missCost - warmCost`. */
   readonly expectedSavings: number;
-  /** False when the prompt size or the model's prices are unknown. */
+  /** False when Context Tokens or the model's prices are unknown. */
   readonly economicsAvailable: boolean;
   /** "warm" when `expectedSavings` is at least `CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS`. */
   readonly action: CacheWarmingAction;
@@ -129,10 +129,4 @@ export function evaluateCacheWarming(
         ? "warm"
         : "stop",
   };
-}
-
-/** The prompt size of one Model Turn, from the usage its Assistant Message reported. */
-export function promptTokensOfUsage(usage: Usage | undefined): number {
-  if (usage === undefined) return 0;
-  return usage.inputTokens + (usage.cachedInputTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
 }

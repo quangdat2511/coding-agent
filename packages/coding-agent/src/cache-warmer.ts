@@ -14,7 +14,6 @@ import {
   getPromptCacheTtlMs,
   isCacheWarmingReplayable,
   type Model,
-  promptTokensOfUsage,
 } from "@coding-agent/ai";
 import type { WarmableModelRequest } from "./model-port.ts";
 
@@ -70,10 +69,11 @@ export interface CacheWarmerOptions {
   readonly onWarmed?: (warmed: CacheWarmed) => void;
 }
 
-/** What a host such as the Session Controller hands a Cache Warmer, without its Session identity. */
+/** What a caller such as the Session Controller hands a Cache Warmer, without its Session identity. */
 export type CacheWarmingOptions = Omit<CacheWarmerOptions, "identity">;
 
 export interface CacheWarmingStatus {
+  readonly mode: CacheWarmingMode;
   /** "scheduled": a refresh timer is armed; "refreshing": a warm request is in flight. */
   readonly state: "inactive" | "scheduled" | "refreshing";
   /** Why nothing is scheduled. */
@@ -113,12 +113,12 @@ export class CacheWarmer {
   private readonly decide: (event: CacheWarmingDecisionEvent) => Promise<CacheWarmingAction>;
   private readonly onWarmed?: (warmed: CacheWarmed) => void;
   private run?: ActiveRun;
-  private inactive: CacheWarmingStatus = {
+  private inactive: Omit<CacheWarmingStatus, "mode"> = {
     state: "inactive",
     reason: "waiting for first request",
   };
-  /** Prompt size of the most recent real Model Turn, reset by a compaction of the transcript. */
-  private promptTokens = 0;
+  /** Context Tokens of the most recent real Model Turn. */
+  private contextTokens = 0;
   private nonce = 0;
   private disposed = false;
 
@@ -132,16 +132,18 @@ export class CacheWarmer {
   }
 
   get status(): CacheWarmingStatus {
-    if (this.mode() === "off") return { state: "inactive", reason: "cache warming disabled" };
+    const mode = this.mode();
+    if (mode === "off") return { mode, state: "inactive", reason: "cache warming disabled" };
     const run = this.run;
-    if (run === undefined) return this.inactive;
-    if (!this.isCurrent(run)) return { state: "inactive", reason: "conversation context changed" };
+    if (run === undefined) return { mode, ...this.inactive };
+    if (!this.isCurrent(run)) return { mode, state: "inactive", reason: "Session context changed" };
     const decision = this.evaluate(run);
     const refreshing = run.cancelTimer === undefined;
     if (!decision.economicsAvailable && !refreshing) {
-      return { state: "inactive", reason: "cache economics unavailable" };
+      return { mode, state: "inactive", reason: "cache economics unavailable" };
     }
     return {
+      mode,
       state: refreshing ? "refreshing" : "scheduled",
       nextWarmAt: run.nextWarmAt,
       decision,
@@ -220,14 +222,15 @@ export class CacheWarmer {
     if (reason !== undefined) this.stop(reason);
   }
 
-  /** Records the prompt size of a real Model Turn for the next economic evaluation. */
+  /** Records the Context Tokens of a real Model Turn for the next economic evaluation. */
   observeModelTurn(usage: UsageTotals): void {
-    this.promptTokens = promptTokensOfUsage(usage);
+    this.contextTokens =
+      usage.inputTokens + (usage.cachedInputTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
   }
 
-  /** Forget the prompt size, e.g. when the Session changes before its first Model Turn. */
+  /** Forget the Context Tokens, e.g. when the Session changes before its first Model Turn. */
   resetPromptTokens(): void {
-    this.promptTokens = 0;
+    this.contextTokens = 0;
   }
 
   /**
@@ -235,19 +238,19 @@ export class CacheWarmer {
    * describes the prompt. Warming stops until the next real Model Turn reports its usage.
    */
   onTranscriptCompacted(): void {
-    this.promptTokens = 0;
+    this.contextTokens = 0;
     this.stop("transcript compacted");
   }
 
   /** Clear the timer and abort an in-flight refresh, synchronously (Session switch or reload). */
-  cancel(reason = "inactive"): void {
+  cancel(reason?: string): void {
     this.stop(reason);
   }
 
   /** Permanently stop warming, synchronously, before the Session lock is released. */
   dispose(): void {
     this.disposed = true;
-    this.stop("inactive");
+    this.stop();
   }
 
   private isCurrent(run: ActiveRun): boolean {
@@ -270,11 +273,15 @@ export class CacheWarmer {
   }
 
   private stop(
-    reason: string,
+    reason?: string,
     stopped?: Pick<CacheWarmingStatus, "decision" | "extensionOverride">,
   ): void {
     this.clearRun();
-    this.inactive = { state: "inactive", reason, ...stopped };
+    this.inactive = {
+      state: "inactive",
+      ...(reason === undefined ? {} : { reason }),
+      ...stopped,
+    };
   }
 
   private schedule(run: ActiveRun): void {
@@ -341,7 +348,7 @@ export class CacheWarmer {
     } catch {
       // Cache warming is best effort and must never affect the active Agent Run.
     }
-    if (this.run === run) this.schedule(run);
+    if (this.validateRun(run)) this.schedule(run);
   }
 
   private refreshDeadlineMissed(run: ActiveRun): boolean {
@@ -353,8 +360,7 @@ export class CacheWarmer {
   private validateRun(run: ActiveRun): boolean {
     if (this.run !== run || run.nonce !== this.nonce) return false;
     const reason =
-      this.modeStopReason(run) ??
-      (!this.isCurrent(run) ? "conversation context changed" : undefined);
+      this.modeStopReason(run) ?? (!this.isCurrent(run) ? "Session context changed" : undefined);
     if (reason === undefined) return true;
     this.stop(reason);
     return false;
@@ -368,7 +374,7 @@ export class CacheWarmer {
   }
 
   private evaluate(run: ActiveRun): CacheWarmingDecision {
-    return evaluateCacheWarming(run.request.model, this.promptTokens, run.phase);
+    return evaluateCacheWarming(run.request.model, this.contextTokens, run.phase);
   }
 }
 
@@ -401,24 +407,29 @@ function formatCacheWarmingDecisionTime(nextWarmAt: number | undefined, now: num
   return `Decision in ${parts.join(" ")}`;
 }
 
-/** One-line status for `/session` (ADR 0012 §8). */
-export function formatCacheWarmingStatus(
-  status: CacheWarmingStatus,
-  now = systemWarmingClock.nowMs(),
-): string {
+/** Pi-parity `/session` status lines for `Cache Warming` (ADR 0012 §8). */
+export function formatCacheWarmingStatus(status: CacheWarmingStatus, nowMs: number): string[] {
   const decision = status.decision;
+  let statusText: string;
   // A decision is attached once pi (or an Extension) acted on it; "inactive" without one never got
   // that far.
   if (
     !decision ||
     (status.state === "inactive" && !decision.economicsAvailable && !status.extensionOverride)
   ) {
-    return `Inactive (${status.reason ?? "unknown reason"})`;
+    statusText = status.reason ? `Inactive (${status.reason})` : "Inactive";
+  } else {
+    const details = status.extensionOverride
+      ? `extension override, ${formatCacheWarmingEconomics(decision)}`
+      : `${formatCacheWarmingEconomics(decision)} -> ${decision.action}`;
+    if (status.state === "inactive") statusText = `Stopped (${details})`;
+    else if (status.state === "refreshing") statusText = `Warming cache (${details})`;
+    else statusText = `${formatCacheWarmingDecisionTime(status.nextWarmAt, nowMs)} (${details})`;
   }
-  const details = status.extensionOverride
-    ? `extension override, ${formatCacheWarmingEconomics(decision)}`
-    : `${formatCacheWarmingEconomics(decision)} -> ${decision.action}`;
-  if (status.state === "inactive") return `Stopped (${details})`;
-  if (status.state === "refreshing") return `Warming cache (${details})`;
-  return `${formatCacheWarmingDecisionTime(status.nextWarmAt, now)} (${details})`;
+  const lines = [`Mode: ${status.mode}`, `Status: ${statusText}`];
+  if (decision?.economicsAvailable) {
+    lines.push(`Cache miss penalty: $${decision.missCost.toFixed(3)}`);
+    lines.push(`Refresh cost: $${decision.warmCost.toFixed(3)}`);
+  }
+  return lines;
 }

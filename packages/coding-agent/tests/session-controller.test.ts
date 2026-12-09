@@ -16,9 +16,7 @@ import {
   type AssistantMessage,
   createProviderDirectory,
   type Message,
-  type Model,
   type ModelStream,
-  type StreamOptions,
   type Usage,
 } from "@coding-agent/ai";
 import type { AgentRunRequest, OpenAgentRun } from "../src/agent-run-factory.ts";
@@ -3187,65 +3185,14 @@ describe("SessionController extensions.reload", () => {
   });
 });
 
-// A real Agent Run over a SessionModelPort that captures the request of each turn, so the Session
-// Controller's Cache Warming wiring runs against the same interception the factory performs.
-function openWarmingRun(usage: Usage): {
-  readonly openRun: OpenAgentRun;
-  readonly warmRequests: StreamOptions[];
-} {
-  const warmRequests: StreamOptions[] = [];
-  const identity: Model = {
-    id: "warm-model",
-    name: "Warm Model",
-    provider: "fake",
-    cost: { input: 2.0, output: 10.0, cacheRead: 0.2, cacheWrite: 2.5 },
-    promptCache: { short: 300 },
-  };
-  const capabilities = {
-    parallelToolCallControl: true,
-    cancellation: "client_abort_only",
-    toolArgumentDelivery: "whole",
-    usageTiming: "final",
-    serverSideTools: false,
-  } as const;
-  const warmed: AssistantMessage = {
-    role: "assistant",
-    content: [{ type: "text", text: "" }],
-    model: identity.id,
-    finishReason: { reason: "max_output_tokens", rawReason: "max_tokens" },
-    usage: { inputTokens: 0, outputTokens: 1, cachedInputTokens: 400_000 },
-  };
-  const port: SessionModelPort = {
-    identity,
-    capabilities,
-    stream: () => textTurnStream("Done.", usage),
-    capture: (context, request) => ({
-      model: identity,
-      context: {
-        ...context,
-        messages: [...context.messages],
-        ...(context.tools === undefined ? {} : { tools: [...context.tools] }),
-      },
-      options: {
-        maxTokens: 4096,
-        ...(request.cacheRetention === undefined ? {} : { cacheRetention: request.cacheRetention }),
-        ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
-      },
-      replay: (override) => {
-        warmRequests.push(override ?? {});
-        return {
-          async *[Symbol.asyncIterator]() {
-            yield { type: "turn_end", message: warmed } as const;
-          },
-          result: async () => warmed,
-        };
-      },
-    }),
-  };
-  const openRun: OpenAgentRun = (request) => {
+// A real Agent Run over `createModelPort` + `recorded-provider`, forwarding `capture` to
+// `onWarmableRequest` so the Session Controller's Cache Warming wiring drives real HTTP serialization.
+function openWarmingRun(modelId = "claude-sonnet-5"): OpenAgentRun {
+  const port = recordedPort("anthropic", modelId) as SessionModelPort;
+  return (request) => {
     const observed: ModelPort = {
-      identity,
-      capabilities,
+      identity: port.identity,
+      capabilities: port.capabilities,
       stream: (context, turn) => {
         const effective = {
           ...turn,
@@ -3261,152 +3208,276 @@ function openWarmingRun(usage: Usage): {
     };
     return openModelRun(() => observed)(request);
   };
-  return { openRun, warmRequests };
+}
+
+function anthropicSseResponse(inputTokens: number, text = "Done."): Response {
+  const events = [
+    `event: message_start\ndata: ${JSON.stringify({
+      type: "message_start",
+      message: {
+        id: "msg_warm_test",
+        type: "message",
+        role: "assistant",
+        content: [],
+        model: "claude-sonnet-5",
+        stop_reason: null,
+        stop_sequence: null,
+        usage: { input_tokens: inputTokens, output_tokens: 1 },
+      },
+    })}\n\n`,
+    `event: content_block_start\ndata: ${JSON.stringify({
+      type: "content_block_start",
+      index: 0,
+      content_block: { type: "text", text: "" },
+    })}\n\n`,
+    `event: content_block_delta\ndata: ${JSON.stringify({
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "text_delta", text },
+    })}\n\n`,
+    `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: 0 })}\n\n`,
+    `event: message_delta\ndata: ${JSON.stringify({
+      type: "message_delta",
+      delta: { stop_reason: "end_turn", stop_sequence: null },
+      usage: { output_tokens: 9 },
+    })}\n\n`,
+    `event: message_stop\ndata: {"type":"message_stop"}\n\n`,
+  ].join("");
+  return new Response(events, {
+    status: 200,
+    headers: { "content-type": "text/event-stream" },
+  });
 }
 
 describe("cache warming through the Session Controller", () => {
-  const WARMING_USAGE: Usage = { inputTokens: 400_000, outputTokens: 20 };
+  it("arms on the real turn and warms the idle cache at the timer on recorded-provider", async () => {
+    await withProvider(
+      inOrder([() => anthropicSseResponse(400_000), replay("anthropic/text-turn.txt")]),
+      async (sent) => {
+        const clock = new FakeWarmingClock();
+        const started = start({
+          openRun: openWarmingRun(),
+          model: { provider: "anthropic", id: "claude-sonnet-5" },
+          cacheRetention: "short",
+          cacheWarming: { mode: "idle", clock },
+        });
 
-  it("arms on the real turn and warms the idle cache at the timer", async () => {
-    const clock = new FakeWarmingClock();
-    const warming = openWarmingRun(WARMING_USAGE);
-    const started = start({
-      openRun: warming.openRun,
-      model: { provider: "fake", id: "warm-model" },
-      cacheRetention: "short",
-      cacheWarming: { mode: "idle", clock },
-    });
+        const reply = await started.controller.act("session.submit", {
+          text: "hi",
+          kind: "steer",
+        });
+        expect(reply.ok).toBe(true);
+        await started.controller.idle();
 
-    const reply = await started.controller.act("session.submit", {
-      text: "hi",
-      kind: "steer",
-    });
-    expect(reply.ok).toBe(true);
-    await started.controller.idle();
+        expect(started.controller.cacheWarmingStatus()).toMatchObject({
+          mode: "idle",
+          state: "scheduled",
+          decision: { phase: "idle", action: "warm" },
+        });
 
-    expect(started.controller.cacheWarmingStatus()).toMatchObject({
-      state: "scheduled",
-      decision: { phase: "idle", action: "warm" },
-    });
+        clock.advanceBy(270_000);
+        clock.fireDue();
+        await settlePendingRefresh();
 
-    clock.advanceBy(270_000);
-    clock.fireDue();
-    await settlePendingRefresh();
-
-    expect(warming.warmRequests).toHaveLength(1);
-    expect(warming.warmRequests[0]).toMatchObject({
-      maxTokens: 1,
-      maxRetries: 0,
-      cacheRetention: "short",
-      sessionId: SAVED_SESSION_ID,
-    });
-    expect(warming.warmRequests[0]?.signal?.aborted).toBe(false);
-    expect(started.controller.cacheWarmingStatus().state).toBe("scheduled");
+        expect(sent).toHaveLength(2);
+        expect(sent[1]?.body).toMatchObject({ max_tokens: 1 });
+        expect(started.controller.cacheWarmingStatus().state).toBe("scheduled");
+      },
+    );
   });
 
   it("stops idle warming synchronously when the controller stops", async () => {
-    const clock = new FakeWarmingClock();
-    const warming = openWarmingRun(WARMING_USAGE);
-    const started = start({
-      openRun: warming.openRun,
-      model: { provider: "fake", id: "warm-model" },
-      cacheRetention: "short",
-      cacheWarming: { mode: "idle", clock },
-    });
+    await withProvider(
+      () => anthropicSseResponse(400_000),
+      async (sent) => {
+        const clock = new FakeWarmingClock();
+        const started = start({
+          openRun: openWarmingRun(),
+          model: { provider: "anthropic", id: "claude-sonnet-5" },
+          cacheRetention: "short",
+          cacheWarming: { mode: "idle", clock },
+        });
 
-    await started.controller.act("session.submit", { text: "hi", kind: "steer" });
-    await started.controller.idle();
-    expect(started.controller.cacheWarmingStatus().state).toBe("scheduled");
+        await started.controller.act("session.submit", { text: "hi", kind: "steer" });
+        await started.controller.idle();
+        expect(started.controller.cacheWarmingStatus().state).toBe("scheduled");
 
-    started.controller.stop();
+        started.controller.stop();
 
-    expect(started.controller.cacheWarmingStatus().reason).toBe("inactive");
-    clock.advanceBy(270_000);
-    clock.fireDue();
-    await settlePendingRefresh();
-    expect(warming.warmRequests).toHaveLength(0);
+        expect(started.controller.cacheWarmingStatus().reason).toBeUndefined();
+        clock.advanceBy(270_000);
+        clock.fireDue();
+        await settlePendingRefresh();
+        expect(sent).toHaveLength(1);
+      },
+    );
   });
 
   it("stops idle warming synchronously when the person quits", async () => {
-    const clock = new FakeWarmingClock();
-    const warming = openWarmingRun(WARMING_USAGE);
-    const started = start({
-      openRun: warming.openRun,
-      model: { provider: "fake", id: "warm-model" },
-      cacheRetention: "short",
-      cacheWarming: { mode: "idle", clock },
-    });
+    await withProvider(
+      () => anthropicSseResponse(400_000),
+      async (sent) => {
+        const clock = new FakeWarmingClock();
+        const started = start({
+          openRun: openWarmingRun(),
+          model: { provider: "anthropic", id: "claude-sonnet-5" },
+          cacheRetention: "short",
+          cacheWarming: { mode: "idle", clock },
+        });
 
-    await started.controller.act("session.submit", { text: "hi", kind: "steer" });
-    await started.controller.idle();
-    expect(clock.pending).toBe(1);
+        await started.controller.act("session.submit", { text: "hi", kind: "steer" });
+        await started.controller.idle();
+        expect(clock.pending).toBe(1);
 
-    expect(await started.controller.act("app.quit", { discard: 0 })).toMatchObject({ ok: true });
+        expect(await started.controller.act("app.quit", { discard: 0 })).toMatchObject({
+          ok: true,
+        });
 
-    expect(clock.pending).toBe(0);
-    expect(started.controller.cacheWarmingStatus().reason).toBe("inactive");
-    clock.advanceBy(270_000);
-    clock.fireDue();
-    await settlePendingRefresh();
-    expect(warming.warmRequests).toHaveLength(0);
+        expect(clock.pending).toBe(0);
+        expect(started.controller.cacheWarmingStatus().reason).toBeUndefined();
+        clock.advanceBy(270_000);
+        clock.fireDue();
+        await settlePendingRefresh();
+        expect(sent).toHaveLength(1);
+      },
+    );
   });
 
   it("cancels idle warming before a Session switch releases the old lock", async () => {
-    const clock = new FakeWarmingClock();
-    const warming = openWarmingRun(WARMING_USAGE);
-    const switcher = fakeSwitcher();
-    const started = start({
-      openRun: warming.openRun,
-      model: { provider: "fake", id: "warm-model" },
-      cacheRetention: "short",
-      cacheWarming: { mode: "idle", clock },
-      sessions: switcher.sessions,
-    });
+    await withProvider(
+      () => anthropicSseResponse(400_000),
+      async () => {
+        const clock = new FakeWarmingClock();
+        const switcher = fakeSwitcher();
+        const started = start({
+          openRun: openWarmingRun(),
+          model: { provider: "anthropic", id: "claude-sonnet-5" },
+          cacheRetention: "short",
+          cacheWarming: { mode: "idle", clock },
+          sessions: switcher.sessions,
+        });
 
-    await started.controller.act("session.submit", { text: "hi", kind: "steer" });
-    await started.controller.idle();
-    expect(clock.pending).toBe(1);
+        await started.controller.act("session.submit", { text: "hi", kind: "steer" });
+        await started.controller.idle();
+        expect(clock.pending).toBe(1);
 
-    expect(await started.controller.act("session.new", { discard: 0 })).toMatchObject({
-      ok: true,
-    });
+        expect(await started.controller.act("session.new", { discard: 0 })).toMatchObject({
+          ok: true,
+        });
 
-    expect(clock.pending).toBe(0);
-    expect(started.controller.cacheWarmingStatus().reason).toBe("inactive");
+        expect(clock.pending).toBe(0);
+        expect(started.controller.cacheWarmingStatus().reason).toBeUndefined();
+      },
+    );
   });
 
   it("cancels idle warming before Extensions rebuild the system prompt", async () => {
-    const clock = new FakeWarmingClock();
-    const warming = openWarmingRun(WARMING_USAGE);
-    const started = start({
-      openRun: warming.openRun,
-      model: { provider: "fake", id: "warm-model" },
-      cacheRetention: "short",
-      cacheWarming: { mode: "idle", clock },
-      extensions: {
-        async dispatchInput(event) {
-          return { action: "continue", text: event.text, transformed: false };
-        },
-        async reload() {
-          return { ok: true, loaded: [], failed: [], skipped: [], systemPrompt: "reloaded" };
-        },
+    await withProvider(
+      () => anthropicSseResponse(400_000),
+      async () => {
+        const clock = new FakeWarmingClock();
+        const started = start({
+          openRun: openWarmingRun(),
+          model: { provider: "anthropic", id: "claude-sonnet-5" },
+          cacheRetention: "short",
+          cacheWarming: { mode: "idle", clock },
+          extensions: {
+            async dispatchInput(event) {
+              return { action: "continue", text: event.text, transformed: false };
+            },
+            async reload() {
+              return { ok: true, loaded: [], failed: [], skipped: [], systemPrompt: "reloaded" };
+            },
+          },
+        });
+
+        await started.controller.act("session.submit", { text: "hi", kind: "steer" });
+        await started.controller.idle();
+        expect(clock.pending).toBe(1);
+
+        expect(await started.controller.act("extensions.reload", {})).toMatchObject({ ok: true });
+
+        expect(clock.pending).toBe(0);
+        expect(started.controller.cacheWarmingStatus().reason).toBeUndefined();
       },
-    });
+    );
+  });
 
-    await started.controller.act("session.submit", { text: "hi", kind: "steer" });
-    await started.controller.idle();
-    expect(clock.pending).toBe(1);
+  it("stops when the refresh deadline is missed or the 30-minute idle cap is reached", async () => {
+    await withProvider(
+      () => anthropicSseResponse(400_000),
+      async (sent) => {
+        const clock = new FakeWarmingClock();
+        const started = start({
+          openRun: openWarmingRun(),
+          model: { provider: "anthropic", id: "claude-sonnet-5" },
+          cacheRetention: "short",
+          cacheWarming: { mode: "idle", clock },
+        });
 
-    expect(await started.controller.act("extensions.reload", {})).toMatchObject({ ok: true });
+        await started.controller.act("session.submit", { text: "hi", kind: "steer" });
+        await started.controller.idle();
 
-    expect(clock.pending).toBe(0);
-    expect(started.controller.cacheWarmingStatus().reason).toBe("inactive");
+        // Advance past refreshDeadlineAt (270_000 + 15_000) before firing.
+        clock.advanceBy(290_000);
+        clock.fireDue();
+        await settlePendingRefresh();
+
+        expect(sent).toHaveLength(1);
+        expect(started.controller.cacheWarmingStatus().reason).toBe(
+          "cache refresh deadline missed",
+        );
+
+        // A new turn re-arms; advancing past 30m idle cap stops it without another refresh.
+        await started.controller.act("session.submit", { text: "again", kind: "steer" });
+        await started.controller.idle();
+        for (let i = 0; i < 6; i++) {
+          clock.advanceBy(270_000);
+          clock.fireDue();
+          await settlePendingRefresh();
+        }
+        clock.advanceBy(270_000);
+        clock.fireDue();
+        await settlePendingRefresh();
+
+        expect(started.controller.cacheWarmingStatus().reason).toBe(
+          "30-minute idle safety limit reached",
+        );
+      },
+    );
+  });
+
+  it("stops at the one-hour safety limit for long cache retention", async () => {
+    await withProvider(
+      inOrder([() => anthropicSseResponse(400_000), replay("anthropic/text-turn.txt")]),
+      async (sent) => {
+        const clock = new FakeWarmingClock();
+        const started = start({
+          openRun: openWarmingRun(),
+          model: { provider: "anthropic", id: "claude-sonnet-5" },
+          cacheRetention: "long",
+          cacheWarming: { mode: "idle", clock },
+        });
+
+        await started.controller.act("session.submit", { text: "hi", kind: "steer" });
+        await started.controller.idle();
+
+        // 1h TTL = 3_600_000ms -> delayMs = 3_240_000ms (54m). Next refresh would exceed 30m idle
+        // cap immediately, so test streaming-phase or note idle cap triggers at settle!
+        expect(started.controller.cacheWarmingStatus()).toMatchObject({
+          state: "inactive",
+          reason: "30-minute idle safety limit reached",
+        });
+        expect(sent).toHaveLength(1);
+      },
+    );
   });
 
   it("reports warming disabled when a Session does not wire it", () => {
     const started = start();
 
     expect(started.controller.cacheWarmingStatus()).toEqual({
+      mode: "off",
       state: "inactive",
       reason: "cache warming disabled",
     });

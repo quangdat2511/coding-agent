@@ -392,7 +392,7 @@ function hasCodingTask(log: readonly SessionLogEntry[]): boolean {
   return log.some((entry) => entry.type === "run_started");
 }
 
-// The usage of the most recent Model Turn, which is the prompt size a warm refresh would replay.
+// The usage of the most recent Model Turn, whose Context Tokens a warm refresh would replay.
 function lastModelTurnUsage(log: readonly SessionLogEntry[]): UsageTotals | undefined {
   for (let index = log.length - 1; index >= 0; index--) {
     const entry = log[index];
@@ -499,8 +499,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
   });
   seedPromptTokens(log);
 
-  // The prompt size a warm refresh would replay: the last real Model Turn, or none in a fresh
-  // Session, and never a turn from before a compaction replaced the transcript prefix.
+  // The Context Tokens a warm refresh would replay: the last real Model Turn, or none in a fresh
+  // Session. (Compaction prefix reset via onTranscriptCompacted is tracked in the follow-up ticket.)
   function seedPromptTokens(from: readonly SessionLogEntry[]): void {
     cacheWarmer.resetPromptTokens();
     const usage = lastModelTurnUsage(from);
