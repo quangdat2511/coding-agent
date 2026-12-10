@@ -135,7 +135,7 @@ describe("isContextOverflowError", () => {
         true,
       );
       expect(isContextOverflowError({ message: "Google API error 413: Payload Too Large" })).toBe(
-        true,
+        false,
       );
     });
 

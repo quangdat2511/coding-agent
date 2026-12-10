@@ -55,7 +55,7 @@ const OVERFLOW_PATTERNS: readonly RegExp[] = [
   /context[_ ]length[_ ]exceeded/i, // Generic fallback
   /too many tokens/i, // Generic fallback
   /token limit exceeded/i, // Generic fallback
-  /^(?:[\w -]+ API error \(?413\)?:|413(?:\s|:|$))/i, // Generic HTTP 413
+  /^(?:[\w -]+ API error \(413\):|413(?:\s|:|$))/i, // Generic HTTP 413
 ];
 
 const NON_OVERFLOW_PATTERNS: readonly RegExp[] = [
