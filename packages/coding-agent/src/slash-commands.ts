@@ -37,14 +37,14 @@ const BUILTINS: readonly SlashCommandEntry[] = Object.freeze(
   ].map((builtin) => entryOf(builtin.name, BUILTIN_SOURCE, builtin)),
 );
 
-// A warning for the Session notice and the diagnostics when a command is skipped or renamed.
+// A warning for the Session notice and the diagnostics when a command is skipped or renamed. Every
+// notice is a warning, so it carries no level.
 export interface SlashCommandNotice {
   readonly code:
     | "invalid_name"
     | "extension_shadowed_by_builtin"
     | "extension_renamed"
     | "prompt_shadowed";
-  readonly level: "warning";
   // The command name as the Extension or the Prompt Template gave it.
   readonly name: string;
   // Set when the command is an Extension Command.
@@ -135,16 +135,12 @@ export function buildSlashCommandRegistry(inputs: SlashCommandRegistryInputs): {
   const extensionCommands: ExtensionCommandRegistration[] = [];
   for (const command of inputs.extensionCommands ?? []) {
     if (!COMMAND_NAME.test(command.name)) {
-      notices.push({
-        ...invalidName(`Extension Command from ${command.extensionId}`, command.name),
-        extensionId: command.extensionId,
-      });
+      notices.push(invalidName(command.name, command.extensionId));
       continue;
     }
     if (targets.get(command.name)?.kind === "builtin") {
       notices.push({
         code: "extension_shadowed_by_builtin",
-        level: "warning",
         name: command.name,
         extensionId: command.extensionId,
         message: `Skipped Extension Command /${command.name} from ${command.extensionId}: the Built-in Slash Command /${command.name} takes precedence.`,
@@ -170,7 +166,6 @@ export function buildSlashCommandRegistry(inputs: SlashCommandRegistryInputs): {
       else targets.set(command.name, { kind: "ambiguous", candidates: [name] });
       notices.push({
         code: "extension_renamed",
-        level: "warning",
         name: command.name,
         extensionId: command.extensionId,
         renamedTo: name,
@@ -182,14 +177,13 @@ export function buildSlashCommandRegistry(inputs: SlashCommandRegistryInputs): {
   }
   for (const template of inputs.promptTemplates ?? []) {
     if (!COMMAND_NAME.test(template.name)) {
-      notices.push(invalidName("Prompt Template", template.name));
+      notices.push(invalidName(template.name));
       continue;
     }
     const taken = targets.get(template.name);
     if (taken !== undefined) {
       notices.push({
         code: "prompt_shadowed",
-        level: "warning",
         name: template.name,
         message: `Dropped Prompt Template /${template.name}: ${takenBy(taken)} already uses that name.`,
       });
@@ -223,13 +217,14 @@ function entryOf(
   );
 }
 
-function invalidName(what: string, name: string): SlashCommandNotice {
-  return {
-    code: "invalid_name",
-    level: "warning",
-    name,
-    message: `Skipped ${what} ${JSON.stringify(name)}: a command name is 1 to 64 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit.`,
-  };
+// `extensionId` is set for an Extension Command and left out for a Prompt Template.
+function invalidName(name: string, extensionId?: string): SlashCommandNotice {
+  const what =
+    extensionId === undefined ? "Prompt Template" : `Extension Command from ${extensionId}`;
+  const message = `Skipped ${what} ${JSON.stringify(name)}: a command name is 1 to 64 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit.`;
+  return extensionId === undefined
+    ? { code: "invalid_name", name, message }
+    : { code: "invalid_name", name, extensionId, message };
 }
 
 function takenBy(target: Target): string {

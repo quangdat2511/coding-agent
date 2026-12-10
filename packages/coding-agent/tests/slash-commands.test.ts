@@ -132,7 +132,6 @@ describe("Extension Command colliding with a Built-in Slash Command", () => {
     expect(notices).toEqual([
       {
         code: "extension_shadowed_by_builtin",
-        level: "warning",
         name: "help",
         extensionId: "my-ext",
         message: expect.stringMatching(/my-ext.*\/help/),
@@ -163,7 +162,6 @@ describe("Extension Commands colliding with each other", () => {
     ]);
     const renamed = (extensionId: string, renamedTo: string) => ({
       code: "extension_renamed" as const,
-      level: "warning" as const,
       name: "deploy",
       extensionId,
       renamedTo,
@@ -266,7 +264,6 @@ describe("Prompt Templates", () => {
     expect(registry.lookup("/deploy")).toMatchObject({ kind: "ambiguous_command" });
     const shadowed = (name: string, message: RegExp) => ({
       code: "prompt_shadowed" as const,
-      level: "warning" as const,
       name,
       message: expect.stringMatching(message),
     });
@@ -308,14 +305,12 @@ describe("command name validation", () => {
     expect(notices.map((notice) => notice.code)).toEqual(Array(8).fill("invalid_name"));
     expect(notices[0]).toEqual({
       code: "invalid_name",
-      level: "warning",
       name: "Deploy",
       extensionId: "ops",
       message: expect.stringContaining('"Deploy"'),
     });
     expect(notices.at(-1)).toEqual({
       code: "invalid_name",
-      level: "warning",
       name: "My",
       message: expect.stringContaining("Prompt Template"),
     });
