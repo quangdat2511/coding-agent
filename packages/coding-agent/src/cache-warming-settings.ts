@@ -10,7 +10,7 @@ export const DEFAULT_CACHE_WARMING_NOTICES = false;
 export interface CacheWarmingSettings {
   readonly mode: CacheWarmingMode;
   readonly notices: boolean;
-  readonly noticesList: readonly string[];
+  readonly startupNotices: readonly string[];
 }
 
 export interface CacheWarmingSettingsHolder {
@@ -55,61 +55,45 @@ export function cacheWarmingSettingsOf(
   file: SettingsFile,
   env: Readonly<Record<string, string | undefined>>,
 ): CacheWarmingSettings {
-  const noticesList: string[] = [];
+  const startupNotices: string[] = [];
+  const modeRule = "it must be off, streaming or idle.";
 
-  // 1. Resolve cacheWarming mode
-  let fileMode: CacheWarmingMode | undefined;
-  if ("cacheWarming" in file.values && file.values.cacheWarming !== undefined) {
-    if (isCacheWarmingMode(file.values.cacheWarming)) {
-      fileMode = file.values.cacheWarming;
-    } else {
-      noticesList.push(
-        `Ignored ${SETTINGS_FILE_NAME} key "cacheWarming": must be "off", "streaming", or "idle".`,
-      );
-    }
+  const rawFileMode = file.values.cacheWarming;
+  const fileMode = isCacheWarmingMode(rawFileMode) ? rawFileMode : undefined;
+  if (rawFileMode !== undefined && fileMode === undefined) {
+    startupNotices.push(
+      `Ignored cacheWarming in ${SETTINGS_FILE_NAME}: ${modeRule} Using ${DEFAULT_CACHE_WARMING_MODE}.`,
+    );
   }
 
-  let envMode: CacheWarmingMode | undefined;
-  const rawEnvMode = env[CACHE_WARMING_ENV];
-  const trimmedEnvMode = rawEnvMode?.trim();
-  if (trimmedEnvMode !== undefined && trimmedEnvMode !== "") {
-    if (isCacheWarmingMode(trimmedEnvMode)) {
-      envMode = trimmedEnvMode;
-    } else {
-      noticesList.push(`Ignored ${CACHE_WARMING_ENV}: must be "off", "streaming", or "idle".`);
-    }
+  const rawEnvMode = env[CACHE_WARMING_ENV]?.trim();
+  const envMode = isCacheWarmingMode(rawEnvMode) ? rawEnvMode : undefined;
+  if (rawEnvMode && envMode === undefined) {
+    startupNotices.push(`Ignored ${CACHE_WARMING_ENV}: ${modeRule}`);
   }
 
-  const mode = envMode ?? fileMode ?? DEFAULT_CACHE_WARMING_MODE;
-
-  // 2. Resolve notices.cacheWarming
-  let fileNotices: boolean | undefined;
-  if ("notices" in file.values && file.values.notices !== undefined) {
-    if (!isPlainObject(file.values.notices)) {
-      noticesList.push(`Ignored ${SETTINGS_FILE_NAME} key "notices": must be a JSON object.`);
-    } else if (
-      "cacheWarming" in file.values.notices &&
-      file.values.notices.cacheWarming !== undefined
-    ) {
-      if (typeof file.values.notices.cacheWarming === "boolean") {
-        fileNotices = file.values.notices.cacheWarming;
-      } else {
-        noticesList.push(
-          `Ignored ${SETTINGS_FILE_NAME} key "notices.cacheWarming": must be a boolean.`,
-        );
-      }
-    }
+  const noticesSection = file.values.notices;
+  const noticesObject = isPlainObject(noticesSection) ? noticesSection : undefined;
+  const rawFileNotices = noticesObject?.cacheWarming;
+  const fileNotices = typeof rawFileNotices === "boolean" ? rawFileNotices : undefined;
+  if (
+    (noticesSection !== undefined && noticesObject === undefined) ||
+    (rawFileNotices !== undefined && fileNotices === undefined)
+  ) {
+    startupNotices.push(
+      `Ignored notices.cacheWarming in ${SETTINGS_FILE_NAME}: it must be true or false. Using ${DEFAULT_CACHE_WARMING_NOTICES}.`,
+    );
   }
 
-  let envNotices: boolean | undefined;
   const parsedEnvNotices = parseBooleanVariable(env[CACHE_WARMING_NOTICES_ENV]);
+  const envNotices = parsedEnvNotices.ok ? parsedEnvNotices.value : undefined;
   if (!parsedEnvNotices.ok) {
-    noticesList.push(`Ignored ${CACHE_WARMING_NOTICES_ENV}: must be "true", "1", "false", or "0".`);
-  } else {
-    envNotices = parsedEnvNotices.value;
+    startupNotices.push(`Ignored ${CACHE_WARMING_NOTICES_ENV}: it must be true, 1, false or 0.`);
   }
 
-  const notices = envNotices ?? fileNotices ?? DEFAULT_CACHE_WARMING_NOTICES;
-
-  return { mode, notices, noticesList };
+  return {
+    mode: envMode ?? fileMode ?? DEFAULT_CACHE_WARMING_MODE,
+    notices: envNotices ?? fileNotices ?? DEFAULT_CACHE_WARMING_NOTICES,
+    startupNotices,
+  };
 }

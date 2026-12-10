@@ -46,7 +46,12 @@ import {
   READ_ONLY_RUN,
 } from "./support/named-task.ts";
 import { noModeBits, permissionsIgnored } from "./support/platform.ts";
-import { replayInOrder, type SentRequest, withProvider } from "./support/recorded-provider.ts";
+import {
+  replay,
+  replayInOrder,
+  type SentRequest,
+  withProvider,
+} from "./support/recorded-provider.ts";
 import { SCRIPTED_SYSTEM_PROMPT, scriptedAgent } from "./support/scripted-agent.ts";
 import { anyAge, candidateRowsOf } from "./support/session-candidates.ts";
 import {
@@ -61,6 +66,7 @@ import {
   writeLockOf,
   writeSessionLines,
 } from "./support/session-file.ts";
+import { FakeWarmingClock } from "./support/warming-clock.ts";
 
 const secret = "sk-test-credential-value";
 const SESSION_ID = "0b8f7a2e-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
@@ -123,6 +129,7 @@ interface Setup {
   readonly noExtensions?: true;
   readonly trustRepoExtensions?: true;
   readonly readSettingsText?: ReadSettingsText;
+  readonly cacheWarmingClock?: FakeWarmingClock;
 }
 
 // A scripted Agent Run starts no child, so it needs no launcher.
@@ -177,6 +184,9 @@ function start(setup: Setup = {}) {
         : { prepareAgentRuns: setup.prepare }
       : { prepareAgentRuns: scriptedAgent().prepare }),
     ...(setup.readSettingsText === undefined ? {} : { readSettingsText: setup.readSettingsText }),
+    ...(setup.cacheWarmingClock === undefined
+      ? {}
+      : { cacheWarmingClock: setup.cacheWarmingClock }),
   });
   return { tui, stdout, stderr, controller, exited };
 }
@@ -363,7 +373,7 @@ describe("the Settings File", () => {
     expect(notices(run.tui.latest())).not.toContain(
       "Ignored settings.json: it is not valid JSON. Using the default values.",
     );
-    await finish(run);
+    await quit(run);
   });
 
   it("emits startup notices for invalid cacheWarming settings without echoing values", async () => {
@@ -381,16 +391,89 @@ describe("the Settings File", () => {
     });
     await waitFor(() => run.tui.mounted(), "the TUI");
 
-    const shown = notices(run.tui.latest());
-    expect(shown).toHaveLength(4);
-    for (const notice of shown) {
-      expect(notice).not.toContain(secretFile);
-      expect(notice).not.toContain(secretEnv);
-      expect(notice).not.toContain("not-bool");
-      expect(notice).not.toContain("maybe");
-    }
+    expect(notices(run.tui.latest())).toEqual([
+      "Ignored cacheWarming in settings.json: it must be off, streaming or idle. Using idle.",
+      "Ignored CODING_AGENT_CACHE_WARMING: it must be off, streaming or idle.",
+      "Ignored notices.cacheWarming in settings.json: it must be true or false. Using false.",
+      "Ignored CODING_AGENT_CACHE_WARMING_NOTICES: it must be true, 1, false or 0.",
+    ]);
     await finish(run);
   });
+
+  it.each([
+    { source: "settings.json", fileMode: "streaming", envMode: undefined },
+    { source: "an environment override", fileMode: "off", envMode: "streaming" },
+  ])(
+    "keeps streaming mode from $source across Ctrl+N and Ctrl+R",
+    async ({ fileMode, envMode }) => {
+      const newId = "7c6b5a49-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+      await writeFile(settingsPath(), JSON.stringify({ cacheWarming: fileMode }));
+      const clock = new FakeWarmingClock();
+      const answer = replay("anthropic/text-turn.txt");
+      let responseReady = Promise.resolve();
+      await withProvider(
+        async (request) => {
+          await responseReady;
+          return answer(request);
+        },
+        async (sent) => {
+          const run = start({
+            sessionIds: [SESSION_ID, newId],
+            prepare: undefined,
+            launcher: realLauncher(),
+            provider: "anthropic",
+            model: "claude-haiku-4-5",
+            cacheWarmingClock: clock,
+            env: offlineEnv({
+              ANTHROPIC_API_KEY: secret,
+              CODING_AGENT_CACHE_RETENTION: "short",
+              ...(envMode === undefined ? {} : { CODING_AGENT_CACHE_WARMING: envMode }),
+            }),
+          });
+          const expectStreamingWarming = async (task: string) => {
+            const turn = Promise.withResolvers<void>();
+            responseReady = turn.promise;
+            const previousRequests = sent.length;
+            const previousOutcomes = outcomes(run.tui.latest()).length;
+            try {
+              expect(await submit(run.tui, task)).toMatchObject({ ok: true });
+              await waitFor(() => sent.length > previousRequests, "the model request");
+              expect(clock.pending).toBe(1);
+            } finally {
+              turn.resolve();
+            }
+            await awaitOutcomes(run.tui, previousOutcomes + 1);
+            await awaitIdle(run.tui);
+            expect(outcomes(run.tui.latest()).at(-1)).toBe("succeeded");
+            expect(clock.pending).toBe(0);
+          };
+
+          try {
+            await waitFor(() => run.tui.mounted(), "the TUI");
+            await expectStreamingWarming("first task");
+            // An edit to the Settings File takes effect only on the next CLI start.
+            await writeFile(settingsPath(), JSON.stringify({ cacheWarming: "idle" }));
+
+            expect(await run.tui.act("session.new", { discard: 0 })).toMatchObject({
+              ok: true,
+              sessionId: newId,
+            });
+            await expectStreamingWarming("new Session task");
+
+            expect(
+              await run.tui.act("session.resume", { sessionId: SESSION_ID, discard: 0 }),
+            ).toEqual({
+              ok: true,
+            });
+            expect(run.tui.latest().session.id).toBe(SESSION_ID);
+            await expectStreamingWarming("resumed Session task");
+          } finally {
+            await finish(run);
+          }
+        },
+      );
+    },
+  );
 });
 
 describe("a Coding Task", () => {

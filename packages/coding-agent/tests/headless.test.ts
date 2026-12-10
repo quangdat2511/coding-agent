@@ -1329,19 +1329,37 @@ describe("a headless run and the Settings File", () => {
     );
   });
 
-  it("runs when it holds keys that headless does not read, such as an invalid cacheWarming", async () => {
-    const { prepare } = withSettings((path) =>
-      Bun.write(path, JSON.stringify({ cacheWarming: "bogus", unknown: [1] })),
-    );
-    await runNamedTask(
-      inOrder([googleTurn({ text: "done" })]),
-      ({ result, stderr }) => {
-        expect(result.exitCode).toBe(0);
-        expect(stderr).not.toContain("invalid configuration");
-      },
-      { prepare },
-    );
-  });
+  it.each(["default", "terminalbench"] as const)(
+    "ignores invalid cache warming file settings and environment variables under --profile %s",
+    async (profile) => {
+      const { prepare } = withSettings((path) =>
+        Bun.write(
+          path,
+          JSON.stringify({
+            cacheWarming: "bogus",
+            notices: { cacheWarming: "maybe" },
+            unknown: [1],
+          }),
+        ),
+      );
+      await runNamedTask(
+        inOrder([googleTurn({ text: "done" })]),
+        ({ result, stderr, sent }) => {
+          expect(result.exitCode).toBe(0);
+          expect(sent).toHaveLength(1);
+          expect(stderr).not.toMatch(/cacheWarming|CODING_AGENT_CACHE_WARMING/);
+        },
+        {
+          prepare,
+          profile,
+          env: {
+            CODING_AGENT_CACHE_WARMING: "bogus-env-mode",
+            CODING_AGENT_CACHE_WARMING_NOTICES: "maybe-env",
+          },
+        },
+      );
+    },
+  );
 
   it("is never read from the repository or the working directory", async () => {
     await runNamedTask(

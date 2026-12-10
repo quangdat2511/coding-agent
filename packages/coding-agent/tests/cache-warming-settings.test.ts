@@ -15,19 +15,19 @@ describe("cacheWarmingSettingsOf", () => {
     expect(result).toEqual({
       mode: "idle",
       notices: false,
-      noticesList: [],
+      startupNotices: [],
     });
   });
 
   it("ignores unknown keys such as compaction", () => {
     const result = cacheWarmingSettingsOf(
-      makeFile({ compaction: false, unknownKey: 123, cacheWarming: "streaming" }),
+      makeFile({ compaction: false, cacheWarming: "streaming", notices: { unknownKey: 123 } }),
       {},
     );
     expect(result).toEqual({
       mode: "streaming",
       notices: false,
-      noticesList: [],
+      startupNotices: [],
     });
   });
 
@@ -41,7 +41,7 @@ describe("cacheWarmingSettingsOf", () => {
     expect(result).toEqual({
       mode: "off",
       notices: false,
-      noticesList: [],
+      startupNotices: [],
     });
   });
 
@@ -55,7 +55,7 @@ describe("cacheWarmingSettingsOf", () => {
     expect(result).toEqual({
       mode: "streaming",
       notices: true,
-      noticesList: [],
+      startupNotices: [],
     });
   });
 
@@ -74,32 +74,25 @@ describe("cacheWarmingSettingsOf", () => {
   });
 
   it("falls back and emits startup notices without echoing invalid values", () => {
-    const secretMode = "SECRET_INVALID_MODE";
-    const secretNotice = "SECRET_INVALID_BOOL";
     const file = makeFile({
       cacheWarming: "BAD_FILE_MODE",
       notices: { cacheWarming: "BAD_FILE_BOOL" },
     });
     const env = {
-      CODING_AGENT_CACHE_WARMING: secretMode,
-      CODING_AGENT_CACHE_WARMING_NOTICES: secretNotice,
+      CODING_AGENT_CACHE_WARMING: "SECRET_INVALID_MODE",
+      CODING_AGENT_CACHE_WARMING_NOTICES: "SECRET_INVALID_BOOL",
     };
 
-    const result = cacheWarmingSettingsOf(file, env);
-    expect(result.mode).toBe("idle");
-    expect(result.notices).toBe(false);
-    expect(result.noticesList).toHaveLength(4);
-    for (const notice of result.noticesList) {
-      expect(notice).not.toContain(secretMode);
-      expect(notice).not.toContain(secretNotice);
-      expect(notice).not.toContain("BAD_FILE_MODE");
-      expect(notice).not.toContain("BAD_FILE_BOOL");
-    }
-    expect(result.noticesList[0]).toContain("settings.json");
-    expect(result.noticesList[0]).toContain("cacheWarming");
-    expect(result.noticesList[1]).toContain("CODING_AGENT_CACHE_WARMING");
-    expect(result.noticesList[2]).toContain("notices.cacheWarming");
-    expect(result.noticesList[3]).toContain("CODING_AGENT_CACHE_WARMING_NOTICES");
+    expect(cacheWarmingSettingsOf(file, env)).toEqual({
+      mode: "idle",
+      notices: false,
+      startupNotices: [
+        "Ignored cacheWarming in settings.json: it must be off, streaming or idle. Using idle.",
+        "Ignored CODING_AGENT_CACHE_WARMING: it must be off, streaming or idle.",
+        "Ignored notices.cacheWarming in settings.json: it must be true or false. Using false.",
+        "Ignored CODING_AGENT_CACHE_WARMING_NOTICES: it must be true, 1, false or 0.",
+      ],
+    });
   });
 
   it("falls back to valid file value when env is invalid", () => {
@@ -111,16 +104,19 @@ describe("cacheWarmingSettingsOf", () => {
     const result = cacheWarmingSettingsOf(file, env);
     expect(result.mode).toBe("streaming");
     expect(result.notices).toBe(true);
-    expect(result.noticesList).toHaveLength(2);
+    expect(result.startupNotices).toHaveLength(2);
   });
 
-  it("emits notice when notices in settings.json is not a JSON object", () => {
-    const result = cacheWarmingSettingsOf(makeFile({ notices: "bad-notices-type" }), {});
-    expect(result.notices).toBe(false);
-    expect(result.noticesList).toHaveLength(1);
-    expect(result.noticesList[0]).toContain("notices");
-    expect(result.noticesList[0]).not.toContain("bad-notices-type");
-  });
+  it.each([{ notices: "bad-notices-type" }, { notices: true }, { notices: null }, { notices: [] }])(
+    "names notices.cacheWarming when its parent is invalid (%j)",
+    (values) => {
+      const result = cacheWarmingSettingsOf(makeFile(values), {});
+      expect(result.notices).toBe(false);
+      expect(result.startupNotices).toEqual([
+        "Ignored notices.cacheWarming in settings.json: it must be true or false. Using false.",
+      ]);
+    },
+  );
 });
 
 describe("createCacheWarmingSettingsHolder", () => {
