@@ -129,7 +129,7 @@ export interface PromptTemplateDiagnostic {
   readonly source: PromptTemplateSource;
   readonly path: string;
   readonly message: string;
-  // For a `collision`: the file that kept the command name.
+  // For a `collision`: the file that kept the Slash Command name.
   readonly winnerPath?: string;
   // True only for an explicit `--prompt-template` path at startup, which exits `2` (§4.7).
   readonly fatal: boolean;
@@ -153,7 +153,7 @@ export interface DiscoverPromptTemplatesResult {
 }
 
 const DESCRIPTION_FALLBACK_LENGTH = 60;
-const COMMAND_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const SLASH_COMMAND_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 interface ParsedTemplateFile {
   readonly description: string;
@@ -169,6 +169,10 @@ function parseTemplateFile(raw: string): ParsedTemplateFile {
   const text = raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
   let fields: Record<string, unknown> = {};
   let body = text;
+  // Splits the frontmatter exactly as Pi does, on purpose: the delimiters are prefixes, not whole
+  // `---` lines. A first line such as `---foo` still opens the frontmatter and the YAML starts at
+  // `oo`, since one character after `---` is dropped as the line break. Any later line that starts
+  // with `---` (such as `----` or `--- text`) closes it, and the rest of that line begins the body.
   const end = text.startsWith("---") ? text.indexOf("\n---", 3) : -1;
   if (end !== -1) {
     const yaml = text.slice(4, end);
@@ -207,7 +211,8 @@ interface CandidateFile {
 }
 
 // Collects the diagnostics of one discovery and decides which are fatal: only an explicit
-// `--prompt-template` path at startup fails fast, and never for a name collision (§4.5, §4.7).
+// `--prompt-template` path at startup fails fast, and never for a Slash Command name collision
+// (§4.5, §4.7).
 class Diagnostics {
   readonly list: PromptTemplateDiagnostic[] = [];
 
@@ -348,41 +353,43 @@ export async function discoverPromptTemplates(
   const diagnostics = new Diagnostics(options.mode);
   // Canonical path keys already met.
   const seenFiles = new Set<string>();
-  // The file that took each command name: first wins, even when it then fails to load, so a broken
-  // higher-priority template never hands its name to a lower-priority one (§4.2 control 2, §4.5).
+  // The file that took each Slash Command name: first wins, even when it then fails to load, so a
+  // broken higher-priority template never hands its name to a lower-priority one (§4.2 control 2,
+  // §4.5).
   const winners = new Map<string, { readonly path: string; readonly loaded: boolean }>();
   // Resolved when the first repository-local candidate needs it.
   let canonicalRepoRoot: string | undefined;
 
   for (const { source, filePath } of await candidateFiles(options, path, diagnostics)) {
     const name = path.basename(filePath).slice(0, -".md".length);
-    const validName = COMMAND_NAME.test(name);
-    // Records a file with a valid name that failed to load as the holder of its name.
-    const failed = (code: PromptTemplateDiagnosticCode, message: string): void => {
+    const validName = SLASH_COMMAND_NAME.test(name);
+    // Records why this file failed to load and, when its name is valid and still free, makes it the
+    // holder of that name.
+    const recordFailure = (code: PromptTemplateDiagnosticCode, message: string): void => {
       diagnostics.add(code, source, filePath, message);
       if (validName && !winners.has(name)) winners.set(name, { path: filePath, loaded: false });
     };
+    const recordReadFailure = (error: unknown): void =>
+      recordFailure("read_error", `Failed to read Prompt Template: ${errorMessage(error)}`);
 
     let canonicalPath: string;
     try {
       canonicalPath = await realpath(filePath);
       if (source === "repo") canonicalRepoRoot ??= await realpath(options.repoRoot);
     } catch (error) {
-      failed("read_error", `Failed to read Prompt Template: ${errorMessage(error)}`);
+      recordReadFailure(error);
       continue;
     }
 
-    const key = canonicalPathKey(canonicalPath, platform);
-    if (seenFiles.has(key)) continue;
-    seenFiles.add(key);
-
     // Only repository-local templates must stay inside the Repository Root (§4.2, control 4).
+    // Checked before the duplicate check, so an escaping link is reported even when its file was
+    // already loaded from another source.
     if (
       source === "repo" &&
       canonicalRepoRoot !== undefined &&
       !isPathWithin(canonicalRepoRoot, canonicalPath, platform)
     ) {
-      failed(
+      recordFailure(
         "path_escape",
         `Repository-local Prompt Template resolves outside the Repository Root: ${canonicalPath}`,
       );
@@ -394,10 +401,16 @@ export async function discoverPromptTemplates(
         "invalid_name",
         source,
         filePath,
-        `Prompt Template name "${name}" must match ${COMMAND_NAME.source}`,
+        `Slash Command name "${name}" must match ${SLASH_COMMAND_NAME.source}`,
       );
       continue;
     }
+
+    // A file is met only once it passes the checks above, so a rejected path never hides another
+    // path to the same file.
+    const key = canonicalPathKey(canonicalPath, platform);
+    if (seenFiles.has(key)) continue;
+    seenFiles.add(key);
 
     const winner = winners.get(name);
     if (winner !== undefined) {
@@ -418,14 +431,17 @@ export async function discoverPromptTemplates(
       // check cannot redirect the read outside the Repository Root.
       text = await readFile(canonicalPath, "utf8");
     } catch (error) {
-      failed("read_error", `Failed to read Prompt Template: ${errorMessage(error)}`);
+      recordReadFailure(error);
       continue;
     }
     let parsed: ParsedTemplateFile;
     try {
       parsed = parseTemplateFile(text);
     } catch (error) {
-      failed("invalid_frontmatter", `Invalid Prompt Template frontmatter: ${errorMessage(error)}`);
+      recordFailure(
+        "invalid_frontmatter",
+        `Invalid Prompt Template frontmatter: ${errorMessage(error)}`,
+      );
       continue;
     }
     winners.set(name, { path: filePath, loaded: true });

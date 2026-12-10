@@ -249,7 +249,7 @@ describe("discoverPromptTemplates: scanning a prompt folder (ADR 0014 §4.1, §4
     });
   });
 
-  it("skips a file whose name is not a valid command name, with a notice", async () => {
+  it("skips a file whose name is not a valid Slash Command name, with a notice", async () => {
     await withLayout(async (layout) => {
       const valid = ["a.b_c-1", "9lives", "x".repeat(64)];
       const invalid = ["Review", "-dash", "_under", "has space", "x".repeat(65), ""];
@@ -531,9 +531,50 @@ describe("discoverPromptTemplates: precedence and collisions (ADR 0014 §4.5)", 
       });
     },
   );
+  it.skipIf(noSymlinks)(
+    "keeps a valid template when a link with an invalid name to the same file sorts before it",
+    async () => {
+      await withLayout(async (layout) => {
+        const good = await writeFile(join(layout.userPrompts, "good.md"), "Good\n");
+        // "B" sorts before "g", so the link is met first.
+        const badLink = join(layout.userPrompts, "Bad.md");
+        await symlink(good, badLink);
+
+        const result = await discover(layout);
+
+        expect(result.templates.map(({ name, source }) => `${source}:${name}`)).toEqual([
+          "user:good",
+        ]);
+        expect(result.diagnostics.map(({ code, path }) => ({ code, path }))).toEqual([
+          { code: "invalid_name", path: badLink },
+        ]);
+      });
+    },
+  );
 });
 
 describe("discoverPromptTemplates: path containment (ADR 0014 §4.2)", () => {
+  it.skipIf(noSymlinks)(
+    "rejects a repository-local link outside the root even when its file is already loaded",
+    async () => {
+      await withLayout(async (layout) => {
+        const outside = await writeFile(join(layout.elsewhere, "shared.md"), "Shared\n");
+        await mkdir(layout.repoPrompts, { recursive: true });
+        const leak = join(layout.repoPrompts, "leak.md");
+        await symlink(outside, leak);
+
+        const result = await discover(layout, { cliPaths: [outside] });
+
+        expect(result.templates.map(({ name, source }) => `${source}:${name}`)).toEqual([
+          "cli:shared",
+        ]);
+        expect(
+          result.diagnostics.map(({ code, source, path }) => ({ code, source, path })),
+        ).toEqual([{ code: "path_escape", source: "repo", path: leak }]);
+      });
+    },
+  );
+
   it.skipIf(noSymlinks)(
     "rejects a repository-local link resolving outside the Repository Root, keeping links inside it",
     async () => {
