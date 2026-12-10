@@ -6,6 +6,10 @@ import {
   EXTENSION_ENTRY_CUSTOM_TYPE_PATTERN,
   type StoredExtensionEntry,
 } from "./extensions/entries.ts";
+import {
+  EXTENSION_MESSAGE_CUSTOM_TYPE_PATTERN,
+  type StoredExtensionMessage,
+} from "./extensions/messages.ts";
 import { type InterruptedRun, interruptedEntryOf } from "./interrupted-run.ts";
 import type { ModelId } from "./run-config.ts";
 import { SCHEMA_VERSION, type SystemPromptRecord } from "./session-file.ts";
@@ -128,6 +132,17 @@ function isWellFormed(fields: Fields): boolean {
         !Number.isNaN(Date.parse(fields.occurredAt)) &&
         "data" in fields
       );
+    case "extension_message":
+      return (
+        typeof fields.occurredAt === "string" &&
+        typeof fields.extension === "string" &&
+        typeof fields.customType === "string" &&
+        typeof fields.content === "string" &&
+        typeof fields.display === "boolean" &&
+        fields.extension.length > 0 &&
+        EXTENSION_MESSAGE_CUSTOM_TYPE_PATTERN.test(fields.customType) &&
+        !Number.isNaN(Date.parse(fields.occurredAt))
+      );
     case "usage":
       return (
         fields.kind === "cache_warm" &&
@@ -187,6 +202,7 @@ export function parseSavedSession(bytes: Buffer): SavedSession | undefined {
   const log: SavedLogEntry[] = [];
   const extensionEntries: StoredExtensionEntry[] = [];
   const openRunIds = new Set<string>();
+  let extensionMessageCount = 0;
 
   for (const { line } of lines) {
     if (line.kind === "newer") condition = "newer";
@@ -229,6 +245,21 @@ export function parseSavedSession(bytes: Buffer): SavedSession | undefined {
         extensionEntries.push({ occurredAt, extension, customType, data });
         break;
       }
+      case "extension_message": {
+        const { occurredAt, extension, customType, content, display, details } =
+          fields as unknown as StoredExtensionMessage;
+        log.push({
+          type: "extension_message",
+          id: `extension-message-${++extensionMessageCount}`,
+          occurredAt,
+          extension,
+          customType,
+          content,
+          display,
+          ...(details === undefined ? {} : { details }),
+        });
+        break;
+      }
       case "usage": {
         const { occurredAt, kind, provider, model, usage, note } =
           fields as unknown as StoredUsageEntry;
@@ -269,6 +300,9 @@ export function transcriptOf(log: readonly SavedLogEntry[]): Message[] {
   return log.flatMap((entry) => {
     if (entry.type === "interrupted") {
       return [...entry.toolResults.map(({ message }) => message), entry.outcomeNote];
+    }
+    if (entry.type === "extension_message") {
+      return [{ role: "user", content: entry.content }];
     }
     const run = isRunEvent(entry) ? runs.get(entry.runId) : undefined;
     return run?.[0] === entry ? transcriptFromRunEvents(run) : [];

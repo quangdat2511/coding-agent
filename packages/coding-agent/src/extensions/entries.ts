@@ -10,7 +10,7 @@ export const MAX_EXTENSION_ENTRY_LINE_BYTES = 64 * 1024;
 
 type Redact = (text: string) => string;
 
-function redactJsonValue<T>(value: T, redact: Redact): T {
+export function redactJsonValue<T>(value: T, redact: Redact): T {
   if (typeof value === "string") return redact(value) as T;
   if (Array.isArray(value)) {
     return value.map((item) => redactJsonValue(item, redact)) as T;
@@ -66,24 +66,24 @@ export interface ExtensionEntryStore {
   unloadedExtensionIds(loadedIds: ReadonlySet<string>): readonly string[];
 }
 
-function assertJsonRoundTripValue(value: unknown, ancestors: Set<object>): void {
+function assertJsonRoundTripValue(value: unknown, ancestors: Set<object>, label: string): void {
   if (value === null || typeof value === "boolean" || typeof value === "string") return;
   if (typeof value === "number") {
     if (!Number.isFinite(value)) {
       throw new Error(
-        "Extension Entry data must survive JSON.stringify/JSON.parse (non-finite number is not allowed)",
+        `${label} must survive JSON.stringify/JSON.parse (non-finite number is not allowed)`,
       );
     }
     return;
   }
   if (typeof value !== "object") {
     throw new Error(
-      `Extension Entry data must survive JSON.stringify/JSON.parse (unsupported type: ${typeof value})`,
+      `${label} must survive JSON.stringify/JSON.parse (unsupported type: ${typeof value})`,
     );
   }
   if (ancestors.has(value)) {
     throw new Error(
-      "Extension Entry data must survive JSON.stringify/JSON.parse (circular reference is not allowed)",
+      `${label} must survive JSON.stringify/JSON.parse (circular reference is not allowed)`,
     );
   }
   if (Array.isArray(value)) {
@@ -92,10 +92,10 @@ function assertJsonRoundTripValue(value: unknown, ancestors: Set<object>): void 
       for (let i = 0; i < value.length; i += 1) {
         if (!(i in value)) {
           throw new Error(
-            "Extension Entry data must survive JSON.stringify/JSON.parse (sparse array is not allowed)",
+            `${label} must survive JSON.stringify/JSON.parse (sparse array is not allowed)`,
           );
         }
-        assertJsonRoundTripValue(value[i], ancestors);
+        assertJsonRoundTripValue(value[i], ancestors, label);
       }
     } finally {
       ancestors.delete(value);
@@ -105,13 +105,13 @@ function assertJsonRoundTripValue(value: unknown, ancestors: Set<object>): void 
   const proto = Object.getPrototypeOf(value);
   if (proto !== Object.prototype && proto !== null) {
     throw new Error(
-      "Extension Entry data must survive JSON.stringify/JSON.parse (non-plain object is not allowed)",
+      `${label} must survive JSON.stringify/JSON.parse (non-plain object is not allowed)`,
     );
   }
   ancestors.add(value);
   try {
     for (const key of Object.keys(value)) {
-      assertJsonRoundTripValue((value as Record<string, unknown>)[key], ancestors);
+      assertJsonRoundTripValue((value as Record<string, unknown>)[key], ancestors, label);
     }
   } finally {
     ancestors.delete(value);
@@ -126,21 +126,21 @@ function validateCustomType(customType: unknown): asserts customType is string {
   }
 }
 
-function roundTripJsonData(data: unknown): JsonValue {
-  assertJsonRoundTripValue(data, new Set<object>());
+export function roundTripJsonData(data: unknown, label = "Extension Entry data"): JsonValue {
+  assertJsonRoundTripValue(data, new Set<object>(), label);
   let serialized: string | undefined;
   try {
     serialized = JSON.stringify(data);
   } catch (error) {
-    throw new Error(`Extension Entry data failed JSON.stringify: ${errorMessage(error)}`);
+    throw new Error(`${label} failed JSON.stringify: ${errorMessage(error)}`);
   }
   if (typeof serialized !== "string") {
-    throw new Error("Extension Entry data must survive JSON.stringify/JSON.parse");
+    throw new Error(`${label} must survive JSON.stringify/JSON.parse`);
   }
   try {
     return JSON.parse(serialized) as JsonValue;
   } catch (error) {
-    throw new Error(`Extension Entry data failed JSON.parse: ${errorMessage(error)}`);
+    throw new Error(`${label} failed JSON.parse: ${errorMessage(error)}`);
   }
 }
 

@@ -1,5 +1,6 @@
 import type { RunEvent, UsageTotals } from "@coding-agent/agent-core";
 import type { UserMessage } from "@coding-agent/ai";
+import type { StoredExtensionMessage } from "./extensions/messages.ts";
 import type { ExtensionTone } from "./extensions/public.ts";
 
 // A Session notice: a row of the Session view in the Session Controller's own words (ADR 0009
@@ -47,11 +48,18 @@ export interface CacheWarmUsageEntry extends StoredUsageEntry {
   readonly type: "usage";
 }
 
+export interface SessionExtensionMessage extends StoredExtensionMessage {
+  readonly type: "extension_message";
+  // Unique across the Session's log, used as the Session view entry id when display is true.
+  readonly id: string;
+}
+
 export type SavedLogEntry =
   | RunEvent
   | SessionReasoning
   | SessionInterruptedRun
-  | CacheWarmUsageEntry;
+  | CacheWarmUsageEntry
+  | SessionExtensionMessage;
 
 // One entry of a Session's log, in the order the Session Controller published it: a Run Event,
 // deltas and progress included, a Session notice, or the stored reasoning or interrupted run of a

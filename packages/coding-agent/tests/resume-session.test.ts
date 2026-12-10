@@ -657,3 +657,70 @@ describe("a refused resume", () => {
     },
   );
 });
+
+describe("resuming a Session with extension_message records", () => {
+  it("replays extension_message records into Transcript as user messages without details", async () => {
+    await save([
+      headerLine(SAVED_SESSION_ID, root),
+      promptLine({ text: "Built when the Session was created." }),
+      recordLine("extension_message", {
+        occurredAt: "2026-12-02T10:59:59.000Z",
+        extension: "review-ext",
+        customType: "seed",
+        content: "Pre-task checklist",
+        display: false,
+        details: { hiddenPayload: "do-not-send-to-model" },
+      }),
+      ...runLines("run-1", "Fix it", "11:00"),
+      recordLine("extension_message", {
+        occurredAt: "2026-12-02T11:05:00.000Z",
+        extension: "review-ext",
+        customType: "summary",
+        content: "Review passed",
+        display: true,
+        details: { checks: 3 },
+      }),
+    ]);
+
+    const { session, lock } = await resumed();
+    try {
+      const answer = expect.objectContaining({
+        role: "assistant",
+        content: [{ type: "text", text: "Done." }],
+      });
+      expect(session.transcript).toEqual([
+        { role: "user", content: "Pre-task checklist" },
+        { role: "user", content: "Fix it" },
+        answer,
+        { role: "user", content: "Review passed" },
+      ]);
+      expect(JSON.stringify(session.transcript)).not.toContain("do-not-send-to-model");
+      expect(JSON.stringify(session.transcript)).not.toContain("checks");
+      expect(
+        (session.log ?? [])
+          .filter((entry) => entry.type === "extension_message")
+          .map((entry) => ({
+            extension: entry.extension,
+            customType: entry.customType,
+            content: entry.content,
+            display: entry.display,
+          })),
+      ).toEqual([
+        {
+          extension: "review-ext",
+          customType: "seed",
+          content: "Pre-task checklist",
+          display: false,
+        },
+        {
+          extension: "review-ext",
+          customType: "summary",
+          content: "Review passed",
+          display: true,
+        },
+      ]);
+    } finally {
+      lock.release();
+    }
+  });
+});

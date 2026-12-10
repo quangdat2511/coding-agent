@@ -2544,6 +2544,7 @@ describe("the Session Actions", () => {
       save: (event) => saved.push(event.type),
       saveName: () => {},
       saveExtensionEntry: () => {},
+      saveExtensionMessage: () => {},
       saveUsage: () => {},
     };
     const startOn = (sessionFile: SessionFile | undefined) =>
@@ -3058,6 +3059,7 @@ describe("SessionController extensions.reload", () => {
       save: (event) => saved.push(event.type),
       saveName: () => {},
       saveExtensionEntry: () => {},
+      saveExtensionMessage: () => {},
       saveUsage: () => {},
     };
     const started = start({
@@ -3498,6 +3500,7 @@ describe("cache warming through the Session Controller", () => {
           save: () => {},
           saveName: () => {},
           saveExtensionEntry: () => {},
+          saveExtensionMessage: () => {},
           saveUsage: (entry) => savedUsages.push(entry),
         };
         const updates: ControllerUpdate[] = [];
@@ -3566,6 +3569,7 @@ describe("cache warming through the Session Controller", () => {
           save: () => {},
           saveName: () => {},
           saveExtensionEntry: () => {},
+          saveExtensionMessage: () => {},
           saveUsage: (entry) => {
             savedUsages.push(entry);
             throw new Error("disk full");
@@ -3618,6 +3622,7 @@ describe("cache warming through the Session Controller", () => {
           save: () => {},
           saveName: () => {},
           saveExtensionEntry: () => {},
+          saveExtensionMessage: () => {},
           saveUsage: (entry) => savedUsages.push(entry),
         };
         const started = start({
@@ -3677,6 +3682,7 @@ describe("cache warming through the Session Controller", () => {
           save: () => {},
           saveName: () => {},
           saveExtensionEntry: () => {},
+          saveExtensionMessage: () => {},
           saveUsage: (entry) => savedUsages.push(entry),
         };
         const started = start({
@@ -3718,6 +3724,7 @@ describe("cache warming through the Session Controller", () => {
           save: () => {},
           saveName: () => {},
           saveExtensionEntry: () => {},
+          saveExtensionMessage: () => {},
           saveUsage: (entry) => savedUsages.push(entry),
         };
         const started = start({
@@ -3762,6 +3769,7 @@ describe("cache warming through the Session Controller", () => {
           save: () => {},
           saveName: () => {},
           saveExtensionEntry: () => {},
+          saveExtensionMessage: () => {},
           saveUsage: (entry) => savedUsages.push(entry),
         };
         const switcher = fakeSwitcher();

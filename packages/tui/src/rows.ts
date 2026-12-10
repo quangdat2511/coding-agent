@@ -90,6 +90,8 @@ function layoutEntry(entry: SessionViewEntry, columns: number): Line[] {
     // A built-in notice is a warning, drawn in amber; an Extension notice carries its own tone.
     case "notice":
       return wrap(entry.text, columns).map((text) => [{ text, tone: entry.tone ?? "warning" }]);
+    case "extension_message":
+      return plain(wrap(`[${entry.extensionId}] ${entry.text}`, columns));
     case "outcome":
       return plain(outcomeLines(entry, columns));
     default: {
