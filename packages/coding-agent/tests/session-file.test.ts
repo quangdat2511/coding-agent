@@ -308,6 +308,121 @@ describe("the usage record", () => {
   });
 });
 
+describe("extension_message records", () => {
+  it("buffers messages before the first run_started and flushes them in order when run_started creates the file", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const file = createSessionFile(
+        sessionFileOptions(folder, {
+          redact: (text) => text.replaceAll(secret, "[redacted]"),
+        }),
+      );
+
+      file.saveExtensionMessage({
+        occurredAt: "2026-12-02T10:43:58.000Z",
+        extension: "my-ext",
+        customType: "context.seed",
+        content: `Loaded secret ${secret}`,
+        display: false,
+        details: { key: secret },
+      });
+      file.saveExtensionMessage({
+        occurredAt: "2026-12-02T10:43:59.000Z",
+        extension: "my-ext",
+        customType: "notice.banner",
+        content: "Ready",
+        display: true,
+      });
+
+      expect(await sessionFileNames(folder)).toEqual([]);
+
+      file.save(runStarted);
+
+      const lines = await savedLines(folder);
+      expect(lines.map(({ record }) => record)).toEqual([
+        "header",
+        "system_prompt",
+        "extension_message",
+        "extension_message",
+        "event",
+      ]);
+      expect(lines[2]).toEqual({
+        schemaVersion: 1,
+        record: "extension_message",
+        occurredAt: "2026-12-02T10:43:58.000Z",
+        extension: "my-ext",
+        customType: "context.seed",
+        content: "Loaded secret [redacted]",
+        display: false,
+        details: { key: "[redacted]" },
+      });
+      expect(lines[3]).toEqual({
+        schemaVersion: 1,
+        record: "extension_message",
+        occurredAt: "2026-12-02T10:43:59.000Z",
+        extension: "my-ext",
+        customType: "notice.banner",
+        content: "Ready",
+        display: true,
+      });
+      expect("details" in (lines[3] ?? {})).toBe(false);
+    });
+  });
+
+  it("enforces validation and 64 KiB cap on saveExtensionMessage and supports reopenSessionFile", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const file = createSessionFile(sessionFileOptions(folder));
+
+      expect(() =>
+        file.saveExtensionMessage({
+          occurredAt: "2026-12-02T10:43:59.000Z",
+          extension: "my-ext",
+          customType: "bad type!",
+          content: "x",
+          display: true,
+        }),
+      ).toThrow(/customType/);
+
+      expect(() =>
+        file.saveExtensionMessage({
+          occurredAt: "2026-12-02T10:43:59.000Z",
+          extension: "my-ext",
+          customType: "too_big",
+          content: "a".repeat(65 * 1024),
+          display: true,
+        }),
+      ).toThrow(/65536/);
+
+      file.save(runStarted);
+      const [fileName] = await sessionFileNames(folder);
+      const reopened = reopenSessionFile({
+        path: join(folder, fileName ?? ""),
+        redact: (text) => text.replaceAll(secret, "[redacted]"),
+      });
+      reopened.saveExtensionMessage({
+        occurredAt: "2026-12-02T10:46:00.000Z",
+        extension: "my-ext",
+        customType: "followup",
+        content: `After resume ${secret}`,
+        display: true,
+        details: { nested: secret },
+      });
+
+      expect((await savedLines(folder)).slice(3)).toEqual([
+        {
+          schemaVersion: 1,
+          record: "extension_message",
+          occurredAt: "2026-12-02T10:46:00.000Z",
+          extension: "my-ext",
+          customType: "followup",
+          content: "After resume [redacted]",
+          display: true,
+          details: { nested: "[redacted]" },
+        },
+      ]);
+    });
+  });
+});
+
 describe("a write that fails", () => {
   function failing(
     operation: keyof SessionFileSystem,

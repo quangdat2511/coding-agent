@@ -239,6 +239,13 @@ export type SessionViewEntry =
       readonly tone?: ExtensionTone;
     }
   | {
+      // A model-visible Extension Message displayed in the Session view (ADR 0014 §3.5, §5.6).
+      readonly kind: "extension_message";
+      readonly id: string;
+      readonly extensionId: string;
+      readonly text: string;
+    }
+  | {
       // The settled Agent Result, the last entry of its Agent Run, or "interrupted" when a crash cut
       // the Agent Run off.
       readonly kind: "outcome";

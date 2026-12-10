@@ -657,3 +657,112 @@ describe("a refused resume", () => {
     },
   );
 });
+
+describe("resuming a Session with extension_message records", () => {
+  it("replays extension_message records into Transcript as user messages without details", async () => {
+    await save([
+      headerLine(SAVED_SESSION_ID, root),
+      promptLine({ text: "Built when the Session was created." }),
+      recordLine("extension_message", {
+        occurredAt: "2026-12-02T10:59:59.000Z",
+        extension: "review-ext",
+        customType: "seed",
+        content: "Pre-task checklist",
+        display: false,
+        details: { hiddenPayload: "do-not-send-to-model" },
+      }),
+      ...runLines("run-1", "Fix it", "11:00"),
+      recordLine("extension_message", {
+        occurredAt: "2026-12-02T11:05:00.000Z",
+        extension: "review-ext",
+        customType: "summary",
+        content: "Review passed",
+        display: true,
+        details: { checks: 3 },
+      }),
+    ]);
+
+    const { session, lock } = await resumed();
+    try {
+      const answer = expect.objectContaining({
+        role: "assistant",
+        content: [{ type: "text", text: "Done." }],
+      });
+      expect(session.transcript).toEqual([
+        { role: "user", content: "Pre-task checklist" },
+        { role: "user", content: "Fix it" },
+        answer,
+        { role: "user", content: "Review passed" },
+      ]);
+      expect(JSON.stringify(session.transcript)).not.toContain("do-not-send-to-model");
+      expect(JSON.stringify(session.transcript)).not.toContain("checks");
+      expect(
+        (session.log ?? [])
+          .filter((entry) => entry.type === "extension_message")
+          .map((entry) => ({
+            extension: entry.extension,
+            customType: entry.customType,
+            content: entry.content,
+            display: entry.display,
+          })),
+      ).toEqual([
+        {
+          extension: "review-ext",
+          customType: "seed",
+          content: "Pre-task checklist",
+          display: false,
+        },
+        {
+          extension: "review-ext",
+          customType: "summary",
+          content: "Review passed",
+          display: true,
+        },
+      ]);
+    } finally {
+      lock.release();
+    }
+  });
+
+  it("places a mid-run extension_message after an interrupted run's closing tool results on Resume", async () => {
+    await save([
+      headerLine(SAVED_SESSION_ID, root),
+      promptLine({ text: "Built when the Session was created." }),
+      ...cutOffRunLines("run-1", "Run the tests", "11:00", ["call-1"]),
+      recordLine("extension_message", {
+        occurredAt: "2026-12-02T11:00:05.000Z",
+        extension: "review-ext",
+        customType: "mid_run",
+        content: "Note recorded during cut-off run",
+        display: true,
+      }),
+    ]);
+
+    const { session, lock } = await resumed();
+    try {
+      const transcript = session.transcript ?? [];
+      const assistantWithToolUseIndex = transcript.findIndex(
+        (message) =>
+          message.role === "assistant" &&
+          Array.isArray(message.content) &&
+          message.content.some((block) => block.type === "tool_call"),
+      );
+      const closingToolResultIndex = transcript.findIndex(
+        (message) =>
+          message.role === "user" &&
+          Array.isArray(message.content) &&
+          message.content.some((block) => block.type === "tool_result"),
+      );
+      const extensionMessageIndex = transcript.findIndex(
+        (message) =>
+          message.role === "user" && message.content === "Note recorded during cut-off run",
+      );
+
+      expect(assistantWithToolUseIndex).toBeGreaterThanOrEqual(0);
+      expect(closingToolResultIndex).toBe(assistantWithToolUseIndex + 1);
+      expect(extensionMessageIndex).toBeGreaterThan(closingToolResultIndex);
+    } finally {
+      lock.release();
+    }
+  });
+});

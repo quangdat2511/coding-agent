@@ -6,6 +6,7 @@ import { errnoOf } from "@coding-agent/tools";
 import type { BuildInfo } from "./build-info.ts";
 import type { Redact } from "./diagnostics.ts";
 import type { StoredExtensionEntry } from "./extensions/entries.ts";
+import { prepareExtensionMessage, type StoredExtensionMessage } from "./extensions/messages.ts";
 import { createOwnerOnlyFile } from "./files.ts";
 import type { InterruptedRun } from "./interrupted-run.ts";
 import type { StoredUsageEntry } from "./session-log.ts";
@@ -59,6 +60,10 @@ export interface ExtensionEntryRecord extends StoredExtensionEntry {
   readonly record: "extension_entry";
 }
 
+export interface ExtensionMessageRecord extends StoredExtensionMessage {
+  readonly record: "extension_message";
+}
+
 export interface UsageRecord extends StoredUsageEntry {
   readonly record: "usage";
 }
@@ -72,6 +77,7 @@ type SessionFileRecord =
   | ReasoningRecord
   | InterruptedRecord
   | ExtensionEntryRecord
+  | ExtensionMessageRecord
   | UsageRecord
   | EventRecord;
 
@@ -87,6 +93,11 @@ export interface SessionFile {
   saveName(naming: SessionNaming, occurredAt: string): void;
   // Appends an `extension_entry` record, or buffers it until the first run_started creates the file.
   saveExtensionEntry(entry: StoredExtensionEntry): void;
+  // Appends an `extension_message` record, or buffers it until the first run_started creates the file.
+  // Callers (such as SessionController / ctx.sendMessage) should call `prepareExtensionMessage`
+  // synchronously before `trySave` or active-run deferral so validation errors throw back to the
+  // extension rather than becoming persistence notices; this method also validates defensively.
+  saveExtensionMessage(message: StoredExtensionMessage): void;
   // Appends a `usage` record, or buffers it until the first run_started creates the file.
   saveUsage(entry: StoredUsageEntry): void;
 }
@@ -189,6 +200,14 @@ const nameRecord = ({ name, usage }: SessionNaming, occurredAt: string): NameRec
   ...(usage === undefined ? {} : { usage }),
 });
 
+const extensionMessageRecord = (
+  message: StoredExtensionMessage,
+  redact: Redact,
+): ExtensionMessageRecord => ({
+  record: "extension_message",
+  ...prepareExtensionMessage({ ...message, redact, schemaVersion: SCHEMA_VERSION }),
+});
+
 const usageRecord = ({
   occurredAt,
   kind,
@@ -244,6 +263,8 @@ export function createSessionFile(options: SessionFileOptions): SessionFile {
       write(() => files.append(path, text));
     },
     saveExtensionEntry: (entry) => appendOrHold(line({ record: "extension_entry", ...entry })),
+    saveExtensionMessage: (message) =>
+      appendOrHold(line(extensionMessageRecord(message, options.redact))),
     saveUsage: (entry) => appendOrHold(line(usageRecord(entry))),
   };
 }
@@ -281,6 +302,8 @@ export function reopenSessionFile(options: ReopenSessionFileOptions): ReopenedSe
     // A resumed Session never asks for a name (ADR 0009 §4.10), so this only keeps the contract.
     saveName: (naming, occurredAt) => append(line(nameRecord(naming, occurredAt))),
     saveExtensionEntry: (entry) => append(line({ record: "extension_entry", ...entry })),
+    saveExtensionMessage: (message) =>
+      append(line(extensionMessageRecord(message, options.redact))),
     saveUsage: (entry) => append(line(usageRecord(entry))),
   };
 }

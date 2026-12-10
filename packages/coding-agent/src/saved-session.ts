@@ -6,6 +6,10 @@ import {
   EXTENSION_ENTRY_CUSTOM_TYPE_PATTERN,
   type StoredExtensionEntry,
 } from "./extensions/entries.ts";
+import {
+  EXTENSION_MESSAGE_CUSTOM_TYPE_PATTERN,
+  type StoredExtensionMessage,
+} from "./extensions/messages.ts";
 import { type InterruptedRun, interruptedEntryOf } from "./interrupted-run.ts";
 import type { ModelId } from "./run-config.ts";
 import { SCHEMA_VERSION, type SystemPromptRecord } from "./session-file.ts";
@@ -128,6 +132,17 @@ function isWellFormed(fields: Fields): boolean {
         !Number.isNaN(Date.parse(fields.occurredAt)) &&
         "data" in fields
       );
+    case "extension_message":
+      return (
+        typeof fields.occurredAt === "string" &&
+        typeof fields.extension === "string" &&
+        typeof fields.customType === "string" &&
+        typeof fields.content === "string" &&
+        typeof fields.display === "boolean" &&
+        fields.extension.length > 0 &&
+        EXTENSION_MESSAGE_CUSTOM_TYPE_PATTERN.test(fields.customType) &&
+        !Number.isNaN(Date.parse(fields.occurredAt))
+      );
     case "usage":
       return (
         fields.kind === "cache_warm" &&
@@ -187,6 +202,7 @@ export function parseSavedSession(bytes: Buffer): SavedSession | undefined {
   const log: SavedLogEntry[] = [];
   const extensionEntries: StoredExtensionEntry[] = [];
   const openRunIds = new Set<string>();
+  let extensionMessageCount = 0;
 
   for (const { line } of lines) {
     if (line.kind === "newer") condition = "newer";
@@ -229,6 +245,21 @@ export function parseSavedSession(bytes: Buffer): SavedSession | undefined {
         extensionEntries.push({ occurredAt, extension, customType, data });
         break;
       }
+      case "extension_message": {
+        const { occurredAt, extension, customType, content, display, details } =
+          fields as unknown as StoredExtensionMessage;
+        log.push({
+          type: "extension_message",
+          id: `saved-extension-message-${++extensionMessageCount}`,
+          occurredAt,
+          extension,
+          customType,
+          content,
+          display,
+          ...(details === undefined ? {} : { details }),
+        });
+        break;
+      }
       case "usage": {
         const { occurredAt, kind, provider, model, usage, note } =
           fields as unknown as StoredUsageEntry;
@@ -266,13 +297,44 @@ export const runEventsOf = (events: readonly RunEvent[], runId: string): readonl
 
 export function transcriptOf(log: readonly SavedLogEntry[]): Message[] {
   const runs = Map.groupBy(log.filter(isRunEvent), ({ runId }) => runId);
-  return log.flatMap((entry) => {
+  const interruptedRuns = new Set(
+    log.flatMap((entry) => (entry.type === "interrupted" ? [entry.runId] : [])),
+  );
+  const openInterruptedRuns = new Set<string>();
+  const deferredMessages: Message[] = [];
+  const messages: Message[] = [];
+
+  for (const entry of log) {
     if (entry.type === "interrupted") {
-      return [...entry.toolResults.map(({ message }) => message), entry.outcomeNote];
+      messages.push(...entry.toolResults.map(({ message }) => message), entry.outcomeNote);
+      openInterruptedRuns.delete(entry.runId);
+      if (openInterruptedRuns.size === 0 && deferredMessages.length > 0) {
+        messages.push(...deferredMessages);
+        deferredMessages.length = 0;
+      }
+      continue;
     }
-    const run = isRunEvent(entry) ? runs.get(entry.runId) : undefined;
-    return run?.[0] === entry ? transcriptFromRunEvents(run) : [];
-  });
+    if (entry.type === "extension_message") {
+      if (entry.content.trim() === "") continue;
+      const message: Message = { role: "user", content: entry.content };
+      // Defer messages written while an interrupted run was still open so they never split a
+      // tool_use / tool_result pair before that run's closing tool results.
+      if (openInterruptedRuns.size > 0) {
+        deferredMessages.push(message);
+      } else {
+        messages.push(message);
+      }
+      continue;
+    }
+    if (!isRunEvent(entry)) continue;
+    const run = runs.get(entry.runId);
+    if (run?.[0] === entry) {
+      messages.push(...transcriptFromRunEvents(run));
+      if (interruptedRuns.has(entry.runId)) openInterruptedRuns.add(entry.runId);
+    }
+  }
+  if (deferredMessages.length > 0) messages.push(...deferredMessages);
+  return messages;
 }
 
 export function lastModelOf({ events }: SavedSession): ModelId | undefined {

@@ -40,6 +40,7 @@ const shownEntry = {
   session_notice: "A Session notice",
   reasoning: "Stored reasoning",
   interrupted: "An interrupted Agent Run",
+  extension_message: "An Extension Message",
   usage: "Usage entry",
 } as const;
 

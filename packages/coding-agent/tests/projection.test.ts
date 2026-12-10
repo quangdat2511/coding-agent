@@ -1445,4 +1445,43 @@ describe("own-tool renderers (renderCall / renderResult) and notice tones", () =
       tone: "error",
     });
   });
+
+  it("omits extension_message when display is false and emits a plain-text entry when display is true", () => {
+    const hidden = projectSessionLogEntry(
+      {
+        type: "extension_message",
+        id: "extension-message-1",
+        occurredAt: "2026-12-10T10:00:00.000Z",
+        extension: "review-ext",
+        customType: "seed",
+        content: "Hidden context",
+        display: false,
+        details: { hidden: true },
+      },
+      EMPTY,
+    );
+    expect(hidden).toBe(EMPTY);
+
+    const shown = projectSessionLogEntry(
+      {
+        type: "extension_message",
+        id: "extension-message-2",
+        occurredAt: "2026-12-10T10:00:01.000Z",
+        extension: "review-ext",
+        customType: "summary",
+        content: "Review passed",
+        display: true,
+        details: { checks: 3 },
+      },
+      EMPTY,
+    );
+    expect(shown.sessionView).toEqual([
+      {
+        kind: "extension_message",
+        id: "extension-message-2",
+        extensionId: "review-ext",
+        text: "Review passed",
+      },
+    ]);
+  });
 });

@@ -11,6 +11,7 @@ import { styledLineOf } from "./extension-ui.ts";
 import type { ExtensionStyledLine } from "./extensions/public.ts";
 import type { ExtensionToolRenderers } from "./extensions/tools.ts";
 import type {
+  SessionExtensionMessage,
   SessionInterruptedRun,
   SessionLogEntry,
   SessionNotice,
@@ -75,6 +76,8 @@ export function projectSessionLogEntry(
       return projectReasoning(entry, prev);
     case "interrupted":
       return projectInterruptedRun(entry, prev);
+    case "extension_message":
+      return projectExtensionMessage(entry, prev);
     case "usage":
       return prev;
     default:
@@ -88,6 +91,16 @@ function projectNotice(notice: SessionNotice, prev: TuiModel): TuiModel {
     id: notice.id,
     text: notice.text,
     ...(notice.tone === undefined ? {} : { tone: notice.tone }),
+  });
+}
+
+function projectExtensionMessage(message: SessionExtensionMessage, prev: TuiModel): TuiModel {
+  if (!message.display) return prev;
+  return append(prev, {
+    kind: "extension_message",
+    id: message.id,
+    extensionId: message.extension,
+    text: message.content,
   });
 }
 

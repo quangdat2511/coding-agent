@@ -95,3 +95,105 @@ describe("parseSavedSession with usage records", () => {
     expect(saved?.condition).toBe("damaged");
   });
 });
+
+const extensionMessageLine = (overrides: Record<string, unknown> = {}) =>
+  recordLine("extension_message", {
+    occurredAt: "2026-12-02T10:43:59.000Z",
+    extension: "my-ext",
+    customType: "context.note",
+    content: "Injected context",
+    display: true,
+    ...overrides,
+  });
+
+describe("parseSavedSession and transcriptOf with extension_message records", () => {
+  it("reads extension_message records into log in order, replays them as user messages without details, and keeps them out of events and extensionEntries", () => {
+    const saved = parseSavedSession(
+      bufferOf([
+        headerLine(SAVED_SESSION_ID, "/repo"),
+        promptLine(),
+        extensionMessageLine({
+          occurredAt: "2026-12-02T10:43:59.000Z",
+          customType: "before_run",
+          content: "Pre-run context",
+          display: false,
+          details: { secretContext: "only-in-file" },
+        }),
+        runStartedLine,
+        modelTurnStartedLine,
+        extensionMessageLine({
+          occurredAt: "2026-12-02T10:45:00.000Z",
+          customType: "after_run",
+          content: "Post-run summary",
+          display: true,
+        }),
+      ]),
+    );
+
+    if (!saved) throw new Error("expected saved session");
+    expect(saved.condition).toBe("readable");
+    expect(saved.lastActivity).toBe(Date.parse("2026-12-02T10:45:00.000Z"));
+    expect(saved.events).toHaveLength(2);
+    expect(saved.extensionEntries).toEqual([]);
+    expect(saved.log).toHaveLength(4);
+    expect(saved.log[0]).toMatchObject({
+      type: "extension_message",
+      occurredAt: "2026-12-02T10:43:59.000Z",
+      extension: "my-ext",
+      customType: "before_run",
+      content: "Pre-run context",
+      display: false,
+      details: { secretContext: "only-in-file" },
+    });
+    expect(saved.log[3]).toMatchObject({
+      type: "extension_message",
+      occurredAt: "2026-12-02T10:45:00.000Z",
+      extension: "my-ext",
+      customType: "after_run",
+      content: "Post-run summary",
+      display: true,
+    });
+    expect("details" in (saved.log[3] ?? {})).toBe(false);
+
+    const transcript = transcriptOf(saved.log);
+    expect(transcript).toEqual([
+      { role: "user", content: "Pre-run context" },
+      { role: "user", content: "Fix login" },
+      { role: "user", content: "Post-run summary" },
+    ]);
+    expect(JSON.stringify(transcript)).not.toContain("only-in-file");
+  });
+
+  it.each([
+    { label: "invalid occurredAt", overrides: { occurredAt: "not-a-date" } },
+    { label: "empty extension", overrides: { extension: "" } },
+    { label: "invalid customType", overrides: { customType: "bad type" } },
+    { label: "non-string content", overrides: { content: 42 } },
+    { label: "non-boolean display", overrides: { display: "yes" } },
+  ])("marks a session damaged when an extension_message record has $label", ({ overrides }) => {
+    const saved = parseSavedSession(
+      bufferOf([
+        headerLine(SAVED_SESSION_ID, "/repo"),
+        promptLine(),
+        runStartedLine,
+        extensionMessageLine(overrides),
+        modelTurnStartedLine,
+      ]),
+    );
+
+    expect(saved?.condition).toBe("damaged");
+  });
+
+  it("omits empty or whitespace-only extension_message content from transcriptOf", () => {
+    const saved = parseSavedSession(
+      bufferOf([
+        headerLine(SAVED_SESSION_ID, "/repo"),
+        promptLine(),
+        extensionMessageLine({ content: "   \n\t " }),
+        runStartedLine,
+      ]),
+    );
+    if (!saved) throw new Error("expected saved session");
+    expect(transcriptOf(saved.log)).toEqual([{ role: "user", content: "Fix login" }]);
+  });
+});
