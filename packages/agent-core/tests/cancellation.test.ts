@@ -405,6 +405,52 @@ describe("cancelling an Agent Run", () => {
       });
     });
 
+    it("keeps a cancel that lands just after the tool returns, and starts no Model Turn after it", async () => {
+      const completedAfterCancel: unknown[] = [];
+      for (let ticks = 0; ticks < 20; ticks++) {
+        let run: AgentRun | undefined;
+        const quickTool: ExecutableTool = {
+          ...fakeTool({ name: "quick" }),
+          async execute() {
+            void (async () => {
+              for (let tick = 0; tick < ticks; tick++) await Promise.resolve();
+              await run?.dispatch({ type: "cancel" });
+            })();
+            return { isError: false, content: "done" };
+          },
+        };
+        ({ run } = openTestRun({
+          tools: [quickTool],
+          model: {
+            turns: [
+              toolCallTurn({ toolCallId: "call-1", name: "quick", input: {} }),
+              textTurn("Finished."),
+            ],
+          },
+        }));
+
+        await run.dispatch({ type: "start", task });
+        const result = await run.result();
+        const events = await collect(run.events());
+        const cancelledAt = events.findIndex(({ type }) => type === "cancellation_requested");
+        if (cancelledAt === -1) continue;
+
+        const afterCancel = events.slice(cancelledAt);
+        expect({ ticks, outcome: result.outcome }).toEqual({ ticks, outcome: "cancelled" });
+        expect(afterCancel.map(({ type }) => type)).not.toContain("model_turn_started");
+        for (const event of afterCancel) {
+          if (event.type === "tool_call_completed") completedAfterCancel.push(event.data);
+        }
+      }
+      expect(completedAfterCancel).not.toHaveLength(0);
+      for (const completed of completedAfterCancel) {
+        expect(completed).toMatchObject({
+          outcome: "cancelled",
+          result: { content: "done", isError: false },
+        });
+      }
+    });
+
     it("records executing tool call as cancelled when execute rejects after abort, skipping unstarted queued calls", async () => {
       let toolAborted = false;
       const rejectingTool: ExecutableTool = {
