@@ -320,7 +320,7 @@ describe("the Settings File", () => {
     expect(notices(missing.tui.latest())).toEqual([]);
     await finish(missing);
 
-    await writeFile(settingsPath(), JSON.stringify({ cacheWarming: "bogus", unknown: { a: 1 } }));
+    await writeFile(settingsPath(), JSON.stringify({ futureFeature: "bogus", unknown: { a: 1 } }));
     const known = start();
     await waitFor(() => known.tui.mounted(), "the TUI");
     expect(notices(known.tui.latest())).toEqual([]);
@@ -363,7 +363,33 @@ describe("the Settings File", () => {
     expect(notices(run.tui.latest())).not.toContain(
       "Ignored settings.json: it is not valid JSON. Using the default values.",
     );
-    await quit(run);
+    await finish(run);
+  });
+
+  it("emits startup notices for invalid cacheWarming settings without echoing values", async () => {
+    const secretFile = "SECRET_FILE_VAL";
+    const secretEnv = "SECRET_ENV_VAL";
+    await writeFile(
+      settingsPath(),
+      JSON.stringify({ cacheWarming: secretFile, notices: { cacheWarming: "not-bool" } }),
+    );
+    const run = start({
+      env: offlineEnv({
+        CODING_AGENT_CACHE_WARMING: secretEnv,
+        CODING_AGENT_CACHE_WARMING_NOTICES: "maybe",
+      }),
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    const shown = notices(run.tui.latest());
+    expect(shown).toHaveLength(4);
+    for (const notice of shown) {
+      expect(notice).not.toContain(secretFile);
+      expect(notice).not.toContain(secretEnv);
+      expect(notice).not.toContain("not-bool");
+      expect(notice).not.toContain("maybe");
+    }
+    await finish(run);
   });
 });
 
