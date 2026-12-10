@@ -560,8 +560,9 @@ file. It never reads a `settings.json` from a repository or from the working dir
 a file could choose settings that cost you money.
 
 The file holds one JSON object. Each feature reads its own key and ignores the others, so a file
-written for a newer build still works. This build reads no key yet. The compaction settings of ADR
-0013 §5 come first.
+written for a newer build still works. This build reads the `compaction` key (see
+[Compaction settings](#compaction-settings)). The interactive path also reads `cacheWarming` and
+`notices.cacheWarming`.
 
 Both entry points read the file once, at startup, through `src/settings-file.ts`. A change takes
 effect at the next start, so Ctrl+N and Ctrl+R keep the values that were read. A byte order mark at
@@ -578,6 +579,52 @@ cannot be read, Coding Agent ignores the whole file, and every feature uses its 
 
 Neither text quotes the content of the file, so a value that you pasted there by mistake is never
 shown.
+
+### Compaction settings
+
+The `compaction` key holds the four settings of
+[ADR 0013 §5](../../docs/adr/0013-context-compaction.md). This example shows the defaults:
+
+```json
+{
+  "compaction": {
+    "enabled": true,
+    "contextWindow": 1000000,
+    "outputReserve": 16384,
+    "keptMessagesBudget": 20000
+  }
+}
+```
+
+- `enabled` is a JSON boolean. The variable `CODING_AGENT_COMPACTION` overrides it, and only it. The
+  variable takes `true`, `1`, `false` or `0`, with case and surrounding whitespace ignored. A blank
+  value counts as unset.
+- `contextWindow`, `outputReserve` and `keptMessagesBudget` are whole numbers above zero. No rule
+  compares two of them.
+- Each setting takes a valid value of the variable first, then a valid value of the file, then the
+  default. A `compaction` value that is not an object makes each of the four keys invalid. Coding
+  Agent ignores a key that it does not know.
+- `src/compaction/settings.ts` reads them (`compactionSettingsOf`), and both entry points pass the
+  result to the Agent Run factory. `src/compaction/context-window.ts` (`contextWindowFor`) is the
+  only place that turns a model into a Context Window. Today it returns `contextWindow` for every
+  model.
+- Both Evaluation Profiles read the same file and variable. `--profile terminalbench` changes only
+  the Run Limits. A TerminalBench container has no Settings File, so an evaluation uses the defaults
+  unless the job passes the variable.
+
+An invalid value is a problem of its own:
+
+- On the interactive path, the value falls back to the next tier, and the Session view shows one
+  notice for each problem, for example "Ignored compaction.outputReserve in settings.json: it must
+  be a whole number above zero. Using 16,384." or "Ignored CODING_AGENT_COMPACTION: it must be true,
+  1, false or 0."
+- `coding-agent run` exits 2 before any Agent Run opens. One line on standard error names the key or
+  the variable and its rule, for example `coding-agent: invalid configuration:
+  compaction.outputReserve in /home/ana/.coding-agent/settings.json must be a whole number above
+  zero`. `coding-agent run` reads only the `compaction` key, so an invalid `cacheWarming` does not
+  stop it.
+
+Neither text quotes the value.
 
 ## Extensions
 
@@ -1161,6 +1208,8 @@ end them early. The escaped form counts toward the limit. The rest of the conten
 Each of these exits 2 before any Agent Run opens, with the reason on standard error:
 
 - a [Settings File](#settings-file) that is not valid JSON, is not a JSON object, or cannot be read;
+- an invalid `CODING_AGENT_COMPACTION`, or an invalid value of a `compaction` key in the Settings
+  File (see [Compaction settings](#compaction-settings));
 - a model the provider does not list;
 - no credential in the provider's variables (a blank value counts as none);
 - a blank `CODING_AGENT_VERIFICATION_COMMAND`;

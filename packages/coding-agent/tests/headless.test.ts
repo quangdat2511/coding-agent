@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { chmod, cp, mkdir, readdir, realpath, symlink } from "node:fs/promises";
 import { basename, delimiter, join } from "node:path";
 import type { ChildProcessLauncher } from "@coding-agent/tools";
+import { type AgentRunConfig, openRun } from "../src/agent-run-factory.ts";
 import { BUILD_INFO } from "../src/build-info.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import type { ProviderId } from "../src/flags.ts";
@@ -61,6 +62,7 @@ interface Scenario {
   readonly profile?: "default" | "terminalbench";
   readonly extensions?: readonly string[];
   readonly noExtensions?: boolean;
+  readonly openRun?: typeof openRun;
 }
 
 async function runNamedTask(
@@ -107,6 +109,7 @@ async function runNamedTask(
           output.stderr += text;
         },
         launcher: scenario.launcher ?? launcher,
+        ...(scenario.openRun === undefined ? {} : { openRun: scenario.openRun }),
       });
       await inspect({ result, ...output, sent, repoRoot, outputDir });
     });
@@ -1360,6 +1363,134 @@ describe("a headless run and the Settings File", () => {
       );
     },
   );
+
+  it.each([0, -1, 1.5, "16384"])(
+    "exits 2 before any Agent Run for compaction.outputReserve %p, naming the key and not the value",
+    async (value) => {
+      const { settings, prepare } = withSettings((path) =>
+        Bun.write(path, JSON.stringify({ compaction: { outputReserve: value } })),
+      );
+      await runNamedTask(
+        inOrder([googleTurn({ text: "never reached" })]),
+        ({ result, stderr, sent, outputDir }) => {
+          expect(result).toEqual({ exitCode: 2 });
+          expect(stderr).toBe(
+            `coding-agent: invalid configuration: compaction.outputReserve in ${settings.path} must be a whole number above zero\n`,
+          );
+          expect(sent).toHaveLength(0);
+          expect(existsSync(outputDir)).toBe(false);
+        },
+        { prepare },
+      );
+    },
+  );
+
+  it("exits 2 under --profile terminalbench when compaction is not an object, with one line", async () => {
+    const { settings, prepare } = withSettings((path) =>
+      Bun.write(path, JSON.stringify({ compaction: true })),
+    );
+    await runNamedTask(
+      inOrder([googleTurn({ text: "never reached" })]),
+      ({ result, stderr, sent }) => {
+        expect(result).toEqual({ exitCode: 2 });
+        expect(stderr).toBe(
+          `coding-agent: invalid configuration: compaction.enabled in ${settings.path} must be true or false\n`,
+        );
+        expect(sent).toHaveLength(0);
+      },
+      { prepare, profile: "terminalbench" },
+    );
+  });
+
+  it.each(["default", "terminalbench"] as const)(
+    "exits 2 under --profile %s for an invalid CODING_AGENT_COMPACTION, without the value",
+    async (profile) => {
+      await runNamedTask(
+        inOrder([googleTurn({ text: "never reached" })]),
+        ({ result, stderr, sent, outputDir }) => {
+          expect(result).toEqual({ exitCode: 2 });
+          expect(stderr).toBe(
+            "coding-agent: invalid configuration: CODING_AGENT_COMPACTION must be true, 1, false or 0\n",
+          );
+          expect(sent).toHaveLength(0);
+          expect(existsSync(outputDir)).toBe(false);
+        },
+        { env: { CODING_AGENT_COMPACTION: "fasle" }, profile },
+      );
+    },
+  );
+
+  it("runs when compaction holds a key that it does not know", async () => {
+    const { prepare } = withSettings((path) =>
+      Bun.write(path, JSON.stringify({ compaction: { reserveTokens: "bogus" } })),
+    );
+    await runNamedTask(
+      inOrder([googleTurn({ text: "done" })]),
+      ({ result, stderr }) => {
+        expect(result.exitCode).toBe(0);
+        expect(stderr).not.toContain("invalid configuration");
+      },
+      { prepare },
+    );
+  });
+
+  it("binds the same compaction values under --profile default and terminalbench", async () => {
+    const bound: Record<string, AgentRunConfig["compaction"]> = {};
+    for (const profile of ["default", "terminalbench"] as const) {
+      const { prepare } = withSettings((path) =>
+        Bun.write(
+          path,
+          JSON.stringify({
+            compaction: { enabled: true, contextWindow: 200_000, keptMessagesBudget: 30_000 },
+          }),
+        ),
+      );
+      await runNamedTask(
+        inOrder([googleTurn({ text: "done" })]),
+        ({ result }) => {
+          expect(result.exitCode).toBe(0);
+        },
+        {
+          prepare,
+          profile,
+          env: { CODING_AGENT_COMPACTION: "false" },
+          openRun: (config, ...rest) => {
+            bound[profile] = config.compaction;
+            return openRun(config, ...rest);
+          },
+        },
+      );
+    }
+    const expected = {
+      enabled: false,
+      contextWindow: 200_000,
+      outputReserve: 16_384,
+      keptMessagesBudget: 30_000,
+    };
+    expect(bound).toEqual({ default: expected, terminalbench: expected });
+  });
+
+  it("binds the defaults with no Settings File and no variable", async () => {
+    let compaction: AgentRunConfig["compaction"] | undefined;
+    await runNamedTask(
+      inOrder([googleTurn({ text: "done" })]),
+      ({ result }) => {
+        expect(result.exitCode).toBe(0);
+      },
+      {
+        openRun: (config, ...rest) => {
+          compaction = config.compaction;
+          return openRun(config, ...rest);
+        },
+      },
+    );
+    expect(compaction).toEqual({
+      enabled: true,
+      contextWindow: 1_000_000,
+      outputReserve: 16_384,
+      keptMessagesBudget: 20_000,
+    });
+  });
 
   it("is never read from the repository or the working directory", async () => {
     await runNamedTask(

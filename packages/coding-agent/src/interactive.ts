@@ -15,6 +15,7 @@ import {
   createCacheWarmingSettingsHolder,
 } from "./cache-warming-settings.ts";
 import { systemClock } from "./clock-and-ids.ts";
+import { compactionSettingsOf } from "./compaction/settings.ts";
 import { pickLatest } from "./continue-latest.ts";
 import { diagnostic, messageOf, type Redact } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
@@ -153,6 +154,8 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   const settingsFile = await readSettingsFile(home, options.readSettingsText);
   const cacheWarmingSettings = cacheWarmingSettingsOf(settingsFile, safeEnv);
   const cacheWarmingHolder = createCacheWarmingSettingsHolder(cacheWarmingSettings);
+  // Each invalid compaction value falls back to the next tier and gives its own notice.
+  const compaction = compactionSettingsOf(settingsFile, safeEnv);
   // Configuration is resolved before the TUI takes the screen, so a refusal reads as a plain error
   // on the terminal and exits 2. The Session's model is chosen only once its file is read.
   const start = await pickStart(safeOptions, home, redact);
@@ -208,6 +211,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       [
         ...settingsFile.problems.map(({ notice }) => notice),
         ...cacheWarmingSettings.startupNotices,
+        ...compaction.problems.map(({ notice }) => notice),
       ];
     let worktree: OpenedWorktree | undefined;
     // `--worktree` moves the Repository Root into a Worktree of its own (ADR 0009 §6). The first
@@ -310,7 +314,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
     // Run in it, as is the system prompt of a new one. A failure exits 2 before the TUI draws
     // (ADR 0009 §7.7).
     const prepared = await prepareAgentRuns(
-      { ...settings, approvalPolicy: options.args.approvalPolicy },
+      { ...settings, approvalPolicy: options.args.approvalPolicy, compaction: compaction.settings },
       options.launcher,
       safeEnv,
       options.cwd,

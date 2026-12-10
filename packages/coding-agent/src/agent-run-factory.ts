@@ -18,6 +18,7 @@ import {
   type ToolAcquirer,
 } from "@coding-agent/tools";
 import { randomIds, systemClock } from "./clock-and-ids.ts";
+import type { CompactionSettings } from "./compaction/settings.ts";
 import type { ExtensionSystemPromptReason } from "./extensions/public.ts";
 import type { ActiveAgentRunExtensions, AgentRunExtensionsBinding } from "./extensions/runtime.ts";
 import {
@@ -41,6 +42,11 @@ export type { AgentRunExtensionsBinding } from "./extensions/runtime.ts";
 
 export type AgentRunsConfig = Pick<RunConfig, "givenRepoRoot" | "verification"> & {
   readonly approvalPolicy: ApprovalPolicy;
+  // Read once at startup from the Settings File and CODING_AGENT_COMPACTION, the same way under
+  // both Evaluation Profiles (ADR 0013 §5). The factory does not read them yet: CDA-313 composes
+  // the compaction port of each Agent Run from them, with the Context Window from
+  // `contextWindowFor`.
+  readonly compaction: CompactionSettings;
 };
 
 export type AgentRunConfig = AgentRunsConfig &

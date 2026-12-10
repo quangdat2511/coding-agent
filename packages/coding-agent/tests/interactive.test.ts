@@ -350,6 +350,89 @@ describe("the Settings File", () => {
     await finish(run);
   });
 
+  it.each([0, -1, 1.5, "16384"])(
+    "gives one notice without the value for outputReserve %p, and binds 16,384",
+    async (value) => {
+      await writeFile(settingsPath(), JSON.stringify({ compaction: { outputReserve: value } }));
+      const configs: AgentRunsConfig[] = [];
+      const run = start({ prepare: scriptedAgent({ configs }).prepare });
+      await waitFor(() => run.tui.mounted(), "the TUI");
+
+      expect(notices(run.tui.latest())).toEqual([
+        "Ignored compaction.outputReserve in settings.json: it must be a whole number above zero. Using 16,384.",
+      ]);
+      expect(configs.map(({ compaction }) => compaction.outputReserve)).toEqual([16_384]);
+      expect(run.stderr).toEqual([]);
+      await finish(run);
+    },
+  );
+
+  it("gives one notice for an invalid CODING_AGENT_COMPACTION, and binds the file value", async () => {
+    await writeFile(settingsPath(), JSON.stringify({ compaction: { enabled: false } }));
+    const configs: AgentRunsConfig[] = [];
+    const run = start({
+      prepare: scriptedAgent({ configs }).prepare,
+      env: offlineEnv({ CODING_AGENT_COMPACTION: "fasle" }),
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(notices(run.tui.latest())).toEqual([
+      "Ignored CODING_AGENT_COMPACTION: it must be true, 1, false or 0.",
+    ]);
+    expect(configs.map(({ compaction }) => compaction.enabled)).toEqual([false]);
+    await finish(run);
+  });
+
+  it("binds the compaction values of the file, with CODING_AGENT_COMPACTION over enabled", async () => {
+    await writeFile(
+      settingsPath(),
+      JSON.stringify({
+        compaction: {
+          enabled: true,
+          contextWindow: 200_000,
+          outputReserve: 8_192,
+          keptMessagesBudget: 30_000,
+          future: "ignored",
+        },
+      }),
+    );
+    const configs: AgentRunsConfig[] = [];
+    const run = start({
+      prepare: scriptedAgent({ configs }).prepare,
+      env: offlineEnv({ CODING_AGENT_COMPACTION: "0" }),
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(notices(run.tui.latest())).toEqual([]);
+    expect(configs.map(({ compaction }) => compaction)).toEqual([
+      { enabled: false, contextWindow: 200_000, outputReserve: 8_192, keptMessagesBudget: 30_000 },
+    ]);
+    await finish(run);
+  });
+
+  it("gives four notices when compaction is not an object", async () => {
+    await writeFile(settingsPath(), JSON.stringify({ compaction: true }));
+    const configs: AgentRunsConfig[] = [];
+    const run = start({ prepare: scriptedAgent({ configs }).prepare });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(notices(run.tui.latest())).toEqual([
+      "Ignored compaction.enabled in settings.json: it must be true or false. Using true.",
+      "Ignored compaction.contextWindow in settings.json: it must be a whole number above zero. Using 1,000,000.",
+      "Ignored compaction.outputReserve in settings.json: it must be a whole number above zero. Using 16,384.",
+      "Ignored compaction.keptMessagesBudget in settings.json: it must be a whole number above zero. Using 20,000.",
+    ]);
+    expect(configs.map(({ compaction }) => compaction)).toEqual([
+      {
+        enabled: true,
+        contextWindow: 1_000_000,
+        outputReserve: 16_384,
+        keptMessagesBudget: 20_000,
+      },
+    ]);
+    await finish(run);
+  });
+
   it("is read once at startup, and Ctrl+N and Ctrl+R do not read it again", async () => {
     const SAVED_ID = "9f8e7d6c-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
     await saveSession(repoRoot, SAVED_ID, "fix login redirect");

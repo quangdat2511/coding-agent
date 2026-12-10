@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { prepareAgentRuns } from "../src/agent-run-factory.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
+import { DEFAULT_COMPACTION_SETTINGS } from "../src/compaction/settings.ts";
 import { createStartupExtensionRuntime } from "../src/extensions/runtime.ts";
 import type { WarmableModelRequest } from "../src/model-port.ts";
 import { RUN_LIMITS_BY_PROFILE, resolveAgentRunSettings } from "../src/run-config.ts";
@@ -28,7 +29,7 @@ async function resolvedSettings(env: Record<string, string> = {}) {
     { cwd: repoRoot, env: { GOOGLE_API_KEY: "sk-test-credential-value", ...env } },
   );
   if (!settings.ok) throw new Error(settings.message);
-  return settings.value;
+  return { ...settings.value, compaction: DEFAULT_COMPACTION_SETTINGS };
 }
 
 async function prepare(env: Record<string, string>, cwd = repoRoot) {
