@@ -28,9 +28,9 @@ import type {
   ToolCallBlock,
   Usage,
 } from "../types.ts";
-
 import { createModelEventStream } from "../utils/event-stream.ts";
 import { numberOrUndefined } from "../utils/number.ts";
+import { isContextOverflowError } from "../utils/overflow.ts";
 import { sanitizeMaxRetries } from "../utils/retry.ts";
 
 // ---------------------------------------------------------------------------
@@ -564,9 +564,20 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       eventStream.end();
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : String(error);
+      const statusMatch = /^(?:Google API error|HTTP) (\d{3}):/.exec(errorMessage);
+      const httpStatus = statusMatch ? Number(statusMatch[1]) : undefined;
+      const code = isContextOverflowError({
+        message: errorMessage,
+        httpStatus,
+      })
+        ? "context_overflow"
+        : undefined;
       eventStream.push({
         type: "error",
-        error: { message: errorMessage },
+        error: {
+          message: errorMessage,
+          ...(code !== undefined ? { code } : {}),
+        },
       });
       eventStream.end();
     }

@@ -14,6 +14,7 @@ import type {
   Usage,
 } from "../types.ts";
 import { createModelEventStream } from "../utils/event-stream.ts";
+import { isContextOverflowError } from "../utils/overflow.ts";
 import { sanitizeMaxRetries } from "../utils/retry.ts";
 
 export type AnthropicRawStopReason =
@@ -463,9 +464,34 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         });
       }
       const errorMessage = error instanceof Error ? error.message : String(error);
+      const httpStatus = error instanceof Anthropic.APIError ? error.status : undefined;
+      const errorBody =
+        error instanceof Anthropic.APIError && error.error && typeof error.error === "object"
+          ? (error.error as Record<string, unknown>)
+          : undefined;
+      const nestedError =
+        errorBody?.error && typeof errorBody.error === "object"
+          ? (errorBody.error as Record<string, unknown>)
+          : undefined;
+      const errorCode =
+        typeof nestedError?.type === "string"
+          ? nestedError.type
+          : typeof errorBody?.type === "string"
+            ? errorBody.type
+            : undefined;
+      const code = isContextOverflowError({
+        message: errorMessage,
+        httpStatus,
+        code: errorCode,
+      })
+        ? "context_overflow"
+        : undefined;
       eventStream.push({
         type: "error",
-        error: { message: errorMessage },
+        error: {
+          message: errorMessage,
+          ...(code !== undefined ? { code } : {}),
+        },
       });
       eventStream.end();
     }
