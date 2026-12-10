@@ -59,6 +59,7 @@ import {
   skippedInstructionsNotices,
 } from "./session-switcher.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
+import { type ReadSettingsText, readSettingsFile } from "./settings-file.ts";
 import { attachTui, type RenderTui } from "./tui-adapter.ts";
 import { gitThrough, type OpenedWorktree, openWorktree } from "./worktree.ts";
 import {
@@ -81,7 +82,8 @@ import {
 // branch are both gone is refused rather than created (§6.10). With `--resume`, a new
 // Session starts and the TUI opens with the Session picker showing. Ctrl+N and Ctrl+R switch to a
 // new Session or another saved one of the same root, through the Session Controller. Without
-// `--provider` and `--model`, the model follows the Session.
+// `--provider` and `--model`, the model follows the Session. The Settings File is read once, at
+// startup, and a problem in it is a startup notice (ADR 0013 §5).
 
 export interface InteractiveOptions {
   readonly args: InteractiveArgs;
@@ -116,6 +118,8 @@ export interface InteractiveOptions {
   readonly newSessionId?: () => string;
   // Built-in Extensions loaded before User Extensions (ADR 0011 §2.2).
   readonly builtins?: readonly BuiltinExtensionDescriptor[];
+  // Reads the Settings File's text. Defaults to the file system.
+  readonly readSettingsText?: ReadSettingsText;
 }
 
 export async function runInteractive(options: InteractiveOptions): Promise<ExitCode> {
@@ -136,6 +140,10 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
     return 2;
   };
   const home = codingAgentHome(safeEnv, options.cwd);
+  // Read once, before anything that uses a setting. Ctrl+N and Ctrl+R keep what was read here, so a
+  // change to the file takes effect at the next start (ADR 0013 §5). A problem never stops the
+  // start: it becomes a startup notice, and every feature uses its defaults.
+  const settingsFile = await readSettingsFile(home, options.readSettingsText);
   // Configuration is resolved before the TUI takes the screen, so a refusal reads as a plain error
   // on the terminal and exits 2. The Session's model is chosen only once its file is read.
   const start = await pickStart(safeOptions, home, redact);
@@ -188,7 +196,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   try {
     let settings = start.settings;
     const startupNotices: Array<string | { readonly text: string; readonly tone?: ExtensionTone }> =
-      [];
+      settingsFile.problems.map(({ notice }) => notice);
     let worktree: OpenedWorktree | undefined;
     // `--worktree` moves the Repository Root into a Worktree of its own (ADR 0009 §6). The first
     // Session lock is taken on that root before the Worktree is looked at, and a refusal releases

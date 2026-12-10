@@ -426,6 +426,10 @@ compacts its Transcript like an interactive Agent Run, under both Evaluation Pro
   compaction switched off. The threshold of the evaluation model is 983,616 tokens, so compaction
   does not start on the recorded tasks (ADR 0013 §12).
 
+On 2026-12-10, [CDA-303](https://datn-fit-hcmus.atlassian.net/browse/CDA-303) amended §3 of this
+record: exit code 2 also covers a Settings File that is valid JSON but not a JSON object. For a
+file problem, the line names the path of the file, never a value (ADR 0013 §17).
+
 ### 2. Coding Agent artifact
 
 A recorded job evaluates a standalone executable, not a source checkout. It is built from a commit

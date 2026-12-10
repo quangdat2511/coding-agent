@@ -21,6 +21,7 @@ import {
 } from "./run-config.ts";
 import { openRunFiles, type RunFiles, type RunRecord } from "./run-files.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
+import { readSettingsFile } from "./settings-file.ts";
 import { collectTurnCost } from "./turn-cost.ts";
 
 export interface HeadlessOptions {
@@ -148,6 +149,15 @@ export async function runHeadless(options: HeadlessOptions): Promise<HeadlessRes
     );
   }
 
+  const home = codingAgentHome(safeEnv, options.cwd);
+  // The Settings File is read before any Agent Run, and a problem in it ends the run with exit code
+  // 2 (ADR 0013 §5): nobody reads a notice in an unattended run. A missing file is not a problem.
+  const settingsFile = await readSettingsFile(home);
+  const [settingsProblem] = settingsFile.problems;
+  if (settingsProblem !== undefined) {
+    return refuse({ code: "INVALID_CONFIGURATION", message: settingsProblem.refusal }, stderr);
+  }
+
   const resolved = await resolveRunConfig(options.args, {
     cwd: options.cwd,
     env: safeEnv,
@@ -170,7 +180,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<HeadlessRes
       extensionRuntime = await createStartupExtensionRuntime({
         mode: "headless",
         sessionId,
-        codingAgentHome: codingAgentHome(safeEnv, options.cwd),
+        codingAgentHome: home,
         repoRoot: config.repoRoot,
         cwd: options.cwd,
         noExtensions: true,

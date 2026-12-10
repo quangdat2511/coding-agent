@@ -551,6 +551,34 @@ line is what a killed process left: it is ignored, and a reopened Session drops 
 its first line. A malformed line anywhere else makes the file damaged, and a `schemaVersion` above 1
 makes it newer. Neither is ever written to.
 
+## Settings File
+
+The Settings File is your own file of Coding Agent settings: `~/.coding-agent/settings.json`, or
+`settings.json` in `CODING_AGENT_HOME` when that variable is set.
+[ADR 0013 §5](../../docs/adr/0013-context-compaction.md) is the design. Coding Agent reads only this
+file. It never reads a `settings.json` from a repository or from the working directory, because such
+a file could choose settings that cost you money.
+
+The file holds one JSON object. Each feature reads its own key and ignores the others, so a file
+written for a newer build still works. This build reads no key yet. The compaction settings of ADR
+0013 §5 come first.
+
+Both entry points read the file once, at startup, through `src/settings-file.ts`. A change takes
+effect at the next start, so Ctrl+N and Ctrl+R keep the values that were read. A byte order mark at
+the start of the file is accepted.
+
+A missing file counts as an empty object. If the file is not valid JSON, is not a JSON object, or
+cannot be read, Coding Agent ignores the whole file, and every feature uses its defaults:
+
+- On the interactive path, the start goes on, and the Session view shows one notice, for example
+  "Ignored settings.json: it is not valid JSON. Using the default values."
+- `coding-agent run` exits 2 before any Agent Run opens. One line on standard error names the path,
+  for example `coding-agent: invalid configuration: /home/ana/.coding-agent/settings.json is not
+  valid JSON`. Nobody reads a notice in an unattended run.
+
+Neither text quotes the content of the file, so a value that you pasted there by mistake is never
+shown.
+
 ## Extensions
 
 An Extension is a TypeScript or JavaScript module that Coding Agent loads into its own process to
@@ -968,8 +996,9 @@ provider.
 
 `coding-agent run` takes the flags ADR 0005 §3 lists (plus repeatable `--extension <path>` outside
 `--profile terminalbench` and `--no-extensions` as a Headless no-op per ADR 0011 §2.4–§2.5), and
-everything else comes from the environment. No file in the repository or the working directory can
-configure the agent: the executable does not autoload `.env` or `bunfig.toml`.
+everything else comes from the environment and the [Settings File](#settings-file). No file in the
+repository or the working directory can configure the agent: the executable does not autoload
+`.env` or `bunfig.toml`.
 
 On Linux and macOS the `coding-agent` bin entry does this through its shebang,
 `bun --no-env-file --config=/dev/null --no-install`. On Windows, run the executable compiled with the ADR 0005 §2
@@ -1131,6 +1160,7 @@ end them early. The escaped form counts toward the limit. The rest of the conten
 
 Each of these exits 2 before any Agent Run opens, with the reason on standard error:
 
+- a [Settings File](#settings-file) that is not valid JSON, is not a JSON object, or cannot be read;
 - a model the provider does not list;
 - no credential in the provider's variables (a blank value counts as none);
 - a blank `CODING_AGENT_VERIFICATION_COMMAND`;

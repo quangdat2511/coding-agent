@@ -600,6 +600,13 @@ amended this record:
   ADR 0014 §3.5) project to `role: "user"` messages carrying `content` only (never `details`) and
   participate normally in Automatic Compaction and Manual Compaction.
 
+On 2026-12-10, [CDA-303](https://datn-fit-hcmus.atlassian.net/browse/CDA-303) amended this record:
+
+- **A Settings File that is not a JSON object** (§5): a file that is valid JSON but not an object,
+  such as `[]`, is a problem of the whole file, like a file that is not valid JSON. The TUI shows
+  one startup notice, and headless exits with code 2. A file problem names the file, never a
+  value: the TUI notice names `settings.json`, and the headless line names its path.
+
 ## Considered options
 
 - **Compaction logic in Agent Core**: rejected. Agent Core stays I/O-free (ADR 0004 §3), and the
