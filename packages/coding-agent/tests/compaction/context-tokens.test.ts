@@ -107,7 +107,7 @@ describe("contextTokensOfUsage", () => {
 });
 
 describe("measureContextTokens", () => {
-  const systemPromptAndTools = 5_000;
+  const systemPromptAndToolsTokens = 5_000;
 
   it("adds the estimate of the later messages to the latest Assistant Message's usage", () => {
     const transcript = [
@@ -124,7 +124,7 @@ describe("measureContextTokens", () => {
       user("z".repeat(8)),
     ];
     expect(
-      measureContextTokens({ transcript, firstAfterCompaction: 0, systemPromptAndTools }),
+      measureContextTokens({ transcript, firstAfterCompaction: 0, systemPromptAndToolsTokens }),
     ).toEqual({ tokens: 3_350 + 11 + 2, estimated: false });
   });
 
@@ -136,7 +136,11 @@ describe("measureContextTokens", () => {
     const bound = estimateSystemPromptAndTools("p".repeat(4_000), tools);
     expect(bound).toBeGreaterThan(1_000);
     expect(
-      measureContextTokens({ transcript, firstAfterCompaction: 0, systemPromptAndTools: bound }),
+      measureContextTokens({
+        transcript,
+        firstAfterCompaction: 0,
+        systemPromptAndToolsTokens: bound,
+      }),
     ).toEqual({ tokens: 100 + 11 + bound, estimated: true });
   });
 
@@ -147,13 +151,13 @@ describe("measureContextTokens", () => {
       user("c".repeat(40)),
       assistant("d".repeat(40), latest),
     ];
-    const estimate = 4 * 10 + systemPromptAndTools;
+    const estimate = 4 * 10 + systemPromptAndToolsTokens;
     for (const latest of [undefined, { inputTokens: 0, outputTokens: 0 }]) {
       expect(
         measureContextTokens({
           transcript: transcript(latest),
           firstAfterCompaction: 0,
-          systemPromptAndTools,
+          systemPromptAndToolsTokens,
         }),
       ).toEqual({ tokens: estimate, estimated: true });
     }
@@ -168,16 +172,16 @@ describe("measureContextTokens", () => {
       measureContextTokens({
         transcript: compacted,
         firstAfterCompaction: compacted.length,
-        systemPromptAndTools,
+        systemPromptAndToolsTokens,
       }),
-    ).toEqual({ tokens: 12 + 10 + 10 + systemPromptAndTools, estimated: true });
+    ).toEqual({ tokens: 12 + 10 + 10 + systemPromptAndToolsTokens, estimated: true });
 
     const later = [...compacted, assistant("g", used(20_000)), toolResult("h".repeat(20))];
     expect(
       measureContextTokens({
         transcript: later,
         firstAfterCompaction: compacted.length,
-        systemPromptAndTools,
+        systemPromptAndToolsTokens,
       }),
     ).toEqual({ tokens: 20_000 + 5, estimated: false });
   });
@@ -185,11 +189,11 @@ describe("measureContextTokens", () => {
   it("does not throw on a first index outside the Transcript", () => {
     const transcript = [user("a".repeat(40)), assistant("b", used(30_000)), user("c".repeat(8))];
     expect(
-      measureContextTokens({ transcript, firstAfterCompaction: -2, systemPromptAndTools }),
+      measureContextTokens({ transcript, firstAfterCompaction: -2, systemPromptAndToolsTokens }),
     ).toEqual({ tokens: 30_000 + 2, estimated: false });
     expect(
-      measureContextTokens({ transcript, firstAfterCompaction: 10, systemPromptAndTools }),
-    ).toEqual({ tokens: 10 + 1 + 2 + systemPromptAndTools, estimated: true });
+      measureContextTokens({ transcript, firstAfterCompaction: 10, systemPromptAndToolsTokens }),
+    ).toEqual({ tokens: 10 + 1 + 2 + systemPromptAndToolsTokens, estimated: true });
   });
 
   it("counts the usage of an Assistant Message from another model", () => {
@@ -199,7 +203,7 @@ describe("measureContextTokens", () => {
       user("Now on another model."),
     ];
     expect(
-      measureContextTokens({ transcript, firstAfterCompaction: 0, systemPromptAndTools }),
+      measureContextTokens({ transcript, firstAfterCompaction: 0, systemPromptAndToolsTokens }),
     ).toEqual({ tokens: 70_000 + 6, estimated: false });
   });
 });

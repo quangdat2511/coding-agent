@@ -22,6 +22,11 @@ function charactersOf(message: Message): number {
       case "tool_result":
         characters += block.content.length;
         break;
+      default: {
+        // tsc fails here when ai adds a block type, so the new type gets counted. It does not
+        // throw, because an error in shouldCompact ends the Agent Run with INTERNAL_ERROR.
+        const _unhandled: never = block;
+      }
     }
   }
   return characters;
@@ -76,8 +81,7 @@ export interface ContextTokensInput {
   // and 1 plus the number of Kept Messages just after one. A kept Assistant Message reported the
   // usage of a request that still held the replaced messages, so the measure never reads it.
   readonly firstAfterCompaction: number;
-  // estimateSystemPromptAndTools of the Agent Run's system prompt and tools.
-  readonly systemPromptAndTools: number;
+  readonly systemPromptAndToolsTokens: number;
 }
 
 export interface ContextTokens {
@@ -97,7 +101,7 @@ export interface ContextTokens {
 export function measureContextTokens({
   transcript,
   firstAfterCompaction,
-  systemPromptAndTools,
+  systemPromptAndToolsTokens,
 }: ContextTokensInput): ContextTokens {
   for (let index = transcript.length - 1; index >= firstAfterCompaction; index--) {
     const message = transcript[index];
@@ -111,5 +115,5 @@ export function measureContextTokens({
     }
     break;
   }
-  return { tokens: estimateMessages(transcript) + systemPromptAndTools, estimated: true };
+  return { tokens: estimateMessages(transcript) + systemPromptAndToolsTokens, estimated: true };
 }
