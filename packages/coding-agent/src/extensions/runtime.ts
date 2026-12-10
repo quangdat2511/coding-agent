@@ -22,6 +22,8 @@ import {
 import { type BuiltinExtensionDescriptor, type LoadedExtension, loadExtensions } from "./loader.ts";
 import type {
   ExtensionAPI,
+  ExtensionCommandCompletionItem,
+  ExtensionCommandOptions,
   ExtensionNotifyLevel,
   ExtensionShortcutOptions,
   ExtensionSystemPromptReason,
@@ -36,8 +38,11 @@ import type {
 } from "./public.ts";
 import {
   createExtensionRunner,
+  type ExtensionCommandActionsPort,
   type ExtensionDiagnostic,
+  type ExtensionNotice,
   type ExtensionRunner,
+  type RegisteredExtensionCommand,
   type RenderedSystemPromptSection,
 } from "./runner.ts";
 import {
@@ -116,11 +121,16 @@ export interface StartupExtensionsOptions {
   readonly cancelRun: () => Promise<boolean>;
   readonly onDiagnostic?: (diagnostic: ExtensionDiagnostic) => void;
   readonly onToolDiagnostic?: (diagnostic: ExtensionToolDiagnostic) => void;
+  readonly onNotice?: (notice: ExtensionNotice) => void;
   readonly onUiNotify?: (extensionId: string, text: string, level: ExtensionNotifyLevel) => void;
   /** Optional per-extension UI provider (ADR 0011 §5.2, §5.5); defaults to headless no-op UI. */
   readonly getUI?: (extensionId: string) => ExtensionUIContext;
   /** Optional callback invoked when the active Extension Shortcuts list changes (load / reload). */
   readonly onShortcutsChanged?: (shortcuts: readonly ExtensionShortcutBinding[]) => void;
+  /** Optional callback invoked when the active Extension Commands list changes (load / reload). */
+  readonly onCommandsChanged?: (commands: readonly RegisteredExtensionCommand[]) => void;
+  /** Optional port backing ExtensionCommandContext actions (ADR 0014 §3.4). */
+  readonly commandActions?: ExtensionCommandActionsPort;
   /** Optional UI state teardown hook invoked on session_shutdown and Extension Reload (CDA-239). */
   readonly onClearUi?: () => void;
 }
@@ -172,6 +182,19 @@ export interface StartupExtensionRuntime {
   listLoadedExtensionIds(): readonly string[];
   listShortcuts(): readonly ExtensionShortcutBinding[];
   dispatchShortcut(command: string): Promise<void>;
+  listCommands(): readonly RegisteredExtensionCommand[];
+  getCommandArgumentCompletions(
+    extensionId: string,
+    name: string,
+    argumentPrefix: string,
+    signal?: AbortSignal,
+  ): Promise<readonly ExtensionCommandCompletionItem[] | null>;
+  dispatchCommand(
+    extensionId: string,
+    name: string,
+    args: string,
+    invokedName?: string,
+  ): Promise<void>;
   renderersOf(toolName: string): ExtensionToolRenderers | undefined;
   waitForObservers(graceMs?: number): Promise<void>;
   shutdown(reason: SessionShutdownReason): Promise<void>;
@@ -205,7 +228,8 @@ function createCompositeExtensionTransaction(params: {
   readonly toolManager: ExtensionToolManager;
   readonly entryStore: ExtensionEntryStore;
 }): ExtensionTransaction {
-  const staging = createStagingTransaction(params.id);
+  // `runnerTx` owns command validation/duplicate checks so composite loads validate once.
+  const staging = createStagingTransaction(params.id, { validateCommands: false });
   const runnerTx = params.runner.beginExtensionLoad(params.id);
   const toolTx = params.toolManager.beginExtensionLoad({
     extensionId: params.id,
@@ -250,6 +274,13 @@ function createCompositeExtensionTransaction(params: {
     registerShortcut(name: string, options: ExtensionShortcutOptions): void {
       runnerTx.api.registerShortcut(name, options);
       staging.api.registerShortcut(name, options);
+    },
+    registerCommand(name: string, options: ExtensionCommandOptions): void {
+      if (invalidated || phase === "rolled_back") {
+        throw new Error(`Extension "${params.id}" API handle is stale`);
+      }
+      runnerTx.api.registerCommand(name, options);
+      staging.api.registerCommand(name, options);
     },
     appendEntry(customType: string, data: JsonValue): void {
       if (invalidated || phase === "rolled_back") {
@@ -435,6 +466,9 @@ export async function createStartupExtensionRuntime(
       listLoadedExtensionIds: () => [],
       listShortcuts: () => [],
       dispatchShortcut: async () => undefined,
+      listCommands: () => [],
+      getCommandArgumentCompletions: async () => null,
+      dispatchCommand: async () => undefined,
       renderersOf: () => undefined,
       waitForObservers: async () => undefined,
       shutdown: async () => undefined,
@@ -476,8 +510,14 @@ export async function createStartupExtensionRuntime(
   const currentShortcuts = (): readonly ExtensionShortcutBinding[] =>
     runner?.listShortcuts().map(({ command, key }) => ({ command, key })) ?? [];
 
+  const currentCommands = (): readonly RegisteredExtensionCommand[] => runner?.listCommands() ?? [];
+
   const publishShortcuts = (): void => {
     options.onShortcutsChanged?.(currentShortcuts());
+  };
+
+  const publishCommands = (): void => {
+    options.onCommandsChanged?.(currentCommands());
   };
 
   const invalidateAll = (): void => {
@@ -499,6 +539,7 @@ export async function createStartupExtensionRuntime(
       loadedHandles = [];
       hasLoadedOnce = true;
       publishShortcuts();
+      publishCommands();
       return {
         ok: true as const,
         loaded: [] as ExtensionRuntimeReloadLoadedEntry[],
@@ -519,7 +560,9 @@ export async function createStartupExtensionRuntime(
       cancelRun: () => options.cancelRun(),
       redact: options.redact,
       ...(options.onDiagnostic !== undefined ? { onDiagnostic: options.onDiagnostic } : {}),
+      ...(options.onNotice !== undefined ? { onNotice: options.onNotice } : {}),
       ...(options.onClearUi !== undefined ? { onClearUi: options.onClearUi } : {}),
+      ...(options.commandActions !== undefined ? { commandActions: options.commandActions } : {}),
     });
     const createdToolManager = createExtensionToolManager({
       baseTools: params.baseTools,
@@ -589,6 +632,7 @@ export async function createStartupExtensionRuntime(
     }));
 
     publishShortcuts();
+    publishCommands();
 
     return {
       ok: true as const,
@@ -750,6 +794,7 @@ export async function createStartupExtensionRuntime(
 
       if (boundWorkspace === undefined || boundBaseTools === undefined) {
         publishShortcuts();
+        publishCommands();
         return evaluatedOnlyResult();
       }
 
@@ -761,6 +806,7 @@ export async function createStartupExtensionRuntime(
       });
       if (!loaded.ok) {
         publishShortcuts();
+        publishCommands();
         return evaluatedOnlyResult();
       }
 
@@ -785,6 +831,27 @@ export async function createStartupExtensionRuntime(
     async dispatchShortcut(command: string): Promise<void> {
       if (runner === undefined) return;
       await runner.dispatchShortcut(command);
+    },
+    listCommands(): readonly RegisteredExtensionCommand[] {
+      return currentCommands();
+    },
+    async getCommandArgumentCompletions(
+      extensionId: string,
+      name: string,
+      argumentPrefix: string,
+      signal?: AbortSignal,
+    ): Promise<readonly ExtensionCommandCompletionItem[] | null> {
+      if (runner === undefined) return null;
+      return runner.getCommandArgumentCompletions(extensionId, name, argumentPrefix, signal);
+    },
+    dispatchCommand(
+      extensionId: string,
+      name: string,
+      args: string,
+      invokedName?: string,
+    ): Promise<void> {
+      if (runner === undefined) return Promise.resolve();
+      return runner.dispatchCommand(extensionId, name, args, invokedName);
     },
     renderersOf(toolName: string): ExtensionToolRenderers | undefined {
       return toolManager?.renderersOf(toolName);

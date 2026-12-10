@@ -996,4 +996,97 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
       expect(result.skipped[0]?.code).toBe("untrusted_repo_extension");
     });
   });
+
+  it("validates registerCommand names/descriptions, rejects post-setup calls synchronously, and rolls back same-extension duplicates", async () => {
+    let capturedApi: Parameters<BuiltinExtensionDescriptor["setup"]>[0] | undefined;
+
+    const result = await loadExtensions({
+      candidates: [],
+      builtins: [
+        {
+          id: "builtin:cmd-valid",
+          setup(api) {
+            capturedApi = api;
+            api.registerCommand("deploy.v1_prod-1", {
+              description: "Deploy release",
+              argumentHint: "<env>",
+              getArgumentCompletions: () => [{ value: "prod" }],
+              handler: () => undefined,
+            });
+          },
+        },
+        {
+          id: "builtin:cmd-bad-name",
+          setup(api) {
+            for (const badName of [
+              "/deploy",
+              "Deploy",
+              "bad name",
+              "ns:cmd",
+              "",
+              ".dot",
+              "-dash",
+              "_under",
+              "a".repeat(65),
+            ]) {
+              expect(() =>
+                api.registerCommand(badName, {
+                  description: "Valid description",
+                  handler: () => undefined,
+                }),
+              ).toThrow();
+            }
+            // Trigger load failure via an invalid name
+            api.registerCommand("InvalidName", {
+              description: "Valid description",
+              handler: () => undefined,
+            });
+          },
+        },
+        {
+          id: "builtin:cmd-empty-desc",
+          setup(api) {
+            api.registerCommand("clean", {
+              description: "   ",
+              handler: () => undefined,
+            });
+          },
+        },
+        {
+          id: "builtin:cmd-dup",
+          setup(api) {
+            api.on("session_start", () => undefined);
+            api.registerCommand("first", {
+              description: "First command",
+              handler: () => undefined,
+            });
+            api.registerCommand("first", {
+              description: "Duplicate command",
+              handler: () => undefined,
+            });
+          },
+        },
+      ],
+    });
+
+    expect(result.loaded.map((e) => e.id)).toEqual(["builtin:cmd-valid"]);
+    expect(result.loaded[0]?.registrations.commands).toHaveLength(1);
+    expect(result.loaded[0]?.registrations.commands[0]?.name).toBe("deploy.v1_prod-1");
+    expect(result.loaded[0]?.registrations.commands[0]?.options.description).toBe("Deploy release");
+    expect(result.loaded[0]?.registrations.commands[0]?.options.argumentHint).toBe("<env>");
+
+    expect(result.failed.map((f) => ({ path: f.path, code: f.code }))).toEqual([
+      { path: "builtin:cmd-bad-name", code: "setup_failed" },
+      { path: "builtin:cmd-empty-desc", code: "setup_failed" },
+      { path: "builtin:cmd-dup", code: "setup_failed" },
+    ]);
+
+    // Post-setup registerCommand throws synchronously
+    expect(() =>
+      capturedApi?.registerCommand("late", {
+        description: "Too late",
+        handler: () => undefined,
+      }),
+    ).toThrow();
+  });
 });

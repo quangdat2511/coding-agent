@@ -3,13 +3,19 @@ import { Type as TypeboxType } from "typebox";
 import type {
   ExecuteContext,
   ExtensionAPI,
+  ExtensionCommandActionResult,
+  ExtensionCommandCompletionItem,
+  ExtensionCommandContext,
+  ExtensionCommandOptions,
   ExtensionContext,
   ExtensionDefinition,
   ExtensionDialogOptions,
   ExtensionEntry,
   ExtensionFactory,
+  ExtensionMessageInput,
   ExtensionNotifyLevel,
   ExtensionSelectOption,
+  ExtensionSendMessageOptions,
   ExtensionSessionStore,
   ExtensionShortcutOptions,
   ExtensionStyledLine,
@@ -183,6 +189,50 @@ describe("Extensions public SDK (ADR 0011 §8)", () => {
     expect(toolCallResult.block).toBe(true);
     expect(dialogOpts.timeout).toBe(5000);
     expect(selectOpt.value).toBe("1");
+  });
+
+  it("supports authoring Extension Commands and ExtensionCommandContext with the exported types", () => {
+    const completion: ExtensionCommandCompletionItem = {
+      value: "staging",
+      label: "Staging",
+      description: "Deploy to staging",
+    };
+    const msgInput: ExtensionMessageInput = {
+      customType: "deploy.report",
+      content: "Deployed staging",
+      display: true,
+      details: { env: "staging" },
+    };
+    const sendOpts: ExtensionSendMessageOptions = {
+      triggerTurn: true,
+      deliverAs: "followUp",
+    };
+    const command: ExtensionCommandOptions = {
+      description: "Deploy to an environment",
+      argumentHint: "<env>",
+      getArgumentCompletions(prefix: string) {
+        return prefix.length === 0 ? [completion] : null;
+      },
+      async handler(args: string, ctx: ExtensionCommandContext) {
+        await ctx.waitForIdle();
+        const r1: ExtensionCommandActionResult = await ctx.newSession({ discardFollowUps: true });
+        const r2: ExtensionCommandActionResult = await ctx.compact(args);
+        const r3: ExtensionCommandActionResult = await ctx.reload();
+        const r4: ExtensionCommandActionResult = await ctx.sendUserMessage(args, {
+          deliverAs: "steer",
+        });
+        const r5: ExtensionCommandActionResult = await ctx.sendMessage(msgInput, sendOpts);
+        void [r1, r2, r3, r4, r5];
+      },
+    };
+
+    const factory: ExtensionFactory = (api: ExtensionAPI) => {
+      api.registerCommand("deploy", command);
+    };
+
+    expect(command.description).toBe("Deploy to an environment");
+    expect(command.argumentHint).toBe("<env>");
+    expect(typeof factory).toBe("function");
   });
 });
 

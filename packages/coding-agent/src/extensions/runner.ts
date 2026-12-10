@@ -12,8 +12,15 @@ import { sanitizeErrorMessage } from "./errors.ts";
 import type { LoadedExtension } from "./loader.ts";
 import type {
   ExtensionAPI,
+  ExtensionCommandActionResult,
+  ExtensionCommandCompletionItem,
+  ExtensionCommandContext,
+  ExtensionCommandOptions,
   ExtensionContext,
+  ExtensionDialogOptions,
+  ExtensionMessageInput,
   ExtensionNotifyLevel,
+  ExtensionSendMessageOptions,
   ExtensionSessionStore,
   ExtensionShortcutOptions,
   ExtensionSystemPromptContext,
@@ -26,20 +33,31 @@ import type {
   ToolCallEvent,
   ToolCallEventResult,
 } from "./public.ts";
-import type { ExtensionHookEventName, ExtensionHookRegistration } from "./staging.ts";
+import {
+  addUniqueExtensionCommand,
+  assertCommandRegistrationAllowed,
+  type ExtensionHookEventName,
+  type ExtensionHookRegistration,
+} from "./staging.ts";
 import { ExtensionTimeoutError, runWithTimeout } from "./timeout.ts";
 
 export const DEFAULT_SESSION_START_TIMEOUT_MS = 10_000;
 export const DEFAULT_SESSION_SHUTDOWN_TIMEOUT_MS = 5_000;
 export const DEFAULT_INPUT_HOOK_TIMEOUT_MS = 5_000;
 export const DEFAULT_SYSTEM_PROMPT_SECTION_TIMEOUT_MS = 5_000;
+export const DEFAULT_COMMAND_COMPLETION_TIMEOUT_MS = 1_000;
 export const MAX_OBSERVER_QUEUE_SIZE = 1024;
 const SHORTCUT_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
 export interface ExtensionDiagnostic {
   readonly level: "warning" | "error";
   readonly extensionId: string;
-  readonly hook: ExtensionHookEventName | "system_prompt_section" | "shortcut";
+  readonly hook:
+    | ExtensionHookEventName
+    | "system_prompt_section"
+    | "shortcut"
+    | "command"
+    | "command_completion";
   readonly message: string;
 }
 
@@ -51,6 +69,32 @@ export interface RegisteredExtensionShortcut {
   readonly description: string;
 }
 
+export interface RegisteredExtensionCommand {
+  readonly extensionId: string;
+  readonly name: string;
+  readonly description: string;
+  readonly argumentHint?: string;
+  readonly hasArgumentCompletions: boolean;
+}
+
+export interface ExtensionCommandActionsPort {
+  waitForIdle(signal: AbortSignal): Promise<void>;
+  newSession(options?: {
+    readonly discardFollowUps?: boolean;
+  }): Promise<ExtensionCommandActionResult>;
+  compact(focus?: string): Promise<ExtensionCommandActionResult>;
+  reload(): Promise<ExtensionCommandActionResult>;
+  sendUserMessage(
+    text: string,
+    options?: { readonly deliverAs?: "steer" | "followUp" },
+  ): Promise<ExtensionCommandActionResult>;
+  sendMessage(
+    extensionId: string,
+    message: ExtensionMessageInput,
+    options?: ExtensionSendMessageOptions,
+  ): Promise<ExtensionCommandActionResult>;
+}
+
 export interface ExtensionNotice {
   readonly level: ExtensionNotifyLevel;
   readonly extensionId: string;
@@ -59,7 +103,7 @@ export interface ExtensionNotice {
 
 export type ExtensionRunnerAPI = Pick<
   ExtensionAPI,
-  "on" | "registerSystemPromptSection" | "registerShortcut"
+  "on" | "registerSystemPromptSection" | "registerShortcut" | "registerCommand"
 >;
 
 export interface ExtensionRunnerLoadTransaction {
@@ -87,10 +131,13 @@ export interface CreateExtensionRunnerOptions {
   onNotice?(notice: ExtensionNotice): void;
   /** Optional UI teardown hook invoked on session_shutdown and Extension Reload (CDA-239 seam). */
   onClearUi?(): void;
+  /** Optional port backing ExtensionCommandContext actions (ADR 0014 §3.4; wired in CDA-343). */
+  readonly commandActions?: ExtensionCommandActionsPort;
   readonly sessionStartTimeoutMs?: number;
   readonly sessionShutdownTimeoutMs?: number;
   readonly inputTimeoutMs?: number;
   readonly systemPromptSectionTimeoutMs?: number;
+  readonly commandCompletionTimeoutMs?: number;
 }
 
 export type InputDispatchOutcome =
@@ -136,6 +183,24 @@ export interface ExtensionRunner {
   ): Promise<readonly RenderedSystemPromptSection[]>;
   listShortcuts(): readonly RegisteredExtensionShortcut[];
   dispatchShortcut(command: string): Promise<void>;
+  listCommands(): readonly RegisteredExtensionCommand[];
+  getCommandArgumentCompletions(
+    extensionId: string,
+    name: string,
+    argumentPrefix: string,
+    signal?: AbortSignal,
+  ): Promise<readonly ExtensionCommandCompletionItem[] | null>;
+  /**
+   * Starts an Extension Command asynchronously (fire-and-isolate) with no wall-clock timeout.
+   * `invokedName` overrides the command name shown in error notices when cross-extension
+   * disambiguation (CDA-342) renames the command (for example, `"deploy:1"`).
+   */
+  dispatchCommand(
+    extensionId: string,
+    name: string,
+    args: string,
+    invokedName?: string,
+  ): Promise<void>;
   shutdown(event: SessionShutdownEvent): Promise<void>;
 }
 
@@ -264,6 +329,81 @@ function combineAbortSignals(signals: readonly AbortSignal[]): AbortSignal {
   return AbortSignal.any(unique);
 }
 
+function raceWithAbort<T, A>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  onAbort: () => A,
+): Promise<T | A> {
+  if (signal.aborted) {
+    // Prevent unhandled rejection if `promise` later rejects after we already returned.
+    void promise.catch(() => undefined);
+    return Promise.resolve().then(onAbort);
+  }
+  let handleAbort: (() => void) | undefined;
+  const abortPromise = new Promise<A>((resolve, reject) => {
+    handleAbort = () => {
+      try {
+        resolve(onAbort());
+      } catch (error) {
+        reject(error);
+      }
+    };
+    signal.addEventListener("abort", handleAbort, { once: true });
+  });
+  void promise.catch(() => undefined);
+  return Promise.race([promise, abortPromise]).finally(() => {
+    if (handleAbort !== undefined) {
+      signal.removeEventListener("abort", handleAbort);
+    }
+  });
+}
+
+function validateCompletionItems(value: unknown):
+  | { readonly ok: true; readonly items: readonly ExtensionCommandCompletionItem[] | null }
+  | {
+      readonly ok: false;
+      readonly reason: string;
+    } {
+  if (value === null) {
+    return { ok: true, items: null };
+  }
+  if (!Array.isArray(value)) {
+    return { ok: false, reason: "returned invalid completion shape (expected array or null)" };
+  }
+  const normalized: ExtensionCommandCompletionItem[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    const raw = value[i];
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      return { ok: false, reason: `returned invalid completion item at index ${i}` };
+    }
+    const record = raw as Record<string, unknown>;
+    if (typeof record.value !== "string") {
+      return {
+        ok: false,
+        reason: `returned invalid completion item at index ${i}: value must be a string`,
+      };
+    }
+    if (record.label !== undefined && typeof record.label !== "string") {
+      return {
+        ok: false,
+        reason: `returned invalid completion item at index ${i}: label must be a string`,
+      };
+    }
+    if (record.description !== undefined && typeof record.description !== "string") {
+      return {
+        ok: false,
+        reason: `returned invalid completion item at index ${i}: description must be a string`,
+      };
+    }
+    normalized.push({
+      value: record.value,
+      ...(record.label !== undefined ? { label: record.label } : {}),
+      ...(record.description !== undefined ? { description: record.description } : {}),
+    });
+  }
+  return { ok: true, items: normalized };
+}
+
 class ExtensionObserverQueue {
   private readonly queue: RunEvent[] = [];
   private readonly lagNotifiedRuns = new Set<string>();
@@ -367,6 +507,7 @@ interface RegisteredExtensionState {
   readonly hooks: ExtensionHookRegistration[];
   readonly sections: Map<string, ExtensionSystemPromptSection>;
   readonly shortcuts: Map<string, ExtensionShortcutOptions>;
+  readonly commands: Map<string, ExtensionCommandOptions>;
   readonly invalidators: Array<() => void>;
   readonly observerQueue: ExtensionObserverQueue;
 }
@@ -376,6 +517,31 @@ interface PendingToolCallEntry {
   readonly name: string;
   prepared: boolean;
 }
+
+interface ActiveCommandInvocation {
+  readonly controller: AbortController;
+  readonly generation: number;
+  invalidated: boolean;
+}
+
+const COMMAND_ACTIONS_UNAVAILABLE: ExtensionCommandActionResult = {
+  ok: false,
+  code: "failed",
+  message: "Command actions are unavailable",
+};
+
+const DEFAULT_COMMAND_ACTIONS_PORT: ExtensionCommandActionsPort = {
+  async waitForIdle(signal: AbortSignal): Promise<void> {
+    if (signal.aborted) {
+      throw new Error("Command aborted while waiting for idle");
+    }
+  },
+  newSession: async () => COMMAND_ACTIONS_UNAVAILABLE,
+  compact: async () => COMMAND_ACTIONS_UNAVAILABLE,
+  reload: async () => COMMAND_ACTIONS_UNAVAILABLE,
+  sendUserMessage: async () => COMMAND_ACTIONS_UNAVAILABLE,
+  sendMessage: async () => COMMAND_ACTIONS_UNAVAILABLE,
+};
 
 export function createExtensionRunner(options: CreateExtensionRunnerOptions): ExtensionRunner {
   const extensions: RegisteredExtensionState[] = [];
@@ -390,14 +556,30 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
   const inputTimeoutMs = options.inputTimeoutMs ?? DEFAULT_INPUT_HOOK_TIMEOUT_MS;
   const systemPromptSectionTimeoutMs =
     options.systemPromptSectionTimeoutMs ?? DEFAULT_SYSTEM_PROMPT_SECTION_TIMEOUT_MS;
+  const commandCompletionTimeoutMs =
+    options.commandCompletionTimeoutMs ?? DEFAULT_COMMAND_COMPLETION_TIMEOUT_MS;
 
   let currentSessionId = options.sessionId;
   let activeRunId: string | undefined;
   let activeRunSignal: AbortSignal | undefined;
   let observersStopped = false;
   let invalidated = false;
+  let sessionGeneration = 0;
   let shutdownPromise: Promise<void> | undefined;
   const pendingToolCalls: PendingToolCallEntry[] = [];
+  const inFlightCommands = new Set<ActiveCommandInvocation>();
+  const commandActions = options.commandActions ?? DEFAULT_COMMAND_ACTIONS_PORT;
+
+  const abortInFlightCommands = (): void => {
+    sessionGeneration += 1;
+    for (const invocation of inFlightCommands) {
+      invocation.invalidated = true;
+      if (!invocation.controller.signal.aborted) {
+        invocation.controller.abort();
+      }
+    }
+    inFlightCommands.clear();
+  };
 
   const trackToolCallLifecycle = (event: RunEvent): void => {
     if (event.type === "run_started" || event.type === "run_settled") {
@@ -499,17 +681,29 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
     }
   };
 
-  const resolveBaseUI = (extensionId: string): ExtensionUIContext => {
-    assertNotInvalidated(extensionId, "Context");
+  const resolveBaseUI = (
+    extensionId: string,
+    assertValid: () => void = () => assertNotInvalidated(extensionId, "Context"),
+  ): ExtensionUIContext => {
+    assertValid();
     return options.getUI ? options.getUI(extensionId) : options.ui;
   };
 
   const createGuardedUI = (
     extensionId: string,
     disallowedDialogHook?: DialogDisallowedHook,
+    guardOptions?: {
+      readonly assertValid?: () => void;
+      readonly wrapDialogOpts?: (
+        opts?: ExtensionDialogOptions,
+      ) => ExtensionDialogOptions | undefined;
+    },
   ): ExtensionUIContext => {
+    const assertValid =
+      guardOptions?.assertValid ?? (() => assertNotInvalidated(extensionId, "Context"));
+    const wrapDialogOpts = guardOptions?.wrapDialogOpts ?? ((opts) => opts);
     const blockDialog = <T>(method: string, fallback: T): Promise<T> => {
-      assertNotInvalidated(extensionId, "Context");
+      assertValid();
       if (disallowedDialogHook !== undefined) {
         emitDiagnosticOnly(
           extensionId,
@@ -524,36 +718,55 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
     return Object.freeze<ExtensionUIContext>({
       select(title, opts, dialogOpts) {
         if (disallowedDialogHook !== undefined) return blockDialog("select", undefined);
-        return resolveBaseUI(extensionId).select(title, opts, dialogOpts);
+        return resolveBaseUI(extensionId, assertValid).select(
+          title,
+          opts,
+          wrapDialogOpts(dialogOpts),
+        );
       },
       confirm(title, message, dialogOpts) {
         if (disallowedDialogHook !== undefined) return blockDialog("confirm", false);
-        return resolveBaseUI(extensionId).confirm(title, message, dialogOpts);
+        return resolveBaseUI(extensionId, assertValid).confirm(
+          title,
+          message,
+          wrapDialogOpts(dialogOpts),
+        );
       },
       input(title, placeholder, dialogOpts) {
         if (disallowedDialogHook !== undefined) return blockDialog("input", undefined);
-        return resolveBaseUI(extensionId).input(title, placeholder, dialogOpts);
+        return resolveBaseUI(extensionId, assertValid).input(
+          title,
+          placeholder,
+          wrapDialogOpts(dialogOpts),
+        );
       },
       editor(title, prefill, dialogOpts) {
         if (disallowedDialogHook !== undefined) return blockDialog("editor", undefined);
-        return resolveBaseUI(extensionId).editor(title, prefill, dialogOpts);
+        return resolveBaseUI(extensionId, assertValid).editor(
+          title,
+          prefill,
+          wrapDialogOpts(dialogOpts),
+        );
       },
       notify(text, level) {
-        resolveBaseUI(extensionId).notify(text, level);
+        resolveBaseUI(extensionId, assertValid).notify(text, level);
       },
       setStatus(key, spans) {
-        resolveBaseUI(extensionId).setStatus(key, spans);
+        resolveBaseUI(extensionId, assertValid).setStatus(key, spans);
       },
       setWidget(key, lines) {
-        resolveBaseUI(extensionId).setWidget(key, lines);
+        resolveBaseUI(extensionId, assertValid).setWidget(key, lines);
       },
     });
   };
 
-  const createGuardedSessionStore = (extensionId: string): ExtensionSessionStore =>
+  const createGuardedSessionStore = (
+    extensionId: string,
+    assertValid: () => void = () => assertNotInvalidated(extensionId, "Context"),
+  ): ExtensionSessionStore =>
     Object.freeze<ExtensionSessionStore>({
       getEntries(customType?: string) {
-        assertNotInvalidated(extensionId, "Context");
+        assertValid();
         const store = options.getSessionStore
           ? options.getSessionStore(extensionId)
           : EMPTY_SESSION_STORE;
@@ -646,6 +859,95 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
     );
   };
 
+  const createCommandContext = (
+    extensionId: string,
+    invocation: ActiveCommandInvocation,
+  ): ExtensionCommandContext => {
+    const assertCommandContextValid = (): void => {
+      assertNotInvalidated(extensionId, "Context");
+      if (invocation.invalidated || invocation.generation !== sessionGeneration) {
+        throw new Error(
+          `ExtensionCommandContext handle for "${extensionId}" is stale after shutdown or reload`,
+        );
+      }
+    };
+
+    const withCommandSignal = (dialogOpts?: ExtensionDialogOptions): ExtensionDialogOptions => ({
+      ...dialogOpts,
+      signal:
+        dialogOpts?.signal !== undefined
+          ? combineAbortSignals([invocation.controller.signal, dialogOpts.signal])
+          : invocation.controller.signal,
+    });
+
+    const guardedUI = createGuardedUI(extensionId, undefined, {
+      assertValid: assertCommandContextValid,
+      wrapDialogOpts: withCommandSignal,
+    });
+    const guardedSession = createGuardedSessionStore(extensionId, assertCommandContextValid);
+
+    return Object.freeze<ExtensionCommandContext>({
+      get sessionId() {
+        assertCommandContextValid();
+        return currentSessionId;
+      },
+      get repoRoot() {
+        assertCommandContextValid();
+        return options.repoRoot;
+      },
+      get runId() {
+        assertCommandContextValid();
+        return activeRunId;
+      },
+      get signal() {
+        return invocation.controller.signal;
+      },
+      get hasUI() {
+        assertCommandContextValid();
+        return options.hasUI;
+      },
+      get ui() {
+        assertCommandContextValid();
+        return guardedUI;
+      },
+      get session() {
+        assertCommandContextValid();
+        return guardedSession;
+      },
+      cancelRun() {
+        assertCommandContextValid();
+        return options.cancelRun();
+      },
+      waitForIdle() {
+        assertCommandContextValid();
+        const sig = invocation.controller.signal;
+        return raceWithAbort(commandActions.waitForIdle(sig), sig, () => {
+          throw new Error("Command aborted while waiting for idle");
+        });
+      },
+      newSession(opts) {
+        assertCommandContextValid();
+        return commandActions.newSession(opts);
+      },
+      compact(focus) {
+        assertCommandContextValid();
+        return commandActions.compact(focus);
+      },
+      reload() {
+        assertCommandContextValid();
+        return commandActions.reload();
+      },
+      sendUserMessage(text, opts) {
+        assertCommandContextValid();
+        return commandActions.sendUserMessage(text, opts);
+      },
+      sendMessage(message, opts) {
+        assertCommandContextValid();
+        return commandActions.sendMessage(extensionId, message, opts);
+      },
+    });
+  };
+
   const getOrCreateExtensionState = (extensionId: string): RegisteredExtensionState => {
     let state = extensionsById.get(extensionId);
     if (state === undefined) {
@@ -663,6 +965,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
         hooks,
         sections: new Map(),
         shortcuts: new Map(),
+        commands: new Map(),
         invalidators: [],
         observerQueue,
       };
@@ -703,6 +1006,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
     const stagedHooks: ExtensionHookRegistration[] = [];
     const stagedSections = new Map<string, ExtensionSystemPromptSection>();
     const stagedShortcuts = new Map<string, ExtensionShortcutOptions>();
+    const stagedCommands = new Map<string, ExtensionCommandOptions>();
 
     const assertUsable = (action: string): void => {
       assertNotInvalidated(extensionId, "API");
@@ -716,6 +1020,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       stagedHooks.length = 0;
       stagedSections.clear();
       stagedShortcuts.clear();
+      stagedCommands.clear();
       phase = "rolled_back";
     };
 
@@ -763,6 +1068,12 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
           validated.options,
         );
       },
+
+      registerCommand(name: string, commandOptions: ExtensionCommandOptions): void {
+        assertUsable("register commands");
+        assertCommandRegistrationAllowed(extensionId, phase === "committed");
+        addUniqueExtensionCommand(stagedCommands, extensionId, name, commandOptions);
+      },
     };
 
     return {
@@ -788,12 +1099,23 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
             );
           }
         }
+        for (const name of stagedCommands.keys()) {
+          if (state.commands.has(name)) {
+            rollback();
+            throw new Error(
+              `Duplicate command name "${name}" registered by extension "${extensionId}"`,
+            );
+          }
+        }
         state.hooks.push(...stagedHooks);
         for (const [id, section] of stagedSections) {
           state.sections.set(id, section);
         }
         for (const [name, shortcutOptions] of stagedShortcuts) {
           state.shortcuts.set(name, shortcutOptions);
+        }
+        for (const [name, commandOptions] of stagedCommands) {
+          state.commands.set(name, commandOptions);
         }
         phase = "committed";
       },
@@ -822,6 +1144,9 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       for (const shortcut of extension.registrations.shortcuts) {
         tx.api.registerShortcut(shortcut.name, shortcut.options);
       }
+      for (const command of extension.registrations.commands) {
+        tx.api.registerCommand(command.name, command.options);
+      }
       tx.commit();
       getOrCreateExtensionState(extension.id).invalidators.push(() => extension.invalidate());
     } catch (error) {
@@ -832,6 +1157,10 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
   };
 
   const runSessionShutdownHandlers = async (event: SessionShutdownEvent): Promise<void> => {
+    // Abort in-flight command signals (closing open dialogs) and invalidate their context handles
+    // before running session_shutdown handlers (ADR 0014 §3.6).
+    abortInFlightCommands();
+
     // Stop observer delivery and drop queued events BEFORE running session_shutdown handlers
     // (ADR 0011 §2.7, §4.2).
     observersStopped = true;
@@ -1122,6 +1451,133 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
           `Extension "${parsed.extensionId}" shortcut "${command}" failed: ${sanitizeErrorMessage(error, redact, "extension error")}`,
         );
       }
+    },
+    listCommands(): readonly RegisteredExtensionCommand[] {
+      if (invalidated) return [];
+      const result: RegisteredExtensionCommand[] = [];
+      for (const ext of extensions) {
+        for (const [name, command] of ext.commands) {
+          result.push({
+            extensionId: ext.extensionId,
+            name,
+            description: command.description,
+            ...(command.argumentHint !== undefined ? { argumentHint: command.argumentHint } : {}),
+            hasArgumentCompletions: command.getArgumentCompletions !== undefined,
+          });
+        }
+      }
+      return result;
+    },
+    async getCommandArgumentCompletions(
+      extensionId: string,
+      name: string,
+      argumentPrefix: string,
+      signal?: AbortSignal,
+    ): Promise<readonly ExtensionCommandCompletionItem[] | null> {
+      if (invalidated || shutdownPromise !== undefined || !options.hasUI || signal?.aborted) {
+        return null;
+      }
+      const command = extensionsById.get(extensionId)?.commands.get(name);
+      const provider = command?.getArgumentCompletions;
+      if (provider === undefined) return null;
+
+      const cancelSignal =
+        signal !== undefined
+          ? combineAbortSignals([signal, runnerAbortController.signal])
+          : runnerAbortController.signal;
+
+      const ABORTED_SENTINEL = Symbol("aborted");
+      let outcome: unknown;
+      try {
+        outcome = await raceWithAbort(
+          runWithTimeout(
+            () => provider(argumentPrefix),
+            commandCompletionTimeoutMs,
+            `Extension "${extensionId}" command "/${name}" getArgumentCompletions`,
+          ),
+          cancelSignal,
+          () => ABORTED_SENTINEL,
+        );
+      } catch (error) {
+        if (cancelSignal.aborted || invalidated || shutdownPromise !== undefined) {
+          return null;
+        }
+        emitDiagnosticOnly(
+          extensionId,
+          "command_completion",
+          `Extension "${extensionId}" command "/${name}" getArgumentCompletions failed: ${sanitizeErrorMessage(error, redact, "extension error")}`,
+          "warning",
+        );
+        return null;
+      }
+
+      if (
+        outcome === ABORTED_SENTINEL ||
+        cancelSignal.aborted ||
+        invalidated ||
+        shutdownPromise !== undefined
+      ) {
+        return null;
+      }
+
+      const validated = validateCompletionItems(outcome);
+      if (!validated.ok) {
+        emitDiagnosticOnly(
+          extensionId,
+          "command_completion",
+          `Extension "${extensionId}" command "/${name}" getArgumentCompletions ${validated.reason}`,
+          "warning",
+        );
+        return null;
+      }
+      return validated.items;
+    },
+    dispatchCommand(
+      extensionId: string,
+      name: string,
+      args: string,
+      invokedName?: string,
+    ): Promise<void> {
+      // Extension Commands are never dispatched in Headless mode (`hasUI: false`, ADR 0014 §3.6).
+      if (invalidated || shutdownPromise !== undefined || !options.hasUI) {
+        return Promise.resolve();
+      }
+      const command = extensionsById.get(extensionId)?.commands.get(name);
+      if (command === undefined) {
+        return Promise.resolve();
+      }
+
+      const invocation: ActiveCommandInvocation = {
+        controller: new AbortController(),
+        generation: sessionGeneration,
+        invalidated: false,
+      };
+      inFlightCommands.add(invocation);
+      const ctx = createCommandContext(extensionId, invocation);
+      const displayName = invokedName ?? name;
+
+      return (async () => {
+        try {
+          // Yield so dispatchCommand() never runs extension code synchronously on the caller's stack.
+          await Promise.resolve();
+          if (invocation.invalidated || invocation.controller.signal.aborted || invalidated) {
+            return;
+          }
+          // No fixed wall-clock timeout: bounded by per-invocation ctx.signal on reload/shutdown.
+          await command.handler(args, ctx);
+        } catch (error) {
+          const message = `Extension "${extensionId}" command "/${displayName}" failed: ${sanitizeErrorMessage(error, redact, "extension error")}`;
+          if (invocation.controller.signal.aborted) {
+            // Abort-driven rejections (for example, `ctx.waitForIdle()` rejecting on reload or
+            // session_shutdown per ADR 0014 §3.4) are normal teardown, not user-facing errors.
+            emitDiagnosticOnly(extensionId, "command", message, "warning");
+          } else {
+            emitIssue(extensionId, "command", message);
+          }
+        } finally {
+          inFlightCommands.delete(invocation);
+        }
+      })();
     },
     async transitionShutdown(reason: "new" | "resume"): Promise<void> {
       if (invalidated || shutdownPromise !== undefined) return;

@@ -194,6 +194,59 @@ export interface ExtensionShortcutOptions {
   handler(ctx: ExtensionContext): void | Promise<void>;
 }
 
+// --- Extension Commands & Extension Messages (ADR 0014 §3) ---
+
+export interface ExtensionCommandCompletionItem {
+  readonly value: string;
+  readonly label?: string;
+  readonly description?: string;
+}
+
+export type ExtensionCommandActionResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly code: string; readonly message?: string };
+
+export interface ExtensionMessageInput {
+  readonly customType: string;
+  readonly content: string;
+  readonly display: boolean;
+  readonly details?: JsonValue;
+}
+
+export interface ExtensionSendMessageOptions {
+  readonly triggerTurn?: boolean;
+  readonly deliverAs?: "steer" | "followUp";
+}
+
+export interface ExtensionCommandContext extends ExtensionContext {
+  waitForIdle(): Promise<void>;
+  newSession(options?: {
+    readonly discardFollowUps?: boolean;
+  }): Promise<ExtensionCommandActionResult>;
+  compact(focus?: string): Promise<ExtensionCommandActionResult>;
+  reload(): Promise<ExtensionCommandActionResult>;
+  sendUserMessage(
+    text: string,
+    options?: { readonly deliverAs?: "steer" | "followUp" },
+  ): Promise<ExtensionCommandActionResult>;
+  sendMessage(
+    message: ExtensionMessageInput,
+    options?: ExtensionSendMessageOptions,
+  ): Promise<ExtensionCommandActionResult>;
+}
+
+export interface ExtensionCommandOptions {
+  readonly description: string;
+  readonly argumentHint?: string;
+  getArgumentCompletions?(
+    argumentPrefix: string,
+  ):
+    | readonly ExtensionCommandCompletionItem[]
+    | null
+    | Promise<readonly ExtensionCommandCompletionItem[] | null>;
+  handler(args: string, ctx: ExtensionCommandContext): void | Promise<void>;
+}
+
 // --- Lifecycle hooks ---
 
 export type SessionStartReason = "startup" | "resume" | "new" | "reload";
@@ -267,5 +320,6 @@ export interface ExtensionAPI {
   unregisterTool(name: string): void;
   registerSystemPromptSection(section: ExtensionSystemPromptSection): void;
   registerShortcut(name: string, options: ExtensionShortcutOptions): void;
+  registerCommand(name: string, options: ExtensionCommandOptions): void;
   appendEntry(customType: string, data: JsonValue): void;
 }
