@@ -1,0 +1,295 @@
+// The SlashCommandRegistry (ADR 0014 §1): one immutable snapshot of every Slash Command a Session
+// can dispatch, built on startup and on each Extension Reload.
+
+export type PromptTemplateOrigin = "cli" | "user" | "repo";
+
+// `"skill"` is reserved between Extension Commands and Prompt Templates for #11 Skills.
+export type SlashCommandSource =
+  | { readonly kind: "builtin" }
+  | { readonly kind: "extension"; readonly extensionId: string }
+  | { readonly kind: "prompt"; readonly origin: PromptTemplateOrigin };
+
+export interface SlashCommandEntry {
+  readonly name: string;
+  readonly source: SlashCommandSource;
+  readonly description: string;
+  readonly argumentHint?: string;
+}
+
+export type BuiltinSlashCommandName = "new" | "resume" | "compact" | "reload" | "help" | "quit";
+
+// A base command name: lowercase ASCII, 1 to 64 characters; `:` is kept for namespaces and the
+// cross-extension suffixes (ADR 0014 §1.1).
+const COMMAND_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+const BUILTIN_SOURCE: SlashCommandSource = Object.freeze({ kind: "builtin" });
+
+// Exactly six, in the order of ADR 0014 §1.2, with no aliases. Frozen, since every snapshot shares
+// these objects.
+const BUILTINS: readonly SlashCommandEntry[] = Object.freeze(
+  [
+    { name: "new", description: "Start a new Session" },
+    { name: "resume", description: "Resume a saved Session" },
+    { name: "compact", description: "Compact the Session context", argumentHint: "[focus]" },
+    { name: "reload", description: "Reload Extensions and Prompt Templates" },
+    { name: "help", description: "List the available Slash Commands" },
+    { name: "quit", description: "Quit Coding Agent" },
+  ].map((builtin) => entryOf(builtin.name, BUILTIN_SOURCE, builtin)),
+);
+
+// A warning for the Session notice and the diagnostics when a command is skipped or renamed.
+export interface SlashCommandNotice {
+  readonly code:
+    | "invalid_name"
+    | "extension_shadowed_by_builtin"
+    | "extension_renamed"
+    | "prompt_shadowed";
+  readonly level: "warning";
+  // The command name as the Extension or the Prompt Template gave it.
+  readonly name: string;
+  // Set when the command is an Extension Command.
+  readonly extensionId?: string;
+  // Set on `extension_renamed`: the `<name>:<n>` it now dispatches under.
+  readonly renamedTo?: string;
+  readonly message: string;
+}
+
+// What a submitted text resolves to. `fallthrough` means it is no Slash Command and goes on as
+// normal prompt text: an unknown `/...` such as `/etc/hosts` is never an error (ADR 0014 §1.1).
+export type SlashCommandLookup =
+  | { readonly kind: "fallthrough" }
+  | { readonly kind: "builtin"; readonly name: BuiltinSlashCommandName; readonly focus?: string }
+  | { readonly kind: "invalid_args"; readonly command: string; readonly message: string }
+  | {
+      readonly kind: "extension";
+      // The name the command dispatches under, `<name>:1` after a cross-extension rename.
+      readonly name: string;
+      readonly extensionId: string;
+      // The name the Extension passed to `registerCommand`, which finds its handler.
+      readonly registeredName: string;
+      readonly args: string;
+    }
+  | {
+      readonly kind: "prompt";
+      readonly name: string;
+      readonly origin: PromptTemplateOrigin;
+      readonly args: string;
+    }
+  | {
+      readonly kind: "ambiguous_command";
+      readonly command: string;
+      readonly candidates: readonly string[];
+      readonly message: string;
+    };
+
+export interface SlashCommandRegistry {
+  readonly entries: readonly SlashCommandEntry[];
+  lookup(text: string): SlashCommandLookup;
+}
+
+// An Extension Command as `api.registerCommand` recorded it (ADR 0014 §3.1).
+export interface ExtensionCommandRegistration {
+  readonly extensionId: string;
+  readonly name: string;
+  readonly description: string;
+  readonly argumentHint?: string;
+}
+
+// A Prompt Template that won among the templates (ADR 0014 §4.5); its body stays with the loader.
+export interface PromptTemplateRegistration {
+  readonly name: string;
+  readonly description: string;
+  readonly argumentHint?: string;
+  readonly origin: PromptTemplateOrigin;
+}
+
+export interface SlashCommandRegistryInputs {
+  // In Extension load order, which decides the `:1`, `:2` suffixes (ADR 0014 §3.2).
+  readonly extensionCommands?: readonly ExtensionCommandRegistration[];
+  readonly promptTemplates?: readonly PromptTemplateRegistration[];
+}
+
+type Target =
+  | { readonly kind: "builtin"; readonly name: BuiltinSlashCommandName }
+  | {
+      readonly kind: "extension";
+      readonly name: string;
+      readonly command: ExtensionCommandRegistration;
+    }
+  // A bare name two or more Extensions registered: reserved, and refused (ADR 0014 §3.2).
+  | { readonly kind: "ambiguous"; readonly candidates: string[] }
+  | { readonly kind: "prompt"; readonly template: PromptTemplateRegistration };
+
+export function buildSlashCommandRegistry(inputs: SlashCommandRegistryInputs): {
+  readonly registry: SlashCommandRegistry;
+  readonly notices: readonly SlashCommandNotice[];
+} {
+  const entries: SlashCommandEntry[] = [...BUILTINS];
+  const targets = new Map<string, Target>(
+    BUILTINS.map((entry) => [
+      entry.name,
+      { kind: "builtin", name: entry.name as BuiltinSlashCommandName },
+    ]),
+  );
+  const notices: SlashCommandNotice[] = [];
+  const extensionCommands: ExtensionCommandRegistration[] = [];
+  for (const command of inputs.extensionCommands ?? []) {
+    if (!COMMAND_NAME.test(command.name)) {
+      notices.push({
+        ...invalidName(`Extension Command from ${command.extensionId}`, command.name),
+        extensionId: command.extensionId,
+      });
+      continue;
+    }
+    if (targets.get(command.name)?.kind === "builtin") {
+      notices.push({
+        code: "extension_shadowed_by_builtin",
+        level: "warning",
+        name: command.name,
+        extensionId: command.extensionId,
+        message: `Skipped Extension Command /${command.name} from ${command.extensionId}: the Built-in Slash Command /${command.name} takes precedence.`,
+      });
+      continue;
+    }
+    extensionCommands.push(command);
+  }
+  const registrations = new Map<string, number>();
+  for (const command of extensionCommands) {
+    registrations.set(command.name, (registrations.get(command.name) ?? 0) + 1);
+  }
+  // Base names hold no `:`, so `<name>:<n>` is free until this loop hands it out in load order.
+  const suffixes = new Map<string, number>();
+  for (const command of extensionCommands) {
+    let name = command.name;
+    if ((registrations.get(command.name) ?? 0) > 1) {
+      const suffix = (suffixes.get(command.name) ?? 0) + 1;
+      suffixes.set(command.name, suffix);
+      name = `${command.name}:${suffix}`;
+      const reserved = targets.get(command.name);
+      if (reserved?.kind === "ambiguous") reserved.candidates.push(name);
+      else targets.set(command.name, { kind: "ambiguous", candidates: [name] });
+      notices.push({
+        code: "extension_renamed",
+        level: "warning",
+        name: command.name,
+        extensionId: command.extensionId,
+        renamedTo: name,
+        message: `Renamed Extension Command /${command.name} from ${command.extensionId} to /${name}: /${command.name} is registered more than once.`,
+      });
+    }
+    targets.set(name, { kind: "extension", name, command });
+    entries.push(entryOf(name, { kind: "extension", extensionId: command.extensionId }, command));
+  }
+  for (const template of inputs.promptTemplates ?? []) {
+    if (!COMMAND_NAME.test(template.name)) {
+      notices.push(invalidName("Prompt Template", template.name));
+      continue;
+    }
+    const taken = targets.get(template.name);
+    if (taken !== undefined) {
+      notices.push({
+        code: "prompt_shadowed",
+        level: "warning",
+        name: template.name,
+        message: `Dropped Prompt Template /${template.name}: ${takenBy(taken)} already uses that name.`,
+      });
+      continue;
+    }
+    targets.set(template.name, { kind: "prompt", template });
+    entries.push(entryOf(template.name, { kind: "prompt", origin: template.origin }, template));
+  }
+  const registry: SlashCommandRegistry = Object.freeze({
+    entries: Object.freeze(entries),
+    lookup: (text: string) => lookup(targets, text),
+  });
+  return { registry, notices };
+}
+
+function entryOf(
+  name: string,
+  source: SlashCommandSource,
+  from: { readonly description: string; readonly argumentHint?: string },
+): SlashCommandEntry {
+  const frozenSource = Object.freeze(source);
+  return Object.freeze(
+    from.argumentHint === undefined
+      ? { name, source: frozenSource, description: from.description }
+      : {
+          name,
+          source: frozenSource,
+          description: from.description,
+          argumentHint: from.argumentHint,
+        },
+  );
+}
+
+function invalidName(what: string, name: string): SlashCommandNotice {
+  return {
+    code: "invalid_name",
+    level: "warning",
+    name,
+    message: `Skipped ${what} ${JSON.stringify(name)}: a command name is 1 to 64 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit.`,
+  };
+}
+
+function takenBy(target: Target): string {
+  switch (target.kind) {
+    case "builtin":
+      return "a Built-in Slash Command";
+    case "extension":
+      return `the Extension Command from ${target.command.extensionId}`;
+    case "ambiguous":
+      return "more than one Extension Command";
+    case "prompt":
+      return "an earlier Prompt Template";
+  }
+}
+
+const FALLTHROUGH: SlashCommandLookup = { kind: "fallthrough" };
+
+// Splits `/<token> <args>` after `trimStart()`: the token is the first whitespace-delimited word,
+// and the arguments are the rest with their leading whitespace removed.
+function parse(text: string): { readonly token: string; readonly args: string } | undefined {
+  const trimmed = text.trimStart();
+  if (!trimmed.startsWith("/")) return undefined;
+  const match = /^\/(\S*)\s*([\s\S]*)$/.exec(trimmed);
+  if (match === null) return undefined;
+  return { token: match[1] ?? "", args: match[2] ?? "" };
+}
+
+function lookup(targets: ReadonlyMap<string, Target>, text: string): SlashCommandLookup {
+  const parsed = parse(text);
+  if (parsed === undefined) return FALLTHROUGH;
+  const target = targets.get(parsed.token);
+  if (target === undefined) return FALLTHROUGH;
+  if (target.kind === "ambiguous") {
+    const list = target.candidates.map((candidate) => `/${candidate}`).join(", ");
+    return {
+      kind: "ambiguous_command",
+      command: parsed.token,
+      candidates: [...target.candidates],
+      message: `/${parsed.token} is registered more than once; use one of ${list}.`,
+    };
+  }
+  if (target.kind === "prompt") {
+    const { name, origin } = target.template;
+    return { kind: "prompt", name, origin, args: parsed.args };
+  }
+  if (target.kind === "extension") {
+    return {
+      kind: "extension",
+      name: target.name,
+      extensionId: target.command.extensionId,
+      registeredName: target.command.name,
+      args: parsed.args,
+    };
+  }
+  const name = target.name;
+  const args = parsed.args.trim();
+  if (name === "compact")
+    return args === "" ? { kind: "builtin", name } : { kind: "builtin", name, focus: args };
+  if (args !== "") {
+    return { kind: "invalid_args", command: name, message: `/${name} takes no arguments.` };
+  }
+  return { kind: "builtin", name };
+}
