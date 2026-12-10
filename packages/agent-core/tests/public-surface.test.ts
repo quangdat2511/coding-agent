@@ -33,6 +33,7 @@ import type {
   ToolOutcome,
   ToolRegistry,
   ToolResult,
+  TranscriptCompactor,
   TranscriptWording,
   UsageTotals,
   VerificationDecision,
@@ -244,7 +245,7 @@ describe("injected ports", () => {
     expect(clock.monotonicMs()).toBe(42);
   });
 
-  it("issues ids for exactly six kinds of thing", () => {
+  it("issues ids for exactly seven kinds of thing", () => {
     const kinds = {
       run: true,
       model_turn: true,
@@ -252,13 +253,14 @@ describe("injected ports", () => {
       tool_call: true,
       approval: true,
       verification: true,
+      compaction: true,
     } satisfies Record<IdKind, true>;
     const ids: IdSource = { next: (kind) => `${kind}-1` };
 
     // @ts-expect-error content blocks are indexed, not given ids
     ids.next("content_block");
 
-    expect(Object.keys(kinds)).toHaveLength(6);
+    expect(Object.keys(kinds)).toHaveLength(7);
     expect(ids.next("tool_call")).toBe("tool_call-1");
   });
 
@@ -525,7 +527,7 @@ describe("agent result", () => {
 });
 
 describe("run construction", () => {
-  it("takes ten injected collaborators, an optional Transcript to start from and an optional Steer source", () => {
+  it("takes ten injected collaborators, an optional Transcript to start from, an optional Steer source and an optional compactor", () => {
     const fields = {
       model: true,
       systemPrompt: true,
@@ -538,10 +540,11 @@ describe("run construction", () => {
       ids: true,
       transcript: true,
       steers: true,
+      compactor: true,
       wording: true,
     } satisfies Record<keyof OpenRunConfig, true>;
 
-    expect(Object.keys(fields)).toHaveLength(12);
+    expect(Object.keys(fields)).toHaveLength(13);
   });
 
   it("takes a Steer synchronously, so it is either still queued or already taken (compile-time)", () => {
@@ -551,6 +554,29 @@ describe("run construction", () => {
 
     expect(empty.take()).toBeUndefined();
     expect(later).toBeDefined();
+  });
+
+  it("asks a compactor synchronously whether a compaction is due (compile-time)", async () => {
+    const never: TranscriptCompactor = {
+      shouldCompact: () => false,
+      compact: async () => ({ outcome: "failed", message: "nothing to compact" }),
+    };
+    // @ts-expect-error shouldCompact answers at once, not with a promise
+    const later: TranscriptCompactor = { shouldCompact: async () => false, compact: never.compact };
+    const unexplained: TranscriptCompactor = {
+      shouldCompact: () => true,
+      // @ts-expect-error a failed compaction carries its message
+      compact: async () => ({ outcome: "failed" }),
+    };
+
+    expect(never.shouldCompact({ transcript: [] })).toBe(false);
+    expect(
+      await never.compact(
+        { transcript: [], reason: "threshold", keepFrom: 0 },
+        { signal: new AbortController().signal },
+      ),
+    ).toEqual({ outcome: "failed", message: "nothing to compact" });
+    expect([later, unexplained]).toHaveLength(2);
   });
 
   it("closes a Tool Call as skipped, with a reason, or as stopped while running (compile-time)", () => {
@@ -639,7 +665,12 @@ describe("agent state", () => {
         candidate: messageRef,
       },
     },
-    { ...common, phase: "cancelling", requestedFrom: "executing_tool", reason: "user" },
+    {
+      ...common,
+      phase: "compacting",
+      compaction: { compactionId: "compaction-1", reason: "threshold" },
+    },
+    { ...common, phase: "cancelling", requestedFrom: "compacting", reason: "user" },
     {
       ...common,
       phase: "succeeded",
@@ -678,6 +709,8 @@ describe("agent state", () => {
         return `executing ${state.toolCall.id}`;
       case "verifying":
         return `verifying ${state.verification.verificationId}`;
+      case "compacting":
+        return `compacting ${state.compaction.compactionId} at the ${state.compaction.reason}`;
       case "cancelling":
         return `cancelling from ${state.requestedFrom}`;
       case "succeeded":
@@ -687,27 +720,29 @@ describe("agent state", () => {
     }
   };
 
-  it("has nine states, each carrying only its own phase data", () => {
+  it("has ten states, each carrying only its own phase data", () => {
     const phases = {
       ready: true,
       streaming_model: true,
       awaiting_approval: true,
       executing_tool: true,
       verifying: true,
+      compacting: true,
       cancelling: true,
       succeeded: true,
       failed: true,
       cancelled: true,
     } satisfies Record<AgentState["phase"], true>;
 
-    expect(Object.keys(phases)).toHaveLength(9);
+    expect(Object.keys(phases)).toHaveLength(10);
     expect(states.map(summarize)).toEqual([
       "ready",
       "streaming message-1",
       "awaiting approval-1 for tool-1",
       "executing tool-1",
       "verifying verification-1",
-      "cancelling from executing_tool",
+      "compacting compaction-1 at the threshold",
+      "cancelling from compacting",
       "succeeded",
       "failed",
       "cancelled",
@@ -824,10 +859,19 @@ describe("run events", () => {
       evidence: [],
       feedback: { role: "user", content: "[Verification Failed]" },
     },
+    compaction_started: { compactionId: "compaction-1", reason: "threshold" },
+    compaction_completed: {
+      compactionId: "compaction-1",
+      outcome: "completed",
+      summary: { role: "user", content: "<compaction_summary>notes</compaction_summary>" },
+      cutPoint: 4,
+      usage,
+      details: { notes: "notes", readFiles: [], modifiedFiles: [] },
+    },
   } satisfies EventData;
 
-  it("has twenty event types, each with its payload", () => {
-    expect(Object.keys(payloads)).toHaveLength(20);
+  it("has twenty-two event types, each with its payload", () => {
+    expect(Object.keys(payloads)).toHaveLength(22);
   });
 
   it("declares tool and verification progress as events", () => {
@@ -951,7 +995,11 @@ describe("run events", () => {
 });
 
 describe("public runtime surface", () => {
-  it("exports only openAgentRun and transcriptFromRunEvents, so the reducer and the tool call scheduler stay internal", () => {
-    expect(Object.keys(surface)).toEqual(["openAgentRun", "transcriptFromRunEvents"]);
+  it("exports only applyCompaction, openAgentRun and transcriptFromRunEvents, so the reducer and the tool call scheduler stay internal", () => {
+    expect(Object.keys(surface)).toEqual([
+      "applyCompaction",
+      "openAgentRun",
+      "transcriptFromRunEvents",
+    ]);
   });
 });

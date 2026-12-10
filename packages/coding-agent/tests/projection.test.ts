@@ -945,6 +945,28 @@ describe("projectSessionLogEntry", () => {
         expect(projectSessionLogEntry(unchanged, model)).toBe(model);
       }
     });
+
+    it("accepts a compaction without a change to the model yet", () => {
+      const model = project([started]);
+
+      for (const unchanged of [
+        event("compaction_started", { compactionId: "c1", reason: "threshold" }),
+        event("compaction_completed", {
+          compactionId: "c1",
+          outcome: "completed",
+          summary: { role: "user", content: "<compaction_summary>notes</compaction_summary>" },
+          cutPoint: 4,
+          usage,
+        }),
+        event("compaction_completed", {
+          compactionId: "c2",
+          outcome: "failed",
+          failure: { message: "nothing to compact" },
+        }),
+      ]) {
+        expect(projectSessionLogEntry(unchanged, model)).toBe(model);
+      }
+    });
   });
 });
 

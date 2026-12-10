@@ -56,6 +56,12 @@ const EVENT_DATA: Record<RunEvent["type"], object> = {
   runtime_limit_reached: { kind: "maxModelTurns", limit: 30, observed: 31 },
   cancellation_requested: { requestedFrom: "streaming_model" },
   run_settled: { result: { outcome: "succeeded" } },
+  compaction_started: { compactionId: "compaction-1", reason: "threshold" },
+  compaction_completed: {
+    compactionId: "compaction-1",
+    outcome: "failed",
+    failure: { message: "nothing to compact" },
+  },
 };
 
 describe("the lines a Run Event adds", () => {
@@ -69,7 +75,7 @@ describe("the lines a Run Event adds", () => {
 
       const saved = (await savedLines(folder)).slice(2);
       expect(saved.map(({ sequence }) => sequence)).toEqual([
-        1, 2, 3, 4, 6, 7, 8, 9, 10, 12, 13, 14, 15, 17, 18, 19, 20,
+        1, 2, 3, 4, 6, 7, 8, 9, 10, 12, 13, 14, 15, 17, 18, 19, 20, 21, 22,
       ]);
       expect(types.filter((type) => !saved.some((line) => line.type === type))).toEqual([
         "assistant_content_delta",

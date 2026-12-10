@@ -1,5 +1,5 @@
 import type { Message, Usage } from "@coding-agent/ai";
-import type { ApprovalPolicy } from "./ports.ts";
+import type { ApprovalPolicy, CompactionReason } from "./ports.ts";
 import type { CancelledResult, FailedResult, SucceededResult, UsageTotals } from "./result.ts";
 import type { CodingTask } from "./task.ts";
 
@@ -23,6 +23,11 @@ export interface AssistantMessageRef {
 export interface VerificationRun {
   readonly verificationId: string;
   readonly candidate: AssistantMessageRef;
+}
+
+export interface CompactionRun {
+  readonly compactionId: string;
+  readonly reason: CompactionReason;
 }
 
 export interface PendingApproval {
@@ -93,6 +98,11 @@ export interface VerifyingState extends AgentStateCommon {
   readonly verification: VerificationRun;
 }
 
+export interface CompactingState extends AgentStateCommon {
+  readonly phase: "compacting";
+  readonly compaction: CompactionRun;
+}
+
 export interface CancellingState extends AgentStateCommon {
   readonly phase: "cancelling";
   readonly requestedFrom: CancellablePhase;
@@ -120,6 +130,7 @@ export type AgentState =
   | AwaitingApprovalState
   | ExecutingToolState
   | VerifyingState
+  | CompactingState
   | CancellingState
   | SucceededState
   | FailedState

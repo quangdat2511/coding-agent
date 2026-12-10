@@ -1,3 +1,5 @@
+export type * from "./compaction.ts";
+export { applyCompaction } from "./compaction.ts";
 export type * from "./events.ts";
 export type * from "./json.ts";
 export { openAgentRun } from "./open-run.ts";

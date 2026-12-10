@@ -1,4 +1,5 @@
 import { expect, onTestFinished } from "bun:test";
+import type { Message } from "@coding-agent/ai";
 import {
   type AgentRun,
   type AgentState,
@@ -23,18 +24,24 @@ export function openRunWith(config: OpenRunConfig): AgentRun {
   const opened = openAgentRun(config);
   if (!opened.ok) throw new Error(`expected a run, got: ${opened.message}`);
   const { run } = opened;
+  const carried: readonly Message[] = structuredClone([...(config.transcript ?? [])]);
   onTestFinished(async () => {
     const snapshot = run.snapshot();
-    expectTranscriptFromRunEvents(snapshot, await eventsThrough(run, snapshot.lastSequence));
+    expectTranscriptFromRunEvents(
+      carried,
+      snapshot,
+      await eventsThrough(run, snapshot.lastSequence),
+    );
   });
   return run;
 }
 
 export function expectTranscriptFromRunEvents(
-  { transcript, carriedMessages }: AgentState,
+  carried: readonly Message[],
+  { transcript }: AgentState,
   events: readonly RunEvent[],
 ): void {
-  expect(transcriptFromRunEvents(events)).toEqual(transcript.slice(carriedMessages));
+  expect(transcriptFromRunEvents(carried, events)).toEqual([...transcript]);
 }
 
 async function eventsThrough(run: AgentRun, lastSequence: number): Promise<RunEvent[]> {

@@ -1,4 +1,13 @@
-import type { Context, Model, ModelCapabilities, ModelStream } from "@coding-agent/ai";
+import type {
+  Context,
+  Message,
+  Model,
+  ModelCapabilities,
+  ModelStream,
+  UserMessage,
+} from "@coding-agent/ai";
+import type { JsonValue } from "./json.ts";
+import type { UsageTotals } from "./result.ts";
 
 export type ApprovalPolicy = "ask" | "auto-approve";
 
@@ -24,7 +33,8 @@ export type IdKind =
   | "assistant_message"
   | "tool_call"
   | "approval"
-  | "verification";
+  | "verification"
+  | "compaction";
 
 export interface IdSource {
   next(kind: IdKind): string;
@@ -32,6 +42,36 @@ export interface IdSource {
 
 export interface SteerSource {
   take(): { readonly id: string; readonly text: string } | undefined;
+}
+
+export type CompactionReason = "threshold" | "overflow";
+
+export interface CompactionRequest {
+  readonly transcript: readonly Message[];
+  readonly reason: CompactionReason;
+  /** The index just after the latest Assistant Message: the latest allowed Cut Point. */
+  readonly keepFrom: number;
+}
+
+export type CompactionOutcome =
+  | {
+      readonly outcome: "compacted";
+      readonly summary: UserMessage;
+      /** The index of the first Kept Message in request.transcript. */
+      readonly cutPoint: number;
+      readonly usage?: UsageTotals;
+      readonly details?: Readonly<Record<string, JsonValue>>;
+    }
+  | { readonly outcome: "failed"; readonly message: string; readonly usage?: UsageTotals }
+  | { readonly outcome: "cancelled"; readonly usage?: UsageTotals };
+
+export interface TranscriptCompactor {
+  /** Synchronous, with no side effects: is a compaction due before this Model Turn? */
+  shouldCompact(input: { readonly transcript: readonly Message[] }): boolean;
+  compact(
+    request: CompactionRequest,
+    ctx: { readonly signal: AbortSignal },
+  ): Promise<CompactionOutcome>;
 }
 
 export interface RunLimits {

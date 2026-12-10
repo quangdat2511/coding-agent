@@ -141,6 +141,12 @@ function checkSteers(value: unknown): ConfigProblem | undefined {
   return checkPort("steers", value, ["take"]);
 }
 
+function checkCompactor(value: unknown): ConfigProblem | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) return problem("compactor", "compactor must be a TranscriptCompactor");
+  return checkPort("compactor", value, ["shouldCompact", "compact"]);
+}
+
 function checkLimits(limits: unknown): ConfigProblem | undefined {
   if (!isRecord(limits)) return problem("limits", "limits is required");
   const invalid = Object.keys(integerLimitNames).find((name) => {
@@ -181,6 +187,7 @@ const checks = {
   ids: (value) => checkPort("ids", value, ["next"]),
   transcript: findTranscriptProblem,
   steers: checkSteers,
+  compactor: checkCompactor,
   wording: (value) => checkPort("wording", value, ["closingToolResult", "outcomeNote"]),
 } satisfies Record<keyof OpenRunConfig, Check>;
 

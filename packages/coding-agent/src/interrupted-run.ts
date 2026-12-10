@@ -27,23 +27,26 @@ function unansweredCalls(transcript: readonly Message[]): string[] {
 
 export const interruptedRunOf = (
   runId: string,
+  carried: readonly Message[],
   runEvents: readonly RunEvent[],
 ): InterruptedRun => ({
   runId,
-  toolResults: unansweredCalls(transcriptFromRunEvents(runEvents)).map((providerToolCallId) => ({
-    providerToolCallId,
-    message: {
-      role: "user",
-      content: [
-        {
-          type: "tool_result",
-          toolCallId: providerToolCallId,
-          content: NOT_COMPLETED,
-          isError: true,
-        },
-      ],
-    },
-  })),
+  toolResults: unansweredCalls(transcriptFromRunEvents(carried, runEvents)).map(
+    (providerToolCallId) => ({
+      providerToolCallId,
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            toolCallId: providerToolCallId,
+            content: NOT_COMPLETED,
+            isError: true,
+          },
+        ],
+      },
+    }),
+  ),
   outcomeNote: { role: "user", content: INTERRUPTED_NOTE },
 });
 

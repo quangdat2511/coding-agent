@@ -5,6 +5,8 @@ import type {
   ToolDeclaration,
   UserMessage,
 } from "@coding-agent/ai";
+import { applyCompaction, keepFromOf } from "./compaction.ts";
+import { snapshotDetails } from "./details.ts";
 import { createEventLog } from "./event-log.ts";
 import type {
   ApprovalRequestedEvent,
@@ -20,8 +22,13 @@ import type {
 import { guardWording } from "./guarded-wording.ts";
 import { isNonEmptyString, isRecord, messageOf } from "./guards.ts";
 import { createLimitGuard, type LimitBreach, limitBreachFailure } from "./limit-guard.ts";
-import { readModelResponse } from "./model-response.ts";
-import type { SteerSource } from "./ports.ts";
+import { isUsableUsage, readModelResponse } from "./model-response.ts";
+import type {
+  CompactionOutcome,
+  CompactionReason,
+  SteerSource,
+  TranscriptCompactor,
+} from "./ports.ts";
 import type { AgentFailure, AgentResult, UsageTotals } from "./result.ts";
 import type { AgentRun, CommandResult, OpenRunConfig, RunCommand } from "./run.ts";
 import { taskMessage, toolResultMessage } from "./run-transcript.ts";
@@ -31,6 +38,7 @@ import type {
   AssistantMessageDraft,
   AssistantMessageRef,
   CancellablePhase,
+  CompactionRun,
   ExecutingToolState,
   ModelTurnRef,
   NormalizedToolCall,
@@ -60,6 +68,8 @@ type EventDraft = {
 }[RunEventType];
 
 type CallCompletion = Extract<EventDraft, { type: "tool_call_completed" }>["data"];
+
+type CompactionCompletion = Extract<EventDraft, { type: "compaction_completed" }>["data"];
 
 type StateWithoutPhase = Omit<ReadyState, "phase">;
 
@@ -130,6 +140,38 @@ const withoutDetails = ({ details: _omitted, ...rest }: ToolResult) => rest;
 const isSteer = (value: unknown): value is NonNullable<ReturnType<SteerSource["take"]>> =>
   isRecord(value) && typeof value.id === "string" && isNonEmptyString(value.text);
 
+function readCompactionOutcome(returned: unknown): CompactionOutcome | undefined {
+  try {
+    if (!isRecord(returned)) return undefined;
+    const usage: unknown = structuredClone(returned.usage);
+    if (!(usage === undefined || isUsableUsage(usage))) return undefined;
+    const counted = usage === undefined ? {} : { usage: addUsage(noUsage, usage as UsageTotals) };
+    const { outcome } = returned;
+    switch (outcome) {
+      case "compacted": {
+        const details = snapshotDetails(() => returned.details);
+        return {
+          outcome,
+          summary: structuredClone(returned.summary) as UserMessage,
+          cutPoint: returned.cutPoint as number,
+          ...counted,
+          ...(details === undefined ? {} : { details }),
+        };
+      }
+      case "failed": {
+        const { message } = returned;
+        return typeof message === "string" ? { outcome, message, ...counted } : undefined;
+      }
+      case "cancelled":
+        return { outcome, ...counted };
+      default:
+        return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+}
+
 function withoutPhase(state: AgentState): StateWithoutPhase {
   return {
     runId: state.runId,
@@ -176,6 +218,8 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
   let deadlineTimer: (() => void) | undefined;
   let breachedLimit: LimitBreach | undefined;
   let limitEventCommitted = false;
+  let openCompaction: CompactionRun | undefined;
+  let thresholdCompactionFailed = false;
 
   const SAFE_FALLBACK_TIMESTAMP = "1970-01-01T00:00:00.000Z";
   let lastOccurredAt: string | undefined;
@@ -615,6 +659,16 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     });
   }
 
+  function closeCompaction(mode: CloseMode): void {
+    if (openCompaction === undefined) return;
+    const { compactionId } = openCompaction;
+    completeCompaction(
+      mode.kind === "cancel" || abortEffects.signal.aborted
+        ? { compactionId, outcome: "cancelled" }
+        : { compactionId, outcome: "failed", failure: { message: mode.failure.message } },
+    );
+  }
+
   function settleTerminal(mode: CloseMode): void {
     if (mode.kind === "cancel") {
       settle({
@@ -640,6 +694,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     resolvePendingApproval(mode);
     closeModelTurn(mode, outcome, skipReason);
     closeVerification(outcome);
+    closeCompaction(mode);
     settleTerminal(mode);
   }
 
@@ -1230,6 +1285,123 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     }
   }
 
+  function completeCompaction(
+    completion: CompactionCompletion,
+    transcript: AgentState["transcript"] = state.transcript,
+  ): void {
+    commit(
+      {
+        ...state,
+        transcript,
+        usage:
+          completion.usage === undefined ? state.usage : addUsage(state.usage, completion.usage),
+      },
+      { type: "compaction_completed", data: completion },
+    );
+    openCompaction = undefined;
+  }
+
+  async function compactTranscript(
+    compactor: TranscriptCompactor,
+    reason: CompactionReason,
+    keepFrom: number,
+  ): Promise<"completed" | "failed" | "settled"> {
+    const compaction: CompactionRun = { compactionId: config.ids.next("compaction"), reason };
+    const { compactionId } = compaction;
+    const { transcript } = state;
+    commit(
+      { ...withoutPhase(state), phase: "compacting", compaction },
+      { type: "compaction_started", data: compaction },
+    );
+    openCompaction = compaction;
+
+    let returned: DeadlineOutcome<unknown> | undefined;
+    let thrown: unknown;
+    try {
+      returned = await runUnderDeadline(async () =>
+        compactor.compact(structuredClone({ transcript, reason, keepFrom }), {
+          signal: abortEffects.signal,
+        }),
+      );
+    } catch (error) {
+      thrown = error;
+    }
+    if (isTerminal()) return "settled";
+
+    const outcome = returned === undefined ? undefined : readCompactionOutcome(returned.value);
+    const usage = outcome?.usage === undefined ? {} : { usage: outcome.usage };
+    if (abortEffects.signal.aborted) {
+      completeCompaction({ compactionId, outcome: "cancelled", ...usage });
+      if (breachedLimit !== undefined) return breachLimit(breachedLimit);
+      settleIfCancelling();
+      return "settled";
+    }
+
+    const fail = (message: string): "failed" => {
+      completeCompaction({ compactionId, outcome: "failed", failure: { message }, ...usage });
+      if (reason === "threshold") thresholdCompactionFailed = true;
+      return "failed";
+    };
+    if (returned === undefined) {
+      return fail(`TranscriptCompactor.compact threw: ${messageOf(thrown)}`);
+    }
+    if (outcome === undefined) {
+      return fail("TranscriptCompactor.compact returned an unusable outcome");
+    }
+    switch (outcome.outcome) {
+      case "failed":
+        return fail(outcome.message);
+      case "cancelled":
+        return fail("TranscriptCompactor.compact reported a cancellation that was not requested");
+      case "compacted": {
+        const applied = applyCompaction(transcript, keepFrom, outcome);
+        if (!applied.ok) return fail(applied.reason);
+        const { summary, cutPoint } = outcome;
+        completeCompaction(
+          {
+            compactionId,
+            outcome: "completed",
+            summary,
+            cutPoint,
+            ...usage,
+            ...(applied.details === undefined ? {} : { details: applied.details }),
+          },
+          applied.transcript,
+        );
+        return "completed";
+      }
+    }
+  }
+
+  // Synchronous, so that nothing can land between the checks before a Model Turn and its Steer
+  // unless a compaction actually runs.
+  function thresholdCompactionDue():
+    | { readonly compactor: TranscriptCompactor; readonly keepFrom: number }
+    | "none"
+    | "settled" {
+    const { compactor } = config;
+    if (compactor === undefined || thresholdCompactionFailed) return "none";
+    let due: unknown;
+    try {
+      due = compactor.shouldCompact({ transcript: structuredClone(state.transcript) });
+    } catch (error) {
+      return failInternal(`TranscriptCompactor.shouldCompact threw: ${messageOf(error)}`);
+    }
+    if (typeof due !== "boolean") {
+      return failInternal("TranscriptCompactor.shouldCompact must return a boolean");
+    }
+    const keepFrom = keepFromOf(state.transcript);
+    return due && keepFrom > 0 ? { compactor, keepFrom } : "none";
+  }
+
+  function stopsBeforeModelTurn(): boolean {
+    if (isTerminal() || settleIfCancelling()) return true;
+    const breach = guard.checkBeforeModelTurn(state.counters, state.usage);
+    if (breach === undefined) return false;
+    breachLimit(breach);
+    return true;
+  }
+
   // No await between take and commit: a Steer is either still queued or already in the Transcript.
   function takeSteer(): "taken" | "none" | "settled" {
     if (config.steers === undefined) return "none";
@@ -1272,18 +1444,15 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
   async function run(): Promise<void> {
     let nextTurnSteered = false;
     for (;;) {
-      // A Steer taken at a Candidate Completion goes straight into the Model Turn that carries it.
+      // A Steer taken at a Candidate Completion goes straight into the Model Turn that carries it,
+      // with no compaction check: a late Steer never turns a verifiable run into LIMIT_EXCEEDED.
       if (!nextTurnSteered) {
-        if (isTerminal()) {
-          return;
-        }
-        if (settleIfCancelling()) {
-          return;
-        }
-        const breach = guard.checkBeforeModelTurn(state.counters, state.usage);
-        if (breach !== undefined) {
-          breachLimit(breach);
-          return;
+        if (stopsBeforeModelTurn()) return;
+        const due = thresholdCompactionDue();
+        if (due === "settled") return;
+        if (due !== "none") {
+          const compaction = await compactTranscript(due.compactor, "threshold", due.keepFrom);
+          if (compaction === "settled" || stopsBeforeModelTurn()) return;
         }
         if (takeSteer() === "settled") {
           return;

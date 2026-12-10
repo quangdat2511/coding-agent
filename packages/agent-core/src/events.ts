@@ -1,9 +1,11 @@
 import type { AssistantMessage, Model, UserMessage } from "@coding-agent/ai";
+import type { JsonValue } from "./json.ts";
 import type { RunLimits } from "./ports.ts";
 import type { AgentFailure, AgentFailureCode, AgentResult, UsageTotals } from "./result.ts";
 import type {
   AssistantMessageRef,
   CancellablePhase,
+  CompactionRun,
   DisplayContentKind,
   ModelTurnRef,
   NormalizedToolCall,
@@ -161,6 +163,22 @@ export type VerificationCompletedEvent = RunEventEnvelope<
   }
 >;
 
+export type CompactionStartedEvent = RunEventEnvelope<"compaction_started", CompactionRun>;
+
+export type CompactionCompletedEvent = RunEventEnvelope<
+  "compaction_completed",
+  | {
+      compactionId: string;
+      outcome: "completed";
+      summary: UserMessage;
+      cutPoint: number;
+      usage?: UsageTotals;
+      details?: Readonly<Record<string, JsonValue>>;
+    }
+  | { compactionId: string; outcome: "failed"; failure: { message: string }; usage?: UsageTotals }
+  | { compactionId: string; outcome: "cancelled"; usage?: UsageTotals }
+>;
+
 export type RunEvent =
   | RunStartedEvent
   | CancellationRequestedEvent
@@ -181,6 +199,8 @@ export type RunEvent =
   | ToolCallCompletedEvent
   | VerificationStartedEvent
   | VerificationProgressEvent
-  | VerificationCompletedEvent;
+  | VerificationCompletedEvent
+  | CompactionStartedEvent
+  | CompactionCompletedEvent;
 
 export type RunEventType = RunEvent["type"];
