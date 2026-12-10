@@ -80,6 +80,11 @@ interface GoogleUsageMetadata {
 
 interface GoogleGenerateContentResponse {
   candidates?: GoogleCandidate[];
+  error?: {
+    code?: number;
+    message?: string;
+    status?: string;
+  };
   usageMetadata?: GoogleUsageMetadata;
 }
 
@@ -273,6 +278,13 @@ function parseSseLine(line: string): GoogleGenerateContentResponse | null {
   }
 }
 
+function throwIfGoogleApiError(chunk: GoogleGenerateContentResponse): void {
+  if (!chunk.error) return;
+
+  const message = chunk.error.message ?? JSON.stringify(chunk.error);
+  throw new Error(`Google API error ${chunk.error.code ?? ""}: ${message}`);
+}
+
 // ---------------------------------------------------------------------------
 // Stream adapter
 // ---------------------------------------------------------------------------
@@ -396,6 +408,8 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
           const chunk = parseSseLine(line);
           if (!chunk) continue;
 
+          throwIfGoogleApiError(chunk);
+
           const candidate = chunk.candidates?.[0];
           if (!candidate) {
             // Usage-only chunk (no candidate)
@@ -494,6 +508,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       if (buffer.trim()) {
         const chunk = parseSseLine(buffer.trim());
         if (chunk) {
+          throwIfGoogleApiError(chunk);
           const candidate = chunk.candidates?.[0];
           if (candidate?.finishReason && !finishReason) {
             finishReason = mapGoogleFinishReason(candidate.finishReason);

@@ -131,7 +131,10 @@ describe("isContextOverflowError", () => {
       expect(isContextOverflowError({ message: "413 Payload Too Large", httpStatus: 413 })).toBe(
         true,
       );
-      expect(isContextOverflowError({ message: "Google API error (413): request too large" })).toBe(
+      expect(isContextOverflowError({ message: "Custom API error (413): request too large" })).toBe(
+        true,
+      );
+      expect(isContextOverflowError({ message: "Google API error 413: Payload Too Large" })).toBe(
         true,
       );
     });
@@ -297,6 +300,31 @@ describe("adapter context_overflow error classification", () => {
     expect(errEvent).toBeDefined();
     if (errEvent?.type === "error") {
       expect(errEvent.error.code).toBe("context_overflow");
+    }
+  });
+
+  it("google-generate-content classifies a context overflow error chunk during streaming", async () => {
+    const model: Model = {
+      id: "gemini-2.5-flash",
+      name: "Gemini 2.5 Flash",
+      provider: "google",
+    };
+
+    const errorChunk =
+      'data: {"error":{"code":400,"message":"The input token count (1196265) exceeds the maximum number of tokens allowed (1048575)","status":"INVALID_ARGUMENT"}}';
+    for (const suffix of ["\n\n", ""]) {
+      globalThis.fetch = (async () =>
+        new Response(`${errorChunk}${suffix}`, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        })) as unknown as typeof fetch;
+
+      const events = await collectEvents(streamGoogle(model, dummyContext, { apiKey: "test-key" }));
+      const errEvent = events.find((event) => event.type === "error");
+      expect(errEvent).toBeDefined();
+      if (errEvent?.type === "error") {
+        expect(errEvent.error.code).toBe("context_overflow");
+      }
     }
   });
 });
