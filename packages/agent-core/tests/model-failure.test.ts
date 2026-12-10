@@ -79,14 +79,11 @@ describe("settling a failed Model Turn", () => {
     },
     {
       name: "the provider reports an error mid-stream",
-      turn: [
-        ...opening,
-        { type: "error", error: { message: "prompt is too long", code: "context_overflow" } },
-      ],
+      turn: [...opening, { type: "error", error: { message: "overloaded" } }],
       failure: {
         code: "MODEL_FAILURE",
-        message: expect.stringContaining("prompt is too long"),
-        details: { phase: "stream", reason: "error", rawReason: "context_overflow" },
+        message: expect.stringContaining("overloaded"),
+        details: { phase: "stream", reason: "error" },
       },
     },
     {
@@ -107,18 +104,13 @@ describe("settling a failed Model Turn", () => {
         ...opening,
         {
           type: "error",
-          error: { message: "prompt is too long", code: "context_overflow", httpStatus: 503 },
+          error: { message: "unavailable", httpStatus: 503 },
         },
       ],
       failure: {
         code: "MODEL_FAILURE",
-        message: expect.stringContaining("prompt is too long"),
-        details: {
-          phase: "stream",
-          reason: "error",
-          rawReason: "context_overflow",
-          httpStatus: 503,
-        },
+        message: expect.stringContaining("unavailable"),
+        details: { phase: "stream", reason: "error", httpStatus: 503 },
       },
     },
     {
