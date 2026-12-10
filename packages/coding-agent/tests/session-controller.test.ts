@@ -3981,4 +3981,102 @@ describe("cache warming through the Session Controller", () => {
       await rm(tempDir, { recursive: true, force: true });
     }
   });
+
+  it("keeps CacheWarmer on policy after cache decision hooks fail, time out, or request dialogs", async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), "cda333-sc-failopen-"));
+    const homeDir = join(tempDir, "home");
+    const repoDir = join(tempDir, "repo");
+    const extDir = join(homeDir, "extensions");
+    await mkdir(extDir, { recursive: true });
+    await mkdir(repoDir, { recursive: true });
+    await writeFile(
+      join(extDir, "warmer-hook.ts"),
+      [
+        "export default function (api) {",
+        "  api.on('cache_warming_decision', async (_event, ctx) => {",
+        "    await ctx.ui.confirm('This dialog is disallowed');",
+        "  });",
+        "  api.on('cache_warming_decision', () => { throw new Error('decision failed'); });",
+        "  api.on('cache_warming_decision', async () => new Promise(() => {}));",
+        "}",
+      ].join("\n"),
+    );
+
+    try {
+      await withProvider(
+        inOrder([
+          () => anthropicSseResponse(400_000, "First."),
+          () => anthropicSseResponse(0, "Warmed after fail-open decisions."),
+        ]),
+        async () => {
+          const diagnostics: Array<{ level: string; hook: string; message: string }> = [];
+          const runtime = await createStartupExtensionRuntime({
+            mode: "interactive",
+            sessionId: "sess-warm-fail-open",
+            codingAgentHome: homeDir,
+            repoRoot: repoDir,
+            cwd: repoDir,
+            noExtensions: false,
+            redact: (text) => text,
+            cancelRun: async () => false,
+            onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+          });
+          const workspace = await createWorkspaceResolver(repoDir);
+          if (!workspace.ok) throw new Error(workspace.message);
+          const emptyTools: ToolRegistry = { get: () => undefined, list: () => [] };
+          const prepared = await runtime.binding?.prepare({
+            workspace: workspace.workspace,
+            baseTools: emptyTools,
+          });
+          if (!prepared?.ok) throw new Error("expected prepared extensions");
+          await runtime.dispatchSessionStart("startup");
+
+          const clock = new FakeWarmingClock();
+          const savedUsages: unknown[] = [];
+          const started = start({
+            openRun: openWarmingRun(),
+            model: { provider: "anthropic", id: "claude-sonnet-5" },
+            cacheRetention: "short",
+            cacheWarming: {
+              mode: "idle",
+              clock,
+              decide: (event, signal) => runtime.dispatchCacheWarmingDecision(event, signal),
+            },
+            sessionFile: {
+              save: () => {},
+              saveName: () => {},
+              saveExtensionEntry: () => {},
+              saveExtensionMessage: () => {},
+              saveUsage: (entry) => savedUsages.push(entry),
+            },
+          });
+
+          await started.controller.act("session.submit", { text: "first", kind: "steer" });
+          await started.controller.idle();
+          expect(started.controller.cacheWarmingStatus()).toMatchObject({
+            state: "scheduled",
+            decision: { action: "warm" },
+          });
+          clock.advanceBy(270_000);
+          clock.fireDue();
+          await settlePendingRefresh();
+          await new Promise((resolve) => setTimeout(resolve, 5_100));
+
+          expect(savedUsages).toHaveLength(1);
+          expect(savedUsages[0]).toMatchObject({ kind: "cache_warm" });
+          expect(savedUsages[0]).not.toHaveProperty("note");
+          expect(started.controller.cacheWarmingStatus()).not.toMatchObject({
+            reason: "stopped by extension",
+          });
+          expect(
+            diagnostics.filter((diagnostic) => diagnostic.hook === "cache_warming_decision"),
+          ).toHaveLength(3);
+
+          await runtime.shutdown("quit");
+        },
+      );
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  }, 10_000);
 });

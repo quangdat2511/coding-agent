@@ -1575,6 +1575,44 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
     const afterShutdown = await runner.dispatchCacheWarmingDecision(event);
     expect(afterShutdown).toEqual({ action: "warm", extensionOverride: false });
   });
+
+  it("returns immediately when the active signal aborts during a cache decision handler", async () => {
+    const controller = new AbortController();
+    let handlerStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      handlerStarted = resolve;
+    });
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+    const tx = runner.beginExtensionLoad("ext-abort-during-handler");
+    tx.api.on("cache_warming_decision", async (_event, ctx) => {
+      handlerStarted?.();
+      await new Promise<void>((resolve) => {
+        ctx.signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      expect(ctx.signal.aborted).toBe(true);
+    });
+    tx.commit();
+
+    const decision = runner.dispatchCacheWarmingDecision(
+      {
+        warmCost: 0.01,
+        missCost: 0.2,
+        continuationProbability: 1,
+        action: "warm",
+      },
+      controller.signal,
+    );
+    await started;
+    controller.abort();
+
+    expect(await decision).toEqual({ action: "warm", extensionOverride: false });
+  });
 });
 
 describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {

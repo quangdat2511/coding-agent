@@ -846,6 +846,20 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
     return ctx;
   };
 
+  const signalDescriptor = (
+    extensionId: string,
+    signals: readonly AbortSignal[],
+  ): PropertyDescriptor => {
+    const combinedSignal = combineAbortSignals(signals);
+    return {
+      get() {
+        assertNotInvalidated(extensionId, "Context");
+        return combinedSignal;
+      },
+      enumerable: true,
+    };
+  };
+
   const getHookContextWithoutDialogs = (
     extensionId: string,
     hook: DialogDisallowedHook,
@@ -862,19 +876,12 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
         enumerable: true,
       },
     };
-    if (extraSignal !== undefined) {
-      const signals: AbortSignal[] = [extraSignal, runnerAbortController.signal];
-      if (activeRunSignal !== undefined) {
-        signals.push(activeRunSignal);
-      }
-      const combinedSignal = combineAbortSignals(signals);
-      descriptorMap.signal = {
-        get() {
-          assertNotInvalidated(extensionId, "Context");
-          return combinedSignal;
-        },
-        enumerable: true,
-      };
+    if (extraSignal !== undefined || activeRunSignal !== undefined) {
+      // Keep hook cancellation aligned with tool contexts and the active Agent Run.
+      const signals = [runnerAbortController.signal];
+      if (extraSignal !== undefined) signals.push(extraSignal);
+      if (activeRunSignal !== undefined) signals.push(activeRunSignal);
+      descriptorMap.signal = signalDescriptor(extensionId, signals);
     }
     return Object.freeze(Object.create(baseCtx, descriptorMap) as ExtensionContext);
   };
@@ -885,16 +892,9 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
     if (activeRunSignal !== undefined) {
       signals.push(activeRunSignal);
     }
-    const combinedSignal = combineAbortSignals(signals);
     return Object.freeze(
       Object.create(baseCtx, {
-        signal: {
-          get() {
-            assertNotInvalidated(extensionId, "Context");
-            return combinedSignal;
-          },
-          enumerable: true,
-        },
+        signal: signalDescriptor(extensionId, signals),
       }) as ExtensionContext,
     );
   };
@@ -1370,19 +1370,37 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
         }
         const ctx = getHookContextWithoutDialogs(extensionId, "cache_warming_decision", signal);
         let outcome: unknown;
+        let abortHandler: (() => void) | undefined;
+        const aborted = signal
+          ? new Promise<never>((_, reject) => {
+              abortHandler = () => reject(new Error("cache warming decision aborted"));
+              signal.addEventListener("abort", abortHandler, { once: true });
+              if (signal.aborted) abortHandler();
+            })
+          : undefined;
         try {
           outcome = await runWithTimeout(
-            () => handler(frozenEvent, ctx),
+            () =>
+              aborted === undefined
+                ? handler(frozenEvent, ctx)
+                : Promise.race([handler(frozenEvent, ctx), aborted]),
             cacheWarmingDecisionTimeoutMs,
             `Extension "${extensionId}" cache_warming_decision hook`,
           );
         } catch (error) {
+          if (signal?.aborted) {
+            return fallback;
+          }
           emitIssue(
             extensionId,
             "cache_warming_decision",
             `Extension "${extensionId}" cache_warming_decision hook failed: ${sanitizeErrorMessage(error, redact, "extension error")}`,
           );
           continue;
+        } finally {
+          if (abortHandler !== undefined) {
+            signal?.removeEventListener("abort", abortHandler);
+          }
         }
 
         if (isShortCircuited()) {
