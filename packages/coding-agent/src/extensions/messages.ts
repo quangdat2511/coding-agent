@@ -4,11 +4,12 @@ import {
   MAX_EXTENSION_ENTRY_LINE_BYTES,
   redactJsonValue,
   roundTripJsonData,
+  validateCustomType,
 } from "./entries.ts";
 
 // Kept local to `src/extensions/` because the extensions import boundary forbids importing
-// `../session-file.ts` or `../diagnostics.ts`.
-const SESSION_SCHEMA_VERSION = 1;
+// `../session-file.ts` or `../diagnostics.ts`. Callers in `session-file.ts` pass `SCHEMA_VERSION`.
+const DEFAULT_SESSION_SCHEMA_VERSION = 1;
 export const EXTENSION_MESSAGE_CUSTOM_TYPE_PATTERN = EXTENSION_ENTRY_CUSTOM_TYPE_PATTERN;
 export const MAX_EXTENSION_MESSAGE_LINE_BYTES = MAX_EXTENSION_ENTRY_LINE_BYTES;
 
@@ -25,32 +26,46 @@ export interface StoredExtensionMessage {
 
 export interface PrepareExtensionMessageInput extends StoredExtensionMessage {
   readonly redact: Redact;
-}
-
-function validateCustomType(customType: unknown): asserts customType is string {
-  if (typeof customType !== "string" || !EXTENSION_MESSAGE_CUSTOM_TYPE_PATTERN.test(customType)) {
-    throw new Error(
-      `Extension Message customType must match ${EXTENSION_MESSAGE_CUSTOM_TYPE_PATTERN.source}`,
-    );
-  }
+  readonly schemaVersion?: number;
 }
 
 /**
- * Synchronously validates `customType`, `content`, `display`, and optional `details`
- * (JSON-round-trippable), redacts credentials on both `content` and `details`, and enforces the
- * 64 KiB UTF-8 serialized JSONL line limit (ADR 0014 §3.5). Throws synchronously on any violation.
+ * Synchronously validates `extension`, `occurredAt`, `customType`, `content`, `display`, and
+ * optional `details` (JSON-round-trippable) against the same invariants `saved-session.ts` enforces
+ * on read, redacts credentials on both `content` and `details`, and enforces the 64 KiB UTF-8
+ * serialized JSONL line limit (ADR 0014 §3.5). Throws synchronously on any violation.
  */
 export function prepareExtensionMessage(
   input: PrepareExtensionMessageInput,
 ): StoredExtensionMessage {
-  validateCustomType(input.customType);
-  if (typeof input.content !== "string") {
-    throw new Error("Extension Message content must be a string");
+  if (typeof input.extension !== "string" || input.extension.length === 0) {
+    throw new Error("Extension Message extension must be a non-empty string");
+  }
+  if (typeof input.occurredAt !== "string" || Number.isNaN(Date.parse(input.occurredAt))) {
+    throw new Error("Extension Message occurredAt must be a valid ISO-8601 timestamp");
+  }
+  validateCustomType(input.customType, "Extension Message");
+  if (typeof input.content !== "string" || input.content.trim() === "") {
+    throw new Error("Extension Message content must be a non-empty string");
   }
   if (typeof input.display !== "boolean") {
     throw new Error("Extension Message display must be a boolean");
   }
+
+  const redactedOccurredAt = input.redact(input.occurredAt);
+  if (Number.isNaN(Date.parse(redactedOccurredAt))) {
+    throw new Error("Extension Message occurredAt must remain a valid timestamp after redaction");
+  }
+  const redactedExtension = input.redact(input.extension);
+  if (redactedExtension.length === 0) {
+    throw new Error("Extension Message extension must remain non-empty after redaction");
+  }
+  const redactedCustomType = input.redact(input.customType);
+  validateCustomType(redactedCustomType, "Extension Message");
   const redactedContent = input.redact(input.content);
+  if (redactedContent.trim() === "") {
+    throw new Error("Extension Message content must remain non-empty after redaction");
+  }
   const redactedDetails =
     input.details === undefined
       ? undefined
@@ -58,12 +73,13 @@ export function prepareExtensionMessage(
           roundTripJsonData(input.details, "Extension Message details"),
           input.redact,
         );
+
   const serializedRecord = {
-    schemaVersion: SESSION_SCHEMA_VERSION,
+    schemaVersion: input.schemaVersion ?? DEFAULT_SESSION_SCHEMA_VERSION,
     record: "extension_message" as const,
-    occurredAt: input.redact(input.occurredAt),
-    extension: input.redact(input.extension),
-    customType: input.redact(input.customType),
+    occurredAt: redactedOccurredAt,
+    extension: redactedExtension,
+    customType: redactedCustomType,
     content: redactedContent,
     display: input.display,
     ...(redactedDetails === undefined ? {} : { details: redactedDetails }),
@@ -76,9 +92,9 @@ export function prepareExtensionMessage(
     );
   }
   return {
-    occurredAt: input.occurredAt,
-    extension: input.extension,
-    customType: input.customType,
+    occurredAt: redactedOccurredAt,
+    extension: redactedExtension,
+    customType: redactedCustomType,
     content: redactedContent,
     display: input.display,
     ...(redactedDetails === undefined ? {} : { details: redactedDetails }),

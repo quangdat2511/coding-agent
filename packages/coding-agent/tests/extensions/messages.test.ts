@@ -156,4 +156,52 @@ describe("prepareExtensionMessage", () => {
     expect(serializedDetails).not.toContain(secret);
     expect(serializedDetails).toContain("[redacted]");
   });
+
+  it("rejects empty extension, invalid occurredAt, post-redaction invalid customType, and empty or whitespace content", () => {
+    expect(() =>
+      prepareExtensionMessage({
+        extension: "",
+        customType: "note",
+        content: "hello",
+        display: true,
+        occurredAt: "2026-12-10T10:00:00.000Z",
+        redact,
+      }),
+    ).toThrow(/extension/);
+
+    expect(() =>
+      prepareExtensionMessage({
+        extension: "my-ext",
+        customType: "note",
+        content: "hello",
+        display: true,
+        occurredAt: "not-a-date",
+        redact,
+      }),
+    ).toThrow(/occurredAt/);
+
+    expect(() =>
+      prepareExtensionMessage({
+        extension: "my-ext",
+        customType: secret,
+        content: "hello",
+        display: true,
+        occurredAt: "2026-12-10T10:00:00.000Z",
+        redact,
+      }),
+    ).toThrow(/customType/);
+
+    for (const empty of ["", "   \n\t  "]) {
+      expect(() =>
+        prepareExtensionMessage({
+          extension: "my-ext",
+          customType: "note",
+          content: empty,
+          display: true,
+          occurredAt: "2026-12-10T10:00:00.000Z",
+          redact,
+        }),
+      ).toThrow(/content/);
+    }
+  });
 });

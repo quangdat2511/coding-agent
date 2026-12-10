@@ -183,4 +183,17 @@ describe("parseSavedSession and transcriptOf with extension_message records", ()
 
     expect(saved?.condition).toBe("damaged");
   });
+
+  it("omits empty or whitespace-only extension_message content from transcriptOf", () => {
+    const saved = parseSavedSession(
+      bufferOf([
+        headerLine(SAVED_SESSION_ID, "/repo"),
+        promptLine(),
+        extensionMessageLine({ content: "   \n\t " }),
+        runStartedLine,
+      ]),
+    );
+    if (!saved) throw new Error("expected saved session");
+    expect(transcriptOf(saved.log)).toEqual([{ role: "user", content: "Fix login" }]);
+  });
 });

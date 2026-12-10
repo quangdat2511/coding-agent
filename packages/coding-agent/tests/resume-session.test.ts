@@ -723,4 +723,46 @@ describe("resuming a Session with extension_message records", () => {
       lock.release();
     }
   });
+
+  it("places a mid-run extension_message after an interrupted run's closing tool results on Resume", async () => {
+    await save([
+      headerLine(SAVED_SESSION_ID, root),
+      promptLine({ text: "Built when the Session was created." }),
+      ...cutOffRunLines("run-1", "Run the tests", "11:00", ["call-1"]),
+      recordLine("extension_message", {
+        occurredAt: "2026-12-02T11:00:05.000Z",
+        extension: "review-ext",
+        customType: "mid_run",
+        content: "Note recorded during cut-off run",
+        display: true,
+      }),
+    ]);
+
+    const { session, lock } = await resumed();
+    try {
+      const transcript = session.transcript ?? [];
+      const assistantWithToolUseIndex = transcript.findIndex(
+        (message) =>
+          message.role === "assistant" &&
+          Array.isArray(message.content) &&
+          message.content.some((block) => block.type === "tool_call"),
+      );
+      const closingToolResultIndex = transcript.findIndex(
+        (message) =>
+          message.role === "user" &&
+          Array.isArray(message.content) &&
+          message.content.some((block) => block.type === "tool_result"),
+      );
+      const extensionMessageIndex = transcript.findIndex(
+        (message) =>
+          message.role === "user" && message.content === "Note recorded during cut-off run",
+      );
+
+      expect(assistantWithToolUseIndex).toBeGreaterThanOrEqual(0);
+      expect(closingToolResultIndex).toBe(assistantWithToolUseIndex + 1);
+      expect(extensionMessageIndex).toBeGreaterThan(closingToolResultIndex);
+    } finally {
+      lock.release();
+    }
+  });
 });

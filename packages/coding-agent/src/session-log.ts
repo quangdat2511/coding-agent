@@ -51,6 +51,8 @@ export interface CacheWarmUsageEntry extends StoredUsageEntry {
 export interface SessionExtensionMessage extends StoredExtensionMessage {
   readonly type: "extension_message";
   // Unique across the Session's log, used as the Session view entry id when display is true.
+  // Saved records parsed on Resume use `saved-extension-message-N`; live controller entries should
+  // use a distinct prefix (e.g. `extension-message-N`) so ids never collide after Resume.
   readonly id: string;
 }
 

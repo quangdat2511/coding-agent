@@ -94,6 +94,9 @@ export interface SessionFile {
   // Appends an `extension_entry` record, or buffers it until the first run_started creates the file.
   saveExtensionEntry(entry: StoredExtensionEntry): void;
   // Appends an `extension_message` record, or buffers it until the first run_started creates the file.
+  // Callers (such as SessionController / ctx.sendMessage) should call `prepareExtensionMessage`
+  // synchronously before `trySave` or active-run deferral so validation errors throw back to the
+  // extension rather than becoming persistence notices; this method also validates defensively.
   saveExtensionMessage(message: StoredExtensionMessage): void;
   // Appends a `usage` record, or buffers it until the first run_started creates the file.
   saveUsage(entry: StoredUsageEntry): void;
@@ -202,7 +205,7 @@ const extensionMessageRecord = (
   redact: Redact,
 ): ExtensionMessageRecord => ({
   record: "extension_message",
-  ...prepareExtensionMessage({ ...message, redact }),
+  ...prepareExtensionMessage({ ...message, redact, schemaVersion: SCHEMA_VERSION }),
 });
 
 const usageRecord = ({

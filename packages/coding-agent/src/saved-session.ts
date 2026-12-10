@@ -250,7 +250,7 @@ export function parseSavedSession(bytes: Buffer): SavedSession | undefined {
           fields as unknown as StoredExtensionMessage;
         log.push({
           type: "extension_message",
-          id: `extension-message-${++extensionMessageCount}`,
+          id: `saved-extension-message-${++extensionMessageCount}`,
           occurredAt,
           extension,
           customType,
@@ -297,16 +297,44 @@ export const runEventsOf = (events: readonly RunEvent[], runId: string): readonl
 
 export function transcriptOf(log: readonly SavedLogEntry[]): Message[] {
   const runs = Map.groupBy(log.filter(isRunEvent), ({ runId }) => runId);
-  return log.flatMap((entry) => {
+  const interruptedRuns = new Set(
+    log.flatMap((entry) => (entry.type === "interrupted" ? [entry.runId] : [])),
+  );
+  const openInterruptedRuns = new Set<string>();
+  const deferredMessages: Message[] = [];
+  const messages: Message[] = [];
+
+  for (const entry of log) {
     if (entry.type === "interrupted") {
-      return [...entry.toolResults.map(({ message }) => message), entry.outcomeNote];
+      messages.push(...entry.toolResults.map(({ message }) => message), entry.outcomeNote);
+      openInterruptedRuns.delete(entry.runId);
+      if (openInterruptedRuns.size === 0 && deferredMessages.length > 0) {
+        messages.push(...deferredMessages);
+        deferredMessages.length = 0;
+      }
+      continue;
     }
     if (entry.type === "extension_message") {
-      return [{ role: "user", content: entry.content }];
+      if (entry.content.trim() === "") continue;
+      const message: Message = { role: "user", content: entry.content };
+      // Defer messages written while an interrupted run was still open so they never split a
+      // tool_use / tool_result pair before that run's closing tool results.
+      if (openInterruptedRuns.size > 0) {
+        deferredMessages.push(message);
+      } else {
+        messages.push(message);
+      }
+      continue;
     }
-    const run = isRunEvent(entry) ? runs.get(entry.runId) : undefined;
-    return run?.[0] === entry ? transcriptFromRunEvents(run) : [];
-  });
+    if (!isRunEvent(entry)) continue;
+    const run = runs.get(entry.runId);
+    if (run?.[0] === entry) {
+      messages.push(...transcriptFromRunEvents(run));
+      if (interruptedRuns.has(entry.runId)) openInterruptedRuns.add(entry.runId);
+    }
+  }
+  if (deferredMessages.length > 0) messages.push(...deferredMessages);
+  return messages;
 }
 
 export function lastModelOf({ events }: SavedSession): ModelId | undefined {

@@ -118,11 +118,12 @@ function assertJsonRoundTripValue(value: unknown, ancestors: Set<object>, label:
   }
 }
 
-function validateCustomType(customType: unknown): asserts customType is string {
+export function validateCustomType(
+  customType: unknown,
+  label = "Extension Entry",
+): asserts customType is string {
   if (typeof customType !== "string" || !EXTENSION_ENTRY_CUSTOM_TYPE_PATTERN.test(customType)) {
-    throw new Error(
-      `Extension Entry customType must match ${EXTENSION_ENTRY_CUSTOM_TYPE_PATTERN.source}`,
-    );
+    throw new Error(`${label} customType must match ${EXTENSION_ENTRY_CUSTOM_TYPE_PATTERN.source}`);
   }
 }
 
