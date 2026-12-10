@@ -1,14 +1,14 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: `${…}` here is Prompt Template placeholder syntax under test, not a mistaken template literal.
 import { describe, expect, it } from "bun:test";
-import { mkdir, symlink } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { chmod, mkdir, symlink } from "node:fs/promises";
+import { dirname, join, relative } from "node:path";
 import {
   type DiscoverPromptTemplatesOptions,
   discoverPromptTemplates,
   expandTemplate,
   parseTemplateArgs,
 } from "../src/prompt-templates.ts";
-import { onWindows, symlinksDisallowed } from "./support/platform.ts";
+import { onWindows, permissionsIgnored, symlinksDisallowed } from "./support/platform.ts";
 import { withTemporaryDirectory } from "./support/process.ts";
 
 const noSymlinks = await symlinksDisallowed();
@@ -386,17 +386,129 @@ describe("discoverPromptTemplates: precedence and collisions (ADR 0014 §4.5)", 
     });
   });
 
-  it("drops a second path to the same file silently", async () => {
+  it("keeps the name of a higher-priority template with malformed YAML from a lower-priority one", async () => {
     await withLayout(async (layout) => {
+      const userFile = await writeFile(
+        join(layout.userPrompts, "review.md"),
+        "---\na: [\n---\nx\n",
+      );
+      const repoFile = await writeFile(join(layout.repoPrompts, "review.md"), "From repo\n");
+      await writeFile(join(layout.repoPrompts, "summary.md"), "Summarize\n");
+
+      const result = await discover(layout);
+
+      expect(result.templates.map(({ name, source }) => `${source}:${name}`)).toEqual([
+        "repo:summary",
+      ]);
+      expect(
+        result.diagnostics.map(({ code, path, winnerPath }) => ({ code, path, winnerPath })),
+      ).toEqual([
+        { code: "invalid_frontmatter", path: userFile, winnerPath: undefined },
+        { code: "collision", path: repoFile, winnerPath: userFile },
+      ]);
+      expect(result.diagnostics[1]?.message).toContain(`${userFile}, which failed to load`);
+    });
+  });
+
+  it.skipIf(permissionsIgnored)(
+    "keeps the name of an unreadable higher-priority template from a lower-priority one",
+    async () => {
+      await withLayout(async (layout) => {
+        const userFile = await writeFile(join(layout.userPrompts, "review.md"), "From user\n");
+        const repoFile = await writeFile(join(layout.repoPrompts, "review.md"), "From repo\n");
+        await chmod(userFile, 0o000);
+        try {
+          const result = await discover(layout);
+
+          expect(result.templates).toEqual([]);
+          expect(
+            result.diagnostics.map(({ code, path, winnerPath }) => ({ code, path, winnerPath })),
+          ).toEqual([
+            { code: "read_error", path: userFile, winnerPath: undefined },
+            { code: "collision", path: repoFile, winnerPath: userFile },
+          ]);
+        } finally {
+          await chmod(userFile, 0o644);
+        }
+      });
+    },
+  );
+
+  it.skipIf(noSymlinks)(
+    "keeps the name of a higher-priority link to a missing file from a lower-priority one",
+    async () => {
+      await withLayout(async (layout) => {
+        const userFile = join(layout.userPrompts, "review.md");
+        await mkdir(layout.userPrompts, { recursive: true });
+        await symlink(join(layout.elsewhere, "gone.md"), userFile);
+        const repoFile = await writeFile(join(layout.repoPrompts, "review.md"), "From repo\n");
+
+        const result = await discover(layout);
+
+        expect(result.templates).toEqual([]);
+        expect(
+          result.diagnostics.map(({ code, path, winnerPath }) => ({ code, path, winnerPath })),
+        ).toEqual([
+          { code: "read_error", path: userFile, winnerPath: undefined },
+          { code: "collision", path: repoFile, winnerPath: userFile },
+        ]);
+      });
+    },
+  );
+
+  it("keeps a broken --prompt-template's name from user-global on /reload", async () => {
+    await withLayout(async (layout) => {
+      const cliFile = await writeFile(join(layout.elsewhere, "review.md"), "---\n- list\n---\nx\n");
       const userFile = await writeFile(join(layout.userPrompts, "review.md"), "From user\n");
 
+      const result = await discover(layout, { cliPaths: [cliFile], mode: "reload" });
+
+      expect(result.templates).toEqual([]);
+      expect(
+        result.diagnostics.map(({ code, path, winnerPath, fatal }) => ({
+          code,
+          path,
+          winnerPath,
+          fatal,
+        })),
+      ).toEqual([
+        { code: "invalid_frontmatter", path: cliFile, winnerPath: undefined, fatal: false },
+        { code: "collision", path: userFile, winnerPath: cliFile, fatal: false },
+      ]);
+    });
+  });
+
+  it("drops a second path to the same file silently, whether absolute, relative or a folder", async () => {
+    await withLayout(async (layout) => {
+      const userFile = await writeFile(join(layout.userPrompts, "review.md"), "From user\n");
+      // Resolved against cwd, which is the Repository Root.
+      const relativePath = relative(layout.repoRoot, userFile);
+      expect(relativePath).not.toBe(userFile);
+
       const result = await discover(layout, {
-        cliPaths: [userFile, layout.userPrompts, join(layout.userPrompts, ".", "review.md")],
+        cliPaths: [relativePath, userFile, layout.userPrompts],
       });
 
       expect(result.diagnostics).toEqual([]);
       expect(result.templates.map(({ name, source }) => `${source}:${name}`)).toEqual([
         "cli:review",
+      ]);
+    });
+  });
+
+  // A junction needs no privilege on Windows; elsewhere Node makes a directory symbolic link.
+  it("drops a path through a linked folder to an already met file silently", async () => {
+    await withLayout(async (layout) => {
+      const userFile = await writeFile(join(layout.userPrompts, "review.md"), "From user\n");
+      const linkedFolder = join(layout.elsewhere, "linked-prompts");
+      await symlink(layout.userPrompts, linkedFolder, "junction");
+      const linkedFile = join(linkedFolder, "review.md");
+
+      const result = await discover(layout, { cliPaths: [linkedFile, userFile] });
+
+      expect(result.diagnostics).toEqual([]);
+      expect(result.templates.map(({ source, filePath }) => ({ source, filePath }))).toEqual([
+        { source: "cli", filePath: linkedFile },
       ]);
     });
   });
@@ -494,7 +606,10 @@ describe("discoverPromptTemplates: path containment (ADR 0014 §4.2)", () => {
   });
 
   it.skipIf(!onWindows)(
-    "compares repository containment without regard to case on Windows",
+    // This proves only that discovery accepts such a root: realpath gives both sides their true
+    // case on Windows, so the case-insensitive comparison itself is covered by isPathWithin's
+    // tests in extensions/discovery.test.ts.
+    "accepts a Repository Root given in another letter case on Windows",
     async () => {
       await withLayout(async (layout) => {
         await writeFile(join(layout.repoPrompts, "review.md"), "Review\n");
@@ -543,6 +658,33 @@ describe("discoverPromptTemplates: failure policy (ADR 0014 §4.7)", () => {
       ]);
     });
   });
+
+  it.skipIf(permissionsIgnored)(
+    "words an explicit path that exists but cannot be read as a read failure, not as missing",
+    async () => {
+      await withLayout(async (layout) => {
+        const locked = join(layout.elsewhere, "locked");
+        const hidden = await writeFile(join(locked, "review.md"), "x\n");
+        const missing = join(layout.elsewhere, "missing.md");
+        await chmod(locked, 0o000);
+        try {
+          const result = await discover(layout, { cliPaths: [hidden, missing] });
+
+          expect(result.diagnostics.map(({ code, fatal }) => ({ code, fatal }))).toEqual([
+            { code: "read_error", fatal: true },
+            { code: "not_found", fatal: true },
+          ]);
+          const [unreadable, notFound] = result.diagnostics;
+          expect(unreadable?.message).toStartWith("Failed to read Prompt Template path:");
+          expect(unreadable?.message).toContain("EACCES");
+          expect(unreadable?.message).not.toContain("not found");
+          expect(notFound?.message).toStartWith("Prompt Template path not found:");
+        } finally {
+          await chmod(locked, 0o755);
+        }
+      });
+    },
+  );
 
   it("only gives notices for the same explicit paths on /reload", async () => {
     await withLayout(async (layout) => {
@@ -602,15 +744,18 @@ describe("discoverPromptTemplates: failure policy (ADR 0014 §4.7)", () => {
 describe("discoverPromptTemplates: Windows paths (ADR 0014 §4.1)", () => {
   it("normalizes a Git Bash drive path and resolves a relative one against cwd on Windows", async () => {
     await withLayout(async (layout) => {
+      // Only the explicit paths are looked up: the host's own folders are not read with
+      // another platform's path rules.
       const result = await discover(layout, {
-        cwd: "C:\\work",
+        cwd: "C:\\coding-agent-missing-cwd",
         cliPaths: ["/c/coding-agent-missing-prompts/review.md", "prompts\\fix.md"],
+        disableAutoDiscovery: true,
         platform: "win32",
       });
 
       expect(result.diagnostics.map(({ code, path }) => ({ code, path }))).toEqual([
         { code: "not_found", path: "C:\\coding-agent-missing-prompts\\review.md" },
-        { code: "not_found", path: "C:\\work\\prompts\\fix.md" },
+        { code: "not_found", path: "C:\\coding-agent-missing-cwd\\prompts\\fix.md" },
       ]);
     });
   });
@@ -618,8 +763,9 @@ describe("discoverPromptTemplates: Windows paths (ADR 0014 §4.1)", () => {
   it("keeps the same path as given on POSIX", async () => {
     await withLayout(async (layout) => {
       const result = await discover(layout, {
-        cwd: "/work",
+        cwd: "/coding-agent-missing-cwd",
         cliPaths: ["/c/coding-agent-missing-prompts/review.md"],
+        disableAutoDiscovery: true,
         platform: "linux",
       });
 

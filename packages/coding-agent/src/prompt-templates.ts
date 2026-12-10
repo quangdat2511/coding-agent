@@ -234,7 +234,8 @@ function isMissing(error: unknown): boolean {
   return code === "ENOENT" || code === "ENOTDIR";
 }
 
-// The `.md` files directly inside `directory`, alphabetically. A missing directory has none.
+// The `.md` entries directly inside `directory`, alphabetically, except those that are not files. A
+// missing directory has none.
 async function markdownFilesIn(
   directory: string,
   source: PromptTemplateSource,
@@ -259,16 +260,14 @@ async function markdownFilesIn(
   for (const fileName of entries.map((entry) => entry.name).sort(compareNames)) {
     if (!fileName.endsWith(".md")) continue;
     const filePath = path.join(directory, fileName);
+    let notAFile = false;
     try {
-      if ((await stat(filePath)).isFile()) files.push({ source, filePath });
-    } catch (error) {
-      diagnostics.add(
-        "read_error",
-        source,
-        filePath,
-        `Failed to read Prompt Template: ${errorMessage(error)}`,
-      );
+      notAFile = !(await stat(filePath)).isFile();
+    } catch {
+      // An entry that cannot be inspected, such as a link to a missing file, is kept: it fails to
+      // load later with a notice and still reserves its name.
     }
+    if (!notAFile) files.push({ source, filePath });
   }
   return files;
 }
@@ -286,12 +285,21 @@ async function cliFiles(
   try {
     stats = await stat(resolved);
   } catch (error) {
-    diagnostics.add(
-      isMissing(error) ? "not_found" : "read_error",
-      "cli",
-      resolved,
-      `Prompt Template path not found: ${errorMessage(error)}`,
-    );
+    if (isMissing(error)) {
+      diagnostics.add(
+        "not_found",
+        "cli",
+        resolved,
+        `Prompt Template path not found: ${errorMessage(error)}`,
+      );
+    } else {
+      diagnostics.add(
+        "read_error",
+        "cli",
+        resolved,
+        `Failed to read Prompt Template path: ${errorMessage(error)}`,
+      );
+    }
     return [];
   }
   if (stats.isDirectory()) return markdownFilesIn(resolved, "cli", path, diagnostics);
@@ -338,24 +346,29 @@ export async function discoverPromptTemplates(
   const path = platform === "win32" ? win32 : posix;
   const templates: PromptTemplate[] = [];
   const diagnostics = new Diagnostics(options.mode);
-  // Canonical path keys already met, and the file that took each command name (first wins).
+  // Canonical path keys already met.
   const seenFiles = new Set<string>();
-  const winners = new Map<string, string>();
+  // The file that took each command name: first wins, even when it then fails to load, so a broken
+  // higher-priority template never hands its name to a lower-priority one (§4.2 control 2, §4.5).
+  const winners = new Map<string, { readonly path: string; readonly loaded: boolean }>();
   // Resolved when the first repository-local candidate needs it.
   let canonicalRepoRoot: string | undefined;
 
   for (const { source, filePath } of await candidateFiles(options, path, diagnostics)) {
+    const name = path.basename(filePath).slice(0, -".md".length);
+    const validName = COMMAND_NAME.test(name);
+    // Records a file with a valid name that failed to load as the holder of its name.
+    const failed = (code: PromptTemplateDiagnosticCode, message: string): void => {
+      diagnostics.add(code, source, filePath, message);
+      if (validName && !winners.has(name)) winners.set(name, { path: filePath, loaded: false });
+    };
+
     let canonicalPath: string;
     try {
       canonicalPath = await realpath(filePath);
       if (source === "repo") canonicalRepoRoot ??= await realpath(options.repoRoot);
     } catch (error) {
-      diagnostics.add(
-        "read_error",
-        source,
-        filePath,
-        `Failed to read Prompt Template: ${errorMessage(error)}`,
-      );
+      failed("read_error", `Failed to read Prompt Template: ${errorMessage(error)}`);
       continue;
     }
 
@@ -369,17 +382,14 @@ export async function discoverPromptTemplates(
       canonicalRepoRoot !== undefined &&
       !isPathWithin(canonicalRepoRoot, canonicalPath, platform)
     ) {
-      diagnostics.add(
+      failed(
         "path_escape",
-        source,
-        filePath,
         `Repository-local Prompt Template resolves outside the Repository Root: ${canonicalPath}`,
       );
       continue;
     }
 
-    const name = path.basename(filePath).slice(0, -".md".length);
-    if (!COMMAND_NAME.test(name)) {
+    if (!validName) {
       diagnostics.add(
         "invalid_name",
         source,
@@ -389,43 +399,36 @@ export async function discoverPromptTemplates(
       continue;
     }
 
-    const winnerPath = winners.get(name);
-    if (winnerPath !== undefined) {
+    const winner = winners.get(name);
+    if (winner !== undefined) {
+      const why = winner.loaded ? "" : ", which failed to load";
       diagnostics.add(
         "collision",
         source,
         filePath,
-        `Prompt Template /${name} at ${filePath} is hidden by ${winnerPath}`,
-        winnerPath,
+        `Prompt Template /${name} at ${filePath} is hidden by ${winner.path}${why}`,
+        winner.path,
       );
       continue;
     }
 
     let text: string;
     try {
-      text = await readFile(filePath, "utf8");
+      // Read the canonical path that the containment check approved, so a link swapped after that
+      // check cannot redirect the read outside the Repository Root.
+      text = await readFile(canonicalPath, "utf8");
     } catch (error) {
-      diagnostics.add(
-        "read_error",
-        source,
-        filePath,
-        `Failed to read Prompt Template: ${errorMessage(error)}`,
-      );
+      failed("read_error", `Failed to read Prompt Template: ${errorMessage(error)}`);
       continue;
     }
     let parsed: ParsedTemplateFile;
     try {
       parsed = parseTemplateFile(text);
     } catch (error) {
-      diagnostics.add(
-        "invalid_frontmatter",
-        source,
-        filePath,
-        `Invalid Prompt Template frontmatter: ${errorMessage(error)}`,
-      );
+      failed("invalid_frontmatter", `Invalid Prompt Template frontmatter: ${errorMessage(error)}`);
       continue;
     }
-    winners.set(name, filePath);
+    winners.set(name, { path: filePath, loaded: true });
     templates.push({ name, ...parsed, source, filePath });
   }
 
