@@ -228,7 +228,8 @@ function createCompositeExtensionTransaction(params: {
   readonly toolManager: ExtensionToolManager;
   readonly entryStore: ExtensionEntryStore;
 }): ExtensionTransaction {
-  const staging = createStagingTransaction(params.id);
+  // `runnerTx` owns command validation/duplicate checks so composite loads validate once.
+  const staging = createStagingTransaction(params.id, { validateCommands: false });
   const runnerTx = params.runner.beginExtensionLoad(params.id);
   const toolTx = params.toolManager.beginExtensionLoad({
     extensionId: params.id,
@@ -277,9 +278,6 @@ function createCompositeExtensionTransaction(params: {
     registerCommand(name: string, options: ExtensionCommandOptions): void {
       if (invalidated || phase === "rolled_back") {
         throw new Error(`Extension "${params.id}" API handle is stale`);
-      }
-      if (phase === "committed") {
-        throw new Error(`Extension "${params.id}" cannot call registerCommand after setup()`);
       }
       runnerTx.api.registerCommand(name, options);
       staging.api.registerCommand(name, options);

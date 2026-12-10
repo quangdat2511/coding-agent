@@ -1785,7 +1785,7 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
     expect(observedSignals[0]?.aborted).toBe(true);
     expect(dialogSignals[0]?.aborted).toBe(true);
     expect(capturedCtx?.signal.aborted).toBe(true);
-    expect(() => stashedSettledCtx?.compact()).toThrow(/stale/);
+    expect(() => stashedSettledCtx?.compact()).toThrow(/ExtensionCommandContext.*stale/);
 
     // Every call/getter on the stale ExtensionCommandContext throws synchronously
     expect(capturedCtx).toBeDefined();
@@ -1840,5 +1840,55 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
     expect(await runner.getCommandArgumentCompletions("ext-headless", "run-me", "")).toBeNull();
     await runner.dispatchCommand("ext-headless", "run-me", "args");
     expect(called).toBe(false);
+  });
+
+  it("does not emit an error Session notice when an uncaught waitForIdle() rejects due to reload abort", async () => {
+    const notices: ExtensionNotice[] = [];
+    const diagnostics: ExtensionDiagnostic[] = [];
+    let entered: (() => void) | undefined;
+    const ready = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+
+    const runner = createExtensionRunner({
+      sessionId: "sess-reload-idle",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+      onNotice: (n) => notices.push(n),
+      onDiagnostic: (d) => diagnostics.push(d),
+      commandActions: {
+        waitForIdle: () => new Promise<void>(() => {}),
+        newSession: async () => ({ ok: true }),
+        compact: async () => ({ ok: true }),
+        reload: async () => ({ ok: true }),
+        sendUserMessage: async () => ({ ok: true }),
+        sendMessage: async () => ({ ok: true }),
+      },
+    });
+
+    const tx = runner.beginExtensionLoad("ext-idle");
+    tx.api.registerCommand("deploy", {
+      description: "Waits for idle without try/catch",
+      async handler(_args, ctx) {
+        entered?.();
+        await ctx.waitForIdle();
+      },
+    });
+    tx.commit();
+
+    const done = runner.dispatchCommand("ext-idle", "deploy", "");
+    await ready;
+    await runner.shutdown({ reason: "reload" });
+    await done;
+
+    expect(notices).toEqual([]);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]).toMatchObject({
+      level: "warning",
+      extensionId: "ext-idle",
+      hook: "command",
+    });
   });
 });

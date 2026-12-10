@@ -115,14 +115,49 @@ export function validateExtensionCommand(
   };
 }
 
+export function assertCommandRegistrationAllowed(extensionId: string, committed: boolean): void {
+  if (committed) {
+    throw new Error(`Extension "${extensionId}" cannot call registerCommand after setup()`);
+  }
+}
+
+export function addUniqueExtensionCommand(
+  target: Map<string, ExtensionCommandOptions>,
+  extensionId: string,
+  name: unknown,
+  options: unknown,
+): ExtensionCommandRegistration {
+  const validated = validateExtensionCommand(extensionId, name, options);
+  if (target.has(validated.name)) {
+    throw new Error(
+      `Duplicate command name "${validated.name}" registered by extension "${extensionId}"`,
+    );
+  }
+  target.set(validated.name, validated.options);
+  return validated;
+}
+
+export interface CreateStagingTransactionOptions {
+  /**
+   * When false, assumes an outer adapter (such as `ExtensionRunner`) has already validated
+   * `registerCommand` calls and only records them for the committed snapshot. Defaults to true.
+   */
+  readonly validateCommands?: boolean;
+}
+
 /**
  * Stages ExtensionAPI registrations for a single Extension's setup transaction so they can be
  * committed atomically on success or discarded with stale-handle invalidation on failure/timeout.
- * Domain-specific registration validation (tool names, section ids, shortcut patterns) belongs to
- * the tool/hook/UI adapters (CDA-233, CDA-237–CDA-240); command registration validation runs
- * synchronously at staging time per ADR 0014 §3.1.
+ * Domain-specific registration validation for tools, sections, and shortcuts belongs to their
+ * adapters; command validation defaults to enabled here so standalone `loadExtensions()` enforces
+ * ADR 0014 §3.1, and composite transactions can disable it (`validateCommands: false`) so
+ * `ExtensionRunner` validates once.
  */
-export function createStagingTransaction(extensionId: string): ExtensionTransaction {
+export function createStagingTransaction(
+  extensionId: string,
+  options?: CreateStagingTransactionOptions,
+): ExtensionTransaction {
+  const validateCommands = options?.validateCommands ?? true;
   let stale = false;
   let committed = false;
   const hooks: ExtensionHookRegistration[] = [];
@@ -132,7 +167,7 @@ export function createStagingTransaction(extensionId: string): ExtensionTransact
   const systemPromptSections: ExtensionSystemPromptSection[] = [];
   const shortcuts: ExtensionShortcutRegistration[] = [];
   const commands: ExtensionCommandRegistration[] = [];
-  const commandNames = new Set<string>();
+  const stagedCommands = new Map<string, ExtensionCommandOptions>();
   const entries: ExtensionEntryRegistration[] = [];
 
   function assertActive(): void {
@@ -168,17 +203,13 @@ export function createStagingTransaction(extensionId: string): ExtensionTransact
     },
     registerCommand(name: string, options: ExtensionCommandOptions) {
       assertActive();
-      if (committed) {
-        throw new Error(`Extension "${extensionId}" cannot call registerCommand after setup()`);
+      if (validateCommands) {
+        assertCommandRegistrationAllowed(extensionId, committed);
+        const validated = addUniqueExtensionCommand(stagedCommands, extensionId, name, options);
+        commands.push(validated);
+      } else {
+        commands.push({ name, options });
       }
-      const validated = validateExtensionCommand(extensionId, name, options);
-      if (commandNames.has(validated.name)) {
-        throw new Error(
-          `Duplicate command name "${validated.name}" registered by extension "${extensionId}"`,
-        );
-      }
-      commandNames.add(validated.name);
-      commands.push(validated);
     },
     appendEntry(customType: string, data: JsonValue) {
       assertActive();
@@ -210,7 +241,7 @@ export function createStagingTransaction(extensionId: string): ExtensionTransact
       systemPromptSections.length = 0;
       shortcuts.length = 0;
       commands.length = 0;
-      commandNames.clear();
+      stagedCommands.clear();
       entries.length = 0;
     },
     invalidate(): void {

@@ -34,9 +34,10 @@ import type {
   ToolCallEventResult,
 } from "./public.ts";
 import {
+  addUniqueExtensionCommand,
+  assertCommandRegistrationAllowed,
   type ExtensionHookEventName,
   type ExtensionHookRegistration,
-  validateExtensionCommand,
 } from "./staging.ts";
 import { ExtensionTimeoutError, runWithTimeout } from "./timeout.ts";
 
@@ -189,6 +190,11 @@ export interface ExtensionRunner {
     argumentPrefix: string,
     signal?: AbortSignal,
   ): Promise<readonly ExtensionCommandCompletionItem[] | null>;
+  /**
+   * Starts an Extension Command asynchronously (fire-and-isolate) with no wall-clock timeout.
+   * `invokedName` overrides the command name shown in error notices when cross-extension
+   * disambiguation (CDA-342) renames the command (for example, `"deploy:1"`).
+   */
   dispatchCommand(
     extensionId: string,
     name: string,
@@ -321,6 +327,35 @@ function combineAbortSignals(signals: readonly AbortSignal[]): AbortSignal {
   }
   if (unique.length === 1 && unique[0] !== undefined) return unique[0];
   return AbortSignal.any(unique);
+}
+
+function raceWithAbort<T, A>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  onAbort: () => A,
+): Promise<T | A> {
+  if (signal.aborted) {
+    // Prevent unhandled rejection if `promise` later rejects after we already returned.
+    void promise.catch(() => undefined);
+    return Promise.resolve().then(onAbort);
+  }
+  let handleAbort: (() => void) | undefined;
+  const abortPromise = new Promise<A>((resolve, reject) => {
+    handleAbort = () => {
+      try {
+        resolve(onAbort());
+      } catch (error) {
+        reject(error);
+      }
+    };
+    signal.addEventListener("abort", handleAbort, { once: true });
+  });
+  void promise.catch(() => undefined);
+  return Promise.race([promise, abortPromise]).finally(() => {
+    if (handleAbort !== undefined) {
+      signal.removeEventListener("abort", handleAbort);
+    }
+  });
 }
 
 function validateCompletionItems(value: unknown):
@@ -832,7 +867,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       assertNotInvalidated(extensionId, "Context");
       if (invocation.invalidated || invocation.generation !== sessionGeneration) {
         throw new Error(
-          `Extension CommandContext handle for "${extensionId}" is stale after shutdown or reload`,
+          `ExtensionCommandContext handle for "${extensionId}" is stale after shutdown or reload`,
         );
       }
     };
@@ -886,20 +921,8 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       waitForIdle() {
         assertCommandContextValid();
         const sig = invocation.controller.signal;
-        if (sig.aborted) {
-          return Promise.reject(new Error("Command aborted while waiting for idle"));
-        }
-        let onAbort: (() => void) | undefined;
-        const abortRejection = new Promise<never>((_resolve, reject) => {
-          onAbort = () => reject(new Error("Command aborted while waiting for idle"));
-          sig.addEventListener("abort", onAbort, { once: true });
-        });
-        const waitPromise = commandActions.waitForIdle(sig);
-        void waitPromise.catch(() => undefined);
-        return Promise.race([waitPromise, abortRejection]).finally(() => {
-          if (onAbort !== undefined) {
-            sig.removeEventListener("abort", onAbort);
-          }
+        return raceWithAbort(commandActions.waitForIdle(sig), sig, () => {
+          throw new Error("Command aborted while waiting for idle");
         });
       },
       newSession(opts) {
@@ -977,18 +1000,6 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
     target.set(name, shortcutOptions);
   };
 
-  const addCommandUnique = (
-    target: Map<string, ExtensionCommandOptions>,
-    extensionId: string,
-    name: string,
-    commandOptions: ExtensionCommandOptions,
-  ): void => {
-    if (target.has(name)) {
-      throw new Error(`Duplicate command name "${name}" registered by extension "${extensionId}"`);
-    }
-    target.set(name, commandOptions);
-  };
-
   const createLoadTransaction = (extensionId: string) => {
     assertNotInvalidated(extensionId, "API");
     let phase: "loading" | "committed" | "rolled_back" = "loading";
@@ -1060,11 +1071,8 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
 
       registerCommand(name: string, commandOptions: ExtensionCommandOptions): void {
         assertUsable("register commands");
-        if (phase === "committed") {
-          throw new Error(`Extension "${extensionId}" cannot call registerCommand after setup()`);
-        }
-        const validated = validateExtensionCommand(extensionId, name, commandOptions);
-        addCommandUnique(stagedCommands, extensionId, validated.name, validated.options);
+        assertCommandRegistrationAllowed(extensionId, phase === "committed");
+        addUniqueExtensionCommand(stagedCommands, extensionId, name, commandOptions);
       },
     };
 
@@ -1479,27 +1487,17 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
           : runnerAbortController.signal;
 
       const ABORTED_SENTINEL = Symbol("aborted");
-      let onAbort: (() => void) | undefined;
-      const abortPromise = new Promise<typeof ABORTED_SENTINEL>((resolve) => {
-        if (cancelSignal.aborted) {
-          resolve(ABORTED_SENTINEL);
-          return;
-        }
-        onAbort = () => resolve(ABORTED_SENTINEL);
-        cancelSignal.addEventListener("abort", onAbort, { once: true });
-      });
-
-      const completionPromise = runWithTimeout(
-        () => provider(argumentPrefix),
-        commandCompletionTimeoutMs,
-        `Extension "${extensionId}" command "/${name}" getArgumentCompletions`,
-      );
-      // Prevent unhandled rejection if abort wins the race before completionPromise settles.
-      void completionPromise.catch(() => undefined);
-
       let outcome: unknown;
       try {
-        outcome = await Promise.race([completionPromise, abortPromise]);
+        outcome = await raceWithAbort(
+          runWithTimeout(
+            () => provider(argumentPrefix),
+            commandCompletionTimeoutMs,
+            `Extension "${extensionId}" command "/${name}" getArgumentCompletions`,
+          ),
+          cancelSignal,
+          () => ABORTED_SENTINEL,
+        );
       } catch (error) {
         if (cancelSignal.aborted || invalidated || shutdownPromise !== undefined) {
           return null;
@@ -1511,10 +1509,6 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
           "warning",
         );
         return null;
-      } finally {
-        if (onAbort !== undefined) {
-          cancelSignal.removeEventListener("abort", onAbort);
-        }
       }
 
       if (
@@ -1572,11 +1566,14 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
           // No fixed wall-clock timeout: bounded by per-invocation ctx.signal on reload/shutdown.
           await command.handler(args, ctx);
         } catch (error) {
-          emitIssue(
-            extensionId,
-            "command",
-            `Extension "${extensionId}" command "/${displayName}" failed: ${sanitizeErrorMessage(error, redact, "extension error")}`,
-          );
+          const message = `Extension "${extensionId}" command "/${displayName}" failed: ${sanitizeErrorMessage(error, redact, "extension error")}`;
+          if (invocation.controller.signal.aborted) {
+            // Abort-driven rejections (for example, `ctx.waitForIdle()` rejecting on reload or
+            // session_shutdown per ADR 0014 §3.4) are normal teardown, not user-facing errors.
+            emitDiagnosticOnly(extensionId, "command", message, "warning");
+          } else {
+            emitIssue(extensionId, "command", message);
+          }
         } finally {
           inFlightCommands.delete(invocation);
         }
