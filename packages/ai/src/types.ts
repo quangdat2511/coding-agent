@@ -33,6 +33,7 @@ export type NormalizedFinishReason =
   | "tool_call"
   | "stop_sequence"
   | "content_filter"
+  | "context_overflow"
   | "error"
   | "other";
 
@@ -171,7 +172,7 @@ export type ModelStreamEvent =
       type: "error";
       error: {
         message: string;
-        code?: string;
+        code?: "context_overflow";
         // The HTTP status of a provider response that refused the request before the stream opened.
         // Only the Chat Completions adapter records it: the openai, openrouter, xai and opencode
         // providers, and a Custom Provider whose variant is chat_completions. The other adapters

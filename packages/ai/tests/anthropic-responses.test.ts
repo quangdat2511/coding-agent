@@ -101,6 +101,13 @@ describe("mapAnthropicFinishReason", () => {
     });
   });
 
+  it("maps model_context_window_exceeded to context_overflow", () => {
+    expect(mapAnthropicFinishReason("model_context_window_exceeded")).toEqual({
+      reason: "context_overflow",
+      rawReason: "model_context_window_exceeded",
+    });
+  });
+
   it("maps null, undefined, or unknown to other", () => {
     expect(mapAnthropicFinishReason(null)).toEqual({
       reason: "other",
@@ -612,6 +619,25 @@ describe("Anthropic stream finishReason handling", () => {
     expect(turnEndEvent.message.finishReason).toEqual({
       reason: "content_filter",
       rawReason: "refusal",
+    });
+  });
+
+  it("maps message_delta stop_reason model_context_window_exceeded to context_overflow on turn_end event and message", async () => {
+    mockEvents = [
+      { type: "content_block_start", index: 0, content_block: { type: "text" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Partial" } },
+      { type: "content_block_stop", index: 0 },
+      {
+        type: "message_delta",
+        delta: { stop_reason: "model_context_window_exceeded", stop_sequence: null },
+      },
+      { type: "message_stop" },
+    ];
+
+    const turnEndEvent = await collectTurnEndEvent(stream(model, context, { apiKey: "test-key" }));
+    expect(turnEndEvent.message.finishReason).toEqual({
+      reason: "context_overflow",
+      rawReason: "model_context_window_exceeded",
     });
   });
 
