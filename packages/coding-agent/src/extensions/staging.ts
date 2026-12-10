@@ -1,6 +1,7 @@
 import type { TObject } from "typebox";
 import type {
   ExtensionAPI,
+  ExtensionCommandOptions,
   ExtensionShortcutOptions,
   ExtensionSystemPromptSection,
   ExtensionToolDefinition,
@@ -8,6 +9,8 @@ import type {
   JsonValue,
   WrappedToolBase,
 } from "./public.ts";
+
+export const EXTENSION_COMMAND_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 export type ExtensionHookEventName =
   | "session_start"
@@ -31,6 +34,11 @@ export interface ExtensionShortcutRegistration {
   readonly options: ExtensionShortcutOptions;
 }
 
+export interface ExtensionCommandRegistration {
+  readonly name: string;
+  readonly options: ExtensionCommandOptions;
+}
+
 export interface ExtensionEntryRegistration {
   readonly customType: string;
   readonly data: JsonValue;
@@ -43,6 +51,7 @@ export interface ExtensionRegistrations {
   readonly unregisteredTools: readonly string[];
   readonly systemPromptSections: readonly ExtensionSystemPromptSection[];
   readonly shortcuts: readonly ExtensionShortcutRegistration[];
+  readonly commands: readonly ExtensionCommandRegistration[];
   readonly entries: readonly ExtensionEntryRegistration[];
 }
 
@@ -53,20 +62,77 @@ export interface ExtensionTransaction {
   invalidate(): void;
 }
 
+export function validateExtensionCommand(
+  extensionId: string,
+  name: unknown,
+  options: unknown,
+): ExtensionCommandRegistration {
+  if (typeof name !== "string" || !EXTENSION_COMMAND_NAME_PATTERN.test(name)) {
+    throw new Error(
+      `Invalid extension command name ${JSON.stringify(name)} for extension "${extensionId}": must match ${EXTENSION_COMMAND_NAME_PATTERN.source}`,
+    );
+  }
+  if (typeof options !== "object" || options === null || Array.isArray(options)) {
+    throw new Error(`Extension "${extensionId}" command "${name}" options must be an object`);
+  }
+  const record = options as Record<string, unknown>;
+  if (typeof record.description !== "string" || record.description.trim().length === 0) {
+    throw new Error(
+      `Extension "${extensionId}" command "${name}" description must be a non-empty string`,
+    );
+  }
+  if (record.argumentHint !== undefined && typeof record.argumentHint !== "string") {
+    throw new Error(
+      `Extension "${extensionId}" command "${name}" argumentHint must be a string when provided`,
+    );
+  }
+  if (
+    record.getArgumentCompletions !== undefined &&
+    typeof record.getArgumentCompletions !== "function"
+  ) {
+    throw new Error(
+      `Extension "${extensionId}" command "${name}" getArgumentCompletions must be a function when provided`,
+    );
+  }
+  if (typeof record.handler !== "function") {
+    throw new Error(
+      `Extension "${extensionId}" command "${name}" must define a handler(args, ctx) function`,
+    );
+  }
+  return {
+    name,
+    options: {
+      description: record.description,
+      ...(record.argumentHint !== undefined ? { argumentHint: record.argumentHint } : {}),
+      ...(record.getArgumentCompletions !== undefined
+        ? {
+            getArgumentCompletions:
+              record.getArgumentCompletions as ExtensionCommandOptions["getArgumentCompletions"],
+          }
+        : {}),
+      handler: record.handler as ExtensionCommandOptions["handler"],
+    },
+  };
+}
+
 /**
  * Stages ExtensionAPI registrations for a single Extension's setup transaction so they can be
  * committed atomically on success or discarded with stale-handle invalidation on failure/timeout.
  * Domain-specific registration validation (tool names, section ids, shortcut patterns) belongs to
- * the tool/hook/UI adapters (CDA-233, CDA-237–CDA-240).
+ * the tool/hook/UI adapters (CDA-233, CDA-237–CDA-240); command registration validation runs
+ * synchronously at staging time per ADR 0014 §3.1.
  */
 export function createStagingTransaction(extensionId: string): ExtensionTransaction {
   let stale = false;
+  let committed = false;
   const hooks: ExtensionHookRegistration[] = [];
   const tools: ExtensionToolDefinition[] = [];
   const toolWrappers: ExtensionToolWrapperRegistration[] = [];
   const unregisteredTools: string[] = [];
   const systemPromptSections: ExtensionSystemPromptSection[] = [];
   const shortcuts: ExtensionShortcutRegistration[] = [];
+  const commands: ExtensionCommandRegistration[] = [];
+  const commandNames = new Set<string>();
   const entries: ExtensionEntryRegistration[] = [];
 
   function assertActive(): void {
@@ -100,6 +166,20 @@ export function createStagingTransaction(extensionId: string): ExtensionTransact
       assertActive();
       shortcuts.push({ name, options });
     },
+    registerCommand(name: string, options: ExtensionCommandOptions) {
+      assertActive();
+      if (committed) {
+        throw new Error(`Extension "${extensionId}" cannot call registerCommand after setup()`);
+      }
+      const validated = validateExtensionCommand(extensionId, name, options);
+      if (commandNames.has(validated.name)) {
+        throw new Error(
+          `Duplicate command name "${validated.name}" registered by extension "${extensionId}"`,
+        );
+      }
+      commandNames.add(validated.name);
+      commands.push(validated);
+    },
     appendEntry(customType: string, data: JsonValue) {
       assertActive();
       entries.push({ customType, data });
@@ -109,6 +189,7 @@ export function createStagingTransaction(extensionId: string): ExtensionTransact
   return {
     api,
     commit(): ExtensionRegistrations {
+      committed = true;
       return {
         hooks: [...hooks],
         tools: [...tools],
@@ -116,6 +197,7 @@ export function createStagingTransaction(extensionId: string): ExtensionTransact
         unregisteredTools: [...unregisteredTools],
         systemPromptSections: [...systemPromptSections],
         shortcuts: [...shortcuts],
+        commands: [...commands],
         entries: [...entries],
       };
     },
@@ -127,6 +209,8 @@ export function createStagingTransaction(extensionId: string): ExtensionTransact
       unregisteredTools.length = 0;
       systemPromptSections.length = 0;
       shortcuts.length = 0;
+      commands.length = 0;
+      commandNames.clear();
       entries.length = 0;
     },
     invalidate(): void {

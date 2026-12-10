@@ -15,6 +15,7 @@ import type {
 import { Type } from "../../src/extensions/public.ts";
 import {
   createExtensionRunner,
+  DEFAULT_COMMAND_COMPLETION_TIMEOUT_MS,
   DEFAULT_INPUT_HOOK_TIMEOUT_MS,
   DEFAULT_SESSION_SHUTDOWN_TIMEOUT_MS,
   DEFAULT_SESSION_START_TIMEOUT_MS,
@@ -1390,5 +1391,454 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
       hook: "shortcut",
     });
     expect(diagnostics[0]?.message).toContain("shortcut exploded");
+  });
+});
+
+describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
+  it("lists registered commands in load order, rejects post-setup registerCommand, and rolls back duplicates", () => {
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+
+    const txA = runner.beginExtensionLoad("ext-a");
+    txA.api.registerCommand("deploy", {
+      description: "Deploy app",
+      argumentHint: "<env>",
+      getArgumentCompletions: () => [{ value: "prod" }],
+      handler: () => undefined,
+    });
+    txA.api.registerCommand("status", {
+      description: "Show status",
+      handler: () => undefined,
+    });
+    txA.commit();
+
+    // Post-setup registerCommand throws synchronously
+    expect(() =>
+      txA.api.registerCommand("late", {
+        description: "Too late",
+        handler: () => undefined,
+      }),
+    ).toThrow(/after setup/);
+
+    // Duplicate command within ext-b fails and rolls back all registrations of ext-b
+    const txB = runner.beginExtensionLoad("ext-b");
+    txB.api.registerCommand("once", {
+      description: "First",
+      handler: () => undefined,
+    });
+    expect(() =>
+      txB.api.registerCommand("once", {
+        description: "Duplicate",
+        handler: () => undefined,
+      }),
+    ).toThrow(/Duplicate command name/);
+    txB.rollback();
+
+    // Another extension can register the same command name (cross-extension disambiguation is in SlashCommandRegistry)
+    const txC = runner.beginExtensionLoad("ext-c");
+    txC.api.registerCommand("deploy", {
+      description: "Second deploy",
+      handler: () => undefined,
+    });
+    txC.commit();
+
+    expect(runner.listCommands()).toEqual([
+      {
+        extensionId: "ext-a",
+        name: "deploy",
+        description: "Deploy app",
+        argumentHint: "<env>",
+        hasArgumentCompletions: true,
+      },
+      {
+        extensionId: "ext-a",
+        name: "status",
+        description: "Show status",
+        hasArgumentCompletions: false,
+      },
+      {
+        extensionId: "ext-c",
+        name: "deploy",
+        description: "Second deploy",
+        hasArgumentCompletions: false,
+      },
+    ]);
+  });
+
+  it("isolates getArgumentCompletions fail-open with 1_000 ms default timeout, shape validation, diagnostic-only reporting, and abort staleness", async () => {
+    expect(DEFAULT_COMMAND_COMPLETION_TIMEOUT_MS).toBe(1_000);
+
+    const diagnostics: ExtensionDiagnostic[] = [];
+    const notices: ExtensionNotice[] = [];
+    let releaseStale: (() => void) | undefined;
+
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+      redact: (t) => t.replaceAll("SECRET", "[REDACTED]"),
+      onDiagnostic: (d) => diagnostics.push(d),
+      onNotice: (n) => notices.push(n),
+      commandCompletionTimeoutMs: 25,
+    });
+
+    const tx = runner.beginExtensionLoad("ext-comp");
+    tx.api.registerCommand("good", {
+      description: "Good completions",
+      getArgumentCompletions: async (prefix) => [
+        { value: `${prefix}a`, label: "Alpha", description: "First" },
+        { value: `${prefix}b` },
+      ],
+      handler: () => undefined,
+    });
+    tx.api.registerCommand("nullish", {
+      description: "Returns null",
+      getArgumentCompletions: () => null,
+      handler: () => undefined,
+    });
+    tx.api.registerCommand("throws", {
+      description: "Throws synchronously",
+      getArgumentCompletions: () => {
+        throw new Error("sync boom SECRET");
+      },
+      handler: () => undefined,
+    });
+    tx.api.registerCommand("rejects", {
+      description: "Rejects asynchronously",
+      getArgumentCompletions: async () => {
+        throw new Error("async boom");
+      },
+      handler: () => undefined,
+    });
+    tx.api.registerCommand("slow", {
+      description: "Times out",
+      getArgumentCompletions: () =>
+        new Promise((resolve) => {
+          setTimeout(() => resolve([{ value: "too-late" }]), 100);
+        }),
+      handler: () => undefined,
+    });
+    tx.api.registerCommand("bad-shape", {
+      description: "Returns invalid shape",
+      getArgumentCompletions: () =>
+        [{ value: 123 }] as unknown as readonly { readonly value: string }[],
+      handler: () => undefined,
+    });
+    tx.api.registerCommand("stale", {
+      description: "Aborted before resolve",
+      getArgumentCompletions: () =>
+        new Promise((resolve) => {
+          releaseStale = () => resolve([{ value: "stale-value" }]);
+        }),
+      handler: () => undefined,
+    });
+    tx.commit();
+
+    expect(await runner.getCommandArgumentCompletions("ext-comp", "good", "p-")).toEqual([
+      { value: "p-a", label: "Alpha", description: "First" },
+      { value: "p-b" },
+    ]);
+    expect(await runner.getCommandArgumentCompletions("ext-comp", "nullish", "")).toBeNull();
+    expect(diagnostics).toHaveLength(0);
+
+    expect(await runner.getCommandArgumentCompletions("ext-comp", "throws", "")).toBeNull();
+    expect(await runner.getCommandArgumentCompletions("ext-comp", "rejects", "")).toBeNull();
+    expect(await runner.getCommandArgumentCompletions("ext-comp", "slow", "")).toBeNull();
+    expect(await runner.getCommandArgumentCompletions("ext-comp", "bad-shape", "")).toBeNull();
+
+    // Diagnostic-only reporting: 4 diagnostics, 0 notices
+    expect(notices).toEqual([]);
+    expect(diagnostics).toHaveLength(4);
+    expect(diagnostics[0]?.message).toContain("[REDACTED]");
+    expect(diagnostics[0]?.message).not.toContain("SECRET");
+    expect(diagnostics[1]?.message).toContain("async boom");
+    expect(diagnostics[2]?.message).toContain("timed out");
+    expect(diagnostics[3]?.message).toContain("invalid");
+
+    // Aborting caller signal discards stale async result with no extra diagnostic
+    const ac = new AbortController();
+    const pending = runner.getCommandArgumentCompletions("ext-comp", "stale", "", ac.signal);
+    ac.abort();
+    releaseStale?.();
+    expect(await pending).toBeNull();
+    expect(diagnostics).toHaveLength(4);
+    expect(notices).toEqual([]);
+  });
+
+  it("executes commands asynchronously (fire-and-isolate), delegates ExtensionCommandContext port, and emits error notices on throw/rejection", async () => {
+    const calls: string[] = [];
+    const notices: ExtensionNotice[] = [];
+    const diagnostics: ExtensionDiagnostic[] = [];
+    const runController = new AbortController();
+
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui: createStubUI(),
+      cancelRun: async () => true,
+      redact: (t) => t.replaceAll("TOKEN123", "[REDACTED]"),
+      onDiagnostic: (d) => diagnostics.push(d),
+      onNotice: (n) => notices.push(n),
+      commandActions: {
+        waitForIdle: async () => {
+          calls.push("waitForIdle");
+        },
+        newSession: async (opts) => {
+          calls.push(`newSession:${String(opts?.discardFollowUps)}`);
+          return { ok: true };
+        },
+        compact: async (focus) => {
+          calls.push(`compact:${focus ?? ""}`);
+          return { ok: false, code: "run_active", message: "busy" };
+        },
+        reload: async () => {
+          calls.push("reload");
+          return { ok: true };
+        },
+        sendUserMessage: async (text, opts) => {
+          calls.push(`sendUserMessage:${text}:${opts?.deliverAs ?? "default"}`);
+          return { ok: true };
+        },
+        sendMessage: async (extensionId, msg, opts) => {
+          calls.push(
+            `sendMessage:${extensionId}:${msg.customType}:${msg.content}:${String(opts?.triggerTurn)}`,
+          );
+          return { ok: true };
+        },
+      },
+    });
+    runner.setActiveRun("run-42", runController.signal);
+
+    const tx = runner.beginExtensionLoad("ext-cmd");
+    tx.api.registerCommand("workflow", {
+      description: "Run workflow",
+      async handler(args, ctx) {
+        calls.push(`handler:${args}:${ctx.sessionId}:${ctx.runId}`);
+        await ctx.waitForIdle();
+        await ctx.newSession({ discardFollowUps: true });
+        const compactRes = await ctx.compact("focus");
+        calls.push(`compactRes:${compactRes.ok ? "ok" : compactRes.code}`);
+        await ctx.sendUserMessage("hello", { deliverAs: "steer" });
+        await ctx.sendMessage(
+          { customType: "summary", content: "done", display: true },
+          { triggerTurn: false },
+        );
+        await ctx.reload();
+      },
+    });
+    tx.api.registerCommand("sync-boom", {
+      description: "Sync throw",
+      handler() {
+        throw new Error("sync failure TOKEN123");
+      },
+    });
+    tx.api.registerCommand("async-boom", {
+      description: "Async reject",
+      async handler() {
+        throw new Error("async failure");
+      },
+    });
+    tx.commit();
+
+    // Fire-and-isolate: handler does NOT run synchronously on dispatchCommand's stack
+    const workflowDone = runner.dispatchCommand("ext-cmd", "workflow", "arg1 arg2");
+    expect(calls).toEqual([]);
+    await workflowDone;
+
+    expect(calls).toEqual([
+      "handler:arg1 arg2:sess-1:run-42",
+      "waitForIdle",
+      "newSession:true",
+      "compact:focus",
+      "compactRes:run_active",
+      "sendUserMessage:hello:steer",
+      "sendMessage:ext-cmd:summary:done:false",
+      "reload",
+    ]);
+
+    // Sync throw and async rejection are caught and reported as error notices naming extensionId and command
+    await runner.dispatchCommand("ext-cmd", "sync-boom", "");
+    await runner.dispatchCommand("ext-cmd", "async-boom", "", "async-boom:1");
+
+    expect(notices).toHaveLength(2);
+    expect(notices[0]).toMatchObject({ level: "error", extensionId: "ext-cmd" });
+    expect(notices[0]?.message).toContain("ext-cmd");
+    expect(notices[0]?.message).toContain("/sync-boom");
+    expect(notices[0]?.message).toContain("[REDACTED]");
+    expect(notices[0]?.message).not.toContain("TOKEN123");
+
+    expect(notices[1]).toMatchObject({ level: "error", extensionId: "ext-cmd" });
+    expect(notices[1]?.message).toContain("ext-cmd");
+    expect(notices[1]?.message).toContain("/async-boom:1");
+    expect(notices[1]?.message).toContain("async failure");
+    expect(diagnostics).toHaveLength(2);
+  });
+
+  it("aborts in-flight command signals (and open dialogs) on transitionShutdown and shutdown, and throws synchronously on stale ExtensionCommandContext handles", async () => {
+    const observedSignals: AbortSignal[] = [];
+    const dialogSignals: AbortSignal[] = [];
+    let capturedCtx:
+      | Parameters<
+          Parameters<ReturnType<typeof createExtensionRunner>["beginExtensionLoad"]> extends never
+            ? never
+            : (
+                args: string,
+                ctx: import("../../src/extensions/public.ts").ExtensionCommandContext,
+              ) => void
+        >[1]
+      | undefined;
+    let waitForIdleError: unknown;
+    let enteredHandler: (() => void) | undefined;
+    const handlerReady = new Promise<void>((resolve) => {
+      enteredHandler = resolve;
+    });
+
+    const ui: ExtensionUIContext = {
+      ...createStubUI(),
+      confirm: (_title, _msg, opts) =>
+        new Promise<boolean>((resolve) => {
+          if (opts?.signal !== undefined) {
+            dialogSignals.push(opts.signal);
+            if (opts.signal.aborted) {
+              resolve(false);
+              return;
+            }
+            opts.signal.addEventListener("abort", () => resolve(false), { once: true });
+          }
+        }),
+    };
+
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui,
+      cancelRun: async () => false,
+      commandActions: {
+        waitForIdle: () => new Promise<void>(() => {}),
+        newSession: async () => ({ ok: true }),
+        compact: async () => ({ ok: true }),
+        reload: async () => ({ ok: true }),
+        sendUserMessage: async () => ({ ok: true }),
+        sendMessage: async () => ({ ok: true }),
+      },
+    });
+
+    const tx = runner.beginExtensionLoad("ext-abort");
+    let stashedSettledCtx:
+      | import("../../src/extensions/public.ts").ExtensionCommandContext
+      | undefined;
+    tx.api.registerCommand("stash-and-return", {
+      description: "Returns after stashing ctx",
+      handler(_args, ctx) {
+        stashedSettledCtx = ctx;
+      },
+    });
+    tx.api.registerCommand("long", {
+      description: "Awaits dialog and waitForIdle",
+      async handler(_args, ctx) {
+        capturedCtx = ctx;
+        observedSignals.push(ctx.signal);
+        enteredHandler?.();
+        const confirmed = await ctx.ui.confirm("Continue?");
+        expect(confirmed).toBe(false);
+        // Reading ctx.signal.aborted after abort must remain readable without throwing
+        if (ctx.signal.aborted) return;
+      },
+    });
+    tx.api.registerCommand("idle-wait", {
+      description: "Awaits waitForIdle",
+      async handler(_args, ctx) {
+        observedSignals.push(ctx.signal);
+        enteredHandler?.();
+        try {
+          await ctx.waitForIdle();
+        } catch (err) {
+          waitForIdleError = err;
+        }
+      },
+    });
+    tx.commit();
+
+    // 1. transitionShutdown("new") aborts in-flight command signal, closes dialog, and invalidates
+    // both in-flight and previously-settled ExtensionCommandContext handles
+    await runner.dispatchCommand("ext-abort", "stash-and-return", "");
+    expect(stashedSettledCtx).toBeDefined();
+
+    const longDone = runner.dispatchCommand("ext-abort", "long", "");
+    await handlerReady;
+    expect(observedSignals[0]?.aborted).toBe(false);
+    expect(dialogSignals).toHaveLength(1);
+    expect(dialogSignals[0]?.aborted).toBe(false);
+
+    await runner.transitionShutdown("new");
+    await longDone;
+
+    expect(observedSignals[0]?.aborted).toBe(true);
+    expect(dialogSignals[0]?.aborted).toBe(true);
+    expect(capturedCtx?.signal.aborted).toBe(true);
+    expect(() => stashedSettledCtx?.compact()).toThrow(/stale/);
+
+    // Every call/getter on the stale ExtensionCommandContext throws synchronously
+    expect(capturedCtx).toBeDefined();
+    expect(() => capturedCtx?.sessionId).toThrow(/stale/);
+    expect(() => capturedCtx?.waitForIdle()).toThrow(/stale/);
+    expect(() => capturedCtx?.newSession()).toThrow(/stale/);
+    expect(() => capturedCtx?.compact()).toThrow(/stale/);
+    expect(() => capturedCtx?.reload()).toThrow(/stale/);
+    expect(() => capturedCtx?.sendUserMessage("hi")).toThrow(/stale/);
+    expect(() =>
+      capturedCtx?.sendMessage({ customType: "t", content: "c", display: true }),
+    ).toThrow(/stale/);
+    expect(() => capturedCtx?.ui.notify("hi")).toThrow(/stale/);
+
+    // 2. shutdown({ reason: "reload" }) aborts pending waitForIdle() with rejection
+    const idleReady = new Promise<void>((resolve) => {
+      enteredHandler = resolve;
+    });
+    const idleDone = runner.dispatchCommand("ext-abort", "idle-wait", "");
+    await idleReady;
+    await runner.shutdown({ reason: "reload" });
+    await idleDone;
+
+    expect(observedSignals[1]?.aborted).toBe(true);
+    expect(waitForIdleError).toBeInstanceOf(Error);
+  });
+
+  it("never dispatches commands or argument completions in Headless mode (hasUI: false)", async () => {
+    let called = false;
+    const runner = createExtensionRunner({
+      sessionId: "sess-headless",
+      repoRoot: REPO_ROOT,
+      hasUI: false,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+
+    const tx = runner.beginExtensionLoad("ext-headless");
+    tx.api.registerCommand("run-me", {
+      description: "Should not run in headless",
+      getArgumentCompletions: () => {
+        called = true;
+        return [{ value: "x" }];
+      },
+      handler: () => {
+        called = true;
+      },
+    });
+    tx.commit();
+
+    expect(runner.listCommands()).toHaveLength(1);
+    expect(await runner.getCommandArgumentCompletions("ext-headless", "run-me", "")).toBeNull();
+    await runner.dispatchCommand("ext-headless", "run-me", "args");
+    expect(called).toBe(false);
   });
 });

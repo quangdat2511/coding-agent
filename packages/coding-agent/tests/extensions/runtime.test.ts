@@ -576,4 +576,172 @@ describe("createStartupExtensionRuntime", () => {
     expect(loadedModule.log).toEqual(["shutdown:new"]);
     await runtime.shutdown("quit");
   });
+
+  it("validates and registers Extension Commands in Headless mode without ever dispatching them", async () => {
+    let dispatched = false;
+    let completionsCalled = false;
+
+    const runtime = await createStartupExtensionRuntime({
+      mode: "headless",
+      sessionId: "sess-headless-cmd",
+      codingAgentHome: homeDir,
+      repoRoot: repoDir,
+      cwd: repoDir,
+      noExtensions: true,
+      builtins: [
+        {
+          id: "builtin:shared-cmd",
+          setup(api) {
+            api.registerCommand("ping", {
+              description: "Ping command",
+              getArgumentCompletions: () => {
+                completionsCalled = true;
+                return [{ value: "pong" }];
+              },
+              handler: () => {
+                dispatched = true;
+              },
+            });
+          },
+        },
+        {
+          id: "builtin:bad-cmd",
+          setup(api) {
+            api.registerCommand("BadName", {
+              description: "Invalid uppercase name",
+              handler: () => undefined,
+            });
+          },
+        },
+      ],
+      redact: (text) => text,
+      cancelRun: async () => false,
+    });
+
+    const workspace = await createWorkspaceResolver(repoDir);
+    if (!workspace.ok) throw new Error(workspace.message);
+    if (runtime.binding === undefined) throw new Error("expected binding");
+    const prepared = await runtime.binding.prepare({
+      workspace: workspace.workspace,
+      baseTools: createBaseTools(),
+    });
+    if (!prepared.ok) throw new Error(prepared.message);
+
+    expect(runtime.listLoadedExtensionIds()).toEqual(["builtin:shared-cmd"]);
+    expect(runtime.listCommands()).toEqual([
+      {
+        extensionId: "builtin:shared-cmd",
+        name: "ping",
+        description: "Ping command",
+        hasArgumentCompletions: true,
+      },
+    ]);
+    expect(
+      await runtime.getCommandArgumentCompletions("builtin:shared-cmd", "ping", ""),
+    ).toBeNull();
+    await runtime.dispatchCommand("builtin:shared-cmd", "ping", "hello");
+    expect(completionsCalled).toBe(false);
+    expect(dispatched).toBe(false);
+    await runtime.shutdown("quit");
+  });
+
+  it("forwards Extension Commands, completions, commandActions, and aborts/invalidates in-flight commands on reload", async () => {
+    const commandChanges: number[] = [];
+    const notices: string[] = [];
+    const actionsLog: string[] = [];
+    let inFlightSignal: AbortSignal | undefined;
+    let staleCtx: import("../../src/extensions/public.ts").ExtensionCommandContext | undefined;
+    let entered: (() => void) | undefined;
+    const handlerEntered = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+
+    const runtime = await createStartupExtensionRuntime({
+      mode: "interactive",
+      sessionId: "sess-cmd-reload",
+      codingAgentHome: homeDir,
+      repoRoot: repoDir,
+      cwd: repoDir,
+      noExtensions: true,
+      builtins: [
+        {
+          id: "builtin:cmd-ext",
+          setup(api) {
+            api.registerCommand("work", {
+              description: "Run work",
+              argumentHint: "<target>",
+              getArgumentCompletions: (prefix) => [{ value: `${prefix}1` }],
+              async handler(args, ctx) {
+                if (args === "wait") {
+                  inFlightSignal = ctx.signal;
+                  staleCtx = ctx;
+                  entered?.();
+                  await new Promise<void>((resolve) => {
+                    ctx.signal.addEventListener("abort", () => resolve(), { once: true });
+                  });
+                  return;
+                }
+                if (args === "fail") {
+                  throw new Error("command crashed");
+                }
+                await ctx.sendUserMessage(`ran:${args}`);
+              },
+            });
+          },
+        },
+      ],
+      commandActions: {
+        waitForIdle: async () => undefined,
+        newSession: async () => ({ ok: true }),
+        compact: async () => ({ ok: true }),
+        reload: async () => ({ ok: true }),
+        sendUserMessage: async (text) => {
+          actionsLog.push(text);
+          return { ok: true };
+        },
+        sendMessage: async () => ({ ok: true }),
+      },
+      onCommandsChanged: (commands) => commandChanges.push(commands.length),
+      onNotice: (notice) => notices.push(`${notice.extensionId}:${notice.message}`),
+      redact: (text) => text,
+      cancelRun: async () => false,
+    });
+
+    const workspace = await createWorkspaceResolver(repoDir);
+    if (!workspace.ok) throw new Error(workspace.message);
+    if (runtime.binding === undefined) throw new Error("expected binding");
+    const prepared = await runtime.binding.prepare({
+      workspace: workspace.workspace,
+      baseTools: createBaseTools(),
+    });
+    if (!prepared.ok) throw new Error(prepared.message);
+
+    await runtime.dispatchSessionStart("startup");
+    expect(commandChanges).toEqual([1]);
+    expect(await runtime.getCommandArgumentCompletions("builtin:cmd-ext", "work", "t-")).toEqual([
+      { value: "t-1" },
+    ]);
+
+    await runtime.dispatchCommand("builtin:cmd-ext", "work", "now");
+    expect(actionsLog).toEqual(["ran:now"]);
+
+    await runtime.dispatchCommand("builtin:cmd-ext", "work", "fail");
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain("builtin:cmd-ext");
+    expect(notices[0]).toContain("/work");
+
+    // Start in-flight command and trigger reload -> aborts signal and invalidates stale ctx
+    const waitDone = runtime.dispatchCommand("builtin:cmd-ext", "work", "wait");
+    await handlerEntered;
+    expect(inFlightSignal?.aborted).toBe(false);
+
+    await runtime.reload("sess-cmd-reload");
+    await waitDone;
+
+    expect(inFlightSignal?.aborted).toBe(true);
+    expect(() => staleCtx?.compact()).toThrow(/stale/);
+    expect(commandChanges).toEqual([1, 1]);
+
+    await runtime.shutdown("quit");
+  });
 });
