@@ -6,8 +6,11 @@ export interface OverflowErrorInput {
 }
 
 const OVERFLOW_PATTERNS: readonly RegExp[] = [
-  /prompt is too long/i, // Anthropic token overflow
-  /request_too_large/i, // Anthropic request byte-size overflow (HTTP 413)
+  /prompt (?:is )?too long/i, // Anthropic token overflow
+  /\brequest_too_large\b/i, // Anthropic request byte-size overflow (HTTP 413)
+  /decoded body exceeds \d+ bytes/i, // OpenCode Go request byte-size limit (HTTP 400)
+  /prompt exceeds max length/i, // z.ai CN endpoint token overflow
+  /context window exceeded/i, // LiteLLM pre-call check
   /input is too long for requested model/i, // Amazon Bedrock
   /exceeds the context window/i, // OpenAI (Completions & Responses API)
   /exceeds (?:the )?(?:model'?s )?maximum context length(?: of [\d,]+ tokens?|\s*\([\d,]+\))/i, // OpenAI-compatible proxies (LiteLLM)
@@ -30,7 +33,7 @@ const OVERFLOW_PATTERNS: readonly RegExp[] = [
   /context[_ ]length[_ ]exceeded/i, // Generic fallback
   /too many tokens/i, // Generic fallback
   /token limit exceeded/i, // Generic fallback
-  /^4(?:00|13)\s*(?:status code)?\s*\(no body\)/i, // Cerebras: 400/413 with no body
+  /^(?:[\w -]+ API error \(413\):|413(?:\s|:|$))/i, // Generic HTTP 413
 ];
 
 const NON_OVERFLOW_PATTERNS: readonly RegExp[] = [

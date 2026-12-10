@@ -63,6 +63,7 @@ describe("isContextOverflowError", () => {
           message: "prompt is too long: 213462 tokens > 200000 maximum",
         }),
       ).toBe(true);
+      expect(isContextOverflowError({ message: "prompt too long" })).toBe(true);
     });
 
     it("detects Anthropic HTTP 413 request_too_large text", () => {
@@ -116,10 +117,39 @@ describe("isContextOverflowError", () => {
       ).toBe(true);
     });
 
+    it("detects OpenCode Go body-size overflow", () => {
+      expect(
+        isContextOverflowError({
+          message:
+            "Upstream request failed: [invalid_request_error] decoded body exceeds 10485760 bytes",
+          httpStatus: 400,
+        }),
+      ).toBe(true);
+    });
+
+    it("detects generic HTTP 413 messages", () => {
+      expect(isContextOverflowError({ message: "413 Payload Too Large", httpStatus: 413 })).toBe(
+        true,
+      );
+      expect(isContextOverflowError({ message: "Google API error (413): request too large" })).toBe(
+        true,
+      );
+    });
+
+    it("matches the generic provider and bounded Anthropic patterns", () => {
+      expect(isContextOverflowError({ message: "context window exceeded" })).toBe(true);
+      expect(isContextOverflowError({ message: "prompt exceeds max length" })).toBe(true);
+      expect(isContextOverflowError({ message: "request_too_large" })).toBe(true);
+      expect(isContextOverflowError({ message: "request_too_large_extra" })).toBe(false);
+    });
+
     it("detects generic custom provider patterns", () => {
       expect(isContextOverflowError({ message: "context_length_exceeded" })).toBe(true);
       expect(isContextOverflowError({ message: "too many tokens in request" })).toBe(true);
       expect(isContextOverflowError({ message: "token limit exceeded" })).toBe(true);
+      expect(
+        isContextOverflowError({ message: "400 status code (no body)", httpStatus: 400 }),
+      ).toBe(false);
     });
   });
 
