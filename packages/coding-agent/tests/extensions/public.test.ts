@@ -1,6 +1,9 @@
 import { describe, expect, it } from "bun:test";
 import { Type as TypeboxType } from "typebox";
 import type {
+  CacheWarmingAction,
+  CacheWarmingDecisionEvent,
+  CacheWarmingDecisionEventResult,
   ExecuteContext,
   ExtensionAPI,
   ExtensionCommandActionResult,
@@ -178,6 +181,17 @@ describe("Extensions public SDK (ADR 0011 §8)", () => {
     const toolCallResult = { block: true, reason: "denied" } satisfies ToolCallEventResult;
     const dialogOpts = { timeout: 5000 } satisfies ExtensionDialogOptions;
     const selectOpt = { label: "One", value: "1" } satisfies ExtensionSelectOption;
+    const warmingAction: CacheWarmingAction = "warm";
+    const warmingEvent = {
+      warmCost: 0.01,
+      missCost: 0.25,
+      continuationProbability: 0.15,
+      action: warmingAction,
+    } satisfies CacheWarmingDecisionEvent;
+    const warmingResult = { action: "stop" } satisfies CacheWarmingDecisionEventResult;
+    const registerWarmingHook = (api: ExtensionAPI) => {
+      api.on("cache_warming_decision", (event) => ({ action: event.action }));
+    };
 
     expect(tool.name).toBe("search_notes");
     expect(section.id).toBe("notes");
@@ -189,6 +203,9 @@ describe("Extensions public SDK (ADR 0011 §8)", () => {
     expect(toolCallResult.block).toBe(true);
     expect(dialogOpts.timeout).toBe(5000);
     expect(selectOpt.value).toBe("1");
+    expect(warmingEvent.action).toBe("warm");
+    expect(warmingResult.action).toBe("stop");
+    expect(typeof registerWarmingHook).toBe("function");
   });
 
   it("supports authoring Extension Commands and ExtensionCommandContext with the exported types", () => {

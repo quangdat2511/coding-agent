@@ -1392,6 +1392,227 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
     });
     expect(diagnostics[0]?.message).toContain("shortcut exploded");
   });
+
+  it("dispatches cache_warming_decision sequentially in load + registration order with frozen event and last-override-wins", async () => {
+    const seen: Array<{ id: string; action: string; frozen: boolean }> = [];
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+
+    const tx1 = runner.beginExtensionLoad("ext-1");
+    tx1.api.on("cache_warming_decision", (event) => {
+      seen.push({ id: "ext-1a", action: event.action, frozen: Object.isFrozen(event) });
+      expect(() => {
+        (event as { action: string }).action = "stop";
+      }).toThrow();
+      return { action: "stop" };
+    });
+    tx1.api.on("cache_warming_decision", (event) => {
+      seen.push({ id: "ext-1b", action: event.action, frozen: Object.isFrozen(event) });
+      // Empty / undefined / invalid results are ignored without resetting the prior override.
+      return {};
+    });
+    tx1.commit();
+
+    const tx2 = runner.beginExtensionLoad("ext-2");
+    tx2.api.on("cache_warming_decision", (event) => {
+      seen.push({ id: "ext-2a", action: event.action, frozen: Object.isFrozen(event) });
+      return { action: "invalid" } as never;
+    });
+    tx2.api.on("cache_warming_decision", async (event) => {
+      seen.push({ id: "ext-2b", action: event.action, frozen: Object.isFrozen(event) });
+      return { action: "warm" };
+    });
+    tx2.commit();
+
+    const event = {
+      warmCost: 0.02,
+      missCost: 0.5,
+      continuationProbability: 0.15,
+      action: "warm" as const,
+    };
+    const outcome = await runner.dispatchCacheWarmingDecision(event);
+    expect(outcome).toEqual({ action: "warm", extensionOverride: false });
+    expect(seen).toEqual([
+      { id: "ext-1a", action: "warm", frozen: true },
+      { id: "ext-1b", action: "warm", frozen: true },
+      { id: "ext-2a", action: "warm", frozen: true },
+      { id: "ext-2b", action: "warm", frozen: true },
+    ]);
+
+    // When the last valid override differs from event.action, extensionOverride is true.
+    const runner2 = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+    const tx3 = runner2.beginExtensionLoad("ext-3");
+    tx3.api.on("cache_warming_decision", () => ({ action: "stop" }));
+    tx3.api.on("cache_warming_decision", () => undefined);
+    tx3.commit();
+
+    expect(await runner2.dispatchCacheWarmingDecision(event)).toEqual({
+      action: "stop",
+      extensionOverride: true,
+    });
+  });
+
+  it("isolates cache_warming_decision throws, timeouts, and DialogDisallowedHook violations", async () => {
+    const diagnostics: ExtensionDiagnostic[] = [];
+    const notices: Array<{ level: string; extensionId: string; message: string }> = [];
+    const uiCalls: string[] = [];
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui: {
+        ...createStubUI(),
+        select: async (title) => {
+          uiCalls.push(`select:${title}`);
+          return "picked";
+        },
+        confirm: async (title) => {
+          uiCalls.push(`confirm:${title}`);
+          return true;
+        },
+        input: async (title) => {
+          uiCalls.push(`input:${title}`);
+          return "typed";
+        },
+        editor: async (title) => {
+          uiCalls.push(`editor:${title}`);
+          return "edited";
+        },
+      },
+      cancelRun: async () => false,
+      onDiagnostic: (d) => diagnostics.push(d),
+      onNotice: (n) => notices.push(n),
+      cacheWarmingDecisionTimeoutMs: 25,
+    });
+
+    const tx = runner.beginExtensionLoad("ext-issues");
+    tx.api.on("cache_warming_decision", async (_event, ctx) => {
+      expect(await ctx.ui.select("s", ["a"])).toBeUndefined();
+      expect(await ctx.ui.confirm("c")).toBe(false);
+      expect(await ctx.ui.input("i")).toBeUndefined();
+      expect(await ctx.ui.editor("e")).toBeUndefined();
+      return { action: "stop" };
+    });
+    tx.api.on("cache_warming_decision", () => {
+      throw new Error("decision boom");
+    });
+    tx.api.on("cache_warming_decision", async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return { action: "warm" };
+    });
+    tx.commit();
+
+    const result = await runner.dispatchCacheWarmingDecision({
+      warmCost: 0.01,
+      missCost: 0.2,
+      continuationProbability: 1,
+      action: "warm",
+    });
+
+    expect(result).toEqual({ action: "stop", extensionOverride: true });
+    expect(uiCalls).toEqual([]);
+    expect(diagnostics.filter((d) => d.hook === "cache_warming_decision")).toHaveLength(6);
+    expect(
+      diagnostics
+        .slice(0, 4)
+        .every((d) => d.level === "warning" && d.hook === "cache_warming_decision"),
+    ).toBe(true);
+    expect(diagnostics[4]?.message).toContain("decision boom");
+    expect(diagnostics[5]?.message).toContain("timed out");
+    expect(notices).toHaveLength(2);
+  });
+
+  it("short-circuits cache_warming_decision on signal.aborted, shutdown, or invalidation (rechecked between handlers)", async () => {
+    const controller = new AbortController();
+    const calls: string[] = [];
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+
+    const tx = runner.beginExtensionLoad("ext-abort");
+    tx.api.on("cache_warming_decision", (_event, ctx) => {
+      calls.push(`first:${ctx.signal.aborted}`);
+      controller.abort();
+      return { action: "stop" };
+    });
+    tx.api.on("cache_warming_decision", () => {
+      calls.push("second");
+      return { action: "stop" };
+    });
+    tx.commit();
+
+    const event = {
+      warmCost: 0.01,
+      missCost: 0.2,
+      continuationProbability: 1,
+      action: "warm" as const,
+    };
+
+    const abortedMidDispatch = await runner.dispatchCacheWarmingDecision(event, controller.signal);
+    expect(abortedMidDispatch).toEqual({ action: "warm", extensionOverride: false });
+    expect(calls).toEqual(["first:false"]);
+
+    const preAborted = await runner.dispatchCacheWarmingDecision(event, controller.signal);
+    expect(preAborted).toEqual({ action: "warm", extensionOverride: false });
+    expect(calls).toEqual(["first:false"]);
+
+    await runner.shutdown({ reason: "quit" });
+    const afterShutdown = await runner.dispatchCacheWarmingDecision(event);
+    expect(afterShutdown).toEqual({ action: "warm", extensionOverride: false });
+  });
+
+  it("returns immediately when the active signal aborts during a cache decision handler", async () => {
+    const controller = new AbortController();
+    let handlerStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      handlerStarted = resolve;
+    });
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+    const tx = runner.beginExtensionLoad("ext-abort-during-handler");
+    tx.api.on("cache_warming_decision", async (_event, ctx) => {
+      handlerStarted?.();
+      await new Promise<void>((resolve) => {
+        ctx.signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      expect(ctx.signal.aborted).toBe(true);
+    });
+    tx.commit();
+
+    const decision = runner.dispatchCacheWarmingDecision(
+      {
+        warmCost: 0.01,
+        missCost: 0.2,
+        continuationProbability: 1,
+        action: "warm",
+      },
+      controller.signal,
+    );
+    await started;
+    controller.abort();
+
+    expect(await decision).toEqual({ action: "warm", extensionOverride: false });
+  });
 });
 
 describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {

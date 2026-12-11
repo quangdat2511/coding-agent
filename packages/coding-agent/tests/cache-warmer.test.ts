@@ -379,6 +379,39 @@ describe("the CacheWarmer lifecycle", () => {
     expect(forced.overrideFlags).toEqual([true]);
   });
 
+  it("invokes decide even when economicsAvailable is false and passes an AbortSignal cancelled on cancel()", async () => {
+    const seenEvents: Array<{ warmCost: number; missCost: number; action: string }> = [];
+    let observedSignal: AbortSignal | undefined;
+    let releaseDecide: (() => void) | undefined;
+    const { warmer, clock } = warmerWith({
+      decide: async (event, signal) => {
+        seenEvents.push({
+          warmCost: event.warmCost,
+          missCost: event.missCost,
+          action: event.action,
+        });
+        observedSignal = signal;
+        await new Promise<void>((resolve) => {
+          releaseDecide = resolve;
+        });
+        return { action: "stop", extensionOverride: false };
+      },
+    });
+    const { request } = warmableRequest();
+    warmer.start(request);
+    // No observeModelTurn -> economicsAvailable === false (warmCost: 0, missCost: 0)
+    clock.advanceBy(DELAY_SHORT);
+    clock.fireDue();
+    await flush();
+
+    expect(seenEvents).toEqual([{ warmCost: 0, missCost: 0, action: "stop" }]);
+    expect(observedSignal?.aborted).toBe(false);
+    warmer.cancel("test cancel");
+    expect(observedSignal?.aborted).toBe(true);
+    releaseDecide?.();
+    await flush();
+  });
+
   it("does not start again after dispose", () => {
     const { warmer, clock } = warmerWith();
     warmer.dispose();

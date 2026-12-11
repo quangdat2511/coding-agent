@@ -59,12 +59,18 @@ export interface CacheWarmed {
   readonly extensionOverride: boolean;
 }
 
+export type CacheWarmingDecideResult = CacheWarmingAction | { readonly action: CacheWarmingAction };
+
+export type CacheWarmingDecide = (
+  event: CacheWarmingDecisionEvent,
+  signal: AbortSignal,
+) => Promise<CacheWarmingDecideResult>;
+
 export interface CacheWarmerOptions {
   readonly mode: CacheWarmingMode | (() => CacheWarmingMode);
   readonly identity: () => CacheWarmingIdentity;
   readonly clock?: WarmingClock;
-  // CDA-333 replaces this with the `cache_warming_decision` hook dispatch.
-  readonly decide?: (event: CacheWarmingDecisionEvent) => Promise<CacheWarmingAction>;
+  readonly decide?: CacheWarmingDecide;
   // Called after each successful, non-aborted refresh. CDA-330 persists it.
   readonly onWarmed?: (warmed: CacheWarmed) => void;
 }
@@ -110,7 +116,7 @@ export class CacheWarmer {
   private readonly mode: () => CacheWarmingMode;
   private readonly identity: () => CacheWarmingIdentity;
   private readonly clock: WarmingClock;
-  private readonly decide: (event: CacheWarmingDecisionEvent) => Promise<CacheWarmingAction>;
+  private readonly decide: CacheWarmingDecide;
   private readonly onWarmed?: (warmed: CacheWarmed) => void;
   private run?: ActiveRun;
   private inactive: Omit<CacheWarmingStatus, "mode"> = {
@@ -320,7 +326,11 @@ export class CacheWarmer {
     const { warmCost, missCost, continuationProbability } = decision;
     let action = decision.action;
     try {
-      action = await this.decide({ warmCost, missCost, continuationProbability, action });
+      const decided = await this.decide(
+        { warmCost, missCost, continuationProbability, action },
+        run.controller.signal,
+      );
+      action = typeof decided === "string" ? decided : decided.action;
     } catch {
       // Extension failures fall back to the built-in decision.
     }

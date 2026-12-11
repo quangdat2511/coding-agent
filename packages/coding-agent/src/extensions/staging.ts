@@ -17,7 +17,8 @@ export type ExtensionHookEventName =
   | "session_shutdown"
   | "input"
   | "tool_call"
-  | "run_event";
+  | "run_event"
+  | "cache_warming_decision";
 
 export interface ExtensionHookRegistration {
   readonly event: ExtensionHookEventName;

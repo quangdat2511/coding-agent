@@ -21,6 +21,7 @@ import {
 } from "./entries.ts";
 import { type BuiltinExtensionDescriptor, type LoadedExtension, loadExtensions } from "./loader.ts";
 import type {
+  CacheWarmingDecisionEvent,
   ExtensionAPI,
   ExtensionCommandCompletionItem,
   ExtensionCommandOptions,
@@ -37,6 +38,7 @@ import type {
   WrappedToolBase,
 } from "./public.ts";
 import {
+  type CacheWarmingDecisionDispatchOutcome,
   createExtensionRunner,
   type ExtensionCommandActionsPort,
   type ExtensionDiagnostic,
@@ -174,6 +176,10 @@ export interface StartupExtensionRuntime {
     | { readonly action: "continue"; readonly text: string; readonly transformed: boolean }
     | { readonly action: "handled" }
   >;
+  dispatchCacheWarmingDecision(
+    event: CacheWarmingDecisionEvent,
+    signal?: AbortSignal,
+  ): Promise<CacheWarmingDecisionDispatchOutcome>;
   onSessionShutdown(reason: "new" | "resume"): Promise<void>;
   onSessionStart(reason: "new" | "resume", sessionId: string): Promise<void>;
   bindSession(input: SessionEntryBinding): readonly string[];
@@ -457,6 +463,10 @@ export async function createStartupExtensionRuntime(
         action: "continue",
         text: event.text,
         transformed: false,
+      }),
+      dispatchCacheWarmingDecision: async (event) => ({
+        action: event.action,
+        extensionOverride: false,
       }),
       onSessionShutdown: async () => undefined,
       onSessionStart: async () => undefined,
@@ -743,6 +753,12 @@ export async function createStartupExtensionRuntime(
         return { action: "continue", text: event.text, transformed: false };
       }
       return runner.dispatchInput(event);
+    },
+    async dispatchCacheWarmingDecision(event, signal) {
+      if (runner === undefined) {
+        return { action: event.action, extensionOverride: false };
+      }
+      return runner.dispatchCacheWarmingDecision(event, signal);
     },
     async onSessionShutdown(reason) {
       if (runner === undefined || !sessionStarted) return;
