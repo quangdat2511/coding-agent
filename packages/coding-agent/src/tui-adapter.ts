@@ -1,7 +1,11 @@
 import type { renderTui, TuiHandle, TuiHandlers, TuiModel } from "@coding-agent/tui";
 import { messageOf } from "./diagnostics.ts";
 import type { ExtensionToolRenderers } from "./extensions/tools.ts";
-import { type ProjectionOptions, projectSessionLogEntry } from "./projection.ts";
+import {
+  type CacheWarmNoticeState,
+  type ProjectionOptions,
+  projectSessionLogEntry,
+} from "./projection.ts";
 import type { ControllerState, ControllerUpdate, SessionController } from "./session-controller.ts";
 import type { SessionLogEntry } from "./session-log.ts";
 
@@ -28,7 +32,8 @@ export interface AttachOptions {
   // (ADR 0011 §5.3).
   readonly renderersOf?: (toolName: string) => ExtensionToolRenderers | undefined;
   readonly redact?: (text: string) => string;
-  readonly cacheWarmingNotices?: boolean;
+  // Read at projection time so live setting changes apply to the current TUI.
+  readonly cacheWarmingNotices?: () => boolean;
 }
 
 export interface AttachedTui {
@@ -98,6 +103,8 @@ export function attachTui(
   options: AttachOptions = {},
 ): AttachedTui {
   let model = emptyModel(controller.state());
+  // Projection-only state owned by the adapter (not on TuiModel). Reset when a Session is opened.
+  let cacheWarmNotice: CacheWarmNoticeState | undefined;
   // Rows the adapter adds itself, when an entry cannot be shown.
   let failures = 0;
 
@@ -110,23 +117,31 @@ export function attachTui(
   }
 
   const projectionOptions: ProjectionOptions = {
-    cacheWarmingNotices: options.cacheWarmingNotices,
-    renderersOf: options.renderersOf,
-    redact: options.redact,
-    onDiagnostic: (diag) => {
-      queueMicrotask(() => {
-        controller.notice(
-          `[${diag.extensionId}] tool "${diag.toolName}": ${diag.message}`,
-          "warning",
-        );
-      });
-    },
+    ...(options.renderersOf === undefined ? {} : { renderersOf: options.renderersOf }),
+    ...(options.redact === undefined ? {} : { redact: options.redact }),
+    ...(options.cacheWarmingNotices === undefined
+      ? {}
+      : { cacheWarmingNotices: options.cacheWarmingNotices }),
+    ...(options.renderersOf === undefined
+      ? {}
+      : {
+          onDiagnostic: (diag) => {
+            queueMicrotask(() => {
+              controller.notice(
+                `[${diag.extensionId}] tool "${diag.toolName}": ${diag.message}`,
+                "warning",
+              );
+            });
+          },
+        }),
   };
 
   // A failure here loses one entry from the display and never reaches the Agent Run.
   function project(entry: SessionLogEntry, prev: TuiModel): TuiModel {
     try {
-      return projectSessionLogEntry(entry, prev, projectionOptions);
+      const projected = projectSessionLogEntry(entry, prev, projectionOptions, { cacheWarmNotice });
+      cacheWarmNotice = projected.cacheWarmNotice;
+      return projected.model;
     } catch (error) {
       const shown =
         "sequence" in entry ? `Event ${entry.sequence} (${entry.type})` : shownEntry[entry.type];
@@ -148,6 +163,7 @@ export function attachTui(
     switch (update.type) {
       case "opened":
         // A new or resumed Session is drawn again from an empty model.
+        cacheWarmNotice = undefined;
         model = update.log.reduce(
           (drawn, entry) => project(entry, drawn),
           emptyModel(update.state),

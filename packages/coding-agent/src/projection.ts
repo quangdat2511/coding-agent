@@ -21,10 +21,12 @@ import type {
 import { accumulateTurnCost } from "./turn-cost.ts";
 
 // The projection of a Session log entry onto TuiModel's Session view (ADR 0004 §6 and §10). It is
-// pure: it performs no I/O, never mutates the previous model, and returns it when an entry changes
-// neither the view nor projection state. Only changed entries are replaced, so the TUI keeps the layout
-// of every other entry. It draws only the Session view and the pending Approval: the TUI adapter
-// maps the Session Controller's state onto `session` and `run`.
+// pure: it performs no I/O and never mutates the previous model. It returns the previous model when
+// an entry changes neither the view nor the projection state. Coalescing state for cache-warm
+// notices lives in the explicit `state` holder owned by the caller (the TUI adapter), not on the
+// model, so `TuiModel` stays the shape the TUI package owns. Only changed entries are replaced, so
+// the TUI keeps the layout of every other entry. It draws only the Session view and the pending
+// Approval: the TUI adapter maps the Session Controller's state onto `session` and `run`.
 
 type SessionViewEntry = TuiModel["sessionView"][number];
 type EntryKind = SessionViewEntry["kind"];
@@ -53,7 +55,22 @@ export interface ProjectionOptions {
   readonly renderersOf?: (toolName: string) => ExtensionToolRenderers | undefined;
   readonly onDiagnostic?: (diagnostic: ProjectionDiagnostic) => void;
   readonly redact?: (text: string) => string;
-  readonly cacheWarmingNotices?: boolean;
+  // Read at projection time (not captured once) so live setting changes apply to the current TUI.
+  readonly cacheWarmingNotices?: () => boolean;
+}
+
+// Coalescing state for cache-warm transcript notices (ADR 0012 §8). Kept by the caller, not on
+// TuiModel, so the TUI package stays unaware of Cache Warming. The unrounded total is preserved so
+// the displayed amount is rounded once over the whole streak. The streak ends when a non-usage entry
+// is projected. A session_notice is not saved, so a notice between two warm records makes live show
+// two rows while Resume (which never saw the notice) coalesces them; this is intentional and locked
+// by tests.
+export interface CacheWarmNoticeState {
+  readonly note: CacheWarmUsageEntry["note"];
+  readonly cost: number | undefined;
+  readonly notice: Entry<"notice">;
+  // Monotonic counter used only to mint a stable unique id for the next new streak.
+  readonly nextSeq: number;
 }
 
 // The argument that names what a known tool acts on. Other tools show all their arguments.
@@ -67,49 +84,57 @@ const SUMMARY_ARGUMENT: Readonly<Record<string, string>> = {
   ls: "path",
 };
 
-// Projection-only state. Keep the unrounded total across adapter state updates and use the
-// presence of a streak to distinguish adjacent log records from adjacent visible rows.
-const cacheWarmStreak = Symbol("cacheWarmStreak");
-type ProjectedModel = TuiModel & {
-  readonly [cacheWarmStreak]?: {
-    readonly note: CacheWarmUsageEntry["note"];
-    readonly cost: number | undefined;
-    readonly notice: Entry<"notice">;
-  };
-};
+export interface ProjectionResult {
+  readonly model: TuiModel;
+  readonly cacheWarmNotice?: CacheWarmNoticeState;
+}
+
+function result(model: TuiModel, cacheWarmNotice?: CacheWarmNoticeState): ProjectionResult {
+  return cacheWarmNotice === undefined ? { model } : { model, cacheWarmNotice };
+}
+
+// 3–6 decimal places (ADR 0012 §8): round to 6 decimals, then trim trailing zeros but keep >=3.
+function formatCacheWarmCost(cost: number): string {
+  return cost.toFixed(6).replace(/(\.\d{3}\d*?)0+$/, "$1");
+}
 
 export function projectSessionLogEntry(
   entry: SessionLogEntry,
   model: TuiModel,
   options?: ProjectionOptions,
-): TuiModel {
+  state?: { readonly cacheWarmNotice?: CacheWarmNoticeState },
+): ProjectionResult {
   if (entry.type === "usage") {
-    return options?.cacheWarmingNotices === true ? projectCacheWarmNotice(entry, model) : model;
+    if (options?.cacheWarmingNotices?.() === true) {
+      return projectCacheWarmNotice(entry, model, state?.cacheWarmNotice);
+    }
+    // Keep id counter stable across an off period so ids never collide in the same view.
+    return state?.cacheWarmNotice === undefined
+      ? result(model)
+      : { model, cacheWarmNotice: state.cacheWarmNotice };
   }
 
-  const tracked: ProjectedModel = model;
-  let prev = model;
-  if (tracked[cacheWarmStreak] !== undefined) {
-    const { [cacheWarmStreak]: _ended, ...rest } = tracked;
-    prev = rest;
-  }
-
+  // Any non-usage entry ends the coalescing streak (including session_notice: not saved, so ending
+  // it here keeps live and resumed projections aligned for the same saved log).
   switch (entry.type) {
     case "session_notice":
-      return projectNotice(entry, prev);
+      return result(projectNotice(entry, model));
     case "reasoning":
-      return projectReasoning(entry, prev);
+      return result(projectReasoning(entry, model));
     case "interrupted":
-      return projectInterruptedRun(entry, prev);
+      return result(projectInterruptedRun(entry, model));
     case "extension_message":
-      return projectExtensionMessage(entry, prev);
+      return result(projectExtensionMessage(entry, model));
     default:
-      return projectRunEvent(entry, prev, options);
+      return result(projectRunEvent(entry, model, options));
   }
 }
 
-function projectCacheWarmNotice(entry: CacheWarmUsageEntry, prev: ProjectedModel): TuiModel {
-  const streak = prev[cacheWarmStreak];
+function projectCacheWarmNotice(
+  entry: CacheWarmUsageEntry,
+  prev: TuiModel,
+  streak: CacheWarmNoticeState | undefined,
+): ProjectionResult {
   const matchingStreak =
     streak !== undefined && streak.note === entry.note && streak.notice === prev.sessionView.at(-1)
       ? streak
@@ -119,24 +144,32 @@ function projectCacheWarmNotice(entry: CacheWarmUsageEntry, prev: ProjectedModel
     entry.usage,
   );
   const label = entry.note === undefined ? "Cache warmed" : `Cache warmed (${entry.note})`;
-  const amount =
-    cost === undefined ? "cost unknown" : `$${cost.toFixed(6).replace(/(\.\d{3}\d*?)0+$/, "$1")}`;
+  const amount = cost === undefined ? "cost unknown" : `$${formatCacheWarmCost(cost)}`;
+  const nextSeq = streak?.nextSeq ?? 0;
   const notice: Entry<"notice"> = {
     kind: "notice",
-    id: matchingStreak?.notice.id ?? `coding-agent/cache-warm-${prev.sessionView.length}`,
+    // Stable across coalescing: reuse the streak's id, otherwise mint a fresh one.
+    id: matchingStreak?.notice.id ?? `coding-agent/cache-warm-${nextSeq}`,
     text: `${label}: ${amount}`,
     tone: "meta",
   };
 
-  const next: ProjectedModel = {
+  const model: TuiModel = {
     ...prev,
-    [cacheWarmStreak]: { note: entry.note, cost, notice },
     sessionView:
       matchingStreak === undefined
         ? [...prev.sessionView, notice]
         : [...prev.sessionView.slice(0, -1), notice],
   };
-  return next;
+  return {
+    model,
+    cacheWarmNotice: {
+      note: entry.note,
+      cost,
+      notice,
+      nextSeq: matchingStreak === undefined ? nextSeq + 1 : nextSeq,
+    },
+  };
 }
 
 function projectNotice(notice: SessionNotice, prev: TuiModel): TuiModel {

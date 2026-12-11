@@ -490,8 +490,8 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
     });
     activeController = controller;
     const code = await runSession(controller, prepared.acquirer, safeOptions, render, {
-      cacheWarmingNotices: cacheWarmingHolder.getCacheWarmingNotices(),
-      renderersOf: runtime.renderersOf,
+      cacheWarmingNotices: () => cacheWarmingHolder.getCacheWarmingNotices(),
+      ...(runtime.renderersOf === undefined ? {} : { renderersOf: runtime.renderersOf }),
       redact,
     });
     if (worktree === undefined) {
@@ -650,7 +650,7 @@ async function runSession(
   acquirer: ToolAcquirer,
   options: InteractiveOptions,
   render: RenderTui,
-  attachOptions: AttachOptions,
+  attachOptions: Omit<AttachOptions, "startInPicker">,
 ): Promise<ExitCode> {
   const { signal } = options;
   // `--resume` starts a new Session, as a plain start does, with the Session picker showing (§9.4).

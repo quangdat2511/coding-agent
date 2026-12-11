@@ -3528,7 +3528,9 @@ describe("cache warming through the Session Controller", () => {
         });
         started.controller.subscribe((update) => updates.push(update));
         const tui = fakeTui();
-        const attached = attachTui(started.controller, tui.render, { cacheWarmingNotices: true });
+        const attached = attachTui(started.controller, tui.render, {
+          cacheWarmingNotices: () => true,
+        });
 
         await started.controller.act("session.submit", { text: "hi", kind: "steer" });
         await started.controller.idle();
