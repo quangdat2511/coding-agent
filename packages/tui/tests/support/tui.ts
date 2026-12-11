@@ -91,6 +91,7 @@ export interface TestKeys {
   readonly startInPicker?: boolean;
   // What the Coding Agent does with an Extension Shortcut and with the ones that were not bound.
   readonly shortcuts?: Pick<TuiProps, "onExtensionShortcut" | "onShortcutConflicts">;
+  readonly onRequestArgumentCompletions?: TuiProps["onRequestArgumentCompletions"];
 }
 
 // Mounts the TUI on `terminal`. `streams` stands in for its stdin or stdout, as when input or
@@ -116,6 +117,9 @@ export function mountOn(
       hints: keys.hints ?? "words",
       ...(keys.startInPicker === true ? { startInPicker: true } : {}),
       ...keys.shortcuts,
+      ...(keys.onRequestArgumentCompletions === undefined
+        ? {}
+        : { onRequestArgumentCompletions: keys.onRequestArgumentCompletions }),
     },
     { ...terminal.streams, ...streams },
     { home: HOME, env: {}, ...options },

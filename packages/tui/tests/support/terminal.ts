@@ -5,6 +5,8 @@ import type { TuiStreams } from "../../src/render.tsx";
 // The bytes a terminal sends for the keys the TUI handles.
 export const KEYS = {
   enter: "\r",
+  tab: "\t",
+  ctrlJ: "\n",
   backspace: "\u007f",
   escape: "\u001b",
   ctrlC: "\u0003",

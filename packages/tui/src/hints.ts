@@ -29,6 +29,7 @@ import {
 export type HintMode =
   | "prompt"
   | "idle"
+  | "autocomplete"
   | "queue"
   | "queueIdle"
   | "edit"
@@ -41,6 +42,9 @@ export type HintMode =
   | "dialogInput"
   | "dialogEditor"
   | "dialogHidden";
+
+// The bottom-border hints shown while Slash-command autocomplete is open (ADR 0014 §5.2).
+export const AUTOCOMPLETE_HINTS = "↑↓ choose · Tab complete · Enter run · Esc close";
 
 const SEPARATOR = " · ";
 // The arrows that move in the queue selection mode and the Session picker, outside the key table.
@@ -87,6 +91,8 @@ export function keyHints(
         quit("prompt"),
       ];
       break;
+    case "autocomplete":
+      return AUTOCOMPLETE_HINTS;
     case "queue":
     case "queueIdle":
       hints = [

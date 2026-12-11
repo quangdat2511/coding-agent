@@ -29,7 +29,38 @@ export interface TuiModel {
   // context unless a built-in binding has its key, and binds them again when this list changes, as
   // it does after an Extension Reload.
   readonly shortcuts?: readonly ExtensionShortcut[];
+  // The registered Slash Commands (built-ins, Extensions, Prompt Templates) for autocomplete
+  // (ADR 0014 §1.3, §5.6).
+  readonly slashCommands?: readonly TuiSlashCommand[];
 }
+
+// Not exported from index.ts. Consumers derive it with NonNullable<TuiModel["slashCommands"]>[number].
+export type TuiSlashCommandSource =
+  | { readonly kind: "builtin" }
+  | { readonly kind: "extension"; readonly extensionId: string }
+  | { readonly kind: "prompt"; readonly origin: "cli" | "user" | "repo" };
+
+export interface TuiSlashCommand {
+  readonly name: string;
+  readonly source: TuiSlashCommandSource;
+  readonly description: string;
+  readonly argumentHint?: string;
+}
+
+// Not exported from index.ts. Consumers derive it from renderTui's onRequestArgumentCompletions
+// return type (ADR 0014 §3.3, §5.6).
+export interface TuiArgumentCompletionItem {
+  readonly value: string;
+  readonly label?: string;
+  readonly description?: string;
+}
+
+// Not exported from index.ts. A Client-local effect returned by session.submit for /resume, /new,
+// or /quit when waiting Follow-ups require confirmation (ADR 0014 §2.3, §5.6).
+export type TuiClientAction =
+  | { readonly type: "open_picker" }
+  | { readonly type: "confirm_new"; readonly count: number }
+  | { readonly type: "confirm_quit"; readonly count: number };
 
 // What a span of an Extension's text means (ADR 0011 §5.1). tui's own mirror of Coding Agent's
 // ExtensionTone, declared here because tui imports no sibling package.
@@ -294,7 +325,20 @@ type Failed = { readonly code: "failed"; readonly message: string };
 // The Agent Run an Action names has settled, or was never the one active.
 type Settled = { readonly code: "settled" };
 type RunActive = { readonly code: "run_active" };
+type Compacting = { readonly code: "compacting" };
+type Reloading = { readonly code: "reloading" };
 type EmptyText = { readonly code: "empty_text" };
+type InvalidArgs = {
+  readonly code: "invalid_args";
+  readonly command: string;
+  readonly message: string;
+};
+type AmbiguousCommand = {
+  readonly code: "ambiguous_command";
+  readonly command: string;
+  readonly candidates: readonly string[];
+  readonly message: string;
+};
 // Another queued item is locked for an edit.
 type Editing = { readonly code: "editing" };
 // The id an Action names is no longer queued: a run took it as a Steer, it started as a
@@ -379,12 +423,24 @@ export interface TuiActions {
   };
   // Runs the text as a Coding Task with no run active, and carries the run's id. During a run,
   // `kind` says what the text becomes, a Steer or a Follow-up, and the reply carries the item's id.
+  // Slash Commands may reply with `handled: true` and an optional `clientAction`, or be refused
+  // with `run_active`, `compacting`, `reloading`, `invalid_args`, or `ambiguous_command`
+  // (ADR 0014 §2.3, §5.4, §5.6).
   readonly "session.submit": {
     readonly args: { readonly text: string; readonly kind: "steer" | "followUp" };
     readonly reply: Promise<
       TuiReply<
-        { readonly runId: string } | { readonly itemId: string } | { readonly handled: true },
-        EmptyText | Failed | Stopping
+        | { readonly runId: string }
+        | { readonly itemId: string }
+        | { readonly handled: true; readonly clientAction?: TuiClientAction },
+        | EmptyText
+        | RunActive
+        | Compacting
+        | Reloading
+        | InvalidArgs
+        | AmbiguousCommand
+        | Failed
+        | Stopping
       >
     >;
   };

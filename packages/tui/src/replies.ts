@@ -28,6 +28,24 @@ export function describeSubmitRefusal(reason: Refusal<"session.submit">): string
   switch (reason.code) {
     case "empty_text":
       return "There is no Coding Task to run.";
+    case "run_active":
+      return "A Coding Task is running; run this command once it ends.";
+    case "compacting":
+      return "A Manual Compaction is running; wait for it to finish before submitting.";
+    case "reloading":
+      return "Extensions are reloading; try again once reload completes.";
+    case "invalid_args":
+      return reason.message !== ""
+        ? reason.message
+        : `/${reason.command} received invalid arguments.`;
+    case "ambiguous_command":
+      if (reason.candidates.length > 0) {
+        const list = reason.candidates
+          .map((candidate) => (candidate.startsWith("/") ? candidate : `/${candidate}`))
+          .join(", ");
+        return `/${reason.command} is ambiguous; use ${list}.`;
+      }
+      return reason.message;
     case "failed":
       return `The Coding Task could not start: ${reason.message}`;
     case "stopping":

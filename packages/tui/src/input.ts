@@ -108,6 +108,7 @@ export const QUIET_MS = 500;
 export interface KeyPress {
   readonly escape?: boolean;
   readonly return?: boolean;
+  readonly tab?: boolean;
   readonly backspace?: boolean;
   readonly delete?: boolean;
   readonly leftArrow?: boolean;
@@ -121,6 +122,35 @@ export interface KeyPress {
   readonly ctrl?: boolean;
   readonly shift?: boolean;
   readonly meta?: boolean;
+}
+
+// Keys handled ahead of the Key table while Slash-command autocomplete is open (ADR 0014 §5.3).
+export type AutocompleteKeyAction =
+  | { readonly kind: "move"; readonly direction: -1 | 1 }
+  | { readonly kind: "tab" }
+  | { readonly kind: "enter" }
+  | { readonly kind: "close" };
+
+export function routeAutocompleteKey(
+  input: string,
+  key: KeyPress,
+): AutocompleteKeyAction | undefined {
+  if (key.escape === true && !key.ctrl && !key.meta && !key.shift) {
+    return { kind: "close" };
+  }
+  if (key.upArrow === true && !key.shift && !key.ctrl && !key.meta) {
+    return { kind: "move", direction: -1 };
+  }
+  if (key.downArrow === true && !key.shift && !key.ctrl && !key.meta) {
+    return { kind: "move", direction: 1 };
+  }
+  if ((key.tab === true || input === "\t") && !key.shift && !key.ctrl && !key.meta) {
+    return { kind: "tab" };
+  }
+  if (key.return === true && !key.shift && !key.ctrl && !key.meta) {
+    return { kind: "enter" };
+  }
+  return undefined;
 }
 
 // One step the TUI takes. A key press or paste maps to a list of them, carried out in order: text

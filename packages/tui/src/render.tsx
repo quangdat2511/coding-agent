@@ -1,5 +1,7 @@
 import { homedir } from "node:os";
 import { render } from "ink";
+import { wantedAutocompleteRows } from "./autocomplete.ts";
+import { createAutocompleteController } from "./autocomplete-controller.ts";
 import { StylingProvider, stylingAllowed } from "./colors.ts";
 import { type Editor, type EditorLayout, EMPTY_EDITOR, edit, editorView } from "./editor.ts";
 import {
@@ -85,6 +87,8 @@ import { sessionViewRows, TASK_MARKER } from "./rows.ts";
 import type {
   PendingApproval,
   PendingExtensionDialog,
+  TuiArgumentCompletionItem,
+  TuiClientAction,
   TuiHandle,
   TuiHandlers,
   TuiModel,
@@ -128,6 +132,13 @@ export interface TuiProps {
   // are props and the shortcuts themselves are in the model.
   readonly onExtensionShortcut?: (command: string) => void | Promise<void>;
   readonly onShortcutConflicts?: (conflicts: readonly ShortcutConflict[]) => void;
+  // Fetches dynamic argument completions for an Extension Command during the argument phase
+  // (ADR 0014 §3.3, §5.6). Kept outside TuiModel/SessionController JSON state.
+  readonly onRequestArgumentCompletions?: (
+    command: string,
+    argumentPrefix: string,
+    signal: AbortSignal,
+  ) => Promise<readonly TuiArgumentCompletionItem[] | null>;
 }
 
 export interface MountedTui extends TuiHandle {
@@ -171,6 +182,11 @@ export function renderTui(props: {
   startInPicker?: boolean;
   onExtensionShortcut?: (command: string) => void | Promise<void>;
   onShortcutConflicts?: (conflicts: readonly ShortcutConflict[]) => void;
+  onRequestArgumentCompletions?: (
+    command: string,
+    argumentPrefix: string,
+    signal: AbortSignal,
+  ) => Promise<readonly TuiArgumentCompletionItem[] | null>;
 }): TuiHandle {
   const streams = { stdout: process.stdout, stdin: process.stdin };
   const { update, unmount } = mountTui(
@@ -186,6 +202,9 @@ export function renderTui(props: {
       ...(props.onShortcutConflicts === undefined
         ? {}
         : { onShortcutConflicts: props.onShortcutConflicts }),
+      ...(props.onRequestArgumentCompletions === undefined
+        ? {}
+        : { onRequestArgumentCompletions: props.onRequestArgumentCompletions }),
     },
     streams,
     { kittyKeyboard: true },
@@ -239,6 +258,25 @@ export function mountTui(
   // one first-in, first-out queue, and the person answers the one that came first (ADR 0011 §5.2).
   const arrivals = new Map<string, number>();
   let arrived = 0;
+  // Owns Slash-command autocomplete state, pre-Key-table key handling, and async argument queries.
+  const autocomplete = createAutocompleteController(model.slashCommands ?? [], {
+    isPromptActive: () => modeNow() === "prompt" && !resting(),
+    isUnmounted: () => unmounted !== undefined,
+    prompt: () => input.prompt,
+    visibleRows: () => measure().frame.autocomplete,
+    onKeyConsumed: () => {
+      lastActivity = now();
+      input = { ...input, notice: undefined, quitPending: undefined, switchPending: undefined };
+    },
+    onReplacePrompt: (nextText) => {
+      input = { ...input, prompt: { text: nextText, cursor: nextText.length, start: 0 } };
+    },
+    onSubmit: () => submitTask("steer"),
+    onDraw: () => draw(),
+    ...(props.onRequestArgumentCompletions === undefined
+      ? {}
+      : { onRequestArgumentCompletions: props.onRequestArgumentCompletions }),
+  });
 
   // Notes what is pending in the model, and forgets what is not any more.
   function trackArrivals() {
@@ -366,12 +404,14 @@ export function mountTui(
       columns: inner,
       maxItemRows,
     });
+    const completion = autocomplete.currentView();
     const layoutFor = (view: QueueStripView) =>
       frameLayout(
         screenRows,
         prompt.rows.length,
         stripHidden ? 0 : queueStripHeight(model.queue, view),
         widgets.length,
+        wantedAutocompleteRows(completion),
       );
     let edited = editLayout(maxItemRows);
     let strip = stripView(edited);
@@ -395,6 +435,7 @@ export function mountTui(
     const reasonLayout: EditorLayout = { kind: "row", columns: overlay.reasonColumns };
     const dialogBox = dialogGeometry(inner, frame.sessionViewHeight);
     return {
+      completion,
       widgets,
       dialogBox,
       columns,
@@ -425,9 +466,17 @@ export function mountTui(
   }
 
   // The hints of the mode that has the keys.
-  function hintMode(mode: InputMode, summaryRows: number, dialogRows: number): HintMode {
+  function hintMode(
+    mode: InputMode,
+    summaryRows: number,
+    dialogRows: number,
+    autocompleteOpen: boolean,
+  ): HintMode {
     switch (mode) {
       case "prompt":
+        if (autocompleteOpen) {
+          return "autocomplete";
+        }
         return model.run === undefined ? "idle" : "prompt";
       case "queue":
         return model.run === undefined ? "queueIdle" : "queue";
@@ -462,8 +511,19 @@ export function mountTui(
       return;
     }
     turnSpinner();
-    const { columns, inner, prompt, frame, overlay, reasonLayout, strip, widgets, dialogBox } =
-      measure();
+    const {
+      completion,
+      columns,
+      inner,
+      prompt,
+      frame,
+      overlay,
+      reasonLayout,
+      strip,
+      widgets,
+      dialogBox,
+    } = measure();
+    const laidOutAutocomplete = autocomplete.layoutRows(completion, frame.autocomplete, inner);
     const viewportHeight = frame.sessionViewHeight;
     const rows = sessionViewRows(model.sessionView, inner);
     // With no Session view row in view there is nothing to scroll. Moving would anchor the viewport
@@ -550,10 +610,11 @@ export function mountTui(
           picker={picker}
           widgets={frame.widgets > 0 ? widgets : []}
           queue={queueRows}
+          autocomplete={laidOutAutocomplete}
           prompt={prompt}
           usage={model.session.usage}
           hints={keyHints(
-            hintMode(mode, overlay.summaryRows, dialogBox.rows),
+            hintMode(mode, overlay.summaryRows, dialogBox.rows, frame.autocomplete > 0),
             bindings,
             hints,
             model.queue.items.length > 0,
@@ -567,11 +628,14 @@ export function mountTui(
           dialog={dialogProps}
           cursor={cursor}
           interactive={interactive}
-          onKey={(text: string, key: KeyPress) =>
+          onKey={(text: string, key: KeyPress) => {
+            if (autocomplete.handleKey(text, key)) {
+              return;
+            }
             perform(
               routeKey(resting() ? "queue" : modeNow(), text, key, bindings, dialogOnTop()?.kind),
-            )
-          }
+            );
+          }}
           onPaste={(text: string) => perform(routePaste(modeNow(), text, dialogOnTop()?.kind))}
           onWheel={(direction) => draw(direction * WHEEL_ROWS)}
         />
@@ -767,6 +831,7 @@ export function mountTui(
         }
       }
     }
+    autocomplete.syncArgumentCompletions();
     draw(scroll);
   }
 
@@ -852,14 +917,68 @@ export function mountTui(
   function submitTask(kind: "steer" | "followUp") {
     const task = input.prompt.text.trim();
     input = { ...input, prompt: EMPTY_EDITOR };
+    autocomplete.reset();
     if (task === "") {
       return;
     }
     const text = task.normalize("NFC");
-    settle(handlers.onAction("session.submit", { text, kind }), (reason) => {
-      restorePrompt(text);
-      return describeSubmitRefusal(reason);
-    });
+    handlers.onAction("session.submit", { text, kind }).then(
+      (answer) => {
+        if (unmounted !== undefined) {
+          return;
+        }
+        if (answer.ok) {
+          if ("handled" in answer && answer.clientAction !== undefined) {
+            applyClientAction(answer.clientAction);
+          }
+          return;
+        }
+        restoreSubmittedText(text);
+        showNotice(describeSubmitRefusal(answer.reason));
+      },
+      (error: unknown) => {
+        if (unmounted !== undefined) {
+          return;
+        }
+        restoreSubmittedText(text);
+        showNotice(`The request failed: ${messageOf(error)}`);
+      },
+    );
+  }
+
+  function restoreSubmittedText(text: string) {
+    restorePrompt(text);
+    // Suppress Slash-command autocomplete on restored slash text until edited (ADR 0014 §5.4).
+    autocomplete.suppressFor(input.prompt.text);
+  }
+
+  function applyClientAction(action: TuiClientAction) {
+    switch (action.type) {
+      case "open_picker":
+        openPicker();
+        draw();
+        break;
+      case "confirm_new":
+        input = {
+          ...input,
+          switchPending: { kind: "new", count: action.count },
+          notice: newSessionConfirmation(action.count),
+        };
+        draw();
+        break;
+      case "confirm_quit":
+        input = {
+          ...input,
+          quitPending: action.count,
+          notice: quitConfirmation(action.count),
+        };
+        draw();
+        break;
+      default: {
+        const unhandled: never = action;
+        throw new Error(`Unhandled clientAction: ${JSON.stringify(unhandled)}`);
+      }
+    }
   }
 
   // Puts `text` ahead of the draft, with `separator` between them when there is a draft. The
@@ -1303,6 +1422,7 @@ export function mountTui(
       const previous = model;
       model = next;
       rebindShortcuts();
+      autocomplete.updateSlashCommands(next.slashCommands ?? []);
       trackArrivals();
       pruneSettled();
       const after = overlayKey();
@@ -1310,6 +1430,7 @@ export function mountTui(
         lastActivity = now();
       }
       reconcile(previous, next);
+      autocomplete.syncArgumentCompletions();
       draw();
       reportConflicts();
     },
@@ -1318,6 +1439,7 @@ export function mountTui(
     },
     unmount() {
       unmounted ??= (async () => {
+        autocomplete.dispose();
         streams.stdout.off("resize", redraw);
         clearInterval(spinner);
         // waitUntilExit() adds a beforeExit listener that only unmount() removes, so it goes first.
