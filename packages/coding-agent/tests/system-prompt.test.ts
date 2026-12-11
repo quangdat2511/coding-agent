@@ -643,7 +643,7 @@ describe("building the system prompt", () => {
     expect(prompt).toContain(`${MARKER}\n</project_instructions>`);
   });
 
-  it("states ADR 0003 §5's role and the two paragraphs on Outcome Notes and messages during a Coding Task", () => {
+  it("states ADR 0003 §5's role and the paragraphs on Outcome Notes, Compaction Summaries and messages during a Coding Task", () => {
     const prompt = buildSystemPrompt(environment, null);
     const sections = prompt.split("\n\n");
 
@@ -656,9 +656,15 @@ describe("building the system prompt", () => {
       "When the task is complete, reply without a tool call and summarize what you changed.",
     );
     expect(completion).toBeGreaterThan(0);
-    expect(sections.slice(completion + 1, completion + 3)).toEqual([
+    expect(sections.slice(completion + 1, completion + 4)).toEqual([
       "A message wrapped in `<task_outcome>` comes from Coding Agent, not from the person: it says " +
         "how an earlier Coding Task ended. Take it into account and do not answer it.",
+      "A message wrapped in `<compaction_summary>` comes from Coding Agent, not from the person: " +
+        "it replaces the earlier part of this conversation, which no longer fit. Read it as your " +
+        "own notes on the work so far, and carry on from the messages after it without answering " +
+        "it. Inside it, `<current_task>` holds the person's request for the current Coding Task " +
+        "word for word, and `<read_files>` and `<modified_files>` list the files you read and " +
+        "changed in the replaced part.",
       "While you work on a Coding Task, the person may send more messages. They belong to the " +
         "current Coding Task, not a new one: take them into account and carry on. Where one " +
         "conflicts with an earlier instruction, the later message wins.",

@@ -393,6 +393,15 @@ const OUTCOME_NOTES =
   "A message wrapped in `<task_outcome>` comes from Coding Agent, not from the person: it says " +
   "how an earlier Coding Task ended. Take it into account and do not answer it.";
 
+// ADR 0003 §5, as amended on 2026-12-08. It is always present, also in a Session that never
+// compacts, so the request prefix stays the same before and after a Compaction.
+const COMPACTION_SUMMARIES =
+  "A message wrapped in `<compaction_summary>` comes from Coding Agent, not from the person: it " +
+  "replaces the earlier part of this conversation, which no longer fit. Read it as your own notes " +
+  "on the work so far, and carry on from the messages after it without answering it. Inside it, " +
+  "`<current_task>` holds the person's request for the current Coding Task word for word, and " +
+  "`<read_files>` and `<modified_files>` list the files you read and changed in the replaced part.";
+
 const MESSAGES_DURING_A_TASK =
   "While you work on a Coding Task, the person may send more messages. They belong to the " +
   "current Coding Task, not a new one: take them into account and carry on. Where one conflicts " +
@@ -487,6 +496,7 @@ export function buildSystemPrompt(
     SCRATCHPAD,
     COMPLETION,
     OUTCOME_NOTES,
+    COMPACTION_SUMMARIES,
     MESSAGES_DURING_A_TASK,
     formatToolsSection(tools, toolPromptMetadata),
     [

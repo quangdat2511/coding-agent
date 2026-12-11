@@ -1150,6 +1150,8 @@ parts:
 
 - the planning requirement, which asks for a numbered plan before the first mutating Tool Call
 - the Scratchpad convention, which is the `.scratch/` directory in the repository root
+- the paragraphs that explain the `<task_outcome>` and `<compaction_summary>` messages, which
+  Coding Agent adds to the Transcript. Both are present in every Session.
 - the name of each registered tool
 - the working directory, which is the Repository Root, and the platform
 
