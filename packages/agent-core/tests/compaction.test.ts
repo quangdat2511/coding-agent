@@ -274,7 +274,7 @@ describe("the order before a Model Turn", () => {
   });
 });
 
-describe("a cancel that lands just before a Model Turn", () => {
+describe("a cancel that lands during a batch or before the next Model Turn", () => {
   const ticks = async (count: number) => {
     for (let tick = 0; tick < count; tick += 1) await Promise.resolve();
   };
@@ -283,7 +283,7 @@ describe("a cancel that lands just before a Model Turn", () => {
     ["without a compactor", undefined],
     ["with a compactor that finds no compaction due", () => fakeCompactor({ due: () => false })],
   ])("never takes a waiting Steer into the cancelled run, %s", async (_name, compactorOf) => {
-    let landedAfterBatch = 0;
+    const landed = { duringBatch: 0, afterBatch: 0 };
     for (let delay = 0; delay < 30; delay += 1) {
       const steers = fakeSteers();
       const cancelLater: { run?: AgentRun } = {};
@@ -309,16 +309,17 @@ describe("a cancel that lands just before a Model Turn", () => {
       cancelLater.run = run;
 
       await run.dispatch({ type: "start", task });
-      await run.result();
+      const result = await run.result();
       const types = typesOf(await collect(run.events()));
       const cancelled = types.indexOf("cancellation_requested");
+      if (cancelled === -1) continue;
 
-      if (cancelled > types.indexOf("model_turn_completed")) {
-        landedAfterBatch += 1;
-        expect(types.slice(cancelled)).not.toContain("steer_taken");
-      }
+      landed[cancelled < types.indexOf("model_turn_completed") ? "duringBatch" : "afterBatch"] += 1;
+      expect({ delay, outcome: result.outcome }).toEqual({ delay, outcome: "cancelled" });
+      expect(types.slice(cancelled)).not.toContain("steer_taken");
     }
-    expect(landedAfterBatch).toBeGreaterThan(0);
+    expect(landed.duringBatch).toBeGreaterThan(0);
+    expect(landed.afterBatch).toBeGreaterThan(0);
   });
 });
 
