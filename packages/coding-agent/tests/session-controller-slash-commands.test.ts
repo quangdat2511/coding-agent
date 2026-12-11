@@ -359,25 +359,60 @@ describe("SessionController slash commands — guards and input hook ordering", 
   });
 
   it("re-checks compacting and reloading after an async input hook resolves", async () => {
+    // Case 1: compacting starts while input hook awaits.
     let compacting = false;
-    const gate = Promise.withResolvers<void>();
-    const { controller, notices } = setup({
+    const compactGate = Promise.withResolvers<void>();
+    const compactCase = setup({
       isCompacting: () => compacting,
       extensions: {
         dispatchInput: async (event) => {
-          await gate.promise;
+          await compactGate.promise;
           return { action: "continue", text: event.text, transformed: false };
         },
       },
     });
 
-    const pending = controller.act("session.submit", { text: "/help", kind: "steer" });
+    const pendingCompact = compactCase.controller.act("session.submit", {
+      text: "/help",
+      kind: "steer",
+    });
     await Bun.sleep(0);
     compacting = true;
-    gate.resolve();
+    compactGate.resolve();
 
-    expect(await pending).toEqual({ ok: false, reason: { code: "compacting" } });
-    expect(notices()).toHaveLength(0);
+    expect(await pendingCompact).toEqual({ ok: false, reason: { code: "compacting" } });
+    expect(compactCase.notices()).toHaveLength(0);
+
+    // Case 2: extensions.reload starts while input hook awaits and is still in flight when it resolves.
+    const inputGate = Promise.withResolvers<void>();
+    const reloadGate = Promise.withResolvers<void>();
+    const reloadCase = setup({
+      extensions: {
+        dispatchInput: async (event) => {
+          await inputGate.promise;
+          return { action: "continue", text: event.text, transformed: false };
+        },
+        reload: async () => {
+          await reloadGate.promise;
+          return { ok: true, loaded: [], failed: [], skipped: [], systemPrompt: SYSTEM_PROMPT };
+        },
+      },
+    });
+
+    const pendingReloadSubmit = reloadCase.controller.act("session.submit", {
+      text: "/help",
+      kind: "steer",
+    });
+    await Bun.sleep(0);
+    const inFlightReload = reloadCase.controller.act("extensions.reload", {});
+    await Bun.sleep(0);
+    inputGate.resolve();
+
+    expect(await pendingReloadSubmit).toEqual({ ok: false, reason: { code: "reloading" } });
+    expect(reloadCase.notices()).toHaveLength(0);
+
+    reloadGate.resolve();
+    expect(await inFlightReload).toMatchObject({ ok: true });
   });
 
   it("runs input hook before slash-command dispatch: handled short-circuits, transform feeds parser", async () => {

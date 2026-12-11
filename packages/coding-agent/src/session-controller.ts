@@ -43,6 +43,7 @@ import {
   type BuiltinSlashCommandName,
   buildSlashCommandRegistry,
   type ExtensionCommandRegistration,
+  formatHelpGroups,
   type SlashCommandEntry,
   type SlashCommandRegistry,
 } from "./slash-commands.ts";
@@ -368,7 +369,6 @@ export type SessionExtensionsReloadResult =
   | ({ readonly ok: true } & ExtensionReloadSummary & {
         readonly systemPrompt: string;
         readonly notices?: readonly string[];
-        readonly extensionCommands?: readonly ExtensionCommandRegistration[];
       })
   | { readonly ok: false; readonly message: string };
 
@@ -472,38 +472,6 @@ function lastModelTurnUsage(log: readonly SessionLogEntry[]): UsageTotals | unde
     if (entry?.type === "model_turn_completed") return entry.data.usage;
   }
   return undefined;
-}
-
-// Formats `/help` output as ephemeral Session notice rows grouped by source (ADR 0014 §1.2, §4.2).
-function formatHelpGroups(entries: readonly SlashCommandEntry[]): readonly string[] {
-  const builtins = entries.filter((entry) => entry.source.kind === "builtin");
-  const extensions = entries.filter((entry) => entry.source.kind === "extension");
-  const prompts = entries.filter((entry) => entry.source.kind === "prompt");
-
-  const formatEntry = (entry: SlashCommandEntry): string => {
-    const usage =
-      entry.argumentHint === undefined ? `/${entry.name}` : `/${entry.name} ${entry.argumentHint}`;
-    const desc = entry.description === "" ? "" : ` — ${entry.description}`;
-    const source =
-      entry.source.kind === "builtin"
-        ? ""
-        : entry.source.kind === "extension"
-          ? ` (ext:${entry.source.extensionId})`
-          : ` (${entry.source.origin})`;
-    return `  ${usage}${desc}${source}`;
-  };
-
-  const groups: string[] = [];
-  if (builtins.length > 0) {
-    groups.push(["Built-in commands:", ...builtins.map(formatEntry)].join("\n"));
-  }
-  if (extensions.length > 0) {
-    groups.push(["Extension commands:", ...extensions.map(formatEntry)].join("\n"));
-  }
-  if (prompts.length > 0) {
-    groups.push(["Prompt templates:", ...prompts.map(formatEntry)].join("\n"));
-  }
-  return groups;
 }
 
 // The Session notice a run that settles CANCELLATION_TIMEOUT adds (ADR 0009 §7.2).
@@ -1504,7 +1472,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       reloadGeneration += 1;
       session.systemPrompt = result.systemPrompt;
       const registryNotices = rebuildSlashCommands(
-        result.extensionCommands ?? options.extensions?.listCommands?.() ?? [],
+        options.extensions?.listCommands?.() ?? [],
         nextTemplates,
       );
       for (const text of result.notices ?? []) notify(text);
