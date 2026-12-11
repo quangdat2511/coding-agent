@@ -27,12 +27,25 @@ import {
   type WaitingReason,
   waitingAfter,
 } from "./prompt-queue.ts";
+import {
+  type DiscoverPromptTemplatesResult,
+  expandTemplate,
+  type PromptTemplate,
+  parseTemplateArgs,
+} from "./prompt-templates.ts";
 import type { ModelId } from "./run-config.ts";
 import { noLongerSavedNotice, type SessionFile } from "./session-file.ts";
 import type { SessionListEntry } from "./session-list.ts";
 import type { SessionHolder } from "./session-lock.ts";
 import type { CacheWarmUsageEntry, SessionLogEntry } from "./session-log.ts";
 import { type NameSession, provisionalSessionName } from "./session-name.ts";
+import {
+  type BuiltinSlashCommandName,
+  buildSlashCommandRegistry,
+  type ExtensionCommandRegistration,
+  type SlashCommandEntry,
+  type SlashCommandRegistry,
+} from "./slash-commands.ts";
 import { accumulateSessionUsage, type SessionUsage, stripRawUsage } from "./turn-cost.ts";
 
 // The Session Controller (ADR 0009 §7): it owns the current Session and its active Agent Run, and
@@ -91,6 +104,9 @@ export interface ControllerState {
   readonly widgets?: readonly ExtensionWidgetEntry[];
   // The Extension Shortcuts, as `ext.<extension>.<name>` with their default key (ADR 0011 §5.4).
   readonly shortcuts?: readonly ExtensionShortcutEntry[];
+  // The current Slash Commands in registry precedence order (built-ins, Extension Commands,
+  // Prompt Templates), rebuilt on startup and after every Extension Reload (ADR 0014 §1.3).
+  readonly slashCommands: readonly SlashCommandEntry[];
 }
 
 export type ControllerUpdate =
@@ -113,7 +129,27 @@ type RunActive = { readonly code: "run_active" };
 type FollowUpsWaiting = { readonly code: "follow_ups_waiting"; readonly count: number };
 type Current = { readonly code: "current" };
 type EmptyText = { readonly code: "empty_text" };
+type Compacting = { readonly code: "compacting" };
+type Reloading = { readonly code: "reloading" };
+type InvalidArgs = {
+  readonly code: "invalid_args";
+  readonly command: string;
+  readonly message: string;
+};
+type AmbiguousCommand = {
+  readonly code: "ambiguous_command";
+  readonly command: string;
+  readonly candidates: readonly string[];
+  readonly message: string;
+};
 type Editing = { readonly code: "editing" };
+
+// A Client-local UI effect returned by `session.submit` for a Built-in Slash Command
+// (ADR 0014 §2.3).
+export type ClientAction =
+  | { readonly type: "open_picker" }
+  | { readonly type: "confirm_new"; readonly count: number }
+  | { readonly type: "confirm_quit"; readonly count: number };
 // An Action named an id that is no longer queued (ADR 0009 §3.7): a run took it as a Steer, it
 // started as a Follow-up, or it was deleted, dequeued, discarded or never issued.
 type Gone =
@@ -158,12 +194,22 @@ export interface ControllerActions {
     // `kind` says what the text becomes during a run: a Steer for the running Coding Task, or a
     // Follow-up. With no run active, either kind opens a run with the text at once (ADR 0009 §3.8)
     // and the reply carries its runId; during a run, the reply carries the queued item's id. An
-    // Extension `input` hook that handles the input short-circuits with `handled: true`.
+    // Extension `input` hook or a Slash Command that handles the input short-circuits with
+    // `handled: true` (and an optional `clientAction` for Client-local UI effects, ADR 0014 §2.3).
     readonly args: { readonly text: string; readonly kind: QueuedKind };
     readonly reply: Promise<
       Reply<
-        { readonly runId: string } | { readonly itemId: string } | { readonly handled: true },
-        EmptyText | Failed | Stopping
+        | { readonly runId: string }
+        | { readonly itemId: string }
+        | { readonly handled: true; readonly clientAction?: ClientAction },
+        | EmptyText
+        | RunActive
+        | Compacting
+        | Reloading
+        | InvalidArgs
+        | AmbiguousCommand
+        | Failed
+        | Stopping
       >
     >;
   };
@@ -322,12 +368,26 @@ export type SessionExtensionsReloadResult =
   | ({ readonly ok: true } & ExtensionReloadSummary & {
         readonly systemPrompt: string;
         readonly notices?: readonly string[];
+        readonly extensionCommands?: readonly ExtensionCommandRegistration[];
       })
   | { readonly ok: false; readonly message: string };
+
+export interface ExtensionCommandInvocation {
+  readonly extensionId: string;
+  // The name the Extension passed to `api.registerCommand`.
+  readonly name: string;
+  // The dispatched command name (`<name>:1` after cross-extension disambiguation).
+  readonly invokedName: string;
+  readonly args: string;
+  // Active Agent Run id when invoked during a run (ADR 0014 §2.2).
+  readonly runId?: string;
+}
 
 export interface SessionExtensions {
   dispatchInput(event: InputEvent): Promise<InputDispatchOutcome>;
   runShortcut?(command: string): Promise<void>;
+  listCommands?(): readonly ExtensionCommandRegistration[];
+  dispatchCommand?(invocation: ExtensionCommandInvocation): Promise<void>;
   onSessionShutdown?(reason: "new" | "resume"): Promise<void>;
   onSessionStart?(reason: "new" | "resume", sessionId: string): Promise<void>;
   bindSession?(input: SessionEntryBinding): readonly string[];
@@ -356,6 +416,13 @@ export interface SessionControllerOptions {
   // state, answers `dialog.resolve` through it and tells it what the Agent Run does (an Approval
   // asked, a cancellation, a Session switch).
   readonly extensionUi?: ExtensionUiStore;
+  // Initial Prompt Templates loaded at startup (ADR 0014 §4).
+  readonly promptTemplates?: readonly PromptTemplate[];
+  // Re-discovers Prompt Templates on `/reload` / `extensions.reload` (ADR 0014 §4.1, §4.7).
+  readonly reloadPromptTemplates?: () => Promise<DiscoverPromptTemplatesResult>;
+  // Returns true while Manual Compaction is active; `session.submit` refuses every submission with
+  // `compacting` while this is true (ADR 0009 §12, ADR 0014 §2.1–§2.2).
+  readonly isCompacting?: () => boolean;
   readonly cacheRetention?: CacheRetention;
   // Left out, Cache Warming stays off. The interactive path passes the Session's setting.
   readonly cacheWarming?: CacheWarmingOptions;
@@ -369,6 +436,9 @@ export const SWITCH_UNDER_WAY = "another Session is being opened";
 
 // The message of `extensions.reload` when the controller has no extension reload handler.
 export const NO_EXTENSION_RELOAD = "Extensions cannot be reloaded here";
+
+// The message of `/compact` when `session.compact` is not wired yet.
+export const NO_COMPACTION = "Compaction is not available here";
 
 // The message of a refusal while an Extension Reload is already running.
 export const RELOAD_UNDER_WAY = "Extension Reload is already under way";
@@ -402,6 +472,38 @@ function lastModelTurnUsage(log: readonly SessionLogEntry[]): UsageTotals | unde
     if (entry?.type === "model_turn_completed") return entry.data.usage;
   }
   return undefined;
+}
+
+// Formats `/help` output as ephemeral Session notice rows grouped by source (ADR 0014 §1.2, §4.2).
+function formatHelpGroups(entries: readonly SlashCommandEntry[]): readonly string[] {
+  const builtins = entries.filter((entry) => entry.source.kind === "builtin");
+  const extensions = entries.filter((entry) => entry.source.kind === "extension");
+  const prompts = entries.filter((entry) => entry.source.kind === "prompt");
+
+  const formatEntry = (entry: SlashCommandEntry): string => {
+    const usage =
+      entry.argumentHint === undefined ? `/${entry.name}` : `/${entry.name} ${entry.argumentHint}`;
+    const desc = entry.description === "" ? "" : ` — ${entry.description}`;
+    const source =
+      entry.source.kind === "builtin"
+        ? ""
+        : entry.source.kind === "extension"
+          ? ` (ext:${entry.source.extensionId})`
+          : ` (${entry.source.origin})`;
+    return `  ${usage}${desc}${source}`;
+  };
+
+  const groups: string[] = [];
+  if (builtins.length > 0) {
+    groups.push(["Built-in commands:", ...builtins.map(formatEntry)].join("\n"));
+  }
+  if (extensions.length > 0) {
+    groups.push(["Extension commands:", ...extensions.map(formatEntry)].join("\n"));
+  }
+  if (prompts.length > 0) {
+    groups.push(["Prompt templates:", ...prompts.map(formatEntry)].join("\n"));
+  }
+  return groups;
 }
 
 // The Session notice a run that settles CANCELLATION_TIMEOUT adds (ADR 0009 §7.2).
@@ -472,6 +574,34 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // Incremented on Session switch (`adopt`) and `extensions.reload` to reject stale async `submit`s.
   let sessionGeneration = 0;
   let reloadGeneration = 0;
+  let promptTemplates: readonly PromptTemplate[] = options.promptTemplates ?? [];
+  let promptTemplatesByName = new Map<string, PromptTemplate>();
+  let slashCommands: SlashCommandRegistry = buildSlashCommandRegistry({}).registry;
+
+  function rebuildSlashCommands(
+    extensionCommands: readonly ExtensionCommandRegistration[],
+    templates: readonly PromptTemplate[],
+  ): readonly string[] {
+    promptTemplates = templates;
+    // First-wins matches `buildSlashCommandRegistry` (ADR 0014 §4.5).
+    promptTemplatesByName = new Map();
+    for (const template of templates) {
+      if (!promptTemplatesByName.has(template.name)) {
+        promptTemplatesByName.set(template.name, template);
+      }
+    }
+    const built = buildSlashCommandRegistry({
+      extensionCommands,
+      promptTemplates: templates.map((template) => ({
+        name: template.name,
+        description: template.description,
+        ...(template.argumentHint === undefined ? {} : { argumentHint: template.argumentHint }),
+        origin: template.source,
+      })),
+    });
+    slashCommands = built.registry;
+    return built.notices.map((notice) => notice.message);
+  }
   // Why the Follow-ups wait, from the last run that ran a Coding Task, or "failed" after a
   // Follow-up's run was refused at open. Undefined after a success.
   let waiting: WaitingReason | undefined;
@@ -563,6 +693,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         ? {}
         : { widgets: redactValue(ui.widgets, redact) }),
       ...(ui === undefined || ui.shortcuts.length === 0 ? {} : { shortcuts: ui.shortcuts }),
+      slashCommands: redactValue(slashCommands.entries, redact),
     };
   }
 
@@ -633,6 +764,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
   for (const item of opened.notices ?? []) {
     if (typeof item === "string") notify(item);
     else notify(item.text, item.tone);
+  }
+  for (const text of rebuildSlashCommands(
+    options.extensions?.listCommands?.() ?? [],
+    promptTemplates,
+  )) {
+    notify(text, "warning");
   }
 
   // A change of what Extensions show, or of the dialogs they wait on, is a new state.
@@ -896,8 +1033,64 @@ export function createSessionController(options: SessionControllerOptions): Sess
   function submitGuard() {
     if (stopping) return refused("stopping");
     if (transitioning) return failed(SWITCH_UNDER_WAY);
-    if (reloading) return failed(RELOAD_UNDER_WAY);
+    if (reloading) return refused("reloading");
+    if (options.isCompacting?.()) return refused("compacting");
     return undefined;
+  }
+
+  const isAllowedDuringRun = (command: string): boolean => command === "help";
+
+  // Runs a discard-confirming built-in (`/new` or `/quit`): executes immediately when no Follow-ups
+  // wait, or returns the matching `ClientAction` with the waiting count (ADR 0014 §1.2, §2.3).
+  async function confirmOrRun(
+    confirmType: "confirm_new" | "confirm_quit",
+    run: () =>
+      | Reply<object, RunActive | FollowUpsWaiting | Failed | Stopping>
+      | Promise<Reply<object, RunActive | FollowUpsWaiting | Failed | Stopping>>,
+  ): ControllerActions["session.submit"]["reply"] {
+    const count = queue.followUps();
+    if (count > 0) {
+      return { ok: true, handled: true, clientAction: { type: confirmType, count } };
+    }
+    const reply = await run();
+    if (reply.ok) return { ok: true, handled: true };
+    if (reply.reason.code === "follow_ups_waiting") {
+      return {
+        ok: true,
+        handled: true,
+        clientAction: { type: confirmType, count: reply.reason.count },
+      };
+    }
+    return { ok: false, reason: reply.reason };
+  }
+
+  async function dispatchBuiltin(
+    name: BuiltinSlashCommandName,
+  ): ControllerActions["session.submit"]["reply"] {
+    if (!isAllowedDuringRun(name) && active !== undefined) return refused("run_active");
+    switch (name) {
+      case "new":
+        return confirmOrRun("confirm_new", () => newSession({ discard: 0 }));
+      case "resume":
+        return { ok: true, handled: true, clientAction: { type: "open_picker" } };
+      case "compact":
+        return failed(NO_COMPACTION);
+      case "reload": {
+        const reply = await reloadExtensions();
+        return reply.ok ? { ok: true, handled: true } : { ok: false, reason: reply.reason };
+      }
+      case "help":
+        for (const group of formatHelpGroups(slashCommands.entries)) {
+          notify(group, "meta");
+        }
+        return { ok: true, handled: true };
+      case "quit":
+        return confirmOrRun("confirm_quit", () => quitApp({ discard: 0 }));
+      default: {
+        const unhandled: never = name;
+        throw new Error(`Unhandled Built-in Slash Command: ${String(unhandled)}`);
+      }
+    }
   }
 
   async function submit({
@@ -920,6 +1113,59 @@ export function createSessionController(options: SessionControllerOptions): Sess
       if (outcome.action === "handled") return { ok: true, handled: true };
       effectiveText = outcome.text;
       if (effectiveText.trim() === "") return refused("empty_text");
+    }
+    const lookedUp = slashCommands.lookup(effectiveText);
+    if (lookedUp.kind === "invalid_args") {
+      if (active !== undefined && !isAllowedDuringRun(lookedUp.command)) {
+        return refused("run_active");
+      }
+      return {
+        ok: false,
+        reason: {
+          code: "invalid_args",
+          command: lookedUp.command,
+          message: lookedUp.message,
+        },
+      };
+    }
+    if (lookedUp.kind === "builtin") {
+      return dispatchBuiltin(lookedUp.name);
+    }
+    if (lookedUp.kind === "ambiguous_command") {
+      return {
+        ok: false,
+        reason: {
+          code: "ambiguous_command",
+          command: lookedUp.command,
+          candidates: lookedUp.candidates,
+          message: lookedUp.message,
+        },
+      };
+    }
+    if (lookedUp.kind === "extension") {
+      const invocation: ExtensionCommandInvocation = {
+        extensionId: lookedUp.extensionId,
+        name: lookedUp.registeredName,
+        invokedName: lookedUp.name,
+        args: lookedUp.args,
+        ...(active === undefined ? {} : { runId: active.id }),
+      };
+      void Promise.resolve()
+        .then(() => options.extensions?.dispatchCommand?.(invocation))
+        .catch((error: unknown) => {
+          notify(
+            `Extension "${invocation.extensionId}" command "/${invocation.invokedName}" failed: ${messageOf(error)}`,
+            "error",
+          );
+        });
+      return { ok: true, handled: true };
+    }
+    if (lookedUp.kind === "prompt") {
+      const template = promptTemplatesByName.get(lookedUp.name);
+      if (template !== undefined) {
+        effectiveText = expandTemplate(template.body, parseTemplateArgs(lookedUp.args));
+        if (effectiveText.trim() === "") return refused("empty_text");
+      }
     }
     if (active !== undefined) {
       const itemId = queue.enqueue(kind, effectiveText);
@@ -1241,11 +1487,32 @@ export function createSessionController(options: SessionControllerOptions): Sess
       const result = await reload(session.id);
       if (stopping) return refused("stopping");
       if (!result.ok) return failed(result.message);
+      let nextTemplates = promptTemplates;
+      const templateNotices: string[] = [];
+      if (options.reloadPromptTemplates !== undefined) {
+        try {
+          const discovered = await options.reloadPromptTemplates();
+          if (stopping) return refused("stopping");
+          nextTemplates = discovered.templates;
+          for (const diagnostic of discovered.diagnostics) {
+            templateNotices.push(diagnostic.message);
+          }
+        } catch (error) {
+          templateNotices.push(`Failed to reload Prompt Templates: ${messageOf(error)}`);
+        }
+      }
       reloadGeneration += 1;
       session.systemPrompt = result.systemPrompt;
+      const registryNotices = rebuildSlashCommands(
+        result.extensionCommands ?? options.extensions?.listCommands?.() ?? [],
+        nextTemplates,
+      );
       for (const text of result.notices ?? []) notify(text);
+      for (const text of templateNotices) notify(text, "warning");
+      for (const text of registryNotices) notify(text, "warning");
       const { loaded, failed: failedEntries, skipped } = result;
-      // The shortcuts the reloaded Extensions registered are in the state now.
+      // The shortcuts and Slash Commands the reloaded Extensions and Prompt Templates registered
+      // are in the state now.
       publishState();
       return redactValue({ ok: true, loaded, failed: failedEntries, skipped }, redact);
     } catch (error) {
