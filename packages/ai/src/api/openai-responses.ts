@@ -12,9 +12,9 @@ import type {
   ToolDeclaration,
   Usage,
 } from "../types.ts";
-
 import { createModelEventStream } from "../utils/event-stream.ts";
 import { numberOrUndefined } from "../utils/number.ts";
+import { isContextOverflowError } from "../utils/overflow.ts";
 import { sanitizeMaxRetries } from "../utils/retry.ts";
 
 const PROMPT_CACHE_KEY_MAX = 64;
@@ -428,11 +428,30 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       // The SDK raises APIError for an HTTP error response. After its own retries, status is the
       // last attempt's. A connection or stream failure has no status, so none is recorded.
       const httpStatus = error instanceof OpenAI.APIError ? error.status : undefined;
+      const errorCode =
+        error instanceof OpenAI.APIError && typeof error.code === "string" ? error.code : undefined;
+      const errorBody =
+        error instanceof OpenAI.APIError && error.error && typeof error.error === "object"
+          ? (error.error as Record<string, unknown>)
+          : undefined;
+      const metadata =
+        errorBody?.metadata && typeof errorBody.metadata === "object"
+          ? (errorBody.metadata as Record<string, unknown>)
+          : undefined;
+      const code = isContextOverflowError({
+        message: errorMessage,
+        httpStatus,
+        code: errorCode,
+        metadata,
+      })
+        ? "context_overflow"
+        : undefined;
       eventStream.push({
         type: "error",
         error: {
           message: errorMessage,
           ...(typeof httpStatus === "number" ? { httpStatus } : {}),
+          ...(code !== undefined ? { code } : {}),
         },
       });
       eventStream.end();
