@@ -9,6 +9,11 @@ import {
   prepareAgentRuns as prepareRealAgentRuns,
 } from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
+import type { WarmingClock } from "./cache-warmer.ts";
+import {
+  cacheWarmingSettingsOf,
+  createCacheWarmingSettingsHolder,
+} from "./cache-warming-settings.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import { pickLatest } from "./continue-latest.ts";
 import { diagnostic, messageOf, type Redact } from "./diagnostics.ts";
@@ -120,6 +125,8 @@ export interface InteractiveOptions {
   readonly builtins?: readonly BuiltinExtensionDescriptor[];
   // Reads the Settings File's text. Defaults to the file system.
   readonly readSettingsText?: ReadSettingsText;
+  // Schedules Cache Warming refreshes. Defaults to the monotonic system clock.
+  readonly cacheWarmingClock?: WarmingClock;
 }
 
 export async function runInteractive(options: InteractiveOptions): Promise<ExitCode> {
@@ -144,6 +151,8 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   // change to the file takes effect at the next start (ADR 0013 §5). A problem never stops the
   // start: it becomes a startup notice, and every feature uses its defaults.
   const settingsFile = await readSettingsFile(home, options.readSettingsText);
+  const cacheWarmingSettings = cacheWarmingSettingsOf(settingsFile, safeEnv);
+  const cacheWarmingHolder = createCacheWarmingSettingsHolder(cacheWarmingSettings);
   // Configuration is resolved before the TUI takes the screen, so a refusal reads as a plain error
   // on the terminal and exits 2. The Session's model is chosen only once its file is read.
   const start = await pickStart(safeOptions, home, redact);
@@ -196,7 +205,10 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   try {
     let settings = start.settings;
     const startupNotices: Array<string | { readonly text: string; readonly tone?: ExtensionTone }> =
-      settingsFile.problems.map(({ notice }) => notice);
+      [
+        ...settingsFile.problems.map(({ notice }) => notice),
+        ...cacheWarmingSettings.startupNotices,
+      ];
     let worktree: OpenedWorktree | undefined;
     // `--worktree` moves the Repository Root into a Worktree of its own (ADR 0009 §6). The first
     // Session lock is taken on that root before the Worktree is looked at, and a refusal releases
@@ -439,8 +451,9 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       extensionUi,
       cacheRetention,
       cacheWarming: {
-        mode: "idle",
+        mode: cacheWarmingHolder.getCacheWarmingMode,
         decide: (event, signal) => runtime.dispatchCacheWarmingDecision(event, signal),
+        ...(options.cacheWarmingClock === undefined ? {} : { clock: options.cacheWarmingClock }),
       },
       extensions: {
         dispatchInput: runtime.dispatchInput,
