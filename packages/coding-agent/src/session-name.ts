@@ -1,4 +1,5 @@
-import type { AssistantMessage, NormalizedFinishReason, Usage } from "@coding-agent/ai";
+import type { AssistantMessage, Usage } from "@coding-agent/ai";
+import { FINISHED_REASONS, outputCapFor, raceTimeout } from "./answer-request.ts";
 import type { Redact } from "./diagnostics.ts";
 import type { SessionModelPort } from "./model-port.ts";
 import { SHORT_SESSION_ID_LENGTH } from "./session-id.ts";
@@ -41,20 +42,16 @@ export const NAMING_SYSTEM_PROMPT =
   "Name this coding conversation from its first task. Reply with the name only: at most 6 words, " +
   "in the language of the task, with no quotes and no full stop.";
 
-// Anthropic alone requires an output cap. One cap for every provider would break models: OpenAI
-// reasoning models reject `max_tokens`, and a model that reasons first can spend a small cap before
-// it writes the name. The other providers keep their default, and the timeout bounds the request.
+// Anthropic alone gets an output cap (outputCapFor). The other providers keep their default, and
+// the timeout bounds the request.
 export const NAMING_ANTHROPIC_MAX_OUTPUT_TOKENS = 1024;
 export const NAMING_TIMEOUT_MS = 30_000;
 
 // The output cap of the naming request to `provider`, or undefined to keep the provider's default.
 export function namingOutputCap(provider: string): number | undefined {
-  return provider === "anthropic" ? NAMING_ANTHROPIC_MAX_OUTPUT_TOKENS : undefined;
+  return outputCapFor(provider, NAMING_ANTHROPIC_MAX_OUTPUT_TOKENS);
 }
 
-// Only an answer the model finished names the Session. One cut by the output cap, a content filter
-// or an error is a failure: resume never asks again, so a cut name would stay (ADR 0009 §4.10).
-const FINISHED: ReadonlySet<NormalizedFinishReason> = new Set(["end_turn", "stop_sequence"]);
 // In characters, counted as code points so that a cut never splits a surrogate pair.
 export const SESSION_NAME_MAX_LENGTH = 60;
 
@@ -110,33 +107,20 @@ export function sessionNamer({
   timeoutMs = NAMING_TIMEOUT_MS,
 }: NameSessionOptions): NameSession {
   return async (objective, signal) => {
-    const abort = new AbortController();
-    const stop = () => abort.abort();
-    signal.addEventListener("abort", stop, { once: true });
-    if (signal.aborted) stop();
-    const timer = setTimeout(stop, timeoutMs);
-    // A stream that ignores its signal still ends the request at the timeout.
-    const stopped = new Promise<undefined>((resolve) => {
-      abort.signal.addEventListener("abort", () => resolve(undefined), { once: true });
-      if (abort.signal.aborted) resolve(undefined);
-    });
-    try {
-      const message = await Promise.race([
-        answerOf(model, objective, abort.signal).catch(() => undefined),
-        stopped,
-      ]);
-      if (message === undefined || abort.signal.aborted) return undefined;
-      const answer = message.content
-        .flatMap((block) => (block.type === "text" ? [block.text] : []))
-        .join("");
-      const name = sessionNameFrom(answer, redact);
-      if (name === "") return undefined;
-      return { name, ...(message.usage === undefined ? {} : { usage: message.usage }) };
-    } finally {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", stop);
-      stop();
-    }
+    // Only an answer the model finished names the Session: resume never asks again, so a cut name
+    // would stay (ADR 0009 §4.10).
+    const raced = await raceTimeout(
+      (requestSignal) => answerOf(model, objective, requestSignal).catch(() => undefined),
+      { signal, timeoutMs },
+    );
+    if (raced.kind !== "answered" || raced.value === undefined) return undefined;
+    const message = raced.value;
+    const answer = message.content
+      .flatMap((block) => (block.type === "text" ? [block.text] : []))
+      .join("");
+    const name = sessionNameFrom(answer, redact);
+    if (name === "") return undefined;
+    return { name, ...(message.usage === undefined ? {} : { usage: message.usage }) };
   };
 }
 
@@ -155,10 +139,12 @@ async function answerOf(
       ...(cap === undefined ? {} : { maxOutputTokens: cap }),
     },
   );
-  let message: AssistantMessage | undefined;
   for await (const event of stream) {
     if (event.type === "error") return undefined;
-    if (event.type === "turn_end") message = event.message;
+    // The answer is whole at turn_end, even when the stream stays open after it.
+    if (event.type === "turn_end") {
+      return FINISHED_REASONS.has(event.message.finishReason.reason) ? event.message : undefined;
+    }
   }
-  return message !== undefined && FINISHED.has(message.finishReason.reason) ? message : undefined;
+  return undefined;
 }
