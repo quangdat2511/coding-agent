@@ -170,18 +170,19 @@ Context Tokens are the tokens that the next model request of a Session sends.
 
 ### 4. The Context Window
 
-The Context Window is the model's own `contextWindow` when `Model` has one
-([CDA-255](https://datn-fit-hcmus.atlassian.net/browse/CDA-255)). Otherwise it comes from one
-configured value, "the configured Context Window".
+Until [CDA-255](https://datn-fit-hcmus.atlassian.net/browse/CDA-255) gives `Model` a
+`contextWindow`, the Context Window comes from one configured value, "the configured Context
+Window".
 
 - The setting is `compaction.contextWindow`, a whole number above zero, with a default of
   1,000,000 (§5).
-- One function in `packages/coding-agent/src/compaction/`, `contextWindowFor(model, settings)`, is
-  the only place that turns a model into a Context Window.
-- The function returns the model's value when it has a valid one (a whole number above zero, the
-  rule of CDA-255 §1), and the setting otherwise. The model's value wins over the setting. A Custom
-  Provider's model gets the setting, because its configuration cannot declare a window yet. A wrong
-  catalog value is corrected in `models.json`, not in this setting.
+- One function in `packages/coding-agent/src/compaction/`, `contextWindowFor(model)`, is the only
+  place that turns a model into a Context Window. Until CDA-255 lands, it ignores the model and
+  returns the setting.
+- When CDA-255 gives `Model` a `contextWindow`, the function returns the model's value when it has
+  one, and the setting otherwise. A Custom Provider's model without one gets the setting. A wrong
+  catalog value is corrected in `models.json`, not in this setting. After CDA-255 is Done, one
+  build ticket makes that change.
 - `packages/coding-agent/src/agent-run-factory.ts` calls `contextWindowFor` each time it composes
   an Agent Run. The same number goes to the `TranscriptCompactor` port, to `ControllerState.context`
   and to `run.json`.
@@ -199,8 +200,8 @@ configured value, "the configured Context Window".
   it does today. A person on such a model sets the value, for example 200,000 for Claude. A demo can
   set 32,000 to show a compaction.
 - A model change between Agent Runs resolves the Context Window again for the next Agent Run, from
-  that run's model (ADR 0009 §9.5, as amended). The number follows the model. Between two models
-  that declare no window, it stays the setting. Nothing new goes to the Session file.
+  that run's model (ADR 0009 §9.5, as amended). With the setting alone, the number stays the same.
+  After CDA-255, it follows the model. Nothing new goes to the Session file.
 
 ### 5. Settings
 
@@ -525,14 +526,14 @@ mapping for Gemini's `CONTINUATION`.
 ### 14. Known limits
 
 - A smaller window after a model change. Example: a Session holds 400,000 Context Tokens on a
-  1,000,000-token model, and the next Agent Run uses a 200,000-token model. This happens when the
-  two models declare different windows, or after a person lowers the setting between two starts.
-  The check before the first Model Turn compacts. But the summary request sends the replaced
-  messages as text, and that text can exceed the new window. Then the compaction fails, and the
-  threshold stops for the rest of the Agent Run. Overflow Recovery fails the same way, and the
-  Agent Run settles `MODEL_FAILURE`. A Manual Compaction fails too. The person switches back to the
-  larger model or starts a new Session. Cutting the oldest serialized messages until the request
-  fits was rejected, because it reopens §9 for a rare case.
+  1,000,000-token model, and the next Agent Run uses a 200,000-token model. This happens only after
+  CDA-255, or after a person lowers the setting between two starts. The check before the first
+  Model Turn compacts. But the summary request sends the replaced messages as text, and that text
+  can exceed the new window. Then the compaction fails, and the threshold stops for the rest of the
+  Agent Run. Overflow Recovery fails the same way, and the Agent Run settles `MODEL_FAILURE`. A
+  Manual Compaction fails too. The person switches back to the larger model or starts a new
+  Session. Cutting the oldest serialized messages until the request fits was rejected, because it
+  reopens §9 for a case that needs CDA-255 first.
 - The overflow text of OpenCode Go is unknown. Until a real sample is captured, the classifier can
   miss it, and then Overflow Recovery does not start for the recorded TerminalBench provider. With a
   1,000,000-token window, the recorded tasks do not come near one.
@@ -616,8 +617,9 @@ On 2026-12-11, [CDA-320](https://datn-fit-hcmus.atlassian.net/browse/CDA-320) am
 
 - **The model's Context Window** (§4): `Model` has an optional `contextWindow`, as CDA-255 decided.
   `contextWindowFor` returns it when it is a whole number above zero, and the configured Context
-  Window otherwise.
-  The sentences of §4 that waited for CDA-255 are now in the present tense.
+  Window otherwise. A Custom Provider's model gets the configured Context Window, because its
+  configuration cannot declare a window yet. No bundled model declares one yet, so today every
+  model gets the configured Context Window.
 
 ## Considered options
 
@@ -659,8 +661,7 @@ On 2026-12-11, [CDA-320](https://datn-fit-hcmus.atlassian.net/browse/CDA-320) am
   before this build and runs after it differ in their prompt.
 - Overflow Recovery depends on Group 3's classifier. Until it lands, the threshold is the only
   automatic trigger, and the default Context Window of 1,000,000 makes it rare on smaller models.
-- The configured Context Window is the fallback for a model that declares no window.
-  `contextWindowFor` reads the model first. Per-model overrides of the threshold and the budget are
-  still not decided.
+- The configured Context Window is a stopgap. When CDA-255 lands, `contextWindowFor` reads the
+  model first, and per-model overrides of the threshold and the budget become possible.
 - Cache Warming ([CDA-284](https://datn-fit-hcmus.atlassian.net/browse/CDA-284)) re-sends a request
   prefix that a compaction changes. How warming behaves right after a compaction is still open.

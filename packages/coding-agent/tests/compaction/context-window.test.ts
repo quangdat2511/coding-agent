@@ -87,30 +87,29 @@ describe("contextWindowFor", () => {
     }
   });
 
-  it("measures another model's usage against the window of the model that runs next", () => {
-    // The latest Assistant Message came from Claude. A switch to Gemini keeps its usage as the
-    // latest valid usage, and only the window, so the threshold, follows the new model.
+  it("counts another model's usage against the window of the model that runs next", () => {
+    // The latest Assistant Message came from Gemini, and the next Agent Run uses Claude. Its usage
+    // of 190,000 is still the latest valid usage, and Claude's window of 200,000 gives a threshold
+    // of 183,616. A compaction is due only if that usage counts: the text alone is a few tokens.
     const transcript: Message[] = [
       { role: "user", content: "Fix the bug." },
       {
         role: "assistant",
         content: [{ type: "text", text: "Done." }],
-        model: claude.id,
+        model: gemini.id,
         finishReason: { reason: "end_turn", rawReason: "end_turn" },
         usage: { inputTokens: 190_000, outputTokens: 0 },
       },
     ];
-    const settings = settingsWith();
-    const due = (model: Model) =>
+    expect(
       isCompactionDue({
         transcript,
         firstAfterCompaction: 0,
         systemPromptAndToolsTokens: 0,
-        contextWindow: contextWindowFor(model, settings),
+        contextWindow: contextWindowFor(claude, settingsWith()),
         outputReserveSetting: 16_384,
         outputCap: null,
-      });
-    expect(due(claude)).toBe(true);
-    expect(due(gemini)).toBe(false);
+      }),
+    ).toBe(true);
   });
 });
