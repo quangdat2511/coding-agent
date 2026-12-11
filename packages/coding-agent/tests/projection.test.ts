@@ -58,10 +58,10 @@ function projectEntries(
   initial: TuiModel = EMPTY,
   options?: Parameters<typeof projectSessionLogEntry>[2],
 ): TuiModel {
-  let state: Parameters<typeof projectSessionLogEntry>[3] = {};
+  let state: Parameters<typeof projectSessionLogEntry>[3];
   return entries.reduce((model, entry) => {
     const projected = projectSessionLogEntry(entry, model, options, state);
-    state = { cacheWarmNotice: projected.cacheWarmNotice };
+    state = projected.cacheWarmNotice;
     return projected.model;
   }, initial);
 }
@@ -980,7 +980,7 @@ describe("projectSessionLogEntry", () => {
           failure: { message: "nothing to compact" },
         }),
       ]) {
-        expect(projectSessionLogEntry(unchanged, model)).toBe(model);
+        expect(projectSessionLogEntry(unchanged, model).model).toBe(model);
       }
     });
   });
@@ -1505,27 +1505,31 @@ describe("own-tool renderers (renderCall / renderResult) and notice tones", () =
       expect(off.model).toBe(EMPTY);
 
       enabled = true;
-      const on = projectSessionLogEntry(warm(0.002), off.model, options, {
-        cacheWarmNotice: off.cacheWarmNotice,
-      });
+      const on = projectSessionLogEntry(warm(0.002), off.model, options, off.cacheWarmNotice);
       expect(on.model.sessionView[0]).toMatchObject({ text: "Cache warmed: $0.002" });
     });
 
     it("coalesces matching notes with a stable id and formats the unrounded sum", () => {
-      const first = deepFreeze(projectSessionLogEntry(warm(0.001), EMPTY, options).model);
-      const initialNotice = first.sessionView[0];
+      const first = deepFreeze(projectSessionLogEntry(warm(0.001), EMPTY, options));
+      const initialNotice = first.model.sessionView[0];
       if (initialNotice?.kind !== "notice") throw new Error("expected notice");
       expect(initialNotice).toMatchObject({
         kind: "notice",
         tone: "meta",
         text: "Cache warmed: $0.001",
       });
-      const second = projectSessionLogEntry(warm(0.0000004), first, options, {
-        cacheWarmNotice: { note: undefined, cost: 0.001, notice: initialNotice, nextSeq: 1 },
-      });
-      const third = projectSessionLogEntry(warm(0.0000004), second.model, options, {
-        cacheWarmNotice: second.cacheWarmNotice,
-      });
+      const second = projectSessionLogEntry(
+        warm(0.0000004),
+        first.model,
+        options,
+        first.cacheWarmNotice,
+      );
+      const third = projectSessionLogEntry(
+        warm(0.0000004),
+        second.model,
+        options,
+        second.cacheWarmNotice,
+      );
       expect(third.model.sessionView).toEqual([
         { ...initialNotice, text: "Cache warmed: $0.001001" },
       ]);
@@ -1599,6 +1603,8 @@ describe("own-tool renderers (renderCall / renderResult) and notice tones", () =
         "binary downloaded",
         "Cache warmed: $0.002",
       ]);
+
+      expect(new Set(live.sessionView.map((entry) => entry.id)).size).toBe(3);
 
       // Resume replays only saved log entries; session_notice is not saved.
       const resumed = projectEntries([warm(0.001), warm(0.002)], EMPTY, options);

@@ -139,7 +139,7 @@ export function attachTui(
   // A failure here loses one entry from the display and never reaches the Agent Run.
   function project(entry: SessionLogEntry, prev: TuiModel): TuiModel {
     try {
-      const projected = projectSessionLogEntry(entry, prev, projectionOptions, { cacheWarmNotice });
+      const projected = projectSessionLogEntry(entry, prev, projectionOptions, cacheWarmNotice);
       cacheWarmNotice = projected.cacheWarmNotice;
       return projected.model;
     } catch (error) {

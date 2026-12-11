@@ -65,11 +65,14 @@ export interface ProjectionOptions {
 // is projected. A session_notice is not saved, so a notice between two warm records makes live show
 // two rows while Resume (which never saw the notice) coalesces them; this is intentional and locked
 // by tests.
-export interface CacheWarmNoticeState {
+interface CacheWarmNoticeStreak {
   readonly note: CacheWarmUsageEntry["note"];
   readonly cost: number | undefined;
   readonly notice: Entry<"notice">;
-  // Monotonic counter used only to mint a stable unique id for the next new streak.
+}
+
+export interface CacheWarmNoticeState {
+  readonly streak?: CacheWarmNoticeStreak;
   readonly nextSeq: number;
 }
 
@@ -102,39 +105,37 @@ export function projectSessionLogEntry(
   entry: SessionLogEntry,
   model: TuiModel,
   options?: ProjectionOptions,
-  state?: { readonly cacheWarmNotice?: CacheWarmNoticeState },
+  cacheWarmNotice?: CacheWarmNoticeState,
 ): ProjectionResult {
   if (entry.type === "usage") {
     if (options?.cacheWarmingNotices?.() === true) {
-      return projectCacheWarmNotice(entry, model, state?.cacheWarmNotice);
+      return projectCacheWarmNotice(entry, model, cacheWarmNotice);
     }
     // Keep id counter stable across an off period so ids never collide in the same view.
-    return state?.cacheWarmNotice === undefined
-      ? result(model)
-      : { model, cacheWarmNotice: state.cacheWarmNotice };
+    return result(model, cacheWarmNotice);
   }
 
-  // Any non-usage entry ends the coalescing streak (including session_notice: not saved, so ending
-  // it here keeps live and resumed projections aligned for the same saved log).
+  const endedStreak = cacheWarmNotice && { nextSeq: cacheWarmNotice.nextSeq };
   switch (entry.type) {
     case "session_notice":
-      return result(projectNotice(entry, model));
+      return result(projectNotice(entry, model), endedStreak);
     case "reasoning":
-      return result(projectReasoning(entry, model));
+      return result(projectReasoning(entry, model), endedStreak);
     case "interrupted":
-      return result(projectInterruptedRun(entry, model));
+      return result(projectInterruptedRun(entry, model), endedStreak);
     case "extension_message":
-      return result(projectExtensionMessage(entry, model));
+      return result(projectExtensionMessage(entry, model), endedStreak);
     default:
-      return result(projectRunEvent(entry, model, options));
+      return result(projectRunEvent(entry, model, options), endedStreak);
   }
 }
 
 function projectCacheWarmNotice(
   entry: CacheWarmUsageEntry,
   prev: TuiModel,
-  streak: CacheWarmNoticeState | undefined,
+  state: CacheWarmNoticeState | undefined,
 ): ProjectionResult {
+  const streak = state?.streak;
   const matchingStreak =
     streak !== undefined && streak.note === entry.note && streak.notice === prev.sessionView.at(-1)
       ? streak
@@ -145,7 +146,7 @@ function projectCacheWarmNotice(
   );
   const label = entry.note === undefined ? "Cache warmed" : `Cache warmed (${entry.note})`;
   const amount = cost === undefined ? "cost unknown" : `$${formatCacheWarmCost(cost)}`;
-  const nextSeq = streak?.nextSeq ?? 0;
+  const nextSeq = state?.nextSeq ?? 0;
   const notice: Entry<"notice"> = {
     kind: "notice",
     // Stable across coalescing: reuse the streak's id, otherwise mint a fresh one.
@@ -164,9 +165,7 @@ function projectCacheWarmNotice(
   return {
     model,
     cacheWarmNotice: {
-      note: entry.note,
-      cost,
-      notice,
+      streak: { note: entry.note, cost, notice },
       nextSeq: matchingStreak === undefined ? nextSeq + 1 : nextSeq,
     },
   };
