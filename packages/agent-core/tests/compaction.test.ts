@@ -507,25 +507,15 @@ describe("a port that fails", () => {
       "TranscriptCompactor.compact returned an unusable outcome",
     ],
     [
-      "returns an unknown outcome",
-      async () => ({ outcome: "done" }),
-      "TranscriptCompactor.compact returned an unusable outcome",
-    ],
-    [
-      "returns a failure without a message",
-      async () => ({ outcome: "failed" }),
-      "TranscriptCompactor.compact returned an unusable outcome",
-    ],
-    [
       "returns usage that is not usage",
       async () => ({ ...compactedTo(4), usage: { inputTokens: -1, outputTokens: 0 } }),
       "TranscriptCompactor.compact returned an unusable outcome",
     ],
     [
-      "returns a summary that cannot be copied",
+      "returns 1-hour cache writes that are not a count",
       async () => ({
         ...compactedTo(4),
-        summary: { ...compactionSummary(), render: () => "notes" },
+        usage: { inputTokens: 10, outputTokens: 5, cacheWrite1hTokens: "5" },
       }),
       "TranscriptCompactor.compact returned an unusable outcome",
     ],
@@ -563,6 +553,46 @@ describe("a port that fails", () => {
     expect(model.requests[0]?.context.messages).toEqual([...carried(), taskMessage]);
     expect(result.outcome).toBe("succeeded");
   });
+
+  it.each([
+    [
+      "an unknown outcome",
+      { outcome: "done" },
+      "TranscriptCompactor.compact returned an unusable outcome",
+    ],
+    [
+      "a failure without a message",
+      { outcome: "failed" },
+      "TranscriptCompactor.compact returned failed without a message",
+    ],
+    [
+      "a summary that cannot be copied",
+      { ...compactedTo(4), summary: { ...compactionSummary(), render: () => "notes" } },
+      "TranscriptCompactor.compact returned an unusable outcome",
+    ],
+  ])(
+    "records a failed compaction that keeps its usage when compact returns %s",
+    async (_name, returned, message) => {
+      const usage = { inputTokens: 1_000, outputTokens: 0 };
+      const { run } = openTestRun({
+        transcript: carried(),
+        compactor: fakeCompactor({ compactions: [async () => ({ ...returned, usage })] }),
+        model: { turns: [textTurn("Added the test.")] },
+      });
+
+      await run.dispatch({ type: "start", task });
+      const result = await run.result();
+      const events = await collect(run.events());
+
+      expect(events.find(({ type }) => type === "compaction_completed")?.data).toEqual({
+        compactionId: "compaction-1",
+        outcome: "failed",
+        failure: { message },
+        usage,
+      });
+      expect(result.usage).toEqual({ inputTokens: 1_010, outputTokens: 5 });
+    },
+  );
 
   it.each([
     ["over 40 KiB", { notes: "x".repeat(41_000) }],

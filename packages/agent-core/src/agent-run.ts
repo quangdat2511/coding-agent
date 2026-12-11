@@ -140,12 +140,24 @@ const withoutDetails = ({ details: _omitted, ...rest }: ToolResult) => rest;
 const isSteer = (value: unknown): value is NonNullable<ReturnType<SteerSource["take"]>> =>
   isRecord(value) && typeof value.id === "string" && isNonEmptyString(value.text);
 
+const UNUSABLE_COMPACTION_OUTCOME = "TranscriptCompactor.compact returned an unusable outcome";
+
 function readCompactionOutcome(returned: unknown): CompactionOutcome | undefined {
+  if (!isRecord(returned)) return undefined;
+  let counted: { readonly usage?: UsageTotals };
   try {
-    if (!isRecord(returned)) return undefined;
     const usage: unknown = structuredClone(returned.usage);
     if (!(usage === undefined || isUsableUsage(usage))) return undefined;
-    const counted = usage === undefined ? {} : { usage: addUsage(noUsage, usage as UsageTotals) };
+    counted = usage === undefined ? {} : { usage: addUsage(noUsage, usage as UsageTotals) };
+  } catch {
+    return undefined;
+  }
+  const failedWith = (message: string): CompactionOutcome => ({
+    outcome: "failed",
+    message,
+    ...counted,
+  });
+  try {
     const { outcome } = returned;
     switch (outcome) {
       case "compacted": {
@@ -160,15 +172,19 @@ function readCompactionOutcome(returned: unknown): CompactionOutcome | undefined
       }
       case "failed": {
         const { message } = returned;
-        return typeof message === "string" ? { outcome, message, ...counted } : undefined;
+        return failedWith(
+          typeof message === "string"
+            ? message
+            : "TranscriptCompactor.compact returned failed without a message",
+        );
       }
       case "cancelled":
         return { outcome, ...counted };
       default:
-        return undefined;
+        return failedWith(UNUSABLE_COMPACTION_OUTCOME);
     }
   } catch {
-    return undefined;
+    return failedWith(UNUSABLE_COMPACTION_OUTCOME);
   }
 }
 
@@ -1346,7 +1362,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
       return fail(`TranscriptCompactor.compact threw: ${messageOf(thrown)}`);
     }
     if (outcome === undefined) {
-      return fail("TranscriptCompactor.compact returned an unusable outcome");
+      return fail(UNUSABLE_COMPACTION_OUTCOME);
     }
     switch (outcome.outcome) {
       case "failed":

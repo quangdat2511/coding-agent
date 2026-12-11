@@ -53,6 +53,7 @@ export const isUsableUsage = (usage: unknown): boolean =>
   isCount(usage.outputTokens) &&
   isOptional(usage.cachedInputTokens, isCount) &&
   isOptional(usage.cacheWriteTokens, isCount) &&
+  isOptional(usage.cacheWrite1hTokens, isCount) &&
   isOptional(usage.reasoningTokens, isCount) &&
   isOptional(usage.cost, isUsableCost);
 
