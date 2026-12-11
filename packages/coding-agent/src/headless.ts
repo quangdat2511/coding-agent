@@ -5,6 +5,7 @@ import { formatCost, formatTokens } from "@coding-agent/tui/format";
 import { openRun } from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
+import { compactionSettingsOf } from "./compaction/settings.ts";
 import { diagnostic, messageOf } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import {
@@ -37,6 +38,8 @@ export interface HeadlessOptions {
   readonly signal: AbortSignal;
   // Called once the Agent Run can take `cancel`.
   readonly onRunOpened?: () => void;
+  // Seam for tests: what opens the Agent Run. Defaults to the real factory.
+  readonly openRun?: typeof openRun;
 }
 
 export interface HeadlessResult {
@@ -152,8 +155,11 @@ export async function runHeadless(options: HeadlessOptions): Promise<HeadlessRes
   const home = codingAgentHome(safeEnv, options.cwd);
   // The Settings File is read before any Agent Run, and a problem in it ends the run with exit code
   // 2 (ADR 0013 §5): nobody reads a notice in an unattended run. A missing file is not a problem.
+  // Headless reads only the `compaction` key: `cacheWarming` stays off here, so it is never checked.
+  // The profile plays no part, so both Evaluation Profiles bind the same values.
   const settingsFile = await readSettingsFile(home);
-  const [settingsProblem] = settingsFile.problems;
+  const compaction = compactionSettingsOf(settingsFile, safeEnv);
+  const [settingsProblem] = [...settingsFile.problems, ...compaction.problems];
   if (settingsProblem !== undefined) {
     return refuse({ code: "INVALID_CONFIGURATION", message: settingsProblem.refusal }, stderr);
   }
@@ -200,9 +206,10 @@ export async function runHeadless(options: HeadlessOptions): Promise<HeadlessRes
       }
     }
 
-    const opened = await openRun(
+    const opened = await (options.openRun ?? openRun)(
       {
         ...config,
+        compaction: compaction.settings,
         cacheRetention: resolveCacheRetention(undefined, safeEnv),
         sessionId,
       },

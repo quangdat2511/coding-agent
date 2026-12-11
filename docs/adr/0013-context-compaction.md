@@ -607,6 +607,12 @@ On 2026-12-10, [CDA-303](https://datn-fit-hcmus.atlassian.net/browse/CDA-303) am
   one startup notice, and headless exits with code 2. A file problem names the file, never a
   value: the TUI notice names `settings.json`, and the headless line names its path.
 
+On 2026-12-10, [CDA-307](https://datn-fit-hcmus.atlassian.net/browse/CDA-307) amended this record:
+
+- **`contextWindowFor` takes the settings** (§4): its signature is
+  `contextWindowFor(model, settings)`, so it reads the configured Context Window from the bound
+  `CompactionSettings`, not from global state.
+
 ## Considered options
 
 - **Compaction logic in Agent Core**: rejected. Agent Core stays I/O-free (ADR 0004 §3), and the
