@@ -87,7 +87,6 @@ function layoutEntry(entry: SessionViewEntry, columns: number): Line[] {
         ...wrap(`verification [${entry.status}]`, columns),
         ...(entry.evidence ?? []).flatMap((line) => indented(line, columns)),
       ]);
-    // A built-in notice is a warning, drawn in amber; an Extension notice carries its own tone.
     case "notice":
       return wrap(entry.text, columns).map((text) => [{ text, tone: entry.tone ?? "warning" }]);
     case "extension_message":

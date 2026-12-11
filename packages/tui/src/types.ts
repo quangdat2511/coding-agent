@@ -234,8 +234,8 @@ export type SessionViewEntry =
       readonly kind: "notice";
       readonly id: string;
       readonly text: string;
-      // Absent for built-in notices, which draw as warnings. Extension notifications carry the
-      // tone mapped from their level (ADR 0011 §5.2).
+      // Defaults to warning (amber). Meta draws in gray. Extension notifications carry
+      // the tone mapped from their level (ADR 0011 §5.2).
       readonly tone?: ExtensionTone;
     }
   | {

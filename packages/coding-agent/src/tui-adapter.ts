@@ -28,6 +28,7 @@ export interface AttachOptions {
   // (ADR 0011 §5.3).
   readonly renderersOf?: (toolName: string) => ExtensionToolRenderers | undefined;
   readonly redact?: (text: string) => string;
+  readonly cacheWarmingNotices?: boolean;
 }
 
 export interface AttachedTui {
@@ -108,21 +109,19 @@ export function attachTui(
     } catch {}
   }
 
-  const projectionOptions: ProjectionOptions | undefined =
-    options.renderersOf === undefined
-      ? undefined
-      : {
-          renderersOf: options.renderersOf,
-          ...(options.redact === undefined ? {} : { redact: options.redact }),
-          onDiagnostic: (diag) => {
-            queueMicrotask(() => {
-              controller.notice(
-                `[${diag.extensionId}] tool "${diag.toolName}": ${diag.message}`,
-                "warning",
-              );
-            });
-          },
-        };
+  const projectionOptions: ProjectionOptions = {
+    cacheWarmingNotices: options.cacheWarmingNotices,
+    renderersOf: options.renderersOf,
+    redact: options.redact,
+    onDiagnostic: (diag) => {
+      queueMicrotask(() => {
+        controller.notice(
+          `[${diag.extensionId}] tool "${diag.toolName}": ${diag.message}`,
+          "warning",
+        );
+      });
+    },
+  };
 
   // A failure here loses one entry from the display and never reaches the Agent Run.
   function project(entry: SessionLogEntry, prev: TuiModel): TuiModel {

@@ -1455,6 +1455,88 @@ describe("own-tool renderers (renderCall / renderResult) and notice tones", () =
     expect(unloadedEntry.result?.content).toBe("stored plain content");
   });
 
+  describe("Cache Warming notices", () => {
+    const options = { cacheWarmingNotices: true };
+
+    function warm(cost?: number, note?: "extension override"): SessionLogEntry {
+      return {
+        type: "usage",
+        kind: "cache_warm",
+        occurredAt: "2026-12-10T10:00:00.000Z",
+        provider: "anthropic",
+        model: "claude-haiku-4-5",
+        usage: {
+          ...usage,
+          ...(cost === undefined
+            ? {}
+            : { cost: { input: 0, output: cost, cacheRead: 0, cacheWrite: 0, total: cost } }),
+        },
+        ...(note === undefined ? {} : { note }),
+      };
+    }
+
+    it("leaves the model untouched when the setting is off or absent", () => {
+      expect(projectSessionLogEntry(warm(0.001), EMPTY)).toBe(EMPTY);
+      expect(projectSessionLogEntry(warm(0.001), EMPTY, { cacheWarmingNotices: false })).toBe(
+        EMPTY,
+      );
+    });
+
+    it("coalesces matching notes with a stable id and formats the unrounded sum", () => {
+      const first = deepFreeze(projectSessionLogEntry(warm(0.001), EMPTY, options));
+      const initialNotice = first.sessionView[0];
+      if (initialNotice?.kind !== "notice") throw new Error("expected notice");
+      expect(initialNotice).toMatchObject({
+        kind: "notice",
+        tone: "meta",
+        text: "Cache warmed: $0.001",
+      });
+      const second = projectSessionLogEntry(warm(0.0000004), first, options);
+      const third = projectSessionLogEntry(warm(0.0000004), second, options);
+      expect(third.sessionView).toEqual([{ ...initialNotice, text: "Cache warmed: $0.001001" }]);
+
+      const replayed = [
+        warm(0.001),
+        warm(0.0000004),
+        warm(0.0000004),
+        warm(0.00234, "extension override"),
+      ].reduce((model, entry) => projectSessionLogEntry(entry, model, options), EMPTY);
+      expect(replayed.sessionView).toEqual([
+        { ...initialNotice, text: "Cache warmed: $0.001001" },
+        {
+          kind: "notice",
+          id: expect.any(String),
+          tone: "meta",
+          text: "Cache warmed (extension override): $0.00234",
+        },
+      ]);
+      expect(replayed.sessionView[1]?.id).not.toBe(initialNotice.id);
+    });
+
+    it("keeps unknown cost within its streak and starts over after a hidden log entry", () => {
+      const turn = runEvents()("model_turn_started", {
+        modelTurnId: "t1",
+        index: 0,
+        model: { provider: "anthropic", id: "claude-haiku-4-5", name: "Haiku" } as never,
+      });
+      const replayed = [
+        warm(0.001),
+        warm(),
+        warm(0.002),
+        turn,
+        warm(0.002),
+        warm(undefined, "extension override"),
+      ].reduce((model, entry) => projectSessionLogEntry(entry, model, options), EMPTY);
+      expect(
+        replayed.sessionView.map((entry) => (entry.kind === "notice" ? entry.text : entry.kind)),
+      ).toEqual([
+        "Cache warmed: cost unknown",
+        "Cache warmed: $0.002",
+        "Cache warmed (extension override): cost unknown",
+      ]);
+    });
+  });
+
   it("preserves optional tone on session_notice entries", () => {
     const model = projectSessionLogEntry(
       { type: "session_notice", id: "n1", text: "[ext] alert", tone: "error" },

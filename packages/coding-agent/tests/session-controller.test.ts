@@ -58,7 +58,8 @@ import {
   type SessionNaming,
 } from "../src/session-name.ts";
 import { transcriptWording } from "../src/transcript-wording.ts";
-import { waitFor } from "./support/fake-tui.ts";
+import { attachTui } from "../src/tui-adapter.ts";
+import { fakeTui, waitFor } from "./support/fake-tui.ts";
 import { withTemporaryDirectory } from "./support/process.ts";
 import { inOrder, replay, replayRejection, withProvider } from "./support/recorded-provider.ts";
 import { scriptedAgent } from "./support/scripted-agent.ts";
@@ -3500,6 +3501,7 @@ describe("cache warming through the Session Controller", () => {
       inOrder([
         () => anthropicSseResponse(400_000, "First."),
         () => anthropicSseResponse(0, "Warmed."),
+        () => anthropicSseResponse(0, "Warmed again."),
       ]),
       async () => {
         const clock = new FakeWarmingClock();
@@ -3525,6 +3527,8 @@ describe("cache warming through the Session Controller", () => {
           now: () => "2026-12-09T10:00:00.000Z",
         });
         started.controller.subscribe((update) => updates.push(update));
+        const tui = fakeTui();
+        const attached = attachTui(started.controller, tui.render, { cacheWarmingNotices: true });
 
         await started.controller.act("session.submit", { text: "hi", kind: "steer" });
         await started.controller.idle();
@@ -3547,9 +3551,28 @@ describe("cache warming through the Session Controller", () => {
           true,
         );
         expect(warmedUpdates.some((u) => u.type === "state")).toBe(true);
+        const viewAfterWarm = tui.latest().sessionView;
+        const firstNotice = viewAfterWarm.at(-1);
+        expect(firstNotice).toMatchObject({
+          kind: "notice",
+          tone: "meta",
+          text: "Cache warmed: $0.00009",
+        });
+
+        clock.advanceBy(270_000);
+        clock.fireDue();
+        await settlePendingRefresh();
+
+        expect(savedUsages).toHaveLength(2);
+        expect(tui.latest().sessionView).toHaveLength(viewAfterWarm.length);
+        expect(tui.latest().sessionView.at(-1)).toMatchObject({
+          ...firstNotice,
+          text: "Cache warmed: $0.00018",
+        });
+        attached.detach();
         const usageAfterWarm = started.controller.state().session.usage;
         expect(usageAfterWarm).toBeDefined();
-        expect(usageAfterWarm?.outputTokens).toBe((usageAfterTurn?.outputTokens ?? 0) + 9);
+        expect(usageAfterWarm?.outputTokens).toBe((usageAfterTurn?.outputTokens ?? 0) + 18);
 
         // Next turn sees only the 2 real messages (user + assistant), not the warm refresh, and
         // Run Limits still permit a fresh turn.

@@ -11,16 +11,18 @@ import { styledLineOf } from "./extension-ui.ts";
 import type { ExtensionStyledLine } from "./extensions/public.ts";
 import type { ExtensionToolRenderers } from "./extensions/tools.ts";
 import type {
+  CacheWarmUsageEntry,
   SessionExtensionMessage,
   SessionInterruptedRun,
   SessionLogEntry,
   SessionNotice,
   SessionReasoning,
 } from "./session-log.ts";
+import { accumulateTurnCost } from "./turn-cost.ts";
 
 // The projection of a Session log entry onto TuiModel's Session view (ADR 0004 §6 and §10). It is
-// pure: it performs no I/O, never mutates prev, and returns prev itself when an entry changes
-// nothing the TUI shows. Only the entry an event changes is replaced, so the TUI keeps the layout
+// pure: it performs no I/O, never mutates the previous model, and returns it when an entry changes
+// neither the view nor projection state. Only changed entries are replaced, so the TUI keeps the layout
 // of every other entry. It draws only the Session view and the pending Approval: the TUI adapter
 // maps the Session Controller's state onto `session` and `run`.
 
@@ -51,6 +53,7 @@ export interface ProjectionOptions {
   readonly renderersOf?: (toolName: string) => ExtensionToolRenderers | undefined;
   readonly onDiagnostic?: (diagnostic: ProjectionDiagnostic) => void;
   readonly redact?: (text: string) => string;
+  readonly cacheWarmingNotices?: boolean;
 }
 
 // The argument that names what a known tool acts on. Other tools show all their arguments.
@@ -64,11 +67,33 @@ const SUMMARY_ARGUMENT: Readonly<Record<string, string>> = {
   ls: "path",
 };
 
+// Projection-only state. Keep the unrounded total across adapter state updates and use the
+// presence of a streak to distinguish adjacent log records from adjacent visible rows.
+const cacheWarmStreak = Symbol("cacheWarmStreak");
+type ProjectedModel = TuiModel & {
+  readonly [cacheWarmStreak]?: {
+    readonly note: CacheWarmUsageEntry["note"];
+    readonly cost: number | undefined;
+    readonly notice: Entry<"notice">;
+  };
+};
+
 export function projectSessionLogEntry(
   entry: SessionLogEntry,
-  prev: TuiModel,
+  model: TuiModel,
   options?: ProjectionOptions,
 ): TuiModel {
+  if (entry.type === "usage") {
+    return options?.cacheWarmingNotices === true ? projectCacheWarmNotice(entry, model) : model;
+  }
+
+  const tracked: ProjectedModel = model;
+  let prev = model;
+  if (tracked[cacheWarmStreak] !== undefined) {
+    const { [cacheWarmStreak]: _ended, ...rest } = tracked;
+    prev = rest;
+  }
+
   switch (entry.type) {
     case "session_notice":
       return projectNotice(entry, prev);
@@ -78,11 +103,40 @@ export function projectSessionLogEntry(
       return projectInterruptedRun(entry, prev);
     case "extension_message":
       return projectExtensionMessage(entry, prev);
-    case "usage":
-      return prev;
     default:
       return projectRunEvent(entry, prev, options);
   }
+}
+
+function projectCacheWarmNotice(entry: CacheWarmUsageEntry, prev: ProjectedModel): TuiModel {
+  const streak = prev[cacheWarmStreak];
+  const matchingStreak =
+    streak !== undefined && streak.note === entry.note && streak.notice === prev.sessionView.at(-1)
+      ? streak
+      : undefined;
+  const cost = accumulateTurnCost(
+    matchingStreak === undefined ? 0 : matchingStreak.cost,
+    entry.usage,
+  );
+  const label = entry.note === undefined ? "Cache warmed" : `Cache warmed (${entry.note})`;
+  const amount =
+    cost === undefined ? "cost unknown" : `$${cost.toFixed(6).replace(/(\.\d{3}\d*?)0+$/, "$1")}`;
+  const notice: Entry<"notice"> = {
+    kind: "notice",
+    id: matchingStreak?.notice.id ?? `coding-agent/cache-warm-${prev.sessionView.length}`,
+    text: `${label}: ${amount}`,
+    tone: "meta",
+  };
+
+  const next: ProjectedModel = {
+    ...prev,
+    [cacheWarmStreak]: { note: entry.note, cost, notice },
+    sessionView:
+      matchingStreak === undefined
+        ? [...prev.sessionView, notice]
+        : [...prev.sessionView.slice(0, -1), notice],
+  };
+  return next;
 }
 
 function projectNotice(notice: SessionNotice, prev: TuiModel): TuiModel {
