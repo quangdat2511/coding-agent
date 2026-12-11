@@ -1,0 +1,1048 @@
+import { describe, expect, it } from "bun:test";
+import type {
+  AgentResult,
+  AgentRun,
+  AgentState,
+  RunCommand,
+  RunEvent,
+  RunLimits,
+} from "@coding-agent/agent-core";
+import type { OpenAgentRun } from "../src/agent-run-factory.ts";
+import type { InputEvent } from "../src/extensions/public.ts";
+import type { InputDispatchOutcome } from "../src/extensions/runner.ts";
+import type { PromptTemplate } from "../src/prompt-templates.ts";
+import { RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
+import {
+  type ControllerUpdate,
+  createSessionController,
+  NO_COMPACTION,
+  type OpenedSession,
+  type SessionControllerOptions,
+  type SessionSwitch,
+  type SessionSwitcher,
+} from "../src/session-controller.ts";
+import { createSessionFile, type SessionFile } from "../src/session-file.ts";
+import type { SessionLogEntry } from "../src/session-log.ts";
+import { withTemporaryDirectory } from "./support/process.ts";
+import { SAVED_SESSION_ID, savedLines, sessionFileOptions } from "./support/session-file.ts";
+
+const LIMITS: RunLimits = { ...RUN_LIMITS_BY_PROFILE.default, maxModelTurns: 7 };
+const SYSTEM_PROMPT = "You are Coding Agent, built once for this Session.";
+const RESULT_BASE = {
+  runId: "run-1",
+  modelTurns: 1,
+  toolCalls: 0,
+  workspaceChanged: false,
+  partialChangesPossible: false,
+  usage: {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    totalTokens: 0,
+  },
+  durationMs: 1,
+} as const;
+const SUCCEEDED: AgentResult = {
+  ...RESULT_BASE,
+  outcome: "succeeded",
+  finalMessage: {
+    role: "assistant",
+    content: [{ type: "text", text: "done" }],
+    stopReason: "stop",
+    usage: RESULT_BASE.usage,
+  },
+  verification: { status: "succeeded", evidence: [] },
+} as unknown as AgentResult;
+const FAILED_RESULT: AgentResult = {
+  ...RESULT_BASE,
+  outcome: "failed",
+  failure: { code: "MODEL_FAILURE", message: "boom" },
+} as unknown as AgentResult;
+const CANCELLED_RESULT: AgentResult = {
+  ...RESULT_BASE,
+  outcome: "cancelled",
+  cancellation: {},
+} as unknown as AgentResult;
+
+interface FakeRun {
+  readonly id: string;
+  readonly objective: string | undefined;
+  readonly settle: (result: AgentResult) => void;
+}
+
+function fakeRuns() {
+  const runs: FakeRun[] = [];
+  let nextId = 0;
+
+  const openRun: OpenAgentRun = () => {
+    const id = `run-${++nextId}`;
+    let sequence = 0;
+    let objective: string | undefined;
+    const listeners = new Set<(event: RunEvent) => void>();
+    const resultDeferred = Promise.withResolvers<AgentResult>();
+    const buffered: RunEvent[] = [];
+    let settled = false;
+
+    const emit = (event: RunEvent) => {
+      buffered.push(event);
+      for (const listener of listeners) listener(event);
+    };
+
+    const settle = (result: AgentResult) => {
+      if (settled) return;
+      settled = true;
+      emit({
+        type: "run_settled",
+        runId: id,
+        sequence: ++sequence,
+        occurredAt: "2026-12-11T00:00:01.000Z",
+        data: { result },
+      });
+      resultDeferred.resolve(result);
+    };
+
+    const run: AgentRun = {
+      snapshot: () =>
+        ({
+          runId: id,
+          phase: settled ? "succeeded" : objective === undefined ? "ready" : "streaming_model",
+          lastSequence: sequence,
+          transcript: objective === undefined ? [] : [{ role: "user", content: objective }],
+        }) as unknown as AgentState,
+      events: async function* () {
+        const queue: RunEvent[] = [...buffered];
+        let wake: PromiseWithResolvers<void> | undefined;
+        const onEvent = (event: RunEvent) => {
+          queue.push(event);
+          wake?.resolve();
+          wake = undefined;
+        };
+        listeners.add(onEvent);
+        try {
+          while (true) {
+            while (queue.length > 0) {
+              const event = queue.shift();
+              if (event === undefined) break;
+              yield event;
+              if (event.type === "run_settled") return;
+            }
+            if (settled) return;
+            wake = Promise.withResolvers<void>();
+            await wake.promise;
+          }
+        } finally {
+          listeners.delete(onEvent);
+        }
+      },
+      dispatch: async (command: RunCommand) => {
+        if (command.type === "start") {
+          objective = command.task.objective;
+          emit({
+            type: "run_started",
+            runId: id,
+            sequence: ++sequence,
+            occurredAt: "2026-12-11T00:00:00.000Z",
+            data: { task: command.task, carriedMessages: 0 },
+          });
+          return { accepted: true, sequence };
+        }
+        if (command.type === "cancel") {
+          settle(CANCELLED_RESULT);
+          return { accepted: true, sequence };
+        }
+        return { accepted: true, sequence };
+      },
+      result: () => resultDeferred.promise,
+    };
+
+    const fake: FakeRun = {
+      id,
+      get objective() {
+        return objective;
+      },
+      settle,
+    };
+    runs.push(fake);
+    return { ok: true, run };
+  };
+
+  return { openRun, runs };
+}
+
+function fakeSwitcher(openRun: OpenAgentRun) {
+  let nextId = 0;
+  const switched: string[] = [];
+  const sessions: SessionSwitcher = {
+    list: async () => [],
+    openNew: async () => {
+      const id = `new-${++nextId}`;
+      const sw: SessionSwitch = {
+        model: { provider: "google", id: "gemini-test" },
+        openRun,
+        open: () => ({ id, systemPrompt: SYSTEM_PROMPT }),
+        commit: () => {
+          switched.push(id);
+        },
+        abandon: () => {},
+      };
+      return { ok: true, opened: sw };
+    },
+    resume: async () => ({ ok: false, reason: { code: "not_found" } }),
+  };
+  return { sessions, switched };
+}
+
+type SetupOptions = Partial<Omit<SessionControllerOptions, "session">> & {
+  readonly savedSession?: Partial<OpenedSession>;
+  readonly sessionFile?: SessionFile;
+};
+
+function setup({ savedSession, sessionFile, ...options }: SetupOptions = {}) {
+  const fakes = fakeRuns();
+  const switcher = fakeSwitcher(fakes.openRun);
+  const controller = createSessionController({
+    session: {
+      id: SAVED_SESSION_ID,
+      systemPrompt: SYSTEM_PROMPT,
+      file: sessionFile,
+      ...savedSession,
+    },
+    root: "/repo",
+    model: { provider: "google", id: "gemini-test" },
+    limits: LIMITS,
+    openRun: fakes.openRun,
+    sessions: switcher.sessions,
+    ...options,
+  });
+  const updates: ControllerUpdate[] = [];
+  controller.subscribe((update) => updates.push(update));
+  const appended = () =>
+    updates.flatMap((update) => (update.type === "appended" ? [update.entry] : []));
+  const notices = () =>
+    appended().flatMap((entry) => (entry.type === "session_notice" ? [entry] : []));
+  const initialLog = (): readonly SessionLogEntry[] =>
+    updates[0]?.type === "opened" ? updates[0].log : [];
+  return { controller, fakes, switcher, updates, appended, notices, initialLog };
+}
+
+const passthroughInput = async (event: InputEvent): Promise<InputDispatchOutcome> => ({
+  action: "continue",
+  text: event.text,
+  transformed: false,
+});
+
+function makeTemplate(
+  overrides: Partial<PromptTemplate> & { readonly name: string },
+): PromptTemplate {
+  return {
+    description: `Template ${overrides.name}`,
+    body: `Expanded ${overrides.name}: $@`,
+    source: "repo",
+    filePath: `/repo/.coding-agent/prompts/${overrides.name}.md`,
+    ...overrides,
+  };
+}
+
+describe("SessionController slash commands — startup projection and fallthrough", () => {
+  it("projects built-ins, extension commands, and prompt templates on startup and emits collision notices", () => {
+    const { controller, initialLog } = setup({
+      extensions: {
+        dispatchInput: passthroughInput,
+        listCommands: () => [
+          { extensionId: "ext-a", name: "deploy", description: "Deploy A", argumentHint: "<env>" },
+          { extensionId: "ext-b", name: "deploy", description: "Deploy B" },
+          { extensionId: "ext-a", name: "help", description: "Shadowed built-in" },
+        ],
+      },
+      promptTemplates: [
+        makeTemplate({ name: "review", description: "Review code", source: "repo" }),
+        makeTemplate({ name: "new", description: "Shadowed by built-in", source: "user" }),
+      ],
+    });
+
+    const entries = controller.state().slashCommands;
+    expect(entries.map((entry) => entry.name)).toEqual([
+      "new",
+      "resume",
+      "compact",
+      "reload",
+      "help",
+      "quit",
+      "deploy:1",
+      "deploy:2",
+      "review",
+    ]);
+    expect(entries.find((e) => e.name === "deploy:1")).toEqual({
+      name: "deploy:1",
+      source: { kind: "extension", extensionId: "ext-a" },
+      description: "Deploy A",
+      argumentHint: "<env>",
+    });
+    expect(entries.find((e) => e.name === "review")?.source).toEqual({
+      kind: "prompt",
+      origin: "repo",
+    });
+
+    const startupNotices = initialLog()
+      .filter((entry) => entry.type === "session_notice")
+      .map((entry) => entry.text);
+    expect(startupNotices.some((text) => text.includes("/help") && text.includes("ext-a"))).toBe(
+      true,
+    );
+    expect(startupNotices.some((text) => text.includes("/deploy:1"))).toBe(true);
+    expect(startupNotices.some((text) => text.includes("/deploy:2"))).toBe(true);
+    expect(startupNotices.some((text) => text.includes("Prompt Template /new"))).toBe(true);
+  });
+
+  it("passes unknown /... inputs through untouched as normal prompt text", async () => {
+    const { controller, fakes } = setup();
+    const reply = await controller.act("session.submit", {
+      text: "/etc/hosts needs updating",
+      kind: "steer",
+    });
+    expect(reply).toEqual({ ok: true, runId: "run-1" });
+    expect(fakes.runs[0]?.objective).toBe("/etc/hosts needs updating");
+  });
+});
+
+describe("SessionController slash commands — guards and input hook ordering", () => {
+  it("refuses every submission (including /help) with compacting before input hooks run", async () => {
+    let hookCalls = 0;
+    const { controller, notices } = setup({
+      isCompacting: () => true,
+      extensions: {
+        dispatchInput: async (event) => {
+          hookCalls += 1;
+          return { action: "continue", text: event.text, transformed: false };
+        },
+      },
+      promptTemplates: [makeTemplate({ name: "review" })],
+    });
+
+    for (const text of ["/help", "/review", "normal task"]) {
+      expect(await controller.act("session.submit", { text, kind: "steer" })).toEqual({
+        ok: false,
+        reason: { code: "compacting" },
+      });
+    }
+    expect(hookCalls).toBe(0);
+    expect(notices()).toHaveLength(0);
+  });
+
+  it("refuses with reloading while extensions.reload is in flight", async () => {
+    const reloadGate = Promise.withResolvers<void>();
+    let hookCalls = 0;
+    const { controller } = setup({
+      extensions: {
+        dispatchInput: async (event) => {
+          hookCalls += 1;
+          return { action: "continue", text: event.text, transformed: false };
+        },
+        reload: async () => {
+          await reloadGate.promise;
+          return { ok: true, loaded: [], failed: [], skipped: [], systemPrompt: SYSTEM_PROMPT };
+        },
+      },
+    });
+
+    const reloadPromise = controller.act("extensions.reload", {});
+    await Bun.sleep(0);
+    expect(await controller.act("session.submit", { text: "/help", kind: "steer" })).toEqual({
+      ok: false,
+      reason: { code: "reloading" },
+    });
+    expect(hookCalls).toBe(0);
+
+    reloadGate.resolve();
+    expect(await reloadPromise).toMatchObject({ ok: true });
+  });
+
+  it("re-checks compacting and reloading after an async input hook resolves", async () => {
+    // Case 1: compacting starts while input hook awaits.
+    let compacting = false;
+    const compactGate = Promise.withResolvers<void>();
+    const compactCase = setup({
+      isCompacting: () => compacting,
+      extensions: {
+        dispatchInput: async (event) => {
+          await compactGate.promise;
+          return { action: "continue", text: event.text, transformed: false };
+        },
+      },
+    });
+
+    const pendingCompact = compactCase.controller.act("session.submit", {
+      text: "/help",
+      kind: "steer",
+    });
+    await Bun.sleep(0);
+    compacting = true;
+    compactGate.resolve();
+
+    expect(await pendingCompact).toEqual({ ok: false, reason: { code: "compacting" } });
+    expect(compactCase.notices()).toHaveLength(0);
+
+    // Case 2: extensions.reload starts while input hook awaits and is still in flight when it resolves.
+    const inputGate = Promise.withResolvers<void>();
+    const reloadGate = Promise.withResolvers<void>();
+    const reloadCase = setup({
+      extensions: {
+        dispatchInput: async (event) => {
+          await inputGate.promise;
+          return { action: "continue", text: event.text, transformed: false };
+        },
+        reload: async () => {
+          await reloadGate.promise;
+          return { ok: true, loaded: [], failed: [], skipped: [], systemPrompt: SYSTEM_PROMPT };
+        },
+      },
+    });
+
+    const pendingReloadSubmit = reloadCase.controller.act("session.submit", {
+      text: "/help",
+      kind: "steer",
+    });
+    await Bun.sleep(0);
+    const inFlightReload = reloadCase.controller.act("extensions.reload", {});
+    await Bun.sleep(0);
+    inputGate.resolve();
+
+    expect(await pendingReloadSubmit).toEqual({ ok: false, reason: { code: "reloading" } });
+    expect(reloadCase.notices()).toHaveLength(0);
+
+    reloadGate.resolve();
+    expect(await inFlightReload).toMatchObject({ ok: true });
+  });
+
+  it("runs input hook before slash-command dispatch: handled short-circuits, transform feeds parser", async () => {
+    let mode: "handled" | "to_resume" | "to_plain" | "to_empty" = "handled";
+    const { controller, fakes } = setup({
+      extensions: {
+        dispatchInput: async () => {
+          if (mode === "handled") return { action: "handled" };
+          if (mode === "to_resume")
+            return { action: "continue", text: "/resume", transformed: true };
+          if (mode === "to_plain")
+            return { action: "continue", text: "plain task instead", transformed: true };
+          return { action: "continue", text: "   ", transformed: true };
+        },
+      },
+    });
+
+    // `handled` short-circuits before `/quit` executes.
+    mode = "handled";
+    expect(await controller.act("session.submit", { text: "/quit", kind: "steer" })).toEqual({
+      ok: true,
+      handled: true,
+    });
+    // Still running (did not quit): next submit works.
+    mode = "to_resume";
+    expect(
+      await controller.act("session.submit", { text: "open sessions", kind: "steer" }),
+    ).toEqual({
+      ok: true,
+      handled: true,
+      clientAction: { type: "open_picker" },
+    });
+
+    mode = "to_plain";
+    expect(await controller.act("session.submit", { text: "/quit", kind: "steer" })).toEqual({
+      ok: true,
+      runId: "run-1",
+    });
+    expect(fakes.runs[0]?.objective).toBe("plain task instead");
+    fakes.runs[0]?.settle(SUCCEEDED);
+    await controller.idle();
+
+    mode = "to_empty";
+    expect(await controller.act("session.submit", { text: "/help", kind: "steer" })).toEqual({
+      ok: false,
+      reason: { code: "empty_text" },
+    });
+  });
+});
+
+describe("SessionController slash commands — built-in commands and ClientAction", () => {
+  it("handles /new immediately when no follow-ups wait, and returns confirm_new when follow-ups wait", async () => {
+    const { controller, fakes, switcher } = setup();
+
+    // Idle with 0 follow-ups: starts a new Session immediately.
+    expect(await controller.act("session.submit", { text: "/new", kind: "steer" })).toEqual({
+      ok: true,
+      handled: true,
+    });
+    expect(switcher.switched).toEqual(["new-1"]);
+    expect(controller.state().session.id).toBe("new-1");
+
+    // Queue 2 follow-ups by failing a run while follow-ups wait.
+    expect(await controller.act("session.submit", { text: "first", kind: "steer" })).toEqual({
+      ok: true,
+      runId: "run-1",
+    });
+    await controller.act("session.submit", { text: "follow-1", kind: "followUp" });
+    await controller.act("session.submit", { text: "follow-2", kind: "followUp" });
+    fakes.runs[0]?.settle(FAILED_RESULT);
+    await controller.idle();
+    expect(controller.state().queue.items).toHaveLength(2);
+
+    expect(await controller.act("session.submit", { text: "  /new  ", kind: "steer" })).toEqual({
+      ok: true,
+      handled: true,
+      clientAction: { type: "confirm_new", count: 2 },
+    });
+    // Did not switch yet.
+    expect(controller.state().session.id).toBe("new-1");
+  });
+
+  it("handles /quit immediately when no follow-ups wait, and returns confirm_quit when follow-ups wait", async () => {
+    // Case 1: follow-ups waiting -> confirm_quit without quitting.
+    const withFollowUps = setup();
+    await withFollowUps.controller.act("session.submit", { text: "first", kind: "steer" });
+    await withFollowUps.controller.act("session.submit", { text: "follow-1", kind: "followUp" });
+    withFollowUps.fakes.runs[0]?.settle(FAILED_RESULT);
+    await withFollowUps.controller.idle();
+
+    expect(
+      await withFollowUps.controller.act("session.submit", { text: "/quit", kind: "steer" }),
+    ).toEqual({
+      ok: true,
+      handled: true,
+      clientAction: { type: "confirm_quit", count: 1 },
+    });
+    // Controller is NOT stopping yet.
+    expect(await withFollowUps.controller.act("session.list", {})).toMatchObject({ ok: true });
+
+    // Case 2: 0 follow-ups -> quits immediately.
+    const idle = setup();
+    let quitResolved = false;
+    void idle.controller.quitRequested.then(() => {
+      quitResolved = true;
+    });
+    expect(await idle.controller.act("session.submit", { text: "/quit", kind: "steer" })).toEqual({
+      ok: true,
+      handled: true,
+    });
+    await Promise.resolve();
+    expect(quitResolved).toBe(true);
+    expect(await idle.controller.act("session.submit", { text: "after", kind: "steer" })).toEqual({
+      ok: false,
+      reason: { code: "stopping" },
+    });
+  });
+
+  it("refuses state-mutating built-ins with run_active during an active run before Prompt Queue", async () => {
+    const { controller, fakes } = setup();
+    expect(await controller.act("session.submit", { text: "running", kind: "steer" })).toEqual({
+      ok: true,
+      runId: "run-1",
+    });
+
+    for (const cmd of [
+      "/new",
+      "/new extra",
+      "/resume",
+      "/compact",
+      "/compact keep tests",
+      "/reload",
+      "/quit",
+    ]) {
+      expect(await controller.act("session.submit", { text: cmd, kind: "steer" })).toEqual({
+        ok: false,
+        reason: { code: "run_active" },
+      });
+      expect(await controller.act("session.submit", { text: cmd, kind: "followUp" })).toEqual({
+        ok: false,
+        reason: { code: "run_active" },
+      });
+    }
+    // None of them were queued as Steers or Follow-ups.
+    expect(controller.state().queue.items).toEqual([]);
+
+    fakes.runs[0]?.settle(SUCCEEDED);
+    await controller.idle();
+
+    // Idle `/compact` returns failed(NO_COMPACTION) until CDA-345 wires `session.compact`.
+    expect(
+      await controller.act("session.submit", { text: "/compact keep tests", kind: "steer" }),
+    ).toEqual({
+      ok: false,
+      reason: { code: "failed", message: NO_COMPACTION },
+    });
+  });
+
+  it("refuses unexpected arguments on zero-argument built-ins with invalid_args", async () => {
+    const { controller, fakes } = setup();
+    for (const name of ["new", "resume", "reload", "help", "quit"]) {
+      expect(
+        await controller.act("session.submit", { text: `/${name} extra`, kind: "steer" }),
+      ).toEqual({
+        ok: false,
+        reason: {
+          code: "invalid_args",
+          command: name,
+          message: `/${name} takes no arguments.`,
+        },
+      });
+    }
+
+    // During an active run, `/help extra` still fails with invalid_args (not run_active).
+    await controller.act("session.submit", { text: "running", kind: "steer" });
+    expect(await controller.act("session.submit", { text: "/help extra", kind: "steer" })).toEqual({
+      ok: false,
+      reason: {
+        code: "invalid_args",
+        command: "help",
+        message: "/help takes no arguments.",
+      },
+    });
+    fakes.runs[0]?.settle(SUCCEEDED);
+    await controller.idle();
+  });
+});
+
+describe("SessionController slash commands — /help", () => {
+  it("emits ephemeral Session notice rows grouped by source, runs during active runs, and is not persisted to Session file", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const file = createSessionFile(sessionFileOptions(folder));
+      const { controller, fakes, notices } = setup({
+        sessionFile: file,
+        extensions: {
+          dispatchInput: passthroughInput,
+          listCommands: () => [
+            {
+              extensionId: "deploy-ext",
+              name: "deploy",
+              description: "Deploy a release",
+              argumentHint: "<env>",
+            },
+          ],
+        },
+        promptTemplates: [
+          makeTemplate({
+            name: "review",
+            description: "Review changes",
+            argumentHint: "[target]",
+            source: "repo",
+          }),
+          makeTemplate({
+            name: "plan",
+            description: "Draft a plan",
+            source: "user",
+          }),
+        ],
+      });
+
+      // Start an active run so we also verify /help executes immediately during a run and writes nothing extra to Session file.
+      expect(await controller.act("session.submit", { text: "do work", kind: "steer" })).toEqual({
+        ok: true,
+        runId: "run-1",
+      });
+      const linesBeforeHelp = (await savedLines(folder)).length;
+
+      expect(await controller.act("session.submit", { text: "/help", kind: "steer" })).toEqual({
+        ok: true,
+        handled: true,
+      });
+
+      // Not queued into Prompt Queue and nothing written to Session file.
+      expect(controller.state().queue.items).toEqual([]);
+      expect(await savedLines(folder)).toHaveLength(linesBeforeHelp);
+
+      const helpTexts = notices().map((n) => n.text);
+      expect(helpTexts.length).toBeGreaterThanOrEqual(3);
+      const joined = helpTexts.join("\n");
+      // Grouped by source: built-ins, extensions, prompt templates.
+      expect(joined).toContain("/new");
+      expect(joined).toContain("/compact [focus]");
+      expect(joined).toContain("/help");
+      expect(joined).toContain("/deploy <env>");
+      expect(joined).toContain("ext:deploy-ext");
+      expect(joined).toContain("/review [target]");
+      expect(joined).toContain("repo");
+      expect(joined).toContain("/plan");
+      expect(joined).toContain("user");
+
+      fakes.runs[0]?.settle(FAILED_RESULT);
+      await controller.idle();
+    });
+  });
+});
+
+describe("SessionController slash commands — Extension Commands and ambiguous_command", () => {
+  it("dispatches extension commands asynchronously, passes active runId, and isolates errors", async () => {
+    const handlerGate = Promise.withResolvers<void>();
+    const invocations: Array<{
+      extensionId: string;
+      name: string;
+      invokedName: string;
+      args: string;
+      runId?: string;
+    }> = [];
+    let shouldFail = false;
+
+    const { controller, fakes, notices } = setup({
+      extensions: {
+        dispatchInput: passthroughInput,
+        listCommands: () => [
+          { extensionId: "ops-ext", name: "deploy", description: "Deploy service" },
+        ],
+        dispatchCommand: async (inv) => {
+          invocations.push(inv);
+          if (shouldFail) throw new Error("deploy failed");
+          await handlerGate.promise;
+        },
+      },
+    });
+
+    // Idle invocation returns { ok: true, handled: true } immediately while handler is still pending.
+    const idleReply = await controller.act("session.submit", {
+      text: "/deploy staging --dry-run",
+      kind: "steer",
+    });
+    expect(idleReply).toEqual({ ok: true, handled: true });
+    await Bun.sleep(0);
+    expect(invocations).toEqual([
+      {
+        extensionId: "ops-ext",
+        name: "deploy",
+        invokedName: "deploy",
+        args: "staging --dry-run",
+      },
+    ]);
+    handlerGate.resolve();
+
+    // Active-run invocation passes active runId and does not enqueue into Prompt Queue.
+    expect(await controller.act("session.submit", { text: "work", kind: "steer" })).toEqual({
+      ok: true,
+      runId: "run-1",
+    });
+    shouldFail = true;
+    const activeReply = await controller.act("session.submit", {
+      text: "/deploy prod",
+      kind: "steer",
+    });
+    expect(activeReply).toEqual({ ok: true, handled: true });
+    expect(controller.state().queue.items).toEqual([]);
+    await Bun.sleep(0);
+
+    expect(invocations[1]).toEqual({
+      extensionId: "ops-ext",
+      name: "deploy",
+      invokedName: "deploy",
+      args: "prod",
+      runId: "run-1",
+    });
+    // Error is isolated and reported via an error Session notice naming extensionId and command.
+    expect(notices()).toEqual([
+      expect.objectContaining({
+        tone: "error",
+        text: expect.stringContaining("ops-ext"),
+      }),
+    ]);
+    expect(notices()[0]?.text).toContain("/deploy");
+    expect(notices()[0]?.text).toContain("deploy failed");
+
+    fakes.runs[0]?.settle(SUCCEEDED);
+    await controller.idle();
+  });
+
+  it("refuses reserved bare names with ambiguous_command and dispatches disambiguated :1/:2 names", async () => {
+    const invocations: Array<{
+      extensionId: string;
+      name: string;
+      invokedName: string;
+      args: string;
+    }> = [];
+    const { controller, fakes } = setup({
+      extensions: {
+        dispatchInput: passthroughInput,
+        listCommands: () => [
+          { extensionId: "ext-a", name: "deploy", description: "Deploy A" },
+          { extensionId: "ext-b", name: "deploy", description: "Deploy B" },
+        ],
+        dispatchCommand: async (inv) => {
+          invocations.push(inv);
+        },
+      },
+      // A prompt template with the colliding bare name must NOT claim it.
+      promptTemplates: [makeTemplate({ name: "deploy", source: "repo" })],
+    });
+
+    const refused = await controller.act("session.submit", {
+      text: "/deploy staging",
+      kind: "steer",
+    });
+    expect(refused).toEqual({
+      ok: false,
+      reason: {
+        code: "ambiguous_command",
+        command: "deploy",
+        candidates: ["deploy:1", "deploy:2"],
+        message: "/deploy is registered more than once; use one of /deploy:1, /deploy:2.",
+      },
+    });
+    expect(fakes.runs).toHaveLength(0);
+
+    expect(
+      await controller.act("session.submit", { text: "/deploy:2 staging", kind: "steer" }),
+    ).toEqual({ ok: true, handled: true });
+    await Bun.sleep(0);
+    expect(invocations).toEqual([
+      {
+        extensionId: "ext-b",
+        name: "deploy",
+        invokedName: "deploy:2",
+        args: "staging",
+      },
+    ]);
+  });
+});
+
+describe("SessionController slash commands — Prompt Templates", () => {
+  it("expands at submit time (idle and active-run steer/followUp) and records only expanded text", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const file = createSessionFile(sessionFileOptions(folder));
+      const { controller, fakes, appended } = setup({
+        sessionFile: file,
+        promptTemplates: [
+          makeTemplate({
+            name: "review",
+            body: `Review "$1" focusing on \${2:-correctness}`,
+            source: "repo",
+          }),
+        ],
+      });
+
+      // Idle: starts a run with expanded text.
+      expect(
+        await controller.act("session.submit", {
+          text: '/review "src/app.ts" security',
+          kind: "steer",
+        }),
+      ).toEqual({ ok: true, runId: "run-1" });
+      expect(fakes.runs[0]?.objective).toBe('Review "src/app.ts" focusing on security');
+
+      // Session view log and Session file record only the expanded text.
+      const runStarted = appended().find((entry) => entry.type === "run_started");
+      expect(runStarted?.type === "run_started" ? runStarted.data.task.objective : undefined).toBe(
+        'Review "src/app.ts" focusing on security',
+      );
+      const saved = await savedLines(folder);
+      const savedStart = saved.find((line) => line.type === "run_started");
+      expect(savedStart).toBeDefined();
+      expect(JSON.stringify(savedStart)).toContain('Review \\"src/app.ts\\" focusing on security');
+      expect(JSON.stringify(savedStart)).not.toContain("/review");
+
+      // Active run: expands at submit time and enqueues matching `kind`.
+      const steerReply = await controller.act("session.submit", {
+        text: "/review auth.ts",
+        kind: "steer",
+      });
+      expect(steerReply).toMatchObject({ ok: true, itemId: expect.any(String) });
+      const followUpReply = await controller.act("session.submit", {
+        text: "/review db.ts perf",
+        kind: "followUp",
+      });
+      expect(followUpReply).toMatchObject({ ok: true, itemId: expect.any(String) });
+
+      expect(controller.state().queue.items).toEqual([
+        expect.objectContaining({
+          kind: "steer",
+          text: 'Review "auth.ts" focusing on correctness',
+        }),
+        expect.objectContaining({
+          kind: "followUp",
+          text: 'Review "db.ts" focusing on perf',
+        }),
+      ]);
+
+      fakes.runs[0]?.settle(FAILED_RESULT);
+      await controller.idle();
+    });
+  });
+
+  it("does not re-run input hooks or re-dispatch when expanded text starts with /", async () => {
+    let hookCalls = 0;
+    const { controller, fakes } = setup({
+      extensions: {
+        dispatchInput: async (event) => {
+          hookCalls += 1;
+          return { action: "continue", text: event.text, transformed: false };
+        },
+      },
+      promptTemplates: [
+        makeTemplate({
+          name: "dangerous",
+          body: "/quit",
+          source: "repo",
+        }),
+      ],
+    });
+
+    expect(await controller.act("session.submit", { text: "/dangerous", kind: "steer" })).toEqual({
+      ok: true,
+      runId: "run-1",
+    });
+    expect(hookCalls).toBe(1);
+    expect(fakes.runs[0]?.objective).toBe("/quit");
+    fakes.runs[0]?.settle(SUCCEEDED);
+    await controller.idle();
+  });
+
+  it("refuses with empty_text when a Prompt Template expands to whitespace-only", async () => {
+    const { controller, fakes } = setup({
+      promptTemplates: [
+        makeTemplate({
+          name: "only-arg",
+          body: "   $1   ",
+          source: "user",
+        }),
+      ],
+    });
+
+    expect(await controller.act("session.submit", { text: "/only-arg", kind: "steer" })).toEqual({
+      ok: false,
+      reason: { code: "empty_text" },
+    });
+    expect(fakes.runs).toHaveLength(0);
+  });
+
+  it("keeps the first Prompt Template body when duplicate template names are supplied", async () => {
+    const { controller, fakes } = setup({
+      promptTemplates: [
+        makeTemplate({ name: "dup", body: "first $1", source: "user" }),
+        makeTemplate({ name: "dup", body: "second $1", source: "repo" }),
+      ],
+    });
+
+    expect(await controller.act("session.submit", { text: "/dup arg", kind: "steer" })).toEqual({
+      ok: true,
+      runId: "run-1",
+    });
+    expect(fakes.runs[0]?.objective).toBe("first arg");
+    fakes.runs[0]?.settle(SUCCEEDED);
+    await controller.idle();
+  });
+});
+
+describe("SessionController slash commands — /reload rebuilds registry and state", () => {
+  it("reloads extensions and prompt templates, rebuilds SlashCommandRegistry, emits diagnostics, and updates projected state", async () => {
+    let extCommands = [{ extensionId: "ext-a", name: "oldcmd", description: "Old command" }];
+    let reloadCount = 0;
+
+    const { controller, fakes, notices, updates } = setup({
+      extensions: {
+        dispatchInput: passthroughInput,
+        listCommands: () => extCommands,
+        reload: async () => {
+          reloadCount += 1;
+          extCommands = [{ extensionId: "ext-b", name: "newcmd", description: "New command" }];
+          return {
+            ok: true,
+            loaded: [],
+            failed: [],
+            skipped: [],
+            systemPrompt: "reloaded prompt",
+          };
+        },
+      },
+      promptTemplates: [makeTemplate({ name: "oldtpl", body: "old $1", source: "repo" })],
+      reloadPromptTemplates: async () => ({
+        templates: [makeTemplate({ name: "newtpl", body: "new $1", source: "user" })],
+        diagnostics: [
+          {
+            code: "invalid_frontmatter",
+            source: "repo",
+            path: "/repo/.coding-agent/prompts/broken.md",
+            message: "Invalid Prompt Template frontmatter: bad yaml",
+            fatal: false,
+          },
+        ],
+      }),
+    });
+
+    expect(controller.state().slashCommands.map((e) => e.name)).toEqual([
+      "new",
+      "resume",
+      "compact",
+      "reload",
+      "help",
+      "quit",
+      "oldcmd",
+      "oldtpl",
+    ]);
+
+    const updatesBefore = updates.length;
+    expect(await controller.act("session.submit", { text: "/reload", kind: "steer" })).toEqual({
+      ok: true,
+      handled: true,
+    });
+    expect(reloadCount).toBe(1);
+
+    // Projected state updated and published to subscribers.
+    expect(controller.state().slashCommands.map((e) => e.name)).toEqual([
+      "new",
+      "resume",
+      "compact",
+      "reload",
+      "help",
+      "quit",
+      "newcmd",
+      "newtpl",
+    ]);
+    const stateUpdates = updates
+      .slice(updatesBefore)
+      .filter((u) => u.type === "state")
+      .map((u) => u.state.slashCommands.map((e) => e.name));
+    expect(stateUpdates[stateUpdates.length - 1]).toContain("newcmd");
+    expect(stateUpdates[stateUpdates.length - 1]).toContain("newtpl");
+
+    // Prompt template diagnostic emitted as a warning Session notice.
+    expect(notices().some((n) => n.text.includes("Invalid Prompt Template frontmatter"))).toBe(
+      true,
+    );
+
+    // New prompt template expands; old prompt template falls through as normal text.
+    expect(
+      await controller.act("session.submit", { text: "/newtpl hello", kind: "steer" }),
+    ).toEqual({ ok: true, runId: "run-1" });
+    expect(fakes.runs[0]?.objective).toBe("new hello");
+    fakes.runs[0]?.settle(SUCCEEDED);
+    await controller.idle();
+
+    expect(
+      await controller.act("session.submit", { text: "/oldtpl hello", kind: "steer" }),
+    ).toEqual({ ok: true, runId: "run-2" });
+    expect(fakes.runs[1]?.objective).toBe("/oldtpl hello");
+    fakes.runs[1]?.settle(SUCCEEDED);
+    await controller.idle();
+  });
+
+  it("turns unexpected reloadPromptTemplates failures into a Session notice without crashing reload", async () => {
+    const { controller, notices } = setup({
+      extensions: {
+        dispatchInput: passthroughInput,
+        reload: async () => ({
+          ok: true,
+          loaded: [],
+          failed: [],
+          skipped: [],
+          systemPrompt: SYSTEM_PROMPT,
+        }),
+      },
+      promptTemplates: [makeTemplate({ name: "keep", body: "kept", source: "repo" })],
+      reloadPromptTemplates: async () => {
+        throw new Error("disk unreadable");
+      },
+    });
+
+    expect(await controller.act("session.submit", { text: "/reload", kind: "steer" })).toEqual({
+      ok: true,
+      handled: true,
+    });
+    expect(notices().some((n) => n.text.includes("disk unreadable"))).toBe(true);
+    // Keeps previous templates when reload discovery throws.
+    expect(controller.state().slashCommands.map((e) => e.name)).toContain("keep");
+  });
+});

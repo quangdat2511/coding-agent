@@ -288,3 +288,35 @@ function lookup(targets: ReadonlyMap<string, Target>, text: string): SlashComman
   }
   return { kind: "builtin", name };
 }
+
+// Formats `/help` output as ephemeral Session notice rows grouped by source (ADR 0014 §1.2, §4.2).
+export function formatHelpGroups(entries: readonly SlashCommandEntry[]): readonly string[] {
+  const builtins = entries.filter((entry) => entry.source.kind === "builtin");
+  const extensions = entries.filter((entry) => entry.source.kind === "extension");
+  const prompts = entries.filter((entry) => entry.source.kind === "prompt");
+
+  const formatEntry = (entry: SlashCommandEntry): string => {
+    const usage =
+      entry.argumentHint === undefined ? `/${entry.name}` : `/${entry.name} ${entry.argumentHint}`;
+    const desc = entry.description === "" ? "" : ` — ${entry.description}`;
+    const source =
+      entry.source.kind === "builtin"
+        ? ""
+        : entry.source.kind === "extension"
+          ? ` (ext:${entry.source.extensionId})`
+          : ` (${entry.source.origin})`;
+    return `  ${usage}${desc}${source}`;
+  };
+
+  const groups: string[] = [];
+  if (builtins.length > 0) {
+    groups.push(["Built-in commands:", ...builtins.map(formatEntry)].join("\n"));
+  }
+  if (extensions.length > 0) {
+    groups.push(["Extension commands:", ...extensions.map(formatEntry)].join("\n"));
+  }
+  if (prompts.length > 0) {
+    groups.push(["Prompt templates:", ...prompts.map(formatEntry)].join("\n"));
+  }
+  return groups;
+}
