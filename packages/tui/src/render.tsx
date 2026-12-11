@@ -1,5 +1,14 @@
 import { homedir } from "node:os";
 import { render } from "ink";
+import {
+  type AutocompleteView,
+  autocompleteRows,
+  autocompleteView,
+  enterCompletion,
+  parseSlashPrompt,
+  tabCompletionText,
+  wantedAutocompleteRows,
+} from "./autocomplete.ts";
 import { StylingProvider, stylingAllowed } from "./colors.ts";
 import { type Editor, type EditorLayout, EMPTY_EDITOR, edit, editorView } from "./editor.ts";
 import {
@@ -35,6 +44,7 @@ import {
   type KeyPress,
   type PickerState,
   QUIET_MS,
+  routeAutocompleteKey,
   routeKey,
   routePaste,
 } from "./input.ts";
@@ -85,6 +95,8 @@ import { sessionViewRows, TASK_MARKER } from "./rows.ts";
 import type {
   PendingApproval,
   PendingExtensionDialog,
+  TuiArgumentCompletionItem,
+  TuiClientAction,
   TuiHandle,
   TuiHandlers,
   TuiModel,
@@ -128,6 +140,13 @@ export interface TuiProps {
   // are props and the shortcuts themselves are in the model.
   readonly onExtensionShortcut?: (command: string) => void | Promise<void>;
   readonly onShortcutConflicts?: (conflicts: readonly ShortcutConflict[]) => void;
+  // Fetches dynamic argument completions for an Extension Command during the argument phase
+  // (ADR 0014 §3.3, §5.6). Kept outside TuiModel/SessionController JSON state.
+  readonly onRequestArgumentCompletions?: (
+    command: string,
+    argumentPrefix: string,
+    signal: AbortSignal,
+  ) => Promise<readonly TuiArgumentCompletionItem[] | null>;
 }
 
 export interface MountedTui extends TuiHandle {
@@ -171,6 +190,11 @@ export function renderTui(props: {
   startInPicker?: boolean;
   onExtensionShortcut?: (command: string) => void | Promise<void>;
   onShortcutConflicts?: (conflicts: readonly ShortcutConflict[]) => void;
+  onRequestArgumentCompletions?: (
+    command: string,
+    argumentPrefix: string,
+    signal: AbortSignal,
+  ) => Promise<readonly TuiArgumentCompletionItem[] | null>;
 }): TuiHandle {
   const streams = { stdout: process.stdout, stdin: process.stdin };
   const { update, unmount } = mountTui(
@@ -186,6 +210,9 @@ export function renderTui(props: {
       ...(props.onShortcutConflicts === undefined
         ? {}
         : { onShortcutConflicts: props.onShortcutConflicts }),
+      ...(props.onRequestArgumentCompletions === undefined
+        ? {}
+        : { onRequestArgumentCompletions: props.onRequestArgumentCompletions }),
     },
     streams,
     { kittyKeyboard: true },
@@ -239,6 +266,130 @@ export function mountTui(
   // one first-in, first-out queue, and the person answers the one that came first (ADR 0011 §5.2).
   const arrivals = new Map<string, number>();
   let arrived = 0;
+  // Slash-command autocomplete state (ADR 0014 §5).
+  let autocompleteSelected = 0;
+  let autocompleteWindowStart = 0;
+  let autocompleteLastText = "";
+  let autocompleteDismissedFor: string | undefined;
+  let slashCommandsKey = JSON.stringify(model.slashCommands ?? []);
+  let slashCommandsVersion = 0;
+  let argQueryKey: string | undefined;
+  let argItems: readonly TuiArgumentCompletionItem[] | undefined;
+  let argAbort: AbortController | undefined;
+  let argRequestId = 0;
+
+  function abortArgumentCompletions() {
+    argRequestId++;
+    argAbort?.abort();
+    argAbort = undefined;
+    argQueryKey = undefined;
+    argItems = undefined;
+  }
+
+  function resetAutocomplete() {
+    autocompleteSelected = 0;
+    autocompleteWindowStart = 0;
+    autocompleteLastText = "";
+    autocompleteDismissedFor = undefined;
+    abortArgumentCompletions();
+  }
+
+  function currentAutocomplete(): AutocompleteView | undefined {
+    if (modeNow() !== "prompt" || resting()) {
+      return undefined;
+    }
+    if (autocompleteDismissedFor === input.prompt.text) {
+      return undefined;
+    }
+    if (autocompleteDismissedFor !== undefined) {
+      autocompleteDismissedFor = undefined;
+    }
+    if (input.prompt.text !== autocompleteLastText) {
+      autocompleteSelected = 0;
+      autocompleteWindowStart = 0;
+      autocompleteLastText = input.prompt.text;
+    }
+    return autocompleteView(
+      model.slashCommands ?? [],
+      input.prompt.text,
+      input.prompt.cursor,
+      autocompleteSelected,
+      argItems,
+    );
+  }
+
+  function syncArgumentCompletions() {
+    if (modeNow() !== "prompt" || resting() || autocompleteDismissedFor === input.prompt.text) {
+      abortArgumentCompletions();
+      return;
+    }
+    const parsed = parseSlashPrompt(input.prompt.text, input.prompt.cursor);
+    if (parsed?.phase !== "argument") {
+      abortArgumentCompletions();
+      return;
+    }
+    const command = (model.slashCommands ?? []).find((entry) => entry.name === parsed.commandName);
+    if (
+      command === undefined ||
+      command.source.kind !== "extension" ||
+      props.onRequestArgumentCompletions === undefined
+    ) {
+      abortArgumentCompletions();
+      return;
+    }
+    const queryKey = `${slashCommandsVersion}:${command.name}:${parsed.argumentPrefix}`;
+    if (queryKey === argQueryKey) {
+      return;
+    }
+    abortArgumentCompletions();
+    argQueryKey = queryKey;
+    const expectedId = argRequestId;
+    const expectedText = input.prompt.text;
+    const expectedCursor = input.prompt.cursor;
+    const expectedVersion = slashCommandsVersion;
+    const controller = new AbortController();
+    argAbort = controller;
+    let pending: Promise<readonly TuiArgumentCompletionItem[] | null>;
+    try {
+      pending = props.onRequestArgumentCompletions(
+        command.name,
+        parsed.argumentPrefix,
+        controller.signal,
+      );
+    } catch {
+      return;
+    }
+    pending.then(
+      (raw) => {
+        if (
+          unmounted !== undefined ||
+          expectedId !== argRequestId ||
+          controller.signal.aborted ||
+          modeNow() !== "prompt" ||
+          resting() ||
+          input.prompt.text !== expectedText ||
+          input.prompt.cursor !== expectedCursor ||
+          slashCommandsVersion !== expectedVersion ||
+          autocompleteDismissedFor === input.prompt.text
+        ) {
+          return;
+        }
+        const normalized = normalizeArgumentCompletions(raw);
+        if (argAbort === controller) {
+          argAbort = undefined;
+        }
+        argItems = normalized;
+        autocompleteSelected = 0;
+        autocompleteWindowStart = 0;
+        draw();
+      },
+      () => {
+        if (argAbort === controller) {
+          argAbort = undefined;
+        }
+      },
+    );
+  }
 
   // Notes what is pending in the model, and forgets what is not any more.
   function trackArrivals() {
@@ -366,12 +517,14 @@ export function mountTui(
       columns: inner,
       maxItemRows,
     });
+    const completion = currentAutocomplete();
     const layoutFor = (view: QueueStripView) =>
       frameLayout(
         screenRows,
         prompt.rows.length,
         stripHidden ? 0 : queueStripHeight(model.queue, view),
         widgets.length,
+        wantedAutocompleteRows(completion),
       );
     let edited = editLayout(maxItemRows);
     let strip = stripView(edited);
@@ -395,6 +548,7 @@ export function mountTui(
     const reasonLayout: EditorLayout = { kind: "row", columns: overlay.reasonColumns };
     const dialogBox = dialogGeometry(inner, frame.sessionViewHeight);
     return {
+      completion,
       widgets,
       dialogBox,
       columns,
@@ -425,9 +579,17 @@ export function mountTui(
   }
 
   // The hints of the mode that has the keys.
-  function hintMode(mode: InputMode, summaryRows: number, dialogRows: number): HintMode {
+  function hintMode(
+    mode: InputMode,
+    summaryRows: number,
+    dialogRows: number,
+    autocompleteOpen: boolean,
+  ): HintMode {
     switch (mode) {
       case "prompt":
+        if (autocompleteOpen) {
+          return "autocomplete";
+        }
         return model.run === undefined ? "idle" : "prompt";
       case "queue":
         return model.run === undefined ? "queueIdle" : "queue";
@@ -462,8 +624,25 @@ export function mountTui(
       return;
     }
     turnSpinner();
-    const { columns, inner, prompt, frame, overlay, reasonLayout, strip, widgets, dialogBox } =
-      measure();
+    const {
+      completion,
+      columns,
+      inner,
+      prompt,
+      frame,
+      overlay,
+      reasonLayout,
+      strip,
+      widgets,
+      dialogBox,
+    } = measure();
+    const laidOutAutocomplete = autocompleteRows(
+      completion,
+      frame.autocomplete,
+      inner,
+      autocompleteWindowStart,
+    );
+    autocompleteWindowStart = laidOutAutocomplete.start;
     const viewportHeight = frame.sessionViewHeight;
     const rows = sessionViewRows(model.sessionView, inner);
     // With no Session view row in view there is nothing to scroll. Moving would anchor the viewport
@@ -550,10 +729,11 @@ export function mountTui(
           picker={picker}
           widgets={frame.widgets > 0 ? widgets : []}
           queue={queueRows}
+          autocomplete={laidOutAutocomplete.rows}
           prompt={prompt}
           usage={model.session.usage}
           hints={keyHints(
-            hintMode(mode, overlay.summaryRows, dialogBox.rows),
+            hintMode(mode, overlay.summaryRows, dialogBox.rows, frame.autocomplete > 0),
             bindings,
             hints,
             model.queue.items.length > 0,
@@ -567,16 +747,93 @@ export function mountTui(
           dialog={dialogProps}
           cursor={cursor}
           interactive={interactive}
-          onKey={(text: string, key: KeyPress) =>
+          onKey={(text: string, key: KeyPress) => {
+            if (handleAutocompleteKey(text, key)) {
+              return;
+            }
             perform(
               routeKey(resting() ? "queue" : modeNow(), text, key, bindings, dialogOnTop()?.kind),
-            )
-          }
+            );
+          }}
           onPaste={(text: string) => perform(routePaste(modeNow(), text, dialogOnTop()?.kind))}
           onWheel={(direction) => draw(direction * WHEEL_ROWS)}
         />
       </StylingProvider>,
     );
+  }
+
+  // Handles Up/Down, Tab, Enter, and Esc ahead of the Key table while autocomplete is open
+  // (ADR 0014 §5.3).
+  function handleAutocompleteKey(text: string, key: KeyPress): boolean {
+    if (modeNow() !== "prompt" || resting()) {
+      return false;
+    }
+    const completion = currentAutocomplete();
+    if (completion === undefined || measure().frame.autocomplete <= 0) {
+      return false;
+    }
+    const action = routeAutocompleteKey(text, key);
+    if (action === undefined) {
+      return false;
+    }
+    lastActivity = now();
+    input = { ...input, notice: undefined, quitPending: undefined, switchPending: undefined };
+    switch (action.kind) {
+      case "close":
+        autocompleteDismissedFor = input.prompt.text;
+        abortArgumentCompletions();
+        draw();
+        return true;
+      case "move":
+        if (completion.phase !== "hint") {
+          const total = completion.items.length;
+          autocompleteSelected = (completion.selected + action.direction + total) % total;
+          draw();
+        }
+        return true;
+      case "tab": {
+        const next = tabCompletionText(completion);
+        if (next === undefined) {
+          return true;
+        }
+        input = {
+          ...input,
+          prompt: { text: next.text, cursor: next.text.length, start: 0 },
+        };
+        autocompleteSelected = 0;
+        autocompleteWindowStart = 0;
+        autocompleteLastText = next.text;
+        if (next.dismiss) {
+          autocompleteDismissedFor = next.text;
+          abortArgumentCompletions();
+        } else {
+          syncArgumentCompletions();
+        }
+        draw();
+        return true;
+      }
+      case "enter": {
+        const accepted = enterCompletion(completion);
+        if (accepted === undefined) {
+          return false;
+        }
+        input = {
+          ...input,
+          prompt: { text: accepted.text, cursor: accepted.text.length, start: 0 },
+        };
+        if (accepted.submit) {
+          submitTask("steer");
+          draw();
+        } else {
+          autocompleteSelected = 0;
+          autocompleteWindowStart = 0;
+          autocompleteLastText = accepted.text;
+          syncArgumentCompletions();
+          draw();
+        }
+        return true;
+      }
+    }
   }
 
   // Whether the keys rest because the selected item left by itself less than QUIET_MS ago. While
@@ -767,6 +1024,7 @@ export function mountTui(
         }
       }
     }
+    syncArgumentCompletions();
     draw(scroll);
   }
 
@@ -852,14 +1110,71 @@ export function mountTui(
   function submitTask(kind: "steer" | "followUp") {
     const task = input.prompt.text.trim();
     input = { ...input, prompt: EMPTY_EDITOR };
+    resetAutocomplete();
     if (task === "") {
       return;
     }
     const text = task.normalize("NFC");
-    settle(handlers.onAction("session.submit", { text, kind }), (reason) => {
-      restorePrompt(text);
-      return describeSubmitRefusal(reason);
-    });
+    handlers.onAction("session.submit", { text, kind }).then(
+      (answer) => {
+        if (unmounted !== undefined) {
+          return;
+        }
+        if (answer.ok) {
+          if ("handled" in answer && answer.clientAction !== undefined) {
+            applyClientAction(answer.clientAction);
+          }
+          return;
+        }
+        restoreSubmittedText(text);
+        showNotice(describeSubmitRefusal(answer.reason));
+      },
+      (error: unknown) => {
+        if (unmounted !== undefined) {
+          return;
+        }
+        restoreSubmittedText(text);
+        showNotice(`The request failed: ${messageOf(error)}`);
+      },
+    );
+  }
+
+  function restoreSubmittedText(text: string) {
+    restorePrompt(text);
+    // Suppress autocomplete on restored slash text until the user edits it (ADR 0014 §5.4).
+    if (input.prompt.text.startsWith("/")) {
+      autocompleteDismissedFor = input.prompt.text;
+      abortArgumentCompletions();
+    }
+  }
+
+  function applyClientAction(action: TuiClientAction) {
+    switch (action.type) {
+      case "open_picker":
+        openPicker();
+        draw();
+        break;
+      case "confirm_new":
+        input = {
+          ...input,
+          switchPending: { kind: "new", count: action.count },
+          notice: newSessionConfirmation(action.count),
+        };
+        draw();
+        break;
+      case "confirm_quit":
+        input = {
+          ...input,
+          quitPending: action.count,
+          notice: quitConfirmation(action.count),
+        };
+        draw();
+        break;
+      default: {
+        const unhandled: never = action;
+        throw new Error(`Unhandled clientAction: ${JSON.stringify(unhandled)}`);
+      }
+    }
   }
 
   // Puts `text` ahead of the draft, with `separator` between them when there is a draft. The
@@ -1303,6 +1618,14 @@ export function mountTui(
       const previous = model;
       model = next;
       rebindShortcuts();
+      const nextSlashCommandsKey = JSON.stringify(next.slashCommands ?? []);
+      if (nextSlashCommandsKey !== slashCommandsKey) {
+        slashCommandsKey = nextSlashCommandsKey;
+        slashCommandsVersion++;
+        abortArgumentCompletions();
+        autocompleteSelected = 0;
+        autocompleteWindowStart = 0;
+      }
       trackArrivals();
       pruneSettled();
       const after = overlayKey();
@@ -1310,6 +1633,7 @@ export function mountTui(
         lastActivity = now();
       }
       reconcile(previous, next);
+      syncArgumentCompletions();
       draw();
       reportConflicts();
     },
@@ -1318,6 +1642,7 @@ export function mountTui(
     },
     unmount() {
       unmounted ??= (async () => {
+        abortArgumentCompletions();
         streams.stdout.off("resize", redraw);
         clearInterval(spinner);
         // waitUntilExit() adds a beforeExit listener that only unmount() removes, so it goes first.
@@ -1347,4 +1672,32 @@ function withTaken(
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function normalizeArgumentCompletions(
+  raw: unknown,
+): readonly TuiArgumentCompletionItem[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  const items: TuiArgumentCompletionItem[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null) {
+      continue;
+    }
+    const candidate = entry as {
+      value?: unknown;
+      label?: unknown;
+      description?: unknown;
+    };
+    if (typeof candidate.value !== "string") {
+      continue;
+    }
+    items.push({
+      value: candidate.value,
+      ...(typeof candidate.label === "string" ? { label: candidate.label } : {}),
+      ...(typeof candidate.description === "string" ? { description: candidate.description } : {}),
+    });
+  }
+  return items.length === 0 ? undefined : items;
 }

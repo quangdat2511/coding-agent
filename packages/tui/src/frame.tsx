@@ -1,7 +1,8 @@
 import { Box, Text, useCursor } from "ink";
 import type { ReactNode } from "react";
 import stringWidth from "string-width";
-import { AMBER, BLUE, GREEN, useColor } from "./colors.ts";
+import type { AutocompleteRow, AutocompleteSpan } from "./autocomplete.ts";
+import { AMBER, BLUE, GREEN, TONE_COLOR, useColor } from "./colors.ts";
 import type { EditorView } from "./editor.ts";
 import {
   bottomRightSpans,
@@ -60,13 +61,16 @@ export interface FrameLayout {
   readonly widgets: number;
   // The rows the Queue strip gets, 0 while nothing is queued.
   readonly queue: number;
+  // The rows the Slash-command autocomplete popup gets, 0 while closed.
+  readonly autocomplete: number;
   // The rows the Prompt shows.
   readonly prompt: number;
   // The frame row of the Session view's first row, of the first Extension Widget's, of the Queue
-  // strip's, and of the Prompt's.
+  // strip's, of the autocomplete popup's, and of the Prompt's.
   readonly sessionViewTop: number;
   readonly widgetsTop: number;
   readonly queueTop: number;
+  readonly autocompleteTop: number;
   readonly promptTop: number;
   // The rows of the whole frame, always the terminal's rows.
   readonly height: number;
@@ -96,12 +100,16 @@ export function frameLayout(
   promptRows = 1,
   queueRows = 0,
   widgetRows = 0,
+  autocompleteRows = 0,
 ): FrameLayout {
   const prompt = Math.max(1, Math.min(promptRows, screenRows));
   const spare = Math.max(0, screenRows - prompt);
   const bottom = spare >= 1;
   const top = spare >= 2;
-  const inside = Math.max(0, spare - (bottom ? 1 : 0) - (top ? 1 : 0));
+  const beforeAutocomplete = Math.max(0, spare - (bottom ? 1 : 0) - (top ? 1 : 0));
+  // Autocomplete claims rows between the borders/Prompt and the Queue strip (ADR 0014 §5.5).
+  const autocomplete = Math.min(Math.max(0, autocompleteRows), beforeAutocomplete);
+  const inside = beforeAutocomplete - autocomplete;
   const queue = Math.min(Math.max(0, queueRows), inside);
   const stripSeparator = queue > 0 && inside - queue >= 1;
   const afterQueue = inside - queue - (stripSeparator ? 1 : 0);
@@ -119,7 +127,8 @@ export function frameLayout(
   const sessionViewTop = top ? 1 : 0;
   const widgetsTop = sessionViewTop + sessionViewHeight + (separator ? 1 : 0);
   const queueTop = widgetsTop + widgets;
-  const promptTop = queueTop + queue + (queueSeparator ? 1 : 0);
+  const autocompleteTop = queueTop + queue + (queueSeparator ? 1 : 0);
+  const promptTop = autocompleteTop + autocomplete;
   return {
     top,
     separator,
@@ -129,10 +138,12 @@ export function frameLayout(
     sessionViewHeight,
     widgets,
     queue,
+    autocomplete,
     prompt,
     sessionViewTop,
     widgetsTop,
     queueTop,
+    autocompleteTop,
     promptTop,
     height: promptTop + prompt + (usage ? 1 : 0) + (bottom ? 1 : 0),
   };
@@ -248,6 +259,7 @@ export function Frame({
   picker,
   widgets,
   queue,
+  autocomplete,
   prompt,
   usage,
   hints,
@@ -275,6 +287,8 @@ export function Frame({
   widgets: readonly (readonly RowSpan[])[];
   // The rows of the Queue strip, as many as the layout gives it.
   queue: readonly QueueStripRow[];
+  // The rows of the Slash-command autocomplete popup, directly above the Prompt.
+  autocomplete?: readonly AutocompleteRow[];
   // The rows of the Prompt in view.
   prompt: EditorView;
   // The Session Usage to show directly under the Prompt, when the layout gives it a row.
@@ -359,6 +373,14 @@ export function Frame({
         </Sides>
       ) : null}
       {layout.queueSeparator ? <Separator columns={columns} /> : null}
+      {layout.autocomplete > 0 && autocomplete !== undefined ? (
+        <Sides height={layout.autocomplete} inner={inner}>
+          {autocomplete.slice(0, layout.autocomplete).map((row, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: autocomplete rows are laid out each frame
+            <AutocompleteRowView key={index} spans={row} />
+          ))}
+        </Sides>
+      ) : null}
       <Sides height={layout.prompt} inner={inner}>
         {prompt.rows.map((text, index) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: the rows are laid out again each frame
@@ -438,6 +460,28 @@ function WidgetRow({ spans }: { spans: readonly RowSpan[] }) {
         : spans.map((span, index) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: a line has a few spans, laid out again each frame
             <ToneText key={index} span={span} />
+          ))}
+    </Text>
+  );
+}
+
+function AutocompleteSpanText({ span }: { span: AutocompleteSpan }) {
+  const color = useColor(span.tone === undefined ? undefined : TONE_COLOR[span.tone]);
+  return (
+    <Text color={color} dimColor={span.dim} inverse={span.inverse}>
+      {span.text}
+    </Text>
+  );
+}
+
+function AutocompleteRowView({ spans }: { spans: AutocompleteRow }) {
+  return (
+    <Text wrap="truncate-end">
+      {spans.length === 0
+        ? " "
+        : spans.map((span, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: autocomplete spans are laid out each frame
+            <AutocompleteSpanText key={index} span={span} />
           ))}
     </Text>
   );
