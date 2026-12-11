@@ -171,7 +171,8 @@ its unfinished Tool Calls as `cancelled`, with a notice. The model is told that 
 cut off and that each of those Tool Calls may or may not have run. The next Coding Task then runs as
 usual.
 
-The Session Usage row of a reopened Session sums the Model Turns that its Session file holds.
+The Session Usage row of a reopened Session sums the Model Turns and the compaction summary
+requests that its Session file holds.
 `--continue` cannot be combined with `--resume` or `--session`. With `--worktree <name>`, it
 reopens the newest Session of that Worktree (see [Worktrees](#worktrees)).
 
@@ -525,9 +526,11 @@ the model read and wrote, so it is created `0600`. Windows has no such modes, so
 permissions of your user profile protect it. No provider credential set in the environment is
 written: each appears as `[redacted]`.
 
-Each line is a JSON object with `"schemaVersion": 1`, a `record` and an ISO 8601 time
+Each line is a JSON object with a `schemaVersion`, a `record` and an ISO 8601 time
 ([ADR 0009 §4](../../docs/adr/0009-multi-prompt-sessions-and-session-resume.md)). `src/session-file.ts`
-writes them:
+writes them. The `schemaVersion` is 2 on the `compaction` record and on the `event` lines of
+`compaction_started` and `compaction_completed`, and 1 on every other line, so a Session that never
+compacted stays readable by an older Coding Agent:
 
 | `record` | Content |
 | --- | --- |
@@ -538,6 +541,7 @@ writes them:
 | `reasoning` | the reasoning that streamed for one Assistant Message, just before its `assistant_message_completed` |
 | `extension_entry` | state that an [Extension](#extensions) saved: the `extension` id, its `customType` and `data` |
 | `interrupted` | what closes an Agent Run that was cut off, added when the Session is reopened: its `runId`, one entry in `toolResults` for each Tool Call that had no result, and the `outcomeNote` for the model |
+| `compaction` | the end of a Manual Compaction, whatever its outcome: the data of `compaction_completed`, that is `compactionId`, `outcome`, the `summary` and `cutPoint` when it completed, the `failure` when it failed, and its `usage` and `details` |
 
 Each line is appended as its event arrives, without an fsync, so a killed process loses at most the
 line being written. On Windows, where an antivirus or an indexer can hold the file for a moment, a
@@ -548,8 +552,14 @@ to the file. A Session that could not take its lock writes no file at all.
 
 `src/saved-session.ts` reads the file. It skips a line with an unknown `record`. A malformed last
 line is what a killed process left: it is ignored, and a reopened Session drops it before it appends
-its first line. A malformed line anywhere else makes the file damaged, and a `schemaVersion` above 1
+its first line. A malformed line anywhere else makes the file damaged, and a `schemaVersion` above 2
 makes it newer. Neither is ever written to.
+
+`src/session-transcript.ts` derives the Transcript of a reopened Session by a fold over the file in
+file order: each Agent Run continues the Transcript before it, and each completed compaction, in a
+run or in a `compaction` record, replaces the Transcript with its summary and the messages from its
+`cutPoint` on. A compaction that cannot be applied makes the file damaged, because skipping it would
+send the replaced messages again.
 
 ## Settings File
 

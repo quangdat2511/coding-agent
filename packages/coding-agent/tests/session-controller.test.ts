@@ -13,7 +13,9 @@ import {
   type RunEvent,
   type RunLimits,
   type ToolRegistry,
+  type TranscriptCompactor,
   transcriptFromRunEvents,
+  type UsageTotals,
 } from "@coding-agent/agent-core";
 import {
   type AssistantMessage,
@@ -21,12 +23,14 @@ import {
   type Message,
   type ModelStream,
   type Usage,
+  type UserMessage,
 } from "@coding-agent/ai";
 import { createWorkspaceResolver } from "@coding-agent/tools";
 import type { AgentRunRequest, OpenAgentRun } from "../src/agent-run-factory.ts";
 import { createStartupExtensionRuntime } from "../src/extensions/runtime.ts";
 import type { ProviderId } from "../src/flags.ts";
 import { createModelPort, type SessionModelPort } from "../src/model-port.ts";
+import { resumeSession } from "../src/resume-session.ts";
 import type { ModelId } from "../src/run-config.ts";
 import { RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
 import {
@@ -51,6 +55,7 @@ import {
   type SessionFileSystem,
 } from "../src/session-file.ts";
 import type { SessionListEntry } from "../src/session-list.ts";
+import { createSessionLocks } from "../src/session-lock.ts";
 import type { SessionLogEntry } from "../src/session-log.ts";
 import {
   type NameSession,
@@ -2555,6 +2560,7 @@ describe("the Session Actions", () => {
       saveExtensionEntry: () => {},
       saveExtensionMessage: () => {},
       saveUsage: () => {},
+      saveCompaction: () => {},
     };
     const startOn = (sessionFile: SessionFile | undefined) =>
       start({ sessionFile, sessions: fakeSwitcher().sessions });
@@ -3070,6 +3076,7 @@ describe("SessionController extensions.reload", () => {
       saveExtensionEntry: () => {},
       saveExtensionMessage: () => {},
       saveUsage: () => {},
+      saveCompaction: () => {},
     };
     const started = start({
       openRun: fakes.openRun,
@@ -3512,6 +3519,7 @@ describe("cache warming through the Session Controller", () => {
           saveExtensionEntry: () => {},
           saveExtensionMessage: () => {},
           saveUsage: (entry) => savedUsages.push(entry),
+          saveCompaction: () => {},
         };
         const updates: ControllerUpdate[] = [];
         const started = start({
@@ -3607,6 +3615,7 @@ describe("cache warming through the Session Controller", () => {
             savedUsages.push(entry);
             throw new Error("disk full");
           },
+          saveCompaction: () => {},
         };
         const started = start({
           openRun: openWarmingRun(),
@@ -3657,6 +3666,7 @@ describe("cache warming through the Session Controller", () => {
           saveExtensionEntry: () => {},
           saveExtensionMessage: () => {},
           saveUsage: (entry) => savedUsages.push(entry),
+          saveCompaction: () => {},
         };
         const started = start({
           openRun: openWarmingRun(),
@@ -3717,6 +3727,7 @@ describe("cache warming through the Session Controller", () => {
           saveExtensionEntry: () => {},
           saveExtensionMessage: () => {},
           saveUsage: (entry) => savedUsages.push(entry),
+          saveCompaction: () => {},
         };
         const started = start({
           openRun: openWarmingRun(),
@@ -3759,6 +3770,7 @@ describe("cache warming through the Session Controller", () => {
           saveExtensionEntry: () => {},
           saveExtensionMessage: () => {},
           saveUsage: (entry) => savedUsages.push(entry),
+          saveCompaction: () => {},
         };
         const started = start({
           openRun: openWarmingRun(),
@@ -3804,6 +3816,7 @@ describe("cache warming through the Session Controller", () => {
           saveExtensionEntry: () => {},
           saveExtensionMessage: () => {},
           saveUsage: (entry) => savedUsages.push(entry),
+          saveCompaction: () => {},
         };
         const switcher = fakeSwitcher();
         const started = start({
@@ -3937,6 +3950,7 @@ describe("cache warming through the Session Controller", () => {
             saveExtensionEntry: () => {},
             saveExtensionMessage: () => {},
             saveUsage: (entry) => savedUsages.push(entry),
+            saveCompaction: () => {},
           };
           const started = start({
             openRun: openWarmingRun(),
@@ -4076,6 +4090,7 @@ describe("cache warming through the Session Controller", () => {
               saveExtensionEntry: () => {},
               saveExtensionMessage: () => {},
               saveUsage: (entry) => savedUsages.push(entry),
+              saveCompaction: () => {},
             },
           });
 
@@ -4107,4 +4122,213 @@ describe("cache warming through the Session Controller", () => {
       await rm(tempDir, { recursive: true, force: true });
     }
   }, 10_000);
+});
+
+describe("compactions in a Session", () => {
+  const summaryOf = (notes: string): UserMessage => ({
+    role: "user",
+    content: `<compaction_summary>${notes}</compaction_summary>`,
+  });
+  const priced = (inputTokens: number, total: number): UsageTotals => ({
+    inputTokens,
+    outputTokens: 0,
+    cost: { input: total, output: 0, cacheRead: 0, cacheWrite: 0, total },
+  });
+  const endsInToolResult = (transcript: readonly Message[]): boolean => {
+    const content = transcript.at(-1)?.content;
+    return Array.isArray(content) && content.some((block) => block.type === "tool_result");
+  };
+  // Compacts once, before the Model Turn that follows the scripted run's Tool Result.
+  function compactorOf(
+    compact: TranscriptCompactor["compact"],
+  ): TranscriptCompactor & { readonly asked: () => number } {
+    let asked = 0;
+    return {
+      asked: () => asked,
+      shouldCompact: ({ transcript }) => asked === 0 && endsInToolResult(transcript),
+      compact: (request, ctx) => {
+        asked += 1;
+        return compact(request, ctx);
+      },
+    };
+  }
+  // Records what the next Agent Run would start from, and opens none.
+  const probe =
+    (requests: AgentRunRequest[]): OpenAgentRun =>
+    (request) => {
+      requests.push(request);
+      return { ok: false, code: "INVALID_CONFIGURATION", message: "probed" };
+    };
+
+  it("adds the usage of every saved compaction, whatever its outcome", () => {
+    const event = (sequence: number, data: object): RunEvent =>
+      ({
+        runId: "saved",
+        sequence,
+        occurredAt: "2026-12-03T00:00:00.000Z",
+        type: "compaction_completed",
+        data,
+      }) as RunEvent;
+    const started = start({
+      savedSession: {
+        log: [
+          event(1, {
+            compactionId: "c-1",
+            outcome: "completed",
+            summary: summaryOf("one"),
+            cutPoint: 1,
+            usage: priced(100, 0.5),
+          }),
+          event(2, { compactionId: "c-2", outcome: "failed", failure: { message: "no" } }),
+          event(3, { compactionId: "c-3", outcome: "cancelled", usage: priced(20, 0.25) }),
+          {
+            type: "compaction",
+            occurredAt: "2026-12-03T00:01:00.000Z",
+            compactionId: "c-4",
+            outcome: "failed",
+            failure: { message: "timed out" },
+            usage: priced(3, 0.125),
+          },
+        ],
+      },
+    });
+
+    expect(started.controller.state().session.usage).toEqual({
+      inputTokens: 123,
+      outputTokens: 0,
+      costUsd: 0.875,
+    });
+  });
+
+  it.each([
+    {
+      outcome: "failed",
+      compact:
+        (usage: UsageTotals): TranscriptCompactor["compact"] =>
+        async () => ({ outcome: "failed", message: "no notes", usage }),
+      // Both Model Turns ran.
+      inputTokens: 42,
+    },
+    {
+      outcome: "cancelled",
+      compact:
+        (usage: UsageTotals): TranscriptCompactor["compact"] =>
+        (_request, { signal }) =>
+          new Promise((resolve) =>
+            signal.addEventListener("abort", () => resolve({ outcome: "cancelled", usage })),
+          ),
+      inputTokens: 41,
+    },
+  ])(
+    "adds the usage of a $outcome compaction as the Agent Run goes",
+    async ({ outcome, compact, inputTokens }) => {
+      const compactor = compactorOf(compact(priced(40, 0.5)));
+      const started = start({
+        openRun: scriptedAgent({ compactor, usage: priced(1, 0.125) }).open,
+      });
+
+      const runId = runIdOf(
+        await started.controller.act("session.submit", { text: "Fix login", kind: "steer" }),
+      );
+      const approvalId = await approvalOf(started.log, runId);
+      await started.controller.act("run.resolveApproval", { runId, approvalId, decision: "allow" });
+      if (outcome === "cancelled") {
+        await waitFor(() => ofType(started.log(), "compaction_started").length > 0, "a compaction");
+        expect(started.controller.state().session.usage?.inputTokens).toBe(1);
+        await started.controller.act("run.cancel", { runId });
+      }
+      await started.controller.idle();
+
+      expect(ofType(started.log(), "compaction_completed").map(({ data }) => data.outcome)).toEqual(
+        [outcome],
+      );
+      expect(started.controller.state().session.usage?.inputTokens).toBe(inputTokens);
+    },
+  );
+
+  it("resumes to the Transcript and the latest compaction that the live Session held", async () => {
+    await withTemporaryDirectory(async (home) => {
+      const locks = createSessionLocks({ home, repoRoot: "/repo" });
+      const options = sessionFileOptions(locks.folder, { systemPrompt: SYSTEM_PROMPT });
+      const resumed = async () => {
+        const result = await resumeSession({
+          locks,
+          sessionId: SAVED_SESSION_ID,
+          builtNow: options,
+          builtNowNotices: [],
+          redact: (text) => text,
+        });
+        if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.reason)}`);
+        return { opened: result.read.open(), release: () => result.lock.release() };
+      };
+      await mkdir(locks.folder, { recursive: true });
+      const file = createSessionFile(options);
+      await runTask(start({ sessionFile: file }), "Fix login", "allow");
+      file.saveCompaction({
+        occurredAt: "2026-12-03T00:00:30.000Z",
+        compactionId: "cancelled",
+        outcome: "cancelled",
+        usage: priced(7, 0.25),
+      });
+      file.saveCompaction({
+        occurredAt: "2026-12-03T00:00:40.000Z",
+        compactionId: "failed",
+        outcome: "failed",
+        failure: { message: "timed out" },
+        usage: priced(20, 0.25),
+      });
+      file.saveCompaction({
+        occurredAt: "2026-12-03T00:01:00.000Z",
+        compactionId: "manual",
+        outcome: "completed",
+        summary: summaryOf("manual"),
+        cutPoint: 1,
+        details: { notes: "manual" },
+        usage: priced(30, 0.25),
+      });
+
+      const afterManual = await resumed();
+      const details = { notes: "automatic", readFiles: [], modifiedFiles: ["src/login.ts"] };
+      const compactor = compactorOf(async (request) => ({
+        outcome: "compacted",
+        summary: summaryOf("automatic"),
+        cutPoint: request.keepFrom - 2,
+        usage: priced(50, 0.25),
+        details,
+      }));
+      const liveRequests: AgentRunRequest[] = [];
+      const agent = scriptedAgent({ requests: liveRequests, compactor, idPrefix: "live-" });
+      let opens = 0;
+      const live = start({
+        savedSession: afterManual.opened,
+        openRun: (request) => (opens++ === 0 ? agent.open(request) : probe(liveRequests)(request)),
+      });
+      await runTask(live, "Add a test", "allow");
+      await live.controller.act("session.submit", { text: "Go on", kind: "steer" });
+      afterManual.release();
+
+      const [afterManualRequest, liveRequest] = liveRequests;
+      expect(afterManualRequest?.transcript?.[0]).toEqual(summaryOf("manual"));
+      expect(afterManualRequest?.latestCompaction).toEqual({
+        details: { notes: "manual" },
+        lengthAfter: 4,
+      });
+      expect(compactor.asked()).toBe(1);
+      expect(liveRequest?.transcript?.[0]).toEqual(summaryOf("automatic"));
+      expect(liveRequest?.latestCompaction).toEqual({ details, lengthAfter: 4 });
+
+      const afterBoth = await resumed();
+      const resumedRequests: AgentRunRequest[] = [];
+      const reopened = start({ savedSession: afterBoth.opened, openRun: probe(resumedRequests) });
+      await reopened.controller.act("session.submit", { text: "Go on", kind: "steer" });
+      afterBoth.release();
+
+      expect(resumedRequests[0]?.transcript).toEqual(liveRequest?.transcript);
+      expect(resumedRequests[0]?.latestCompaction).toEqual(liveRequest?.latestCompaction);
+      const modelTurns = 4;
+      expect(reopened.controller.state().session.usage?.inputTokens).toBe(
+        modelTurns + 7 + 20 + 30 + 50,
+      );
+    });
+  });
 });

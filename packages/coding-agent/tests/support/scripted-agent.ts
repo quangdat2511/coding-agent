@@ -9,6 +9,7 @@ import {
   type RepoPath,
   type RunCommand,
   type ToolRegistry,
+  type TranscriptCompactor,
 } from "@coding-agent/agent-core";
 import type {
   AssistantMessage,
@@ -133,6 +134,10 @@ export interface ScriptedAgentOptions {
   // What the model answers the naming request with. Left out, the request fails, so the first
   // line stays the Session name.
   readonly sessionName?: string;
+  // Compacts each opened Agent Run's Transcript. Left out, no run compacts.
+  readonly compactor?: TranscriptCompactor;
+  // Put before every id the Agent Runs issue, so the runs of two agents never share one.
+  readonly idPrefix?: string;
 }
 
 // The prepared Session's model, which only the naming request reaches: each Agent Run opens over a
@@ -166,6 +171,8 @@ export function scriptedAgent({
   requests,
   acquirer = installedTools,
   sessionName,
+  compactor,
+  idPrefix = "",
 }: ScriptedAgentOptions = {}) {
   let ids = 0;
   // The policy `prepare` was given; `open` alone runs under "ask", as the interactive path does.
@@ -182,6 +189,7 @@ export function scriptedAgent({
       systemPrompt: request.systemPrompt,
       ...(request.transcript === undefined ? {} : { transcript: request.transcript }),
       ...(request.steers === undefined ? {} : { steers: request.steers }),
+      ...(compactor === undefined ? {} : { compactor }),
       tools,
       workspace: {
         repoRoot,
@@ -199,7 +207,7 @@ export function scriptedAgent({
           return () => clearTimeout(timer);
         },
       },
-      ids: { next: (kind) => `${kind}-${++ids}` },
+      ids: { next: (kind) => `${idPrefix}${kind}-${++ids}` },
       wording: transcriptWording,
     });
     if (!opened.ok) return opened;

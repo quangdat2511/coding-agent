@@ -108,6 +108,7 @@ export function projectSessionLogEntry(
     case "extension_message":
       return projectExtensionMessage(entry, prev);
     case "usage":
+    case "compaction":
       return prev;
     default:
       return projectRunEvent(entry, prev, options);

@@ -48,6 +48,7 @@ const shownEntry = {
   interrupted: "An interrupted Agent Run",
   extension_message: "An Extension Message",
   usage: "Usage entry",
+  compaction: "A compaction",
 } as const;
 
 // The model of a Session with nothing in its Session view yet.

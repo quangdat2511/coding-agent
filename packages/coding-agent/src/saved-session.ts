@@ -1,7 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type RunEvent, transcriptFromRunEvents } from "@coding-agent/agent-core";
-import type { Message } from "@coding-agent/ai";
+import type { RunEvent } from "@coding-agent/agent-core";
 import {
   EXTENSION_ENTRY_CUSTOM_TYPE_PATTERN,
   type StoredExtensionEntry,
@@ -13,7 +12,7 @@ import {
 import { type InterruptedRun, interruptedEntryOf } from "./interrupted-run.ts";
 import type { ModelId } from "./run-config.ts";
 import { SCHEMA_VERSION, type SystemPromptRecord } from "./session-file.ts";
-import type { SavedLogEntry, StoredUsageEntry } from "./session-log.ts";
+import type { SavedLogEntry, StoredCompaction, StoredUsageEntry } from "./session-log.ts";
 import { provisionalSessionName } from "./session-name.ts";
 import { sameRepoRoot, sessionIdOf } from "./sessions-folder.ts";
 import { stripRawUsage } from "./turn-cost.ts";
@@ -50,8 +49,6 @@ const isObject = (value: unknown): value is Fields =>
 const areStrings = (...values: readonly unknown[]): boolean =>
   values.every((value) => typeof value === "string");
 
-const isRunEvent = (entry: SavedLogEntry): entry is RunEvent => "sequence" in entry;
-
 const timeOf = ({ occurredAt, createdAt }: Fields): number =>
   Date.parse(String(occurredAt ?? createdAt));
 
@@ -84,6 +81,30 @@ function isWellFormedUsage(usage: unknown): boolean {
   );
 }
 
+const isUserMessage = (value: unknown): boolean =>
+  isObject(value) &&
+  value.role === "user" &&
+  (typeof value.content === "string" || Array.isArray(value.content));
+
+function isWellFormedCompaction(compaction: Fields): boolean {
+  const { compactionId, outcome, usage } = compaction;
+  if (!areStrings(compactionId) || (usage !== undefined && !isWellFormedUsage(usage))) return false;
+  switch (outcome) {
+    case "completed":
+      return (
+        isUserMessage(compaction.summary) &&
+        Number.isSafeInteger(compaction.cutPoint) &&
+        (compaction.details === undefined || isObject(compaction.details))
+      );
+    case "failed":
+      return isObject(compaction.failure) && areStrings(compaction.failure.message);
+    case "cancelled":
+      return true;
+    default:
+      return false;
+  }
+}
+
 function isWellFormedEvent({ runId, sequence, occurredAt, type, data }: Fields): boolean {
   if (!areStrings(runId, occurredAt, type) || typeof sequence !== "number" || !isObject(data)) {
     return false;
@@ -92,6 +113,7 @@ function isWellFormedEvent({ runId, sequence, occurredAt, type, data }: Fields):
   if (type === "model_turn_started") {
     return isObject(data.model) && areStrings(data.model.provider, data.model.id);
   }
+  if (type === "compaction_completed") return isWellFormedCompaction(data);
   return true;
 }
 
@@ -121,6 +143,12 @@ function isWellFormed(fields: Fields): boolean {
           (result) =>
             isObject(result) && areStrings(result.providerToolCallId) && isObject(result.message),
         )
+      );
+    case "compaction":
+      return (
+        typeof fields.occurredAt === "string" &&
+        !Number.isNaN(Date.parse(fields.occurredAt)) &&
+        isWellFormedCompaction(fields)
       );
     case "extension_entry":
       return (
@@ -160,7 +188,7 @@ function isWellFormed(fields: Fields): boolean {
   }
 }
 
-function parseLine(text: string): Line {
+function parseLine(text: string, readerVersion: number): Line {
   let fields: unknown;
   try {
     fields = JSON.parse(text);
@@ -168,24 +196,27 @@ function parseLine(text: string): Line {
     return { kind: "malformed" };
   }
   if (!isObject(fields) || typeof fields.schemaVersion !== "number") return { kind: "malformed" };
-  if (fields.schemaVersion > SCHEMA_VERSION) return { kind: "newer", fields };
+  if (fields.schemaVersion > readerVersion) return { kind: "newer", fields };
   return isWellFormed(fields) ? { kind: "record", fields } : { kind: "malformed" };
 }
 
-function readLines(bytes: Buffer) {
+function readLines(bytes: Buffer, readerVersion: number) {
   const lines: { readonly line: Line; readonly end: number }[] = [];
   for (let start = 0; start < bytes.length; ) {
     const newline = bytes.indexOf(NEWLINE, start);
     const end = newline === -1 ? bytes.length : newline;
-    lines.push({ line: parseLine(bytes.toString("utf8", start, end)), end });
+    lines.push({ line: parseLine(bytes.toString("utf8", start, end), readerVersion), end });
     start = end + 1;
   }
   return lines;
 }
 
 // Undefined when the first line is no header, so the file is no Session's.
-export function parseSavedSession(bytes: Buffer): SavedSession | undefined {
-  const lines = readLines(bytes);
+export function parseSavedSession(
+  bytes: Buffer,
+  readerVersion = SCHEMA_VERSION,
+): SavedSession | undefined {
+  const lines = readLines(bytes, readerVersion);
   const header = lines[0]?.line;
   if (header === undefined || header.kind === "malformed") return undefined;
   if (header.kind === "record" && header.fields.record !== "header") return undefined;
@@ -239,6 +270,9 @@ export function parseSavedSession(bytes: Buffer): SavedSession | undefined {
         openRunIds.delete(interrupted.runId);
         break;
       }
+      case "compaction":
+        log.push({ type: "compaction", ...(fields as unknown as StoredCompaction) });
+        break;
       case "extension_entry": {
         const { occurredAt, extension, customType, data } =
           fields as unknown as StoredExtensionEntry;
@@ -294,53 +328,6 @@ export function parseSavedSession(bytes: Buffer): SavedSession | undefined {
 
 export const runEventsOf = (events: readonly RunEvent[], runId: string): readonly RunEvent[] =>
   events.filter((event) => event.runId === runId);
-
-export function transcriptOf(log: readonly SavedLogEntry[]): Message[] {
-  const runs = Map.groupBy(log.filter(isRunEvent), ({ runId }) => runId);
-  const interruptedRuns = new Set(
-    log.flatMap((entry) => (entry.type === "interrupted" ? [entry.runId] : [])),
-  );
-  const openInterruptedRuns = new Set<string>();
-  const deferredMessages: Message[] = [];
-  let messages: Message[] = [];
-
-  for (const entry of log) {
-    if (entry.type === "interrupted") {
-      messages.push(...entry.toolResults.map(({ message }) => message), entry.outcomeNote);
-      openInterruptedRuns.delete(entry.runId);
-      if (openInterruptedRuns.size === 0 && deferredMessages.length > 0) {
-        messages.push(...deferredMessages);
-        deferredMessages.length = 0;
-      }
-      continue;
-    }
-    if (entry.type === "extension_message") {
-      if (entry.content.trim() === "") continue;
-      const message: Message = { role: "user", content: entry.content };
-      // Defer messages written while an interrupted run was still open so they never split a
-      // tool_use / tool_result pair before that run's closing tool results.
-      if (openInterruptedRuns.size > 0) {
-        deferredMessages.push(message);
-      } else {
-        messages.push(message);
-      }
-      continue;
-    }
-    if (!isRunEvent(entry)) continue;
-    const run = runs.get(entry.runId);
-    if (run?.[0] === entry) {
-      messages = transcriptFromRunEvents(messages, run);
-      if (interruptedRuns.has(entry.runId)) openInterruptedRuns.add(entry.runId);
-    }
-  }
-  if (deferredMessages.length > 0) messages.push(...deferredMessages);
-  return messages;
-}
-
-export function carriedTranscriptOf(log: readonly SavedLogEntry[], runId: string): Message[] {
-  const first = log.findIndex((entry) => isRunEvent(entry) && entry.runId === runId);
-  return transcriptOf(first === -1 ? log : log.slice(0, first));
-}
 
 export function lastModelOf({ events }: SavedSession): ModelId | undefined {
   const model = events.findLast((event) => event.type === "model_turn_started")?.data.model;

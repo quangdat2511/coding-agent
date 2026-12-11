@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { join } from "node:path";
 import type { RunEvent } from "@coding-agent/agent-core";
+import type { UserMessage } from "@coding-agent/ai";
+import { parseSavedSession } from "../src/saved-session.ts";
 import {
   createSessionFile,
   reopenSessionFile,
@@ -259,7 +261,6 @@ describe("the usage record", () => {
         note: "extension override",
       });
 
-      expect(SCHEMA_VERSION).toBe(1);
       expect((await savedLines(folder)).slice(3)).toEqual([
         {
           schemaVersion: 1,
@@ -309,6 +310,120 @@ describe("the usage record", () => {
           model: "claude-sonnet-5",
           usage: { inputTokens: 0, outputTokens: 1, cachedInputTokens: 1000 },
         },
+      ]);
+    });
+  });
+});
+
+describe("compaction lines", () => {
+  const summary: UserMessage = {
+    role: "user",
+    content: "<compaction_summary>notes</compaction_summary>",
+  };
+  const details = { notes: "notes", readFiles: ["src/a.ts"], modifiedFiles: [] };
+  const usage = { inputTokens: 900, outputTokens: 100 };
+
+  it("are version 2 for the compaction record and the compaction events, and version 1 otherwise", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const file = createSessionFile(sessionFileOptions(folder));
+      file.save(runStarted);
+      file.save(event(2, "compaction_started", EVENT_DATA.compaction_started));
+      file.save(
+        event(3, "compaction_completed", {
+          compactionId: "compaction-1",
+          outcome: "completed",
+          summary,
+          cutPoint: 1,
+          usage,
+          details,
+        }),
+      );
+      file.save(event(4, "run_settled", EVENT_DATA.run_settled));
+      file.saveCompaction({
+        occurredAt: "2026-12-02T10:45:00.000Z",
+        compactionId: "compaction-2",
+        outcome: "cancelled",
+      });
+
+      const lines = await savedLines(folder);
+      expect(SCHEMA_VERSION).toBe(2);
+      expect(
+        lines.map(({ schemaVersion, record, type }) => [schemaVersion, type ?? record]),
+      ).toEqual([
+        [1, "header"],
+        [1, "system_prompt"],
+        [1, "run_started"],
+        [2, "compaction_started"],
+        [2, "compaction_completed"],
+        [1, "run_settled"],
+        [2, "compaction"],
+      ]);
+      expect(lines[4]?.data).toEqual({
+        compactionId: "compaction-1",
+        outcome: "completed",
+        summary,
+        cutPoint: 1,
+        usage,
+        details,
+      });
+    });
+  });
+
+  it("make a reader of version 1 list the file as newer only once the Session compacted", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const file = createSessionFile(sessionFileOptions(folder));
+      file.save(runStarted);
+      file.save(event(2, "run_settled", EVENT_DATA.run_settled));
+      const [name = ""] = await sessionFileNames(folder);
+      const readByVersion1 = async () =>
+        parseSavedSession(Buffer.from(await Bun.file(join(folder, name)).arrayBuffer()), 1)
+          ?.condition;
+      expect(await readByVersion1()).toBe("readable");
+
+      file.saveCompaction({
+        occurredAt: "2026-12-02T10:45:00.000Z",
+        compactionId: "compaction-1",
+        outcome: "failed",
+        failure: { message: "timed out" },
+      });
+      expect(await readByVersion1()).toBe("newer");
+    });
+  });
+
+  it("writes each outcome of a Manual Compaction with its time first, details and usage kept", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const file = createSessionFile(sessionFileOptions(folder));
+      file.save(runStarted);
+      const [name = ""] = await sessionFileNames(folder);
+      const reopened = reopenSessionFile({ path: join(folder, name), redact: (text) => text });
+      file.saveCompaction({
+        occurredAt: "2026-12-02T10:45:00.000Z",
+        compactionId: "compaction-1",
+        outcome: "completed",
+        summary,
+        cutPoint: 2,
+        usage,
+        details,
+      });
+      reopened.saveCompaction({
+        occurredAt: "2026-12-02T10:46:00.000Z",
+        compactionId: "compaction-2",
+        outcome: "failed",
+        failure: { message: "the summary request failed" },
+        usage,
+      });
+
+      const text = await Bun.file(join(folder, name)).text();
+      expect(text.split("\n").slice(-3, -1)).toEqual([
+        '{"schemaVersion":2,"record":"compaction","occurredAt":"2026-12-02T10:45:00.000Z",' +
+          '"compactionId":"compaction-1","outcome":"completed",' +
+          '"summary":{"role":"user","content":"<compaction_summary>notes</compaction_summary>"},' +
+          '"cutPoint":2,"usage":{"inputTokens":900,"outputTokens":100},' +
+          '"details":{"notes":"notes","readFiles":["src/a.ts"],"modifiedFiles":[]}}',
+        '{"schemaVersion":2,"record":"compaction","occurredAt":"2026-12-02T10:46:00.000Z",' +
+          '"compactionId":"compaction-2","outcome":"failed",' +
+          '"failure":{"message":"the summary request failed"},' +
+          '"usage":{"inputTokens":900,"outputTokens":100}}',
       ]);
     });
   });

@@ -9,12 +9,16 @@ import type { StoredExtensionEntry } from "./extensions/entries.ts";
 import { prepareExtensionMessage, type StoredExtensionMessage } from "./extensions/messages.ts";
 import { createOwnerOnlyFile } from "./files.ts";
 import type { InterruptedRun } from "./interrupted-run.ts";
-import type { StoredUsageEntry } from "./session-log.ts";
+import type { StoredCompaction, StoredUsageEntry } from "./session-log.ts";
 import type { SessionNaming } from "./session-name.ts";
 import { sessionFileName } from "./sessions-folder.ts";
 import { isStored, versionedSerializer } from "./stored-events.ts";
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
+
+// Only compaction lines are version 2, so a Session that never compacted opens in an older build.
+const LINE_VERSION = 1;
+const COMPACTION_LINE_VERSION = 2;
 
 const WINDOWS_RETRIES = 3;
 const WINDOWS_RETRY_MS = 33;
@@ -68,6 +72,8 @@ export interface UsageRecord extends StoredUsageEntry {
   readonly record: "usage";
 }
 
+type CompactionRecord = { readonly record: "compaction" } & StoredCompaction;
+
 type EventRecord = { readonly record: "event" } & RunEvent;
 
 type SessionFileRecord =
@@ -79,6 +85,7 @@ type SessionFileRecord =
   | ExtensionEntryRecord
   | ExtensionMessageRecord
   | UsageRecord
+  | CompactionRecord
   | EventRecord;
 
 export interface SessionFileSystem {
@@ -100,6 +107,7 @@ export interface SessionFile {
   saveExtensionMessage(message: StoredExtensionMessage): void;
   // Appends a `usage` record, or buffers it until the first run_started creates the file.
   saveUsage(entry: StoredUsageEntry): void;
+  saveCompaction(compaction: StoredCompaction): void;
 }
 
 interface SessionFileAccess {
@@ -139,8 +147,16 @@ const nodeSessionFileSystem: SessionFileSystem = {
 export const noLongerSavedNotice = (message: string): string =>
   `This Session is no longer saved: ${message}`;
 
-const serializer = (redact: Redact): ((record: SessionFileRecord) => string) =>
-  versionedSerializer(SCHEMA_VERSION, redact);
+const isCompactionLine = (record: SessionFileRecord): boolean =>
+  record.record === "compaction" ||
+  (record.record === "event" &&
+    (record.type === "compaction_started" || record.type === "compaction_completed"));
+
+function serializer(redact: Redact): (record: SessionFileRecord) => string {
+  const line = versionedSerializer(LINE_VERSION, redact);
+  const compactionLine = versionedSerializer(COMPACTION_LINE_VERSION, redact);
+  return (record) => (isCompactionLine(record) ? compactionLine : line)(record);
+}
 
 const systemPromptRecord = (
   { systemPrompt, toolNames, codingAgent }: BuiltSystemPrompt,
@@ -205,7 +221,7 @@ const extensionMessageRecord = (
   redact: Redact,
 ): ExtensionMessageRecord => ({
   record: "extension_message",
-  ...prepareExtensionMessage({ ...message, redact, schemaVersion: SCHEMA_VERSION }),
+  ...prepareExtensionMessage({ ...message, redact, schemaVersion: LINE_VERSION }),
 });
 
 const usageRecord = ({
@@ -266,6 +282,7 @@ export function createSessionFile(options: SessionFileOptions): SessionFile {
     saveExtensionMessage: (message) =>
       appendOrHold(line(extensionMessageRecord(message, options.redact))),
     saveUsage: (entry) => appendOrHold(line(usageRecord(entry))),
+    saveCompaction: (compaction) => appendOrHold(line({ record: "compaction", ...compaction })),
   };
 }
 
@@ -305,5 +322,6 @@ export function reopenSessionFile(options: ReopenSessionFileOptions): ReopenedSe
     saveExtensionMessage: (message) =>
       append(line(extensionMessageRecord(message, options.redact))),
     saveUsage: (entry) => append(line(usageRecord(entry))),
+    saveCompaction: (compaction) => append(line({ record: "compaction", ...compaction })),
   };
 }

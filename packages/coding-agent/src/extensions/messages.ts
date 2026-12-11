@@ -8,7 +8,7 @@ import {
 } from "./entries.ts";
 
 // Kept local to `src/extensions/` because the extensions import boundary forbids importing
-// `../session-file.ts` or `../diagnostics.ts`. Callers in `session-file.ts` pass `SCHEMA_VERSION`.
+// `../session-file.ts` or `../diagnostics.ts`. Callers in `session-file.ts` pass their line version.
 const DEFAULT_SESSION_SCHEMA_VERSION = 1;
 export const EXTENSION_MESSAGE_CUSTOM_TYPE_PATTERN = EXTENSION_ENTRY_CUSTOM_TYPE_PATTERN;
 export const MAX_EXTENSION_MESSAGE_LINE_BYTES = MAX_EXTENSION_ENTRY_LINE_BYTES;
