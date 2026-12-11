@@ -607,7 +607,7 @@ The `compaction` key holds the four settings of
 - `src/compaction/settings.ts` reads them (`compactionSettingsOf`), and both entry points pass the
   result to the Agent Run factory. `src/compaction/context-window.ts` (`contextWindowFor`) is the
   only place that turns a model into a Context Window. Today it returns `contextWindow` for every
-  model.
+  model. No compaction runs yet: this build only reads and checks the values.
 - Both Evaluation Profiles read the same file and variable. `--profile terminalbench` changes only
   the Run Limits. A TerminalBench container has no Settings File, so an evaluation uses the defaults
   unless the job passes the variable.
