@@ -3,6 +3,7 @@ import {
   autocompleteRows,
   autocompleteView,
   filterSlashCommands,
+  sameSlashCommands,
   scoreCommand,
   wantedAutocompleteRows,
 } from "../src/autocomplete.ts";
@@ -91,9 +92,12 @@ function mount(
   return { tui, terminal, calls, clock };
 }
 
-function popupLines(terminal: ReturnType<typeof createTestTerminal>, count: number): string[] {
+function autocompleteLines(
+  terminal: ReturnType<typeof createTestTerminal>,
+  count: number,
+): string[] {
+  // Slash-command autocomplete sits directly above Prompt (-3), Usage (-2), Bottom border (-1).
   const screen = terminal.screen();
-  // Popup sits directly above Prompt (-3), Usage (-2), Bottom border (-1).
   return screen.slice(-3 - count, -3).map(unframe);
 }
 
@@ -163,8 +167,8 @@ describe("autocomplete row layout and windowing", () => {
 
     // Prompt template origins render as repo, user, and cli.
     const promptView = autocompleteView(COMMANDS, "/", 1, 10);
-    const promptPopup = autocompleteRows(promptView, 6, 80, 5).rows;
-    const promptText = promptPopup.map((row) => row.map((span) => span.text).join(""));
+    const promptList = autocompleteRows(promptView, 6, 80, 5).rows;
+    const promptText = promptList.map((row) => row.map((span) => span.text).join(""));
     expect(promptText.some((line) => line.endsWith("repo"))).toBe(true);
     expect(promptText.some((line) => line.endsWith("user"))).toBe(true);
     expect(promptText.some((line) => line.endsWith("cli"))).toBe(true);
@@ -189,15 +193,41 @@ describe("autocomplete row layout and windowing", () => {
     expect(noSourceLine).not.toContain("Deploy");
   });
 
-  it("renders a single non-selectable hint row during the argument phase when no completions exist", () => {
-    const view = autocompleteView(COMMANDS, "/compact ", 9, 0);
-    expect(view?.phase).toBe("hint");
-    expect(wantedAutocompleteRows(view)).toBe(1);
-    const { rows } = autocompleteRows(view, 5, 80);
+  it("renders a single non-selectable hint row throughout the argument phase when no completions exist", () => {
+    const emptyArgView = autocompleteView(COMMANDS, "/compact ", 9, 0);
+    expect(emptyArgView?.phase).toBe("hint");
+    expect(wantedAutocompleteRows(emptyArgView)).toBe(1);
+    const { rows } = autocompleteRows(emptyArgView, 5, 80);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.map((span) => span.text).join("")).toBe(
       "/compact [focus]  Compact the Session context",
     );
+
+    const typedArgView = autocompleteView(COMMANDS, "/compact keep auth", 18, 0);
+    expect(typedArgView?.phase).toBe("hint");
+    expect(
+      autocompleteRows(typedArgView, 5, 80)
+        .rows[0]?.map((span) => span.text)
+        .join(""),
+    ).toBe("/compact [focus]  Compact the Session context");
+  });
+
+  it("compares Slash Command snapshots structurally without string serialization", () => {
+    const cloned: readonly TuiSlashCommand[] = COMMANDS.map((entry) => ({
+      ...entry,
+      source: { ...entry.source },
+    }));
+    expect(sameSlashCommands(COMMANDS, cloned)).toBe(true);
+    expect(
+      sameSlashCommands(COMMANDS, [
+        ...COMMANDS.slice(0, -1),
+        {
+          name: "changelog",
+          source: { kind: "prompt", origin: "repo" },
+          description: "Draft release notes",
+        },
+      ]),
+    ).toBe(false);
   });
 });
 
@@ -263,9 +293,15 @@ describe("autocomplete key routing and refusal wording", () => {
     expect(routeAutocompleteKey("c", { ctrl: true })).toBeUndefined();
   });
 
-  it("words run_active, invalid_args, and ambiguous_command refusals", () => {
+  it("words run_active, compacting, reloading, invalid_args, and ambiguous_command refusals", () => {
     expect(describeSubmitRefusal({ code: "run_active" })).toBe(
       "A Coding Task is running; run this command once it ends.",
+    );
+    expect(describeSubmitRefusal({ code: "compacting" })).toBe(
+      "A Manual Compaction is running; wait for it to finish before submitting.",
+    );
+    expect(describeSubmitRefusal({ code: "reloading" })).toBe(
+      "Extensions are reloading; try again once reload completes.",
     );
     expect(
       describeSubmitRefusal({
@@ -339,7 +375,7 @@ describe("slash-command autocomplete in the Full-screen TUI", () => {
     expect(terminal.screen().length - 1).toBe(bottomBefore);
     expect(usageRow(terminal)).toContain("$0.01");
 
-    const lines = popupLines(terminal, 6);
+    const lines = autocompleteLines(terminal, 6);
     expect(lines[0]).toContain("▸ /new");
     expect(lines[5]?.trim()).toBe("1/11 ↑↓ more");
 
@@ -369,14 +405,14 @@ describe("slash-command autocomplete in the Full-screen TUI", () => {
     // Up from index 0 wraps to the last command (11/11).
     await terminal.press(KEYS.up);
     await tui.flush();
-    let lines = popupLines(terminal, 6);
+    let lines = autocompleteLines(terminal, 6);
     expect(lines[4]).toContain("▸ /changelog");
     expect(lines[5]?.trim()).toBe("11/11 ↑↓ more");
 
     // Down from last wraps back to 1/11.
     await terminal.press(KEYS.down);
     await tui.flush();
-    lines = popupLines(terminal, 6);
+    lines = autocompleteLines(terminal, 6);
     expect(lines[0]).toContain("▸ /new");
     expect(lines[5]?.trim()).toBe("1/11 ↑↓ more");
   });
@@ -401,7 +437,11 @@ describe("slash-command autocomplete in the Full-screen TUI", () => {
     const cursor = await terminal.cursorAt();
     expect(cursor?.[1]).toBe(2 + "› /compact ".length);
     expect(calls).toEqual([]);
-    expect(popupLines(terminal, 1)[0]).toContain("/compact [focus]");
+    expect(autocompleteLines(terminal, 1)[0]).toContain("/compact [focus]");
+    // Hint row remains visible as free-form arguments are typed, and Enter submits the prompt.
+    await terminal.press("keep auth");
+    await tui.flush();
+    expect(autocompleteLines(terminal, 1)[0]).toContain("/compact [focus]");
   });
 
   it("Enter submits optional [...] commands immediately, but only inserts `/<name> ` for required <...> commands", async () => {
@@ -599,11 +639,12 @@ describe("slash-command autocomplete in the Full-screen TUI", () => {
     expect(requests).toHaveLength(2);
     expect(requests[1]?.prefix).toBe("p");
 
-    // Resolving the stale first request is discarded (popup stays closed).
+    // Resolving the stale first request is discarded (fallback argumentHint row stays, no stale item).
     requests[0]?.deferred.resolve([{ value: "stale-value" }]);
     await Promise.resolve();
     await tui.flush();
-    expect(hint(terminal)).not.toBe(AUTOCOMPLETE_HINTS);
+    expect(autocompleteLines(terminal, 1)[0]).toContain("/deploy <env>");
+    expect(autocompleteLines(terminal, 1)[0]).not.toContain("stale-value");
 
     // Resolving the active request renders completions; Down + Enter submits selected value.
     requests[1]?.deferred.resolve([
@@ -613,7 +654,7 @@ describe("slash-command autocomplete in the Full-screen TUI", () => {
     await Promise.resolve();
     await tui.flush();
 
-    const lines = popupLines(terminal, 2);
+    const lines = autocompleteLines(terminal, 2);
     expect(lines[0]).toContain("▸ preview");
     expect(lines[1]).toContain("production");
 
@@ -623,13 +664,21 @@ describe("slash-command autocomplete in the Full-screen TUI", () => {
       { id: "session.submit", args: { text: "/deploy production", kind: "steer" } },
     ]);
 
-    // Reloading slashCommands aborts an in-flight request and discards late resolution.
+    // Equivalent slashCommands snapshot (new array reference) does not abort an in-flight request.
     await terminal.press("/deploy ");
     await tui.flush();
     const reloadReq = requests[2];
     expect(reloadReq).toBeDefined();
     expect(reloadReq?.signal.aborted).toBe(false);
 
+    tui.update({
+      sessionView: [],
+      slashCommands: COMMANDS.map((entry) => ({ ...entry, source: { ...entry.source } })),
+    });
+    await tui.flush();
+    expect(reloadReq?.signal.aborted).toBe(false);
+
+    // Reloading slashCommands with changed entries aborts the in-flight request.
     tui.update({
       sessionView: [],
       slashCommands: [
@@ -646,7 +695,7 @@ describe("slash-command autocomplete in the Full-screen TUI", () => {
     hintReq?.deferred.resolve(null);
     await Promise.resolve();
     await tui.flush();
-    expect(popupLines(terminal, 1)[0]).toContain("/deploy <env>");
+    expect(autocompleteLines(terminal, 1)[0]).toContain("/deploy <env>");
 
     await terminal.press("p");
     await tui.flush();

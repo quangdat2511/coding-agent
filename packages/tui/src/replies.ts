@@ -30,6 +30,10 @@ export function describeSubmitRefusal(reason: Refusal<"session.submit">): string
       return "There is no Coding Task to run.";
     case "run_active":
       return "A Coding Task is running; run this command once it ends.";
+    case "compacting":
+      return "A Manual Compaction is running; wait for it to finish before submitting.";
+    case "reloading":
+      return "Extensions are reloading; try again once reload completes.";
     case "invalid_args":
       return reason.message !== ""
         ? reason.message

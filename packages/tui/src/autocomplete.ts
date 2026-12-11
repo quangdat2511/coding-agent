@@ -42,8 +42,60 @@ export type AutocompleteView =
       readonly command: TuiSlashCommand;
     };
 
-// Autocomplete opens only when the Prompt holds a single line starting with `/` and the cursor is
-// at the end of that line (ADR 0014 §5.1).
+type SelectedEntry =
+  | { readonly phase: "command"; readonly entry: TuiSlashCommand }
+  | {
+      readonly phase: "argument";
+      readonly command: TuiSlashCommand;
+      readonly item: TuiArgumentCompletionItem;
+    };
+
+// Structural equality for Slash Command snapshots so reload detection does not depend on
+// JSON serialization.
+export function sameSlashCommands(
+  a: readonly TuiSlashCommand[],
+  b: readonly TuiSlashCommand[],
+): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i];
+    const right = b[i];
+    if (left === undefined || right === undefined) {
+      return false;
+    }
+    if (
+      left.name !== right.name ||
+      left.description !== right.description ||
+      left.argumentHint !== right.argumentHint ||
+      !sameSlashCommandSource(left.source, right.source)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameSlashCommandSource(a: TuiSlashCommandSource, b: TuiSlashCommandSource): boolean {
+  if (a.kind !== b.kind) {
+    return false;
+  }
+  switch (a.kind) {
+    case "builtin":
+      return true;
+    case "extension":
+      return b.kind === "extension" && a.extensionId === b.extensionId;
+    case "prompt":
+      return b.kind === "prompt" && a.origin === b.origin;
+  }
+}
+
+// Slash-command autocomplete opens only when the Prompt holds a single line starting with `/` and
+// the cursor is at the end of that line (ADR 0014 §5.1).
 export function parseSlashPrompt(text: string, cursor: number): SlashPrompt | undefined {
   if (!text.startsWith("/") || text.includes("\n") || cursor !== text.length) {
     return undefined;
@@ -122,8 +174,8 @@ function clampSelection(selected: number, length: number): number {
   return Math.max(0, Math.min(selected, length - 1));
 }
 
-// Builds the current autocomplete view for the Prompt text, cursor, and any fetched argument
-// completions.
+// Builds the current Slash-command autocomplete view for the Prompt text, cursor, and any fetched
+// argument completions (ADR 0014 §5.2).
 export function autocompleteView(
   commands: readonly TuiSlashCommand[],
   text: string,
@@ -160,13 +212,16 @@ export function autocompleteView(
       selected: clampSelection(selected, argumentItems.length),
     };
   }
-  if (command.argumentHint !== undefined && parsed.argumentPrefix === "") {
+  // Keep the non-selectable argumentHint row visible throughout the argument phase when no
+  // argument completions are available (ADR 0014 §5.2).
+  if (command.argumentHint !== undefined) {
     return { phase: "hint", command };
   }
   return undefined;
 }
 
-// The number of rows the popup asks for before frameLayout claims space on short terminals.
+// The number of rows Slash-command autocomplete asks for before frameLayout claims space on short
+// terminals.
 export function wantedAutocompleteRows(view: AutocompleteView | undefined): number {
   if (view === undefined) {
     return 0;
@@ -198,34 +253,36 @@ export function autocompleteWindow(
   return Math.max(0, Math.min(start, maxStart));
 }
 
+function selectedEntry(view: AutocompleteView): SelectedEntry | undefined {
+  if (view.phase === "command") {
+    const entry = view.items[view.selected];
+    return entry === undefined ? undefined : { phase: "command", entry };
+  }
+  if (view.phase === "argument") {
+    const item = view.items[view.selected];
+    return item === undefined ? undefined : { phase: "argument", command: view.command, item };
+  }
+  return undefined;
+}
+
 // What Tab inserts into the Prompt (never submits; ADR 0014 §5.3).
 export function tabCompletionText(
   view: AutocompleteView,
 ): { readonly text: string; readonly dismiss: boolean } | undefined {
-  switch (view.phase) {
-    case "command": {
-      const entry = view.items[view.selected];
-      if (entry === undefined) {
-        return undefined;
-      }
-      return {
-        text: entry.argumentHint !== undefined ? `/${entry.name} ` : `/${entry.name}`,
-        dismiss: false,
-      };
-    }
-    case "argument": {
-      const item = view.items[view.selected];
-      if (item === undefined) {
-        return undefined;
-      }
-      return {
-        text: `/${view.command.name} ${item.value}`,
-        dismiss: true,
-      };
-    }
-    case "hint":
-      return undefined;
+  const chosen = selectedEntry(view);
+  if (chosen === undefined) {
+    return undefined;
   }
+  if (chosen.phase === "command") {
+    return {
+      text:
+        chosen.entry.argumentHint !== undefined
+          ? `/${chosen.entry.name} `
+          : `/${chosen.entry.name}`,
+      dismiss: false,
+    };
+  }
+  return { text: `/${chosen.command.name} ${chosen.item.value}`, dismiss: true };
 }
 
 // What Enter inserts and whether it submits immediately. Commands whose argumentHint starts with
@@ -233,35 +290,25 @@ export function tabCompletionText(
 export function enterCompletion(
   view: AutocompleteView,
 ): { readonly text: string; readonly submit: boolean } | undefined {
-  switch (view.phase) {
-    case "command": {
-      const entry = view.items[view.selected];
-      if (entry === undefined) {
-        return undefined;
-      }
-      const requiresArg = entry.argumentHint?.trimStart().startsWith("<") === true;
-      return requiresArg
-        ? { text: `/${entry.name} `, submit: false }
-        : { text: `/${entry.name}`, submit: true };
-    }
-    case "argument": {
-      const item = view.items[view.selected];
-      if (item === undefined) {
-        return undefined;
-      }
-      return { text: `/${view.command.name} ${item.value}`, submit: true };
-    }
-    case "hint":
-      return undefined;
+  const chosen = selectedEntry(view);
+  if (chosen === undefined) {
+    return undefined;
   }
+  if (chosen.phase === "command") {
+    const requiresArg = chosen.entry.argumentHint?.trimStart().startsWith("<") === true;
+    return requiresArg
+      ? { text: `/${chosen.entry.name} `, submit: false }
+      : { text: `/${chosen.entry.name}`, submit: true };
+  }
+  return { text: `/${chosen.command.name} ${chosen.item.value}`, submit: true };
 }
 
 const MAX_COMMAND_COL_WIDTH = 24;
 const MAX_ARG_COL_WIDTH = 28;
 const MIN_DESCRIPTION_WIDTH = 12;
 
-// Lays out the popup rows within `height` rows and `columns` cells, dropping description first and
-// source second on narrow terminals (ADR 0014 §5.5).
+// Lays out the Slash-command autocomplete rows within `height` rows and `columns` cells, dropping
+// description first and source second on narrow terminals (ADR 0014 §5.5).
 export function autocompleteRows(
   view: AutocompleteView | undefined,
   height: number,
@@ -287,6 +334,31 @@ export function autocompleteRows(
     rows.push([{ text: truncate(`  ${view.selected + 1}/${total} ↑↓ more`, columns), dim: true }]);
   }
   return { rows, start };
+}
+
+function mapWindowedRows<T>(
+  items: readonly T[],
+  selected: number,
+  start: number,
+  slots: number,
+  renderItem: (
+    item: T,
+    index: number,
+    isSelected: boolean,
+    lead: AutocompleteSpan,
+  ) => AutocompleteRow,
+): AutocompleteRow[] {
+  const rows: AutocompleteRow[] = [];
+  const end = Math.min(items.length, start + slots);
+  for (let i = start; i < end; i++) {
+    const item = items[i];
+    if (item === undefined) {
+      continue;
+    }
+    const isSelected = i === selected;
+    rows.push(renderItem(item, i, isSelected, { text: isSelected ? "▸ " : "  " }));
+  }
+  return rows;
 }
 
 function hintRow(command: TuiSlashCommand, columns: number): AutocompleteRow {
@@ -332,14 +404,7 @@ function commandRows(
   const descRoom = columns - 2 - nameWidth - 2 - (showSource ? sourceWidth + 2 : 0);
   const showDesc = descRoom >= MIN_DESCRIPTION_WIDTH;
 
-  const rows: AutocompleteRow[] = [];
-  const end = Math.min(items.length, start + slots);
-  for (let i = start; i < end; i++) {
-    const entry = items[i];
-    if (entry === undefined) {
-      continue;
-    }
-    const on = i === selected;
+  return mapWindowedRows(items, selected, start, slots, (entry, index, isSelected, lead) => {
     const rawName = `/${oneLine(entry.name)}`;
     const shownName = truncate(rawName, nameWidth);
     const hintText = entry.argumentHint === undefined ? "" : ` ${oneLine(entry.argumentHint)}`;
@@ -348,16 +413,15 @@ function commandRows(
     const usedInName = stringWidth(shownName) + stringWidth(shownHint);
     const padWidth = showDesc || showSource ? Math.max(0, nameWidth - usedInName) : 0;
 
-    const row: AutocompleteSpan[] = [{ text: on ? "▸ " : "  " }, { text: shownName, inverse: on }];
+    const row: AutocompleteSpan[] = [lead, { text: shownName, inverse: isSelected }];
     if (shownHint !== "" || padWidth > 0) {
       row.push({ text: shownHint + " ".repeat(padWidth), dim: true });
     }
     if (showDesc) {
-      const desc = oneLine(entry.description);
-      row.push({ text: `  ${fit(desc, descRoom)}`, dim: !on });
+      row.push({ text: `  ${fit(oneLine(entry.description), descRoom)}`, dim: !isSelected });
     }
     if (showSource) {
-      const src = sourceLabels[i] ?? "";
+      const src = sourceLabels[index] ?? "";
       if (src !== "") {
         const srcWidth = stringWidth(src);
         const pad = showDesc
@@ -366,9 +430,8 @@ function commandRows(
         row.push({ text: " ".repeat(pad) + src, tone: "meta" });
       }
     }
-    rows.push(row);
-  }
-  return rows;
+    return row;
+  });
 }
 
 function argumentRows(
@@ -391,25 +454,21 @@ function argumentRows(
   const descRoom = hasDesc ? columns - 2 - labelWidth - 2 : 0;
   const showDesc = hasDesc && descRoom >= MIN_DESCRIPTION_WIDTH;
 
-  const rows: AutocompleteRow[] = [];
-  const end = Math.min(items.length, start + slots);
-  for (let i = start; i < end; i++) {
-    const on = i === selected;
-    const rawLabel = labels[i] ?? "";
+  return mapWindowedRows(items, selected, start, slots, (_item, index, isSelected, lead) => {
+    const rawLabel = labels[index] ?? "";
     const budget = showDesc ? labelWidth : Math.max(1, columns - 2);
     const shownLabel = truncate(rawLabel, budget);
-    const row: AutocompleteSpan[] = [{ text: on ? "▸ " : "  " }, { text: shownLabel, inverse: on }];
+    const row: AutocompleteSpan[] = [lead, { text: shownLabel, inverse: isSelected }];
     if (showDesc) {
       const pad = Math.max(0, labelWidth - stringWidth(shownLabel));
       if (pad > 0) {
         row.push({ text: " ".repeat(pad) });
       }
-      const desc = descs[i] ?? "";
+      const desc = descs[index] ?? "";
       if (desc !== "") {
-        row.push({ text: `  ${truncate(desc, descRoom)}`, dim: !on });
+        row.push({ text: `  ${truncate(desc, descRoom)}`, dim: !isSelected });
       }
     }
-    rows.push(row);
-  }
-  return rows;
+    return row;
+  });
 }

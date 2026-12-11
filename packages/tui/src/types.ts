@@ -325,6 +325,8 @@ type Failed = { readonly code: "failed"; readonly message: string };
 // The Agent Run an Action names has settled, or was never the one active.
 type Settled = { readonly code: "settled" };
 type RunActive = { readonly code: "run_active" };
+type Compacting = { readonly code: "compacting" };
+type Reloading = { readonly code: "reloading" };
 type EmptyText = { readonly code: "empty_text" };
 type InvalidArgs = {
   readonly code: "invalid_args";
@@ -422,7 +424,8 @@ export interface TuiActions {
   // Runs the text as a Coding Task with no run active, and carries the run's id. During a run,
   // `kind` says what the text becomes, a Steer or a Follow-up, and the reply carries the item's id.
   // Slash Commands may reply with `handled: true` and an optional `clientAction`, or be refused
-  // with `run_active`, `invalid_args`, or `ambiguous_command` (ADR 0014 §2.3, §5.6).
+  // with `run_active`, `compacting`, `reloading`, `invalid_args`, or `ambiguous_command`
+  // (ADR 0014 §2.3, §5.4, §5.6).
   readonly "session.submit": {
     readonly args: { readonly text: string; readonly kind: "steer" | "followUp" };
     readonly reply: Promise<
@@ -430,7 +433,14 @@ export interface TuiActions {
         | { readonly runId: string }
         | { readonly itemId: string }
         | { readonly handled: true; readonly clientAction?: TuiClientAction },
-        EmptyText | RunActive | InvalidArgs | AmbiguousCommand | Failed | Stopping
+        | EmptyText
+        | RunActive
+        | Compacting
+        | Reloading
+        | InvalidArgs
+        | AmbiguousCommand
+        | Failed
+        | Stopping
       >
     >;
   };

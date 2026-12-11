@@ -61,12 +61,12 @@ export interface FrameLayout {
   readonly widgets: number;
   // The rows the Queue strip gets, 0 while nothing is queued.
   readonly queue: number;
-  // The rows the Slash-command autocomplete popup gets, 0 while closed.
+  // The rows Slash-command autocomplete gets, 0 while closed.
   readonly autocomplete: number;
   // The rows the Prompt shows.
   readonly prompt: number;
   // The frame row of the Session view's first row, of the first Extension Widget's, of the Queue
-  // strip's, of the autocomplete popup's, and of the Prompt's.
+  // strip's, of Slash-command autocomplete's, and of the Prompt's.
   readonly sessionViewTop: number;
   readonly widgetsTop: number;
   readonly queueTop: number;
@@ -287,7 +287,7 @@ export function Frame({
   widgets: readonly (readonly RowSpan[])[];
   // The rows of the Queue strip, as many as the layout gives it.
   queue: readonly QueueStripRow[];
-  // The rows of the Slash-command autocomplete popup, directly above the Prompt.
+  // The rows of Slash-command autocomplete, directly above the Prompt.
   autocomplete?: readonly AutocompleteRow[];
   // The rows of the Prompt in view.
   prompt: EditorView;
