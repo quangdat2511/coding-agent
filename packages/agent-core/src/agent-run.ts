@@ -771,25 +771,30 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     remaining: readonly QueuedToolCall[],
     preflight: PreflightPassed,
     approval?: Approval,
-  ): Promise<ToolResult | "settled" | undefined> {
+  ): Promise<ToolResult | "settled"> {
     const execution = await runUnderDeadline(() =>
       executeToolCall(modelTurn, draft, toolCall, remaining, preflight, approval),
     );
-    const keepStoppedResult = (result: ToolResult, outcome: "cancelled" | "failed") =>
-      completeAsRunEnds(toolCall, {
-        toolCallId: toolCall.id,
-        outcome,
-        result: withoutDetails(result),
-      });
     if (execution.kind === "breached") {
       if (execution.value !== undefined && !isTerminal()) {
-        keepStoppedResult(execution.value, "failed");
+        keepStoppedResult(toolCall, execution.value, "failed");
       }
       breachLimit(execution.breach);
       return "settled";
     }
-    if (phase() === "cancelling") keepStoppedResult(execution.value, "cancelled");
-    return isCancellingOrTerminal() ? undefined : execution.value;
+    return execution.value;
+  }
+
+  function keepStoppedResult(
+    toolCall: QueuedToolCall,
+    result: ToolResult,
+    outcome: "cancelled" | "failed",
+  ): void {
+    completeAsRunEnds(toolCall, {
+      toolCallId: toolCall.id,
+      outcome,
+      result: withoutDetails(result),
+    });
   }
 
   async function resolveToolCalls(
@@ -865,7 +870,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
             preflight,
             approval,
           );
-          if (executed === undefined || executed === "settled") return executed;
+          if (executed === "settled") return executed;
           result = executed;
           countedAtExecutionStart = true;
           outcome = result.isError ? "failed" : "succeeded";
@@ -878,10 +883,16 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
           remaining,
           preflight,
         );
-        if (executed === undefined || executed === "settled") return executed;
+        if (executed === "settled") return executed;
         result = executed;
         countedAtExecutionStart = true;
         outcome = result.isError ? "failed" : "succeeded";
+      }
+
+      // Checked right before the commit: a cancel can land while the result is handed back.
+      if (isCancellingOrTerminal()) {
+        if (phase() === "cancelling") keepStoppedResult(toolCall, result, "cancelled");
+        return undefined;
       }
 
       commit(
