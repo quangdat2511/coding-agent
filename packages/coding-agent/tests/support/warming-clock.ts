@@ -45,3 +45,9 @@ export class FakeWarmingClock implements WarmingClock {
 // macrotask tick runs every pending microtask.
 export const settlePendingRefresh = (): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, 0));
+
+// A recorded provider's replay reads its fixture from disk, which can outlast one tick under load.
+export async function settleRefresh(isRefreshing: () => boolean): Promise<void> {
+  const deadline = Date.now() + 2_000;
+  while (isRefreshing() && Date.now() < deadline) await settlePendingRefresh();
+}
