@@ -495,7 +495,10 @@ describe("a Session with a Session file", () => {
       await runTask(started, "third", "cancel");
 
       const runs = Map.groupBy(events, ({ runId }) => runId);
-      const transcript = [...runs.values()].flatMap((run) => transcriptFromRunEvents(run));
+      const transcript = [...runs.values()].reduce<Message[]>(
+        (carried, run) => transcriptFromRunEvents(carried, run),
+        [],
+      );
       expect(transcript.length).toBeGreaterThan(0);
       expect(started.requests[2]?.transcript).toEqual(transcript);
     });

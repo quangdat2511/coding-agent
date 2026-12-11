@@ -76,7 +76,12 @@ describe("starting from a carried Transcript", () => {
   });
 });
 
-describe("deriving the messages a run appended from its Run Events", () => {
+describe("deriving the Transcript of a run from its Run Events and its carried Transcript", () => {
+  const carriedOf = (run: AgentRun): Message[] => {
+    const { transcript, carriedMessages } = run.snapshot();
+    return transcript.slice(0, carriedMessages);
+  };
+
   const scenarios: { name: string; play: () => Promise<AgentRun> }[] = [
     {
       name: "a run that calls tools, is sent back by Verification and succeeds",
@@ -197,7 +202,7 @@ describe("deriving the messages a run appended from its Run Events", () => {
   it.each(scenarios)("$name", async ({ play }) => {
     const run = await play();
 
-    expectTranscriptFromRunEvents(run.snapshot(), await collect(run.events()));
+    expectTranscriptFromRunEvents(carriedOf(run), run.snapshot(), await collect(run.events()));
   });
 
   it("derives the same messages without the delta and progress Run Events", async () => {
@@ -227,6 +232,7 @@ describe("deriving the messages a run appended from its Run Events", () => {
     const events = await collect(run.events());
 
     expectTranscriptFromRunEvents(
+      [],
       run.snapshot(),
       events.filter(({ type }) => !deltasAndProgress.has(type)),
     );
@@ -244,7 +250,7 @@ describe("deriving the messages a run appended from its Run Events", () => {
       ({ type }) => type !== "tool_call_queued",
     );
 
-    expect(() => transcriptFromRunEvents(unqueued)).toThrow(
+    expect(() => transcriptFromRunEvents([], unqueued)).toThrow(
       "tool_call_completed for tool_call-1 follows no tool_call_queued with its provider id",
     );
   });

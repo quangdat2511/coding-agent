@@ -1,6 +1,14 @@
 import { describe, expect, it } from "bun:test";
+import type { Message } from "@coding-agent/ai";
 import { lastModelOf, parseSavedSession, transcriptOf } from "../src/saved-session.ts";
-import { headerLine, promptLine, recordLine, SAVED_SESSION_ID } from "./support/session-file.ts";
+import {
+  eventLine,
+  headerLine,
+  promptLine,
+  recordLine,
+  runLines,
+  SAVED_SESSION_ID,
+} from "./support/session-file.ts";
 
 const runStartedLine = recordLine("event", {
   runId: "run-1",
@@ -195,5 +203,52 @@ describe("parseSavedSession and transcriptOf with extension_message records", ()
     );
     if (!saved) throw new Error("expected saved session");
     expect(transcriptOf(saved.log)).toEqual([{ role: "user", content: "Fix login" }]);
+  });
+});
+
+describe("transcriptOf", () => {
+  it("folds each Agent Run from the Transcript before it, so its compaction replaces the start", () => {
+    const summary: Message = {
+      role: "user",
+      content: "<compaction_summary>notes</compaction_summary>",
+    };
+    const done: Message = {
+      role: "assistant",
+      content: [{ type: "text", text: "Done." }],
+      model: "scripted-1",
+      finishReason: { reason: "end_turn", rawReason: "end_turn" },
+    };
+    const secondRunLine = (sequence: number, type: Parameters<typeof eventLine>[3], data: object) =>
+      eventLine("run-2", sequence, `10:0${sequence}`, type, data);
+    const saved = parseSavedSession(
+      bufferOf([
+        headerLine(SAVED_SESSION_ID, "/repo"),
+        promptLine(),
+        ...runLines("run-1", "Fix login", "09"),
+        secondRunLine(1, "run_started", { task: { objective: "Add a test" }, carriedMessages: 2 }),
+        secondRunLine(2, "compaction_started", {
+          compactionId: "compaction-1",
+          reason: "threshold",
+        }),
+        secondRunLine(3, "compaction_completed", {
+          compactionId: "compaction-1",
+          outcome: "completed",
+          summary,
+          cutPoint: 2,
+        }),
+        secondRunLine(4, "assistant_message_completed", {
+          messageId: "message-1",
+          outcome: "completed",
+          message: done,
+        }),
+      ]),
+    );
+
+    if (!saved) throw new Error("expected saved session");
+    expect(transcriptOf(saved.log)).toEqual([
+      summary,
+      { role: "user", content: "Add a test" },
+      done,
+    ]);
   });
 });

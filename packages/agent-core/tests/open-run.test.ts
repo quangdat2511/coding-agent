@@ -307,6 +307,21 @@ describe("refusing an invalid configuration", () => {
       field: "steers.take",
       change: () => ({ steers: { take: "next" } }),
     },
+    {
+      problem: "a compactor that is not a port",
+      field: "compactor",
+      change: () => ({ compactor: "compact at 80%" }),
+    },
+    {
+      problem: "a compactor that cannot say whether a compaction is due",
+      field: "compactor.shouldCompact",
+      change: () => ({ compactor: { compact: async () => ({ outcome: "cancelled" }) } }),
+    },
+    {
+      problem: "a compactor that cannot compact",
+      field: "compactor.compact",
+      change: () => ({ compactor: { shouldCompact: () => false, compact: "later" } }),
+    },
   ] satisfies { problem: string; field: string; change: Change }[])(
     "refuses $problem, naming $field",
     ({ field, change }) => expectRefusal(change, field),

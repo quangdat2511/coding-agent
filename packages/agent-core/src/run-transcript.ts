@@ -1,4 +1,5 @@
 import type { Message, UserMessage } from "@coding-agent/ai";
+import { applyCompaction, keepFromOf } from "./compaction.ts";
 import type { RunEvent } from "./events.ts";
 import type { CodingTask } from "./task.ts";
 import type { ToolResult } from "./tool-result.ts";
@@ -16,19 +17,29 @@ export const toolResultMessage = (
   content: [{ type: "tool_result", toolCallId: providerId, content, isError }],
 });
 
-export function transcriptFromRunEvents(events: readonly RunEvent[]): Message[] {
+export function transcriptFromRunEvents(
+  carried: readonly Message[],
+  events: readonly RunEvent[],
+): Message[] {
   const providerIds = new Map<string, string | undefined>();
-  return events.flatMap((event): Message[] => {
+  let transcript: Message[] = [...carried];
+  const append = (...messages: readonly Message[]) => {
+    transcript.push(...messages);
+  };
+  for (const event of events) {
     switch (event.type) {
       case "run_started":
-        return [taskMessage(event.data.task)];
+        append(taskMessage(event.data.task));
+        break;
       case "steer_taken":
-        return [event.data.message];
+        append(event.data.message);
+        break;
       case "assistant_message_completed":
-        return event.data.outcome === "completed" ? [event.data.message] : [];
+        if (event.data.outcome === "completed") append(event.data.message);
+        break;
       case "tool_call_queued":
         providerIds.set(event.data.toolCall.id, event.data.toolCall.providerId);
-        return [];
+        break;
       case "tool_call_completed": {
         const { toolCallId, result } = event.data;
         const providerId = providerIds.get(toolCallId);
@@ -37,12 +48,26 @@ export function transcriptFromRunEvents(events: readonly RunEvent[]): Message[] 
             `tool_call_completed for ${toolCallId} follows no tool_call_queued with its provider id`,
           );
         }
-        return [toolResultMessage(providerId, result)];
+        append(toolResultMessage(providerId, result));
+        break;
       }
       case "verification_completed":
-        return event.data.feedback === undefined ? [] : [event.data.feedback];
+        if (event.data.feedback !== undefined) append(event.data.feedback);
+        break;
       case "run_settled":
-        return event.data.outcomeNote === undefined ? [] : [event.data.outcomeNote];
+        if (event.data.outcomeNote !== undefined) append(event.data.outcomeNote);
+        break;
+      case "compaction_completed": {
+        if (event.data.outcome !== "completed") break;
+        const applied = applyCompaction(transcript, keepFromOf(transcript), event.data);
+        if (!applied.ok) {
+          throw new Error(
+            `compaction_completed for ${event.data.compactionId} cannot be applied: ${applied.reason}`,
+          );
+        }
+        transcript = applied.transcript;
+        break;
+      }
       case "cancellation_requested":
       case "runtime_limit_reached":
       case "model_turn_started":
@@ -56,11 +81,13 @@ export function transcriptFromRunEvents(events: readonly RunEvent[]): Message[] 
       case "tool_execution_progress":
       case "verification_started":
       case "verification_progress":
-        return [];
+      case "compaction_started":
+        break;
       default: {
         const unhandled: never = event;
         throw new Error(`Unhandled Run Event: ${JSON.stringify(unhandled)}`);
       }
     }
-  });
+  }
+  return transcript;
 }

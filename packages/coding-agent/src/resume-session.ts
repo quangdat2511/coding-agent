@@ -4,6 +4,7 @@ import { messageOf, type Redact } from "./diagnostics.ts";
 import { interruptedEntryOf, interruptedRunOf } from "./interrupted-run.ts";
 import type { ModelId } from "./run-config.ts";
 import {
+  carriedTranscriptOf,
   isSavedIn,
   lastModelOf,
   readSavedSession,
@@ -126,7 +127,7 @@ function readSaved(
   // Newest first: only the newest can have unanswered Tool Calls, and their results come next.
   const interrupted = saved.openRunIds.toReversed().map((runId) => {
     const runEvents = runEventsOf(saved.events, runId);
-    const run = interruptedRunOf(runId, runEvents);
+    const run = interruptedRunOf(runId, carriedTranscriptOf(saved.log, runId), runEvents);
     return { run, entry: interruptedEntryOf(run, runEvents) };
   });
   const log = [...saved.log, ...interrupted.map(({ entry }) => entry)];

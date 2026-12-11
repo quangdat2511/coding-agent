@@ -47,12 +47,13 @@ const isUsableCost = (cost: unknown): boolean =>
   isCostNumber(cost.total) &&
   isOptional(cost.totalFromProvider, isCostNumber);
 
-const isUsableUsage = (usage: unknown): boolean =>
+export const isUsableUsage = (usage: unknown): boolean =>
   isRecord(usage) &&
   isCount(usage.inputTokens) &&
   isCount(usage.outputTokens) &&
   isOptional(usage.cachedInputTokens, isCount) &&
   isOptional(usage.cacheWriteTokens, isCount) &&
+  isOptional(usage.cacheWrite1hTokens, isCount) &&
   isOptional(usage.reasoningTokens, isCount) &&
   isOptional(usage.cost, isUsableCost);
 

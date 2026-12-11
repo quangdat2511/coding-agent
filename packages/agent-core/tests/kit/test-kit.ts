@@ -5,6 +5,7 @@ import type {
   OpenRunConfig,
   RunLimits,
   SteerSource,
+  TranscriptCompactor,
   TranscriptWording,
   WorkspaceResolver,
 } from "../../src/index.ts";
@@ -25,6 +26,7 @@ export interface TestKitOptions {
   readonly limits?: Partial<RunLimits>;
   readonly transcript?: readonly Message[];
   readonly steers?: SteerSource;
+  readonly compactor?: TranscriptCompactor;
   readonly wording?: TranscriptWording;
 }
 
@@ -57,7 +59,7 @@ export function createTestKit(options: TestKitOptions = {}): TestKit {
   const clock = manualClock();
   const ids = sequentialIds();
   const wording = options.wording ?? fakeWording();
-  const { steers } = options;
+  const { steers, compactor } = options;
   const tools = (options.tools ?? [fakeTool()]).map(
     (tool): ExecutableTool => ({
       ...tool,
@@ -105,6 +107,16 @@ export function createTestKit(options: TestKitOptions = {}): TestKit {
       ...(steers === undefined
         ? {}
         : { steers: { take: () => record("steers.take()", () => steers.take()) } }),
+      ...(compactor === undefined
+        ? {}
+        : {
+            compactor: {
+              shouldCompact: (input) =>
+                record("compactor.shouldCompact()", () => compactor.shouldCompact(input)),
+              compact: (request, ctx) =>
+                record("compactor.compact()", () => compactor.compact(request, ctx)),
+            },
+          }),
       wording: {
         closingToolResult: (call, closing) =>
           record("wording.closingToolResult()", () => wording.closingToolResult(call, closing)),

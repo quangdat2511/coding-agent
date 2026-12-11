@@ -240,6 +240,41 @@ const CUT_OFF_NOTICE =
   "Calls are closed as not completed.";
 
 describe("an Agent Run that a crash cut off", () => {
+  it("is closed in the Transcript after a compaction that replaced the Transcript it carried", async () => {
+    const summary = { role: "user", content: "<compaction_summary>notes</compaction_summary>" };
+    const [started, turnStarted, messageStarted, completed] = cutOffRunLines(
+      "run-2",
+      "Test it",
+      "12:00",
+      ["a"],
+    ).map(eventIn);
+    const line = (sequence: number, { type, data }: Pick<RunEvent, "type" | "data">) =>
+      eventLine("run-2", sequence, "12:00:01", type, data);
+    if (!(started && turnStarted && messageStarted && completed)) throw new Error("no cut-off run");
+    await save([
+      ...LINES,
+      line(1, started),
+      line(2, { type: "compaction_started", data: { compactionId: "c-1", reason: "threshold" } }),
+      line(3, {
+        type: "compaction_completed",
+        data: { compactionId: "c-1", outcome: "completed", summary, cutPoint: 2 },
+      } as Pick<RunEvent, "type" | "data">),
+      line(4, turnStarted),
+      line(5, messageStarted),
+      line(6, completed),
+    ]);
+
+    const { session } = await resumed();
+
+    expect(session.transcript).toEqual([
+      summary,
+      { role: "user", content: "Test it" },
+      expect.objectContaining({ role: "assistant" }),
+      closingResult("a"),
+      INTERRUPTED_NOTE,
+    ]);
+  });
+
   it("is closed in the file and the Transcript, even for calls that were never queued", async () => {
     const path = await save([...LINES, ...cutOffRunLines("run-2", "Test it", "12:00", ["a", "b"])]);
     const before = await readFile(path, "utf8");

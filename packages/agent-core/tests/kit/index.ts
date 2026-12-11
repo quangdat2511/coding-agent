@@ -1,4 +1,5 @@
 export * from "./clock.ts";
+export * from "./compactor.ts";
 export * from "./ids.ts";
 export * from "./model.ts";
 export * from "./run.ts";

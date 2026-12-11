@@ -181,8 +181,10 @@ function projectRunEvent(event: RunEvent, prev: TuiModel, options?: ProjectionOp
     case "model_turn_completed":
     case "candidate_completion_detected":
     case "verification_progress":
+    case "compaction_started":
+    case "compaction_completed":
       // A failed Model Turn shows on its Assistant Message and in the settled outcome. The MVP
-      // emits no verification_progress.
+      // emits no verification_progress, and the Session view has no compaction row yet.
       return prev;
 
     case "assistant_message_started":

@@ -386,17 +386,13 @@ describe("settling a failed Model Turn", () => {
     expect(result.usage).toEqual(usage);
   });
 
-  it("settles MODEL_PROTOCOL_ERROR when turn_delta carries malformed cost", async () => {
+  it.each([
+    ["cost", { cost: { input: -1, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }],
+    ["1-hour cache writes", { cacheWrite1hTokens: "5" }],
+  ])("settles MODEL_PROTOCOL_ERROR when turn_delta carries malformed %s", async (_, malformed) => {
     const turn: ScriptedTurn = rawStream(
       streamStart,
-      {
-        type: "turn_delta",
-        usage: {
-          inputTokens: 10,
-          outputTokens: 5,
-          cost: { input: -1, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-        },
-      },
+      { type: "turn_delta", usage: { inputTokens: 10, outputTokens: 5, ...malformed } },
       { type: "error", error: { message: "irrelevant" } },
     );
 

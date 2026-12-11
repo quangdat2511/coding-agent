@@ -302,7 +302,7 @@ export function transcriptOf(log: readonly SavedLogEntry[]): Message[] {
   );
   const openInterruptedRuns = new Set<string>();
   const deferredMessages: Message[] = [];
-  const messages: Message[] = [];
+  let messages: Message[] = [];
 
   for (const entry of log) {
     if (entry.type === "interrupted") {
@@ -329,12 +329,17 @@ export function transcriptOf(log: readonly SavedLogEntry[]): Message[] {
     if (!isRunEvent(entry)) continue;
     const run = runs.get(entry.runId);
     if (run?.[0] === entry) {
-      messages.push(...transcriptFromRunEvents(run));
+      messages = transcriptFromRunEvents(messages, run);
       if (interruptedRuns.has(entry.runId)) openInterruptedRuns.add(entry.runId);
     }
   }
   if (deferredMessages.length > 0) messages.push(...deferredMessages);
   return messages;
+}
+
+export function carriedTranscriptOf(log: readonly SavedLogEntry[], runId: string): Message[] {
+  const first = log.findIndex((entry) => isRunEvent(entry) && entry.runId === runId);
+  return transcriptOf(first === -1 ? log : log.slice(0, first));
 }
 
 export function lastModelOf({ events }: SavedSession): ModelId | undefined {

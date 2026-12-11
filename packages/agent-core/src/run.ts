@@ -7,6 +7,7 @@ import type {
   ModelPort,
   RunLimits,
   SteerSource,
+  TranscriptCompactor,
 } from "./ports.ts";
 import type { AgentResult } from "./result.ts";
 import type { AgentState } from "./state.ts";
@@ -53,6 +54,7 @@ export interface OpenRunConfig {
   readonly ids: IdSource;
   readonly transcript?: readonly Message[];
   readonly steers?: SteerSource;
+  readonly compactor?: TranscriptCompactor;
   readonly wording: TranscriptWording;
 }
 
