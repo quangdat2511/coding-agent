@@ -484,6 +484,61 @@ describe("the Settings File", () => {
   });
 
   it.each([
+    { source: "enabled in settings", fileEnabled: true, envEnabled: undefined, visible: true },
+    { source: "enabled by the environment", fileEnabled: false, envEnabled: "true", visible: true },
+    {
+      source: "disabled by the environment",
+      fileEnabled: true,
+      envEnabled: "false",
+      visible: false,
+    },
+  ])(
+    "projects saved Cache Warming usage on Resume when notices are $source",
+    async ({ fileEnabled, envEnabled, visible }) => {
+      const savedId = "9f8e7d6c-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+      const warm = recordLine("usage", {
+        kind: "cache_warm",
+        occurredAt: "2026-12-09T10:05:00.000Z",
+        provider: "anthropic",
+        model: "claude-haiku-4-5",
+        usage: {
+          inputTokens: 0,
+          outputTokens: 1,
+          cost: { input: 0, output: 0.003, cacheRead: 0, cacheWrite: 0, total: 0.003 },
+        },
+      });
+      await writeSessionLines(folderOf(repoRoot), savedId, [
+        ...sessionLinesOf(repoRoot, savedId, "fix login redirect"),
+        warm,
+        warm,
+      ]);
+      await writeFile(settingsPath(), JSON.stringify({ notices: { cacheWarming: fileEnabled } }));
+
+      const run = start({
+        env: offlineEnv(
+          envEnabled === undefined ? {} : { CODING_AGENT_CACHE_WARMING_NOTICES: envEnabled },
+        ),
+      });
+      try {
+        await waitFor(() => run.tui.mounted(), "the TUI");
+        expect(await run.tui.act("session.resume", { sessionId: savedId, discard: 0 })).toEqual({
+          ok: true,
+        });
+        const warmNotices = run.tui
+          .latest()
+          .sessionView.filter(
+            (entry) => entry.kind === "notice" && entry.text.startsWith("Cache warmed"),
+          );
+        expect(warmNotices).toHaveLength(visible ? 1 : 0);
+        if (visible)
+          expect(warmNotices[0]).toMatchObject({ tone: "meta", text: "Cache warmed: $0.006" });
+      } finally {
+        await finish(run);
+      }
+    },
+  );
+
+  it.each([
     { source: "settings.json", fileMode: "streaming", envMode: undefined },
     { source: "an environment override", fileMode: "off", envMode: "streaming" },
   ])(

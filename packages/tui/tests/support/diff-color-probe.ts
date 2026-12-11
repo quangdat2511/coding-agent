@@ -20,7 +20,7 @@ const ENVIRONMENTS: Record<string, NodeJS.ProcessEnv> = {
 
 const result: Record<string, Record<string, number | null>> = {};
 for (const [name, env] of Object.entries(ENVIRONMENTS)) {
-  const terminal = createTestTerminal(60, 16);
+  const terminal = createTestTerminal(60, 18);
   const tui = mountOn(
     terminal,
     {
@@ -46,6 +46,7 @@ for (const [name, env] of Object.entries(ENVIRONMENTS)) {
           },
         },
         { kind: "notice", id: "notice-1", text: "Stopped at the limit" },
+        { kind: "notice", id: "notice-2", text: "Background update", tone: "meta" },
       ],
       // A run and two queued items, so the top border and the Queue strip draw their colors too.
       run: { id: "run-1", modelTurn: 1, maxModelTurns: 4 },
@@ -80,6 +81,7 @@ for (const [name, env] of Object.entries(ENVIRONMENTS)) {
     addedMarker: colorOf(terminal, "+ new line"),
     gap: colorOf(terminal, "…"),
     notice: colorOf(terminal, "Stopped at the limit"),
+    metaNotice: colorOf(terminal, "Background update"),
     running: colorOf(terminal, "running"),
     steer: colorOf(terminal, "STEER"),
     next: colorOf(terminal, "NEXT"),

@@ -20,7 +20,11 @@ import type {
 import { BashParams, createWorkspaceResolver, editTool } from "@coding-agent/tools";
 import type { TuiModel } from "@coding-agent/tui";
 import { projectSessionLogEntry, type SessionLogEntry } from "../src/index.ts";
-import { MAX_RENDER_RESULT_LINES, type ProjectionDiagnostic } from "../src/projection.ts";
+import {
+  MAX_RENDER_RESULT_LINES,
+  type ProjectionDiagnostic,
+  projectTuiSessionLogEntry,
+} from "../src/projection.ts";
 import { transcriptWording } from "../src/transcript-wording.ts";
 import type { SessionUsage } from "../src/turn-cost.ts";
 
@@ -51,6 +55,19 @@ function runEvents(runId = "s1") {
 
 function project(events: readonly RunEvent[], initial: TuiModel = EMPTY): TuiModel {
   return events.reduce((model, event) => projectSessionLogEntry(event, model), initial);
+}
+
+function projectEntries(
+  entries: readonly SessionLogEntry[],
+  initial: TuiModel = EMPTY,
+  options?: Parameters<typeof projectTuiSessionLogEntry>[2],
+): TuiModel {
+  let state: Parameters<typeof projectTuiSessionLogEntry>[3];
+  return entries.reduce((model, entry) => {
+    const projected = projectTuiSessionLogEntry(entry, model, options, state);
+    state = projected.cacheWarmNotice;
+    return projected.model;
+  }, initial);
 }
 
 function deepFreeze<T>(value: T): T {
@@ -1431,10 +1448,7 @@ describe("own-tool renderers (renderCall / renderResult) and notice tones", () =
             }
           : undefined,
     };
-    const resumedLoaded = [queued, completed].reduce(
-      (model, entry) => projectSessionLogEntry(entry, model, loadedOptions),
-      EMPTY,
-    );
+    const resumedLoaded = projectEntries([queued, completed], EMPTY, loadedOptions);
     const loadedEntry = resumedLoaded.sessionView[0];
     if (loadedEntry?.kind !== "tool_call") throw new Error("expected tool_call");
     expect(loadedEntry.summary).toBe("item #7");
@@ -1444,15 +1458,172 @@ describe("own-tool renderers (renderCall / renderResult) and notice tones", () =
     });
 
     // Resume with extension unloaded: falls back to default summary and result.content.
-    const resumedUnloaded = [queued, completed].reduce(
-      (model, entry) => projectSessionLogEntry(entry, model, { renderersOf: () => undefined }),
-      EMPTY,
-    );
+    const resumedUnloaded = projectEntries([queued, completed], EMPTY, {
+      renderersOf: () => undefined,
+    });
     const unloadedEntry = resumedUnloaded.sessionView[0];
     if (unloadedEntry?.kind !== "tool_call") throw new Error("expected tool_call");
     expect(unloadedEntry.summary).toBe("id=7");
     expect(unloadedEntry.result?.details).toBeUndefined();
     expect(unloadedEntry.result?.content).toBe("stored plain content");
+  });
+
+  describe("Cache Warming notices", () => {
+    const options = { cacheWarmingNotices: () => true };
+
+    function warm(
+      cost?: number,
+      note?: "extension override",
+      occurredAt = "2026-12-10T10:00:00.000Z",
+    ): SessionLogEntry {
+      return {
+        type: "usage",
+        kind: "cache_warm",
+        occurredAt,
+        provider: "anthropic",
+        model: "claude-haiku-4-5",
+        usage: {
+          ...usage,
+          ...(cost === undefined
+            ? {}
+            : { cost: { input: 0, output: cost, cacheRead: 0, cacheWrite: 0, total: cost } }),
+        },
+        ...(note === undefined ? {} : { note }),
+      };
+    }
+
+    it("leaves the model untouched when the setting is off or absent", () => {
+      expect(projectSessionLogEntry(warm(0.001), EMPTY)).toBe(EMPTY);
+      expect(
+        projectTuiSessionLogEntry(warm(0.001), EMPTY, { cacheWarmingNotices: () => false }).model,
+      ).toBe(EMPTY);
+    });
+
+    it("starts a new streak after a warm while notices are disabled", () => {
+      let enabled = true;
+      const options = { cacheWarmingNotices: () => enabled };
+      const first = projectTuiSessionLogEntry(warm(0.001), EMPTY, options);
+
+      enabled = false;
+      const off = projectTuiSessionLogEntry(
+        warm(0.004),
+        first.model,
+        options,
+        first.cacheWarmNotice,
+      );
+      expect(off.model).toBe(first.model);
+
+      enabled = true;
+      const on = projectTuiSessionLogEntry(warm(0.002), off.model, options, off.cacheWarmNotice);
+      expect(on.model.sessionView).toMatchObject([
+        { id: "coding-agent/cache-warm-0", text: "Cache warmed: $0.001" },
+        { id: "coding-agent/cache-warm-1", text: "Cache warmed: $0.002" },
+      ]);
+    });
+
+    it("coalesces matching notes with a stable id and formats the unrounded sum", () => {
+      const first = deepFreeze(projectTuiSessionLogEntry(warm(0.001), EMPTY, options));
+      const initialNotice = first.model.sessionView[0];
+      if (initialNotice?.kind !== "notice") throw new Error("expected notice");
+      expect(initialNotice).toMatchObject({
+        kind: "notice",
+        tone: "meta",
+        text: "Cache warmed: $0.001",
+      });
+      const second = projectTuiSessionLogEntry(
+        warm(0.0000004),
+        first.model,
+        options,
+        first.cacheWarmNotice,
+      );
+      const third = projectTuiSessionLogEntry(
+        warm(0.0000004),
+        second.model,
+        options,
+        second.cacheWarmNotice,
+      );
+      expect(third.model.sessionView).toEqual([
+        { ...initialNotice, text: "Cache warmed: $0.001001" },
+      ]);
+
+      const replayed = projectEntries(
+        [warm(0.001), warm(0.0000004), warm(0.0000004), warm(0.00234, "extension override")],
+        EMPTY,
+        options,
+      );
+      expect(replayed.sessionView).toEqual([
+        { ...initialNotice, id: "coding-agent/cache-warm-0", text: "Cache warmed: $0.001001" },
+        {
+          kind: "notice",
+          id: "coding-agent/cache-warm-1",
+          tone: "meta",
+          text: "Cache warmed (extension override): $0.00234",
+        },
+      ]);
+    });
+
+    it("keeps unknown cost within its streak and starts over after a hidden log entry", () => {
+      const turn = runEvents()("model_turn_started", {
+        modelTurnId: "t1",
+        index: 0,
+        model: { provider: "anthropic", id: "claude-haiku-4-5", name: "Haiku" } as never,
+      });
+      const replayed = projectEntries(
+        [
+          warm(0.001),
+          warm(),
+          warm(0.002),
+          turn,
+          warm(0.002),
+          warm(undefined, "extension override"),
+        ],
+        EMPTY,
+        options,
+      );
+      expect(
+        replayed.sessionView.map((entry) => (entry.kind === "notice" ? entry.text : entry.kind)),
+      ).toEqual([
+        "Cache warmed: cost unknown",
+        "Cache warmed: $0.002",
+        "Cache warmed (extension override): cost unknown",
+      ]);
+    });
+
+    it("formats 3-6 decimal places (pads to 3) and keeps very small values", () => {
+      expect(projectEntries([warm(0.1)], EMPTY, options).sessionView[0]).toMatchObject({
+        text: "Cache warmed: $0.100",
+      });
+      // Values that round to 0 at 6dp stay at 3dp minimum per ADR §8.
+      expect(projectEntries([warm(0.0000001)], EMPTY, options).sessionView[0]).toMatchObject({
+        text: "Cache warmed: $0.000",
+      });
+      expect(projectEntries([warm(0.00123456)], EMPTY, options).sessionView[0]).toMatchObject({
+        text: "Cache warmed: $0.001235",
+      });
+    });
+
+    it("splits the streak when a session_notice is between two warms (live) but coalesces on Resume", () => {
+      const notice: SessionLogEntry = {
+        type: "session_notice",
+        id: "n1",
+        text: "binary downloaded",
+        tone: "warning",
+      };
+      const live = projectEntries([warm(0.001), notice, warm(0.002)], EMPTY, options);
+      expect(live.sessionView.map((e) => (e.kind === "notice" ? e.text : e.kind))).toEqual([
+        "Cache warmed: $0.001",
+        "binary downloaded",
+        "Cache warmed: $0.002",
+      ]);
+
+      expect(new Set(live.sessionView.map((entry) => entry.id)).size).toBe(3);
+
+      // Resume replays only saved log entries; session_notice is not saved.
+      const resumed = projectEntries([warm(0.001), warm(0.002)], EMPTY, options);
+      expect(resumed.sessionView.map((e) => (e.kind === "notice" ? e.text : e.kind))).toEqual([
+        "Cache warmed: $0.003",
+      ]);
+    });
   });
 
   it("preserves optional tone on session_notice entries", () => {

@@ -27,7 +27,6 @@ import {
   createStartupExtensionRuntime,
   type StartupExtensionRuntime,
 } from "./extensions/runtime.ts";
-import type { ExtensionToolRenderers } from "./extensions/tools.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
 import { type PickedSession, type ReadSession, resumeSession } from "./resume-session.ts";
@@ -66,7 +65,7 @@ import {
 } from "./session-switcher.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
 import { type ReadSettingsText, readSettingsFile } from "./settings-file.ts";
-import { attachTui, type RenderTui } from "./tui-adapter.ts";
+import { type AttachOptions, attachTui, type RenderTui } from "./tui-adapter.ts";
 import { gitThrough, type OpenedWorktree, openWorktree } from "./worktree.ts";
 import {
   cleanUpWorktree,
@@ -490,14 +489,11 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       },
     });
     activeController = controller;
-    const code = await runSession(
-      controller,
-      prepared.acquirer,
-      safeOptions,
-      render,
-      runtime.renderersOf,
+    const code = await runSession(controller, prepared.acquirer, safeOptions, render, {
+      cacheWarmingNotices: () => cacheWarmingHolder.getCacheWarmingNotices(),
+      ...(runtime.renderersOf === undefined ? {} : { renderersOf: runtime.renderersOf }),
       redact,
-    );
+    });
     if (worktree === undefined) {
       // The Session the TUI ended on, which Ctrl+N or Ctrl+R may have switched to.
       const { id, name } = controller.state().session;
@@ -654,15 +650,13 @@ async function runSession(
   acquirer: ToolAcquirer,
   options: InteractiveOptions,
   render: RenderTui,
-  renderersOf?: (toolName: string) => ExtensionToolRenderers | undefined,
-  redact?: Redact,
+  attachOptions: Omit<AttachOptions, "startInPicker">,
 ): Promise<ExitCode> {
   const { signal } = options;
   // `--resume` starts a new Session, as a plain start does, with the Session picker showing (§9.4).
   const { handle, detach } = attachTui(controller, render, {
+    ...attachOptions,
     startInPicker: options.args.pickSession === true,
-    ...(renderersOf === undefined ? {} : { renderersOf }),
-    ...(redact === undefined ? {} : { redact }),
   });
   // After the TUI is up, and not awaited: the Prompt takes input while rg and fd download.
   const prefetch = prefetchManagedBinaries(acquirer, controller.notice);

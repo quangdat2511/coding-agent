@@ -433,6 +433,7 @@ describe("extension_lines tool result and toned notice rows", () => {
         { kind: "notice", id: "n1", text: "default" },
         { kind: "notice", id: "n2", text: "info msg", tone: "accent" },
         { kind: "notice", id: "n3", text: "err msg", tone: "error" },
+        { kind: "notice", id: "n4", text: "background update", tone: "meta" },
       ],
       40,
     );
@@ -440,6 +441,7 @@ describe("extension_lines tool result and toned notice rows", () => {
       [{ text: "default", tone: "warning" }],
       [{ text: "info msg", tone: "accent" }],
       [{ text: "err msg", tone: "error" }],
+      [{ text: "background update", tone: "meta" }],
     ]);
   });
 });
