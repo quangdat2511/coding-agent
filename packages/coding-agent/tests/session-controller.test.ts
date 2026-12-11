@@ -68,7 +68,7 @@ import {
   sessionFileNames,
   sessionFileOptions,
 } from "./support/session-file.ts";
-import { FakeWarmingClock, settlePendingRefresh } from "./support/warming-clock.ts";
+import { FakeWarmingClock, settlePendingRefresh, settleRefresh } from "./support/warming-clock.ts";
 
 const LIMITS: RunLimits = { ...RUN_LIMITS_BY_PROFILE.default, maxModelTurns: 7 };
 const SYSTEM_PROMPT = "You are Coding Agent, built once for this Session.";
@@ -3289,7 +3289,7 @@ describe("cache warming through the Session Controller", () => {
 
         clock.advanceBy(270_000);
         clock.fireDue();
-        await settlePendingRefresh();
+        await settleRefresh(() => started.controller.cacheWarmingStatus().state === "refreshing");
 
         expect(sent).toHaveLength(2);
         expect(sent[1]?.body).toMatchObject({ max_tokens: 1 });
