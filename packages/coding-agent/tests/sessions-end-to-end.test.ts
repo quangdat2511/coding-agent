@@ -63,7 +63,7 @@ async function withFolders(asRepository: boolean, body: (folders: Folders) => Pr
   await withTemporaryDirectory(async (directory) => {
     const root = join(directory, "repo");
     await cp(NAMED_TASK_REPO, root, { recursive: true });
-    if (asRepository) commitAll(root);
+    if (asRepository) await commitAll(root);
     const home = join(directory, "agent-home");
     await body({
       root,
@@ -78,10 +78,10 @@ async function withFolders(asRepository: boolean, body: (folders: Folders) => Pr
   });
 }
 
-function commitAll(root: string): void {
-  git(root, "init", "--quiet", "-b", "main");
-  git(root, "add", ".");
-  git(root, "commit", "--quiet", "-m", "first");
+async function commitAll(root: string): Promise<void> {
+  await git(root, "init", "--quiet", "-b", "main");
+  await git(root, "add", ".");
+  await git(root, "commit", "--quiet", "-m", "first");
 }
 
 // One Coding Agent on the interactive path, driven through fake-tui-process.ts.
@@ -446,14 +446,14 @@ describe("Worktrees", () => {
           const name = path.split(/[\\/]/).at(-1) ?? "";
           expect(path).toBe(await worktreePath(folders, name));
           expect(existsSync(path)).toBe(true);
-          expect(branchExists(folders.root, `coding-agent/${name}`)).toBe(true);
+          expect(await branchExists(folders.root, `coding-agent/${name}`)).toBe(true);
 
           await quit(agent);
           expect(agent.printed).toEqual([
             `Worktree ${name} removed: nothing in it would be lost\n`,
           ]);
           expect(existsSync(path)).toBe(false);
-          expect(branchExists(folders.root, `coding-agent/${name}`)).toBe(false);
+          expect(await branchExists(folders.root, `coding-agent/${name}`)).toBe(false);
         } finally {
           await agent.stop();
         }
@@ -475,7 +475,7 @@ describe("Worktrees", () => {
           expect(outcomes(done)).toEqual(["succeeded"]);
           expect(toolCalls(done)).toEqual([{ toolName: "edit", status: "succeeded" }]);
           const sessionId = done.session.id;
-          expect(git(path, "status", "--porcelain")).toBe("M src/slugify.ts");
+          expect(await git(path, "status", "--porcelain")).toBe("M src/slugify.ts");
 
           await quit(first);
           const [kept, ...more] = first.printed;
@@ -486,7 +486,7 @@ describe("Worktrees", () => {
               "Resume: coding-agent --worktree fix-login --continue\n",
           );
           expect(existsSync(path)).toBe(true);
-          expect(branchExists(folders.root, "coding-agent/fix-login")).toBe(true);
+          expect(await branchExists(folders.root, "coding-agent/fix-login")).toBe(true);
 
           second = startAgent([...provider, ...worktree, "--continue"], folders, []);
           const resumed = await mounted(second);

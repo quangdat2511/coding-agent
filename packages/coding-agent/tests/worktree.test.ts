@@ -144,13 +144,15 @@ describe("creating a Worktree", () => {
     expect(worktree?.sessionRoot).toBe(await realpath(path));
     // The first Session lock is taken on the Session's Repository Root, inside the Worktree.
     expect(locked).toEqual([path]);
-    expect(git(path, "rev-parse", "HEAD")).toBe(head);
-    expect(git(path, "symbolic-ref", "--short", "HEAD")).toBe(`${WORKTREE_BRANCH_PREFIX}fix-login`);
+    expect(await git(path, "rev-parse", "HEAD")).toBe(head);
+    expect(await git(path, "symbolic-ref", "--short", "HEAD")).toBe(
+      `${WORKTREE_BRANCH_PREFIX}fix-login`,
+    );
     expect(worktree?.notice).toBe(
       `Worktree fix-login at ${path}, branch coding-agent/fix-login from ${head.slice(0, 7)}`,
     );
     // The person's checkout is untouched.
-    expect(git(repository, "symbolic-ref", "--short", "HEAD")).toBe("main");
+    expect(await git(repository, "symbolic-ref", "--short", "HEAD")).toBe("main");
   });
 
   it.skipIf(noModeBits)("creates worktrees/ and the repository's folder 0700", async () => {
@@ -171,13 +173,15 @@ describe("creating a Worktree", () => {
 
   it("takes unpushed commits along and fetches nothing", async () => {
     // A remote that does not exist would fail any fetch.
-    git(repository, "remote", "add", "origin", join(scratch, "no-such-remote"));
+    await git(repository, "remote", "add", "origin", join(scratch, "no-such-remote"));
     await writeFile(join(repository, "NEW.md"), "new\n");
-    git(repository, "add", ".");
-    git(repository, "commit", "--quiet", "-m", "unpushed");
+    await git(repository, "add", ".");
+    await git(repository, "commit", "--quiet", "-m", "unpushed");
     const worktree = await opened(repository, "fix-login");
 
-    expect(git(worktree.path, "rev-parse", "HEAD")).toBe(git(repository, "rev-parse", "HEAD"));
+    expect(await git(worktree.path, "rev-parse", "HEAD")).toBe(
+      await git(repository, "rev-parse", "HEAD"),
+    );
   });
 
   it("generates a name, and generates again on a clash with a folder or a branch", async () => {
@@ -185,7 +189,7 @@ describe("creating a Worktree", () => {
     const nameOf = (adjective: number, noun: number) =>
       `${WORKTREE_ADJECTIVES[adjective]}-${WORKTREE_NOUNS[noun]}-0000`;
     await mkdir(join(folder, nameOf(0, 0)), { recursive: true });
-    git(repository, "branch", `${WORKTREE_BRANCH_PREFIX}${nameOf(1, 1)}`);
+    await git(repository, "branch", `${WORKTREE_BRANCH_PREFIX}${nameOf(1, 1)}`);
     let draw = 0;
     const worktree = await opened(repository, undefined, {
       random: (bytes) => {
@@ -219,7 +223,7 @@ describe("creating a Worktree", () => {
     const racing: Git = async (args, cwd) => {
       if (args[0] === "worktree" && args[1] === "add" && !winnerStarted) {
         winnerStarted = true;
-        git(
+        await git(
           repository,
           "worktree",
           "add",
@@ -235,8 +239,8 @@ describe("creating a Worktree", () => {
         listsSinceWinner++;
         // The loser has polled the locked Worktree twice by now.
         if (listsSinceWinner === 4) {
-          git(path, "reset", "--hard", "--quiet");
-          git(repository, "worktree", "unlock", path);
+          await git(path, "reset", "--hard", "--quiet");
+          await git(repository, "worktree", "unlock", path);
         }
       }
       return real(args, cwd);
@@ -261,7 +265,7 @@ describe("creating a Worktree", () => {
     // Worktree is locked and has no index until the winner's checkout is done.
     const path = join(await folderOf(), "fix-login");
     await mkdir(dirname(path), { recursive: true });
-    git(
+    await git(
       repository,
       "worktree",
       "add",
@@ -277,8 +281,8 @@ describe("creating a Worktree", () => {
     let lists = 0;
     const late: Git = async (args, cwd) => {
       if (args[0] === "worktree" && args[1] === "list" && ++lists === 3) {
-        git(path, "reset", "--hard", "--quiet");
-        git(repository, "worktree", "unlock", path);
+        await git(path, "reset", "--hard", "--quiet");
+        await git(repository, "worktree", "unlock", path);
       }
       return real(args, cwd);
     };
@@ -299,7 +303,7 @@ describe("creating a Worktree", () => {
 
   it("reopens a Worktree that the person locked at once", async () => {
     const first = await opened(repository, "fix-login");
-    git(repository, "worktree", "lock", first.path);
+    await git(repository, "worktree", "lock", first.path);
     const real = gitThrough(launcher);
     let lists = 0;
     const counting: Git = async (args, cwd) => {
@@ -316,10 +320,10 @@ describe("creating a Worktree", () => {
   it("does not take a checkout that failed for a lost race", async () => {
     // The checkout fails after git created the branch, and git exits 128, not 255.
     await writeFile(join(repository, ".gitattributes"), "* filter=broken\n");
-    git(repository, "add", ".gitattributes");
-    git(repository, "commit", "--quiet", "-m", "attributes");
-    git(repository, "config", "filter.broken.smudge", "exit 1");
-    git(repository, "config", "filter.broken.required", "true");
+    await git(repository, "add", ".gitattributes");
+    await git(repository, "commit", "--quiet", "-m", "attributes");
+    await git(repository, "config", "filter.broken.smudge", "exit 1");
+    await git(repository, "config", "filter.broken.required", "true");
     const { locked, opened: result } = openIn(repository);
     const found = await result;
 
@@ -336,7 +340,7 @@ describe("a signal during git worktree add", () => {
     const interrupted: Git = async (args, cwd) => {
       if (args[0] === "worktree" && args[1] === "add") {
         // git dies after it created the branch, as on Ctrl+C.
-        git(repository, "branch", args[args.indexOf("-b") + 1] ?? "", head);
+        await git(repository, "branch", args[args.indexOf("-b") + 1] ?? "", head);
         controller.abort("SIGINT");
         return { exitCode: 130, stdout: "", stderr: "" };
       }
@@ -349,9 +353,9 @@ describe("a signal during git worktree add", () => {
 
     expect(await result).toMatchObject({ ok: false, cancelled: true });
     expect(locked).toHaveLength(1);
-    expect(git(repository, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(
-      1,
-    );
+    expect(
+      (await git(repository, "worktree", "list", "--porcelain")).match(/^worktree /gm),
+    ).toHaveLength(1);
   });
 });
 
@@ -363,7 +367,7 @@ describe("a post-checkout hook that fails", () => {
     const hook = join(hooks, "post-checkout");
     await writeFile(hook, "#!/bin/sh\nexit 3\n");
     await chmod(hook, 0o755);
-    git(repository, "config", "core.hooksPath", hooks);
+    await git(repository, "config", "core.hooksPath", hooks);
   };
 
   it("still opens the Worktree it created, once, and says so", async () => {
@@ -375,9 +379,9 @@ describe("a post-checkout hook that fails", () => {
     expect(worktree?.outcome).toBe("created");
     expect(worktree?.notice).toEndWith("; its post-checkout hook failed with exit code 3");
     expect(locked).toHaveLength(1);
-    expect(git(repository, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(
-      2,
-    );
+    expect(
+      (await git(repository, "worktree", "list", "--porcelain")).match(/^worktree /gm),
+    ).toHaveLength(2);
   });
 
   it("removes the Worktree and its branch when the root is missing in it (ADR 0009 §6.6)", async () => {
@@ -389,23 +393,23 @@ describe("a post-checkout hook that fails", () => {
 
     expect(found.ok).toBe(false);
     expect(existsSync(join(await folderOf(), "fix-login"))).toBe(false);
-    expect(branchExists(repository, `${WORKTREE_BRANCH_PREFIX}fix-login`)).toBe(false);
+    expect(await branchExists(repository, `${WORKTREE_BRANCH_PREFIX}fix-login`)).toBe(false);
   });
 });
 
 describe("opening a Worktree that exists", () => {
   it("reopens it as it is, whatever it has checked out", async () => {
     const first = await opened(repository, "fix-login");
-    git(first.path, "switch", "--quiet", "-c", "feature");
+    await git(first.path, "switch", "--quiet", "-c", "feature");
     await writeFile(join(first.path, "WORK.md"), "in progress\n");
-    const branchesBefore = git(repository, "branch", "--list");
+    const branchesBefore = await git(repository, "branch", "--list");
 
     const again = await opened(repository, "fix-login");
 
     expect(again).toMatchObject({ path: first.path, outcome: "reopened" });
     expect(again.notice).toBe(`Worktree fix-login reopened at ${first.path} (branch feature)`);
     expect(existsSync(join(first.path, "WORK.md"))).toBe(true);
-    expect(git(repository, "branch", "--list")).toBe(branchesBefore);
+    expect(await git(repository, "branch", "--list")).toBe(branchesBefore);
   });
 
   it("refuses a folder that is not a worktree of this repository", async () => {
@@ -431,15 +435,15 @@ describe("opening a Worktree that exists", () => {
   it("recreates a removed Worktree on its kept branch", async () => {
     const first = await opened(repository, "fix-login");
     await writeFile(join(first.path, "WORK.md"), "kept\n");
-    git(first.path, "add", ".");
-    git(first.path, "commit", "--quiet", "-m", "work");
-    const kept = git(first.path, "rev-parse", "HEAD");
-    git(repository, "worktree", "remove", first.path);
+    await git(first.path, "add", ".");
+    await git(first.path, "commit", "--quiet", "-m", "work");
+    const kept = await git(first.path, "rev-parse", "HEAD");
+    await git(repository, "worktree", "remove", first.path);
 
     const again = await opened(repository, "fix-login");
 
     expect(again.outcome).toBe("recreated");
-    expect(git(again.path, "rev-parse", "HEAD")).toBe(kept);
+    expect(await git(again.path, "rev-parse", "HEAD")).toBe(kept);
     expect(again.notice).toBe(
       `Worktree fix-login recreated at ${first.path} from branch coding-agent/fix-login (${kept.slice(0, 7)})`,
     );
@@ -457,7 +461,7 @@ describe("opening a Worktree that exists", () => {
 
   it("refuses a kept branch that a worktree elsewhere has checked out", async () => {
     const elsewhere = join(scratch, "other-home-worktree");
-    git(repository, "worktree", "add", "--quiet", "-b", "coding-agent/fix-login", elsewhere);
+    await git(repository, "worktree", "add", "--quiet", "-b", "coding-agent/fix-login", elsewhere);
 
     const found = await openIn(repository, "fix-login").opened;
 
@@ -479,7 +483,7 @@ describe("opening a Worktree to resume its Sessions (ADR 0009 §6.10)", () => {
     });
     expect(locked).toEqual([]);
     expect(existsSync(join(home, "worktrees"))).toBe(false);
-    expect(branchExists(repository, "coding-agent/fix-login")).toBe(false);
+    expect(await branchExists(repository, "coding-agent/fix-login")).toBe(false);
   });
 
   it("refuses without a name before any lock or folder, since a generated name has no Sessions", async () => {
@@ -497,7 +501,7 @@ describe("opening a Worktree to resume its Sessions (ADR 0009 §6.10)", () => {
     const first = await opened(repository, "fix-login");
 
     expect((await opened(repository, "fix-login", { resume: true })).outcome).toBe("reopened");
-    git(repository, "worktree", "remove", first.path);
+    await git(repository, "worktree", "remove", first.path);
     expect((await opened(repository, "fix-login", { resume: true })).outcome).toBe("recreated");
   });
 
@@ -507,8 +511,8 @@ describe("opening a Worktree to resume its Sessions (ADR 0009 §6.10)", () => {
       resume: true,
       // Another Coding Agent removes the Worktree and its branch while this start takes its lock.
       takeLock: async () => {
-        git(repository, "worktree", "remove", first.path);
-        git(repository, "branch", "-D", "coding-agent/fix-login");
+        await git(repository, "worktree", "remove", first.path);
+        await git(repository, "branch", "-D", "coding-agent/fix-login");
       },
     }).opened;
 
@@ -517,7 +521,7 @@ describe("opening a Worktree to resume its Sessions (ADR 0009 §6.10)", () => {
       message: "No worktree fix-login to resume: its folder and branch are gone",
     });
     expect(existsSync(first.path)).toBe(false);
-    expect(branchExists(repository, "coding-agent/fix-login")).toBe(false);
+    expect(await branchExists(repository, "coding-agent/fix-login")).toBe(false);
   });
 });
 
@@ -546,19 +550,19 @@ describe("the Session's Repository Root (ADR 0009 §6.6)", () => {
         `it is untracked or ignored in ${repository}, or not on the worktree's branch`,
     });
     expect(existsSync(path)).toBe(false);
-    expect(branchExists(repository, "coding-agent/fix-login")).toBe(false);
-    expect(git(repository, "worktree", "list", "--porcelain")).not.toContain("fix-login");
+    expect(await branchExists(repository, "coding-agent/fix-login")).toBe(false);
+    expect(await git(repository, "worktree", "list", "--porcelain")).not.toContain("fix-login");
   });
 
   it("removes a recreated Worktree but keeps its branch when the root is missing in it", async () => {
     const first = await opened(repository, "fix-login");
-    git(repository, "worktree", "remove", first.path);
+    await git(repository, "worktree", "remove", first.path);
     const untracked = join(repository, "scratch-notes");
     await mkdir(untracked);
 
     expect((await openIn(untracked, "fix-login").opened).ok).toBe(false);
     expect(existsSync(first.path)).toBe(false);
-    expect(branchExists(repository, "coding-agent/fix-login")).toBe(true);
+    expect(await branchExists(repository, "coding-agent/fix-login")).toBe(true);
   });
 
   it("touches nothing in a reopened Worktree when the root is missing in it", async () => {
@@ -568,29 +572,31 @@ describe("the Session's Repository Root (ADR 0009 §6.6)", () => {
 
     expect((await openIn(untracked, "fix-login").opened).ok).toBe(false);
     expect(existsSync(join(first.path, "README.md"))).toBe(true);
-    expect(branchExists(repository, "coding-agent/fix-login")).toBe(true);
+    expect(await branchExists(repository, "coding-agent/fix-login")).toBe(true);
   });
 });
 
 describe("starting inside a linked worktree", () => {
   it("uses that repository's folder and that checkout's HEAD", async () => {
     const linked = join(scratch, "shop-hotfix");
-    git(repository, "worktree", "add", "--quiet", "-b", "hotfix", linked);
+    await git(repository, "worktree", "add", "--quiet", "-b", "hotfix", linked);
     await writeFile(join(linked, "HOTFIX.md"), "fix\n");
-    git(linked, "add", ".");
-    git(linked, "commit", "--quiet", "-m", "hotfix");
+    await git(linked, "add", ".");
+    await git(linked, "commit", "--quiet", "-m", "hotfix");
 
     const worktree = await opened(linked, "fix-login");
 
     expect(worktree.path).toBe(join(await folderOf(), "fix-login"));
-    expect(git(worktree.path, "rev-parse", "HEAD")).toBe(git(linked, "rev-parse", "HEAD"));
+    expect(await git(worktree.path, "rev-parse", "HEAD")).toBe(
+      await git(linked, "rev-parse", "HEAD"),
+    );
   });
 
   it("of a bare repository names the folder after the repository without .git", async () => {
     const bare = join(scratch, "store.git");
-    git(scratch, "clone", "--quiet", "--bare", repository, bare);
+    await git(scratch, "clone", "--quiet", "--bare", repository, bare);
     const linked = join(scratch, "store-main");
-    git(bare, "worktree", "add", "--quiet", linked, "main");
+    await git(bare, "worktree", "add", "--quiet", linked, "main");
 
     const worktree = await opened(linked, "fix-login");
 
@@ -633,7 +639,7 @@ describe("refusing to start", () => {
 
   it("in a bare repository", async () => {
     const bare = join(scratch, "store.git");
-    git(scratch, "clone", "--quiet", "--bare", repository, bare);
+    await git(scratch, "clone", "--quiet", "--bare", repository, bare);
 
     const found = await openIn(bare, "fix-login").opened;
 
@@ -646,7 +652,7 @@ describe("refusing to start", () => {
   it("in a repository with no commits", async () => {
     const empty = join(scratch, "empty");
     await mkdir(empty);
-    git(empty, "init", "--quiet");
+    await git(empty, "init", "--quiet");
 
     expect(await openIn(empty, "fix-login").opened).toEqual({
       ok: false,
@@ -680,7 +686,7 @@ describe("refusing to start", () => {
 
   it("with git's reason when git worktree add fails", async () => {
     // A branch named `coding-agent` leaves no room for `coding-agent/<name>`.
-    git(repository, "branch", "coding-agent");
+    await git(repository, "branch", "coding-agent");
     const found = await openIn(repository, "fix-login").opened;
 
     expect(found.ok).toBe(false);
@@ -716,7 +722,7 @@ describe("the git commands for a Worktree (ADR 0009 §6.12)", () => {
     const hook = join(hooks, "post-checkout");
     await writeFile(hook, `#!/bin/sh\nenv > "${seen.replaceAll("\\", "/")}"\n`);
     await chmod(hook, 0o755);
-    git(repository, "config", "core.hooksPath", hooks);
+    await git(repository, "config", "core.hooksPath", hooks);
     const secret = "sk-test-credential-value";
     const before = process.env.ANTHROPIC_API_KEY;
     process.env.ANTHROPIC_API_KEY = secret;

@@ -165,57 +165,57 @@ async function holdLockElsewhere(repoRoot: string): Promise<string> {
   return path;
 }
 
-const isRegistered = () =>
-  git(repository, "worktree", "list", "--porcelain")
+const isRegistered = async () =>
+  (await git(repository, "worktree", "list", "--porcelain"))
     .split("\n")
     .some((line) => line.startsWith("worktree ") && line.toLowerCase().endsWith("fix-login"));
 
 describe("removing a Worktree at Quit", () => {
   it("removes the Worktree and its branch when nothing would be lost, and no other branch", async () => {
-    git(repository, "branch", "keep-me");
+    await git(repository, "branch", "keep-me");
     await writeFile(join(repository, ".gitignore"), ".env\n");
-    git(repository, "add", ".gitignore");
-    git(repository, "commit", "--quiet", "-m", "ignore .env");
+    await git(repository, "add", ".gitignore");
+    await git(repository, "commit", "--quiet", "-m", "ignore .env");
     const worktree = await opened();
     // Ignored files go with the Worktree: git removes them without --force.
     await writeFile(join(worktree.path, ".env"), "TOKEN=1\n");
 
     expect(await cleanUp(worktree)).toEqual({ removed: true });
     expect(existsSync(worktree.path)).toBe(false);
-    expect(isRegistered()).toBe(false);
-    expect(branchExists(repository, "coding-agent/fix-login")).toBe(false);
-    expect(branchExists(repository, "keep-me")).toBe(true);
-    expect(branchExists(repository, "main")).toBe(true);
+    expect(await isRegistered()).toBe(false);
+    expect(await branchExists(repository, "coding-agent/fix-login")).toBe(false);
+    expect(await branchExists(repository, "keep-me")).toBe(true);
+    expect(await branchExists(repository, "main")).toBe(true);
     expect(existsSync(removalGuardPath(worktree.path))).toBe(false);
   });
 
   it("counts a commit that a tag holds as one that would not be lost", async () => {
     const worktree = await opened();
     await writeFile(join(worktree.path, "work.ts"), "export {};\n");
-    git(worktree.path, "add", ".");
-    git(worktree.path, "commit", "--quiet", "-m", "work");
-    git(worktree.path, "tag", "v1");
+    await git(worktree.path, "add", ".");
+    await git(worktree.path, "commit", "--quiet", "-m", "work");
+    await git(worktree.path, "tag", "v1");
 
     expect(await cleanUp(worktree)).toEqual({ removed: true });
-    expect(git(repository, "rev-parse", "v1")).not.toBe("");
+    expect(await git(repository, "rev-parse", "v1")).not.toBe("");
   });
 
   it("never deletes another branch checked out in the Worktree", async () => {
     const worktree = await opened();
-    git(worktree.path, "switch", "--quiet", "-c", "feature");
+    await git(worktree.path, "switch", "--quiet", "-c", "feature");
     await writeFile(join(worktree.path, "work.ts"), "export {};\n");
-    git(worktree.path, "add", ".");
-    git(worktree.path, "commit", "--quiet", "-m", "work on feature");
+    await git(worktree.path, "add", ".");
+    await git(worktree.path, "commit", "--quiet", "-m", "work on feature");
 
     expect(await cleanUp(worktree)).toEqual({ removed: true });
-    expect(branchExists(repository, "feature")).toBe(true);
-    expect(branchExists(repository, "coding-agent/fix-login")).toBe(false);
+    expect(await branchExists(repository, "feature")).toBe(true);
+    expect(await branchExists(repository, "coding-agent/fix-login")).toBe(false);
   });
 
   it("removes a Worktree whose branch is gone", async () => {
     const worktree = await opened();
-    git(worktree.path, "switch", "--quiet", "--detach");
-    git(repository, "branch", "-D", "coding-agent/fix-login");
+    await git(worktree.path, "switch", "--quiet", "--detach");
+    await git(repository, "branch", "-D", "coding-agent/fix-login");
 
     expect(await cleanUp(worktree)).toEqual({ removed: true });
     expect(existsSync(worktree.path)).toBe(false);
@@ -257,7 +257,7 @@ describe("keeping a Worktree at Quit", () => {
   const keptFor = async (worktree: OpenedWorktree, more: Partial<CleanUpWorktreeOptions> = {}) => {
     const result = await cleanUp(worktree, more);
     expect(existsSync(worktree.path)).toBe(true);
-    expect(branchExists(repository, "coding-agent/fix-login")).toBe(true);
+    expect(await branchExists(repository, "coding-agent/fix-login")).toBe(true);
     if (result.removed) throw new Error("the Worktree was removed");
     return result.reason;
   };
@@ -277,17 +277,17 @@ describe("keeping a Worktree at Quit", () => {
   it("keeps it with commits on no other branch", async () => {
     const worktree = await opened();
     await writeFile(join(worktree.path, "work.ts"), "export {};\n");
-    git(worktree.path, "add", ".");
-    git(worktree.path, "commit", "--quiet", "-m", "work");
+    await git(worktree.path, "add", ".");
+    await git(worktree.path, "commit", "--quiet", "-m", "work");
     expect(await keptFor(worktree)).toEqual({ kind: "unshared_commits" });
   });
 
   it("keeps it with commits on its branch while HEAD is on another", async () => {
     const worktree = await opened();
     await writeFile(join(worktree.path, "work.ts"), "export {};\n");
-    git(worktree.path, "add", ".");
-    git(worktree.path, "commit", "--quiet", "-m", "work");
-    git(worktree.path, "switch", "--quiet", "--detach", "main");
+    await git(worktree.path, "add", ".");
+    await git(worktree.path, "commit", "--quiet", "-m", "work");
+    await git(worktree.path, "switch", "--quiet", "--detach", "main");
     expect(await keptFor(worktree)).toEqual({ kind: "unshared_commits" });
   });
 
@@ -321,7 +321,7 @@ describe("keeping a Worktree at Quit", () => {
 
   it("keeps it, with the error, when git worktree remove fails", async () => {
     const worktree = await opened();
-    git(repository, "worktree", "lock", worktree.path);
+    await git(repository, "worktree", "lock", worktree.path);
     const reason = await keptFor(worktree);
     expect(reason.kind).toBe("failed");
     expect(reason.kind === "failed" ? reason.message : "").toStartWith(
@@ -337,7 +337,7 @@ describe("keeping a Worktree at Quit", () => {
   });
 
   it("keeps it with untracked files when status.showUntrackedFiles is no", async () => {
-    git(repository, "config", "status.showUntrackedFiles", "no");
+    await git(repository, "config", "status.showUntrackedFiles", "no");
     const worktree = await opened();
     await writeFile(join(worktree.path, "notes.md"), "draft\n");
 
@@ -346,7 +346,7 @@ describe("keeping a Worktree at Quit", () => {
   });
 
   it("lets git worktree remove refuse untracked files when status.showUntrackedFiles is no", async () => {
-    git(repository, "config", "status.showUntrackedFiles", "no");
+    await git(repository, "config", "status.showUntrackedFiles", "no");
     const worktree = await opened();
     await writeFile(join(worktree.path, "notes.md"), "draft\n");
     // A status that misses the file still leaves git's own check in `git worktree remove`.
@@ -383,7 +383,7 @@ describe("keeping a Worktree at Quit", () => {
       removed: false,
       reason: { kind: "failed", message: "its folder was deleted" },
     });
-    expect(branchExists(repository, "coding-agent/fix-login")).toBe(true);
+    expect(await branchExists(repository, "coding-agent/fix-login")).toBe(true);
     expect(cleanupLine(result, { name: "fix-login", shownPath: "~/fix-login" })).toBe(
       "Worktree kept at ~/fix-login (branch coding-agent/fix-login): its folder was deleted. " +
         "Resume: coding-agent --worktree fix-login --continue",
@@ -399,17 +399,17 @@ describe("removing a Worktree whose starting checkout is gone (ADR 0009 §6.8)",
 
     expect(await cleanUp(again)).toEqual({ removed: true });
     expect(existsSync(first.path)).toBe(false);
-    expect(branchExists(repository, "coding-agent/fix-login")).toBe(false);
+    expect(await branchExists(repository, "coding-agent/fix-login")).toBe(false);
   });
 
   it("removes it when the Worktree it started in was removed first", async () => {
     const other = await opened("add-cache");
     const worktree = await opened("fix-login", other.path);
-    git(repository, "worktree", "remove", other.path);
+    await git(repository, "worktree", "remove", other.path);
 
     expect(await cleanUp(worktree)).toEqual({ removed: true });
     expect(existsSync(worktree.path)).toBe(false);
-    expect(branchExists(repository, "coding-agent/fix-login")).toBe(false);
+    expect(await branchExists(repository, "coding-agent/fix-login")).toBe(false);
   });
 });
 
@@ -512,6 +512,8 @@ describe("an opener racing a removal (ADR 0009 §6.9)", () => {
     // Another Coding Agent holds the guard while it removes the Worktree and its branch.
     const guard = removalGuardPath(first.path);
     await writeFile(guard, JSON.stringify(otherProcessRecord(first.path)));
+    await git(repository, "worktree", "remove", first.path);
+    await git(repository, "branch", "-D", "coding-agent/fix-login");
     const said: string[] = [];
     let settled = false;
     const opening = openWorktree({
@@ -524,8 +526,6 @@ describe("an opener racing a removal (ADR 0009 §6.9)", () => {
     }).finally(() => {
       settled = true;
     });
-    git(repository, "worktree", "remove", first.path);
-    git(repository, "branch", "-D", "coding-agent/fix-login");
     // The opener says it waits once it has waited 1 s. On a loaded machine it reaches the guard
     // later than a fixed sleep would allow, so the test waits for the line itself.
     const deadline = Date.now() + 20_000;

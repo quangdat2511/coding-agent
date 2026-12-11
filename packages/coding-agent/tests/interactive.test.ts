@@ -2406,7 +2406,7 @@ describe("a Session started with --worktree", () => {
     expect(run.tui.latest().session.root).toBe(path);
     expect(configs[0]?.givenRepoRoot).toBe(path);
     expect(notices(run.tui.latest())).toEqual([
-      `Worktree fix-login at ${shownPath(path, homedir())}, branch coding-agent/fix-login from ${git(repoRoot, "rev-parse", "--short", "HEAD")}`,
+      `Worktree fix-login at ${shownPath(path, homedir())}, branch coding-agent/fix-login from ${await git(repoRoot, "rev-parse", "--short", "HEAD")}`,
     ]);
     expect(await lockNamesIn(path)).toEqual([`${SESSION_ID}.lock`]);
     expect(await lockNamesIn(repoRoot)).toEqual([]);
@@ -2482,7 +2482,7 @@ describe("a Session started with --worktree", () => {
     expect(await run.exited).toBe(0);
     expect(run.stdout).toEqual(["Worktree fix-login removed: nothing in it would be lost\n"]);
     expect(existsSync(path)).toBe(false);
-    expect(git(repoRoot, "branch", "--list", "coding-agent/fix-login")).toBe("");
+    expect(await git(repoRoot, "branch", "--list", "coding-agent/fix-login")).toBe("");
     expect(await lockNamesIn(path)).toEqual([]);
   }, 30_000);
 
@@ -2542,7 +2542,7 @@ describe("a Session started with --worktree", () => {
       expect(await run.exited).toBe(2);
       expect(run.stderr.join("")).toStartWith(expected);
       expect(existsSync(await worktreePath())).toBe(false);
-      expect(git(repoRoot, "branch", "--list", "coding-agent/*").trim()).toBe("");
+      expect((await git(repoRoot, "branch", "--list", "coding-agent/*")).trim()).toBe("");
     },
     30_000,
   );
@@ -2714,9 +2714,9 @@ describe("a Session started with --worktree", () => {
 
     it("recreates a Worktree from its kept branch and lists the earlier Sessions at that path", async () => {
       const path = await keptWorktree();
-      git(path, "add", "notes.md");
-      git(path, "commit", "--quiet", "-m", "notes");
-      git(repoRoot, "worktree", "remove", path);
+      await git(path, "add", "notes.md");
+      await git(path, "commit", "--quiet", "-m", "notes");
+      await git(repoRoot, "worktree", "remove", path);
 
       const run = await resumed({ worktree: { name: "fix-login" }, continueLatest: true });
 
@@ -2743,7 +2743,7 @@ describe("a Session started with --worktree", () => {
         expect(run.tui.mounted()).toBe(false);
         expect(existsSync(join(agentHome, "worktrees"))).toBe(false);
         expect(existsSync(join(agentHome, "sessions"))).toBe(false);
-        expect(git(repoRoot, "branch", "--list", "coding-agent/*")).toBe("");
+        expect(await git(repoRoot, "branch", "--list", "coding-agent/*")).toBe("");
       },
       30_000,
     );

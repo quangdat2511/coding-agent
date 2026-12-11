@@ -91,14 +91,14 @@ afterEach(async () => {
 async function commitIgnoreFiles(gitignore: string, worktreeinclude: string): Promise<void> {
   await Bun.write(join(repository, ".gitignore"), gitignore);
   await Bun.write(join(repository, ".worktreeinclude"), worktreeinclude);
-  git(repository, "add", ".gitignore", ".worktreeinclude");
-  git(repository, "commit", "--quiet", "-m", "ignore");
+  await git(repository, "add", ".gitignore", ".worktreeinclude");
+  await git(repository, "commit", "--quiet", "-m", "ignore");
 }
 
 // Commits `.gitignore` and `.worktreeinclude`, then adds a plain git worktree to copy into.
 async function prepare(gitignore: string, worktreeinclude: string): Promise<void> {
   await commitIgnoreFiles(gitignore, worktreeinclude);
-  git(repository, "worktree", "add", "--quiet", "-b", "copy", worktree);
+  await git(repository, "worktree", "add", "--quiet", "-b", "copy", worktree);
 }
 
 const copy = (gitFor: Git = gitCommand, signal?: AbortSignal) =>
@@ -114,9 +114,9 @@ const copied = (path: string) => existsSync(join(worktree, path));
 describe("copying the files that .worktreeinclude lists (ADR 0009 §6.7)", () => {
   it("copies nothing without a .worktreeinclude", async () => {
     await Bun.write(join(repository, ".gitignore"), ".env\n");
-    git(repository, "add", ".gitignore");
-    git(repository, "commit", "--quiet", "-m", "ignore");
-    git(repository, "worktree", "add", "--quiet", "-b", "copy", worktree);
+    await git(repository, "add", ".gitignore");
+    await git(repository, "commit", "--quiet", "-m", "ignore");
+    await git(repository, "worktree", "add", "--quiet", "-b", "copy", worktree);
     await write(".env", "KEY=1\n");
 
     expect(await copy()).toEqual({ copied: 0 });
@@ -149,9 +149,9 @@ describe("copying the files that .worktreeinclude lists (ADR 0009 §6.7)", () =>
   it("copies only the files that the repository ignores", async () => {
     await commitIgnoreFiles("secret.local\n", "*.local\n");
     await write("tracked.local", "tracked\n");
-    git(repository, "add", "--force", "tracked.local");
-    git(repository, "commit", "--quiet", "-m", "tracked");
-    git(repository, "worktree", "add", "--quiet", "-b", "copy", worktree);
+    await git(repository, "add", "--force", "tracked.local");
+    await git(repository, "commit", "--quiet", "-m", "tracked");
+    await git(repository, "worktree", "add", "--quiet", "-b", "copy", worktree);
     await write("tracked.local", "changed in the starting checkout\n");
     await write("secret.local", "secret\n");
     await write("notes.local", "untracked but not ignored\n");
@@ -445,7 +445,7 @@ describe("a Worktree and .worktreeinclude (ADR 0009 §6.7)", () => {
 
   it("copies into a recreated Worktree", async () => {
     const created = await open(repository);
-    git(repository, "worktree", "remove", "--force", created.path);
+    await git(repository, "worktree", "remove", "--force", created.path);
 
     const recreated = await open(repository);
     expect(recreated.outcome).toBe("recreated");
@@ -474,8 +474,8 @@ describe("a Worktree and .worktreeinclude (ADR 0009 §6.7)", () => {
       message: "--worktree fix-login: cancelled",
       cancelled: true,
     });
-    expect(git(repository, "worktree", "list")).not.toContain("fix-login");
-    expect(branchExists(repository, "coding-agent/fix-login")).toBe(false);
+    expect(await git(repository, "worktree", "list")).not.toContain("fix-login");
+    expect(await branchExists(repository, "coding-agent/fix-login")).toBe(false);
 
     const again = await open(repository);
     expect(again.outcome).toBe("created");
@@ -489,7 +489,7 @@ describe("a Worktree and .worktreeinclude (ADR 0009 §6.7)", () => {
       const cancel = new AbortController();
       const cancelling: Git = async (args, cwd) => {
         if (args.includes("ls-files")) {
-          const listed = git(repository, "worktree", "list", "--porcelain");
+          const listed = await git(repository, "worktree", "list", "--porcelain");
           const path = /^worktree (.*fix-login)$/m.exec(listed)?.[1];
           if (path === undefined) throw new Error(`no fix-login in ${listed}`);
           await work(path);
@@ -517,7 +517,7 @@ describe("a Worktree and .worktreeinclude (ADR 0009 §6.7)", () => {
 
       expect(result).toMatchObject({ ok: false, cancelled: true });
       expect(await readFile(join(worktreePath, "DRAFT.md"), "utf8")).toBe("B's work\n");
-      expect(branchExists(repository, "coding-agent/fix-login")).toBe(true);
+      expect(await branchExists(repository, "coding-agent/fix-login")).toBe(true);
     });
 
     it("keeps the Worktree and its branch when that start committed", async () => {
@@ -525,13 +525,13 @@ describe("a Worktree and .worktreeinclude (ADR 0009 §6.7)", () => {
       const result = await cancelAfter(async (path) => {
         worktreePath = path;
         await Bun.write(join(path, "WORK.md"), "B's commit\n");
-        git(path, "add", "WORK.md");
-        git(path, "commit", "--quiet", "-m", "B's work");
+        await git(path, "add", "WORK.md");
+        await git(path, "commit", "--quiet", "-m", "B's work");
       });
 
       expect(result).toMatchObject({ ok: false, cancelled: true });
       expect(existsSync(join(worktreePath, "WORK.md"))).toBe(true);
-      expect(git(repository, "show", "coding-agent/fix-login:WORK.md")).toBe("B's commit");
+      expect(await git(repository, "show", "coding-agent/fix-login:WORK.md")).toBe("B's commit");
     });
 
     // §6.9: the remover sees the opener's Session lock and keeps the Worktree, even when the opener
@@ -558,7 +558,7 @@ describe("a Worktree and .worktreeinclude (ADR 0009 §6.7)", () => {
 
       expect(result).toMatchObject({ ok: false, cancelled: true });
       expect(existsSync(join(worktreePath, ".git"))).toBe(true);
-      expect(branchExists(repository, "coding-agent/fix-login")).toBe(true);
+      expect(await branchExists(repository, "coding-agent/fix-login")).toBe(true);
       expect(existsSync(removalGuardPath(worktreePath))).toBe(false);
     });
   });
@@ -570,7 +570,7 @@ describe("a Worktree and .worktreeinclude (ADR 0009 §6.7)", () => {
     const hooks = join(scratch, "hooks");
     await Bun.write(join(hooks, "post-checkout"), "#!/bin/sh\necho blocked > config\n");
     await chmod(join(hooks, "post-checkout"), 0o755);
-    git(repository, "config", "core.hooksPath", hooks);
+    await git(repository, "config", "core.hooksPath", hooks);
 
     const created = await open(repository);
     expect(created.outcome).toBe("created");

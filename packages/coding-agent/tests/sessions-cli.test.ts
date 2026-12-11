@@ -298,7 +298,7 @@ describe("coding-agent sessions as a real process", () => {
 
     it("lists the Worktree's own Sessions, not the starting checkout's", async () => {
       await withRepository(async (shop, worktree, env) => {
-        git(shop, "worktree", "add", "--quiet", "-b", "coding-agent/fix-login", worktree);
+        await git(shop, "worktree", "add", "--quiet", "-b", "coding-agent/fix-login", worktree);
         const root = await realpath(worktree);
         const home = env.CODING_AGENT_HOME ?? "";
         await saveFreeSession(root, sessionsFolder(home, root), "fix login redirect");
@@ -321,8 +321,8 @@ describe("coding-agent sessions as a real process", () => {
 
     it("exits 2 when the Worktree's folder is gone, and recreates nothing", async () => {
       await withRepository(async (shop, worktree, env) => {
-        git(shop, "worktree", "add", "--quiet", "-b", "coding-agent/fix-login", worktree);
-        git(shop, "worktree", "remove", worktree);
+        await git(shop, "worktree", "add", "--quiet", "-b", "coding-agent/fix-login", worktree);
+        await git(shop, "worktree", "remove", worktree);
 
         const { exitCode, stdout, stderr } = await runProcess(command("--worktree", "fix-login"), {
           cwd: shop,
@@ -333,8 +333,8 @@ describe("coding-agent sessions as a real process", () => {
         expect(exitCode).toBe(2);
         expect(stdout).toBe("");
         expect(existsSync(worktree)).toBe(false);
-        expect(branchExists(shop, "coding-agent/fix-login")).toBe(true);
-        expect(git(shop, "worktree", "list").split("\n")).toHaveLength(1);
+        expect(await branchExists(shop, "coding-agent/fix-login")).toBe(true);
+        expect((await git(shop, "worktree", "list")).split("\n")).toHaveLength(1);
       });
     }, 30_000);
 
@@ -348,7 +348,7 @@ describe("coding-agent sessions as a real process", () => {
         expect(stderr).toBe("coding-agent: No worktree fix-login\n");
         expect(exitCode).toBe(2);
         expect(existsSync(join(worktree, "..", ".."))).toBe(false);
-        expect(branchExists(shop, "coding-agent/fix-login")).toBe(false);
+        expect(await branchExists(shop, "coding-agent/fix-login")).toBe(false);
       });
     }, 30_000);
 
