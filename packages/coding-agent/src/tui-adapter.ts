@@ -3,8 +3,8 @@ import { messageOf } from "./diagnostics.ts";
 import type { ExtensionToolRenderers } from "./extensions/tools.ts";
 import {
   type CacheWarmNoticeState,
-  type ProjectionOptions,
-  projectSessionLogEntry,
+  projectTuiSessionLogEntry,
+  type TuiProjectionOptions,
 } from "./projection.ts";
 import type { ControllerState, ControllerUpdate, SessionController } from "./session-controller.ts";
 import type { SessionLogEntry } from "./session-log.ts";
@@ -116,7 +116,7 @@ export function attachTui(
     } catch {}
   }
 
-  const projectionOptions: ProjectionOptions = {
+  const projectionOptions: TuiProjectionOptions = {
     ...(options.renderersOf === undefined ? {} : { renderersOf: options.renderersOf }),
     ...(options.redact === undefined ? {} : { redact: options.redact }),
     ...(options.cacheWarmingNotices === undefined
@@ -139,7 +139,7 @@ export function attachTui(
   // A failure here loses one entry from the display and never reaches the Agent Run.
   function project(entry: SessionLogEntry, prev: TuiModel): TuiModel {
     try {
-      const projected = projectSessionLogEntry(entry, prev, projectionOptions, cacheWarmNotice);
+      const projected = projectTuiSessionLogEntry(entry, prev, projectionOptions, cacheWarmNotice);
       cacheWarmNotice = projected.cacheWarmNotice;
       return projected.model;
     } catch (error) {

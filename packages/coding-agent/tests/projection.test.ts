@@ -20,7 +20,11 @@ import type {
 import { BashParams, createWorkspaceResolver, editTool } from "@coding-agent/tools";
 import type { TuiModel } from "@coding-agent/tui";
 import { projectSessionLogEntry, type SessionLogEntry } from "../src/index.ts";
-import { MAX_RENDER_RESULT_LINES, type ProjectionDiagnostic } from "../src/projection.ts";
+import {
+  MAX_RENDER_RESULT_LINES,
+  type ProjectionDiagnostic,
+  projectTuiSessionLogEntry,
+} from "../src/projection.ts";
 import { transcriptWording } from "../src/transcript-wording.ts";
 import type { SessionUsage } from "../src/turn-cost.ts";
 
@@ -50,17 +54,17 @@ function runEvents(runId = "s1") {
 }
 
 function project(events: readonly RunEvent[], initial: TuiModel = EMPTY): TuiModel {
-  return events.reduce((model, event) => projectSessionLogEntry(event, model).model, initial);
+  return events.reduce((model, event) => projectSessionLogEntry(event, model), initial);
 }
 
 function projectEntries(
   entries: readonly SessionLogEntry[],
   initial: TuiModel = EMPTY,
-  options?: Parameters<typeof projectSessionLogEntry>[2],
+  options?: Parameters<typeof projectTuiSessionLogEntry>[2],
 ): TuiModel {
-  let state: Parameters<typeof projectSessionLogEntry>[3];
+  let state: Parameters<typeof projectTuiSessionLogEntry>[3];
   return entries.reduce((model, entry) => {
-    const projected = projectSessionLogEntry(entry, model, options, state);
+    const projected = projectTuiSessionLogEntry(entry, model, options, state);
     state = projected.cacheWarmNotice;
     return projected.model;
   }, initial);
@@ -148,7 +152,7 @@ describe("projectSessionLogEntry", () => {
       prev,
     );
 
-    expect(next.model).toBe(prev);
+    expect(next).toBe(prev);
   });
 
   it("adds the Coding Task when an Agent Run starts and keeps the Agent Runs before it", () => {
@@ -204,10 +208,7 @@ describe("projectSessionLogEntry", () => {
       } as const;
       const entries: readonly SessionLogEntry[] = [messageStarted, reasoning, completed];
 
-      const model = entries.reduce(
-        (prev, entry) => projectSessionLogEntry(entry, prev).model,
-        EMPTY,
-      );
+      const model = entries.reduce((prev, entry) => projectSessionLogEntry(entry, prev), EMPTY);
 
       expect(model.sessionView).toEqual([
         {
@@ -219,7 +220,7 @@ describe("projectSessionLogEntry", () => {
         },
       ]);
       const elsewhere = { ...reasoning, runId: "s2" };
-      expect(projectSessionLogEntry(elsewhere, model).model).toBe(model);
+      expect(projectSessionLogEntry(elsewhere, model)).toBe(model);
     });
 
     it("stream text and displayable reasoning as they arrive", () => {
@@ -459,7 +460,7 @@ describe("projectSessionLogEntry", () => {
           },
         }),
         prev,
-      ).model;
+      );
 
       expect(prev).toEqual(snapshot);
       expect(next.sessionView.slice(0, -1)).toEqual(prev.sessionView.slice(0, -1));
@@ -527,7 +528,7 @@ describe("projectSessionLogEntry", () => {
   describe("Tool Calls", () => {
     it("appear queued, then running, then completed with their result", () => {
       const queued = project([started, bashQueued]);
-      const running = projectSessionLogEntry(bashStarted, queued).model;
+      const running = projectSessionLogEntry(bashStarted, queued);
       const completed = projectSessionLogEntry(
         event("tool_call_completed", {
           toolCallId: "c1",
@@ -542,7 +543,7 @@ describe("projectSessionLogEntry", () => {
           },
         }),
         running,
-      ).model;
+      );
 
       expect(queued.sessionView.at(-1)).toEqual({
         kind: "tool_call",
@@ -683,8 +684,8 @@ describe("projectSessionLogEntry", () => {
     const running = project([started, bashQueued, bashStarted]);
 
     it("shows the latest output of an executing Tool Call, each update replacing the last", () => {
-      const first = projectSessionLogEntry(progress("line 1\n"), running).model;
-      const second = projectSessionLogEntry(progress("line 1\nline 2\n"), first).model;
+      const first = projectSessionLogEntry(progress("line 1\n"), running);
+      const second = projectSessionLogEntry(progress("line 1\nline 2\n"), first);
 
       expect(first.sessionView.at(-1)).toMatchObject({ status: "executing", progress: "line 1\n" });
       expect(second.sessionView.at(-1)).toMatchObject({ progress: "line 1\nline 2\n" });
@@ -719,12 +720,12 @@ describe("projectSessionLogEntry", () => {
         ],
         running,
       );
-      const withOutput = projectSessionLogEntry(progress("same\n"), running).model;
+      const withOutput = projectSessionLogEntry(progress("same\n"), running);
 
-      expect(projectSessionLogEntry(progress("early\n"), queued).model).toBe(queued);
-      expect(projectSessionLogEntry(progress("late\n"), completed).model).toBe(completed);
-      expect(projectSessionLogEntry(progress("other\n", "unknown"), running).model).toBe(running);
-      expect(projectSessionLogEntry(progress("same\n"), withOutput).model).toBe(withOutput);
+      expect(projectSessionLogEntry(progress("early\n"), queued)).toBe(queued);
+      expect(projectSessionLogEntry(progress("late\n"), completed)).toBe(completed);
+      expect(projectSessionLogEntry(progress("other\n", "unknown"), running)).toBe(running);
+      expect(projectSessionLogEntry(progress("same\n"), withOutput)).toBe(withOutput);
     });
   });
 
@@ -764,7 +765,7 @@ describe("projectSessionLogEntry", () => {
           decidedBy: "user",
         }),
         pending,
-      ).model;
+      );
 
       expect(model).not.toHaveProperty("pendingApproval");
       expect(model.sessionView.at(-1)).toMatchObject({ status: "queued" });
@@ -811,14 +812,14 @@ describe("projectSessionLogEntry", () => {
         policy: "auto-approve",
       });
 
-      expect(projectSessionLogEntry(autoRequested, queued).model).toBe(queued);
+      expect(projectSessionLogEntry(autoRequested, queued)).toBe(queued);
     });
 
     it("close when the Agent Run settles while one is pending", () => {
       const model = projectSessionLogEntry(
         event("run_settled", { result: settled({ outcome: "cancelled", cancellation: {} }) }),
         pending,
-      ).model;
+      );
 
       expect(model).not.toHaveProperty("pendingApproval");
     });
@@ -858,7 +859,7 @@ describe("projectSessionLogEntry", () => {
           ],
         }),
         verifying,
-      ).model;
+      );
 
       expect(verifying.sessionView.at(-1)).toEqual({
         kind: "verification",
@@ -882,7 +883,7 @@ describe("projectSessionLogEntry", () => {
         projectSessionLogEntry(
           event("verification_progress", { verificationId: "v1", update: { message: "1/3" } }),
           verifying,
-        ).model,
+        ),
       ).toBe(verifying);
     });
   });
@@ -958,7 +959,7 @@ describe("projectSessionLogEntry", () => {
         event("candidate_completion_detected", { modelTurnId: "t1", messageId: "m1" }),
         event("model_turn_completed", { modelTurnId: "t1", outcome: "completed", usage }),
       ]) {
-        expect(projectSessionLogEntry(unchanged, model).model).toBe(model);
+        expect(projectSessionLogEntry(unchanged, model)).toBe(model);
       }
     });
 
@@ -980,7 +981,7 @@ describe("projectSessionLogEntry", () => {
           failure: { message: "nothing to compact" },
         }),
       ]) {
-        expect(projectSessionLogEntry(unchanged, model).model).toBe(model);
+        expect(projectSessionLogEntry(unchanged, model)).toBe(model);
       }
     });
   });
@@ -997,7 +998,7 @@ describe("a Session notice", () => {
     const model = projectSessionLogEntry(
       { type: "session_notice", id: "coding-agent/notice-1", text: "A tool did not stop." },
       deepFreeze(started),
-    ).model;
+    );
     expect(model.sessionView.map(({ kind }) => kind)).toEqual(["user", "notice"]);
     expect(model.sessionView.at(-1)).toEqual({
       kind: "notice",
@@ -1154,7 +1155,7 @@ describe("a recorded event sequence", () => {
     let model = EMPTY;
     const observed = (async () => {
       for await (const next of run.events()) {
-        model = projectSessionLogEntry(next, model).model;
+        model = projectSessionLogEntry(next, model);
         models.push(model);
         if (next.type === "approval_requested") {
           void run.dispatch({
@@ -1243,8 +1244,8 @@ describe("a recorded event sequence", () => {
       },
     });
 
-    expect(projectSessionLogEntry(turnCompleted, EMPTY).model).toBe(EMPTY);
-    expect(projectSessionLogEntry(turnCompleted, initial).model).toBe(initial);
+    expect(projectSessionLogEntry(turnCompleted, EMPTY)).toBe(EMPTY);
+    expect(projectSessionLogEntry(turnCompleted, initial)).toBe(initial);
   });
 });
 
@@ -1310,8 +1311,8 @@ describe("own-tool renderers (renderCall / renderResult) and notice tones", () =
       },
     });
 
-    let model = projectSessionLogEntry(queued, EMPTY, options).model;
-    model = projectSessionLogEntry(completed, model, options).model;
+    let model = projectSessionLogEntry(queued, EMPTY, options);
+    model = projectSessionLogEntry(completed, model, options);
 
     expect(diagnostics).toEqual([]);
     const entry = model.sessionView[0];
@@ -1388,8 +1389,8 @@ describe("own-tool renderers (renderCall / renderResult) and notice tones", () =
           details: { ok: true },
         },
       });
-      let model = projectSessionLogEntry(queued, EMPTY, options).model;
-      model = projectSessionLogEntry(completed, model, options).model;
+      let model = projectSessionLogEntry(queued, EMPTY, options);
+      model = projectSessionLogEntry(completed, model, options);
       const entry = model.sessionView[0];
       if (entry?.kind !== "tool_call") throw new Error("expected tool_call");
       expect(entry.summary).toBe("x=1");
@@ -1492,25 +1493,36 @@ describe("own-tool renderers (renderCall / renderResult) and notice tones", () =
     }
 
     it("leaves the model untouched when the setting is off or absent", () => {
-      expect(projectSessionLogEntry(warm(0.001), EMPTY).model).toBe(EMPTY);
+      expect(projectSessionLogEntry(warm(0.001), EMPTY)).toBe(EMPTY);
       expect(
-        projectSessionLogEntry(warm(0.001), EMPTY, { cacheWarmingNotices: () => false }).model,
+        projectTuiSessionLogEntry(warm(0.001), EMPTY, { cacheWarmingNotices: () => false }).model,
       ).toBe(EMPTY);
     });
 
-    it("reads the notices setting at projection time", () => {
-      let enabled = false;
+    it("starts a new streak after a warm while notices are disabled", () => {
+      let enabled = true;
       const options = { cacheWarmingNotices: () => enabled };
-      const off = projectSessionLogEntry(warm(0.001), EMPTY, options);
-      expect(off.model).toBe(EMPTY);
+      const first = projectTuiSessionLogEntry(warm(0.001), EMPTY, options);
+
+      enabled = false;
+      const off = projectTuiSessionLogEntry(
+        warm(0.004),
+        first.model,
+        options,
+        first.cacheWarmNotice,
+      );
+      expect(off.model).toBe(first.model);
 
       enabled = true;
-      const on = projectSessionLogEntry(warm(0.002), off.model, options, off.cacheWarmNotice);
-      expect(on.model.sessionView[0]).toMatchObject({ text: "Cache warmed: $0.002" });
+      const on = projectTuiSessionLogEntry(warm(0.002), off.model, options, off.cacheWarmNotice);
+      expect(on.model.sessionView).toMatchObject([
+        { id: "coding-agent/cache-warm-0", text: "Cache warmed: $0.001" },
+        { id: "coding-agent/cache-warm-1", text: "Cache warmed: $0.002" },
+      ]);
     });
 
     it("coalesces matching notes with a stable id and formats the unrounded sum", () => {
-      const first = deepFreeze(projectSessionLogEntry(warm(0.001), EMPTY, options));
+      const first = deepFreeze(projectTuiSessionLogEntry(warm(0.001), EMPTY, options));
       const initialNotice = first.model.sessionView[0];
       if (initialNotice?.kind !== "notice") throw new Error("expected notice");
       expect(initialNotice).toMatchObject({
@@ -1518,13 +1530,13 @@ describe("own-tool renderers (renderCall / renderResult) and notice tones", () =
         tone: "meta",
         text: "Cache warmed: $0.001",
       });
-      const second = projectSessionLogEntry(
+      const second = projectTuiSessionLogEntry(
         warm(0.0000004),
         first.model,
         options,
         first.cacheWarmNotice,
       );
-      const third = projectSessionLogEntry(
+      const third = projectTuiSessionLogEntry(
         warm(0.0000004),
         second.model,
         options,
@@ -1618,7 +1630,7 @@ describe("own-tool renderers (renderCall / renderResult) and notice tones", () =
     const model = projectSessionLogEntry(
       { type: "session_notice", id: "n1", text: "[ext] alert", tone: "error" },
       EMPTY,
-    ).model;
+    );
     expect(model.sessionView[0]).toEqual({
       kind: "notice",
       id: "n1",
@@ -1640,7 +1652,7 @@ describe("own-tool renderers (renderCall / renderResult) and notice tones", () =
         details: { hidden: true },
       },
       EMPTY,
-    ).model;
+    );
     expect(hidden).toBe(EMPTY);
 
     const shown = projectSessionLogEntry(
@@ -1655,7 +1667,7 @@ describe("own-tool renderers (renderCall / renderResult) and notice tones", () =
         details: { checks: 3 },
       },
       EMPTY,
-    ).model;
+    );
     expect(shown.sessionView).toEqual([
       {
         kind: "extension_message",

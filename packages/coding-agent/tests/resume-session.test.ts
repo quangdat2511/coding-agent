@@ -309,12 +309,7 @@ describe("an Agent Run that a crash cut off", () => {
       session: { id: "s", name: "", root, model: { provider: "p", id: "m" } },
       queue: { items: [] },
     };
-    let state: Parameters<typeof projectSessionLogEntry>[3];
-    return log.reduce((model, entry) => {
-      const projected = projectSessionLogEntry(entry, model, undefined, state);
-      state = projected.cacheWarmNotice;
-      return projected.model;
-    }, empty);
+    return log.reduce((model, entry) => projectSessionLogEntry(entry, model), empty);
   };
   const redrawn = async (lines: readonly string[]) => {
     await save([...LINES.slice(0, 2), ...lines]);
