@@ -2,7 +2,7 @@ import type { Message, UserMessage } from "@coding-agent/ai";
 import { estimateMessage, estimateMessages } from "./context-tokens.ts";
 import { findCutPoint, keptMessagesBudgetFor } from "./cut-point.ts";
 import { collectFileLists, type FileLists } from "./file-lists.ts";
-import { serializeConversation } from "./serialize.ts";
+import { serializeConversation, textOf } from "./serialize.ts";
 
 // A `<` that opens or closes one of the tags that Coding Agent wraps around text it did not write
 // (ADR 0013 §10). It becomes `&lt;`, as WRAPPER_TAG in system-prompt.ts escapes the Project
@@ -50,11 +50,6 @@ export function isCompactionDetails(value: unknown): value is CompactionDetails 
     typeof details.contextTokensBefore === "number" &&
     typeof details.contextTokensAfter === "number"
   );
-}
-
-function textOf(message: Message): string {
-  if (typeof message.content === "string") return message.content;
-  return message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
 }
 
 /** What a repeated compaction takes from the previous one: notes for `<previous_summary>` and lists. */
@@ -112,6 +107,9 @@ export interface CompactionPlanInput {
 
 export interface CompactionPlan extends FileLists {
   readonly cutPoint: number;
+  // The messages from the Cut Point on, from the Transcript that the plan was made for.
+  // finishCompaction estimates the new Transcript from them.
+  readonly keptMessages: readonly Message[];
   // The replaced messages as ADR 0013 §9 serializes them, the previous Compaction Summary left out.
   readonly conversation: string;
   // For `<previous_summary>`, when message 0 is a Compaction Summary.
@@ -160,6 +158,7 @@ export function planCompaction({
     ok: true,
     plan: {
       cutPoint,
+      keptMessages: transcript.slice(cutPoint),
       conversation: serializeConversation(replaced),
       previousNotes: previous?.notes,
       requestTask,
@@ -204,7 +203,6 @@ export function wordCompactionSummary({
 
 export interface FinishCompactionInput {
   readonly plan: CompactionPlan;
-  readonly transcript: readonly Message[];
   // The notes that the summary request returned.
   readonly notes: string;
   readonly contextTokensBefore: number;
@@ -219,7 +217,6 @@ export interface FinishedCompaction {
 /** The Compaction Summary and the `details` of a compaction, once the notes are written. */
 export function finishCompaction({
   plan,
-  transcript,
   notes,
   contextTokensBefore,
   systemPromptAndToolsTokens,
@@ -232,7 +229,7 @@ export function finishCompaction({
     modifiedFiles: plan.modifiedFiles,
   });
   const contextTokensAfter =
-    estimateMessages([summary, ...transcript.slice(plan.cutPoint)]) + systemPromptAndToolsTokens;
+    estimateMessages([summary, ...plan.keptMessages]) + systemPromptAndToolsTokens;
   return {
     summary,
     details: {

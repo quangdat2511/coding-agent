@@ -95,9 +95,12 @@ export function collectFileLists(
     }
   }
 
-  const modified = new Set(modifiedFiles);
+  // The modified list is cut first, so a path that drops out of it stays in the read list when it
+  // was read. Each path then lies in one list, as long as one of them keeps it.
+  const keptModified = modifiedFiles.slice(-MAX_LISTED_FILES);
+  const modified = new Set(keptModified);
   return {
     readFiles: readFiles.filter((path) => !modified.has(path)).slice(-MAX_LISTED_FILES),
-    modifiedFiles: modifiedFiles.slice(-MAX_LISTED_FILES),
+    modifiedFiles: keptModified,
   };
 }

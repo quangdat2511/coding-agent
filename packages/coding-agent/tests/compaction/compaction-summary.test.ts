@@ -326,9 +326,9 @@ describe("finishCompaction", () => {
       assistant("done"),
     ];
     const plan = planned({ transcript, currentTask: { prompt: "task", index: 0 } });
+    expect(plan.keptMessages).toEqual(transcript.slice(plan.cutPoint));
     const { summary, details } = finishCompaction({
       plan,
-      transcript,
       notes: "  ## Goal\nTask.  ",
       contextTokensBefore: 5_000,
       systemPromptAndToolsTokens: 300,

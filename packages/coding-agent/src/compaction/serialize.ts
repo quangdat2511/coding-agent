@@ -6,6 +6,15 @@ const HEAD_CHARACTERS = 1_500;
 const TAIL_CHARACTERS = MAX_CHARACTERS - HEAD_CHARACTERS;
 
 /**
+ * The text blocks of a message, one per line, or its string content. Tool Calls and Tool Results
+ * are left out.
+ */
+export function textOf(message: Message): string {
+  if (typeof message.content === "string") return message.content;
+  return message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+}
+
+/**
  * Keeps at most 2,000 characters of a Tool Result or of Tool Call arguments: the first 1,500 and
  * the last 500, with a marker that counts the characters cut. Characters are Unicode code points,
  * so a cut never splits a surrogate pair.
@@ -35,14 +44,9 @@ export function serializeConversation(messages: readonly Message[]): string {
   const entries: string[] = [];
   for (const message of messages) {
     if (message.role === "user") {
-      if (typeof message.content === "string") {
-        if (message.content.length > 0) entries.push(`[User]: ${message.content}`);
-        continue;
-      }
-      const text = message.content
-        .flatMap((block) => (block.type === "text" ? [block.text] : []))
-        .join("\n");
+      const text = textOf(message);
       if (text.length > 0) entries.push(`[User]: ${text}`);
+      if (typeof message.content === "string") continue;
       for (const block of message.content) {
         if (block.type !== "tool_result") continue;
         const label = block.isError ? "Tool error" : "Tool result";
@@ -50,9 +54,7 @@ export function serializeConversation(messages: readonly Message[]): string {
       }
       continue;
     }
-    const text = message.content
-      .flatMap((block) => (block.type === "text" ? [block.text] : []))
-      .join("\n");
+    const text = textOf(message);
     if (text.length > 0) entries.push(`[Assistant]: ${text}`);
     const calls = message.content.flatMap((block) =>
       block.type === "tool_call" ? [`${block.name}(${cutMiddle(block.arguments)})`] : [],

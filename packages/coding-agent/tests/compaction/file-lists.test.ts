@@ -131,4 +131,23 @@ describe("collectFileLists", () => {
     expect(readFiles[0]).toBe("p2.ts");
     expect(readFiles.slice(-2)).toEqual(["n1.ts", "n2.ts"]);
   });
+
+  it("keeps a read path in the read list when it drops out of the full modified list", () => {
+    const previous = {
+      readFiles: [],
+      modifiedFiles: Array.from({ length: 100 }, (_, index) => `m${index}.ts`),
+    };
+    const replaced: Message[] = [
+      calls(
+        { id: "1", name: "write", args: { path: "new.ts", content: "x" } },
+        { id: "2", name: "read", args: { path: "m0.ts" } },
+      ),
+      results({ id: "1", content: "ok" }, { id: "2", content: "" }),
+    ];
+    const { readFiles, modifiedFiles } = collectFileLists(replaced, root, previous);
+    expect(modifiedFiles).toHaveLength(100);
+    expect(modifiedFiles[0]).toBe("m1.ts");
+    expect(modifiedFiles.at(-1)).toBe("new.ts");
+    expect(readFiles).toEqual(["m0.ts"]);
+  });
 });
