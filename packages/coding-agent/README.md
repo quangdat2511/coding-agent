@@ -601,13 +601,19 @@ The `compaction` key holds the four settings of
   value counts as unset.
 - `contextWindow`, `outputReserve` and `keptMessagesBudget` are whole numbers above zero. No rule
   compares two of them.
+- `contextWindow` is the Context Window of a model that declares none. A Custom Provider's model
+  always gets it, because a Custom Provider configuration cannot declare a Context Window yet. A
+  model that declares its own Context Window uses that value, and this setting does not change it. A wrong catalog value is corrected for its model in
+  `models.json` ([CDA-256](https://datn-fit-hcmus.atlassian.net/browse/CDA-256)), not in this
+  setting. Coding Agent does not read `models.json` yet.
 - Each setting takes a valid value of the variable first, then a valid value of the file, then the
   default. A `compaction` value that is not an object makes each of the four keys invalid. Coding
   Agent ignores a key that it does not know.
 - `src/compaction/settings.ts` reads them (`compactionSettingsOf`), and both entry points pass the
   result to the Agent Run factory. `src/compaction/context-window.ts` (`contextWindowFor`) is the
-  only place that turns a model into a Context Window. Today it returns `contextWindow` for every
-  model. No compaction runs yet: this build only reads and checks the values.
+  only place that turns a model into a Context Window. It returns the model's `contextWindow` when
+  it is a whole number above zero, and the `contextWindow` setting otherwise. No compaction runs yet: this build
+  only reads and checks the values.
 - Both Evaluation Profiles read the same file and variable. `--profile terminalbench` changes only
   the Run Limits. A TerminalBench container has no Settings File, so an evaluation uses the defaults
   unless the job passes the variable.

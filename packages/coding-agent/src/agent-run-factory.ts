@@ -45,7 +45,7 @@ export type AgentRunsConfig = Pick<RunConfig, "givenRepoRoot" | "verification"> 
   // Read once at startup from the Settings File and CODING_AGENT_COMPACTION, the same way under
   // both Evaluation Profiles (ADR 0013 §5). The factory does not read them yet: CDA-313 composes
   // the compaction port of each Agent Run from them, with the Context Window from
-  // `contextWindowFor`.
+  // `contextWindowFor` and that run's model.
   readonly compaction: CompactionSettings;
 };
 

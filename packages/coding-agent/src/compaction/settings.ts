@@ -11,7 +11,8 @@ export interface CompactionSettings {
   // Off means that Coding Agent passes no compactor to an Agent Run: neither the Compaction
   // Threshold nor Overflow Recovery runs. Manual Compaction still works.
   readonly enabled: boolean;
-  // The configured Context Window. Read it only through `contextWindowFor`.
+  // The configured Context Window, for a model that declares no valid one. Read it only through
+  // `contextWindowFor`, where the model's own `contextWindow` wins.
   readonly contextWindow: number;
   // The setting part of the Output Reserve, before the output cap of the Session's model.
   readonly outputReserve: number;
