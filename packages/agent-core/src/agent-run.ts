@@ -69,6 +69,8 @@ type EventDraft = {
 
 type CallCompletion = Extract<EventDraft, { type: "tool_call_completed" }>["data"];
 
+type CompactionPlan = { readonly compactor: TranscriptCompactor; readonly keepFrom: number };
+
 type CompactionCompletion = Extract<EventDraft, { type: "compaction_completed" }>["data"];
 
 type StateWithoutPhase = Omit<ReadyState, "phase">;
@@ -236,6 +238,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
   let limitEventCommitted = false;
   let openCompaction: CompactionRun | undefined;
   let thresholdCompactionFailed = false;
+  let overflowRecoveryRan = false;
 
   const SAFE_FALLBACK_TIMESTAMP = "1970-01-01T00:00:00.000Z";
   let lastOccurredAt: string | undefined;
@@ -1090,7 +1093,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     };
   }
 
-  async function runModelTurn(): Promise<Candidate | "continue" | "settled"> {
+  async function runModelTurn(): Promise<Candidate | "continue" | "recovered" | "settled"> {
     if (settleIfCancelling()) {
       return "settled";
     }
@@ -1154,6 +1157,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     }
 
     const completeTurn = (usage: UsageTotals, failure?: AgentFailure) => {
+      if (failure === undefined) overflowRecoveryRan = false;
       commitModelTurnCompleted(
         modelTurnId,
         failure === undefined ? "completed" : "failed",
@@ -1165,8 +1169,11 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
 
     if (!response.ok) {
       const { failure } = response;
-      const message = response.message ?? partialMessage(draft, failure);
-      currentFailedMessage = message;
+      currentFailedMessage = response.message ?? partialMessage(draft, failure);
+      const recovery = overflowRecoveryFor(failure);
+      if (recovery !== undefined) {
+        return recoverFromOverflow(recovery.compactor, failure, recovery.keepFrom);
+      }
       closeActiveWork({ kind: "failed", failure });
       return "settled";
     }
@@ -1389,12 +1396,44 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     }
   }
 
+  function compactionPlan(compactor: TranscriptCompactor): CompactionPlan | undefined {
+    const keepFrom = keepFromOf(state.transcript);
+    return keepFrom > 0 ? { compactor, keepFrom } : undefined;
+  }
+
+  function overflowRecoveryFor(failure: AgentFailure): CompactionPlan | undefined {
+    const { compactor } = config;
+    if (
+      compactor === undefined ||
+      overflowRecoveryRan ||
+      failure.code !== "MODEL_FAILURE" ||
+      failure.details.reason !== "context_overflow"
+    ) {
+      return undefined;
+    }
+    return compactionPlan(compactor);
+  }
+
+  async function recoverFromOverflow(
+    compactor: TranscriptCompactor,
+    failure: AgentFailure,
+    keepFrom: number,
+  ): Promise<"recovered" | "settled"> {
+    overflowRecoveryRan = true;
+    closeModelTurn({ kind: "failed", failure }, "failed", failure.code);
+    if (stopsBeforeModelTurn()) return "settled";
+    const compaction = await compactTranscript(compactor, "overflow", keepFrom);
+    if (compaction === "settled") return "settled";
+    if (compaction === "failed") {
+      closeActiveWork({ kind: "failed", failure });
+      return "settled";
+    }
+    return "recovered";
+  }
+
   // Synchronous, so that nothing can land between the checks before a Model Turn and its Steer
   // unless a compaction actually runs.
-  function thresholdCompactionDue():
-    | { readonly compactor: TranscriptCompactor; readonly keepFrom: number }
-    | "none"
-    | "settled" {
+  function thresholdCompactionDue(): CompactionPlan | "none" | "settled" {
     const { compactor } = config;
     if (compactor === undefined || thresholdCompactionFailed) return "none";
     let due: unknown;
@@ -1406,8 +1445,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     if (typeof due !== "boolean") {
       return failInternal("TranscriptCompactor.shouldCompact must return a boolean");
     }
-    const keepFrom = keepFromOf(state.transcript);
-    return due && keepFrom > 0 ? { compactor, keepFrom } : "none";
+    return due ? (compactionPlan(compactor) ?? "none") : "none";
   }
 
   function stopsBeforeModelTurn(): boolean {
@@ -1459,16 +1497,19 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
 
   async function run(): Promise<void> {
     let nextTurnSteered = false;
+    let nextTurnAfterRecovery = false;
     for (;;) {
       // A Steer taken at a Candidate Completion goes straight into the Model Turn that carries it,
       // with no compaction check: a late Steer never turns a verifiable run into LIMIT_EXCEEDED.
       if (!nextTurnSteered) {
         if (stopsBeforeModelTurn()) return;
-        const due = thresholdCompactionDue();
-        if (due === "settled") return;
-        if (due !== "none") {
-          const compaction = await compactTranscript(due.compactor, "threshold", due.keepFrom);
-          if (compaction === "settled" || stopsBeforeModelTurn()) return;
+        if (!nextTurnAfterRecovery) {
+          const due = thresholdCompactionDue();
+          if (due === "settled") return;
+          if (due !== "none") {
+            const compaction = await compactTranscript(due.compactor, "threshold", due.keepFrom);
+            if (compaction === "settled" || stopsBeforeModelTurn()) return;
+          }
         }
         if (takeSteer() === "settled") {
           return;
@@ -1479,7 +1520,8 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
         return;
       }
       nextTurnSteered = false;
-      if (turn === "continue") {
+      nextTurnAfterRecovery = turn === "recovered";
+      if (turn === "continue" || turn === "recovered") {
         continue;
       }
       const next = steerCandidate();
