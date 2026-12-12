@@ -112,6 +112,9 @@ export interface Model {
   capabilities?: ModelCapabilities;
   cost?: ModelCost;
   promptCache?: PromptCacheLifetime;
+  // The model's Context Window: the most tokens, input and output together, that one request can
+  // use. A whole number above zero. Absent means unknown; there is no default (CDA-255).
+  contextWindow?: number;
 }
 
 // Messages

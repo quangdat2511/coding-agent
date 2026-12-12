@@ -613,6 +613,14 @@ On 2026-12-10, [CDA-307](https://datn-fit-hcmus.atlassian.net/browse/CDA-307) am
   `contextWindowFor(model, settings)`, so it reads the configured Context Window from the bound
   `CompactionSettings`, not from global state.
 
+On 2026-12-11, [CDA-320](https://datn-fit-hcmus.atlassian.net/browse/CDA-320) amended this record:
+
+- **The model's Context Window** (§4): `Model` has an optional `contextWindow`, as CDA-255 decided.
+  `contextWindowFor` returns it when it is a whole number above zero, and the configured Context
+  Window otherwise. A Custom Provider's model gets the configured Context Window, because its
+  configuration cannot declare a window yet. No bundled model declares one yet, so today every
+  model gets the configured Context Window.
+
 ## Considered options
 
 - **Compaction logic in Agent Core**: rejected. Agent Core stays I/O-free (ADR 0004 §3), and the
