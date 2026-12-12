@@ -558,8 +558,9 @@ makes it newer. Neither is ever written to.
 `src/session-transcript.ts` derives the Transcript of a reopened Session by a fold over the file in
 file order: each Agent Run continues the Transcript before it, and each completed compaction, in a
 run or in a `compaction` record, replaces the Transcript with its summary and the messages from its
-`cutPoint` on. A compaction that cannot be applied makes the file damaged, because skipping it would
-send the replaced messages again.
+`cutPoint` on. A compaction that cannot be applied refuses the resume as damaged, because skipping it
+would send the replaced messages again. The listing reads lines without folding them, so it shows
+such a Session as usable until its resume is refused. Only a bug or a hand edit writes such a line.
 
 ## Settings File
 
