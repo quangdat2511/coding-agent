@@ -9,6 +9,7 @@ import {
   CUSTOM_CHAT_COMPLETIONS_CAPABILITIES,
   withModelOverrides,
 } from "../capabilities.ts";
+import { checkComposedModel, ModelMetadataSchema } from "../model-validation.ts";
 import { defineProvider, type Provider, type ProviderApi } from "../models.ts";
 import type { Model, ModelCapabilities, ModelCost } from "../types.ts";
 
@@ -86,6 +87,7 @@ export const CustomModelConfigSchema = Type.Object(
         { additionalProperties: false },
       ),
     ),
+    ...ModelMetadataSchema.properties,
   },
   { additionalProperties: false },
 );
@@ -147,7 +149,7 @@ export function createCustomProvider(config: CustomProviderConfig): Provider {
   const normalizedBaseUrl = config.baseUrl?.replace(/\/+$/, "");
   const variantDefinition = CUSTOM_VARIANT_DEFINITIONS[config.variant];
 
-  const mappedModels: readonly Model[] = config.models.map((modelConfig) => {
+  const mappedModels: readonly Model[] = config.models.map((modelConfig, index) => {
     const capabilities = modelConfig.capabilities
       ? withModelOverrides(variantDefinition.defaultCapabilities, modelConfig.capabilities)
       : variantDefinition.defaultCapabilities;
@@ -156,14 +158,34 @@ export function createCustomProvider(config: CustomProviderConfig): Provider {
         ? ({ ...modelConfig.cost } satisfies ExactModelCost<Static<typeof CustomModelCostSchema>>)
         : undefined;
 
-    return {
+    const model: Model = {
       id: modelConfig.id,
       name: modelConfig.name ?? modelConfig.id,
       provider: config.id,
       capabilities,
       ...(cost !== undefined ? { cost } : {}),
       ...(modelConfig.promptCache !== undefined ? { promptCache: modelConfig.promptCache } : {}),
+      ...(modelConfig.contextWindow !== undefined
+        ? { contextWindow: modelConfig.contextWindow }
+        : {}),
+      ...(modelConfig.maxOutputTokens !== undefined
+        ? { maxOutputTokens: modelConfig.maxOutputTokens }
+        : {}),
+      ...(modelConfig.thinkingLevels !== undefined
+        ? { thinkingLevels: modelConfig.thinkingLevels }
+        : {}),
     };
+    const check = checkComposedModel(model);
+    if (!check.ok) {
+      const errors = check.problems.map(
+        ({ field, code }) => `/models/${index}/${field.replace(".", "/")}: ${code}`,
+      );
+      throw new CustomProviderValidationError(
+        `Invalid CustomProviderConfig:\n${errors.join("\n")}`,
+        errors,
+      );
+    }
+    return model;
   });
 
   const auth: ProviderCredentials = {

@@ -369,6 +369,43 @@ describe("Custom Provider Schema & Validation", () => {
     expect(models[2]?.cost).toBeUndefined();
   });
 
+  it("preserves valid model metadata and reports invalid composed metadata through the existing error", () => {
+    const provider = createCustomProvider({
+      id: "metadata-provider",
+      variant: "chat_completions",
+      apiKey: "synthetic-key",
+      models: [
+        {
+          id: "metadata-model",
+          contextWindow: 128_000,
+          maxOutputTokens: 16_000,
+          thinkingLevels: { low: "low", max: "high" },
+        },
+      ],
+    });
+    expect(provider.getModels()[0]).toMatchObject({
+      contextWindow: 128_000,
+      maxOutputTokens: 16_000,
+      thinkingLevels: { low: "low", max: "high" },
+    });
+
+    const error = expectValidationError(() =>
+      createCustomProvider({
+        id: "metadata-provider",
+        variant: "chat_completions",
+        apiKey: "synthetic-key",
+        models: [
+          { id: "valid-model" },
+          { id: "test/invalid-model", contextWindow: 8_000, maxOutputTokens: 16_000 },
+        ],
+      }),
+    );
+    expect(error.code).toBe("INVALID_CUSTOM_PROVIDER_CONFIG");
+    expect(error.errors).toEqual([
+      "/models/1/maxOutputTokens: OUTPUT_LIMIT_EXCEEDS_CONTEXT_WINDOW",
+    ]);
+  });
+
   it("instantiates provider with valid minimal config with explicit key", () => {
     const provider = createCustomProvider({
       id: "minimal-provider",

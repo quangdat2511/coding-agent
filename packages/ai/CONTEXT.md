@@ -12,15 +12,19 @@ _Avoid_: LLM vendor, backend
 
 **Custom Provider**:
 A Model Provider instantiated dynamically from declarative configuration rather than built-in definitions.
-_Avoid_: Dynamic provider, ad-hoc provider, user provider, plugin provider
+_Avoid_: Dynamic provider, ad-hoc provider, user provider, plugin provider, Configured provider
 
 **Model Interaction**:
 A provider-neutral exchange that may produce streamed output or request a controlled Tool Call.
 _Avoid_: API call, completion
 
 **Provider Directory**:
-A registry that catalogs available Model Providers and allows lookup of models and providers by identifier.
+The Model Providers known to the application, each looked up by identifier together with its models, whether or not its Provider Credentials are configured.
 _Avoid_: Model registry, models impl
+
+**Model Catalog**:
+The model data shipped with the application for its built-in Model Providers. Models declared by the person or by an Extension are not part of it.
+_Avoid_: Model database, provider catalog, model source
 
 **Provider Credentials**:
 Authentication information and secret resolution needed to communicate with a Model Provider.
@@ -51,8 +55,20 @@ The caller-specified maximum number of attempts the AI transport layer may make 
 _Avoid_: Run retry, agent retry, loop retry
 
 **Model Cost**:
-A model's list prices in USD per million tokens for uncached input, output, cache reads, and cache writes, bundled with that model's entry in the Provider Directory (sourced from provider catalogs or declared in Custom Provider configuration). A zero rate means the Model Provider makes no separate charge; a model whose prices are not known has no Model Cost at all.
+A model's list prices in USD per million tokens for uncached input, output, cache reads, and cache writes, bundled with that model's entry in the Provider Directory (sourced from provider price lists or declared in Custom Provider configuration). A zero rate means the Model Provider makes no separate charge; a model whose prices are not known has no Model Cost at all.
 _Avoid_: Catalog pricing, price table, rate card, pricing config
+
+**Context Window**:
+The most tokens, input and output together, that one request to a model can use.
+_Avoid_: Context length, context size, max tokens (the output limit)
+
+**Context Overflow**:
+A provider's refusal of a request, or early end of its reply, because the request and the reply do not fit the model's Context Window.
+_Avoid_: Context length exceeded, prompt too long, length stop (that is the output cap)
+
+**Output Limit**:
+The most tokens a model can produce in one reply, as its Model Provider documents it. Coding Agent never sends an output cap above it.
+_Avoid_: Max tokens, max output tokens, output cap (the value Coding Agent sends)
 
 **Usage Cost**:
 The USD cost of one model response's Usage, computed from its Model Cost, alongside any total the Model Provider reported for the same response.

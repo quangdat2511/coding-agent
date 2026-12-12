@@ -1,4 +1,5 @@
 import type { TSchema } from "typebox";
+import type { ThinkingLevel } from "./model-validation.ts";
 
 // Content blocks
 export interface TextBlock {
@@ -112,6 +113,9 @@ export interface Model {
   capabilities?: ModelCapabilities;
   cost?: ModelCost;
   promptCache?: PromptCacheLifetime;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  thinkingLevels?: Partial<Record<ThinkingLevel, string>>;
 }
 
 // Messages

@@ -34,6 +34,11 @@ No package imports another, no package other than `ai` has a manifest, and nothi
 boundary rules. The model catalogs carry `id`, `name`, and `provider` only, with no capability or
 pricing metadata.
 
+**Amendment (CDA-354).** The Model Catalog carries per-model data including Model Cost,
+Context Window (`contextWindow`), Output Limit (`maxOutputTokens`), and the Model Provider's
+value for each Thinking Level it supports (`thinkingLevels`). Missing metadata stays unknown.
+Provider and API-variant code owns Model Capabilities and provider defaults for `promptCache`.
+
 Two constraints shaped this order. Provider spend is a real limit on a university project, so the
 provider that people run all day cannot be chosen for architectural tidiness alone. And
 [Decide whether tool processes inherit provider credentials](https://datn-fit-hcmus.atlassian.net/browse/CDA-29)

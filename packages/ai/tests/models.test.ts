@@ -1,5 +1,13 @@
 import { describe, expect, it } from "bun:test";
-import { defineProvider, ProviderDirectory } from "../src/models.ts";
+import { Value } from "typebox/value";
+import {
+  checkComposedModel,
+  createOpenRouterProvider,
+  defineProvider,
+  ModelMetadataSchema,
+  ProviderDirectory,
+} from "../src/index.ts";
+import openRouterCatalog from "../src/providers/openrouter.models.json";
 import type { Context, Model, StreamOptions } from "../src/types.ts";
 import { createModelEventStream } from "../src/utils/event-stream.ts";
 
@@ -43,6 +51,83 @@ describe("ProviderDirectory", () => {
 
     expect(registry.getModel("mock-provider", "unknown-model")).toBeUndefined();
     expect(registry.getModel("unknown-provider", "test-model-1")).toBeUndefined();
+  });
+
+  it("preserves metadata from a built-in catalog through construction and exact lookup", () => {
+    const directory = new ProviderDirectory();
+    const unknown = {
+      id: "catalog-test/unknown",
+      name: "Catalog test",
+      provider: "openrouter",
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    };
+    const known = {
+      ...unknown,
+      id: "catalog-test/known",
+      contextWindow: 128_000,
+      maxOutputTokens: 128_000,
+      thinkingLevels: { low: "low", max: "high" },
+    };
+    const originalLength = openRouterCatalog.length;
+    openRouterCatalog.push(known, unknown);
+    try {
+      directory.setProvider(createOpenRouterProvider());
+    } finally {
+      openRouterCatalog.length = originalLength;
+    }
+
+    expect(directory.getModel("openrouter", known.id)).toMatchObject(known);
+    const unknownModel = directory.getModel("openrouter", unknown.id);
+    expect(unknownModel?.id).toBe(unknown.id);
+    expect(unknownModel).not.toHaveProperty("contextWindow");
+    expect(unknownModel).not.toHaveProperty("maxOutputTokens");
+    expect(unknownModel).not.toHaveProperty("thinkingLevels");
+    expect(directory.getModel("openrouter", "catalog-test/KNOWN")).toBeUndefined();
+  });
+
+  it("rejects malformed metadata in the shared schema and composed model check", () => {
+    const invalidLevels = [null, [], {}, { max: "high", bogus: "x" }, { max: "high\n" }];
+    for (const thinkingLevels of invalidLevels) {
+      const metadata = { thinkingLevels };
+      expect(Value.Check(ModelMetadataSchema, metadata)).toBe(false);
+      expect(checkComposedModel(metadata as Pick<Model, "thinkingLevels">).ok).toBe(false);
+    }
+    const trimmed = { thinkingLevels: { max: "first\nsecond" } };
+    expect(Value.Check(ModelMetadataSchema, trimmed)).toBe(true);
+    expect(checkComposedModel(trimmed)).toEqual({ ok: true });
+    expect(
+      checkComposedModel({
+        contextWindow: 1,
+        maxOutputTokens: Symbol() as unknown as number,
+      }),
+    ).toEqual({
+      ok: false,
+      problems: [{ code: "INVALID_OUTPUT_LIMIT", field: "maxOutputTokens" }],
+    });
+    expect(checkComposedModel({ thinkingLevels: { low: "low" } })).toEqual({
+      ok: false,
+      problems: [{ code: "THINKING_LEVEL_MAX_REQUIRED", field: "thinkingLevels.max" }],
+    });
+  });
+
+  it("checks metadata fields and cross-field constraints on composed models", () => {
+    expect(
+      checkComposedModel({ ...dummyModel, contextWindow: 8_000, maxOutputTokens: 16_000 }),
+    ).toEqual({
+      ok: false,
+      problems: [{ code: "OUTPUT_LIMIT_EXCEEDS_CONTEXT_WINDOW", field: "maxOutputTokens" }],
+    });
+    expect(checkComposedModel({ ...dummyModel, contextWindow: 8_000.5 })).toEqual({
+      ok: false,
+      problems: [{ code: "INVALID_CONTEXT_WINDOW", field: "contextWindow" }],
+    });
+    expect(
+      checkComposedModel({ ...dummyModel, thinkingLevels: { low: " low ", max: "high" } }),
+    ).toEqual({
+      ok: false,
+      problems: [{ code: "INVALID_THINKING_LEVEL_VALUE", field: "thinkingLevels.low" }],
+    });
+    expect(checkComposedModel(dummyModel)).toEqual({ ok: true });
   });
 
   it("should dispatch stream calls to the matching provider", () => {

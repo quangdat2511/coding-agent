@@ -170,19 +170,16 @@ Context Tokens are the tokens that the next model request of a Session sends.
 
 ### 4. The Context Window
 
-Until [CDA-255](https://datn-fit-hcmus.atlassian.net/browse/CDA-255) gives `Model` a
-`contextWindow`, the Context Window comes from one configured value, "the configured Context
-Window".
+**Amendment (CDA-354).** `Model.contextWindow` holds the validated Context Window when known.
+Coding Agent currently uses the configured Context Window for Compaction.
 
 - The setting is `compaction.contextWindow`, a whole number above zero, with a default of
   1,000,000 (§5).
 - One function in `packages/coding-agent/src/compaction/`, `contextWindowFor(model)`, is the only
-  place that turns a model into a Context Window. Until CDA-255 lands, it ignores the model and
-  returns the setting.
-- When CDA-255 gives `Model` a `contextWindow`, the function returns the model's value when it has
-  one, and the setting otherwise. A Custom Provider's model without one gets the setting. A wrong
-  catalog value is corrected in `models.json`, not in this setting. After CDA-255 is Done, one
-  build ticket makes that change.
+  place that turns a model into a Context Window. It currently returns the setting.
+- [CDA-320](https://datn-fit-hcmus.atlassian.net/browse/CDA-320) changes that function to prefer
+  the model's known value and use the setting when the value is unknown. Fix inaccurate catalog
+  values in the Models File.
 - `packages/coding-agent/src/agent-run-factory.ts` calls `contextWindowFor` each time it composes
   an Agent Run. The same number goes to the `TranscriptCompactor` port, to `ControllerState.context`
   and to `run.json`.
