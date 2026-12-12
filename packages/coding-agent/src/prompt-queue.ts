@@ -1,4 +1,5 @@
 import type { AgentResult, SteerSource } from "@coding-agent/agent-core";
+import type { StoredExtensionMessage } from "./extensions/messages.ts";
 
 // The Prompt Queue (ADR 0009 §3): the Steers and Follow-ups of a Session that wait to be taken or
 // started. It is the policy only, with no Agent Run in it: the Session Controller asks it what to
@@ -9,6 +10,7 @@ import type { AgentResult, SteerSource } from "@coding-agent/agent-core";
 export interface QueuedItem {
   readonly id: string;
   readonly text: string;
+  readonly extensionMessage?: StoredExtensionMessage;
 }
 
 export type QueuedKind = "steer" | "followUp";
@@ -26,7 +28,11 @@ export type ItemPlace =
 export interface PromptQueue extends SteerSource {
   // Adds `text` at the tail of its kind and returns the item's id, or undefined for text that is
   // empty or only whitespace, which is never queued. There is no length cap.
-  enqueue(kind: QueuedKind, text: string): string | undefined;
+  enqueue(
+    kind: QueuedKind,
+    text: string,
+    extensionMessage?: StoredExtensionMessage,
+  ): string | undefined;
   // Removes and returns the head Steer, synchronously, so a queued item is either still in the
   // queue or already taken (§3.2). A head Steer being edited is not taken, and neither is any
   // Steer behind it, so Steers keep their order (§3.6).
@@ -92,9 +98,13 @@ export function createPromptQueue(
   }
 
   return {
-    enqueue(kind, text) {
+    enqueue(kind, text, extensionMessage) {
       if (text.trim() === "") return undefined;
-      const item = { id: newId(), text };
+      const item: QueuedItem = {
+        id: newId(),
+        text,
+        ...(extensionMessage === undefined ? {} : { extensionMessage }),
+      };
       (kind === "steer" ? steers : followUps).push(item);
       return item.id;
     },
@@ -129,7 +139,16 @@ export function createPromptQueue(
     replace(id, text) {
       const list = listOf(id);
       const index = list?.findIndex((item) => item.id === id) ?? -1;
-      if (list !== undefined && index !== -1) list[index] = { id, text };
+      if (list !== undefined && index !== -1) {
+        const existing = list[index];
+        list[index] = {
+          id,
+          text,
+          ...(existing?.extensionMessage === undefined
+            ? {}
+            : { extensionMessage: { ...existing.extensionMessage, content: text } }),
+        };
+      }
     },
     remove(id) {
       const list = listOf(id);

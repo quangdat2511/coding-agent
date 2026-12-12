@@ -22,6 +22,9 @@ export interface StoredExtensionMessage {
   readonly content: string;
   readonly display: boolean;
   readonly details?: JsonValue;
+  // Set when `sendMessage(..., { triggerTurn: true })` opens or steers a turn so `transcriptOf`
+  // and `Session view` projection avoid duplicating or leaking the paired `run_started`/`steer_taken`.
+  readonly triggerTurn?: true;
 }
 
 export interface PrepareExtensionMessageInput extends StoredExtensionMessage {
@@ -29,7 +32,7 @@ export interface PrepareExtensionMessageInput extends StoredExtensionMessage {
   readonly schemaVersion?: number;
 }
 
-function validateAndSerializeExtensionMessage(
+function validateAndPrepareExtensionMessage(
   input: PrepareExtensionMessageInput,
   allowEmptyContent: boolean,
 ): StoredExtensionMessage | undefined {
@@ -81,6 +84,7 @@ function validateAndSerializeExtensionMessage(
     content: redactedContent,
     display: input.display,
     ...(redactedDetails === undefined ? {} : { details: redactedDetails }),
+    ...(input.triggerTurn === true ? { triggerTurn: true as const } : {}),
   };
   const line = `${JSON.stringify(serializedRecord)}\n`;
   const byteLength = Buffer.byteLength(line, "utf8");
@@ -99,6 +103,7 @@ function validateAndSerializeExtensionMessage(
     content: redactedContent,
     display: input.display,
     ...(redactedDetails === undefined ? {} : { details: redactedDetails }),
+    ...(input.triggerTurn === true ? { triggerTurn: true as const } : {}),
   };
 }
 
@@ -111,7 +116,7 @@ function validateAndSerializeExtensionMessage(
 export function prepareExtensionMessage(
   input: PrepareExtensionMessageInput,
 ): StoredExtensionMessage {
-  const prepared = validateAndSerializeExtensionMessage(input, false);
+  const prepared = validateAndPrepareExtensionMessage(input, false);
   if (prepared === undefined) {
     throw new Error("Extension Message content must be a non-empty string");
   }
@@ -127,5 +132,5 @@ export function prepareExtensionMessage(
 export function prepareExtensionMessageOrEmpty(
   input: PrepareExtensionMessageInput,
 ): StoredExtensionMessage | undefined {
-  return validateAndSerializeExtensionMessage(input, true);
+  return validateAndPrepareExtensionMessage(input, true);
 }

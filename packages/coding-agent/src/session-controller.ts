@@ -529,6 +529,8 @@ interface ActiveRun {
   // The Follow-up this run was opened for. When its start is refused, the Follow-up goes back to
   // the head of the queue once the run settles.
   followUp?: QueuedItem;
+  // Turn-triggered Extension Message to emit and persist right before this run's `run_started`.
+  extensionMessage?: StoredExtensionMessage;
 }
 
 type Started = { readonly ok: true } | { readonly ok: false; readonly message: string };
@@ -539,6 +541,55 @@ const refused = <Code extends string>(code: Code) => ({ ok: false, reason: { cod
 
 const withReason = (reason: string | undefined): { reason?: string } =>
   reason === undefined ? {} : { reason };
+
+const COMMAND_ABORTED_MESSAGE = "Command aborted while waiting for idle";
+
+function raceWithAbort(promise: Promise<void>, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    return Promise.reject(new Error(COMMAND_ABORTED_MESSAGE));
+  }
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<void>((_resolve, reject) => {
+    onAbort = () => reject(new Error(COMMAND_ABORTED_MESSAGE));
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  return Promise.race([promise, aborted]).finally(() => {
+    if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
+  });
+}
+
+function waitForTick(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(new Error(COMMAND_ABORTED_MESSAGE));
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error(COMMAND_ABORTED_MESSAGE));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, 10);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function validateDeliverAs(deliverAs: unknown): QueuedKind {
+  if (deliverAs === undefined) return "followUp";
+  if (deliverAs === "steer" || deliverAs === "followUp") return deliverAs;
+  throw new Error(
+    `Invalid deliverAs value ${JSON.stringify(deliverAs)}: expected "steer" or "followUp"`,
+  );
+}
+
+function toCommandActionFailure(reason: {
+  readonly code: string;
+  readonly message?: string;
+}): ExtensionCommandActionResult {
+  if (reason.code === "failed" && reason.message !== undefined) {
+    return { ok: false, code: "failed", message: reason.message };
+  }
+  return { ok: false, code: reason.code };
+}
 
 export function createSessionController(options: SessionControllerOptions): SessionController {
   const redact = options.redact ?? ((text: string) => text);
@@ -557,8 +608,17 @@ export function createSessionController(options: SessionControllerOptions): Sess
     latestCompaction: undefined as LatestCompaction | undefined,
   };
   const queue = createPromptQueue(options.newItemId);
+  const takenSteers = new Map<string, StoredExtensionMessage>();
   // Every run takes its Steers from the Prompt Queue. Agent Core receives only `take`.
-  const steers = { take: () => queue.take() };
+  const steers = {
+    take: () => {
+      const item = queue.take();
+      if (item?.extensionMessage !== undefined) {
+        takenSteers.set(item.id, item.extensionMessage);
+      }
+      return item;
+    },
+  };
   let log = (opened.log ?? []).map((entry) => redactValue(entry, redact));
   session.usage = usageOf(log);
   session.latestCompaction = latestCompactionOf(log);
@@ -863,6 +923,19 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   function receive(current: ActiveRun, event: RunEvent): void {
     if (event.type === "model_turn_started") current.modelTurn = event.data.index + 1;
+    if (event.type === "run_started" && current.extensionMessage !== undefined) {
+      append(extensionMessageEntry(current.extensionMessage));
+      saveExtensionMessage(current.extensionMessage);
+      current.extensionMessage = undefined;
+    }
+    if (event.type === "steer_taken") {
+      const extMsg = takenSteers.get(event.data.steerId);
+      if (extMsg !== undefined) {
+        takenSteers.delete(event.data.steerId);
+        append(extensionMessageEntry(extMsg));
+        saveExtensionMessage(extMsg);
+      }
+    }
     append(event);
     if (event.type === "model_turn_completed") cacheWarmer.observeModelTurn(event.data.usage);
     const added = usageIn(event);
@@ -903,6 +976,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
     if (active === current) active = undefined;
     // Only one run is active at a time, so the Steers waiting now were queued for this one.
+    takenSteers.clear();
     queue.settle();
     flushDeferredExtensionMessages();
     if (current.adopt) {
@@ -958,6 +1032,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // nothing else can open a run in between. `followUp` is the Follow-up the run is opened for.
   function open(
     followUp?: QueuedItem,
+    extensionMessage: StoredExtensionMessage | undefined = followUp?.extensionMessage,
   ):
     | { readonly ok: true; readonly current: ActiveRun }
     | { readonly ok: false; readonly message: string } {
@@ -990,6 +1065,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       adopt: true,
       settled: false,
       ...(followUp === undefined ? {} : { followUp }),
+      ...(extensionMessage === undefined ? {} : { extensionMessage }),
     };
     active = current;
     idle ??= Promise.withResolvers<void>();
@@ -1281,6 +1357,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     // A normal Quit ends the Session without `stop()`; warming must not outlive the lock.
     cacheWarmer.dispose();
     queue.discard();
+    takenSteers.clear();
     deferredExtensionMessages.length = 0;
     naming.abort();
     options.extensionUi?.closeDialogs();
@@ -1396,6 +1473,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     naming.abort();
     naming = new AbortController();
     queue.discard();
+    takenSteers.clear();
     deferredExtensionMessages.length = 0;
     waiting = undefined;
     sessionGeneration += 1;
@@ -1605,37 +1683,6 @@ export function createSessionController(options: SessionControllerOptions): Sess
     "app.quit": quitApp,
   };
 
-  const COMMAND_ABORTED_MESSAGE = "Command aborted while waiting for idle";
-
-  function raceWithAbort(promise: Promise<void>, signal: AbortSignal): Promise<void> {
-    if (signal.aborted) {
-      return Promise.reject(new Error(COMMAND_ABORTED_MESSAGE));
-    }
-    let onAbort: (() => void) | undefined;
-    const aborted = new Promise<void>((_resolve, reject) => {
-      onAbort = () => reject(new Error(COMMAND_ABORTED_MESSAGE));
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
-    return Promise.race([promise, aborted]).finally(() => {
-      if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
-    });
-  }
-
-  function waitForTick(signal: AbortSignal): Promise<void> {
-    if (signal.aborted) return Promise.reject(new Error(COMMAND_ABORTED_MESSAGE));
-    return new Promise<void>((resolve, reject) => {
-      const onAbort = () => {
-        clearTimeout(timer);
-        reject(new Error(COMMAND_ABORTED_MESSAGE));
-      };
-      const timer = setTimeout(() => {
-        signal.removeEventListener("abort", onAbort);
-        resolve();
-      }, 10);
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
-  }
-
   async function commandWaitForIdle(signal: AbortSignal): Promise<void> {
     if (signal.aborted) throw new Error(COMMAND_ABORTED_MESSAGE);
     while (active !== undefined || options.isCompacting?.() === true) {
@@ -1695,10 +1742,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (reply.reason.code === "follow_ups_waiting") {
       return pendingFollowUpsResult(reply.reason.count);
     }
-    if (reply.reason.code === "failed") {
-      return { ok: false, code: "failed", message: reply.reason.message };
-    }
-    return { ok: false, code: reply.reason.code };
+    return toCommandActionFailure(reply.reason);
   }
 
   async function commandCompact(_focus?: string): Promise<ExtensionCommandActionResult> {
@@ -1712,34 +1756,22 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (blocked !== undefined) return blocked;
     const reply = await reloadExtensions();
     if (reply.ok) return { ok: true };
-    if (reply.reason.code === "failed") {
-      return { ok: false, code: "failed", message: reply.reason.message };
-    }
-    return { ok: false, code: reply.reason.code };
-  }
-
-  function validateDeliverAs(deliverAs: unknown): QueuedKind {
-    if (deliverAs === undefined) return "followUp";
-    if (deliverAs === "steer" || deliverAs === "followUp") return deliverAs;
-    throw new Error(
-      `Invalid deliverAs value ${JSON.stringify(deliverAs)}: expected "steer" or "followUp"`,
-    );
+    return toCommandActionFailure(reply.reason);
   }
 
   async function submitNonReentrantTurn(
     text: string,
     deliverAs: QueuedKind,
-    beforeIdleStart?: () => void,
+    extensionMessage?: StoredExtensionMessage,
   ): Promise<ExtensionCommandActionResult> {
     if (active !== undefined) {
-      const itemId = queue.enqueue(deliverAs, text);
+      const itemId = queue.enqueue(deliverAs, text, extensionMessage);
       if (itemId === undefined) return { ok: false, code: "empty_text" };
       publishState();
       return { ok: true };
     }
-    const opened = open();
+    const opened = open(undefined, extensionMessage);
     if (!opened.ok) return { ok: false, code: "failed", message: redact(opened.message) };
-    beforeIdleStart?.();
     const started = await start(opened.current, text);
     if (!started.ok) return { ok: false, code: "failed", message: redact(started.message) };
     return { ok: true };
@@ -1785,6 +1817,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       content: message.content,
       display: message.display,
       ...(message.details === undefined ? {} : { details: message.details }),
+      ...(triggerTurn ? { triggerTurn: true as const } : {}),
       redact,
       schemaVersion: SCHEMA_VERSION,
     });
@@ -1801,10 +1834,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         commitExtensionMessage(prepared);
         return { ok: true };
       }
-      return submitNonReentrantTurn(prepared.content, deliverAs, () => {
-        append(extensionMessageEntry(prepared));
-        saveExtensionMessage(prepared);
-      });
+      return submitNonReentrantTurn(prepared.content, deliverAs, prepared);
     })();
   }
 

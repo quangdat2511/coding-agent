@@ -70,6 +70,9 @@ interface CacheWarmNoticeStreak {
 export interface CacheWarmNoticeState {
   readonly streak?: CacheWarmNoticeStreak;
   readonly nextSeq: number;
+  // Set when an `extension_message` with `triggerTurn: true` precedes its paired `run_started`
+  // or `steer_taken` so `Session view` neither duplicates it nor leaks `display: false`.
+  readonly suppressNextTurnContent?: string;
 }
 
 // The argument that names what a known tool acts on. Other tools show all their arguments.
@@ -127,6 +130,27 @@ export function projectTuiSessionLogEntry(
 
   // End the streak and preserve the next ID when a notice was skipped or an entry intervened.
   const endedStreak = cacheWarmNotice && { nextSeq: cacheWarmNotice.nextSeq };
+  if (entry.type === "extension_message" && entry.triggerTurn === true) {
+    return {
+      model: projectSessionLogEntry(entry, model, options),
+      cacheWarmNotice: {
+        nextSeq: cacheWarmNotice?.nextSeq ?? 0,
+        suppressNextTurnContent: entry.content,
+      },
+    };
+  }
+  if (
+    cacheWarmNotice?.suppressNextTurnContent !== undefined &&
+    ((entry.type === "run_started" &&
+      entry.data.task.objective === cacheWarmNotice.suppressNextTurnContent) ||
+      (entry.type === "steer_taken" &&
+        textOf(entry.data.message) === cacheWarmNotice.suppressNextTurnContent))
+  ) {
+    return {
+      model: entry.type === "run_started" ? withoutPendingApproval(model) : model,
+      cacheWarmNotice: endedStreak,
+    };
+  }
   return { model: projectSessionLogEntry(entry, model, options), cacheWarmNotice: endedStreak };
 }
 

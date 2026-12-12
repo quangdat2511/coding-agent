@@ -87,7 +87,9 @@ export function transcriptOf(log: readonly SessionLogEntry[]): TranscriptFold {
       continue;
     }
     if (entry.type === "extension_message") {
-      if (entry.content.trim() === "") continue;
+      // Turn-triggered Extension Messages are carried in Transcript by their paired `run_started`
+      // or `steer_taken` event; skip here so Resume never duplicates the user message.
+      if (entry.triggerTurn === true || entry.content.trim() === "") continue;
       const message: Message = { role: "user", content: entry.content };
       // Defer messages written while an interrupted run was still open so they never split a
       // tool_use / tool_result pair before that run's closing tool results.

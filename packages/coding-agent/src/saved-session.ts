@@ -167,6 +167,7 @@ function isWellFormed(fields: Fields): boolean {
         typeof fields.customType === "string" &&
         typeof fields.content === "string" &&
         typeof fields.display === "boolean" &&
+        (fields.triggerTurn === undefined || typeof fields.triggerTurn === "boolean") &&
         fields.extension.length > 0 &&
         EXTENSION_MESSAGE_CUSTOM_TYPE_PATTERN.test(fields.customType) &&
         !Number.isNaN(Date.parse(fields.occurredAt))
@@ -280,7 +281,7 @@ export function parseSavedSession(
         break;
       }
       case "extension_message": {
-        const { occurredAt, extension, customType, content, display, details } =
+        const { occurredAt, extension, customType, content, display, details, triggerTurn } =
           fields as unknown as StoredExtensionMessage;
         log.push({
           type: "extension_message",
@@ -291,6 +292,7 @@ export function parseSavedSession(
           content,
           display,
           ...(details === undefined ? {} : { details }),
+          ...(triggerTurn === true ? { triggerTurn: true as const } : {}),
         });
         break;
       }
