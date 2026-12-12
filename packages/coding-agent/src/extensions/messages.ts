@@ -22,6 +22,9 @@ export interface StoredExtensionMessage {
   readonly content: string;
   readonly display: boolean;
   readonly details?: JsonValue;
+  // Set when `sendMessage(..., { triggerTurn: true })` opens or steers a turn so `transcriptOf`
+  // and `Session view` projection avoid duplicating or leaking the paired `run_started`/`steer_taken`.
+  readonly triggerTurn?: true;
 }
 
 export interface PrepareExtensionMessageInput extends StoredExtensionMessage {
@@ -29,15 +32,10 @@ export interface PrepareExtensionMessageInput extends StoredExtensionMessage {
   readonly schemaVersion?: number;
 }
 
-/**
- * Synchronously validates `extension`, `occurredAt`, `customType`, `content`, `display`, and
- * optional `details` (JSON-round-trippable) against the same invariants `saved-session.ts` enforces
- * on read, redacts credentials on both `content` and `details`, and enforces the 64 KiB UTF-8
- * serialized JSONL line limit (ADR 0014 §3.5). Throws synchronously on any violation.
- */
-export function prepareExtensionMessage(
+function validateAndPrepareExtensionMessage(
   input: PrepareExtensionMessageInput,
-): StoredExtensionMessage {
+  allowEmptyContent: boolean,
+): StoredExtensionMessage | undefined {
   if (typeof input.extension !== "string" || input.extension.length === 0) {
     throw new Error("Extension Message extension must be a non-empty string");
   }
@@ -45,7 +43,10 @@ export function prepareExtensionMessage(
     throw new Error("Extension Message occurredAt must be a valid ISO-8601 timestamp");
   }
   validateCustomType(input.customType, "Extension Message");
-  if (typeof input.content !== "string" || input.content.trim() === "") {
+  if (typeof input.content !== "string") {
+    throw new Error("Extension Message content must be a non-empty string");
+  }
+  if (!allowEmptyContent && input.content.trim() === "") {
     throw new Error("Extension Message content must be a non-empty string");
   }
   if (typeof input.display !== "boolean") {
@@ -63,7 +64,7 @@ export function prepareExtensionMessage(
   const redactedCustomType = input.redact(input.customType);
   validateCustomType(redactedCustomType, "Extension Message");
   const redactedContent = input.redact(input.content);
-  if (redactedContent.trim() === "") {
+  if (!allowEmptyContent && redactedContent.trim() === "") {
     throw new Error("Extension Message content must remain non-empty after redaction");
   }
   const redactedDetails =
@@ -83,6 +84,7 @@ export function prepareExtensionMessage(
     content: redactedContent,
     display: input.display,
     ...(redactedDetails === undefined ? {} : { details: redactedDetails }),
+    ...(input.triggerTurn === true ? { triggerTurn: true as const } : {}),
   };
   const line = `${JSON.stringify(serializedRecord)}\n`;
   const byteLength = Buffer.byteLength(line, "utf8");
@@ -91,6 +93,9 @@ export function prepareExtensionMessage(
       `Extension Message serialized line (${byteLength} bytes) exceeds ${MAX_EXTENSION_MESSAGE_LINE_BYTES} byte limit`,
     );
   }
+  if (input.content.trim() === "" || redactedContent.trim() === "") {
+    return undefined;
+  }
   return {
     occurredAt: redactedOccurredAt,
     extension: redactedExtension,
@@ -98,5 +103,34 @@ export function prepareExtensionMessage(
     content: redactedContent,
     display: input.display,
     ...(redactedDetails === undefined ? {} : { details: redactedDetails }),
+    ...(input.triggerTurn === true ? { triggerTurn: true as const } : {}),
   };
+}
+
+/**
+ * Synchronously validates `extension`, `occurredAt`, `customType`, `content`, `display`, and
+ * optional `details` (JSON-round-trippable) against the same invariants `saved-session.ts` enforces
+ * on read, redacts credentials on both `content` and `details`, and enforces the 64 KiB UTF-8
+ * serialized JSONL line limit (ADR 0014 §3.5). Throws synchronously on any violation.
+ */
+export function prepareExtensionMessage(
+  input: PrepareExtensionMessageInput,
+): StoredExtensionMessage {
+  const prepared = validateAndPrepareExtensionMessage(input, false);
+  if (prepared === undefined) {
+    throw new Error("Extension Message content must be a non-empty string");
+  }
+  return prepared;
+}
+
+/**
+ * Same synchronous validation, redaction, and 64 KiB line cap as `prepareExtensionMessage`, but
+ * returns `undefined` when `content` trims to empty so callers such as `ctx.sendMessage` can
+ * return `{ ok: false, code: "empty_text" }` while still throwing synchronously on programming
+ * errors (invalid `customType`, non-JSON `details`, or oversized payload).
+ */
+export function prepareExtensionMessageOrEmpty(
+  input: PrepareExtensionMessageInput,
+): StoredExtensionMessage | undefined {
+  return validateAndPrepareExtensionMessage(input, true);
 }

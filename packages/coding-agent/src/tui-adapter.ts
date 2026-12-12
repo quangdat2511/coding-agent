@@ -2,9 +2,9 @@ import type { renderTui, TuiHandle, TuiHandlers, TuiModel } from "@coding-agent/
 import { messageOf } from "./diagnostics.ts";
 import type { ExtensionToolRenderers } from "./extensions/tools.ts";
 import {
-  type CacheWarmNoticeState,
   projectTuiSessionLogEntry,
   type TuiProjectionOptions,
+  type TuiProjectionState,
 } from "./projection.ts";
 import type { ControllerState, ControllerUpdate, SessionController } from "./session-controller.ts";
 import type { SessionLogEntry } from "./session-log.ts";
@@ -105,7 +105,7 @@ export function attachTui(
 ): AttachedTui {
   let model = emptyModel(controller.state());
   // Projection-only state owned by the adapter (not on TuiModel). Reset when a Session is opened.
-  let cacheWarmNotice: CacheWarmNoticeState | undefined;
+  let cacheWarmNotice: TuiProjectionState | undefined;
   // Rows the adapter adds itself, when an entry cannot be shown.
   let failures = 0;
 

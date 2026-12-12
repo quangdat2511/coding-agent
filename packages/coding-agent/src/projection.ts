@@ -67,9 +67,12 @@ interface CacheWarmNoticeStreak {
   readonly notice: Entry<"notice">;
 }
 
-export interface CacheWarmNoticeState {
+export interface TuiProjectionState {
   readonly streak?: CacheWarmNoticeStreak;
   readonly nextSeq: number;
+  // Set when an `extension_message` with `triggerTurn: true` precedes its paired `run_started`
+  // or `steer_taken` so `Session view` neither duplicates it nor leaks `display: false`.
+  readonly suppressNextTurnContent?: string;
 }
 
 // The argument that names what a known tool acts on. Other tools show all their arguments.
@@ -85,7 +88,7 @@ const SUMMARY_ARGUMENT: Readonly<Record<string, string>> = {
 
 interface ProjectionResult {
   readonly model: TuiModel;
-  readonly cacheWarmNotice?: CacheWarmNoticeState;
+  readonly cacheWarmNotice?: TuiProjectionState;
 }
 
 // 3–6 decimal places (ADR 0012 §8): round to 6 decimals, then trim trailing zeros but keep >=3.
@@ -119,7 +122,7 @@ export function projectTuiSessionLogEntry(
   entry: SessionLogEntry,
   model: TuiModel,
   options?: TuiProjectionOptions,
-  cacheWarmNotice?: CacheWarmNoticeState,
+  cacheWarmNotice?: TuiProjectionState,
 ): ProjectionResult {
   if (entry.type === "usage" && options?.cacheWarmingNotices?.() === true) {
     return projectCacheWarmNotice(entry, model, cacheWarmNotice);
@@ -127,13 +130,34 @@ export function projectTuiSessionLogEntry(
 
   // End the streak and preserve the next ID when a notice was skipped or an entry intervened.
   const endedStreak = cacheWarmNotice && { nextSeq: cacheWarmNotice.nextSeq };
+  if (entry.type === "extension_message" && entry.triggerTurn === true) {
+    return {
+      model: projectSessionLogEntry(entry, model, options),
+      cacheWarmNotice: {
+        nextSeq: cacheWarmNotice?.nextSeq ?? 0,
+        suppressNextTurnContent: entry.content,
+      },
+    };
+  }
+  if (
+    cacheWarmNotice?.suppressNextTurnContent !== undefined &&
+    ((entry.type === "run_started" &&
+      entry.data.task.objective === cacheWarmNotice.suppressNextTurnContent) ||
+      (entry.type === "steer_taken" &&
+        textOf(entry.data.message) === cacheWarmNotice.suppressNextTurnContent))
+  ) {
+    return {
+      model: entry.type === "run_started" ? withoutPendingApproval(model) : model,
+      cacheWarmNotice: endedStreak,
+    };
+  }
   return { model: projectSessionLogEntry(entry, model, options), cacheWarmNotice: endedStreak };
 }
 
 function projectCacheWarmNotice(
   entry: CacheWarmUsageEntry,
   prev: TuiModel,
-  state: CacheWarmNoticeState | undefined,
+  state: TuiProjectionState | undefined,
 ): ProjectionResult {
   const streak = state?.streak;
   const matchingStreak =
