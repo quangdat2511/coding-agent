@@ -28,9 +28,18 @@ import type {
 import { prepareAgentRuns as prepareRealAgentRuns } from "../src/agent-run-factory.ts";
 import { BUILD_INFO } from "../src/build-info.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
-import { type InteractiveOptions, runInteractive } from "../src/interactive.ts";
+import {
+  type InteractiveOptions,
+  runInteractive,
+  runInteractiveWithDirectory,
+} from "../src/interactive.ts";
 import type { SessionRequest, WorktreeRequest } from "../src/interactive-args.ts";
 import type { ModelPortConfig } from "../src/model-port.ts";
+import {
+  createProviderDirectoryStartup,
+  type ProviderDirectoryStartup,
+} from "../src/provider-directory.ts";
+import { captureCredentialSnapshot } from "../src/run-config.ts";
 import type { SessionController } from "../src/session-controller.ts";
 import { nodeHostProbes, shownPath } from "../src/session-lock.ts";
 import { NAMING_SYSTEM_PROMPT } from "../src/session-name.ts";
@@ -105,6 +114,7 @@ const offlineEnv = (extra: Record<string, string> = {}): Record<string, string> 
 
 interface Setup {
   readonly tui?: FakeTui;
+  readonly startup?: ProviderDirectoryStartup;
   // Left out, the scripted agent opens the Agent Runs; `undefined` leaves them to the real factory.
   readonly prepare?: Prepare | undefined;
   readonly isTerminal?: boolean;
@@ -146,12 +156,19 @@ function start(setup: Setup = {}) {
   const stdout: string[] = [];
   const stderr: string[] = [];
   const controller = new AbortController();
-  const exited = runInteractive({
+  const run =
+    setup.startup === undefined
+      ? runInteractive
+      : (options: InteractiveOptions) => runInteractiveWithDirectory(options, setup.startup);
+  const exited = run({
     args: {
       ...(setup.withoutModel
         ? {}
         : {
-            model: { provider: setup.provider ?? "google", id: setup.model ?? READ_ONLY_RUN.model },
+            model: {
+              provider: setup.provider ?? "google",
+              id: setup.model ?? READ_ONLY_RUN.model,
+            },
           }),
       repoRoot: setup.repoRoot ?? repoRoot,
       approvalPolicy: "ask",
@@ -3988,7 +4005,15 @@ describe("interactive extension discovery, trust gate, notices, and scrubbed res
     ]);
     const requests: Array<{ sessionId?: string; cacheRetention?: string }> = [];
     const basePrepare = scriptedAgent().prepare;
+    const env = offlineEnv({ CODING_AGENT_CACHE_RETENTION: "long" });
+    const startup = createProviderDirectoryStartup(captureCredentialSnapshot(env));
+    const snapshot = startup.owner.reader.snapshot();
+    const observed: number[] = [];
+    startup.owner.reader.subscribe(({ revision }) => observed.push(revision));
+    env.GOOGLE_API_KEY = "";
+
     const run = start({
+      startup,
       sessionIds: [SESSION_ID, newId],
       prepare: async (opts) => {
         const prepared = await basePrepare(opts);
@@ -4007,7 +4032,7 @@ describe("interactive extension discovery, trust gate, notices, and scrubbed res
           },
         };
       },
-      env: offlineEnv({ CODING_AGENT_CACHE_RETENTION: "long" }),
+      env,
     });
     await waitFor(() => run.tui.mounted(), "the TUI");
     const firstId = run.tui.latest().session.id;
@@ -4037,6 +4062,8 @@ describe("interactive extension discovery, trust gate, notices, and scrubbed res
     await submit(run.tui, "third");
     await waitFor(() => requests.length === 3, "third run");
     expect(requests[2]).toEqual({ sessionId: newId, cacheRetention: "long" });
+    expect(startup.owner.reader.snapshot()).toBe(snapshot);
+    expect(observed).toEqual([snapshot.revision]);
     await run.tui.act("run.cancel", { runId: runId(run.tui) });
     await waitFor(() => run.tui.latest().run === undefined, "idle");
     await quit(run);

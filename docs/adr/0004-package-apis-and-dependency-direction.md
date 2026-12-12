@@ -137,6 +137,15 @@ transport retries as well should require a bound of zero, which this contract pe
 Not exported: SDK clients, the HTTP layer, retry internals, per-provider quirk shims, and partial
 Tool Call argument accumulation.
 
+**Amendment (CDA-358).** `ai` retains `ProviderDirectory`, `createProviderDirectory`,
+`ProviderCredentials`, `ApiKeySource`, and Model Provider transport. Coding Agent binds the
+built-in providers' `ApiKeySource.resolve()` to the Environment Credentials captured at startup.
+The execution binding resolves the key when a request is sent and passes the promise to the
+existing AI transport. The reader in §6 derives baseline Credential Status from the same startup
+capture without resolving API keys.
+`ProviderLoginFlow`, `ProviderLogin`, `ProviderLoginInteraction`, and `createOpenRouterLoginFlow`
+are reserved for Spec B4.
+
 ### 3. `@coding-agent/agent-core`
 
 Agent Core owns the Agent Run lifecycle and state machine, Tool Call preflight and dispatch, the
@@ -642,6 +651,35 @@ condition for a Run Event schema version is met. CDA-24 decides where either wri
 `"auto-approve"` is selected only on the headless path, because ADR 0001 reserves it for isolated
 execution harnesses.
 
+**Amendment (CDA-358).** The CLI composition root constructs one Provider Directory owner before
+dispatching interactive or headless execution and injects it through internal entry points. A
+direct call to the existing `runInteractive` or `runHeadless` entry point constructs one owner for
+that invocation and delegates through the same internal wiring. The owner lives for the application
+invocation, preserving the startup inputs, Credential Status, and caches for registrations that
+remain effective across Session switches.
+
+The execution-side Provider Directory and the reader's snapshot represent the same committed
+state. Execution captures the Provider, Model, endpoint, headers, and credential binding when an
+Agent Run opens. A later registration change takes effect for subsequent Agent Runs. Cache Warming
+replays the binding captured with its request.
+
+The internal `ProviderDirectoryReader` exposes `snapshot()` and `subscribe()`. Its snapshot
+contains safe model metadata, configuration usability, Credential Status, and current problems.
+`listModels` includes all models. `listAvailableModels` requires usable configuration and a
+Credential Status of `ready`, `keyless`, or `failing`. `findModel` looks up the exact provider and
+model IDs independent of availability. The CLI reads snapshots. The Full-screen TUI receives a
+JSON projection through the Session Controller using TUI-owned types.
+
+The owner validates the initial state before exposing it. It copies and deep-freezes the safe
+metadata and excludes execution objects, callbacks, credential resolvers, secrets, endpoint
+values, and header values. Each observable change atomically commits one revision covering
+models, status, and problems, leaving previous snapshots unchanged. A no-op keeps the same object
+and revision. A subscriber receives the current snapshot immediately, then increasing revisions
+in order, including reentrant updates. A new subscriber receives only revisions newer than its
+initial snapshot from the queue. Subscriber exceptions are isolated. Snapshot problems describe
+committed state. A rejected operation returns its problems to its caller without publishing a
+revision.
+
 ### 7. Placement of later decisions
 
 The Verification policy implementation lives outside `agent-core`. ADR 0002 has the Coding Agent
@@ -751,6 +789,21 @@ was checked against Pi `1.7.0`'s 15 runtime values and 149 types in `@earendil-w
 | `SessionStartEvent`, `SessionShutdownEvent`, `InputEvent`, `InputEventResult`, `ToolCallEvent`, `ToolCallEventResult` | kept: standard `<HookName>Event`/`<HookName>EventResult` TypeScript naming with divergent shapes (block-only `tool_call` → `PERMISSION_DENIED`, `InputKind`, no `session_before_*`) |
 | `ctx.ui.{select, confirm, input, editor, notify, setStatus, setWidget}`, `ctx.hasUI`, `api.registerShortcut`, `api.appendEntry` | kept: ergonomic familiarity over data-only TUI projection and owner-scoped `extension_entry` records |
 
+**Amendment (CDA-358).** [CDA-259's naming audit](https://datn-fit-hcmus.atlassian.net/browse/CDA-259?focusedCommentId=10508)
+keeps `ProviderDirectory` and found no exact public-export collisions at Pi
+`9841914c71a74d81abe07f751aefd271fd924e63` for `checkComposedModel`, `ComposedModelCheck`,
+`ComposedModelProblem`, and the four reserved Provider Login names in §2. The following table
+records the disposition of Pi's candidate APIs.
+
+| Pi candidate | Coding Agent contract |
+| --- | --- |
+| `getAll`, `getAvailable`, `find` | `listModels(snapshot)`, `listAvailableModels(snapshot)`, and exact `findModel(snapshot, providerId, modelId)` |
+| `hasConfiguredAuth` | Credential Status and a separate configuration usability check for availability |
+| `getAuth` | Async credential resolution on the execution side |
+| `getError` | Structured current problems and operation results |
+| `register`, `unregister` | Narrow, owner-scoped Extension registration ports |
+| `refresh` | Source-specific lifecycles |
+
 ### 9. Enforcement
 
 Each new package gets a `package.json` that follows `packages/ai`: `private: true` and
@@ -783,6 +836,15 @@ aliases, and enforces the unidirectional internal boundary inside
 `packages/coding-agent/src/extensions/` (forbidding imports of `SessionController`, `SessionFile`,
 `TuiHandle`, or CLI parsing from `src/extensions/`, [ADR 0011](./0011-extensions-api.md) §1.2).
 Lefthook and CI both run it.
+
+**Amendment (CDA-358).** The owner, reader, and the ports that wire them into the application are
+internal to `coding-agent`. They use the existing package graph and export paths. Composition
+tests use a temporary `CODING_AGENT_HOME`, fake startup environment, and fake HTTP to exercise
+built-in requests, including normal turns and Cache Warming replay. Verify that snapshot reads
+perform no credential resolution or I/O. Drive publication cases through an injected internal
+state-update port that uses the same validation and commit path as the owner. Observe results
+through the reader, including no-op identity, rejected updates, and ordered reentrant delivery.
+HTTP-driven Credential Status transitions are covered by [CDA-361](https://datn-fit-hcmus.atlassian.net/browse/CDA-361).
 
 ### 10. Amendments
 

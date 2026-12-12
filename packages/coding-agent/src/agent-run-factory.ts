@@ -203,9 +203,10 @@ export async function prepareAgentRuns(
     },
     acquirer,
     withModel: (modelConfig) => {
-      const model = createModelPort(modelConfig);
       return {
-        model,
+        get model() {
+          return createModelPort(modelConfig);
+        },
         open: ({
           systemPrompt,
           transcript,
@@ -216,6 +217,8 @@ export async function prepareAgentRuns(
           cacheRetention,
           onWarmableRequest,
         }) => {
+          // A Session can outlive a registration. Bind the current one when each Run opens.
+          const model = createModelPort(modelConfig);
           const effectiveRequest = (request: SessionModelRequest): SessionModelRequest => ({
             ...request,
             ...(sessionId === undefined ? {} : { sessionId }),

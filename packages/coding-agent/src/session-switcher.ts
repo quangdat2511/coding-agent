@@ -2,8 +2,9 @@ import type { ModelAgentRuns, PreparedAgentRuns } from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import type { Redact } from "./diagnostics.ts";
+import type { ProviderDirectoryOwner } from "./provider-directory.ts";
 import { resumeSession } from "./resume-session.ts";
-import type { CredentialSnapshot, ModelId } from "./run-config.ts";
+import type { ModelId } from "./run-config.ts";
 import type { OpenedSession, SessionSwitch, SessionSwitcher } from "./session-controller.ts";
 import { createSessionFile } from "./session-file.ts";
 import { listSessions } from "./session-list.ts";
@@ -30,8 +31,7 @@ export interface SessionSwitcherOptions {
   readonly runs: ModelAgentRuns;
   // Whether `model` came from --provider and --model, which every Session then keeps.
   readonly given: boolean;
-  readonly env: Readonly<Record<string, string | undefined>>;
-  readonly credentials?: CredentialSnapshot;
+  readonly providerDirectory: ProviderDirectoryOwner;
   readonly redact: Redact;
   // Issues a new Session's id, which also names its lock.
   readonly newSessionId: () => string;
@@ -61,7 +61,7 @@ export function keptModelNotice(kept: ModelId, reason: string | undefined): stri
 const failed = (message: string) => ({ ok: false, reason: { code: "failed", message } }) as const;
 
 export function createSessionSwitcher(options: SessionSwitcherOptions): InteractiveSessionSwitcher {
-  const { locks, prepared, env, redact } = options;
+  const { locks, prepared, redact } = options;
   let current = { model: options.model, runs: options.runs };
   // The lock a switch took that is neither committed nor abandoned.
   let pending: HeldLock | undefined;
@@ -168,7 +168,7 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
         } else if (model.provider !== current.model.provider || model.id !== current.model.id) {
           const checked = checkModel(
             { ...model, from: { kind: "session", id: sessionId, name } },
-            options.credentials ?? env,
+            options.providerDirectory,
             redact,
           );
           if (checked.ok) {

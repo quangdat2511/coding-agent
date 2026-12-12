@@ -1862,7 +1862,11 @@ function recordedPort(provider: ProviderId, modelId: string): ModelPort {
   if (model === undefined) throw new Error(`Missing model ${provider}/${modelId}`);
   return createModelPort({
     model,
-    credential: { variable: "TEST_API_KEY", reveal: () => "sk-test-credential-value" },
+    bindModel: () => ({
+      model,
+      stream: (model, context, options) =>
+        directory.stream(model, context, { ...options, apiKey: "sk-test-credential-value" }),
+    }),
     sampling: { maxOutputTokens: null, temperature: null },
     transportRetryBound: 0,
   });
