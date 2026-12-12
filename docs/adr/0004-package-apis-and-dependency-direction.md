@@ -141,8 +141,10 @@ Tool Call argument accumulation.
 `thinkingLevels` metadata. AI exports shared structural schemas and the pure
 `checkComposedModel` validation contract. Provider construction validates declared metadata, and
 callers repeat cross-field validation after composing model declarations. A missing field remains
-unknown. `ProviderDirectory.getModel` preserves metadata through exact lookup. Coding Agent owns
-application output-cap clamping.
+unknown. `ProviderDirectory.getModel` preserves metadata through exact lookup.
+`StreamOptions.maxTokens` is the output cap the caller sends. Coding Agent must keep its output
+cap at or below a known `Model.maxOutputTokens`
+([CDA-355](https://datn-fit-hcmus.atlassian.net/browse/CDA-355)).
 
 ### 3. `@coding-agent/agent-core`
 
@@ -789,7 +791,8 @@ Names for the Model Registry work follow the [CDA-253 naming decision](https://d
 | `ResolveCliModelResult`, `ResolveModelScopeResult`, `CreateModelRuntimeOptions`, `ModelRuntimeAuthOverrides` (`pi-coding-agent`, `00ba0b0` †) | avoided |
 | `CredentialSynchronizationError`, `readStoredCredential`, `LoginDialogComponent`, `OAuthSelectorComponent` (`pi-coding-agent`, `00ba0b0` †) | avoided; names by CDA-257/267 |
 | `ProjectTrustEvent`, `ProjectTrustEventDecision`, `ProjectTrustEventResult`, `ProjectTrustHandler`, `ProjectTrustStoreEntry`, `ProjectTrustUpdate`, `hasTrustRequiringProjectResources` (`pi-coding-agent`, `00ba0b0` †) | avoided |
-| `ModelCost`, `Usage` (`pi-ai`, `9841914`) | kept: the glossary terms Model Cost and Usage |
+| `ModelCost` (`pi-ai`, `9841914`) | kept: the glossary term Model Cost |
+| `Usage` (`pi-ai`, `9841914`) | kept: the glossary term Usage |
 
 † These names were checked at `00ba0b0` because they do not occur at the record commit.
 

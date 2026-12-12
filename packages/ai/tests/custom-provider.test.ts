@@ -383,7 +383,9 @@ describe("Custom Provider Schema & Validation", () => {
         },
       ],
     });
-    expect(provider.getModels()[0]).toMatchObject({
+    const directory = new ProviderDirectory();
+    directory.setProvider(provider);
+    expect(directory.getModel("metadata-provider", "metadata-model")).toMatchObject({
       contextWindow: 128_000,
       maxOutputTokens: 16_000,
       thinkingLevels: { low: "low", max: "high" },
@@ -403,6 +405,17 @@ describe("Custom Provider Schema & Validation", () => {
     expect(error.code).toBe("INVALID_CUSTOM_PROVIDER_CONFIG");
     expect(error.errors).toEqual([
       "/models/1/maxOutputTokens: OUTPUT_LIMIT_EXCEEDS_CONTEXT_WINDOW",
+    ]);
+    const missingMax = expectValidationError(() =>
+      createCustomProvider({
+        id: "metadata-provider",
+        variant: "chat_completions",
+        apiKey: "synthetic-key",
+        models: [{ id: "incomplete-model", thinkingLevels: { low: "low" } }],
+      }),
+    );
+    expect(missingMax.errors).toEqual([
+      "/models/0/thinkingLevels/max: THINKING_LEVEL_MAX_REQUIRED",
     ]);
   });
 
