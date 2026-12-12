@@ -139,16 +139,9 @@ export function createPromptQueue(
     replace(id, text) {
       const list = listOf(id);
       const index = list?.findIndex((item) => item.id === id) ?? -1;
-      if (list !== undefined && index !== -1) {
-        const existing = list[index];
-        list[index] = {
-          id,
-          text,
-          ...(existing?.extensionMessage === undefined
-            ? {}
-            : { extensionMessage: { ...existing.extensionMessage, content: text } }),
-        };
-      }
+      // Editing a queued item turns it into a user-authored prompt; drop any attached
+      // `extensionMessage` so Prompt Queue edits stay unbounded (no 64 KiB cap / redaction check).
+      if (list !== undefined && index !== -1) list[index] = { id, text };
     },
     remove(id) {
       const list = listOf(id);

@@ -923,23 +923,24 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   function receive(current: ActiveRun, event: RunEvent): void {
     if (event.type === "model_turn_started") current.modelTurn = event.data.index + 1;
+    let turnExtensionMessage: StoredExtensionMessage | undefined;
     if (event.type === "run_started" && current.extensionMessage !== undefined) {
-      append(extensionMessageEntry(current.extensionMessage));
-      saveExtensionMessage(current.extensionMessage);
+      turnExtensionMessage = current.extensionMessage;
       current.extensionMessage = undefined;
-    }
-    if (event.type === "steer_taken") {
-      const extMsg = takenSteers.get(event.data.steerId);
-      if (extMsg !== undefined) {
+    } else if (event.type === "steer_taken") {
+      turnExtensionMessage = takenSteers.get(event.data.steerId);
+      if (turnExtensionMessage !== undefined) {
         takenSteers.delete(event.data.steerId);
-        append(extensionMessageEntry(extMsg));
-        saveExtensionMessage(extMsg);
       }
     }
+    // Keep `extension_message` and its paired `run_started`/`steer_taken` adjacent in `log` before
+    // `saveExtensionMessage()` runs, so an I/O failure notice cannot split them and break projection.
+    if (turnExtensionMessage !== undefined) append(extensionMessageEntry(turnExtensionMessage));
     append(event);
     if (event.type === "model_turn_completed") cacheWarmer.observeModelTurn(event.data.usage);
     const added = usageIn(event);
     if (added !== undefined) session.usage = accumulateSessionUsage(session.usage, added);
+    if (turnExtensionMessage !== undefined) saveExtensionMessage(turnExtensionMessage);
     save(event);
     followExtensionUi(event);
     // After the save, which creates the Session file at the first run_started.

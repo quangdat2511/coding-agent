@@ -67,7 +67,7 @@ interface CacheWarmNoticeStreak {
   readonly notice: Entry<"notice">;
 }
 
-export interface CacheWarmNoticeState {
+export interface TuiProjectionState {
   readonly streak?: CacheWarmNoticeStreak;
   readonly nextSeq: number;
   // Set when an `extension_message` with `triggerTurn: true` precedes its paired `run_started`
@@ -88,7 +88,7 @@ const SUMMARY_ARGUMENT: Readonly<Record<string, string>> = {
 
 interface ProjectionResult {
   readonly model: TuiModel;
-  readonly cacheWarmNotice?: CacheWarmNoticeState;
+  readonly cacheWarmNotice?: TuiProjectionState;
 }
 
 // 3–6 decimal places (ADR 0012 §8): round to 6 decimals, then trim trailing zeros but keep >=3.
@@ -122,7 +122,7 @@ export function projectTuiSessionLogEntry(
   entry: SessionLogEntry,
   model: TuiModel,
   options?: TuiProjectionOptions,
-  cacheWarmNotice?: CacheWarmNoticeState,
+  cacheWarmNotice?: TuiProjectionState,
 ): ProjectionResult {
   if (entry.type === "usage" && options?.cacheWarmingNotices?.() === true) {
     return projectCacheWarmNotice(entry, model, cacheWarmNotice);
@@ -157,7 +157,7 @@ export function projectTuiSessionLogEntry(
 function projectCacheWarmNotice(
   entry: CacheWarmUsageEntry,
   prev: TuiModel,
-  state: CacheWarmNoticeState | undefined,
+  state: TuiProjectionState | undefined,
 ): ProjectionResult {
   const streak = state?.streak;
   const matchingStreak =

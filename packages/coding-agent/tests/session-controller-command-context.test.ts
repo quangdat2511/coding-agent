@@ -21,7 +21,7 @@ import {
   type ExtensionRunner,
   type InputDispatchOutcome,
 } from "../src/extensions/runner.ts";
-import { type CacheWarmNoticeState, projectTuiSessionLogEntry } from "../src/projection.ts";
+import { projectTuiSessionLogEntry, type TuiProjectionState } from "../src/projection.ts";
 import { RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
 import {
   type ControllerUpdate,
@@ -373,7 +373,7 @@ function projectSessionView(log: readonly SessionLogEntry[]) {
     slashCommands: [],
     sessionView: [],
   } as Parameters<typeof projectTuiSessionLogEntry>[1];
-  let state: CacheWarmNoticeState | undefined;
+  let state: TuiProjectionState | undefined;
   for (const entry of log) {
     const res = projectTuiSessionLogEntry(entry, model, undefined, state);
     model = res.model;
@@ -1272,6 +1272,73 @@ describe("ExtensionCommandContext — sendMessage (triggerTurn: true and transit
         },
       ]);
     });
+  });
+
+  it("drops extensionMessage when a queued item is edited via queue.editEnd and keeps extension_message/run_started adjacent on save failure", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const sessionFile = createSessionFile(sessionFileOptions(folder));
+      const { controller, fakes, updates } = setupWithRunner({ sessionFile });
+
+      // 1. Editing a queued Extension Message to >64 KiB drops extensionMessage and keeps Session file healthy.
+      await controller.act("session.submit", { text: "run 1", kind: "followUp" });
+      await controller.commandActions.sendMessage(
+        "ext-a",
+        { customType: "turn.followup", content: "Original", display: true },
+        { triggerTurn: true },
+      );
+      const itemId = controller.state().queue.items[0]?.id ?? "";
+      expect(controller.act("queue.edit", { itemId }).ok).toBe(true);
+      const longPrompt = "x".repeat(70_000);
+      expect(controller.act("queue.editEnd", { itemId, text: longPrompt }).ok).toBe(true);
+
+      const run2Started = Promise.withResolvers<void>();
+      const unsub = controller.subscribe((u) => {
+        if (u.type === "appended" && u.entry.type === "run_started" && u.entry.runId === "run-2") {
+          run2Started.resolve();
+        }
+      });
+      fakes.runs[0]?.settle(SUCCEEDED);
+      await run2Started.promise;
+      unsub();
+
+      expect(fakes.runs[1]?.objective).toBe(longPrompt);
+      expect(extensionMessagesOf(updates)).toEqual([]);
+      const lines = await savedLines(folder);
+      expect(lines.some((l) => l.record === "event" && l.runId === "run-2")).toBe(true);
+
+      // Settle run-2 so we can test idle saveExtensionMessage failure.
+      fakes.runs[1]?.settle(SUCCEEDED);
+      await controller.idle();
+    });
+
+    // 2. If saveExtensionMessage throws an I/O error during run_started, the resulting notice
+    //    is appended AFTER run_started so `suppressNextTurnContent` still hides `display: false`.
+    const throwingFile: SessionFile = {
+      save: () => {},
+      saveCompaction: () => {},
+      saveName: () => {},
+      saveExtensionEntry: () => {},
+      saveExtensionMessage: () => {
+        throw new Error("disk full");
+      },
+      saveUsage: () => {},
+    };
+    const { controller, updates } = setupWithRunner({ sessionFile: throwingFile });
+    expect(
+      await controller.commandActions.sendMessage(
+        "ext-a",
+        { customType: "turn.hidden", content: "Secret on failing disk", display: false },
+        { triggerTurn: true },
+      ),
+    ).toEqual({ ok: true });
+
+    const appended = appendedLogEntriesOf(updates);
+    expect(appended.map((e) => e.type)).toEqual([
+      "extension_message",
+      "run_started",
+      "session_notice",
+    ]);
+    expect(projectSessionView(appended)).toEqual([expect.objectContaining({ kind: "notice" })]);
   });
 
   it("returns transitioning and reloading operational refusals when a switch or reload is in progress", async () => {
