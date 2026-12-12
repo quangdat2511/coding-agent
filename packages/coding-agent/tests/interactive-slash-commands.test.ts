@@ -3,12 +3,26 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TuiModel } from "@coding-agent/tui";
+import type { AgentRunRequest } from "../src/agent-run-factory.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import type { BuiltinExtensionDescriptor } from "../src/extensions/loader.ts";
-import type { ExtensionCommandCompletionItem } from "../src/extensions/public.ts";
+import type {
+  ExtensionCommandCompletionItem,
+  ExtensionCommandContext,
+} from "../src/extensions/public.ts";
 import { type InteractiveOptions, runInteractive } from "../src/interactive.ts";
 import type { InteractiveArgs } from "../src/interactive-args.ts";
-import { type FakeTui, fakeTui, waitFor } from "./support/fake-tui.ts";
+import { sessionsFolder } from "../src/sessions-folder.ts";
+import { awaitApproval, awaitIdle, type FakeTui, fakeTui, waitFor } from "./support/fake-tui.ts";
+import { hang, withProvider } from "./support/recorded-provider.ts";
+import { scriptedAgent } from "./support/scripted-agent.ts";
+import {
+  headerLine,
+  promptLine,
+  runLines,
+  SAVED_SESSION_ID,
+  writeSessionLines,
+} from "./support/session-file.ts";
 
 let repoRoot: string;
 let agentHome: string;
@@ -30,6 +44,8 @@ async function startInteractive(options: {
   readonly tui?: FakeTui;
   readonly args?: Partial<InteractiveArgs>;
   readonly builtins?: readonly BuiltinExtensionDescriptor[];
+  // Left out, the real factory prepares the Agent Runs, which a test that starts none may use.
+  readonly prepare?: InteractiveOptions["prepareAgentRuns"];
 }) {
   const tui = options.tui ?? fakeTui();
   const stderrLines: string[] = [];
@@ -60,6 +76,7 @@ async function startInteractive(options: {
     render: tui.render,
     onReady: () => ready.resolve(),
     ...(options.builtins === undefined ? {} : { builtins: options.builtins }),
+    ...(options.prepare === undefined ? {} : { prepareAgentRuns: options.prepare }),
   };
 
   const exitPromise = runInteractive(interactiveOptions);
@@ -226,6 +243,28 @@ describe("interactive /reload prompt template retention and error degradation", 
 });
 
 describe("interactive extension commands and argument completions", () => {
+  it("gives up on a completion that never answers after the default 1_000 ms", async () => {
+    const extension: BuiltinExtensionDescriptor = {
+      id: "builtin:hang",
+      setup(api) {
+        api.registerCommand("hang", {
+          description: "Completions never answer",
+          getArgumentCompletions: () => new Promise(() => {}),
+          handler() {},
+        });
+      },
+    };
+    const run = await startInteractive({ builtins: [extension] });
+    await run.ready;
+
+    const started = performance.now();
+    expect(await run.tui.requestArgumentCompletions("hang", "x")).toBeNull();
+
+    // A timer may fire a few milliseconds early.
+    expect(performance.now() - started).toBeGreaterThanOrEqual(950);
+    expect(await run.quit()).toBe(0);
+  });
+
   it("wires extension commands, disambiguated argument completions, AbortSignal, fail-open, and reload staleness", async () => {
     const invoked: string[] = [];
     let pendingResolver:
@@ -328,4 +367,273 @@ describe("interactive extension commands and argument completions", () => {
 
     expect(await run.quit()).toBe(0);
   });
+});
+
+const submit = (tui: FakeTui, text: string, kind: "steer" | "followUp" = "steer") =>
+  tui.act("session.submit", { text, kind });
+
+const sessionId = (tui: FakeTui) => tui.latest().session?.id;
+
+const cancelRun = async (tui: FakeTui) => {
+  await tui.act("run.cancel", { runId: tui.latest().run?.id ?? "" });
+  await awaitIdle(tui);
+};
+
+// The request contents of a Google model for one Coding Task.
+const userMessage = (text: string) => [{ role: "user", parts: [{ text }] }];
+
+// An interactive Session whose Agent Runs ask for one Approval and then answer, recording what each
+// run was asked to start from.
+async function startScripted(options: Parameters<typeof startInteractive>[0] = {}) {
+  const requests: AgentRunRequest[] = [];
+  const run = await startInteractive({
+    ...options,
+    prepare: scriptedAgent({ requests }).prepare,
+  });
+  await run.ready;
+  return { ...run, requests };
+}
+
+// Starts a Coding Task, leaves one Follow-up waiting behind it and cancels the run, so the Session
+// is idle with a Follow-up that a switch or a quit would discard.
+async function leaveFollowUpWaiting(tui: FakeTui) {
+  await submit(tui, "first task");
+  await awaitApproval(tui);
+  await submit(tui, "later task", "followUp");
+  await cancelRun(tui);
+  expect(tui.latest().queue.items.map((item) => item.text)).toEqual(["later task"]);
+}
+
+describe("interactive Built-in Slash Commands", () => {
+  it("lists every source of command with /help without sending a Coding Task", async () => {
+    const repoPrompts = join(repoRoot, ".coding-agent", "prompts");
+    await mkdir(repoPrompts, { recursive: true });
+    await writeFile(join(repoPrompts, "review.md"), "Check $1\n");
+    const extension: BuiltinExtensionDescriptor = {
+      id: "builtin:ship",
+      setup(api) {
+        api.registerCommand("ship", { description: "Ship it", handler() {} });
+      },
+    };
+
+    await withProvider(hang, async (sent) => {
+      // The real factory is what loads Extensions.
+      const run = await startInteractive({ builtins: [extension] });
+      await run.ready;
+
+      expect(await submit(run.tui, "/help")).toEqual({ ok: true, handled: true });
+
+      const help = noticesOf(run.tui.latest()).join("\n");
+      for (const name of ["new", "resume", "compact", "reload", "help", "quit", "ship", "review"]) {
+        expect(help).toContain(`/${name}`);
+      }
+      expect(sent).toHaveLength(0);
+      expect(await run.quit()).toBe(0);
+    });
+  });
+
+  it("starts a new Session with /new and asks the Client to open the picker with /resume", async () => {
+    const run = await startScripted();
+    const first = sessionId(run.tui);
+
+    expect(await submit(run.tui, "/new")).toEqual({ ok: true, handled: true });
+    await waitFor(() => sessionId(run.tui) !== first, "the new Session");
+
+    expect(await submit(run.tui, "/resume")).toEqual({
+      ok: true,
+      handled: true,
+      clientAction: { type: "open_picker" },
+    });
+    expect(run.requests).toHaveLength(0);
+    expect(await run.quit()).toBe(0);
+  });
+
+  it("quits with /quit when no Follow-up waits", async () => {
+    const run = await startScripted();
+
+    expect(await submit(run.tui, "/quit")).toEqual({ ok: true, handled: true });
+
+    expect(await run.exitPromise).toBe(0);
+  });
+
+  it("refuses state-changing built-ins during an Agent Run, while /help still runs", async () => {
+    const run = await startScripted();
+    const first = sessionId(run.tui);
+    await submit(run.tui, "first task");
+    await awaitApproval(run.tui);
+
+    for (const text of ["/new", "/resume", "/compact", "/reload", "/quit"]) {
+      expect(await submit(run.tui, text)).toEqual({ ok: false, reason: { code: "run_active" } });
+    }
+    expect(await submit(run.tui, "/help")).toEqual({ ok: true, handled: true });
+
+    // Nothing was queued as a Steer or Follow-up, and the Session did not change.
+    expect(run.tui.latest().queue.items).toEqual([]);
+    expect(sessionId(run.tui)).toBe(first);
+    expect(run.requests).toHaveLength(1);
+    await cancelRun(run.tui);
+    expect(await run.quit()).toBe(0);
+  });
+
+  it("refuses arguments on a zero-argument built-in and sends no Coding Task", async () => {
+    const run = await startScripted();
+
+    expect(await submit(run.tui, "/new now")).toMatchObject({
+      ok: false,
+      reason: { code: "invalid_args", command: "new" },
+    });
+
+    expect(run.requests).toHaveLength(0);
+    expect(await run.quit()).toBe(0);
+  });
+
+  it("sends an unknown /... line to the model as written", async () => {
+    await withProvider(hang, async (sent) => {
+      const run = await startInteractive({});
+      await run.ready;
+
+      await submit(run.tui, "/etc/hosts has a bad line");
+      await waitFor(() => sent.length === 1, "the model request");
+
+      expect(sent[0]?.body.contents).toEqual(userMessage("/etc/hosts has a bad line"));
+      await cancelRun(run.tui);
+      expect(await run.quit()).toBe(0);
+    });
+  });
+
+  it("asks for confirmation before /new discards a waiting Follow-up", async () => {
+    const run = await startScripted();
+    const first = sessionId(run.tui);
+    await leaveFollowUpWaiting(run.tui);
+
+    expect(await submit(run.tui, "/new")).toEqual({
+      ok: true,
+      handled: true,
+      clientAction: { type: "confirm_new", count: 1 },
+    });
+    expect(sessionId(run.tui)).toBe(first);
+
+    // What the Client does once the person confirms.
+    expect(await run.tui.act("session.new", { discard: 1 })).toMatchObject({ ok: true });
+    await waitFor(() => sessionId(run.tui) !== first, "the new Session");
+    expect(run.tui.latest().queue.items).toEqual([]);
+    expect(await run.quit()).toBe(0);
+  });
+
+  it("asks for confirmation before /quit discards a waiting Follow-up", async () => {
+    const run = await startScripted();
+    await leaveFollowUpWaiting(run.tui);
+
+    expect(await submit(run.tui, "/quit")).toEqual({
+      ok: true,
+      handled: true,
+      clientAction: { type: "confirm_quit", count: 1 },
+    });
+
+    // What the Client does once the person confirms.
+    expect(await run.tui.act("app.quit", { discard: 1 })).toEqual({ ok: true });
+    expect(await run.exitPromise).toBe(0);
+  });
+});
+
+describe("interactive Prompt Template submission", () => {
+  it("gives the model the expanded text of the template that wins by precedence", async () => {
+    const userPrompts = join(agentHome, "prompts");
+    const repoPrompts = join(repoRoot, ".coding-agent", "prompts");
+    await mkdir(userPrompts, { recursive: true });
+    await mkdir(repoPrompts, { recursive: true });
+    const cliPrompt = join(repoRoot, "review.md");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a Prompt Template placeholder.
+    await writeFile(cliPrompt, "From the flag: $1 then ${@:2}");
+    await writeFile(join(userPrompts, "review.md"), "From the user folder: $1");
+    await writeFile(join(repoPrompts, "review.md"), "From the repository: $1");
+    await writeFile(join(userPrompts, "explain.md"), "User explains $ARGUMENTS");
+    await writeFile(join(repoPrompts, "explain.md"), "Repository explains $ARGUMENTS");
+
+    await withProvider(hang, async (sent) => {
+      const run = await startInteractive({ args: { promptTemplates: [cliPrompt] } });
+      await run.ready;
+
+      await submit(run.tui, `/review "the parser" for bugs`);
+      await waitFor(() => sent.length === 1, "the model request");
+      // Submitted while the run is active: expanded at once, into the Prompt Queue.
+      await submit(run.tui, "/explain the lexer", "followUp");
+
+      expect(sent[0]?.body.contents).toEqual(
+        userMessage("From the flag: the parser then for bugs"),
+      );
+      expect(run.tui.latest().queue.items.map((item) => item.text)).toEqual([
+        "User explains the lexer",
+      ]);
+      await cancelRun(run.tui);
+      expect(await run.tui.act("app.quit", { discard: 1 })).toEqual({ ok: true });
+      expect(await run.exitPromise).toBe(0);
+    });
+  });
+});
+
+describe("interactive Extension Command cancellation on session_shutdown and reload", () => {
+  it.each(["quit", "new", "resume", "reload"] as const)(
+    "closes the dialog of a running command, aborts ctx.signal and rejects its handle on %s",
+    async (reason) => {
+      await writeSessionLines(sessionsFolder(agentHome, repoRoot), SAVED_SESSION_ID, [
+        headerLine(SAVED_SESSION_ID, repoRoot),
+        promptLine(),
+        ...runLines("run-1", "an earlier task", "11:00"),
+      ]);
+      let context: ExtensionCommandContext | undefined;
+      const answered = Promise.withResolvers<boolean>();
+      const aborted = Promise.withResolvers<void>();
+      const extension: BuiltinExtensionDescriptor = {
+        id: "builtin:ask",
+        setup(api) {
+          api.registerCommand("ask", {
+            description: "Asks before going on",
+            async handler(_args, ctx) {
+              context = ctx;
+              answered.resolve(await ctx.ui.confirm("Go on?", "The command waits here."));
+              // Still running after its dialog closed, so the shutdown finds it in flight.
+              await new Promise<void>((resolve) => {
+                if (ctx.signal.aborted) resolve();
+                else ctx.signal.addEventListener("abort", () => resolve(), { once: true });
+              });
+              aborted.resolve();
+            },
+          });
+        },
+      };
+      const run = await startInteractive({ builtins: [extension] });
+      await run.ready;
+
+      await submit(run.tui, "/ask");
+      await waitFor(
+        () => (run.tui.latest().pendingDialogs?.length ?? 0) === 1,
+        "the Extension Dialog",
+      );
+      expect(context?.signal.aborted).toBe(false);
+
+      if (reason === "quit") {
+        expect(await run.tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+      } else if (reason === "new") {
+        expect(await run.tui.act("session.new", { discard: 0 })).toMatchObject({ ok: true });
+      } else if (reason === "resume") {
+        const resumed = await run.tui.act("session.resume", {
+          sessionId: SAVED_SESSION_ID,
+          discard: 0,
+        });
+        expect(resumed).toMatchObject({ ok: true });
+      } else {
+        expect(await submit(run.tui, "/reload")).toEqual({ ok: true, handled: true });
+      }
+
+      expect(await answered.promise).toBe(false);
+      await aborted.promise;
+      if (reason === "quit") expect(await run.exitPromise).toBe(0);
+      expect(() => context?.sendUserMessage("too late")).toThrow(/stale/i);
+      if (reason !== "quit") {
+        expect(run.tui.latest().pendingDialogs ?? []).toEqual([]);
+        expect(await run.quit()).toBe(0);
+      }
+    },
+  );
 });

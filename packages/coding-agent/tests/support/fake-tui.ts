@@ -110,3 +110,9 @@ export async function waitFor(
     await Bun.sleep(2);
   }
 }
+
+export const awaitApproval = (tui: FakeTui) =>
+  waitFor(() => tui.latest().pendingApproval !== undefined, "an Approval to be requested");
+
+export const awaitIdle = (tui: FakeTui) =>
+  waitFor(() => tui.latest().run === undefined, "no Agent Run to be shown");
