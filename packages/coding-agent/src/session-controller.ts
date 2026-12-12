@@ -17,8 +17,18 @@ import type {
   PendingExtensionDialog,
 } from "./extension-ui.ts";
 import type { SessionEntryBinding, StoredExtensionEntry } from "./extensions/entries.ts";
-import type { ExtensionTone, InputEvent } from "./extensions/public.ts";
-import type { InputDispatchOutcome } from "./extensions/runner.ts";
+import {
+  prepareExtensionMessageOrEmpty,
+  type StoredExtensionMessage,
+} from "./extensions/messages.ts";
+import type {
+  ExtensionCommandActionResult,
+  ExtensionMessageInput,
+  ExtensionSendMessageOptions,
+  ExtensionTone,
+  InputEvent,
+} from "./extensions/public.ts";
+import type { ExtensionCommandActionsPort, InputDispatchOutcome } from "./extensions/runner.ts";
 import type { ExtensionReloadSummary } from "./extensions/runtime.ts";
 import {
   createPromptQueue,
@@ -34,10 +44,14 @@ import {
   parseTemplateArgs,
 } from "./prompt-templates.ts";
 import type { ModelId } from "./run-config.ts";
-import { noLongerSavedNotice, type SessionFile } from "./session-file.ts";
+import { noLongerSavedNotice, SCHEMA_VERSION, type SessionFile } from "./session-file.ts";
 import type { SessionListEntry } from "./session-list.ts";
 import type { SessionHolder } from "./session-lock.ts";
-import type { CacheWarmUsageEntry, SessionLogEntry } from "./session-log.ts";
+import type {
+  CacheWarmUsageEntry,
+  SessionExtensionMessage,
+  SessionLogEntry,
+} from "./session-log.ts";
 import { type NameSession, provisionalSessionName } from "./session-name.ts";
 import { type LatestCompaction, transcriptOf } from "./session-transcript.ts";
 import {
@@ -308,6 +322,8 @@ export interface SessionController {
   // The Cache Warming status for `/session`, read synchronously so a timer tick never redraws the
   // TUI (ADR 0012 §8).
   cacheWarmingStatus(): CacheWarmingStatus;
+  // The backing port for ExtensionCommandContext capabilities (ADR 0014 §3.4).
+  readonly commandActions: ExtensionCommandActionsPort;
 }
 
 export interface OpenedSession {
@@ -424,6 +440,9 @@ export interface SessionControllerOptions {
   // Returns true while Manual Compaction is active; `session.submit` refuses every submission with
   // `compacting` while this is true (ADR 0009 §12, ADR 0014 §2.1–§2.2).
   readonly isCompacting?: () => boolean;
+  // Resolves when the active Manual Compaction settles; used by `commandActions.waitForIdle`
+  // until `session.compact` is wired directly into Session Controller (ADR 0014 §3.4).
+  readonly waitForCompactionIdle?: () => Promise<void>;
   readonly cacheRetention?: CacheRetention;
   // Left out, Cache Warming stays off. The interactive path passes the Session's setting.
   readonly cacheWarming?: CacheWarmingOptions;
@@ -545,6 +564,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
   session.latestCompaction = latestCompactionOf(log);
   const listeners = new Set<(update: ControllerUpdate) => void>();
   let notices = 0;
+  let extensionMessages = 0;
+  const deferredExtensionMessages: StoredExtensionMessage[] = [];
   let sessionFile = opened.file;
   // Whether the Session has a Session file: it is created with the first saved run_started.
   let onDisk = hasCodingTask(log);
@@ -736,6 +757,33 @@ export function createSessionController(options: SessionControllerOptions): Sess
     trySave((file) => file.saveExtensionEntry(entry));
   }
 
+  function saveExtensionMessage(message: StoredExtensionMessage): void {
+    trySave((file) => file.saveExtensionMessage(message));
+  }
+
+  function extensionMessageEntry(message: StoredExtensionMessage): SessionExtensionMessage {
+    return {
+      type: "extension_message",
+      id: `extension-message-${++extensionMessages}`,
+      ...message,
+    };
+  }
+
+  function commitExtensionMessage(message: StoredExtensionMessage): void {
+    session.transcript = [...session.transcript, { role: "user", content: message.content }];
+    append(extensionMessageEntry(message));
+    saveExtensionMessage(message);
+  }
+
+  function flushDeferredExtensionMessages(): void {
+    if (deferredExtensionMessages.length === 0) return;
+    const pending = deferredExtensionMessages.splice(0, deferredExtensionMessages.length);
+    if (stopping) return;
+    for (const message of pending) {
+      commitExtensionMessage(message);
+    }
+  }
+
   function saveUsage(entry: CacheWarmUsageEntry): void {
     trySave((file) => file.saveUsage(entry));
   }
@@ -856,6 +904,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (active === current) active = undefined;
     // Only one run is active at a time, so the Steers waiting now were queued for this one.
     queue.settle();
+    flushDeferredExtensionMessages();
     if (current.adopt) {
       waiting = waitingAfter(result);
       if (waiting === undefined) startFollowUp();
@@ -1232,6 +1281,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     // A normal Quit ends the Session without `stop()`; warming must not outlive the lock.
     cacheWarmer.dispose();
     queue.discard();
+    deferredExtensionMessages.length = 0;
     naming.abort();
     options.extensionUi?.closeDialogs();
     quit.resolve();
@@ -1346,6 +1396,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     naming.abort();
     naming = new AbortController();
     queue.discard();
+    deferredExtensionMessages.length = 0;
     waiting = undefined;
     sessionGeneration += 1;
     const opened = next.open();
@@ -1554,6 +1605,218 @@ export function createSessionController(options: SessionControllerOptions): Sess
     "app.quit": quitApp,
   };
 
+  const COMMAND_ABORTED_MESSAGE = "Command aborted while waiting for idle";
+
+  function raceWithAbort(promise: Promise<void>, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) {
+      return Promise.reject(new Error(COMMAND_ABORTED_MESSAGE));
+    }
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<void>((_resolve, reject) => {
+      onAbort = () => reject(new Error(COMMAND_ABORTED_MESSAGE));
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    return Promise.race([promise, aborted]).finally(() => {
+      if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
+    });
+  }
+
+  function waitForTick(signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return Promise.reject(new Error(COMMAND_ABORTED_MESSAGE));
+    return new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(new Error(COMMAND_ABORTED_MESSAGE));
+      };
+      const timer = setTimeout(() => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      }, 10);
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  async function commandWaitForIdle(signal: AbortSignal): Promise<void> {
+    if (signal.aborted) throw new Error(COMMAND_ABORTED_MESSAGE);
+    while (active !== undefined || options.isCompacting?.() === true) {
+      if (signal.aborted) throw new Error(COMMAND_ABORTED_MESSAGE);
+      if (active !== undefined) {
+        await raceWithAbort(idle?.promise ?? Promise.resolve(), signal);
+        continue;
+      }
+      if (options.isCompacting?.() === true) {
+        const waitCompaction = options.waitForCompactionIdle;
+        if (waitCompaction !== undefined) {
+          await raceWithAbort(waitCompaction(), signal);
+        } else {
+          await waitForTick(signal);
+        }
+      }
+    }
+    if (signal.aborted) throw new Error(COMMAND_ABORTED_MESSAGE);
+  }
+
+  function commandOperationalGuard(): ExtensionCommandActionResult | undefined {
+    if (stopping) return { ok: false, code: "stopping" };
+    if (reloading) return { ok: false, code: "reloading", message: RELOAD_UNDER_WAY };
+    if (switching || transitioning) {
+      return { ok: false, code: "transitioning", message: SWITCH_UNDER_WAY };
+    }
+    if (options.isCompacting?.()) return { ok: false, code: "compacting" };
+    return undefined;
+  }
+
+  function commandIdleGuard(): ExtensionCommandActionResult | undefined {
+    const blocked = commandOperationalGuard();
+    if (blocked !== undefined) return blocked;
+    if (active !== undefined) return { ok: false, code: "run_active" };
+    return undefined;
+  }
+
+  function pendingFollowUpsResult(count: number): ExtensionCommandActionResult {
+    return {
+      ok: false,
+      code: "pending_follow_ups",
+      message: `${count} Follow-up${count === 1 ? "" : "s"} waiting in the Prompt Queue`,
+    };
+  }
+
+  async function commandNewSession(opts?: {
+    readonly discardFollowUps?: boolean;
+  }): Promise<ExtensionCommandActionResult> {
+    const blocked = commandIdleGuard();
+    if (blocked !== undefined) return blocked;
+    const followUps = queue.followUps();
+    if (followUps > 0 && opts?.discardFollowUps !== true) {
+      return pendingFollowUpsResult(followUps);
+    }
+    const reply = await newSession({ discard: opts?.discardFollowUps === true ? followUps : 0 });
+    if (reply.ok) return { ok: true };
+    if (reply.reason.code === "follow_ups_waiting") {
+      return pendingFollowUpsResult(reply.reason.count);
+    }
+    if (reply.reason.code === "failed") {
+      return { ok: false, code: "failed", message: reply.reason.message };
+    }
+    return { ok: false, code: reply.reason.code };
+  }
+
+  async function commandCompact(_focus?: string): Promise<ExtensionCommandActionResult> {
+    const blocked = commandIdleGuard();
+    if (blocked !== undefined) return blocked;
+    return { ok: false, code: "failed", message: NO_COMPACTION };
+  }
+
+  async function commandReload(): Promise<ExtensionCommandActionResult> {
+    const blocked = commandIdleGuard();
+    if (blocked !== undefined) return blocked;
+    const reply = await reloadExtensions();
+    if (reply.ok) return { ok: true };
+    if (reply.reason.code === "failed") {
+      return { ok: false, code: "failed", message: reply.reason.message };
+    }
+    return { ok: false, code: reply.reason.code };
+  }
+
+  function validateDeliverAs(deliverAs: unknown): QueuedKind {
+    if (deliverAs === undefined) return "followUp";
+    if (deliverAs === "steer" || deliverAs === "followUp") return deliverAs;
+    throw new Error(
+      `Invalid deliverAs value ${JSON.stringify(deliverAs)}: expected "steer" or "followUp"`,
+    );
+  }
+
+  async function submitNonReentrantTurn(
+    text: string,
+    deliverAs: QueuedKind,
+    beforeIdleStart?: () => void,
+  ): Promise<ExtensionCommandActionResult> {
+    if (active !== undefined) {
+      const itemId = queue.enqueue(deliverAs, text);
+      if (itemId === undefined) return { ok: false, code: "empty_text" };
+      publishState();
+      return { ok: true };
+    }
+    const opened = open();
+    if (!opened.ok) return { ok: false, code: "failed", message: redact(opened.message) };
+    beforeIdleStart?.();
+    const started = await start(opened.current, text);
+    if (!started.ok) return { ok: false, code: "failed", message: redact(started.message) };
+    return { ok: true };
+  }
+
+  function commandSendUserMessage(
+    text: string,
+    opts?: { readonly deliverAs?: "steer" | "followUp" },
+  ): Promise<ExtensionCommandActionResult> {
+    if (typeof text !== "string") {
+      throw new Error("sendUserMessage text must be a string");
+    }
+    const deliverAs = validateDeliverAs(opts?.deliverAs);
+    return (async (): Promise<ExtensionCommandActionResult> => {
+      const blocked = commandOperationalGuard();
+      if (blocked !== undefined) return blocked;
+      if (text.trim() === "") return { ok: false, code: "empty_text" };
+      return submitNonReentrantTurn(text, deliverAs);
+    })();
+  }
+
+  function commandSendMessage(
+    extensionId: string,
+    message: ExtensionMessageInput,
+    opts?: ExtensionSendMessageOptions,
+  ): Promise<ExtensionCommandActionResult> {
+    if (typeof message !== "object" || message === null || Array.isArray(message)) {
+      throw new Error("Extension Message must be an object");
+    }
+    if (opts !== undefined && (typeof opts !== "object" || opts === null || Array.isArray(opts))) {
+      throw new Error("sendMessage options must be an object");
+    }
+    if (opts?.triggerTurn !== undefined && typeof opts.triggerTurn !== "boolean") {
+      throw new Error("sendMessage triggerTurn must be a boolean");
+    }
+    const triggerTurn = opts?.triggerTurn === true;
+    const deliverAs = validateDeliverAs(opts?.deliverAs);
+
+    const prepared = prepareExtensionMessageOrEmpty({
+      occurredAt: now(),
+      extension: extensionId,
+      customType: message.customType,
+      content: message.content,
+      display: message.display,
+      ...(message.details === undefined ? {} : { details: message.details }),
+      redact,
+      schemaVersion: SCHEMA_VERSION,
+    });
+
+    return (async (): Promise<ExtensionCommandActionResult> => {
+      const blocked = commandOperationalGuard();
+      if (blocked !== undefined) return blocked;
+      if (prepared === undefined) return { ok: false, code: "empty_text" };
+      if (!triggerTurn) {
+        if (active !== undefined) {
+          deferredExtensionMessages.push(prepared);
+          return { ok: true };
+        }
+        commitExtensionMessage(prepared);
+        return { ok: true };
+      }
+      return submitNonReentrantTurn(prepared.content, deliverAs, () => {
+        append(extensionMessageEntry(prepared));
+        saveExtensionMessage(prepared);
+      });
+    })();
+  }
+
+  const commandActions: ExtensionCommandActionsPort = {
+    waitForIdle: commandWaitForIdle,
+    newSession: commandNewSession,
+    compact: commandCompact,
+    reload: commandReload,
+    sendUserMessage: commandSendUserMessage,
+    sendMessage: commandSendMessage,
+  };
+
   return {
     state,
     subscribe(listener) {
@@ -1570,6 +1833,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       stopping = true;
       cacheWarmer.dispose();
       queue.discard();
+      deferredExtensionMessages.length = 0;
       naming.abort();
       options.extensionUi?.closeDialogs();
       publishState();
@@ -1584,5 +1848,6 @@ export function createSessionController(options: SessionControllerOptions): Sess
     idle: () => idle?.promise ?? Promise.resolve(),
     runShortcut,
     cacheWarmingStatus: () => cacheWarmer.status,
+    commandActions,
   };
 }
