@@ -28,6 +28,7 @@ import type {
 import { prepareAgentRuns as prepareRealAgentRuns } from "../src/agent-run-factory.ts";
 import { BUILD_INFO } from "../src/build-info.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
+import { DEFAULT_COMPACTION_SETTINGS } from "../src/compaction/settings.ts";
 import { type InteractiveOptions, runInteractive } from "../src/interactive.ts";
 import type { SessionRequest, WorktreeRequest } from "../src/interactive-args.ts";
 import type { ModelPortConfig } from "../src/model-port.ts";
@@ -249,6 +250,21 @@ describe("the Session", () => {
     });
     expect(run.tui.latest().run).toBeUndefined();
     await finish(run);
+  });
+
+  it("shows the Context Tokens of the Session after its first Model Turn", async () => {
+    const run = start({ prepare: scriptedAgent().prepare });
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      expect(run.tui.latest().session).not.toHaveProperty("context");
+      await runCodingTask(run.tui, "Make the tests pass");
+      expect(run.tui.latest().session.context).toMatchObject({
+        window: DEFAULT_COMPACTION_SETTINGS.contextWindow,
+        estimated: false,
+      });
+    } finally {
+      await finish(run);
+    }
   });
 
   it("shows a skipped Project Instructions candidate as a Session notice", async () => {
@@ -1449,12 +1465,13 @@ describe("--continue", () => {
         return {
           ...prepared,
           withModel: (modelConfig) => {
-            const { open, model } = prepared.withModel(modelConfig);
+            const runs = prepared.withModel(modelConfig);
+            const { model } = runs;
             const stream: typeof model.stream = (context, request) => {
               asked += 1;
               return model.stream(context, request);
             };
-            return { open, model: { ...model, stream } };
+            return { ...runs, model: { ...model, stream } };
           },
         };
       },

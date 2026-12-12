@@ -456,6 +456,70 @@ describe("frameLayout", () => {
   });
 });
 
+describe("the context part of sessionUsageLine", () => {
+  const usage = {
+    inputTokens: 1_200_000,
+    outputTokens: 48_000,
+    cacheReadTokens: 3_900_000,
+    cacheWriteTokens: 210_000,
+    costUsd: 4.87,
+  };
+  const measured = { tokens: 171_000, window: 200_000, estimated: false };
+  const estimate = { tokens: 20_000, window: 200_000, estimated: true };
+  const noWindow = { tokens: 20_000, estimated: true };
+
+  it("ends the row with the Context Tokens against the Context Window", () => {
+    expect(sessionUsageLine(usage, 57, measured)).toBe(
+      "↑1.2M ↓48k R3.9M W210k $4.87 · context 171k of 200k (86%)",
+    );
+  });
+
+  it("marks the tokens and the percentage of an estimate with ~", () => {
+    expect(sessionUsageLine(usage, 58, estimate)).toBe(
+      "↑1.2M ↓48k R3.9M W210k $4.87 · context ~20k of 200k (~10%)",
+    );
+    expect(sessionUsageLine(usage, 57, estimate)).toBe(
+      "↑1.2M ↓48k R3.9M W210k $4.87 · context ~10%",
+    );
+  });
+
+  it("narrows to the percentage, then drops the part before any usage field narrows", () => {
+    expect(sessionUsageLine(usage, 56, measured)).toBe(
+      "↑1.2M ↓48k R3.9M W210k $4.87 · context 86%",
+    );
+    expect(sessionUsageLine(usage, 42, measured)).toBe(
+      "↑1.2M ↓48k R3.9M W210k $4.87 · context 86%",
+    );
+    expect(sessionUsageLine(usage, 41, measured)).toBe("↑1.2M ↓48k R3.9M W210k $4.87");
+    expect(sessionUsageLine(usage, 28, measured)).toBe("↑1.2M ↓48k R3.9M W210k $4.87");
+    expect(sessionUsageLine(usage, 27, measured)).toBe("↑1.2M ↓48k R3.9M $4.87");
+  });
+
+  it("shows the tokens only without a known Context Window", () => {
+    expect(sessionUsageLine(usage, 43, noWindow)).toBe(
+      "↑1.2M ↓48k R3.9M W210k $4.87 · context ~20k",
+    );
+    expect(sessionUsageLine(usage, 80, noWindow)).toBe(
+      "↑1.2M ↓48k R3.9M W210k $4.87 · context ~20k",
+    );
+    expect(sessionUsageLine(usage, 42, noWindow)).toBe("↑1.2M ↓48k R3.9M W210k $4.87");
+  });
+
+  it("shows a percentage over 100% as it is", () => {
+    const overflow = { tokens: 230_000, window: 200_000, estimated: false };
+    expect(sessionUsageLine(usage, 80, overflow)).toBe(
+      "↑1.2M ↓48k R3.9M W210k $4.87 · context 230k of 200k (115%)",
+    );
+    expect(sessionUsageLine(usage, 45, overflow)).toBe(
+      "↑1.2M ↓48k R3.9M W210k $4.87 · context 115%",
+    );
+  });
+
+  it("shows no part without a context", () => {
+    expect(sessionUsageLine(usage, 80, undefined)).toBe("↑1.2M ↓48k R3.9M W210k $4.87");
+  });
+});
+
 describe("formatRoot", () => {
   it("shows a root under the home directory from ~", () => {
     expect(formatRoot("/home/dev/shop", "/home/dev")).toBe("~/shop");

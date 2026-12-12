@@ -44,6 +44,7 @@ import {
   parseTemplateArgs,
 } from "./prompt-templates.ts";
 import type { ModelId } from "./run-config.ts";
+import { type SessionContextTokens, sessionContextTokensOf } from "./session-context-tokens.ts";
 import { noLongerSavedNotice, SCHEMA_VERSION, type SessionFile } from "./session-file.ts";
 import type { SessionListEntry } from "./session-list.ts";
 import type { SessionHolder } from "./session-lock.ts";
@@ -89,6 +90,9 @@ export interface ControllerState {
     // Cumulative tokens and cost across completed Model Turns of this Session. Absent until the
     // first Model Turn completes (ADR 0009 §7.2 and §12).
     readonly usage?: SessionUsage;
+    // The Context Tokens of the next model request against the Context Window, at the end of the
+    // Session Usage row. Absent until the Session holds a Model Turn or a compaction (ADR 0009 §12).
+    readonly context?: SessionContextTokens;
   };
   // From the run's start until it settles.
   readonly run?: {
@@ -365,6 +369,8 @@ export type ResumeRefusal =
 export interface SessionSwitch {
   // The model its Agent Runs use, and the function that opens them with it.
   readonly model: ModelId;
+  // The Context Window of `model`, left out when none is known.
+  readonly contextWindow?: number;
   readonly openRun: OpenAgentRun;
   // Opens the Session, which writes a resumed Session's crash patch (ADR 0009 §4.8, §5.5).
   open(): OpenedSession;
@@ -456,6 +462,12 @@ export interface SessionControllerOptions {
   readonly cacheRetention?: CacheRetention;
   // Left out, Cache Warming stays off. The interactive path passes the Session's setting.
   readonly cacheWarming?: CacheWarmingOptions;
+  // The Context Window of `model`, left out when none is known. A Session switch takes the one of
+  // its SessionSwitch.
+  readonly contextWindow?: number;
+  // The estimate of the system prompt and the Tool Declarations that every model request sends.
+  // Left out, the state carries no Context Tokens.
+  readonly systemPromptAndToolsTokens?: (systemPrompt: string) => number;
 }
 
 // The message of a Session Action's `failed` refusal when the controller has no SessionSwitcher.
@@ -616,6 +628,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     transcript: opened.transcript ?? [],
     usage: undefined as SessionUsage | undefined,
     latestCompaction: undefined as LatestCompaction | undefined,
+    contextWindow: options.contextWindow,
+    context: undefined as SessionContextTokens | undefined,
   };
   const queue = createPromptQueue(options.newItemId);
   const takenSteers = new Map<string, StoredExtensionMessage>();
@@ -632,6 +646,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   let log = (opened.log ?? []).map((entry) => redactValue(entry, redact));
   session.usage = usageOf(log);
   session.latestCompaction = latestCompactionOf(log);
+  measureContext();
   const listeners = new Set<(update: ControllerUpdate) => void>();
   let notices = 0;
   let extensionMessages = 0;
@@ -733,6 +748,14 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (usage !== undefined) cacheWarmer.observeModelTurn(usage);
   }
 
+  function measureContext(): void {
+    const fixedTokens = options.systemPromptAndToolsTokens;
+    session.context =
+      fixedTokens === undefined
+        ? undefined
+        : sessionContextTokensOf(log, session.contextWindow, fixedTokens(session.systemPrompt));
+  }
+
   function state(): ControllerState {
     const shownWaiting = active === undefined && queue.followUps() > 0 ? waiting : undefined;
     const editing = queue.editing();
@@ -744,6 +767,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         root: session.root,
         model: { ...session.model },
         ...(session.usage === undefined ? {} : { usage: { ...session.usage } }),
+        ...(session.context === undefined ? {} : { context: { ...session.context } }),
       },
       ...(active === undefined
         ? {}
@@ -950,6 +974,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (event.type === "model_turn_completed") cacheWarmer.observeModelTurn(event.data.usage);
     const added = usageIn(event);
     if (added !== undefined) session.usage = accumulateSessionUsage(session.usage, added);
+    if (event.type === "model_turn_completed" || event.type === "compaction_completed") {
+      measureContext();
+    }
     if (turnExtensionMessage !== undefined) saveExtensionMessage(turnExtensionMessage);
     save(event);
     followExtensionUi(event);
@@ -984,6 +1011,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (current.adopt) {
       session.transcript = current.run.snapshot().transcript;
       session.latestCompaction = latestCompactionOf(log);
+      measureContext();
     }
     if (active === current) active = undefined;
     // Only one run is active at a time, so the Steers waiting now were queued for this one.
@@ -1497,6 +1525,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     log = (opened.log ?? []).map((entry) => redactValue(entry, redact));
     session.usage = usageOf(log);
     session.latestCompaction = latestCompactionOf(log);
+    session.contextWindow = next.contextWindow;
+    measureContext();
     seedPromptTokens(log);
     onDisk = hasCodingTask(log);
     for (const item of opened.notices ?? []) {
@@ -1635,6 +1665,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       }
       reloadGeneration += 1;
       session.systemPrompt = result.systemPrompt;
+      measureContext();
       const registryNotices = rebuildSlashCommands(
         options.extensions?.listCommands?.() ?? [],
         nextTemplates,
