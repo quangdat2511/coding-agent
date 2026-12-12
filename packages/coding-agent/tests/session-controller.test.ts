@@ -2469,6 +2469,8 @@ function fakeSwitcher(
     readonly saved?: Partial<OpenedSession> & { readonly model?: ModelId };
     // Holds the lock until the test lets it go, so the test can act meanwhile.
     readonly gate?: Promise<void>;
+    // The Context Window each switch carries.
+    readonly contextWindow?: number;
   } = {},
 ) {
   const steps: string[] = [];
@@ -2476,6 +2478,7 @@ function fakeSwitcher(
   let created = 0;
   const switchOf = (session: OpenedSession, model: ModelId): SessionSwitch => ({
     model,
+    ...(options.contextWindow === undefined ? {} : { contextWindow: options.contextWindow }),
     openRun: (request) => {
       steps.push(`openRun ${model.id}`);
       return runs.openRun(request);
@@ -4246,6 +4249,44 @@ describe("compactions in a Session", () => {
     },
   );
 
+  it("estimates the context after a compaction until a later Model Turn reports usage", async () => {
+    const compactor = compactorOf(async (request) => ({
+      outcome: "compacted",
+      summary: summaryOf("automatic"),
+      cutPoint: request.keepFrom - 1,
+      usage: priced(50, 0.25),
+    }));
+    const started = start({
+      openRun: scriptedAgent({ compactor, usage: { inputTokens: 900, outputTokens: 100 } }).open,
+      contextWindow: 200_000,
+      systemPromptAndToolsTokens: () => 5_000,
+    });
+    const contextAfter = (type: RunEvent["type"]) => {
+      const at = started.updates.findIndex(
+        (update) => update.type === "appended" && update.entry.type === type,
+      );
+      const published = started.updates.slice(at).find((update) => update.type === "state");
+      return published?.type === "state" ? published.state.session.context : undefined;
+    };
+
+    await runTask(started, "Fix login", "allow");
+
+    expect(compactor.asked()).toBe(1);
+    expect(ofType(started.log(), "compaction_completed")[0]?.data.outcome).toBe("completed");
+    expect(contextAfter("model_turn_completed")).toMatchObject({
+      window: 200_000,
+      estimated: false,
+    });
+    expect(contextAfter("compaction_completed")).toMatchObject({
+      window: 200_000,
+      estimated: true,
+    });
+    expect(started.controller.state().session.context).toMatchObject({
+      window: 200_000,
+      estimated: false,
+    });
+  });
+
   it("resumes to the Transcript and the latest compaction that the live Session held", async () => {
     await withTemporaryDirectory(async (home) => {
       const locks = createSessionLocks({ home, repoRoot: "/repo" });
@@ -4330,5 +4371,139 @@ describe("compactions in a Session", () => {
         modelTurns + 7 + 20 + 30 + 50,
       );
     });
+  });
+});
+
+describe("the Context Tokens in the state", () => {
+  const CONTEXT = { contextWindow: 200_000, systemPromptAndToolsTokens: () => 5_000 };
+  // A saved Agent Run of one Model Turn that reported `usage`.
+  const savedRun = (runId: string, usage: Usage): SessionLogEntry[] => {
+    const envelope = { runId, occurredAt: "2026-12-03T00:00:00.000Z" };
+    const reply: AssistantMessage = {
+      role: "assistant",
+      content: [{ type: "text", text: "done" }],
+      model: "fake-model",
+      finishReason: { reason: "end_turn", rawReason: "end_turn" },
+      usage,
+    };
+    return [
+      {
+        ...envelope,
+        sequence: 1,
+        type: "run_started",
+        data: { task: { objective: "hi" }, carriedMessages: 0 },
+      },
+      {
+        ...envelope,
+        sequence: 2,
+        type: "assistant_message_completed",
+        data: { messageId: `${runId}-message`, outcome: "completed", message: reply },
+      },
+      {
+        ...envelope,
+        sequence: 3,
+        type: "model_turn_completed",
+        data: { modelTurnId: `${runId}-turn`, outcome: "completed", usage },
+      },
+    ];
+  };
+
+  it("is absent until the Session holds a Model Turn", async () => {
+    const started = start({
+      ...CONTEXT,
+      openRun: openUsageRuns([() => textTurnStream("done", { inputTokens: 1, outputTokens: 1 })]),
+    });
+    expect(started.controller.state().session).not.toHaveProperty("context");
+    expect(started.updates[0]).toMatchObject({ type: "opened" });
+    expect(
+      started.updates[0]?.type === "opened" && started.updates[0].state.session,
+    ).not.toHaveProperty("context");
+
+    await started.controller.act("session.submit", { text: "Fix login", kind: "steer" });
+    await started.controller.idle();
+    expect(started.controller.state().session).toHaveProperty("context");
+  });
+
+  it("measures the Context Tokens of the latest Model Turn against the Context Window", async () => {
+    const started = start({
+      ...CONTEXT,
+      openRun: openUsageRuns([
+        () => textTurnStream("done", { inputTokens: 900, outputTokens: 60, cachedInputTokens: 40 }),
+      ]),
+    });
+    await started.controller.act("session.submit", { text: "Fix login", kind: "steer" });
+    await started.controller.idle();
+
+    expect(started.controller.state().session.context).toEqual({
+      tokens: 1_000,
+      window: 200_000,
+      estimated: false,
+    });
+  });
+
+  it("estimates every token when no Model Turn reported usage", async () => {
+    const started = start({
+      ...CONTEXT,
+      openRun: openUsageRuns([() => textTurnStream("done")]),
+    });
+    await started.controller.act("session.submit", { text: "Fix login", kind: "steer" });
+    await started.controller.idle();
+
+    const context = started.controller.state().session.context;
+    expect(context).toMatchObject({ window: 200_000, estimated: true });
+    // The system prompt and the Tool Declarations, plus the estimate of the Transcript.
+    expect(context?.tokens).toBeGreaterThan(5_000);
+  });
+
+  it("leaves the window out when no Context Window is known", () => {
+    const started = start({
+      systemPromptAndToolsTokens: () => 0,
+      savedSession: { log: savedRun("saved", { inputTokens: 300, outputTokens: 20 }) },
+    });
+    expect(started.controller.state().session.context).toEqual({
+      tokens: 320,
+      estimated: false,
+    });
+  });
+
+  it("measures a resumed Session as it opens", () => {
+    const started = start({
+      ...CONTEXT,
+      savedSession: { log: savedRun("saved", { inputTokens: 300, outputTokens: 20 }) },
+    });
+    expect(started.updates[0]).toMatchObject({
+      type: "opened",
+      state: { session: { context: { tokens: 320, window: 200_000, estimated: false } } },
+    });
+  });
+
+  it("measures the Session again on a switch, with the Context Window of the switch", async () => {
+    const switcher = fakeSwitcher({
+      saved: { log: savedRun("other", { inputTokens: 7_000, outputTokens: 500 }) },
+      contextWindow: 128_000,
+    });
+    const started = start({
+      ...CONTEXT,
+      savedSession: { log: savedRun("initial", { inputTokens: 300, outputTokens: 20 }) },
+      sessions: switcher.sessions,
+    });
+
+    expect(
+      await started.controller.act("session.resume", { sessionId: RESUMED_ID, discard: 0 }),
+    ).toEqual({ ok: true });
+    expect(started.updates.at(-1)).toMatchObject({
+      type: "opened",
+      state: { session: { context: { tokens: 7_500, window: 128_000, estimated: false } } },
+    });
+
+    expect(await started.controller.act("session.new", { discard: 0 })).toMatchObject({ ok: true });
+    expect(started.controller.state().session).not.toHaveProperty("context");
+  });
+
+  it("leaves the Context Tokens out when the controller cannot estimate the system prompt", () => {
+    const started = start({
+      savedSession: { log: savedRun("saved", { inputTokens: 300, outputTokens: 20 }) },
+    });
+    expect(started.controller.state().session).not.toHaveProperty("context");
   });
 });

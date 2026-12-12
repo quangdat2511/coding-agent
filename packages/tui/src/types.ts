@@ -177,6 +177,18 @@ export interface TuiSession {
   // Cumulative tokens and cost across completed Model Turns of this Session. Absent until the
   // first Model Turn completes (ADR 0009 §8.1 and §12).
   readonly usage?: SessionUsage;
+  // The Context Tokens of the next model request against the Context Window, at the end of the
+  // Session Usage row. Absent until the Session holds a Model Turn or a compaction (ADR 0009 §12).
+  readonly context?: SessionContextTokens;
+}
+
+// Not exported from index.ts. Consumers derive it with NonNullable<TuiModel["session"]["context"]>.
+export interface SessionContextTokens {
+  readonly tokens: number;
+  // Absent when no Context Window is known.
+  readonly window?: number;
+  // True after a compaction until a Model Turn after it reports usage, and whenever no usage exists.
+  readonly estimated: boolean;
 }
 
 // Not exported from index.ts. Consumers derive it with NonNullable<TuiModel["run"]>.

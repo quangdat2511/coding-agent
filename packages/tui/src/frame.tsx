@@ -23,6 +23,7 @@ import type {
   ExtensionStatusEntry,
   ExtensionStyledSpan,
   PendingApproval,
+  SessionContextTokens,
   SessionUsage,
   TuiQueue,
   TuiRun,
@@ -204,22 +205,38 @@ function reportedTokens(prefix: string, tokens: number | undefined): string | un
   return tokens !== undefined && tokens > 0 ? `${prefix}${formatTokens(tokens)}` : undefined;
 }
 
-// The Session Usage row inside the frame, directly under the Prompt: ↑ ↓ R W $ in order, narrowed
-// by dropping W, then R, then ↑↓, then truncating with "…" so "$" stays while cost is known (and
-// ↑↓ stay last when cost is unknown).
-export function sessionUsageLine(usage: SessionUsage | undefined, columns: number): string {
+// The context part of the Session Usage row, widest first: `context 171k of 200k (86%)`, then
+// `context 86%`. "~" marks an estimate. Without a Context Window both are `context 171k`.
+function contextParts(context: SessionContextTokens): readonly string[] {
+  const approx = context.estimated ? "~" : "";
+  const tokens = `${approx}${formatTokens(context.tokens)}`;
+  if (context.window === undefined) return [`context ${tokens}`];
+  const share = `${approx}${Math.round((context.tokens / context.window) * 100)}%`;
+  return [`context ${tokens} of ${formatTokens(context.window)} (${share})`, `context ${share}`];
+}
+
+// The Session Usage row inside the frame, directly under the Prompt: ↑ ↓ R W $ in order, then the
+// context part. It narrows the context part, then drops it, then drops W, then R, then ↑↓, then
+// truncates with "…" so "$" stays while cost is known (and ↑↓ stay last when cost is unknown).
+export function sessionUsageLine(
+  usage: SessionUsage | undefined,
+  columns: number,
+  context?: SessionContextTokens,
+): string {
   const input = `↑${formatTokens(usage?.inputTokens ?? 0)}`;
   const output = `↓${formatTokens(usage?.outputTokens ?? 0)}`;
   const cacheRead = reportedTokens("R", usage?.cacheReadTokens);
   const cacheWrite = reportedTokens("W", usage?.cacheWriteTokens);
   const cost = usage?.costUsd !== undefined ? formatCost(usage.costUsd) : undefined;
 
-  // Widest first: the whole row, then without W, then without R, then "$" alone when cost is
-  // known. The first that fits `columns` is the row.
+  // Widest first: the whole row with each context part, then without one, then without W, then
+  // without R, then "$" alone when cost is known. The first that fits `columns` is the row.
   const line = (...parts: readonly (string | undefined)[]) =>
     parts.filter((part): part is string => part !== undefined).join(" ");
+  const full = line(input, output, cacheRead, cacheWrite, cost);
   const candidates = [
-    line(input, output, cacheRead, cacheWrite, cost),
+    ...(context === undefined ? [] : contextParts(context).map((part) => `${full} · ${part}`)),
+    full,
     line(input, output, cacheRead, cost),
     line(input, output, cost),
     ...(cost === undefined ? [] : [cost]),
@@ -262,6 +279,7 @@ export function Frame({
   autocomplete,
   prompt,
   usage,
+  context,
   hints,
   counts,
   statuses,
@@ -293,6 +311,8 @@ export function Frame({
   prompt: EditorView;
   // The Session Usage to show directly under the Prompt, when the layout gives it a row.
   usage: SessionUsage | undefined;
+  // The context part at the end of the Session Usage row.
+  context: SessionContextTokens | undefined;
   // The key hints of the current mode.
   hints: string;
   // The queue's counts, on the right of the bottom border, or nothing.
@@ -391,7 +411,7 @@ export function Frame({
       </Sides>
       {layout.usage ? (
         <Sides height={1} inner={inner}>
-          <Text dimColor>{sessionUsageLine(usage, inner)}</Text>
+          <Text dimColor>{sessionUsageLine(usage, inner, context)}</Text>
         </Sides>
       ) : null}
       {layout.bottom ? (

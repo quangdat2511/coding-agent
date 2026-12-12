@@ -52,6 +52,17 @@ describe("preparing a Session's Agent Runs", () => {
     expect(prepared.toolNames).toEqual(["read", "grep", "find", "ls", "write", "edit", "bash"]);
   });
 
+  it("gives the Context Window of the compaction settings and estimates the prompt and tools", async () => {
+    const prepared = await prepare({});
+
+    expect(prepared.withModel(await resolvedSettings()).contextWindow).toBe(
+      DEFAULT_COMPACTION_SETTINGS.contextWindow,
+    );
+    const tools = prepared.systemPromptAndToolsTokens("");
+    expect(tools).toBeGreaterThan(0);
+    expect(prepared.systemPromptAndToolsTokens("x".repeat(400))).toBe(tools + 100);
+  });
+
   it("builds the acquirer over the environment it is given", async () => {
     // No PATH and an empty cache: offline mode leaves nothing to find, and nothing to download.
     const prepared = await prepare({

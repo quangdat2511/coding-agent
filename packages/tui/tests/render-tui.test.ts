@@ -654,6 +654,24 @@ describe("renderTui", () => {
       expect(usageRow(terminal)).toBe("↑999 ↓50");
     });
 
+    it("ends with the context part of session.context, which narrows with the terminal", async () => {
+      const terminal = createTestTerminal(80, ROWS);
+      const tui = mountOn(terminal, {
+        sessionView: [],
+        session: {
+          ...SESSION,
+          usage: FULL_USAGE,
+          context: { tokens: 171_000, window: 200_000, estimated: false },
+        },
+      });
+      await tui.flush();
+      expect(usageRow(terminal)).toBe("↑12k ↓4.6k R98k W2.1k $0.012 · context 171k of 200k (86%)");
+
+      terminal.resize(48, ROWS);
+      await tui.flush();
+      expect(usageRow(terminal)).toBe("↑12k ↓4.6k R98k W2.1k $0.012 · context 86%");
+    });
+
     it("narrows in order W → R → ↑↓ → … across widths 120 down to 28 and below", async () => {
       const terminal = createTestTerminal(120, ROWS);
       const tui = mountOn(terminal, {
