@@ -3,14 +3,7 @@ import { systemClock } from "./clock-and-ids.ts";
 import { messageOf, type Redact } from "./diagnostics.ts";
 import { interruptedEntryOf, interruptedRunOf } from "./interrupted-run.ts";
 import type { ModelId } from "./run-config.ts";
-import {
-  carriedTranscriptOf,
-  isSavedIn,
-  lastModelOf,
-  readSavedSession,
-  runEventsOf,
-  transcriptOf,
-} from "./saved-session.ts";
+import { isSavedIn, lastModelOf, readSavedSession, runEventsOf } from "./saved-session.ts";
 import type { OpenedSession, Reply, ResumeRefusal } from "./session-controller.ts";
 import {
   type BuiltSystemPrompt,
@@ -21,6 +14,7 @@ import {
 } from "./session-file.ts";
 import { type HeldLock, holderFrom, type SessionLocks, shownPid } from "./session-lock.ts";
 import type { SavedLogEntry } from "./session-log.ts";
+import { carriedTranscriptOf, transcriptOf } from "./session-transcript.ts";
 
 export interface ResumeSessionOptions {
   readonly locks: SessionLocks;
@@ -123,6 +117,8 @@ function readSaved(
   }
   const { path, saved } = found;
   if (saved.condition !== "readable") return refused({ code: saved.condition });
+  // A compaction that cannot be applied is never skipped, because that sends the replaced messages.
+  if (!transcriptOf(saved.log).ok) return refused({ code: "damaged" });
 
   // Newest first: only the newest can have unanswered Tool Calls, and their results come next.
   const interrupted = saved.openRunIds.toReversed().map((runId) => {
@@ -131,10 +127,12 @@ function readSaved(
     return { run, entry: interruptedEntryOf(run, runEvents) };
   });
   const log = [...saved.log, ...interrupted.map(({ entry }) => entry)];
+  const folded = transcriptOf(log);
+  if (!folded.ok) return refused({ code: "damaged" });
   const session = {
     id: sessionId,
     name: saved.name,
-    transcript: transcriptOf(log),
+    transcript: folded.transcript,
     log,
     extensionEntries: saved.extensionEntries,
   };

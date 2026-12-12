@@ -173,7 +173,7 @@ describe("listing a Repository Root's Sessions", () => {
         promptLine(),
         ...runLines("run-1", "Fix it", "11:00"),
       ].map((line, position) =>
-        position === index ? line.replace('"schemaVersion":1', '"schemaVersion":2') : line,
+        position === index ? line.replace('"schemaVersion":1', '"schemaVersion":3') : line,
       );
       const path = await save(FIRST, lines);
       await utimes(path, new Date(at("16:00:00")), new Date(at("16:00:00")));

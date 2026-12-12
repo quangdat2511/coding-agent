@@ -2159,7 +2159,7 @@ describe("--session", () => {
       condition: "newer",
       change: (lines: string[]) => [
         ...lines,
-        recordLine("event", {}).replace('"schemaVersion":1', '"schemaVersion":2'),
+        recordLine("event", {}).replace('"schemaVersion":1', '"schemaVersion":3'),
       ],
       shown: "0b8f7a2e was saved by a newer Coding Agent. Use --resume to pick another.",
     },

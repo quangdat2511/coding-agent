@@ -11,6 +11,7 @@ import type { OpenedSession } from "../src/session-controller.ts";
 import { createSessionLocks, nodeHostProbes, type SessionLocks } from "../src/session-lock.ts";
 import { permissionsIgnored } from "./support/platform.ts";
 import {
+  compactionLine,
   cutOffRunLines,
   eventLine,
   headerLine,
@@ -72,6 +73,11 @@ function eventIn(line: string): RunEvent {
   const { schemaVersion: _version, record: _record, ...event } = JSON.parse(line);
   return event;
 }
+
+const SUMMARY: Message = {
+  role: "user",
+  content: "<compaction_summary>notes</compaction_summary>",
+};
 
 const nextEvent = (sequence = 1): RunEvent =>
   eventIn(
@@ -273,6 +279,37 @@ describe("an Agent Run that a crash cut off", () => {
       closingResult("a"),
       INTERRUPTED_NOTE,
     ]);
+  });
+
+  it("keeps every message when the crash fell between compaction_started and compaction_completed", async () => {
+    const path = await save([
+      ...LINES,
+      eventLine("run-2", 1, "12:00:00", "run_started", {
+        task: { objective: "Test it" },
+        carriedMessages: 2,
+      }),
+      eventLine("run-2", 2, "12:00:01", "compaction_started", {
+        compactionId: "c-1",
+        reason: "threshold",
+      }),
+    ]);
+
+    const { session } = await resumed();
+
+    expect(session.transcript).toEqual([
+      { role: "user", content: "Fix it" },
+      expect.objectContaining({ role: "assistant" }),
+      { role: "user", content: "Test it" },
+      INTERRUPTED_NOTE,
+    ]);
+    expect(JSON.parse((await readFile(path, "utf8")).trimEnd().split("\n").at(-1) ?? "")).toEqual({
+      schemaVersion: 1,
+      record: "interrupted",
+      occurredAt: expect.any(String),
+      runId: "run-2",
+      toolResults: [],
+      outcomeNote: INTERRUPTED_NOTE,
+    });
   });
 
   it("is closed in the file and the Transcript, even for calls that were never queued", async () => {
@@ -642,9 +679,38 @@ describe("a refused resume", () => {
     { code: "damaged", lines: [...LINES.slice(0, 3), "{", ...LINES.slice(3)] },
     {
       code: "newer",
-      lines: [...LINES, recordLine("event", {}).replace('"schemaVersion":1', '"schemaVersion":2')],
+      lines: [...LINES, recordLine("event", {}).replace('"schemaVersion":1', '"schemaVersion":3')],
     },
     { code: "not_found", lines: [headerLine(SAVED_SESSION_ID, `${root}/api`), ...LINES.slice(1)] },
+    {
+      code: "damaged",
+      lines: [
+        ...LINES,
+        compactionLine({
+          occurredAt: "2026-12-02T11:30:00.000Z",
+          compactionId: "c-1",
+          outcome: "completed",
+          summary: SUMMARY,
+          cutPoint: 3,
+        }),
+      ],
+    },
+    {
+      code: "damaged",
+      lines: [
+        ...LINES,
+        eventLine("run-2", 1, "12:00:00", "run_started", {
+          task: { objective: "Test it" },
+          carriedMessages: 2,
+        }),
+        eventLine("run-2", 2, "12:00:01", "compaction_completed", {
+          compactionId: "c-1",
+          outcome: "completed",
+          summary: SUMMARY,
+          cutPoint: 4,
+        }),
+      ],
+    },
   ])("is $code, and gives the lock back", async ({ code, lines }) => {
     const path = await save(lines);
     const before = await readFile(path, "utf8");

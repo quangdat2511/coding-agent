@@ -50,6 +50,9 @@ export async function savedLines(folder: string): Promise<SavedLine[]> {
 export const recordLine = (record: string, fields: object): string =>
   JSON.stringify({ schemaVersion: 1, record, ...fields });
 
+export const compactionLine = (fields: object): string =>
+  JSON.stringify({ schemaVersion: 2, record: "compaction", ...fields });
+
 export const headerLine = (sessionId: string, repoRoot: string): string =>
   recordLine("header", { sessionId, createdAt: CREATED_AT, repoRoot });
 

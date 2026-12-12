@@ -1,4 +1,4 @@
-import type { RunEvent, UsageTotals } from "@coding-agent/agent-core";
+import type { CompactionCompletedEvent, RunEvent, UsageTotals } from "@coding-agent/agent-core";
 import type { UserMessage } from "@coding-agent/ai";
 import type { StoredExtensionMessage } from "./extensions/messages.ts";
 import type { ExtensionTone } from "./extensions/public.ts";
@@ -48,6 +48,10 @@ export interface CacheWarmUsageEntry extends StoredUsageEntry {
   readonly type: "usage";
 }
 
+export type StoredCompaction = { readonly occurredAt: string } & CompactionCompletedEvent["data"];
+
+export type SessionCompaction = { readonly type: "compaction" } & StoredCompaction;
+
 export interface SessionExtensionMessage extends StoredExtensionMessage {
   readonly type: "extension_message";
   // Unique across the Session's log, used as the Session view entry id when display is true.
@@ -61,6 +65,7 @@ export type SavedLogEntry =
   | SessionReasoning
   | SessionInterruptedRun
   | CacheWarmUsageEntry
+  | SessionCompaction
   | SessionExtensionMessage;
 
 // One entry of a Session's log, in the order the Session Controller published it: a Run Event,

@@ -1,6 +1,7 @@
-import { type RunEvent, transcriptFromRunEvents } from "@coding-agent/agent-core";
+import type { RunEvent } from "@coding-agent/agent-core";
 import type { Message, UserMessage } from "@coding-agent/ai";
 import type { SessionInterruptedRun } from "./session-log.ts";
+import { runTranscriptOf } from "./session-transcript.ts";
 import { INTERRUPTED_NOTE, NOT_COMPLETED } from "./transcript-wording.ts";
 
 export interface InterruptedRun {
@@ -31,22 +32,20 @@ export const interruptedRunOf = (
   runEvents: readonly RunEvent[],
 ): InterruptedRun => ({
   runId,
-  toolResults: unansweredCalls(transcriptFromRunEvents(carried, runEvents)).map(
-    (providerToolCallId) => ({
-      providerToolCallId,
-      message: {
-        role: "user",
-        content: [
-          {
-            type: "tool_result",
-            toolCallId: providerToolCallId,
-            content: NOT_COMPLETED,
-            isError: true,
-          },
-        ],
-      },
-    }),
-  ),
+  toolResults: unansweredCalls(runTranscriptOf(carried, runEvents)).map((providerToolCallId) => ({
+    providerToolCallId,
+    message: {
+      role: "user",
+      content: [
+        {
+          type: "tool_result",
+          toolCallId: providerToolCallId,
+          content: NOT_COMPLETED,
+          isError: true,
+        },
+      ],
+    },
+  })),
   outcomeNote: { role: "user", content: INTERRUPTED_NOTE },
 });
 

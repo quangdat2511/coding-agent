@@ -16,9 +16,10 @@ import {
 import { createStartupExtensionRuntime } from "../../src/extensions/runtime.ts";
 import { runHeadless } from "../../src/headless.ts";
 import { resumeSession } from "../../src/resume-session.ts";
-import { parseSavedSession, transcriptOf } from "../../src/saved-session.ts";
+import { parseSavedSession } from "../../src/saved-session.ts";
 import { createSessionFile, SCHEMA_VERSION } from "../../src/session-file.ts";
 import { createSessionLocks } from "../../src/session-lock.ts";
+import { transcriptOf } from "../../src/session-transcript.ts";
 import { sessionsFolder } from "../../src/sessions-folder.ts";
 import { NAMED_TASK_FILE, NAMED_TASK_REPO, READ_ONLY_RUN } from "../support/named-task.ts";
 import { withTemporaryDirectory } from "../support/process.ts";
@@ -330,7 +331,10 @@ describe("Session file extension_entry persistence, buffering, and ADR 0009 §4.
       // Extension entries never appear in events, log, or transcript.
       expect(parsed?.events).toHaveLength(2);
       expect(parsed?.log).toHaveLength(2);
-      expect(transcriptOf(parsed?.log ?? [])).toEqual([{ role: "user", content: "Fix login" }]);
+      expect(transcriptOf(parsed?.log ?? [])).toEqual({
+        ok: true,
+        transcript: [{ role: "user", content: "Fix login" }],
+      });
     });
   });
 

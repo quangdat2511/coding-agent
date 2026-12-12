@@ -39,6 +39,7 @@ import type { SessionListEntry } from "./session-list.ts";
 import type { SessionHolder } from "./session-lock.ts";
 import type { CacheWarmUsageEntry, SessionLogEntry } from "./session-log.ts";
 import { type NameSession, provisionalSessionName } from "./session-name.ts";
+import { type LatestCompaction, transcriptOf } from "./session-transcript.ts";
 import {
   type BuiltinSlashCommandName,
   buildSlashCommandRegistry,
@@ -446,18 +447,32 @@ export const RELOAD_UNDER_WAY = "Extension Reload is already under way";
 // The message of a `session.submit` refusal when `extensions.reload` completed mid-`input`.
 export const RELOADED_DURING_SUBMIT = "Extensions were reloaded while submitting";
 
-// The Session Usage of a Session's log: its completed Model Turns and cache_warm entries, summed
-// (ADR 0009 §12, ADR 0012 §6).
+function usageIn(entry: SessionLogEntry): UsageTotals | undefined {
+  switch (entry.type) {
+    case "model_turn_completed":
+    case "compaction_completed":
+      return entry.data.usage;
+    case "compaction":
+      return entry.usage;
+    case "usage":
+      return entry.kind === "cache_warm" ? entry.usage : undefined;
+    default:
+      return undefined;
+  }
+}
+
 function usageOf(log: readonly SessionLogEntry[]): SessionUsage | undefined {
   let usage: SessionUsage | undefined;
   for (const entry of log) {
-    if (entry.type === "model_turn_completed") {
-      usage = accumulateSessionUsage(usage, entry.data.usage);
-    } else if (entry.type === "usage" && entry.kind === "cache_warm") {
-      usage = accumulateSessionUsage(usage, entry.usage);
-    }
+    const added = usageIn(entry);
+    if (added !== undefined) usage = accumulateSessionUsage(usage, added);
   }
   return usage;
+}
+
+function latestCompactionOf(log: readonly SessionLogEntry[]): LatestCompaction | undefined {
+  const folded = transcriptOf(log);
+  return folded.ok ? folded.latestCompaction : undefined;
 }
 
 // Whether a Session's log holds a Coding Task, which a resumed Session's file was saved with.
@@ -520,12 +535,14 @@ export function createSessionController(options: SessionControllerOptions): Sess
     name: redact(opened.name ?? ""),
     transcript: opened.transcript ?? [],
     usage: undefined as SessionUsage | undefined,
+    latestCompaction: undefined as LatestCompaction | undefined,
   };
   const queue = createPromptQueue(options.newItemId);
   // Every run takes its Steers from the Prompt Queue. Agent Core receives only `take`.
   const steers = { take: () => queue.take() };
   let log = (opened.log ?? []).map((entry) => redactValue(entry, redact));
   session.usage = usageOf(log);
+  session.latestCompaction = latestCompactionOf(log);
   const listeners = new Set<(update: ControllerUpdate) => void>();
   let notices = 0;
   let sessionFile = opened.file;
@@ -799,10 +816,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
   function receive(current: ActiveRun, event: RunEvent): void {
     if (event.type === "model_turn_started") current.modelTurn = event.data.index + 1;
     append(event);
-    if (event.type === "model_turn_completed") {
-      session.usage = accumulateSessionUsage(session.usage, event.data.usage);
-      cacheWarmer.observeModelTurn(event.data.usage);
-    }
+    if (event.type === "model_turn_completed") cacheWarmer.observeModelTurn(event.data.usage);
+    const added = usageIn(event);
+    if (added !== undefined) session.usage = accumulateSessionUsage(session.usage, added);
     save(event);
     followExtensionUi(event);
     // After the save, which creates the Session file at the first run_started.
@@ -812,6 +828,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (
       event.type === "model_turn_started" ||
       event.type === "model_turn_completed" ||
+      event.type === "compaction_completed" ||
       event.type === "steer_taken"
     ) {
       publishState();
@@ -832,7 +849,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (result?.outcome === "failed" && result.failure.code === "CANCELLATION_TIMEOUT") {
       notify(CANCELLATION_TIMEOUT_NOTICE);
     }
-    if (current.adopt) session.transcript = current.run.snapshot().transcript;
+    if (current.adopt) {
+      session.transcript = current.run.snapshot().transcript;
+      session.latestCompaction = latestCompactionOf(log);
+    }
     if (active === current) active = undefined;
     // Only one run is active at a time, so the Steers waiting now were queued for this one.
     queue.settle();
@@ -900,6 +920,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
         limits: options.limits,
         steers,
         ...(session.id ? { sessionId: session.id } : {}),
+        ...(session.latestCompaction === undefined
+          ? {}
+          : { latestCompaction: session.latestCompaction }),
         ...(options.cacheRetention === undefined ? {} : { cacheRetention: options.cacheRetention }),
         // Only a Session that warms captures its real turns; a headless run never reaches here.
         ...(options.cacheWarming === undefined
@@ -1333,6 +1356,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     session.transcript = opened.transcript ?? [];
     log = (opened.log ?? []).map((entry) => redactValue(entry, redact));
     session.usage = usageOf(log);
+    session.latestCompaction = latestCompactionOf(log);
     seedPromptTokens(log);
     onDisk = hasCodingTask(log);
     for (const item of opened.notices ?? []) {

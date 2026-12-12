@@ -29,6 +29,7 @@ import {
   type WarmableModelRequest,
 } from "./model-port.ts";
 import type { RunConfig } from "./run-config.ts";
+import type { LatestCompaction } from "./session-transcript.ts";
 import {
   type AssembleSystemPromptResult,
   assembleSystemPrompt,
@@ -72,6 +73,7 @@ export interface AgentRunRequest {
   // Called with every real Model Turn's exact request, so a Cache Warmer can keep its prompt cache
   // entry warm (ADR 0012 §4). The naming request and warm refreshes never reach it.
   readonly onWarmableRequest?: (captured: WarmableModelRequest) => void;
+  readonly latestCompaction?: LatestCompaction;
 }
 
 // Opens one Agent Run. It is synchronous: everything that reads files ran when the Session was
