@@ -232,6 +232,19 @@ describe("the naming request", () => {
     expect(sent[0]?.request.signal.aborted).toBe(true);
   });
 
+  it("names the Session at turn_end, also when the stream stays open after it", async () => {
+    const openAfterEnd: ModelStream = {
+      async *[Symbol.asyncIterator]() {
+        yield { type: "turn_end", message: answer("Fix login redirect") };
+        await new Promise(() => undefined);
+      },
+      result: () => new Promise(() => undefined),
+    };
+    const namer = sessionNamer({ model: fakeModel(() => openAfterEnd), redact, timeoutMs: 1_000 });
+
+    expect((await namer("task", live()))?.name).toBe("Fix login redirect");
+  });
+
   it("gives no name once its signal is aborted, as by a Quit", async () => {
     const sent: Sent[] = [];
     const quit = new AbortController();
