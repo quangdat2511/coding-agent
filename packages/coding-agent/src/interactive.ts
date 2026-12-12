@@ -538,20 +538,13 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       completionSignal,
     ) => {
       if (completionSignal.aborted) return null;
-      const entry = controller
-        .state()
-        .slashCommands.find(
-          (candidate) => candidate.name === command && candidate.source.kind === "extension",
-        );
-      if (entry === undefined || entry.source.kind !== "extension") return null;
-      // Strip cross-extension `:<n>` disambiguation suffix to recover the registered base name (ADR 0014 §3.2).
-      const colon = entry.name.indexOf(":");
-      const registeredName = colon === -1 ? entry.name : entry.name.slice(0, colon);
+      const resolved = controller.resolveExtensionCommand(command);
+      if (resolved === undefined) return null;
       const generationAtStart = completionGeneration;
       try {
         const items = await runtime.getCommandArgumentCompletions(
-          entry.source.extensionId,
-          registeredName,
+          resolved.extensionId,
+          resolved.registeredName,
           argumentPrefix,
           completionSignal,
         );
