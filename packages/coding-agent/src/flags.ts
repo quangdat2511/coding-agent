@@ -43,6 +43,8 @@ export const agentRunFlagHelp = {
 export const EXTENSION_FLAG = "--extension";
 export const NO_EXTENSIONS_FLAG = "--no-extensions";
 export const TRUST_REPO_EXTENSIONS_FLAG = "--trust-repo-extensions";
+export const PROMPT_TEMPLATE_FLAG = "--prompt-template";
+export const NO_PROMPT_TEMPLATES_FLAG = "--no-prompt-templates";
 
 export const extensionFlagHelp = {
   extension: [
@@ -56,6 +58,21 @@ export const extensionFlagHelp = {
   trustRepoExtensions: [
     TRUST_REPO_EXTENSIONS_FLAG,
     "optional  allow repository-local extensions in .coding-agent/extensions/",
+  ],
+} as const;
+
+export const promptTemplateFlagHelp = {
+  promptTemplate: [
+    `${PROMPT_TEMPLATE_FLAG} <path>`,
+    "optional  load a Prompt Template .md file or directory (repeatable)",
+  ],
+  noPromptTemplates: [
+    NO_PROMPT_TEMPLATES_FLAG,
+    `optional  disable Prompt Template auto-discovery (explicit ${PROMPT_TEMPLATE_FLAG} still loads)`,
+  ],
+  noPromptTemplatesHeadless: [
+    NO_PROMPT_TEMPLATES_FLAG,
+    "optional  accepted as a no-op (Prompt Templates are interactive-only)",
   ],
 } as const;
 

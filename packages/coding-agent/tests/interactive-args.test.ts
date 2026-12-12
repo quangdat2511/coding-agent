@@ -214,6 +214,66 @@ describe("parsing the interactive options", () => {
       args: { extensions: ["/c/Users/dev/ext.ts"] },
     });
   });
+
+  it("accepts repeatable --prompt-template and --no-prompt-templates independently of --no-extensions", () => {
+    expect(
+      parseInteractiveArgs(
+        [
+          "--prompt-template",
+          "./review.md",
+          "--no-prompt-templates",
+          "--prompt-template=./prompts",
+        ],
+        cwd,
+      ),
+    ).toEqual({
+      ok: true,
+      args: {
+        repoRoot: cwd,
+        approvalPolicy: "ask",
+        promptTemplates: ["./review.md", "./prompts"],
+        noPromptTemplates: true,
+      },
+    });
+    expect(parseInteractiveArgs(["--no-extensions", "--prompt-template", "./a.md"], cwd)).toEqual({
+      ok: true,
+      args: {
+        repoRoot: cwd,
+        approvalPolicy: "ask",
+        noExtensions: true,
+        promptTemplates: ["./a.md"],
+      },
+    });
+    expect(parseInteractiveArgs(["--no-prompt-templates"], cwd)).toEqual({
+      ok: true,
+      args: {
+        repoRoot: cwd,
+        approvalPolicy: "ask",
+        noPromptTemplates: true,
+      },
+    });
+  });
+
+  it("normalizes Windows shell paths on --prompt-template when platform is win32", () => {
+    expect(
+      parseInteractiveArgs(
+        ["--prompt-template", "/c/Users/dev/review.md", "--prompt-template=/mnt/d/prompts"],
+        "C:\\work",
+        "win32",
+      ),
+    ).toMatchObject({
+      ok: true,
+      args: {
+        promptTemplates: ["C:\\Users\\dev\\review.md", "D:\\prompts"],
+      },
+    });
+    expect(
+      parseInteractiveArgs(["--prompt-template", "/c/Users/dev/review.md"], "/work", "linux"),
+    ).toMatchObject({
+      ok: true,
+      args: { promptTemplates: ["/c/Users/dev/review.md"] },
+    });
+  });
 });
 
 describe("refusing a bad interactive invocation", () => {
@@ -405,6 +465,30 @@ describe("refusing a bad interactive invocation", () => {
       flag: "--trust-repo-extensions",
       message: "--trust-repo-extensions was given more than once",
     },
+    {
+      name: "an empty --prompt-template=",
+      argv: [...valid, "--prompt-template="],
+      flag: "--prompt-template",
+      message: "--prompt-template requires a value",
+    },
+    {
+      name: "a missing value for --prompt-template",
+      argv: [...valid, "--prompt-template"],
+      flag: "--prompt-template",
+      message: "--prompt-template requires a value",
+    },
+    {
+      name: "a value for --no-prompt-templates",
+      argv: [...valid, "--no-prompt-templates=yes"],
+      flag: "--no-prompt-templates",
+      message: "--no-prompt-templates takes no value",
+    },
+    {
+      name: "a repeated --no-prompt-templates",
+      argv: [...valid, "--no-prompt-templates", "--no-prompt-templates"],
+      flag: "--no-prompt-templates",
+      message: "--no-prompt-templates was given more than once",
+    },
   ] satisfies { name: string; argv: string[]; flag?: string; message: string }[])(
     "exits with a usage error on $name",
     ({ argv, flag, message }) => {
@@ -426,6 +510,8 @@ describe("the interactive usage text", () => {
       "--extension <path>",
       "--no-extensions",
       "--trust-repo-extensions",
+      "--prompt-template <path>",
+      "--no-prompt-templates",
     ]) {
       expect(INTERACTIVE_USAGE).toContain(flag);
     }

@@ -14,6 +14,7 @@ const flags = [
   "--repo-root",
   "--extension",
   "--no-extensions",
+  "--no-prompt-templates",
 ] as const;
 
 const required = [
@@ -127,6 +128,19 @@ describe("parsing a documented invocation", () => {
     ).toMatchObject({
       ok: true,
       args: { profile: "terminalbench", noExtensions: true },
+    });
+  });
+
+  it("accepts --no-prompt-templates as a no-op, independently of --no-extensions and profile", () => {
+    expect(parseRunArgs([...valid, "--no-prompt-templates"], cwd)).toMatchObject({
+      ok: true,
+      args: { noPromptTemplates: true },
+    });
+    expect(
+      parseRunArgs([...valid, "--profile", "terminalbench", "--no-prompt-templates"], cwd),
+    ).toMatchObject({
+      ok: true,
+      args: { profile: "terminalbench", noPromptTemplates: true },
     });
   });
 });
@@ -252,6 +266,30 @@ describe("refusing a bad invocation", () => {
       argv: [...valid, "--no-extensions", "--no-extensions"],
       flag: "--no-extensions",
       message: "--no-extensions was given more than once",
+    },
+    {
+      name: "--prompt-template, which is interactive-only",
+      argv: [...valid, "--prompt-template", "./review.md"],
+      flag: "--prompt-template",
+      message: 'unknown flag "--prompt-template"',
+    },
+    {
+      name: "--prompt-template=value, which is interactive-only",
+      argv: [...valid, "--prompt-template=./review.md"],
+      flag: "--prompt-template",
+      message: 'unknown flag "--prompt-template"',
+    },
+    {
+      name: "a value for --no-prompt-templates",
+      argv: [...valid, "--no-prompt-templates=yes"],
+      flag: "--no-prompt-templates",
+      message: "--no-prompt-templates takes no value",
+    },
+    {
+      name: "a repeated --no-prompt-templates",
+      argv: [...valid, "--no-prompt-templates", "--no-prompt-templates"],
+      flag: "--no-prompt-templates",
+      message: "--no-prompt-templates was given more than once",
     },
   ] satisfies { name: string; argv: string[]; flag?: string; message: string }[])(
     "exits with a usage error on $name",
