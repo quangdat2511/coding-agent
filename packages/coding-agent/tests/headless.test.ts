@@ -7,7 +7,17 @@ import { type AgentRunConfig, openRun } from "../src/agent-run-factory.ts";
 import { BUILD_INFO } from "../src/build-info.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import type { ProviderId } from "../src/flags.ts";
-import { type HeadlessResult, runHeadless } from "../src/headless.ts";
+import {
+  type HeadlessOptions,
+  type HeadlessResult,
+  runHeadless,
+  runHeadlessWithDirectory,
+} from "../src/headless.ts";
+import {
+  createProviderDirectoryStartup,
+  type ProviderDirectoryStartup,
+} from "../src/provider-directory.ts";
+import { captureCredentialSnapshot } from "../src/run-config.ts";
 import { loggedEvents, verificationsOf } from "./support/event-log.ts";
 import {
   NAMED_TASK_FILE,
@@ -63,6 +73,7 @@ interface Scenario {
   readonly extensions?: readonly string[];
   readonly noExtensions?: boolean;
   readonly openRun?: typeof openRun;
+  readonly startup?: ProviderDirectoryStartup;
 }
 
 async function runNamedTask(
@@ -84,7 +95,11 @@ async function runNamedTask(
       return respond(request);
     };
     await withProvider(observed, async (sent) => {
-      const result = await runHeadless({
+      const run =
+        scenario.startup === undefined
+          ? runHeadless
+          : (options: HeadlessOptions) => runHeadlessWithDirectory(options, scenario.startup);
+      const result = await run({
         args: {
           taskFile: NAMED_TASK_FILE,
           provider: target.provider,
@@ -115,6 +130,30 @@ async function runNamedTask(
     });
   });
 }
+
+it("runs from the injected Provider Directory after the startup environment changes", async () => {
+  const env = { GOOGLE_API_KEY: "captured-synthetic-key" };
+  const credentials = captureCredentialSnapshot(env);
+  const startup = createProviderDirectoryStartup(credentials);
+  const directory = startup.owner;
+  const revisions: number[] = [];
+  directory.reader.subscribe(({ revision }) => revisions.push(revision));
+  env.GOOGLE_API_KEY = "different-synthetic-key";
+
+  await runNamedTask(
+    replayInOrder(readOnlyRun),
+    ({ result, sent }) => {
+      expect(result.exitCode).toBe(0);
+      expect(sent).toHaveLength(readOnlyRun.length);
+      for (const { headers } of sent) {
+        expect(headers.get("x-goog-api-key")).toBe("captured-synthetic-key");
+      }
+      expect(revisions).toEqual([directory.reader.snapshot().revision]);
+      expect(JSON.stringify(directory.reader.snapshot())).not.toContain("captured-synthetic-key");
+    },
+    { env, startup },
+  );
+});
 
 async function writtenText(outputDir: string): Promise<string> {
   const names = ["run.json", "events.jsonl", "result.json"];

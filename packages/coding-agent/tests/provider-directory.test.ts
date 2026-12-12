@@ -1,0 +1,211 @@
+import { expect, it } from "bun:test";
+import {
+  createProviderDirectoryOwner,
+  findModel,
+  listAvailableModels,
+  listModels,
+} from "../src/provider-directory.ts";
+import { captureCredentialSnapshot } from "../src/run-config.ts";
+
+it("lists the built-in catalog before first publication and filters availability independently of exact lookup", () => {
+  const owner = createProviderDirectoryOwner(
+    captureCredentialSnapshot({ GEMINI_API_KEY: "synthetic-google-credential" }),
+  );
+  const snapshot = owner.reader.snapshot();
+  expect(listModels(snapshot).length).toBeGreaterThan(6);
+  expect(listAvailableModels(snapshot).map(({ id }) => id)).toContain("gemini-2.5-flash");
+  expect(listAvailableModels(snapshot).every((model) => model.provider === "google")).toBe(true);
+  expect(findModel(snapshot, "openai", "gpt-4o-mini")?.id).toBe("gpt-4o-mini");
+  expect(findModel(snapshot, "openai", "GPT-4O-MINI")).toBeUndefined();
+  expect(JSON.stringify(snapshot)).not.toContain("synthetic-google-credential");
+});
+
+const sourceModel = () => ({
+  id: "model",
+  provider: "provider",
+  name: "First model",
+  capabilities: {
+    parallelToolCallControl: true,
+    cancellation: "client_abort_only" as const,
+    toolArgumentDelivery: "whole" as const,
+    usageTiming: "final" as const,
+    serverSideTools: false,
+    credential: "private-capability-data",
+  },
+  cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+  promptCache: { short: 60 },
+  endpoint: "private-model-endpoint",
+});
+
+const candidate = (model = sourceModel()) => ({
+  providers: [
+    {
+      provider: {
+        id: "provider",
+        name: "Provider",
+        getModels: () => [model],
+        baseUrl: "private-provider-endpoint",
+        headers: { authorization: "private-header" },
+        auth: {
+          apiKey: {
+            name: "private-resolver",
+            resolve: async () => {
+              throw new Error("a read must never resolve a credential");
+            },
+          },
+        },
+        stream: () => {
+          throw new Error("a read must never contact the provider");
+        },
+      },
+      configuration: { usable: true, blockingProblemIds: [] },
+      credentialStatus: { state: "keyless", source: "none" } as const,
+    },
+  ],
+  problems: [],
+});
+
+it("copies and freezes safe metadata and keeps object identity for a no-op", () => {
+  const model = sourceModel();
+  const owner = createProviderDirectoryOwner(captureCredentialSnapshot({}), candidate(model));
+  const first = owner.reader.snapshot();
+  const reported = findModel(first, "provider", "model");
+  model.name = "Changed outside owner";
+  model.cost.input = 200;
+  model.capabilities.parallelToolCallControl = false;
+  model.promptCache.short = 1;
+  expect(reported?.name).toBe("First model");
+  expect(reported?.cost?.input).toBe(1);
+  expect(reported?.capabilities?.parallelToolCallControl).toBe(true);
+  expect(reported?.promptCache?.short).toBe(60);
+  for (const part of [
+    first,
+    first.providers,
+    first.providers[0],
+    first.providers[0]?.models,
+    first.providers[0]?.configuration.blockingProblemIds,
+    reported,
+    reported?.cost,
+    reported?.capabilities,
+    reported?.promptCache,
+  ]) {
+    expect(Object.isFrozen(part)).toBe(true);
+  }
+  expect(JSON.stringify(first)).not.toContain("private-");
+  const observed: number[] = [];
+  owner.reader.subscribe(({ revision }) => observed.push(revision));
+  expect(owner.updates.publish(candidate())).toEqual({ ok: true });
+  expect(owner.reader.snapshot()).toBe(first);
+  expect(observed).toEqual([first.revision]);
+});
+
+it("rejects invalid initial state and publishes only committed configuration problems", () => {
+  const invalid = candidate({ ...sourceModel(), provider: "mismatch" });
+  const credentials = captureCredentialSnapshot({});
+  expect(() => createProviderDirectoryOwner(credentials, invalid)).toThrow("state is invalid");
+  const malformedCost = {
+    ...sourceModel(),
+    cost: { input: NaN, output: 2, cacheRead: 0, cacheWrite: 0 },
+  };
+  expect(() => createProviderDirectoryOwner(credentials, candidate(malformedCost))).toThrow(
+    "state is invalid",
+  );
+  const owner = createProviderDirectoryOwner(credentials, candidate());
+  const first = owner.reader.snapshot();
+  const problem = {
+    id: "blocked",
+    code: "invalid_value",
+    source: "models_file" as const,
+    providerId: "provider",
+    message: "The provider configuration is invalid.",
+    blocking: true,
+  };
+  const state = candidate();
+  const [entry] = state.providers;
+  if (entry === undefined) throw new Error("Missing fixture provider");
+  expect(
+    owner.updates.publish({
+      providers: [{ ...entry, configuration: { usable: false, blockingProblemIds: ["blocked"] } }],
+      problems: [problem],
+    }),
+  ).toEqual({ ok: true });
+  const blocked = owner.reader.snapshot();
+  expect(
+    owner.updates.publish({
+      providers: [{ ...entry, configuration: { usable: true, blockingProblemIds: ["blocked"] } }],
+      problems: [problem],
+    }),
+  ).toMatchObject({ ok: false, problem: { code: "invalid_problem" } });
+  expect(owner.reader.snapshot()).toBe(blocked);
+  expect(blocked.revision).toBe(first.revision + 1);
+  expect(blocked.problems).toEqual([problem]);
+  expect(first.problems).toEqual([]);
+  expect(listAvailableModels(blocked)).toEqual([]);
+  expect(findModel(blocked, "provider", "model")?.name).toBe("First model");
+  expect(owner.execution.bind("provider", "model")).toBeUndefined();
+  expect(owner.updates.publish(invalid)).toMatchObject({
+    ok: false,
+    problem: { code: "invalid_model" },
+  });
+  expect(owner.reader.snapshot()).toBe(blocked);
+  expect(owner.updates.publish(state)).toEqual({ ok: true });
+  expect(owner.reader.snapshot().problems).toEqual([]);
+});
+
+it("delivers reentrant commits in order even when a subscriber throws", () => {
+  const owner = createProviderDirectoryOwner(captureCredentialSnapshot({}), candidate());
+  const first = owner.reader.snapshot();
+  const observed: number[] = [];
+  const lateSubscriber: number[] = [];
+  const second = first.revision + 1;
+  const third = second + 1;
+  owner.reader.subscribe(({ revision }) => {
+    if (revision === second) {
+      owner.updates.publish(candidate({ ...sourceModel(), name: "Third model" }));
+      owner.reader.subscribe(({ revision }) => lateSubscriber.push(revision));
+    }
+    throw new Error("subscriber failed");
+  });
+  const stop = owner.reader.subscribe(({ revision }) => observed.push(revision));
+  expect(owner.updates.publish(candidate({ ...sourceModel(), name: "Second model" }))).toEqual({
+    ok: true,
+  });
+  stop();
+  owner.updates.publish(candidate({ ...sourceModel(), name: "Fourth model" }));
+  expect(observed).toEqual([first.revision, second, third]);
+  expect(lateSubscriber).toEqual([third, third + 1]);
+  expect(findModel(first, "provider", "model")?.name).toBe("First model");
+});
+
+it("keeps an existing execution binding when metadata-equivalent state replaces a provider", () => {
+  const stateWithBinding = (label: string) => {
+    const state = candidate();
+    const entry = state.providers[0];
+    if (entry === undefined) throw new Error("Missing fixture provider");
+    return {
+      ...state,
+      providers: [
+        {
+          ...entry,
+          provider: {
+            ...entry.provider,
+            stream: () => {
+              throw new Error(label);
+            },
+          },
+        },
+      ],
+    };
+  };
+  const owner = createProviderDirectoryOwner(
+    captureCredentialSnapshot({}),
+    stateWithBinding("old"),
+  );
+  const snapshot = owner.reader.snapshot();
+  const old = owner.execution.bind("provider", "model");
+  expect(owner.updates.publish(stateWithBinding("new"))).toEqual({ ok: true });
+  expect(owner.reader.snapshot()).toBe(snapshot);
+  const next = owner.execution.bind("provider", "model");
+  expect(() => old?.stream(old.model, { messages: [] })).toThrow("old");
+  expect(() => next?.stream(next.model, { messages: [] })).toThrow("new");
+});

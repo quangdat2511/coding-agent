@@ -532,7 +532,7 @@ describe("resolving an Evaluation Profile", () => {
 
   // The credential is a closure, so it is compared by what it reveals.
   const comparable = (config: RunConfig) => {
-    const { credential, ...rest } = withoutProfile(config);
+    const { credential, bindModel: _bindModel, ...rest } = withoutProfile(config);
     return { ...rest, credential: { variable: credential.variable, value: credential.reveal() } };
   };
 

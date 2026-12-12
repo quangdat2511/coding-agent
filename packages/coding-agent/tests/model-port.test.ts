@@ -8,6 +8,8 @@ import {
 import { BUILD_INFO } from "../src/build-info.ts";
 import type { ProviderId } from "../src/flags.ts";
 import { createModelPort, type ModelPortConfig } from "../src/model-port.ts";
+import { createProviderDirectoryOwner } from "../src/provider-directory.ts";
+import { captureCredentialSnapshot, resolveModelSettings } from "../src/run-config.ts";
 import { hang, replay, withProvider } from "./support/recorded-provider.ts";
 
 const secret = "sk-test-credential-value";
@@ -22,13 +24,21 @@ const configFor = (
   provider: ProviderId,
   id: string,
   overrides: Partial<ModelPortConfig> = {},
-): ModelPortConfig => ({
-  model: catalogModel(provider, id),
-  credential: { variable: "TEST_API_KEY", reveal: () => secret },
-  sampling: { maxOutputTokens: null, temperature: null },
-  transportRetryBound: 0,
-  ...overrides,
-});
+): ModelPortConfig => {
+  const model = overrides.model ?? catalogModel(provider, id);
+  const directory = createProviderDirectory();
+  return {
+    model,
+    bindModel: () => ({
+      model,
+      stream: (model, context, options) =>
+        directory.stream(model, context, { ...options, apiKey: secret }),
+    }),
+    sampling: { maxOutputTokens: null, temperature: null },
+    transportRetryBound: 0,
+    ...overrides,
+  };
+};
 
 describe("the model a ModelPort reports", () => {
   it("is the selected model's identity, with that model's declared capabilities", () => {
@@ -483,7 +493,15 @@ describe("prompt cache options on a ModelPort", () => {
 
 describe("the request a Cache Warmer captures and replays", () => {
   it("snapshots the turn without the credential or signal, then replays it with the warm overrides", async () => {
-    const port = createModelPort(configFor("anthropic", "claude-haiku-4-5"));
+    const env = { ANTHROPIC_API_KEY: secret };
+    const directory = createProviderDirectoryOwner(captureCredentialSnapshot(env));
+    env.ANTHROPIC_API_KEY = "replacement-synthetic-key";
+    const settings = resolveModelSettings(
+      { provider: "anthropic", id: "claude-haiku-4-5" },
+      directory,
+    );
+    if (!settings.ok) throw new Error("the expected model was unavailable");
+    const port = createModelPort(settings.value);
     await withProvider(replay("anthropic/tool-call.txt"), async (sent) => {
       const original = request();
       const captured = port.capture?.(context, {
@@ -496,7 +514,7 @@ describe("the request a Cache Warmer captures and replays", () => {
       expect(captured.options).toMatchObject({
         sessionId: "session-1",
         cacheRetention: "short",
-        maxRetries: 0,
+        maxRetries: 2,
       });
       expect(captured.options.apiKey).toBeUndefined();
       expect(captured.options.signal).toBeUndefined();
