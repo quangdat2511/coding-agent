@@ -1,5 +1,6 @@
 import type {
   AgentResult,
+  CompactionCompletedEvent,
   RunEvent,
   ToolResult,
   VerificationEvidence,
@@ -12,13 +13,14 @@ import type { ExtensionStyledLine } from "./extensions/public.ts";
 import type { ExtensionToolRenderers } from "./extensions/tools.ts";
 import type {
   CacheWarmUsageEntry,
+  SessionCompaction,
   SessionExtensionMessage,
   SessionInterruptedRun,
   SessionLogEntry,
   SessionNotice,
   SessionReasoning,
 } from "./session-log.ts";
-import { accumulateTurnCost } from "./turn-cost.ts";
+import { accumulateTurnCost, calculateTurnCost } from "./turn-cost.ts";
 
 // Project a Session log entry onto the Session view and pending Approval (ADR 0004 §6 and §10).
 // Projection never mutates the previous model. It returns that model unchanged when the view and
@@ -34,6 +36,8 @@ type EditDiffDetails = Extract<ToolResultDetails, { kind: "edit_diff" }>;
 type EditDiffRow = EditDiffDetails["rows"][number];
 type ExtensionLinesDetails = Extract<ToolResultDetails, { kind: "extension_lines" }>;
 type ToolCallOutcome = Extract<RunEvent, { type: "tool_call_completed" }>["data"]["outcome"];
+type CompactionView = Entry<"compaction">;
+type CompactionOutcomeView = Omit<CompactionView, "kind" | "id" | "reason">;
 
 // The longest Tool Call summary, in characters. A summary is one line under the TUI's width.
 const SUMMARY_LENGTH = 120;
@@ -110,8 +114,9 @@ export function projectSessionLogEntry(
       return projectInterruptedRun(entry, prev);
     case "extension_message":
       return projectExtensionMessage(entry, prev);
-    case "usage":
     case "compaction":
+      return projectManualCompaction(entry, prev);
+    case "usage":
       return prev;
     default:
       return projectRunEvent(entry, prev, options);
@@ -204,6 +209,55 @@ function projectNotice(notice: SessionNotice, prev: TuiModel): TuiModel {
   });
 }
 
+function projectManualCompaction(compaction: SessionCompaction, prev: TuiModel): TuiModel {
+  return append(prev, {
+    kind: "compaction",
+    id: compaction.compactionId,
+    reason: "manual",
+    ...compactionOutcomeOf(compaction),
+  });
+}
+
+function compactionOutcomeOf(data: CompactionCompletedEvent["data"]): CompactionOutcomeView {
+  const turn = data.usage === undefined ? undefined : calculateTurnCost(data.usage);
+  const cost = turn?.known === true ? { costUsd: turn.costUsd } : {};
+  switch (data.outcome) {
+    case "completed":
+      return { status: "completed", ...compactionDetailsOf(data.details), ...cost };
+    case "failed":
+      return { status: "failed", failure: { message: data.failure.message }, ...cost };
+    case "cancelled":
+      return { status: "cancelled", ...cost };
+    default: {
+      const unhandled: never = data;
+      throw new Error(`Unhandled compaction outcome: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+// The fields of ADR 0013 §10's `details` that have the right type. An Extension can return
+// `details` of another shape, so each field is read on its own.
+function compactionDetailsOf(
+  details: Readonly<Record<string, unknown>> | undefined,
+): Pick<
+  CompactionView,
+  "contextTokensBefore" | "contextTokensAfter" | "notes" | "readFiles" | "modifiedFiles"
+> {
+  if (details === undefined) return {};
+  const { notes, readFiles, modifiedFiles, contextTokensBefore, contextTokensAfter } = details;
+  const isCount = (value: unknown): value is number =>
+    typeof value === "number" && Number.isFinite(value);
+  const isPaths = (value: unknown): value is readonly string[] =>
+    Array.isArray(value) && value.every((path) => typeof path === "string");
+  return {
+    ...(isCount(contextTokensBefore) ? { contextTokensBefore } : {}),
+    ...(isCount(contextTokensAfter) ? { contextTokensAfter } : {}),
+    ...(typeof notes === "string" ? { notes } : {}),
+    ...(isPaths(readFiles) ? { readFiles: Object.freeze([...readFiles]) } : {}),
+    ...(isPaths(modifiedFiles) ? { modifiedFiles: Object.freeze([...modifiedFiles]) } : {}),
+  };
+}
+
 function projectExtensionMessage(message: SessionExtensionMessage, prev: TuiModel): TuiModel {
   if (!message.display) return prev;
   return append(prev, {
@@ -256,6 +310,7 @@ function cutOffEntry(
       return { ...entry, status: "cancelled", ...(result === undefined ? {} : { result }) };
     }
     case "verification":
+    case "compaction":
       return entry.status === "running" ? { ...entry, status: "cancelled" } : entry;
     default:
       return entry;
@@ -291,11 +346,30 @@ function projectRunEvent(event: RunEvent, prev: TuiModel, options?: ProjectionOp
     case "model_turn_completed":
     case "candidate_completion_detected":
     case "verification_progress":
-    case "compaction_started":
-    case "compaction_completed":
       // A failed Model Turn shows on its Assistant Message and in the settled outcome. The MVP
-      // emits no verification_progress, and the Session view has no compaction row yet.
+      // emits no verification_progress.
       return prev;
+
+    case "compaction_started":
+      return append(prev, {
+        kind: "compaction",
+        id: entryId(event, "compaction", event.data.compactionId),
+        reason: event.data.reason,
+        status: "running",
+      });
+
+    case "compaction_completed":
+      return replace(
+        prev,
+        "compaction",
+        entryId(event, "compaction", event.data.compactionId),
+        (entry) => ({
+          kind: entry.kind,
+          id: entry.id,
+          reason: entry.reason,
+          ...compactionOutcomeOf(event.data),
+        }),
+      );
 
     case "assistant_message_started":
       return append(prev, {

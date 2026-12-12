@@ -962,27 +962,175 @@ describe("projectSessionLogEntry", () => {
         expect(projectSessionLogEntry(unchanged, model)).toBe(model);
       }
     });
+  });
+});
 
-    it("accepts a compaction without a change to the model yet", () => {
-      const model = project([started]);
+describe("compaction rows", () => {
+  const priced = {
+    inputTokens: 1_000,
+    outputTokens: 200,
+    cost: { input: 0.03, output: 0.011, cacheRead: 0, cacheWrite: 0, total: 0.041 },
+  };
+  const details = {
+    notes: "Goal\nNext steps",
+    readFiles: ["src/a.ts"],
+    modifiedFiles: ["src/b.ts", "src/c.ts"],
+    contextTokensBefore: 171_000,
+    contextTokensAfter: 22_000,
+  };
+  const summary = {
+    role: "user",
+    content: "<compaction_summary>notes</compaction_summary>",
+  } as const;
+  const running = project([
+    started,
+    event("compaction_started", { compactionId: "k1", reason: "threshold" }),
+  ]);
 
-      for (const unchanged of [
-        event("compaction_started", { compactionId: "c1", reason: "threshold" }),
-        event("compaction_completed", {
-          compactionId: "c1",
-          outcome: "completed",
-          summary: { role: "user", content: "<compaction_summary>notes</compaction_summary>" },
-          cutPoint: 4,
-          usage,
-        }),
-        event("compaction_completed", {
-          compactionId: "c2",
-          outcome: "failed",
-          failure: { message: "nothing to compact" },
-        }),
-      ]) {
-        expect(projectSessionLogEntry(unchanged, model)).toBe(model);
-      }
+  it("shows a running compaction where it started", () => {
+    expect(running.sessionView.at(-1)).toEqual({
+      kind: "compaction",
+      id: "s1/compaction/k1",
+      reason: "threshold",
+      status: "running",
+    });
+  });
+
+  it("sets the outcome, the cost and the details of a completed compaction", () => {
+    const model = projectSessionLogEntry(
+      event("compaction_completed", {
+        compactionId: "k1",
+        outcome: "completed",
+        summary,
+        cutPoint: 4,
+        usage: priced,
+        details,
+      }),
+      running,
+    );
+
+    expect(model.sessionView.at(-1)).toEqual({
+      kind: "compaction",
+      id: "s1/compaction/k1",
+      reason: "threshold",
+      status: "completed",
+      costUsd: 0.041,
+      ...details,
+    });
+  });
+
+  it("sets the failure of a failed compaction, and no cost when it is not known", () => {
+    const overflow = runEvents("s2");
+    const model = project([
+      overflow("run_started", { task: { objective: "Fix" }, carriedMessages: 0 }),
+      overflow("compaction_started", { compactionId: "k2", reason: "overflow" }),
+      overflow("compaction_completed", {
+        compactionId: "k2",
+        outcome: "failed",
+        failure: { message: "529 overloaded_error" },
+        usage: { inputTokens: 10, outputTokens: 0 },
+      }),
+    ]);
+
+    expect(model.sessionView.at(-1)).toEqual({
+      kind: "compaction",
+      id: "s2/compaction/k2",
+      reason: "overflow",
+      status: "failed",
+      failure: { message: "529 overloaded_error" },
+    });
+  });
+
+  it("reads each details field only when it has the right type", () => {
+    const model = projectSessionLogEntry(
+      event("compaction_completed", {
+        compactionId: "k1",
+        outcome: "completed",
+        summary,
+        cutPoint: 4,
+        details: {
+          notes: 7,
+          readFiles: ["src/a.ts", 3],
+          modifiedFiles: ["src/b.ts"],
+          contextTokensBefore: "171k",
+          contextTokensAfter: 22_000,
+        },
+      }),
+      running,
+    );
+
+    expect(model.sessionView.at(-1)).toEqual({
+      kind: "compaction",
+      id: "s1/compaction/k1",
+      reason: "threshold",
+      status: "completed",
+      modifiedFiles: ["src/b.ts"],
+      contextTokensAfter: 22_000,
+    });
+  });
+
+  it("makes one manual row from the compaction entry of a Manual Compaction", () => {
+    const entry: SessionLogEntry = {
+      type: "compaction",
+      occurredAt: "2026-12-08T00:00:00.000Z",
+      compactionId: "compaction-1",
+      outcome: "completed",
+      summary,
+      cutPoint: 6,
+      usage: priced,
+      details,
+    };
+    const model = projectSessionLogEntry(entry, EMPTY);
+
+    expect(model.sessionView).toEqual([
+      {
+        kind: "compaction",
+        id: "compaction-1",
+        reason: "manual",
+        status: "completed",
+        costUsd: 0.041,
+        ...details,
+      },
+    ]);
+    expect(
+      projectSessionLogEntry(
+        {
+          type: "compaction",
+          occurredAt: "2026-12-08T00:00:00.000Z",
+          compactionId: "compaction-2",
+          outcome: "cancelled",
+          usage: priced,
+        },
+        EMPTY,
+      ).sessionView,
+    ).toEqual([
+      {
+        kind: "compaction",
+        id: "compaction-2",
+        reason: "manual",
+        status: "cancelled",
+        costUsd: 0.041,
+      },
+    ]);
+  });
+
+  it("redraws a compaction that a crash cut off as cancelled", () => {
+    const model = projectSessionLogEntry(
+      {
+        type: "interrupted",
+        runId: "s1",
+        toolResults: [],
+        outcomeNote: { role: "user", content: "The run was interrupted." },
+        workspaceChanged: false,
+      },
+      running,
+    );
+
+    expect(model.sessionView.find((entry) => entry.kind === "compaction")).toEqual({
+      kind: "compaction",
+      id: "s1/compaction/k1",
+      reason: "threshold",
+      status: "cancelled",
     });
   });
 });

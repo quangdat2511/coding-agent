@@ -2,6 +2,7 @@ import stringWidth from "string-width";
 import wrapAnsi from "wrap-ansi";
 import type { Tone } from "./colors.ts";
 import { diffLines } from "./diff-rows.ts";
+import { formatCost, formatTokens } from "./format.ts";
 import { oneRow } from "./text.ts";
 import type { ExtensionStyledLine, SessionViewEntry } from "./types.ts";
 
@@ -36,19 +37,35 @@ export const PROGRESS_ROWS = 5;
 export const TASK_MARKER = "› ";
 export const TASK_CONTINUATION = " ".repeat(TASK_MARKER.length);
 
-// TuiModel entries are readonly, so an entry object keeps its rows until the width changes and an
-// update only wraps the entries it replaced.
-const cache = new WeakMap<SessionViewEntry, { columns: number; lines: readonly Line[] }>();
+// Whether the compaction rows show their notes, which Ctrl+O toggles for every row at once.
+export type NotesView = "collapsed" | "expanded";
+
+const COMPACTION_REASON: Readonly<Record<Entry<"compaction">["reason"], string>> = {
+  threshold: "automatic",
+  overflow: "overflow recovery",
+  manual: "manual",
+};
+
+const AUTOMATIC_OFF =
+  "Automatic compaction is off for the rest of this Coding Task; Overflow Recovery still runs.";
+
+// TuiModel entries are readonly, so an entry object keeps its rows until the width or the notes
+// view changes and an update only wraps the entries it replaced.
+const cache = new WeakMap<
+  SessionViewEntry,
+  { columns: number; notes: NotesView; lines: readonly Line[] }
+>();
 
 // Lays out the whole Session view at the given width. Consecutive entries are separated by one
 // blank row, which belongs to the entry above it.
 export function sessionViewRows(
   sessionView: readonly SessionViewEntry[],
   columns: number,
+  notes: NotesView = "collapsed",
 ): SessionViewRow[] {
   const rows: SessionViewRow[] = [];
   for (const [index, entry] of sessionView.entries()) {
-    const lines = entryLines(entry, columns);
+    const lines = entryLines(entry, columns, notes);
     const block = index === sessionView.length - 1 ? lines : [...lines, NO_SPANS];
     for (const [offset, spans] of block.entries()) {
       rows.push({ entryId: entry.id, offset, spans });
@@ -59,13 +76,13 @@ export function sessionViewRows(
 
 const NO_SPANS: Line = [];
 
-function entryLines(entry: SessionViewEntry, columns: number): readonly Line[] {
+function entryLines(entry: SessionViewEntry, columns: number, notes: NotesView): readonly Line[] {
   const cached = cache.get(entry);
-  if (cached?.columns === columns) {
+  if (cached?.columns === columns && cached.notes === notes) {
     return cached.lines;
   }
-  const lines = layoutEntry(entry, columns);
-  cache.set(entry, { columns, lines });
+  const lines = layoutEntry(entry, columns, notes);
+  cache.set(entry, { columns, notes, lines });
   return lines;
 }
 
@@ -74,7 +91,7 @@ function plain(lines: readonly string[]): Line[] {
   return lines.map((text) => (text === "" ? NO_SPANS : [{ text }]));
 }
 
-function layoutEntry(entry: SessionViewEntry, columns: number): Line[] {
+function layoutEntry(entry: SessionViewEntry, columns: number, notes: NotesView): Line[] {
   switch (entry.kind) {
     case "user":
       return plain(userLines(entry, columns));
@@ -87,6 +104,8 @@ function layoutEntry(entry: SessionViewEntry, columns: number): Line[] {
         ...wrap(`verification [${entry.status}]`, columns),
         ...(entry.evidence ?? []).flatMap((line) => indented(line, columns)),
       ]);
+    case "compaction":
+      return compactionLines(entry, columns, notes);
     case "notice":
       return wrap(entry.text, columns).map((text) => [{ text, tone: entry.tone ?? "warning" }]);
     case "extension_message": {
@@ -219,6 +238,66 @@ function outcomeLines(entry: Entry<"outcome">, columns: number): string[] {
     ...indented(failure?.message ?? "", columns),
     ...indented(workspace, columns),
   ];
+}
+
+// Whether a compaction row has notes for Ctrl+O to show.
+export function hasCompactionNotes(entry: SessionViewEntry): boolean {
+  return entry.kind === "compaction" && entry.status === "completed" && noteLines(entry) > 0;
+}
+
+function noteLines(entry: Entry<"compaction">): number {
+  return (entry.notes ?? "").split("\n").filter((line) => line.trim() !== "").length;
+}
+
+function compactionLines(entry: Entry<"compaction">, columns: number, notes: NotesView): Line[] {
+  const { contextTokensBefore: before, contextTokensAfter: after } = entry;
+  const tokens =
+    entry.status === "completed" && before !== undefined && after !== undefined
+      ? `${formatTokens(before)} → ${formatTokens(after)} tokens`
+      : undefined;
+  const cost = entry.costUsd === undefined ? undefined : formatCost(entry.costUsd);
+  const figures = [tokens, cost].filter(Boolean).join(" · ");
+  const status = `compaction [${entry.status}, ${COMPACTION_REASON[entry.reason]}]`;
+  const lines = plain(wrap(figures === "" ? status : `${status} ${figures}`, columns));
+  if (entry.status === "failed") {
+    lines.push(...plain(indented(entry.failure?.message ?? "", columns)));
+    if (entry.reason === "threshold") {
+      lines.push(...toned(indented(AUTOMATIC_OFF, columns), "warning"));
+    }
+  }
+  if (!hasCompactionNotes(entry)) {
+    return lines;
+  }
+  if (notes === "collapsed") {
+    const read = entry.readFiles?.length ?? 0;
+    const modified = entry.modifiedFiles?.length ?? 0;
+    const summary = `▸ ${counted(noteLines(entry), "line")} of notes, ${counted(read, "file")} read, ${modified} modified · Ctrl+O shows them`;
+    return [...lines, ...toned(indented(summary, columns), "meta")];
+  }
+  const fileList = (label: string, paths: readonly string[] | undefined) =>
+    paths === undefined || paths.length === 0
+      ? []
+      : indented(`${label}: ${paths.join(", ")}`, columns);
+  return [
+    ...lines,
+    ...toned(
+      [
+        ...indented(entry.notes ?? "", columns),
+        ...fileList("read", entry.readFiles),
+        ...fileList("modified", entry.modifiedFiles),
+      ],
+      "meta",
+    ),
+  ];
+}
+
+function counted(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+// Lines in one tone. A blank line has no span, as in plain.
+function toned(lines: readonly string[], tone: Tone): Line[] {
+  return lines.map((text) => (text.trim() === "" ? NO_SPANS : [{ text, tone }]));
 }
 
 function indented(text: string, columns: number): string[] {
