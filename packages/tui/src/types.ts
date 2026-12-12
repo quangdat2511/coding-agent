@@ -260,6 +260,26 @@ export type SessionViewEntry =
       readonly evidence?: readonly string[];
     }
   | {
+      // One compaction of the Transcript, where it happened (ADR 0009 §12, ADR 0013). The token
+      // counts, notes and file lists come from the compaction's `details`, each absent when
+      // `details` lacks it.
+      readonly kind: "compaction";
+      readonly id: string;
+      // "threshold" and "overflow" are Automatic Compaction and Overflow Recovery inside an Agent
+      // Run, "manual" a Manual Compaction between Coding Tasks.
+      readonly reason: "threshold" | "overflow" | "manual";
+      // compaction_completed outcomes, plus "running" after compaction_started.
+      readonly status: "running" | "completed" | "failed" | "cancelled";
+      readonly failure?: { readonly message: string };
+      readonly contextTokensBefore?: number;
+      readonly contextTokensAfter?: number;
+      readonly notes?: string;
+      readonly readFiles?: readonly string[];
+      readonly modifiedFiles?: readonly string[];
+      // The Turn Cost of the compaction's usage, absent when it is not known.
+      readonly costUsd?: number;
+    }
+  | {
       // Something that happened to the Agent Run as a whole, such as a requested
       // cancellation or a limit reached. One line, written by the projection.
       readonly kind: "notice";

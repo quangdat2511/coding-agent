@@ -15,6 +15,7 @@ import {
   type KeyContext,
   keyLabel,
 } from "./keys.ts";
+import type { NotesView } from "./rows.ts";
 
 // The key hints of each mode, for the bottom border (ADR 0009 §8.8). Each hint shows a binding's
 // first key, so a second key such as Ctrl+J, or Alt+Enter on Windows, stays unlisted. The modes list
@@ -51,12 +52,15 @@ const SEPARATOR = " · ";
 const UP_KEY = "up";
 const DOWN_KEY = "down";
 
-// `queued` says whether anything is queued, for the Prompt's queue hint.
+// `queued` says whether anything is queued, for the Prompt's queue hint. `notes` is how the
+// compaction rows show their notes, absent while the Session view holds no row with notes. The
+// notes hint comes last, so a narrow terminal cuts it first.
 export function keyHints(
   mode: HintMode,
   bindings: KeyBindings,
   style: HintStyle,
   queued = false,
+  notes?: NotesView,
 ): string {
   const bound = <C extends KeyContext>(context: C, id: ContextBindings[C], label: string) => {
     const key = firstKeyLabel(bindings, context, id, style);
@@ -69,6 +73,10 @@ export function keyHints(
     return cancel === undefined ? undefined : `${cancel} ${cancel} quit`;
   };
   const queue = queued ? binding("queue.select", "queue") : undefined;
+  const notesHint =
+    notes === undefined
+      ? undefined
+      : binding("notes.toggle", notes === "expanded" ? "hide notes" : "notes");
   const fixed = (keyString: string, label: string) => `${keyLabel(keyString, style)} ${label}`;
   const move = `${keyLabel(UP_KEY, style)}/${keyLabel(DOWN_KEY, style)} move`;
   let hints: (string | undefined)[];
@@ -80,6 +88,7 @@ export function keyHints(
         queue,
         binding("run.cancel", "cancel"),
         binding("prompt.newLine", "new line"),
+        notesHint,
       ];
       break;
     case "idle":
@@ -89,6 +98,7 @@ export function keyHints(
         binding("picker.open", "resume"),
         binding("session.new", "new"),
         quit("prompt"),
+        notesHint,
       ];
       break;
     case "autocomplete":

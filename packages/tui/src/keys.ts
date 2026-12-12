@@ -22,8 +22,9 @@ export type KeyContext = "prompt" | "queue" | "edit" | "picker";
 // Task with no run active and sends a Steer during one; `prompt.followUp` queues a Follow-up, or
 // runs the text when no run is active. `queue.select` enters the queue selection mode,
 // `picker.open` opens the Session picker, and `mode.leave` leaves the queue selection mode, an edit,
-// keeping the old text, or the Session picker. Each context's router handles exactly its own ids,
-// so a binding added here and not routed fails to typecheck.
+// keeping the old text, or the Session picker. `notes.toggle` shows or hides the notes of every
+// compaction row. Each context's router handles exactly its own ids, so a binding added here and
+// not routed fails to typecheck.
 export interface ContextBindings {
   readonly prompt:
     | "prompt.submit"
@@ -34,6 +35,7 @@ export interface ContextBindings {
     | "session.new"
     | "picker.open"
     | "run.cancel"
+    | "notes.toggle"
     | ExtensionCommand;
   readonly queue: "queue.sendNow" | "queue.edit" | "queue.delete" | "mode.leave" | "run.cancel";
   readonly edit: "queue.editEnd" | "prompt.newLine" | "mode.leave" | "run.cancel";
@@ -81,6 +83,7 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
       "session.new": ["ctrl+n"],
       "picker.open": ["ctrl+r"],
       "run.cancel": ["escape", "ctrl+c"],
+      "notes.toggle": ["ctrl+o"],
     },
     queue: QUEUE_KEYS,
     edit: EDIT_KEYS,
@@ -99,6 +102,7 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
       "session.new": ["ctrl+n"],
       "picker.open": ["ctrl+r"],
       "run.cancel": ["escape", "ctrl+c"],
+      "notes.toggle": ["ctrl+o"],
     },
     queue: QUEUE_KEYS,
     edit: EDIT_KEYS,

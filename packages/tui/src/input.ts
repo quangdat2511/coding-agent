@@ -189,7 +189,9 @@ export type KeyAction =
   // Ctrl+R: opens the Session picker.
   | { readonly kind: "openPicker" }
   // Enter in the Session picker: resumes the selected Session.
-  | { readonly kind: "resume" };
+  | { readonly kind: "resume" }
+  // Ctrl+O: shows or hides the notes of every compaction row.
+  | { readonly kind: "toggleNotes" };
 
 // The keys that decide the pending Approval, as the overlay and the key hints name them.
 export const ALLOW_KEY = "y";
@@ -304,6 +306,8 @@ function routePromptKey(input: string, key: KeyPress, bindings: KeyBindings): re
       return [{ kind: "newSession" }];
     case "picker.open":
       return [{ kind: "openPicker" }];
+    case "notes.toggle":
+      return [{ kind: "toggleNotes" }];
     case undefined:
       break;
     default: {

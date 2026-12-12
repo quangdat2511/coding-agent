@@ -467,6 +467,7 @@ selecting already copies the text. Other terminals may use a different selection
 | `Esc` or `Ctrl+C` | cancels the Agent Run shown | the first press asks to press again and gives the number of waiting Follow-ups that Quit discards; a second press, as the next key, quits |
 | `Ctrl+N` | refused with a notice | starts a new Session; with Follow-ups waiting, the first press asks first |
 | `Ctrl+R` | refused with a notice | opens the Session picker |
+| `Ctrl+O` | shows or hides the notes of every compaction row | shows or hides the notes of every compaction row |
 | `Enter`, `Up`, `Down` and `Esc` in the Session picker | the picker does not open during a run | resumes the selected Session, moves, closes the picker |
 | `Esc` in the Queue selection mode or an edit | leaves the mode only | leaves the mode only |
 | `Ctrl+C` in the Queue selection mode or an edit | cancels the Agent Run shown | a Quit press, as at the Prompt |

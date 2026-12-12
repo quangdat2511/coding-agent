@@ -83,7 +83,7 @@ import {
   STEER_GOES_FIRST,
   unresumable,
 } from "./replies.ts";
-import { sessionViewRows, TASK_MARKER } from "./rows.ts";
+import { hasCompactionNotes, type NotesView, sessionViewRows, TASK_MARKER } from "./rows.ts";
 import type {
   PendingApproval,
   PendingExtensionDialog,
@@ -233,6 +233,9 @@ export function mountTui(
   let bindings = registration.bindings;
   let reportedConflicts = "[]";
   let position: ScrollPosition = FOLLOWING;
+  // How every compaction row shows its notes. It starts collapsed and lasts until unmount, across
+  // Session switches.
+  let notes: NotesView = "collapsed";
   // The text typed, kept here rather than in a component because the rows the Prompt takes decide
   // the rows the Session view gets.
   let input: InputState = { prompt: EMPTY_EDITOR };
@@ -525,7 +528,7 @@ export function mountTui(
     } = measure();
     const laidOutAutocomplete = autocomplete.layoutRows(completion, frame.autocomplete, inner);
     const viewportHeight = frame.sessionViewHeight;
-    const rows = sessionViewRows(model.sessionView, inner);
+    const rows = sessionViewRows(model.sessionView, inner, notes);
     // With no Session view row in view there is nothing to scroll. Moving would anchor the viewport
     // out of sight, and once the terminal grew it would not follow new rows.
     if (viewportHeight > 0) {
@@ -618,6 +621,7 @@ export function mountTui(
             bindings,
             hints,
             model.queue.items.length > 0,
+            model.sessionView.some(hasCompactionNotes) ? notes : undefined,
           )}
           // A notice takes the whole bottom border, so a confirmation is never cut for the counts
           // or Extension Statuses.
@@ -769,6 +773,11 @@ export function mountTui(
         case "openPicker":
           if (mode === "prompt") {
             openPicker();
+          }
+          break;
+        case "toggleNotes":
+          if (mode === "prompt" && model.sessionView.some(hasCompactionNotes)) {
+            notes = notes === "collapsed" ? "expanded" : "collapsed";
           }
           break;
         case "resume":
