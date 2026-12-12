@@ -616,6 +616,7 @@ export function mountTui(
           autocomplete={laidOutAutocomplete}
           prompt={prompt}
           usage={model.session.usage}
+          context={model.session.context}
           hints={keyHints(
             hintMode(mode, overlay.summaryRows, dialogBox.rows, frame.autocomplete > 0),
             bindings,

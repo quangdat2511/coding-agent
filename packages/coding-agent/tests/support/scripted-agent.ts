@@ -25,6 +25,7 @@ import type {
   OpenAgentRun,
   PreparedAgentRuns,
 } from "../../src/agent-run-factory.ts";
+import { contextWindowFor } from "../../src/compaction/context-window.ts";
 import type { ModelPortConfig, SessionModelPort } from "../../src/model-port.ts";
 import { transcriptWording } from "../../src/transcript-wording.ts";
 
@@ -243,8 +244,13 @@ export function scriptedAgent({
       }),
       withModel: (model) => {
         models?.push(model);
-        return { open, model: namingModel(sessionName) };
+        return {
+          open,
+          model: namingModel(sessionName),
+          contextWindow: contextWindowFor(model.model, config.compaction),
+        };
       },
+      systemPromptAndToolsTokens: () => 0,
       acquirer,
     };
   };

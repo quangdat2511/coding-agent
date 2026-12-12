@@ -485,6 +485,8 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       reloadPromptTemplates: () =>
         discoverPromptTemplates({ ...promptTemplateOptions, mode: "reload" }),
       cacheRetention,
+      ...(runs.contextWindow === undefined ? {} : { contextWindow: runs.contextWindow }),
+      systemPromptAndToolsTokens: prepared.systemPromptAndToolsTokens,
       cacheWarming: {
         mode: cacheWarmingHolder.getCacheWarmingMode,
         decide: (event, signal) => runtime.dispatchCacheWarmingDecision(event, signal),

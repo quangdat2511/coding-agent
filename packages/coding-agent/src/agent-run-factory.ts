@@ -18,6 +18,8 @@ import {
   type ToolAcquirer,
 } from "@coding-agent/tools";
 import { randomIds, systemClock } from "./clock-and-ids.ts";
+import { estimateSystemPromptAndTools } from "./compaction/context-tokens.ts";
+import { contextWindowFor } from "./compaction/context-window.ts";
 import type { CompactionSettings } from "./compaction/settings.ts";
 import type { ExtensionSystemPromptReason } from "./extensions/public.ts";
 import type { ActiveAgentRunExtensions, AgentRunExtensionsBinding } from "./extensions/runtime.ts";
@@ -44,9 +46,8 @@ export type { AgentRunExtensionsBinding } from "./extensions/runtime.ts";
 export type AgentRunsConfig = Pick<RunConfig, "givenRepoRoot" | "verification"> & {
   readonly approvalPolicy: ApprovalPolicy;
   // Read once at startup from the Settings File and CODING_AGENT_COMPACTION, the same way under
-  // both Evaluation Profiles (ADR 0013 §5). The factory does not read them yet: CDA-313 composes
-  // the compaction port of each Agent Run from them, with the Context Window from
-  // `contextWindowFor`.
+  // both Evaluation Profiles (ADR 0013 §5). The factory reads only the Context Window yet, through
+  // `contextWindowFor`: CDA-313 composes the compaction port of each Agent Run from them.
   readonly compaction: CompactionSettings;
 };
 
@@ -84,6 +85,8 @@ export interface ModelAgentRuns {
   readonly open: OpenAgentRun;
   // Also carries the naming request.
   readonly model: SessionModelPort;
+  // The Context Window of the model, or undefined when none is known.
+  readonly contextWindow: number | undefined;
 }
 
 export type RebuiltSystemPromptResult = AssembleSystemPromptResult & {
@@ -108,6 +111,8 @@ export type PreparedAgentRuns =
       >;
       // The interactive path knows the model only once the Session's file is read.
       readonly withModel: (config: ModelPortConfig) => ModelAgentRuns;
+      // The estimate of the system prompt and the current Tool Declarations (ADR 0013 §3).
+      readonly systemPromptAndToolsTokens: (systemPrompt: string) => number;
       // The one `grep` and `find` of the Session take rg and fd from, so the interactive path can
       // fetch them early (ADR 0010 §6).
       readonly acquirer: ToolAcquirer;
@@ -202,10 +207,13 @@ export async function prepareAgentRuns(
       return found.ok ? { ok: true } : found;
     },
     acquirer,
+    systemPromptAndToolsTokens: (systemPrompt) =>
+      estimateSystemPromptAndTools(systemPrompt, currentTools().registry.list()),
     withModel: (modelConfig) => {
       const model = createModelPort(modelConfig);
       return {
         model,
+        contextWindow: contextWindowFor(modelConfig.model, config.compaction),
         open: ({
           systemPrompt,
           transcript,
