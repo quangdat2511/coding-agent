@@ -34,11 +34,6 @@ No package imports another, no package other than `ai` has a manifest, and nothi
 boundary rules. The model catalogs carry `id`, `name`, and `provider` only, with no capability or
 pricing metadata.
 
-**Amendment (CDA-354).** The Model Catalog carries per-model data including Model Cost,
-Context Window (`contextWindow`), Output Limit (`maxOutputTokens`), and the Model Provider's
-value for each Thinking Level it supports (`thinkingLevels`). Missing metadata stays unknown.
-Provider and API-variant code owns Model Capabilities and provider defaults for `promptCache`.
-
 Two constraints shaped this order. Provider spend is a real limit on a university project, so the
 provider that people run all day cannot be chosen for architectural tidiness alone. And
 [Decide whether tool processes inherit provider credentials](https://datn-fit-hcmus.atlassian.net/browse/CDA-29)
@@ -132,6 +127,12 @@ Slice 0 blocks every other slice and contains no agent behavior.
   Chat-Completions-compatible endpoint delivers tool arguments whole while OpenAI streams them), so
   neither the provider nor the variant alone is enough. Adding five fields to 385 catalog entries
   would create rows that rot silently.
+
+  **Amendment (CDA-354).** Model Catalog files carry per-model data including Model Cost, Context
+  Window (`contextWindow`), Output Limit (`maxOutputTokens`), and the Model Provider's value for
+  each Thinking Level it supports (`thinkingLevels`). Missing metadata stays unknown. Provider
+  and API-variant code owns Model Capabilities and provider defaults for `promptCache`.
+
 - Add the API-variant selector of ADR 0004 §2 and make Google conformant through its
   `generateContent` variant, replacing today's route through Gemini's OpenAI-compatible Chat
   Completions endpoint. The Interactions variant is not implemented in the MVP: it links turns

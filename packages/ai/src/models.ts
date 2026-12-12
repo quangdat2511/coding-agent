@@ -1,5 +1,5 @@
 import type { ProviderCredentials } from "./auth/types.ts";
-import { checkComposedModel } from "./model-validation.ts";
+import { checkComposedModel, InvalidModelMetadataError } from "./model-validation.ts";
 import type {
   ApiVariant,
   Context,
@@ -54,14 +54,10 @@ export interface ProviderOptions {
 }
 
 export function defineProvider(input: ProviderOptions): Provider {
-  for (const model of input.models) {
+  for (const [index, model] of input.models.entries()) {
     const check = checkComposedModel(model);
     if (!check.ok) {
-      throw new Error(
-        `Invalid model metadata for ${model.provider}/${model.id}: ${check.problems
-          .map((problem) => `${problem.field} (${problem.code})`)
-          .join(", ")}`,
-      );
+      throw new InvalidModelMetadataError(model, index, check.problems);
     }
   }
 

@@ -9,7 +9,7 @@ import {
   CUSTOM_CHAT_COMPLETIONS_CAPABILITIES,
   withModelOverrides,
 } from "../capabilities.ts";
-import { checkComposedModel, ModelMetadataSchema } from "../model-validation.ts";
+import { InvalidModelMetadataError, ModelMetadataSchema } from "../model-validation.ts";
 import { defineProvider, type Provider, type ProviderApi } from "../models.ts";
 import type { Model, ModelCapabilities, ModelCost } from "../types.ts";
 
@@ -149,7 +149,7 @@ export function createCustomProvider(config: CustomProviderConfig): Provider {
   const normalizedBaseUrl = config.baseUrl?.replace(/\/+$/, "");
   const variantDefinition = CUSTOM_VARIANT_DEFINITIONS[config.variant];
 
-  const mappedModels: readonly Model[] = config.models.map((modelConfig, index) => {
+  const mappedModels: readonly Model[] = config.models.map((modelConfig) => {
     const capabilities = modelConfig.capabilities
       ? withModelOverrides(variantDefinition.defaultCapabilities, modelConfig.capabilities)
       : variantDefinition.defaultCapabilities;
@@ -158,7 +158,7 @@ export function createCustomProvider(config: CustomProviderConfig): Provider {
         ? ({ ...modelConfig.cost } satisfies ExactModelCost<Static<typeof CustomModelCostSchema>>)
         : undefined;
 
-    const model: Model = {
+    return {
       id: modelConfig.id,
       name: modelConfig.name ?? modelConfig.id,
       provider: config.id,
@@ -175,17 +175,6 @@ export function createCustomProvider(config: CustomProviderConfig): Provider {
         ? { thinkingLevels: modelConfig.thinkingLevels }
         : {}),
     };
-    const check = checkComposedModel(model);
-    if (!check.ok) {
-      const errors = check.problems.map(
-        ({ field, code }) => `/models/${index}/${field.replace(".", "/")}: ${code}`,
-      );
-      throw new CustomProviderValidationError(
-        `Invalid CustomProviderConfig:\n${errors.join("\n")}`,
-        errors,
-      );
-    }
-    return model;
   });
 
   const auth: ProviderCredentials = {
@@ -204,14 +193,25 @@ export function createCustomProvider(config: CustomProviderConfig): Provider {
             },
   };
 
-  return defineProvider({
-    id: config.id,
-    name: config.name ?? config.id,
-    variant: config.variant,
-    baseUrl: normalizedBaseUrl,
-    auth,
-    headers: config.headers,
-    models: mappedModels,
-    api: { stream: variantDefinition.stream },
-  });
+  try {
+    return defineProvider({
+      id: config.id,
+      name: config.name ?? config.id,
+      variant: config.variant,
+      baseUrl: normalizedBaseUrl,
+      auth,
+      headers: config.headers,
+      models: mappedModels,
+      api: { stream: variantDefinition.stream },
+    });
+  } catch (error) {
+    if (!(error instanceof InvalidModelMetadataError)) throw error;
+    const errors = error.problems.map(
+      ({ field, code }) => `/models/${error.modelIndex}/${field.replace(".", "/")}: ${code}`,
+    );
+    throw new CustomProviderValidationError(
+      `Invalid CustomProviderConfig:\n${errors.join("\n")}`,
+      errors,
+    );
+  }
 }
