@@ -30,6 +30,10 @@ import {
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
 import { discoverPromptTemplates } from "./prompt-templates.ts";
+import {
+  createProviderDirectoryOwner,
+  type ProviderDirectoryStartup,
+} from "./provider-directory.ts";
 import { type PickedSession, type ReadSession, resumeSession } from "./resume-session.ts";
 import {
   type CredentialSnapshot,
@@ -130,7 +134,14 @@ export interface InteractiveOptions {
   readonly cacheWarmingClock?: WarmingClock;
 }
 
-export async function runInteractive(options: InteractiveOptions): Promise<ExitCode> {
+export function runInteractive(options: InteractiveOptions): Promise<ExitCode> {
+  return runInteractiveWithDirectory(options);
+}
+
+export async function runInteractiveWithDirectory(
+  options: InteractiveOptions,
+  startup?: ProviderDirectoryStartup,
+): Promise<ExitCode> {
   const { stderr, signal } = options;
   const render = options.render ?? renderTui;
   const prepareAgentRuns = options.prepareAgentRuns ?? prepareRealAgentRuns;
@@ -141,7 +152,8 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
     credentials,
     env: safeEnv,
     redact,
-  } = prepareProcessCredentials(options.env, options.credentials);
+  } = prepareProcessCredentials(options.env, startup?.credentials ?? options.credentials);
+  const providerDirectory = startup?.owner ?? createProviderDirectoryOwner(credentials);
   const safeOptions: InteractiveOptions = { ...options, env: safeEnv, credentials };
   const refuse = (message: string): ExitCode => {
     stderr(diagnostic(redact(message)));
@@ -174,7 +186,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   // Given flags depend on no Session file, so a typo is refused before a lock or a Worktree.
   const given = options.args.model;
   if (given !== undefined) {
-    const checked = resolveModelSettings(given, credentials);
+    const checked = resolveModelSettings(given, providerDirectory);
     if (!checked.ok) return refuse(givenModelRefusal(given, checked.problem).message);
   }
 
@@ -385,7 +397,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       options.args.model,
       resumed ?? { id: sessionId },
       createSessionLocks({ home, repoRoot: settings.repoRoot }),
-      credentials,
+      providerDirectory,
       redact,
       worktree === undefined
         ? undefined
@@ -454,8 +466,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       model: { provider, id },
       runs,
       given: options.args.model !== undefined,
-      env: safeEnv,
-      credentials,
+      providerDirectory,
       redact,
       newSessionId: options.newSessionId ?? (() => crypto.randomUUID()),
       onCommit(held) {

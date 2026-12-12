@@ -9,8 +9,9 @@ import { BUILD_INFO, formatVersion } from "./build-info.ts";
 import { createConfiguredChildLauncher } from "./child-launcher.ts";
 import { parseCommandLine } from "./command-line.ts";
 import { diagnostic } from "./diagnostics.ts";
-import { runHeadless } from "./headless.ts";
+import { runHeadlessWithDirectory } from "./headless.ts";
 import { markProcessNonDumpable } from "./non-dumpable.ts";
+import { createProviderDirectoryStartup } from "./provider-directory.ts";
 import { dropPtraceCapability } from "./ptrace-capability.ts";
 import { captureCredentialSnapshot, scrubProcessCredentials } from "./run-config.ts";
 import { printSessions } from "./sessions-command.ts";
@@ -163,35 +164,40 @@ async function main(
     parsed.command === "interactive" ? ["SIGINT", "SIGTERM", "SIGHUP"] : ["SIGINT", "SIGTERM"],
   );
   try {
+    const providerDirectory = createProviderDirectoryStartup(credentials);
     // The interactive path goes straight on. The hardening above still applies to it.
     if (parsed.command === "interactive") {
       // Loaded here, not at the top, so a headless run never loads the TUI and its Yoga layout
       // engine: they are startup cost and a failure surface that `coding-agent run` does not need.
-      const { runInteractive } = await import("./interactive.ts");
-      return await runInteractive({
+      const { runInteractiveWithDirectory } = await import("./interactive.ts");
+      return await runInteractiveWithDirectory(
+        {
+          args: parsed.args,
+          cwd,
+          env,
+          stdout: stdout.write,
+          stderr: stderr.write,
+          launcher: children.launcher,
+          signal: cancellation.signal,
+          isTerminal: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+          onReady: cancellation.onRunOpened,
+        },
+        providerDirectory,
+      );
+    }
+    const { exitCode } = await runHeadlessWithDirectory(
+      {
         args: parsed.args,
         cwd,
         env,
-        credentials,
         stdout: stdout.write,
         stderr: stderr.write,
         launcher: children.launcher,
         signal: cancellation.signal,
-        isTerminal: Boolean(process.stdin.isTTY && process.stdout.isTTY),
-        onReady: cancellation.onRunOpened,
-      });
-    }
-    const { exitCode } = await runHeadless({
-      args: parsed.args,
-      cwd,
-      env,
-      credentials,
-      stdout: stdout.write,
-      stderr: stderr.write,
-      launcher: children.launcher,
-      signal: cancellation.signal,
-      onRunOpened: cancellation.onRunOpened,
-    });
+        onRunOpened: cancellation.onRunOpened,
+      },
+      providerDirectory,
+    );
     return exitCode;
   } finally {
     // The run has written its files, so a later signal ends the process the default way.

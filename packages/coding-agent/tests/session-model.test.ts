@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { redactorOfAll } from "../src/diagnostics.ts";
+import { createProviderDirectoryOwner } from "../src/provider-directory.ts";
 import { captureCredentialSnapshot, scrubProcessCredentials } from "../src/run-config.ts";
 import type { SessionListEntry } from "../src/session-list.ts";
 import { type ChosenModel, checkModel, chooseModel } from "../src/session-model.ts";
@@ -94,7 +95,9 @@ describe("choosing the Session's model", () => {
 });
 
 describe("checking the chosen model", () => {
-  const env = { GOOGLE_API_KEY: "sk-google" };
+  const owner = createProviderDirectoryOwner(
+    captureCredentialSnapshot({ GOOGLE_API_KEY: "sk-google" }),
+  );
   const ofSession = (model: { provider: string; id: string }, name?: string): ChosenModel => ({
     ...model,
     from: {
@@ -105,7 +108,7 @@ describe("checking the chosen model", () => {
   });
 
   it("resolves a known model with its provider's credential", () => {
-    const checked = checkModel(ofSession(flash, "fix login redirect"), env, (text) => text);
+    const checked = checkModel(ofSession(flash, "fix login redirect"), owner, (text) => text);
 
     expect(checked.ok).toBe(true);
     if (!checked.ok) return;
@@ -149,14 +152,14 @@ describe("checking the chosen model", () => {
       message: "scripted/scripted-1, the model of Session 0b8f7a2e, is not a known model",
     },
   ])("says where the model came from on $name", ({ chosen, message }) => {
-    expect(checkModel(chosen, env, (text) => text)).toEqual({ ok: false, message });
+    expect(checkModel(chosen, owner, (text) => text)).toEqual({ ok: false, message });
   });
 
   it("redacts a Session name before it cuts it, so no part of a credential shows", () => {
     const name = `${"x".repeat(55)} sk-ant-credential-value`;
     const redact = redactorOfAll([{ reveal: () => "sk-ant-credential-value" }]);
 
-    const checked = checkModel(ofSession(sonnet, name), env, redact);
+    const checked = checkModel(ofSession(sonnet, name), owner, redact);
 
     expect(checked).toEqual({
       ok: false,
@@ -174,7 +177,7 @@ describe("checking the chosen model", () => {
 
     const checked = checkModel(
       ofSession(sonnet, "resumed anthropic session"),
-      snapshot,
+      createProviderDirectoryOwner(snapshot),
       redactorOfAll(snapshot),
     );
 

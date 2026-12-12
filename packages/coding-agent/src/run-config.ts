@@ -3,7 +3,6 @@ import { access, chmod, mkdir, open, realpath, rmdir, stat } from "node:fs/promi
 import { dirname, resolve } from "node:path";
 import type { RunLimits } from "@coding-agent/agent-core";
 import {
-  createProviderDirectory,
   type Model,
   PROVIDER_CREDENTIAL_ENV_VARS,
   PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER,
@@ -12,6 +11,12 @@ import { errnoOf, normalizeWindowsShellPath } from "@coding-agent/tools";
 import { type Redact, redactorOfAll } from "./diagnostics.ts";
 import { readAtMost } from "./files.ts";
 import { type AgentRunFlags, isProviderId, type ProviderId } from "./flags.ts";
+import {
+  createProviderDirectoryOwner,
+  findModel,
+  type ModelBinding,
+  type ProviderDirectoryOwner,
+} from "./provider-directory.ts";
 import type { Profile, RunArgs } from "./run-args.ts";
 
 // The ADR 0003 §4 defaults. CDA-59 chose cancellationGraceMs: long enough for a tool or
@@ -230,6 +235,7 @@ export interface VerificationConfig {
 export interface AgentRunSettings {
   readonly model: Model;
   readonly credential: ResolvedCredential;
+  readonly bindModel: () => ModelBinding | undefined;
   readonly sampling: SamplingSettings;
   readonly transportRetryBound: number;
   // The canonical Repository Root.
@@ -268,6 +274,7 @@ export interface ResolveRunConfigContext {
   readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly credentials?: CredentialSnapshot;
+  readonly providerDirectory?: ProviderDirectoryOwner;
 }
 
 type Refusal = Extract<ResolveRunConfigResult, { code: "INVALID_CONFIGURATION" }>;
@@ -513,12 +520,13 @@ export interface ModelId {
 
 export type ModelSettings = Pick<
   AgentRunSettings,
-  "model" | "credential" | "sampling" | "transportRetryBound"
+  "model" | "credential" | "bindModel" | "sampling" | "transportRetryBound"
 >;
 
 // Each entry point words it for where the model came from.
 export type ModelProblem =
   | { readonly code: "unknown_model" }
+  | { readonly code: "unusable_provider" }
   | { readonly code: "no_credential"; readonly variables: readonly [string, ...string[]] };
 
 export type ResolvedModel =
@@ -530,16 +538,21 @@ const snapshotOf = (source: CredentialSource): CredentialSnapshot =>
 
 export function resolveModelSettings(
   { provider, id }: ModelId,
-  source: CredentialSource,
+  owner: ProviderDirectoryOwner,
 ): ResolvedModel {
   const unknown = { ok: false, problem: { code: "unknown_model" } } as const;
   if (!isProviderId(provider)) return unknown;
-  const model = createProviderDirectory().getModel(provider, id);
+  const snapshot = owner.reader.snapshot();
+  const model = findModel(snapshot, provider, id);
   if (model === undefined) return unknown;
+  const providerSnapshot = snapshot.providers.find(({ id }) => id === provider);
+  if (providerSnapshot?.configuration.usable === false) {
+    return { ok: false, problem: { code: "unusable_provider" } };
+  }
 
   const variables = PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER[provider];
-  const resolvedCredential = snapshotOf(source).resolve(variables);
-  if (resolvedCredential === undefined) {
+  const resolvedCredential = owner.execution.credential(provider);
+  if (providerSnapshot?.credentialStatus.state === "missing" || resolvedCredential === undefined) {
     return { ok: false, problem: { code: "no_credential", variables } };
   }
 
@@ -548,6 +561,7 @@ export function resolveModelSettings(
     value: {
       model,
       credential: resolvedCredential,
+      bindModel: () => owner.execution.bind(provider, id),
       sampling: SAMPLING_BY_PROVIDER[provider],
       transportRetryBound: TRANSPORT_RETRY_BOUND,
     },
@@ -562,6 +576,8 @@ export function givenModelRefusal(given: ModelId, problem: ModelProblem): Refusa
   switch (problem.code) {
     case "unknown_model":
       return refuse("--model", `--model "${given.id}" is not a known ${given.provider} model`);
+    case "unusable_provider":
+      return refuse("--provider", `configuration for --provider ${given.provider} is unusable`);
     case "no_credential":
       return refuse(
         problem.variables[0],
@@ -609,7 +625,10 @@ export async function resolveAgentRunSettings(
   context: ResolveRunConfigContext,
 ): Promise<Checked<AgentRunSettings>> {
   const given = { provider: flags.provider, id: flags.model };
-  const model = resolveModelSettings(given, context.credentials ?? context.env);
+  const owner =
+    context.providerDirectory ??
+    createProviderDirectoryOwner(context.credentials ?? captureCredentialSnapshot(context.env));
+  const model = resolveModelSettings(given, owner);
   if (!model.ok) return givenModelRefusal(given, model.problem);
   const workspace = await resolveWorkspaceSettings(flags, context);
   if (!workspace.ok) return workspace;

@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { messageOf, type Redact } from "./diagnostics.ts";
+import type { ProviderDirectoryOwner } from "./provider-directory.ts";
 import {
-  type CredentialSource,
   givenModelRefusal,
   type ModelId,
   type ModelSettings,
@@ -59,10 +59,10 @@ export type CheckedModel =
 
 export function checkModel(
   chosen: ChosenModel,
-  env: CredentialSource,
+  owner: ProviderDirectoryOwner,
   redact: Redact,
 ): CheckedModel {
-  const resolved = resolveModelSettings(chosen, env);
+  const resolved = resolveModelSettings(chosen, owner);
   if (resolved.ok) return resolved;
   const { from } = chosen;
   if (from.kind === "flags") {
@@ -74,6 +74,8 @@ export function checkModel(
   switch (resolved.problem.code) {
     case "unknown_model":
       return { ok: false, message: `${subject} is not a known model` };
+    case "unusable_provider":
+      return { ok: false, message: `${subject} has an unusable provider configuration` };
     case "no_credential":
       return {
         ok: false,
@@ -108,7 +110,7 @@ export async function resolveSessionModel(
   given: ModelId | undefined,
   opened: SessionFacts,
   locks: SessionLocks,
-  env: CredentialSource,
+  owner: ProviderDirectoryOwner,
   redact: Redact,
   startingLocks?: SessionLocks,
 ): Promise<CheckedModel> {
@@ -125,5 +127,5 @@ export async function resolveSessionModel(
   }
   const chosen = chooseModel(facts);
   if (chosen === undefined) return { ok: false, message: "No model: pass --provider and --model" };
-  return checkModel(chosen, env, redact);
+  return checkModel(chosen, owner, redact);
 }
