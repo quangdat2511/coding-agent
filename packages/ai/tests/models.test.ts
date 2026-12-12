@@ -1,7 +1,16 @@
 import { describe, expect, it } from "bun:test";
-import { defineProvider, ProviderDirectory } from "../src/models.ts";
+import { Value } from "typebox/value";
+import {
+  checkComposedModel,
+  createOpenRouterProvider,
+  defineProvider,
+  ModelMetadataSchema,
+  ProviderDirectory,
+} from "../src/index.ts";
+import openRouterCatalog from "../src/providers/openrouter.models.json";
 import type { Context, Model, StreamOptions } from "../src/types.ts";
 import { createModelEventStream } from "../src/utils/event-stream.ts";
+import { loadFixture, sseResponse, withFixtureFetch } from "./fixtures/fixture-fetch.ts";
 
 describe("ProviderDirectory", () => {
   const dummyModel: Model = {
@@ -43,6 +52,133 @@ describe("ProviderDirectory", () => {
 
     expect(registry.getModel("mock-provider", "unknown-model")).toBeUndefined();
     expect(registry.getModel("unknown-provider", "test-model-1")).toBeUndefined();
+  });
+
+  it("preserves built-in metadata through exact lookup without changing the request cap", async () => {
+    const directory = new ProviderDirectory();
+    const unknown = {
+      id: "catalog-test/unknown",
+      name: "Catalog test",
+      provider: "openrouter",
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    };
+    const known = {
+      ...unknown,
+      id: "catalog-test/known",
+      contextWindow: 128_000,
+      maxOutputTokens: 128_000,
+      thinkingLevels: { low: "low", max: "high" },
+    };
+    const originalLength = openRouterCatalog.length;
+    openRouterCatalog.push(known, unknown);
+    try {
+      directory.setProvider(createOpenRouterProvider());
+    } finally {
+      openRouterCatalog.length = originalLength;
+    }
+
+    const knownModel = directory.getModel("openrouter", known.id);
+    expect(knownModel).toMatchObject(known);
+    if (!knownModel) throw new Error("Missing built-in model");
+    const unknownModel = directory.getModel("openrouter", unknown.id);
+    expect(unknownModel?.id).toBe(unknown.id);
+    expect(unknownModel).not.toHaveProperty("contextWindow");
+    expect(unknownModel).not.toHaveProperty("maxOutputTokens");
+    expect(unknownModel).not.toHaveProperty("thinkingLevels");
+    expect(directory.getModel("openrouter", "catalog-test/KNOWN")).toBeUndefined();
+
+    const maxTokens = known.maxOutputTokens + 1;
+    const bodies: unknown[] = [];
+    await withFixtureFetch(
+      async (request) => {
+        bodies.push(await request.json());
+        return sseResponse(loadFixture("openrouter/text-streaming.txt"));
+      },
+      async () => {
+        const stream = directory.stream(
+          knownModel,
+          { messages: [{ role: "user", content: "Hello" }] },
+          { apiKey: "fixture-key", maxTokens },
+        );
+        expect((await stream.result()).finishReason.reason).toBe("end_turn");
+      },
+    );
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toMatchObject({ model: known.id, max_tokens: maxTokens });
+    expect(bodies[0]).not.toHaveProperty("reasoning_effort");
+  });
+
+  it("rejects malformed metadata in the shared schema and composed model check", () => {
+    const invalidLevels = [
+      null,
+      [],
+      {},
+      { max: "high", bogus: "x" },
+      { max: "high\n" },
+      { max: "high", low: undefined },
+      Object.defineProperty({ max: "high" }, "bogus", { value: "x" }),
+    ];
+    for (const thinkingLevels of invalidLevels) {
+      const metadata = { thinkingLevels };
+      expect(Value.Check(ModelMetadataSchema, metadata)).toBe(false);
+      expect(checkComposedModel(metadata).ok).toBe(false);
+    }
+    const trimmed = { thinkingLevels: { max: "first\nsecond" } };
+    expect(Value.Check(ModelMetadataSchema, trimmed)).toBe(true);
+    expect(checkComposedModel(trimmed)).toEqual({ ok: true });
+    expect(
+      checkComposedModel({
+        contextWindow: 1,
+        maxOutputTokens: Symbol(),
+      }),
+    ).toEqual({
+      ok: false,
+      problems: [{ code: "INVALID_OUTPUT_LIMIT", field: "maxOutputTokens" }],
+    });
+    expect(checkComposedModel({ thinkingLevels: { low: "low" } })).toEqual({
+      ok: false,
+      problems: [{ code: "THINKING_LEVEL_MAX_REQUIRED", field: "thinkingLevels.max" }],
+    });
+  });
+
+  it("checks metadata fields and cross-field constraints on composed models", () => {
+    expect(
+      checkComposedModel({ ...dummyModel, contextWindow: 8_000, maxOutputTokens: 16_000 }),
+    ).toEqual({
+      ok: false,
+      problems: [{ code: "OUTPUT_LIMIT_EXCEEDS_CONTEXT_WINDOW", field: "maxOutputTokens" }],
+    });
+    expect(checkComposedModel({ ...dummyModel, contextWindow: 8_000.5 })).toEqual({
+      ok: false,
+      problems: [{ code: "INVALID_CONTEXT_WINDOW", field: "contextWindow" }],
+    });
+    expect(
+      checkComposedModel({ ...dummyModel, thinkingLevels: { low: " low ", max: "high" } }),
+    ).toEqual({
+      ok: false,
+      problems: [{ code: "INVALID_THINKING_LEVEL_VALUE", field: "thinkingLevels.low" }],
+    });
+    expect(
+      checkComposedModel({ id: "unannotated", name: "Unannotated", provider: "test" }),
+    ).toEqual({
+      ok: true,
+    });
+  });
+
+  it("accepts each safe integer boundary and rejects output limits outside it", () => {
+    for (const limit of [1, Number.MAX_SAFE_INTEGER]) {
+      const metadata = { contextWindow: limit, maxOutputTokens: limit };
+      expect(Value.Check(ModelMetadataSchema, metadata)).toBe(true);
+      expect(checkComposedModel(metadata)).toEqual({ ok: true });
+      expect(checkComposedModel({ maxOutputTokens: limit })).toEqual({ ok: true });
+    }
+    for (const maxOutputTokens of [0, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(Value.Check(ModelMetadataSchema, { maxOutputTokens })).toBe(false);
+      expect(checkComposedModel({ maxOutputTokens })).toEqual({
+        ok: false,
+        problems: [{ code: "INVALID_OUTPUT_LIMIT", field: "maxOutputTokens" }],
+      });
+    }
   });
 
   it("should dispatch stream calls to the matching provider", () => {

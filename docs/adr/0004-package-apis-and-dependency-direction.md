@@ -137,6 +137,15 @@ transport retries as well should require a bound of zero, which this contract pe
 Not exported: SDK clients, the HTTP layer, retry internals, per-provider quirk shims, and partial
 Tool Call argument accumulation.
 
+**Amendment (CDA-354).** `Model` carries optional `contextWindow`, `maxOutputTokens`, and
+`thinkingLevels` metadata. AI exports shared structural schemas and the pure
+`checkComposedModel` validation contract. Provider construction validates declared metadata, and
+callers repeat cross-field validation after composing model declarations. A missing field remains
+unknown. `ProviderDirectory.getModel` preserves metadata through exact lookup.
+`StreamOptions.maxTokens` is the output cap the caller sends. Coding Agent must keep its output
+cap at or below a known `Model.maxOutputTokens`
+([CDA-355](https://datn-fit-hcmus.atlassian.net/browse/CDA-355)).
+
 ### 3. `@coding-agent/agent-core`
 
 Agent Core owns the Agent Run lifecycle and state machine, Tool Call preflight and dispatch, the
@@ -751,6 +760,42 @@ was checked against Pi `1.7.0`'s 15 runtime values and 149 types in `@earendil-w
 | `SessionStartEvent`, `SessionShutdownEvent`, `InputEvent`, `InputEventResult`, `ToolCallEvent`, `ToolCallEventResult` | kept: standard `<HookName>Event`/`<HookName>EventResult` TypeScript naming with divergent shapes (block-only `tool_call` → `PERMISSION_DENIED`, `InputKind`, no `session_before_*`) |
 | `ctx.ui.{select, confirm, input, editor, notify, setStatus, setWidget}`, `ctx.hasUI`, `api.registerShortcut`, `api.appendEntry` | kept: ergonomic familiarity over data-only TUI projection and owner-scoped `extension_entry` records |
 
+**Amendment (CDA-354).** `ThinkingLevel`, `ModelMetadataSchema`, `checkComposedModel`,
+`ComposedModelCheck`, and `ComposedModelProblem` are AI public API names. `checkComposedModel`
+returns discriminated structured problems for invalid metadata fields and cross-field constraints.
+At Pi `9841914c71a74d81abe07f751aefd271fd924e63`, `ThinkingLevel` matches the accepted Thinking Level
+term. The packages have no matching names for `ModelMetadataSchema`, `checkComposedModel`,
+`ComposedModelCheck`, or `ComposedModelProblem`.
+
+Names for the Model Registry work follow the [CDA-253 naming decision](https://datn-fit-hcmus.atlassian.net/browse/CDA-253?focusedCommentId=10486), with the Model Type outcome from CDA-265.
+
+| Pi export (package, commit) | Decision |
+| --- | --- |
+| `ModelRegistry` (`pi-coding-agent`, `9841914`) | avoided: the concept is the Provider Directory |
+| `Models`, `createModels`, `ModelsStore` (`pi-ai`, `9841914`) | avoided: `ProviderDirectory`, `createProviderDirectory()` |
+| `ModelRuntime`, `ModelInfo` (`pi-coding-agent`, `9841914`) | avoided; names by CDA-259 |
+| `ProviderConfig`, `ProviderModelConfig` (`pi-coding-agent`, `9841914`) | avoided; Models File schema names by CDA-254/255 |
+| `CredentialStore`, `Credential`, `OAuthCredential`, `ApiKeyCredential`, `AuthCheck` (`pi-ai`, `9841914`) | avoided; names under Provider Credentials and Credential Status by CDA-257/258/267 |
+| `ThinkingLevel` (`pi-ai`, `pi-agent-core`, `9841914`) | kept: glossary term Thinking Level; its levels are set by CDA-263, not copied from Pi |
+| `ModelThinkingLevel`, `ThinkingLevelMap`, `getSupportedThinkingLevels`, `clampThinkingLevel` (`pi-ai`, `9841914`) | avoided |
+| `ScopedModel` (`pi-coding-agent`, `9841914`) | kept: glossary term Scoped Model |
+| `ModelScopeDiagnostic`, `resolveModelScopeWithDiagnostics`, `resolveCliModel` (`pi-coding-agent`, `9841914`) | avoided |
+| `ModelChangeEntry`, `ThinkingLevelChangeEntry` (`pi-coding-agent`, `9841914`) | avoided; Session file record names by CDA-261 |
+| `ModelSelectorComponent`, `ThinkingSelectorComponent` (`pi-coding-agent`, `9841914`) | avoided; `tui` names its own view types |
+| `ProjectTrustStore`, `ProjectTrustDecision`, `ProjectTrustContext`, `DefaultProjectTrust` (`pi-coding-agent`, `9841914`) | avoided |
+| `ModelType` (`pi-ai`, `00ba0b0` †) | avoided: there is no Model Type; every model is a chat model ([CDA-265](https://datn-fit-hcmus.atlassian.net/browse/CDA-265)) |
+| `AnyModel`, `ModelTypeMap`, `getModelType`, `isModelType` (`pi-ai`, `00ba0b0` †) | avoided |
+| `VirtualModelDefinition`, `VirtualModelStateData`, `ModelRoute`, `ModelRouteReason`, `ModelRouteRequest`, `VIRTUAL_MODEL_STATE_ENTRY`, `ExtensionVirtualModel` (`pi-coding-agent`, `00ba0b0` †) | avoided |
+| `ModelsStoreEntry`, `ModelsStoreOperationOptions` (`pi-ai`, `00ba0b0` †) | avoided |
+| `ModelSelectEvent`, `ModelSelectSource`, `ThinkingLevelSelectEvent`, `ModelCycleResult` (`pi-coding-agent`, `00ba0b0` †) | avoided; Extension Hook names by CDA-266, Session names by CDA-261 |
+| `ResolveCliModelResult`, `ResolveModelScopeResult`, `CreateModelRuntimeOptions`, `ModelRuntimeAuthOverrides` (`pi-coding-agent`, `00ba0b0` †) | avoided |
+| `CredentialSynchronizationError`, `readStoredCredential`, `LoginDialogComponent`, `OAuthSelectorComponent` (`pi-coding-agent`, `00ba0b0` †) | avoided; names by CDA-257/267 |
+| `ProjectTrustEvent`, `ProjectTrustEventDecision`, `ProjectTrustEventResult`, `ProjectTrustHandler`, `ProjectTrustStoreEntry`, `ProjectTrustUpdate`, `hasTrustRequiringProjectResources` (`pi-coding-agent`, `00ba0b0` †) | avoided |
+| `ModelCost` (`pi-ai`, `9841914`) | kept: the glossary term Model Cost |
+| `Usage` (`pi-ai`, `9841914`) | kept: the glossary term Usage |
+
+† These names were checked at `00ba0b0` because they do not occur at the record commit.
+
 ### 9. Enforcement
 
 Each new package gets a `package.json` that follows `packages/ai`: `private: true` and
@@ -1007,9 +1052,10 @@ On 2026-11-26, [CDA-138](https://datn-fit-hcmus.atlassian.net/browse/CDA-138),
   `ControllerUpdate`, `SessionLogEntry`, `SessionListEntry` and `projectSessionLogEntry` were
   checked on 2026-11-25 against Pi commit `9841914c71a74d81abe07f751aefd271fd924e63`; none occurs in
   its packages.
-- **Pi names and Model Cost** (§8, CDA-205): `ModelCost` and `UsageCost` were checked on 2026-11-26
-  against Pi commit `9841914c71a74d81abe07f751aefd271fd924e63`; neither occurs in its packages
-  (`pi-ai` exports `UsageCost` with different field semantics, and has no `ModelCost` type).
+- **Pi names and Model Cost** (§8, CDA-205, corrected by CDA-354): Pi's `pi-ai` at
+  `9841914c71a74d81abe07f751aefd271fd924e63` exports `ModelCost` and `Usage`. The project keeps
+  those names for the Model Cost and Usage glossary terms. `UsageCost` has no matching Pi export
+  at that commit.
   `calculateCost` matches Pi's function name in `pi-ai`, but is kept because it is the canonical
   domain term for calculating usage cost from model rates, taking decoupled `ModelCost` and `Usage`
   rather than Pi's full `Model` object.

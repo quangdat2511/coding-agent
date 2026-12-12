@@ -9,6 +9,7 @@ import {
   CUSTOM_CHAT_COMPLETIONS_CAPABILITIES,
   withModelOverrides,
 } from "../capabilities.ts";
+import { InvalidModelMetadataError, ModelMetadataSchema } from "../model-validation.ts";
 import { defineProvider, type Provider, type ProviderApi } from "../models.ts";
 import type { Model, ModelCapabilities, ModelCost } from "../types.ts";
 
@@ -86,6 +87,7 @@ export const CustomModelConfigSchema = Type.Object(
         { additionalProperties: false },
       ),
     ),
+    ...ModelMetadataSchema.properties,
   },
   { additionalProperties: false },
 );
@@ -163,6 +165,15 @@ export function createCustomProvider(config: CustomProviderConfig): Provider {
       capabilities,
       ...(cost !== undefined ? { cost } : {}),
       ...(modelConfig.promptCache !== undefined ? { promptCache: modelConfig.promptCache } : {}),
+      ...(modelConfig.contextWindow !== undefined
+        ? { contextWindow: modelConfig.contextWindow }
+        : {}),
+      ...(modelConfig.maxOutputTokens !== undefined
+        ? { maxOutputTokens: modelConfig.maxOutputTokens }
+        : {}),
+      ...(modelConfig.thinkingLevels !== undefined
+        ? { thinkingLevels: modelConfig.thinkingLevels }
+        : {}),
     };
   });
 
@@ -182,14 +193,25 @@ export function createCustomProvider(config: CustomProviderConfig): Provider {
             },
   };
 
-  return defineProvider({
-    id: config.id,
-    name: config.name ?? config.id,
-    variant: config.variant,
-    baseUrl: normalizedBaseUrl,
-    auth,
-    headers: config.headers,
-    models: mappedModels,
-    api: { stream: variantDefinition.stream },
-  });
+  try {
+    return defineProvider({
+      id: config.id,
+      name: config.name ?? config.id,
+      variant: config.variant,
+      baseUrl: normalizedBaseUrl,
+      auth,
+      headers: config.headers,
+      models: mappedModels,
+      api: { stream: variantDefinition.stream },
+    });
+  } catch (error) {
+    if (!(error instanceof InvalidModelMetadataError)) throw error;
+    const errors = error.problems.map(
+      ({ field, code }) => `/models/${error.modelIndex}/${field.replace(".", "/")}: ${code}`,
+    );
+    throw new CustomProviderValidationError(
+      `Invalid CustomProviderConfig:\n${errors.join("\n")}`,
+      errors,
+    );
+  }
 }

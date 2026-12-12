@@ -1,4 +1,5 @@
 import type { ProviderCredentials } from "./auth/types.ts";
+import { checkComposedModel, InvalidModelMetadataError } from "./model-validation.ts";
 import type {
   ApiVariant,
   Context,
@@ -53,6 +54,13 @@ export interface ProviderOptions {
 }
 
 export function defineProvider(input: ProviderOptions): Provider {
+  for (const [index, model] of input.models.entries()) {
+    const check = checkComposedModel(model);
+    if (!check.ok) {
+      throw new InvalidModelMetadataError(model, index, check.problems);
+    }
+  }
+
   return {
     id: input.id,
     name: input.name ?? input.id,

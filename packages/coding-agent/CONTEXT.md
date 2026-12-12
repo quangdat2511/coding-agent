@@ -15,6 +15,10 @@ The person's own file of Coding Agent settings, read once when Coding Agent star
 never supplies one.
 _Avoid_: Config file, preferences, project settings
 
+**Models File**:
+The person's own file of model declarations: Custom Providers, and changes to the models of built-in Model Providers. It is read once when Coding Agent starts, it is separate from the Settings File, and a repository never supplies one. If any part of it is invalid, none of it is used.
+_Avoid_: models.json, model config, custom models file
+
 ### Sessions
 
 **Session**:
