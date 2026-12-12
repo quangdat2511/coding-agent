@@ -4,6 +4,7 @@ export * from "./cache-warming.ts";
 export * from "./capabilities.ts";
 export * from "./cost.ts";
 export * from "./credentials.ts";
+export * from "./model-validation.ts";
 export * from "./models.ts";
 export * from "./providers/anthropic.ts";
 export * from "./providers/custom.ts";
