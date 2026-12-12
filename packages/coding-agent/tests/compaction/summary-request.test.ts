@@ -4,8 +4,6 @@ import type {
   AssistantContentBlock,
   AssistantMessage,
   Context,
-  ModelStream,
-  ModelStreamEvent,
   NormalizedFinishReason,
   Usage,
 } from "@coding-agent/ai";
@@ -21,15 +19,8 @@ import {
   type SummaryRequestInput,
   summaryRequestContext,
 } from "../../src/compaction/summary-request.ts";
-import type { SessionModelPort } from "../../src/model-port.ts";
 import { assistant, calls, results, sized, user } from "../support/compaction-messages.ts";
-
-type StreamRequest = Parameters<SessionModelPort["stream"]>[1];
-
-interface Sent {
-  readonly context: Context;
-  readonly request: StreamRequest;
-}
+import { fakeModel, hangingAfter, type Sent, streamOf } from "../support/fake-session-model.ts";
 
 const usage: Usage = { inputTokens: 900, outputTokens: 120, raw: { provider: "fake" } };
 const usageTotals = { inputTokens: 900, outputTokens: 120 };
@@ -47,44 +38,11 @@ const answer = (
 
 const text = (value: string): AssistantContentBlock => ({ type: "text", text: value });
 
-function streamOf(events: readonly ModelStreamEvent[]): ModelStream {
-  return {
-    async *[Symbol.asyncIterator]() {
-      yield* events;
-    },
-    result: async () => answer([]),
-  };
-}
-
 const finished = (message: AssistantMessage) =>
   streamOf([{ type: "stream_start" }, { type: "turn_end", message }]);
 
-// A stream that reports usage, then never ends and ignores its signal, as a stuck connection would.
-const stuck: ModelStream = {
-  async *[Symbol.asyncIterator]() {
-    yield { type: "turn_delta", usage };
-    await new Promise(() => undefined);
-  },
-  result: () => new Promise(() => undefined),
-};
-
-function fakeModel(respond: () => ModelStream, sent: Sent[] = [], provider = "fake") {
-  const model: SessionModelPort = {
-    identity: { id: "fake", name: "Fake", provider },
-    capabilities: {
-      parallelToolCallControl: true,
-      cancellation: "client_abort_only",
-      toolArgumentDelivery: "whole",
-      usageTiming: "final",
-      serverSideTools: false,
-    },
-    stream: (context, request) => {
-      sent.push({ context, request });
-      return respond();
-    },
-  };
-  return model;
-}
+// A stream that reports usage, then never ends and ignores its signal.
+const stuck = hangingAfter({ type: "turn_delta", usage });
 
 const input: SummaryRequestInput = {
   conversation: "[User]: Fix the login redirect\n\n[Assistant]: Reading src/login.ts",
@@ -265,7 +223,8 @@ describe("requestSummary", () => {
     expect(sent[0]?.context).toEqual(summaryRequestContext(input));
     expect(sent[0]?.request.parallelToolCalls).toBe(false);
     expect(sent[0]?.request.maxOutputTokens).toBeUndefined();
-    expect(sent[0]?.request.cacheRetention).toBeUndefined();
+    // No later request reads this prefix, so the request writes no prompt cache.
+    expect(sent[0]?.request.cacheRetention).toBe("none");
     expect(sent[0]?.request.sessionId).toBeUndefined();
     expect(SUMMARY_TIMEOUT_MS).toBe(120_000);
   });
@@ -396,13 +355,10 @@ describe("requestSummary", () => {
 
   it("returns the notes at turn_end, also when the stream stays open after it", async () => {
     const sent: Sent[] = [];
-    const openAfterEnd: ModelStream = {
-      async *[Symbol.asyncIterator]() {
-        yield { type: "turn_end", message: answer([text("## Goal\nFix login")]) };
-        await new Promise(() => undefined);
-      },
-      result: () => new Promise(() => undefined),
-    };
+    const openAfterEnd = hangingAfter({
+      type: "turn_end",
+      message: answer([text("## Goal\nFix login")]),
+    });
     const model = fakeModel(() => openAfterEnd, sent);
 
     const outcome = await requestSummary({ model, input, signal: live(), timeoutMs: 1_000 });

@@ -1,4 +1,9 @@
-import type { NormalizedFinishReason } from "@coding-agent/ai";
+import type {
+  AssistantMessage,
+  ModelStream,
+  NormalizedFinishReason,
+  Usage,
+} from "@coding-agent/ai";
 
 // What the Session naming request (ADR 0009 §4.10) and the summary request (ADR 0013 §9) share.
 // Each sends one request on the Session's model, outside the Agent Run loop, and needs a whole
@@ -21,6 +26,34 @@ export const FINISHED_REASONS: ReadonlySet<NormalizedFinishReason> = new Set([
  */
 export function outputCapFor(provider: string, anthropicCap: number): number | undefined {
   return provider === "anthropic" ? anthropicCap : undefined;
+}
+
+/** How the stream of a request ended: with the model's final message, an error event, or neither. */
+export type StreamEnd =
+  | { readonly kind: "message"; readonly message: AssistantMessage }
+  | { readonly kind: "error"; readonly message: string }
+  | { readonly kind: "ended" };
+
+/**
+ * Reads `stream` until its final message or its error event, and passes each usage that the
+ * provider reports to `onUsage`, the final message's usage last. The answer is whole at
+ * `turn_end`, as in Agent Core's Model Turn, so a stream that stays open after it does not hold the
+ * answer back until the timeout. The caller judges the message, for example with
+ * FINISHED_REASONS.
+ */
+export async function readStream(
+  stream: ModelStream,
+  onUsage: (usage: Usage) => void = () => undefined,
+): Promise<StreamEnd> {
+  for await (const event of stream) {
+    if (event.type === "turn_delta" && event.usage !== undefined) onUsage(event.usage);
+    if (event.type === "error") return { kind: "error", message: event.error.message };
+    if (event.type === "turn_end") {
+      if (event.message.usage !== undefined) onUsage(event.message.usage);
+      return { kind: "message", message: event.message };
+    }
+  }
+  return { kind: "ended" };
 }
 
 export type RaceOutcome<T> =

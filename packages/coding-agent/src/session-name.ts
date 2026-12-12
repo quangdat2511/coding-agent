@@ -1,5 +1,5 @@
 import type { AssistantMessage, Usage } from "@coding-agent/ai";
-import { FINISHED_REASONS, outputCapFor, raceTimeout } from "./answer-request.ts";
+import { FINISHED_REASONS, outputCapFor, raceTimeout, readStream } from "./answer-request.ts";
 import type { Redact } from "./diagnostics.ts";
 import type { SessionModelPort } from "./model-port.ts";
 import { SHORT_SESSION_ID_LENGTH } from "./session-id.ts";
@@ -139,12 +139,8 @@ async function answerOf(
       ...(cap === undefined ? {} : { maxOutputTokens: cap }),
     },
   );
-  for await (const event of stream) {
-    if (event.type === "error") return undefined;
-    // The answer is whole at turn_end, even when the stream stays open after it.
-    if (event.type === "turn_end") {
-      return FINISHED_REASONS.has(event.message.finishReason.reason) ? event.message : undefined;
-    }
-  }
-  return undefined;
+  const end = await readStream(stream);
+  return end.kind === "message" && FINISHED_REASONS.has(end.message.finishReason.reason)
+    ? end.message
+    : undefined;
 }

@@ -5,6 +5,7 @@ import {
   outputCapFor,
   type RaceOutcome,
   raceTimeout,
+  readStream,
 } from "../answer-request.ts";
 import type { SessionModelPort } from "../model-port.ts";
 import { stripRawUsage } from "../turn-cost.ts";
@@ -146,8 +147,8 @@ export async function requestSummary({
   timeoutMs = SUMMARY_TIMEOUT_MS,
 }: RequestSummaryOptions): Promise<SummaryOutcome> {
   let usage: Usage | undefined;
-  const observe = (reported: Usage | undefined) => {
-    if (reported !== undefined) usage = reported;
+  const observe = (reported: Usage) => {
+    usage = reported;
   };
   const withUsage = () => (usage === undefined ? {} : { usage: stripRawUsage(usage) });
 
@@ -181,28 +182,26 @@ async function summaryAnswer(
   model: SessionModelPort,
   input: SummaryRequestInput,
   signal: AbortSignal,
-  observe: (usage: Usage | undefined) => void,
+  observe: (usage: Usage) => void,
 ): Promise<Answer> {
   const cap = summaryOutputCap(model.identity.provider);
-  // No cacheRetention, no sessionId and no reasoning control (ADR 0013 §9).
+  // No prompt cache write: no later request reads this prefix (ADR 0013 §9, as amended). No
+  // sessionId and no reasoning control.
   const stream = model.stream(summaryRequestContext(input), {
     signal,
     parallelToolCalls: false,
+    cacheRetention: "none",
     ...(cap === undefined ? {} : { maxOutputTokens: cap }),
   });
-  for await (const event of stream) {
-    if (event.type === "turn_delta") observe(event.usage);
-    if (event.type === "error") {
-      return { ok: false, message: `the summary request failed: ${event.error.message}` };
-    }
-    // The answer is whole at turn_end, as in Agent Core's Model Turn: a stream that stays open
-    // after it does not hold the answer back until the timeout.
-    if (event.type === "turn_end") {
-      observe(event.message.usage);
-      return answerFrom(event.message);
-    }
+  const end = await readStream(stream, observe);
+  switch (end.kind) {
+    case "error":
+      return { ok: false, message: `the summary request failed: ${end.message}` };
+    case "ended":
+      return { ok: false, message: "the summary request ended without an answer" };
+    case "message":
+      return answerFrom(end.message);
   }
-  return { ok: false, message: "the summary request ended without an answer" };
 }
 
 function answerFrom(message: AssistantMessage): Answer {

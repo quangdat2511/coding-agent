@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { FINISHED_REASONS, outputCapFor, raceTimeout } from "../src/answer-request.ts";
+import { FINISHED_REASONS, outputCapFor, raceTimeout, readStream } from "../src/answer-request.ts";
+import { hangingAfter, streamOf } from "./support/fake-session-model.ts";
 
 const never = () => new Promise<string>(() => undefined);
 
@@ -96,5 +97,40 @@ describe("the shared answer rules", () => {
     expect(outputCapFor("anthropic", 8192)).toBe(8192);
     expect(outputCapFor("openai", 8192)).toBeUndefined();
     expect(outputCapFor("google", 1024)).toBeUndefined();
+  });
+});
+
+describe("readStream", () => {
+  it("ends at turn_end with the message, and passes every reported usage in order", async () => {
+    const message = {
+      role: "assistant" as const,
+      content: [{ type: "text" as const, text: "done" }],
+      model: "fake",
+      finishReason: { reason: "end_turn" as const, rawReason: "stop" },
+      usage: { inputTokens: 10, outputTokens: 4 },
+    };
+    const seen: unknown[] = [];
+
+    const end = await readStream(
+      hangingAfter(
+        { type: "turn_delta", usage: { inputTokens: 10, outputTokens: 1 } },
+        { type: "turn_end", message },
+      ),
+      (usage) => seen.push(usage),
+    );
+
+    expect(end).toEqual({ kind: "message", message });
+    expect(seen).toEqual([
+      { inputTokens: 10, outputTokens: 1 },
+      { inputTokens: 10, outputTokens: 4 },
+    ]);
+  });
+
+  it("reports an error event, and a stream that ends with neither", async () => {
+    expect(await readStream(streamOf([{ type: "error", error: { message: "503" } }]))).toEqual({
+      kind: "error",
+      message: "503",
+    });
+    expect(await readStream(streamOf([{ type: "stream_start" }]))).toEqual({ kind: "ended" });
   });
 });

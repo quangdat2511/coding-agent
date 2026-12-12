@@ -379,8 +379,9 @@ One summary request on the Session's model turns the replaced messages into note
 - Output cap, as [CDA-192](https://datn-fit-hcmus.atlassian.net/browse/CDA-192) decided for the
   naming request: `anthropic` gets `maxOutputTokens: 8192`, and the other providers get no cap.
   One cap for every provider fails on OpenAI reasoning models, which reject `max_tokens`, and on
-  models that spend the cap reasoning. `ai` has no reasoning control and no option to skip prompt
-  cache writes, so the request sets neither.
+  models that spend the cap reasoning. `ai` has no reasoning control, so the request sets none.
+  The request passes `cacheRetention: "none"`, as the naming request does, because no later
+  request reads its prefix (amended by CDA-312, §17).
 - Only a finished answer counts: finish reason `end_turn` or `stop_sequence`, as for the naming
   request. The port returns `failed` for a stop at the output cap, `content_filter`, an error,
   empty text after trimming, or any Tool Call. A cut summary must never replace part of the
@@ -423,7 +424,8 @@ The Compaction Summary is a `UserMessage` with string content, worded by Coding 
 notes, the current Coding Task's prompt and the two file lists in `<compaction_summary>`, and ADR
 0009 §2 gives its form. Coding Agent escapes every start or end tag of `compaction_summary`,
 `current_task`, `read_files`, `modified_files` and `focus` in the text that it wraps: the notes,
-the prompt, the paths and the focus text. It escapes them as `WRAPPER_TAG` in
+the prompt, the paths and the focus text. In the summary request, it also escapes `conversation`
+and `previous_summary` in every block (amended by CDA-312, §17). It escapes them as `WRAPPER_TAG` in
 `packages/coding-agent/src/system-prompt.ts` escapes the Project Instructions tags. A paragraph of the system prompt explains the tag (ADR 0003 §5, as
 amended).
 
@@ -612,6 +614,19 @@ On 2026-12-10, [CDA-307](https://datn-fit-hcmus.atlassian.net/browse/CDA-307) am
 - **`contextWindowFor` takes the settings** (§4): its signature is
   `contextWindowFor(model, settings)`, so it reads the configured Context Window from the bound
   `CompactionSettings`, not from global state.
+
+On 2026-12-13, [CDA-312](https://datn-fit-hcmus.atlassian.net/browse/CDA-312) amended this record:
+
+- **The summary request writes no prompt cache** (§9): `ai` gained `cacheRetention: "none"` with
+  [CDA-328](https://datn-fit-hcmus.atlassian.net/browse/CDA-328), after this record. Without it,
+  `ai` takes `"short"`: Anthropic writes a cache entry for the whole `<conversation>` block, and
+  OpenAI gets a `prompt_cache_key`. No later request reads that prefix, so the summary request
+  passes `"none"`, as the naming request does.
+- **Two more tags escaped in the summary request** (§10): a Tool Result that quotes
+  `</conversation>`, for example from a source file of Coding Agent itself, could end the block
+  early. So the summary request also escapes the start and end tags of `conversation` and
+  `previous_summary` in every block of its user message. The Compaction Summary keeps the five tags
+  of §10.
 
 ## Considered options
 
