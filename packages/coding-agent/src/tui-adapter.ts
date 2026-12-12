@@ -16,6 +16,12 @@ type RenderTuiProps = Parameters<typeof renderTui>[0];
 export type ShortcutConflict = Parameters<
   NonNullable<RenderTuiProps["onShortcutConflicts"]>
 >[0][number];
+export type RequestArgumentCompletions = NonNullable<
+  RenderTuiProps["onRequestArgumentCompletions"]
+>;
+export type ArgumentCompletionItem = NonNullable<
+  Awaited<ReturnType<RequestArgumentCompletions>>
+>[number];
 
 export type RenderTui = (props: {
   model: TuiModel;
@@ -23,6 +29,7 @@ export type RenderTui = (props: {
   startInPicker?: boolean;
   onExtensionShortcut?: (command: string) => void | Promise<void>;
   onShortcutConflicts?: (conflicts: readonly ShortcutConflict[]) => void;
+  onRequestArgumentCompletions?: RequestArgumentCompletions;
 }) => TuiHandle;
 
 export interface AttachOptions {
@@ -34,6 +41,8 @@ export interface AttachOptions {
   readonly redact?: (text: string) => string;
   // Read at projection time so live setting changes apply to the current TUI.
   readonly cacheWarmingNotices?: () => boolean;
+  // Fetches dynamic argument completions for an Extension Command (ADR 0014 §3.3, §5.6).
+  readonly requestArgumentCompletions?: RequestArgumentCompletions;
 }
 
 export interface AttachedTui {
@@ -56,7 +65,7 @@ function emptyModel(state: ControllerState): TuiModel {
   return withState({ sessionView: [], session: state.session, queue: state.queue }, state);
 }
 
-// Maps the controller's state onto `session`, `run`, `queue`, and Extension UI JSON state.
+// Maps the controller's state onto `session`, `run`, `queue`, Slash Commands, and Extension UI JSON state.
 function withState(model: TuiModel, state: ControllerState): TuiModel {
   const {
     run: _shownRun,
@@ -64,6 +73,7 @@ function withState(model: TuiModel, state: ControllerState): TuiModel {
     statuses: _shownStatuses,
     widgets: _shownWidgets,
     shortcuts: _shownShortcuts,
+    slashCommands: _shownSlashCommands,
     ...rest
   } = model;
   return {
@@ -75,6 +85,7 @@ function withState(model: TuiModel, state: ControllerState): TuiModel {
     ...(state.statuses === undefined ? {} : { statuses: state.statuses }),
     ...(state.widgets === undefined ? {} : { widgets: state.widgets }),
     ...(state.shortcuts === undefined ? {} : { shortcuts: state.shortcuts }),
+    slashCommands: state.slashCommands,
   };
 }
 
@@ -199,6 +210,9 @@ export function attachTui(
         });
       }
     },
+    ...(options.requestArgumentCompletions === undefined
+      ? {}
+      : { onRequestArgumentCompletions: options.requestArgumentCompletions }),
   });
   const detach = controller.subscribe(receive);
   return { handle, detach };

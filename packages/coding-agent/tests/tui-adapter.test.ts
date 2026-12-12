@@ -1,0 +1,400 @@
+import { describe, expect, it } from "bun:test";
+import type {
+  AgentResult,
+  AgentRun,
+  AgentState,
+  RunCommand,
+  RunEvent,
+  RunLimits,
+} from "@coding-agent/agent-core";
+import type { TuiHandle, TuiHandlers, TuiModel } from "@coding-agent/tui";
+import type { OpenAgentRun } from "../src/agent-run-factory.ts";
+import type { PromptTemplate } from "../src/prompt-templates.ts";
+import {
+  createSessionController,
+  type SessionSwitch,
+  type SessionSwitcher,
+} from "../src/session-controller.ts";
+import type { ExtensionCommandRegistration } from "../src/slash-commands.ts";
+import { attachTui, type RequestArgumentCompletions } from "../src/tui-adapter.ts";
+
+const LIMITS: RunLimits = {
+  maxModelTurns: 8,
+  maxToolCalls: 20,
+  maxDurationMs: 60_000,
+  maxConsecutiveRecoverableFailures: 3,
+  cancellationGraceMs: 5_000,
+};
+
+const unusedOpenRun: OpenAgentRun = () => {
+  throw new Error("openRun should not be called in this test");
+};
+
+const template = (
+  name: string,
+  description: string,
+  origin: "cli" | "user" | "repo",
+): PromptTemplate => ({
+  name,
+  description,
+  body: `Body for ${name}: $1`,
+  source: origin,
+  filePath: `/prompts/${name}.md`,
+});
+
+describe("attachTui slashCommands and argument completions", () => {
+  it("projects slashCommands into TuiModel on mount and updates them after extensions.reload", async () => {
+    let currentCommands: readonly ExtensionCommandRegistration[] = [
+      { extensionId: "ext-a", name: "deploy", description: "Deploy app", argumentHint: "<env>" },
+    ];
+    let currentTemplates: readonly PromptTemplate[] = [template("review", "Review diff", "repo")];
+
+    const controller = createSessionController({
+      session: { id: "11111111-1111-4111-8111-111111111111", systemPrompt: "sys" },
+      root: "/repo",
+      model: { provider: "google", id: "gemini-test" },
+      limits: LIMITS,
+      openRun: unusedOpenRun,
+      promptTemplates: currentTemplates,
+      reloadPromptTemplates: async () => ({
+        templates: currentTemplates,
+        diagnostics: [],
+      }),
+      extensions: {
+        dispatchInput: async (ev) => ({ action: "continue", text: ev.text, transformed: false }),
+        listCommands: () => currentCommands,
+        reload: async () => ({
+          ok: true,
+          loaded: [],
+          failed: [],
+          skipped: [],
+          systemPrompt: "sys",
+        }),
+      },
+    });
+
+    let latestModel: TuiModel | undefined;
+    const { detach } = attachTui(controller, (props): TuiHandle => {
+      latestModel = props.model;
+      return {
+        update(next) {
+          latestModel = next;
+        },
+        async unmount() {},
+      };
+    });
+
+    try {
+      expect(latestModel?.slashCommands?.map((entry) => entry.name)).toEqual([
+        "new",
+        "resume",
+        "compact",
+        "reload",
+        "help",
+        "quit",
+        "deploy",
+        "review",
+      ]);
+
+      currentCommands = [{ extensionId: "ext-b", name: "status", description: "Show status" }];
+      currentTemplates = [template("triage", "Triage issue", "cli")];
+      const reloaded = await controller.act("extensions.reload", {});
+      expect(reloaded.ok).toBe(true);
+
+      expect(latestModel?.slashCommands?.map((entry) => entry.name)).toEqual([
+        "new",
+        "resume",
+        "compact",
+        "reload",
+        "help",
+        "quit",
+        "status",
+        "triage",
+      ]);
+      expect(latestModel?.slashCommands?.find((entry) => entry.name === "triage")?.source).toEqual({
+        kind: "prompt",
+        origin: "cli",
+      });
+    } finally {
+      detach();
+    }
+  });
+
+  it("forwards requestArgumentCompletions to renderTui's onRequestArgumentCompletions", async () => {
+    const controller = createSessionController({
+      session: { id: "22222222-2222-4222-8222-222222222222", systemPrompt: "sys" },
+      root: "/repo",
+      model: { provider: "google", id: "gemini-test" },
+      limits: LIMITS,
+      openRun: unusedOpenRun,
+    });
+
+    const calls: Array<{ command: string; prefix: string; aborted: boolean }> = [];
+    let capturedCallback: RequestArgumentCompletions | undefined;
+
+    const { detach } = attachTui(
+      controller,
+      (props): TuiHandle => {
+        capturedCallback = props.onRequestArgumentCompletions;
+        return { update() {}, async unmount() {} };
+      },
+      {
+        requestArgumentCompletions: async (command, argumentPrefix, signal) => {
+          calls.push({ command, prefix: argumentPrefix, aborted: signal.aborted });
+          return [{ value: "staging", label: "staging" }];
+        },
+      },
+    );
+
+    try {
+      expect(capturedCallback).toBeDefined();
+      const ac = new AbortController();
+      const result = await capturedCallback?.("deploy", "st", ac.signal);
+      expect(result).toEqual([{ value: "staging", label: "staging" }]);
+      expect(calls).toEqual([{ command: "deploy", prefix: "st", aborted: false }]);
+    } finally {
+      detach();
+    }
+  });
+});
+
+const FAILED_RESULT: AgentResult = {
+  runId: "run-1",
+  outcome: "failed",
+  failure: { code: "MODEL_FAILURE", message: "boom" },
+  modelTurns: 1,
+  toolCalls: 0,
+  workspaceChanged: false,
+  partialChangesPossible: false,
+  usage: {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    totalTokens: 0,
+  },
+  durationMs: 1,
+} as unknown as AgentResult;
+
+function createControllableOpenRun() {
+  const runs: Array<{ settle: (result: AgentResult) => void }> = [];
+  let nextId = 0;
+  const openRun: OpenAgentRun = () => {
+    const id = `run-${++nextId}`;
+    let sequence = 0;
+    let objective: string | undefined;
+    const listeners = new Set<(event: RunEvent) => void>();
+    const resultDeferred = Promise.withResolvers<AgentResult>();
+    const buffered: RunEvent[] = [];
+    let settled = false;
+
+    const emit = (event: RunEvent) => {
+      buffered.push(event);
+      for (const listener of listeners) listener(event);
+    };
+
+    const settle = (result: AgentResult) => {
+      if (settled) return;
+      settled = true;
+      emit({
+        type: "run_settled",
+        runId: id,
+        sequence: ++sequence,
+        occurredAt: "2026-12-12T00:00:01.000Z",
+        data: { result },
+      });
+      resultDeferred.resolve(result);
+    };
+
+    const run: AgentRun = {
+      snapshot: () =>
+        ({
+          runId: id,
+          phase: settled ? "failed" : objective === undefined ? "ready" : "streaming_model",
+          lastSequence: sequence,
+          transcript: objective === undefined ? [] : [{ role: "user", content: objective }],
+        }) as unknown as AgentState,
+      events: async function* () {
+        const queue: RunEvent[] = [...buffered];
+        let wake: PromiseWithResolvers<void> | undefined;
+        const onEvent = (event: RunEvent) => {
+          queue.push(event);
+          wake?.resolve();
+          wake = undefined;
+        };
+        listeners.add(onEvent);
+        try {
+          while (true) {
+            while (queue.length > 0) {
+              const event = queue.shift();
+              if (event === undefined) break;
+              yield event;
+              if (event.type === "run_settled") return;
+            }
+            if (settled) return;
+            wake = Promise.withResolvers<void>();
+            await wake.promise;
+          }
+        } finally {
+          listeners.delete(onEvent);
+        }
+      },
+      dispatch: async (command: RunCommand) => {
+        if (command.type === "start") {
+          objective = command.task.objective;
+          emit({
+            type: "run_started",
+            runId: id,
+            sequence: ++sequence,
+            occurredAt: "2026-12-12T00:00:00.000Z",
+            data: { task: command.task, carriedMessages: 0 },
+          });
+          return { accepted: true, sequence };
+        }
+        return { accepted: true, sequence };
+      },
+      result: () => resultDeferred.promise,
+    };
+
+    runs.push({ settle });
+    return { ok: true, run };
+  };
+  return { openRun, runs };
+}
+
+function createFakeSwitcher(openRun: OpenAgentRun): {
+  switcher: SessionSwitcher;
+  switched: string[];
+} {
+  const switched: string[] = [];
+  let nextIndex = 1;
+  const makeOpened = (id: string): SessionSwitch => ({
+    model: { provider: "google", id: "gemini-test" },
+    openRun,
+    open: () => ({ id, systemPrompt: "sys" }),
+    commit() {
+      switched.push(id);
+    },
+    abandon() {},
+  });
+  const switcher: SessionSwitcher = {
+    async list() {
+      return [
+        {
+          id: "saved-session-1",
+          name: "Previous work",
+          lastActivity: Date.parse("2026-12-12T00:00:00.000Z"),
+          status: { kind: "free" },
+        },
+      ];
+    },
+    async openNew() {
+      return { ok: true, opened: makeOpened(`new-session-${nextIndex++}`) };
+    },
+    async resume(sessionId) {
+      return { ok: true, opened: makeOpened(sessionId) };
+    },
+  };
+  return { switcher, switched };
+}
+
+describe("attachTui ClientAction flows", () => {
+  it("passes open_picker, confirm_new, and confirm_quit through to the TUI and completes each confirmation flow", async () => {
+    const fakes = createControllableOpenRun();
+    const { switcher, switched } = createFakeSwitcher(fakes.openRun);
+    const controller = createSessionController({
+      session: { id: "33333333-3333-4333-8333-333333333333", systemPrompt: "sys" },
+      root: "/repo",
+      model: { provider: "google", id: "gemini-test" },
+      limits: LIMITS,
+      openRun: fakes.openRun,
+      sessions: switcher,
+    });
+
+    let latestModel: TuiModel | undefined;
+    let handlers: TuiHandlers | undefined;
+    const { detach } = attachTui(controller, (props): TuiHandle => {
+      latestModel = props.model;
+      handlers = props.handlers;
+      return {
+        update(next) {
+          latestModel = next;
+        },
+        async unmount() {},
+      };
+    });
+
+    try {
+      // 1. /resume -> open_picker -> session.list
+      const resumeReply = await handlers?.onAction("session.submit", {
+        text: "/resume",
+        kind: "steer",
+      });
+      expect(resumeReply).toEqual({
+        ok: true,
+        handled: true,
+        clientAction: { type: "open_picker" },
+      });
+      const listed = await handlers?.onAction("session.list", {});
+      expect(listed).toMatchObject({
+        ok: true,
+        sessions: [{ id: "saved-session-1", name: "Previous work" }],
+      });
+
+      // Queue 1 waiting follow-up by failing a run while follow-up is queued.
+      await handlers?.onAction("session.submit", { text: "start task", kind: "steer" });
+      await handlers?.onAction("session.submit", { text: "waiting follow-up", kind: "followUp" });
+      fakes.runs[0]?.settle(FAILED_RESULT);
+      await controller.idle();
+      expect(latestModel?.queue.items).toHaveLength(1);
+
+      // 2. /new with waiting follow-ups -> confirm_new -> session.new({ discard: 1 })
+      const newReply = await handlers?.onAction("session.submit", {
+        text: "/new",
+        kind: "steer",
+      });
+      expect(newReply).toEqual({
+        ok: true,
+        handled: true,
+        clientAction: { type: "confirm_new", count: 1 },
+      });
+      expect(switched).toEqual([]);
+      const confirmedNew = await handlers?.onAction("session.new", { discard: 1 });
+      expect(confirmedNew).toMatchObject({ ok: true });
+      expect(switched).toEqual(["new-session-1"]);
+      expect(latestModel?.session.id).toBe("new-session-1");
+      expect(latestModel?.queue.items).toHaveLength(0);
+
+      // Queue 1 waiting follow-up in the new session for /quit confirmation.
+      await handlers?.onAction("session.submit", { text: "second task", kind: "steer" });
+      await handlers?.onAction("session.submit", { text: "pending follow-up", kind: "followUp" });
+      fakes.runs[1]?.settle(FAILED_RESULT);
+      await controller.idle();
+      expect(latestModel?.queue.items).toHaveLength(1);
+
+      // 3. /quit with waiting follow-ups -> confirm_quit -> app.quit({ discard: 1 })
+      let quitResolved = false;
+      void controller.quitRequested.then(() => {
+        quitResolved = true;
+      });
+      const quitReply = await handlers?.onAction("session.submit", {
+        text: "/quit",
+        kind: "steer",
+      });
+      expect(quitReply).toEqual({
+        ok: true,
+        handled: true,
+        clientAction: { type: "confirm_quit", count: 1 },
+      });
+      await Promise.resolve();
+      expect(quitResolved).toBe(false);
+
+      const confirmedQuit = handlers?.onAction("app.quit", { discard: 1 });
+      expect(confirmedQuit).toEqual({ ok: true });
+      await controller.quitRequested;
+      expect(quitResolved).toBe(true);
+    } finally {
+      detach();
+    }
+  });
+});

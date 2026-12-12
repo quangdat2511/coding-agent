@@ -29,6 +29,7 @@ import {
 } from "./extensions/runtime.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
+import { discoverPromptTemplates } from "./prompt-templates.ts";
 import { type PickedSession, type ReadSession, resumeSession } from "./resume-session.ts";
 import {
   type CredentialSnapshot,
@@ -295,6 +296,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
         return reply.ok;
       },
       onDiagnostic: (diag) => {
+        if (diag.hook === "command_completion") return;
         const prefix = `[${diag.extensionId}] `;
         emitExtensionNotice(
           diag.message.startsWith(prefix) ? diag.message : `${prefix}${diag.message}`,
@@ -308,6 +310,29 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       onClearUi: () => extensionUi.clear(),
     });
     if (extensionRuntime.fatalError !== undefined) return refuse(extensionRuntime.fatalError);
+
+    // Discover Prompt Templates after repoRoot (including --worktree) is finalized and before
+    // opening the TUI: explicit --prompt-template failures exit 2 at startup (ADR 0014 §4.7).
+    const promptTemplateOptions = {
+      codingAgentHome: home,
+      repoRoot: settings.repoRoot,
+      cwd: options.cwd,
+      ...(options.args.promptTemplates !== undefined
+        ? { cliPaths: options.args.promptTemplates }
+        : {}),
+      ...(options.args.noPromptTemplates === true ? { disableAutoDiscovery: true } : {}),
+    };
+    const initialPromptTemplates = await discoverPromptTemplates({
+      ...promptTemplateOptions,
+      mode: "startup",
+    });
+    const fatalPromptTemplate = initialPromptTemplates.diagnostics.find((diag) => diag.fatal);
+    if (fatalPromptTemplate !== undefined) {
+      return refuse(`${fatalPromptTemplate.path}: ${fatalPromptTemplate.message}`);
+    }
+    for (const diag of initialPromptTemplates.diagnostics) {
+      startupNotices.push({ text: redact(diag.message), tone: "warning" });
+    }
 
     // The Session is opened here: its tools and workspace are built once and reused by every Agent
     // Run in it, as is the system prompt of a new one. A failure exits 2 before the TUI draws
@@ -443,6 +468,10 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       },
     });
     const runtime = extensionRuntime;
+    let completionGeneration = 0;
+    const invalidateCompletions = (): void => {
+      completionGeneration += 1;
+    };
     const controller = createSessionController({
       session,
       root: settings.repoRoot,
@@ -452,6 +481,9 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       redact,
       sessions: switcher,
       extensionUi,
+      promptTemplates: initialPromptTemplates.templates,
+      reloadPromptTemplates: () =>
+        discoverPromptTemplates({ ...promptTemplateOptions, mode: "reload" }),
       cacheRetention,
       cacheWarming: {
         mode: cacheWarmingHolder.getCacheWarmingMode,
@@ -461,6 +493,14 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       extensions: {
         dispatchInput: runtime.dispatchInput,
         runShortcut: runtime.dispatchShortcut,
+        listCommands: runtime.listCommands,
+        dispatchCommand: (invocation) =>
+          runtime.dispatchCommand(
+            invocation.extensionId,
+            invocation.name,
+            invocation.args,
+            invocation.invokedName,
+          ),
         onSessionShutdown: runtime.onSessionShutdown,
         onSessionStart: runtime.onSessionStart,
         bindSession: runtime.bindSession,
@@ -470,7 +510,10 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
           if (preflight !== undefined && !preflight.ok) {
             return { ok: false, message: preflight.message };
           }
+          // Invalidate completions started before or during reload so stale async results are dropped (ADR 0014 §3.3).
+          invalidateCompletions();
           const reloaded = await runtime.reload(currentSessionId);
+          invalidateCompletions();
           const rebuilt = await prepared.rebuildSystemPrompt("reload");
           if (!rebuilt.ok) {
             for (const text of reloaded.notices) emitExtensionNotice(text);
@@ -489,10 +532,33 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       },
     });
     activeController = controller;
+    const requestArgumentCompletions: AttachOptions["requestArgumentCompletions"] = async (
+      command,
+      argumentPrefix,
+      completionSignal,
+    ) => {
+      if (completionSignal.aborted) return null;
+      const resolved = controller.resolveExtensionCommand(command);
+      if (resolved === undefined) return null;
+      const generationAtStart = completionGeneration;
+      try {
+        const items = await runtime.getCommandArgumentCompletions(
+          resolved.extensionId,
+          resolved.registeredName,
+          argumentPrefix,
+          completionSignal,
+        );
+        if (completionSignal.aborted || generationAtStart !== completionGeneration) return null;
+        return items;
+      } catch {
+        return null;
+      }
+    };
     const code = await runSession(controller, prepared.acquirer, safeOptions, render, {
       cacheWarmingNotices: () => cacheWarmingHolder.getCacheWarmingNotices(),
       ...(runtime.renderersOf === undefined ? {} : { renderersOf: runtime.renderersOf }),
       redact,
+      requestArgumentCompletions,
     });
     if (worktree === undefined) {
       // The Session the TUI ended on, which Ctrl+N or Ctrl+R may have switched to.

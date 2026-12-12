@@ -12,7 +12,9 @@ import {
   fieldsOf,
   flagTable,
   NO_EXTENSIONS_FLAG,
+  NO_PROMPT_TEMPLATES_FLAG,
   problem,
+  promptTemplateFlagHelp,
   providers,
   readFlags,
   requireOneOf,
@@ -29,6 +31,7 @@ export interface RunArgs extends AgentRunFlags {
   readonly profile: Profile;
   readonly extensions?: readonly string[];
   readonly noExtensions?: boolean;
+  readonly noPromptTemplates?: boolean;
 }
 
 export type ParseRunArgsResult = { readonly ok: true; readonly args: RunArgs } | UsageError;
@@ -45,6 +48,7 @@ export const flagOf = {
   profile: "--profile",
   extensions: EXTENSION_FLAG,
   noExtensions: NO_EXTENSIONS_FLAG,
+  noPromptTemplates: NO_PROMPT_TEMPLATES_FLAG,
 } as const satisfies Record<keyof RunArgs, `--${string}`>;
 
 const fieldOf = fieldsOf(flagOf);
@@ -54,7 +58,7 @@ const command = "run";
 export const USAGE = `usage: coding-agent ${command} ${flagOf.taskFile} <path> ${flagOf.provider} <provider>
                     ${flagOf.model} <model-id> ${flagOf.approvalPolicy} auto-approve
                     ${flagOf.outputDir} <dir> [${flagOf.profile} <name>] [${flagOf.repoRoot} <dir>]
-                    [${EXTENSION_FLAG} <path>]... [${NO_EXTENSIONS_FLAG}]
+                    [${EXTENSION_FLAG} <path>]... [${NO_EXTENSIONS_FLAG}] [${NO_PROMPT_TEMPLATES_FLAG}]
        coding-agent --version
 
 ${flagTable([
@@ -67,6 +71,7 @@ ${flagTable([
   agentRunFlagHelp.repoRoot,
   extensionFlagHelp.extension,
   extensionFlagHelp.noExtensions,
+  promptTemplateFlagHelp.noPromptTemplatesHeadless,
 ])}`;
 
 export function parseRunArgs(
@@ -83,7 +88,7 @@ export function parseRunArgs(
     tokens,
     fieldOf,
     new Set(),
-    new Set([NO_EXTENSIONS_FLAG]),
+    new Set([NO_EXTENSIONS_FLAG, NO_PROMPT_TEMPLATES_FLAG]),
     new Set([EXTENSION_FLAG]),
   );
   if ("problem" in read) return fail(read.problem);
@@ -113,6 +118,7 @@ export function parseRunArgs(
     );
   }
   const noExtensions = raw.noExtensions !== undefined;
+  const noPromptTemplates = raw.noPromptTemplates !== undefined;
 
   return {
     ok: true,
@@ -126,6 +132,7 @@ export function parseRunArgs(
       repoRoot: raw.repoRoot ?? cwd,
       ...(extensions === undefined ? {} : { extensions }),
       ...(noExtensions ? { noExtensions } : {}),
+      ...(noPromptTemplates ? { noPromptTemplates } : {}),
     },
   };
 }

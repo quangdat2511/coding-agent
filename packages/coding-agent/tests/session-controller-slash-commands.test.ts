@@ -1045,4 +1045,37 @@ describe("SessionController slash commands — /reload rebuilds registry and sta
     // Keeps previous templates when reload discovery throws.
     expect(controller.state().slashCommands.map((e) => e.name)).toContain("keep");
   });
+
+  it("resolves dispatched extension command names (including :<n> disambiguation) via SlashCommandRegistry", () => {
+    const { controller } = setup({
+      extensions: {
+        dispatchInput: passthroughInput,
+        listCommands: () => [
+          { extensionId: "ext-alpha", name: "deploy", description: "Alpha deploy" },
+          { extensionId: "ext-beta", name: "deploy", description: "Beta deploy" },
+          { extensionId: "ext-alpha", name: "status", description: "Status" },
+        ],
+      },
+      promptTemplates: [makeTemplate({ name: "review", body: "Check $1", source: "repo" })],
+    });
+
+    expect(controller.resolveExtensionCommand("status")).toEqual({
+      extensionId: "ext-alpha",
+      registeredName: "status",
+    });
+    expect(controller.resolveExtensionCommand("deploy:1")).toEqual({
+      extensionId: "ext-alpha",
+      registeredName: "deploy",
+    });
+    expect(controller.resolveExtensionCommand("deploy:2")).toEqual({
+      extensionId: "ext-beta",
+      registeredName: "deploy",
+    });
+    expect(controller.resolveExtensionCommand("deploy")).toBeUndefined();
+    expect(controller.resolveExtensionCommand("compact")).toBeUndefined();
+    expect(controller.resolveExtensionCommand("review")).toBeUndefined();
+    expect(controller.resolveExtensionCommand("unknown")).toBeUndefined();
+    expect(controller.resolveExtensionCommand("")).toBeUndefined();
+    expect(controller.resolveExtensionCommand("status extra")).toBeUndefined();
+  });
 });

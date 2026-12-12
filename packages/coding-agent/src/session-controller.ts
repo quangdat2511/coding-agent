@@ -296,6 +296,12 @@ export interface ControllerActions {
 
 export type ActionId = keyof ControllerActions;
 
+export interface ResolvedExtensionCommand {
+  readonly extensionId: string;
+  // The name the Extension passed to `api.registerCommand`, before any `:<n>` disambiguation.
+  readonly registeredName: string;
+}
+
 export interface SessionController {
   state(): ControllerState;
   // Sends an `opened` with the current log and state at once, then every later update. Returns the
@@ -319,6 +325,10 @@ export interface SessionController {
   // this pending until the dialog closes. Nothing runs while the controller is stopping or a
   // Session switch or an Extension Reload is under way.
   runShortcut(command: string): Promise<void>;
+  // Resolves a dispatched Slash Command name (without leading `/`) to its Extension id and
+  // registered base name via SlashCommandRegistry, or undefined when it is not an Extension
+  // Command (ADR 0014 §3.2–§3.3).
+  resolveExtensionCommand(command: string): ResolvedExtensionCommand | undefined;
   // The Cache Warming status for `/session`, read synchronously so a timer tick never redraws the
   // TUI (ADR 0012 §8).
   cacheWarmingStatus(): CacheWarmingStatus;
@@ -1878,6 +1888,15 @@ export function createSessionController(options: SessionControllerOptions): Sess
     quitRequested: quit.promise,
     idle: () => idle?.promise ?? Promise.resolve(),
     runShortcut,
+    resolveExtensionCommand(command) {
+      if (command === "" || /\s/.test(command)) return undefined;
+      const lookedUp = slashCommands.lookup(`/${command}`);
+      if (lookedUp.kind !== "extension") return undefined;
+      return {
+        extensionId: lookedUp.extensionId,
+        registeredName: lookedUp.registeredName,
+      };
+    },
     cacheWarmingStatus: () => cacheWarmer.status,
     commandActions,
   };

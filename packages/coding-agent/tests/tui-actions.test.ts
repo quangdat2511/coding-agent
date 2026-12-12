@@ -48,6 +48,9 @@ type WidgetsMirror = Assert<
 type ShortcutsMirror = Assert<
   Bidirectional<NonNullable<ControllerState["shortcuts"]>, NonNullable<TuiModel["shortcuts"]>>
 >;
+type SlashCommandsMirror = Assert<
+  Bidirectional<ControllerState["slashCommands"], NonNullable<TuiModel["slashCommands"]>>
+>;
 
 // The adapter passes the controller's `act` as the TUI's one handler.
 const asHandler = (
@@ -65,8 +68,9 @@ describe("TuiActions and Extension UI mirror types", () => {
       StatusesMirror,
       WidgetsMirror,
       ShortcutsMirror,
-    ] = [true, true, true, true, true, true, true];
-    expect(checks).toEqual([true, true, true, true, true, true, true]);
+      SlashCommandsMirror,
+    ] = [true, true, true, true, true, true, true, true];
+    expect(checks).toEqual([true, true, true, true, true, true, true, true]);
     expect(typeof asHandler).toBe("function");
   });
 });
