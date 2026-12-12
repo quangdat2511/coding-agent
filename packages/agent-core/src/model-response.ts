@@ -15,6 +15,7 @@ export type ModelResponse =
 const failedFinishReasons: ReadonlySet<string> = new Set<NormalizedFinishReason>([
   "content_filter",
   "max_output_tokens",
+  "context_overflow",
   "error",
 ]);
 
@@ -188,13 +189,10 @@ export async function readModelResponse(
       const event = next.value;
       if (!isWellFormedEvent(event)) return protocolError("the model sent a malformed event");
       if (event.type === "error") {
-        return modelFailure(
-          phase(),
-          event.error.message,
-          "error",
-          event.error.code,
-          event.error.httpStatus,
-        );
+        const { message, code, httpStatus } = event.error;
+        const overflow = code === "context_overflow";
+        const reason = overflow ? code : "error";
+        return modelFailure(phase(), message, reason, overflow ? undefined : code, httpStatus);
       }
       if (event.type === "stream_start") {
         if (streamOpened) return protocolError("the model stream opened twice");

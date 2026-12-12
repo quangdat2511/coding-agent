@@ -149,6 +149,43 @@ describe("settling a failed Model Turn", () => {
         details: { phase: "finish", reason: "error", rawReason: "MALFORMED_FUNCTION_CALL" },
       },
     },
+    {
+      name: "the provider refuses the request as a Context Overflow",
+      turn: [{ type: "error", error: { message: "prompt is too long", code: "context_overflow" } }],
+      failure: {
+        code: "MODEL_FAILURE",
+        message: expect.stringContaining("prompt is too long"),
+        details: { phase: "request", reason: "context_overflow" },
+      },
+    },
+    {
+      name: "the provider reports a Context Overflow mid-stream",
+      turn: [
+        ...opening,
+        { type: "error", error: { message: "context window exceeded", code: "context_overflow" } },
+      ],
+      failure: {
+        code: "MODEL_FAILURE",
+        message: expect.stringContaining("context window exceeded"),
+        details: { phase: "stream", reason: "context_overflow" },
+      },
+    },
+    {
+      name: "the response stops at the Context Window",
+      turn: finishingWith({
+        reason: "context_overflow",
+        rawReason: "model_context_window_exceeded",
+      }),
+      failure: {
+        code: "MODEL_FAILURE",
+        message: expect.any(String),
+        details: {
+          phase: "finish",
+          reason: "context_overflow",
+          rawReason: "model_context_window_exceeded",
+        },
+      },
+    },
   ])("settles MODEL_FAILURE when $name", async ({ turn, failure }) => {
     const { run } = openTestRun({ model: { turns: [turn] } });
 
