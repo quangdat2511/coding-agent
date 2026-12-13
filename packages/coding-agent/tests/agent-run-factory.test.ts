@@ -9,7 +9,7 @@ import { DEFAULT_COMPACTION_SETTINGS } from "../src/compaction/settings.ts";
 import { createStartupExtensionRuntime } from "../src/extensions/runtime.ts";
 import type { WarmableModelRequest } from "../src/model-port.ts";
 import { RUN_LIMITS_BY_PROFILE, resolveAgentRunSettings } from "../src/run-config.ts";
-import { assistant, user } from "./support/compaction-messages.ts";
+import { assistant, sized, user } from "./support/compaction-messages.ts";
 import { fakeModel } from "./support/fake-session-model.ts";
 import { NAMED_TASK_REPO, READ_ONLY_RUN } from "./support/named-task.ts";
 import { onWindows } from "./support/platform.ts";
@@ -63,6 +63,37 @@ describe("preparing a Session's Agent Runs", () => {
     const tools = prepared.systemPromptAndToolsTokens("");
     expect(tools).toBeGreaterThan(0);
     expect(prepared.systemPromptAndToolsTokens("x".repeat(400))).toBe(tools + 100);
+  });
+
+  it("binds a Manual Compaction to the model, which runs with the compaction switch off", async () => {
+    const launcher = createConfiguredChildLauncher();
+    if (!launcher.ok) throw new Error(launcher.message);
+    const settings = {
+      ...(await resolvedSettings()),
+      compaction: { ...DEFAULT_COMPACTION_SETTINGS, enabled: false, keptMessagesBudget: 10 },
+    };
+    const prepared = await prepareAgentRuns(
+      { ...settings, approvalPolicy: "ask" },
+      launcher.launcher,
+      {},
+      repoRoot,
+    );
+    if (!prepared.ok) throw new Error(prepared.message);
+    // Aborted first, so the summary request never reaches a provider.
+    const abort = new AbortController();
+    abort.abort();
+
+    const started = prepared.withModel(settings).compact(
+      {
+        systemPrompt: prepared.systemPrompt,
+        transcript: [user(sized(20)), assistant(sized(20)), user("Next"), assistant("Done.")],
+        latestCompaction: undefined,
+      },
+      abort.signal,
+    );
+
+    if (!started.started) throw new Error("the Manual Compaction did not start");
+    expect(await started.outcome).toEqual({ outcome: "cancelled" });
   });
 
   it("builds the acquirer over the environment it is given", async () => {

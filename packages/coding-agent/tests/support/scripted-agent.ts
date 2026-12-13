@@ -26,6 +26,7 @@ import type {
   PreparedAgentRuns,
 } from "../../src/agent-run-factory.ts";
 import { contextWindowFor } from "../../src/compaction/context-window.ts";
+import { createManualCompaction } from "../../src/compaction/manual-compaction.ts";
 import type { ModelPortConfig, SessionModelPort } from "../../src/model-port.ts";
 import { transcriptWording } from "../../src/transcript-wording.ts";
 
@@ -141,8 +142,8 @@ export interface ScriptedAgentOptions {
   readonly idPrefix?: string;
 }
 
-// The prepared Session's model, which only the naming request reaches: each Agent Run opens over a
-// scripted model of its own.
+// The prepared Session's model, which only the naming request and the summary request of a Manual
+// Compaction reach: each Agent Run opens over a scripted model of its own.
 function namingModel(sessionName: string | undefined): SessionModelPort {
   return {
     ...scriptedModel("", DEFAULT_USAGE),
@@ -244,10 +245,19 @@ export function scriptedAgent({
       }),
       withModel: (model) => {
         models?.push(model);
+        const sessionModel = namingModel(sessionName);
+        const contextWindow = contextWindowFor(model.model, config.compaction);
         return {
           open,
-          model: namingModel(sessionName),
-          contextWindow: contextWindowFor(model.model, config.compaction),
+          model: sessionModel,
+          contextWindow,
+          compact: createManualCompaction({
+            model: sessionModel,
+            repoRoot,
+            keptMessagesBudget: config.compaction.keptMessagesBudget,
+            contextWindow,
+            systemPromptAndToolsTokens: () => 0,
+          }),
         };
       },
       systemPromptAndToolsTokens: () => 0,

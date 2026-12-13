@@ -23,6 +23,7 @@ import {
 } from "../src/session-controller.ts";
 import { createSessionFile, type SessionFile } from "../src/session-file.ts";
 import type { SessionLogEntry } from "../src/session-log.ts";
+import { heldCompactions } from "./support/held-compactions.ts";
 import { withTemporaryDirectory } from "./support/process.ts";
 import { SAVED_SESSION_ID, savedLines, sessionFileOptions } from "./support/session-file.ts";
 
@@ -309,8 +310,9 @@ describe("SessionController slash commands — startup projection and fallthroug
 describe("SessionController slash commands — guards and input hook ordering", () => {
   it("refuses every submission (including /help) with compacting before input hooks run", async () => {
     let hookCalls = 0;
+    const held = heldCompactions();
     const { controller, notices } = setup({
-      isCompacting: () => true,
+      compact: held.compact,
       extensions: {
         dispatchInput: async (event) => {
           hookCalls += 1;
@@ -319,6 +321,7 @@ describe("SessionController slash commands — guards and input hook ordering", 
       },
       promptTemplates: [makeTemplate({ name: "review" })],
     });
+    expect(await controller.act("session.compact", {})).toMatchObject({ ok: true });
 
     for (const text of ["/help", "/review", "normal task"]) {
       expect(await controller.act("session.submit", { text, kind: "steer" })).toEqual({
@@ -328,6 +331,8 @@ describe("SessionController slash commands — guards and input hook ordering", 
     }
     expect(hookCalls).toBe(0);
     expect(notices()).toHaveLength(0);
+    held.end();
+    await controller.idle();
   });
 
   it("refuses with reloading while extensions.reload is in flight", async () => {
@@ -359,11 +364,11 @@ describe("SessionController slash commands — guards and input hook ordering", 
   });
 
   it("re-checks compacting and reloading after an async input hook resolves", async () => {
-    // Case 1: compacting starts while input hook awaits.
-    let compacting = false;
+    // Case 1: a Manual Compaction starts while input hook awaits.
+    const held = heldCompactions();
     const compactGate = Promise.withResolvers<void>();
     const compactCase = setup({
-      isCompacting: () => compacting,
+      compact: held.compact,
       extensions: {
         dispatchInput: async (event) => {
           await compactGate.promise;
@@ -377,11 +382,13 @@ describe("SessionController slash commands — guards and input hook ordering", 
       kind: "steer",
     });
     await Bun.sleep(0);
-    compacting = true;
+    expect(await compactCase.controller.act("session.compact", {})).toMatchObject({ ok: true });
     compactGate.resolve();
 
     expect(await pendingCompact).toEqual({ ok: false, reason: { code: "compacting" } });
     expect(compactCase.notices()).toHaveLength(0);
+    held.end();
+    await compactCase.controller.idle();
 
     // Case 2: extensions.reload starts while input hook awaits and is still in flight when it resolves.
     const inputGate = Promise.withResolvers<void>();

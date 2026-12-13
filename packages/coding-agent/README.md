@@ -638,6 +638,12 @@ The `compaction` key holds the four settings of
   and the Session view shows "Automatic compaction stopped for the rest of this Coding Task: two
   compactions in a row did not free enough of the Context Window." once. With `enabled` false, no
   Agent Run compacts. Headless runs do not compact yet.
+- The Session Controller's `session.compact { focus? }` runs a Manual Compaction while no Agent Run
+  is active, whatever `enabled` says, and the thrash guard does not count it.
+  `createManualCompaction` (`src/compaction/manual-compaction.ts`) refuses with
+  `nothing_to_compact` before any model call, then runs `runCompaction` on the Session's model. The
+  controller checks the result with `applyCompaction` and writes one `compaction` record whatever
+  the outcome. `/compact` does not call the Action yet.
 - Both Evaluation Profiles read the same file and variable. `--profile terminalbench` changes only
   the Run Limits. A TerminalBench container has no Settings File, so an evaluation uses the defaults
   unless the job passes the variable.

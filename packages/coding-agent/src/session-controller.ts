@@ -1,13 +1,20 @@
-import type {
-  AgentResult,
-  AgentRun,
-  RunEvent,
-  RunLimits,
-  UsageTotals,
+import {
+  type AgentResult,
+  type AgentRun,
+  applyCompaction,
+  type CompactionCompletedEvent,
+  type CompactionOutcome,
+  type IdSource,
+  type RunEvent,
+  type RunLimits,
+  type UsageTotals,
 } from "@coding-agent/agent-core";
 import type { CacheRetention, Message } from "@coding-agent/ai";
 import type { OpenAgentRun } from "./agent-run-factory.ts";
 import { CacheWarmer, type CacheWarmingOptions, type CacheWarmingStatus } from "./cache-warmer.ts";
+import { randomIds } from "./clock-and-ids.ts";
+import { keepFromOf } from "./compaction/cut-point.ts";
+import type { CompactSession, ManualCompactionStart } from "./compaction/manual-compaction.ts";
 import { messageOf, redactValue } from "./diagnostics.ts";
 import type {
   ExtensionShortcutEntry,
@@ -52,6 +59,7 @@ import type {
   CacheWarmUsageEntry,
   SessionExtensionMessage,
   SessionLogEntry,
+  StoredCompaction,
 } from "./session-log.ts";
 import { type NameSession, provisionalSessionName } from "./session-name.ts";
 import { type LatestCompaction, transcriptOf } from "./session-transcript.ts";
@@ -94,6 +102,9 @@ export interface ControllerState {
     // Session Usage row. Absent until the Session holds a Model Turn or a compaction (ADR 0009 §12).
     readonly context?: SessionContextTokens;
   };
+  // From the start of a Manual Compaction until its `compaction` entry is published, with
+  // `startedAt` in epoch ms. Automatic Compaction adds no field.
+  readonly compaction?: { readonly id: string; readonly startedAt: number };
   // From the run's start until it settles.
   readonly run?: {
     readonly id: string;
@@ -163,6 +174,8 @@ type AmbiguousCommand = {
   readonly message: string;
 };
 type Editing = { readonly code: "editing" };
+type FocusTooLong = { readonly code: "focus_too_long"; readonly limit: number };
+type NothingToCompact = { readonly code: "nothing_to_compact" };
 
 // A Client-local UI effect returned by `session.submit` for a Built-in Slash Command
 // (ADR 0014 §2.3).
@@ -188,7 +201,7 @@ export interface ControllerActions {
     readonly reply: Promise<
       Reply<
         { readonly sessionId: string; readonly previousSaved: boolean },
-        RunActive | FollowUpsWaiting | Failed | Stopping
+        RunActive | Compacting | FollowUpsWaiting | Failed | Stopping
       >
     >;
   };
@@ -207,7 +220,7 @@ export interface ControllerActions {
     // Switches to a saved Session of the current Repository Root. `discard` is as for session.new.
     readonly args: { readonly sessionId: string; readonly discard: number };
     readonly reply: Promise<
-      Reply<object, RunActive | FollowUpsWaiting | Current | ResumeRefusal | Stopping>
+      Reply<object, RunActive | Compacting | FollowUpsWaiting | Current | ResumeRefusal | Stopping>
     >;
   };
   readonly "session.submit": {
@@ -239,7 +252,10 @@ export interface ControllerActions {
     // the other Follow-ups (ADR 0009 §3.6). A run refused at open puts it back at the head with a
     // Session notice, as for any Follow-up (§3.3), so the reply does not say so.
     readonly args: { readonly itemId: string };
-    readonly reply: Reply<object, Gone | { readonly code: "not_follow_up" } | Editing | Stopping>;
+    readonly reply: Reply<
+      object,
+      Gone | { readonly code: "not_follow_up" } | Editing | Compacting | Stopping
+    >;
   };
   readonly "queue.edit": {
     // Locks the item for an edit. One item is locked at a time (ADR 0009 §7.5).
@@ -278,7 +294,9 @@ export interface ControllerActions {
   };
   readonly "extensions.reload": {
     readonly args: Readonly<Record<string, never>>;
-    readonly reply: Promise<Reply<ExtensionReloadSummary, RunActive | Stopping | Failed>>;
+    readonly reply: Promise<
+      Reply<ExtensionReloadSummary, RunActive | Compacting | Stopping | Failed>
+    >;
   };
   readonly "dialog.resolve": {
     // Answers the Extension Dialog `dialogId` (ADR 0011 §5.5). `confirm` takes a boolean and the
@@ -294,7 +312,24 @@ export interface ControllerActions {
     // Follow-ups wait and it differs from their count, the quit is refused with that count, so a
     // stale count never discards more than the person agreed to (ADR 0009 §7.4).
     readonly args: { readonly discard: number };
-    readonly reply: Reply<object, RunActive | FollowUpsWaiting | Stopping>;
+    readonly reply: Reply<object, RunActive | Compacting | FollowUpsWaiting | Stopping>;
+  };
+  readonly "session.compact": {
+    // Runs a Manual Compaction while no Agent Run is active, outside any run. The focus text is
+    // trimmed, and empty text means no focus. The reply carries the id as soon as the compaction
+    // starts; the outcome arrives as the `compaction` entry.
+    readonly args: { readonly focus?: string };
+    readonly reply: Promise<
+      Reply<
+        { readonly compactionId: string },
+        Stopping | Failed | RunActive | Compacting | FocusTooLong | NothingToCompact
+      >
+    >;
+  };
+  readonly "compaction.cancel": {
+    // Aborts the summary request of the running Manual Compaction, which is written `cancelled`.
+    readonly args: { readonly compactionId: string };
+    readonly reply: Promise<Reply<object, Settled | Stopping>>;
   };
 }
 
@@ -372,6 +407,8 @@ export interface SessionSwitch {
   // The Context Window of `model`, left out when none is known.
   readonly contextWindow?: number;
   readonly openRun: OpenAgentRun;
+  // Runs a Manual Compaction on `model`. Left out, `session.compact` is refused with `failed`.
+  readonly compact?: CompactSession;
   // Opens the Session, which writes a resumed Session's crash patch (ADR 0009 §4.8, §5.5).
   open(): OpenedSession;
   // Called once the controller has switched: releases the previous Session's lock, after its last
@@ -453,12 +490,11 @@ export interface SessionControllerOptions {
   readonly promptTemplates?: readonly PromptTemplate[];
   // Re-discovers Prompt Templates on `/reload` / `extensions.reload` (ADR 0014 §4.1, §4.7).
   readonly reloadPromptTemplates?: () => Promise<DiscoverPromptTemplatesResult>;
-  // Returns true while Manual Compaction is active; `session.submit` refuses every submission with
-  // `compacting` while this is true (ADR 0009 §12, ADR 0014 §2.1–§2.2).
-  readonly isCompacting?: () => boolean;
-  // Resolves when the active Manual Compaction settles; used by `commandActions.waitForIdle`
-  // until `session.compact` is wired directly into Session Controller (ADR 0014 §3.4).
-  readonly waitForCompactionIdle?: () => Promise<void>;
+  // Runs a Manual Compaction on `model`. Left out, `session.compact` is refused with `failed`. A
+  // Session switch takes the one of its SessionSwitch.
+  readonly compact?: CompactSession;
+  // Issues the id of each Manual Compaction. Defaults to `compaction-<uuid>`.
+  readonly ids?: IdSource;
   readonly cacheRetention?: CacheRetention;
   // Left out, Cache Warming stays off. The interactive path passes the Session's setting.
   readonly cacheWarming?: CacheWarmingOptions;
@@ -479,8 +515,14 @@ export const SWITCH_UNDER_WAY = "another Session is being opened";
 // The message of `extensions.reload` when the controller has no extension reload handler.
 export const NO_EXTENSION_RELOAD = "Extensions cannot be reloaded here";
 
-// The message of `/compact` when `session.compact` is not wired yet.
+// The message of `session.compact` when the controller has no compaction, and of `/compact` until
+// it is bound to `session.compact`.
 export const NO_COMPACTION = "Compaction is not available here";
+export const UNREQUESTED_CANCELLATION =
+  "the compaction reported a cancellation that was not requested";
+
+// The most Unicode code points of trimmed focus text that `session.compact` takes.
+const FOCUS_LIMIT = 2_000;
 
 // The message of a refusal while an Extension Reload is already running.
 export const RELOAD_UNDER_WAY = "Extension Reload is already under way";
@@ -561,6 +603,12 @@ interface ActiveRun {
 
 type Started = { readonly ok: true } | { readonly ok: false; readonly message: string };
 
+interface RunningCompaction {
+  readonly id: string;
+  readonly startedAt: number;
+  readonly abort: AbortController;
+}
+
 const ok = { ok: true } as const;
 
 const refused = <Code extends string>(code: Code) => ({ ok: false, reason: { code } }) as const;
@@ -581,21 +629,6 @@ function raceWithAbort(promise: Promise<void>, signal: AbortSignal): Promise<voi
   });
   return Promise.race([promise, aborted]).finally(() => {
     if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
-  });
-}
-
-function waitForTick(signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.reject(new Error(COMMAND_ABORTED_MESSAGE));
-  return new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new Error(COMMAND_ABORTED_MESSAGE));
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, 10);
-    signal.addEventListener("abort", onAbort, { once: true });
   });
 }
 
@@ -659,7 +692,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // Whether the Session has a Session file: it is created with the first saved run_started.
   let onDisk = hasCodingTask(log);
   let openRun = options.openRun;
+  let compact = options.compact;
+  const ids = options.ids ?? randomIds;
   let active: ActiveRun | undefined;
+  // The Manual Compaction under way. No Agent Run opens and the Session does not change meanwhile.
+  let compaction: RunningCompaction | undefined;
   // Set while a Session Action waits for the new Session's lock and file.
   let switching = false;
   // Set while extension lifecycle hooks run around a committed Session transition.
@@ -773,6 +810,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
         ...(session.usage === undefined ? {} : { usage: { ...session.usage } }),
         ...(session.context === undefined ? {} : { context: { ...session.context } }),
       },
+      ...(compaction === undefined
+        ? {}
+        : { compaction: { id: compaction.id, startedAt: compaction.startedAt } }),
       ...(active === undefined
         ? {}
         : {
@@ -1153,9 +1193,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // the last run succeeded and no run is active, the head Follow-up opens its run at once, as after
   // run_settled (ADR 0009 §3.6). Only that edit can hold the queue in this state: after a success
   // with no edit the head Follow-up has already started, and after any other outcome Follow-ups
-  // wait with a reason.
+  // wait with a reason. During a Manual Compaction it waits for the compaction's end.
   function moveOn(): void {
-    if (active === undefined && waiting === undefined) startFollowUp();
+    if (active === undefined && compaction === undefined && waiting === undefined) startFollowUp();
   }
 
   // Opens the run of `item`, a Follow-up already out of the queue. A refused open or start puts it
@@ -1194,7 +1234,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (stopping) return refused("stopping");
     if (transitioning) return failed(SWITCH_UNDER_WAY);
     if (reloading) return refused("reloading");
-    if (options.isCompacting?.()) return refused("compacting");
+    if (compaction !== undefined) return refused("compacting");
     return undefined;
   }
 
@@ -1205,8 +1245,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
   async function confirmOrRun(
     confirmType: "confirm_new" | "confirm_quit",
     run: () =>
-      | Reply<object, RunActive | FollowUpsWaiting | Failed | Stopping>
-      | Promise<Reply<object, RunActive | FollowUpsWaiting | Failed | Stopping>>,
+      | Reply<object, RunActive | Compacting | FollowUpsWaiting | Failed | Stopping>
+      | Promise<Reply<object, RunActive | Compacting | FollowUpsWaiting | Failed | Stopping>>,
   ): ControllerActions["session.submit"]["reply"] {
     const count = queue.followUps();
     if (count > 0) {
@@ -1392,6 +1432,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (stopping) return refused("stopping");
     // To quit during a run, cancel first; a signal still ends the process at once (ADR 0009 §7.4).
     if (active !== undefined) return refused("run_active");
+    // To quit during a Manual Compaction, cancel it first.
+    if (compaction !== undefined) return refused("compacting");
     // With no run active, the Prompt Queue holds only Follow-ups (ADR 0009 §3.4).
     const count = queue.followUps();
     if (count > 0 && discard !== count) {
@@ -1427,6 +1469,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     // Model Turn.
     if (kind !== "followUp") return refused("not_follow_up");
     if (queue.editing() !== undefined) return refused("editing");
+    if (compaction !== undefined) return refused("compacting");
     if (active !== undefined) {
       queue.promote(itemId);
       publishState();
@@ -1499,9 +1542,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // can start, or Follow-ups be queued, while the lock is taken. Switching Session while a run is
   // active is out of scope, and waiting Follow-ups are discarded only with their count (ADR 0009
   // §3.10, §7.4).
-  function switchRefusal(discard: number): RunActive | FollowUpsWaiting | Stopping | undefined {
+  function switchRefusal(
+    discard: number,
+  ): RunActive | Compacting | FollowUpsWaiting | Stopping | undefined {
     if (stopping) return { code: "stopping" };
     if (active !== undefined) return { code: "run_active" };
+    if (compaction !== undefined) return { code: "compacting" };
     // With no run active, the Prompt Queue holds only Follow-ups (ADR 0009 §3.4).
     const count = queue.followUps();
     if (count > 0 && discard !== count) return { code: "follow_ups_waiting", count };
@@ -1549,6 +1595,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     for (const text of unloadedNotices) log.push(redactValue(noticeEntry(text), redact));
     nameSession = opened.nameSession;
     openRun = next.openRun;
+    compact = next.compact;
     publish({ type: "opened", log: [...log], state: state() });
     next.commit();
   }
@@ -1559,7 +1606,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     discard: number,
     reason: "new" | "resume",
     open: (sessions: SessionSwitcher) => Promise<Switched<Refusal>>,
-  ): Promise<Switched<Refusal | RunActive | FollowUpsWaiting | Stopping | Failed>> {
+  ): Promise<Switched<Refusal | RunActive | Compacting | FollowUpsWaiting | Stopping | Failed>> {
     const before = switchRefusal(discard);
     if (before !== undefined) return { ok: false, reason: before };
     if (options.sessions === undefined) return failed(NO_SESSION_SWITCH);
@@ -1632,7 +1679,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
     sessionId,
     discard,
   }: ControllerActions["session.resume"]["args"]): ControllerActions["session.resume"]["reply"] {
-    if (!stopping && active === undefined && sessionId === session.id) return refused("current");
+    if (!stopping && active === undefined && compaction === undefined && sessionId === session.id) {
+      return refused("current");
+    }
     const switched = await switchTo(discard, "resume", (sessions) => sessions.resume(sessionId));
     if (!switched.ok) return redactValue(switched, redact);
     return ok;
@@ -1641,6 +1690,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   async function reloadExtensions(): ControllerActions["extensions.reload"]["reply"] {
     if (stopping) return refused("stopping");
     if (active !== undefined) return refused("run_active");
+    if (compaction !== undefined) return refused("compacting");
     if (switching || transitioning || reloading) return failed(RELOAD_UNDER_WAY);
     const reload = options.extensions?.reload;
     if (reload === undefined) return failed(NO_EXTENSION_RELOAD);
@@ -1702,6 +1752,128 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return answered.code === "settled" ? refused("settled") : failed(answered.message);
   }
 
+  // A Manual Compaction runs between Agent Runs and outside any of them. A refusal calls no model
+  // and writes nothing.
+  async function compactSession({
+    focus,
+  }: ControllerActions["session.compact"]["args"]): ControllerActions["session.compact"]["reply"] {
+    if (stopping) return refused("stopping");
+    if (switching || transitioning) return failed(SWITCH_UNDER_WAY);
+    if (reloading) return failed(RELOAD_UNDER_WAY);
+    if (compact === undefined) return failed(NO_COMPACTION);
+    if (active !== undefined) return refused("run_active");
+    if (compaction !== undefined) return refused("compacting");
+    const trimmed = focus?.trim() ?? "";
+    if ([...trimmed].length > FOCUS_LIMIT) {
+      return { ok: false, reason: { code: "focus_too_long", limit: FOCUS_LIMIT } };
+    }
+    const abort = new AbortController();
+    let begun: ManualCompactionStart;
+    try {
+      begun = compact(
+        {
+          systemPrompt: session.systemPrompt,
+          transcript: session.transcript,
+          latestCompaction: session.latestCompaction,
+          ...(trimmed === "" ? {} : { focus: trimmed }),
+        },
+        abort.signal,
+      );
+    } catch (error) {
+      return failed(messageOf(error));
+    }
+    if (!begun.started) return refused("nothing_to_compact");
+    const running: RunningCompaction = {
+      id: ids.next("compaction"),
+      startedAt: Date.parse(now()),
+      abort,
+    };
+    compaction = running;
+    idle ??= Promise.withResolvers<void>();
+    publishState();
+    void endCompaction(running, begun.outcome);
+    return { ok: true, compactionId: running.id };
+  }
+
+  // Checked as Agent Core checks a compaction inside a run: a cancel wins over what the compaction
+  // reports, a result that applyCompaction refuses is `failed`, and only an applied one carries a
+  // Transcript.
+  function checkedCompaction(
+    running: RunningCompaction,
+    ended: CompactionOutcome,
+  ): { readonly data: CompactionCompletedEvent["data"]; readonly transcript?: Message[] } {
+    const compactionId = running.id;
+    const usage = ended.usage === undefined ? {} : { usage: ended.usage };
+    const failed = (message: string) => ({
+      data: { compactionId, outcome: "failed" as const, failure: { message }, ...usage },
+    });
+    if (running.abort.signal.aborted) {
+      return { data: { compactionId, outcome: "cancelled", ...usage } };
+    }
+    switch (ended.outcome) {
+      case "failed":
+        return failed(ended.message);
+      case "cancelled":
+        return failed(UNREQUESTED_CANCELLATION);
+      case "compacted": {
+        const applied = applyCompaction(session.transcript, keepFromOf(session.transcript), ended);
+        if (!applied.ok) return failed(applied.reason);
+        return {
+          data: {
+            compactionId,
+            outcome: "completed",
+            summary: ended.summary,
+            cutPoint: ended.cutPoint,
+            ...usage,
+            ...(applied.details === undefined ? {} : { details: applied.details }),
+          },
+          transcript: applied.transcript,
+        };
+      }
+    }
+  }
+
+  // Writes the one `compaction` record of a Manual Compaction, whatever its outcome, even after a
+  // signal: `idle()` waits for it. The entry is published before the state drops the compaction,
+  // and a Follow-up whose edit ended meanwhile opens its run.
+  async function endCompaction(
+    running: RunningCompaction,
+    outcome: Promise<CompactionOutcome>,
+  ): Promise<void> {
+    let ended: CompactionOutcome;
+    try {
+      ended = await outcome;
+    } catch (error) {
+      ended = { outcome: "failed", message: messageOf(error) };
+    }
+    const checked = checkedCompaction(running, ended);
+    if (checked.transcript !== undefined) session.transcript = checked.transcript;
+    const record: StoredCompaction = { occurredAt: now(), ...checked.data };
+    append({ type: "compaction", ...record });
+    trySave((file) => file.saveCompaction(record));
+    if (record.usage !== undefined) {
+      session.usage = accumulateSessionUsage(session.usage, record.usage);
+    }
+    session.latestCompaction = latestCompactionOf(log);
+    measureContext();
+    compaction = undefined;
+    moveOn();
+    if (active === undefined) {
+      idle?.resolve();
+      idle = undefined;
+    }
+    publishState();
+  }
+
+  async function cancelCompaction({
+    compactionId,
+  }: ControllerActions["compaction.cancel"]["args"]): ControllerActions["compaction.cancel"]["reply"] {
+    if (stopping) return refused("stopping");
+    if (compaction?.id !== compactionId) return refused("settled");
+    compaction.abort.abort();
+    return ok;
+  }
+
   async function runShortcut(command: string): Promise<void> {
     if (stopping || transitioning || reloading) return;
     try {
@@ -1728,24 +1900,14 @@ export function createSessionController(options: SessionControllerOptions): Sess
     "extensions.reload": reloadExtensions,
     "dialog.resolve": resolveDialog,
     "app.quit": quitApp,
+    "session.compact": compactSession,
+    "compaction.cancel": cancelCompaction,
   };
 
   async function commandWaitForIdle(signal: AbortSignal): Promise<void> {
     if (signal.aborted) throw new Error(COMMAND_ABORTED_MESSAGE);
-    while (active !== undefined || options.isCompacting?.() === true) {
-      if (signal.aborted) throw new Error(COMMAND_ABORTED_MESSAGE);
-      if (active !== undefined) {
-        await raceWithAbort(idle?.promise ?? Promise.resolve(), signal);
-        continue;
-      }
-      if (options.isCompacting?.() === true) {
-        const waitCompaction = options.waitForCompactionIdle;
-        if (waitCompaction !== undefined) {
-          await raceWithAbort(waitCompaction(), signal);
-        } else {
-          await waitForTick(signal);
-        }
-      }
+    while (active !== undefined || compaction !== undefined) {
+      await raceWithAbort(idle?.promise ?? Promise.resolve(), signal);
     }
     if (signal.aborted) throw new Error(COMMAND_ABORTED_MESSAGE);
   }
@@ -1756,7 +1918,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (switching || transitioning) {
       return { ok: false, code: "transitioning", message: SWITCH_UNDER_WAY };
     }
-    if (options.isCompacting?.()) return { ok: false, code: "compacting" };
+    if (compaction !== undefined) return { ok: false, code: "compacting" };
     return undefined;
   }
 
@@ -1913,6 +2075,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
       deferredExtensionMessages.length = 0;
       naming.abort();
       options.extensionUi?.closeDialogs();
+      // The compaction still writes its `cancelled` record, which idle() waits for.
+      compaction?.abort.abort();
       publishState();
       const current = active;
       if (current === undefined) return;

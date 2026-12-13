@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { resolve } from "node:path";
-import type { AssistantMessage, Context, Message, Usage } from "@coding-agent/ai";
+import type { AssistantMessage, Message, Usage } from "@coding-agent/ai";
 import {
   NOTHING_TO_COMPACT,
   wordCompactionSummary,
@@ -8,26 +8,17 @@ import {
 import { estimateMessages } from "../../src/compaction/context-tokens.ts";
 import { runCompaction } from "../../src/compaction/run-compaction.ts";
 import { assistant, calls, results, sized, user } from "../support/compaction-messages.ts";
-import { fakeModel, hangingAfter, type Sent, streamOf } from "../support/fake-session-model.ts";
+import {
+  fakeModel,
+  hangingAfter,
+  notesAnswer,
+  requestText,
+  type Sent,
+  streamOf,
+} from "../support/fake-session-model.ts";
 
 const root = resolve("/repo");
 const usage: Usage = { inputTokens: 900, outputTokens: 120 };
-
-const notesAnswer = (notes: string) => {
-  const message: AssistantMessage = {
-    role: "assistant",
-    content: [{ type: "text", text: notes }],
-    model: "fake",
-    finishReason: { reason: "end_turn", rawReason: "stop" },
-    usage,
-  };
-  return streamOf([{ type: "stream_start" }, { type: "turn_end", message }]);
-};
-
-const requestText = (context: Context | undefined): string => {
-  const message = context?.messages[0];
-  return typeof message?.content === "string" ? message.content : "";
-};
 
 const withUsage = (message: AssistantMessage, reported: Usage): AssistantMessage => ({
   ...message,

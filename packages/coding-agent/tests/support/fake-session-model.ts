@@ -1,4 +1,10 @@
-import type { Context, ModelStream, ModelStreamEvent } from "@coding-agent/ai";
+import type {
+  AssistantMessage,
+  Context,
+  ModelStream,
+  ModelStreamEvent,
+  Usage,
+} from "@coding-agent/ai";
 import type { SessionModelPort } from "../../src/model-port.ts";
 
 // A fake Session ModelPort for the requests that Coding Agent sends outside the Agent Run loop:
@@ -22,6 +28,29 @@ export function streamOf(events: readonly ModelStreamEvent[]): ModelStream {
     },
     result: unread,
   };
+}
+
+/** The events of an answer whose text is `notes`, as a summary request gets. */
+export function notesEvents(
+  notes: string,
+  usage: Usage = { inputTokens: 900, outputTokens: 120 },
+): ModelStreamEvent[] {
+  const message: AssistantMessage = {
+    role: "assistant",
+    content: [{ type: "text", text: notes }],
+    model: "fake",
+    finishReason: { reason: "end_turn", rawReason: "stop" },
+    usage,
+  };
+  return [{ type: "stream_start" }, { type: "turn_end", message }];
+}
+
+export const notesAnswer = (notes: string): ModelStream => streamOf(notesEvents(notes));
+
+/** The text of the first message of a request. */
+export function requestText(context: Context | undefined): string {
+  const message = context?.messages[0];
+  return typeof message?.content === "string" ? message.content : "";
 }
 
 /**

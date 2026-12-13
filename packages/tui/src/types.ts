@@ -11,6 +11,9 @@ export interface TuiModel {
   // person decides, and the decision goes to run.resolveApproval with this approvalId.
   readonly pendingApproval?: PendingApproval;
   readonly session: TuiSession;
+  // The Manual Compaction under way, from its start until its compaction entry is in the Session
+  // view.
+  readonly compaction?: TuiCompaction;
   // The Agent Run shown, from its start until it settles. The cancel keys name it.
   readonly run?: TuiRun;
   // The Prompt Queue, which the Queue strip shows above the Prompt.
@@ -189,6 +192,14 @@ export interface SessionContextTokens {
   readonly window?: number;
   // True after a compaction until a Model Turn after it reports usage, and whenever no usage exists.
   readonly estimated: boolean;
+}
+
+// Not exported from index.ts. Consumers derive it with NonNullable<TuiModel["compaction"]>.
+export interface TuiCompaction {
+  // The id of the compaction entry that ends it.
+  readonly id: string;
+  // Epoch ms.
+  readonly startedAt: number;
 }
 
 // Not exported from index.ts. Consumers derive it with NonNullable<TuiModel["run"]>.
@@ -381,6 +392,8 @@ type Gone =
   | { readonly code: "not_queued" };
 
 type FollowUpsWaiting = { readonly code: "follow_ups_waiting"; readonly count: number };
+type FocusTooLong = { readonly code: "focus_too_long"; readonly limit: number };
+type NothingToCompact = { readonly code: "nothing_to_compact" };
 
 // Another process holds a Session (ADR 0009 §5.6): its PID, absent when its lock names no owner the
 // controller can read, and its host, present only for another host.
@@ -432,7 +445,7 @@ export interface TuiActions {
     readonly reply: Promise<
       TuiReply<
         { readonly sessionId: string; readonly previousSaved: boolean },
-        RunActive | FollowUpsWaiting | Failed | Stopping
+        RunActive | Compacting | FollowUpsWaiting | Failed | Stopping
       >
     >;
   };
@@ -450,7 +463,10 @@ export interface TuiActions {
   readonly "session.resume": {
     readonly args: { readonly sessionId: string; readonly discard: number };
     readonly reply: Promise<
-      TuiReply<object, RunActive | FollowUpsWaiting | ResumeRefusal | Failed | Stopping>
+      TuiReply<
+        object,
+        RunActive | Compacting | FollowUpsWaiting | ResumeRefusal | Failed | Stopping
+      >
     >;
   };
   // Runs the text as a Coding Task with no run active, and carries the run's id. During a run,
@@ -481,7 +497,7 @@ export interface TuiActions {
     readonly args: { readonly itemId: string };
     readonly reply: TuiReply<
       object,
-      Gone | { readonly code: "not_follow_up" } | Editing | Stopping
+      Gone | { readonly code: "not_follow_up" } | Editing | Compacting | Stopping
     >;
   };
   // Locks an item for an edit.
@@ -528,7 +544,22 @@ export interface TuiActions {
   // is refused with the count that waits.
   readonly "app.quit": {
     readonly args: { readonly discard: number };
-    readonly reply: TuiReply<object, RunActive | FollowUpsWaiting | Stopping>;
+    readonly reply: TuiReply<object, RunActive | Compacting | FollowUpsWaiting | Stopping>;
+  };
+  // Runs a Manual Compaction while no Agent Run is active. The reply carries its id as soon as it
+  // starts, and its outcome arrives as its compaction entry.
+  readonly "session.compact": {
+    readonly args: { readonly focus?: string };
+    readonly reply: Promise<
+      TuiReply<
+        { readonly compactionId: string },
+        Stopping | Failed | RunActive | Compacting | FocusTooLong | NothingToCompact
+      >
+    >;
+  };
+  readonly "compaction.cancel": {
+    readonly args: { readonly compactionId: string };
+    readonly reply: Promise<TuiReply<object, Settled | Stopping>>;
   };
 }
 

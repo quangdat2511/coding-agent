@@ -17,6 +17,7 @@ import {
 } from "../src/session-controller.ts";
 import type { ExtensionCommandRegistration } from "../src/slash-commands.ts";
 import { attachTui, type RequestArgumentCompletions } from "../src/tui-adapter.ts";
+import { heldCompactions } from "./support/held-compactions.ts";
 
 const LIMITS: RunLimits = {
   maxModelTurns: 8,
@@ -393,6 +394,58 @@ describe("attachTui ClientAction flows", () => {
       expect(confirmedQuit).toEqual({ ok: true });
       await controller.quitRequested;
       expect(quitResolved).toBe(true);
+    } finally {
+      detach();
+    }
+  });
+});
+
+describe("attachTui Manual Compaction", () => {
+  it("maps the running compaction into TuiModel, and drops it once its entry is in the Session view", async () => {
+    const held = heldCompactions();
+    const controller = createSessionController({
+      session: { id: "11111111-1111-4111-8111-111111111111", systemPrompt: "sys" },
+      root: "/repo",
+      model: { provider: "google", id: "gemini-test" },
+      limits: LIMITS,
+      openRun: unusedOpenRun,
+      compact: held.compact,
+      ids: { next: (kind) => `${kind}-1` },
+      now: () => "2026-12-13T08:00:00.000Z",
+    });
+    const models: TuiModel[] = [];
+    const { detach } = attachTui(controller, (props): TuiHandle => {
+      models.push(props.model);
+      return {
+        update(next) {
+          models.push(next);
+        },
+        async unmount() {},
+      };
+    });
+
+    try {
+      expect(models.at(-1)?.compaction).toBeUndefined();
+      expect(await controller.act("session.compact", {})).toEqual({
+        ok: true,
+        compactionId: "compaction-1",
+      });
+      expect(models.at(-1)?.compaction).toEqual({
+        id: "compaction-1",
+        startedAt: Date.parse("2026-12-13T08:00:00.000Z"),
+      });
+
+      held.end();
+      await controller.idle();
+
+      const shownRow = models.findIndex((model) =>
+        model.sessionView.some((entry) => entry.id === "compaction-1"),
+      );
+      expect(shownRow).toBeGreaterThan(-1);
+      expect(models.at(-1)?.compaction).toBeUndefined();
+      expect(models.slice(shownRow + 1).every((model) => model.compaction === undefined)).toBe(
+        true,
+      );
     } finally {
       detach();
     }
