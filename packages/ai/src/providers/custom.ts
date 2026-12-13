@@ -207,7 +207,7 @@ export function createCustomProvider(config: CustomProviderConfig): Provider {
   } catch (error) {
     if (!(error instanceof InvalidModelMetadataError)) throw error;
     const errors = error.problems.map(
-      ({ field, code }) => `/models/${error.modelIndex}/${field.replace(".", "/")}: ${code}`,
+      ({ field, code }) => `/models/${error.modelIndex}/${field.join("/")}: ${code}`,
     );
     throw new CustomProviderValidationError(
       `Invalid CustomProviderConfig:\n${errors.join("\n")}`,

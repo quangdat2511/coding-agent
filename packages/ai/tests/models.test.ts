@@ -133,11 +133,11 @@ describe("ProviderDirectory", () => {
       }),
     ).toEqual({
       ok: false,
-      problems: [{ code: "INVALID_OUTPUT_LIMIT", field: "maxOutputTokens" }],
+      problems: [{ code: "INVALID_OUTPUT_LIMIT", field: ["maxOutputTokens"] }],
     });
     expect(checkComposedModel({ thinkingLevels: { low: "low" } })).toEqual({
       ok: false,
-      problems: [{ code: "THINKING_LEVEL_MAX_REQUIRED", field: "thinkingLevels.max" }],
+      problems: [{ code: "THINKING_LEVEL_MAX_REQUIRED", field: ["thinkingLevels", "max"] }],
     });
   });
 
@@ -146,17 +146,17 @@ describe("ProviderDirectory", () => {
       checkComposedModel({ ...dummyModel, contextWindow: 8_000, maxOutputTokens: 16_000 }),
     ).toEqual({
       ok: false,
-      problems: [{ code: "OUTPUT_LIMIT_EXCEEDS_CONTEXT_WINDOW", field: "maxOutputTokens" }],
+      problems: [{ code: "OUTPUT_LIMIT_EXCEEDS_CONTEXT_WINDOW", field: ["maxOutputTokens"] }],
     });
     expect(checkComposedModel({ ...dummyModel, contextWindow: 8_000.5 })).toEqual({
       ok: false,
-      problems: [{ code: "INVALID_CONTEXT_WINDOW", field: "contextWindow" }],
+      problems: [{ code: "INVALID_CONTEXT_WINDOW", field: ["contextWindow"] }],
     });
     expect(
       checkComposedModel({ ...dummyModel, thinkingLevels: { low: " low ", max: "high" } }),
     ).toEqual({
       ok: false,
-      problems: [{ code: "INVALID_THINKING_LEVEL_VALUE", field: "thinkingLevels.low" }],
+      problems: [{ code: "INVALID_THINKING_LEVEL_VALUE", field: ["thinkingLevels", "low"] }],
     });
     expect(
       checkComposedModel({ id: "unannotated", name: "Unannotated", provider: "test" }),
@@ -176,7 +176,7 @@ describe("ProviderDirectory", () => {
       expect(Value.Check(ModelMetadataSchema, { maxOutputTokens })).toBe(false);
       expect(checkComposedModel({ maxOutputTokens })).toEqual({
         ok: false,
-        problems: [{ code: "INVALID_OUTPUT_LIMIT", field: "maxOutputTokens" }],
+        problems: [{ code: "INVALID_OUTPUT_LIMIT", field: ["maxOutputTokens"] }],
       });
     }
   });

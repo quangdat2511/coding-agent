@@ -71,8 +71,8 @@ A provider's refusal of a request, or early end of its reply, because the reques
 _Avoid_: Context length exceeded, prompt too long, length stop (that is the output cap)
 
 **Output Limit**:
-The most tokens a model can produce in one reply, as its Model Provider documents it. Coding Agent never sends an output cap above it.
-_Avoid_: Max tokens, max output tokens, output cap (the value Coding Agent sends)
+The most tokens a model can produce in one reply, as its Model Provider documents it (carried on `Model.maxOutputTokens`). Coding Agent never sends an output cap above it.
+_Avoid_: Max tokens, output cap (the value Coding Agent sends)
 
 **Usage Cost**:
 The USD cost of one model response's Usage, computed from its Model Cost, alongside any total the Model Provider reported for the same response.
@@ -89,4 +89,8 @@ _Avoid_: Cache policy, TTL tier, retention mode
 **Prompt Cache Lifetime**:
 A model's best-effort server-side prompt cache duration in seconds for its `short` and `long` Cache Retention tiers.
 _Avoid_: Cache TTL, cache expiry, warm window
+
+**Thinking Level**:
+A normalized reasoning-effort tier (`off`, `low`, `medium`, `high`, or `max`) that a model may support, each mapped to the Model Provider's corresponding parameter value on `Model.thinkingLevels`.
+_Avoid_: Reasoning level, thinking effort, reasoning effort
 

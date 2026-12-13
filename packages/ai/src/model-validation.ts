@@ -40,12 +40,21 @@ export const ModelMetadataSchema = Type.Object(
 type ModelMetadataInput = Partial<Record<keyof Static<typeof ModelMetadataSchema>, unknown>>;
 
 export type ComposedModelProblem =
-  | { readonly code: "INVALID_CONTEXT_WINDOW"; readonly field: "contextWindow" }
-  | { readonly code: "INVALID_OUTPUT_LIMIT"; readonly field: "maxOutputTokens" }
-  | { readonly code: "OUTPUT_LIMIT_EXCEEDS_CONTEXT_WINDOW"; readonly field: "maxOutputTokens" }
-  | { readonly code: "INVALID_THINKING_LEVELS"; readonly field: "thinkingLevels" }
-  | { readonly code: "INVALID_THINKING_LEVEL_VALUE"; readonly field: `thinkingLevels.${string}` }
-  | { readonly code: "THINKING_LEVEL_MAX_REQUIRED"; readonly field: "thinkingLevels.max" };
+  | { readonly code: "INVALID_CONTEXT_WINDOW"; readonly field: readonly ["contextWindow"] }
+  | { readonly code: "INVALID_OUTPUT_LIMIT"; readonly field: readonly ["maxOutputTokens"] }
+  | {
+      readonly code: "OUTPUT_LIMIT_EXCEEDS_CONTEXT_WINDOW";
+      readonly field: readonly ["maxOutputTokens"];
+    }
+  | { readonly code: "INVALID_THINKING_LEVELS"; readonly field: readonly ["thinkingLevels"] }
+  | {
+      readonly code: "INVALID_THINKING_LEVEL_VALUE";
+      readonly field: readonly ["thinkingLevels", string];
+    }
+  | {
+      readonly code: "THINKING_LEVEL_MAX_REQUIRED";
+      readonly field: readonly ["thinkingLevels", "max"];
+    };
 
 export type ComposedModelCheck =
   | { readonly ok: true }
@@ -61,13 +70,13 @@ export function checkComposedModel(model: Model | ModelMetadataInput): ComposedM
   const validOutputLimit = Value.Check(positiveSafeInteger, maxOutputTokens);
 
   if (contextWindow !== undefined && !validContextWindow) {
-    problems.push({ code: "INVALID_CONTEXT_WINDOW", field: "contextWindow" });
+    problems.push({ code: "INVALID_CONTEXT_WINDOW", field: ["contextWindow"] });
   }
   if (maxOutputTokens !== undefined && !validOutputLimit) {
-    problems.push({ code: "INVALID_OUTPUT_LIMIT", field: "maxOutputTokens" });
+    problems.push({ code: "INVALID_OUTPUT_LIMIT", field: ["maxOutputTokens"] });
   }
   if (validContextWindow && validOutputLimit && maxOutputTokens > contextWindow) {
-    problems.push({ code: "OUTPUT_LIMIT_EXCEEDS_CONTEXT_WINDOW", field: "maxOutputTokens" });
+    problems.push({ code: "OUTPUT_LIMIT_EXCEEDS_CONTEXT_WINDOW", field: ["maxOutputTokens"] });
   }
 
   if (thinkingLevels !== undefined) {
@@ -81,7 +90,7 @@ function checkThinkingLevels(levels: unknown): ComposedModelProblem[] {
   if (Value.Check(thinkingLevelsSchema, levels)) {
     return Object.hasOwn(levels, "max")
       ? []
-      : [{ code: "THINKING_LEVEL_MAX_REQUIRED", field: "thinkingLevels.max" }];
+      : [{ code: "THINKING_LEVEL_MAX_REQUIRED", field: ["thinkingLevels", "max"] }];
   }
 
   const errors = Value.Errors(thinkingLevelsSchema, levels);
@@ -90,11 +99,11 @@ function checkThinkingLevels(levels: unknown): ComposedModelProblem[] {
     invalidValues.length === 0 ||
     errors.some(({ schemaPath }) => schemaPath.startsWith("#/propertyNames"))
   ) {
-    return [{ code: "INVALID_THINKING_LEVELS", field: "thinkingLevels" }];
+    return [{ code: "INVALID_THINKING_LEVELS", field: ["thinkingLevels"] }];
   }
   return invalidValues.map(({ instancePath }) => ({
     code: "INVALID_THINKING_LEVEL_VALUE",
-    field: `thinkingLevels.${instancePath.slice(1)}`,
+    field: ["thinkingLevels", instancePath.slice(1)],
   }));
 }
 
@@ -104,7 +113,7 @@ export class InvalidModelMetadataError extends Error {
     readonly modelIndex: number,
     readonly problems: readonly ComposedModelProblem[],
   ) {
-    const details = problems.map(({ field, code }) => `${field} (${code})`).join(", ");
+    const details = problems.map(({ field, code }) => `${field.join(".")} (${code})`).join(", ");
     super(`Invalid model metadata for ${model.provider}/${model.id}: ${details}`);
   }
 }
