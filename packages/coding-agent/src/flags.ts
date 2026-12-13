@@ -1,8 +1,5 @@
-// The flag-reading library of the command line, shared by `coding-agent run` (run-args.ts),
-// `coding-agent sessions` (sessions-args.ts) and the interactive path (interactive-args.ts), so all
-// three refuse a bad invocation in the same words. Keep
-// this module free of runtime imports so usage errors are decided before any I/O. Values stay verbatim;
-// resolving paths, reading files, and checking credentials or models belong in run-config.ts.
+// Shared command-line flag reading. Keep this module free of runtime imports so usage errors are
+// decided before any I/O. Values stay verbatim for each command to interpret after parsing.
 
 export type ProviderId =
   keyof typeof import("@coding-agent/ai").PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER;
@@ -140,11 +137,19 @@ export function fieldsOf<Field extends string>(
   );
 }
 
+interface ReadFlagsOptions {
+  readonly optionalValue?: ReadonlySet<string>;
+  readonly valueless?: ReadonlySet<string>;
+  readonly repeatable?: ReadonlySet<string>;
+  readonly allowBlank?: ReadonlySet<string>;
+}
+
 // Reads `--flag value` and `--flag=value` tokens into the field each flag names. A flag in
 // `optionalValue` may also stand alone, as `--worktree` does, and then reads as the empty string;
 // `--flag=` with nothing after it still requires a value. A flag in `valueless` always stands alone,
 // as `--continue` does, and reads as the empty string too. A flag in `repeatable` may be passed
-// multiple times and collects its values in flag order into `repeated`.
+// multiple times and collects its values in flag order into `repeated`. Flags in `allowBlank`
+// can take empty or whitespace-only text, but still require a value token.
 export type ReadFlagsResult<Field extends string> =
   | {
       readonly raw: Partial<Record<Field, string>>;
@@ -155,9 +160,12 @@ export type ReadFlagsResult<Field extends string> =
 export function readFlags<Field extends string>(
   tokens: readonly string[],
   fieldOf: ReadonlyMap<string, Field>,
-  optionalValue: ReadonlySet<string> = new Set(),
-  valueless: ReadonlySet<string> = new Set(),
-  repeatable: ReadonlySet<string> = new Set(),
+  {
+    optionalValue = new Set(),
+    valueless = new Set(),
+    repeatable = new Set(),
+    allowBlank = new Set(),
+  }: ReadFlagsOptions = {},
 ): ReadFlagsResult<Field> {
   const raw: Partial<Record<Field, string>> = {};
   const repeated: Partial<Record<Field, string[]>> = {};
@@ -197,7 +205,10 @@ export function readFlags<Field extends string>(
       continue;
     }
     // An explicitly blank --model is a malformed reference. Keep it for modelFlagProblem.
-    if (value === undefined || (flag !== agentRunFlagOf.model && value.trim() === "")) {
+    if (
+      value === undefined ||
+      (value.trim() === "" && flag !== agentRunFlagOf.model && !allowBlank.has(flag))
+    ) {
       return { problem: problem(flag, `${flag} requires a value`) };
     }
     if (isRepeatable) {

@@ -1,36 +1,49 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
-// Exit 2 means no Agent Run was opened (ADR 0005 §3). Usage errors are decided before any file
-// or environment access, and configuration errors before any Agent Run opens; a run that opens
-// none removes the output directory it created. `coding-agent run` is the headless path; a command
-// line of flags alone is the interactive path, which opens one Agent Run per Coding Task;
-// `coding-agent sessions` lists the saved Sessions of a Repository Root.
+// Usage errors are decided before any configuration I/O. Headless `run` and the interactive
+// entry point open Agent Runs. `sessions` and `models` dispatch to separate CLI commands.
+import { errnoOf } from "@coding-agent/tools";
 import { checkAncestorCredentials } from "./ancestor-credentials.ts";
 import { BUILD_INFO, formatVersion } from "./build-info.ts";
 import { createConfiguredChildLauncher } from "./child-launcher.ts";
 import { parseCommandLine } from "./command-line.ts";
 import { diagnostic, redactorOfFlagDiagnostics } from "./diagnostics.ts";
+import type { ExitCode } from "./exit-codes.ts";
 import { runHeadless } from "./headless.ts";
+import { printModels } from "./models-command.ts";
 import { markProcessNonDumpable } from "./non-dumpable.ts";
 import { dropPtraceCapability } from "./ptrace-capability.ts";
 import { captureCredentialSnapshot, scrubProcessCredentials } from "./run-config.ts";
 import { printSessions } from "./sessions-command.ts";
 import { gitThrough } from "./worktree.ts";
 
-// A stream calls back in order, so once its last write has called back, everything was written.
+// Process streams can fail by throwing, reporting a callback error, or emitting an error.
 function trackedWriter(stream: NodeJS.WriteStream) {
   let last = Promise.resolve();
+  let failure: ExitCode | undefined;
+  const recordFailure = (error: unknown) => {
+    if (errnoOf(error) !== "EPIPE") failure = 2;
+    else failure ??= 0;
+  };
+  stream.on("error", recordFailure);
   return {
     write: (text: string): void => {
       const previous = last;
       last = new Promise((resolve) => {
         try {
-          stream.write(text, () => resolve());
-        } catch {
+          stream.write(text, (error) => {
+            if (error != null) recordFailure(error);
+            resolve(previous);
+          });
+        } catch (error) {
+          recordFailure(error);
           resolve(previous);
         }
       });
     },
-    written: () => last,
+    written: async () => {
+      await last;
+      return failure;
+    },
   };
 }
 
@@ -84,13 +97,14 @@ async function main(
     stderr.write(`${diagnostic(redact(parsed.message))}\n${parsed.usage}\n`);
     return 2;
   }
+  if (parsed.command === "help") {
+    stdout.write(`${parsed.usage}\n`);
+    return 0;
+  }
   // Snapshot credentials into a closure and scrub process.env immediately after argument parsing,
   // before any extension module, session reader, or TUI code executes (ADR 0001 §8).
   const credentials = captureCredentialSnapshot(env);
   scrubProcessCredentials();
-  // Bun reports a write to a closed pipe as an "error" event, which would end the run with exit 1.
-  process.stdout.on("error", () => undefined);
-  process.stderr.on("error", () => undefined);
   // It only reads Session files and locks. Like `--version`, it opens no Agent Run and starts no
   // child, so it needs none of the hardening below. With `--worktree <name>` it starts git, so it
   // goes through that hardening first, as the interactive path's git does.
@@ -119,6 +133,14 @@ async function main(
       ),
     );
     return 70;
+  }
+  if (parsed.command === "models") {
+    return await printModels({
+      args: parsed.args,
+      cwd,
+      stdout: stdout.write,
+      stderr: stderr.write,
+    });
   }
   // The "auto-approve" steps, in this order. The interactive path runs under "ask", which ADR 0001
   // §8 exempts from both, so it keeps its capabilities and skips the ancestor check
@@ -201,14 +223,17 @@ async function main(
 }
 
 // Keep the 70 fallback, since an uncaught throw exits 1, a failed Agent Result.
+let exitCode: number;
 try {
-  process.exitCode = await main(process.argv.slice(2), process.cwd(), process.env);
+  exitCode = await main(process.argv.slice(2), process.cwd(), process.env);
 } catch (error) {
   const reason = error instanceof Error ? error.message : String(error);
   stderr.write(diagnostic(`internal error: ${reason}`));
-  process.exitCode = 70;
+  exitCode = 70;
 }
 // Work that outlived the Agent Result would hold the process open, so it exits once its output is
 // written: `process.exit()` drops piped output whose write has not called back yet.
-await Promise.all([stdout.written(), stderr.written()]);
-process.exit();
+const [stdoutFailure, stderrFailure] = await Promise.all([stdout.written(), stderr.written()]);
+if (stdoutFailure === 2 || stderrFailure === 2) exitCode = 2;
+else exitCode = stdoutFailure ?? stderrFailure ?? exitCode;
+process.exit(exitCode);

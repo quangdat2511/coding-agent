@@ -84,13 +84,10 @@ export function parseRunArgs(
   if (given === undefined) return fail(problem(undefined, "a command is required"));
   if (given !== command) return fail(problem(undefined, `unknown command "${given}"`));
 
-  const read = readFlags(
-    tokens,
-    fieldOf,
-    new Set(),
-    new Set([NO_EXTENSIONS_FLAG, NO_PROMPT_TEMPLATES_FLAG]),
-    new Set([EXTENSION_FLAG]),
-  );
+  const read = readFlags(tokens, fieldOf, {
+    valueless: new Set([NO_EXTENSIONS_FLAG, NO_PROMPT_TEMPLATES_FLAG]),
+    repeatable: new Set([EXTENSION_FLAG]),
+  });
   if ("problem" in read) return fail(read.problem);
   const { raw, repeated } = read;
 

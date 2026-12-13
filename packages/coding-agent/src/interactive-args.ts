@@ -124,11 +124,9 @@ export function parseInteractiveArgs(
   cwd: string,
   platform: NodeJS.Platform = process.platform,
 ): ParseInteractiveArgsResult {
-  const read = readFlags(
-    argv,
-    fieldOf,
-    new Set([WORKTREE_FLAG]),
-    new Set([
+  const read = readFlags(argv, fieldOf, {
+    optionalValue: new Set([WORKTREE_FLAG]),
+    valueless: new Set([
       CONTINUE_FLAG,
       CONTINUE_SHORT_FLAG,
       RESUME_FLAG,
@@ -137,8 +135,8 @@ export function parseInteractiveArgs(
       TRUST_REPO_EXTENSIONS_FLAG,
       NO_PROMPT_TEMPLATES_FLAG,
     ]),
-    new Set([EXTENSION_FLAG, PROMPT_TEMPLATE_FLAG]),
-  );
+    repeatable: new Set([EXTENSION_FLAG, PROMPT_TEMPLATE_FLAG]),
+  });
   if ("problem" in read) return fail(read.problem);
   const { raw, repeated } = read;
 

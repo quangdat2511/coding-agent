@@ -156,6 +156,10 @@ transport retries as well should require a bound of zero, which this contract pe
 Not exported: SDK clients, the HTTP layer, retry internals, per-provider quirk shims, and partial
 Tool Call argument accumulation.
 
+**Amendment (CDA-370).** CLI queries and projections for `coding-agent models` belong to Coding
+Agent. The AI package supplies model data through its model interfaces. The command's flags, filters
+and output formats stay out of the provider-facing API.
+
 ### 3. `@coding-agent/agent-core`
 
 Agent Core owns the Agent Run lifecycle and state machine, Tool Call preflight and dispatch, the
@@ -660,6 +664,16 @@ condition for a Run Event schema version is met. CDA-24 decides where either wri
 
 `"auto-approve"` is selected only on the headless path, because ADR 0001 reserves it for isolated
 execution harnesses.
+
+**Amendment (CDA-370).** Coding Agent owns CLI queries and projections. The internal
+`coding-agent models` handler receives parsed options and the CLI's output writers. It is separate
+from Session commands and will consume the application's composed Provider Directory snapshot for
+listing ([CDA-376](https://datn-fit-hcmus.atlassian.net/browse/CDA-376)). `models --help`, standalone
+`--version` and usage errors finish before configuration or Extension loading. The executable waits
+for standard output and standard error writes before exiting. A closed downstream pipe (`EPIPE`)
+yields exit 0. Any other output write failure yields exit 2 and takes precedence if both streams
+fail. These rules apply to the process exit code, overriding the command's result under ADR 0005
+§3. For `run`, `result.json` still records the Agent Result.
 
 ### 7. Placement of later decisions
 
