@@ -416,6 +416,11 @@ Note.
 - Coding Agent writes one `reasoning` record per Assistant Message whose reasoning streamed, so the
   redraw can put that reasoning back on its entry. No adapter streams displayable reasoning today,
   so none is written until one does.
+- **Amendment (CDA-363).** A resumed Session sends stored Reasoning Blocks under the same rule as
+  ADR 0004 §10. They live inside the existing `assistant_message_completed` record. Credential
+  redaction takes precedence over replay. The writer drops a Reasoning Block whose contents
+  redaction would change. Reasoning Blocks stay out of the Session view and the display-oriented
+  `reasoning` record.
 - Notices are not stored. After a resume the only Session notices are the crash notice and the
   rebuild notice of §4.7, when they apply, besides the startup notices of §5.8 and §6.11. A rebuild
   notice is followed by one for each Project Instructions candidate that the rebuilt prompt skips, as

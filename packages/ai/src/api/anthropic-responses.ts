@@ -190,6 +190,7 @@ export function buildParams(
           });
         }
       }
+      if (parts.length === 0 && msg.content.some((block) => block.type === "reasoning")) continue;
       messages.push({
         role: "assistant",
         content: ensureNonEmptyContent(parts, "assistant"),

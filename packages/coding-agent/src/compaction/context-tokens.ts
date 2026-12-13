@@ -6,14 +6,15 @@ const CHARACTERS_PER_TOKEN = 4;
 
 const tokensOf = (characters: number): number => Math.ceil(characters / CHARACTERS_PER_TOKEN);
 
-// The characters of a message that a model request sends: text, Tool Call names and arguments, and
-// Tool Result content. A Provider Signature is opaque and is not counted.
+// The characters of a message: text, reasoning text, Tool Call names and arguments, and Tool Result
+// content. A Provider Signature is opaque and is not counted.
 function charactersOf(message: Message): number {
   if (typeof message.content === "string") return message.content.length;
   let characters = 0;
   for (const block of message.content) {
     switch (block.type) {
       case "text":
+      case "reasoning":
         characters += block.text.length;
         break;
       case "tool_call":

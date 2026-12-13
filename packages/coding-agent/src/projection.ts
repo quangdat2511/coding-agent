@@ -402,7 +402,7 @@ function projectRunEvent(event: RunEvent, prev: TuiModel, options?: ProjectionOp
         entryId(event, "message", event.data.messageId),
         (entry) => {
           // The completed message is authoritative. A message cut off before any text keeps what
-          // streamed. Reasoning is not part of the message, so it keeps what streamed too.
+          // streamed. Only text from the completed message is displayed.
           const text = textOf(message);
           return { ...entry, text: text === "" ? entry.text : text, status: outcome };
         },

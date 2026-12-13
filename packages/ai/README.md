@@ -91,7 +91,7 @@ export interface UserMessage {
 
 export interface AssistantMessage {
   role: "assistant";
-  content: (TextBlock | ToolCallBlock)[];
+  content: (TextBlock | ReasoningBlock | ToolCallBlock)[];
   model: string;
   finishReason: FinishReason;
   usage?: Usage;
@@ -109,6 +109,8 @@ When calling `models.stream()`, the returned object is a structural `ModelStream
 - **`turn_delta`**: Emitted with incremental `usage` and/or `finishReason`.
 - **`turn_end`**: Emitted at turn completion with the final, complete `AssistantMessage`.
 - **`error`**: Emitted with `{ message: string, code?: string, httpStatus?: number }` if a mid-stream or request error occurs. `httpStatus` is set only by the Chat Completions adapter, for a request refused before the stream opened.
+
+Reasoning Blocks appear only in the completed Assistant Message on `turn_end`.
 
 ### 3. `ToolDeclaration`
 

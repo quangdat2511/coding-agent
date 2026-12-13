@@ -1,7 +1,7 @@
 import { type Static, type TSchema, Type } from "typebox";
 import { Value } from "typebox/value";
 import { stream as anthropicStream } from "../api/anthropic-responses.ts";
-import { stream as openaiStream } from "../api/openai-responses.ts";
+import { streamWithReasoning } from "../api/openai-responses.ts";
 import { apiKeyFromEnv } from "../auth/helpers.ts";
 import type { ProviderCredentials } from "../auth/types.ts";
 import {
@@ -30,7 +30,7 @@ interface CustomVariantDefinition {
 const CUSTOM_VARIANT_DEFINITIONS: Record<CustomProviderVariant, CustomVariantDefinition> = {
   chat_completions: {
     defaultCapabilities: CUSTOM_CHAT_COMPLETIONS_CAPABILITIES,
-    stream: openaiStream,
+    stream: streamWithReasoning,
   },
   messages: {
     defaultCapabilities: ANTHROPIC_MESSAGES_CAPABILITIES,

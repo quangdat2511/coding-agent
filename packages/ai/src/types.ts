@@ -23,8 +23,17 @@ export interface ToolResultBlock {
   isError: boolean;
 }
 
-export type ContentBlock = TextBlock | ToolCallBlock | ToolResultBlock;
-export type AssistantContentBlock = TextBlock | ToolCallBlock;
+export interface ReasoningBlock {
+  type: "reasoning";
+  text: string;
+  // Opaque provider data. Only the adapter that produced it interprets it.
+  signature?: string;
+  redacted?: boolean;
+  api: ApiVariant;
+}
+
+export type ContentBlock = AssistantContentBlock | ToolResultBlock;
+export type AssistantContentBlock = TextBlock | ReasoningBlock | ToolCallBlock;
 
 // Finish reason
 export type NormalizedFinishReason =
@@ -125,7 +134,7 @@ export interface UserMessage {
 
 export interface AssistantMessage {
   role: "assistant";
-  content: (TextBlock | ToolCallBlock)[];
+  content: AssistantContentBlock[];
   model: string;
   finishReason: FinishReason;
   usage?: Usage;
@@ -166,7 +175,7 @@ export type ContentBlockDelta = { type: "text_delta"; text: string };
 
 export type ModelStreamEvent =
   | { type: "stream_start" }
-  | { type: "content_block_start"; index: number; block: AssistantContentBlock }
+  | { type: "content_block_start"; index: number; block: TextBlock | ToolCallBlock }
   | { type: "content_block_delta"; index: number; delta: ContentBlockDelta }
   | { type: "content_block_stop"; index: number }
   | { type: "turn_delta"; usage?: Usage; finishReason?: FinishReason }

@@ -243,6 +243,7 @@ export function buildRequestBody(model: Model, context: Context): GoogleRequestB
           });
         }
       }
+      if (parts.length === 0 && msg.content.some((block) => block.type === "reasoning")) continue;
       body.contents.push({ role: "model", parts });
     }
   }

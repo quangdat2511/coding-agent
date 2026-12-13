@@ -6,8 +6,7 @@ const HEAD_CHARACTERS = 1_500;
 const TAIL_CHARACTERS = MAX_CHARACTERS - HEAD_CHARACTERS;
 
 /**
- * The text blocks of a message, one per line, or its string content. Tool Calls and Tool Results
- * are left out.
+ * The text blocks of a message, one per line, or its string content.
  */
 export function textOf(message: Message): string {
   if (typeof message.content === "string") return message.content;

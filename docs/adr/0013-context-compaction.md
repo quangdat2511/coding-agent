@@ -147,7 +147,8 @@ Context Tokens are the tokens that the next model request of a Session sends.
 - The usage counts `inputTokens + (cachedInputTokens ?? 0) + (cacheWriteTokens ?? 0) +
   outputTokens`, as Table C of `docs/research/provider-context-overflow.md` gives.
 - The estimate of a message is its character count divided by 4, rounded up. It counts text, Tool
-  Call names and arguments, and Tool Result content.
+  Call names and arguments, and Tool Result content. **Amendment (CDA-363).** It also estimates
+  Reasoning Block text.
 - Sometimes no such Assistant Message exists, or its usage is missing or zero. Then Context Tokens =
   the estimate of the whole Transcript plus the estimate of the system prompt and the Tool
   Declarations. Examples are the first Model Turn of a Session and the first Model Turn after a
@@ -162,8 +163,8 @@ Context Tokens are the tokens that the next model request of a Session sends.
   fold over the Session file (ADR 0009 §4.6, as amended), which returns the latest compaction.
 - After a model change, the measure keeps the latest valid usage, also the usage of another model
   (§4).
-- `outputTokens` includes reasoning that the next request does not send again. That error is on the
-  safe side.
+- **Amendment (CDA-363).** `outputTokens` includes reasoning. The next request can send it again
+  only for the same model and API variant under ADR 0004 §10.
 - An estimate alone was rejected, because four characters per token undercounts code and
   Vietnamese text. Usage alone was rejected, because it is missing on the first Model Turn and
   stale after a compaction.
@@ -368,6 +369,7 @@ One summary request on the Session's model turns the replaced messages into note
   `[User]: {text}`, `[Assistant]: {text}`,
   `[Assistant tool calls]: {name}({arguments}); {name}({arguments})`, and `[Tool result]: {content}`.
   A Tool Result with `isError: true` becomes `[Tool error]: {content}`.
+  **Amendment (CDA-363).** The summary request omits Reasoning Blocks from the rendered Transcript.
 - Each Tool Result and the arguments of each Tool Call keep at most 2,000 characters: their first
   1,500 and their last 500 characters, with `[... N characters cut ...]` between them, because
   bash and test output puts its verdict at the end. Pi keeps only the first 2,000 characters and
