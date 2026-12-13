@@ -8,10 +8,16 @@ export const messageOf = (error: unknown): string =>
 
 export type Redact = (text: string) => string;
 
+export const SHORT_CREDENTIAL_THRESHOLD = 8;
+
+export const shortCredentialNotice = (providerId: string): string =>
+  `A credential for ${JSON.stringify(providerId)} is shorter than ${SHORT_CREDENTIAL_THRESHOLD} characters; text that contains it will also be redacted.`;
+
 // A provider error or a file the model read can carry the credential into what is printed or shown.
 export function redactorOf(credential: { reveal(): string }): Redact {
   return (text) => {
     const secret = credential.reveal();
+    if (secret.length === 0) return text;
     // An opaque JSON signature can carry the credential as an escaped string.
     const escaped = JSON.stringify(secret).slice(1, -1);
     const sanitized = escaped === secret ? text : text.replaceAll(escaped, "[redacted]");
@@ -19,14 +25,38 @@ export function redactorOf(credential: { reveal(): string }): Redact {
   };
 }
 
+// Add-only process redactor (CDA-257 §8): every resolved credential is added when resolved and
+// never removed, even after rotation or replacement.
+export interface AddOnlyRedactor {
+  readonly redact: Redact;
+  add(credential: { reveal(): string }): void;
+}
+
+export function createAddOnlyRedactor(
+  initial: Iterable<{ reveal(): string }> = [],
+): AddOnlyRedactor {
+  const credentials: Array<{ reveal(): string }> = [];
+  const seen = new Set<string>();
+  const add = (credential: { reveal(): string }): void => {
+    const value = credential.reveal();
+    if (value.length === 0 || seen.has(value)) return;
+    seen.add(value);
+    credentials.push(credential);
+    credentials.sort((a, b) => b.reveal().length - a.reveal().length);
+  };
+  for (const credential of initial) {
+    add(credential);
+  }
+  const redact: Redact = (text) => {
+    if (credentials.length === 0) return text;
+    return credentials.reduce((redacted, credential) => redactorOf(credential)(redacted), text);
+  };
+  return { redact, add };
+}
+
 // Replaces each of the credentials, the longest first, so that one inside another goes whole.
 export function redactorOfAll(credentials: Iterable<{ reveal(): string }>): Redact {
-  const longestFirst = Array.from(credentials)
-    .filter((credential) => credential.reveal().length > 0)
-    .toSorted((a, b) => b.reveal().length - a.reveal().length);
-  if (longestFirst.length === 0) return (text) => text;
-  return (text) =>
-    longestFirst.reduce((redacted, credential) => redactorOf(credential)(redacted), text);
+  return createAddOnlyRedactor(credentials).redact;
 }
 
 // Flag diagnostics can contain JSON-quoted values as well as unquoted text.

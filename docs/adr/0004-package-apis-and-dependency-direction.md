@@ -181,6 +181,12 @@ are reserved for Spec B4.
 callers repeat cross-field validation after composing model declarations. A missing field remains
 unknown. `ProviderDirectory.getModel` preserves metadata through exact lookup.
 
+**Amendment (CDA-257, CDA-359).** `ai` accepts an asynchronous `ApiKeySource` for Provider
+Credentials and performs no file I/O or process spawning. `coding-agent` owns reading and
+validating the Models File, composing Model Catalog and Models File declarations, enforcing
+credential source precedence and no-fallback blocking, widening the startup scrub set, maintaining
+the add-only redactor, and owning Key Command execution and caching.
+
 **Amendment (CDA-355).** `StreamOptions.maxTokens` is the caller's output cap. AI passes the
 caller's cap through and retains each adapter's existing handling when it is absent. Coding Agent
 first selects the requested cap, including any per-request override. When both the requested cap

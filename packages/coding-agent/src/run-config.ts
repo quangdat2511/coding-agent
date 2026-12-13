@@ -8,7 +8,12 @@ import {
   PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER,
 } from "@coding-agent/ai";
 import { errnoOf, normalizeWindowsShellPath } from "@coding-agent/tools";
-import { type Redact, redactorOfAll, redactorOfFlagDiagnostics } from "./diagnostics.ts";
+import {
+  type AddOnlyRedactor,
+  createAddOnlyRedactor,
+  type Redact,
+  redactorOfFlagDiagnostics,
+} from "./diagnostics.ts";
 import { readAtMost } from "./files.ts";
 import type { AgentRunFlags, ProviderId } from "./flags.ts";
 import { resolveModelReference } from "./model-reference.ts";
@@ -90,6 +95,7 @@ export interface ResolvedCredential {
 export interface CredentialSnapshot {
   resolve(variables: readonly string[]): ResolvedCredential | undefined;
   all(): readonly ResolvedCredential[];
+  scrubVariables?(): readonly string[];
   [Symbol.iterator](): Iterator<ResolvedCredential>;
 }
 
@@ -100,8 +106,18 @@ const snapshotRegistry = new WeakSet<object>();
 const envKeyOf = (name: string, platform: NodeJS.Platform): string =>
   platform === "win32" ? name.toUpperCase() : name;
 
-const credentialKeysByPlatform = (platform: NodeJS.Platform): ReadonlySet<string> =>
-  new Set(PROVIDER_CREDENTIAL_ENV_VARS.map((variable) => envKeyOf(variable, platform)));
+export const credentialVariablesWith = (
+  extraVariables: readonly string[] = [],
+): readonly string[] =>
+  extraVariables.length === 0
+    ? PROVIDER_CREDENTIAL_ENV_VARS
+    : [...new Set([...PROVIDER_CREDENTIAL_ENV_VARS, ...extraVariables])];
+
+const credentialKeysByPlatform = (
+  platform: NodeJS.Platform,
+  extraVariables: readonly string[] = [],
+): ReadonlySet<string> =>
+  new Set(credentialVariablesWith(extraVariables).map((variable) => envKeyOf(variable, platform)));
 
 function readSnapshotCredential(
   variable: string,
@@ -123,23 +139,27 @@ function readSnapshotCredential(
 export function captureCredentialSnapshot(
   env: Readonly<Record<string, string | undefined>>,
   platform: NodeJS.Platform = process.platform,
+  extraVariables: readonly string[] = [],
 ): CredentialSnapshot {
+  const variables = credentialVariablesWith(extraVariables);
   const byVariable = new Map<string, ResolvedCredential>();
-  for (const variable of PROVIDER_CREDENTIAL_ENV_VARS) {
+  for (const variable of variables) {
     const credential = readSnapshotCredential(variable, env, platform);
     if (credential !== undefined) {
       byVariable.set(variable, credential);
     }
   }
+  const frozenExtra = Object.freeze([...new Set(extraVariables)]);
   const snapshot: CredentialSnapshot = {
-    resolve: (variables) => {
-      for (const variable of variables) {
+    resolve: (wanted) => {
+      for (const variable of wanted) {
         const found = byVariable.get(variable);
         if (found !== undefined) return found;
       }
       return undefined;
     },
     all: () => [...byVariable.values()],
+    scrubVariables: () => frozenExtra,
     [Symbol.iterator]: () => byVariable.values(),
   };
   snapshotRegistry.add(snapshot);
@@ -153,14 +173,16 @@ export function isCredentialSnapshot(source: CredentialSource): source is Creden
 export function scrubProcessCredentials(
   env: Record<string, string | undefined> = process.env,
   platform: NodeJS.Platform = process.platform,
+  extraVariables: readonly string[] = [],
 ): void {
-  const targetKeys = credentialKeysByPlatform(platform);
+  const variables = credentialVariablesWith(extraVariables);
+  const targetKeys = credentialKeysByPlatform(platform, extraVariables);
   for (const key of Object.keys(env)) {
     if (targetKeys.has(envKeyOf(key, platform))) {
       delete env[key];
     }
   }
-  for (const variable of PROVIDER_CREDENTIAL_ENV_VARS) {
+  for (const variable of variables) {
     if (Object.hasOwn(env, variable) || env[variable] !== undefined) {
       delete env[variable];
     }
@@ -194,8 +216,9 @@ function createCaseInsensitiveEnvProxy(
 export function scrubCredentialRecord(
   env: Readonly<Record<string, string | undefined>>,
   platform: NodeJS.Platform = process.platform,
+  extraVariables: readonly string[] = [],
 ): Record<string, string | undefined> {
-  const targetKeys = credentialKeysByPlatform(platform);
+  const targetKeys = credentialKeysByPlatform(platform, extraVariables);
   const clean = Object.fromEntries(
     Object.entries(env).filter(([key]) => !targetKeys.has(envKeyOf(key, platform))),
   );
@@ -207,23 +230,32 @@ export interface ProcessCredentials {
   readonly credentials: CredentialSnapshot;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly redact: Redact;
+  readonly redactor: AddOnlyRedactor;
 }
 
 /**
  * Captures provider credentials in a closure, scrubs `process.env`, and returns a scrubbed copy
- * of `env` plus a redactor covering every captured credential.
+ * of `env` plus an add-only redactor covering every captured credential.
  */
 export function prepareProcessCredentials(
   env: Readonly<Record<string, string | undefined>>,
   provided?: CredentialSnapshot,
   platform: NodeJS.Platform = process.platform,
+  extraVariables: readonly string[] = [],
+  providedRedactor?: AddOnlyRedactor,
 ): ProcessCredentials {
-  const credentials = provided ?? captureCredentialSnapshot(env, platform);
-  scrubProcessCredentials(process.env, platform);
+  const allExtra = [...new Set([...extraVariables, ...(provided?.scrubVariables?.() ?? [])])];
+  const credentials = provided ?? captureCredentialSnapshot(env, platform, allExtra);
+  scrubProcessCredentials(process.env, platform, allExtra);
+  const redactor = providedRedactor ?? createAddOnlyRedactor(credentials);
+  for (const credential of credentials) {
+    redactor.add(credential);
+  }
   return {
     credentials,
-    env: scrubCredentialRecord(env, platform),
-    redact: redactorOfAll(credentials),
+    env: scrubCredentialRecord(env, platform, allExtra),
+    redact: redactor.redact,
+    redactor,
   };
 }
 
@@ -528,7 +560,7 @@ export type ModelSettings = Pick<
 // Each entry point words it for where the model came from.
 export type ModelProblem =
   | { readonly code: "unknown_model" }
-  | { readonly code: "unusable_provider" }
+  | { readonly code: "unusable_provider"; readonly message?: string }
   | { readonly code: "no_credential"; readonly variables: readonly [string, ...string[]] };
 
 export type ResolvedModel =
@@ -541,23 +573,36 @@ const snapshotOf = (source: CredentialSource): CredentialSnapshot =>
 export const isProviderId = (provider: string): provider is ProviderId =>
   Object.hasOwn(PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER, provider);
 
+const DEFAULT_CUSTOM_SAMPLING: SamplingSettings = Object.freeze({
+  maxOutputTokens: null,
+  temperature: null,
+});
+
 export function resolveModelSettings(
   { provider, id }: ModelId,
   owner: ProviderDirectoryOwner,
 ): ResolvedModel {
-  const unknown = { ok: false, problem: { code: "unknown_model" } } as const;
-  if (!isProviderId(provider)) return unknown;
   const resolved = resolveDirectoryModel(owner, provider, id);
   if (!resolved.ok) {
-    return resolved.code === "no_credential"
-      ? {
-          ok: false,
-          problem: {
-            code: "no_credential",
-            variables: PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER[provider],
-          },
-        }
-      : { ok: false, problem: { code: resolved.code } };
+    if (resolved.code === "no_credential") {
+      const fallbackVars = isProviderId(provider)
+        ? PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER[provider]
+        : undefined;
+      const variables = resolved.variables ?? fallbackVars;
+      if (variables !== undefined) {
+        return { ok: false, problem: { code: "no_credential", variables } };
+      }
+    }
+    if (resolved.code === "unusable_provider") {
+      return {
+        ok: false,
+        problem: {
+          code: "unusable_provider",
+          ...(resolved.message === undefined ? {} : { message: resolved.message }),
+        },
+      };
+    }
+    return { ok: false, problem: { code: "unknown_model" } };
   }
 
   return {
@@ -566,7 +611,7 @@ export function resolveModelSettings(
       model: resolved.model,
       ...(resolved.credential === undefined ? {} : { credential: resolved.credential }),
       bindModel: resolved.bindModel,
-      sampling: SAMPLING_BY_PROVIDER[provider],
+      sampling: isProviderId(provider) ? SAMPLING_BY_PROVIDER[provider] : DEFAULT_CUSTOM_SAMPLING,
       transportRetryBound: TRANSPORT_RETRY_BOUND,
     },
   } as const;
@@ -581,7 +626,10 @@ export function givenModelRefusal(given: ModelId, problem: ModelProblem): Refusa
     case "unknown_model":
       return refuse("--model", `--model "${given.id}" is not a known ${given.provider} model`);
     case "unusable_provider":
-      return refuse("--provider", `configuration for --provider ${given.provider} is unusable`);
+      return refuse(
+        "--provider",
+        problem.message ?? `configuration for --provider ${given.provider} is unusable`,
+      );
     case "no_credential":
       return refuse(
         problem.variables[0],
@@ -615,9 +663,6 @@ export function resolveGivenModelSettings(
   }
 
   const resolvedProvider = reference.model.provider;
-  if (!isProviderId(resolvedProvider)) {
-    return refuse("--model", `no execution settings for provider ${resolvedProvider}`);
-  }
   const model = resolveModelSettings({ provider: resolvedProvider, id: reference.model.id }, owner);
   if (model.ok) return model;
   if (model.problem.code === "no_credential") {

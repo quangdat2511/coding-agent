@@ -216,8 +216,11 @@ and trust gating are therefore the primary security boundary:
     default)**, emitting a Session notice listing the skipped extensions and how to opt in. It
     activates only when the user passes `--trust-repo-extensions` (Interactive) or names a file
     explicitly via `--extension <path>`.
-  - Future `#16 Project trust` replaces the default `ExtensionTrustGate` implementation without
-    changing discovery, loading, or reload.
+  - **Amendment (CDA-254):** Project Trust (glossary, CDA-254) is the person's decision to load a
+    repository's own configuration. Stage 2 has it only as `--trust-repo-extensions`. A later
+    Project Trust decision (`#16`) replaces the default `ExtensionTrustGate` implementation without
+    changing discovery, loading, or reload. The Models File is never repository-local and is outside
+    Project Trust.
 - **Defense-in-depth credential scrubbing and multi-credential redaction**: governed authoritatively
   by [ADR 0001 §8](./0001-tool-contracts-and-safety-policy.md#8-credential-isolation-for-tool-and-verification-processes)
   (startup closure snapshot of `PROVIDER_CREDENTIAL_ENV_VARS`, deletion from `process.env` before

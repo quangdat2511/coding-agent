@@ -430,6 +430,15 @@ On 2026-12-10, [CDA-303](https://datn-fit-hcmus.atlassian.net/browse/CDA-303) am
 record: exit code 2 also covers a Settings File that is valid JSON but not a JSON object. For a
 file problem, the line names the path of the file, never a value (ADR 0013 §17).
 
+**Amendment (CDA-254, CDA-256, CDA-257) — Models File (§3, §5):** `coding-agent run` reads
+`<CODING_AGENT_HOME>/models.json` under both Evaluation Profiles, as it reads the Settings File. A
+TerminalBench container has no Models File. Exit code 2 also covers a Models File that cannot be
+read, is larger than 1 MiB, is not UTF-8, is not valid JSONC, has duplicate keys, has a root that
+is not the allowed shape, has any error in its declarations (up to five problems are printed, one
+per line, each naming the file, a position and a key path, never a value), or declares a Key
+Command under `"auto-approve"`. The process exits before any Agent Run opens and before it writes
+anything. A missing file is not an error. `--profile terminalbench` still changes only `RunLimits`.
+
 ### 2. Coding Agent artifact
 
 A recorded job evaluates a standalone executable, not a source checkout. It is built from a commit

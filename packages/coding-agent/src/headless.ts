@@ -13,8 +13,9 @@ import {
   createStartupExtensionRuntime,
   type StartupExtensionRuntime,
 } from "./extensions/runtime.ts";
+import { formatAutoApproveKeyCommandRefusal, readModelsFile } from "./models-file.ts";
 import {
-  createProviderDirectoryOwner,
+  createProviderDirectoryStartup,
   type ProviderDirectoryStartup,
 } from "./provider-directory.ts";
 import type { RunArgs } from "./run-args.ts";
@@ -147,16 +148,60 @@ export async function runHeadlessWithDirectory(
   options: HeadlessOptions,
   startup?: ProviderDirectoryStartup,
 ): Promise<HeadlessResult> {
+  // Read the single user-level Models File before credential capture when not already supplied by
+  // the CLI composition root, so `apiKeyEnv` names join the scrub set (CDA-254, CDA-257).
+  const initialHome = codingAgentHome(options.env, options.cwd);
+  const modelsFile = startup !== undefined ? startup.modelsFile : await readModelsFile(initialHome);
+  const scrubEnvVars = startup?.scrubEnvVars ?? modelsFile?.scrubEnvVars ?? [];
   // Capture credentials in a closure before scrubbing `process.env` and any child environment so
   // explicit `--extension` modules cannot inspect API keys via `process.env` (ADR 0001 §8).
   const {
     credentials,
     env: safeEnv,
     redact,
-  } = prepareProcessCredentials(options.env, startup?.credentials ?? options.credentials);
-  const providerDirectory = startup?.owner ?? createProviderDirectoryOwner(credentials);
+    redactor,
+  } = prepareProcessCredentials(
+    options.env,
+    startup?.credentials ?? options.credentials,
+    process.platform,
+    scrubEnvVars,
+    startup?.redactor,
+  );
+  const effectiveStartup =
+    startup ??
+    createProviderDirectoryStartup(credentials, {
+      ...(modelsFile === undefined ? {} : { modelsFile }),
+      redactor,
+    });
+  const providerDirectory = effectiveStartup.owner;
   const stdout = printer(options.stdout, redact);
   const stderr = printer(options.stderr, redact);
+
+  if (modelsFile?.status === "file_error") {
+    return refuse({ code: "INVALID_CONFIGURATION", message: modelsFile.refusal }, stderr);
+  }
+  if (modelsFile?.status === "declaration_error") {
+    for (const line of modelsFile.refusals) {
+      stderr(diagnostic(line));
+    }
+    return { exitCode: 2 };
+  }
+  if (
+    modelsFile?.status === "loaded" &&
+    options.args.approvalPolicy === "auto-approve" &&
+    modelsFile.keyCommandProviders[0] !== undefined
+  ) {
+    return refuse(
+      {
+        code: "INVALID_CONFIGURATION",
+        message: formatAutoApproveKeyCommandRefusal(
+          modelsFile.path,
+          modelsFile.keyCommandProviders[0],
+        ),
+      },
+      stderr,
+    );
+  }
 
   if (
     options.args.profile === "terminalbench" &&

@@ -10,11 +10,17 @@ import { diagnostic, redactorOfFlagDiagnostics } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import { runHeadlessWithDirectory } from "./headless.ts";
 import { printModels } from "./models-command.ts";
+import { type ModelsFileResult, readModelsFile } from "./models-file.ts";
 import { markProcessNonDumpable } from "./non-dumpable.ts";
 import { createProviderDirectoryStartup } from "./provider-directory.ts";
 import { dropPtraceCapability } from "./ptrace-capability.ts";
-import { captureCredentialSnapshot, scrubProcessCredentials } from "./run-config.ts";
+import {
+  captureCredentialSnapshot,
+  credentialVariablesWith,
+  scrubProcessCredentials,
+} from "./run-config.ts";
 import { printSessions } from "./sessions-command.ts";
+import { codingAgentHome } from "./sessions-folder.ts";
 import { gitThrough } from "./worktree.ts";
 
 // Process streams can fail by throwing, reporting a callback error, or emitting an error.
@@ -102,10 +108,17 @@ async function main(
     stdout.write(`${parsed.usage}\n`);
     return 0;
   }
+  // Read the single user-level Models File once after argument parsing and before credential
+  // capture for interactive, run, and models; sessions/version/usage paths never read it (CDA-254).
+  let modelsFile: ModelsFileResult | undefined;
+  if (parsed.command === "interactive" || parsed.command === "run" || parsed.command === "models") {
+    modelsFile = await readModelsFile(codingAgentHome(env, cwd));
+  }
+  const scrubEnvVars = modelsFile?.scrubEnvVars ?? [];
   // Snapshot credentials into a closure and scrub process.env immediately after argument parsing,
-  // before any extension module, session reader, or TUI code executes (ADR 0001 §8).
-  const credentials = captureCredentialSnapshot(env);
-  scrubProcessCredentials();
+  // before any extension module, session reader, or TUI code executes (ADR 0001 §8, CDA-257).
+  const credentials = captureCredentialSnapshot(env, process.platform, scrubEnvVars);
+  scrubProcessCredentials(process.env, process.platform, scrubEnvVars);
   // It only reads Session files and locks. Like `--version`, it opens no Agent Run and starts no
   // child, so it needs none of the hardening below. With `--worktree <name>` it starts git, so it
   // goes through that hardening first, as the interactive path's git does.
@@ -153,7 +166,9 @@ async function main(
     // and on Modal it would pass such a launcher over, so the launch contract would go unchecked.
     // Before configuration, so that a refused launch writes nothing, and before any Agent Run
     // opens. It does nothing unless the platform is Linux.
-    const ancestors = await checkAncestorCredentials();
+    const ancestors = await checkAncestorCredentials({
+      variables: credentialVariablesWith(scrubEnvVars),
+    });
     if (!ancestors.ok) {
       stderr.write(diagnostic(ancestors.message));
       return ancestors.code === "CREDENTIAL_IN_ANCESTOR" ? 2 : 70;
@@ -166,7 +181,7 @@ async function main(
       return dropped.code === "CAPABILITY_REMAINS" ? 2 : 70;
     }
   }
-  const children = createConfiguredChildLauncher();
+  const children = createConfiguredChildLauncher(scrubEnvVars);
   if (!children.ok) {
     stderr.write(diagnostic(children.message));
     return 2;
@@ -187,7 +202,9 @@ async function main(
     parsed.command === "interactive" ? ["SIGINT", "SIGTERM", "SIGHUP"] : ["SIGINT", "SIGTERM"],
   );
   try {
-    const providerDirectory = createProviderDirectoryStartup(credentials);
+    const providerDirectory = createProviderDirectoryStartup(credentials, {
+      ...(modelsFile === undefined ? {} : { modelsFile }),
+    });
     // The interactive path goes straight on. The hardening above still applies to it.
     if (parsed.command === "interactive") {
       // Loaded here, not at the top, so a headless run never loads the TUI and its Yoga layout

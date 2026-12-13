@@ -17,7 +17,6 @@ import {
   runHeadlessWithDirectory,
 } from "../src/headless.ts";
 import {
-  createProviderDirectoryOwner,
   createProviderDirectoryStartup,
   type ProviderDirectoryStartup,
 } from "../src/provider-directory.ts";
@@ -1673,16 +1672,7 @@ describe("a headless run that compacts", () => {
       apiKey: env.ANTHROPIC_API_KEY,
       models: [{ id: target.model, contextWindow: 100_000, maxOutputTokens: 5_000 }],
     });
-    const owner = createProviderDirectoryOwner(credentials, {
-      problems: [],
-      providers: [
-        {
-          provider,
-          configuration: { usable: true, blockingProblemIds: [] },
-          credentialStatus: { state: "ready", source: "environment" },
-        },
-      ],
-    });
+    const startup = createProviderDirectoryStartup(credentials, { catalogProviders: [provider] });
     const { prepare } = withSettings((path) =>
       Bun.write(
         path,
@@ -1743,7 +1733,7 @@ describe("a headless run that compacts", () => {
           { type: "compaction_completed", data: { outcome: "completed" } },
         ]);
       },
-      { env, target, prepare, startup: { credentials, owner } },
+      { env, target, prepare, startup },
     );
   });
 
