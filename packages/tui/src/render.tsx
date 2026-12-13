@@ -61,6 +61,7 @@ import {
 import {
   describeApprovalRefusal,
   describeCancelRefusal,
+  describeCompactionCancelRefusal,
   describeDeleteRefusal,
   describeDequeueRefusal,
   describeDialogRefusal,
@@ -222,7 +223,7 @@ export function mountTui(
   const home = options.home ?? homedir();
   // Decided once, as the TUI mounts, and kept for as long as it is shown.
   const styled = stylingAllowed(streams.stdout, options.env ?? process.env);
-  // Turns the spinner of the top border while a run is shown.
+  // Turns the spinner of the top border while a run or a Manual Compaction is shown.
   let spinner: ReturnType<typeof setInterval> | undefined;
   let model = props.model;
   // The key table with the Extension Shortcuts of the model bound. An Extension Reload changes the
@@ -453,9 +454,10 @@ export function mountTui(
     };
   }
 
-  // The spinner turns only while a run is shown. unmount stops it, and draw never starts it again.
+  // The spinner turns only while a run or a Manual Compaction is shown, and its ticks count the
+  // temporary row's timer. unmount stops it, and draw never starts it again.
   function turnSpinner() {
-    if (model.run !== undefined) {
+    if (model.run !== undefined || model.compaction !== undefined) {
       if (spinner === undefined) {
         spinner = setInterval(() => draw(), SPINNER_MS);
         spinner.unref?.();
@@ -505,6 +507,13 @@ export function mountTui(
     }
   }
 
+  function runningCompaction() {
+    const { compaction } = model;
+    return compaction === undefined
+      ? undefined
+      : { id: compaction.id, elapsedMs: now() - compaction.startedAt };
+  }
+
   // Lays the Session view out for the current terminal size, moves the viewport by `scroll` rows
   // and draws only the rows that fit above the Prompt, so the frame is never taller than the
   // screen.
@@ -528,7 +537,7 @@ export function mountTui(
     } = measure();
     const laidOutAutocomplete = autocomplete.layoutRows(completion, frame.autocomplete, inner);
     const viewportHeight = frame.sessionViewHeight;
-    const rows = sessionViewRows(model.sessionView, inner, notes);
+    const rows = sessionViewRows(model.sessionView, inner, notes, runningCompaction());
     // With no Session view row in view there is nothing to scroll. Moving would anchor the viewport
     // out of sight, and once the terminal grew it would not follow new rows.
     if (viewportHeight > 0) {
@@ -609,7 +618,7 @@ export function mountTui(
           layout={frame}
           columns={columns}
           title={sessionTitle(model.session, home)}
-          state={runState(model.run, now(), model.queue.waiting)}
+          state={runState(model.run, now(), model.queue.waiting, model.compaction)}
           picker={picker}
           widgets={frame.widgets > 0 ? widgets : []}
           queue={queueRows}
@@ -623,6 +632,7 @@ export function mountTui(
             hints,
             model.queue.items.length > 0,
             model.sessionView.some(hasCompactionNotes) ? notes : undefined,
+            model.compaction !== undefined,
           )}
           // A notice takes the whole bottom border, so a confirmation is never cut for the counts
           // or Extension Statuses.
@@ -1307,14 +1317,20 @@ export function mountTui(
     };
   }
 
-  // The cancel keys cancel the run shown. With none, the first press asks to press again, giving
-  // the number of waiting Follow-ups Quit discards, and the second, if it is the very next key,
-  // quits with that number (ADR 0009 §8.6). When the number changed in between, the refusal gives
-  // the new one and asks again.
+  // The cancel keys cancel the run or the Manual Compaction shown. With neither, the first press
+  // asks to press again, giving the number of waiting Follow-ups Quit discards, and the second, if
+  // it is the very next key, quits with that number (ADR 0009 §8.6). When the number changed in
+  // between, the refusal gives the new one and asks again.
   function cancelOrQuit(quitPending: number | undefined) {
     const run = model.run;
     if (run !== undefined) {
       settle(handlers.onAction("run.cancel", { runId: run.id }), describeCancelRefusal);
+      return;
+    }
+    const { compaction } = model;
+    if (compaction !== undefined) {
+      const reply = handlers.onAction("compaction.cancel", { compactionId: compaction.id });
+      settle(reply, describeCompactionCancelRefusal);
       return;
     }
     if (quitPending === undefined) {

@@ -25,6 +25,7 @@ import type {
   PendingApproval,
   SessionContextTokens,
   SessionUsage,
+  TuiCompaction,
   TuiQueue,
   TuiRun,
   TuiSession,
@@ -43,7 +44,7 @@ import type {
 const SIDE = 2;
 // The share of the terminal's rows the Prompt grows to before it scrolls.
 const PROMPT_SHARE = 0.3;
-// The spinner of the running run state, one frame every SPINNER_MS.
+// The spinner of the running and compacting run states, one frame every SPINNER_MS.
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 export const SPINNER_MS = 80;
 
@@ -182,19 +183,23 @@ export function sessionTitle(session: TuiSession, home: string): string {
 }
 
 // The right of the top border. During a run, a spinner with the Model Turn under way, which is 0
-// until the first one starts; an amber "! waiting" while Follow-ups wait; otherwise idle. `now`
-// turns the spinner.
+// until the first one starts; during a Manual Compaction, a spinner with "compacting"; an amber
+// "! waiting" while Follow-ups wait; otherwise idle. `now` turns the spinner.
 export function runState(
   run: TuiRun | undefined,
   now: number,
   waiting?: TuiQueue["waiting"],
+  compaction?: TuiCompaction,
 ): { readonly text: string; readonly color: string } {
+  const spinner = SPINNER[Math.floor(now / SPINNER_MS) % SPINNER.length] ?? SPINNER[0];
   if (run === undefined) {
+    if (compaction !== undefined) {
+      return { text: `${spinner} compacting`, color: BLUE };
+    }
     return waiting === undefined
       ? { text: "● idle", color: GREEN }
       : { text: "! waiting", color: AMBER };
   }
-  const spinner = SPINNER[Math.floor(now / SPINNER_MS) % SPINNER.length] ?? SPINNER[0];
   const turn = run.modelTurn > 0 ? ` · turn ${run.modelTurn}/${run.maxModelTurns}` : "";
   return { text: `${spinner} running${turn}`, color: BLUE };
 }

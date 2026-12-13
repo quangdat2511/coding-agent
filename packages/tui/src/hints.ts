@@ -54,13 +54,16 @@ const DOWN_KEY = "down";
 
 // `queued` says whether anything is queued, for the Prompt's queue hint. `notes` is how the
 // compaction rows show their notes, absent while the Session view holds no row with notes. The
-// notes hint comes last, so a narrow terminal cuts it first.
+// notes hint comes last, so a narrow terminal cuts it first. While `compacting`, a Manual
+// Compaction is shown: the Prompt names only its cancel key, and the other modes that read the key
+// table name it in place of Quit.
 export function keyHints(
   mode: HintMode,
   bindings: KeyBindings,
   style: HintStyle,
   queued = false,
   notes?: NotesView,
+  compacting = false,
 ): string {
   const bound = <C extends KeyContext>(context: C, id: ContextBindings[C], label: string) => {
     const key = firstKeyLabel(bindings, context, id, style);
@@ -72,6 +75,8 @@ export function keyHints(
     const cancel = firstKeyLabel(bindings, context, "run.cancel", style);
     return cancel === undefined ? undefined : `${cancel} ${cancel} quit`;
   };
+  const cancelCompaction = (context: KeyContext) =>
+    compacting ? bound(context, "run.cancel", "cancel compaction") : undefined;
   const queue = queued ? binding("queue.select", "queue") : undefined;
   const notesHint =
     notes === undefined
@@ -92,6 +97,10 @@ export function keyHints(
       ];
       break;
     case "idle":
+      if (compacting) {
+        hints = [cancelCompaction("prompt")];
+        break;
+      }
       hints = [
         binding("prompt.submit", "run"),
         queue,
@@ -111,7 +120,9 @@ export function keyHints(
         bound("queue", "queue.delete", "delete"),
         move,
         bound("queue", "mode.leave", "back"),
-        mode === "queue" ? bound("queue", "run.cancel", "cancel run") : quit("queue"),
+        mode === "queue"
+          ? bound("queue", "run.cancel", "cancel run")
+          : (cancelCompaction("queue") ?? quit("queue")),
       ];
       break;
     case "edit":
@@ -119,6 +130,7 @@ export function keyHints(
         bound("edit", "queue.editEnd", "save"),
         bound("edit", "prompt.newLine", "new line"),
         bound("edit", "mode.leave", "keep old text"),
+        cancelCompaction("edit"),
       ];
       break;
     case "picker":
@@ -126,6 +138,7 @@ export function keyHints(
         bound("picker", "session.resume", "open"),
         move,
         bound("picker", "mode.leave", "close"),
+        cancelCompaction("picker"),
       ];
       break;
     case "approval":
