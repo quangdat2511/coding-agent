@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { calculateCost } from "../cost.ts";
+import { unsupportedThinkingLevelError } from "../thinking-level.ts";
 import type {
   AssistantMessage,
   CacheRetention,
@@ -257,6 +258,13 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
     };
 
     try {
+      if (options?.thinkingLevel !== undefined) {
+        throw unsupportedThinkingLevelError(
+          model,
+          options.thinkingLevel,
+          "provider adapter does not support Thinking Levels",
+        );
+      }
       const apiKey = await options?.apiKey;
       if (!apiKey) {
         eventStream.push({

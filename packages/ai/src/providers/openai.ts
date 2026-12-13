@@ -1,4 +1,4 @@
-import { stream } from "../api/openai-responses.ts";
+import { createChatCompletionsStream } from "../api/openai-responses.ts";
 import { apiKeyFromEnv } from "../auth/helpers.ts";
 import { applyCapabilities, OPENAI_CHAT_COMPLETIONS_CAPABILITIES } from "../capabilities.ts";
 import { PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER } from "../credentials.ts";
@@ -33,6 +33,6 @@ export function createOpenAIProvider(options?: OpenAIProviderOptions): Provider 
       apiKey: apiKeyFromEnv("OpenAI API key", PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER.openai),
     },
     models: applyCapabilities(OPENAI_MODELS, defaultCaps, options?.modelOverrides),
-    api: { stream },
+    api: { stream: createChatCompletionsStream({ thinkingLevelMapping: "reasoning_effort" }) },
   });
 }

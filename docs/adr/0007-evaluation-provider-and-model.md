@@ -236,3 +236,12 @@ On 2026-11-24, [CDA-147](https://datn-fit-hcmus.atlassian.net/browse/CDA-147) am
 
 - **Terminology**: Agent Session is renamed Agent Run, following ADR 0002 §8, and this record uses
   the new name in place. The `x-opencode-session` header keeps its name. Behavior is unchanged.
+
+On 2026-12-13, [CDA-366](https://datn-fit-hcmus.atlassian.net/browse/CDA-366) amended this record:
+
+- **Optional Thinking Level control** (Context, §7): The Context statement that `@coding-agent/ai`
+  never requests a reasoning effort no longer holds now that `StreamOptions.thinkingLevel` is part
+  of the AI contract ([ADR 0004](./0004-package-apis-and-dependency-direction.md) §2). In §7, the
+  statement that no reasoning effort is requested because adding one is a separate decision is
+  replaced by: No Thinking Level is requested unless `--thinking` is given. The recorded job gives
+  none.

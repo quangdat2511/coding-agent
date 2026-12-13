@@ -592,3 +592,39 @@ describe("the request a Cache Warmer captures and replays", () => {
     ]);
   });
 });
+
+describe("Thinking Level on a ModelPort", () => {
+  it("omits thinkingLevel by default, including on the recorded evaluation model", async () => {
+    const port = createModelPort(configFor("opencode", "deepseek-v4.1-flash"));
+
+    expect(port.thinkingLevel).toBeUndefined();
+    const captured = port.capture?.(context, request());
+    expect(captured?.options.thinkingLevel).toBeUndefined();
+
+    await withProvider(replay("opencode/tool-call.txt"), async (sent) => {
+      await port.stream(context, request()).result();
+      expect(sent[0]?.body).not.toHaveProperty("reasoning_effort");
+      expect(sent[0]?.body).not.toHaveProperty("reasoning");
+    });
+  });
+
+  it("exposes the sent Thinking Level and forwards it to stream and capture", async () => {
+    const baseModel = catalogModel("openai", "gpt-4o-mini");
+    const model: Model = {
+      ...baseModel,
+      thinkingLevels: { off: "none", low: "low", max: "xhigh" },
+    };
+    const port = createModelPort(
+      configFor("openai", "gpt-4o-mini", { model, thinkingLevel: "max" }),
+    );
+
+    expect(port.thinkingLevel).toBe("max");
+    const captured = port.capture?.(context, request());
+    expect(captured?.options.thinkingLevel).toBe("max");
+
+    await withProvider(replay("openai/tool-call.txt"), async (sent) => {
+      await port.stream(context, request()).result();
+      expect(sent[0]?.body).toMatchObject({ reasoning_effort: "xhigh" });
+    });
+  });
+});

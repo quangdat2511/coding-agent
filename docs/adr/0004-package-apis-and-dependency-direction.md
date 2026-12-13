@@ -178,6 +178,15 @@ unknown. `ProviderDirectory.getModel` preserves metadata through exact lookup.
 cap at or below a known `Model.maxOutputTokens`
 ([CDA-355](https://datn-fit-hcmus.atlassian.net/browse/CDA-355)).
 
+**Amendment (CDA-366).** `StreamOptions` gains `thinkingLevel?: ThinkingLevel`, where
+`ThinkingLevel` is `"off" | "low" | "medium" | "high" | "max"`. Omitting `thinkingLevel` sends no
+control and preserves the Model Provider's default; `"default"` is not a union member. Adapters
+resolve the model's declared provider value from `Model.thinkingLevels` and refuse unsupported
+levels or models without declarations before any HTTP request, without adjusting or clamping. For
+Chat Completions, OpenAI, Custom `chat_completions`, and xAI map the resolved value (including a
+declared `off` value) to `reasoning_effort`, OpenRouter maps it to `reasoning.effort`, and OpenCode
+Go refuses `thinkingLevel` until gateway pass-through is verified.
+
 ### 3. `@coding-agent/agent-core`
 
 Agent Core owns the Agent Run lifecycle and state machine, Tool Call preflight and dispatch, the
@@ -211,6 +220,7 @@ export function openAgentRun(config: {
 export interface ModelPort {
   readonly identity: Model; // model identity for model_turn_started
   readonly capabilities: ModelCapabilities;
+  readonly thinkingLevel?: ThinkingLevel; // Thinking Level sent, if any (Amendment CDA-366)
   stream(context: Context, request: { signal: AbortSignal; parallelToolCalls: false }): ModelStream;
 }
 
@@ -246,6 +256,10 @@ for `model_turn_started` and the capabilities above. It is injected, so `ai` is 
 runtime. Agent Core always asks for parallel Tool Calls to be disabled (ADR 0002 §3); the port
 ignores the request when the provider cannot honor it, and Agent Core still accepts a batch.
 Sampling settings such as maximum output tokens are bound into the port by the composition root.
+
+**Amendment (CDA-366).** `ModelPort` exposes optional `readonly thinkingLevel?: ThinkingLevel` —
+the Thinking Level the port actually sends — so Agent Core can record it on `model_turn_started`
+once Spec B1 adds event recording. Omission leaves `thinkingLevel` undefined and sends no control.
 
 Cancellation has one path, `dispatch({ type: "cancel" })`, so every cancellation passes through ADR
 0002's serialized command queue and emits `cancellation_requested`. The composition root maps
@@ -853,6 +867,11 @@ returns discriminated structured problems for invalid metadata fields and cross-
 At Pi `9841914c71a74d81abe07f751aefd271fd924e63`, `ThinkingLevel` matches the accepted Thinking Level
 term. The packages have no matching names for `ModelMetadataSchema`, `checkComposedModel`,
 `ComposedModelCheck`, or `ComposedModelProblem`.
+
+**Amendment (CDA-366).** Audited against Pi `9841914c71a74d81abe07f751aefd271fd924e63`: no new
+top-level public exports are added beyond `ThinkingLevel` (already audited above).
+`StreamOptions.thinkingLevel` and `ModelPort.thinkingLevel` use the accepted Thinking Level glossary
+term rather than Pi's `SimpleStreamOptions.reasoning`.
 
 Names for the Model Registry work follow the [CDA-253 naming decision](https://datn-fit-hcmus.atlassian.net/browse/CDA-253?focusedCommentId=10486), with the Model Type outcome from CDA-265.
 

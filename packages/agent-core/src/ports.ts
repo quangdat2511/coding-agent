@@ -4,6 +4,7 @@ import type {
   Model,
   ModelCapabilities,
   ModelStream,
+  ThinkingLevel,
   UserMessage,
 } from "@coding-agent/ai";
 import type { JsonValue } from "./json.ts";
@@ -14,6 +15,7 @@ export type ApprovalPolicy = "ask" | "auto-approve";
 export interface ModelPort {
   readonly identity: Model;
   readonly capabilities: ModelCapabilities;
+  readonly thinkingLevel?: ThinkingLevel;
   stream(
     context: Context,
     request: { readonly signal: AbortSignal; readonly parallelToolCalls: false },

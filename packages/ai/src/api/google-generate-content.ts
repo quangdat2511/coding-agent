@@ -16,6 +16,7 @@
  */
 
 import { calculateCost } from "../cost.ts";
+import { unsupportedThinkingLevelError } from "../thinking-level.ts";
 import type {
   AssistantMessage,
   Context,
@@ -302,6 +303,13 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
 
   (async () => {
     try {
+      if (options?.thinkingLevel !== undefined) {
+        throw unsupportedThinkingLevelError(
+          model,
+          options.thinkingLevel,
+          "provider adapter does not support Thinking Levels",
+        );
+      }
       const apiKey = await options?.apiKey;
       if (!apiKey) {
         eventStream.push({

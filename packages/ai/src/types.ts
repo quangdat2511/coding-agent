@@ -172,6 +172,7 @@ export interface StreamOptions {
   parallelToolCalls?: boolean;
   cacheRetention?: CacheRetention;
   sessionId?: string;
+  thinkingLevel?: ThinkingLevel;
 }
 
 export type ContentBlockDelta = { type: "text_delta"; text: string };
