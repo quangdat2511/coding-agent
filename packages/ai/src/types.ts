@@ -1,4 +1,5 @@
 import type { TSchema } from "typebox";
+import type { ThinkingLevel } from "./model-validation.ts";
 
 // Content blocks
 export interface TextBlock {
@@ -124,6 +125,8 @@ export interface Model {
   // The model's Context Window: the most tokens, input and output together, that one request can
   // use. A whole number above zero. Absent means unknown; there is no default (CDA-255).
   contextWindow?: number;
+  maxOutputTokens?: number;
+  thinkingLevels?: Partial<Record<ThinkingLevel, string>>;
 }
 
 // Messages

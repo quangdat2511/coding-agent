@@ -23,6 +23,10 @@ exactly one Model Provider in the Provider Directory has it. It resolves to exac
 is refused; it never picks a nearest match.
 _Avoid_: Model pattern, model spec, model alias, model string
 
+**Models File**:
+The person's own file of model declarations: Custom Providers, and changes to the models of built-in Model Providers. It is read once when Coding Agent starts, it is separate from the Settings File, and a repository never supplies one. If any part of it is invalid, none of it is used.
+_Avoid_: models.json, model config, custom models file
+
 ### Sessions
 
 **Session**:
