@@ -1,12 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import type {
-  AssistantMessage,
-  Context,
-  ModelStream,
-  ModelStreamEvent,
-  NormalizedFinishReason,
-} from "@coding-agent/ai";
-import type { SessionModelPort } from "../src/model-port.ts";
+import type { AssistantMessage, ModelStream, NormalizedFinishReason } from "@coding-agent/ai";
 import {
   NAMING_ANTHROPIC_MAX_OUTPUT_TOKENS,
   NAMING_SYSTEM_PROMPT,
@@ -15,17 +8,11 @@ import {
   sessionNameFrom,
   sessionNamer,
 } from "../src/session-name.ts";
+import { fakeModel, hangingAfter, type Sent, streamOf } from "./support/fake-session-model.ts";
 
 const secret = "sk-test-credential-value";
 const redact = (text: string) => text.replaceAll(secret, "[redacted]");
 const usage = { inputTokens: 41, outputTokens: 5 };
-
-type StreamRequest = Parameters<SessionModelPort["stream"]>[1];
-
-interface Sent {
-  readonly context: Context;
-  readonly request: StreamRequest;
-}
 
 const answer = (
   text: string,
@@ -39,50 +26,12 @@ const answer = (
   ...(withUsage ? { usage } : {}),
 });
 
-function streamOf(events: readonly ModelStreamEvent[]): ModelStream {
-  return {
-    async *[Symbol.asyncIterator]() {
-      yield* events;
-    },
-    result: async () => answer(""),
-  };
-}
-
-// A fake ModelPort that records each request and answers it with `respond`.
-function fakeModel(
-  respond: (request: StreamRequest) => ModelStream,
-  sent: Sent[] = [],
-  provider = "fake",
-) {
-  const model: SessionModelPort = {
-    identity: { id: "fake", name: "Fake", provider },
-    capabilities: {
-      parallelToolCallControl: true,
-      cancellation: "client_abort_only",
-      toolArgumentDelivery: "whole",
-      usageTiming: "final",
-      serverSideTools: false,
-    },
-    stream: (context, request) => {
-      sent.push({ context, request });
-      return respond(request);
-    },
-  };
-  return model;
-}
-
 const answering = (text: string, withUsage = true) =>
   fakeModel(() =>
     streamOf([{ type: "stream_start" }, { type: "turn_end", message: answer(text, withUsage) }]),
   );
 
-// A stream that never ends and ignores its signal, as a stuck connection would.
-const stuck: ModelStream = {
-  async *[Symbol.asyncIterator]() {
-    await new Promise(() => undefined);
-  },
-  result: () => new Promise(() => undefined),
-};
+const stuck = hangingAfter();
 
 const live = () => new AbortController().signal;
 
@@ -230,6 +179,16 @@ describe("the naming request", () => {
 
     expect(await namer("task", live())).toBeUndefined();
     expect(sent[0]?.request.signal.aborted).toBe(true);
+  });
+
+  it("names the Session at turn_end, also when the stream stays open after it", async () => {
+    const openAfterEnd = hangingAfter({
+      type: "turn_end",
+      message: answer("Fix login redirect"),
+    });
+    const namer = sessionNamer({ model: fakeModel(() => openAfterEnd), redact, timeoutMs: 1_000 });
+
+    expect((await namer("task", live()))?.name).toBe("Fix login redirect");
   });
 
   it("gives no name once its signal is aborted, as by a Quit", async () => {
