@@ -17,7 +17,7 @@ const flags = [
   "--no-prompt-templates",
 ] as const;
 
-const required = [
+const baseFlags = [
   ["--task-file", "/tmp/task.md"],
   ["--provider", "anthropic"],
   ["--model", "claude-sonnet-4"],
@@ -25,11 +25,11 @@ const required = [
   ["--output-dir", "/tmp/out"],
 ] as const;
 
-const valid = ["run", ...required.flat()];
+const valid = ["run", ...baseFlags.flat()];
 
 const without = (flag: string): string[] => [
   "run",
-  ...required.filter(([name]) => name !== flag).flat(),
+  ...baseFlags.filter(([name]) => name !== flag).flat(),
 ];
 
 const usageError = (flag: string | undefined, message: string) => ({
@@ -67,7 +67,7 @@ describe("parsing a documented invocation", () => {
   });
 
   it("reads --flag=value exactly like --flag value", () => {
-    const joined = ["run", ...required.map(([flag, value]) => `${flag}=${value}`)];
+    const joined = ["run", ...baseFlags.map(([flag, value]) => `${flag}=${value}`)];
     expect(parseRunArgs(joined, cwd)).toEqual(parseRunArgs(valid, cwd));
   });
 
@@ -150,12 +150,12 @@ describe("refusing a bad invocation", () => {
     { name: "no arguments at all", argv: [], message: "a command is required" },
     {
       name: "an unknown command",
-      argv: ["serve", ...required.flat()],
+      argv: ["serve", ...baseFlags.flat()],
       message: 'unknown command "serve"',
     },
     {
       name: "a bare positional argument",
-      argv: ["run", "task.md", ...required.flat()],
+      argv: ["run", "task.md", ...baseFlags.flat()],
       message: 'unexpected argument "task.md"',
     },
     {
@@ -181,13 +181,6 @@ describe("refusing a bad invocation", () => {
       argv: ["run", "--help"],
       flag: "--help",
       message: 'unknown flag "--help"',
-    },
-    {
-      name: "an unknown provider",
-      argv: [...without("--provider"), "--provider", "mistral"],
-      flag: "--provider",
-      message:
-        '--provider must be one of anthropic, openrouter, openai, google, xai, opencode, not "mistral"',
     },
     {
       name: "an unknown profile",
@@ -232,10 +225,10 @@ describe("refusing a bad invocation", () => {
       message: "--provider requires a value",
     },
     {
-      name: "a flag given a blank value",
+      name: "--model given a blank value",
       argv: [...without("--model"), "--model", "  "],
       flag: "--model",
-      message: "--model requires a value",
+      message: '--model "  " is not a model reference: write <provider>/<model-id> or <model-id>',
     },
     {
       name: "a flag given twice",
@@ -298,8 +291,24 @@ describe("refusing a bad invocation", () => {
     },
   );
 
-  it.each(required.map(([flag]) => flag))("exits with a usage error when %s is missing", (flag) => {
-    expect(parseRunArgs(without(flag), cwd)).toStrictEqual(usageError(flag, `${flag} is required`));
+  it.each(["--task-file", "--approval-policy", "--output-dir"])(
+    "exits with a usage error when %s is missing",
+    (flag) => {
+      expect(parseRunArgs(without(flag), cwd)).toStrictEqual(
+        usageError(flag, `${flag} is required`),
+      );
+    },
+  );
+
+  it("requires --model regardless of whether --provider was given", () => {
+    expect(parseRunArgs(without("--model"), cwd)).toStrictEqual(
+      usageError("--model", "--provider needs --model"),
+    );
+    const neither = [
+      "run",
+      ...baseFlags.filter(([flag]) => flag !== "--model" && flag !== "--provider").flat(),
+    ];
+    expect(parseRunArgs(neither, cwd)).toStrictEqual(usageError("--model", "--model is required"));
   });
 });
 

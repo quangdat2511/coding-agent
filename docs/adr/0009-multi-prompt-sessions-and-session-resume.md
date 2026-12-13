@@ -1168,7 +1168,7 @@ set. Each binding is named by an Action id or by a TUI command id: `prompt.submi
 ```text
 coding-agent [--repo-root <dir>] [--worktree [name]]
              [-c | --continue | -r | --resume | --session <id>]
-             [--provider <provider> --model <model-id>]
+             [--model <model-reference>] [--provider <provider>]
              [--extension <path>]... [--no-extensions] [--trust-repo-extensions]
 coding-agent sessions [--repo-root <dir>] [--worktree <name>] [--json]
 ```
@@ -1178,13 +1178,22 @@ coding-agent sessions [--repo-root <dir>] [--worktree <name>] [--json]
 - Session flags pick the Session within that root: `-c`/`--continue`, `-r`/`--resume` and
   `--session <id>`. At most one is allowed; two is a usage error, exit 2: "--continue and --session
   cannot be combined". With none, a new Session starts.
-- `--provider` and `--model` are optional and go together. One alone is a usage error: "--provider
-  and --model go together".
+- **Amendment (CDA-371).** `--model` is optional and takes a Model Reference. `--provider` is allowed
+  only with `--model`, which then names a literal model id within that provider. `--provider` alone
+  is a usage error, "`--provider needs --model`". Without `--provider`, a known prefix before the
+  first `/` selects that provider, with no fallback. Otherwise the whole text is a bare model id.
+  Model ids may contain `/` and `:`. Empty text, leading or trailing whitespace, and a leading or
+  trailing `/` are usage errors.
+- Model Reference lookup is exact and case-sensitive. A bare id must match exactly one known model,
+  regardless of Credential Status. Ambiguity lists every matching full reference. An unknown model
+  can suggest at most three full references, ranked by the entire text as another provider's id,
+  exact id elsewhere, case or dot/dash equivalence, substring of id or name, then edit distance of
+  at most two. Within each rank, full references are ordered lexicographically. Suggestions never
+  select a model.
 - `-c` and `-r` are the only short flags, as in Pi and Claude Code. The parser gains valueless flags
   and `--worktree`'s optional value.
 - `coding-agent run` takes none of the root (`--worktree`), Session, or `--trust-repo-extensions`
-  flags (still answering "unknown flag"), and its `--provider` and `--model` stay required
-  (ADR 0005 §3). Among the Extension flags ([ADR 0011](./0011-extensions-api.md) §2.4–§2.5), it
+  flags (still answering "unknown flag"). Its `--model` is required (ADR 0005 §3). Among the Extension flags ([ADR 0011](./0011-extensions-api.md) §2.4–§2.5), it
   accepts repeatable `--extension <path>` unless `--profile terminalbench` is set, and
   `--no-extensions` as a no-op (auto-discovery is already off in Headless mode, including under
   `--profile terminalbench`) so shared invocation scripts work across modes.
@@ -1237,13 +1246,16 @@ coding-agent sessions [--repo-root <dir>] [--worktree <name>] [--json]
 
 #### 9.5 The model follows the Session
 
-- Given `--provider` and `--model` always win. When they are omitted:
+- Given `--model` always wins. When it is omitted:
   - a resume (`--continue`, `--session`) uses that Session's model (§4.11);
   - a new Session, `--resume`'s included, or a resumed Session with no Model Turn, uses the model of
     the newest Session with a Model Turn in the Repository Root, newest by last activity;
   - in a Worktree whose root has none, the starting checkout's Repository Root is searched next;
-  - otherwise Coding Agent exits 2: "No model: pass --provider and --model". A default model from a
+  - otherwise Coding Agent exits 2 with "No model: pass --model". A default model from a
     later configuration file slots in before this step.
+- **Amendment (CDA-371).** A model read from a Session is looked up by its saved provider and id.
+  A selected model row also supplies an exact identity. Only typed Model References use the grammar
+  in §9.1.
 - Wherever it came from, the model passes today's checks: it is known to the Provider Directory
   (Group 3's registry once it exists) and its credential is set (checked against Coding Agent's
   startup credential snapshot per [ADR 0001 §8](./0001-tool-contracts-and-safety-policy.md#8-credential-isolation-for-tool-and-verification-processes)).
@@ -1436,7 +1448,8 @@ On 2026-12-05, [CDA-195](https://datn-fit-hcmus.atlassian.net/browse/CDA-195) am
 - **Terminal check first** (§9.5): the model is checked after the check for a terminal, which comes
   before any lock or Worktree, so off a terminal a model that would fail its check exits 2 as the
   missing terminal.
-- **Given flags checked first** (§9.5): `--provider` and `--model` depend on no Session file, so
+- **Given flags checked first** (§9.5): `--model` and its optional `--provider` depend on no Session
+  file, so
   they are checked right after the check for a terminal, before any lock or Worktree, and a mistyped
   model leaves no Worktree or branch behind. A model taken from a Session keeps the order of §9.5.
 

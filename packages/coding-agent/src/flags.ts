@@ -1,25 +1,15 @@
 // The flag-reading library of the command line, shared by `coding-agent run` (run-args.ts),
 // `coding-agent sessions` (sessions-args.ts) and the interactive path (interactive-args.ts), so all
 // three refuse a bad invocation in the same words. Keep
-// this module import-free so usage errors are decided before any I/O. Values stay verbatim;
+// this module free of runtime imports so usage errors are decided before any I/O. Values stay verbatim;
 // resolving paths, reading files, and checking credentials or models belong in run-config.ts.
 
-export type ProviderId = "anthropic" | "openrouter" | "openai" | "google" | "xai" | "opencode";
-
-export const providers = {
-  anthropic: true,
-  openrouter: true,
-  openai: true,
-  google: true,
-  xai: true,
-  opencode: true,
-} satisfies Record<ProviderId, true>;
-
-export const isProviderId = (value: string): value is ProviderId => Object.hasOwn(providers, value);
+export type ProviderId =
+  keyof typeof import("@coding-agent/ai").PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER;
 
 // The options that both command lines take: which model to talk to, and which repository.
 export interface AgentRunFlags {
-  readonly provider: ProviderId;
+  readonly provider?: string;
   readonly model: string;
   readonly repoRoot: string;
 }
@@ -34,9 +24,9 @@ export const agentRunFlagOf = {
 export const agentRunFlagHelp = {
   provider: [
     `${agentRunFlagOf.provider} <provider>`,
-    `required  ${Object.keys(providers).join(" | ")}`,
+    "optional  interpret --model as a literal id within this provider",
   ],
-  model: [`${agentRunFlagOf.model} <model-id>`, "required  model identifier within that provider"],
+  model: [`${agentRunFlagOf.model} <model-reference>`, "<provider>/<model-id> or <model-id>"],
   repoRoot: [`${agentRunFlagOf.repoRoot} <dir>`, "optional  defaults to the working directory"],
 } as const satisfies Record<keyof AgentRunFlags, readonly [string, string]>;
 
@@ -99,6 +89,24 @@ export const fail = (found: UsageProblem): UsageError => ({
   code: "USAGE_ERROR",
   ...found,
 });
+
+export function modelFlagProblem(
+  model: string | undefined,
+  provider: string | undefined,
+): UsageProblem | undefined {
+  if (model === undefined) {
+    return provider === undefined
+      ? undefined
+      : problem(agentRunFlagOf.model, "--provider needs --model");
+  }
+  if (model === "" || model.trim() !== model || model.startsWith("/") || model.endsWith("/")) {
+    return problem(
+      agentRunFlagOf.model,
+      `--model ${JSON.stringify(model)} is not a model reference: write <provider>/<model-id> or <model-id>`,
+    );
+  }
+  return undefined;
+}
 
 const oneOf = (options: object): string => {
   const names = Object.keys(options);
@@ -188,7 +196,8 @@ export function readFlags<Field extends string>(
       raw[field] = "";
       continue;
     }
-    if (value === undefined || value.trim() === "") {
+    // An explicitly blank --model is a malformed reference. Keep it for modelFlagProblem.
+    if (value === undefined || (flag !== agentRunFlagOf.model && value.trim() === "")) {
       return { problem: problem(flag, `${flag} requires a value`) };
     }
     if (isRepeatable) {

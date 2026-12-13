@@ -11,11 +11,11 @@ import {
   fail,
   fieldsOf,
   flagTable,
+  modelFlagProblem,
   NO_EXTENSIONS_FLAG,
   NO_PROMPT_TEMPLATES_FLAG,
   problem,
   promptTemplateFlagHelp,
-  providers,
   readFlags,
   requireOneOf,
   requireValue,
@@ -55,8 +55,8 @@ const fieldOf = fieldsOf(flagOf);
 
 const command = "run";
 
-export const USAGE = `usage: coding-agent ${command} ${flagOf.taskFile} <path> ${flagOf.provider} <provider>
-                    ${flagOf.model} <model-id> ${flagOf.approvalPolicy} auto-approve
+export const USAGE = `usage: coding-agent ${command} ${flagOf.taskFile} <path> ${flagOf.model} <model-reference>
+                    [${flagOf.provider} <provider>] ${flagOf.approvalPolicy} auto-approve
                     ${flagOf.outputDir} <dir> [${flagOf.profile} <name>] [${flagOf.repoRoot} <dir>]
                     [${EXTENSION_FLAG} <path>]... [${NO_EXTENSIONS_FLAG}] [${NO_PROMPT_TEMPLATES_FLAG}]
        coding-agent --version
@@ -64,7 +64,7 @@ export const USAGE = `usage: coding-agent ${command} ${flagOf.taskFile} <path> $
 ${flagTable([
   [`${flagOf.taskFile} <path>`, "required  file whose entire content is the Coding Task objective"],
   agentRunFlagHelp.provider,
-  agentRunFlagHelp.model,
+  [agentRunFlagHelp.model[0], `required  ${agentRunFlagHelp.model[1]}`],
   [`${flagOf.approvalPolicy} auto-approve`, 'required  only "auto-approve" is accepted'],
   [`${flagOf.outputDir} <dir>`, "required  directory the run writes its files into"],
   [`${flagOf.profile} <name>`, `optional  ${Object.keys(profiles).join(" | ")} (default: default)`],
@@ -94,10 +94,11 @@ export function parseRunArgs(
   if ("problem" in read) return fail(read.problem);
   const { raw, repeated } = read;
 
+  const invalidModel = modelFlagProblem(raw.model, raw.provider);
+  if (invalidModel !== undefined) return fail(invalidModel);
+
   const taskFile = requireValue(flagOf.taskFile, raw.taskFile);
   if (typeof taskFile !== "string") return fail(taskFile);
-  const provider = requireOneOf(flagOf.provider, raw.provider, providers);
-  if (typeof provider !== "string") return fail(provider);
   const model = requireValue(flagOf.model, raw.model);
   if (typeof model !== "string") return fail(model);
   const approvalPolicy = requireOneOf(flagOf.approvalPolicy, raw.approvalPolicy, approvalPolicies);
@@ -124,7 +125,7 @@ export function parseRunArgs(
     ok: true,
     args: {
       taskFile,
-      provider,
+      ...(raw.provider === undefined ? {} : { provider: raw.provider }),
       model,
       approvalPolicy,
       outputDir,

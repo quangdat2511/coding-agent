@@ -203,7 +203,7 @@ describe("reading the provider credential", () => {
     await expectRefused(
       await resolveWith({}, { ANTHROPIC_API_KEY: " \t", OPENAI_API_KEY: secret }),
       "ANTHROPIC_API_KEY",
-      "no credential for --provider anthropic: set ANTHROPIC_API_KEY",
+      "no credential for anthropic/claude-haiku-4-5: set ANTHROPIC_API_KEY",
     );
   });
 
@@ -211,7 +211,7 @@ describe("reading the provider credential", () => {
     await expectRefused(
       await resolveWith({ provider: "google", model: "gemini-2.5-flash" }, {}),
       "GOOGLE_API_KEY",
-      "no credential for --provider google: set GOOGLE_API_KEY or GEMINI_API_KEY",
+      "no credential for google/gemini-2.5-flash: set GOOGLE_API_KEY or GEMINI_API_KEY",
     );
   });
 

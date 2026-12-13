@@ -40,15 +40,15 @@ in the Prompt, watches the Agent Run stream, decides each Approval in the Approv
 cancels with one key. `runInteractive` in `src/interactive.ts` implements this.
 
 ```text
-coding-agent [--provider <provider> --model <model-id>] [--repo-root <dir>] [--worktree [name]]
+coding-agent [--model <model-reference>] [--provider <provider>] [--repo-root <dir>] [--worktree [name]]
              [-c | --continue | -r | --resume | --session <id>]
              [--extension <path>]... [--no-extensions] [--trust-repo-extensions]
 ```
 
 | Option | | |
 | --- | --- | --- |
-| `--provider <provider>` | optional | `anthropic`, `openrouter`, `openai`, `google`, `xai` or `opencode`, with `--model` |
-| `--model <model-id>` | optional | a model identifier of that provider, with `--provider`; left out, [the Session's model](#the-sessions-model) |
+| `--provider <provider>` | optional | treat `--model` as a literal id within this provider |
+| `--model <model-reference>` | optional | `<provider>/<model-id>` or a unique bare id. Defaults to [the Session's model](#the-sessions-model) |
 | `--repo-root <dir>` | optional | the Repository Root; defaults to the working directory |
 | `--worktree [name]` | optional | work in a git worktree of its own, created or reopened by name |
 | `-c`, `--continue` | optional | reopen the newest Session of the Repository Root, or of the Worktree that `--worktree <name>` names |
@@ -60,8 +60,11 @@ coding-agent [--provider <provider> --model <model-id>] [--repo-root <dir>] [--w
 
 The provider credential is read from the environment, as for `coding-agent run`. The options are
 the base flags shared with `run`, plus `--worktree`, `--continue`, `--resume`, `--session`, and
-`--trust-repo-extensions`, and nothing else is accepted. `--provider` and `--model` go together:
-one alone exits 2 with "--provider and --model go together". `coding-agent run` accepts only its
+`--trust-repo-extensions`. A Model Reference is case-sensitive. A known provider prefix takes
+precedence over a bare id. For a literal id such as `google/gemma-4-31b-it:free`, use
+`--model openrouter/google/gemma-4-31b-it:free` or pass `--provider openrouter` with the literal id.
+`--provider` alone exits 2 with "--provider needs --model". `coding-agent run` requires
+`--model` and accepts its
 [ADR 0005 §3](../../docs/adr/0005-terminalbench-evaluation-protocol.md) flags plus repeatable
 `--extension <path>` (rejected under `--profile terminalbench`) and `--no-extensions` (no-op in
 Headless mode).
@@ -115,7 +118,7 @@ and goes on in memory.
 
 ### The Session's model
 
-Without `--provider` and `--model`, the model follows the Session (ADR 0009 §9.5), so an empty
+Without `--model`, the model follows the Session (ADR 0009 §9.5), so an empty
 command line starts Coding Agent whenever a model is found:
 
 - `--continue` and `--session` use the model of the reopened Session's last Model Turn.
@@ -124,7 +127,7 @@ command line starts Coding Agent whenever a model is found:
   reopened Session's own root.
 - In a process started with `--worktree`, when no Session of the Worktree's root has a Model Turn,
   the newest one of the starting checkout's Repository Root gives the model.
-- With no such Session, Coding Agent exits 2: "No model: pass --provider and --model".
+- With no such Session, Coding Agent exits 2: "No model: pass --model".
 
 Given flags always win. Wherever the model came from, it must be listed in the Provider Directory
 and have its credential set. Otherwise Coding Agent exits 2 and says where the model came from, for
@@ -252,7 +255,7 @@ The picker opens on the newest Session that is not the current one. If another t
 Session after the picker listed it, `Enter` shows "was just opened in another terminal" and dims the
 row. A resumed Session takes the model of its last Model Turn. If it has none, or that model fails
 the checks of [the Session's model](#the-sessions-model), the current model stays and a notice says
-"Kept" with the reason. A model given with `--provider` and `--model` stays for every Session.
+"Kept" with the reason. A model given with `--model` stays for every Session.
 
 If Follow-ups wait in the Prompt Queue, the first `Ctrl+N` or `Enter` asks first and gives their
 number. The second press, as the next key, discards them and switches. During a Coding Task both
@@ -898,7 +901,7 @@ carries `"schemaVersion": 2`.
 | Field | Content |
 | --- | --- |
 | `codingAgent` | `version` and `commit`. The commit is `null` in a run from source. The artifact build (`bun run build:artifact`) sets it with `bun build --define CODING_AGENT_COMMIT='"<commit>"'` |
-| `provider`, `model` | the `--provider` and `--model` values |
+| `provider`, `model` | the resolved provider and exact model id |
 | `sampling` | `maxOutputTokens` and `temperature`. `null` means the provider's default |
 | `transportRetryBound` | how often `@coding-agent/ai` re-issues a request before its stream opens |
 | `repoRoot` | the canonical Repository Root |

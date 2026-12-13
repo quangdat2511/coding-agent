@@ -49,7 +49,7 @@ describe("choosing between the two entry points", () => {
       ok: false,
       code: "USAGE_ERROR",
       flag: "--model",
-      message: "--provider and --model go together",
+      message: "--provider needs --model",
       usage: COMMAND_LINE_USAGE,
     });
   });
@@ -208,7 +208,7 @@ describe("the usage that goes with an error", () => {
   });
 
   it("is the usage of both entry points for any other line", () => {
-    for (const argv of [["serve"], ["--nope"], ["--model", "m"]]) {
+    for (const argv of [["serve"], ["--nope"], ["--model", "m/"]]) {
       expect(parseCommandLine(argv, cwd)).toMatchObject({ ok: false, usage: COMMAND_LINE_USAGE });
     }
   });

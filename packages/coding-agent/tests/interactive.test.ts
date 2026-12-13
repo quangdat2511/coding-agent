@@ -152,7 +152,10 @@ function start(setup: Setup = {}) {
       ...(setup.withoutModel
         ? {}
         : {
-            model: { provider: setup.provider ?? "google", id: setup.model ?? READ_ONLY_RUN.model },
+            model: {
+              provider: setup.provider ?? "google",
+              id: setup.model ?? READ_ONLY_RUN.model,
+            },
           }),
       repoRoot: setup.repoRoot ?? repoRoot,
       approvalPolicy: "ask",
@@ -2349,7 +2352,7 @@ describe("the model, without --provider and --model", () => {
     const run = start({ withoutModel: true });
 
     expect(await run.exited).toBe(2);
-    expect(run.stderr.join("")).toBe("coding-agent: No model: pass --provider and --model\n");
+    expect(run.stderr.join("")).toBe("coding-agent: No model: pass --model\n");
     expect(existsSync(join(folder(), `${SESSION_ID}.lock`))).toBe(false);
     expect(run.tui.mounted()).toBe(false);
   });
@@ -2549,7 +2552,7 @@ describe("a Session started with --worktree", () => {
     {
       name: "a model whose credential is missing",
       setup: { env: {} },
-      expected: "coding-agent: no credential for --provider google",
+      expected: `coding-agent: no credential for google/${READ_ONLY_RUN.model}`,
     },
   ])(
     "creates no Worktree or branch when --provider and --model give $name",
@@ -2973,7 +2976,7 @@ describe("refusing to start", () => {
     const run = start({ env: {} });
 
     expect(await run.exited).toBe(2);
-    expect(run.stderr.join("")).toContain("no credential for --provider google");
+    expect(run.stderr.join("")).toContain(`no credential for google/${READ_ONLY_RUN.model}`);
     expect(run.tui.mounted()).toBe(false);
   });
 

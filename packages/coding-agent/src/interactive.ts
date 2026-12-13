@@ -33,10 +33,9 @@ import { discoverPromptTemplates } from "./prompt-templates.ts";
 import { type PickedSession, type ReadSession, resumeSession } from "./resume-session.ts";
 import {
   type CredentialSnapshot,
-  givenModelRefusal,
   prepareProcessCredentials,
   RUN_LIMITS_BY_PROFILE,
-  resolveModelSettings,
+  resolveGivenModelSettings,
   resolveWorkspaceSettings,
   type WorkspaceSettings,
 } from "./run-config.ts";
@@ -88,7 +87,7 @@ import {
 // branch are both gone is refused rather than created (§6.10). With `--resume`, a new
 // Session starts and the TUI opens with the Session picker showing. Ctrl+N and Ctrl+R switch to a
 // new Session or another saved one of the same root, through the Session Controller. Without
-// `--provider` and `--model`, the model follows the Session. The Settings File is read once, at
+// `--model`, the model follows the Session. The Settings File is read once, at
 // startup, and a problem in it is a startup notice (ADR 0013 §5).
 
 export interface InteractiveOptions {
@@ -173,10 +172,11 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   if (signal.aborted) return 130;
   // Given flags depend on no Session file, so a typo is refused before a lock or a Worktree.
   const given = options.args.model;
-  if (given !== undefined) {
-    const checked = resolveModelSettings(given, credentials);
-    if (!checked.ok) return refuse(givenModelRefusal(given, checked.problem).message);
-  }
+  const givenModel =
+    given === undefined
+      ? undefined
+      : resolveGivenModelSettings(given.id, given.provider, credentials);
+  if (givenModel?.ok === false) return refuse(givenModel.message);
 
   // A new Session takes its lock as it is created, before its file exists (ADR 0009 §5.1). The lock
   // is released only once the Agent Run has settled and the TUI is gone, and in a synchronous
@@ -381,16 +381,17 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
     // Chosen with the lock held and the file read but not yet written, so a refusal leaves both.
     // In a Worktree whose root has no Session with a Model Turn, the starting checkout's root is
     // searched next (§9.5).
-    const chosen = await resolveSessionModel(
-      options.args.model,
-      resumed ?? { id: sessionId },
-      createSessionLocks({ home, repoRoot: settings.repoRoot }),
-      credentials,
-      redact,
-      worktree === undefined
-        ? undefined
-        : createSessionLocks({ home, repoRoot: start.settings.repoRoot }),
-    );
+    const chosen =
+      givenModel ??
+      (await resolveSessionModel(
+        resumed ?? { id: sessionId },
+        createSessionLocks({ home, repoRoot: settings.repoRoot }),
+        credentials,
+        redact,
+        worktree === undefined
+          ? undefined
+          : createSessionLocks({ home, repoRoot: start.settings.repoRoot }),
+      ));
     if (!chosen.ok) return refuse(chosen.message);
     const cacheRetention = resolveCacheRetention(undefined, safeEnv);
     const runs = prepared.withModel(chosen.value);

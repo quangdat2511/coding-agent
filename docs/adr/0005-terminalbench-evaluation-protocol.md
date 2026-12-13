@@ -472,8 +472,8 @@ the headless entry point implemented by `runHeadless`:
 ```text
 coding-agent run
   --task-file <path>              required  UTF-8 file whose entire content is the Coding Task objective
-  --provider <provider>           required  anthropic | openrouter | openai | google | xai | opencode
-  --model <model-id>              required  model identifier within that provider
+  --model <model-reference>      required  <provider>/<model-id> or <model-id>
+  --provider <provider>           optional  interpret --model as a literal id within this provider
   --approval-policy auto-approve  required  omission or any other value is a usage error
   --output-dir <dir>              required  created when missing
   --profile <name>                optional  default | terminalbench; defaults to default
@@ -481,6 +481,11 @@ coding-agent run
   --extension <path>              optional  repeatable; loads explicit extension (rejected under terminalbench)
   --no-extensions                 optional  accepted no-op in Headless mode (auto-discovery is off by default)
 ```
+
+**Amendment (CDA-371).** `run` requires `--model` and uses no Session or Settings File model
+default. `--provider` alone is a usage error, "`--provider needs --model`". Both entry points use
+the Model Reference grammar in [ADR 0009 §9.1](./0009-multi-prompt-sessions-and-session-resume.md#91-flags).
+`run.json` records the resolved provider and model id.
 
 `--approval-policy auto-approve` is required rather than implied. ADR 0004 §6 selects
 `"auto-approve"` only on the headless path and ADR 0001 §4 reserves it for isolated harnesses, so a
