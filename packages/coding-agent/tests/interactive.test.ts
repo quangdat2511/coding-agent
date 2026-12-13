@@ -2989,7 +2989,7 @@ describe("refusing to start", () => {
 });
 
 describe("with the real Agent Run factory and a recorded provider", () => {
-  function chatCompletion(
+  function chatResponseStream(
     deltas: readonly Record<string, unknown>[],
     finishReason = "stop",
   ): Response {
@@ -3047,7 +3047,7 @@ describe("with the real Agent Run factory and a recorded provider", () => {
     await withProvider(
       inOrder([
         () =>
-          chatCompletion([
+          chatResponseStream([
             { reasoning_details: details },
             { content: "First answer." },
             {
@@ -3056,8 +3056,8 @@ describe("with the real Agent Run factory and a recorded provider", () => {
               ],
             },
           ]),
-        () => chatCompletion([{ content: "Resumed answer." }]),
-        () => chatCompletion([{ content: "Warm" }]),
+        () => chatResponseStream([{ content: "Resumed answer." }]),
+        () => chatResponseStream([{ content: "Warm" }]),
       ]),
       async (sent) => {
         const settings = {
@@ -3142,7 +3142,7 @@ describe("with the real Agent Run factory and a recorded provider", () => {
       {
         sent: naming,
         respond: () =>
-          chatCompletion([
+          chatResponseStream([
             {
               reasoning_content: "private name reasoning",
               content: "Reasoned session",
@@ -3173,12 +3173,12 @@ describe("with the real Agent Run factory and a recorded provider", () => {
     await withProvider(
       inOrder([
         () =>
-          chatCompletion(
+          chatResponseStream(
             [{ reasoning_content: "failed reasoning", content: "Failed partial text." }],
             "length",
           ),
         open,
-        () => chatCompletion([{ content: "Succeeded." }]),
+        () => chatResponseStream([{ content: "Succeeded." }]),
       ]),
       async (sent) => {
         const run = start({ ...reasoningSetup(), launcher: realLauncher() });

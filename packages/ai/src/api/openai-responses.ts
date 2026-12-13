@@ -170,7 +170,7 @@ function reasoningFields(content: readonly AssistantContentBlock[]): ReasoningDe
   for (const block of content) {
     if (block.type !== "reasoning" || block.api !== "chat_completions") continue;
     if (block.signature === undefined) {
-      texts.push(block.text);
+      if (!block.redacted) texts.push(block.text);
       continue;
     }
 

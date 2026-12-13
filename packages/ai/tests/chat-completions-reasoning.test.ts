@@ -267,3 +267,45 @@ it.each([createOpenAIProvider, createXaiProvider, createOpencodeProvider])(
     expect(JSON.stringify(sent[0])).not.toContain("reasoning_details");
   },
 );
+
+it("does not replay redacted reasoning text when signature is absent", async () => {
+  const provider = createOpenRouterProvider();
+  const model = provider.getModels().find(({ id }) => id === modelId);
+  if (!model) throw new Error(`Missing OpenRouter model ${modelId}`);
+
+  const messages: Message[] = [
+    {
+      role: "assistant",
+      model: model.id,
+      finishReason: { reason: "end_turn", rawReason: "stop" },
+      content: [
+        {
+          type: "reasoning",
+          text: "redacted text",
+          redacted: true,
+          api: "chat_completions",
+        },
+        { type: "text", text: "Old answer" },
+      ],
+    },
+    { role: "user", content: "Continue" },
+  ];
+  const sent: unknown[] = [];
+  await withFixtureFetch(
+    async (request) => {
+      sent.push(await request.json());
+      return reply([{ content: "Answer" }]);
+    },
+    async () => {
+      await provider.stream(model, { messages }, options).result();
+    },
+  );
+  expect(sent[0]).toMatchObject({
+    messages: [
+      { role: "assistant", content: "Old answer" },
+      { role: "user", content: "Continue" },
+    ],
+  });
+  expect(JSON.stringify(sent[0])).not.toContain("redacted text");
+  expect(JSON.stringify(sent[0])).not.toContain("reasoning_content");
+});

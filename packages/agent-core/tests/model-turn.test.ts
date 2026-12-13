@@ -172,7 +172,7 @@ describe("running a Model Turn", () => {
   it("keeps opaque provider reasoning for the next request but never publishes it", async () => {
     const reasoning: ReasoningBlock = {
       type: "reasoning",
-      text: "private chain of thought",
+      text: "reasoning text",
       signature: "sig-1",
       api: "chat_completions",
     };
