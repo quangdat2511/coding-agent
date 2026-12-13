@@ -628,6 +628,14 @@ On 2026-12-13, [CDA-312](https://datn-fit-hcmus.atlassian.net/browse/CDA-312) am
   `previous_summary` in every block of its user message. The Compaction Summary keeps the five tags
   of §10.
 
+On 2026-12-13, [CDA-320](https://datn-fit-hcmus.atlassian.net/browse/CDA-320) amended this record:
+
+- **The model's Context Window** (§4): `Model` has an optional `contextWindow`, as CDA-255 decided.
+  `contextWindowFor` returns it when it is a whole number above zero, and the configured Context
+  Window otherwise. A Custom Provider's model gets the configured Context Window, because its
+  configuration cannot declare a window yet. No bundled model declares one yet, so today every
+  model gets the configured Context Window.
+
 ## Considered options
 
 - **Compaction logic in Agent Core**: rejected. Agent Core stays I/O-free (ADR 0004 §3), and the
