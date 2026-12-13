@@ -1,11 +1,7 @@
 import { homedir } from "node:os";
 import { messageOf, type Redact } from "./diagnostics.ts";
 import type { ProviderDirectoryOwner } from "./provider-directory.ts";
-import {
-  type ModelId,
-  type ModelSettings,
-  resolveModelSettings,
-} from "./run-config.ts";
+import { type ModelId, type ModelSettings, resolveModelSettings } from "./run-config.ts";
 import { listSessions, type SessionListEntry } from "./session-list.ts";
 import { type SessionLocks, shownPath } from "./session-lock.ts";
 import { shownSessionName } from "./session-name.ts";

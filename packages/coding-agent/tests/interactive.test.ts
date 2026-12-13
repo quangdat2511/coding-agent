@@ -3048,15 +3048,21 @@ describe("with the real Agent Run factory and a recorded provider", () => {
       if (!prepared.ok) return prepared;
       return {
         ...prepared,
-        withModel: (binding) =>
-          prepared.withModel({
+        withModel: (binding) => {
+          const model = {
+            ...binding.model,
+            promptCache: { short: 60 },
+            cost: { input: 10, output: 1, cacheRead: 0.1, cacheWrite: 0 },
+          };
+          return prepared.withModel({
             ...binding,
-            model: {
-              ...binding.model,
-              promptCache: { short: 60 },
-              cost: { input: 10, output: 1, cacheRead: 0.1, cacheWrite: 0 },
+            model,
+            bindModel: () => {
+              const bound = binding.bindModel();
+              return bound === undefined ? undefined : { ...bound, model };
             },
-          }),
+          });
+        },
       };
     };
 

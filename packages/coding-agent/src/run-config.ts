@@ -10,7 +10,7 @@ import {
 import { errnoOf, normalizeWindowsShellPath } from "@coding-agent/tools";
 import { type Redact, redactorOfAll, redactorOfFlagDiagnostics } from "./diagnostics.ts";
 import { readAtMost } from "./files.ts";
-import { type AgentRunFlags, isProviderId, type ProviderId } from "./flags.ts";
+import type { AgentRunFlags, ProviderId } from "./flags.ts";
 import { resolveModelReference } from "./model-reference.ts";
 import {
   createProviderDirectoryOwner,
@@ -538,7 +538,7 @@ export type ResolvedModel =
 const snapshotOf = (source: CredentialSource): CredentialSnapshot =>
   isCredentialSnapshot(source) ? source : captureCredentialSnapshot(source);
 
-const isProviderId = (provider: string): provider is ProviderId =>
+export const isProviderId = (provider: string): provider is ProviderId =>
   Object.hasOwn(PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER, provider);
 
 export function resolveModelSettings(
@@ -618,10 +618,7 @@ export function resolveGivenModelSettings(
   if (!isProviderId(resolvedProvider)) {
     return refuse("--model", `no execution settings for provider ${resolvedProvider}`);
   }
-  const model = resolveModelSettings(
-    { provider: resolvedProvider, id: reference.model.id },
-    owner,
-  );
+  const model = resolveModelSettings({ provider: resolvedProvider, id: reference.model.id }, owner);
   if (model.ok) return model;
   if (model.problem.code === "no_credential") {
     const { variables } = model.problem;

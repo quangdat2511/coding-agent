@@ -7,8 +7,7 @@ import {
   type Provider,
   ProviderDirectory,
 } from "@coding-agent/ai";
-import { isProviderId } from "./flags.ts";
-import type { CredentialSnapshot, ResolvedCredential } from "./run-config.ts";
+import { type CredentialSnapshot, isProviderId, type ResolvedCredential } from "./run-config.ts";
 
 export type CredentialStatus =
   | { readonly state: "ready" | "failing"; readonly source: CredentialSource }
