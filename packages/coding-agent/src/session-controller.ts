@@ -39,6 +39,7 @@ import type {
 import type { ExtensionCommandActionsPort, InputDispatchOutcome } from "./extensions/runner.ts";
 import type { ExtensionReloadSummary } from "./extensions/runtime.ts";
 import type { ModelSettings } from "./model-settings.ts";
+import type { WarmableModelRequest } from "./model-port.ts";
 import {
   createPromptQueue,
   type QueuedItem,
@@ -569,11 +570,21 @@ function hasCodingTask(log: readonly SessionLogEntry[]): boolean {
   return log.some((entry) => entry.type === "run_started");
 }
 
-// The usage of the most recent Model Turn, whose Context Tokens a warm refresh would replay.
+function isCompletedCompaction(entry: SessionLogEntry): boolean {
+  return (
+    (entry.type === "compaction_completed" && entry.data.outcome === "completed") ||
+    (entry.type === "compaction" && entry.outcome === "completed")
+  );
+}
+
+// The usage of the most recent Model Turn after the latest completed compaction, whose Context
+// Tokens a warm refresh would replay.
 function lastModelTurnUsage(log: readonly SessionLogEntry[]): UsageTotals | undefined {
   for (let index = log.length - 1; index >= 0; index--) {
     const entry = log[index];
-    if (entry?.type === "model_turn_completed") return entry.data.usage;
+    if (entry === undefined) continue;
+    if (isCompletedCompaction(entry)) return undefined;
+    if (entry.type === "model_turn_completed") return entry.data.usage;
   }
   return undefined;
 }
@@ -585,6 +596,43 @@ export const CANCELLATION_TIMEOUT_NOTICE =
 // The Session notice a Follow-up adds when its run could not start (ADR 0009 §7.2).
 export function followUpRefusedNotice(message: string): string {
   return `The next Follow-up could not start: ${message}. It is back at the head of the queue.`;
+}
+
+interface WarmableTurnHandoff {
+  capture(request: WarmableModelRequest): void;
+  onTurnStarted(): void;
+  onTurnCompleted(): void;
+}
+
+// Orders `ModelPort.stream()`'s synchronous `onWarmableRequest` callback against the async
+// `follow()` event stream so `compaction_completed` always stops warming before the next
+// `model_turn_started` arms the post-compaction turn.
+function createWarmableTurnHandoff(
+  start: (request: WarmableModelRequest) => void,
+): WarmableTurnHandoff {
+  const pending: WarmableModelRequest[] = [];
+  let waiting = false;
+  return {
+    capture(request) {
+      if (waiting) {
+        waiting = false;
+        start(request);
+      } else {
+        pending.push(request);
+      }
+    },
+    onTurnStarted() {
+      const captured = pending.shift();
+      if (captured !== undefined) {
+        start(captured);
+      } else {
+        waiting = true;
+      }
+    },
+    onTurnCompleted() {
+      waiting = false;
+    },
+  };
 }
 
 interface ActiveRun {
@@ -601,6 +649,7 @@ interface ActiveRun {
   followUp?: QueuedItem;
   // Turn-triggered Extension Message to emit and persist right before this run's `run_started`.
   extensionMessage?: StoredExtensionMessage;
+  readonly warmable?: WarmableTurnHandoff;
 }
 
 type Started = { readonly ok: true } | { readonly ok: false; readonly message: string };
@@ -783,8 +832,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
   });
   seedPromptTokens(log);
 
-  // The Context Tokens a warm refresh would replay: the last real Model Turn, or none in a fresh
-  // Session. (Compaction prefix reset via onTranscriptCompacted is tracked in the follow-up ticket.)
+  // The Context Tokens a warm refresh would replay: the last real Model Turn after the latest
+  // completed compaction, or none in a fresh or freshly compacted Session.
   function seedPromptTokens(from: readonly SessionLogEntry[]): void {
     cacheWarmer.resetPromptTokens();
     const usage = lastModelTurnUsage(from);
@@ -1002,7 +1051,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   function receive(current: ActiveRun, event: RunEvent): void {
-    if (event.type === "model_turn_started") current.modelTurn = event.data.index + 1;
+    if (event.type === "model_turn_started") {
+      current.modelTurn = event.data.index + 1;
+      current.warmable?.onTurnStarted();
+    }
     let turnExtensionMessage: StoredExtensionMessage | undefined;
     if (event.type === "run_started" && current.extensionMessage !== undefined) {
       turnExtensionMessage = current.extensionMessage;
@@ -1016,8 +1068,14 @@ export function createSessionController(options: SessionControllerOptions): Sess
     // Keep `extension_message` and its paired `run_started`/`steer_taken` adjacent in `log` before
     // `saveExtensionMessage()` runs, so an I/O failure notice cannot split them and break projection.
     if (turnExtensionMessage !== undefined) append(extensionMessageEntry(turnExtensionMessage));
+    if (event.type === "compaction_completed" && event.data.outcome === "completed") {
+      cacheWarmer.onTranscriptCompacted();
+    }
     append(event);
-    if (event.type === "model_turn_completed") cacheWarmer.observeModelTurn(event.data.usage);
+    if (event.type === "model_turn_completed") {
+      current.warmable?.onTurnCompleted();
+      cacheWarmer.observeModelTurn(event.data.usage);
+    }
     const added = usageIn(event);
     if (added !== undefined) session.usage = accumulateSessionUsage(session.usage, added);
     if (event.type === "model_turn_completed" || event.type === "compaction_completed") {
@@ -1122,6 +1180,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
     | { readonly ok: true; readonly current: ActiveRun }
     | { readonly ok: false; readonly message: string } {
     let opened: ReturnType<OpenAgentRun>;
+    const warmable =
+      options.cacheWarming === undefined
+        ? undefined
+        : createWarmableTurnHandoff((captured) => cacheWarmer.start(captured));
+    let currentRef: ActiveRun | undefined;
     try {
       opened = openRun({
         systemPrompt: session.systemPrompt,
@@ -1135,9 +1198,14 @@ export function createSessionController(options: SessionControllerOptions): Sess
         compaction: { onThrashGuard: () => notify(AUTOMATIC_COMPACTION_STOPPED_NOTICE) },
         ...(options.cacheRetention === undefined ? {} : { cacheRetention: options.cacheRetention }),
         // Only a Session that warms captures its real turns; a headless run never reaches here.
-        ...(options.cacheWarming === undefined
+        ...(warmable === undefined
           ? {}
-          : { onWarmableRequest: (captured) => cacheWarmer.start(captured) }),
+          : {
+              onWarmableRequest: (captured) => {
+                if (currentRef === undefined || currentRef !== active || currentRef.settled) return;
+                warmable.capture(captured);
+              },
+            }),
       });
     } catch (error) {
       return { ok: false, message: messageOf(error) };
@@ -1152,7 +1220,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
       settled: false,
       ...(followUp === undefined ? {} : { followUp }),
       ...(extensionMessage === undefined ? {} : { extensionMessage }),
+      ...(warmable === undefined ? {} : { warmable }),
     };
+    currentRef = current;
     active = current;
     idle ??= Promise.withResolvers<void>();
     void track(current, follow(current));
@@ -1854,6 +1924,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     const checked = checkedCompaction(running, ended);
     if (checked.transcript !== undefined) session.transcript = checked.transcript;
     const record: StoredCompaction = { occurredAt: now(), ...checked.data };
+    if (record.outcome === "completed") cacheWarmer.onTranscriptCompacted();
     append({ type: "compaction", ...record });
     trySave((file) => file.saveCompaction(record));
     if (record.usage !== undefined) {
