@@ -63,6 +63,14 @@ export function createModelPort({
   if (capabilities === undefined) {
     throw new Error(`${model.provider} model "${model.id}" declares no Model Capabilities`);
   }
+  if (
+    thinkingLevel !== undefined &&
+    (model.thinkingLevels === undefined || !Object.hasOwn(model.thinkingLevels, thinkingLevel))
+  ) {
+    throw new Error(
+      `Model "${model.provider}/${model.id}" does not support Thinking Level "${thinkingLevel}"`,
+    );
+  }
   const settings: StreamOptions = {
     ...(sampling.maxOutputTokens === null ? {} : { maxTokens: sampling.maxOutputTokens }),
     ...(sampling.temperature === null ? {} : { temperature: sampling.temperature }),

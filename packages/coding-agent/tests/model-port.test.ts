@@ -594,8 +594,16 @@ describe("the request a Cache Warmer captures and replays", () => {
 });
 
 describe("Thinking Level on a ModelPort", () => {
-  it("omits thinkingLevel by default, including on the recorded evaluation model", async () => {
-    const port = createModelPort(configFor("opencode", "deepseek-v4.1-flash"));
+  it("omits thinkingLevel by default through the composition root, including on the recorded evaluation model", async () => {
+    const directory = createProviderDirectoryOwner(
+      captureCredentialSnapshot({ OPENCODE_API_KEY: secret }),
+    );
+    const settings = resolveModelSettings(
+      { provider: "opencode", id: "deepseek-v4.1-flash" },
+      directory,
+    );
+    if (!settings.ok) throw new Error("the recorded evaluation model was unavailable");
+    const port = createModelPort(settings.value);
 
     expect(port.thinkingLevel).toBeUndefined();
     const captured = port.capture?.(context, request());
@@ -608,7 +616,7 @@ describe("Thinking Level on a ModelPort", () => {
     });
   });
 
-  it("exposes the sent Thinking Level and forwards it to stream and capture", async () => {
+  it("exposes the sent Thinking Level and forwards it to stream and captured replay", async () => {
     const baseModel = catalogModel("openai", "gpt-4o-mini");
     const model: Model = {
       ...baseModel,
@@ -626,5 +634,16 @@ describe("Thinking Level on a ModelPort", () => {
       await port.stream(context, request()).result();
       expect(sent[0]?.body).toMatchObject({ reasoning_effort: "xhigh" });
     });
+
+    await withProvider(replay("openai/tool-call.txt"), async (sent) => {
+      await captured?.replay({ maxTokens: 1, maxRetries: 0 }).result();
+      expect(sent[0]?.body).toMatchObject({ reasoning_effort: "xhigh", max_tokens: 1 });
+    });
+  });
+
+  it("refuses to create a ModelPort with an unsupported Thinking Level", () => {
+    expect(() =>
+      createModelPort(configFor("openai", "gpt-4o-mini", { thinkingLevel: "high" })),
+    ).toThrow(/Thinking Level/i);
   });
 });

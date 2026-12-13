@@ -5,8 +5,8 @@ function isThinkingLevel(value: unknown): value is ThinkingLevel {
   return typeof value === "string" && (THINKING_LEVELS as readonly string[]).includes(value);
 }
 
-function isNonEmptyProviderValue(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
+function isValidProviderValue(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.trim() === value;
 }
 
 export function unsupportedThinkingLevelError(
@@ -17,6 +17,19 @@ export function unsupportedThinkingLevelError(
   return new Error(
     `Model "${model.provider}/${model.id}" does not support Thinking Level "${String(thinkingLevel)}" (${detail})`,
   );
+}
+
+export function rejectUnsupportedThinkingLevel(
+  model: Model,
+  thinkingLevel: ThinkingLevel | undefined,
+): void {
+  if (thinkingLevel !== undefined) {
+    throw unsupportedThinkingLevelError(
+      model,
+      thinkingLevel,
+      "provider adapter does not support Thinking Levels",
+    );
+  }
 }
 
 /**
@@ -31,13 +44,13 @@ export function resolveThinkingLevelValue(model: Model, thinkingLevel: ThinkingL
 
   if (isThinkingLevel(thinkingLevel) && Object.hasOwn(declared, thinkingLevel)) {
     const providerValue = declared[thinkingLevel];
-    if (isNonEmptyProviderValue(providerValue)) {
+    if (isValidProviderValue(providerValue)) {
       return providerValue;
     }
   }
 
   const supported = THINKING_LEVELS.filter(
-    (level) => Object.hasOwn(declared, level) && isNonEmptyProviderValue(declared[level]),
+    (level) => Object.hasOwn(declared, level) && isValidProviderValue(declared[level]),
   );
   const supportedText =
     supported.length > 0 ? `supported: ${supported.join(", ")}` : "no Thinking Levels declared";

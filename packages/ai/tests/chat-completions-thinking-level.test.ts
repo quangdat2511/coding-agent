@@ -6,10 +6,12 @@ import {
   createOpenAIProvider,
   createOpencodeProvider,
   createOpenRouterProvider,
+  createProviderDirectory,
   createXaiProvider,
   type Model,
   type ModelStream,
   type ModelStreamEvent,
+  type Provider,
   type ThinkingLevel,
 } from "../src/index.ts";
 import { sseResponse, withFixtureFetch } from "./fixtures/fixture-fetch.ts";
@@ -22,6 +24,12 @@ function reply(content = "ok", usage?: Record<string, unknown>): Response {
   return sseResponse(
     `${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("")}data: [DONE]\n\n`,
   );
+}
+
+function firstModel(provider: Provider): Model {
+  const [model] = provider.getModels();
+  if (!model) throw new Error(`Missing model for ${provider.id}`);
+  return model;
 }
 
 const baseOptions = { apiKey: "synthetic-key", maxRetries: 0 };
@@ -46,8 +54,7 @@ it("omits thinking level fields when thinkingLevel is not provided", async () =>
   ];
 
   for (const provider of providers) {
-    const [model] = provider.getModels();
-    if (!model) throw new Error(`Missing model for ${provider.id}`);
+    const model = firstModel(provider);
     const sent: Record<string, unknown>[] = [];
     await withFixtureFetch(
       async (request) => {
@@ -66,7 +73,7 @@ it("omits thinking level fields when thinkingLevel is not provided", async () =>
   }
 });
 
-it("refuses unsupported thinking levels and undeclared models with zero HTTP requests", async () => {
+it("refuses unsupported thinking levels, untrimmed values, and undeclared models with zero HTTP", async () => {
   const customWithoutLevels = createCustomProvider({
     id: "custom-plain",
     variant: "chat_completions",
@@ -86,7 +93,7 @@ it("refuses unsupported thinking levels and undeclared models with zero HTTP req
       label: "model without thinkingLevels",
       stream: () =>
         customWithoutLevels.stream(
-          customWithoutLevels.getModels()[0] as Model,
+          firstModel(customWithoutLevels),
           { messages: [{ role: "user", content: "Hi" }] },
           { ...baseOptions, thinkingLevel: "low" },
         ),
@@ -95,7 +102,7 @@ it("refuses unsupported thinking levels and undeclared models with zero HTTP req
       label: "undeclared off level",
       stream: () =>
         customWithSubset.stream(
-          customWithSubset.getModels()[0] as Model,
+          firstModel(customWithSubset),
           { messages: [{ role: "user", content: "Hi" }] },
           { ...baseOptions, thinkingLevel: "off" },
         ),
@@ -104,7 +111,7 @@ it("refuses unsupported thinking levels and undeclared models with zero HTTP req
       label: "undeclared intermediate level (no clamping)",
       stream: () =>
         customWithSubset.stream(
-          customWithSubset.getModels()[0] as Model,
+          firstModel(customWithSubset),
           { messages: [{ role: "user", content: "Hi" }] },
           { ...baseOptions, thinkingLevel: "medium" },
         ),
@@ -113,18 +120,40 @@ it("refuses unsupported thinking levels and undeclared models with zero HTTP req
       label: "runtime invalid level string",
       stream: () =>
         customWithSubset.stream(
-          customWithSubset.getModels()[0] as Model,
+          firstModel(customWithSubset),
           { messages: [{ role: "user", content: "Hi" }] },
           { ...baseOptions, thinkingLevel: "default" as ThinkingLevel },
+        ),
+    },
+    {
+      label: "hand-constructed model with untrimmed provider value",
+      stream: () =>
+        customWithSubset.stream(
+          { ...firstModel(customWithSubset), thinkingLevels: { low: " low ", max: "high" } },
+          { messages: [{ role: "user", content: "Hi" }] },
+          { ...baseOptions, thinkingLevel: "low" },
         ),
     },
     {
       label: "OpenCode Go model without declaration",
       stream: () =>
         openCode.stream(
-          openCode.getModels()[0] as Model,
+          firstModel(openCode),
           { messages: [{ role: "user", content: "Hi" }] },
           { ...baseOptions, thinkingLevel: "high" },
+        ),
+    },
+    {
+      label: "eagerly rejecting apiKey promise does not cause unhandled rejection",
+      stream: () =>
+        customWithSubset.stream(
+          firstModel(customWithSubset),
+          { messages: [{ role: "user", content: "Hi" }] },
+          {
+            apiKey: Promise.reject(new Error("credential failure")),
+            maxRetries: 0,
+            thinkingLevel: "medium",
+          },
         ),
     },
   ];
@@ -170,16 +199,12 @@ it("maps OpenAI, Custom chat_completions, and xAI thinking levels to reasoning_e
     ],
   });
 
-  const targets: {
-    label: string;
-    provider: ReturnType<typeof createOpenAIProvider>;
-    model: Model;
-  }[] = [
+  const targets: { label: string; provider: Provider; model: Model }[] = [
     {
       label: "openai",
       provider: openai,
       model: {
-        ...(openai.getModels()[0] as Model),
+        ...firstModel(openai),
         thinkingLevels: {
           off: "none",
           low: "minimal",
@@ -192,13 +217,13 @@ it("maps OpenAI, Custom chat_completions, and xAI thinking levels to reasoning_e
     {
       label: "custom chat_completions",
       provider: custom,
-      model: custom.getModels()[0] as Model,
+      model: firstModel(custom),
     },
     {
       label: "xai",
       provider: xai,
       model: {
-        ...(xai.getModels()[0] as Model),
+        ...firstModel(xai),
         thinkingLevels: { off: "none", low: "low", high: "high", max: "high" },
       },
     },
@@ -232,9 +257,8 @@ it("maps OpenAI, Custom chat_completions, and xAI thinking levels to reasoning_e
 
 it("maps OpenRouter thinking levels to reasoning.effort including declared off and max aliases", async () => {
   const openrouter = createOpenRouterProvider();
-  const baseModel = openrouter.getModels()[0] as Model;
   const model: Model = {
-    ...baseModel,
+    ...firstModel(openrouter),
     cost: { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 0 },
     thinkingLevels: { off: "none", low: "low", high: "high", max: "high" },
   };
@@ -269,6 +293,39 @@ it("maps OpenRouter thinking levels to reasoning.effort including declared off a
   }
 });
 
+it("routes thinkingLevel through ProviderDirectory.stream", async () => {
+  const directory = createProviderDirectory();
+  directory.setProvider(
+    createCustomProvider({
+      id: "local-gw",
+      variant: "chat_completions",
+      baseUrl: "https://local-gw.example/v1",
+      models: [{ id: "gw-model", thinkingLevels: { low: "low", max: "xhigh" } }],
+    }),
+  );
+  const model = directory.getModel("local-gw", "gw-model");
+  if (!model) throw new Error("Missing custom model in ProviderDirectory");
+
+  const sent: Record<string, unknown>[] = [];
+  await withFixtureFetch(
+    async (request) => {
+      sent.push((await request.json()) as Record<string, unknown>);
+      return reply();
+    },
+    async () => {
+      await directory
+        .stream(
+          model,
+          { messages: [{ role: "user", content: "Hi" }] },
+          { ...baseOptions, thinkingLevel: "max" },
+        )
+        .result();
+    },
+  );
+  expect(sent).toHaveLength(1);
+  expect(sent[0]?.reasoning_effort).toBe("xhigh");
+});
+
 it("refuses thinkingLevel before HTTP on adapters without Thinking Level support", async () => {
   const providers = [
     createOpencodeProvider(),
@@ -284,7 +341,7 @@ it("refuses thinkingLevel before HTTP on adapters without Thinking Level support
 
   for (const provider of providers) {
     const model: Model = {
-      ...(provider.getModels()[0] as Model),
+      ...firstModel(provider),
       thinkingLevels: { low: "low", max: "high" },
     };
     let fetchCalls = 0;

@@ -1,7 +1,7 @@
 import OpenAI from "openai";
 import { calculateCost } from "../cost.ts";
 import type { ThinkingLevel } from "../model-validation.ts";
-import { resolveThinkingLevelValue, unsupportedThinkingLevelError } from "../thinking-level.ts";
+import { rejectUnsupportedThinkingLevel, resolveThinkingLevelValue } from "../thinking-level.ts";
 import type {
   AssistantContentBlock,
   AssistantMessage,
@@ -238,11 +238,7 @@ function thinkingLevelRequestFields(
 ): ThinkingLevelRequestFields {
   if (thinkingLevel === undefined) return {};
   if (mapping === "unsupported") {
-    throw unsupportedThinkingLevelError(
-      model,
-      thinkingLevel,
-      "provider adapter does not support Thinking Levels",
-    );
+    rejectUnsupportedThinkingLevel(model, thinkingLevel);
   }
   const providerValue = resolveThinkingLevelValue(model, thinkingLevel);
   return mapping === "reasoning.effort"
@@ -587,6 +583,7 @@ export function stream(
 
       eventStream.end();
     } catch (error: unknown) {
+      void Promise.resolve(options?.apiKey).catch(() => {});
       const errorMessage = error instanceof Error ? error.message : String(error);
       // The SDK raises APIError for an HTTP error response. After its own retries, status is the
       // last attempt's. A connection or stream failure has no status, so none is recorded.
