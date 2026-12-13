@@ -298,7 +298,7 @@ describe("autocomplete key routing and refusal wording", () => {
       "A Coding Task is running; run this command once it ends.",
     );
     expect(describeSubmitRefusal({ code: "compacting" })).toBe(
-      "A Manual Compaction is running; wait for it to finish before submitting.",
+      "A compaction is running; send this again once it ends.",
     );
     expect(describeSubmitRefusal({ code: "reloading" })).toBe(
       "Extensions are reloading; try again once reload completes.",

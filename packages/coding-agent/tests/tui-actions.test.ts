@@ -6,11 +6,11 @@ import type {
   SessionController,
 } from "../src/session-controller.ts";
 
-// tui mirrors the Session Controller's Actions in TuiActions and Extension UI JSON state in
-// TuiModel, because it imports nothing (ADR 0009 §8.1, ADR 0011 §5.5). These checks fail the
-// typecheck, not the run, when the two drift apart: the TUI must be able to send every Action it
-// names with the args it builds, read every reply the controller gives, and accept the controller's
-// Extension UI state unchanged.
+// tui mirrors the Session Controller's Actions in TuiActions, and its Extension UI JSON state and
+// running compaction in TuiModel, because it imports nothing (ADR 0009 §8.1, ADR 0011 §5.5). These
+// checks fail the typecheck, not the run, when the two drift apart: the TUI must be able to send
+// every Action it names with the args it builds, read every reply the controller gives, and accept
+// the controller's Extension UI state and running compaction unchanged.
 
 type Assert<T extends true> = T;
 type Extends<A, B> = [A] extends [B] ? true : false;
@@ -48,6 +48,9 @@ type WidgetsMirror = Assert<
 type ShortcutsMirror = Assert<
   Bidirectional<NonNullable<ControllerState["shortcuts"]>, NonNullable<TuiModel["shortcuts"]>>
 >;
+type CompactionMirror = Assert<
+  Bidirectional<NonNullable<ControllerState["compaction"]>, NonNullable<TuiModel["compaction"]>>
+>;
 type SlashCommandsMirror = Assert<
   Bidirectional<ControllerState["slashCommands"], NonNullable<TuiModel["slashCommands"]>>
 >;
@@ -69,8 +72,9 @@ describe("TuiActions and Extension UI mirror types", () => {
       WidgetsMirror,
       ShortcutsMirror,
       SlashCommandsMirror,
-    ] = [true, true, true, true, true, true, true, true];
-    expect(checks).toEqual([true, true, true, true, true, true, true, true]);
+      CompactionMirror,
+    ] = [true, true, true, true, true, true, true, true, true];
+    expect(checks).toEqual([true, true, true, true, true, true, true, true, true]);
     expect(typeof asHandler).toBe("function");
   });
 });

@@ -90,6 +90,7 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
       model: next.model,
       ...(next.runs.contextWindow === undefined ? {} : { contextWindow: next.runs.contextWindow }),
       openRun: next.runs.open,
+      compact: next.runs.compact,
       open,
       commit() {
         pending = undefined;

@@ -478,6 +478,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       model: { provider, id },
       limits: RUN_LIMITS_BY_PROFILE.default,
       openRun: runs.open,
+      compact: runs.compact,
       redact,
       sessions: switcher,
       extensionUi,

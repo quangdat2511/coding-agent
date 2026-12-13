@@ -22,6 +22,7 @@ import { randomIds, systemClock } from "./clock-and-ids.ts";
 import { createTranscriptCompactor } from "./compaction/compactor.ts";
 import { estimateSystemPromptAndTools } from "./compaction/context-tokens.ts";
 import { contextWindowFor } from "./compaction/context-window.ts";
+import { type CompactSession, createManualCompaction } from "./compaction/manual-compaction.ts";
 import type { CompactionSettings } from "./compaction/settings.ts";
 import type { ExtensionSystemPromptReason } from "./extensions/public.ts";
 import type { ActiveAgentRunExtensions, AgentRunExtensionsBinding } from "./extensions/runtime.ts";
@@ -132,6 +133,8 @@ export interface ModelAgentRuns {
   readonly model: SessionModelPort;
   // The Context Window of the model, or undefined when none is known.
   readonly contextWindow: number | undefined;
+  // Runs a Manual Compaction on the model, whether or not the compaction switch is on.
+  readonly compact: CompactSession;
 }
 
 export type RebuiltSystemPromptResult = AssembleSystemPromptResult & {
@@ -257,9 +260,17 @@ export async function prepareAgentRuns(
     systemPromptAndToolsTokens,
     withModel: (modelConfig) => {
       const model = createModelPort(modelConfig);
+      const contextWindow = contextWindowFor(modelConfig.model, config.compaction);
       return {
         model,
-        contextWindow: contextWindowFor(modelConfig.model, config.compaction),
+        contextWindow,
+        compact: createManualCompaction({
+          model,
+          repoRoot: workspace.workspace.repoRoot,
+          keptMessagesBudget: config.compaction.keptMessagesBudget,
+          contextWindow,
+          systemPromptAndToolsTokens,
+        }),
         open: (request) => {
           const {
             systemPrompt,

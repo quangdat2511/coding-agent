@@ -36,6 +36,7 @@ import {
 import { createSessionFile, type SessionFile } from "../src/session-file.ts";
 import type { SessionExtensionMessage, SessionLogEntry } from "../src/session-log.ts";
 import { transcriptOf } from "../src/session-transcript.ts";
+import { heldCompactions } from "./support/held-compactions.ts";
 import { withTemporaryDirectory } from "./support/process.ts";
 import { SAVED_SESSION_ID, savedLines, sessionFileOptions } from "./support/session-file.ts";
 
@@ -385,15 +386,13 @@ function projectSessionView(log: readonly SessionLogEntry[]) {
 describe("ExtensionCommandContext — waitForIdle", () => {
   it("resolves immediately when idle, waits for an active run and manual compaction, and rejects when aborted on reload/shutdown", async () => {
     let idleResolved = false;
-    let compactionActive = false;
-    let compactionDeferred = Promise.withResolvers<void>();
     let abortError: unknown;
     const waitStarted = Promise.withResolvers<void>();
     const waitFinished = Promise.withResolvers<void>();
+    const held = heldCompactions();
 
     const { controller, fakes, getRunner } = setupWithRunner({
-      isCompacting: () => compactionActive,
-      waitForCompactionIdle: () => compactionDeferred.promise,
+      compact: held.compact,
       commands: [
         {
           extensionId: "ext-a",
@@ -419,7 +418,7 @@ describe("ExtensionCommandContext — waitForIdle", () => {
     // 1. Resolves immediately when idle (direct port check).
     await controller.commandActions.waitForIdle(new AbortController().signal);
 
-    // 2. Waits while an Agent Run is active, then waits while Manual Compaction is active.
+    // 2. Waits while an Agent Run is active.
     const started = await controller.act("session.submit", { text: "work", kind: "followUp" });
     expect(started.ok).toBe(true);
 
@@ -432,22 +431,25 @@ describe("ExtensionCommandContext — waitForIdle", () => {
     await Promise.resolve();
     expect(idleResolved).toBe(false);
 
-    // Activate compaction before run settles so waitForIdle must wait for compaction too.
-    compactionActive = true;
     fakes.runs[0]?.settle(SUCCEEDED);
-    await controller.idle();
-    await Promise.resolve();
-    expect(idleResolved).toBe(false);
-
-    compactionActive = false;
-    compactionDeferred.resolve();
     await waitFinished.promise;
     expect(idleResolved).toBe(true);
     expect(abortError).toBeUndefined();
 
-    // 3. Rejects when ctx.signal aborts due to reload / session_shutdown.
-    compactionActive = true;
-    compactionDeferred = Promise.withResolvers<void>();
+    // 3. Waits while a Manual Compaction runs.
+    expect(await controller.act("session.compact", {})).toMatchObject({ ok: true });
+    let compactionIdle = false;
+    const waiting = controller.commandActions.waitForIdle(new AbortController().signal).then(() => {
+      compactionIdle = true;
+    });
+    await Bun.sleep(10);
+    expect(compactionIdle).toBe(false);
+    held.end();
+    await waiting;
+    expect(compactionIdle).toBe(true);
+
+    // 4. Rejects when ctx.signal aborts due to reload / session_shutdown.
+    expect(await controller.act("session.compact", {})).toMatchObject({ ok: true });
     const abortWaitStarted = Promise.withResolvers<void>();
     const abortWaitFinished = Promise.withResolvers<void>();
     let shutdownAbortError: unknown;
@@ -473,16 +475,18 @@ describe("ExtensionCommandContext — waitForIdle", () => {
     await getRunner().shutdown({ reason: "reload" });
     await abortWaitFinished.promise;
     expect(shutdownAbortError).toBeInstanceOf(Error);
+    held.end();
+    await controller.idle();
   });
 
-  it("rejects waitForIdle on session_shutdown from newSession and waits for isCompacting even without waitForCompactionIdle", async () => {
-    let compacting = true;
+  it("rejects waitForIdle on session_shutdown while it waits for a Manual Compaction", async () => {
     const shutdownWaitStarted = Promise.withResolvers<void>();
     const shutdownWaitFinished = Promise.withResolvers<void>();
     let shutdownError: unknown;
+    const held = heldCompactions();
 
     const { controller, getRunner } = setupWithRunner({
-      isCompacting: () => compacting,
+      compact: held.compact,
       commands: [
         {
           extensionId: "ext-a",
@@ -505,17 +509,18 @@ describe("ExtensionCommandContext — waitForIdle", () => {
     });
 
     // Dispatch directly (session.submit refuses while compacting) and verify it does NOT resolve
-    // while compacting is true, then rejects when session_shutdown ("new") fires.
+    // while the compaction runs, then rejects when session_shutdown ("new") fires.
+    expect(await controller.act("session.compact", {})).toMatchObject({ ok: true });
     void getRunner().dispatchCommand("ext-a", "wait-shutdown", "");
     await shutdownWaitStarted.promise;
     await Bun.sleep(25);
     expect(shutdownError).toBeUndefined();
 
-    compacting = false;
-    const switched = await controller.act("session.new", { discard: 0 });
-    expect(switched.ok).toBe(true);
+    await getRunner().transitionShutdown("new");
     await shutdownWaitFinished.promise;
     expect(shutdownError).toBeInstanceOf(Error);
+    held.end();
+    await controller.idle();
   });
 });
 
@@ -606,10 +611,8 @@ describe("ExtensionCommandContext — newSession, reload, and compact", () => {
   });
 
   it("compact returns failed with NO_COMPACTION when idle and operational refusals when busy", async () => {
-    let compacting = false;
-    const { controller, fakes } = setupWithRunner({
-      isCompacting: () => compacting,
-    });
+    const held = heldCompactions();
+    const { controller, fakes } = setupWithRunner({ compact: held.compact });
 
     expect(await controller.commandActions.compact("keep errors")).toEqual({
       ok: false,
@@ -617,7 +620,7 @@ describe("ExtensionCommandContext — newSession, reload, and compact", () => {
       message: NO_COMPACTION,
     });
 
-    compacting = true;
+    expect(await controller.act("session.compact", {})).toMatchObject({ ok: true });
     expect(await controller.commandActions.compact()).toEqual({
       ok: false,
       code: "compacting",
@@ -630,7 +633,8 @@ describe("ExtensionCommandContext — newSession, reload, and compact", () => {
       ok: false,
       code: "compacting",
     });
-    compacting = false;
+    held.end();
+    await controller.idle();
 
     await controller.act("session.submit", { text: "running", kind: "followUp" });
     expect(await controller.commandActions.compact()).toEqual({
@@ -727,10 +731,8 @@ describe("ExtensionCommandContext — sendUserMessage", () => {
   });
 
   it("defaults deliverAs to followUp during an active run, honors steer, and refuses empty_text / operational states", async () => {
-    let compacting = false;
-    const { controller, fakes } = setupWithRunner({
-      isCompacting: () => compacting,
-    });
+    const held = heldCompactions();
+    const { controller, fakes } = setupWithRunner({ compact: held.compact });
 
     // Empty/whitespace text returns empty_text refusal.
     expect(await controller.commandActions.sendUserMessage("   ")).toEqual({
@@ -756,12 +758,13 @@ describe("ExtensionCommandContext — sendUserMessage", () => {
     fakes.runs[0]?.settle(CANCELLED_RESULT);
     await controller.idle();
 
-    compacting = true;
+    expect(await controller.act("session.compact", {})).toMatchObject({ ok: true });
     expect(await controller.commandActions.sendUserMessage("blocked")).toEqual({
       ok: false,
       code: "compacting",
     });
-    compacting = false;
+    held.end();
+    await controller.idle();
 
     controller.stop();
     expect(await controller.commandActions.sendUserMessage("blocked")).toEqual({
@@ -926,12 +929,12 @@ describe("ExtensionCommandContext — sendMessage (triggerTurn: false and valida
   });
 
   it("throws synchronously on programming errors and returns ExtensionCommandActionResult on operational refusals", async () => {
-    let compacting = false;
     let staleThrow: unknown;
     const staleDone = Promise.withResolvers<void>();
+    const held = heldCompactions();
 
     const { controller } = setupWithRunner({
-      isCompacting: () => compacting,
+      compact: held.compact,
       commands: [
         {
           extensionId: "ext-a",
@@ -1004,7 +1007,7 @@ describe("ExtensionCommandContext — sendMessage (triggerTurn: false and valida
       }),
     ).toEqual({ ok: false, code: "empty_text" });
 
-    compacting = true;
+    expect(await controller.act("session.compact", {})).toMatchObject({ ok: true });
     expect(
       await controller.commandActions.sendMessage("ext-a", {
         customType: "valid.type",
@@ -1012,7 +1015,8 @@ describe("ExtensionCommandContext — sendMessage (triggerTurn: false and valida
         display: false,
       }),
     ).toEqual({ ok: false, code: "compacting" });
-    compacting = false;
+    held.end();
+    await controller.idle();
 
     // 4. Stale ctx after reload throws synchronously.
     await controller.act("session.submit", { text: "/stale-send", kind: "followUp" });

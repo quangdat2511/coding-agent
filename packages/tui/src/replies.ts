@@ -31,7 +31,7 @@ export function describeSubmitRefusal(reason: Refusal<"session.submit">): string
     case "run_active":
       return "A Coding Task is running; run this command once it ends.";
     case "compacting":
-      return "A Manual Compaction is running; wait for it to finish before submitting.";
+      return "A compaction is running; send this again once it ends.";
     case "reloading":
       return "Extensions are reloading; try again once reload completes.";
     case "invalid_args":
@@ -139,6 +139,8 @@ export function describeSendNowRefusal(reason: Refusal<"queue.sendNow">): string
       return STEER_GOES_FIRST;
     case "editing":
       return EDITING;
+    case "compacting":
+      return "A compaction is running; this Follow-up can start once it ends.";
     case "stopping":
       return STOPPING;
     default: {
@@ -292,6 +294,8 @@ export function describeNewSessionRefusal(reason: Refusal<"session.new">): strin
   switch (reason.code) {
     case "run_active":
       return NEW_SESSION_DURING_RUN;
+    case "compacting":
+      return "A compaction is running; start a new Session once it ends.";
     case "follow_ups_waiting":
       return newSessionConfirmation(reason.count);
     case "failed":
@@ -327,6 +331,8 @@ export function describeResumeRefusal(
   switch (reason.code) {
     case "run_active":
       return RESUME_DURING_RUN;
+    case "compacting":
+      return "A compaction is running; resume a Session once it ends.";
     case "follow_ups_waiting":
       return resumeConfirmation(reason.count);
     case "current":
@@ -356,8 +362,45 @@ export function describeQuitRefusal(reason: Refusal<"app.quit">): string {
   switch (reason.code) {
     case "run_active":
       return "A Coding Task is running; cancel it before quitting.";
+    case "compacting":
+      return "A compaction is running; cancel it before quitting.";
     case "follow_ups_waiting":
       return quitConfirmation(reason.count);
+    case "stopping":
+      return STOPPING;
+    default: {
+      const unhandled: never = reason;
+      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+// A refused `/compact` puts its text back in the Prompt, as any refused submission does.
+export function describeCompactRefusal(reason: Refusal<"session.compact">): string {
+  switch (reason.code) {
+    case "run_active":
+      return "A Coding Task is running; compact the Session once it ends.";
+    case "compacting":
+      return "A compaction is already running.";
+    case "focus_too_long":
+      return `The focus text is longer than ${reason.limit.toLocaleString("en-US")} characters.`;
+    case "nothing_to_compact":
+      return "There is nothing to compact yet.";
+    case "failed":
+      return `The compaction could not start: ${reason.message}`;
+    case "stopping":
+      return STOPPING;
+    default: {
+      const unhandled: never = reason;
+      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+export function describeCompactionCancelRefusal(reason: Refusal<"compaction.cancel">): string {
+  switch (reason.code) {
+    case "settled":
+      return "That compaction had already ended.";
     case "stopping":
       return STOPPING;
     default: {

@@ -5,14 +5,14 @@ import {
   type CompactionReason,
   type TranscriptCompactor,
 } from "@coding-agent/agent-core";
-import type { AssistantMessage, Context, Message, Usage } from "@coding-agent/ai";
+import type { AssistantMessage, Message, Usage } from "@coding-agent/ai";
 import {
   createTranscriptCompactor,
   type TranscriptCompactorBinding,
 } from "../../src/compaction/compactor.ts";
 import { keepFromOf } from "../../src/compaction/cut-point.ts";
 import { assistant, sized, user } from "../support/compaction-messages.ts";
-import { fakeModel, type Sent, streamOf } from "../support/fake-session-model.ts";
+import { fakeModel, requestText, type Sent, streamOf } from "../support/fake-session-model.ts";
 
 const root = resolve("/repo");
 
@@ -29,11 +29,6 @@ const notes = (text: string) => {
     finishReason: { reason: "end_turn", rawReason: "stop" },
   };
   return streamOf([{ type: "stream_start" }, { type: "turn_end", message }]);
-};
-
-const requestText = (context: Context | undefined): string => {
-  const message = context?.messages[0];
-  return typeof message?.content === "string" ? message.content : "";
 };
 
 // Context Window 1,000 and Output Reserve 100: the Compaction Threshold is 900, and the Kept
