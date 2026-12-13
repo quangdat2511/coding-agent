@@ -1085,6 +1085,127 @@ describe("End-to-end startup modes and fake HTTP requests", () => {
     }
   });
 
+  test("sorts problems in strict source order, rejects newlines in baseUrl/id, blocks built-in literal apiKey, and overrides built-in headers case-insensitively", async () => {
+    const home = makeTempDir();
+    // Line 4 has invalid baseUrl (newline), line 5 has unknown key; line 4 must report BEFORE line 5!
+    writeFileSync(
+      join(home, MODELS_FILE_NAME),
+      [
+        "{",
+        '  "providers": {',
+        '    "openai": {',
+        '      "baseUrl": "https://bad.example/v1\\n",',
+        '      "bogusKey": true,',
+        '      "apiKey": "sk-never-allowed"',
+        "    },",
+        '    "nl-custom": {',
+        '      "variant": "chat_completions",',
+        '      "baseUrl": "https://ok.example/v1",',
+        '      "models": [{ "id": "bad\\nid" }]',
+        "    }",
+        "  }",
+        "}",
+      ].join("\n"),
+    );
+
+    const res = await readModelsFile(home);
+    expect(res.status).toBe("declaration_error");
+    if (res.status !== "declaration_error") return;
+    // Strict source order: line 4 < line 5 < line 6 < line 11
+    const lines = res.problems.map((p) => p.position.line);
+    expect(lines).toEqual([...lines].sort((a, b) => a - b));
+    expect(lines[0]).toBe(4);
+    expect(res.blockedBuiltInProviders).toEqual(["openai"]);
+
+    // Case-insensitive header override on built-in openrouter ("X-Title" overridden by "x-title")
+    // plus short-credential notice in headless stderr
+    const receivedTitles: Array<string | null> = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        receivedTitles.push(req.headers.get("x-title"));
+        const sse = [
+          `data: ${JSON.stringify({
+            id: "chatcmpl-or",
+            object: "chat.completion.chunk",
+            created: 1,
+            model: "openrouter/auto",
+            choices: [{ index: 0, delta: { role: "assistant", content: "ok" } }],
+          })}\n\n`,
+          `data: ${JSON.stringify({
+            id: "chatcmpl-or",
+            object: "chat.completion.chunk",
+            created: 1,
+            model: "openrouter/auto",
+            choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+            usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 },
+          })}\n\n`,
+          "data: [DONE]\n\n",
+        ].join("");
+        return new Response(sse, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      },
+    });
+
+    try {
+      const orHome = makeTempDir("or-home-");
+      const repo = makeTempDir("or-repo-");
+      const taskFile = join(repo, "task.txt");
+      writeFileSync(taskFile, "Hi");
+      const openrouterModelId =
+        defaultProviders()
+          .find((p) => p.id === "openrouter")
+          ?.getModels()[0]?.id ?? "";
+      writeFileSync(
+        join(orHome, MODELS_FILE_NAME),
+        JSON.stringify({
+          providers: {
+            openrouter: {
+              baseUrl: `http://127.0.0.1:${server.port}/v1`,
+              headers: { "x-title": "My Custom Title" },
+            },
+          },
+        }),
+      );
+      const launcherRes = createConfiguredChildLauncher();
+      if (!launcherRes.ok) throw new Error(launcherRes.message);
+
+      let stderr = "";
+      const runRes = await runHeadless({
+        args: {
+          model: `openrouter/${openrouterModelId}`,
+          taskFile,
+          outputDir: join(makeTempDir("or-out-"), "run"),
+          repoRoot: repo,
+          approvalPolicy: "auto-approve",
+          profile: "default",
+        },
+        cwd: repo,
+        env: {
+          PATH: process.env.PATH,
+          CODING_AGENT_HOME: orHome,
+          OPENROUTER_API_KEY: "k12345",
+        },
+        stdout: () => {},
+        stderr: (t) => {
+          stderr += t;
+        },
+        launcher: launcherRes.launcher,
+        signal: new AbortController().signal,
+      });
+      expect(runRes.exitCode).toBe(0);
+      expect(receivedTitles).toEqual(["My Custom Title"]);
+      expect(stderr).toContain(
+        'A credential for "openrouter" is shorter than 8 characters; text that contains it will also be redacted.',
+      );
+    } finally {
+      server.stop(true);
+    }
+  });
+
   test("preserves programmatic AI createCustomProvider apiKey and optional baseUrl contracts", () => {
     const provider = createCustomProvider({
       id: "programmatic-test",

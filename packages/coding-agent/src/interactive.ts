@@ -29,17 +29,12 @@ import {
 } from "./extensions/runtime.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { modelSettingsOf } from "./model-settings.ts";
-import { readModelsFile } from "./models-file.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
 import { discoverPromptTemplates } from "./prompt-templates.ts";
-import {
-  createProviderDirectoryStartup,
-  type ProviderDirectoryStartup,
-} from "./provider-directory.ts";
+import { type ProviderDirectoryStartup, prepareDirectoryStartup } from "./provider-directory.ts";
 import { type PickedSession, type ReadSession, resumeSession } from "./resume-session.ts";
 import {
   type CredentialSnapshot,
-  prepareProcessCredentials,
   RUN_LIMITS_BY_PROFILE,
   resolveGivenModelSettings,
   resolveWorkspaceSettings,
@@ -147,29 +142,14 @@ export async function runInteractiveWithDirectory(
   const render = options.render ?? renderTui;
   const prepareAgentRuns = options.prepareAgentRuns ?? prepareRealAgentRuns;
 
-  const initialHome = codingAgentHome(options.env, options.cwd);
-  const modelsFile = startup !== undefined ? startup.modelsFile : await readModelsFile(initialHome);
-  const scrubEnvVars = startup?.scrubEnvVars ?? modelsFile?.scrubEnvVars ?? [];
   // Capture credentials in a closure before scrubbing `process.env` and downstream environments, so
   // User Extensions cannot read keys out of `process.env` while Ctrl+R resume checks still work.
   const {
     credentials,
     env: safeEnv,
     redact,
-    redactor,
-  } = prepareProcessCredentials(
-    options.env,
-    startup?.credentials ?? options.credentials,
-    process.platform,
-    scrubEnvVars,
-    startup?.redactor,
-  );
-  const effectiveStartup =
-    startup ??
-    createProviderDirectoryStartup(credentials, {
-      ...(modelsFile === undefined ? {} : { modelsFile }),
-      redactor,
-    });
+    startup: effectiveStartup,
+  } = await prepareDirectoryStartup(options.env, options.cwd, options.credentials, startup);
   const providerDirectory = effectiveStartup.owner;
   const safeOptions: InteractiveOptions = { ...options, env: safeEnv, credentials };
   const refuse = (message: string): ExitCode => {

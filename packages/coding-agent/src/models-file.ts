@@ -41,7 +41,7 @@ const BUILT_IN_PROVIDER_SET = new Set<string>(BUILT_IN_PROVIDER_IDS);
 const CUSTOM_PROVIDER_ID_RE = /^[a-z0-9][a-z0-9_-]*$/;
 const MAX_PROVIDER_ID_LENGTH = 64;
 const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const TRIMMED_NON_EMPTY_RE = /^\S(?:[\s\S]*\S)?$/;
+const TRIMMED_NON_EMPTY_RE = /^\S(?:[^\r\n]*\S)?$/;
 
 const ALWAYS_RESERVED_ENV_VARS = new Set([
   "PATH",
@@ -119,7 +119,13 @@ const BUILT_IN_DEFAULT_CAPABILITIES: Readonly<Record<ProviderId, ModelCapabiliti
   xai: XAI_CHAT_COMPLETIONS_CAPABILITIES,
 };
 
-const SENSITIVE_BUILT_IN_KEYS = new Set(["apiKeyEnv", "apiKeyCommand", "baseUrl", "headers"]);
+const SENSITIVE_BUILT_IN_KEYS = new Set([
+  "apiKey",
+  "apiKeyEnv",
+  "apiKeyCommand",
+  "baseUrl",
+  "headers",
+]);
 
 export type ModelsFileProblemCode =
   | "unknown_key"
@@ -258,7 +264,12 @@ export function mergeHeadersCaseInsensitively(
   }
   const merged: Record<string, string> = {};
   for (const { name, value } of byLower.values()) {
-    merged[name] = value;
+    Object.defineProperty(merged, name, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return merged;
 }
@@ -378,7 +389,7 @@ function isNonNegativeNumber(node: JsoncNode): node is Extract<JsoncNode, { type
 }
 
 function parseHttpUrl(raw: string): string | undefined {
-  if (raw.length === 0 || raw.trim() !== raw) return undefined;
+  if (raw.length === 0 || raw.trim() !== raw || /[\r\n\t]/.test(raw)) return undefined;
   try {
     const parsed = new URL(raw);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
@@ -667,6 +678,9 @@ export function validateModelsFileAst(
   const scrubEnvVars = [...scrubEnvVarSet];
 
   if (problems.length > 0) {
+    problems.sort(
+      (a, b) => a.position.line - b.position.line || a.position.column - b.position.column,
+    );
     return {
       status: "declaration_error",
       path,
@@ -783,6 +797,9 @@ export function validateModelsFileAst(
   }
 
   if (problems.length > 0) {
+    problems.sort(
+      (a, b) => a.position.line - b.position.line || a.position.column - b.position.column,
+    );
     return {
       status: "declaration_error",
       path,
@@ -1231,7 +1248,7 @@ function validateHeaders(
     );
     return undefined;
   }
-  const result: Record<string, string> = {};
+  const byLower = new Map<string, { name: string; value: string }>();
   for (const headerProp of prop.value.properties) {
     if (headerProp.key.trim().length === 0) {
       addProblem(
@@ -1253,7 +1270,19 @@ function validateHeaders(
       );
       continue;
     }
-    result[headerProp.key] = headerProp.value.value;
+    byLower.set(headerProp.key.toLowerCase(), {
+      name: headerProp.key,
+      value: headerProp.value.value,
+    });
+  }
+  const result: Record<string, string> = {};
+  for (const { name, value } of byLower.values()) {
+    Object.defineProperty(result, name, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return result;
 }

@@ -13,6 +13,7 @@ import {
 import {
   type AddOnlyRedactor,
   createAddOnlyRedactor,
+  type Redact,
   SHORT_CREDENTIAL_THRESHOLD,
   shortCredentialNotice,
 } from "./diagnostics.ts";
@@ -23,8 +24,15 @@ import {
   formatBlockedProviderRefusal,
   type ModelsFileResult,
   mergeHeadersCaseInsensitively,
+  readModelsFile,
 } from "./models-file.ts";
-import { type CredentialSnapshot, isProviderId, type ResolvedCredential } from "./run-config.ts";
+import {
+  type CredentialSnapshot,
+  isProviderId,
+  prepareProcessCredentials,
+  type ResolvedCredential,
+} from "./run-config.ts";
+import { codingAgentHome } from "./sessions-folder.ts";
 
 export type CredentialSource =
   | "login"
@@ -468,6 +476,76 @@ interface ResolvedProviderAuth {
   readonly requiredEnvVars?: readonly [string, ...string[]];
 }
 
+export interface PreparedDirectoryStartup {
+  readonly credentials: CredentialSnapshot;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly redact: Redact;
+  readonly startup: ProviderDirectoryStartup;
+  readonly modelsFile?: ModelsFileResult;
+}
+
+export async function prepareDirectoryStartup(
+  env: Readonly<Record<string, string | undefined>>,
+  cwd: string,
+  providedCredentials?: CredentialSnapshot,
+  startup?: ProviderDirectoryStartup,
+): Promise<PreparedDirectoryStartup> {
+  const modelsFile =
+    startup !== undefined ? startup.modelsFile : await readModelsFile(codingAgentHome(env, cwd));
+  const scrubEnvVars = startup?.scrubEnvVars ?? modelsFile?.scrubEnvVars ?? [];
+  const {
+    credentials,
+    env: safeEnv,
+    redact,
+    redactor,
+  } = prepareProcessCredentials(
+    env,
+    startup?.credentials ?? providedCredentials,
+    process.platform,
+    scrubEnvVars,
+    startup?.redactor,
+  );
+  const effectiveStartup =
+    startup ??
+    createProviderDirectoryStartup(credentials, {
+      ...(modelsFile === undefined ? {} : { modelsFile }),
+      redactor,
+    });
+  return {
+    credentials,
+    env: safeEnv,
+    redact,
+    startup: effectiveStartup,
+    ...(modelsFile === undefined ? {} : { modelsFile }),
+  };
+}
+
+function resolveEnvCredentialAuth(
+  providerId: string,
+  providerName: string,
+  envVars: readonly [string, ...string[]],
+  source: "models_file_env" | "environment",
+  credentials: CredentialSnapshot,
+  notices: string[],
+): ResolvedProviderAuth {
+  const credential = credentials.resolve(envVars);
+  if (credential !== undefined && credential.reveal().length < SHORT_CREDENTIAL_THRESHOLD) {
+    notices.push(shortCredentialNotice(providerId));
+  }
+  const apiKeySource: ApiKeySource = {
+    name: `${providerName} API key`,
+    envVars,
+    resolve: async () => credential?.reveal(),
+  };
+  return {
+    apiKeySource,
+    credentialStatus:
+      credential === undefined ? { state: "missing", source: "none" } : { state: "ready", source },
+    ...(credential === undefined ? {} : { credential }),
+    requiredEnvVars: envVars,
+  };
+}
+
 function resolveProviderAuth(
   providerId: string,
   providerName: string,
@@ -489,25 +567,14 @@ function resolveProviderAuth(
   // Rank 2: Models File declaration (replaces built-in standard variables; never falls back)
   if (declared !== undefined) {
     if (declared.kind === "env") {
-      const envVars: readonly [string, ...string[]] = [declared.variable];
-      const credential = credentials.resolve(envVars);
-      if (credential !== undefined && credential.reveal().length < SHORT_CREDENTIAL_THRESHOLD) {
-        notices.push(shortCredentialNotice(providerId));
-      }
-      const apiKeySource: ApiKeySource = {
-        name: `${providerName} API key`,
-        envVars,
-        resolve: async () => credential?.reveal(),
-      };
-      return {
-        apiKeySource,
-        credentialStatus:
-          credential === undefined
-            ? { state: "missing", source: "none" }
-            : { state: "ready", source: "models_file_env" },
-        ...(credential === undefined ? {} : { credential }),
-        requiredEnvVars: envVars,
-      };
+      return resolveEnvCredentialAuth(
+        providerId,
+        providerName,
+        [declared.variable],
+        "models_file_env",
+        credentials,
+        notices,
+      );
     }
     return {
       apiKeySource: createDeferredKeyCommandSource(providerId, declared.argv),
@@ -521,24 +588,14 @@ function resolveProviderAuth(
 
   // Rank 3: Application-named Environment Credential (built-in providers only)
   if (defaultEnvVars !== undefined) {
-    const credential = credentials.resolve(defaultEnvVars);
-    if (credential !== undefined && credential.reveal().length < SHORT_CREDENTIAL_THRESHOLD) {
-      notices.push(shortCredentialNotice(providerId));
-    }
-    const apiKeySource: ApiKeySource = {
-      name: `${providerName} API key`,
-      envVars: defaultEnvVars,
-      resolve: async () => credential?.reveal(),
-    };
-    return {
-      apiKeySource,
-      credentialStatus:
-        credential === undefined
-          ? { state: "missing", source: "none" }
-          : { state: "ready", source: "environment" },
-      ...(credential === undefined ? {} : { credential }),
-      requiredEnvVars: defaultEnvVars,
-    };
+    return resolveEnvCredentialAuth(
+      providerId,
+      providerName,
+      defaultEnvVars,
+      "environment",
+      credentials,
+      notices,
+    );
   }
 
   // Keyless Custom Provider (local runner)
@@ -604,12 +661,14 @@ function composeBuiltInProvider(
           ...override.addedModels,
         ];
 
-  const rawBaseHeaders =
-    typeof provider.headers === "function" ? provider.headers() : provider.headers;
-  const mergedHeaders =
-    override?.headers === undefined
-      ? provider.headers
-      : mergeHeadersCaseInsensitively(rawBaseHeaders, override.headers);
+  const baseHeaders = provider.headers;
+  const overrideHeaders = override?.headers;
+  const mergedHeaders: Provider["headers"] =
+    overrideHeaders === undefined
+      ? baseHeaders
+      : typeof baseHeaders === "function"
+        ? () => mergeHeadersCaseInsensitively(baseHeaders(), overrideHeaders) ?? {}
+        : mergeHeadersCaseInsensitively(baseHeaders, overrideHeaders);
   const effectiveBaseUrl = override?.baseUrl ?? provider.baseUrl;
 
   return {
@@ -619,22 +678,20 @@ function composeBuiltInProvider(
       ...(mergedHeaders === undefined ? {} : { headers: mergedHeaders }),
       auth: { apiKey: auth.apiKeySource },
       getModels: () => composedModels,
-      stream: (model, context, options) =>
-        provider.stream(model, context, {
+      stream: (model, context, options) => {
+        const resolvedHeaders =
+          typeof mergedHeaders === "function" ? mergedHeaders() : mergedHeaders;
+        return provider.stream(model, context, {
           ...options,
           ...(effectiveBaseUrl === undefined
             ? {}
             : { baseURL: options?.baseURL ?? effectiveBaseUrl }),
-          ...(mergedHeaders === undefined
+          ...(resolvedHeaders === undefined
             ? {}
-            : {
-                headers: mergeHeadersCaseInsensitively(
-                  typeof mergedHeaders === "function" ? mergedHeaders() : mergedHeaders,
-                  options?.headers,
-                ),
-              }),
+            : { headers: mergeHeadersCaseInsensitively(resolvedHeaders, options?.headers) }),
           apiKey: options?.apiKey ?? auth.apiKeySource.resolve(),
-        }),
+        });
+      },
     },
     configuration: { usable: true, blockingProblemIds: [] },
     credentialStatus: auth.credentialStatus,
