@@ -108,9 +108,10 @@ shortcut that loses is reported to the Coding Agent as a conflict and never fire
 _Avoid_: Hotkey, keybinding
 
 **Quit**:
-The person's own ending of the Full-screen TUI, made while no run is active by pressing the cancel
-key twice: Esc or Ctrl+C at the Prompt, Ctrl+C in a mode. The first press asks for confirmation and
-gives the number of waiting Follow-ups it discards. A signal is not a Quit.
+The person's own ending of the Full-screen TUI, made while no run is active and no Manual
+Compaction is under way by pressing the cancel key twice: Esc or Ctrl+C at the Prompt, Ctrl+C in a
+mode. The first press asks for confirmation and gives the number of waiting Follow-ups it discards.
+A signal is not a Quit.
 _Avoid_: Exit, close, abort, cancel
 
 ## Session view scrolling

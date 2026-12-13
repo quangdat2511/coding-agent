@@ -56,22 +56,49 @@ const cache = new WeakMap<
   { columns: number; notes: NotesView; lines: readonly Line[] }
 >();
 
-// Lays out the whole Session view at the given width. Consecutive entries are separated by one
-// blank row, which belongs to the entry above it.
+export interface RunningCompaction {
+  // The id of the compaction entry that ends it.
+  readonly id: string;
+  readonly elapsedMs: number;
+}
+
+// Lays out the whole Session view at the given width, then the temporary row of `running` until an
+// entry has its id. Consecutive blocks are separated by one blank row, which belongs to the block
+// above it.
 export function sessionViewRows(
   sessionView: readonly SessionViewEntry[],
   columns: number,
   notes: NotesView = "collapsed",
+  running?: RunningCompaction,
 ): SessionViewRow[] {
+  const blocks = sessionView.map((entry) => ({
+    id: entry.id,
+    lines: entryLines(entry, columns, notes),
+  }));
+  if (running !== undefined && !sessionView.some((entry) => entry.id === running.id)) {
+    blocks.push({ id: running.id, lines: runningLines(running, columns) });
+  }
   const rows: SessionViewRow[] = [];
-  for (const [index, entry] of sessionView.entries()) {
-    const lines = entryLines(entry, columns, notes);
-    const block = index === sessionView.length - 1 ? lines : [...lines, NO_SPANS];
+  for (const [index, { id, lines }] of blocks.entries()) {
+    const block = index === blocks.length - 1 ? lines : [...lines, NO_SPANS];
     for (const [offset, spans] of block.entries()) {
-      rows.push({ entryId: entry.id, offset, spans });
+      rows.push({ entryId: id, offset, spans });
     }
   }
   return rows;
+}
+
+function runningLines({ elapsedMs }: RunningCompaction, columns: number): Line[] {
+  const seconds = Math.max(0, Math.floor(elapsedMs / 1000));
+  const timer = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  return plain(wrap(`${compactionStatus("running", "manual")} ${timer}`, columns));
+}
+
+function compactionStatus(
+  status: Entry<"compaction">["status"],
+  reason: Entry<"compaction">["reason"],
+): string {
+  return `compaction [${status}, ${COMPACTION_REASON[reason]}]`;
 }
 
 const NO_SPANS: Line = [];
@@ -257,7 +284,7 @@ function compactionLines(entry: Entry<"compaction">, columns: number, notes: Not
       : undefined;
   const cost = entry.costUsd === undefined ? undefined : formatCost(entry.costUsd);
   const figures = [tokens, cost].filter(Boolean).join(" · ");
-  const status = `compaction [${entry.status}, ${COMPACTION_REASON[entry.reason]}]`;
+  const status = compactionStatus(entry.status, entry.reason);
   const lines = plain(wrap(figures === "" ? status : `${status} ${figures}`, columns));
   if (entry.status === "failed") {
     lines.push(...plain(indented(entry.failure?.message ?? "", columns)));

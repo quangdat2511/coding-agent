@@ -48,7 +48,7 @@ export type KeyBindings = {
 };
 
 // The queue selection mode and an edit read the same keys in both sets. In them, Esc only leaves
-// the mode, while Ctrl+C still cancels the run shown (ADR 0009 §8.6).
+// the mode, while Ctrl+C still cancels the run or the Manual Compaction shown (ADR 0009 §8.6).
 const QUEUE_KEYS = {
   "queue.sendNow": ["enter"],
   "queue.edit": ["e"],
@@ -65,7 +65,8 @@ const EDIT_KEYS = {
 } as const;
 
 // The Session picker reads the same keys in both sets: Enter resumes the selected Session, and Esc
-// closes the picker, while Ctrl+C still cancels the run shown or, with none, is a Quit press.
+// closes the picker, while Ctrl+C still cancels the run or the Manual Compaction shown or, with
+// neither, is a Quit press.
 const PICKER_KEYS = {
   "session.resume": ["enter"],
   "mode.leave": ["escape"],
