@@ -626,8 +626,15 @@ The `compaction` key holds the four settings of
 - `src/compaction/settings.ts` reads them (`compactionSettingsOf`), and both entry points pass the
   result to the Agent Run factory. `src/compaction/context-window.ts` (`contextWindowFor`) is the
   only place that turns a model into a Context Window. It returns the model's `contextWindow` when
-  it is a whole number above zero, and the `contextWindow` setting otherwise. No compaction runs
-  yet: this build only reads and checks the values.
+  it is a whole number above zero, and the `contextWindow` setting otherwise.
+- In a Session, each Agent Run compacts before a Model Turn when the Context Tokens pass the
+  Compaction Threshold, and in Overflow Recovery. `compactorFor` in `src/agent-run-factory.ts`
+  composes the `TranscriptCompactor` of each Agent Run (`src/compaction/compactor.ts`), and
+  `runCompaction` (`src/compaction/run-compaction.ts`) runs each compaction. After two compactions
+  before consecutive Model Turns, the thrash guard stops the threshold for the rest of the Agent Run,
+  and the Session view shows "Automatic compaction stopped for the rest of this Coding Task: two
+  compactions in a row did not free enough of the Context Window." once. With `enabled` false, no
+  Agent Run compacts. Headless runs do not compact yet.
 - Both Evaluation Profiles read the same file and variable. `--profile terminalbench` changes only
   the Run Limits. A TerminalBench container has no Settings File, so an evaluation uses the defaults
   unless the job passes the variable.

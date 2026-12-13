@@ -1,0 +1,75 @@
+import type { CompactionOutcome } from "@coding-agent/agent-core";
+import type { Message } from "@coding-agent/ai";
+import type { SessionModelPort } from "../model-port.ts";
+import type { LatestCompaction } from "../session-transcript.ts";
+import { type CurrentCodingTask, finishCompaction, planCompaction } from "./compaction-summary.ts";
+import { measureContextTokens } from "./context-tokens.ts";
+import { requestSummary } from "./summary-request.ts";
+
+export interface RunCompactionInput {
+  readonly transcript: readonly Message[];
+  readonly model: SessionModelPort;
+  readonly signal: AbortSignal;
+  readonly keptMessagesBudget: number;
+  readonly contextWindow: number | undefined;
+  readonly repoRoot: string;
+  // The latest compaction of the Transcript, when message 0 is its Compaction Summary.
+  readonly latestCompaction: LatestCompaction | undefined;
+  readonly currentTask: CurrentCodingTask | undefined;
+  readonly systemPromptAndToolsTokens: number;
+  // A Manual Compaction's focus text.
+  readonly focus?: string;
+  readonly timeoutMs?: number;
+}
+
+/**
+ * Runs one compaction (ADR 0013 §1): the Cut Point, the summary request, the Compaction Summary
+ * and `details`. The TranscriptCompactor port calls it, and so will Manual Compaction.
+ */
+export async function runCompaction(input: RunCompactionInput): Promise<CompactionOutcome> {
+  const { transcript, latestCompaction } = input;
+  const planned = planCompaction({
+    transcript,
+    keptMessagesBudget: input.keptMessagesBudget,
+    contextWindow: input.contextWindow,
+    repoRoot: input.repoRoot,
+    previousCompaction:
+      latestCompaction === undefined ? undefined : { details: latestCompaction.details },
+    currentTask: input.currentTask,
+  });
+  if (!planned.ok) return { outcome: "failed", message: planned.message };
+  const { plan } = planned;
+
+  const contextTokensBefore = measureContextTokens({
+    transcript,
+    firstAfterCompaction: latestCompaction?.lengthAfter ?? 0,
+    systemPromptAndToolsTokens: input.systemPromptAndToolsTokens,
+  }).tokens;
+
+  const summarized = await requestSummary({
+    model: input.model,
+    input: {
+      conversation: plan.conversation,
+      previousNotes: plan.previousNotes,
+      requestTask: plan.requestTask,
+      ...(input.focus === undefined ? {} : { focus: input.focus }),
+    },
+    signal: input.signal,
+    ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+  });
+  if (summarized.outcome !== "summarized") return summarized;
+
+  const { summary, details } = finishCompaction({
+    plan,
+    notes: summarized.notes,
+    contextTokensBefore,
+    systemPromptAndToolsTokens: input.systemPromptAndToolsTokens,
+  });
+  return {
+    outcome: "compacted",
+    summary,
+    cutPoint: plan.cutPoint,
+    ...(summarized.usage === undefined ? {} : { usage: summarized.usage }),
+    details: { ...details },
+  };
+}
