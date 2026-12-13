@@ -671,3 +671,179 @@ describe("interactive Extension Command cancellation on session_shutdown and rel
     },
   );
 });
+
+const extensionMessagesOf = (model: TuiModel): string[] =>
+  model.sessionView.flatMap((entry) =>
+    entry.kind === "extension_message" ? [`[${entry.extensionId}] ${entry.text}`] : [],
+  );
+
+// The text of every part a Google model was sent, and the roles they were sent under.
+function sentParts(body: Record<string, unknown> | undefined) {
+  const contents = body?.contents as { role: string; parts: { text: string }[] }[];
+  return {
+    roles: [...new Set(contents.map((content) => content.role))],
+    texts: contents.flatMap((content) => content.parts.map((part) => part.text)),
+  };
+}
+
+describe("interactive Extension Command actions", () => {
+  it("runs waitForIdle, reload and newSession of a command against the live Session", async () => {
+    const replies: unknown[] = [];
+    let idle = false;
+    const extension: BuiltinExtensionDescriptor = {
+      id: "builtin:drive",
+      setup(api) {
+        api.registerCommand("after", {
+          description: "Waits for the run to end",
+          async handler(_args, ctx) {
+            await ctx.waitForIdle();
+            idle = true;
+          },
+        });
+        api.registerCommand("refresh", {
+          description: "Reloads the Extensions",
+          async handler(_args, ctx) {
+            replies.push(await ctx.reload());
+          },
+        });
+        api.registerCommand("renew", {
+          description: "Starts a new Session",
+          async handler(_args, ctx) {
+            replies.push(await ctx.newSession());
+          },
+        });
+      },
+    };
+
+    await withProvider(hang, async (sent) => {
+      const run = await startInteractive({ builtins: [extension] });
+      await run.ready;
+      const first = sessionId(run.tui);
+
+      await submit(run.tui, "first task");
+      await waitFor(() => sent.length === 1, "the first request");
+      await submit(run.tui, "/after");
+      await Bun.sleep(20);
+      expect(idle).toBe(false);
+      await cancelRun(run.tui);
+      await waitFor(() => idle, "waitForIdle to return");
+
+      await submit(run.tui, "/refresh");
+      await waitFor(() => replies.length === 1, "the reload");
+      await submit(run.tui, "/renew");
+      await waitFor(() => replies.length === 2, "the new Session");
+      expect(replies).toEqual([{ ok: true }, { ok: true }]);
+      expect(sessionId(run.tui)).not.toBe(first);
+      expect(await run.quit()).toBe(0);
+    });
+  });
+
+  it("sends the text of sendUserMessage as written, past input hooks, commands and templates", async () => {
+    const repoPrompts = join(repoRoot, ".coding-agent", "prompts");
+    await mkdir(repoPrompts, { recursive: true });
+    await writeFile(join(repoPrompts, "review.md"), "Please review $1 closely.");
+    const hooked: string[] = [];
+    const extension: BuiltinExtensionDescriptor = {
+      id: "builtin:relay",
+      setup(api) {
+        api.on("input", ({ text }) => {
+          hooked.push(text);
+        });
+        api.registerCommand("relay", {
+          description: "Sends its arguments as the person",
+          async handler(args, ctx) {
+            await ctx.sendUserMessage(args);
+          },
+        });
+      },
+    };
+
+    await withProvider(hang, async (sent) => {
+      const run = await startInteractive({ builtins: [extension] });
+      await run.ready;
+
+      await submit(run.tui, "/relay /review parser");
+      await waitFor(() => sent.length === 1, "the model request");
+
+      expect(sent[0]?.body.contents).toEqual(userMessage("/review parser"));
+      expect(hooked).toEqual(["/relay /review parser"]);
+      await cancelRun(run.tui);
+      expect(await run.quit()).toBe(0);
+    });
+  });
+
+  it("shows only display: true messages, appends after an active run, and replays on resume", async () => {
+    let added = 0;
+    const extension: BuiltinExtensionDescriptor = {
+      id: "builtin:note",
+      setup(api) {
+        api.registerCommand("note", {
+          description: "Adds a shown and a hidden message",
+          async handler(_args, ctx) {
+            await ctx.sendMessage({
+              customType: "note",
+              content: "shown note",
+              display: true,
+              details: { mark: "only-in-details" },
+            });
+            await ctx.sendMessage({ customType: "note", content: "hidden note", display: false });
+            added += 1;
+          },
+        });
+      },
+    };
+    const shown = "[builtin:note] shown note";
+
+    await withProvider(hang, async (sent) => {
+      const run = await startInteractive({ builtins: [extension] });
+      await run.ready;
+      const first = sessionId(run.tui);
+
+      await submit(run.tui, "/note");
+      await waitFor(() => added === 1, "the idle messages");
+      expect(extensionMessagesOf(run.tui.latest())).toEqual([shown]);
+
+      await submit(run.tui, "first task");
+      await waitFor(() => sent.length === 1, "the first request");
+      expect(sentParts(sent[0]?.body)).toEqual({
+        roles: ["user"],
+        texts: ["shown note", "hidden note", "first task"],
+      });
+
+      // Added while the run is active: held back until it settles.
+      await submit(run.tui, "/note");
+      await waitFor(() => added === 2, "the messages added during the run");
+      expect(extensionMessagesOf(run.tui.latest())).toEqual([shown]);
+      await cancelRun(run.tui);
+      await waitFor(
+        () => extensionMessagesOf(run.tui.latest()).length === 2,
+        "the held back message",
+      );
+
+      await submit(run.tui, "/new");
+      await waitFor(() => sessionId(run.tui) !== first, "the new Session");
+      expect(extensionMessagesOf(run.tui.latest())).toEqual([]);
+      const resume = { sessionId: first ?? "", discard: 0 };
+      expect(await run.tui.act("session.resume", resume)).toMatchObject({ ok: true });
+      expect(extensionMessagesOf(run.tui.latest())).toEqual([shown, shown]);
+
+      await submit(run.tui, "after resume");
+      await waitFor(() => sent.length === 2, "the request after resume");
+      expect(sentParts(sent[1]?.body)).toEqual({
+        roles: ["user"],
+        texts: [
+          "shown note",
+          "hidden note",
+          "first task",
+          expect.stringContaining('<task_outcome status="cancelled">'),
+          "shown note",
+          "hidden note",
+          "after resume",
+        ],
+      });
+      expect(JSON.stringify(sent[1]?.body)).not.toContain("only-in-details");
+      await cancelRun(run.tui);
+      expect(await run.quit()).toBe(0);
+    });
+  });
+});

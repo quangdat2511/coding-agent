@@ -278,6 +278,12 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       },
     });
 
+    // Commands run only once the Session Controller exists, which is after the runtime is created.
+    const commandPort = () => {
+      if (activeController === undefined) throw new Error("The Session is not open yet");
+      return activeController.commandActions;
+    };
+
     extensionRuntime = await createStartupExtensionRuntime({
       mode: "interactive",
       sessionId: picked?.id ?? sessionId,
@@ -289,6 +295,14 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       ...(options.args.extensions !== undefined ? { cliExtensions: options.args.extensions } : {}),
       ...(options.builtins !== undefined ? { builtins: options.builtins } : {}),
       redact,
+      commandActions: {
+        waitForIdle: (signal) => commandPort().waitForIdle(signal),
+        newSession: (opts) => commandPort().newSession(opts),
+        compact: (focus) => commandPort().compact(focus),
+        reload: () => commandPort().reload(),
+        sendUserMessage: (text, opts) => commandPort().sendUserMessage(text, opts),
+        sendMessage: (id, message, opts) => commandPort().sendMessage(id, message, opts),
+      },
       cancelRun: async () => {
         const activeRun = activeController?.state().run;
         if (activeController === undefined || activeRun === undefined) return false;
