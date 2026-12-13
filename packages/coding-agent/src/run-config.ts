@@ -14,10 +14,10 @@ import { type AgentRunFlags, isProviderId, type ProviderId } from "./flags.ts";
 import { resolveModelReference } from "./model-reference.ts";
 import {
   createProviderDirectoryOwner,
-  findModel,
   listModels,
   type ModelBinding,
   type ProviderDirectoryOwner,
+  resolveDirectoryModel,
 } from "./provider-directory.ts";
 import type { Profile, RunArgs } from "./run-args.ts";
 
@@ -236,7 +236,7 @@ export interface VerificationConfig {
 // path adds neither, because the person types the Coding Task and nothing is written to files.
 export interface AgentRunSettings {
   readonly model: Model;
-  readonly credential: ResolvedCredential;
+  readonly credential?: ResolvedCredential;
   readonly bindModel: () => ModelBinding | undefined;
   readonly sampling: SamplingSettings;
   readonly transportRetryBound: number;
@@ -547,26 +547,25 @@ export function resolveModelSettings(
 ): ResolvedModel {
   const unknown = { ok: false, problem: { code: "unknown_model" } } as const;
   if (!isProviderId(provider)) return unknown;
-  const snapshot = owner.reader.snapshot();
-  const model = findModel(snapshot, provider, id);
-  if (model === undefined) return unknown;
-  const providerSnapshot = snapshot.providers.find(({ id }) => id === provider);
-  if (providerSnapshot?.configuration.usable === false) {
-    return { ok: false, problem: { code: "unusable_provider" } };
-  }
-
-  const variables = PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER[provider];
-  const resolvedCredential = owner.execution.credential(provider);
-  if (providerSnapshot?.credentialStatus.state === "missing" || resolvedCredential === undefined) {
-    return { ok: false, problem: { code: "no_credential", variables } };
+  const resolved = resolveDirectoryModel(owner, provider, id);
+  if (!resolved.ok) {
+    return resolved.code === "no_credential"
+      ? {
+          ok: false,
+          problem: {
+            code: "no_credential",
+            variables: PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER[provider],
+          },
+        }
+      : { ok: false, problem: { code: resolved.code } };
   }
 
   return {
     ok: true,
     value: {
-      model,
-      credential: resolvedCredential,
-      bindModel: () => owner.execution.bind(provider, id),
+      model: resolved.model,
+      ...(resolved.credential === undefined ? {} : { credential: resolved.credential }),
+      bindModel: resolved.bindModel,
       sampling: SAMPLING_BY_PROVIDER[provider],
       transportRetryBound: TRANSPORT_RETRY_BOUND,
     },

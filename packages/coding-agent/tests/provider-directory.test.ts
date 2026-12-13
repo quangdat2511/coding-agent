@@ -4,6 +4,7 @@ import {
   findModel,
   listAvailableModels,
   listModels,
+  resolveDirectoryModel,
 } from "../src/provider-directory.ts";
 import { captureCredentialSnapshot } from "../src/run-config.ts";
 
@@ -208,4 +209,50 @@ it("keeps an existing execution binding when metadata-equivalent state replaces 
   const next = owner.execution.bind("provider", "model");
   expect(() => old?.stream(old.model, { messages: [] })).toThrow("old");
   expect(() => next?.stream(next.model, { messages: [] })).toThrow("new");
+});
+
+it("resolves keyless and failing providers without a credential object and captures endpoint and headers", () => {
+  const credentials = captureCredentialSnapshot({});
+  const keyless = candidate();
+  const owner = createProviderDirectoryOwner(credentials, keyless);
+  const keylessResolution = resolveDirectoryModel(owner, "provider", "model");
+  expect(keylessResolution.ok).toBe(true);
+  if (!keylessResolution.ok) throw new Error("expected keyless resolution");
+  expect(keylessResolution.credential).toBeUndefined();
+  const binding = keylessResolution.bindModel();
+  expect(binding?.endpoint).toBe("private-provider-endpoint");
+  expect(binding?.headers).toEqual({ authorization: "private-header" });
+  expect(Object.isFrozen(binding?.headers)).toBe(true);
+
+  const [entry] = keyless.providers;
+  if (entry === undefined) throw new Error("Missing fixture provider");
+  expect(
+    owner.updates.publish({
+      providers: [
+        {
+          ...entry,
+          credentialStatus: { state: "failing", source: "environment" },
+        },
+      ],
+      problems: [],
+    }),
+  ).toEqual({ ok: true });
+  const failingResolution = resolveDirectoryModel(owner, "provider", "model");
+  expect(failingResolution.ok).toBe(true);
+
+  expect(
+    owner.updates.publish({
+      providers: [
+        {
+          ...entry,
+          credentialStatus: { state: "missing", source: "none" },
+        },
+      ],
+      problems: [],
+    }),
+  ).toEqual({ ok: true });
+  expect(resolveDirectoryModel(owner, "provider", "model")).toEqual({
+    ok: false,
+    code: "no_credential",
+  });
 });

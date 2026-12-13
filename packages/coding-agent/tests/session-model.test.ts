@@ -102,8 +102,8 @@ describe("checking the chosen model", () => {
     expect(checked.ok).toBe(true);
     if (!checked.ok) return;
     expect(checked.value.model).toMatchObject(flash);
-    expect(checked.value.credential.variable).toBe("GOOGLE_API_KEY");
-    expect(checked.value.credential.reveal()).toBe("sk-google");
+    expect(checked.value.credential?.variable).toBe("GOOGLE_API_KEY");
+    expect(checked.value.credential?.reveal()).toBe("sk-google");
   });
 
   it.each([
@@ -162,7 +162,7 @@ describe("checking the chosen model", () => {
 
     expect(checked.ok).toBe(true);
     if (!checked.ok) return;
-    expect(checked.value.credential.variable).toBe("ANTHROPIC_API_KEY");
-    expect(checked.value.credential.reveal()).toBe("sk-ant-for-resume");
+    expect(checked.value.credential?.variable).toBe("ANTHROPIC_API_KEY");
+    expect(checked.value.credential?.reveal()).toBe("sk-ant-for-resume");
   });
 });

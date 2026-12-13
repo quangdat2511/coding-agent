@@ -11,30 +11,15 @@ import { isProviderId } from "./flags.ts";
 import type { CredentialSnapshot, ResolvedCredential } from "./run-config.ts";
 
 export type CredentialStatus =
-  | { readonly state: "ready"; readonly source: CredentialSource; readonly note?: CredentialNote }
-  | {
-      readonly state: "keyless" | "missing";
-      readonly source: "none";
-      readonly note?: "login_ignored";
-    }
-  | {
-      readonly state: "failing";
-      readonly source: CredentialSource;
-      readonly failure: "key_command" | "login" | 401 | 403;
-    };
+  | { readonly state: "ready" | "failing"; readonly source: CredentialSource }
+  | { readonly state: "keyless" | "missing"; readonly source: "none" };
 
-type CredentialSource =
-  | "environment"
-  | "models_file_env"
-  | "extension_env"
-  | "key_command"
-  | "login";
-type CredentialNote = "login_ignored" | "key_command_not_run" | "login_expired_refreshable";
+type CredentialSource = "environment";
 
 interface DirectoryProblem {
   readonly id: string;
   readonly code: string;
-  readonly source: "catalog" | "models_file" | "extension";
+  readonly source: "catalog" | "models_file";
   readonly providerId?: string;
   readonly field?: string;
   readonly message: string;
@@ -115,8 +100,45 @@ interface CommittedState {
 
 export type ModelBinding = {
   readonly model: Model;
+  readonly endpoint?: string;
+  readonly headers?: Readonly<Record<string, string>>;
   readonly stream: Provider["stream"];
 };
+
+export type DirectoryModelResolution =
+  | {
+      readonly ok: true;
+      readonly model: SnapshotModel;
+      readonly credential?: ResolvedCredential;
+      readonly bindModel: () => ModelBinding | undefined;
+    }
+  | { readonly ok: false; readonly code: "unknown_model" | "unusable_provider" | "no_credential" };
+
+export function resolveDirectoryModel(
+  owner: ProviderDirectoryOwner,
+  providerId: string,
+  modelId: string,
+): DirectoryModelResolution {
+  const snapshot = owner.reader.snapshot();
+  const provider = snapshot.providers.find(({ id }) => id === providerId);
+  const model = provider?.models.find(({ id }) => id === modelId);
+  if (provider === undefined || model === undefined) {
+    return { ok: false, code: "unknown_model" };
+  }
+  if (!provider.configuration.usable) {
+    return { ok: false, code: "unusable_provider" };
+  }
+  if (provider.credentialStatus.state === "missing") {
+    return { ok: false, code: "no_credential" };
+  }
+  const credential = owner.execution.credential(providerId);
+  return {
+    ok: true,
+    model,
+    ...(credential === undefined ? {} : { credential }),
+    bindModel: () => owner.execution.bind(providerId, modelId),
+  };
+}
 
 export interface ProviderDirectoryOwner {
   readonly reader: ProviderDirectoryReader;
@@ -142,6 +164,7 @@ function snapshotModel({
   id,
   name,
   provider,
+  contextWindow,
   capabilities,
   cost,
   promptCache,
@@ -150,6 +173,7 @@ function snapshotModel({
     id,
     name,
     provider,
+    ...(contextWindow === undefined ? {} : { contextWindow }),
     ...(capabilities === undefined
       ? {}
       : {
@@ -191,8 +215,9 @@ function snapshotModel({
   });
 }
 
-function validMetadata({ cost, promptCache }: SnapshotModel): boolean {
+function validMetadata({ contextWindow, cost, promptCache }: SnapshotModel): boolean {
   return (
+    (contextWindow === undefined || (Number.isFinite(contextWindow) && contextWindow > 0)) &&
     (cost === undefined ||
       Object.values(cost).every((price) => Number.isFinite(price) && price >= 0)) &&
     (promptCache === undefined ||
@@ -201,15 +226,7 @@ function validMetadata({ cost, promptCache }: SnapshotModel): boolean {
 }
 
 function snapshotStatus(status: CredentialStatus): CredentialStatus {
-  if (status.state === "failing") {
-    return Object.freeze({ state: status.state, source: status.source, failure: status.failure });
-  }
-  if (status.state === "ready") {
-    const { state, source, note } = status;
-    return Object.freeze({ state, source, ...(note === undefined ? {} : { note }) });
-  }
-  const { state, source, note } = status;
-  return Object.freeze({ state, source, ...(note === undefined ? {} : { note }) });
+  return Object.freeze({ ...status });
 }
 
 function snapshotProblem({
@@ -387,9 +404,16 @@ export function createProviderDirectoryOwner(
         if (providerState === undefined || !isAvailable(providerState)) return undefined;
         const provider = current.directory.getProvider(providerId);
         const model = current.directory.getModel(providerId, modelId);
-        return provider === undefined || model === undefined
-          ? undefined
-          : { model, stream: provider.stream };
+        if (provider === undefined || model === undefined) return undefined;
+        const rawHeaders =
+          typeof provider.headers === "function" ? provider.headers() : provider.headers;
+        const headers = rawHeaders === undefined ? undefined : Object.freeze({ ...rawHeaders });
+        return {
+          model,
+          ...(provider.baseUrl === undefined ? {} : { endpoint: provider.baseUrl }),
+          ...(headers === undefined ? {} : { headers }),
+          stream: provider.stream,
+        };
       },
     },
     updates: {

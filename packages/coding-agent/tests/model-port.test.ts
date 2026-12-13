@@ -543,4 +543,52 @@ describe("the request a Cache Warmer captures and replays", () => {
       expect(sent[0]?.signal?.aborted).toBe(true);
     });
   });
+
+  it("forwards the captured endpoint and headers to stream and replay", async () => {
+    const model = catalogModel("google", "gemini-2.5-flash");
+    const observed: { baseURL?: string; headers?: Record<string, string> }[] = [];
+    const port = createModelPort({
+      model,
+      bindModel: () => ({
+        model,
+        endpoint: "https://gateway.example.test/v1",
+        headers: { "x-custom-provider": "value" },
+        stream: (_m, _ctx, options) => {
+          observed.push({
+            ...(options?.baseURL === undefined ? {} : { baseURL: options.baseURL }),
+            ...(options?.headers === undefined ? {} : { headers: options.headers }),
+          });
+          return {
+            async *[Symbol.asyncIterator]() {},
+            result: async () => {
+              throw new Error("unused");
+            },
+          };
+        },
+      }),
+      sampling: { maxOutputTokens: null, temperature: null },
+      transportRetryBound: 0,
+    });
+    const ctx: Context = { messages: [] };
+    const req = request();
+    port.stream(ctx, req);
+    const captured = port.capture?.(ctx, req);
+    captured?.replay();
+    expect(observed).toEqual([
+      {
+        baseURL: "https://gateway.example.test/v1",
+        headers: {
+          "x-custom-provider": "value",
+          "user-agent": `coding-agent/${BUILD_INFO.version}`,
+        },
+      },
+      {
+        baseURL: "https://gateway.example.test/v1",
+        headers: {
+          "x-custom-provider": "value",
+          "user-agent": `coding-agent/${BUILD_INFO.version}`,
+        },
+      },
+    ]);
+  });
 });

@@ -57,9 +57,10 @@ export function createModelPort({
     ...(sampling.maxOutputTokens === null ? {} : { maxTokens: sampling.maxOutputTokens }),
     ...(sampling.temperature === null ? {} : { temperature: sampling.temperature }),
     maxRetries: transportRetryBound,
+    ...(binding.endpoint === undefined ? {} : { baseURL: binding.endpoint }),
     // The Go gateway asks every client to name itself (ADR 0007 §6). The provider adapters merge
     // these headers over their own, so the caller that knows its version supplies the value.
-    headers: { "user-agent": `coding-agent/${BUILD_INFO.version}` },
+    headers: { ...binding.headers, "user-agent": `coding-agent/${BUILD_INFO.version}` },
   };
   const optionsFor = ({
     parallelToolCalls,
