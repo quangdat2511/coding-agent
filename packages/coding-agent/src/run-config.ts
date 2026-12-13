@@ -3,8 +3,6 @@ import { access, chmod, mkdir, open, realpath, rmdir, stat } from "node:fs/promi
 import { dirname, resolve } from "node:path";
 import type { RunLimits } from "@coding-agent/agent-core";
 import {
-  createProviderDirectory,
-  defaultProviders,
   type Model,
   PROVIDER_CREDENTIAL_ENV_VARS,
   PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER,
@@ -14,6 +12,13 @@ import { type Redact, redactorOfAll, redactorOfFlagDiagnostics } from "./diagnos
 import { readAtMost } from "./files.ts";
 import type { AgentRunFlags, ProviderId } from "./flags.ts";
 import { resolveModelReference } from "./model-reference.ts";
+import {
+  createProviderDirectoryOwner,
+  listModels,
+  type ModelBinding,
+  type ProviderDirectoryOwner,
+  resolveDirectoryModel,
+} from "./provider-directory.ts";
 import type { Profile, RunArgs } from "./run-args.ts";
 
 // The ADR 0003 §4 defaults. CDA-59 chose cancellationGraceMs: long enough for a tool or
@@ -231,7 +236,8 @@ export interface VerificationConfig {
 // path adds neither, because the person types the Coding Task and nothing is written to files.
 export interface AgentRunSettings {
   readonly model: Model;
-  readonly credential: ResolvedCredential;
+  readonly credential?: ResolvedCredential;
+  readonly bindModel: () => ModelBinding | undefined;
   readonly sampling: SamplingSettings;
   readonly transportRetryBound: number;
   // The canonical Repository Root.
@@ -270,6 +276,7 @@ export interface ResolveRunConfigContext {
   readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly credentials?: CredentialSnapshot;
+  readonly providerDirectory?: ProviderDirectoryOwner;
 }
 
 type Refusal = Extract<ResolveRunConfigResult, { code: "INVALID_CONFIGURATION" }>;
@@ -515,12 +522,13 @@ export interface ModelId {
 
 export type ModelSettings = Pick<
   AgentRunSettings,
-  "model" | "credential" | "sampling" | "transportRetryBound"
+  "model" | "credential" | "bindModel" | "sampling" | "transportRetryBound"
 >;
 
 // Each entry point words it for where the model came from.
 export type ModelProblem =
   | { readonly code: "unknown_model" }
+  | { readonly code: "unusable_provider" }
   | { readonly code: "no_credential"; readonly variables: readonly [string, ...string[]] };
 
 export type ResolvedModel =
@@ -530,32 +538,34 @@ export type ResolvedModel =
 const snapshotOf = (source: CredentialSource): CredentialSnapshot =>
   isCredentialSnapshot(source) ? source : captureCredentialSnapshot(source);
 
-const isProviderId = (provider: string): provider is ProviderId =>
+export const isProviderId = (provider: string): provider is ProviderId =>
   Object.hasOwn(PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER, provider);
 
 export function resolveModelSettings(
   { provider, id }: ModelId,
-  source: CredentialSource,
+  owner: ProviderDirectoryOwner,
 ): ResolvedModel {
-  const model = createProviderDirectory().getModel(provider, id);
-  if (model === undefined || !isProviderId(provider)) {
-    return { ok: false, problem: { code: "unknown_model" } };
-  }
-  return modelSettingsWithCredential(model, provider, source);
-}
-
-function modelSettingsWithCredential(model: Model, provider: ProviderId, source: CredentialSource) {
-  const variables = PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER[provider];
-  const resolvedCredential = snapshotOf(source).resolve(variables);
-  if (resolvedCredential === undefined) {
-    return { ok: false, problem: { code: "no_credential", variables } } as const;
+  const unknown = { ok: false, problem: { code: "unknown_model" } } as const;
+  if (!isProviderId(provider)) return unknown;
+  const resolved = resolveDirectoryModel(owner, provider, id);
+  if (!resolved.ok) {
+    return resolved.code === "no_credential"
+      ? {
+          ok: false,
+          problem: {
+            code: "no_credential",
+            variables: PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER[provider],
+          },
+        }
+      : { ok: false, problem: { code: resolved.code } };
   }
 
   return {
     ok: true,
     value: {
-      model,
-      credential: resolvedCredential,
+      model: resolved.model,
+      ...(resolved.credential === undefined ? {} : { credential: resolved.credential }),
+      bindModel: resolved.bindModel,
       sampling: SAMPLING_BY_PROVIDER[provider],
       transportRetryBound: TRANSPORT_RETRY_BOUND,
     },
@@ -566,22 +576,41 @@ export function providerCredentials(source: CredentialSource): ResolvedCredentia
   return [...snapshotOf(source).all()];
 }
 
+export function givenModelRefusal(given: ModelId, problem: ModelProblem): Refusal {
+  switch (problem.code) {
+    case "unknown_model":
+      return refuse("--model", `--model "${given.id}" is not a known ${given.provider} model`);
+    case "unusable_provider":
+      return refuse("--provider", `configuration for --provider ${given.provider} is unusable`);
+    case "no_credential":
+      return refuse(
+        problem.variables[0],
+        `no credential for --provider ${given.provider}: set ${problem.variables.join(" or ")}`,
+      );
+    default: {
+      const unhandled: never = problem;
+      throw new Error(`Unhandled model problem: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
 export function resolveGivenModelSettings(
   text: string,
   provider: string | undefined,
-  source: CredentialSource,
+  owner: ProviderDirectoryOwner,
+  credentials?: CredentialSource,
 ): Checked<ModelSettings> {
-  const providers = defaultProviders();
+  const snapshot = owner.reader.snapshot();
   const reference = resolveModelReference(
     {
-      providers: providers.map(({ id }) => id),
-      models: providers.flatMap((provider) => provider.getModels()),
+      providers: snapshot.providers.map(({ id }) => id),
+      models: listModels(snapshot),
     },
     text,
     provider,
   );
   if (!reference.ok) {
-    const redact = redactorOfFlagDiagnostics(snapshotOf(source));
+    const redact = redactorOfFlagDiagnostics(snapshotOf(credentials ?? {}));
     return refuse(reference.field, redact(reference.message));
   }
 
@@ -589,13 +618,16 @@ export function resolveGivenModelSettings(
   if (!isProviderId(resolvedProvider)) {
     return refuse("--model", `no execution settings for provider ${resolvedProvider}`);
   }
-  const model = modelSettingsWithCredential(reference.model, resolvedProvider, source);
+  const model = resolveModelSettings({ provider: resolvedProvider, id: reference.model.id }, owner);
   if (model.ok) return model;
-  const { variables } = model.problem;
-  return refuse(
-    variables[0],
-    `no credential for ${resolvedProvider}/${reference.model.id}: set ${variables.join(" or ")}`,
-  );
+  if (model.problem.code === "no_credential") {
+    const { variables } = model.problem;
+    return refuse(
+      variables[0],
+      `no credential for ${resolvedProvider}/${reference.model.id}: set ${variables.join(" or ")}`,
+    );
+  }
+  return givenModelRefusal({ provider: resolvedProvider, id: reference.model.id }, model.problem);
 }
 
 export type WorkspaceSettings = Pick<
@@ -632,11 +664,13 @@ export async function resolveAgentRunSettings(
   flags: AgentRunFlags,
   context: ResolveRunConfigContext,
 ): Promise<Checked<AgentRunSettings>> {
-  const model = resolveGivenModelSettings(
-    flags.model,
-    flags.provider,
-    context.credentials ?? context.env,
-  );
+  const credentials = context.credentials ?? context.env;
+  const owner =
+    context.providerDirectory ??
+    createProviderDirectoryOwner(
+      isCredentialSnapshot(credentials) ? credentials : captureCredentialSnapshot(credentials),
+    );
+  const model = resolveGivenModelSettings(flags.model, flags.provider, owner, credentials);
   if (!model.ok) return model;
   const workspace = await resolveWorkspaceSettings(flags, context);
   if (!workspace.ok) return workspace;

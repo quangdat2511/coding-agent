@@ -12,6 +12,10 @@ import {
   createStartupExtensionRuntime,
   type StartupExtensionRuntime,
 } from "./extensions/runtime.ts";
+import {
+  createProviderDirectoryOwner,
+  type ProviderDirectoryStartup,
+} from "./provider-directory.ts";
 import type { RunArgs } from "./run-args.ts";
 import {
   type CredentialSnapshot,
@@ -127,14 +131,22 @@ function runRecord(
   };
 }
 
-export async function runHeadless(options: HeadlessOptions): Promise<HeadlessResult> {
+export function runHeadless(options: HeadlessOptions): Promise<HeadlessResult> {
+  return runHeadlessWithDirectory(options);
+}
+
+export async function runHeadlessWithDirectory(
+  options: HeadlessOptions,
+  startup?: ProviderDirectoryStartup,
+): Promise<HeadlessResult> {
   // Capture credentials in a closure before scrubbing `process.env` and any child environment so
   // explicit `--extension` modules cannot inspect API keys via `process.env` (ADR 0001 §8).
   const {
     credentials,
     env: safeEnv,
     redact,
-  } = prepareProcessCredentials(options.env, options.credentials);
+  } = prepareProcessCredentials(options.env, startup?.credentials ?? options.credentials);
+  const providerDirectory = startup?.owner ?? createProviderDirectoryOwner(credentials);
   const stdout = printer(options.stdout, redact);
   const stderr = printer(options.stderr, redact);
 
@@ -168,6 +180,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<HeadlessRes
     cwd: options.cwd,
     env: safeEnv,
     credentials,
+    providerDirectory,
   });
   if (!resolved.ok) return refuse(resolved, stderr);
   const { config, createdDirectories } = resolved;

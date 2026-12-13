@@ -259,13 +259,14 @@ export async function prepareAgentRuns(
     acquirer,
     systemPromptAndToolsTokens,
     withModel: (modelConfig) => {
-      const model = createModelPort(modelConfig);
       const contextWindow = contextWindowFor(modelConfig.model, config.compaction);
       return {
-        model,
+        get model() {
+          return createModelPort(modelConfig);
+        },
         contextWindow,
         compact: createManualCompaction({
-          model,
+          model: createModelPort(modelConfig),
           repoRoot: workspace.workspace.repoRoot,
           keptMessagesBudget: config.compaction.keptMessagesBudget,
           contextWindow,
@@ -282,6 +283,8 @@ export async function prepareAgentRuns(
             cacheRetention,
             onWarmableRequest,
           } = request;
+          // A Session can outlive a registration. Bind the current one when each Run opens.
+          const model = createModelPort(modelConfig);
           const effectiveRequest = (modelRequest: SessionModelRequest): SessionModelRequest => ({
             ...modelRequest,
             ...(sessionId === undefined ? {} : { sessionId }),

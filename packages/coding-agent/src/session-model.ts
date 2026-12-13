@@ -1,11 +1,7 @@
 import { homedir } from "node:os";
 import { messageOf, type Redact } from "./diagnostics.ts";
-import {
-  type CredentialSource,
-  type ModelId,
-  type ModelSettings,
-  resolveModelSettings,
-} from "./run-config.ts";
+import type { ProviderDirectoryOwner } from "./provider-directory.ts";
+import { type ModelId, type ModelSettings, resolveModelSettings } from "./run-config.ts";
 import { listSessions, type SessionListEntry } from "./session-list.ts";
 import { type SessionLocks, shownPath } from "./session-lock.ts";
 import { shownSessionName } from "./session-name.ts";
@@ -53,10 +49,10 @@ export type CheckedModel =
 
 export function checkModel(
   chosen: ChosenModel,
-  env: CredentialSource,
+  owner: ProviderDirectoryOwner,
   redact: Redact,
 ): CheckedModel {
-  const resolved = resolveModelSettings(chosen, env);
+  const resolved = resolveModelSettings(chosen, owner);
   if (resolved.ok) return resolved;
   const { from } = chosen;
   // Redacted before the name is cut: a cut credential would no longer match.
@@ -65,6 +61,8 @@ export function checkModel(
   switch (resolved.problem.code) {
     case "unknown_model":
       return { ok: false, message: `${subject} is not a known model` };
+    case "unusable_provider":
+      return { ok: false, message: `${subject} has an unusable provider configuration` };
     case "no_credential":
       return {
         ok: false,
@@ -98,7 +96,7 @@ async function listedIn(
 export async function resolveSessionModel(
   opened: SessionFacts,
   locks: SessionLocks,
-  env: CredentialSource,
+  owner: ProviderDirectoryOwner,
   redact: Redact,
   startingLocks?: SessionLocks,
 ): Promise<CheckedModel> {
@@ -115,5 +113,5 @@ export async function resolveSessionModel(
   }
   const chosen = chooseModel(facts);
   if (chosen === undefined) return { ok: false, message: "No model: pass --model" };
-  return checkModel(chosen, env, redact);
+  return checkModel(chosen, owner, redact);
 }

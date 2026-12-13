@@ -88,7 +88,7 @@ describe("resolving the settings every entry point shares", () => {
     if (!resolved.ok) return;
     expect(resolved.value.model.id).toBe("claude-haiku-4-5");
     expect(resolved.value.repoRoot).toBe(join(directory, "repo"));
-    expect(resolved.value.credential.reveal()).toBe(secret);
+    expect(resolved.value.credential?.reveal()).toBe(secret);
     expect(resolved.value.verification).toEqual({ command: null });
     expect(await readdir(directory)).not.toContain("out");
   });
@@ -128,8 +128,8 @@ describe("resolving a valid invocation", () => {
       cancellationGraceMs: 5_000,
     });
     expect(config.verification).toEqual({ command: null });
-    expect(config.credential.variable).toBe("ANTHROPIC_API_KEY");
-    expect(config.credential.reveal()).toBe(secret);
+    expect(config.credential?.variable).toBe("ANTHROPIC_API_KEY");
+    expect(config.credential?.reveal()).toBe(secret);
   });
 });
 
@@ -194,7 +194,7 @@ describe("selecting the provider and model", () => {
       provider: "opencode",
       id: "deepseek-v4.1-flash",
     });
-    expect(resolved.config.credential.variable).toBe("OPENCODE_API_KEY");
+    expect(resolved.config.credential?.variable).toBe("OPENCODE_API_KEY");
   });
 });
 
@@ -232,8 +232,8 @@ describe("reading the provider credential", () => {
       { GEMINI_API_KEY: secret },
     );
     if (!resolved.ok) throw new Error(`expected a configuration, got: ${resolved.message}`);
-    expect(resolved.config.credential.variable).toBe("GEMINI_API_KEY");
-    expect(resolved.config.credential.reveal()).toBe(secret);
+    expect(resolved.config.credential?.variable).toBe("GEMINI_API_KEY");
+    expect(resolved.config.credential?.reveal()).toBe(secret);
   });
 
   it("skips a blank variable the way the provider adapters do, so Google falls back to GEMINI_API_KEY", async () => {
@@ -242,13 +242,13 @@ describe("reading the provider credential", () => {
       { GOOGLE_API_KEY: " ", GEMINI_API_KEY: secret },
     );
     if (!resolved.ok) throw new Error(`expected a configuration, got: ${resolved.message}`);
-    expect(resolved.config.credential.variable).toBe("GEMINI_API_KEY");
+    expect(resolved.config.credential?.variable).toBe("GEMINI_API_KEY");
   });
 
   it("trims the credential, so a CRLF env file still yields a usable key", async () => {
     const resolved = await resolveWith({}, { ANTHROPIC_API_KEY: ` ${secret}\r\n` });
     if (!resolved.ok) throw new Error(`expected a configuration, got: ${resolved.message}`);
-    expect(resolved.config.credential.reveal()).toBe(secret);
+    expect(resolved.config.credential?.reveal()).toBe(secret);
   });
 });
 
@@ -532,8 +532,14 @@ describe("resolving an Evaluation Profile", () => {
 
   // The credential is a closure, so it is compared by what it reveals.
   const comparable = (config: RunConfig) => {
-    const { credential, ...rest } = withoutProfile(config);
-    return { ...rest, credential: { variable: credential.variable, value: credential.reveal() } };
+    const { credential, bindModel: _bindModel, ...rest } = withoutProfile(config);
+    return {
+      ...rest,
+      credential:
+        credential === undefined
+          ? undefined
+          : { variable: credential.variable, value: credential.reveal() },
+    };
   };
 
   // The same object, not an equal one: nothing computes a limit at run time, so neither a flag nor
@@ -640,7 +646,7 @@ describe("credential snapshot and scrubbing", () => {
 
     expect(resolved.ok).toBe(true);
     if (!resolved.ok) return;
-    expect(resolved.value.credential.reveal()).toBe(secret);
+    expect(resolved.value.credential?.reveal()).toBe(secret);
     expect(processEnv.ANTHROPIC_API_KEY).toBeUndefined();
   });
 

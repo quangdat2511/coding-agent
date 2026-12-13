@@ -30,6 +30,10 @@ import {
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
 import { discoverPromptTemplates } from "./prompt-templates.ts";
+import {
+  createProviderDirectoryOwner,
+  type ProviderDirectoryStartup,
+} from "./provider-directory.ts";
 import { type PickedSession, type ReadSession, resumeSession } from "./resume-session.ts";
 import {
   type CredentialSnapshot,
@@ -129,7 +133,14 @@ export interface InteractiveOptions {
   readonly cacheWarmingClock?: WarmingClock;
 }
 
-export async function runInteractive(options: InteractiveOptions): Promise<ExitCode> {
+export function runInteractive(options: InteractiveOptions): Promise<ExitCode> {
+  return runInteractiveWithDirectory(options);
+}
+
+export async function runInteractiveWithDirectory(
+  options: InteractiveOptions,
+  startup?: ProviderDirectoryStartup,
+): Promise<ExitCode> {
   const { stderr, signal } = options;
   const render = options.render ?? renderTui;
   const prepareAgentRuns = options.prepareAgentRuns ?? prepareRealAgentRuns;
@@ -140,7 +151,8 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
     credentials,
     env: safeEnv,
     redact,
-  } = prepareProcessCredentials(options.env, options.credentials);
+  } = prepareProcessCredentials(options.env, startup?.credentials ?? options.credentials);
+  const providerDirectory = startup?.owner ?? createProviderDirectoryOwner(credentials);
   const safeOptions: InteractiveOptions = { ...options, env: safeEnv, credentials };
   const refuse = (message: string): ExitCode => {
     stderr(diagnostic(redact(message)));
@@ -175,7 +187,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
   const givenModel =
     given === undefined
       ? undefined
-      : resolveGivenModelSettings(given.id, given.provider, credentials);
+      : resolveGivenModelSettings(given.id, given.provider, providerDirectory, credentials);
   if (givenModel?.ok === false) return refuse(givenModel.message);
 
   // A new Session takes its lock as it is created, before its file exists (ADR 0009 §5.1). The lock
@@ -386,7 +398,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       (await resolveSessionModel(
         resumed ?? { id: sessionId },
         createSessionLocks({ home, repoRoot: settings.repoRoot }),
-        credentials,
+        providerDirectory,
         redact,
         worktree === undefined
           ? undefined
@@ -455,8 +467,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<ExitC
       model: { provider, id },
       runs,
       given: options.args.model !== undefined,
-      env: safeEnv,
-      credentials,
+      providerDirectory,
       redact,
       newSessionId: options.newSessionId ?? (() => crypto.randomUUID()),
       onCommit(held) {

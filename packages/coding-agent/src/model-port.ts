@@ -1,18 +1,11 @@
 import type { ModelPort } from "@coding-agent/agent-core";
-import {
-  type CacheRetention,
-  type Context,
-  createProviderDirectory,
-  type Model,
-  type ModelStream,
-  type StreamOptions,
-} from "@coding-agent/ai";
+import type { CacheRetention, Context, Model, ModelStream, StreamOptions } from "@coding-agent/ai";
 import { BUILD_INFO } from "./build-info.ts";
 import type { RunConfig } from "./run-config.ts";
 
 export type ModelPortConfig = Pick<
   RunConfig,
-  "model" | "credential" | "sampling" | "transportRetryBound"
+  "model" | "bindModel" | "sampling" | "transportRetryBound"
 >;
 
 // The per-request options Agent Core and the Session's naming request add to a port's configured
@@ -28,7 +21,7 @@ export interface SessionModelRequest {
 
 // The exact request a real Model Turn sent, captured so a Cache Warmer can replay it later with a
 // one-token output cap (ADR 0012 §4). `options` never carries the credential or the turn's signal:
-// `replay` reveals the credential freshly and replaces the signal on every call.
+// `replay` reuses the captured execution binding and replaces the signal on every call.
 export interface WarmableModelRequest {
   readonly model: Model;
   readonly context: Context;
@@ -46,23 +39,28 @@ export interface SessionModelPort extends ModelPort {
 }
 
 export function createModelPort({
-  model,
-  credential,
+  model: selected,
+  bindModel,
   sampling,
   transportRetryBound,
 }: ModelPortConfig): SessionModelPort {
+  const binding = bindModel();
+  if (binding === undefined) {
+    throw new Error(`Model "${selected.provider}/${selected.id}" is no longer available`);
+  }
+  const model = binding.model;
   const { capabilities, ...identity } = model;
   if (capabilities === undefined) {
     throw new Error(`${model.provider} model "${model.id}" declares no Model Capabilities`);
   }
-  const directory = createProviderDirectory();
   const settings: StreamOptions = {
     ...(sampling.maxOutputTokens === null ? {} : { maxTokens: sampling.maxOutputTokens }),
     ...(sampling.temperature === null ? {} : { temperature: sampling.temperature }),
     maxRetries: transportRetryBound,
+    ...(binding.endpoint === undefined ? {} : { baseURL: binding.endpoint }),
     // The Go gateway asks every client to name itself (ADR 0007 §6). The provider adapters merge
     // these headers over their own, so the caller that knows its version supplies the value.
-    headers: { "user-agent": `coding-agent/${BUILD_INFO.version}` },
+    headers: { ...binding.headers, "user-agent": `coding-agent/${BUILD_INFO.version}` },
   };
   const optionsFor = ({
     parallelToolCalls,
@@ -81,9 +79,8 @@ export function createModelPort({
     identity,
     capabilities,
     stream: (context, request) =>
-      directory.stream(model, context, {
+      binding.stream(model, context, {
         ...optionsFor(request),
-        apiKey: credential.reveal(),
         signal: request.signal,
       }),
     capture: (context, request) => {
@@ -100,10 +97,9 @@ export function createModelPort({
         context: snapshot,
         options,
         replay: (overrideOptions) =>
-          directory.stream(model, snapshot, {
+          binding.stream(model, snapshot, {
             ...options,
             ...overrideOptions,
-            apiKey: credential.reveal(),
             signal: overrideOptions?.signal ?? request.signal,
           }),
       };
