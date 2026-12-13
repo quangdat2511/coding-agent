@@ -6,6 +6,7 @@ import {
   openAgentRun,
   type RunLimits,
   type SteerSource,
+  type TranscriptCompactor,
 } from "@coding-agent/agent-core";
 import type { CacheRetention, Context, Message } from "@coding-agent/ai";
 import {
@@ -18,6 +19,7 @@ import {
   type ToolAcquirer,
 } from "@coding-agent/tools";
 import { randomIds, systemClock } from "./clock-and-ids.ts";
+import { createTranscriptCompactor } from "./compaction/compactor.ts";
 import { estimateSystemPromptAndTools } from "./compaction/context-tokens.ts";
 import { contextWindowFor } from "./compaction/context-window.ts";
 import type { CompactionSettings } from "./compaction/settings.ts";
@@ -46,8 +48,7 @@ export type { AgentRunExtensionsBinding } from "./extensions/runtime.ts";
 export type AgentRunsConfig = Pick<RunConfig, "givenRepoRoot" | "verification"> & {
   readonly approvalPolicy: ApprovalPolicy;
   // Read once at startup from the Settings File and CODING_AGENT_COMPACTION, the same way under
-  // both Evaluation Profiles (ADR 0013 §5). The factory reads only the Context Window yet, through
-  // `contextWindowFor`: CDA-313 composes the compaction port of each Agent Run from them.
+  // both Evaluation Profiles (ADR 0013 §5).
   readonly compaction: CompactionSettings;
 };
 
@@ -74,7 +75,51 @@ export interface AgentRunRequest {
   // Called with every real Model Turn's exact request, so a Cache Warmer can keep its prompt cache
   // entry warm (ADR 0012 §4). The naming request and warm refreshes never reach it.
   readonly onWarmableRequest?: (captured: WarmableModelRequest) => void;
+  // The latest compaction of the carried Transcript, as the Session's file folds it.
   readonly latestCompaction?: LatestCompaction;
+  // Asks for Automatic Compaction when the compaction switch is on. Headless passes none yet.
+  readonly compaction?: AgentRunCompaction;
+}
+
+export interface AgentRunCompaction {
+  // Called at most once per Agent Run, the first time the thrash guard keeps a due compaction from
+  // running.
+  readonly onThrashGuard: () => void;
+}
+
+export interface CompactorInput {
+  readonly settings: CompactionSettings;
+  readonly modelConfig: Pick<ModelPortConfig, "model" | "sampling">;
+  // The Session's model, which the summary request goes to.
+  readonly model: SessionModelPort;
+  readonly repoRoot: string;
+  readonly systemPromptAndToolsTokens: number;
+  readonly request: Pick<AgentRunRequest, "transcript" | "latestCompaction" | "compaction">;
+}
+
+// The TranscriptCompactor of one Agent Run, or none when the switch is off or the run asks for no
+// compaction (ADR 0013 §5).
+export function compactorFor({
+  settings,
+  modelConfig,
+  model,
+  repoRoot,
+  systemPromptAndToolsTokens,
+  request,
+}: CompactorInput): TranscriptCompactor | undefined {
+  if (!settings.enabled || request.compaction === undefined) return undefined;
+  return createTranscriptCompactor({
+    model,
+    repoRoot,
+    contextWindow: contextWindowFor(modelConfig.model, settings),
+    outputReserveSetting: settings.outputReserve,
+    outputCap: modelConfig.sampling.maxOutputTokens,
+    keptMessagesBudget: settings.keptMessagesBudget,
+    systemPromptAndToolsTokens,
+    carriedMessages: request.transcript?.length ?? 0,
+    latestCompaction: request.latestCompaction,
+    onThrashGuard: request.compaction.onThrashGuard,
+  });
 }
 
 // Opens one Agent Run. It is synchronous: everything that reads files ran when the Session was
@@ -188,6 +233,8 @@ export async function prepareAgentRuns(
   };
   const prompt = await rebuildSystemPrompt("startup");
   if (!prompt.ok) return prompt;
+  const systemPromptAndToolsTokens = (systemPrompt: string) =>
+    estimateSystemPromptAndTools(systemPrompt, currentTools().registry.list());
   const runner = createVerificationRunner({ launcher, workspace: workspace.workspace });
   if (!runner.ok) throw new Error(runner.message);
   const verification = createVerificationPolicy({
@@ -207,25 +254,25 @@ export async function prepareAgentRuns(
       return found.ok ? { ok: true } : found;
     },
     acquirer,
-    systemPromptAndToolsTokens: (systemPrompt) =>
-      estimateSystemPromptAndTools(systemPrompt, currentTools().registry.list()),
+    systemPromptAndToolsTokens,
     withModel: (modelConfig) => {
       const model = createModelPort(modelConfig);
       return {
         model,
         contextWindow: contextWindowFor(modelConfig.model, config.compaction),
-        open: ({
-          systemPrompt,
-          transcript,
-          limits,
-          steers,
-          signal,
-          sessionId,
-          cacheRetention,
-          onWarmableRequest,
-        }) => {
-          const effectiveRequest = (request: SessionModelRequest): SessionModelRequest => ({
-            ...request,
+        open: (request) => {
+          const {
+            systemPrompt,
+            transcript,
+            limits,
+            steers,
+            signal,
+            sessionId,
+            cacheRetention,
+            onWarmableRequest,
+          } = request;
+          const effectiveRequest = (modelRequest: SessionModelRequest): SessionModelRequest => ({
+            ...modelRequest,
             ...(sessionId === undefined ? {} : { sessionId }),
             ...(cacheRetention === undefined ? {} : { cacheRetention }),
           });
@@ -246,11 +293,21 @@ export async function prepareAgentRuns(
                   },
                 };
           const active = getActiveExtensions();
+          const tools = active === undefined ? baseTools : currentTools().registry;
+          const compactor = compactorFor({
+            settings: config.compaction,
+            modelConfig,
+            model,
+            repoRoot: workspace.workspace.repoRoot,
+            systemPromptAndToolsTokens: systemPromptAndToolsTokens(systemPrompt),
+            request,
+          });
+          const compaction = compactor === undefined ? {} : { compactor };
           if (active === undefined) {
             return openAgentRun({
               model: runModel,
               systemPrompt,
-              tools: baseTools,
+              tools,
               workspace: workspace.workspace,
               approvalPolicy: config.approvalPolicy,
               verification,
@@ -259,6 +316,7 @@ export async function prepareAgentRuns(
               ids: randomIds,
               ...(transcript === undefined ? {} : { transcript }),
               ...(steers === undefined ? {} : { steers }),
+              ...compaction,
               wording: transcriptWording,
             });
           }
@@ -274,7 +332,7 @@ export async function prepareAgentRuns(
           const opened = openAgentRun({
             model: runModel,
             systemPrompt,
-            tools: currentTools().registry,
+            tools,
             workspace: workspace.workspace,
             approvalPolicy: config.approvalPolicy,
             verification,
@@ -283,6 +341,7 @@ export async function prepareAgentRuns(
             ids,
             ...(transcript === undefined ? {} : { transcript }),
             ...(steers === undefined ? {} : { steers }),
+            ...compaction,
             wording: transcriptWording,
           });
           if (!opened.ok) return opened;

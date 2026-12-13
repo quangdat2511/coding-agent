@@ -3,12 +3,14 @@ import { chmod, cp, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/prom
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { prepareAgentRuns } from "../src/agent-run-factory.ts";
+import { compactorFor, prepareAgentRuns } from "../src/agent-run-factory.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import { DEFAULT_COMPACTION_SETTINGS } from "../src/compaction/settings.ts";
 import { createStartupExtensionRuntime } from "../src/extensions/runtime.ts";
 import type { WarmableModelRequest } from "../src/model-port.ts";
 import { RUN_LIMITS_BY_PROFILE, resolveAgentRunSettings } from "../src/run-config.ts";
+import { assistant, user } from "./support/compaction-messages.ts";
+import { fakeModel } from "./support/fake-session-model.ts";
 import { NAMED_TASK_REPO, READ_ONLY_RUN } from "./support/named-task.ts";
 import { onWindows } from "./support/platform.ts";
 import { hang, replayInOrder, withProvider } from "./support/recorded-provider.ts";
@@ -339,5 +341,87 @@ describe("preparing a Session's Agent Runs", () => {
       { runId: preCancelId, outcome: "cancelled" },
       { runId: activeRunId, outcome: "cancelled" },
     ]);
+  });
+});
+
+describe("composing the TranscriptCompactor of an Agent Run", () => {
+  const sampling = { maxOutputTokens: null, temperature: null };
+  const modelWithWindow = (contextWindow?: number) => ({
+    model: {
+      id: "fake",
+      name: "Fake",
+      provider: "fake",
+      ...(contextWindow === undefined ? {} : { contextWindow }),
+    },
+    sampling,
+  });
+  const compose = (
+    overrides: Partial<Parameters<typeof compactorFor>[0]> = {},
+  ): ReturnType<typeof compactorFor> =>
+    compactorFor({
+      settings: DEFAULT_COMPACTION_SETTINGS,
+      modelConfig: modelWithWindow(),
+      model: fakeModel(() => {
+        throw new Error("no summary request is expected");
+      }),
+      repoRoot,
+      systemPromptAndToolsTokens: 0,
+      request: { compaction: { onThrashGuard: () => undefined } },
+      ...overrides,
+    });
+  const reported = (tokens: number) => ({
+    transcript: [
+      user("Fix the login redirect"),
+      { ...assistant("Done."), usage: { inputTokens: tokens, outputTokens: 0 } },
+    ],
+  });
+
+  it("composes none when the compaction switch is off", () => {
+    expect(
+      compose({ settings: { ...DEFAULT_COMPACTION_SETTINGS, enabled: false } }),
+    ).toBeUndefined();
+  });
+
+  it("composes none for a run that asks for no compaction", () => {
+    expect(compose({ request: {} })).toBeUndefined();
+  });
+
+  it("gives each Agent Run the Context Window of its own model", () => {
+    const small = compose({ modelConfig: modelWithWindow(10_000) });
+    const large = compose({ modelConfig: modelWithWindow(200_000) });
+
+    expect(small?.shouldCompact(reported(9_000))).toBe(true);
+    expect(large?.shouldCompact(reported(9_000))).toBe(false);
+  });
+
+  it("uses the configured Context Window for a model that declares none", () => {
+    const configured = compose({
+      settings: { ...DEFAULT_COMPACTION_SETTINGS, contextWindow: 10_000 },
+    });
+
+    expect(configured?.shouldCompact(reported(9_000))).toBe(true);
+  });
+
+  it("reserves the output cap of the model when it is above the Output Reserve setting", () => {
+    const capped = compose({
+      modelConfig: {
+        ...modelWithWindow(100_000),
+        sampling: { maxOutputTokens: 32_000, temperature: null },
+      },
+    });
+
+    expect(capped?.shouldCompact(reported(70_000))).toBe(true);
+    expect(
+      compose({ modelConfig: modelWithWindow(100_000) })?.shouldCompact(reported(70_000)),
+    ).toBe(false);
+  });
+
+  it("adds the estimate of the system prompt and the Tool Declarations", () => {
+    const heavy = compose({
+      modelConfig: modelWithWindow(10_000),
+      systemPromptAndToolsTokens: 9_000,
+    });
+
+    expect(heavy?.shouldCompact({ transcript: [user("Hi")] })).toBe(true);
   });
 });

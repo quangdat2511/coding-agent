@@ -534,6 +534,10 @@ function lastModelTurnUsage(log: readonly SessionLogEntry[]): UsageTotals | unde
 export const CANCELLATION_TIMEOUT_NOTICE =
   "A tool did not stop when the Coding Task was cancelled and may still be changing the repository.";
 
+// The Session notice the thrash guard adds, at most once per Agent Run (ADR 0009 §7.2).
+export const AUTOMATIC_COMPACTION_STOPPED_NOTICE =
+  "Automatic compaction stopped for the rest of this Coding Task: two compactions in a row did not free enough of the Context Window.";
+
 // The Session notice a Follow-up adds when its run could not start (ADR 0009 §7.2).
 export function followUpRefusedNotice(message: string): string {
   return `The next Follow-up could not start: ${message}. It is back at the head of the queue.`;
@@ -1086,6 +1090,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         ...(session.latestCompaction === undefined
           ? {}
           : { latestCompaction: session.latestCompaction }),
+        compaction: { onThrashGuard: () => notify(AUTOMATIC_COMPACTION_STOPPED_NOTICE) },
         ...(options.cacheRetention === undefined ? {} : { cacheRetention: options.cacheRetention }),
         // Only a Session that warms captures its real turns; a headless run never reaches here.
         ...(options.cacheWarming === undefined
