@@ -10,7 +10,13 @@ export type Redact = (text: string) => string;
 
 // A provider error or a file the model read can carry the credential into what is printed or shown.
 export function redactorOf(credential: { reveal(): string }): Redact {
-  return (text) => text.replaceAll(credential.reveal(), "[redacted]");
+  return (text) => {
+    const secret = credential.reveal();
+    // An opaque JSON signature can carry the credential as an escaped string.
+    const escaped = JSON.stringify(secret).slice(1, -1);
+    const sanitized = escaped === secret ? text : text.replaceAll(escaped, "[redacted]");
+    return sanitized.replaceAll(secret, "[redacted]");
+  };
 }
 
 // Replaces each of the credentials, the longest first, so that one inside another goes whole.

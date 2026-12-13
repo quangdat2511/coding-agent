@@ -1,14 +1,14 @@
 import OpenAI from "openai";
 import { calculateCost } from "../cost.ts";
 import type {
+  AssistantContentBlock,
   AssistantMessage,
   Context,
   FinishReason,
   Model,
   ModelStream,
+  ReasoningBlock,
   StreamOptions,
-  TextBlock,
-  ToolCallBlock,
   ToolDeclaration,
   Usage,
 } from "../types.ts";
@@ -65,10 +65,10 @@ export function buildTools(
   }));
 }
 
-export function buildParams(
-  context: Context,
-): OpenAI.Chat.Completions.ChatCompletionMessageParam[] {
-  const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [];
+type ChatMessage = OpenAI.Chat.Completions.ChatCompletionMessageParam;
+
+export function buildParams(context: Context, reasoningModel?: string): ChatMessage[] {
+  const messages: ChatMessage[] = [];
 
   if (context.systemPrompt) {
     messages.push({ role: "system", content: context.systemPrompt });
@@ -94,6 +94,7 @@ export function buildParams(
         }
       }
     } else {
+      if (reasoningModel !== undefined && !isCompleteResponse(msg.finishReason)) continue;
       const textParts: string[] = [];
       const toolCalls: OpenAI.Chat.Completions.ChatCompletionMessageToolCall[] = [];
 
@@ -115,10 +116,19 @@ export function buildParams(
       const text = textParts.join("");
       const content = toolCalls.length > 0 && text.length === 0 ? null : text;
 
+      const reasoning = msg.model === reasoningModel ? reasoningFields(msg.content) : undefined;
+      if (
+        reasoning === undefined &&
+        msg.content.length > 0 &&
+        msg.content.every((block) => block.type === "reasoning")
+      )
+        continue;
+
       messages.push({
         role: "assistant",
         content,
         ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+        ...reasoning,
       });
     }
   }
@@ -139,7 +149,85 @@ interface PendingToolCall {
   argumentsAccumulator: string;
 }
 
-export function stream(model: Model, context: Context, options?: StreamOptions): ModelStream {
+interface ReasoningDelta {
+  reasoning_content?: string;
+  reasoning_details?: unknown[];
+}
+
+function isCompleteResponse({ reason, rawReason }: FinishReason): boolean {
+  return (
+    rawReason !== "cancelled" &&
+    reason !== "error" &&
+    reason !== "context_overflow" &&
+    reason !== "content_filter" &&
+    reason !== "max_output_tokens"
+  );
+}
+
+function reasoningFields(content: readonly AssistantContentBlock[]): ReasoningDelta | undefined {
+  const details: unknown[] = [];
+  const texts: string[] = [];
+  for (const block of content) {
+    if (block.type !== "reasoning" || block.api !== "chat_completions") continue;
+    if (block.signature === undefined) {
+      texts.push(block.text);
+      continue;
+    }
+
+    try {
+      const entries: unknown = JSON.parse(block.signature);
+      if (Array.isArray(entries)) {
+        for (const entry of entries) details.push(entry);
+      }
+    } catch {
+      // A malformed signature cannot be replayed.
+    }
+  }
+  if (details.length === 0 && texts.length === 0) return;
+  return {
+    ...(details.length > 0 ? { reasoning_details: details } : {}),
+    ...(texts.length > 0 ? { reasoning_content: texts.join("") } : {}),
+  };
+}
+
+interface PendingReasoning {
+  details: unknown[];
+  text?: string;
+}
+
+function detailText(detail: unknown): string {
+  if (detail === null || typeof detail !== "object") return "";
+  if ("text" in detail && typeof detail.text === "string") return detail.text;
+  if ("summary" in detail && typeof detail.summary === "string") return detail.summary;
+  return "";
+}
+
+function completedReasoning({ details, text }: PendingReasoning): ReasoningBlock | undefined {
+  if (details.length > 0) {
+    return {
+      type: "reasoning",
+      text: details.map(detailText).join(""),
+      signature: JSON.stringify(details),
+      api: "chat_completions",
+    };
+  }
+  if (text !== undefined) return { type: "reasoning", text, api: "chat_completions" };
+}
+
+export function streamWithReasoning(
+  model: Model,
+  context: Context,
+  options?: StreamOptions,
+): ModelStream {
+  return stream(model, context, options, true);
+}
+
+export function stream(
+  model: Model,
+  context: Context,
+  options?: StreamOptions,
+  roundTripReasoning = false,
+): ModelStream {
   const eventStream = createModelEventStream();
 
   (async () => {
@@ -165,7 +253,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         // and environment proxies are resolved on each request rather than frozen at module load.
         fetch: (url, init) => globalThis.fetch(url, init),
       });
-      const messages = buildParams(context);
+      const messages = buildParams(context, roundTripReasoning ? model.id : undefined);
       const tools = buildTools(context.tools);
 
       const cacheRetention = options?.cacheRetention ?? "short";
@@ -207,7 +295,9 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       // Tool call tracking: OpenAI tool_call index → pending tool call
       const pendingToolCalls = new Map<number, PendingToolCall>();
       // Completed content blocks recorded by blockIndex to preserve chronological order
-      const completedBlocksByIndex = new Map<number, TextBlock | ToolCallBlock>();
+      const completedBlocksByIndex = new Map<number, AssistantContentBlock>();
+      const reasoningByIndex = new Map<number, PendingReasoning>();
+      let activeReasoning: PendingReasoning | undefined;
 
       function flushActiveTextBlock(): void {
         if (activeTextBlockIndex === null) return;
@@ -247,9 +337,26 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
           finishReason = mapOpenAIFinishReason(choice.finish_reason);
         }
 
+        if (roundTripReasoning) {
+          const delta = choice?.delta as ReasoningDelta | undefined;
+          const details = Array.isArray(delta?.reasoning_details) ? delta.reasoning_details : [];
+          const text = delta?.reasoning_content;
+          if (details.length > 0 || typeof text === "string") {
+            if (activeReasoning === undefined) {
+              flushActiveTextBlock();
+              activeReasoning = { details: [] };
+              reasoningByIndex.set(nextBlockIndex++, activeReasoning);
+            }
+            for (const detail of details) activeReasoning.details.push(detail);
+            if (typeof text === "string")
+              activeReasoning.text = (activeReasoning.text ?? "") + text;
+          }
+        }
+
         // Handle text deltas
         const textDelta = choice?.delta?.content;
         if (textDelta) {
+          activeReasoning = undefined;
           // If tool calls were active before text deltas arrived, close them first to preserve wire order.
           flushPendingToolCalls();
 
@@ -272,6 +379,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         // Handle tool call deltas
         const toolCallDeltas = choice?.delta?.tool_calls;
         if (toolCallDeltas) {
+          if (toolCallDeltas.length > 0) activeReasoning = undefined;
           // If a text block was active before tool calls arrived, close it first to preserve wire order.
           flushActiveTextBlock();
 
@@ -403,6 +511,13 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         finishReason,
         usage,
       });
+
+      if (isCompleteResponse(finishReason)) {
+        for (const [index, pending] of reasoningByIndex) {
+          const block = completedReasoning(pending);
+          if (block !== undefined) completedBlocksByIndex.set(index, block);
+        }
+      }
 
       // Assemble final message content in exact wire index order.
       const content: AssistantMessage["content"] = Array.from(completedBlocksByIndex.entries())

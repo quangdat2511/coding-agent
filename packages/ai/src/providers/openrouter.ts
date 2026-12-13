@@ -1,4 +1,4 @@
-import { stream } from "../api/openai-responses.ts";
+import { streamWithReasoning } from "../api/openai-responses.ts";
 import { apiKeyFromEnv } from "../auth/helpers.ts";
 import { applyCapabilities, OPENROUTER_CHAT_COMPLETIONS_CAPABILITIES } from "../capabilities.ts";
 import { PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER } from "../credentials.ts";
@@ -40,6 +40,6 @@ export function createOpenRouterProvider(options?: OpenRouterProviderOptions): P
       "X-Title": "Coding Agent",
     },
     models: applyCapabilities(OPENROUTER_MODELS, defaultCaps, options?.modelOverrides),
-    api: { stream },
+    api: { stream: streamWithReasoning },
   });
 }

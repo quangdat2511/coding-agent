@@ -156,7 +156,9 @@ export type ScriptedToolCall = {
   readonly signature?: string;
 } & ({ readonly input: unknown } | { readonly arguments: string });
 
-export function toolCallMessage(...calls: readonly ScriptedToolCall[]): AssistantMessage {
+export function toolCallMessage(
+  ...calls: readonly ScriptedToolCall[]
+): Omit<AssistantMessage, "content"> & { content: ToolCallBlock[] } {
   const blocks: ToolCallBlock[] = calls.map((call) => ({
     type: "tool_call",
     toolCallId: call.toolCallId,

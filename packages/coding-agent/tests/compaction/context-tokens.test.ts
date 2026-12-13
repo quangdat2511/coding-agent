@@ -66,6 +66,17 @@ describe("estimateMessage", () => {
     expect(estimateMessage(results)).toBe(Math.ceil((10 + 7 + 2) / 4));
   });
 
+  it("estimates reasoning text and leaves out its opaque signature", () => {
+    const message = assistant("done");
+    message.content.unshift({
+      type: "reasoning",
+      text: "check it",
+      signature: "opaque".repeat(100),
+      api: "chat_completions",
+    });
+    expect(estimateMessage(message)).toBe(3);
+  });
+
   it("rounds each message up on its own when it sums messages", () => {
     expect(estimateMessages([user("a"), user("b"), user("c")])).toBe(3);
     expect(estimateMessages([])).toBe(0);

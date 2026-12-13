@@ -225,9 +225,12 @@ limit. A skipped call records the run-ending reason and has no Tool Result becau
 Turn will occur.
 
 An in-progress Assistant Message lives outside the canonical transcript. Renderable text and
-explicitly displayable reasoning update that partial message. Opaque provider reasoning is retained
-for provider round-tripping but is not published as displayable content. Tool Call argument
-fragments remain internal until complete; invalid partial JSON is never exposed as a Tool Call.
+explicitly displayable reasoning update that partial message. Tool Call argument fragments remain
+internal until complete; invalid partial JSON is never exposed as a Tool Call.
+
+**Amendment (CDA-363).** Opaque provider reasoning is retained for provider round-tripping as a
+Reasoning Block of the completed Assistant Message. It emits no content block event and is not
+displayable.
 
 A successfully completed Assistant Message is appended to the canonical transcript. Failed or
 cancelled partial output remains available for diagnostics but is never replayed to a provider.

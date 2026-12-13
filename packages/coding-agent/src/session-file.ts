@@ -4,7 +4,7 @@ import type { AssistantContentDeltaEvent, RunEvent } from "@coding-agent/agent-c
 import type { Usage } from "@coding-agent/ai";
 import { errnoOf } from "@coding-agent/tools";
 import type { BuildInfo } from "./build-info.ts";
-import type { Redact } from "./diagnostics.ts";
+import { type Redact, redactValue } from "./diagnostics.ts";
 import type { StoredExtensionEntry } from "./extensions/entries.ts";
 import { prepareExtensionMessage, type StoredExtensionMessage } from "./extensions/messages.ts";
 import { createOwnerOnlyFile } from "./files.ts";
@@ -184,7 +184,38 @@ function retryingWrites({ platform, sleep = Bun.sleepSync }: SessionFileAccess) 
   };
 }
 
-function eventLines(line: (record: SessionFileRecord) => string): (event: RunEvent) => string {
+function eventForStorage(event: RunEvent, redact: Redact): RunEvent {
+  if (event.type === "assistant_message_completed" && event.data.message !== undefined) {
+    const { message, outcome } = event.data;
+    // A Provider Signature that redaction would change cannot be replayed as opaque data.
+    const content = message.content.filter(
+      (block) =>
+        block.type !== "reasoning" ||
+        (outcome === "completed" && redactValue(block, redact) === block),
+    );
+    if (content.length < message.content.length) {
+      return { ...event, data: { ...event.data, message: { ...message, content } } };
+    }
+  }
+  if (event.type === "run_settled") {
+    const { result } = event.data;
+    const { finalMessage } = result;
+    if (finalMessage?.content.some((block) => block.type === "reasoning")) {
+      // Reasoning Blocks are stored with the completed message, which Resume already reads.
+      const content = finalMessage.content.filter((block) => block.type !== "reasoning");
+      return {
+        ...event,
+        data: { ...event.data, result: { ...result, finalMessage: { ...finalMessage, content } } },
+      };
+    }
+  }
+  return event;
+}
+
+function eventLines(
+  line: (record: SessionFileRecord) => string,
+  redact: Redact,
+): (event: RunEvent) => string {
   const streamedReasoning = new Map<string, string>();
 
   function collectReasoning({ data }: AssistantContentDeltaEvent): void {
@@ -205,7 +236,9 @@ function eventLines(line: (record: SessionFileRecord) => string): (event: RunEve
 
   return (event) => {
     if (event.type === "assistant_content_delta") collectReasoning(event);
-    return isStored(event) ? reasoningLineBefore(event) + line({ record: "event", ...event }) : "";
+    return isStored(event)
+      ? reasoningLineBefore(event) + line({ record: "event", ...eventForStorage(event, redact) })
+      : "";
   };
 }
 
@@ -246,7 +279,7 @@ export function createSessionFile(options: SessionFileOptions): SessionFile {
   const path = join(options.folder, sessionFileName(createdAt, sessionId));
   const write = retryingWrites(options);
   const line = serializer(options.redact);
-  const linesOf = eventLines(line);
+  const linesOf = eventLines(line, options.redact);
   let held: string | undefined =
     line({ record: "header", sessionId, createdAt, repoRoot }) +
     line(systemPromptRecord(options, createdAt));
@@ -300,7 +333,7 @@ export function reopenSessionFile(options: ReopenSessionFileOptions): ReopenedSe
   const { files = nodeSessionFileSystem, path } = options;
   const write = retryingWrites(options);
   const line = serializer(options.redact);
-  const linesOf = eventLines(line);
+  const linesOf = eventLines(line, options.redact);
   let { cutAt } = options;
 
   function append(text: string): void {

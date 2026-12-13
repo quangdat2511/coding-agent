@@ -181,6 +181,23 @@ describe("the summary request's context", () => {
     expect(userMessageOf(summaryRequestContext(plan))).not.toContain("<current_task>\n");
   });
 
+  it("leaves both reasoning text and signatures out of the summary request", () => {
+    const earlier = assistant("Visible answer.");
+    earlier.content.unshift({
+      type: "reasoning",
+      text: "private reasoning",
+      signature: "private signature",
+      api: "chat_completions",
+    });
+    const plan = planned({
+      transcript: [user("Earlier task"), earlier, user("Next"), assistant(sized(200))],
+    });
+    const content = userMessageOf(summaryRequestContext(plan));
+    expect(content).toContain("[Assistant]: Visible answer.");
+    expect(content).not.toContain("private reasoning");
+    expect(content).not.toContain("private signature");
+  });
+
   it("serializes a repeated compaction's notes from the previous details", () => {
     const transcript = [
       user("<compaction_summary>\nold\n</compaction_summary>"),

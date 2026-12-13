@@ -83,6 +83,25 @@ Tool Call argument fragments are accumulated inside `ai` and are never exported.
 0002's preflight. Complete but malformed JSON therefore still reaches the Agent Run and becomes
 an error Tool Result instead of disappearing inside a provider adapter.
 
+**Amendment (CDA-363).** `ContentBlock` and `AssistantContentBlock` include `ReasoningBlock`.
+`AssistantMessage.content` holds text, reasoning and Tool Calls in the order the model produced them.
+`ModelStreamEvent` keeps the same variants and streaming block types. Reasoning Blocks occur only
+inside the completed message.
+
+```typescript
+export interface ReasoningBlock {
+  type: "reasoning";
+  text: string;
+  signature?: string;
+  redacted?: boolean;
+  api: ApiVariant;
+}
+```
+
+Text can be empty. Only the producing adapter interprets the opaque fields. Chat Completions
+stores `reasoning_details` as JSON in the signature when details are supplied, or stores
+`reasoning_content` as text.
+
 `Provider.stream()` returns a structural type rather than the concrete `AssistantMessageEventStream`
 class. A consumer that constructs a stream — every Agent Core test with a fake model — would
 otherwise need `createAssistantMessageEventStream()` at runtime and turn the type-only edge into a
@@ -1228,6 +1247,26 @@ amended this record:
   divergences against Pi `main` commit `0e971d1d` (2026-12-08; `package.json` still reports
   `1.8.0`, distinct from tag `v1.8.0` / `867444a` and newer than `00ba0b0` used in ADRs 0012 and
   0013).
+
+**Amendment (CDA-363).** An adapter sends every eligible historical Reasoning Block only when the
+Assistant Message's model equals the request model and the block's `api` equals the request's API
+variant. Incompatible blocks are dropped. Failed and cancelled Assistant Messages stay out of the
+Transcript sent to providers. Google's `ToolCallBlock.signature` rule still applies. OpenRouter and
+Custom Chat Completions send back the received details in order, or the fallback reasoning content.
+Session naming uses the same adapter, and Cache Warming replays the captured request under its
+existing gate.
+
+Live tool-loop acceptance on 2026-12-13 used the repository's public AI API with
+`deepseek/deepseek-v4.1-flash` and `chat_completions`. Both turns returned HTTP 200 on each path.
+The second request sent the four received `reasoning_details` entries in order, and the final
+answer used the synthetic Tool Result.
+
+| Provider path | OpenRouter generation IDs (Tool Call, then final answer) |
+| --- | --- |
+| OpenRouter | `gen-1797142985-pmxfMrirOEcWQa1L64p6`, `gen-1797142986-iAja3kNSLQkK6yDCuqIz` |
+| Custom Chat Completions configured for `https://openrouter.ai/api/v1` | `gen-1797142987-kHkWStrJjyaTjncKAJKT`, `gen-1797142988-N0Zf5bc8gMNJmqEarwyY` |
+
+The `reasoning_content` fallback is covered by offline HTTP fixtures.
 
 ## Consequences
 

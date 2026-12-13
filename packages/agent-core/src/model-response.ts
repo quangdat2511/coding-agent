@@ -1,4 +1,5 @@
 import type {
+  ApiVariant,
   AssistantMessage,
   ModelStream,
   ModelStreamEvent,
@@ -80,10 +81,24 @@ const isWellFormedEvent = (event: unknown): event is ModelStreamEvent =>
   Object.hasOwn(eventShapes, event.type) &&
   eventShapes[event.type as ModelStreamEvent["type"]](event);
 
+const apiVariants = {
+  messages: true,
+  chat_completions: true,
+  generate_content: true,
+  responses: true,
+  interactions: true,
+} satisfies Record<ApiVariant, true>;
+
 const isUsableBlock = (block: unknown): boolean =>
   isRecord(block) &&
   isString(block.type) &&
   (block.type !== "text" || isString(block.text)) &&
+  (block.type !== "reasoning" ||
+    (isString(block.text) &&
+      typeof block.api === "string" &&
+      Object.hasOwn(apiVariants, block.api) &&
+      isOptional(block.signature, isString) &&
+      isOptional(block.redacted, (value) => typeof value === "boolean"))) &&
   (block.type !== "tool_call" ||
     (isNonEmptyString(block.toolCallId) &&
       isNonEmptyString(block.name) &&

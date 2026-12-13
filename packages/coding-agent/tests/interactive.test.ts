@@ -48,6 +48,7 @@ import {
 } from "./support/named-task.ts";
 import { noModeBits, permissionsIgnored } from "./support/platform.ts";
 import {
+  inOrder,
   replay,
   replayInOrder,
   type SentRequest,
@@ -110,7 +111,7 @@ interface Setup {
   readonly prepare?: Prepare | undefined;
   readonly isTerminal?: boolean;
   readonly env?: Record<string, string>;
-  readonly provider?: "google" | "anthropic" | "opencode";
+  readonly provider?: "google" | "anthropic" | "opencode" | "openrouter";
   readonly model?: string;
   // Leaves out --provider and --model, so that the model follows the Session.
   readonly withoutModel?: true;
@@ -2988,6 +2989,236 @@ describe("refusing to start", () => {
 });
 
 describe("with the real Agent Run factory and a recorded provider", () => {
+  function chatCompletion(
+    deltas: readonly Record<string, unknown>[],
+    finishReason = "stop",
+  ): Response {
+    const chunks = [
+      ...deltas.map((delta) => ({ choices: [{ delta, finish_reason: null }] })),
+      {
+        choices: [{ delta: {}, finish_reason: finishReason }],
+        usage: { prompt_tokens: 60_000, completion_tokens: 20 },
+      },
+    ];
+    const events = chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("");
+    return new Response(`${events}data: [DONE]\n\n`, {
+      headers: { "content-type": "text/event-stream" },
+    });
+  }
+
+  const reasoningModel = "deepseek/deepseek-v4.1-flash";
+  const reasoningSetup = (): Setup => ({
+    prepare: undefined,
+    provider: "openrouter",
+    model: reasoningModel,
+    env: offlineEnv({ OPENROUTER_API_KEY: secret }),
+  });
+
+  it("stores Reasoning Blocks, replays them after Resume and keeps them in the warm request", async () => {
+    const escapedCredential = 'sk-test-quoted"credential\\suffix';
+    const details = [
+      { type: "reasoning.text", index: 0, text: "private reasoning", signature: "opaque/+=" },
+    ];
+    const block = {
+      type: "reasoning",
+      text: "private reasoning",
+      signature: JSON.stringify(details),
+      api: "chat_completions",
+    };
+    const clock = new FakeWarmingClock();
+    const prepare: Prepare = async (config, launcher, env, cwd) => {
+      const prepared = await prepareRealAgentRuns(config, launcher, env, cwd);
+      if (!prepared.ok) return prepared;
+      return {
+        ...prepared,
+        withModel: (binding) =>
+          prepared.withModel({
+            ...binding,
+            model: {
+              ...binding.model,
+              promptCache: { short: 60 },
+              cost: { input: 10, output: 1, cacheRead: 0.1, cacheWrite: 0 },
+            },
+          }),
+      };
+    };
+
+    const naming: SentRequest[] = [];
+    await withProvider(
+      inOrder([
+        () =>
+          chatCompletion([
+            { reasoning_details: details },
+            { content: "First answer." },
+            {
+              reasoning_details: [
+                { type: "reasoning.encrypted", index: 1, data: escapedCredential },
+              ],
+            },
+          ]),
+        () => chatCompletion([{ content: "Resumed answer." }]),
+        () => chatCompletion([{ content: "Warm" }]),
+      ]),
+      async (sent) => {
+        const settings = {
+          ...reasoningSetup(),
+          launcher: realLauncher(),
+          env: offlineEnv({ OPENROUTER_API_KEY: escapedCredential }),
+        };
+        const first = start(settings);
+        try {
+          await waitFor(() => first.tui.mounted(), "the TUI");
+          await submit(first.tui, "First task.");
+          await awaitOutcomes(first.tui, 1);
+          await waitFor(
+            () => first.tui.latest().session.name === "Reasoned session",
+            "the model's name",
+          );
+          expect(first.tui.latest().sessionView).toContainEqual(
+            expect.objectContaining({ kind: "assistant", text: "First answer." }),
+          );
+          expect(JSON.stringify(first.tui.latest().sessionView)).not.toContain("private reasoning");
+
+          const saved = await savedLines(folderOf(repoRoot));
+          expect(saved.some(({ record }) => record === "reasoning")).toBe(false);
+          expect(JSON.stringify(saved)).not.toContain("sk-test-quoted");
+          expect(JSON.stringify(saved.find(({ type }) => type === "run_settled"))).not.toContain(
+            "private reasoning",
+          );
+          expect(saved).toContainEqual(
+            expect.objectContaining({
+              schemaVersion: 1,
+              record: "event",
+              type: "assistant_message_completed",
+              data: expect.objectContaining({
+                outcome: "completed",
+                message: expect.objectContaining({
+                  content: [block, { type: "text", text: "First answer." }],
+                }),
+              }),
+            }),
+          );
+        } finally {
+          await finish(first);
+        }
+
+        const resumed = start({
+          ...settings,
+          prepare,
+          withoutModel: true,
+          continueLatest: true,
+          cacheWarmingClock: clock,
+          env: {
+            ...settings.env,
+            CODING_AGENT_CACHE_WARMING: "idle",
+            CODING_AGENT_CACHE_RETENTION: "short",
+          },
+        });
+        try {
+          await waitFor(() => resumed.tui.mounted(), "the resumed TUI");
+          expect(resumed.tui.latest().session.name).toBe("Reasoned session");
+          expect(JSON.stringify(resumed.tui.latest().sessionView)).not.toContain(
+            "private reasoning",
+          );
+          await submit(resumed.tui, "Second task.");
+          await awaitOutcomes(resumed.tui, 2);
+          await awaitIdle(resumed.tui);
+          expect(sent[1]?.body.messages).toContainEqual({
+            role: "assistant",
+            content: "First answer.",
+            reasoning_details: details,
+          });
+
+          expect(clock.pending).toBe(1);
+          clock.advanceBy(50_000);
+          clock.fireDue();
+          await waitFor(() => sent.length === 3, "the warm request", 2_000);
+          expect(sent[2]?.body).toEqual({ ...sent[1]?.body, max_tokens: 1 });
+          expect(naming).toHaveLength(1);
+        } finally {
+          await finish(resumed);
+        }
+      },
+      {
+        sent: naming,
+        respond: () =>
+          chatCompletion([
+            {
+              reasoning_content: "private name reasoning",
+              content: "Reasoned session",
+            },
+          ]),
+      },
+    );
+  });
+
+  it("excludes failed and cancelled Assistant Messages from the next request", async () => {
+    const open = ({ signal }: SentRequest) => {
+      const part = {
+        choices: [
+          {
+            delta: { reasoning_content: "cancelled reasoning", content: "Cancelled partial text." },
+          },
+        ],
+      };
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(part)}\n\n`));
+          signal?.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+        },
+      });
+      return new Response(body, { headers: { "content-type": "text/event-stream" } });
+    };
+
+    await withProvider(
+      inOrder([
+        () =>
+          chatCompletion(
+            [{ reasoning_content: "failed reasoning", content: "Failed partial text." }],
+            "length",
+          ),
+        open,
+        () => chatCompletion([{ content: "Succeeded." }]),
+      ]),
+      async (sent) => {
+        const run = start({ ...reasoningSetup(), launcher: realLauncher() });
+        try {
+          await waitFor(() => run.tui.mounted(), "the TUI");
+          await submit(run.tui, "The first task.");
+          await awaitOutcomes(run.tui, 1);
+          await awaitIdle(run.tui);
+          expect(outcomes(run.tui.latest())).toEqual(["failed"]);
+
+          await submit(run.tui, "The second task.");
+          await waitFor(
+            () =>
+              run.tui
+                .latest()
+                .sessionView.some(
+                  (entry) => entry.kind === "assistant" && entry.text === "Cancelled partial text.",
+                ),
+            "partial output to cancel",
+            2_000,
+          );
+          expect(await cancel(run.tui)).toMatchObject({ ok: true });
+          await awaitOutcomes(run.tui, 2);
+          await awaitIdle(run.tui);
+          expect(outcomes(run.tui.latest())).toEqual(["failed", "cancelled"]);
+
+          await submit(run.tui, "The third task.");
+          await awaitOutcomes(run.tui, 3);
+          expect(outcomes(run.tui.latest()).at(-1)).toBe("succeeded");
+          const transcript = JSON.stringify(sent[2]?.body.messages);
+          expect(transcript).not.toContain("Failed partial text.");
+          expect(transcript).not.toContain("Cancelled partial text.");
+          expect(transcript).not.toContain("reasoning_content");
+        } finally {
+          await finish(run);
+        }
+      },
+    );
+  });
+
   it("runs the named task from the Prompt to a succeeded outcome", async () => {
     const repo = join(repoRoot, "repo");
     await cp(NAMED_TASK_REPO, repo, { recursive: true });

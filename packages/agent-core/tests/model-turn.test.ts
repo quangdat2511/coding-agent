@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import type { AssistantContentBlock, AssistantMessage } from "@coding-agent/ai";
+import type { AssistantMessage, ReasoningBlock } from "@coding-agent/ai";
 import { Type } from "typebox";
 import type { AgentState } from "../src/index.ts";
 import {
@@ -170,11 +170,12 @@ describe("running a Model Turn", () => {
   });
 
   it("keeps opaque provider reasoning for the next request but never publishes it", async () => {
-    const reasoning = {
+    const reasoning: ReasoningBlock = {
       type: "reasoning",
       text: "private chain of thought",
       signature: "sig-1",
-    } as unknown as AssistantContentBlock;
+      api: "chat_completions",
+    };
     const answer: AssistantMessage = {
       ...textMessage("Fixed it."),
       content: [reasoning, { type: "text", text: "Fixed it." }],
@@ -184,13 +185,6 @@ describe("running a Model Turn", () => {
         turns: [
           [
             { type: "stream_start" },
-            { type: "content_block_start", index: 0, block: reasoning },
-            {
-              type: "content_block_delta",
-              index: 0,
-              delta: { type: "text_delta", text: "private chain of thought" },
-            },
-            { type: "content_block_stop", index: 0 },
             { type: "content_block_start", index: 1, block: { type: "text", text: "" } },
             {
               type: "content_block_delta",

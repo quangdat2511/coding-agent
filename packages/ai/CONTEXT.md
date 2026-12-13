@@ -27,8 +27,12 @@ Authentication information and secret resolution needed to communicate with a Mo
 _Avoid_: Provider auth, API key credential
 
 **Content Block**:
-A typed unit of structured content within a message: text, tool_call, or tool_result.
+A typed unit of structured content within a message: text, reasoning, tool_call, or tool_result.
 _Avoid_: Content item, message part, chunk
+
+**Reasoning Block**:
+A Content Block of an Assistant Message that holds the reasoning a model produced before or between its other blocks, kept so it can be sent back to the model that wrote it. Its text may be empty; a Provider Signature may carry the reasoning in opaque form.
+_Avoid_: Thinking block, thought, reasoning item, chain of thought
 
 **Provider Signature**:
 An opaque value that a Model Provider attaches to a Content Block and requires back, unchanged, with that block in later requests to the model that wrote it. Only that Model Provider interprets it.
