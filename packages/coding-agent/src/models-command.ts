@@ -1,13 +1,10 @@
 import { diagnostic } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import type { ModelsArgs } from "./models-args.ts";
-import type { CredentialSnapshot } from "./run-config.ts";
 
 interface PrintModelsOptions {
   readonly args: ModelsArgs;
   readonly cwd: string;
-  readonly env: Readonly<Record<string, string | undefined>>;
-  readonly credentials: CredentialSnapshot;
   readonly stdout: (text: string) => void;
   readonly stderr: (text: string) => void;
 }

@@ -7,6 +7,7 @@ import { BUILD_INFO, formatVersion } from "./build-info.ts";
 import { createConfiguredChildLauncher } from "./child-launcher.ts";
 import { parseCommandLine } from "./command-line.ts";
 import { diagnostic, redactorOfFlagDiagnostics } from "./diagnostics.ts";
+import type { ExitCode } from "./exit-codes.ts";
 import { runHeadless } from "./headless.ts";
 import { printModels } from "./models-command.ts";
 import { markProcessNonDumpable } from "./non-dumpable.ts";
@@ -18,7 +19,7 @@ import { gitThrough } from "./worktree.ts";
 // Process streams can fail by throwing, reporting a callback error, or emitting an error.
 function trackedWriter(stream: NodeJS.WriteStream) {
   let last = Promise.resolve();
-  let failure: 0 | 2 | undefined;
+  let failure: ExitCode | undefined;
   const recordFailure = (error: unknown) => {
     if (errnoOf(error) !== "EPIPE") failure = 2;
     else failure ??= 0;
@@ -137,8 +138,6 @@ async function main(
     return await printModels({
       args: parsed.args,
       cwd,
-      env,
-      credentials,
       stdout: stdout.write,
       stderr: stderr.write,
     });
