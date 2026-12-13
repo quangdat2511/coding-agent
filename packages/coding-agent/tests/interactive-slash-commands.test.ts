@@ -257,8 +257,10 @@ describe("interactive extension commands and argument completions", () => {
     const run = await startInteractive({ builtins: [extension] });
     await run.ready;
 
+    const noticesBefore = noticesOf(run.tui.latest()).length;
     const started = performance.now();
     expect(await run.tui.requestArgumentCompletions("hang", "x")).toBeNull();
+    expect(noticesOf(run.tui.latest()).length).toBe(noticesBefore);
 
     // A timer may fire a few milliseconds early.
     expect(performance.now() - started).toBeGreaterThanOrEqual(950);
@@ -335,6 +337,13 @@ describe("interactive extension commands and argument completions", () => {
     });
     expect(submitted).toEqual({ ok: true, handled: true });
     await waitFor(() => invoked.includes("beta:prod"), "beta deploy command handler");
+
+    // The bare name stays reserved, and names the two it stands for.
+    expect(await submit(run.tui, "/deploy prod")).toMatchObject({
+      ok: false,
+      reason: { code: "ambiguous_command", candidates: ["deploy:1", "deploy:2"] },
+    });
+    expect(invoked).toEqual(["beta:prod"]);
 
     // Argument completions for disambiguated commands resolve to the right extension & base name
     expect(await run.tui.requestArgumentCompletions("deploy:1", "st")).toEqual([
@@ -572,10 +581,47 @@ describe("interactive Prompt Template submission", () => {
   });
 });
 
+// How a person ends the running command's Session or Extensions, and whether the process ends too.
+const teardowns: {
+  readonly reason: string;
+  readonly endsProcess: boolean;
+  trigger(tui: FakeTui): Promise<void>;
+}[] = [
+  {
+    reason: "quit",
+    endsProcess: true,
+    async trigger(tui) {
+      expect(await tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+    },
+  },
+  {
+    reason: "new",
+    endsProcess: false,
+    async trigger(tui) {
+      expect(await tui.act("session.new", { discard: 0 })).toMatchObject({ ok: true });
+    },
+  },
+  {
+    reason: "resume",
+    endsProcess: false,
+    async trigger(tui) {
+      const resume = { sessionId: SAVED_SESSION_ID, discard: 0 };
+      expect(await tui.act("session.resume", resume)).toMatchObject({ ok: true });
+    },
+  },
+  {
+    reason: "reload",
+    endsProcess: false,
+    async trigger(tui) {
+      expect(await submit(tui, "/reload")).toEqual({ ok: true, handled: true });
+    },
+  },
+];
+
 describe("interactive Extension Command cancellation on session_shutdown and reload", () => {
-  it.each(["quit", "new", "resume", "reload"] as const)(
-    "closes the dialog of a running command, aborts ctx.signal and rejects its handle on %s",
-    async (reason) => {
+  it.each(teardowns)(
+    "closes the dialog of a running command, aborts ctx.signal and rejects its handle on $reason",
+    async ({ trigger, endsProcess }) => {
       await writeSessionLines(sessionsFolder(agentHome, repoRoot), SAVED_SESSION_ID, [
         headerLine(SAVED_SESSION_ID, repoRoot),
         promptLine(),
@@ -612,25 +658,13 @@ describe("interactive Extension Command cancellation on session_shutdown and rel
       );
       expect(context?.signal.aborted).toBe(false);
 
-      if (reason === "quit") {
-        expect(await run.tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
-      } else if (reason === "new") {
-        expect(await run.tui.act("session.new", { discard: 0 })).toMatchObject({ ok: true });
-      } else if (reason === "resume") {
-        const resumed = await run.tui.act("session.resume", {
-          sessionId: SAVED_SESSION_ID,
-          discard: 0,
-        });
-        expect(resumed).toMatchObject({ ok: true });
-      } else {
-        expect(await submit(run.tui, "/reload")).toEqual({ ok: true, handled: true });
-      }
+      await trigger(run.tui);
 
       expect(await answered.promise).toBe(false);
       await aborted.promise;
-      if (reason === "quit") expect(await run.exitPromise).toBe(0);
+      if (endsProcess) expect(await run.exitPromise).toBe(0);
       expect(() => context?.sendUserMessage("too late")).toThrow(/stale/i);
-      if (reason !== "quit") {
+      if (!endsProcess) {
         expect(run.tui.latest().pendingDialogs ?? []).toEqual([]);
         expect(await run.quit()).toBe(0);
       }

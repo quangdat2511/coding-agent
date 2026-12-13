@@ -1,19 +1,10 @@
 // `coding-agent run` takes its objective as written: Slash Commands and Prompt Templates belong to
 // interactive Sessions only (ADR 0005, ADR 0014 §3.6 and §4.6).
 import { describe, expect, it } from "bun:test";
-import { mkdir, readdir } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { READ_ONLY_RUN } from "./support/named-task.ts";
-import {
-  bunLikeShebang,
-  firstLine,
-  runProcess,
-  withTemporaryDirectory,
-} from "./support/process.ts";
-import { REPLAY_FIXTURES_ENV_VAR, SENT_REQUESTS_ENV_VAR } from "./support/recorded-provider.ts";
-
-const bin = join(import.meta.dir, "..", "src", "cli.ts");
-const replayProvider = join(import.meta.dir, "support", "replay-provider.ts");
+import { firstLine, runProcess, withTemporaryDirectory } from "./support/process.ts";
+import { replayCli, replayEnv, replayModelFlags, sentBodies } from "./support/replay-cli.ts";
 
 // Runs `coding-agent run` in a repository that holds /review as a Prompt Template and an Extension
 // that registers /ship, and hands back what the provider was sent.
@@ -44,17 +35,11 @@ async function runHeadlessCli(objective: string, flags: readonly string[] = []) 
 
     const result = await runProcess(
       [
-        ...bunLikeShebang,
-        "--preload",
-        replayProvider,
-        bin,
+        ...replayCli,
         "run",
         "--task-file",
         taskFile,
-        "--provider",
-        READ_ONLY_RUN.provider,
-        "--model",
-        READ_ONLY_RUN.model,
+        ...replayModelFlags,
         "--approval-policy",
         "auto-approve",
         "--output-dir",
@@ -65,24 +50,9 @@ async function runHeadlessCli(objective: string, flags: readonly string[] = []) 
         extension,
         ...flags,
       ],
-      {
-        cwd: root,
-        env: {
-          GOOGLE_API_KEY: "sk-test-credential-value",
-          CODING_AGENT_HOME: join(root, "agent-home"),
-          [REPLAY_FIXTURES_ENV_VAR]: "google/named-task-read-only/turn-3.txt",
-          [SENT_REQUESTS_ENV_VAR]: sentDir,
-        },
-      },
+      { cwd: root, env: replayEnv(root, sentDir) },
     );
-    const sent = await Promise.all(
-      (await readdir(sentDir))
-        .sort()
-        .map(
-          (file) => Bun.file(join(sentDir, file)).json() as Promise<{ readonly contents: unknown }>,
-        ),
-    );
-    return { ...result, sent };
+    return { ...result, sent: await sentBodies(sentDir) };
   });
 }
 
