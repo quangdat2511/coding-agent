@@ -6,6 +6,8 @@ import type { ChildProcessLauncher } from "@coding-agent/tools";
 import { type AgentRunConfig, openRun } from "../src/agent-run-factory.ts";
 import { BUILD_INFO } from "../src/build-info.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
+import { AUTOMATIC_COMPACTION_STOPPED_NOTICE } from "../src/compaction/compactor.ts";
+import { SUMMARY_SYSTEM_PROMPT } from "../src/compaction/summary-request.ts";
 import type { ProviderId } from "../src/flags.ts";
 import {
   type HeadlessOptions,
@@ -171,14 +173,33 @@ function toolResponses(request: SentRequest | undefined): unknown[] {
 }
 
 const googleTurn =
-  (part: object): Respond =>
+  (part: object, usage?: { readonly input: number; readonly output: number }): Respond =>
   () =>
     new Response(
       `data: ${JSON.stringify({
         candidates: [{ content: { parts: [part], role: "model" }, finishReason: "STOP" }],
+        ...(usage === undefined
+          ? {}
+          : {
+              usageMetadata: {
+                promptTokenCount: usage.input,
+                candidatesTokenCount: usage.output,
+              },
+            }),
       })}\n\n`,
       { headers: { "content-type": "text/event-stream" } },
     );
+
+// Writes the Settings File of the run's CODING_AGENT_HOME with `write`, and keeps its path.
+const withSettings = (write: (path: string) => Promise<unknown>) => {
+  const settings = { path: "" };
+  const prepare = async (_repoRoot: string, _outputDir: string, directory: string) => {
+    await mkdir(join(directory, "agent-home"), deep);
+    settings.path = join(directory, "agent-home", "settings.json");
+    await write(settings.path);
+  };
+  return { settings, prepare };
+};
 
 describe("a headless run and the Managed Binaries", () => {
   // An rg and an fd on PATH are probed as soon as anything acquires them, so a prefetch shows.
@@ -859,6 +880,12 @@ describe("a headless run of the named task on Google", () => {
           verification: { command: null },
           tools: ["read", "grep", "find", "ls", "write", "edit", "bash"],
           systemPrompt: systemInstruction.parts[0]?.text,
+          compaction: {
+            enabled: true,
+            contextWindow: 1_000_000,
+            outputReserve: 16_384,
+            keptMessagesBudget: 20_000,
+          },
         });
       },
       {
@@ -1323,17 +1350,6 @@ describe("a headless run with a verification command configured", () => {
 });
 
 describe("a headless run and the Settings File", () => {
-  // Writes the Settings File of the run's CODING_AGENT_HOME with `write`, and keeps its path.
-  const withSettings = (write: (path: string) => Promise<unknown>) => {
-    const settings = { path: "" };
-    const prepare = async (_repoRoot: string, _outputDir: string, directory: string) => {
-      await mkdir(join(directory, "agent-home"), deep);
-      settings.path = join(directory, "agent-home", "settings.json");
-      await write(settings.path);
-    };
-    return { settings, prepare };
-  };
-
   it.each(["default", "terminalbench"] as const)(
     "exits 2 before any Agent Run under --profile %s when it is not valid JSON, naming the path and not the value",
     async (profile) => {
@@ -1545,6 +1561,151 @@ describe("a headless run and the Settings File", () => {
           await Bun.write(join(directory, "settings.json"), "not json");
         },
       },
+    );
+  });
+});
+
+describe("a headless run that compacts", () => {
+  // A Context Window of 40,000 gives a Compaction Threshold of 23,616, above the system prompt and
+  // the tools. A Kept Messages budget of 20 keeps only the newest Tool Call and its Tool Result, so
+  // a second compaction replaces more than the first one's summary.
+  const THRESHOLD = 23_616;
+  const smallWindow = () =>
+    withSettings((path) =>
+      Bun.write(
+        path,
+        JSON.stringify({ compaction: { contextWindow: 40_000, keptMessagesBudget: 20 } }),
+      ),
+    ).prepare;
+
+  let calls = 0;
+  // A Model Turn that reads src/slugify.ts and reports 30,000 input tokens, above the threshold.
+  const readTurn = () =>
+    googleTurn(
+      { functionCall: { id: `call-${++calls}`, name: "read", args: { path: "src/slugify.ts" } } },
+      { input: 30_000, output: 10 },
+    );
+  const notesTurn = () =>
+    googleTurn({ text: "## Goal\nFix slugify." }, { input: 2_000, output: 100 });
+  const answerTurn = () => googleTurn({ text: "Done." }, { input: 500, output: 10 });
+
+  const compactionEventsOf = async (outputDir: string) =>
+    (await loggedEvents(outputDir)).filter(({ type }) => type.startsWith("compaction_"));
+
+  it("compacts at the threshold, logs both events at version 2 with details, and counts the summary request in costUsd", async () => {
+    await runNamedTask(
+      inOrder([readTurn(), notesTurn(), answerTurn()]),
+      async ({ result, sent, stderr, outputDir }) => {
+        expect(result.exitCode).toBe(0);
+        expect(sent).toHaveLength(3);
+        const summaryRequest = sent[1]?.body.system_instruction as { parts: { text: string }[] };
+        expect(summaryRequest.parts[0]?.text).toBe(SUMMARY_SYSTEM_PROMPT);
+
+        const [started, completed, ...rest] = await compactionEventsOf(outputDir);
+        expect(rest).toEqual([]);
+        expect(started).toMatchObject({
+          schemaVersion: 2,
+          type: "compaction_started",
+          data: { reason: "threshold" },
+        });
+        expect(completed).toMatchObject({
+          schemaVersion: 2,
+          type: "compaction_completed",
+          data: {
+            compactionId: started?.data.compactionId,
+            outcome: "completed",
+            cutPoint: 1,
+            usage: { inputTokens: 2_000, outputTokens: 100 },
+          },
+        });
+        const { contextTokensBefore, contextTokensAfter, ...details } = (completed?.data.details ??
+          {}) as Record<string, unknown>;
+        // The kept messages hold the read, so the replaced ones read no file.
+        expect(details).toEqual({
+          notes: "## Goal\nFix slugify.",
+          readFiles: [],
+          modifiedFiles: [],
+        });
+        expect(contextTokensBefore).toBeGreaterThan(THRESHOLD);
+        expect(contextTokensAfter).toBeLessThan(THRESHOLD);
+
+        // Gemini 3.5 Flash-Lite costs 0.30 input and 2.50 output USD per million tokens.
+        const costOf = (input: number, output: number) => (input * 0.3 + output * 2.5) / 1e6;
+        const costUsd = costOf(30_000, 10) + costOf(2_000, 100) + costOf(500, 10);
+        const written = await Bun.file(join(outputDir, "result.json")).json();
+        expect(written.result.usage).toMatchObject({ inputTokens: 32_500, outputTokens: 120 });
+        expect(written.costUsd).toBeCloseTo(costUsd, 10);
+        expect(stderr).toContain("coding-agent: usage: ↑33k ↓120 $0.010\n");
+        expect(stderr).not.toContain("compaction");
+      },
+      { prepare: smallWindow() },
+    );
+  });
+
+  it("writes no compaction event and records enabled false with the switch off", async () => {
+    await runNamedTask(
+      inOrder([readTurn(), answerTurn()]),
+      async ({ result, sent, outputDir }) => {
+        expect(result.exitCode).toBe(0);
+        expect(sent).toHaveLength(2);
+        expect(await compactionEventsOf(outputDir)).toEqual([]);
+        const written = await Bun.file(join(outputDir, "run.json")).json();
+        expect(written.compaction).toEqual({
+          enabled: false,
+          contextWindow: 40_000,
+          outputReserve: 16_384,
+          keptMessagesBudget: 20,
+        });
+      },
+      { prepare: smallWindow(), env: { CODING_AGENT_COMPACTION: "false" } },
+    );
+  });
+
+  it("records the Context Window of each run's model in run.json", async () => {
+    const recorded: unknown[] = [];
+    for (const contextWindow of [200_000, 1_048_576]) {
+      await runNamedTask(
+        inOrder([answerTurn()]),
+        async ({ result, outputDir }) => {
+          expect(result.exitCode).toBe(0);
+          recorded.push((await Bun.file(join(outputDir, "run.json")).json()).compaction);
+        },
+        {
+          prepare: smallWindow(),
+          openRun: (config, ...rest) =>
+            openRun({ ...config, model: { ...config.model, contextWindow } }, ...rest),
+        },
+      );
+    }
+    expect(recorded).toEqual([
+      { enabled: true, contextWindow: 200_000, outputReserve: 16_384, keptMessagesBudget: 20 },
+      { enabled: true, contextWindow: 1_048_576, outputReserve: 16_384, keptMessagesBudget: 20 },
+    ]);
+  });
+
+  it("prints the thrash guard's line once per run, and no line for each compaction", async () => {
+    await runNamedTask(
+      inOrder([
+        readTurn(),
+        notesTurn(),
+        readTurn(),
+        notesTurn(),
+        readTurn(),
+        readTurn(),
+        answerTurn(),
+      ]),
+      async ({ result, sent, stderr, outputDir }) => {
+        expect(result.exitCode).toBe(0);
+        expect(sent).toHaveLength(7);
+        const completed = (await compactionEventsOf(outputDir)).filter(
+          ({ type }) => type === "compaction_completed",
+        );
+        expect(completed.map(({ data }) => data.outcome)).toEqual(["completed", "completed"]);
+        const line = `coding-agent: ${AUTOMATIC_COMPACTION_STOPPED_NOTICE}\n`;
+        expect(stderr.split(line)).toHaveLength(2);
+        expect(stderr.replace(line, "")).not.toContain("compaction");
+      },
+      { prepare: smallWindow() },
     );
   });
 });

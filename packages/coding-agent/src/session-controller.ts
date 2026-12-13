@@ -13,6 +13,7 @@ import type { CacheRetention, Message } from "@coding-agent/ai";
 import type { OpenAgentRun } from "./agent-run-factory.ts";
 import { CacheWarmer, type CacheWarmingOptions, type CacheWarmingStatus } from "./cache-warmer.ts";
 import { randomIds } from "./clock-and-ids.ts";
+import { AUTOMATIC_COMPACTION_STOPPED_NOTICE } from "./compaction/compactor.ts";
 import { keepFromOf } from "./compaction/cut-point.ts";
 import type { CompactSession, ManualCompactionStart } from "./compaction/manual-compaction.ts";
 import { messageOf, redactValue } from "./diagnostics.ts";
@@ -575,10 +576,6 @@ function lastModelTurnUsage(log: readonly SessionLogEntry[]): UsageTotals | unde
 // The Session notice a run that settles CANCELLATION_TIMEOUT adds (ADR 0009 §7.2).
 export const CANCELLATION_TIMEOUT_NOTICE =
   "A tool did not stop when the Coding Task was cancelled and may still be changing the repository.";
-
-// The Session notice the thrash guard adds, at most once per Agent Run (ADR 0009 §7.2).
-export const AUTOMATIC_COMPACTION_STOPPED_NOTICE =
-  "Automatic compaction stopped for the rest of this Coding Task: two compactions in a row did not free enough of the Context Window.";
 
 // The Session notice a Follow-up adds when its run could not start (ADR 0009 §7.2).
 export function followUpRefusedNotice(message: string): string {

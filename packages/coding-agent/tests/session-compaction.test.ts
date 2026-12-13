@@ -11,6 +11,7 @@ import {
 import type { AssistantMessage, ModelStream, ToolCallBlock } from "@coding-agent/ai";
 import { ReadParams } from "@coding-agent/tools";
 import { type AgentRunRequest, compactorFor, type OpenAgentRun } from "../src/agent-run-factory.ts";
+import { AUTOMATIC_COMPACTION_STOPPED_NOTICE } from "../src/compaction/compactor.ts";
 import {
   type CompactionSettings,
   DEFAULT_COMPACTION_SETTINGS,
@@ -18,7 +19,6 @@ import {
 import { resumeSession } from "../src/resume-session.ts";
 import { RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
 import {
-  AUTOMATIC_COMPACTION_STOPPED_NOTICE,
   type ControllerUpdate,
   createSessionController,
   type OpenedSession,

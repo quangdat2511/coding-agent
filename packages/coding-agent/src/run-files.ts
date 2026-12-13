@@ -24,6 +24,16 @@ export interface RunRecord {
   readonly tools: readonly string[];
   readonly systemPrompt: string;
   readonly pricing?: ModelCost;
+  readonly compaction: RunCompactionRecord;
+}
+
+// The values bound into the run's TranscriptCompactor, also when `enabled` is false. Unlike the
+// setting, `contextWindow` is the resolved Context Window of the run's model.
+export interface RunCompactionRecord {
+  readonly enabled: boolean;
+  readonly contextWindow: number;
+  readonly outputReserve: number;
+  readonly keptMessagesBudget: number;
 }
 
 export interface ResultRecord {

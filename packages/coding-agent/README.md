@@ -23,8 +23,9 @@ outside the Agent Run exits 70. A run that exits 0, 1 or 130 has written the thr
 The run prints the final assistant message on standard output. On standard error it prints one
 line with the outcome and whether the workspace changed, for example
 `coding-agent: succeeded; workspace changed: no`. A failed run adds a second line with the failure
-code and message. Every run that settles then prints the tokens and cost of its Model Turns, for
-example `coding-agent: usage: ↑12k ↓4.1k R8.0k W1.2k $0.042`: ↑ is uncached input, ↓ output, R
+code and message. Every run that settles then prints the tokens and cost of its Model Turns and of
+the summary request of each compaction, whatever its outcome, for example
+`coding-agent: usage: ↑12k ↓4.1k R8.0k W1.2k $0.042`: ↑ is uncached input, ↓ output, R
 cache reads and W cache writes, shown only when above zero. `$` is the cost recorded as `costUsd`
 in `result.json` and is left out when that cost is unknown. A run with no Model Turn prints
 `↑0 ↓0`, followed by `$0.00` when the model has a Model Cost. Both streams are diagnostic only
@@ -637,7 +638,12 @@ The `compaction` key holds the four settings of
   before consecutive Model Turns, the thrash guard stops the threshold for the rest of the Agent Run,
   and the Session view shows "Automatic compaction stopped for the rest of this Coding Task: two
   compactions in a row did not free enough of the Context Window." once. With `enabled` false, no
-  Agent Run compacts. Headless runs do not compact yet.
+  Agent Run compacts.
+- `coding-agent run` compacts the same way under both Evaluation Profiles: `openRun` composes the
+  port with an empty carried Transcript and no previous compaction. It prints no line for each
+  compaction, and the thrash guard prints the same text once on standard error. `costUsd` adds the
+  usage of every compaction (`collectRunCost` in `src/turn-cost.ts`), and `run.json` records the
+  bound values (see [Files written](#files-written)).
 - The Session Controller's `session.compact { focus? }` runs a Manual Compaction while no Agent Run
   is active, whatever `enabled` says, and the thrash guard does not count it.
   `createManualCompaction` (`src/compaction/manual-compaction.ts`) refuses with
@@ -931,6 +937,7 @@ carries `"schemaVersion": 2`.
 | `verification` | `command`, or `null` when no command is configured |
 | `tools` | the name of each registered tool |
 | `systemPrompt` | the assembled system prompt |
+| `compaction` | `enabled`, `contextWindow`, `outputReserve` and `keptMessagesBudget`: the values bound into the run's compaction, also when `enabled` is false. `contextWindow` is the Context Window of the run's model, and the output cap stays in `sampling` |
 
 **`events.jsonl`** holds one Run Event on each line, in the envelope of
 [ADR 0002](../../docs/adr/0002-agent-session-state-machine-and-event-protocol.md) with
@@ -944,7 +951,10 @@ without returning a result, carries a Closing Tool Result with `isError: true`. 
 carries `carriedMessages`, which is always 0 in a headless run. A headless run takes no Steer, so
 its log holds no `steer_taken`. The `run_settled` of a run that started and did not succeed carries
 its Outcome Note as `outcomeNote`, and any `run_settled` carries `wordingFailure` when Coding Agent
-could not word a Closing Tool Result or the note. Logs written before these fields existed have the
+could not word a Closing Tool Result or the note. `compaction_started` and `compaction_completed`
+are written like the other events, and `compaction_completed` keeps its `details` whole: the notes,
+the file lists, and the Context Tokens before and after. Only a Tool Result's `details` is left out.
+Logs written before these fields existed have the
 same `schemaVersion`, so a reader treats each of them as optional.
 
 The Agent Run never waits for the log. A killed process can therefore lose the last events. A

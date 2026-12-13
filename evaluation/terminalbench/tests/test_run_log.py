@@ -5,12 +5,18 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from coding_agent_terminalbench.run_log import RunLog, RunLogError, load_run_log
+from coding_agent_terminalbench.run_log import (
+    CompactionRecord,
+    RunLog,
+    RunLogError,
+    load_run_log,
+)
 from tests.support import (
     DEFAULT,
     OBJECTIVE,
     RUN_ID,
     SYSTEM_PROMPT,
+    compacting_events,
     complete_events,
     result_record_data,
     run_record_data,
@@ -219,6 +225,33 @@ class RunLogTest(unittest.TestCase):
         self.assertEqual(log.usage.input, 1_200)
         self.assertEqual(log.usage.output, 48)
         self.assertEqual(log.usage.cached, 1_000)
+
+    def test_a_truncated_log_also_sums_the_usage_of_every_compaction(self) -> None:
+        log = self.read(log=compacting_events(settled=False), result=None)
+
+        # Three Model Turns and three compactions: completed, failed and cancelled.
+        self.assertEqual(log.usage.input, 4_100)
+        self.assertEqual(log.usage.output, 145)
+        self.assertEqual(log.usage.cached, 1_200)
+
+    def test_reads_the_compaction_settings_that_run_json_records(self) -> None:
+        log = self.read()
+
+        self.assertEqual(
+            log.record.compaction,
+            CompactionRecord(
+                enabled=True,
+                context_window=1_000_000,
+                output_reserve=16_384,
+                kept_messages_budget=20_000,
+            ),
+        )
+
+    def test_a_run_json_written_before_compaction_has_no_compaction_record(self) -> None:
+        record = run_record_data()
+        del record["compaction"]
+
+        self.assertIsNone(self.read(record=record).record.compaction)
 
     def test_a_count_that_no_provider_recorded_stays_absent(self) -> None:
         log = complete_events()
