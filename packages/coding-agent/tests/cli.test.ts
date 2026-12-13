@@ -235,7 +235,7 @@ describe("the coding-agent executable", () => {
           cwd: directory,
         });
         expect(firstLine(stderr)).toBe(
-          "coding-agent: no credential for --provider anthropic: set ANTHROPIC_API_KEY",
+          "coding-agent: no credential for anthropic/claude-haiku-4-5: set ANTHROPIC_API_KEY",
         );
         expect(exitCode).toBe(2);
       });
@@ -282,9 +282,14 @@ describe("the coding-agent executable", () => {
 
   it.each([
     {
-      name: "--model without --provider",
-      args: ["--model", "m"],
-      expected: "--provider and --model go together",
+      name: "--provider without --model",
+      args: ["run", ...required.slice(0, 4), ...required.slice(6)],
+      expected: "--provider needs --model",
+    },
+    {
+      name: "a missing --model",
+      args: ["run", ...required.slice(0, 2), ...required.slice(6)],
+      expected: "--model is required",
     },
     {
       name: "a missing --task-file",
@@ -300,12 +305,6 @@ describe("the coding-agent executable", () => {
       name: "an unknown flag",
       args: ["run", ...required, "--nope"],
       expected: 'unknown flag "--nope"',
-    },
-    {
-      name: "an unknown provider",
-      args: ["run", ...required.slice(0, 2), ...required.slice(4), "--provider", "mistral"],
-      expected:
-        '--provider must be one of anthropic, openrouter, openai, google, xai, opencode, not "mistral"',
     },
     {
       name: "an approval policy of ask",
@@ -330,6 +329,11 @@ describe("the coding-agent executable", () => {
 
   it.skipIf(!cleanChain).each<ConfigurationErrorCase>([
     {
+      name: "an unknown provider",
+      flags: { "--provider": "mistral" },
+      expected: '--provider "mistral" is not a known provider',
+    },
+    {
       name: "an unknown model",
       flags: { "--model": "no-such-model" },
       expected: '--model "no-such-model" is not a known anthropic model',
@@ -343,7 +347,7 @@ describe("the coding-agent executable", () => {
     {
       name: "a missing credential",
       env: {},
-      expected: "no credential for --provider anthropic: set ANTHROPIC_API_KEY",
+      expected: "no credential for anthropic/claude-haiku-4-5: set ANTHROPIC_API_KEY",
     },
     {
       name: "a blank verification command",
@@ -382,15 +386,106 @@ describe("the coding-agent executable", () => {
     },
   );
 
-  it.skipIf(!cleanChain)(
-    "exits 0 on the named task against recorded Google responses and writes the three files",
-    async () => {
+  it
+    .skipIf(!cleanChain)
+    .each<{ reference: string; env: Record<string, string>; expected: string }>([
+      {
+        reference: "openai/gpt-5.5",
+        env: { OPENROUTER_API_KEY: secret },
+        expected: "no credential for openai/gpt-5.5: set OPENAI_API_KEY",
+      },
+      {
+        reference: 'synthetic-key-with-"quote-and-\\-slash',
+        env: { GOOGLE_API_KEY: 'synthetic-key-with-"quote-and-\\-slash' },
+        expected: '--model "[redacted]" is not a known model',
+      },
+    ])(
+    "refuses a model reference with the expected diagnostic for $expected",
+    async ({ reference, env, expected }) => {
+      await withTemporaryDirectory(async (cwd) => {
+        const result = await run(
+          ["run", ...required.slice(0, 2), "--model", reference, ...required.slice(6)],
+          cwd,
+          env,
+        );
+        expect(result).toMatchObject({
+          exitCode: 2,
+          stdout: "",
+          stderr: `coding-agent: ${expected}\n`,
+        });
+        expect(await readdir(cwd)).toEqual([]);
+      });
+    },
+  );
+
+  it.skipIf(!cleanChain).each([
+    {
+      reference: "shared",
+      message:
+        '--model "shared" names more than one model: anthropic/shared, google/shared, openai/shared, opencode/shared. Write it as <provider>/<model-id>',
+    },
+    {
+      reference: "google/route-3.5",
+      message:
+        '--model "google/route-3.5" is not a known google model; did you mean anthropic/google/route-3.5 or openai/route-3.5 or xai/ROUTE-3-5?',
+    },
+    {
+      reference: "route-3.6",
+      message:
+        '--model "route-3.6" is not a known model; did you mean xai/route-3.6-preview or openai/route-3.5?',
+    },
+  ])("refuses --model $reference against a synthetic inventory", async ({ reference, message }) => {
+    await withTemporaryDirectory(async (cwd) => {
+      const inventory = join(import.meta.dir, "support", "model-reference-inventory.ts");
+      const result = await runProcess(
+        [
+          ...bunLikeShebang,
+          "--preload",
+          inventory,
+          bin,
+          "run",
+          "--task-file",
+          "task.md",
+          "--model",
+          reference,
+          "--approval-policy",
+          "auto-approve",
+          "--output-dir",
+          "out",
+        ],
+        { cwd, env: { GOOGLE_API_KEY: secret } },
+      );
+      expect(result).toMatchObject({
+        exitCode: 2,
+        stdout: "",
+        stderr: `coding-agent: ${message}\n`,
+      });
+      expect(await readdir(cwd)).toEqual([]);
+    });
+  });
+
+  it.skipIf(!cleanChain).each([READ_ONLY_RUN.model, `google/${READ_ONLY_RUN.model}`])(
+    "runs the named task with --model %s against recorded Google responses",
+    async (reference) => {
       await withTemporaryDirectory(async (directory) => {
         await cp(NAMED_TASK_REPO, join(directory, "repo"), { recursive: true });
-        const { exitCode, stdout, stderr } = await runProcess(replayedNamedTask, {
-          cwd: directory,
-          env: replayEnv(READ_ONLY_RUN.fixtures),
-        });
+        const args = [
+          "run",
+          "--task-file",
+          NAMED_TASK_FILE,
+          "--model",
+          reference,
+          "--repo-root",
+          "repo",
+          "--approval-policy",
+          "auto-approve",
+          "--output-dir",
+          "out",
+        ];
+        const { exitCode, stdout, stderr } = await runProcess(
+          [...bunLikeShebang, "--preload", replayProvider, bin, ...args],
+          { cwd: directory, env: replayEnv(READ_ONLY_RUN.fixtures) },
+        );
 
         expect(stderr).toBe(succeededReadOnly);
         expect(exitCode).toBe(0);
@@ -404,6 +499,8 @@ describe("the coding-agent executable", () => {
           schemaVersion: 2,
           codingAgent: { commit: null },
           profile: "default",
+          provider: "google",
+          model: READ_ONLY_RUN.model,
           tools: ["read", "grep", "find", "ls", "write", "edit", "bash"],
         });
         expect(await lastEventType(outputDir)).toBe("run_settled");

@@ -27,6 +27,11 @@ figures are produced at each vendor's maximum effort inside the vendor's own har
 frontier account exists. And the job will be re-run, so the choice is judged per dollar of
 subscription rather than per token.
 
+**Amendment (CDA-371).** Coding Agent resolves the Model Reference before lookup. For a known
+provider prefix it splits at the first `/`, so `opencode/deepseek-v4.1-flash` names the same
+model as `getModel("opencode", "deepseek-v4.1-flash")`. `ProviderDirectory.getModel` matches the
+provider and model id exactly, including case.
+
 On [the Terminal-Bench leaderboard](https://www.tbench.ai/leaderboard), read again on 2026-11-18
 from the 4.1.0 rows in the [4.1.0 release table](https://www.tbench.ai/news/terminal-bench-4-1)
 (five trials per row): Claude Opus 5.5 65.8%, Claude Sonnet 5.5 63.9%, GPT-6.1 Sol 60.9%, GPT-6

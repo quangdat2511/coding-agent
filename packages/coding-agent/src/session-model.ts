@@ -2,7 +2,6 @@ import { homedir } from "node:os";
 import { messageOf, type Redact } from "./diagnostics.ts";
 import {
   type CredentialSource,
-  givenModelRefusal,
   type ModelId,
   type ModelSettings,
   resolveModelSettings,
@@ -11,16 +10,13 @@ import { listSessions, type SessionListEntry } from "./session-list.ts";
 import { type SessionLocks, shownPath } from "./session-lock.ts";
 import { shownSessionName } from "./session-name.ts";
 
-export type ModelSource =
-  | { readonly kind: "flags" }
-  | { readonly kind: "session"; readonly id: string; readonly name?: string };
+type ModelSource = { readonly id: string; readonly name?: string };
 
 export type ChosenModel = ModelId & { readonly from: ModelSource };
 
 type SessionFacts = Pick<SessionListEntry, "id" | "name" | "model">;
 
 export interface ModelFacts {
-  readonly given?: ModelId;
   // As its file was read under its lock. A new Session has no model.
   readonly opened?: SessionFacts;
   readonly listed: readonly SessionListEntry[];
@@ -40,15 +36,13 @@ function newestModel(listed: readonly SessionListEntry[]): ChosenModel | undefin
 }
 
 const fromSession = ({ id, name }: SessionFacts): ModelSource =>
-  name === undefined ? { kind: "session", id } : { kind: "session", id, name };
+  name === undefined ? { id } : { id, name };
 
 export function chooseModel({
-  given,
   opened,
   listed,
   startingCheckout = [],
 }: ModelFacts): ChosenModel | undefined {
-  if (given !== undefined) return { ...given, from: { kind: "flags" } };
   if (opened?.model !== undefined) return { ...opened.model, from: fromSession(opened) };
   return newestModel(listed) ?? newestModel(startingCheckout);
 }
@@ -65,9 +59,6 @@ export function checkModel(
   const resolved = resolveModelSettings(chosen, env);
   if (resolved.ok) return resolved;
   const { from } = chosen;
-  if (from.kind === "flags") {
-    return { ok: false, message: givenModelRefusal(chosen, resolved.problem).message };
-  }
   // Redacted before the name is cut: a cut credential would no longer match.
   const session = shownSessionName({ id: from.id, name: redact(from.name ?? "") });
   const subject = `${chosen.provider}/${chosen.id}, the model of Session ${session},`;
@@ -100,20 +91,19 @@ async function listedIn(
   }
 }
 
-// Lists the Repository Root's Sessions only when neither the flags nor the opened Session give a
-// model, since that reads every Session file, and the starting checkout's only when the Repository
+// Lists the Repository Root's Sessions only when the opened Session gives no model, since that
+// reads every Session file, and the starting checkout's only when the Repository
 // Root's give none either. `startingLocks` is the starting checkout's root in a process started
 // with `--worktree`.
 export async function resolveSessionModel(
-  given: ModelId | undefined,
   opened: SessionFacts,
   locks: SessionLocks,
   env: CredentialSource,
   redact: Redact,
   startingLocks?: SessionLocks,
 ): Promise<CheckedModel> {
-  let facts: ModelFacts = { ...(given === undefined ? {} : { given }), opened, listed: [] };
-  if (given === undefined && opened.model === undefined) {
+  let facts: ModelFacts = { opened, listed: [] };
+  if (opened.model === undefined) {
     const here = await listedIn(locks);
     if (!here.ok) return here;
     facts = { ...facts, listed: here.value };
@@ -124,6 +114,6 @@ export async function resolveSessionModel(
     }
   }
   const chosen = chooseModel(facts);
-  if (chosen === undefined) return { ok: false, message: "No model: pass --provider and --model" };
+  if (chosen === undefined) return { ok: false, message: "No model: pass --model" };
   return checkModel(chosen, env, redact);
 }

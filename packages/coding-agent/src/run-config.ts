@@ -4,14 +4,16 @@ import { dirname, resolve } from "node:path";
 import type { RunLimits } from "@coding-agent/agent-core";
 import {
   createProviderDirectory,
+  defaultProviders,
   type Model,
   PROVIDER_CREDENTIAL_ENV_VARS,
   PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER,
 } from "@coding-agent/ai";
 import { errnoOf, normalizeWindowsShellPath } from "@coding-agent/tools";
-import { type Redact, redactorOfAll } from "./diagnostics.ts";
+import { type Redact, redactorOfAll, redactorOfFlagDiagnostics } from "./diagnostics.ts";
 import { readAtMost } from "./files.ts";
-import { type AgentRunFlags, isProviderId, type ProviderId } from "./flags.ts";
+import type { AgentRunFlags, ProviderId } from "./flags.ts";
+import { resolveModelReference } from "./model-reference.ts";
 import type { Profile, RunArgs } from "./run-args.ts";
 
 // The ADR 0003 §4 defaults. CDA-59 chose cancellationGraceMs: long enough for a tool or
@@ -528,19 +530,25 @@ export type ResolvedModel =
 const snapshotOf = (source: CredentialSource): CredentialSnapshot =>
   isCredentialSnapshot(source) ? source : captureCredentialSnapshot(source);
 
+const isProviderId = (provider: string): provider is ProviderId =>
+  Object.hasOwn(PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER, provider);
+
 export function resolveModelSettings(
   { provider, id }: ModelId,
   source: CredentialSource,
 ): ResolvedModel {
-  const unknown = { ok: false, problem: { code: "unknown_model" } } as const;
-  if (!isProviderId(provider)) return unknown;
   const model = createProviderDirectory().getModel(provider, id);
-  if (model === undefined) return unknown;
+  if (model === undefined || !isProviderId(provider)) {
+    return { ok: false, problem: { code: "unknown_model" } };
+  }
+  return modelSettingsWithCredential(model, provider, source);
+}
 
+function modelSettingsWithCredential(model: Model, provider: ProviderId, source: CredentialSource) {
   const variables = PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER[provider];
   const resolvedCredential = snapshotOf(source).resolve(variables);
   if (resolvedCredential === undefined) {
-    return { ok: false, problem: { code: "no_credential", variables } };
+    return { ok: false, problem: { code: "no_credential", variables } } as const;
   }
 
   return {
@@ -551,27 +559,43 @@ export function resolveModelSettings(
       sampling: SAMPLING_BY_PROVIDER[provider],
       transportRetryBound: TRANSPORT_RETRY_BOUND,
     },
-  };
+  } as const;
 }
 
 export function providerCredentials(source: CredentialSource): ResolvedCredential[] {
   return [...snapshotOf(source).all()];
 }
 
-export function givenModelRefusal(given: ModelId, problem: ModelProblem): Refusal {
-  switch (problem.code) {
-    case "unknown_model":
-      return refuse("--model", `--model "${given.id}" is not a known ${given.provider} model`);
-    case "no_credential":
-      return refuse(
-        problem.variables[0],
-        `no credential for --provider ${given.provider}: set ${problem.variables.join(" or ")}`,
-      );
-    default: {
-      const unhandled: never = problem;
-      throw new Error(`Unhandled model problem: ${JSON.stringify(unhandled)}`);
-    }
+export function resolveGivenModelSettings(
+  text: string,
+  provider: string | undefined,
+  source: CredentialSource,
+): Checked<ModelSettings> {
+  const providers = defaultProviders();
+  const reference = resolveModelReference(
+    {
+      providers: providers.map(({ id }) => id),
+      models: providers.flatMap((provider) => provider.getModels()),
+    },
+    text,
+    provider,
+  );
+  if (!reference.ok) {
+    const redact = redactorOfFlagDiagnostics(snapshotOf(source));
+    return refuse(reference.field, redact(reference.message));
   }
+
+  const resolvedProvider = reference.model.provider;
+  if (!isProviderId(resolvedProvider)) {
+    return refuse("--model", `no execution settings for provider ${resolvedProvider}`);
+  }
+  const model = modelSettingsWithCredential(reference.model, resolvedProvider, source);
+  if (model.ok) return model;
+  const { variables } = model.problem;
+  return refuse(
+    variables[0],
+    `no credential for ${resolvedProvider}/${reference.model.id}: set ${variables.join(" or ")}`,
+  );
 }
 
 export type WorkspaceSettings = Pick<
@@ -608,9 +632,12 @@ export async function resolveAgentRunSettings(
   flags: AgentRunFlags,
   context: ResolveRunConfigContext,
 ): Promise<Checked<AgentRunSettings>> {
-  const given = { provider: flags.provider, id: flags.model };
-  const model = resolveModelSettings(given, context.credentials ?? context.env);
-  if (!model.ok) return givenModelRefusal(given, model.problem);
+  const model = resolveGivenModelSettings(
+    flags.model,
+    flags.provider,
+    context.credentials ?? context.env,
+  );
+  if (!model.ok) return model;
   const workspace = await resolveWorkspaceSettings(flags, context);
   if (!workspace.ok) return workspace;
   return pass({ ...model.value, ...workspace.value });

@@ -122,7 +122,7 @@ class RunSettledTest(unittest.TestCase):
 class ProviderListTest(unittest.TestCase):
     def test_the_providers_are_the_ones_of_adr_0005(self) -> None:
         adr = (REPO_ROOT / "docs/adr/0005-terminalbench-evaluation-protocol.md").read_text("utf-8")
-        line = re.search(r"--provider <provider>\s+required\s+(.+)", adr)
+        line = re.search(r"--provider <provider>\s+optional\s+(.+)", adr)
         assert line is not None
         self.assertEqual(list(PROVIDER_KEY_VARIABLES), line.group(1).strip().split(" | "))
 

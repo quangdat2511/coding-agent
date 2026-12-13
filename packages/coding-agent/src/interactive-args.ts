@@ -15,15 +15,13 @@ import {
   fail,
   fieldsOf,
   flagTable,
+  modelFlagProblem,
   NO_EXTENSIONS_FLAG,
   NO_PROMPT_TEMPLATES_FLAG,
   PROMPT_TEMPLATE_FLAG,
-  type ProviderId,
   problem,
   promptTemplateFlagHelp,
-  providers,
   readFlags,
-  requireOneOf,
   TRUST_REPO_EXTENSIONS_FLAG,
   type UsageError,
 } from "./flags.ts";
@@ -43,8 +41,8 @@ export interface SessionRequest {
 }
 
 export type InteractiveArgs = Pick<AgentRunFlags, "repoRoot"> & {
-  // Left out, the model follows the Session.
-  readonly model?: { readonly provider: ProviderId; readonly id: string };
+  // The id carries unparsed --model text here. Left out, the model follows the Session.
+  readonly model?: { readonly provider?: string; readonly id: string };
   readonly approvalPolicy: "ask";
   readonly worktree?: WorktreeRequest;
   readonly continueLatest?: true;
@@ -88,22 +86,17 @@ const fieldOf = new Map([
   [RESUME_SHORT_FLAG, "pickSession"] as const,
 ]);
 
-const UNPAIRED_FLAGS_MESSAGE = `${agentRunFlagOf.provider} and ${agentRunFlagOf.model} go together`;
-
-export const INTERACTIVE_USAGE = `usage: coding-agent [${agentRunFlagOf.provider} <provider> ${agentRunFlagOf.model} <model-id>]
+export const INTERACTIVE_USAGE = `usage: coding-agent [${agentRunFlagOf.provider} <provider>] [${agentRunFlagOf.model} <model-reference>]
                     [${agentRunFlagOf.repoRoot} <dir>] [${WORKTREE_FLAG} [name]]
                     [${CONTINUE_SHORT_FLAG} | ${CONTINUE_FLAG} | ${RESUME_SHORT_FLAG} | ${RESUME_FLAG} | ${SESSION_FLAG} <id>]
                     [${EXTENSION_FLAG} <path>]... [${NO_EXTENSIONS_FLAG}] [${TRUST_REPO_EXTENSIONS_FLAG}]
                     [${PROMPT_TEMPLATE_FLAG} <path>]... [${NO_PROMPT_TEMPLATES_FLAG}]
 
 ${flagTable([
-  [
-    agentRunFlagHelp.provider[0],
-    `optional  ${Object.keys(providers).join(" | ")}, with ${agentRunFlagOf.model}`,
-  ],
+  agentRunFlagHelp.provider,
   [
     agentRunFlagHelp.model[0],
-    "optional  model identifier within that provider; left out, the Session's model",
+    `optional  ${agentRunFlagHelp.model[1]}; defaults to the Session's model`,
   ],
   agentRunFlagHelp.repoRoot,
   [
@@ -149,16 +142,12 @@ export function parseInteractiveArgs(
   if ("problem" in read) return fail(read.problem);
   const { raw, repeated } = read;
 
-  let model: InteractiveArgs["model"];
-  if (raw.provider === undefined && raw.model !== undefined) {
-    return fail(problem(agentRunFlagOf.provider, UNPAIRED_FLAGS_MESSAGE));
-  }
-  if (raw.provider !== undefined) {
-    if (raw.model === undefined) return fail(problem(agentRunFlagOf.model, UNPAIRED_FLAGS_MESSAGE));
-    const provider = requireOneOf(agentRunFlagOf.provider, raw.provider, providers);
-    if (typeof provider !== "string") return fail(provider);
-    model = { provider, id: raw.model };
-  }
+  const invalidModel = modelFlagProblem(raw.model, raw.provider);
+  if (invalidModel !== undefined) return fail(invalidModel);
+  const model =
+    raw.model === undefined
+      ? undefined
+      : { id: raw.model, ...(raw.provider === undefined ? {} : { provider: raw.provider }) };
 
   let worktree: WorktreeRequest | undefined;
   if (raw.worktree !== undefined) {

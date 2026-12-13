@@ -282,26 +282,13 @@ describe("refusing a bad interactive invocation", () => {
       name: "--provider without --model",
       argv: ["--provider", "anthropic"],
       flag: "--model",
-      message: "--provider and --model go together",
-    },
-    {
-      name: "--model without --provider",
-      argv: ["--continue", "--model", "claude-haiku-4-5"],
-      flag: "--provider",
-      message: "--provider and --model go together",
+      message: "--provider needs --model",
     },
     {
       name: "an unknown provider without --model",
       argv: ["--provider", "mistral"],
       flag: "--model",
-      message: "--provider and --model go together",
-    },
-    {
-      name: "an unknown provider",
-      argv: ["--provider", "mistral", "--model", "m"],
-      flag: "--provider",
-      message:
-        '--provider must be one of anthropic, openrouter, openai, google, xai, opencode, not "mistral"',
+      message: "--provider needs --model",
     },
     {
       name: "a flag without a value",

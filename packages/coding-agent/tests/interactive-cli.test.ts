@@ -48,12 +48,33 @@ const startCliOnTerminal = (args: readonly string[], cwd: string, env: Record<st
     env: { CODING_AGENT_OFFLINE: "1", ...agentHome(cwd), ...env },
   });
 
+async function expectStartupModel(
+  args: readonly string[],
+  root: string,
+  env: Record<string, string>,
+  reference: string,
+) {
+  const { child, output } = startCliOnTerminal(args, root, env);
+  try {
+    for (const end = Date.now() + 15_000; !output().includes(reference); await Bun.sleep(20)) {
+      if (child.exitCode !== null || Date.now() > end) {
+        throw new Error(`no frame with ${reference} (exit code ${child.exitCode}):\n${output()}`);
+      }
+    }
+    child.kill("SIGTERM");
+    expect(await child.exited).toBe(130);
+  } finally {
+    child.kill("SIGKILL");
+    await child.exited;
+  }
+}
+
 describe("the coding-agent executable on the interactive path", () => {
   it("exits 2 with the usage of both entry points on --provider without --model", async () => {
     const { exitCode, stdout, stderr } = await run(["--provider", "google"]);
 
     expect(exitCode).toBe(2);
-    expect(firstLine(stderr)).toBe("coding-agent: --provider and --model go together");
+    expect(firstLine(stderr)).toBe("coding-agent: --provider needs --model");
     expect(stderr).toContain("usage: coding-agent [--provider");
     expect(stderr).toContain("usage: coding-agent run");
     expect(stdout).toBe("");
@@ -61,15 +82,10 @@ describe("the coding-agent executable on the interactive path", () => {
 
   it.each([
     {
-      name: "--model without --provider",
-      args: ["--model", READ_ONLY_RUN.model],
-      expected: "--provider and --model go together",
-    },
-    {
-      name: "an unknown provider",
-      args: ["--provider", "mistral", "--model", "m"],
+      name: "a model id with a trailing slash",
+      args: ["--model", "openai/"],
       expected:
-        '--provider must be one of anthropic, openrouter, openai, google, xai, opencode, not "mistral"',
+        '--model "openai/" is not a model reference: write <provider>/<model-id> or <model-id>',
     },
     {
       name: "--approval-policy, which the interactive path does not take",
@@ -116,12 +132,61 @@ describe("the coding-agent executable on the interactive path", () => {
     expect(stdout).toBe("");
   });
 
+  it.each(["", " ", " openai/gpt-5", "openai/gpt-5 ", "/gpt-5"])(
+    "refuses malformed --model text %j before checking for a terminal",
+    async (reference) => {
+      const { exitCode, stdout, stderr } = await run([`--model=${reference}`]);
+      expect(exitCode).toBe(2);
+      expect(stdout).toBe("");
+      expect(firstLine(stderr)).toBe(
+        `coding-agent: --model ${JSON.stringify(reference)} is not a model reference: write <provider>/<model-id> or <model-id>`,
+      );
+    },
+  );
+
+  it("redacts a credential pasted into a malformed --model value", async () => {
+    const credential = 'synthetic-key-with-"quote-and-\\-slash';
+    const { exitCode, stderr } = await run(["--model", `${credential} `], {
+      GOOGLE_API_KEY: credential,
+    });
+    expect(exitCode).toBe(2);
+    expect(firstLine(stderr)).toStartWith(
+      'coding-agent: --model "[redacted] " is not a model reference',
+    );
+  });
+
   it.skipIf(noPseudoTerminal).each<{
     name: string;
     args: readonly string[];
     env: Record<string, string>;
     expected: string;
   }>([
+    {
+      name: "an unknown explicit provider",
+      args: ["--provider", "Mistral", "--model", "m"],
+      env: {},
+      expected: 'coding-agent: --provider "Mistral" is not a known provider',
+    },
+    {
+      name: "a known prefix with no matching model",
+      args: ["--model", "anthropic/claude-opus-4.6"],
+      env: { OPENROUTER_API_KEY: secret },
+      expected:
+        'coding-agent: --model "anthropic/claude-opus-4.6" is not a known anthropic model; did you mean openrouter/anthropic/claude-opus-4.6 or anthropic/claude-opus-4-6',
+    },
+    {
+      name: "an unknown prefix treated as a bare model id",
+      args: ["--model", "unknown-prefix/unlisted-id"],
+      env: {},
+      expected: 'coding-agent: --model "unknown-prefix/unlisted-id" is not a known model',
+    },
+    {
+      name: "a differently cased model id",
+      args: ["--model", "google/GEMINI-3.5-FLASH-LITE"],
+      env: { GOOGLE_API_KEY: secret },
+      expected:
+        'coding-agent: --model "google/GEMINI-3.5-FLASH-LITE" is not a known google model; did you mean google/gemini-3.5-flash-lite',
+    },
     {
       name: "an unknown model",
       args: ["--provider", "google", "--model", "no-such-model"],
@@ -132,13 +197,13 @@ describe("the coding-agent executable on the interactive path", () => {
       name: "a model whose credential is missing",
       args: provider,
       env: {},
-      expected: "coding-agent: no credential for --provider google",
+      expected: `coding-agent: no credential for google/${READ_ONLY_RUN.model}`,
     },
     {
       name: "an empty command line in a Repository Root with no Session",
       args: [],
       env: { GOOGLE_API_KEY: secret },
-      expected: "coding-agent: No model: pass --provider and --model",
+      expected: "coding-agent: No model: pass --model",
     },
   ])(
     "exits 2 on $name before it takes the screen",
@@ -153,12 +218,42 @@ describe("the coding-agent executable on the interactive path", () => {
     30_000,
   );
 
-  it.skipIf(noPseudoTerminal)(
-    "starts on an empty command line with the model of the newest Session",
-    async () => {
+  it.skipIf(noPseudoTerminal).each([
+    {
+      args: ["--provider", "openrouter", "--model", "google/gemma-4-31b-it:free"],
+      reference: "openrouter/google/gemma-4-31b-it:free",
+    },
+    {
+      args: ["--model", "aion-labs/aion-2.0"],
+      reference: "openrouter/aion-labs/aion-2.0",
+    },
+    {
+      args: ["--model", "openrouter/google/gemma-4-31b-it:free"],
+      reference: "openrouter/google/gemma-4-31b-it:free",
+    },
+  ])("starts with $reference from explicit flags", async ({ args, reference }) => {
+    await withTemporaryDirectory(async (root) => {
+      await expectStartupModel(args, root, { OPENROUTER_API_KEY: secret }, reference);
+    });
+  });
+
+  it.skipIf(noPseudoTerminal).each<{
+    model: { provider: string; id: string; name: string };
+    env: Record<string, string>;
+  }>([
+    {
+      model: { provider: "google", id: READ_ONLY_RUN.model, name: "Flash-Lite" },
+      env: { GOOGLE_API_KEY: secret },
+    },
+    {
+      model: { provider: "openrouter", id: "openai/gpt-5.5", name: "OpenRouter GPT 5.5" },
+      env: { OPENROUTER_API_KEY: secret },
+    },
+  ])(
+    "starts on an empty command line with the newest Session's exact $model.provider/$model.id",
+    async ({ model, env }) => {
       await withTemporaryDirectory(async (directory) => {
         const root = await realpath(directory);
-        const model = { provider: "google", id: READ_ONLY_RUN.model, name: "Flash-Lite" };
         await writeSessionLines(
           sessionsFolder(agentHome(root).CODING_AGENT_HOME, root),
           SAVED_SESSION_ID,
@@ -168,20 +263,7 @@ describe("the coding-agent executable on the interactive path", () => {
             ...runLines("run-1", "fix login redirect", "11:00", { model }),
           ],
         );
-        const { child, output } = startCliOnTerminal([], root, { GOOGLE_API_KEY: secret });
-        try {
-          const shown = `google/${READ_ONLY_RUN.model}`;
-          for (const end = Date.now() + 15_000; !output().includes(shown); await Bun.sleep(20)) {
-            if (child.exitCode !== null || Date.now() > end) {
-              throw new Error(`no frame with ${shown} (exit code ${child.exitCode}):\n${output()}`);
-            }
-          }
-          child.kill("SIGTERM");
-          expect(await child.exited).toBe(130);
-        } finally {
-          child.kill("SIGKILL");
-          await child.exited;
-        }
+        await expectStartupModel([], root, env, `${model.provider}/${model.id}`);
       });
     },
     30_000,

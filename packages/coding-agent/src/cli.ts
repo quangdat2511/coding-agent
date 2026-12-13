@@ -8,7 +8,7 @@ import { checkAncestorCredentials } from "./ancestor-credentials.ts";
 import { BUILD_INFO, formatVersion } from "./build-info.ts";
 import { createConfiguredChildLauncher } from "./child-launcher.ts";
 import { parseCommandLine } from "./command-line.ts";
-import { diagnostic } from "./diagnostics.ts";
+import { diagnostic, redactorOfFlagDiagnostics } from "./diagnostics.ts";
 import { runHeadless } from "./headless.ts";
 import { markProcessNonDumpable } from "./non-dumpable.ts";
 import { dropPtraceCapability } from "./ptrace-capability.ts";
@@ -80,7 +80,8 @@ async function main(
   }
   const parsed = parseCommandLine(argv, cwd);
   if (!parsed.ok) {
-    stderr.write(`${diagnostic(parsed.message)}\n${parsed.usage}\n`);
+    const redact = redactorOfFlagDiagnostics(captureCredentialSnapshot(env));
+    stderr.write(`${diagnostic(redact(parsed.message))}\n${parsed.usage}\n`);
     return 2;
   }
   // Snapshot credentials into a closure and scrub process.env immediately after argument parsing,

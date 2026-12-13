@@ -15,6 +15,14 @@ The person's own file of Coding Agent settings, read once when Coding Agent star
 never supplies one.
 _Avoid_: Config file, preferences, project settings
 
+<!-- Amendment (CDA-371) -->
+
+**Model Reference**:
+The text a person writes to name one model: `<provider>/<model-id>`, or a model id alone when
+exactly one Model Provider in the Provider Directory has it. It resolves to exactly one model or
+is refused; it never picks a nearest match.
+_Avoid_: Model pattern, model spec, model alias, model string
+
 ### Sessions
 
 **Session**:

@@ -23,6 +23,16 @@ export function redactorOfAll(credentials: Iterable<{ reveal(): string }>): Reda
     longestFirst.reduce((redacted, credential) => redactorOf(credential)(redacted), text);
 }
 
+// Flag diagnostics can contain JSON-quoted values as well as unquoted text.
+export function redactorOfFlagDiagnostics(credentials: Iterable<{ reveal(): string }>): Redact {
+  const literals = [...credentials];
+  const escaped = literals
+    .map((credential) => credential.reveal())
+    .map((value) => JSON.stringify(value).slice(1, -1))
+    .map((value) => ({ reveal: () => value }));
+  return redactorOfAll([...literals, ...escaped]);
+}
+
 // Replaces the credential through `redact` in every string and property name of `value` (ADR 0009
 // §4.4): a provider error or a Tool Result can carry it as either. It returns `value` itself when
 // nothing changed, so a value that carries no credential goes on as it came.

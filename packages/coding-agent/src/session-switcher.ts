@@ -168,7 +168,7 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
           kept = keptModelNotice(current.model, undefined);
         } else if (model.provider !== current.model.provider || model.id !== current.model.id) {
           const checked = checkModel(
-            { ...model, from: { kind: "session", id: sessionId, name } },
+            { ...model, from: { id: sessionId, name } },
             options.credentials ?? env,
             redact,
           );

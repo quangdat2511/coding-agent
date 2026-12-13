@@ -25,23 +25,13 @@ const flash = { provider: "google", id: "gemini-3.5-flash-lite" };
 const gpt = { provider: "openai", id: "gpt-5" };
 
 describe("choosing the Session's model", () => {
-  it("takes the given flags over the resumed Session's model and every listed one", () => {
-    expect(
-      chooseModel({
-        given: { provider: "openai", id: "gpt-5" },
-        opened: { id: "1a2b", name: "fix login redirect", model: sonnet },
-        listed: [entry("9f8e", 300, flash)],
-      }),
-    ).toEqual({ ...gpt, from: { kind: "flags" } });
-  });
-
   it("takes the resumed Session's own model over a newer Session's", () => {
     expect(
       chooseModel({
         opened: { id: "1a2b", name: "fix login redirect", model: sonnet },
         listed: [entry("9f8e", 300, flash), entry("1a2b", 200, sonnet)],
       }),
-    ).toEqual({ ...sonnet, from: { kind: "session", id: "1a2b", name: "fix login redirect" } });
+    ).toEqual({ ...sonnet, from: { id: "1a2b", name: "fix login redirect" } });
   });
 
   it("gives a new Session the model of the newest Session with a Model Turn, by last activity", () => {
@@ -54,7 +44,7 @@ describe("choosing the Session's model", () => {
           entry("3e4f", 200, gpt),
         ],
       }),
-    ).toEqual({ ...flash, from: { kind: "session", id: "9f8e", name: "Session 9f8e" } });
+    ).toEqual({ ...flash, from: { id: "9f8e", name: "Session 9f8e" } });
   });
 
   it("gives a resumed Session with no Model Turn the newest model in the Repository Root", () => {
@@ -63,7 +53,7 @@ describe("choosing the Session's model", () => {
         opened: { id: "1a2b", name: "add retry to fetch" },
         listed: [entry("1a2b", 500), entry("9f8e", 300, flash)],
       }),
-    ).toEqual({ ...flash, from: { kind: "session", id: "9f8e", name: "Session 9f8e" } });
+    ).toEqual({ ...flash, from: { id: "9f8e", name: "Session 9f8e" } });
   });
 
   it("searches the starting checkout's Sessions when none in the Worktree has a Model Turn", () => {
@@ -72,7 +62,7 @@ describe("choosing the Session's model", () => {
         listed: [entry("1a2b", 900)],
         startingCheckout: [entry("0c1d", 100, sonnet), entry("9f8e", 300, flash)],
       }),
-    ).toEqual({ ...flash, from: { kind: "session", id: "9f8e", name: "Session 9f8e" } });
+    ).toEqual({ ...flash, from: { id: "9f8e", name: "Session 9f8e" } });
   });
 
   it("keeps the Worktree's own model over a newer one in the starting checkout", () => {
@@ -81,7 +71,7 @@ describe("choosing the Session's model", () => {
         listed: [entry("1a2b", 100, sonnet)],
         startingCheckout: [entry("9f8e", 900, flash)],
       }),
-    ).toEqual({ ...sonnet, from: { kind: "session", id: "1a2b", name: "Session 1a2b" } });
+    ).toEqual({ ...sonnet, from: { id: "1a2b", name: "Session 1a2b" } });
   });
 
   it("finds no model when no Session in the Repository Root has a Model Turn", () => {
@@ -98,7 +88,6 @@ describe("checking the chosen model", () => {
   const ofSession = (model: { provider: string; id: string }, name?: string): ChosenModel => ({
     ...model,
     from: {
-      kind: "session",
       id: "0b8f7a2e-4c1d-4e5f-9a6b-7c8d9e0f1a2b",
       ...(name === undefined ? {} : { name }),
     },
@@ -115,16 +104,6 @@ describe("checking the chosen model", () => {
   });
 
   it.each([
-    {
-      name: "an unknown model given by the flags",
-      chosen: { provider: "google", id: "no-such-model", from: { kind: "flags" } } as const,
-      message: '--model "no-such-model" is not a known google model',
-    },
-    {
-      name: "a given model without its credential",
-      chosen: { ...sonnet, from: { kind: "flags" } } as const,
-      message: "no credential for --provider anthropic: set ANTHROPIC_API_KEY",
-    },
     {
       name: "an unknown model of a Session",
       chosen: ofSession({ provider: "scripted", id: "scripted-1" }, "fix login redirect"),
