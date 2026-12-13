@@ -37,14 +37,14 @@ describe("readFlags", () => {
   });
 
   it("reads a flag whose value is optional as empty when it stands alone", () => {
-    const optional = new Set(["--repo-root"]);
+    const options = { optionalValue: new Set(["--repo-root"]) };
 
-    expect(readFlags(["--repo-root"], fieldOf, optional)).toEqual({ raw: { repoRoot: "" } });
-    expect(readFlags(["--repo-root", "--provider", "g"], fieldOf, optional)).toEqual({
+    expect(readFlags(["--repo-root"], fieldOf, options)).toEqual({ raw: { repoRoot: "" } });
+    expect(readFlags(["--repo-root", "--provider", "g"], fieldOf, options)).toEqual({
       raw: { repoRoot: "", provider: "g" },
     });
-    expect(readFlags(["--repo-root", "r"], fieldOf, optional)).toEqual({ raw: { repoRoot: "r" } });
-    expect(readFlags(["--repo-root="], fieldOf, optional)).toEqual({
+    expect(readFlags(["--repo-root", "r"], fieldOf, options)).toEqual({ raw: { repoRoot: "r" } });
+    expect(readFlags(["--repo-root="], fieldOf, options)).toEqual({
       problem: { flag: "--repo-root", message: "--repo-root requires a value" },
     });
   });
@@ -53,8 +53,7 @@ describe("readFlags", () => {
 describe("repeatable flags", () => {
   const fields = fieldsOf({ ...flagOf, extension: "--extension" });
   const repeatable = new Set(["--extension"]);
-  const read = (tokens: readonly string[]) =>
-    readFlags(tokens, fields, new Set(), new Set(), repeatable);
+  const read = (tokens: readonly string[]) => readFlags(tokens, fields, { repeatable });
 
   it("collects repeated occurrences in flag order across both value spellings", () => {
     expect(
@@ -87,7 +86,7 @@ describe("a flag without a value", () => {
     ["-l", "latest"] as const,
   ]);
   const valueless = new Set(["--latest", "-l"]);
-  const read = (tokens: readonly string[]) => readFlags(tokens, fields, new Set(), valueless);
+  const read = (tokens: readonly string[]) => readFlags(tokens, fields, { valueless });
 
   it("reads as empty in its long and its short spelling, and takes nothing after it", () => {
     expect(read(["--latest"])).toEqual({ raw: { latest: "" } });

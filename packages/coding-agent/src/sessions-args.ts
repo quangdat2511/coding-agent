@@ -46,7 +46,7 @@ export function parseSessionsArgs(
   afterCommand: readonly string[],
   cwd: string,
 ): ParseSessionsArgsResult {
-  const read = readFlags(afterCommand, fieldOf, new Set(), new Set([JSON_FLAG]));
+  const read = readFlags(afterCommand, fieldOf, { valueless: new Set([JSON_FLAG]) });
   if ("problem" in read) return fail(read.problem);
   const { raw } = read;
   if (raw.worktree !== undefined) {

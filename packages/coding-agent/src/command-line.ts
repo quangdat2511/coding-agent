@@ -1,7 +1,5 @@
-// Chooses between the two entry points from the first word of the command line (ADR 0004 §6): a
-// line that starts with a flag, or is empty, is the interactive path, `sessions` lists Sessions,
-// and any other word is a command that parseRunArgs accepts or refuses by name. `--version` is
-// handled before this, in cli.ts.
+// Chooses the CLI path from the first token (ADR 0004 §6). An empty line or a leading flag
+// selects the interactive path. The executable handles the standalone --version first.
 
 import type { UsageError } from "./flags.ts";
 import {
@@ -9,6 +7,7 @@ import {
   type InteractiveArgs,
   parseInteractiveArgs,
 } from "./interactive-args.ts";
+import { MODELS_COMMAND, MODELS_USAGE, type ModelsArgs, parseModelsArgs } from "./models-args.ts";
 import { parseRunArgs, type RunArgs, USAGE } from "./run-args.ts";
 import {
   parseSessionsArgs,
@@ -17,17 +16,18 @@ import {
   type SessionsArgs,
 } from "./sessions-args.ts";
 
-// The usage to print with the error: a line that starts with `run` or `sessions` gets the usage of
-// that command, any other the usage of every command line, since the person may have meant any.
+// Usage errors show the selected command, or every command if none was recognized.
 export type CommandLineError = UsageError & { readonly usage: string };
 
 export type ParseCommandLineResult =
   | { readonly ok: true; readonly command: "run"; readonly args: RunArgs }
   | { readonly ok: true; readonly command: "interactive"; readonly args: InteractiveArgs }
   | { readonly ok: true; readonly command: "sessions"; readonly args: SessionsArgs }
+  | { readonly ok: true; readonly command: "models"; readonly args: ModelsArgs }
+  | { readonly ok: true; readonly command: "help"; readonly usage: string }
   | CommandLineError;
 
-export const COMMAND_LINE_USAGE = `${INTERACTIVE_USAGE}\n\n${USAGE}\n\n${SESSIONS_USAGE}`;
+export const COMMAND_LINE_USAGE = `${INTERACTIVE_USAGE}\n\n${USAGE}\n\n${SESSIONS_USAGE}\n\n${MODELS_USAGE}`;
 
 export function parseCommandLine(
   argv: readonly string[],
@@ -46,6 +46,15 @@ export function parseCommandLine(
     return parsed.ok
       ? { ok: true, command: "sessions", args: parsed.args }
       : { ...parsed, usage: SESSIONS_USAGE };
+  }
+  if (first === MODELS_COMMAND) {
+    if (rest.length === 1 && rest[0] === "--help") {
+      return { ok: true, command: "help", usage: MODELS_USAGE };
+    }
+    const parsed = parseModelsArgs(rest, cwd, platform);
+    return parsed.ok
+      ? { ok: true, command: "models", args: parsed.args }
+      : { ...parsed, usage: MODELS_USAGE };
   }
   const parsed = parseRunArgs(argv, cwd, platform);
   if (parsed.ok) return { ok: true, command: "run", args: parsed.args };
