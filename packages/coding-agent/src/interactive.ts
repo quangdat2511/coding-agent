@@ -28,6 +28,7 @@ import {
   type StartupExtensionRuntime,
 } from "./extensions/runtime.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
+import { modelSettingsOf } from "./model-settings.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
 import { discoverPromptTemplates } from "./prompt-templates.ts";
 import {
@@ -167,6 +168,7 @@ export async function runInteractiveWithDirectory(
   const cacheWarmingHolder = createCacheWarmingSettingsHolder(cacheWarmingSettings);
   // Each invalid compaction value falls back to the next tier and gives its own notice.
   const compaction = compactionSettingsOf(settingsFile, safeEnv);
+  const modelSettings = modelSettingsOf(settingsFile);
   // Configuration is resolved before the TUI takes the screen, so a refusal reads as a plain error
   // on the terminal and exits 2. The Session's model is chosen only once its file is read.
   const start = await pickStart(safeOptions, home, redact);
@@ -224,6 +226,7 @@ export async function runInteractiveWithDirectory(
         ...settingsFile.problems.map(({ notice }) => notice),
         ...cacheWarmingSettings.startupNotices,
         ...compaction.problems.map(({ notice }) => notice),
+        ...modelSettings.startupNotices,
       ];
     let worktree: OpenedWorktree | undefined;
     // `--worktree` moves the Repository Root into a Worktree of its own (ADR 0009 §6). The first
@@ -489,6 +492,7 @@ export async function runInteractiveWithDirectory(
       root: settings.repoRoot,
       model: { provider, id },
       limits: RUN_LIMITS_BY_PROFILE.default,
+      modelSettings,
       openRun: runs.open,
       compact: runs.compact,
       redact,

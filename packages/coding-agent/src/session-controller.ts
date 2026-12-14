@@ -38,6 +38,7 @@ import type {
 } from "./extensions/public.ts";
 import type { ExtensionCommandActionsPort, InputDispatchOutcome } from "./extensions/runner.ts";
 import type { ExtensionReloadSummary } from "./extensions/runtime.ts";
+import type { ModelSettings } from "./model-settings.ts";
 import {
   createPromptQueue,
   type QueuedItem,
@@ -343,6 +344,8 @@ export interface ResolvedExtensionCommand {
 }
 
 export interface SessionController {
+  // The interactive startup settings belong to this controller across Session switches.
+  readonly modelSettings?: ModelSettings;
   state(): ControllerState;
   // Sends an `opened` with the current log and state at once, then every later update. Returns the
   // function that stops the updates.
@@ -471,6 +474,7 @@ export interface SessionControllerOptions {
   // The canonical Repository Root.
   readonly root: string;
   readonly model: { readonly provider: string; readonly id: string };
+  readonly modelSettings?: ModelSettings;
   // Applied to each Agent Run; nothing limits a whole Session.
   readonly limits: RunLimits;
   readonly openRun: OpenAgentRun;
@@ -2054,6 +2058,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   };
 
   return {
+    ...(options.modelSettings === undefined ? {} : { modelSettings: options.modelSettings }),
     state,
     subscribe(listener) {
       listeners.add(listener);

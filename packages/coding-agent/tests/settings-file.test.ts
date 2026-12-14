@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { modelSettingsOf } from "../src/model-settings.ts";
 import {
   parseBooleanVariable,
   type ReadSettingsText,
@@ -149,6 +150,34 @@ describe("the Settings File", () => {
     expect(read.problems.map(({ notice }) => notice)).toEqual([
       "Ignored settings.json: it cannot be read (EISDIR). Using the default values.",
     ]);
+  });
+});
+
+describe("interactive model settings", () => {
+  it("retains literal Model References in order, including duplicates and their separate levels", async () => {
+    const { read } = await readWith(
+      JSON.stringify({
+        scopedModels: [
+          "custom/demo:high",
+          "openrouter/org/model:free",
+          { model: "custom/demo:high", thinkingLevel: "low" },
+          "openai/*",
+          { model: "Future/Model:default" },
+        ],
+        defaultThinkingLevel: "medium",
+      }),
+    );
+
+    const settings = modelSettingsOf(read);
+
+    expect(settings.scopedModels).toStrictEqual([
+      { model: "custom/demo:high" },
+      { model: "openrouter/org/model:free" },
+      { model: "custom/demo:high", thinkingLevel: "low" },
+      { model: "Future/Model:default" },
+    ]);
+    expect(settings.defaultThinkingLevel).toBe("medium");
+    expect(settings.startupNotices).toEqual([expect.stringContaining("ignored entry 4 ")]);
   });
 });
 

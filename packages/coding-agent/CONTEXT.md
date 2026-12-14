@@ -23,6 +23,14 @@ exactly one Model Provider in the Provider Directory has it. It resolves to exac
 is refused; it never picks a nearest match.
 _Avoid_: Model pattern, model spec, model alias, model string
 
+<!-- Amendment (CDA-373) -->
+
+**Scoped Model**:
+One of the models the person lists, in order, in the Settings File to switch between with one
+Action. It may carry its own Thinking Level. It does not limit which models can be selected and
+does not decide the model a Session starts with.
+_Avoid_: Enabled model, model allowlist, favorite model, model scope
+
 **Models File**:
 The person's own file of model declarations: Custom Providers, and changes to the models of built-in Model Providers. It is read once when Coding Agent starts, it is separate from the Settings File, and a repository never supplies one. If any part of it is invalid, none of it is used.
 _Avoid_: models.json, model config, custom models file
