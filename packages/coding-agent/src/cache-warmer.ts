@@ -398,10 +398,10 @@ export class CacheWarmer {
     }
     run.awaitingUsage = true;
     // The deadline is inclusive; wake one millisecond later so usage arriving exactly at it can
-    // still trigger a refresh, while refreshDeadlineMissed rejects anything after it.
+    // still trigger a refresh. If usage never arrives, keep the original inactive reason.
     run.cancelTimer = this.clock.setTimer(remainingMs + 1, () => {
       run.cancelTimer = undefined;
-      void this.refresh(run);
+      if (this.validateRun(run)) this.stop("cache economics unavailable");
     });
   }
 

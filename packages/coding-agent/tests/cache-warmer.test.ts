@@ -169,6 +169,30 @@ describe("the CacheWarmer lifecycle", () => {
     expect(replays).toHaveLength(1);
   });
 
+  it("keeps the unavailable-economics reason when waiting for usage reaches the refresh deadline", async () => {
+    const { warmer, clock } = warmerWith();
+    const { request } = warmableRequest();
+    const unpricedRequest = {
+      ...request,
+      model: { ...request.model, cost: undefined },
+    };
+
+    warmer.start(unpricedRequest);
+    clock.advanceBy(DELAY_SHORT);
+    clock.fireDue();
+    await flush();
+
+    warmer.observeModelTurn(promptUsage);
+    clock.advanceBy((TTL_SHORT - DELAY_SHORT) / 2 + 1);
+    clock.fireDue();
+    await flush();
+
+    expect(warmer.status).toMatchObject({
+      state: "inactive",
+      reason: "cache economics unavailable",
+    });
+  });
+
   it("stops in idle mode when the 15% continuation chance no longer repays the refresh", async () => {
     const { warmer, clock } = warmerWith();
     const { request, replays } = warmableRequest();

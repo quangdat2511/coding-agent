@@ -1072,6 +1072,13 @@ export function createSessionController(options: SessionControllerOptions): Sess
       cacheWarmer.onTranscriptCompacted();
     }
     append(event);
+    if (
+      event.type === "assistant_message_completed" &&
+      event.data.outcome === "completed" &&
+      event.data.message.usage !== undefined
+    ) {
+      cacheWarmer.observeModelTurn(event.data.message.usage);
+    }
     if (event.type === "model_turn_completed") {
       current.warmable?.onTurnCompleted();
       cacheWarmer.observeModelTurn(event.data.usage);

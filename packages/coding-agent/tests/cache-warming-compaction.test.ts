@@ -115,7 +115,18 @@ function textStream(usage: Usage, text: string, gate?: Promise<void>): ModelStre
   );
 }
 
-function echoTool(): ExecutableTool<typeof BashParams> {
+function overflowStream(): ModelStream {
+  const msg = assistantMessage({ inputTokens: 0, outputTokens: 0 }, [], "end_turn");
+  return streamFromEvents(
+    [
+      { type: "stream_start" },
+      { type: "error", error: { message: "context window exceeded", code: "context_overflow" } },
+    ],
+    msg,
+  );
+}
+
+function echoTool(beforeExecute?: () => Promise<void>): ExecutableTool<typeof BashParams> {
   return {
     name: "bash",
     description: "Run a read-only command without mutating the workspace.",
@@ -125,21 +136,26 @@ function echoTool(): ExecutableTool<typeof BashParams> {
       ok: true,
       prepared: { input, paths: [], summary: `Run ${input.command}` },
     }),
-    execute: async () => ({
-      isError: false,
-      content: "ok",
-    }),
+    execute: async () => {
+      await beforeExecute?.();
+      return { isError: false, content: "ok" };
+    },
   };
 }
 
 function createWarmingAgent(options: {
   readonly streams: (() => ModelStream)[];
   readonly compactor?: TranscriptCompactor;
+  readonly beforeToolExecute?: (index: number) => Promise<void>;
   readonly onReplay?: (opts: StreamOptions | undefined) => void;
 }): OpenAgentRun {
   let ids = 0;
+  let toolExecutions = 0;
   const repoRoot = "/repo" as RepoPath;
-  const tool = echoTool();
+  const tool = echoTool(async () => {
+    toolExecutions += 1;
+    await options.beforeToolExecute?.(toolExecutions);
+  });
   const tools: ToolRegistry = {
     get: (name) => (name === tool.name ? tool : undefined),
     list: () => [tool],
@@ -389,8 +405,160 @@ describe("CacheWarmer compaction coordination in SessionController", () => {
     });
   });
 
+  it("uses AssistantMessage usage before a post-compaction tool finishes", async () => {
+    const clock = new FakeWarmingClock();
+    const longToolGate = Promise.withResolvers<void>();
+    const longToolStarted = Promise.withResolvers<void>();
+    const replayTimes: number[] = [];
+    const compactor = onceAfterToolResultCompactor(async (request) => ({
+      outcome: "compacted",
+      summary: summaryOf("automatic"),
+      cutPoint: request.keepFrom - 1,
+      usage: { inputTokens: 500, outputTokens: 100 },
+    }));
+    const controller = startController({
+      clock,
+      openRun: createWarmingAgent({
+        streams: [
+          () => toolCallStream(LARGE_USAGE),
+          () => toolCallStream({ inputTokens: 30_000, outputTokens: 20 }),
+          () => textStream({ inputTokens: 30_000, outputTokens: 20 }, "Finished after tool."),
+        ],
+        compactor,
+        beforeToolExecute: async (index) => {
+          if (index === 2) {
+            longToolStarted.resolve();
+            await longToolGate.promise;
+          }
+        },
+        onReplay: () => replayTimes.push(clock.nowMs()),
+      }),
+    });
+
+    const submitted = await controller.act("session.submit", { text: "Run echo", kind: "steer" });
+    expect(submitted.ok).toBe(true);
+    await longToolStarted.promise;
+
+    clock.advanceBy(DELAY_SHORT);
+    clock.fireDue();
+    await Bun.sleep(0);
+    expect(replayTimes).toEqual([1_000_000 + DELAY_SHORT]);
+
+    longToolGate.resolve();
+    await controller.idle();
+  });
+
+  it("keeps an Extension warm override when the Agent Run settles while its hook waits", async () => {
+    const clock = new FakeWarmingClock();
+    const extensionGate = Promise.withResolvers<void>();
+    const extensionStarted = Promise.withResolvers<{ readonly action: string }>();
+    const secondTurnGate = Promise.withResolvers<void>();
+    const secondTurnStarted = Promise.withResolvers<void>();
+    const replays: (StreamOptions | undefined)[] = [];
+    const controller = startController({
+      clock,
+      cacheWarming: {
+        mode: "idle",
+        clock,
+        decide: async (event) => {
+          extensionStarted.resolve(event);
+          await extensionGate.promise;
+          return "warm";
+        },
+      },
+      openRun: createWarmingAgent({
+        streams: [
+          () => toolCallStream({ inputTokens: 20_000, outputTokens: 20 }),
+          () =>
+            textStream(
+              { inputTokens: 20_000, outputTokens: 20 },
+              "Finished after extension decision.",
+              secondTurnGate.promise,
+            ),
+        ],
+        onReplay: (opts) => replays.push(opts),
+      }),
+    });
+    controller.subscribe((update) => {
+      if (update.type === "state" && update.state.run?.modelTurn === 2) {
+        secondTurnStarted.resolve();
+      }
+    });
+
+    const submitted = await controller.act("session.submit", { text: "Run echo", kind: "steer" });
+    expect(submitted.ok).toBe(true);
+    await secondTurnStarted.promise;
+    clock.advanceBy(DELAY_SHORT);
+    clock.fireDue();
+    const extensionDecision = await extensionStarted.promise;
+    expect(extensionDecision.action).toBe("stop");
+
+    secondTurnGate.resolve();
+    await controller.idle();
+    extensionGate.resolve();
+    await Bun.sleep(0);
+
+    expect(replays).toHaveLength(1);
+  });
+
+  it("warms after an overflow-recovery compaction while its tool call runs", async () => {
+    const clock = new FakeWarmingClock();
+    const longToolGate = Promise.withResolvers<void>();
+    const longToolStarted = Promise.withResolvers<void>();
+    const compactionReasons: string[] = [];
+    const replayTimes: number[] = [];
+    const compactor: TranscriptCompactor = {
+      shouldCompact: () => false,
+      compact: async (request) => {
+        compactionReasons.push(request.reason);
+        return {
+          outcome: "compacted",
+          summary: summaryOf("overflow"),
+          cutPoint: request.keepFrom - 1,
+          usage: { inputTokens: 500, outputTokens: 100 },
+        };
+      },
+    };
+    const controller = startController({
+      clock,
+      openRun: createWarmingAgent({
+        streams: [
+          () => textStream(LARGE_USAGE, "Completed the prior task."),
+          () => overflowStream(),
+          () => toolCallStream({ inputTokens: 30_000, outputTokens: 20 }),
+          () => textStream({ inputTokens: 30_000, outputTokens: 20 }, "Recovered after overflow."),
+        ],
+        compactor,
+        beforeToolExecute: async (index) => {
+          if (index === 1) {
+            longToolStarted.resolve();
+            await longToolGate.promise;
+          }
+        },
+        onReplay: () => replayTimes.push(clock.nowMs()),
+      }),
+    });
+
+    await controller.act("session.submit", { text: "First task", kind: "steer" });
+    await controller.idle();
+
+    const submitted = await controller.act("session.submit", { text: "Run echo", kind: "steer" });
+    expect(submitted.ok).toBe(true);
+    await longToolStarted.promise;
+
+    clock.advanceBy(DELAY_SHORT);
+    clock.fireDue();
+    await Bun.sleep(0);
+    expect(compactionReasons).toEqual(["overflow"]);
+    expect(replayTimes).toEqual([1_000_000 + DELAY_SHORT]);
+
+    longToolGate.resolve();
+    await controller.idle();
+  });
+
   it.each([
     { usageAtMs: DELAY_SHORT + 1_000, replayCount: 1, deadlineMissed: false },
+    { usageAtMs: DELAY_SHORT + 15_000, replayCount: 1, deadlineMissed: false },
     { usageAtMs: DELAY_SHORT + 15_001, replayCount: 0, deadlineMissed: true },
   ])(
     "keeps a post-compaction refresh pending for usage until its deadline ($usageAtMs ms)",
@@ -447,7 +615,7 @@ describe("CacheWarmer compaction coordination in SessionController", () => {
         expect(controller.cacheWarmingStatus()).toMatchObject({
           mode: "idle",
           state: "inactive",
-          reason: "cache refresh deadline missed",
+          reason: "cache economics unavailable",
         });
       } else {
         expect(controller.cacheWarmingStatus()).toMatchObject({
