@@ -224,7 +224,7 @@ describe("Manual Compaction in a Session", () => {
     (await savedLines(sessionsFolder(home, root))).filter(({ record }) => record === "compaction");
 
   it(
-    "counts on a temporary row, replaces it with the compaction row and sends the focus text",
+    "shows the elapsed time on a temporary row, replaces it with the compaction row and sends the focus text",
     async () => {
       await withFolders(async (folders) => {
         const fixtures = [MANUAL_RUN.readTestPlan, MANUAL_RUN.answer, `held:${MANUAL_RUN.summary}`];
