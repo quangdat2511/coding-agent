@@ -610,17 +610,36 @@ describe("ExtensionCommandContext — newSession, reload, and compact", () => {
     expect(staleThrowError).toBeInstanceOf(Error);
   });
 
-  it("compact returns failed with NO_COMPACTION when idle and operational refusals when busy", async () => {
+  it("compact delegates to session.compact and maps operational refusals", async () => {
     const held = heldCompactions();
-    const { controller, fakes } = setupWithRunner({ compact: held.compact });
-
-    expect(await controller.commandActions.compact("keep errors")).toEqual({
-      ok: false,
-      code: "failed",
-      message: NO_COMPACTION,
+    const results: unknown[] = [];
+    const { controller, fakes } = setupWithRunner({
+      compact: held.compact,
+      commands: [
+        {
+          extensionId: "ext-compact",
+          name: "run-compact",
+          options: {
+            description: "Invoke ctx.compact",
+            handler: async (args, ctx) => {
+              results.push(await ctx.compact(args === "" ? undefined : args));
+            },
+          },
+        },
+      ],
     });
 
-    expect(await controller.act("session.compact", {})).toMatchObject({ ok: true });
+    // `ctx.compact()` without focus starts Manual Compaction and returns `{ ok: true }`.
+    expect(await controller.act("session.submit", { text: "/run-compact", kind: "steer" })).toEqual(
+      { ok: true, handled: true },
+    );
+    await Bun.sleep(20);
+    expect(results).toEqual([{ ok: true }]);
+    expect(held.requests).toHaveLength(1);
+    expect(held.requests[0]?.focus).toBeUndefined();
+    expect(controller.state().compaction).toBeDefined();
+
+    // While Manual Compaction is running, `compact`, `newSession`, and `reload` refuse with `compacting`.
     expect(await controller.commandActions.compact()).toEqual({
       ok: false,
       code: "compacting",
@@ -636,6 +655,27 @@ describe("ExtensionCommandContext — newSession, reload, and compact", () => {
     held.end();
     await controller.idle();
 
+    // `ctx.compact(focus)` trims focus (including multi-line) and returns `{ ok: true }`.
+    expect(
+      await controller.act("session.submit", {
+        text: "/run-compact   keep errors\nand decisions  ",
+        kind: "steer",
+      }),
+    ).toEqual({ ok: true, handled: true });
+    await Bun.sleep(20);
+    expect(results).toEqual([{ ok: true }, { ok: true }]);
+    expect(held.requests).toHaveLength(2);
+    expect(held.requests[1]?.focus).toBe("keep errors\nand decisions");
+    held.end();
+    await controller.idle();
+
+    // Oversized focus refuses with `focus_too_long`.
+    expect(await controller.commandActions.compact("x".repeat(2_001))).toEqual({
+      ok: false,
+      code: "focus_too_long",
+    });
+
+    // Active run refuses with `run_active`.
     await controller.act("session.submit", { text: "running", kind: "followUp" });
     expect(await controller.commandActions.compact()).toEqual({
       ok: false,
@@ -652,6 +692,7 @@ describe("ExtensionCommandContext — newSession, reload, and compact", () => {
     fakes.runs[0]?.settle(SUCCEEDED);
     await controller.idle();
 
+    // Stopping refuses with `stopping`.
     controller.stop();
     expect(await controller.commandActions.compact()).toEqual({
       ok: false,
@@ -664,6 +705,20 @@ describe("ExtensionCommandContext — newSession, reload, and compact", () => {
     expect(await controller.commandActions.reload()).toEqual({
       ok: false,
       code: "stopping",
+    });
+
+    // `nothing_to_compact` and `failed` (no compaction port) map to operational refusals.
+    const empty = setupWithRunner({ compact: () => ({ started: false }) });
+    expect(await empty.controller.commandActions.compact()).toEqual({
+      ok: false,
+      code: "nothing_to_compact",
+    });
+
+    const unavailable = setupWithRunner({});
+    expect(await unavailable.controller.commandActions.compact("keep errors")).toEqual({
+      ok: false,
+      code: "failed",
+      message: NO_COMPACTION,
     });
   });
 });

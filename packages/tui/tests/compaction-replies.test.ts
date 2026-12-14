@@ -47,6 +47,15 @@ describe("the words of the compaction refusals", () => {
     expect(describeCompactRefusal({ code: "stopping" })).toBe("Coding Agent is stopping.");
   });
 
+  it("words compaction refusals forwarded through session.submit", () => {
+    expect(describeSubmitRefusal({ code: "focus_too_long", limit: 2_000 })).toBe(
+      "The focus text is longer than 2,000 characters.",
+    );
+    expect(describeSubmitRefusal({ code: "nothing_to_compact" })).toBe(
+      "There is nothing to compact yet.",
+    );
+  });
+
   it("words the refusals of compaction.cancel", () => {
     expect(describeCompactionCancelRefusal({ code: "settled" })).toBe(
       "That compaction had already ended.",

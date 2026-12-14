@@ -23,6 +23,9 @@ export function quitConfirmation(followUps: number): string {
 }
 
 const STOPPING = "Coding Agent is stopping.";
+const NOTHING_TO_COMPACT = "There is nothing to compact yet.";
+const focusTooLong = (limit: number): string =>
+  `The focus text is longer than ${limit.toLocaleString("en-US")} characters.`;
 
 export function describeSubmitRefusal(reason: Refusal<"session.submit">): string {
   switch (reason.code) {
@@ -46,6 +49,10 @@ export function describeSubmitRefusal(reason: Refusal<"session.submit">): string
         return `/${reason.command} is ambiguous; use ${list}.`;
       }
       return reason.message;
+    case "focus_too_long":
+      return focusTooLong(reason.limit);
+    case "nothing_to_compact":
+      return NOTHING_TO_COMPACT;
     case "failed":
       return `The Coding Task could not start: ${reason.message}`;
     case "stopping":
@@ -383,9 +390,9 @@ export function describeCompactRefusal(reason: Refusal<"session.compact">): stri
     case "compacting":
       return "A compaction is already running.";
     case "focus_too_long":
-      return `The focus text is longer than ${reason.limit.toLocaleString("en-US")} characters.`;
+      return focusTooLong(reason.limit);
     case "nothing_to_compact":
-      return "There is nothing to compact yet.";
+      return NOTHING_TO_COMPACT;
     case "failed":
       return `The compaction could not start: ${reason.message}`;
     case "stopping":
