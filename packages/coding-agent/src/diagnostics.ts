@@ -35,21 +35,20 @@ export interface AddOnlyRedactor {
 export function createAddOnlyRedactor(
   initial: Iterable<{ reveal(): string }> = [],
 ): AddOnlyRedactor {
-  const credentials: Array<{ reveal(): string }> = [];
+  const credentials: Array<{ length: number; redact: Redact }> = [];
   const seen = new Set<string>();
   const add = (credential: { reveal(): string }): void => {
     const value = credential.reveal();
     if (value.length === 0 || seen.has(value)) return;
     seen.add(value);
-    credentials.push(credential);
-    credentials.sort((a, b) => b.reveal().length - a.reveal().length);
+    credentials.push({ length: value.length, redact: redactorOf({ reveal: () => value }) });
+    credentials.sort((a, b) => b.length - a.length);
   };
   for (const credential of initial) {
     add(credential);
   }
   const redact: Redact = (text) => {
-    if (credentials.length === 0) return text;
-    return credentials.reduce((redacted, credential) => redactorOf(credential)(redacted), text);
+    return credentials.reduce((redacted, credential) => credential.redact(redacted), text);
   };
   return { redact, add };
 }

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   createCustomProvider,
   defaultProviders,
+  defineProvider,
   PROVIDER_CREDENTIAL_ENV_VARS,
 } from "@coding-agent/ai";
 import { checkAncestorCredentials } from "../src/ancestor-credentials.ts";
@@ -270,12 +271,14 @@ describe("Models File declaration validation, composition, and reporting", () =>
 
     // 5-problem cap + remaining count
     expect(result.problems.length).toBeGreaterThan(5);
-    expect(result.refusals).toHaveLength(6);
-    expect(result.refusals[5]).toContain(`…and ${result.problems.length - 5} more`);
+    expect(result.refusals).toHaveLength(5);
+    expect(result.refusals[4]).toContain(`…and ${result.problems.length - 5} more`);
     expect(result.notice).toContain(`…and ${result.problems.length - 5} more`);
 
     // Never echo field values
     const allText = `${result.notice}\n${result.refusals.join("\n")}\n${messages}`;
+    expect(allText).not.toContain("dup-added");
+    expect(allText).not.toContain(openaiModelId);
     expect(allText).not.toContain(secretUrl);
     expect(allText).not.toContain(secretKey);
     expect(allText).not.toContain(secretHeader);
@@ -335,7 +338,46 @@ describe("Models File declaration validation, composition, and reporting", () =>
     if (winRes.status === "declaration_error") {
       expect(winRes.problems.map((p) => p.providerId)).toEqual(["p1", "p2", "p3", "p4", "p5"]);
       expect(winRes.scrubEnvVars).toEqual([]);
+      expect(winRes.refusals.join("\n")).not.toContain("CODING_AGENT_HOME");
     }
+  });
+
+  test("rejects invalid HTTP headers and single-line fields alongside composed metadata problems", async () => {
+    const home = makeTempDir();
+    writeFileSync(
+      join(home, MODELS_FILE_NAME),
+      JSON.stringify(
+        {
+          providers: {
+            invalid: {
+              variant: "chat_completions",
+              baseUrl: "https://example.test/one\u2028two",
+              headers: { "Bad Name": "value", "X-Value": "\r\nprivate-value" },
+              models: [{ id: "one\u2028two" }, { id: "one\ttwo" }],
+            },
+            "cross-field": {
+              variant: "messages",
+              baseUrl: "https://example.test/v1",
+              models: [{ id: "large-output", contextWindow: 64, maxOutputTokens: 128 }],
+            },
+          },
+        },
+        null,
+        2,
+      ),
+    );
+
+    const modelsFile = await readModelsFile(home);
+    if (modelsFile.status !== "declaration_error") throw new Error("Expected declaration errors");
+    expect(modelsFile.problems.map(({ code, path }) => [code, path])).toEqual([
+      ["invalid_value", "providers.invalid.baseUrl"],
+      ["invalid_value", 'providers.invalid.headers["Bad Name"]'],
+      ["invalid_value", 'providers.invalid.headers["X-Value"]'],
+      ["invalid_value", "providers.invalid.models[0].id"],
+      ["invalid_value", "providers.invalid.models[1].id"],
+      ["composed_model", "providers.cross-field.models[0]"],
+    ]);
+    expect(modelsFile.notice).not.toContain("private-value");
   });
 
   test("composes built-in model additions and overrides and rechecks cross-field constraints", async () => {
@@ -587,6 +629,67 @@ describe("No-fallback blocking, credential precedence, isolation, and add-only r
       source: "key_command",
       note: "key_command_not_run",
     });
+  });
+
+  test("treats an unset environment variable with an inherited name as missing", () => {
+    const credentials = captureCredentialSnapshot({}, process.platform, ["constructor"]);
+    expect(credentials.resolve(["constructor"])).toBeUndefined();
+  });
+
+  test("retains credential values captured before the same resolver rotates", () => {
+    const redactor = createAddOnlyRedactor();
+    let value = "sample-first-key";
+    const credential = { reveal: () => value };
+    redactor.add(credential);
+    value = "sample-second-key";
+    redactor.add(credential);
+    expect(redactor.redact("sample-first-key sample-second-key")).toBe("[redacted] [redacted]");
+  });
+
+  test("applies dynamic catalog headers once per request, beneath Models File and request headers", async () => {
+    const home = makeTempDir();
+    writeFileSync(
+      join(home, MODELS_FILE_NAME),
+      JSON.stringify({ providers: { openai: { headers: { "x-override": "models-file" } } } }),
+    );
+
+    let headerReads = 0;
+    const stop = new Error("stop after capturing headers");
+    const model = { id: "m1", name: "m1", provider: "openai" };
+    const catalog = defineProvider({
+      id: "openai",
+      auth: {},
+      models: [model],
+      headers: () => {
+        headerReads += 1;
+        return { "X-Override": "catalog", "X-Catalog": "kept" };
+      },
+      api: {
+        stream: (_model, _context, options) => {
+          expect(options?.headers).toEqual({
+            "X-Catalog": "kept",
+            "x-override": "models-file",
+            "x-request": "request",
+          });
+          throw stop;
+        },
+      },
+    });
+
+    const modelsFile = await readModelsFile(home, { catalogProviders: [catalog] });
+    const credentials = captureCredentialSnapshot({ OPENAI_API_KEY: "sample-openai-key" });
+    const { owner } = createProviderDirectoryStartup(credentials, {
+      modelsFile,
+      catalogProviders: [catalog],
+    });
+
+    const binding = owner.execution.bind("openai", model.id);
+    if (binding === undefined) throw new Error("Expected a binding for the catalog model");
+    headerReads = 0;
+    expect(() =>
+      binding.stream(binding.model, { messages: [] }, { headers: { "x-request": "request" } }),
+    ).toThrow(stop.message);
+    expect(headerReads).toBe(1);
   });
 
   test("scrubs Models File apiKeyEnv from process.env, child launcher, and ancestor check; add-only redactor retains old values and warns on short values", async () => {

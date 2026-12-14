@@ -124,7 +124,8 @@ function readSnapshotCredential(
   env: Readonly<Record<string, string | undefined>>,
   platform: NodeJS.Platform,
 ): ResolvedCredential | undefined {
-  const direct = env[variable]?.trim();
+  const value = Object.hasOwn(env, variable) ? env[variable] : undefined;
+  const direct = typeof value === "string" ? value.trim() : undefined;
   if (direct) return { variable, reveal: () => direct };
   if (platform !== "win32") return undefined;
   const upper = variable.toUpperCase();
@@ -247,7 +248,7 @@ export function prepareProcessCredentials(
   const allExtra = [...new Set([...extraVariables, ...(provided?.scrubVariables?.() ?? [])])];
   const credentials = provided ?? captureCredentialSnapshot(env, platform, allExtra);
   scrubProcessCredentials(process.env, platform, allExtra);
-  const redactor = providedRedactor ?? createAddOnlyRedactor(credentials);
+  const redactor = providedRedactor ?? createAddOnlyRedactor();
   for (const credential of credentials) {
     redactor.add(credential);
   }

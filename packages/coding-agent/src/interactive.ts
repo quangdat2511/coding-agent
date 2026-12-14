@@ -220,7 +220,7 @@ export async function runInteractiveWithDirectory(
     let settings = start.settings;
     const startupNotices: Array<string | { readonly text: string; readonly tone?: ExtensionTone }> =
       [
-        ...effectiveStartup.notices,
+        ...effectiveStartup.notices.map(redact),
         ...settingsFile.problems.map(({ notice }) => notice),
         ...cacheWarmingSettings.startupNotices,
         ...compaction.problems.map(({ notice }) => notice),

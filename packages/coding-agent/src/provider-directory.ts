@@ -247,7 +247,7 @@ export function createProviderDirectoryStartup(
   credentials: CredentialSnapshot,
   options: CreateProviderDirectoryStartupOptions = {},
 ): ProviderDirectoryStartup {
-  const redactor = options.redactor ?? createAddOnlyRedactor(credentials);
+  const redactor = options.redactor ?? createAddOnlyRedactor();
   for (const credential of credentials) {
     redactor.add(credential);
   }
@@ -455,15 +455,12 @@ function compose(
   };
 }
 
-function createDeferredKeyCommandSource(
-  providerId: string,
-  argv: readonly [string, ...string[]],
-): ApiKeySource {
+function createDeferredKeyCommandSource(providerId: string): ApiKeySource {
   return {
     name: `${providerId} key command`,
     resolve: async () => {
       throw new Error(
-        `The key command for ${JSON.stringify(providerId)} (${argv[0]}) is not available for execution yet.`,
+        `The key command for ${JSON.stringify(providerId)} is not available for execution yet.`,
       );
     },
   };
@@ -577,7 +574,7 @@ function resolveProviderAuth(
       );
     }
     return {
-      apiKeySource: createDeferredKeyCommandSource(providerId, declared.argv),
+      apiKeySource: createDeferredKeyCommandSource(providerId),
       credentialStatus: {
         state: "ready",
         source: "key_command",
@@ -678,20 +675,18 @@ function composeBuiltInProvider(
       ...(mergedHeaders === undefined ? {} : { headers: mergedHeaders }),
       auth: { apiKey: auth.apiKeySource },
       getModels: () => composedModels,
-      stream: (model, context, options) => {
-        const resolvedHeaders =
-          typeof mergedHeaders === "function" ? mergedHeaders() : mergedHeaders;
-        return provider.stream(model, context, {
+      stream: (model, context, options) =>
+        provider.stream(model, context, {
           ...options,
           ...(effectiveBaseUrl === undefined
             ? {}
             : { baseURL: options?.baseURL ?? effectiveBaseUrl }),
-          ...(resolvedHeaders === undefined
+          // The built-in stream applies its own headers, including any dynamic source.
+          ...(overrideHeaders === undefined
             ? {}
-            : { headers: mergeHeadersCaseInsensitively(resolvedHeaders, options?.headers) }),
+            : { headers: mergeHeadersCaseInsensitively(overrideHeaders, options?.headers) }),
           apiKey: options?.apiKey ?? auth.apiKeySource.resolve(),
-        });
-      },
+        }),
     },
     configuration: { usable: true, blockingProblemIds: [] },
     credentialStatus: auth.credentialStatus,

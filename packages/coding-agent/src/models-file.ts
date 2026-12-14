@@ -41,7 +41,8 @@ const BUILT_IN_PROVIDER_SET = new Set<string>(BUILT_IN_PROVIDER_IDS);
 const CUSTOM_PROVIDER_ID_RE = /^[a-z0-9][a-z0-9_-]*$/;
 const MAX_PROVIDER_ID_LENGTH = 64;
 const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const TRIMMED_NON_EMPTY_RE = /^\S(?:[^\r\n]*\S)?$/;
+const TRIMMED_NON_EMPTY_RE = /^\S(?:[^\r\n\t\u2028\u2029]*\S)?$/;
+const HTTP_HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
 const ALWAYS_RESERVED_ENV_VARS = new Set([
   "PATH",
@@ -303,10 +304,6 @@ function formatUnknownKeyMessage(key: string, allowed: readonly string[]): strin
   return `${JSON.stringify(key)} is not allowed`;
 }
 
-function articleFor(providerId: string): string {
-  return /^[aeiou]/i.test(providerId) ? "an" : "a";
-}
-
 function unfitModelsFile(found: Stats): { code: ModelsFileErrorCode; reason: string } | undefined {
   if (found.isDirectory()) return { code: "io_error", reason: "is a directory" };
   if (!found.isFile()) return { code: "io_error", reason: "is not a regular file" };
@@ -365,19 +362,15 @@ function formatDeclarationRefusals(
   path: string,
   problems: readonly ModelsFileProblem[],
 ): readonly string[] {
-  const lines = problems
-    .slice(0, MAX_REPORTED_PROBLEMS)
-    .map(
-      (p) =>
-        `invalid configuration: ${path}:${p.position.line}:${p.position.column}: ${p.path}: ${p.message}`,
-    );
-  const remaining = problems.length - MAX_REPORTED_PROBLEMS;
-  if (remaining > 0) {
-    lines.push(
-      `invalid configuration: ${path}: …and ${remaining} more ${remaining === 1 ? "problem" : "problems"}`,
-    );
-  }
-  return lines;
+  return problems.slice(0, MAX_REPORTED_PROBLEMS).map((problem, index) => {
+    const { position, path: keyPath, message } = problem;
+    const remaining = problems.length - MAX_REPORTED_PROBLEMS;
+    const summary =
+      index === MAX_REPORTED_PROBLEMS - 1 && remaining > 0
+        ? ` (…and ${remaining} more ${remaining === 1 ? "problem" : "problems"})`
+        : "";
+    return `invalid configuration: ${path}:${position.line}:${position.column}: ${keyPath}: ${message}${summary}`;
+  });
 }
 
 function isPositiveSafeInteger(node: JsoncNode): node is Extract<JsoncNode, { type: "number" }> {
@@ -389,7 +382,7 @@ function isNonNegativeNumber(node: JsoncNode): node is Extract<JsoncNode, { type
 }
 
 function parseHttpUrl(raw: string): string | undefined {
-  if (raw.length === 0 || raw.trim() !== raw || /[\r\n\t]/.test(raw)) return undefined;
+  if (!TRIMMED_NON_EMPTY_RE.test(raw)) return undefined;
   try {
     const parsed = new URL(raw);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
@@ -676,21 +669,6 @@ export function validateModelsFileAst(
   }
 
   const scrubEnvVars = [...scrubEnvVarSet];
-
-  if (problems.length > 0) {
-    problems.sort(
-      (a, b) => a.position.line - b.position.line || a.position.column - b.position.column,
-    );
-    return {
-      status: "declaration_error",
-      path,
-      problems,
-      blockedBuiltInProviders: sensitiveBuiltIns,
-      scrubEnvVars,
-      notice: formatDeclarationNotice(problems, sensitiveBuiltIns),
-      refusals: formatDeclarationRefusals(path, problems),
-    };
-  }
 
   // Step 4: Compose and run cross-field checks via checkComposedModel.
   const builtInOverrides = new Map<ProviderId, BuiltInProviderDeclaration>();
@@ -1114,9 +1092,9 @@ function validateProviderEntry(
         if (seenModelIds.has(modelId)) {
           addProblem(
             "duplicate_model",
-            itemPath,
+            `${itemPath}.id`,
             item.position,
-            `model ${JSON.stringify(modelId)} is declared more than once`,
+            "model id is declared more than once",
             providerId,
           );
           continue;
@@ -1125,9 +1103,9 @@ function validateProviderEntry(
         if (isBuiltIn && catalogModelIds.has(modelId)) {
           addProblem(
             "catalog_model",
-            itemPath,
+            `${itemPath}.id`,
             item.position,
-            `${JSON.stringify(modelId)} is already ${articleFor(providerId)} ${providerId} model; change it under modelOverrides`,
+            "model id is already in the Model Catalog; change it under modelOverrides",
             providerId,
           );
           continue;
@@ -1232,6 +1210,17 @@ function validateBaseUrl(
   return normalized;
 }
 
+function isHttpHeaderValue(value: string): boolean {
+  // Fetch may trim surrounding whitespace before checking the value.
+  if (/[\r\n]/.test(value)) return false;
+  try {
+    new Headers({ "x-validation": value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function validateHeaders(
   prop: JsoncProperty,
   fieldPath: string,
@@ -1250,12 +1239,12 @@ function validateHeaders(
   }
   const byLower = new Map<string, { name: string; value: string }>();
   for (const headerProp of prop.value.properties) {
-    if (headerProp.key.trim().length === 0) {
+    if (!HTTP_HEADER_NAME_RE.test(headerProp.key)) {
       addProblem(
         "invalid_value",
         `${fieldPath}[${JSON.stringify(headerProp.key)}]`,
         headerProp.keyPosition,
-        "header name must be non-empty",
+        "header name must be a valid HTTP header name",
         providerId,
       );
       continue;
@@ -1266,6 +1255,16 @@ function validateHeaders(
         `${fieldPath}[${JSON.stringify(headerProp.key)}]`,
         headerProp.value.position,
         "header value must be a string",
+        providerId,
+      );
+      continue;
+    }
+    if (!isHttpHeaderValue(headerProp.value.value)) {
+      addProblem(
+        "invalid_value",
+        `${fieldPath}[${JSON.stringify(headerProp.key)}]`,
+        headerProp.value.position,
+        "header value must be a valid HTTP header value",
         providerId,
       );
       continue;
@@ -1330,7 +1329,7 @@ function validateApiKeyEnv(
       "credential",
       fieldPath,
       prop.value.position,
-      `environment variable ${JSON.stringify(name)} is reserved and cannot be used for "apiKeyEnv"`,
+      '"apiKeyEnv" cannot name a reserved environment variable',
       providerId,
     );
     return undefined;
