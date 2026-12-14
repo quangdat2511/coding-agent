@@ -278,6 +278,20 @@ The loader and the build order:
   cache warming settings ticket of CDA-284 builds on it and adds its own reader beside
   `compactionSettingsOf`.
 
+**Amendment (CDA-373).** Interactive startup also reads `scopedModels` and `defaultThinkingLevel`
+through the shared Settings File loader. `scopedModels` is an ordered array of Model Reference
+strings or objects with `model` and an optional `thinkingLevel`. These are the only fields in an
+entry object. The Thinking Levels are `off`, `low`, `medium`, `high` and `max`. Omit the field
+for an entry with no level. Globs and Thinking Level suffixes are invalid. Other colons in a Model
+Reference are literal.
+
+An invalid `scopedModels` key is ignored with one startup TUI notice. Malformed entries in an
+array are skipped with one combined notice that names their positions. The application keeps the
+remaining references verbatim in file order, including unresolved or duplicate references, for
+later resolution. An invalid `defaultThinkingLevel` is ignored with its own startup TUI notice.
+The notices keep Settings File values out of the TUI. `Ctrl+N` and `Ctrl+R` keep the startup values.
+The TUI never writes the Settings File. `coding-agent run` ignores both keys and their levels.
+
 ### 6. The thrash guard and a failed threshold compaction
 
 - A compaction can leave Context Tokens above the threshold. An example is a large batch of Tool

@@ -1,4 +1,6 @@
-// Shared command-line flag reading. Keep this module free of runtime imports so usage errors are
+import { hasModelReferenceSyntax } from "./model-reference.ts";
+
+// Shared command-line flag reading. Keep this module and its imports free of I/O so usage errors are
 // decided before any I/O. Values stay verbatim for each command to interpret after parsing.
 
 export type ProviderId =
@@ -96,7 +98,7 @@ export function modelFlagProblem(
       ? undefined
       : problem(agentRunFlagOf.model, "--provider needs --model");
   }
-  if (model === "" || model.trim() !== model || model.startsWith("/") || model.endsWith("/")) {
+  if (!hasModelReferenceSyntax(model)) {
     return problem(
       agentRunFlagOf.model,
       `--model ${JSON.stringify(model)} is not a model reference: write <provider>/<model-id> or <model-id>`,

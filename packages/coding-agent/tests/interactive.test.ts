@@ -371,6 +371,38 @@ describe("the Settings File", () => {
     await finish(known);
   });
 
+  it("combines malformed Scoped Model entries and reports an invalid default Thinking Level safely", async () => {
+    await writeFile(
+      settingsPath(),
+      JSON.stringify({
+        scopedModels: [
+          "future-provider/org/model:free",
+          { model: "future-model", thinkingLevel: "off" },
+          { model: "router/auto" },
+          "openai/*",
+          { model: "openai/model:high" },
+          { model: "some-model", thinkingLevel: "default" },
+          { model: "some-model", enabled: true },
+          { model: "some-model", [secret]: true },
+          { model: "some-model", thinkingLevel: false },
+          "openai/",
+          null,
+          { thinkingLevel: "max" },
+        ],
+        defaultThinkingLevel: secret,
+      }),
+    );
+    const run = start();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(notices(run.tui.latest())).toEqual([
+      "Scoped models: ignored entries 4, 5, 6, 7, 8, 9, 10, 11, 12 in settings.json. Use a Model Reference or an object with model and optional thinkingLevel (off, low, medium, high or max). Globs and Thinking Level suffixes are unsupported.",
+      "Ignored defaultThinkingLevel in settings.json: it must be off, low, medium, high or max.",
+    ]);
+    expect(run.stderr).toEqual([]);
+    await finish(run);
+  });
+
   it("is never read from the repository", async () => {
     await writeFile(join(repoRoot, "settings.json"), "not json");
     await mkdir(join(repoRoot, ".coding-agent"));
@@ -470,16 +502,21 @@ describe("the Settings File", () => {
   it("is read once at startup, and Ctrl+N and Ctrl+R do not read it again", async () => {
     const SAVED_ID = "9f8e7d6c-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
     await saveSession(repoRoot, SAVED_ID, "fix login redirect");
-    await writeFile(settingsPath(), "{}");
+    await writeFile(
+      settingsPath(),
+      JSON.stringify({ scopedModels: secret, defaultThinkingLevel: "off" }),
+    );
     const paths: string[] = [];
     const run = start({
       sessionIds: [SESSION_ID, "7c6b5a49-4c1d-4e5f-9a6b-7c8d9e0f1a2b"],
       readSettingsText: recordingRead(paths),
     });
     await waitFor(() => run.tui.mounted(), "the TUI");
+    const scopeNotice = "Ignored scopedModels in settings.json: it must be an array.";
+    expect(notices(run.tui.latest())).toEqual([scopeNotice]);
     await runCodingTask(run.tui, "first");
-    // A change to the file takes effect only at the next start.
-    await writeFile(settingsPath(), "not json");
+    const edited = JSON.stringify({ scopedModels: ["future/model"], defaultThinkingLevel: null });
+    await writeFile(settingsPath(), edited);
 
     expect(await run.tui.act("session.new", { discard: 0 })).toMatchObject({ ok: true });
     expect(await run.tui.act("session.resume", { sessionId: SAVED_ID, discard: 0 })).toEqual({
@@ -487,10 +524,10 @@ describe("the Settings File", () => {
     });
 
     expect(paths).toEqual([settingsPath()]);
-    expect(notices(run.tui.latest())).not.toContain(
-      "Ignored settings.json: it is not valid JSON. Using the default values.",
-    );
+    expect(notices(run.tui.latest())).not.toContain(scopeNotice);
+    expect(notices(run.tui.latest()).join("\n")).not.toContain("defaultThinkingLevel");
     await quit(run);
+    expect(await Bun.file(settingsPath()).text()).toBe(edited);
   });
 
   it("emits startup notices for invalid cacheWarming settings without echoing values", async () => {

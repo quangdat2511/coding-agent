@@ -13,6 +13,10 @@ type Resolution<Model extends InventoryModel> =
   | { readonly ok: true; readonly model: Model }
   | { readonly ok: false; readonly field: "--model" | "--provider"; readonly message: string };
 
+export function hasModelReferenceSyntax(text: string): boolean {
+  return text !== "" && text.trim() === text && !text.startsWith("/") && !text.endsWith("/");
+}
+
 const referenceOf = ({ provider, id }: InventoryModel): string => `${provider}/${id}`;
 
 const compareReferences = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);

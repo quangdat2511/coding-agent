@@ -1371,6 +1371,29 @@ describe("a headless run and the Settings File", () => {
     );
   });
 
+  it.each([
+    {
+      scopedModels: [{ model: "google/gemini-3.5-flash-lite", thinkingLevel: "high" }],
+      defaultThinkingLevel: "low",
+    },
+    { scopedModels: null, defaultThinkingLevel: "unrecognized" },
+  ])(
+    "ignores interactive model settings %j without setting a Thinking Level on the request",
+    async (values) => {
+      const { prepare } = withSettings((path) => Bun.write(path, JSON.stringify(values)));
+      await runNamedTask(
+        inOrder([googleTurn({ text: "done" })]),
+        ({ result, stderr, sent }) => {
+          expect(result.exitCode).toBe(0);
+          expect(stderr).not.toMatch(/scopedModels|Scoped models|defaultThinkingLevel/);
+          expect(sent).toHaveLength(1);
+          expect(sent[0]?.body.generationConfig).not.toHaveProperty("thinkingConfig");
+        },
+        { prepare },
+      );
+    },
+  );
+
   it.each(["default", "terminalbench"] as const)(
     "ignores invalid cache warming file settings and environment variables under --profile %s",
     async (profile) => {

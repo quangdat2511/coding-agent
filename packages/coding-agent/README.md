@@ -576,8 +576,9 @@ a file could choose settings that cost you money.
 
 The file holds one JSON object. Each feature reads its own key and ignores the others, so a file
 written for a newer build still works. This build reads the `compaction` key (see
-[Compaction settings](#compaction-settings)). The interactive path also reads `cacheWarming` and
-`notices.cacheWarming`.
+[Compaction settings](#compaction-settings)). The interactive path also reads `cacheWarming`,
+`notices.cacheWarming`, `scopedModels` and `defaultThinkingLevel`. The latter two are validated
+at startup and kept for model selection and Thinking Level work tracked separately.
 
 Both entry points read the file once, at startup, through `src/settings-file.ts`. A change takes
 effect at the next start, so Ctrl+N and Ctrl+R keep the values that were read. A byte order mark at

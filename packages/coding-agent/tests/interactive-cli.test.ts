@@ -279,6 +279,45 @@ describe("the coding-agent executable on the interactive path", () => {
     expect(stderr).not.toContain(secret);
   });
 
+  it.skipIf(noPseudoTerminal)(
+    "shows safe model setting notices in the startup Frame",
+    async () => {
+      await withTemporaryDirectory(async (cwd) => {
+        const { CODING_AGENT_HOME: home } = agentHome(cwd);
+        const privateValue = "private-value-in-settings";
+        await Bun.write(
+          join(home, "settings.json"),
+          JSON.stringify({ scopedModels: privateValue, defaultThinkingLevel: privateValue }),
+        );
+        const { child, output } = startCliOnTerminal(provider, cwd, { GOOGLE_API_KEY: secret });
+        try {
+          const expected = [
+            "Ignored scopedModels in settings.json",
+            "Ignored defaultThinkingLevel",
+          ];
+          for (
+            const end = Date.now() + 15_000;
+            !expected.every((text) => output().includes(text));
+          ) {
+            if (child.exitCode !== null || Date.now() > end) {
+              throw new Error(
+                `Missing startup notices (exit code ${child.exitCode}):\n${output()}`,
+              );
+            }
+            await Bun.sleep(20);
+          }
+          expect(output()).not.toContain(privateValue);
+          child.kill("SIGTERM");
+          expect(await child.exited).toBe(130);
+        } finally {
+          child.kill("SIGKILL");
+          await child.exited;
+        }
+      });
+    },
+    20_000,
+  );
+
   // These tests need a real terminal, so they run only where Bun can open a pseudo-terminal.
   it.skipIf(noPseudoTerminal)(
     "takes the screen on a terminal and quits on two cancel keys",
