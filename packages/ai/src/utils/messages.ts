@@ -1,4 +1,14 @@
-import type { Message } from "../types.ts";
+import type { FinishReason, Message } from "../types.ts";
+
+export function isCompleteResponse({ reason, rawReason }: FinishReason): boolean {
+  return (
+    rawReason !== "cancelled" &&
+    reason !== "error" &&
+    reason !== "context_overflow" &&
+    reason !== "content_filter" &&
+    reason !== "max_output_tokens"
+  );
+}
 
 export function flattenMessageContent(msg: Message): string {
   if (msg.role === "user") {

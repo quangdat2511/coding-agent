@@ -3354,6 +3354,102 @@ describe("with the real Agent Run factory and a recorded provider", () => {
     });
   });
 
+  it("stores Anthropic Reasoning Blocks and sends them after Resume and during Cache Warming", async () => {
+    const reasoning = "Reasoning for the Model Provider.";
+    const signature = "resume-signature/+=";
+    const redacted = "resume-redacted/+=";
+    const clock = new FakeWarmingClock();
+    const settings: Setup = {
+      prepare: undefined,
+      provider: "anthropic",
+      model: "claude-haiku-4-5",
+      launcher: realLauncher(),
+      env: offlineEnv({
+        ANTHROPIC_API_KEY: secret,
+        CODING_AGENT_CACHE_RETENTION: "short",
+        CODING_AGENT_CACHE_WARMING: "idle",
+        CODING_AGENT_COMPACTION: "false",
+      }),
+      cacheWarmingClock: clock,
+    };
+
+    await withProvider(
+      replayInOrder([
+        "anthropic/reasoning-turn.txt",
+        "anthropic/reasoning-turn.txt",
+        "anthropic/text-turn.txt",
+      ]),
+      async (sent) => {
+        const first = start(settings);
+        try {
+          await waitFor(() => first.tui.mounted(), "the TUI");
+          await submit(first.tui, "First Coding Task.");
+          await awaitOutcomes(first.tui, 1);
+          await awaitIdle(first.tui);
+
+          expect(outcomes(first.tui.latest())).toEqual(["succeeded"]);
+          const saved = await savedLines(folderOf(repoRoot));
+          expect(saved.some(({ record }) => record === "reasoning")).toBe(false);
+          expect(saved).toContainEqual(
+            expect.objectContaining({
+              schemaVersion: 1,
+              record: "event",
+              type: "assistant_message_completed",
+              data: expect.objectContaining({
+                outcome: "completed",
+                message: expect.objectContaining({
+                  content: [
+                    { type: "reasoning", api: "messages", text: reasoning, signature },
+                    { type: "text", text: "Visible answer." },
+                    {
+                      type: "reasoning",
+                      api: "messages",
+                      text: "",
+                      signature: redacted,
+                      redacted: true,
+                    },
+                  ],
+                }),
+              }),
+            }),
+          );
+        } finally {
+          await finish(first);
+        }
+
+        const resumed = start({ ...settings, withoutModel: true, continueLatest: true });
+        try {
+          await waitFor(() => resumed.tui.mounted(), "the resumed TUI");
+          const displayed = JSON.stringify(resumed.tui.latest().sessionView);
+          expect(displayed).toContain("Visible answer.");
+          expect(displayed).not.toContain(reasoning);
+          expect(displayed).not.toContain(redacted);
+
+          await submit(resumed.tui, "Second Coding Task.");
+          await awaitOutcomes(resumed.tui, 2);
+          await awaitIdle(resumed.tui);
+          expect(outcomes(resumed.tui.latest())).toEqual(["succeeded", "succeeded"]);
+          expect(sent[1]?.body.messages).toContainEqual({
+            role: "assistant",
+            content: [
+              { type: "thinking", thinking: reasoning, signature },
+              { type: "text", text: "Visible answer." },
+              { type: "redacted_thinking", data: redacted },
+            ],
+          });
+
+          expect(clock.pending).toBe(1);
+          clock.advanceBy(270_000);
+          clock.fireDue();
+          await waitFor(() => sent.length === 3, "the warm request", 2_000);
+          expect(sent[2]?.body).toEqual({ ...sent[1]?.body, max_tokens: 1 });
+        } finally {
+          await finish(resumed);
+        }
+      },
+    );
+  });
+
   it("accumulates Session Usage on TuiModel across recorded Anthropic turns", async () => {
     const repo = join(repoRoot, "repo");
     await cp(NAMED_TASK_REPO, repo, { recursive: true });

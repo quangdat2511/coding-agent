@@ -7,13 +7,14 @@ import type {
   FinishReason,
   Model,
   ModelStream,
+  ReasoningBlock,
   StreamOptions,
-  TextBlock,
   ToolCallBlock,
   ToolDeclaration,
   Usage,
 } from "../types.ts";
 import { createModelEventStream } from "../utils/event-stream.ts";
+import { isCompleteResponse } from "../utils/messages.ts";
 import { isContextOverflowError } from "../utils/overflow.ts";
 import { sanitizeMaxRetries } from "../utils/retry.ts";
 
@@ -120,9 +121,34 @@ function ensureNonEmptyContent<T>(parts: T[], role: "user" | "assistant"): T[] {
 const asBlocks = (content: Anthropic.MessageParam["content"]): Anthropic.ContentBlockParam[] =>
   typeof content === "string" ? [{ type: "text", text: content }] : content;
 
+// SDK 0.33.1 sends and streams these blocks but does not declare their wire types.
+type AnthropicReasoningParam =
+  | { type: "thinking"; thinking: string; signature: string }
+  | { type: "redacted_thinking"; data: string };
+
+type AnthropicAssistantContent =
+  | Anthropic.TextBlockParam
+  | Anthropic.ToolUseBlockParam
+  | AnthropicReasoningParam;
+
+type AnthropicMessageParam =
+  | { role: "user"; content: Anthropic.MessageParam["content"] }
+  | { role: "assistant"; content: AnthropicAssistantContent[] };
+
+type AnthropicStreamEvent =
+  | Anthropic.RawMessageStreamEvent
+  | { type: "content_block_start"; index: number; content_block: AnthropicReasoningParam }
+  | {
+      type: "content_block_delta";
+      index: number;
+      delta:
+        | { type: "thinking_delta"; thinking: string }
+        | { type: "signature_delta"; signature: string };
+    };
+
 // Anthropic rejects a tool_use turn whose tool_result blocks are split across user messages.
 function pushUserMessage(
-  messages: Anthropic.MessageParam[],
+  messages: AnthropicMessageParam[],
   content: Anthropic.MessageParam["content"],
 ): void {
   const previous = messages.at(-1);
@@ -136,8 +162,9 @@ function pushUserMessage(
 export function buildParams(
   context: Context,
   cacheControl?: CacheControl,
-): Anthropic.MessageParam[] {
-  const messages: Anthropic.MessageParam[] = [];
+  reasoningModel?: string,
+): AnthropicMessageParam[] {
+  const messages: AnthropicMessageParam[] = [];
 
   for (const msg of context.messages) {
     if (msg.role === "user") {
@@ -165,7 +192,8 @@ export function buildParams(
         pushUserMessage(messages, ensureNonEmptyContent(parts, "user"));
       }
     } else {
-      const parts: Array<Anthropic.TextBlockParam | Anthropic.ToolUseBlockParam> = [];
+      if (!isCompleteResponse(msg.finishReason)) continue;
+      const parts: AnthropicAssistantContent[] = [];
 
       for (const block of msg.content) {
         if (block.type === "text") {
@@ -188,6 +216,17 @@ export function buildParams(
             name: block.name,
             input: args,
           });
+        } else if (
+          msg.model === reasoningModel &&
+          block.api === "messages" &&
+          typeof block.signature === "string" &&
+          block.signature.length > 0
+        ) {
+          parts.push(
+            block.redacted
+              ? { type: "redacted_thinking", data: block.signature }
+              : { type: "thinking", thinking: block.text, signature: block.signature },
+          );
         }
       }
       if (parts.length === 0 && msg.content.some((block) => block.type === "reasoning")) continue;
@@ -283,7 +322,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         model.capabilities?.cacheControlBreakpoints === true
           ? cacheControlOf(cacheRetention, model.capabilities.longCacheRetention)
           : undefined;
-      const messages = buildParams(context, cacheControl);
+      const messages = buildParams(context, cacheControl, model.id);
       const tools = buildTools(context.tools, cacheControl);
       const system =
         context.systemPrompt && context.systemPrompt.length > 0
@@ -292,10 +331,10 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
             : context.systemPrompt
           : undefined;
 
-      const anthropicStream = await client.messages.create(
+      const anthropicStream: AsyncIterable<AnthropicStreamEvent> = await client.messages.create(
         {
           model: model.id,
-          messages: messages,
+          messages: messages as Anthropic.MessageParam[],
           ...(system !== undefined ? { system } : {}),
           ...(tools ? { tools } : {}),
           ...(tools && options?.parallelToolCalls === false
@@ -316,7 +355,8 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       const activeTextBlocks = new Map<number, string>();
       const pendingToolBlocks = new Map<number, PendingToolBlock>();
       // Completed content blocks recorded by wire index to preserve chronological order
-      const completedBlocksByIndex = new Map<number, TextBlock | ToolCallBlock>();
+      const pendingReasoningBlocks = new Map<number, AnthropicReasoningParam>();
+      const completedBlocksByIndex = new Map<number, AssistantMessage["content"][number]>();
 
       for await (const chunk of anthropicStream) {
         if (chunk.type === "message_start") {
@@ -356,6 +396,16 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
                 arguments: "",
               },
             });
+          } else if (chunk.content_block.type === "thinking") {
+            const thinking = chunk.content_block.thinking ?? "";
+            const signature = chunk.content_block.signature ?? "";
+            if (typeof thinking === "string" && typeof signature === "string") {
+              pendingReasoningBlocks.set(chunk.index, { type: "thinking", thinking, signature });
+            }
+          } else if (chunk.content_block.type === "redacted_thinking") {
+            if (typeof chunk.content_block.data === "string") {
+              pendingReasoningBlocks.set(chunk.index, chunk.content_block);
+            }
           }
         } else if (chunk.type === "content_block_delta") {
           if (chunk.delta.type === "text_delta" && activeTextBlocks.has(chunk.index)) {
@@ -372,6 +422,26 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
             const pending = pendingToolBlocks.get(chunk.index);
             if (pending) {
               pending.argumentsAccumulator += chunk.delta.partial_json;
+            }
+          } else if (
+            chunk.delta.type === "thinking_delta" ||
+            chunk.delta.type === "signature_delta"
+          ) {
+            const pending = pendingReasoningBlocks.get(chunk.index);
+            if (pending?.type === "thinking") {
+              if (
+                chunk.delta.type === "thinking_delta" &&
+                typeof chunk.delta.thinking === "string"
+              ) {
+                pending.thinking += chunk.delta.thinking;
+              } else if (
+                chunk.delta.type === "signature_delta" &&
+                typeof chunk.delta.signature === "string"
+              ) {
+                pending.signature += chunk.delta.signature;
+              } else {
+                pendingReasoningBlocks.delete(chunk.index);
+              }
             }
           }
         } else if (chunk.type === "content_block_stop") {
@@ -401,6 +471,26 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
               });
             }
           }
+          const pendingReasoning = pendingReasoningBlocks.get(chunk.index);
+          if (pendingReasoning) {
+            pendingReasoningBlocks.delete(chunk.index);
+            const block: ReasoningBlock =
+              pendingReasoning.type === "redacted_thinking"
+                ? {
+                    type: "reasoning",
+                    text: "",
+                    signature: pendingReasoning.data,
+                    redacted: true,
+                    api: "messages",
+                  }
+                : {
+                    type: "reasoning",
+                    text: pendingReasoning.thinking,
+                    signature: pendingReasoning.signature,
+                    api: "messages",
+                  };
+            if (block.signature) completedBlocksByIndex.set(chunk.index, block);
+          }
         } else if (chunk.type === "message_delta") {
           if (chunk.delta.stop_reason != null) {
             finishReason = mapAnthropicFinishReason(chunk.delta.stop_reason);
@@ -413,11 +503,12 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         }
       }
 
+      options?.signal?.throwIfAborted();
       if (!finishReason) {
         throw new Error("Stream ended without a finish reason");
       }
 
-      // Finalize any active blocks that did not receive a content_block_stop before stream end.
+      // Keep the existing recovery for text and Tool Calls. Reasoning Blocks require a stop event.
       for (const [idx, text] of activeTextBlocks) {
         completedBlocksByIndex.set(idx, { type: "text", text });
       }

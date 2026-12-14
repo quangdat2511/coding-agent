@@ -102,6 +102,12 @@ Text can be empty. Only the producing adapter interprets the opaque fields. Chat
 stores `reasoning_details` as JSON in the signature when details are supplied, or stores
 `reasoning_content` as text.
 
+**Amendment (CDA-364).** Anthropic and Custom `messages` retain closed `thinking` blocks with a
+Provider Signature and closed `redacted_thinking` blocks with opaque data. A `thinking` block can
+have empty text. A `redacted_thinking` block has empty text and carries its data as the Provider
+Signature with `redacted: true`. The adapter discards incomplete or malformed reasoning and
+keeps the wire order of the remaining Content Blocks in the completed Assistant Message.
+
 `Provider.stream()` returns a structural type rather than the concrete `AssistantMessageEventStream`
 class. A consumer that constructs a stream — every Agent Core test with a fake model — would
 otherwise need `createAssistantMessageEventStream()` at runtime and turn the type-only edge into a
@@ -1390,6 +1396,17 @@ answer used the synthetic Tool Result.
 | Custom Chat Completions configured for `https://openrouter.ai/api/v1` | `gen-1797142987-kHkWStrJjyaTjncKAJKT`, `gen-1797142988-N0Zf5bc8gMNJmqEarwyY` |
 
 The `reasoning_content` fallback is covered by offline HTTP fixtures.
+
+**Amendment (CDA-364).** The Anthropic and Custom `messages` paths reconstruct each eligible
+`thinking` or `redacted_thinking` block at its original position with its contents unchanged.
+The same-model and API-variant rule above applies to every retained Assistant Message in the
+Transcript, including after Resume. Existing Session records carry the blocks in
+`assistant_message_completed` (ADR 0009 §4.9).
+
+Offline verification uses fake HTTP and synthetic credentials on both `messages` paths.
+Live repository tool-loop acceptance is pending for Anthropic and Custom `messages` because
+usable Provider Credentials are unavailable. Record the model, API variant and request
+evidence for each path before enabling it.
 
 ## Consequences
 
