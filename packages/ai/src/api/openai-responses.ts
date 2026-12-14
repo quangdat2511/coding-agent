@@ -1,5 +1,7 @@
 import OpenAI from "openai";
 import { calculateCost } from "../cost.ts";
+import type { ThinkingLevel } from "../model-validation.ts";
+import { rejectUnsupportedThinkingLevel, resolveThinkingLevelValue } from "../thinking-level.ts";
 import type {
   AssistantContentBlock,
   AssistantMessage,
@@ -205,24 +207,59 @@ function completedReasoning({ details, text }: PendingReasoning): ReasoningBlock
   if (text !== undefined) return { type: "reasoning", text, api: "chat_completions" };
 }
 
-export function streamWithReasoning(
+export type ChatCompletionsThinkingLevelMapping =
+  | "reasoning_effort"
+  | "reasoning.effort"
+  | "unsupported";
+
+export interface ChatCompletionsAdapterConfig {
+  readonly roundTripReasoning?: boolean;
+  readonly thinkingLevelMapping?: ChatCompletionsThinkingLevelMapping;
+}
+
+type ThinkingLevelRequestFields = {
+  reasoning_effort?: string;
+  reasoning?: { effort: string };
+};
+
+function thinkingLevelRequestFields(
   model: Model,
-  context: Context,
-  options?: StreamOptions,
-): ModelStream {
-  return stream(model, context, options, true);
+  thinkingLevel: ThinkingLevel | undefined,
+  mapping: ChatCompletionsThinkingLevelMapping,
+): ThinkingLevelRequestFields {
+  if (thinkingLevel === undefined) return {};
+  if (mapping === "unsupported") {
+    rejectUnsupportedThinkingLevel(model, thinkingLevel);
+  }
+  const providerValue = resolveThinkingLevelValue(model, thinkingLevel);
+  return mapping === "reasoning.effort"
+    ? { reasoning: { effort: providerValue } }
+    : { reasoning_effort: providerValue };
+}
+
+export function createChatCompletionsStream(
+  config: ChatCompletionsAdapterConfig,
+): (model: Model, context: Context, options?: StreamOptions) => ModelStream {
+  return (model, context, options) => stream(model, context, options, config);
 }
 
 export function stream(
   model: Model,
   context: Context,
   options?: StreamOptions,
-  roundTripReasoning = false,
+  config: ChatCompletionsAdapterConfig = {},
 ): ModelStream {
+  const roundTripReasoning = config.roundTripReasoning ?? false;
+  const thinkingLevelMapping = config.thinkingLevelMapping ?? "reasoning_effort";
   const eventStream = createModelEventStream();
 
   (async () => {
     try {
+      const thinkingFields = thinkingLevelRequestFields(
+        model,
+        options?.thinkingLevel,
+        thinkingLevelMapping,
+      );
       const apiKey = await options?.apiKey;
       if (!apiKey) {
         eventStream.push({
@@ -257,21 +294,28 @@ export function stream(
           ? ("24h" as const)
           : undefined;
 
+      const requestBody: Omit<
+        OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming,
+        "reasoning_effort"
+      > &
+        ThinkingLevelRequestFields = {
+        model: model.id,
+        messages: messages,
+        ...(tools ? { tools } : {}),
+        ...(tools && options?.parallelToolCalls !== undefined
+          ? { parallel_tool_calls: options.parallelToolCalls }
+          : {}),
+        ...(promptCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
+        ...(promptCacheRetention ? { prompt_cache_retention: promptCacheRetention } : {}),
+        ...thinkingFields,
+        temperature: options?.temperature,
+        max_tokens: options?.maxTokens,
+        stream: true,
+        stream_options: { include_usage: true },
+      };
+
       const response = await client.chat.completions.create(
-        {
-          model: model.id,
-          messages: messages,
-          ...(tools ? { tools } : {}),
-          ...(tools && options?.parallelToolCalls !== undefined
-            ? { parallel_tool_calls: options.parallelToolCalls }
-            : {}),
-          ...(promptCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
-          ...(promptCacheRetention ? { prompt_cache_retention: promptCacheRetention } : {}),
-          temperature: options?.temperature,
-          max_tokens: options?.maxTokens,
-          stream: true,
-          stream_options: { include_usage: true },
-        },
+        requestBody as OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming,
         { signal: options?.signal },
       );
 
@@ -530,6 +574,7 @@ export function stream(
 
       eventStream.end();
     } catch (error: unknown) {
+      void Promise.resolve(options?.apiKey).catch(() => {});
       const errorMessage = error instanceof Error ? error.message : String(error);
       // The SDK raises APIError for an HTTP error response. After its own retries, status is the
       // last attempt's. A connection or stream failure has no status, so none is recorded.

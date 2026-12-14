@@ -20,8 +20,10 @@ job's task count, which its manifest derives from the dataset's task list rather
 protocol constant ([ADR 0008](./0008-evaluation-dataset-as-a-job-parameter.md)); the cost figures
 below are computed at the default pin. The model must resolve through
 `ProviderDirectory.getModel`, which reads `packages/ai/src/providers/<provider>.models.json`,
-because an unlisted id is refused with exit 2 before an Agent Run opens. `@coding-agent/ai` counts
-reasoning tokens but never requests a reasoning effort, so the job runs at each provider's default,
+because an unlisted id is refused with exit 2 before an Agent Run opens. **Amendment (CDA-366).**
+`@coding-agent/ai` can request a reasoning effort through `StreamOptions.thinkingLevel`
+([ADR 0004](./0004-package-apis-and-dependency-direction.md) §2). The recorded job omits that
+option and therefore runs at each provider's default,
 while the published TerminalBench
 figures are produced at each vendor's maximum effort inside the vendor's own harness. No paid
 frontier account exists. And the job will be re-run, so the choice is judged per dollar of
@@ -150,9 +152,10 @@ Zen plan — with **`deepseek-v4.1-flash`**.
    then a `MODEL_FAILURE` without a status is not rerun-eligible and counts as an agent outcome.
    The provider needs its sampling entry (`{ maxOutputTokens: null, temperature: null }`) alongside
    the `ProviderId` addition, so
-   `run.json` records provider defaults, and no reasoning effort is requested:
-   adding one changes the `@coding-agent/ai` provider contract
-   ([ADR 0004](./0004-package-apis-and-dependency-direction.md) §2) and is a separate decision.
+   `run.json` records provider defaults. **Amendment (CDA-366):** No Thinking Level is requested
+   unless `--thinking` is given; the recorded job gives none. `StreamOptions.thinkingLevel` is part
+   of the `@coding-agent/ai` provider contract ([ADR 0004](./0004-package-apis-and-dependency-direction.md)
+   §2).
 
 ## Considered options
 

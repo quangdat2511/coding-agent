@@ -2,15 +2,11 @@ import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
 import type { Model } from "./types.ts";
 
-const ThinkingLevelSchema = Type.Union([
-  Type.Literal("off"),
-  Type.Literal("low"),
-  Type.Literal("medium"),
-  Type.Literal("high"),
-  Type.Literal("max"),
-]);
+export const THINKING_LEVELS = ["off", "low", "medium", "high", "max"] as const;
 
-export type ThinkingLevel = Static<typeof ThinkingLevelSchema>;
+const ThinkingLevelSchema = Type.Union(THINKING_LEVELS.map((level) => Type.Literal(level)));
+
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
 const positiveSafeInteger = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
 const nonEmptyTrimmedString = Type.String({

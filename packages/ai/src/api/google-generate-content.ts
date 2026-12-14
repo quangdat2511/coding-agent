@@ -16,6 +16,7 @@
  */
 
 import { calculateCost } from "../cost.ts";
+import { rejectUnsupportedThinkingLevel } from "../thinking-level.ts";
 import type {
   AssistantMessage,
   Context,
@@ -302,6 +303,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
 
   (async () => {
     try {
+      rejectUnsupportedThinkingLevel(model, options?.thinkingLevel);
       const apiKey = await options?.apiKey;
       if (!apiKey) {
         eventStream.push({
@@ -579,6 +581,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
 
       eventStream.end();
     } catch (error: unknown) {
+      void Promise.resolve(options?.apiKey).catch(() => {});
       const errorMessage = error instanceof Error ? error.message : String(error);
       const statusMatch = /^(?:Google API error|HTTP) (\d{3}):/.exec(errorMessage);
       const httpStatus = statusMatch ? Number(statusMatch[1]) : undefined;

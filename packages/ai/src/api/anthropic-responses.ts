@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { calculateCost } from "../cost.ts";
+import { rejectUnsupportedThinkingLevel } from "../thinking-level.ts";
 import type {
   AssistantMessage,
   CacheRetention,
@@ -296,6 +297,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
     };
 
     try {
+      rejectUnsupportedThinkingLevel(model, options?.thinkingLevel);
       const apiKey = await options?.apiKey;
       if (!apiKey) {
         eventStream.push({
@@ -549,6 +551,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
 
       eventStream.end();
     } catch (error: unknown) {
+      void Promise.resolve(options?.apiKey).catch(() => {});
       if (hasUsage) {
         eventStream.push({
           type: "turn_delta",

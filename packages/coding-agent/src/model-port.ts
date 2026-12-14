@@ -1,12 +1,21 @@
 import type { ModelPort } from "@coding-agent/agent-core";
-import type { CacheRetention, Context, Model, ModelStream, StreamOptions } from "@coding-agent/ai";
+import type {
+  CacheRetention,
+  Context,
+  Model,
+  ModelStream,
+  StreamOptions,
+  ThinkingLevel,
+} from "@coding-agent/ai";
 import { BUILD_INFO } from "./build-info.ts";
 import type { RunConfig } from "./run-config.ts";
 
 export type ModelPortConfig = Pick<
   RunConfig,
   "model" | "bindModel" | "sampling" | "transportRetryBound"
->;
+> & {
+  readonly thinkingLevel?: ThinkingLevel;
+};
 
 // The per-request options Agent Core and the Session's naming request add to a port's configured
 // `StreamOptions`.
@@ -43,6 +52,7 @@ export function createModelPort({
   bindModel,
   sampling,
   transportRetryBound,
+  thinkingLevel,
 }: ModelPortConfig): SessionModelPort {
   const binding = bindModel();
   if (binding === undefined) {
@@ -53,9 +63,18 @@ export function createModelPort({
   if (capabilities === undefined) {
     throw new Error(`${model.provider} model "${model.id}" declares no Model Capabilities`);
   }
+  if (
+    thinkingLevel !== undefined &&
+    (model.thinkingLevels === undefined || !Object.hasOwn(model.thinkingLevels, thinkingLevel))
+  ) {
+    throw new Error(
+      `Model "${model.provider}/${model.id}" does not support Thinking Level "${thinkingLevel}"`,
+    );
+  }
   const settings: StreamOptions = {
     ...(sampling.maxOutputTokens === null ? {} : { maxTokens: sampling.maxOutputTokens }),
     ...(sampling.temperature === null ? {} : { temperature: sampling.temperature }),
+    ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
     maxRetries: transportRetryBound,
     ...(binding.endpoint === undefined ? {} : { baseURL: binding.endpoint }),
     // The Go gateway asks every client to name itself (ADR 0007 §6). The provider adapters merge
@@ -78,6 +97,7 @@ export function createModelPort({
   return {
     identity,
     capabilities,
+    ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
     stream: (context, request) =>
       binding.stream(model, context, {
         ...optionsFor(request),

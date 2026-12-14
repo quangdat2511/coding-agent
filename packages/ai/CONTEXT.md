@@ -91,6 +91,6 @@ A model's best-effort server-side prompt cache duration in seconds for its `shor
 _Avoid_: Cache TTL, cache expiry, warm window
 
 **Thinking Level**:
-A normalized reasoning-effort tier (`off`, `low`, `medium`, `high`, or `max`) that a model may support, each mapped to the Model Provider's corresponding parameter value on `Model.thinkingLevels`.
-_Avoid_: Reasoning level, thinking effort, reasoning effort
+How much a model is asked to reason before it answers: off, low, medium, high, or max. It is optional; without one, the Model Provider's own default applies.
+_Avoid_: Reasoning effort, thinking budget, effort level
 

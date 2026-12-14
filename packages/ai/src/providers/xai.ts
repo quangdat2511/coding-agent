@@ -1,4 +1,4 @@
-import { stream } from "../api/openai-responses.ts";
+import { createChatCompletionsStream } from "../api/openai-responses.ts";
 import { apiKeyFromEnv } from "../auth/helpers.ts";
 import { applyCapabilities, XAI_CHAT_COMPLETIONS_CAPABILITIES } from "../capabilities.ts";
 import { PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER } from "../credentials.ts";
@@ -31,6 +31,6 @@ export function createXaiProvider(options?: XaiProviderOptions): Provider {
     baseUrl: "https://api.x.ai/v1",
     auth: { apiKey: apiKeyFromEnv("xAI API key", PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER.xai) },
     models: applyCapabilities(XAI_MODELS, defaultCaps, options?.modelOverrides),
-    api: { stream },
+    api: { stream: createChatCompletionsStream({ thinkingLevelMapping: "reasoning_effort" }) },
   });
 }

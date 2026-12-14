@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import {
   type Context,
   createProviderDirectory,
+  defaultProviders,
   GOOGLE_GENERATE_CONTENT_CAPABILITIES,
   type Model,
 } from "@coding-agent/ai";
@@ -590,5 +591,108 @@ describe("the request a Cache Warmer captures and replays", () => {
         },
       },
     ]);
+  });
+});
+
+describe("Thinking Level on a ModelPort", () => {
+  it("omits thinkingLevel by default through the composition root, including on the recorded evaluation model", async () => {
+    const directory = createProviderDirectoryOwner(
+      captureCredentialSnapshot({ OPENCODE_API_KEY: secret }),
+    );
+    const settings = resolveModelSettings(
+      { provider: "opencode", id: "deepseek-v4.1-flash" },
+      directory,
+    );
+    if (!settings.ok) throw new Error("the recorded evaluation model was unavailable");
+    const port = createModelPort(settings.value);
+
+    expect(port.thinkingLevel).toBeUndefined();
+    const captured = port.capture?.(context, request());
+    expect(captured?.options.thinkingLevel).toBeUndefined();
+
+    await withProvider(replay("opencode/tool-call.txt"), async (sent) => {
+      await port.stream(context, request()).result();
+      expect(sent[0]?.body).not.toHaveProperty("reasoning_effort");
+      expect(sent[0]?.body).not.toHaveProperty("reasoning");
+    });
+  });
+
+  it("keeps a declared level through Provider Directory resolution, stream, and replay", async () => {
+    const baseProvider = defaultProviders().find(({ id }) => id === "openai");
+    if (baseProvider === undefined) throw new Error("the OpenAI provider was unavailable");
+    const baseModel = baseProvider.getModels().find(({ id }) => id === "gpt-4o-mini");
+    if (baseModel === undefined) throw new Error("the OpenAI model was unavailable");
+    const model: Model = {
+      ...baseModel,
+      thinkingLevels: { max: "xhigh" },
+    };
+    const provider = {
+      ...baseProvider,
+      getModels: () => [model],
+      stream: (
+        boundModel: Model,
+        input: Context,
+        options: Parameters<typeof baseProvider.stream>[2],
+      ) => baseProvider.stream(boundModel, input, { ...options, apiKey: secret }),
+    };
+    const owner = createProviderDirectoryOwner(
+      captureCredentialSnapshot({ OPENAI_API_KEY: secret }),
+      {
+        problems: [],
+        providers: [
+          {
+            provider,
+            configuration: { usable: true, blockingProblemIds: [] },
+            credentialStatus: { state: "ready", source: "environment" },
+          },
+        ],
+      },
+    );
+    const settings = resolveModelSettings({ provider: "openai", id: "gpt-4o-mini" }, owner);
+    if (!settings.ok) throw new Error("the OpenAI model was unavailable in Provider Directory");
+    const port = createModelPort({ ...settings.value, thinkingLevel: "max" });
+    expect(port.thinkingLevel).toBe("max");
+
+    const captured = port.capture?.(context, request());
+    if (captured === undefined) throw new Error("the ModelPort did not capture the request");
+    await withProvider(replay("openai/tool-call.txt"), async (sent) => {
+      await port.stream(context, request()).result();
+      expect(sent[0]?.body).toMatchObject({ reasoning_effort: "xhigh" });
+    });
+    await withProvider(replay("openai/tool-call.txt"), async (sent) => {
+      await captured.replay({ maxTokens: 1, maxRetries: 0 }).result();
+      expect(sent[0]?.body).toMatchObject({ reasoning_effort: "xhigh" });
+    });
+  });
+
+  it("exposes the sent Thinking Level and forwards it to stream and captured replay", async () => {
+    const baseModel = catalogModel("openai", "gpt-4o-mini");
+    const model: Model = {
+      ...baseModel,
+      thinkingLevels: { off: "none", low: "low", max: "xhigh" },
+    };
+    const port = createModelPort(
+      configFor("openai", "gpt-4o-mini", { model, thinkingLevel: "max" }),
+    );
+
+    expect(port.thinkingLevel).toBe("max");
+    const captured = port.capture?.(context, request());
+    expect(captured?.options.thinkingLevel).toBe("max");
+
+    await withProvider(replay("openai/tool-call.txt"), async (sent) => {
+      await port.stream(context, request()).result();
+      expect(sent[0]?.body).toMatchObject({ reasoning_effort: "xhigh" });
+    });
+
+    await withProvider(replay("openai/tool-call.txt"), async (sent) => {
+      await captured?.replay({ maxTokens: 1, maxRetries: 0 }).result();
+      expect(sent[0]?.body).toMatchObject({ reasoning_effort: "xhigh", max_tokens: 1 });
+    });
+  });
+
+  it("refuses to create a ModelPort with an unsupported Thinking Level", () => {
+    expect(() =>
+      createModelPort(configFor("openai", "gpt-4o-mini", { thinkingLevel: "high" })),
+    ).toThrow(/Thinking Level/i);
   });
 });
