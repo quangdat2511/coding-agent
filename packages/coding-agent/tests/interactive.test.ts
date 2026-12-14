@@ -3062,6 +3062,30 @@ describe("with the real Agent Run factory and a recorded provider", () => {
     env: offlineEnv({ OPENROUTER_API_KEY: secret }),
   });
 
+  // The real factory, with a model whose prompt cache and prices let Cache Warming run.
+  const prepareWarmable: Prepare = async (config, launcher, env, cwd) => {
+    const prepared = await prepareRealAgentRuns(config, launcher, env, cwd);
+    if (!prepared.ok) return prepared;
+    return {
+      ...prepared,
+      withModel: (binding) => {
+        const model = {
+          ...binding.model,
+          promptCache: { short: 60 },
+          cost: { input: 10, output: 1, cacheRead: 0.1, cacheWrite: 0 },
+        };
+        return prepared.withModel({
+          ...binding,
+          model,
+          bindModel: () => {
+            const bound = binding.bindModel();
+            return bound === undefined ? undefined : { ...bound, model };
+          },
+        });
+      },
+    };
+  };
+
   it("stores Reasoning Blocks, replays them after Resume and keeps them in the warm request", async () => {
     const escapedCredential = 'sk-test-quoted"credential\\suffix';
     const details = [
@@ -3074,29 +3098,6 @@ describe("with the real Agent Run factory and a recorded provider", () => {
       api: "chat_completions",
     };
     const clock = new FakeWarmingClock();
-    const prepare: Prepare = async (config, launcher, env, cwd) => {
-      const prepared = await prepareRealAgentRuns(config, launcher, env, cwd);
-      if (!prepared.ok) return prepared;
-      return {
-        ...prepared,
-        withModel: (binding) => {
-          const model = {
-            ...binding.model,
-            promptCache: { short: 60 },
-            cost: { input: 10, output: 1, cacheRead: 0.1, cacheWrite: 0 },
-          };
-          return prepared.withModel({
-            ...binding,
-            model,
-            bindModel: () => {
-              const bound = binding.bindModel();
-              return bound === undefined ? undefined : { ...bound, model };
-            },
-          });
-        },
-      };
-    };
-
     const naming: SentRequest[] = [];
     await withProvider(
       inOrder([
@@ -3158,7 +3159,7 @@ describe("with the real Agent Run factory and a recorded provider", () => {
 
         const resumed = start({
           ...settings,
-          prepare,
+          prepare: prepareWarmable,
           withoutModel: true,
           continueLatest: true,
           cacheWarmingClock: clock,
@@ -3202,6 +3203,100 @@ describe("with the real Agent Run factory and a recorded provider", () => {
               content: "Reasoned session",
             },
           ]),
+      },
+    );
+  });
+
+  it("resumes an OpenRouter Session on OpenCode Go and sends back only the Go model's reasoning", async () => {
+    const clock = new FakeWarmingClock();
+    const settings: Setup = {
+      ...reasoningSetup(),
+      launcher: realLauncher(),
+      env: offlineEnv({ OPENROUTER_API_KEY: secret, OPENCODE_API_KEY: secret }),
+    };
+    await withProvider(
+      inOrder([
+        () =>
+          chatResponseStream([
+            { reasoning_content: "openrouter reasoning" },
+            { content: "First answer." },
+          ]),
+        () =>
+          chatResponseStream([
+            { reasoning_content: "go reasoning" },
+            { content: "Second answer." },
+          ]),
+        () => chatResponseStream([{ content: "Third answer." }]),
+        () => chatResponseStream([{ content: "Warm" }]),
+      ]),
+      async (sent) => {
+        const first = start(settings);
+        try {
+          await waitFor(() => first.tui.mounted(), "the TUI");
+          await submit(first.tui, "First task.");
+          await awaitOutcomes(first.tui, 1);
+          await awaitIdle(first.tui);
+        } finally {
+          await finish(first);
+        }
+
+        const switched = start({
+          ...settings,
+          provider: "opencode",
+          model: "deepseek-v4.1-flash",
+          continueLatest: true,
+        });
+        try {
+          await waitFor(() => switched.tui.mounted(), "the TUI on OpenCode Go");
+          await submit(switched.tui, "Second task.");
+          await awaitOutcomes(switched.tui, 2);
+          await awaitIdle(switched.tui);
+          expect(sent[1]?.url).toStartWith("https://opencode.ai/inference/go/");
+          expect(sent[1]?.body.messages).toContainEqual({
+            role: "assistant",
+            content: "First answer.",
+          });
+          expect(JSON.stringify(sent[1]?.body)).not.toContain("openrouter reasoning");
+        } finally {
+          await finish(switched);
+        }
+
+        const resumed = start({
+          ...settings,
+          prepare: prepareWarmable,
+          withoutModel: true,
+          continueLatest: true,
+          cacheWarmingClock: clock,
+          env: {
+            ...settings.env,
+            CODING_AGENT_CACHE_WARMING: "idle",
+            CODING_AGENT_CACHE_RETENTION: "short",
+          },
+        });
+        try {
+          await waitFor(() => resumed.tui.mounted(), "the resumed TUI");
+          await submit(resumed.tui, "Third task.");
+          await awaitOutcomes(resumed.tui, 3);
+          await awaitIdle(resumed.tui);
+          expect(sent[2]?.url).toStartWith("https://opencode.ai/inference/go/");
+          expect(sent[2]?.body.messages).toContainEqual({
+            role: "assistant",
+            content: "First answer.",
+          });
+          expect(sent[2]?.body.messages).toContainEqual({
+            role: "assistant",
+            content: "Second answer.",
+            reasoning_content: "go reasoning",
+          });
+          expect(JSON.stringify(resumed.tui.latest().sessionView)).not.toContain("go reasoning");
+
+          clock.advanceBy(50_000);
+          clock.fireDue();
+          await waitFor(() => sent.length === 4, "the warm request", 2_000);
+          expect(sent[3]?.body).toEqual({ ...sent[2]?.body, max_tokens: 1 });
+        } finally {
+          await finish(resumed);
+        }
       },
     );
   });

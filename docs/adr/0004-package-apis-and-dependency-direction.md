@@ -1445,6 +1445,18 @@ Live repository tool-loop acceptance is pending for Anthropic and Custom `messag
 usable Provider Credentials are unavailable. Record the model, API variant and request
 evidence for each path before enabling it.
 
+**Amendment (CDA-365).** OpenCode Go follows the same rule: it keeps the `reasoning_content` it
+receives in a Reasoning Block and sends it back to the same model on `chat_completions`. An
+earlier Assistant Message from another model carries no `reasoning_content`.
+
+Offline verification uses fake HTTP and synthetic credentials. **Live tool-loop acceptance is
+pending** because no usable OpenCode Go Provider Credentials are available, so it is deferred.
+The path is not accepted, and OpenCode Go Thinking Levels stay disabled, until the evidence is
+recorded here. `packages/ai/examples/opencode-reasoning-tool-loop.ts` runs the check: a tool loop
+on `deepseek-v4.1-flash`, then one whose history holds Assistant Messages from another model. Only
+if the gateway refuses the second case does the adapter send `reasoning_content: ""` on those
+messages, for the `opencode` path alone.
+
 ## Consequences
 
 - `ai` tests against recorded provider fixtures with no other package present. Agent Core tests use
