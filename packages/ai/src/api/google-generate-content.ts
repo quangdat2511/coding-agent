@@ -170,7 +170,7 @@ interface GoogleRequestBody {
     function_declarations: Array<{
       name: string;
       description: string;
-      parameters?: unknown;
+      parametersJsonSchema?: unknown;
     }>;
   }>;
   generationConfig?: {
@@ -256,7 +256,7 @@ export function buildRequestBody(model: Model, context: Context): GoogleRequestB
         function_declarations: context.tools.map((t) => ({
           name: t.name,
           description: t.description,
-          parameters: t.parameters,
+          parametersJsonSchema: t.parameters,
         })),
       },
     ];

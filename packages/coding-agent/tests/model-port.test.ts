@@ -202,7 +202,7 @@ const providers = [
       tools: [
         {
           function_declarations: [
-            { name: "read", description: "Read a file", parameters: readSchema },
+            { name: "read", description: "Read a file", parametersJsonSchema: readSchema },
           ],
         },
       ],

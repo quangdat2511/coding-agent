@@ -255,7 +255,7 @@ describe("buildRequestBody", () => {
           {
             name: "get_weather",
             description: "Get the current weather",
-            parameters: {
+            parametersJsonSchema: {
               type: "object",
               properties: { city: { type: "string" } },
               required: ["city"],
@@ -264,6 +264,33 @@ describe("buildRequestBody", () => {
         ],
       },
     ]);
+  });
+
+  // Gemini refuses `additionalProperties` in `parameters`, at any depth, with HTTP 400.
+  it("sends a tool schema that holds additionalProperties as JSON Schema", () => {
+    const schema = {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        edits: {
+          type: "array",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            properties: { oldText: { type: "string" } },
+          },
+        },
+      },
+    };
+    const context: Context = {
+      messages: [],
+      tools: [{ name: "edit", description: "Edit a file", parameters: schema }],
+    };
+
+    const declaration = buildRequestBody(TEST_MODEL, context).tools?.[0]?.function_declarations[0];
+
+    expect(declaration?.parametersJsonSchema).toEqual(schema);
+    expect(declaration).not.toHaveProperty("parameters");
   });
 });
 
