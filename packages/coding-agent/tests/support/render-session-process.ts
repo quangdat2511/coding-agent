@@ -5,7 +5,8 @@ import { renderTui, type TuiModel } from "@coding-agent/tui";
 import { Terminal } from "@xterm/headless";
 import { waitFor } from "./fake-tui.ts";
 
-const model: TuiModel = JSON.parse(process.argv[2] ?? "");
+// The model comes in a file, because a long one does not fit a command line on Windows.
+const model: TuiModel = await Bun.file(process.argv[2] ?? "").json();
 const originalStdout = process.stdout;
 const terminal = new Terminal({ cols: 100, rows: 24, allowProposedApi: true, convertEol: true });
 const output = new Writable({

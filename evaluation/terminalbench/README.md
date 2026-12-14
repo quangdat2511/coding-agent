@@ -40,6 +40,10 @@ when `CODING_AGENT_ARTIFACT_DIR` names its directory, and otherwise they are ski
 `TerminalBench adapter` job sets this variable to the manifest that the `Evaluation artifact` job
 uploads. If the build changes the manifest schema and the fixture stays the same, that job fails.
 
+`tests/test_compaction_end_to_end.py` converts the logs of real headless runs on recorded provider
+responses, so run `bun install` first. It is skipped when `bun` is not on the `PATH`, and on Linux
+while a provider key is exported, because the run then refuses to start. The CI job installs both.
+
 The fixtures of a run mirror `packages/coding-agent/src/run-files.ts` and
 `packages/agent-core/src/events.ts`. A change to either changes them in the same pull request: the
 adapter reads those files as the external contract of ADR 0005 §4.

@@ -11,22 +11,30 @@
 // on its Approval, and the `edit` of its sixth turn for a Worktree with uncommitted changes.
 import { describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
-import { cp, readdir, realpath } from "node:fs/promises";
+import { cp, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import type { TuiModel } from "@coding-agent/tui";
 import { sessionsFolder } from "../src/sessions-folder.ts";
 import { NOT_COMPLETED } from "../src/transcript-wording.ts";
 import { worktreeFolderName } from "../src/worktree.ts";
+import {
+  type Agent,
+  mounted,
+  outcomes,
+  quit,
+  runCodingTask,
+  STEP_MS,
+  screenOf,
+  sentBodies,
+  startAgent,
+  TEST_MS,
+} from "./support/fake-tui-driver.ts";
 import { branchExists, git } from "./support/git.ts";
 import { NAMED_TASK_REPO, READ_ONLY_RUN } from "./support/named-task.ts";
 import { bunLikeShebang, runProcess, withTemporaryDirectory } from "./support/process.ts";
-import { REPLAY_FIXTURES_ENV_VAR, SENT_REQUESTS_ENV_VAR } from "./support/recorded-provider.ts";
 import { savedLines } from "./support/session-file.ts";
 
-const support = join(import.meta.dir, "support");
 const cli = join(import.meta.dir, "..", "src", "cli.ts");
-const fakeTuiProcess = join(support, "fake-tui-process.ts");
-const replayProvider = join(support, "replay-provider.ts");
 
 const secret = "sk-test-credential-value";
 const provider = ["--provider", READ_ONLY_RUN.provider, "--model", READ_ONLY_RUN.model];
@@ -40,16 +48,6 @@ const BASH_CALL = "google/named-task/turn-1.txt";
 // `edit` of src/slugify.ts, then the final text answer of the named task.
 const EDIT_CALL = "google/named-task/turn-6.txt";
 const EDIT_ANSWER = "google/named-task/turn-8.txt";
-
-// The longest wait for one step, below the test's own timeout.
-const STEP_MS = 20_000;
-const TEST_MS = 90_000;
-
-interface Look {
-  readonly mounted: boolean;
-  readonly startedInPicker: boolean;
-  readonly model?: TuiModel;
-}
 
 interface Folders {
   readonly root: string;
@@ -84,113 +82,6 @@ async function commitAll(root: string): Promise<void> {
   await git(root, "commit", "--quiet", "-m", "first");
 }
 
-// One Coding Agent on the interactive path, driven through fake-tui-process.ts.
-function startAgent(
-  args: readonly string[],
-  { root, env }: Folders,
-  fixtures: readonly string[],
-  sentDir?: string,
-) {
-  const child = Bun.spawn(
-    [...bunLikeShebang, "--preload", replayProvider, fakeTuiProcess, ...args],
-    {
-      cwd: root,
-      env: {
-        PATH: process.env.PATH ?? "",
-        ...env,
-        [REPLAY_FIXTURES_ENV_VAR]: fixtures.join(","),
-        ...(sentDir === undefined ? {} : { [SENT_REQUESTS_ENV_VAR]: sentDir }),
-      },
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: "pipe",
-    },
-  );
-  const stderr = new Response(child.stderr).text();
-  const printed: string[] = [];
-  // Lines that are not the driver's JSON, such as a warning from Bun, shown when a step fails.
-  const stray: string[] = [];
-  const waiting = new Map<number, (message: Record<string, unknown>) => void>();
-  let lastId = 0;
-
-  // Every answer is one JSON line, routed to the request with its id.
-  const read = (async () => {
-    const decoder = new TextDecoder();
-    let buffered = "";
-    for await (const chunk of child.stdout) {
-      buffered += decoder.decode(chunk, { stream: true });
-      let end = buffered.indexOf("\n");
-      while (end >= 0) {
-        const line = buffered.slice(0, end);
-        buffered = buffered.slice(end + 1);
-        end = buffered.indexOf("\n");
-        let message: Record<string, unknown>;
-        try {
-          message = JSON.parse(line) as Record<string, unknown>;
-        } catch {
-          stray.push(line);
-          continue;
-        }
-        if (typeof message.stdout === "string") printed.push(message.stdout);
-        if (typeof message.id === "number") waiting.get(message.id)?.(message);
-      }
-    }
-  })();
-  const exited = Promise.all([child.exited, read]).then(([code]) => code);
-
-  const failure = async (what: string) =>
-    new Error(
-      `${what} (exit code ${child.exitCode}); standard error:\n${await stderr}` +
-        (stray.length > 0 ? `\nother standard output:\n${stray.join("\n")}` : ""),
-    );
-
-  async function request(body: object): Promise<Record<string, unknown>> {
-    if (child.exitCode !== null) throw await failure("the Coding Agent has ended");
-    lastId += 1;
-    const id = lastId;
-    const answered = new Promise<Record<string, unknown>>((resolve) => waiting.set(id, resolve));
-    child.stdin.write(`${JSON.stringify({ id, ...body })}\n`);
-    await child.stdin.flush();
-    const answer = await Promise.race([answered, exited.then(() => undefined)]);
-    waiting.delete(id);
-    if (answer === undefined) throw await failure("the Coding Agent ended before it answered");
-    if (typeof answer.error === "string") throw new Error(answer.error);
-    return answer;
-  }
-
-  const look = async () => (await request({ look: true })) as unknown as Look;
-
-  async function waitUntil(done: (model: TuiModel) => boolean, what: string): Promise<TuiModel> {
-    for (const end = Date.now() + STEP_MS; ; await Bun.sleep(25)) {
-      const { model } = await look();
-      if (model !== undefined && done(model)) return model;
-      if (Date.now() > end) {
-        throw await failure(
-          `no ${what} within ${STEP_MS} ms; the model was ${JSON.stringify(model)}`,
-        );
-      }
-    }
-  }
-
-  return {
-    pid: child.pid,
-    printed,
-    stderr,
-    exited,
-    look,
-    waitUntil,
-    act: async (id: string, args: object = {}) => (await request({ act: id, args })).reply,
-    // Kills the process, as a crash would, and waits for it to end. Also leaves no process behind
-    // when a test fails half way.
-    stop: async () => {
-      child.kill("SIGKILL");
-      await exited;
-    },
-  };
-}
-
-type Agent = ReturnType<typeof startAgent>;
-
 describe("Session Usage after Resume", () => {
   it(
     "resumes recorded Model Turns, renders their usage row, and adds the next Agent Run",
@@ -207,13 +98,7 @@ describe("Session Usage after Resume", () => {
           const resumed = await mounted(b);
           expect(resumed.session.id).toBe(first.session.id);
           expect(resumed.session.usage).toEqual(first.session.usage);
-          const rendered = await runProcess([
-            ...bunLikeShebang,
-            join(support, "render-session-process.ts"),
-            JSON.stringify(resumed),
-          ]);
-          expect(rendered.exitCode).toBe(0);
-          const screen: string[] = JSON.parse(rendered.stdout);
+          const screen = await screenOf(resumed);
           expect(screen.at(-3)).toContain("›");
           expect(screen.at(-2)).toContain("↑3.5k ↓1.3k");
           const next = await runCodingTask(b, "Now say what you read.");
@@ -230,8 +115,6 @@ describe("Session Usage after Resume", () => {
   );
 });
 
-const outcomes = (model: TuiModel) =>
-  model.sessionView.flatMap((entry) => (entry.kind === "outcome" ? [entry.status] : []));
 const notices = (model: TuiModel) =>
   model.sessionView.flatMap((entry) => (entry.kind === "notice" ? [entry.text] : []));
 const tasks = (model: TuiModel) =>
@@ -240,47 +123,6 @@ const toolCalls = (model: TuiModel) =>
   model.sessionView.flatMap((entry) =>
     entry.kind === "tool_call" ? [{ toolName: entry.toolName, status: entry.status }] : [],
   );
-
-const mounted = (agent: Agent) => agent.waitUntil(() => true, "TUI");
-
-// Submits a Coding Task while no Agent Run is active, allows every Approval it asks for, and waits
-// until it settles.
-async function runCodingTask(agent: Agent, text: string): Promise<TuiModel> {
-  const settled = outcomes(await mounted(agent)).length;
-  expect(await agent.act("session.submit", { text, kind: "steer" })).toMatchObject({ ok: true });
-  for (;;) {
-    const model = await agent.waitUntil(
-      (next) => next.pendingApproval !== undefined || outcomes(next).length > settled,
-      "Approval or settled Agent Run",
-    );
-    const approval = model.pendingApproval;
-    if (approval === undefined) {
-      return agent.waitUntil((next) => next.run === undefined, "idle Session");
-    }
-    await agent.act("run.resolveApproval", {
-      runId: model.run?.id ?? "",
-      approvalId: approval.approvalId,
-      decision: "allow",
-    });
-    await agent.waitUntil(
-      (next) => next.pendingApproval?.approvalId !== approval.approvalId,
-      "decided Approval",
-    );
-  }
-}
-
-async function quit(agent: Agent): Promise<void> {
-  expect(await agent.act("app.quit", { discard: 0 })).toEqual({ ok: true });
-  expect(await agent.exited).toBe(0);
-}
-
-// What the provider was sent, in order, as replay-provider.ts wrote it.
-async function sentBodies(directory: string): Promise<string[]> {
-  const names = (await readdir(directory)).filter((name) => /^request-\d+\.json$/.test(name));
-  const order = (name: string) => Number(/\d+/.exec(name)?.[0]);
-  names.sort((a, b) => order(a) - order(b));
-  return Promise.all(names.map((name) => Bun.file(join(directory, name)).text()));
-}
 
 const lockOf = (folder: string, sessionId: string) => join(folder, `${sessionId}.lock`);
 
