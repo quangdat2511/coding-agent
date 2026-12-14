@@ -396,7 +396,7 @@ describe("the Settings File", () => {
     await waitFor(() => run.tui.mounted(), "the TUI");
 
     expect(notices(run.tui.latest())).toEqual([
-      "Scoped models: ignored entries 4, 5, 6, 7, 8, 9, 10, 11, 12 in settings.json. Use a Model Reference or an object with model and optional thinkingLevel (off, low, medium, high or max). Globs and Thinking Level suffixes are unsupported.",
+      "Scoped models: ignored entries 4, 6, 7, 8, 9, 10, 11, 12 in settings.json. Use a Model Reference or an object with model and optional thinkingLevel (off, low, medium, high or max). Globs are unsupported.",
       "Ignored defaultThinkingLevel in settings.json: it must be off, low, medium, high or max.",
     ]);
     expect(run.stderr).toEqual([]);

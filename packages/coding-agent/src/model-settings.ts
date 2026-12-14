@@ -27,18 +27,9 @@ function isThinkingLevel(value: unknown): value is ThinkingLevel {
 }
 
 function isScopedModelReference(value: unknown): value is string {
-  if (
-    typeof value !== "string" ||
-    !hasModelReferenceSyntax(value) ||
-    /[*?[\]{}]|[@+!]\(/u.test(value)
-  ) {
-    return false;
-  }
-  // A model ID can contain a literal colon, such as OpenRouter's :free.
-  const colon = value.lastIndexOf(":");
-  if (colon < 0) return true;
-  const suffix = value.slice(colon + 1);
-  return suffix !== "default" && !isThinkingLevel(suffix);
+  return (
+    typeof value === "string" && hasModelReferenceSyntax(value) && !/[*?[\]{}]|[@+!]\(/u.test(value)
+  );
 }
 
 function readScopedModel(value: unknown): ScopedModel | undefined {
@@ -71,7 +62,7 @@ export function modelSettingsOf(file: SettingsFile): ModelSettings {
       startupNotices.push(
         `Scoped models: ignored ${entries} ${invalidEntries.join(", ")} in ${SETTINGS_FILE_NAME}. ` +
           `Use a Model Reference or an object with model and optional thinkingLevel (${levelChoices}). ` +
-          "Globs and Thinking Level suffixes are unsupported.",
+          "Globs are unsupported.",
       );
     }
   } else if (scope !== undefined) {
