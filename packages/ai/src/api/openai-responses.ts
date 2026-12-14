@@ -13,6 +13,7 @@ import type {
   Usage,
 } from "../types.ts";
 import { createModelEventStream } from "../utils/event-stream.ts";
+import { isCompleteResponse } from "../utils/messages.ts";
 import { numberOrUndefined } from "../utils/number.ts";
 import { isContextOverflowError } from "../utils/overflow.ts";
 import { sanitizeMaxRetries } from "../utils/retry.ts";
@@ -152,16 +153,6 @@ interface PendingToolCall {
 interface ReasoningDelta {
   reasoning_content?: string;
   reasoning_details?: unknown[];
-}
-
-function isCompleteResponse({ reason, rawReason }: FinishReason): boolean {
-  return (
-    rawReason !== "cancelled" &&
-    reason !== "error" &&
-    reason !== "context_overflow" &&
-    reason !== "content_filter" &&
-    reason !== "max_output_tokens"
-  );
 }
 
 function reasoningFields(content: readonly AssistantContentBlock[]): ReasoningDelta | undefined {
