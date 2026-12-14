@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultProviders } from "@coding-agent/ai";
 import {
+  CATALOG_PROVIDERS,
   catalogProblems,
   checkModelCatalogs,
   DEFAULT_CATALOG_DIR,
@@ -27,11 +28,9 @@ describe("the committed Model Catalog", () => {
   it("has one file for each built-in Model Provider", () => {
     const files = [...new Bun.Glob("*.models.json").scanSync(DEFAULT_CATALOG_DIR)].sort();
 
-    expect(files).toEqual(
-      defaultProviders()
-        .map((provider) => `${provider.id}.models.json`)
-        .sort(),
-    );
+    const providers = defaultProviders().map((provider) => provider.id);
+    expect(files).toEqual(providers.map((id) => `${id}.models.json`).sort());
+    expect([...CATALOG_PROVIDERS].sort()).toEqual([...providers].sort());
   });
 
   it("passes the offline check", async () => {
@@ -62,6 +61,7 @@ describe("catalogProblems", () => {
     ["a missing id", { id: undefined }, "id must be"],
     ["an id with a space around it", { id: " vendor/model" }, "id must be"],
     ["an empty name", { name: "" }, "name must be"],
+    ["a blank name", { name: "   " }, "name must be"],
     ["another provider", { provider: "openai" }, 'provider must be "openrouter"'],
     ["capabilities", { capabilities: {} }, "capabilities is not allowed"],
     ["promptCache", { promptCache: {} }, "promptCache is not allowed"],
@@ -88,6 +88,11 @@ describe("catalogProblems", () => {
 });
 
 describe("checkModelCatalogs", () => {
+  const valid = (provider: string) => JSON.stringify([{ ...entry, provider }]);
+  const everyCatalog = Object.fromEntries(
+    CATALOG_PROVIDERS.map((provider) => [`${provider}.models.json`, valid(provider)]),
+  );
+
   async function inDirectory(files: Record<string, string>): Promise<string[]> {
     const directory = await mkdtemp(join(tmpdir(), "model-catalogs-"));
     try {
@@ -102,6 +107,7 @@ describe("checkModelCatalogs", () => {
 
   it("names the file of each problem and checks every file", async () => {
     const problems = await inDirectory({
+      ...everyCatalog,
       "openai.models.json": "[",
       "openrouter.models.json": JSON.stringify([{ ...entry, capabilities: {} }]),
     });
@@ -111,8 +117,45 @@ describe("checkModelCatalogs", () => {
     expect(problems[1]).toBe("openrouter.models.json: vendor/model: capabilities is not allowed");
   });
 
-  it("rejects a directory with no catalog", async () => {
-    expect((await inDirectory({})).join()).toContain("no *.models.json file");
+  it("names the missing catalog of a built-in Model Provider", async () => {
+    const { "xai.models.json": _removed, ...files } = everyCatalog;
+
+    const problems = await inDirectory(files);
+
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toStartWith("xai.models.json: ");
+  });
+
+  it("checks a catalog that no built-in Model Provider is listed for", async () => {
+    const problems = await inDirectory({ ...everyCatalog, "vendor.models.json": "[]" });
+
+    expect(problems).toEqual(["vendor.models.json: must be a non-empty array"]);
+  });
+
+  it("loads both scripts without loading a catalog", async () => {
+    // A broken catalog must not stop the script that checks it or regenerates it.
+    const catalogs: string[] = [];
+    // The bundler loads every module that the scripts import, before it drops the unused ones.
+    const build = await Bun.build({
+      entrypoints: ["check-model-catalogs.ts", "update-openrouter-models.ts"].map((script) =>
+        join(import.meta.dir, "..", script),
+      ),
+      target: "bun",
+      plugins: [
+        {
+          name: "record-catalog-imports",
+          setup(builder) {
+            builder.onLoad({ filter: /\.models\.json$/ }, ({ path }) => {
+              catalogs.push(path);
+              return { contents: "[]", loader: "json" };
+            });
+          },
+        },
+      ],
+    });
+
+    expect(build.success).toBe(true);
+    expect(catalogs).toEqual([]);
   });
 
   it("runs before the artifact build", async () => {

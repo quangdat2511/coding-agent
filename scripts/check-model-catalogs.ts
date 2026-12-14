@@ -2,9 +2,20 @@
 // `bun run build:artifact` runs it first, so a malformed catalog cannot ship.
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { checkComposedModel } from "@coding-agent/ai";
+// Imported by path: "@coding-agent/ai" loads every catalog, so a broken one would stop this script.
+import { checkComposedModel } from "../packages/ai/src/model-validation.ts";
 
 const CATALOG_SUFFIX = ".models.json";
+
+/** The built-in Model Providers, each of which must have a catalog. */
+export const CATALOG_PROVIDERS: readonly string[] = [
+  "anthropic",
+  "google",
+  "openai",
+  "opencode",
+  "openrouter",
+  "xai",
+];
 
 export const DEFAULT_CATALOG_DIR = resolve(
   import.meta.dir,
@@ -31,7 +42,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isText(value: unknown): value is string {
+function isNonEmptyTrimmedString(value: unknown): value is string {
   return typeof value === "string" && value !== "" && value.trim() === value;
 }
 
@@ -55,9 +66,10 @@ function entryProblems(provider: string, entry: Record<string, unknown>): string
   const problems = Object.keys(entry)
     .filter((key) => !ENTRY_KEYS.includes(key))
     .map((key) => `${key} is not allowed`);
-  if (!isText(entry.id)) problems.push("id must be a non-empty trimmed string");
-  if (typeof entry.name !== "string" || entry.name === "") {
-    problems.push("name must be a non-empty string");
+  if (!isNonEmptyTrimmedString(entry.id)) problems.push("id must be a non-empty trimmed string");
+  // OpenRouter gives some names a space at the end, so a name only has to be non-blank.
+  if (typeof entry.name !== "string" || entry.name.trim() === "") {
+    problems.push("name must be a non-blank string");
   }
   if (entry.provider !== provider) problems.push(`provider must be "${provider}"`);
   if ("cost" in entry) problems.push(...costProblems(entry.cost));
@@ -81,11 +93,11 @@ export function catalogProblems(provider: string, catalog: unknown): string[] {
     }
     const { id } = entry;
     const problems = entryProblems(provider, entry);
-    if (isText(id)) {
+    if (isNonEmptyTrimmedString(id)) {
       if (seen.has(id)) problems.push("duplicate id");
       seen.add(id);
     }
-    const label = isText(id) ? id : `entry ${index}`;
+    const label = isNonEmptyTrimmedString(id) ? id : `entry ${index}`;
     return problems.map((problem) => `${label}: ${problem}`);
   });
 }
@@ -102,10 +114,10 @@ async function fileProblems(directory: string, file: string): Promise<string[]> 
 }
 
 export async function checkModelCatalogs(directory = DEFAULT_CATALOG_DIR): Promise<string[]> {
-  const files = [...new Bun.Glob(`*${CATALOG_SUFFIX}`).scanSync(directory)].sort();
-  if (files.length === 0) {
-    return [`no *${CATALOG_SUFFIX} file in ${directory}`];
-  }
+  // A missing catalog of a built-in Model Provider is read too, and reported as unreadable.
+  const required = CATALOG_PROVIDERS.map((provider) => `${provider}${CATALOG_SUFFIX}`);
+  const present = new Bun.Glob(`*${CATALOG_SUFFIX}`).scanSync(directory);
+  const files = [...new Set([...required, ...present])].sort();
   const problems = await Promise.all(files.map((file) => fileProblems(directory, file)));
   return problems.flat();
 }

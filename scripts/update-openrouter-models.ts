@@ -3,7 +3,10 @@
 // Run by hand in a PR — never in CI, and never by the runtime.
 import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { checkComposedModel, type Model, type ModelCost } from "@coding-agent/ai";
+import type { Model, ModelCost } from "@coding-agent/ai";
+// Imported by path: "@coding-agent/ai" loads every catalog, including the one this script rewrites.
+import { checkComposedModel } from "../packages/ai/src/model-validation.ts";
+import { catalogProblems } from "./check-model-catalogs.ts";
 
 export const OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models";
 
@@ -125,7 +128,8 @@ function toCuratedThinkingLevels(input: unknown): CuratedThinkingLevels {
     throw new Error("The curated thinkingLevels input must be an object");
   }
   for (const [key, thinkingLevels] of Object.entries(input)) {
-    if (!key.startsWith("openrouter/")) {
+    const modelId = key.startsWith("openrouter/") ? key.slice("openrouter/".length) : "";
+    if (modelId === "" || modelId.trim() !== modelId) {
       throw new Error(`${key}: a curated thinkingLevels key must be openrouter/<model id>`);
     }
     if (!checkComposedModel({ thinkingLevels }).ok) {
@@ -143,7 +147,7 @@ function toCatalogEntry(
   // A value that OpenRouter does not give stays out of the entry: it is unknown.
   const contextWindow = model.context_length ?? undefined;
   const maxOutputTokens = model.top_provider?.max_completion_tokens ?? undefined;
-  const entry: OpenRouterCatalogEntry = {
+  return {
     id: model.id,
     name: model.name,
     provider: "openrouter",
@@ -152,13 +156,6 @@ function toCatalogEntry(
     ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
     ...(thinkingLevels !== undefined ? { thinkingLevels } : {}),
   };
-
-  const check = checkComposedModel(entry);
-  if (!check.ok) {
-    const fields = check.problems.map(({ field }) => field.join(".")).join(", ");
-    throw new Error(`${model.id}: invalid ${fields}`);
-  }
-  return entry;
 }
 
 /** Builds the OpenRouter catalog from OpenRouter's model list. Pure: no network, no files. */
@@ -176,12 +173,10 @@ export function buildOpenRouterCatalog(
     .map((model) => toCatalogEntry(model, curated[`openrouter/${model.id}`]))
     .sort((a, b) => (a.id < b.id ? -1 : 1));
 
-  if (catalog.length === 0) {
-    throw new Error("OpenRouter returned no models for the catalog");
-  }
-  const repeated = catalog.find((entry, index) => entry.id === catalog[index - 1]?.id);
-  if (repeated) {
-    throw new Error(`${repeated.id}: listed more than once`);
+  // The same check as for the committed files, so that no run writes a catalog that fails it.
+  const problems = catalogProblems("openrouter", catalog);
+  if (problems.length > 0) {
+    throw new Error(`Invalid OpenRouter catalog: ${problems.join("; ")}`);
   }
   return catalog;
 }
@@ -222,12 +217,19 @@ export async function updateOpenRouterCatalog(
     readonly catalogPath?: string;
     readonly thinkingLevelsPath?: string;
     readonly fetchImpl?: FetchFn;
+    readonly warn?: (message: string) => void;
   } = {},
 ): Promise<OpenRouterCatalogEntry[]> {
   const thinkingLevelsPath = options.thinkingLevelsPath ?? DEFAULT_THINKING_LEVELS_PATH;
   const curated: unknown = JSON.parse(await readFile(thinkingLevelsPath, "utf8"));
   const models = await fetchOpenRouterModels(options.fetchImpl);
   const catalog = buildOpenRouterCatalog(models, curated);
+  // Not an error: a model that OpenRouter stops listing must not block the update.
+  const listed = new Set(catalog.map((entry) => `openrouter/${entry.id}`));
+  const warn = options.warn ?? console.warn;
+  for (const key of Object.keys(curated as CuratedThinkingLevels)) {
+    if (!listed.has(key)) warn(`update-openrouter-models: ${key} matches no catalog model`);
+  }
   const targetPath = options.catalogPath ?? DEFAULT_CATALOG_PATH;
   await writeFile(targetPath, `${JSON.stringify(catalog, null, 2)}\n`, "utf8");
   return catalog;

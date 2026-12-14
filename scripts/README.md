@@ -480,15 +480,16 @@ The script turns the list into catalog entries as follows:
 
 Nothing is inferred from `supported_parameters`. Add a value only after a tool loop through this
 repository's OpenRouter path has accepted it, and record that evidence in the pull request. Then
-regenerate the catalog. An entry for a model that the catalog leaves out has no effect.
+regenerate the catalog. An entry for a model that the catalog leaves out has no effect, and the
+update command warns about it.
 
 ## Model Catalog check
 
 `bun run check:model-catalogs` reads every `*.models.json` file in `packages/ai/src/providers`,
 without a network request. It lists each problem and exits 1 for:
 
-- a file that is not a non-empty JSON array;
-- an entry without an `id` or a `name`, or with the wrong `provider`;
+- a file that is not a non-empty JSON array, or a missing catalog of a built-in Model Provider;
+- an entry without an `id` or a non-blank `name`, or with the wrong `provider`;
 - the same `id` twice within one Model Provider;
 - a key other than `id`, `name`, `provider`, `cost`, `contextWindow`, `maxOutputTokens` and
   `thinkingLevels`, so a catalog holds no capabilities and no `promptCache`;

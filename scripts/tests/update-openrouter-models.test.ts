@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import {
   buildOpenRouterCatalog,
   OPENROUTER_MODELS_URL,
@@ -118,7 +118,7 @@ describe("buildOpenRouterCatalog", () => {
   });
 
   it("rejects a list that leaves the catalog empty", () => {
-    expect(() => buildOpenRouterCatalog([])).toThrow("no models");
+    expect(() => buildOpenRouterCatalog([])).toThrow("non-empty array");
   });
 });
 
@@ -173,12 +173,21 @@ describe("Model metadata", () => {
   ])("rejects %s", (_case, metadata, field) => {
     const malformed = { ...model(priced), ...metadata } as unknown as OpenRouterModel;
 
-    expect(() => buildOpenRouterCatalog([malformed])).toThrow(`vendor/model: invalid ${field}`);
+    expect(() => buildOpenRouterCatalog([malformed])).toThrow(`vendor/model: ${field} (`);
+  });
+
+  it.each([
+    ["an empty id", { id: "" }, "id must be"],
+    ["an id with a space around it", { id: " vendor/model" }, "id must be"],
+    ["an empty name", { name: "" }, "name must be"],
+    ["a blank name", { name: "   " }, "name must be"],
+  ])("rejects a model with %s", (_case, identity, message) => {
+    expect(() => buildOpenRouterCatalog([{ ...model(priced), ...identity }])).toThrow(message);
   });
 
   it("rejects a model that is listed twice", () => {
     expect(() => buildOpenRouterCatalog([model(priced), model(priced)])).toThrow(
-      "vendor/model: listed more than once",
+      "vendor/model: duplicate id",
     );
   });
 });
@@ -212,28 +221,40 @@ describe("curated thinkingLevels", () => {
     ["a price", { "openrouter/vendor/model": { cost: "0" } }, "openrouter/vendor/model"],
     ["null", { "openrouter/vendor/model": null }, "openrouter/vendor/model"],
     ["a list instead of an object", [], "curated thinkingLevels"],
+    ["no model id", { "openrouter/": levels }, "openrouter/<model id>"],
+    [
+      "a space before the model id",
+      { "openrouter/ vendor/model": levels },
+      "openrouter/<model id>",
+    ],
   ])("rejects curated input with %s", (_case, curated, message) => {
     expect(() => buildOpenRouterCatalog(recorded.data, curated)).toThrow(message);
   });
 });
 
 describe("updateOpenRouterCatalog", () => {
-  async function withCatalogFile(run: (catalogPath: string) => Promise<void>) {
+  async function withCatalogFile(
+    run: (catalogPath: string, thinkingLevelsPath: string) => Promise<void>,
+  ) {
     const dir = await mkdtemp(join(tmpdir(), "openrouter-catalog-"));
     const catalogPath = join(dir, "openrouter.models.json");
     try {
+      // A temporary curated file, so that an entry in the committed one changes no test.
+      const thinkingLevelsPath = join(dir, "thinking-levels.json");
       await writeFile(catalogPath, "previous", "utf8");
-      await run(catalogPath);
+      await writeFile(thinkingLevelsPath, "{}", "utf8");
+      await run(catalogPath, thinkingLevelsPath);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
   }
 
   it("fetches the model list and rewrites the catalog", async () => {
-    await withCatalogFile(async (catalogPath) => {
+    await withCatalogFile(async (catalogPath, thinkingLevelsPath) => {
       const requested: string[] = [];
       await updateOpenRouterCatalog({
         catalogPath,
+        thinkingLevelsPath,
         fetchImpl: async (url) => {
           requested.push(url);
           return Response.json(recorded);
@@ -248,8 +269,7 @@ describe("updateOpenRouterCatalog", () => {
   });
 
   it("adds the curated thinkingLevels from their file", async () => {
-    await withCatalogFile(async (catalogPath) => {
-      const thinkingLevelsPath = join(dirname(catalogPath), "thinking-levels.json");
+    await withCatalogFile(async (catalogPath, thinkingLevelsPath) => {
       const curated = { "openrouter/mistralai/pixtral-large-2502": { max: "high" } };
       await writeFile(thinkingLevelsPath, JSON.stringify(curated), "utf8");
 
@@ -263,9 +283,29 @@ describe("updateOpenRouterCatalog", () => {
     });
   });
 
+  it("warns about a curated key that matches no catalog model", async () => {
+    await withCatalogFile(async (catalogPath, thinkingLevelsPath) => {
+      const curated = {
+        "openrouter/mistralai/pixtral-large-2502": { max: "high" },
+        "openrouter/vendor/typo": { max: "high" },
+      };
+      await writeFile(thinkingLevelsPath, JSON.stringify(curated), "utf8");
+      const warnings: string[] = [];
+
+      await updateOpenRouterCatalog({
+        catalogPath,
+        thinkingLevelsPath,
+        fetchImpl: async () => Response.json(recorded),
+        warn: (message) => warnings.push(message),
+      });
+
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain("openrouter/vendor/typo");
+    });
+  });
+
   it("requests nothing when the curated file is not JSON", async () => {
-    await withCatalogFile(async (catalogPath) => {
-      const thinkingLevelsPath = join(dirname(catalogPath), "thinking-levels.json");
+    await withCatalogFile(async (catalogPath, thinkingLevelsPath) => {
       await writeFile(thinkingLevelsPath, "{", "utf8");
       let requests = 0;
 
@@ -302,10 +342,21 @@ describe("updateOpenRouterCatalog", () => {
     ["an HTTP error", new Response("unavailable", { status: 503 }), "HTTP 503"],
     ["a payload with no model list", Response.json({ error: "nope" }), "Unexpected"],
     ["a malformed model", Response.json({ data: [{ id: "vendor/model" }] }), "Unexpected"],
+    [
+      "a model that the catalog check rejects",
+      Response.json({
+        data: [{ id: "", name: "", pricing: { prompt: "0", completion: "0" } }],
+      }),
+      "id must be",
+    ],
   ])("leaves the catalog untouched on %s", async (_case, response, message) => {
-    await withCatalogFile(async (catalogPath) => {
+    await withCatalogFile(async (catalogPath, thinkingLevelsPath) => {
       await expect(
-        updateOpenRouterCatalog({ catalogPath, fetchImpl: async () => response }),
+        updateOpenRouterCatalog({
+          catalogPath,
+          thinkingLevelsPath,
+          fetchImpl: async () => response,
+        }),
       ).rejects.toThrow(message);
       expect(await readFile(catalogPath, "utf8")).toBe("previous");
     });
