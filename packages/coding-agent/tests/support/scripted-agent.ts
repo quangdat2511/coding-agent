@@ -248,7 +248,10 @@ export function scriptedAgent({
         const sessionModel = namingModel(sessionName);
         const contextWindow = contextWindowFor(model.model, config.compaction);
         return {
-          open,
+          open: (request) => {
+            const opened = open(request);
+            return opened.ok ? { ...opened, turnOutputCap: null } : opened;
+          },
           model: sessionModel,
           contextWindow,
           compact: createManualCompaction({

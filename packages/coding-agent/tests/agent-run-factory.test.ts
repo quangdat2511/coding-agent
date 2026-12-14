@@ -376,7 +376,6 @@ describe("preparing a Session's Agent Runs", () => {
 });
 
 describe("composing the TranscriptCompactor of an Agent Run", () => {
-  const sampling = { maxOutputTokens: null, temperature: null };
   const modelWithWindow = (contextWindow?: number) => ({
     model: {
       id: "fake",
@@ -384,7 +383,6 @@ describe("composing the TranscriptCompactor of an Agent Run", () => {
       provider: "fake",
       ...(contextWindow === undefined ? {} : { contextWindow }),
     },
-    sampling,
   });
   const compose = (
     overrides: Partial<Parameters<typeof compactorFor>[0]> = {},
@@ -392,6 +390,7 @@ describe("composing the TranscriptCompactor of an Agent Run", () => {
     compactorFor({
       settings: DEFAULT_COMPACTION_SETTINGS,
       modelConfig: modelWithWindow(),
+      outputCap: null,
       model: fakeModel(() => {
         throw new Error("no summary request is expected");
       }),
@@ -435,10 +434,8 @@ describe("composing the TranscriptCompactor of an Agent Run", () => {
 
   it("reserves the output cap of the model when it is above the Output Reserve setting", () => {
     const capped = compose({
-      modelConfig: {
-        ...modelWithWindow(100_000),
-        sampling: { maxOutputTokens: 32_000, temperature: null },
-      },
+      modelConfig: modelWithWindow(100_000),
+      outputCap: 32_000,
     });
 
     expect(capped?.shouldCompact(reported(70_000))).toBe(true);

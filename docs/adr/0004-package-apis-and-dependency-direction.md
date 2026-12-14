@@ -180,9 +180,15 @@ are reserved for Spec B4.
 `checkComposedModel` validation contract. Provider construction validates declared metadata, and
 callers repeat cross-field validation after composing model declarations. A missing field remains
 unknown. `ProviderDirectory.getModel` preserves metadata through exact lookup.
-`StreamOptions.maxTokens` is the output cap the caller sends. Coding Agent must keep its output
-cap at or below a known `Model.maxOutputTokens`
-([CDA-355](https://datn-fit-hcmus.atlassian.net/browse/CDA-355)).
+
+**Amendment (CDA-355).** `StreamOptions.maxTokens` is the caller's output cap. AI passes the
+caller's cap through and retains each adapter's existing handling when it is absent. Coding Agent
+first selects the requested cap, including any per-request override. When both the requested cap
+and the model's Output Limit (`Model.maxOutputTokens`) are known, Coding Agent sends the smaller
+value. An absent cap stays absent, and a requested cap passes through when the Output Limit is
+unknown. The same rule applies to ordinary Model Turns, Session naming, Compaction Summary
+requests, and Cache Warming replays. Output Reserve uses the cap sent for the ordinary Model Turn
+(ADR 0013 §2).
 
 **Amendment (CDA-366).** `StreamOptions` gains `thinkingLevel?: ThinkingLevel`, where
 `ThinkingLevel` is `"off" | "low" | "medium" | "high" | "max"`. Omitting `thinkingLevel` sends no

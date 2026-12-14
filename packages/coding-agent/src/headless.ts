@@ -2,7 +2,7 @@ import type { AgentResult, UsageTotals } from "@coding-agent/agent-core";
 import { resolveCacheRetention } from "@coding-agent/ai";
 import type { ChildProcessLauncher } from "@coding-agent/tools";
 import { formatCost, formatTokens } from "@coding-agent/tui/format";
-import { openRun } from "./agent-run-factory.ts";
+import { type AgentRunFactoryResult, openRun } from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import { AUTOMATIC_COMPACTION_STOPPED_NOTICE } from "./compaction/compactor.ts";
@@ -118,13 +118,14 @@ function runRecord(
     systemPrompt,
     toolNames,
     contextWindow,
-  }: { systemPrompt: string; toolNames: readonly string[]; contextWindow: number },
+    turnOutputCap,
+  }: Extract<AgentRunFactoryResult, { ok: true }>,
 ): RunRecord {
   return {
     codingAgent: BUILD_INFO,
     provider: config.model.provider,
     model: config.model.id,
-    sampling: config.sampling,
+    sampling: { ...config.sampling, maxOutputTokens: turnOutputCap },
     transportRetryBound: config.transportRetryBound,
     repoRoot: config.repoRoot,
     profile: config.profile,

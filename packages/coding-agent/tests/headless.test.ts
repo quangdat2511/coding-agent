@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
 import { chmod, cp, mkdir, readdir, realpath, symlink } from "node:fs/promises";
 import { basename, delimiter, join } from "node:path";
+import { createCustomProvider } from "@coding-agent/ai";
 import type { ChildProcessLauncher } from "@coding-agent/tools";
 import { type AgentRunConfig, openRun } from "../src/agent-run-factory.ts";
 import { BUILD_INFO } from "../src/build-info.ts";
@@ -16,6 +17,7 @@ import {
   runHeadlessWithDirectory,
 } from "../src/headless.ts";
 import {
+  createProviderDirectoryOwner,
   createProviderDirectoryStartup,
   type ProviderDirectoryStartup,
 } from "../src/provider-directory.ts";
@@ -1614,6 +1616,90 @@ describe("a headless run that compacts", () => {
 
   const compactionEventsOf = async (outputDir: string) =>
     (await loggedEvents(outputDir)).filter(({ type }) => type.startsWith("compaction_"));
+
+  it("reserves the cap sent for the Model Turn and clamps the Compaction Summary cap", async () => {
+    const target = { provider: "anthropic", model: "fixture-model" } as const;
+    const env = { ANTHROPIC_API_KEY: secret };
+    const credentials = captureCredentialSnapshot(env);
+    const provider = createCustomProvider({
+      id: target.provider,
+      variant: "messages",
+      apiKey: env.ANTHROPIC_API_KEY,
+      models: [{ id: target.model, contextWindow: 100_000, maxOutputTokens: 5_000 }],
+    });
+    const owner = createProviderDirectoryOwner(credentials, {
+      problems: [],
+      providers: [
+        {
+          provider,
+          configuration: { usable: true, blockingProblemIds: [] },
+          credentialStatus: { state: "ready", source: "environment" },
+        },
+      ],
+    });
+    const { prepare } = withSettings((path) =>
+      Bun.write(
+        path,
+        JSON.stringify({ compaction: { outputReserve: 2_000, keptMessagesBudget: 20 } }),
+      ),
+    );
+    const read = (id: string, inputTokens: number): Respond => {
+      const events = [
+        {
+          type: "message_start",
+          message: {
+            id,
+            type: "message",
+            role: "assistant",
+            content: [],
+            model: target.model,
+            stop_reason: null,
+            usage: { input_tokens: inputTokens, output_tokens: 1 },
+          },
+        },
+        {
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "tool_use", id, name: "read", input: {} },
+        },
+        {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "input_json_delta", partial_json: '{"path":"src/slugify.ts"}' },
+        },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 1 } },
+        { type: "message_stop" },
+      ];
+      return () =>
+        new Response(
+          events
+            .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+            .join(""),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+    };
+    const answer = replay("anthropic/text-turn.txt");
+
+    // A 5,000-token Output Reserve gives a threshold of 95,000. Using the raw cap would compact
+    // after the first read, and using only the setting would skip Compaction after the second.
+    await runNamedTask(
+      inOrder([read("toolu_first", 90_000), read("toolu_second", 96_000), answer, answer]),
+      async ({ result, sent, outputDir }) => {
+        expect(sent.map(({ body }) => body.max_tokens)).toEqual([5_000, 5_000, 5_000, 5_000]);
+        expect(sent[1]?.body.system).not.toEqual(SUMMARY_SYSTEM_PROMPT);
+        expect(sent[2]?.body.system).toEqual(SUMMARY_SYSTEM_PROMPT);
+        expect(result.exitCode).toBe(0);
+        const record = await Bun.file(join(outputDir, "run.json")).json();
+        expect(record.sampling).toEqual({ maxOutputTokens: 5_000, temperature: null });
+        expect(await compactionEventsOf(outputDir)).toMatchObject([
+          { type: "compaction_started", data: { reason: "threshold" } },
+          { type: "compaction_completed", data: { outcome: "completed" } },
+        ]);
+      },
+      { env, target, prepare, startup: { credentials, owner } },
+    );
+  });
 
   it("compacts at the threshold, logs both events at version 2 with details, and counts the summary request in costUsd", async () => {
     await runNamedTask(

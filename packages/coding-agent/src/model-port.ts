@@ -50,13 +50,22 @@ export interface SessionModelPort extends ModelPort {
   capture?(context: Context, request: SessionModelRequest): WarmableModelRequest;
 }
 
+function outputCapOptions(
+  model: Model,
+  requestedCap: number | undefined,
+): Pick<StreamOptions, "maxTokens"> {
+  if (requestedCap === undefined) return {};
+  const limit = model.maxOutputTokens;
+  return { maxTokens: limit === undefined ? requestedCap : Math.min(requestedCap, limit) };
+}
+
 export function createModelPort({
   model: selected,
   bindModel,
   sampling,
   transportRetryBound,
   thinkingLevel,
-}: ModelPortConfig): SessionModelPort {
+}: ModelPortConfig): SessionModelPort & { readonly turnOutputCap: number | null } {
   const binding = bindModel();
   if (binding === undefined) {
     throw new Error(`Model "${selected.provider}/${selected.id}" is no longer available`);
@@ -74,8 +83,9 @@ export function createModelPort({
       `Model "${model.provider}/${model.id}" does not support Thinking Level "${thinkingLevel}"`,
     );
   }
+  const defaultOutputOptions = outputCapOptions(model, sampling.maxOutputTokens ?? undefined);
   const settings: StreamOptions = {
-    ...(sampling.maxOutputTokens === null ? {} : { maxTokens: sampling.maxOutputTokens }),
+    ...defaultOutputOptions,
     ...(sampling.temperature === null ? {} : { temperature: sampling.temperature }),
     maxRetries: transportRetryBound,
     ...(binding.endpoint === undefined ? {} : { baseURL: binding.endpoint }),
@@ -102,7 +112,7 @@ export function createModelPort({
 
     return {
       ...settings,
-      ...(maxOutputTokens === undefined ? {} : { maxTokens: maxOutputTokens }),
+      ...(maxOutputTokens === undefined ? {} : outputCapOptions(model, maxOutputTokens)),
       ...(capabilities.parallelToolCallControl ? { parallelToolCalls } : {}),
       ...(sessionId === undefined ? {} : { sessionId }),
       ...(cacheRetention === undefined ? {} : { cacheRetention }),
@@ -113,6 +123,7 @@ export function createModelPort({
   return {
     identity,
     capabilities,
+    turnOutputCap: defaultOutputOptions.maxTokens ?? null,
     ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
     stream: (context, request) =>
       binding.stream(model, context, {
@@ -132,12 +143,14 @@ export function createModelPort({
         model,
         context: snapshot,
         options,
-        replay: (overrideOptions) =>
-          binding.stream(model, snapshot, {
-            ...options,
-            ...overrideOptions,
+        replay: (overrideOptions) => {
+          const { maxTokens, ...replayOptions } = { ...options, ...overrideOptions };
+          return binding.stream(model, snapshot, {
+            ...replayOptions,
+            ...outputCapOptions(model, maxTokens),
             signal: overrideOptions?.signal ?? request.signal,
-          }),
+          });
+        },
       };
     },
   };

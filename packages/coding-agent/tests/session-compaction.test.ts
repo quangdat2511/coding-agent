@@ -116,8 +116,8 @@ function compactingRuns(settings: CompactionSettings, turns: AssistantMessage[])
       settings,
       modelConfig: {
         model: { id: "fake", name: "Fake", provider: "fake" },
-        sampling: { maxOutputTokens: null, temperature: null },
       },
+      outputCap: null,
       model: notesModel,
       repoRoot,
       systemPromptAndToolsTokens: 0,

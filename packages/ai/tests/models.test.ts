@@ -97,17 +97,17 @@ describe("ProviderDirectory", () => {
         return sseResponse(loadFixture("openrouter/text-streaming.txt"));
       },
       async () => {
-        const stream = directory.stream(
-          knownModel,
-          { messages: [{ role: "user", content: "Hello" }] },
-          { apiKey: "fixture-key", maxTokens },
-        );
+        const context: Context = { messages: [{ role: "user", content: "Hello" }] };
+        const stream = directory.stream(knownModel, context, { apiKey: "fixture-key", maxTokens });
         expect((await stream.result()).finishReason.reason).toBe("end_turn");
+        const uncapped = directory.stream(knownModel, context, { apiKey: "fixture-key" });
+        expect((await uncapped.result()).finishReason.reason).toBe("end_turn");
       },
     );
-    expect(bodies).toHaveLength(1);
+    expect(bodies).toHaveLength(2);
     expect(bodies[0]).toMatchObject({ model: known.id, max_tokens: maxTokens });
     expect(bodies[0]).not.toHaveProperty("reasoning_effort");
+    expect(bodies[1]).not.toHaveProperty("max_tokens");
   });
 
   it("rejects malformed metadata in the shared schema and composed model check", () => {

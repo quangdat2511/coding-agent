@@ -4,6 +4,7 @@ import {
   createProviderDirectory,
   defaultProviders,
   GOOGLE_GENERATE_CONTENT_CAPABILITIES,
+  getCacheWarmingRequestOptions,
   type Model,
 } from "@coding-agent/ai";
 import { BUILD_INFO } from "../src/build-info.ts";
@@ -11,7 +12,8 @@ import type { ProviderId } from "../src/flags.ts";
 import { createModelPort, type ModelPortConfig } from "../src/model-port.ts";
 import { createProviderDirectoryOwner } from "../src/provider-directory.ts";
 import { captureCredentialSnapshot, resolveModelSettings } from "../src/run-config.ts";
-import { hang, replay, withProvider } from "./support/recorded-provider.ts";
+import { sessionNamer } from "../src/session-name.ts";
+import { hang, replay, type SentRequest, withProvider } from "./support/recorded-provider.ts";
 
 const secret = "sk-test-credential-value";
 
@@ -381,13 +383,54 @@ describe("the sampling settings configuration binds", () => {
   });
 
   it("leave every setting to the provider when none is set", async () => {
-    const port = createModelPort(configFor("openai", "gpt-4o-mini"));
+    const model = { ...catalogModel("openai", "gpt-4o-mini"), maxOutputTokens: 2_000 };
+    const port = createModelPort(configFor("openai", model.id, { model }));
 
     await withProvider(replay("openai/tool-call.txt"), async (sent) => {
       await port.stream(context, request()).result();
       expect(sent[0]?.body).not.toHaveProperty("max_tokens");
+      expect(sent[0]?.body).not.toHaveProperty("max_completion_tokens");
       expect(sent[0]?.body).not.toHaveProperty("temperature");
     });
+  });
+
+  it.each([
+    { maxOutputTokens: 3_000, expected: 2_000 },
+    { maxOutputTokens: 2_000, expected: 2_000 },
+    { maxOutputTokens: 1_000, expected: 1_000 },
+  ])(
+    "sends $expected tokens when the Model Output Limit is $maxOutputTokens",
+    async ({ maxOutputTokens, expected }) => {
+      const model = { ...catalogModel("anthropic", "claude-haiku-4-5"), maxOutputTokens };
+      const sampling = { maxOutputTokens: 2_000, temperature: null };
+      const port = createModelPort(configFor("anthropic", model.id, { model, sampling }));
+
+      await withProvider(replay("anthropic/tool-call.txt"), async (sent) => {
+        await port.stream(context, request()).result();
+        expect(sent[0]?.body.max_tokens).toBe(expected);
+      });
+    },
+  );
+
+  it("clamps the Session name request to the model's Output Limit", async () => {
+    const model = { ...catalogModel("anthropic", "claude-haiku-4-5"), maxOutputTokens: 512 };
+    const sampling = { maxOutputTokens: 32_000, temperature: null };
+    const port = createModelPort(configFor("anthropic", model.id, { model, sampling }));
+    const nameSession = sessionNamer({ model: port, redact: (text) => text });
+    const naming: SentRequest[] = [];
+
+    await withProvider(
+      () => {
+        throw new Error("the test expects only the Session name request");
+      },
+      async () => {
+        expect(await nameSession("Name this Session", request().signal)).toMatchObject({
+          name: "Hello, world!",
+        });
+        expect(naming.map(({ body }) => body.max_tokens)).toEqual([512]);
+      },
+      { respond: replay("anthropic/text-turn.txt"), sent: naming },
+    );
   });
 });
 
@@ -493,6 +536,23 @@ describe("prompt cache options on a ModelPort", () => {
 });
 
 describe("the request a Cache Warmer captures and replays", () => {
+  it("clamps replay overrides and preserves the one-token Cache Warming cap", async () => {
+    const model = { ...catalogModel("anthropic", "claude-haiku-4-5"), maxOutputTokens: 2_000 };
+    const sampling = { maxOutputTokens: 32_000, temperature: null };
+    const port = createModelPort(configFor("anthropic", model.id, { model, sampling }));
+    const captured = port.capture?.(context, { ...request(), maxOutputTokens: 1_000 });
+    if (captured === undefined) throw new Error("the port did not capture the request");
+
+    await withProvider(replay("anthropic/tool-call.txt"), async (sent) => {
+      await captured.replay().result();
+      await captured.replay({ maxTokens: 4_000 }).result();
+      await captured
+        .replay(getCacheWarmingRequestOptions(captured.options, request().signal))
+        .result();
+      expect(sent.map(({ body }) => body.max_tokens)).toEqual([1_000, 2_000, 1]);
+    });
+  });
+
   it("snapshots the turn without the credential or signal, then replays it with the warm overrides", async () => {
     const env = { ANTHROPIC_API_KEY: secret };
     const directory = createProviderDirectoryOwner(captureCredentialSnapshot(env));
