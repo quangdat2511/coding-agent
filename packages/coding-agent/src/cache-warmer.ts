@@ -331,7 +331,7 @@ export class CacheWarmer {
   private async refresh(run: ActiveRun): Promise<void> {
     if (!this.validateRun(run)) return;
     if (this.refreshDeadlineMissed(run)) return;
-    const decision = this.evaluate(run);
+    let decision = this.evaluate(run);
     const { warmCost, missCost, continuationProbability } = decision;
     let action = decision.action;
     try {
@@ -345,6 +345,10 @@ export class CacheWarmer {
     }
     if (!this.validateRun(run) || this.refreshDeadlineMissed(run)) return;
     const extensionOverride = action !== decision.action;
+    if (!extensionOverride && decision.phase !== run.phase) {
+      decision = this.evaluate(run);
+      action = decision.action;
+    }
     if (action === "stop") {
       if (!decision.economicsAvailable && !extensionOverride) {
         if (this.evaluate(run).economicsAvailable) {

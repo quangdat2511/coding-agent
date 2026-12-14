@@ -321,6 +321,74 @@ const completedManualCompaction: SessionLogEntry = {
 };
 
 describe("CacheWarmer compaction coordination in SessionController", () => {
+  it("rechecks the idle decision when an Extension hook settles after the Agent Run", async () => {
+    const clock = new FakeWarmingClock();
+    const extensionGate = Promise.withResolvers<void>();
+    const extensionStarted = Promise.withResolvers<{ readonly action: string }>();
+    const postCompactionRunGate = Promise.withResolvers<void>();
+    const postCompactionRunStarted = Promise.withResolvers<void>();
+    const replays: (StreamOptions | undefined)[] = [];
+    const compactor = onceAfterToolResultCompactor(async (request) => ({
+      outcome: "compacted",
+      summary: summaryOf("automatic"),
+      cutPoint: request.keepFrom - 1,
+      usage: { inputTokens: 500, outputTokens: 100 },
+    }));
+    const controller = startController({
+      clock,
+      cacheWarming: {
+        mode: "idle",
+        clock,
+        decide: async (event) => {
+          extensionStarted.resolve(event);
+          await extensionGate.promise;
+          return event.action;
+        },
+      },
+      openRun: createWarmingAgent({
+        streams: [
+          () => toolCallStream(LARGE_USAGE),
+          () => toolCallStream({ inputTokens: 30_000, outputTokens: 20 }),
+          () =>
+            textStream(
+              { inputTokens: 30_000, outputTokens: 20 },
+              "Finished after warming decision.",
+              postCompactionRunGate.promise,
+            ),
+        ],
+        compactor,
+        onReplay: (opts) => replays.push(opts),
+      }),
+    });
+    controller.subscribe((update) => {
+      if (update.type === "state" && update.state.run?.modelTurn === 3) {
+        postCompactionRunStarted.resolve();
+      }
+    });
+
+    const submitted = await controller.act("session.submit", { text: "Run echo", kind: "steer" });
+    expect(submitted.ok).toBe(true);
+    await postCompactionRunStarted.promise;
+    clock.advanceBy(DELAY_SHORT);
+    clock.fireDue();
+
+    const extensionDecision = await extensionStarted.promise;
+    expect(extensionDecision.action).toBe("warm");
+    postCompactionRunGate.resolve();
+    await controller.idle();
+    expect(controller.cacheWarmingStatus().decision?.phase).toBe("idle");
+    extensionGate.resolve();
+    await Bun.sleep(0);
+
+    expect(replays).toHaveLength(0);
+    expect(controller.cacheWarmingStatus()).toMatchObject({
+      mode: "idle",
+      state: "inactive",
+      decision: { phase: "idle", economicsAvailable: true, action: "stop" },
+      extensionOverride: false,
+    });
+  });
+
   it.each([
     { usageAtMs: DELAY_SHORT + 1_000, replayCount: 1, deadlineMissed: false },
     { usageAtMs: DELAY_SHORT + 15_001, replayCount: 0, deadlineMissed: true },
