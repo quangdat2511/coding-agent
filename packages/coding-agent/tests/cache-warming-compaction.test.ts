@@ -304,6 +304,28 @@ const savedModelTurn = (runId: string, sequence: number): SessionLogEntry => ({
   },
 });
 
+const savedAssistantMessage = (
+  runId: string,
+  sequence: number,
+  usage?: Usage,
+): SessionLogEntry => ({
+  runId,
+  sequence,
+  occurredAt: NOW,
+  type: "assistant_message_completed",
+  data: {
+    messageId: `message-${sequence}`,
+    outcome: "completed",
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "Saved answer." }],
+      model: WARMABLE_MODEL.id,
+      finishReason: { reason: "end_turn", rawReason: "end_turn" },
+      ...(usage === undefined ? {} : { usage }),
+    },
+  },
+});
+
 async function runResumedTurn(savedLog: readonly SessionLogEntry[]) {
   const clock = new FakeWarmingClock();
   const firstTurnGate = Promise.withResolvers<void>();
@@ -915,5 +937,33 @@ describe("CacheWarmer compaction coordination in SessionController", () => {
         decision: { phase: "streaming", economicsAvailable: true, action: "warm" },
       });
     }
+  });
+
+  it("seeds from a saved post-compaction AssistantMessage before its Model Turn completes", async () => {
+    const { statusDuringResumedTurn } = await runResumedTurn([
+      savedModelTurn("run-0", 1),
+      completedManualCompaction,
+      savedAssistantMessage("run-1", 1, LARGE_USAGE),
+    ]);
+
+    expect(statusDuringResumedTurn).toMatchObject({
+      mode: "idle",
+      state: "scheduled",
+      decision: { phase: "streaming", economicsAvailable: true, action: "warm" },
+    });
+  });
+
+  it("does not fall back past the latest AssistantMessage when it has no usage", async () => {
+    const { statusDuringResumedTurn } = await runResumedTurn([
+      savedModelTurn("run-0", 1),
+      completedManualCompaction,
+      savedAssistantMessage("run-1", 1),
+    ]);
+
+    expect(statusDuringResumedTurn).toEqual({
+      mode: "idle",
+      state: "inactive",
+      reason: "cache economics unavailable",
+    });
   });
 });

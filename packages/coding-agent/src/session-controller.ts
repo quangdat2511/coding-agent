@@ -577,13 +577,14 @@ function isCompletedCompaction(entry: SessionLogEntry): boolean {
   );
 }
 
-// The usage of the most recent Model Turn after the latest completed compaction, whose Context
-// Tokens a warm refresh would replay.
-function lastModelTurnUsage(log: readonly SessionLogEntry[]): UsageTotals | undefined {
+// The usage of the most recent AssistantMessage after the latest completed compaction, whose
+// Context Tokens a warm refresh would replay. A message with no usage is still the latest one.
+function lastAssistantMessageUsage(log: readonly SessionLogEntry[]): UsageTotals | undefined {
   for (let index = log.length - 1; index >= 0; index--) {
     const entry = log[index];
     if (entry === undefined) continue;
     if (isCompletedCompaction(entry)) return undefined;
+    if (entry.type === "assistant_message_completed") return entry.data.message.usage;
     if (entry.type === "model_turn_completed") return entry.data.usage;
   }
   return undefined;
@@ -836,7 +837,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // completed compaction, or none in a fresh or freshly compacted Session.
   function seedPromptTokens(from: readonly SessionLogEntry[]): void {
     cacheWarmer.resetPromptTokens();
-    const usage = lastModelTurnUsage(from);
+    const usage = lastAssistantMessageUsage(from);
     if (usage !== undefined) cacheWarmer.observeModelTurn(usage);
   }
 
