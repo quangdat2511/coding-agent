@@ -13,6 +13,10 @@ import { ReadParams } from "@coding-agent/tools";
 import { type AgentRunRequest, compactorFor, type OpenAgentRun } from "../src/agent-run-factory.ts";
 import { AUTOMATIC_COMPACTION_STOPPED_NOTICE } from "../src/compaction/compactor.ts";
 import {
+  type CompactSession,
+  createManualCompaction,
+} from "../src/compaction/manual-compaction.ts";
+import {
   type CompactionSettings,
   DEFAULT_COMPACTION_SETTINGS,
 } from "../src/compaction/settings.ts";
@@ -28,7 +32,7 @@ import { createSessionLocks } from "../src/session-lock.ts";
 import type { SessionLogEntry } from "../src/session-log.ts";
 import { transcriptWording } from "../src/transcript-wording.ts";
 import { sized } from "./support/compaction-messages.ts";
-import { fakeModel, streamOf } from "./support/fake-session-model.ts";
+import { fakeModel, requestText, type Sent, streamOf } from "./support/fake-session-model.ts";
 import { waitFor } from "./support/fake-tui.ts";
 import { withTemporaryDirectory } from "./support/process.ts";
 import { SAVED_SESSION_ID, sessionFileOptions } from "./support/session-file.ts";
@@ -97,7 +101,8 @@ function compactingRuns(settings: CompactionSettings, turns: AssistantMessage[])
       return streamFor(next);
     },
   };
-  const summaryModel = fakeModel(() => streamFor(answerTurn(0)));
+  const summarySent: Sent[] = [];
+  const summaryModel = fakeModel(() => streamFor(answerTurn(0)), summarySent);
   const notesModel = {
     ...summaryModel,
     stream: (...args: Parameters<typeof summaryModel.stream>) => {
@@ -145,12 +150,16 @@ function compactingRuns(settings: CompactionSettings, turns: AssistantMessage[])
       wording: transcriptWording,
     });
   };
-  return { open, requests, summaries: () => summaries };
+  return { open, requests, summaries: () => summaries, summarySent };
 }
 
 function start(
   openRun: OpenAgentRun,
-  { file, saved }: { file?: SessionFile; saved?: Partial<OpenedSession> } = {},
+  {
+    file,
+    saved,
+    compact,
+  }: { file?: SessionFile; saved?: Partial<OpenedSession>; compact?: CompactSession } = {},
 ) {
   const controller = createSessionController({
     session: { id: SAVED_SESSION_ID, systemPrompt: SYSTEM_PROMPT, file, ...saved },
@@ -158,6 +167,7 @@ function start(
     model: { provider: "fake", id: "fake" },
     limits: { ...RUN_LIMITS_BY_PROFILE.default, maxModelTurns: 10 },
     openRun,
+    ...(compact === undefined ? {} : { compact }),
   });
   const updates: ControllerUpdate[] = [];
   controller.subscribe((update) => updates.push(update));
@@ -276,5 +286,93 @@ describe("Automatic Compaction in a Session", () => {
 
     expect(ofType(started.log(), "compaction_started")).toHaveLength(0);
     expect(runs.summaries()).toBe(0);
+  });
+
+  it("includes persisted extension_message records as user messages in both Manual Compaction and Automatic Compaction", async () => {
+    await withTemporaryDirectory(async (home) => {
+      const locks = createSessionLocks({ home, repoRoot: "/repo" });
+      const options = sessionFileOptions(locks.folder, { systemPrompt: SYSTEM_PROMPT });
+      await mkdir(locks.folder, { recursive: true });
+
+      // 1. Run a Coding Task, then append a persisted Extension Message (carrying `details` that
+      // must never leak into model requests), followed by a second Coding Task so the Extension
+      // Message sits before the Cut Point during compaction.
+      const setupRuns = compactingRuns({ ...SMALL_WINDOW, enabled: false }, [
+        answerTurn(100),
+        answerTurn(600),
+      ]);
+      const live = start(setupRuns.open, { file: createSessionFile(options) });
+      await runTask(live, "Fix the login redirect");
+
+      const sentResult = await live.controller.commandActions.sendMessage("ext-notes", {
+        customType: "review-note",
+        content: `EXT_MSG_MARKER: preserve auth invariants\n${sized(260)}`,
+        display: true,
+        details: { secret: "EXT_DETAILS_MUST_NOT_LEAK" },
+      });
+      expect(sentResult).toEqual({ ok: true });
+      await runTask(live, `Follow up on tests\n${sized(260)}`);
+
+      const resumeSaved = async () => {
+        const resumed = await resumeSession({
+          locks,
+          sessionId: SAVED_SESSION_ID,
+          builtNow: options,
+          builtNowNotices: [],
+          redact: (text) => text,
+        });
+        if (!resumed.ok) throw new Error(`refused: ${JSON.stringify(resumed.reason)}`);
+        return resumed;
+      };
+
+      // 2. Resume from the persisted Session file and verify Automatic Compaction includes the
+      // persisted `extension_message` as a `role: "user"` message (without `details`).
+      const resumedAuto = await resumeSaved();
+      const autoRuns = compactingRuns(SMALL_WINDOW, [answerTurn(10)]);
+      const reopenedAuto = start(autoRuns.open, {
+        saved: { ...resumedAuto.read.open(), file: undefined },
+      });
+      await runTask(reopenedAuto, "Continue work");
+      resumedAuto.lock.release();
+
+      expect(ofType(reopenedAuto.log(), "compaction_completed")).toHaveLength(1);
+      expect(autoRuns.summarySent).toHaveLength(1);
+      const autoSummaryPrompt = requestText(autoRuns.summarySent[0]?.context);
+      expect(autoSummaryPrompt).toContain("[User]: EXT_MSG_MARKER: preserve auth invariants");
+      expect(autoSummaryPrompt).not.toContain("EXT_DETAILS_MUST_NOT_LEAK");
+
+      // 3. Resume the same persisted Session file and verify Manual Compaction via `/compact [focus]`
+      // includes the persisted `extension_message` as a `role: "user"` message (without `details`)
+      // and forwards the focus text.
+      const resumedManual = await resumeSaved();
+      const manualSent: Sent[] = [];
+      const manualModel = fakeModel(() => streamFor(answerTurn(0)), manualSent);
+      const reopenedManual = start(probe([]), {
+        saved: resumedManual.read.open(),
+        compact: createManualCompaction({
+          model: manualModel,
+          repoRoot,
+          keptMessagesBudget: 250,
+          contextWindow: undefined,
+          systemPromptAndToolsTokens: () => 0,
+        }),
+      });
+
+      expect(
+        await reopenedManual.controller.act("session.submit", {
+          text: "/compact keep auth invariants",
+          kind: "steer",
+        }),
+      ).toEqual({ ok: true, handled: true });
+      await reopenedManual.controller.idle();
+      resumedManual.lock.release();
+
+      expect(reopenedManual.log().filter((entry) => entry.type === "compaction")).toHaveLength(1);
+      expect(manualSent).toHaveLength(1);
+      const manualSummaryPrompt = requestText(manualSent[0]?.context);
+      expect(manualSummaryPrompt).toContain("[User]: EXT_MSG_MARKER: preserve auth invariants");
+      expect(manualSummaryPrompt).toContain("keep auth invariants");
+      expect(manualSummaryPrompt).not.toContain("EXT_DETAILS_MUST_NOT_LEAK");
+    });
   });
 });

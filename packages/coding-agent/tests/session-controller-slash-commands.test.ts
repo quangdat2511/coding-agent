@@ -569,12 +569,82 @@ describe("SessionController slash commands — built-in commands and ClientActio
     fakes.runs[0]?.settle(SUCCEEDED);
     await controller.idle();
 
-    // Idle `/compact` returns failed(NO_COMPACTION) until CDA-345 wires `session.compact`.
+    // Idle `/compact` returns failed(NO_COMPACTION) when no compaction port is configured.
     expect(
       await controller.act("session.submit", { text: "/compact keep tests", kind: "steer" }),
     ).toEqual({
       ok: false,
       reason: { code: "failed", message: NO_COMPACTION },
+    });
+  });
+
+  it("delegates /compact and /compact [focus] (including multi-line) to session.compact and propagates refusals", async () => {
+    const held = heldCompactions();
+    const { controller } = setup({ compact: held.compact });
+
+    // No focus: omits focus field.
+    expect(await controller.act("session.submit", { text: "/compact", kind: "steer" })).toEqual({
+      ok: true,
+      handled: true,
+    });
+    expect(held.requests).toHaveLength(1);
+    expect(held.requests[0]?.focus).toBeUndefined();
+    expect(controller.state().compaction).toBeDefined();
+
+    // While Manual Compaction is active, `/compact` and `/help` are refused with `compacting`.
+    expect(await controller.act("session.submit", { text: "/compact", kind: "steer" })).toEqual({
+      ok: false,
+      reason: { code: "compacting" },
+    });
+    expect(await controller.act("session.submit", { text: "/help", kind: "steer" })).toEqual({
+      ok: false,
+      reason: { code: "compacting" },
+    });
+
+    held.end();
+    await controller.idle();
+
+    // Whitespace-only focus is treated as no focus.
+    expect(
+      await controller.act("session.submit", { text: "/compact   \n\t  ", kind: "steer" }),
+    ).toEqual({ ok: true, handled: true });
+    expect(held.requests).toHaveLength(2);
+    expect(held.requests[1]?.focus).toBeUndefined();
+    held.end();
+    await controller.idle();
+
+    // Multi-line focus is trimmed on both ends while preserving internal newlines.
+    expect(
+      await controller.act("session.submit", {
+        text: "/compact   keep failing tests\nand migration notes  ",
+        kind: "steer",
+      }),
+    ).toEqual({ ok: true, handled: true });
+    expect(held.requests).toHaveLength(3);
+    expect(held.requests[2]?.focus).toBe("keep failing tests\nand migration notes");
+    held.end();
+    await controller.idle();
+
+    // Oversized focus propagates `focus_too_long`.
+    expect(
+      await controller.act("session.submit", {
+        text: `/compact ${"x".repeat(2_001)}`,
+        kind: "steer",
+      }),
+    ).toEqual({
+      ok: false,
+      reason: { code: "focus_too_long", limit: 2_000 },
+    });
+
+    // Nothing to compact propagates `nothing_to_compact`.
+    const empty = setup({
+      compact: () => ({ started: false }),
+    });
+    expect(
+      await empty.controller.act("session.submit", { text: "/compact", kind: "steer" }),
+    ).toEqual({
+      ok: false,
+      reason: { code: "nothing_to_compact" },
     });
   });
 

@@ -243,6 +243,8 @@ export interface ControllerActions {
         | Reloading
         | InvalidArgs
         | AmbiguousCommand
+        | FocusTooLong
+        | NothingToCompact
         | Failed
         | Stopping
       >
@@ -520,8 +522,7 @@ export const SWITCH_UNDER_WAY = "another Session is being opened";
 // The message of `extensions.reload` when the controller has no extension reload handler.
 export const NO_EXTENSION_RELOAD = "Extensions cannot be reloaded here";
 
-// The message of `session.compact` when the controller has no compaction, and of `/compact` until
-// it is bound to `session.compact`.
+// The message of `session.compact` when the controller has no compaction port.
 export const NO_COMPACTION = "Compaction is not available here";
 export const UNREQUESTED_CANCELLATION =
   "the compaction reported a cancellation that was not requested";
@@ -1267,6 +1268,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   async function dispatchBuiltin(
     name: BuiltinSlashCommandName,
+    focus?: string,
   ): ControllerActions["session.submit"]["reply"] {
     if (!isAllowedDuringRun(name) && active !== undefined) return refused("run_active");
     switch (name) {
@@ -1274,8 +1276,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
         return confirmOrRun("confirm_new", () => newSession({ discard: 0 }));
       case "resume":
         return { ok: true, handled: true, clientAction: { type: "open_picker" } };
-      case "compact":
-        return failed(NO_COMPACTION);
+      case "compact": {
+        const reply = await compactSession(focus === undefined ? {} : { focus });
+        return reply.ok ? { ok: true, handled: true } : { ok: false, reason: reply.reason };
+      }
       case "reload": {
         const reply = await reloadExtensions();
         return reply.ok ? { ok: true, handled: true } : { ok: false, reason: reply.reason };
@@ -1330,7 +1334,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       };
     }
     if (lookedUp.kind === "builtin") {
-      return dispatchBuiltin(lookedUp.name);
+      return dispatchBuiltin(lookedUp.name, lookedUp.focus);
     }
     if (lookedUp.kind === "ambiguous_command") {
       return {
@@ -1955,10 +1959,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return toCommandActionFailure(reply.reason);
   }
 
-  async function commandCompact(_focus?: string): Promise<ExtensionCommandActionResult> {
+  async function commandCompact(focus?: string): Promise<ExtensionCommandActionResult> {
     const blocked = commandIdleGuard();
     if (blocked !== undefined) return blocked;
-    return { ok: false, code: "failed", message: NO_COMPACTION };
+    const reply = await compactSession(focus === undefined ? {} : { focus });
+    if (reply.ok) return { ok: true };
+    return toCommandActionFailure(reply.reason);
   }
 
   async function commandReload(): Promise<ExtensionCommandActionResult> {
