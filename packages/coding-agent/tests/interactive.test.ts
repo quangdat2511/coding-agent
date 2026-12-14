@@ -47,7 +47,7 @@ import { NAMING_SYSTEM_PROMPT } from "../src/session-name.ts";
 import { sessionsFolder } from "../src/sessions-folder.ts";
 import type { ReadSettingsText } from "../src/settings-file.ts";
 import { worktreeFolderName } from "../src/worktree.ts";
-import { type FakeTui, fakeTui, waitFor } from "./support/fake-tui.ts";
+import { awaitApproval, awaitIdle, type FakeTui, fakeTui, waitFor } from "./support/fake-tui.ts";
 import { git, initRepository } from "./support/git.ts";
 import {
   NAMED_TASK_FILE,
@@ -210,14 +210,8 @@ function start(setup: Setup = {}) {
   return { tui, stdout, stderr, controller, exited };
 }
 
-const awaitApproval = (tui: FakeTui) =>
-  waitFor(() => tui.latest().pendingApproval !== undefined, "an Approval to be requested");
-
 const awaitOutcomes = (tui: FakeTui, count: number) =>
   waitFor(() => outcomes(tui.latest()).length >= count, `${count} settled Agent Run(s)`);
-
-const awaitIdle = (tui: FakeTui) =>
-  waitFor(() => tui.latest().run === undefined, "no Agent Run to be shown");
 
 const pendingId = (tui: FakeTui) => tui.latest().pendingApproval?.approvalId ?? "";
 const runId = (tui: FakeTui) => tui.latest().run?.id ?? "";

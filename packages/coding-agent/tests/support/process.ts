@@ -109,6 +109,7 @@ export const runProcess = (...args: Parameters<typeof startProcess>) =>
   startProcess(...args).finished;
 
 export const TERMINAL_COLUMNS = 200;
+export const TERMINAL_ROWS = 30;
 
 // startProcess on a pseudo-terminal, which Bun opens only on POSIX.
 export function startOnTerminal(
@@ -123,12 +124,17 @@ export function startOnTerminal(
     env,
     terminal: {
       cols: TERMINAL_COLUMNS,
-      rows: 30,
+      rows: TERMINAL_ROWS,
       data(_terminal, data) {
         output += decoder.decode(data, { stream: true });
       },
     },
   });
   void child.exited.then(removeHome);
-  return { child, output: () => output };
+  return {
+    child,
+    output: () => output,
+    // Sends the bytes a terminal would for what a person types.
+    write: (data: string) => child.terminal?.write(data),
+  };
 }
