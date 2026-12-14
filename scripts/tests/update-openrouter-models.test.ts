@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   buildOpenRouterCatalog,
   OPENROUTER_MODELS_URL,
@@ -32,14 +32,17 @@ describe("buildOpenRouterCatalog", () => {
       name: "Mistral: Pixtral Large 2502",
       provider: "openrouter",
       cost: { input: 2, output: 6, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 128_000,
+      maxOutputTokens: 102_400,
     });
   });
 
   it("gives a router priced -1 no Model Cost", () => {
-    expect(entry("openrouter/auto")).toEqual({
-      id: "openrouter/auto",
-      name: "Auto Router",
+    expect(entry("openrouter/fusion")).toEqual({
+      id: "openrouter/fusion",
+      name: "OpenRouter: Fusion",
       provider: "openrouter",
+      contextWindow: 1_000_000,
     });
   });
 
@@ -82,7 +85,7 @@ describe("buildOpenRouterCatalog", () => {
       "deepseek/deepseek-v4.1-flash-1017",
       "google/gemma-4-31b-it:free",
       "mistralai/pixtral-large-2502",
-      "openrouter/auto",
+      "openrouter/fusion",
     ]);
   });
 
@@ -119,6 +122,101 @@ describe("buildOpenRouterCatalog", () => {
   });
 });
 
+describe("Model metadata", () => {
+  const priced = { prompt: "0.000001", completion: "0.000002" };
+
+  it("takes the Context Window and the Output Limit from OpenRouter's list", () => {
+    expect(entry("deepseek/deepseek-v4.1-flash-1017")).toMatchObject({
+      contextWindow: 1_048_576,
+      maxOutputTokens: 393_216,
+    });
+  });
+
+  it.each([
+    ["absent", {}],
+    ["null", { context_length: null, top_provider: { max_completion_tokens: null } }],
+  ])("leaves a value out when it is %s", (_case, metadata) => {
+    const [built] = buildOpenRouterCatalog([{ ...model(priced), ...metadata }]);
+
+    expect(built).not.toHaveProperty("contextWindow");
+    expect(built).not.toHaveProperty("maxOutputTokens");
+  });
+
+  it("infers no thinkingLevels from supported parameters", () => {
+    expect(entry("deepseek/deepseek-v4.1-flash-1017")).not.toHaveProperty("thinkingLevels");
+  });
+
+  it("skips models with image output", () => {
+    const ids = catalog.map((item) => item.id);
+
+    expect(ids).not.toContain("google/gemini-2.5-flash-image");
+    expect(ids).not.toContain("openrouter/auto");
+  });
+
+  it("gives the same catalog for the same list in any order", () => {
+    expect(buildOpenRouterCatalog([...recorded.data].reverse())).toEqual(catalog);
+  });
+
+  it.each([
+    ["a zero Context Window", { context_length: 0 }, "contextWindow"],
+    ["a Context Window that is text", { context_length: "1000" }, "contextWindow"],
+    [
+      "a fractional Output Limit",
+      { top_provider: { max_completion_tokens: 1.5 } },
+      "maxOutputTokens",
+    ],
+    [
+      "an Output Limit above the Context Window",
+      { context_length: 10, top_provider: { max_completion_tokens: 11 } },
+      "maxOutputTokens",
+    ],
+  ])("rejects %s", (_case, metadata, field) => {
+    const malformed = { ...model(priced), ...metadata } as unknown as OpenRouterModel;
+
+    expect(() => buildOpenRouterCatalog([malformed])).toThrow(`vendor/model: invalid ${field}`);
+  });
+
+  it("rejects a model that is listed twice", () => {
+    expect(() => buildOpenRouterCatalog([model(priced), model(priced)])).toThrow(
+      "vendor/model: listed more than once",
+    );
+  });
+});
+
+describe("curated thinkingLevels", () => {
+  const levels = { off: "none", max: "xhigh" };
+
+  it("adds them to the entry of that model and changes nothing else", () => {
+    const id = "deepseek/deepseek-v4.1-flash-1017";
+    const built = buildOpenRouterCatalog(recorded.data, { [`openrouter/${id}`]: levels });
+
+    expect(built.find((item) => item.id === id)).toEqual({ ...entry(id), thinkingLevels: levels });
+    expect(built.filter((item) => item.id !== id)).toEqual(
+      catalog.filter((item) => item.id !== id),
+    );
+  });
+
+  it("does not bring back a filtered or unlisted model", () => {
+    const built = buildOpenRouterCatalog(recorded.data, {
+      "openrouter/anthropic/claude-haiku-5.5:batch": levels,
+      "openrouter/google/gemini-2.5-flash-image": levels,
+      "openrouter/vendor/gone": levels,
+    });
+
+    expect(built).toEqual(catalog);
+  });
+
+  it.each([
+    ["a key without the provider", { "vendor/model": levels }, "vendor/model"],
+    ["no max level", { "openrouter/vendor/model": { low: "low" } }, "openrouter/vendor/model"],
+    ["a price", { "openrouter/vendor/model": { cost: "0" } }, "openrouter/vendor/model"],
+    ["null", { "openrouter/vendor/model": null }, "openrouter/vendor/model"],
+    ["a list instead of an object", [], "curated thinkingLevels"],
+  ])("rejects curated input with %s", (_case, curated, message) => {
+    expect(() => buildOpenRouterCatalog(recorded.data, curated)).toThrow(message);
+  });
+});
+
 describe("updateOpenRouterCatalog", () => {
   async function withCatalogFile(run: (catalogPath: string) => Promise<void>) {
     const dir = await mkdtemp(join(tmpdir(), "openrouter-catalog-"));
@@ -149,7 +247,58 @@ describe("updateOpenRouterCatalog", () => {
     });
   });
 
+  it("adds the curated thinkingLevels from their file", async () => {
+    await withCatalogFile(async (catalogPath) => {
+      const thinkingLevelsPath = join(dirname(catalogPath), "thinking-levels.json");
+      const curated = { "openrouter/mistralai/pixtral-large-2502": { max: "high" } };
+      await writeFile(thinkingLevelsPath, JSON.stringify(curated), "utf8");
+
+      const written = await updateOpenRouterCatalog({
+        catalogPath,
+        thinkingLevelsPath,
+        fetchImpl: async () => Response.json(recorded),
+      });
+
+      expect(written).toEqual(buildOpenRouterCatalog(recorded.data, curated));
+    });
+  });
+
+  it("requests nothing when the curated file is not JSON", async () => {
+    await withCatalogFile(async (catalogPath) => {
+      const thinkingLevelsPath = join(dirname(catalogPath), "thinking-levels.json");
+      await writeFile(thinkingLevelsPath, "{", "utf8");
+      let requests = 0;
+
+      await expect(
+        updateOpenRouterCatalog({
+          catalogPath,
+          thinkingLevelsPath,
+          fetchImpl: async () => {
+            requests += 1;
+            return Response.json(recorded);
+          },
+        }),
+      ).rejects.toThrow();
+      expect(requests).toBe(0);
+      expect(await readFile(catalogPath, "utf8")).toBe("previous");
+    });
+  });
+
   it.each([
+    [
+      "output modalities that are not a list",
+      Response.json({
+        data: [
+          {
+            id: "vendor/model",
+            name: "Vendor: Model",
+            pricing: { prompt: "0", completion: "0" },
+            architecture: { output_modalities: "image" },
+          },
+        ],
+      }),
+      "Unexpected",
+    ],
     ["an HTTP error", new Response("unavailable", { status: 503 }), "HTTP 503"],
     ["a payload with no model list", Response.json({ error: "nope" }), "Unexpected"],
     ["a malformed model", Response.json({ data: [{ id: "vendor/model" }] }), "Unexpected"],

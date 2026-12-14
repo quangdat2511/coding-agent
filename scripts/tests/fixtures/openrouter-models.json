@@ -3,6 +3,13 @@
     {
       "id": "openrouter/auto",
       "name": "Auto Router",
+      "context_length": 2000000,
+      "architecture": {
+        "output_modalities": ["text", "image"]
+      },
+      "top_provider": {
+        "max_completion_tokens": 128000
+      },
       "pricing": {
         "prompt": "-1",
         "completion": "-1"
@@ -11,6 +18,13 @@
     {
       "id": "mistralai/pixtral-large-2502",
       "name": "Mistral: Pixtral Large 2502",
+      "context_length": 128000,
+      "architecture": {
+        "output_modalities": ["text"]
+      },
+      "top_provider": {
+        "max_completion_tokens": 102400
+      },
       "pricing": {
         "prompt": "0.000002",
         "completion": "0.000006"
@@ -19,6 +33,13 @@
     {
       "id": "google/gemma-4-31b-it:free",
       "name": "Google: Gemma 4 31B (free)",
+      "context_length": 262144,
+      "architecture": {
+        "output_modalities": ["text"]
+      },
+      "top_provider": {
+        "max_completion_tokens": 32768
+      },
       "pricing": {
         "prompt": "0",
         "completion": "0"
@@ -27,6 +48,14 @@
     {
       "id": "deepseek/deepseek-v4.1-flash-1017",
       "name": "DeepSeek: DeepSeek V4.1 Flash 1017",
+      "context_length": 1048576,
+      "architecture": {
+        "output_modalities": ["text"]
+      },
+      "top_provider": {
+        "max_completion_tokens": 393216
+      },
+      "supported_parameters": ["reasoning", "reasoning_effort"],
       "pricing": {
         "prompt": "0.00000015",
         "completion": "0.0000006",
@@ -84,6 +113,13 @@
     {
       "id": "anthropic/claude-haiku-5.5",
       "name": "Anthropic: Claude Haiku 5.5",
+      "context_length": 1000000,
+      "architecture": {
+        "output_modalities": ["text"]
+      },
+      "top_provider": {
+        "max_completion_tokens": 128000
+      },
       "pricing": {
         "prompt": "0.0000001",
         "completion": "0.0000005",
@@ -106,6 +142,13 @@
     {
       "id": "anthropic/claude-haiku-5.5:batch",
       "name": "Anthropic: Claude Haiku 5.5 (batch)",
+      "context_length": 1000000,
+      "architecture": {
+        "output_modalities": ["text"]
+      },
+      "top_provider": {
+        "max_completion_tokens": 128000
+      },
       "pricing": {
         "prompt": "0.00000005",
         "completion": "0.00000025",
@@ -123,6 +166,37 @@
             "input_cache_write_1h": "0.0000005"
           }
         ]
+      }
+    },
+    {
+      "id": "openrouter/fusion",
+      "name": "OpenRouter: Fusion",
+      "context_length": 1000000,
+      "architecture": {
+        "output_modalities": ["text"]
+      },
+      "top_provider": {
+        "max_completion_tokens": null
+      },
+      "pricing": {
+        "prompt": "-1",
+        "completion": "-1"
+      }
+    },
+    {
+      "id": "google/gemini-2.5-flash-image",
+      "name": "Google: Nano Banana (Gemini 2.5 Flash Image)",
+      "context_length": 32768,
+      "architecture": {
+        "output_modalities": ["image", "text"]
+      },
+      "top_provider": {
+        "max_completion_tokens": 8192
+      },
+      "pricing": {
+        "prompt": "0.0000003",
+        "completion": "0.0000025",
+        "input_cache_read": "0.00000003"
       }
     }
   ]

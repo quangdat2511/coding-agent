@@ -172,15 +172,13 @@ Context Tokens are the tokens that the next model request of a Session sends.
 ### 4. The Context Window
 
 **Amendment (CDA-354).** `Model.contextWindow` holds the validated Context Window when known.
-Coding Agent currently uses the configured Context Window for Compaction.
 
 - The setting is `compaction.contextWindow`, a whole number above zero, with a default of
   1,000,000 (§5).
 - One function in `packages/coding-agent/src/compaction/`, `contextWindowFor(model)`, is the only
-  place that turns a model into a Context Window. It currently returns the setting.
-- [CDA-320](https://datn-fit-hcmus.atlassian.net/browse/CDA-320) changes that function to prefer
-  the model's known value and use the setting when the value is unknown. Use a Models File
-  override to correct an inaccurate catalog value.
+  place that turns a model into a Context Window. It returns the model's `contextWindow` when
+  known, and the setting otherwise (CDA-320). Use a Models File override to correct an inaccurate
+  catalog value.
 - `packages/coding-agent/src/agent-run-factory.ts` calls `contextWindowFor` each time it composes
   an Agent Run. The same number goes to the `TranscriptCompactor` port, to `ControllerState.context`
   and to `run.json`.
@@ -651,6 +649,10 @@ On 2026-12-13, [CDA-320](https://datn-fit-hcmus.atlassian.net/browse/CDA-320) am
   Window otherwise. A Custom Provider's model gets the configured Context Window, because its
   configuration cannot declare a window yet. No bundled model declares one yet, so today every
   model gets the configured Context Window.
+
+**Amendment (CDA-356).** The generated OpenRouter entries of the Model Catalog declare
+`contextWindow`, so for those models Compaction uses the model's value instead of the configured
+Context Window.
 
 ## Considered options
 

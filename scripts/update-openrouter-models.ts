@@ -1,9 +1,9 @@
 // Fetches OpenRouter's public model list and rewrites
-// packages/ai/src/providers/openrouter.models.json, with each model's Model Cost.
+// packages/ai/src/providers/openrouter.models.json, with each model's Model Cost and metadata.
 // Run by hand in a PR — never in CI, and never by the runtime.
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { Model, ModelCost } from "@coding-agent/ai";
+import { checkComposedModel, type Model, type ModelCost } from "@coding-agent/ai";
 
 export const OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models";
 
@@ -31,9 +31,18 @@ export interface OpenRouterModel {
   readonly id: string;
   readonly name: string;
   readonly pricing: OpenRouterPricing;
+  readonly context_length?: number | null;
+  readonly top_provider?: { readonly max_completion_tokens?: number | null } | null;
+  readonly architecture?: { readonly output_modalities?: readonly string[] } | null;
 }
 
-export type OpenRouterCatalogEntry = Pick<Model, "id" | "name" | "provider" | "cost">;
+export type OpenRouterCatalogEntry = Pick<
+  Model,
+  "id" | "name" | "provider" | "cost" | "contextWindow" | "maxOutputTokens" | "thinkingLevels"
+>;
+
+/** Verified thinkingLevels, keyed by `openrouter/<model id>`. */
+type CuratedThinkingLevels = Readonly<Record<string, NonNullable<Model["thinkingLevels"]>>>;
 
 export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -52,6 +61,11 @@ export const DEFAULT_CATALOG_PATH = join(
   "src",
   "providers",
   "openrouter.models.json",
+);
+export const DEFAULT_THINKING_LEVELS_PATH = join(
+  repoRoot,
+  "scripts",
+  "openrouter-thinking-levels.json",
 );
 
 function isTimeOfDay(override: OpenRouterOverride): boolean {
@@ -105,32 +119,78 @@ function toModelCost(modelId: string, pricing: OpenRouterPricing): ModelCost | u
   };
 }
 
+/** The curated input can only declare thinkingLevels, so it cannot change a price or identity. */
+function toCuratedThinkingLevels(input: unknown): CuratedThinkingLevels {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    throw new Error("The curated thinkingLevels input must be an object");
+  }
+  for (const [key, thinkingLevels] of Object.entries(input)) {
+    if (!key.startsWith("openrouter/")) {
+      throw new Error(`${key}: a curated thinkingLevels key must be openrouter/<model id>`);
+    }
+    if (!checkComposedModel({ thinkingLevels }).ok) {
+      throw new Error(`${key}: invalid curated thinkingLevels`);
+    }
+  }
+  return input as CuratedThinkingLevels;
+}
+
+function toCatalogEntry(
+  model: OpenRouterModel,
+  thinkingLevels: Model["thinkingLevels"],
+): OpenRouterCatalogEntry {
+  const cost = toModelCost(model.id, model.pricing);
+  // A value that OpenRouter does not give stays out of the entry: it is unknown.
+  const contextWindow = model.context_length ?? undefined;
+  const maxOutputTokens = model.top_provider?.max_completion_tokens ?? undefined;
+  const entry: OpenRouterCatalogEntry = {
+    id: model.id,
+    name: model.name,
+    provider: "openrouter",
+    ...(cost !== undefined ? { cost } : {}),
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+    ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+    ...(thinkingLevels !== undefined ? { thinkingLevels } : {}),
+  };
+
+  const check = checkComposedModel(entry);
+  if (!check.ok) {
+    const fields = check.problems.map(({ field }) => field.join(".")).join(", ");
+    throw new Error(`${model.id}: invalid ${fields}`);
+  }
+  return entry;
+}
+
 /** Builds the OpenRouter catalog from OpenRouter's model list. Pure: no network, no files. */
 export function buildOpenRouterCatalog(
   models: readonly OpenRouterModel[],
+  curatedThinkingLevels: unknown = {},
 ): OpenRouterCatalogEntry[] {
+  const curated = toCuratedThinkingLevels(curatedThinkingLevels);
   const catalog = models
-    .filter((model) => !model.id.endsWith(":batch"))
-    .map((model): OpenRouterCatalogEntry => {
-      const cost = toModelCost(model.id, model.pricing);
-      return {
-        id: model.id,
-        name: model.name,
-        provider: "openrouter",
-        ...(cost !== undefined ? { cost } : {}),
-      };
-    })
+    // Every catalog model is a chat model, so image-output models are left out (CDA-265).
+    .filter(
+      (model) =>
+        !model.id.endsWith(":batch") && !model.architecture?.output_modalities?.includes("image"),
+    )
+    .map((model) => toCatalogEntry(model, curated[`openrouter/${model.id}`]))
     .sort((a, b) => (a.id < b.id ? -1 : 1));
 
   if (catalog.length === 0) {
     throw new Error("OpenRouter returned no models for the catalog");
+  }
+  const repeated = catalog.find((entry, index) => entry.id === catalog[index - 1]?.id);
+  if (repeated) {
+    throw new Error(`${repeated.id}: listed more than once`);
   }
   return catalog;
 }
 
 function isOpenRouterModel(value: unknown): value is OpenRouterModel {
   const model = value as Partial<OpenRouterModel> | null;
+  const modalities = model?.architecture?.output_modalities;
   return (
+    (modalities === undefined || Array.isArray(modalities)) &&
     typeof model?.id === "string" &&
     typeof model.name === "string" &&
     typeof model.pricing === "object" &&
@@ -158,9 +218,16 @@ export async function fetchOpenRouterModels(
 }
 
 export async function updateOpenRouterCatalog(
-  options: { readonly catalogPath?: string; readonly fetchImpl?: FetchFn } = {},
+  options: {
+    readonly catalogPath?: string;
+    readonly thinkingLevelsPath?: string;
+    readonly fetchImpl?: FetchFn;
+  } = {},
 ): Promise<OpenRouterCatalogEntry[]> {
-  const catalog = buildOpenRouterCatalog(await fetchOpenRouterModels(options.fetchImpl));
+  const thinkingLevelsPath = options.thinkingLevelsPath ?? DEFAULT_THINKING_LEVELS_PATH;
+  const curated: unknown = JSON.parse(await readFile(thinkingLevelsPath, "utf8"));
+  const models = await fetchOpenRouterModels(options.fetchImpl);
+  const catalog = buildOpenRouterCatalog(models, curated);
   const targetPath = options.catalogPath ?? DEFAULT_CATALOG_PATH;
   await writeFile(targetPath, `${JSON.stringify(catalog, null, 2)}\n`, "utf8");
   return catalog;
