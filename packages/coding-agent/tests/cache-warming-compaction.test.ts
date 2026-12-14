@@ -321,6 +321,77 @@ const completedManualCompaction: SessionLogEntry = {
 };
 
 describe("CacheWarmer compaction coordination in SessionController", () => {
+  it.each([
+    { usageAtMs: DELAY_SHORT + 1_000, replayCount: 1, deadlineMissed: false },
+    { usageAtMs: DELAY_SHORT + 15_001, replayCount: 0, deadlineMissed: true },
+  ])(
+    "keeps a post-compaction refresh pending for usage until its deadline ($usageAtMs ms)",
+    async ({ usageAtMs, replayCount, deadlineMissed }) => {
+      const clock = new FakeWarmingClock();
+      const postCompactionTurnGate = Promise.withResolvers<void>();
+      const postCompactionTurnStarted = Promise.withResolvers<void>();
+      const replayTimes: number[] = [];
+      const compactor = onceAfterToolResultCompactor(async (request) => ({
+        outcome: "compacted",
+        summary: summaryOf("automatic"),
+        cutPoint: request.keepFrom - 1,
+        usage: { inputTokens: 500, outputTokens: 100 },
+      }));
+      const controller = startController({
+        clock,
+        openRun: createWarmingAgent({
+          streams: [
+            () => toolCallStream(LARGE_USAGE),
+            () => textStream(LARGE_USAGE, "Done after compaction.", postCompactionTurnGate.promise),
+          ],
+          compactor,
+          onReplay: () => replayTimes.push(clock.nowMs()),
+        }),
+      });
+      controller.subscribe((update) => {
+        if (update.type === "state" && update.state.run?.modelTurn === 2) {
+          postCompactionTurnStarted.resolve();
+        }
+      });
+
+      const submitted = await controller.act("session.submit", { text: "Run echo", kind: "steer" });
+      expect(submitted.ok).toBe(true);
+      await postCompactionTurnStarted.promise;
+
+      clock.advanceBy(DELAY_SHORT);
+      clock.fireDue();
+      await Bun.sleep(0);
+      expect(replayTimes).toHaveLength(0);
+      expect(controller.cacheWarmingStatus()).toMatchObject({
+        mode: "idle",
+        state: "inactive",
+        reason: "cache economics unavailable",
+      });
+
+      clock.advanceBy(usageAtMs - DELAY_SHORT);
+      clock.fireDue();
+      postCompactionTurnGate.resolve();
+      await controller.idle();
+      await Bun.sleep(0);
+
+      expect(replayTimes).toHaveLength(replayCount);
+      if (deadlineMissed) {
+        expect(controller.cacheWarmingStatus()).toMatchObject({
+          mode: "idle",
+          state: "inactive",
+          reason: "cache refresh deadline missed",
+        });
+      } else {
+        expect(controller.cacheWarmingStatus()).toMatchObject({
+          mode: "idle",
+          state: "scheduled",
+          decision: { economicsAvailable: true, action: "warm" },
+        });
+        expect(replayTimes).toEqual([1_000_000 + usageAtMs]);
+      }
+    },
+  );
+
   it("stops warming and clears prompt tokens on completed automatic compaction until the next Model Turn reports usage", async () => {
     const clock = new FakeWarmingClock();
     const secondTurnGate = Promise.withResolvers<void>();

@@ -38,8 +38,8 @@ import type {
 } from "./extensions/public.ts";
 import type { ExtensionCommandActionsPort, InputDispatchOutcome } from "./extensions/runner.ts";
 import type { ExtensionReloadSummary } from "./extensions/runtime.ts";
-import type { ModelSettings } from "./model-settings.ts";
 import type { WarmableModelRequest } from "./model-port.ts";
+import type { ModelSettings } from "./model-settings.ts";
 import {
   createPromptQueue,
   type QueuedItem,

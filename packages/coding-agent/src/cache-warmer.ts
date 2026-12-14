@@ -104,6 +104,7 @@ interface ActiveRun {
   /** Latest safe time to send this refresh, leaving half the original expiry margin. */
   refreshDeadlineAt: number;
   extensionOverride: boolean;
+  awaitingUsage: boolean;
   cancelTimer?: () => void;
 }
 
@@ -199,6 +200,7 @@ export class CacheWarmer {
       nextWarmAt: 0,
       refreshDeadlineAt: 0,
       extensionOverride: false,
+      awaitingUsage: false,
     };
     this.schedule(this.run);
   }
@@ -232,6 +234,13 @@ export class CacheWarmer {
   observeModelTurn(usage: UsageTotals): void {
     this.contextTokens =
       usage.inputTokens + (usage.cachedInputTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
+    const run = this.run;
+    if (run?.awaitingUsage && this.evaluate(run).economicsAvailable) {
+      run.cancelTimer?.();
+      run.cancelTimer = undefined;
+      run.awaitingUsage = false;
+      void this.refresh(run);
+    }
   }
 
   /** Forget the Context Tokens, e.g. when the Session changes before its first Model Turn. */
@@ -337,6 +346,14 @@ export class CacheWarmer {
     if (!this.validateRun(run) || this.refreshDeadlineMissed(run)) return;
     const extensionOverride = action !== decision.action;
     if (action === "stop") {
+      if (!decision.economicsAvailable && !extensionOverride) {
+        if (this.evaluate(run).economicsAvailable) {
+          void this.refresh(run);
+          return;
+        }
+        this.awaitModelTurnUsage(run);
+        return;
+      }
       const reason = extensionOverride
         ? "stopped by extension"
         : decision.economicsAvailable
@@ -365,6 +382,23 @@ export class CacheWarmer {
     if (this.clock.nowMs() <= run.refreshDeadlineAt) return false;
     this.stop("cache refresh deadline missed");
     return true;
+  }
+
+  /** Keep a due request available for usage that arrives before its fixed refresh deadline. */
+  private awaitModelTurnUsage(run: ActiveRun): void {
+    if (run.awaitingUsage || !this.validateRun(run)) return;
+    const remainingMs = run.refreshDeadlineAt - this.clock.nowMs();
+    if (remainingMs < 0) {
+      this.stop("cache refresh deadline missed");
+      return;
+    }
+    run.awaitingUsage = true;
+    // The deadline is inclusive; wake one millisecond later so usage arriving exactly at it can
+    // still trigger a refresh, while refreshDeadlineMissed rejects anything after it.
+    run.cancelTimer = this.clock.setTimer(remainingMs + 1, () => {
+      run.cancelTimer = undefined;
+      void this.refresh(run);
+    });
   }
 
   private validateRun(run: ActiveRun): boolean {
