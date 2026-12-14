@@ -196,7 +196,8 @@ Go refuses `thinkingLevel` until gateway pass-through is verified.
 **Amendment (CDA-368).** Anthropic and Custom `messages` send non-off levels as
 `output_config.effort` with `thinking: { type: "adaptive" }`. For `off`, only `thinking.type` is
 sent, using the model's declared `disabled` or `between_tools` value. Omitting the level leaves
-both fields unset. Custom `messages` configurations reject any other declared `off` value.
+both fields unset. An invalid declared `off` value is rejected before HTTP when requested.
+Custom Providers with such a declaration can still serve requests that omit the level.
 
 Offline HTTP tests cover the wire mapping and Reasoning Block send-back on both `messages` paths.
 The Anthropic Model Catalog has no Thinking Level declarations. A live tool loop using the

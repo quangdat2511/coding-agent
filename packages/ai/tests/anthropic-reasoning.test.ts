@@ -427,3 +427,45 @@ it.each(["anthropic", "custom"] as const)(
     expect(requests).toBe(0);
   },
 );
+
+it("keeps Custom messages defaults available when one model declares an invalid off mode", async () => {
+  const provider = createCustomProvider({
+    id: "custom-messages",
+    variant: "messages",
+    baseUrl: "https://custom.example",
+    models: [
+      { id: "legacy-model", thinkingLevels: { off: "none", max: "high" } },
+      { id: "other-model", thinkingLevels: { off: "disabled", max: "high" } },
+    ],
+  });
+  const [legacyModel, otherModel] = provider.getModels();
+  if (!legacyModel || !otherModel) throw new Error("Expected both Custom models");
+
+  const context: Context = { messages: [{ role: "user", content: "Hi." }] };
+  const sent: Record<string, unknown>[] = [];
+  await withFixtureFetch(
+    async (request) => {
+      sent.push((await request.json()) as Record<string, unknown>);
+      return sseResponse(loadFixture("anthropic/text-streaming.txt"));
+    },
+    async () => {
+      for (const model of [legacyModel, otherModel]) {
+        const answer = await provider.stream(model, context, options).result();
+        expect(answer.finishReason.reason).toBe("end_turn");
+      }
+      await expect(
+        provider.stream(legacyModel, context, { ...options, thinkingLevel: "off" }).result(),
+      ).rejects.toThrow('expected "disabled" or "between_tools"');
+      expect(sent).toHaveLength(2);
+
+      await provider.stream(otherModel, context, { ...options, thinkingLevel: "off" }).result();
+    },
+  );
+
+  expect(sent.map((body) => body.model)).toEqual(["legacy-model", "other-model", "other-model"]);
+  for (const body of sent.slice(0, 2)) {
+    expect(body).not.toHaveProperty("thinking");
+    expect(body).not.toHaveProperty("output_config");
+  }
+  expect(sent[2]?.thinking).toEqual({ type: "disabled" });
+});

@@ -267,10 +267,6 @@ interface PendingToolBlock {
 
 type ThinkingOffMode = "disabled" | "between_tools";
 
-export function isMessagesThinkingOffMode(value: string): value is ThinkingOffMode {
-  return value === "disabled" || value === "between_tools";
-}
-
 // These Messages API fields postdate the pinned SDK's request types.
 interface ThinkingRequestFields {
   thinking?: { type: "adaptive" | ThinkingOffMode };
@@ -284,7 +280,7 @@ function thinkingRequestFields(
   if (level === undefined) return {};
   const value = resolveThinkingLevelValue(model, level);
   if (level !== "off") return { thinking: { type: "adaptive" }, output_config: { effort: value } };
-  if (isMessagesThinkingOffMode(value)) return { thinking: { type: value } };
+  if (value === "disabled" || value === "between_tools") return { thinking: { type: value } };
   throw unsupportedThinkingLevelError(model, level, 'expected "disabled" or "between_tools"');
 }
 
