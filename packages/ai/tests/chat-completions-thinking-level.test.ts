@@ -1,6 +1,5 @@
 import { expect, it } from "bun:test";
 import {
-  createAnthropicProvider,
   createCustomProvider,
   createGoogleProvider,
   createOpenAIProvider,
@@ -327,17 +326,7 @@ it("routes thinkingLevel through ProviderDirectory.stream", async () => {
 });
 
 it("refuses thinkingLevel before HTTP on adapters without Thinking Level support", async () => {
-  const providers = [
-    createOpencodeProvider(),
-    createAnthropicProvider(),
-    createGoogleProvider(),
-    createCustomProvider({
-      id: "custom-messages",
-      variant: "messages",
-      baseUrl: "https://custom-messages.example/v1",
-      models: [{ id: "custom-claude", thinkingLevels: { low: "low", max: "high" } }],
-    }),
-  ];
+  const providers = [createOpencodeProvider(), createGoogleProvider()];
 
   for (const provider of providers) {
     const model: Model = {

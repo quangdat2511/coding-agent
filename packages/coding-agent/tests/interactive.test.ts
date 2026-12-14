@@ -3385,6 +3385,107 @@ describe("with the real Agent Run factory and a recorded provider", () => {
     });
   });
 
+  it.each([{ supportsOff: true }, { supportsOff: false }])(
+    "applies Thinking Level policies to application requests when the model declares off: $supportsOff",
+    async ({ supportsOff }) => {
+      // Exercise the application contract with a synthetic declaration, pending live verification.
+      const prepare: Prepare = async (config, launcher, env, cwd) => {
+        const prepared = await prepareRealAgentRuns(config, launcher, env, cwd);
+        if (!prepared.ok) return prepared;
+        return {
+          ...prepared,
+          withModel: (config) =>
+            prepared.withModel({
+              ...config,
+              thinkingLevel: "high",
+              bindModel: () => {
+                const bound = config.bindModel();
+                if (!bound) return undefined;
+                return {
+                  ...bound,
+                  model: {
+                    ...bound.model,
+                    thinkingLevels: {
+                      ...(supportsOff ? { off: "disabled" } : {}),
+                      high: "high",
+                      max: "high",
+                    },
+                  },
+                };
+              },
+            }),
+        };
+      };
+      await writeFile(
+        join(agentHome, "settings.json"),
+        JSON.stringify({ compaction: { keptMessagesBudget: 10 } }),
+      );
+      const clock = new FakeWarmingClock();
+      const naming: SentRequest[] = [];
+      const answer = "anthropic/text-turn.txt";
+      await withProvider(
+        replayInOrder([
+          "anthropic/reasoning-turn.txt",
+          "anthropic/reasoning-turn.txt",
+          answer,
+          answer,
+        ]),
+        async (sent) => {
+          const run = start({
+            prepare,
+            provider: "anthropic",
+            model: "claude-haiku-4-5",
+            launcher: realLauncher(),
+            cacheWarmingClock: clock,
+            env: offlineEnv({
+              ANTHROPIC_API_KEY: secret,
+              CODING_AGENT_CACHE_RETENTION: "short",
+              CODING_AGENT_CACHE_WARMING: "idle",
+              CODING_AGENT_COMPACTION: "false",
+            }),
+          });
+          try {
+            await waitFor(() => run.tui.mounted(), "the TUI");
+            await submit(run.tui, "First Coding Task with enough text to require a cut.");
+            await awaitOutcomes(run.tui, 1);
+            await waitFor(
+              () => run.tui.latest().session.name === "Hello, world!",
+              "the model's name",
+            );
+            expect(naming).toHaveLength(1);
+            expect(naming[0]?.body).not.toHaveProperty("output_config");
+            expect(naming[0]?.body.thinking).toEqual(
+              supportsOff ? { type: "disabled" } : undefined,
+            );
+
+            await awaitIdle(run.tui);
+            await submit(run.tui, "Next Coding Task.");
+            await awaitOutcomes(run.tui, 2);
+            await awaitIdle(run.tui);
+            expect(sent[1]?.body).toMatchObject({
+              thinking: { type: "adaptive" },
+              output_config: { effort: "high" },
+            });
+            expect(clock.pending).toBe(1);
+            clock.advanceBy(270_000);
+            clock.fireDue();
+            await waitFor(() => sent.length === 3, "the warm request");
+            expect(sent[2]?.body).toEqual({ ...sent[1]?.body, max_tokens: 1 });
+
+            expect(await run.tui.act("session.compact", {})).toMatchObject({ ok: true });
+            await waitFor(() => sent.length === 4, "the summary request");
+            expect(sent[3]?.body).not.toHaveProperty("thinking");
+            expect(sent[3]?.body).not.toHaveProperty("output_config");
+            await awaitIdle(run.tui);
+          } finally {
+            await finish(run);
+          }
+        },
+        { respond: replay(answer), sent: naming },
+      );
+    },
+  );
+
   it("stores Anthropic Reasoning Blocks and sends them after Resume and during Cache Warming", async () => {
     const reasoning = "Reasoning for the Model Provider.";
     const signature = "resume-signature/+=";

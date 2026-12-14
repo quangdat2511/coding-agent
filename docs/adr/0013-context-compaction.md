@@ -394,7 +394,8 @@ One summary request on the Session's model turns the replaced messages into note
 - Output cap, as [CDA-192](https://datn-fit-hcmus.atlassian.net/browse/CDA-192) decided for the
   naming request: `anthropic` gets `maxOutputTokens: 8192`, and the other providers get no cap.
   One cap for every provider fails on OpenAI reasoning models, which reject `max_tokens`, and on
-  models that spend the cap reasoning. `ai` has no reasoning control, so the request sets none.
+  models that spend the cap reasoning. **Amendment (CDA-368).** The summary request omits the
+  Thinking Level so the Model Provider uses its default.
   The request passes `cacheRetention: "none"`, as the naming request does, because no later
   request reads its prefix (amended by CDA-312, §17).
 - Only a finished answer counts: finish reason `end_turn` or `stop_sequence`, as for the naming

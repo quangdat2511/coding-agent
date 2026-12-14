@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { calculateCost } from "../cost.ts";
-import { rejectUnsupportedThinkingLevel } from "../thinking-level.ts";
+import type { ThinkingLevel } from "../model-validation.ts";
+import { resolveThinkingLevelValue, unsupportedThinkingLevelError } from "../thinking-level.ts";
 import type {
   AssistantMessage,
   CacheRetention,
@@ -264,6 +265,29 @@ interface PendingToolBlock {
   argumentsAccumulator: string;
 }
 
+type ThinkingOffMode = "disabled" | "between_tools";
+
+export function isMessagesThinkingOffMode(value: string): value is ThinkingOffMode {
+  return value === "disabled" || value === "between_tools";
+}
+
+// These Messages API fields postdate the pinned SDK's request types.
+interface ThinkingRequestFields {
+  thinking?: { type: "adaptive" | ThinkingOffMode };
+  output_config?: { effort: string };
+}
+
+function thinkingRequestFields(
+  model: Model,
+  level: ThinkingLevel | undefined,
+): ThinkingRequestFields {
+  if (level === undefined) return {};
+  const value = resolveThinkingLevelValue(model, level);
+  if (level !== "off") return { thinking: { type: "adaptive" }, output_config: { effort: value } };
+  if (isMessagesThinkingOffMode(value)) return { thinking: { type: value } };
+  throw unsupportedThinkingLevelError(model, level, 'expected "disabled" or "between_tools"');
+}
+
 export function stream(model: Model, context: Context, options?: StreamOptions): ModelStream {
   const eventStream = createModelEventStream();
 
@@ -297,7 +321,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
     };
 
     try {
-      rejectUnsupportedThinkingLevel(model, options?.thinkingLevel);
+      const thinking = thinkingRequestFields(model, options?.thinkingLevel);
       const apiKey = await options?.apiKey;
       if (!apiKey) {
         eventStream.push({
@@ -342,6 +366,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
           ...(tools && options?.parallelToolCalls === false
             ? { tool_choice: { type: "auto", disable_parallel_tool_use: true } }
             : {}),
+          ...thinking,
           temperature: options?.temperature,
           max_tokens: options?.maxTokens ?? 4096,
           stream: true,

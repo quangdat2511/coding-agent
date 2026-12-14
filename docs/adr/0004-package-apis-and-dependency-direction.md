@@ -193,6 +193,17 @@ Chat Completions, OpenAI, Custom `chat_completions`, and xAI map the resolved va
 declared `off` value) to `reasoning_effort`, OpenRouter maps it to `reasoning.effort`, and OpenCode
 Go refuses `thinkingLevel` until gateway pass-through is verified.
 
+**Amendment (CDA-368).** Anthropic and Custom `messages` send non-off levels as
+`output_config.effort` with `thinking: { type: "adaptive" }`. For `off`, only `thinking.type` is
+sent, using the model's declared `disabled` or `between_tools` value. Omitting the level leaves
+both fields unset. Custom `messages` configurations reject any other declared `off` value.
+
+Offline HTTP tests cover the wire mapping and Reasoning Block send-back on both `messages` paths.
+The Anthropic Model Catalog has no Thinking Level declarations. A live tool loop using the
+CDA-364 send-back path must verify each named value for its model before it is declared. Live
+verification for this amendment is pending usable Provider Credentials. Models controlled only
+by a token budget receive no Thinking Level declaration.
+
 ### 3. `@coding-agent/agent-core`
 
 Agent Core owns the Agent Run lifecycle and state machine, Tool Call preflight and dispatch, the

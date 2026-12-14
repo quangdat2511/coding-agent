@@ -98,9 +98,8 @@ export interface NameSessionOptions {
 }
 
 // Sends the naming request through the Session's ModelPort: no tools, the output cap of
-// namingOutputCap, and a timeout. Nothing in the request turns reasoning on: Model Capabilities
-// declare no reasoning control, so each model's default applies. Any failure resolves undefined,
-// because a Session that is not named keeps its first line without a notice.
+// namingOutputCap, a timeout, and Thinking Level off where supported. Any failure resolves
+// undefined, because a Session that is not named keeps its first line without a notice.
 export function sessionNamer({
   model,
   redact,
@@ -136,6 +135,7 @@ async function answerOf(
       signal,
       parallelToolCalls: false,
       cacheRetention: "none",
+      thinkingLevelPolicy: "off-if-supported",
       ...(cap === undefined ? {} : { maxOutputTokens: cap }),
     },
   );

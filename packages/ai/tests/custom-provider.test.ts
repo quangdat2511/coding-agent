@@ -419,6 +419,23 @@ describe("Custom Provider Schema & Validation", () => {
     ]);
   });
 
+  it("rejects an invalid off mode only for a Custom messages declaration", () => {
+    const config = {
+      id: "custom-gateway",
+      baseUrl: "https://custom.example",
+      models: [{ id: "model", thinkingLevels: { off: "none", max: "high" } }],
+    };
+    expect(
+      createCustomProvider({ ...config, variant: "chat_completions" }).getModels()[0],
+    ).toMatchObject({ thinkingLevels: { off: "none" } });
+    const error = expectValidationError(() =>
+      createCustomProvider({ ...config, variant: "messages" }),
+    );
+    expect(error.errors).toEqual([
+      '/models/0/thinkingLevels/off: expected "disabled" or "between_tools"',
+    ]);
+  });
+
   it("instantiates provider with valid minimal config with explicit key", () => {
     const provider = createCustomProvider({
       id: "minimal-provider",

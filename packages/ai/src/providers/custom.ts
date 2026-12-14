@@ -1,6 +1,9 @@
 import { type Static, type TSchema, Type } from "typebox";
 import { Value } from "typebox/value";
-import { stream as anthropicStream } from "../api/anthropic-responses.ts";
+import {
+  stream as anthropicStream,
+  isMessagesThinkingOffMode,
+} from "../api/anthropic-responses.ts";
 import { createChatCompletionsStream } from "../api/openai-responses.ts";
 import { apiKeyFromEnv } from "../auth/helpers.ts";
 import type { ProviderCredentials } from "../auth/types.ts";
@@ -147,6 +150,19 @@ export function createCustomProvider(config: CustomProviderConfig): Provider {
       "Custom provider without apiKey or apiKeyEnv requires baseUrl for local unauthenticated endpoint (e.g. http://localhost:11434/v1)",
       ["#/baseUrl: baseUrl is required when no authentication is configured"],
     );
+  }
+
+  if (config.variant === "messages") {
+    const index = config.models.findIndex(({ thinkingLevels }) => {
+      const off = thinkingLevels?.off;
+      return off !== undefined && !isMessagesThinkingOffMode(off);
+    });
+    if (index !== -1) {
+      const problem = `/models/${index}/thinkingLevels/off: expected "disabled" or "between_tools"`;
+      throw new CustomProviderValidationError(`Invalid CustomProviderConfig:\n${problem}`, [
+        problem,
+      ]);
+    }
   }
 
   const normalizedBaseUrl = config.baseUrl?.replace(/\/+$/, "");

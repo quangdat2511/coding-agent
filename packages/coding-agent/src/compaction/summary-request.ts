@@ -185,12 +185,12 @@ async function summaryAnswer(
   observe: (usage: Usage) => void,
 ): Promise<Answer> {
   const cap = summaryOutputCap(model.identity.provider);
-  // No prompt cache write: no later request reads this prefix (ADR 0013 §9, as amended). No
-  // sessionId and no reasoning control.
+  // No later request reads this prefix. Use the provider default Thinking Level (ADR 0013 §9).
   const stream = model.stream(summaryRequestContext(input), {
     signal,
     parallelToolCalls: false,
     cacheRetention: "none",
+    thinkingLevelPolicy: "provider-default",
     ...(cap === undefined ? {} : { maxOutputTokens: cap }),
   });
   const end = await readStream(stream, observe);
