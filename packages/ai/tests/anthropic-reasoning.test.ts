@@ -2,12 +2,15 @@ import { expect, it } from "bun:test";
 import { Type } from "typebox";
 import {
   type AssistantMessage,
+  type Context,
   createAnthropicProvider,
   createCustomProvider,
   type Message,
+  type Model,
   type ModelStreamEvent,
+  type ThinkingLevel,
 } from "../src/index.ts";
-import { sseResponse, withFixtureFetch } from "./fixtures/fixture-fetch.ts";
+import { loadFixture, sseResponse, withFixtureFetch } from "./fixtures/fixture-fetch.ts";
 
 const modelId = "claude-haiku-4-5";
 const options = { apiKey: "synthetic-key", maxRetries: 0, cacheRetention: "none" } as const;
@@ -54,7 +57,10 @@ function reply(blocks: readonly Record<string, unknown>[], finishReason = "end_t
   return sseResponse(eventData(events));
 }
 
-function messagesTarget(path: "anthropic" | "custom" = "anthropic") {
+function messagesTarget(
+  path: "anthropic" | "custom" = "anthropic",
+  thinkingLevels?: Model["thinkingLevels"],
+) {
   const provider =
     path === "anthropic"
       ? createAnthropicProvider()
@@ -62,11 +68,14 @@ function messagesTarget(path: "anthropic" | "custom" = "anthropic") {
           id: "custom-messages",
           variant: "messages",
           baseUrl: "https://custom.example",
-          models: [{ id: modelId }],
+          models: [{ id: modelId, thinkingLevels }],
         });
   const model = provider.getModels().find(({ id }) => id === modelId);
   if (!model) throw new Error(`Missing model ${modelId}`);
-  return { provider, model };
+  return {
+    provider,
+    model: path === "anthropic" && thinkingLevels ? { ...model, thinkingLevels } : model,
+  };
 }
 
 const output = [
@@ -91,7 +100,8 @@ const output = [
 it.each(["anthropic", "custom"] as const)(
   "%s messages returns complete Reasoning Blocks only on the final message and sends them back in wire order",
   async (path) => {
-    const { provider, model } = messagesTarget(path);
+    const { provider, model } = messagesTarget(path, { high: "high", max: "high" });
+    const requestOptions = { ...options, thinkingLevel: "max" } as const;
 
     const messages: Message[] = [{ role: "user", content: "Look it up." }];
     const context = {
@@ -111,7 +121,7 @@ it.each(["anthropic", "custom"] as const)(
         return sent.length === 1 ? reply(output, "tool_use") : reply([]);
       },
       async () => {
-        const stream = provider.stream(model, context, options);
+        const stream = provider.stream(model, context, requestOptions);
         const events: ModelStreamEvent[] = [];
         for await (const event of stream) events.push(event);
         expect(
@@ -153,11 +163,17 @@ it.each(["anthropic", "custom"] as const)(
             { type: "tool_result", toolCallId: "toolu_lookup", content: "found", isError: false },
           ],
         });
-        await provider.stream(model, context, options).result();
+        await provider.stream(model, context, requestOptions).result();
       },
     );
 
+    expect(sent[0]).toMatchObject({
+      thinking: { type: "adaptive" },
+      output_config: { effort: "high" },
+    });
     expect(sent[1]).toMatchObject({
+      thinking: { type: "adaptive" },
+      output_config: { effort: "high" },
       tools: [{ name: "lookup", input_schema: { type: "object", required: ["query"] } }],
       messages: [
         { role: "user", content: "Look it up." },
@@ -344,4 +360,112 @@ it("never publishes a Reasoning Block after cancellation before the message ends
     { type: "content_block_start", index: 1, block: { type: "text", text: "" } },
   ]);
   expect(events.at(-1)?.type).toBe("error");
+});
+
+it.each(["anthropic", "custom"] as const)(
+  "%s messages sends only the declared off mode and omits both controls for provider defaults",
+  async (path) => {
+    const off = path === "anthropic" ? "disabled" : "between_tools";
+    const { provider, model } = messagesTarget(path, { off, low: "low", max: "xhigh" });
+    const context: Context = { messages: [{ role: "user", content: "Hi." }] };
+    const sent: Record<string, unknown>[] = [];
+    await withFixtureFetch(
+      async (request) => {
+        sent.push((await request.json()) as Record<string, unknown>);
+        return sseResponse(loadFixture("anthropic/text-streaming.txt"));
+      },
+      async () => {
+        for (const thinkingLevel of [undefined, "off", "low", "max"] as const) {
+          await provider.stream(model, context, { ...options, thinkingLevel }).result();
+        }
+      },
+    );
+    expect(sent).toHaveLength(4);
+    expect(sent[0]).not.toHaveProperty("thinking");
+    expect(sent[0]).not.toHaveProperty("output_config");
+    expect(sent[1]?.thinking).toEqual({ type: off });
+    expect(sent[1]).not.toHaveProperty("output_config");
+    expect(sent[2]).toMatchObject({
+      thinking: { type: "adaptive" },
+      output_config: { effort: "low" },
+    });
+    expect(sent[3]).toMatchObject({
+      thinking: { type: "adaptive" },
+      output_config: { effort: "xhigh" },
+    });
+  },
+);
+
+it.each(["anthropic", "custom"] as const)(
+  "%s messages refuses undeclared levels before HTTP",
+  async (path) => {
+    const { provider, model } = messagesTarget(path, { low: "low", max: "high" });
+    const undeclared = messagesTarget(path).model;
+    const invalidOff = { ...model, thinkingLevels: { off: "adaptive", max: "high" } };
+    expect(undeclared.thinkingLevels).toBeUndefined();
+    let requests = 0;
+    await withFixtureFetch(
+      () => {
+        requests++;
+        return reply([]);
+      },
+      async () => {
+        const context: Context = { messages: [{ role: "user", content: "Hi." }] };
+        for (const [target, thinkingLevel] of [
+          [undeclared, "low"],
+          [model, "medium"],
+          [model, "off"],
+          [invalidOff, "off"],
+          [model, "default" as ThinkingLevel],
+        ] as const) {
+          await expect(
+            provider.stream(target, context, { ...options, thinkingLevel }).result(),
+          ).rejects.toThrow(/Thinking Level/);
+        }
+      },
+    );
+    expect(requests).toBe(0);
+  },
+);
+
+it("keeps Custom messages defaults available when one model declares an invalid off mode", async () => {
+  const provider = createCustomProvider({
+    id: "custom-messages",
+    variant: "messages",
+    baseUrl: "https://custom.example",
+    models: [
+      { id: "legacy-model", thinkingLevels: { off: "none", max: "high" } },
+      { id: "other-model", thinkingLevels: { off: "disabled", max: "high" } },
+    ],
+  });
+  const [legacyModel, otherModel] = provider.getModels();
+  if (!legacyModel || !otherModel) throw new Error("Expected both Custom models");
+
+  const context: Context = { messages: [{ role: "user", content: "Hi." }] };
+  const sent: Record<string, unknown>[] = [];
+  await withFixtureFetch(
+    async (request) => {
+      sent.push((await request.json()) as Record<string, unknown>);
+      return sseResponse(loadFixture("anthropic/text-streaming.txt"));
+    },
+    async () => {
+      for (const model of [legacyModel, otherModel]) {
+        const answer = await provider.stream(model, context, options).result();
+        expect(answer.finishReason.reason).toBe("end_turn");
+      }
+      await expect(
+        provider.stream(legacyModel, context, { ...options, thinkingLevel: "off" }).result(),
+      ).rejects.toThrow('expected "disabled" or "between_tools"');
+      expect(sent).toHaveLength(2);
+
+      await provider.stream(otherModel, context, { ...options, thinkingLevel: "off" }).result();
+    },
+  );
+
+  expect(sent.map((body) => body.model)).toEqual(["legacy-model", "other-model", "other-model"]);
+  for (const body of sent.slice(0, 2)) {
+    expect(body).not.toHaveProperty("thinking");
+    expect(body).not.toHaveProperty("output_config");
+  }
+  expect(sent[2]?.thinking).toEqual({ type: "disabled" });
 });

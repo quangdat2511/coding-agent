@@ -17,13 +17,16 @@ export type ModelPortConfig = Pick<
   readonly thinkingLevel?: ThinkingLevel;
 };
 
-// The per-request options Agent Core and the Session's naming request add to a port's configured
-// `StreamOptions`.
+// The per-request options Agent Core and Coding Agent's auxiliary requests add to a port's
+// configured `StreamOptions`.
 export interface SessionModelRequest {
   readonly signal: AbortSignal;
   readonly parallelToolCalls: false;
   // Replaces the configured `maxOutputTokens` for this request only.
   readonly maxOutputTokens?: number;
+  // Naming asks for off where supported. Compaction uses the provider default. Model Turns
+  // omit the policy and inherit the port's configured level.
+  readonly thinkingLevelPolicy?: "off-if-supported" | "provider-default";
   readonly cacheRetention?: CacheRetention;
   readonly sessionId?: string;
 }
@@ -74,7 +77,6 @@ export function createModelPort({
   const settings: StreamOptions = {
     ...(sampling.maxOutputTokens === null ? {} : { maxTokens: sampling.maxOutputTokens }),
     ...(sampling.temperature === null ? {} : { temperature: sampling.temperature }),
-    ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
     maxRetries: transportRetryBound,
     ...(binding.endpoint === undefined ? {} : { baseURL: binding.endpoint }),
     // The Go gateway asks every client to name itself (ADR 0007 §6). The provider adapters merge
@@ -86,13 +88,27 @@ export function createModelPort({
     maxOutputTokens,
     cacheRetention,
     sessionId,
-  }: SessionModelRequest): StreamOptions => ({
-    ...settings,
-    ...(maxOutputTokens === undefined ? {} : { maxTokens: maxOutputTokens }),
-    ...(capabilities.parallelToolCallControl ? { parallelToolCalls } : {}),
-    ...(sessionId === undefined ? {} : { sessionId }),
-    ...(cacheRetention === undefined ? {} : { cacheRetention }),
-  });
+    thinkingLevelPolicy,
+  }: SessionModelRequest): StreamOptions => {
+    let requestLevel: ThinkingLevel | undefined;
+    if (thinkingLevelPolicy === undefined) {
+      requestLevel = thinkingLevel;
+    } else if (
+      thinkingLevelPolicy === "off-if-supported" &&
+      model.thinkingLevels?.off !== undefined
+    ) {
+      requestLevel = "off";
+    }
+
+    return {
+      ...settings,
+      ...(maxOutputTokens === undefined ? {} : { maxTokens: maxOutputTokens }),
+      ...(capabilities.parallelToolCallControl ? { parallelToolCalls } : {}),
+      ...(sessionId === undefined ? {} : { sessionId }),
+      ...(cacheRetention === undefined ? {} : { cacheRetention }),
+      ...(requestLevel === undefined ? {} : { thinkingLevel: requestLevel }),
+    };
+  };
 
   return {
     identity,

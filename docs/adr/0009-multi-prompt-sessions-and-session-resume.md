@@ -432,8 +432,9 @@ Note.
 - Until the model names it, a Session's name is the first non-empty line of its first Coding Task
   with whitespace collapsed, cut to the row width where it is shown.
 - Once, right after the first `run_started` and in parallel with that run, Coding Agent sends §2's
-  naming request to the Session's model through the same `ModelPort`: no tools, reasoning off where
-  Model Capabilities allow, and a 30 s timeout. Only `anthropic`, which requires a cap, gets one:
+  naming request to the Session's model through the same `ModelPort`, with no tools and a 30 s
+  timeout. **Amendment (CDA-368).** Naming requests Thinking Level `off` where the model supports
+  it and omits the level otherwise. Only `anthropic` gets a cap:
   1,024 output tokens. The other providers keep their default, because one shared cap breaks
   models: OpenAI reasoning models reject `max_tokens`, and a model that reasons first can spend a
   small cap before it writes the name.
@@ -1513,7 +1514,8 @@ amended this record:
   `CODING_AGENT_CACHE_WARMING_NOTICES`), `projectSessionLogEntry` tail-coalesces consecutive
   `cache_warm` entries with matching `note` into a `"meta"` notice.
 - **`sessionNamer` cache retention** (§4.10): naming requests pass `cacheRetention: "none"`, omit
-  `sessionId`, and bypass `CacheWarmer` interception.
+  `sessionId`, and bypass `CacheWarmer` interception. **Amendment (CDA-368).** Cache Warming
+  replays the Thinking Level of the captured Model Turn, including omission.
 
 On 2026-12-08, [CDA-292](https://datn-fit-hcmus.atlassian.net/browse/CDA-292),
 [CDA-293](https://datn-fit-hcmus.atlassian.net/browse/CDA-293),
