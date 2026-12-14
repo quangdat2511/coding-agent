@@ -167,6 +167,7 @@ function snapshotModel({
   capabilities,
   cost,
   promptCache,
+  thinkingLevels,
 }: Model): SnapshotModel {
   return Object.freeze({
     id,
@@ -211,6 +212,9 @@ function snapshotModel({
             ...(promptCache.long === undefined ? {} : { long: promptCache.long }),
           }),
         }),
+    ...(thinkingLevels === undefined
+      ? {}
+      : { thinkingLevels: Object.freeze({ ...thinkingLevels }) }),
   });
 }
 

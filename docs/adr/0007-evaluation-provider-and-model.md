@@ -20,8 +20,10 @@ job's task count, which its manifest derives from the dataset's task list rather
 protocol constant ([ADR 0008](./0008-evaluation-dataset-as-a-job-parameter.md)); the cost figures
 below are computed at the default pin. The model must resolve through
 `ProviderDirectory.getModel`, which reads `packages/ai/src/providers/<provider>.models.json`,
-because an unlisted id is refused with exit 2 before an Agent Run opens. `@coding-agent/ai` counts
-reasoning tokens but never requests a reasoning effort, so the job runs at each provider's default,
+because an unlisted id is refused with exit 2 before an Agent Run opens. **Amendment (CDA-366).**
+`@coding-agent/ai` can request a reasoning effort through `StreamOptions.thinkingLevel`
+([ADR 0004](./0004-package-apis-and-dependency-direction.md) §2). The recorded job omits that
+option and therefore runs at each provider's default,
 while the published TerminalBench
 figures are produced at each vendor's maximum effort inside the vendor's own harness. No paid
 frontier account exists. And the job will be re-run, so the choice is judged per dollar of
@@ -150,9 +152,10 @@ Zen plan — with **`deepseek-v4.1-flash`**.
    then a `MODEL_FAILURE` without a status is not rerun-eligible and counts as an agent outcome.
    The provider needs its sampling entry (`{ maxOutputTokens: null, temperature: null }`) alongside
    the `ProviderId` addition, so
-   `run.json` records provider defaults, and no reasoning effort is requested:
-   adding one changes the `@coding-agent/ai` provider contract
-   ([ADR 0004](./0004-package-apis-and-dependency-direction.md) §2) and is a separate decision.
+   `run.json` records provider defaults. **Amendment (CDA-366):** No Thinking Level is requested
+   unless `--thinking` is given; the recorded job gives none. `StreamOptions.thinkingLevel` is part
+   of the `@coding-agent/ai` provider contract ([ADR 0004](./0004-package-apis-and-dependency-direction.md)
+   §2).
 
 ## Considered options
 
@@ -236,12 +239,3 @@ On 2026-11-24, [CDA-147](https://datn-fit-hcmus.atlassian.net/browse/CDA-147) am
 
 - **Terminology**: Agent Session is renamed Agent Run, following ADR 0002 §8, and this record uses
   the new name in place. The `x-opencode-session` header keeps its name. Behavior is unchanged.
-
-On 2026-12-13, [CDA-366](https://datn-fit-hcmus.atlassian.net/browse/CDA-366) amended this record:
-
-- **Optional Thinking Level control** (Context, §7): The Context statement that `@coding-agent/ai`
-  never requests a reasoning effort no longer holds now that `StreamOptions.thinkingLevel` is part
-  of the AI contract ([ADR 0004](./0004-package-apis-and-dependency-direction.md) §2). In §7, the
-  statement that no reasoning effort is requested because adding one is a separate decision is
-  replaced by: No Thinking Level is requested unless `--thinking` is given. The recorded job gives
-  none.
