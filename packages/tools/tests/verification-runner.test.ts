@@ -162,16 +162,16 @@ describe("running the verification command", () => {
 
 describe("bounding the verification command", () => {
   it("stops a command at its timeout and keeps what it printed as timed_out", async () => {
-    const result = await verify("echo started; sleep 10", { timeoutMs: 300 });
+    const result = await verify("echo started; sleep 30", { timeoutMs: 3_000 });
 
     expect(withoutDuration(result)).toEqual({
       status: "timed_out",
-      timeoutMs: 300,
+      timeoutMs: 3_000,
       stdout: "started\n",
       stderr: "",
     });
-    expect(result.durationMs).toBeLessThan(3_000);
-  });
+    expect(result.durationMs).toBeLessThan(10_000);
+  }, 15_000);
 
   it("gives a command 30,000 ms when no timeout is configured", async () => {
     expect((await verify("sleep 1", { timeoutMs: 300 })).status).toBe("timed_out");

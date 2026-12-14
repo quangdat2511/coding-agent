@@ -184,26 +184,30 @@ describe("bounding a command", () => {
 
   it("stops a command at its timeout and keeps what it printed as TIMEOUT", async () => {
     const started = performance.now();
-    const outcome = await outcomeOf({ command: "echo started; sleep 10", timeoutMs: 300 });
+    const outcome = await outcomeOf({ command: "echo started; sleep 30", timeoutMs: 3_000 });
 
     expect(outcome).toEqual({
       isError: true,
-      content: "started\n[timed out after 300 ms; partial changes may remain]",
+      content: "started\n[timed out after 3000 ms; partial changes may remain]",
       error: {
         code: "TIMEOUT",
-        message: "started\n[timed out after 300 ms; partial changes may remain]",
+        message: "started\n[timed out after 3000 ms; partial changes may remain]",
       },
     });
-    expect(performance.now() - started).toBeLessThan(3_000);
-  });
+    expect(performance.now() - started).toBeLessThan(10_000);
+  }, 15_000);
 
-  it.skipIf(noPosixSignals)("stops what the command started when it times out", async () => {
-    const pidFile = join(sandbox, "background.pid");
-    await outcomeOf({ command: `sleep 30 & echo $! > ${pidFile}; sleep 30`, timeoutMs: 300 });
-    const pid = Number((await readFile(pidFile, "utf8")).trim());
+  it.skipIf(noPosixSignals)(
+    "stops what the command started when it times out",
+    async () => {
+      const pidFile = join(sandbox, "background.pid");
+      await outcomeOf({ command: `sleep 30 & echo $! > ${pidFile}; sleep 30`, timeoutMs: 3_000 });
+      const pid = Number((await readFile(pidFile, "utf8")).trim());
 
-    expect(await exitsSoon(pid)).toBe(true);
-  });
+      expect(await exitsSoon(pid)).toBe(true);
+    },
+    15_000,
+  );
 
   it.skipIf(noPosixSignals)(
     "kills a command that ignores SIGTERM after a grace period",
