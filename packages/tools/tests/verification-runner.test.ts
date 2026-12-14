@@ -66,6 +66,21 @@ async function verify(
   return runner.run(command, { signal: options.signal ?? new AbortController().signal });
 }
 
+// The command creates `ready` once it is where the abort should find it: how long a shell takes to
+// start differs too much between hosts to abort after a fixed delay.
+async function cancelOnceReady(command: string) {
+  const controller = new AbortController();
+  let settled = false;
+  const running = verify(command, { signal: controller.signal }).finally(() => {
+    settled = true;
+  });
+  while (!settled && (await missing(join(repo, "ready"))) === "missing") await Bun.sleep(10);
+  const abortedAt = performance.now();
+  controller.abort();
+  const result = await running;
+  return { result, msAfterAbort: performance.now() - abortedAt };
+}
+
 // durationMs is measured, so tests compare everything else exactly and the duration on its own.
 function withoutDuration(result: VerificationRunnerResult) {
   const { durationMs, ...rest } = result;
@@ -176,25 +191,21 @@ describe("bounding the verification command", () => {
   });
 
   it("ends the command when the signal aborts and reports it as cancelled", async () => {
-    const controller = new AbortController();
-    setTimeout(() => controller.abort(), 300);
-    const result = await verify("echo started; sleep 30", { signal: controller.signal });
+    const { result, msAfterAbort } = await cancelOnceReady(
+      "echo started; sleep 30 & : > ready; wait",
+    );
 
     expect(withoutDuration(result)).toEqual({
       status: "cancelled",
       stdout: "started\n",
       stderr: "",
     });
-    expect(result.durationMs).toBeLessThan(3_000);
+    expect(msAfterAbort).toBeLessThan(3_000);
   });
 
   it.skipIf(noPosixSignals)("stops what the command started when it is cancelled", async () => {
-    const controller = new AbortController();
     const pidFile = join(sandbox, "background.pid");
-    setTimeout(() => controller.abort(), 300);
-    await verify(`sleep 30 & echo $! > ${JSON.stringify(pidFile)}; sleep 30`, {
-      signal: controller.signal,
-    });
+    await cancelOnceReady(`sleep 30 & echo $! > ${JSON.stringify(pidFile)}; : > ready; sleep 30`);
 
     expect(await exitsSoon(Number((await readFile(pidFile, "utf8")).trim()))).toBe(true);
   });
