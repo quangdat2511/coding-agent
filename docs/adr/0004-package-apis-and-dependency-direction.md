@@ -193,6 +193,21 @@ Chat Completions, OpenAI, Custom `chat_completions`, and xAI map the resolved va
 declared `off` value) to `reasoning_effort`, OpenRouter maps it to `reasoning.effort`, and OpenCode
 Go refuses `thinkingLevel` until gateway pass-through is verified.
 
+**Amendment (CDA-367).** Google `generateContent` sends the model's declared value in
+`generationConfig.thinkingConfig.thinkingLevel`. An omitted level leaves `thinkingConfig` unset.
+An undeclared level fails before HTTP. Google catalog entries require a live tool loop for each
+declared provider value. The catalog leaves `off` unset and carries no declaration for models
+controlled only by a token budget, including Gemini 2.5.
+
+On 2026-12-14, `ProviderDirectory.stream` on `gemini-3.5-flash-lite` verified `LOW`, `MEDIUM`,
+and `HIGH` against the Google `v1beta` streaming endpoint. For each value, both requests returned
+HTTP 200. The first produced a signed call to a synthetic lookup tool. The second sent the same
+Thinking Level, replayed the original Provider Signature with its Tool Call, and returned the
+supplied Tool Result with Usage Cost. A repeat through the built-in catalog entry with `max`
+also passed both requests with `HIGH`.
+Attempts on `gemini-3.6-flash` returned HTTP 503 and the attempt on `gemini-3.1-pro-preview`
+returned HTTP 429. Their catalog entries remain undeclared.
+
 **Amendment (CDA-368).** Anthropic and Custom `messages` send non-off levels as
 `output_config.effort` with `thinking: { type: "adaptive" }`. For `off`, only `thinking.type` is
 sent, using the model's declared `disabled` or `between_tools` value. Omitting the level leaves

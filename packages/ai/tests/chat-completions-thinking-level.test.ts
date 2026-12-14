@@ -1,7 +1,6 @@
 import { expect, it } from "bun:test";
 import {
   createCustomProvider,
-  createGoogleProvider,
   createOpenAIProvider,
   createOpencodeProvider,
   createOpenRouterProvider,
@@ -325,29 +324,26 @@ it("routes thinkingLevel through ProviderDirectory.stream", async () => {
   expect(sent[0]?.reasoning_effort).toBe("xhigh");
 });
 
-it("refuses thinkingLevel before HTTP on adapters without Thinking Level support", async () => {
-  const providers = [createOpencodeProvider(), createGoogleProvider()];
-
-  for (const provider of providers) {
-    const model: Model = {
-      ...firstModel(provider),
-      thinkingLevels: { low: "low", max: "high" },
-    };
-    let fetchCalls = 0;
-    await withFixtureFetch(
-      async () => {
-        fetchCalls += 1;
-        return reply();
-      },
-      async () => {
-        const ms = provider.stream(
-          model,
-          { messages: [{ role: "user", content: "Hi" }] },
-          { ...baseOptions, thinkingLevel: "low" },
-        );
-        await expect(ms.result()).rejects.toThrow(/Thinking Level/i);
-      },
-    );
-    expect(fetchCalls, provider.id).toBe(0);
-  }
+it("refuses thinkingLevel before HTTP on OpenCode Go even with declared levels", async () => {
+  const provider = createOpencodeProvider();
+  const model: Model = {
+    ...firstModel(provider),
+    thinkingLevels: { low: "low", max: "high" },
+  };
+  let fetchCalls = 0;
+  await withFixtureFetch(
+    async () => {
+      fetchCalls += 1;
+      return reply();
+    },
+    async () => {
+      const ms = provider.stream(
+        model,
+        { messages: [{ role: "user", content: "Hi" }] },
+        { ...baseOptions, thinkingLevel: "low" },
+      );
+      await expect(ms.result()).rejects.toThrow(/Thinking Level/i);
+    },
+  );
+  expect(fetchCalls).toBe(0);
 });

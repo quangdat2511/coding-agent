@@ -4,6 +4,7 @@ import {
   mapGoogleFinishReason,
   stream,
 } from "../src/api/google-generate-content.ts";
+import { createGoogleProvider, createProviderDirectory, type ThinkingLevel } from "../src/index.ts";
 import type { AssistantMessage, Context, Model, ToolCallBlock } from "../src/types.ts";
 import { loadFixture, sseResponse, withFixtureFetch } from "./fixtures/fixture-fetch.ts";
 
@@ -12,6 +13,115 @@ const TEST_MODEL: Model = {
   name: "Gemini 2.0 Flash Lite",
   provider: "google",
 };
+
+describe("Google Thinking Level requests", () => {
+  const model: Model = {
+    id: "named-thinking-model",
+    name: "Named thinking model",
+    provider: "google",
+    thinkingLevels: { low: "LOW", max: "HIGH" },
+  };
+  const context: Context = { messages: [{ role: "user", content: "Hello" }] };
+  const options = { apiKey: "synthetic-key", maxRetries: 0 };
+
+  it("sends the exact declared provider value and keeps other generation controls", async () => {
+    const directory = createProviderDirectory();
+    const sent: unknown[] = [];
+    await withFixtureFetch(
+      async (request) => {
+        sent.push(await request.json());
+        return sseResponse(loadFixture("google/text-streaming.txt"));
+      },
+      async () => {
+        await directory.stream(model, context, { ...options, thinkingLevel: "max" }).result();
+        await directory
+          .stream(model, context, {
+            ...options,
+            thinkingLevel: "low",
+            temperature: 0,
+            maxTokens: 512,
+          })
+          .result();
+      },
+    );
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).toHaveProperty("generationConfig", {
+      thinkingConfig: { thinkingLevel: "HIGH" },
+    });
+    expect(sent[1]).toHaveProperty("generationConfig", {
+      thinkingConfig: { thinkingLevel: "LOW" },
+      temperature: 0,
+      maxOutputTokens: 512,
+    });
+  });
+
+  it("omits the Thinking Level control even for a model that declares levels", async () => {
+    const provider = createGoogleProvider();
+    const sent: unknown[] = [];
+    await withFixtureFetch(
+      async (request) => {
+        sent.push(await request.json());
+        return sseResponse(loadFixture("google/text-streaming.txt"));
+      },
+      async () => {
+        await provider.stream(model, context, options).result();
+        await provider.stream(model, context, { ...options, maxTokens: 512 }).result();
+      },
+    );
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).not.toHaveProperty("generationConfig");
+    expect(sent[1]).toHaveProperty("generationConfig", { maxOutputTokens: 512 });
+  });
+
+  it.each(["off", "medium", "default"] as const)(
+    "rejects undeclared level %s before HTTP",
+    async (level) => {
+      let requests = 0;
+      await withFixtureFetch(
+        () => {
+          requests++;
+          return sseResponse(loadFixture("google/text-streaming.txt"));
+        },
+        async () => {
+          const response = createGoogleProvider().stream(model, context, {
+            ...options,
+            apiKey: Promise.reject(new Error("credential lookup failed")),
+            thinkingLevel: level as ThinkingLevel,
+          });
+          expect(await Array.fromAsync(response)).toEqual([
+            {
+              type: "error",
+              error: { message: expect.stringContaining(`Thinking Level "${level}"`) },
+            },
+          ]);
+          await expect(response.result()).rejects.toThrow(`supported: low, max`);
+        },
+      );
+      expect(requests).toBe(0);
+    },
+  );
+
+  it("rejects a level before HTTP for a Gemini 2.5 model without named levels", async () => {
+    const directory = createProviderDirectory();
+    const budgetOnlyModel = directory.getModel("google", "gemini-2.5-flash");
+    if (budgetOnlyModel === undefined) throw new Error("Missing Gemini 2.5 Flash");
+    let requests = 0;
+    await withFixtureFetch(
+      () => {
+        requests++;
+        return sseResponse(loadFixture("google/text-streaming.txt"));
+      },
+      async () => {
+        const response = directory.stream(budgetOnlyModel, context, {
+          ...options,
+          thinkingLevel: "max",
+        });
+        await expect(response.result()).rejects.toThrow("no Thinking Levels declared");
+      },
+    );
+    expect(requests).toBe(0);
+  });
+});
 
 describe("mapGoogleFinishReason", () => {
   it("maps STOP to end_turn", () => {
