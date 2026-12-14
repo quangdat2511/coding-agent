@@ -18,6 +18,7 @@ from tests.support import (
     CALL_1,
     CALL_2,
     COMMIT,
+    COMPACTION_SUMMARY,
     DEFAULT,
     FEEDBACK,
     FINAL_TEXT,
@@ -27,6 +28,7 @@ from tests.support import (
     SYSTEM_PROMPT,
     agent_result,
     cancelled_events,
+    compacting_events,
     complete_events,
     failed_events,
     feedback_events,
@@ -168,6 +170,72 @@ class TrajectoryTest(unittest.TestCase):
         self.assertIsNone(final.total_cost_usd)
         self.assertEqual(final.extra, {"truncated": True})
         self.assertEqual(len(data["steps"]), 4)
+
+    def test_each_compaction_becomes_an_agent_step_at_its_place_in_the_log(self) -> None:
+        trajectory = self.build(log=compacting_events(), result=None)
+        data = self.assert_validates(trajectory)
+
+        self.assertEqual(
+            [step["source"] for step in data["steps"]],
+            ["system", "user", "agent", "agent", "agent", "agent", "agent"],
+        )
+        completed, failed, cancelled = (trajectory.steps[index] for index in (3, 5, 6))
+        self.assertEqual(completed.message, COMPACTION_SUMMARY)
+        self.assertEqual(failed.message, "")
+        self.assertEqual(cancelled.message, "")
+        self.assertEqual(
+            completed.extra,
+            {
+                "compaction": {
+                    "reason": "threshold",
+                    "outcome": "completed",
+                    "cutPoint": 3,
+                    "contextTokensBefore": 30_000,
+                    "contextTokensAfter": 2_000,
+                }
+            },
+        )
+        self.assertEqual(
+            failed.extra,
+            {
+                "compaction": {
+                    "reason": "threshold",
+                    "outcome": "failed",
+                    "failure": {"message": "the summary request returned no text"},
+                }
+            },
+        )
+        self.assertEqual(
+            cancelled.extra, {"compaction": {"reason": "overflow", "outcome": "cancelled"}}
+        )
+
+    def test_a_compactions_usage_becomes_the_metrics_of_its_step(self) -> None:
+        trajectory = self.build(log=compacting_events(), result=None)
+
+        metrics = [trajectory.steps[index].metrics for index in (3, 5, 6)]
+        self.assertEqual(
+            [
+                (m.prompt_tokens, m.completion_tokens, m.cached_tokens) if m else None
+                for m in metrics
+            ],
+            [(900, 60, 200), (400, 0, None), (300, 5, None)],
+        )
+        final = trajectory.final_metrics
+        assert final is not None
+        self.assertEqual(final.total_prompt_tokens, 4_100)
+        self.assertEqual(final.total_steps, 7)
+
+    def test_a_compaction_started_without_its_completion_adds_no_step(self) -> None:
+        # Killed during the third compaction: the log ends with its `compaction_started`.
+        log = compacting_events(settled=False)[:-2]
+        self.assertEqual(log[-1]["type"], "compaction_started")
+        trajectory = self.build(log=log, result=None)
+        self.assert_validates(trajectory)
+
+        self.assertEqual(len(trajectory.steps), 6)
+        last = trajectory.steps[-1].extra
+        assert last is not None
+        self.assertEqual(last["compaction"]["outcome"], "failed")
 
     def test_verification_feedback_becomes_a_user_step(self) -> None:
         trajectory = self.build(log=feedback_events())

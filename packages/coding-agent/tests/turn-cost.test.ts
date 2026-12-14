@@ -5,7 +5,7 @@ import {
   accumulateSessionUsage,
   accumulateTurnCost,
   calculateTurnCost,
-  collectTurnCost,
+  collectRunCost,
 } from "../src/turn-cost.ts";
 
 describe("calculateTurnCost", () => {
@@ -118,7 +118,7 @@ describe("accumulateTurnCost", () => {
   });
 });
 
-describe("collectTurnCost", () => {
+describe("collectRunCost", () => {
   function turnCompletedEvent(sequence: number, usage: UsageTotals): RunEvent {
     return {
       runId: "run-1",
@@ -159,7 +159,7 @@ describe("collectTurnCost", () => {
       });
     }
 
-    const total = await collectTurnCost(events());
+    const total = await collectRunCost(events());
     expect(total).toBeCloseTo(0.09, 8);
   });
 
@@ -182,18 +182,89 @@ describe("collectTurnCost", () => {
       });
     }
 
-    const total = await collectTurnCost(events());
+    const total = await collectRunCost(events());
     expect(total).toBeUndefined();
   });
 
   it("keeps an unpriced model unknown with no turns, but counts noUsage as known zero", async () => {
     async function* emptyEvents(): AsyncIterable<RunEvent> {}
-    expect(await collectTurnCost(emptyEvents(), false)).toBeUndefined();
+    expect(await collectRunCost(emptyEvents(), false)).toBeUndefined();
 
     async function* noUsageEvents(): AsyncIterable<RunEvent> {
       yield turnCompletedEvent(1, { inputTokens: 0, outputTokens: 0 });
     }
-    expect(await collectTurnCost(noUsageEvents(), false)).toBe(0);
+    expect(await collectRunCost(noUsageEvents(), false)).toBe(0);
+  });
+
+  function compactionCompletedEvent(
+    sequence: number,
+    outcome: "completed" | "failed" | "cancelled",
+    usage?: UsageTotals,
+  ): RunEvent {
+    const compactionId = `compaction-${sequence}`;
+    const data =
+      outcome === "completed"
+        ? {
+            compactionId,
+            outcome,
+            summary: { role: "user" as const, content: "Notes." },
+            cutPoint: 1,
+          }
+        : outcome === "failed"
+          ? { compactionId, outcome, failure: { message: "The summary request failed." } }
+          : { compactionId, outcome };
+    return {
+      runId: "run-1",
+      sequence,
+      occurredAt: "2026-11-26T00:00:00.000Z",
+      type: "compaction_completed",
+      data: { ...data, ...(usage === undefined ? {} : { usage }) },
+    };
+  }
+
+  const priced = (inputTokens: number, total: number): UsageTotals => ({
+    inputTokens,
+    outputTokens: 0,
+    cost: { input: total, output: 0, cacheRead: 0, cacheWrite: 0, total },
+  });
+
+  it("adds the usage of every compaction, whatever its outcome, to the Model Turns", async () => {
+    async function* events(): AsyncIterable<RunEvent> {
+      yield turnCompletedEvent(1, priced(100, 0.01));
+      yield compactionCompletedEvent(2, "completed", priced(200, 0.02));
+      yield compactionCompletedEvent(3, "failed", priced(300, 0.04));
+      yield compactionCompletedEvent(4, "cancelled", priced(400, 0.08));
+      yield turnCompletedEvent(5, priced(100, 0.16));
+    }
+
+    expect(await collectRunCost(events())).toBeCloseTo(0.31, 8);
+  });
+
+  it("makes the cost unknown when a compaction used tokens without a cost", async () => {
+    async function* events(): AsyncIterable<RunEvent> {
+      yield turnCompletedEvent(1, priced(100, 0.01));
+      yield compactionCompletedEvent(2, "failed", { inputTokens: 200, outputTokens: 10 });
+      yield turnCompletedEvent(3, priced(100, 0.01));
+    }
+
+    expect(await collectRunCost(events())).toBeUndefined();
+  });
+
+  it("counts a compaction that sent no request as nothing", async () => {
+    async function* events(): AsyncIterable<RunEvent> {
+      yield compactionCompletedEvent(1, "failed");
+    }
+
+    expect(await collectRunCost(events(), false)).toBeUndefined();
+    expect(await collectRunCost(events())).toBe(0);
+  });
+
+  it("gives an unpriced model a known cost once a compaction reports a cost", async () => {
+    async function* events(): AsyncIterable<RunEvent> {
+      yield compactionCompletedEvent(1, "completed", priced(200, 0.02));
+    }
+
+    expect(await collectRunCost(events(), false)).toBeCloseTo(0.02, 8);
   });
 });
 

@@ -88,7 +88,7 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
     pending = lock;
     return {
       model: next.model,
-      ...(next.runs.contextWindow === undefined ? {} : { contextWindow: next.runs.contextWindow }),
+      contextWindow: next.runs.contextWindow,
       openRun: next.runs.open,
       compact: next.runs.compact,
       open,

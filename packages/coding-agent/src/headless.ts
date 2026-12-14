@@ -5,7 +5,8 @@ import { formatCost, formatTokens } from "@coding-agent/tui/format";
 import { openRun } from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
-import { compactionSettingsOf } from "./compaction/settings.ts";
+import { AUTOMATIC_COMPACTION_STOPPED_NOTICE } from "./compaction/compactor.ts";
+import { type CompactionSettings, compactionSettingsOf } from "./compaction/settings.ts";
 import { diagnostic, messageOf } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import {
@@ -27,7 +28,7 @@ import {
 import { openRunFiles, type RunFiles, type RunRecord } from "./run-files.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
 import { readSettingsFile } from "./settings-file.ts";
-import { collectTurnCost } from "./turn-cost.ts";
+import { collectRunCost } from "./turn-cost.ts";
 
 export interface HeadlessOptions {
   readonly args: RunArgs;
@@ -90,8 +91,8 @@ function describeOutcome(result: AgentResult): string {
   return outcome + diagnostic(`${result.failure.code}: ${result.failure.message}`);
 }
 
-// The tokens of the Agent Run's Model Turns and their cost. R and W appear only above zero, and the
-// cost only when it is known, so an unpriced run never reads as free.
+// The tokens of the Agent Result, compactions included, and their cost. R and W appear only
+// above zero, and the cost only when it is known, so an unpriced run never reads as free.
 function describeUsage(usage: UsageTotals, costUsd: number | undefined): string {
   const { cachedInputTokens = 0, cacheWriteTokens = 0 } = usage;
   const fields = [`↑${formatTokens(usage.inputTokens)}`, `↓${formatTokens(usage.outputTokens)}`];
@@ -112,7 +113,12 @@ function printer(write: (text: string) => void, redact: (text: string) => string
 
 function runRecord(
   config: RunConfig,
-  { systemPrompt, toolNames }: { systemPrompt: string; toolNames: readonly string[] },
+  compaction: CompactionSettings,
+  {
+    systemPrompt,
+    toolNames,
+    contextWindow,
+  }: { systemPrompt: string; toolNames: readonly string[]; contextWindow: number },
 ): RunRecord {
   return {
     codingAgent: BUILD_INFO,
@@ -128,6 +134,7 @@ function runRecord(
     tools: toolNames,
     systemPrompt,
     ...(config.model.cost !== undefined ? { pricing: config.model.cost } : {}),
+    compaction: { ...compaction, contextWindow },
   };
 }
 
@@ -223,6 +230,7 @@ export async function runHeadlessWithDirectory(
       {
         ...config,
         compaction: compaction.settings,
+        onThrashGuard: () => stderr(diagnostic(AUTOMATIC_COMPACTION_STOPPED_NOTICE)),
         cacheRetention: resolveCacheRetention(undefined, safeEnv),
         sessionId,
       },
@@ -243,10 +251,14 @@ export async function runHeadlessWithDirectory(
       stderr(diagnostic(`Project Instructions candidate ${path} skipped: ${reason}`));
     }
 
-    files = await openRunFiles(config.outputDir, runRecord(config, opened), redact);
+    files = await openRunFiles(
+      config.outputDir,
+      runRecord(config, compaction.settings, opened),
+      redact,
+    );
     // Never awaited by the Agent Run, so a failed write surfaces only once it has settled.
     const logged = failureOf(files.logEvents(agentRun.events()));
-    const turnCost = collectTurnCost(agentRun.events(), config.model.cost !== undefined);
+    const runCost = collectRunCost(agentRun.events(), config.model.cost !== undefined);
 
     const cancel = () => {
       const { reason } = options.signal;
@@ -281,7 +293,7 @@ export async function runHeadlessWithDirectory(
     const result = await agentRun.result();
     const finishedAt = systemClock.now();
     await extensionRuntime?.waitForObservers();
-    const costUsd = await turnCost;
+    const costUsd = await runCost;
     const logFailure = await logged;
     const exitCode: ExitCode = logFailure === undefined ? EXIT_CODE_BY_OUTCOME[result.outcome] : 70;
     const resultFailure = await failureOf(

@@ -498,7 +498,7 @@ export async function runInteractiveWithDirectory(
       reloadPromptTemplates: () =>
         discoverPromptTemplates({ ...promptTemplateOptions, mode: "reload" }),
       cacheRetention,
-      ...(runs.contextWindow === undefined ? {} : { contextWindow: runs.contextWindow }),
+      contextWindow: runs.contextWindow,
       systemPromptAndToolsTokens: prepared.systemPromptAndToolsTokens,
       cacheWarming: {
         mode: cacheWarmingHolder.getCacheWarmingMode,

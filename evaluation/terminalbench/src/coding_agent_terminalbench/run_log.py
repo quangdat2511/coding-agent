@@ -31,10 +31,29 @@ CALL_COMPLETED_EVENT = "tool_call_completed"
 FEEDBACK_EVENT = "verification_completed"
 LIMIT_REACHED_EVENT = "runtime_limit_reached"
 SETTLED_EVENT = "run_settled"
+COMPLETED_OUTCOME = "completed"
+COMPACTION_STARTED_EVENT = "compaction_started"
+COMPACTION_COMPLETED_EVENT = "compaction_completed"
+
+# The Run Events whose `usage` the Agent Result adds up: each Model Turn and each summary request.
+USAGE_EVENTS = (TURN_COMPLETED_EVENT, COMPACTION_COMPLETED_EVENT)
 
 
 class RunLogError(ValueError):
     """The run directory has no run.json, or a file does not have the shape ADR 0005 §4 fixes."""
+
+
+@dataclass(frozen=True)
+class CompactionRecord:
+    """The compaction values that Coding Agent bound into the run.
+
+    Each one is absent when run.json does not hold it as written.
+    """
+
+    enabled: bool | None
+    context_window: int | None
+    output_reserve: int | None
+    kept_messages_budget: int | None
 
 
 @dataclass(frozen=True)
@@ -45,6 +64,8 @@ class RunRecord:
     provider: str | None
     model: str | None
     profile: str | None
+    # None for a run recorded before Coding Agent compacted.
+    compaction: CompactionRecord | None = None
 
 
 @dataclass(frozen=True)
@@ -102,21 +123,32 @@ class RunLog:
         """The token counts of the run, as the Agent Result records them.
 
         The Agent Result is the authority when there is one. A killed process loses the tail of the
-        log and never writes result.json, so the usage of each completed Model Turn is summed then,
-        which is the case that ADR 0005 §6 sends to the events. A log truncated by a failed append
-        can still have a result.json, and that file is the more complete record of the Agent Run.
+        log and never writes result.json, so the usage of each completed Model Turn and of each
+        compaction, whatever its outcome, is summed then, which is the case that ADR 0005 §6 sends
+        to the events. A log truncated by a failed append can still have a result.json, and that
+        file is the more complete record of the Agent Run.
         """
         if self.agent_result is not None:
             return tokens_of(self.agent_result.get("usage"))
         tokens = TokenCounts()
-        for event in events_of_type(self.events, TURN_COMPLETED_EVENT):
-            tokens = tokens.plus(tokens_of(event.data.get("usage")))
+        for event in self.events:
+            if event.type in USAGE_EVENTS:
+                tokens = tokens.plus(tokens_of(event.data.get("usage")))
         return tokens
 
     @property
     def model_turns(self) -> int:
         """How many Model Turns the Agent Run started."""
         return sum(1 for _ in events_of_type(self.events, TURN_STARTED_EVENT))
+
+    @property
+    def compactions(self) -> int:
+        """How many compactions completed. A compaction is not a Model Turn."""
+        return sum(
+            1
+            for event in events_of_type(self.events, COMPACTION_COMPLETED_EVENT)
+            if event.data.get("outcome") == COMPLETED_OUTCOME
+        )
 
     @property
     def tool_calls(self) -> int:
@@ -188,6 +220,7 @@ def _read_record(path: Path) -> RunRecord:
         provider=_optional_text(data, "provider"),
         model=_optional_text(data, "model"),
         profile=_optional_text(data, "profile"),
+        compaction=_compaction_of(data.get("compaction")),
     )
 
 
@@ -342,3 +375,15 @@ def _event_of(data: Mapping[str, Any]) -> RunEvent | None:
 
 def _optional_text(data: Mapping[str, Any], key: str) -> str | None:
     return text_of(data.get(key))
+
+
+def _compaction_of(value: Any) -> CompactionRecord | None:
+    if not isinstance(value, Mapping):
+        return None
+    enabled = value.get("enabled")
+    return CompactionRecord(
+        enabled=enabled if isinstance(enabled, bool) else None,
+        context_window=count_of(value, "contextWindow"),
+        output_reserve=count_of(value, "outputReserve"),
+        kept_messages_budget=count_of(value, "keptMessagesBudget"),
+    )

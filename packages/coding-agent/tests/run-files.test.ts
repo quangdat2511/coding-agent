@@ -27,6 +27,12 @@ const run: RunRecord = {
   verification: { command: null },
   tools: ["read"],
   systemPrompt: "You are Coding Agent.",
+  compaction: {
+    enabled: false,
+    contextWindow: 1_000_000,
+    outputReserve: 16_384,
+    keptMessagesBudget: 20_000,
+  },
 };
 
 const agentResult = {
@@ -193,6 +199,52 @@ describe("the event log", () => {
         completed.data.outcome === "succeeded" &&
         completed.data.result?.details,
     ).toEqual({ resultLimitReached: 100, incomplete: { exitCode: 2 } });
+  });
+});
+
+describe("the compaction lines of the event log", () => {
+  it("writes both compaction events at version 2, keeps details whole and redacts them", async () => {
+    const summary = { role: "user", content: `<compaction_summary>${secret}</compaction_summary>` };
+    const details = {
+      notes: `Use the key ${secret}.`,
+      readFiles: ["src/a.ts"],
+      modifiedFiles: [],
+      contextTokensBefore: 30_000,
+      contextTokensAfter: 2_000,
+    };
+    const text = await logged([
+      event(1, "compaction_started", { compactionId: "compaction-1", reason: "threshold" }),
+      event(2, "compaction_completed", {
+        compactionId: "compaction-1",
+        outcome: "completed",
+        summary,
+        cutPoint: 1,
+        usage: { inputTokens: 2_000, outputTokens: 100 },
+        details,
+      }),
+    ]);
+
+    expect(text).not.toContain(secret);
+    const [started, completed] = text
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(started).toMatchObject({ schemaVersion: 2, type: "compaction_started" });
+    expect(completed).toEqual({
+      schemaVersion: 2,
+      runId: "run-1",
+      sequence: 2,
+      occurredAt: "2026-11-12T00:00:00.000Z",
+      type: "compaction_completed",
+      data: {
+        compactionId: "compaction-1",
+        outcome: "completed",
+        summary: { role: "user", content: "<compaction_summary>[redacted]</compaction_summary>" },
+        cutPoint: 1,
+        usage: { inputTokens: 2_000, outputTokens: 100 },
+        details: { ...details, notes: "Use the key [redacted]." },
+      },
+    });
   });
 });
 

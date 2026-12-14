@@ -77,6 +77,7 @@ def _metadata(
     log: RunLog, artifact_sha256: Mapping[str, str], installed_executable: str | None
 ) -> dict[str, Any]:
     """What the trial result names about the run (ADR 0005 §6)."""
+    compaction = log.record.compaction
     metadata: dict[str, Any] = {
         "model_turns": log.model_turns,
         "tool_calls": log.tool_calls,
@@ -86,6 +87,8 @@ def _metadata(
         "artifact_sha256": dict(artifact_sha256),
         "installed_executable": installed_executable,
         "truncated": log.truncated,
+        "compaction_enabled": compaction.enabled if compaction is not None else None,
+        "compactions": log.compactions,
     }
     result = log.agent_result
     if result is not None:

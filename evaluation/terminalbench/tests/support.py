@@ -31,6 +31,7 @@ MODEL = {"id": "gemini-3.5-flash-lite", "name": "Gemini 3.5 Flash Lite", "provid
 
 MODEL_TURN_1 = "model_turn-1"
 MODEL_TURN_2 = "model_turn-2"
+MODEL_TURN_3 = "model_turn-3"
 MESSAGE_1 = "assistant_message-1"
 MESSAGE_2 = "assistant_message-2"
 CALL_1 = "tool_call-1"
@@ -41,6 +42,10 @@ PROVIDER_CALL_B = "provider_call_b"
 FINAL_TEXT = "The last argument now reaches the parser."
 
 FEEDBACK = "The parser test still fails: expected 3 arguments, found 2."
+
+COMPACTION_SUMMARY = (
+    "<compaction_summary>\n## Goal\nThe parser keeps the last argument.\n</compaction_summary>"
+)
 
 # The normalized finish reason and the raw one that `packages/ai` keeps beside it.
 FINISH_REASONS = {
@@ -137,6 +142,12 @@ def run_record_data(**overrides: Any) -> dict[str, Any]:
         "verification": {"command": None},
         "tools": ["read", "write", "edit", "bash"],
         "systemPrompt": SYSTEM_PROMPT,
+        "compaction": {
+            "enabled": True,
+            "contextWindow": 1_000_000,
+            "outputReserve": 16_384,
+            "keptMessagesBudget": 20_000,
+        },
     }
     data.update(overrides)
     return data
@@ -338,6 +349,31 @@ def verification_completed(
     if feedback is not None:
         data["feedback"] = feedback
     return ("verification_completed", data)
+
+
+def compaction_started(index: int, reason: str) -> tuple[str, dict[str, Any]]:
+    return ("compaction_started", {"compactionId": f"compaction-{index}", "reason": reason})
+
+
+def compaction_completed(
+    index: int,
+    outcome: str,
+    *,
+    usage: dict[str, int] | None = None,
+    failure: dict[str, Any] | None = None,
+    details: dict[str, Any] | None = None,
+) -> tuple[str, dict[str, Any]]:
+    data: dict[str, Any] = {"compactionId": f"compaction-{index}", "outcome": outcome}
+    if outcome == "completed":
+        data["summary"] = {"role": "user", "content": COMPACTION_SUMMARY}
+        data["cutPoint"] = 3
+    if failure is not None:
+        data["failure"] = failure
+    if usage is not None:
+        data["usage"] = usage
+    if details is not None:
+        data["details"] = details
+    return ("compaction_completed", data)
 
 
 def run_settled(result: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -554,6 +590,103 @@ def failed_events() -> list[dict[str, Any]]:
         ),
         run_settled(result),
     )
+
+
+COMPACTION_1_USAGE = {"inputTokens": 900, "outputTokens": 60, "cachedInputTokens": 200}
+COMPACTION_2_USAGE = {"inputTokens": 400, "outputTokens": 0}
+COMPACTION_3_USAGE = {"inputTokens": 300, "outputTokens": 5}
+
+
+def compacting_events(*, settled: bool = True) -> list[dict[str, Any]]:
+    """An Agent Run that compacts three times, and is cancelled during the third compaction.
+
+    A `threshold` compaction completes before the second Model Turn, another fails before the third,
+    and the third Model Turn overflows the Context Window, so Overflow Recovery compacts, and the
+    person cancels it. Each compaction's summary request reports its usage.
+    """
+    overflow = {
+        "code": "MODEL_FAILURE",
+        "message": "the prompt is too long for the model's Context Window",
+        "details": {"phase": "request", "reason": "context_overflow"},
+    }
+    result = agent_result(
+        drop=("verification",),
+        outcome="cancelled",
+        cancellation={"reason": "SIGINT"},
+        usage={"inputTokens": 4_100, "outputTokens": 145, "cachedInputTokens": 1_200},
+        finalMessage=None,
+        lastSequence=25,
+    )
+    entries = [
+        run_started(),
+        model_turn_started(MODEL_TURN_1, 0),
+        assistant_message_started(MODEL_TURN_1, MESSAGE_1),
+        assistant_message_completed(
+            MESSAGE_1,
+            assistant_message(
+                [tool_call_block(PROVIDER_CALL_A, "read", '{"path": "src/parser.py"}')],
+                finish="tool_call",
+            ),
+        ),
+        tool_call_queued(
+            MODEL_TURN_1, 0, CALL_1, PROVIDER_CALL_A, "read", '{"path": "src/parser.py"}'
+        ),
+        tool_execution_started(CALL_1),
+        tool_call_completed(
+            CALL_1, "succeeded", result=tool_result(CALL_1, "read", "def parse(arguments):\n")
+        ),
+        model_turn_completed(
+            MODEL_TURN_1,
+            {"inputTokens": 1_200, "outputTokens": 40, "cachedInputTokens": 1_000},
+        ),
+        compaction_started(1, "threshold"),
+        compaction_completed(
+            1,
+            "completed",
+            usage=COMPACTION_1_USAGE,
+            details={
+                "notes": "## Goal\nThe parser keeps the last argument.",
+                "readFiles": ["src/parser.py"],
+                "modifiedFiles": [],
+                "contextTokensBefore": 30_000,
+                "contextTokensAfter": 2_000,
+            },
+        ),
+        model_turn_started(MODEL_TURN_2, 1),
+        assistant_message_started(MODEL_TURN_2, MESSAGE_2),
+        assistant_message_completed(
+            MESSAGE_2,
+            assistant_message(
+                [tool_call_block(PROVIDER_CALL_B, "read", '{"path": "tests/test_parser.py"}')],
+                finish="tool_call",
+            ),
+        ),
+        tool_call_queued(
+            MODEL_TURN_2, 0, CALL_2, PROVIDER_CALL_B, "read", '{"path": "tests/test_parser.py"}'
+        ),
+        tool_execution_started(CALL_2),
+        tool_call_completed(
+            CALL_2, "succeeded", result=tool_result(CALL_2, "read", "def test_parse():\n")
+        ),
+        model_turn_completed(MODEL_TURN_2, {"inputTokens": 1_300, "outputTokens": 40}),
+        compaction_started(2, "threshold"),
+        compaction_completed(
+            2,
+            "failed",
+            usage=COMPACTION_2_USAGE,
+            failure={"message": "the summary request returned no text"},
+        ),
+        model_turn_started(MODEL_TURN_3, 2),
+        model_turn_completed(
+            MODEL_TURN_3, {"inputTokens": 0, "outputTokens": 0}, outcome="failed", failure=overflow
+        ),
+        compaction_started(3, "overflow"),
+        ("cancellation_requested", {"reason": "SIGINT", "requestedFrom": "compacting"}),
+        compaction_completed(3, "cancelled", usage=COMPACTION_3_USAGE),
+    ]
+    if settled:
+        entries.append(run_settled(result))
+    return events(*entries)
 
 
 # A file that a caller does not name keeps the fixture of a complete run; `None` leaves it out.

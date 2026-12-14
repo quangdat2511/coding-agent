@@ -55,7 +55,8 @@ export type AgentRunsConfig = Pick<RunConfig, "givenRepoRoot" | "verification"> 
 
 export type AgentRunConfig = AgentRunsConfig &
   ModelPortConfig &
-  Pick<RunConfig, "limits"> & {
+  Pick<RunConfig, "limits"> &
+  AgentRunCompaction & {
     readonly sessionId?: string;
     readonly cacheRetention?: CacheRetention;
   };
@@ -78,7 +79,7 @@ export interface AgentRunRequest {
   readonly onWarmableRequest?: (captured: WarmableModelRequest) => void;
   // The latest compaction of the carried Transcript, as the Session's file folds it.
   readonly latestCompaction?: LatestCompaction;
-  // Asks for Automatic Compaction when the compaction switch is on. Headless passes none yet.
+  // Asks for Automatic Compaction when the compaction switch is on.
   readonly compaction?: AgentRunCompaction;
 }
 
@@ -131,8 +132,8 @@ export interface ModelAgentRuns {
   readonly open: OpenAgentRun;
   // Also carries the naming request.
   readonly model: SessionModelPort;
-  // The Context Window of the model, or undefined when none is known.
-  readonly contextWindow: number | undefined;
+  // The Context Window of the model, as `contextWindowFor` gives it.
+  readonly contextWindow: number;
   // Runs a Manual Compaction on the model, whether or not the compaction switch is on.
   readonly compact: CompactSession;
 }
@@ -174,6 +175,8 @@ export type AgentRunFactoryResult =
       readonly systemPrompt: string;
       readonly toolNames: readonly string[];
       readonly skippedInstructions: readonly SkippedProjectInstructions[];
+      // The Context Window bound into the run's TranscriptCompactor, also when the switch is off.
+      readonly contextWindow: number;
     }
   | Extract<OpenRunResult, { ok: false }>;
 
@@ -431,7 +434,8 @@ export async function prepareAgentRuns(
   };
 }
 
-// The headless path's one Agent Run, which starts from an empty Transcript.
+// The headless path's one Agent Run, which starts from an empty Transcript and no previous
+// compaction, and compacts like an Agent Run of a Session.
 export async function openRun(
   config: AgentRunConfig,
   launcher: ChildProcessLauncher,
@@ -443,13 +447,21 @@ export async function openRun(
   const prepared = await prepareAgentRuns(config, launcher, env, cwd, extensions);
   if (!prepared.ok) return prepared;
   const { systemPrompt, toolNames, skippedInstructions } = prepared;
-  const opened = prepared.withModel(config).open({
+  const runs = prepared.withModel(config);
+  const opened = runs.open({
     systemPrompt,
     limits: config.limits,
+    compaction: { onThrashGuard: config.onThrashGuard },
     ...(signal !== undefined ? { signal } : {}),
     ...(config.sessionId === undefined ? {} : { sessionId: config.sessionId }),
     ...(config.cacheRetention === undefined ? {} : { cacheRetention: config.cacheRetention }),
   });
   if (!opened.ok) return opened;
-  return { ...opened, systemPrompt, toolNames, skippedInstructions };
+  return {
+    ...opened,
+    systemPrompt,
+    toolNames,
+    skippedInstructions,
+    contextWindow: runs.contextWindow,
+  };
 }

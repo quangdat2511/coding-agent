@@ -11,6 +11,11 @@ import { isCompactionDue, type ThresholdSettings } from "./threshold.ts";
 
 const THRASH_GUARD_LIMIT = 2;
 
+// What the thrash guard reports, at most once per Agent Run: a Session notice, or one line on
+// standard error in a headless run.
+export const AUTOMATIC_COMPACTION_STOPPED_NOTICE =
+  "Automatic compaction stopped for the rest of this Coding Task: two compactions in a row did not free enough of the Context Window.";
+
 export interface TranscriptCompactorBinding extends ThresholdSettings {
   readonly model: SessionModelPort;
   readonly repoRoot: string;

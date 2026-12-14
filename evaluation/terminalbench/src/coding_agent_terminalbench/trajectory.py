@@ -31,6 +31,9 @@ from harbor.models.trajectories import (
 from coding_agent_terminalbench.run_log import (
     CALL_COMPLETED_EVENT,
     CALL_QUEUED_EVENT,
+    COMPACTION_COMPLETED_EVENT,
+    COMPACTION_STARTED_EVENT,
+    COMPLETED_OUTCOME,
     FEEDBACK_EVENT,
     MESSAGE_COMPLETED_EVENT,
     TASK_EVENT,
@@ -45,9 +48,11 @@ from coding_agent_terminalbench.run_log import (
     tokens_of,
 )
 
-# The Assistant Message and Verification outcomes of packages/agent-core/src/events.ts.
-COMPLETED_OUTCOME = "completed"
+# The Verification outcome of packages/agent-core/src/events.ts that sends feedback back.
 CONTINUE_OUTCOME = "continue"
+
+# What `extra.compaction` of a compaction's step takes from its `details`.
+COMPACTION_DETAILS = ("contextTokensBefore", "contextTokensAfter")
 
 
 @dataclass(frozen=True)
@@ -63,6 +68,7 @@ def build_trajectory(log: RunLog, *, agent: AgentIdentity) -> Trajectory:
     queued_calls = _queued_calls(log.events)
     completed_calls = _completed_calls(log.events)
     usages = _turn_usages(log.events)
+    compaction_reasons = _compaction_reasons(log.events)
 
     steps = [Step(step_id=1, source="system", message=log.record.system_prompt)]
     current_turn: str | None = None
@@ -81,6 +87,8 @@ def build_trajectory(log: RunLog, *, agent: AgentIdentity) -> Trajectory:
                 len(steps) + 1, event, current_turn, queued_calls, completed_calls, usages
             )
             steps.append(step)
+        elif event.type == COMPACTION_COMPLETED_EVENT:
+            steps.append(_compaction_step(len(steps) + 1, event, compaction_reasons))
         elif event.type == FEEDBACK_EVENT and data.get("outcome") == CONTINUE_OUTCOME:
             feedback = _user_message_text(data.get("feedback"))
             if feedback is not None:
@@ -146,6 +154,45 @@ def _agent_step(
         metrics=_metrics_of(usage) if usage is not None else None,
         extra=_message_extra(event.data),
     )
+
+
+def _compaction_step(step_id: int, event: RunEvent, reasons: Mapping[str, str]) -> Step:
+    """One compaction, whatever its outcome.
+
+    The step is the agent's because Harbor's `Step` takes `metrics` only from the agent, and the
+    agent paid for the summary request.
+    """
+    data = event.data
+    outcome = text_of(data.get("outcome"))
+    usage = data.get("usage")
+    message = (
+        _user_message_text(data.get("summary")) if outcome == COMPLETED_OUTCOME else None
+    )
+    return Step(
+        step_id=step_id,
+        source="agent",
+        timestamp=event.occurred_at,
+        message=message or "",
+        metrics=_metrics_of(usage) if isinstance(usage, Mapping) else None,
+        extra={"compaction": _compaction_extra(data, outcome, reasons)},
+    )
+
+
+def _compaction_extra(
+    data: Mapping[str, Any], outcome: str | None, reasons: Mapping[str, str]
+) -> dict[str, Any]:
+    """`reason` from the `compaction_started` of the same id, then what the completion holds."""
+    compaction_id = text_of(data.get("compactionId"))
+    details = data.get("details")
+    found: dict[str, Any] = {
+        "reason": reasons.get(compaction_id) if compaction_id is not None else None,
+        "outcome": outcome,
+        "failure": dict(failure) if isinstance(failure := data.get("failure"), Mapping) else None,
+        "cutPoint": count_of(data, "cutPoint"),
+    }
+    for key in COMPACTION_DETAILS:
+        found[key] = count_of(details, key) if isinstance(details, Mapping) else None
+    return {key: value for key, value in found.items() if value is not None}
 
 
 def _tool_call(
@@ -292,6 +339,17 @@ def _turn_usages(events: tuple[RunEvent, ...]) -> dict[str, Mapping[str, Any]]:
         if model_turn is not None and isinstance(usage, Mapping):
             usages[model_turn] = usage
     return usages
+
+
+def _compaction_reasons(events: tuple[RunEvent, ...]) -> dict[str, str]:
+    """The reason of every started compaction, by compaction id."""
+    reasons: dict[str, str] = {}
+    for event in events_of_type(events, COMPACTION_STARTED_EVENT):
+        compaction_id = text_of(event.data.get("compactionId"))
+        reason = text_of(event.data.get("reason"))
+        if compaction_id is not None and reason is not None:
+            reasons[compaction_id] = reason
+    return reasons
 
 
 def _objective_of(data: Mapping[str, Any]) -> str | None:

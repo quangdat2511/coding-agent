@@ -18,6 +18,7 @@ from tests.support import (
     OCCURRED_AT,
     RUN_ID,
     agent_result,
+    compacting_events,
     complete_events,
     failed_events,
     result_record_data,
@@ -87,8 +88,36 @@ class PopulateTrialContextTest(unittest.TestCase):
                 "profile": "terminalbench",
                 "artifact_sha256": ARTIFACT_SHA256,
                 "truncated": False,
+                "compaction_enabled": True,
+                "compactions": 0,
             },
         )
+
+    def test_counts_only_the_completed_compactions_beside_the_model_turns(self) -> None:
+        context = self.populate(log=compacting_events(), result=None)
+
+        assert context.metadata is not None
+        # One compaction completed, one failed and one was cancelled. None is a Model Turn.
+        self.assertEqual(context.metadata["compactions"], 1)
+        self.assertEqual(context.metadata["model_turns"], 3)
+        self.assertEqual(context.metadata["compaction_enabled"], True)
+        self.assertEqual(context.n_input_tokens, 4_100 + 1_200)
+
+    def test_names_compaction_off_from_run_json(self) -> None:
+        compaction = {**run_record_data()["compaction"], "enabled": False}
+        context = self.populate(record=run_record_data(compaction=compaction))
+
+        assert context.metadata is not None
+        self.assertEqual(context.metadata["compaction_enabled"], False)
+
+    def test_a_run_json_without_compaction_leaves_compaction_enabled_out(self) -> None:
+        record = run_record_data()
+        del record["compaction"]
+        context = self.populate(record=record)
+
+        assert context.metadata is not None
+        self.assertNotIn("compaction_enabled", context.metadata)
+        self.assertEqual(context.metadata["compactions"], 0)
 
     def test_a_truncated_log_takes_its_tokens_from_the_model_turns(self) -> None:
         context = self.populate(log=truncated_events(), result=None)
