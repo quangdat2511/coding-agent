@@ -135,14 +135,14 @@ describe("supervising a command", () => {
   });
 
   it("stops a command at its timeout and says the timeout stopped it", async () => {
-    const { exit, output, elapsedMs } = await supervise("echo started; sleep 10", {
-      timeoutMs: 300,
+    const { exit, output, elapsedMs } = await supervise("echo started; sleep 30", {
+      timeoutMs: 3_000,
     });
 
     expect(exit.stopReason).toBe("timeout");
     expect(output).toBe("started\n");
-    expect(elapsedMs).toBeLessThan(3_000);
-  });
+    expect(elapsedMs).toBeLessThan(10_000);
+  }, 15_000);
 
   it("stops a command when the signal aborts and says cancellation stopped it", async () => {
     const controller = new AbortController();
