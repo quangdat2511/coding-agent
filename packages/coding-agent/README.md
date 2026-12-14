@@ -954,8 +954,8 @@ its Outcome Note as `outcomeNote`, and any `run_settled` carries `wordingFailure
 could not word a Closing Tool Result or the note. `compaction_started` and `compaction_completed`
 are written like the other events, and `compaction_completed` keeps its `details` whole: the notes,
 the file lists, and the Context Tokens before and after. Only a Tool Result's `details` is left out.
-Logs written before these fields existed have the
-same `schemaVersion`, so a reader treats each of them as optional.
+Logs written before these fields and events existed have the same `schemaVersion`, so a reader
+treats each of them as optional.
 
 The Agent Run never waits for the log. A killed process can therefore lose the last events. A
 log is complete only if its last line is a `run_settled` event. A reader must treat any other

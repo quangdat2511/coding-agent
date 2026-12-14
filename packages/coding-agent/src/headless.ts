@@ -91,8 +91,8 @@ function describeOutcome(result: AgentResult): string {
   return outcome + diagnostic(`${result.failure.code}: ${result.failure.message}`);
 }
 
-// The tokens of the Agent Result, compactions included, and their cost. R and W appear only above zero, and the
-// cost only when it is known, so an unpriced run never reads as free.
+// The tokens of the Agent Result, compactions included, and their cost. R and W appear only
+// above zero, and the cost only when it is known, so an unpriced run never reads as free.
 function describeUsage(usage: UsageTotals, costUsd: number | undefined): string {
   const { cachedInputTokens = 0, cacheWriteTokens = 0 } = usage;
   const fields = [`↑${formatTokens(usage.inputTokens)}`, `↓${formatTokens(usage.outputTokens)}`];
