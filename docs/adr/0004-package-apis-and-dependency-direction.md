@@ -536,25 +536,20 @@ a runner and the configured command, or `null` for none, in the one `Verificatio
 points pass to `openAgentRun`. The launcher arguments, added in
 CDA-71, replace the original zero-argument sketches; they do not add tool timeout options.
 
-The composition root reads the complete `PROVIDER_CREDENTIAL_ENV_VARS` export from `ai` and
-supplies it to the launcher's factory in `tools`. The set includes every credential variable name
-the CLI-selectable providers of ADR 0005 §3 declare, including providers not selected for the
-current run. Custom Provider credential names are outside that declared set; extending the set
-belongs with adding CLI support for them, and ADR 0001 §8 records the resulting inherited Custom
-Provider credentials as a residual under both Approval Policies. `tools` receives names, never
-imports `ai`, and never discovers additional names by prefix or by scanning for secret-looking
-values.
-
-On 2026-11-12, [CDA-30](https://datn-fit-hcmus.atlassian.net/browse/CDA-30) amended this record:
-[ADR 0007](./0007-evaluation-provider-and-model.md) promotes `opencode` to a sixth `--provider`
-value, so `OPENCODE_API_KEY` joins the declared set with it, and the sentence that placed OpenCode
-credentials outside the set is superseded. The Custom Provider sentence stands.
+The composition root configures the launcher with the startup credential-name set described in
+[ADR 0001](./0001-tool-contracts-and-safety-policy.md) §8. It combines the complete
+`PROVIDER_CREDENTIAL_ENV_VARS` export from `ai`, including providers not selected for the
+current run, with every well-formed, non-reserved `apiKeyEnv` name collected from the Models
+File. These names join the set even if declaration errors cause Coding Agent to ignore the
+file. [ADR 0007](./0007-evaluation-provider-and-model.md) adds `OPENCODE_API_KEY` to the
+built-in export. `tools` receives the names from the composition root and uses exact name
+matching under the platform rules below.
 
 Every child started by `bash` or the Verification Runner goes through this shared launcher. At
 each launch it copies Coding Agent's current environment and removes exactly the configured
 credential names. The name set stays fixed after construction; the environment is not a
 run-start snapshot. Filtering does not change Coding Agent's own environment. Other variables,
-including a task's `GH_TOKEN` and same-prefixed names outside the set, retain their current values
+such as a task's `GH_TOKEN` when it is outside the configured set, retain their current values
 through filtering. Execution-mode requirements such as `CI=1` and `TERM=dumb` remain governed by
 ADR 0001 §3; they are separate from the credential-filtering step.
 

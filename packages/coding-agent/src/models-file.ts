@@ -1,6 +1,6 @@
 import { constants, type Stats } from "node:fs";
 import { open, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   ANTHROPIC_MESSAGES_CAPABILITIES,
   type ComposedModelProblem,
@@ -444,6 +444,32 @@ function unfitFileError(path: string, found: Stats): ModelsFileResult | undefine
     : makeFileError(path, "io_error", `it cannot be read (it ${unfit.reason})`, unfit.reason);
 }
 
+function modelsFileIoError(path: string, error: unknown): ModelsFileResult {
+  const code = errnoOf(error);
+  const detail = code === undefined ? "cannot be read" : `cannot be read (${code})`;
+  return makeFileError(path, "io_error", `it ${detail}`, detail);
+}
+
+async function checkMissingModelsFile(path: string): Promise<ModelsFileResult> {
+  // Windows can report ENOENT when an intermediate path component is a file.
+  let parent = dirname(resolve(path));
+  while (true) {
+    try {
+      if (!(await stat(parent)).isDirectory()) {
+        const reason = "cannot be read (a parent path is not a directory)";
+        return makeFileError(path, "io_error", `it ${reason}`, reason);
+      }
+      break;
+    } catch (error) {
+      if (errnoOf(error) !== "ENOENT") return modelsFileIoError(path, error);
+    }
+    const ancestor = dirname(parent);
+    if (ancestor === parent) break;
+    parent = ancestor;
+  }
+  return { status: "missing", path, scrubEnvVars: [] };
+}
+
 export async function readModelsFile(
   home: string,
   options: ReadModelsFileOptions = {},
@@ -463,12 +489,8 @@ export async function readModelsFile(
       await handle.close();
     }
   } catch (error) {
-    const code = errnoOf(error);
-    if (code === "ENOENT" || code === "ENOTDIR") {
-      return { status: "missing", path, scrubEnvVars: [] };
-    }
-    const detail = code === undefined ? "cannot be read" : `cannot be read (${code})`;
-    return makeFileError(path, "io_error", `it ${detail}`, detail);
+    if (errnoOf(error) === "ENOENT") return checkMissingModelsFile(path);
+    return modelsFileIoError(path, error);
   }
 
   if (bytes.byteLength > MAX_MODELS_FILE_BYTES) {
@@ -670,6 +692,23 @@ export function validateModelsFileAst(
 
   const scrubEnvVars = [...scrubEnvVarSet];
 
+  const declarationError = (): ModelsFileResult => {
+    problems.sort(
+      (a, b) => a.position.line - b.position.line || a.position.column - b.position.column,
+    );
+    return {
+      status: "declaration_error",
+      path,
+      problems,
+      blockedBuiltInProviders: sensitiveBuiltIns,
+      scrubEnvVars,
+      notice: formatDeclarationNotice(problems, sensitiveBuiltIns),
+      refusals: formatDeclarationRefusals(path, problems),
+    };
+  };
+
+  if (problems.length > 0) return declarationError();
+
   // Step 4: Compose and run cross-field checks via checkComposedModel.
   const builtInOverrides = new Map<ProviderId, BuiltInProviderDeclaration>();
   const customProviders: CustomProviderDeclaration[] = [];
@@ -774,20 +813,7 @@ export function validateModelsFileAst(
     }
   }
 
-  if (problems.length > 0) {
-    problems.sort(
-      (a, b) => a.position.line - b.position.line || a.position.column - b.position.column,
-    );
-    return {
-      status: "declaration_error",
-      path,
-      problems,
-      blockedBuiltInProviders: sensitiveBuiltIns,
-      scrubEnvVars,
-      notice: formatDeclarationNotice(problems, sensitiveBuiltIns),
-      refusals: formatDeclarationRefusals(path, problems),
-    };
-  }
+  if (problems.length > 0) return declarationError();
 
   return {
     status: "loaded",

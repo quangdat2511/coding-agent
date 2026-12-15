@@ -53,7 +53,7 @@ afterEach(() => {
 
 describe("Models File reader and JSONC scanner", () => {
   test("treats missing file and missing CODING_AGENT_HOME as silent absence without creating anything", async () => {
-    const missingHome = join(makeTempDir(), "does-not-exist");
+    const missingHome = join(makeTempDir(), "does-not-exist", "nested");
     const result = await readModelsFile(missingHome);
     expect(result).toEqual({
       status: "missing",
@@ -61,6 +61,29 @@ describe("Models File reader and JSONC scanner", () => {
       scrubEnvVars: [],
     });
     expect(existsSync(missingHome)).toBe(false);
+  });
+
+  test("reports numeric overflow as a declaration error and retains credential isolation", async () => {
+    const home = makeTempDir();
+    writeFileSync(
+      join(home, MODELS_FILE_NAME),
+      `{
+        "providers": {
+          "openai": {
+            "models": [{ "id": "new-model", "contextWindow": 1e400 }],
+            "apiKeyEnv": "WORK_OPENAI_KEY"
+          }
+        }
+      }`,
+    );
+
+    const result = await readModelsFile(home);
+    if (result.status !== "declaration_error") throw new Error("Expected a declaration error");
+    expect(result.problems.map(({ code, path }) => [code, path])).toEqual([
+      ["invalid_value", "providers.openai.models[0].contextWindow"],
+    ]);
+    expect(result.blockedBuiltInProviders).toEqual(["openai"]);
+    expect(result.scrubEnvVars).toEqual(["WORK_OPENAI_KEY"]);
   });
 
   test.skipIf(noSymlinks)("follows symlinks and strips a single leading UTF-8 BOM", async () => {
@@ -342,23 +365,23 @@ describe("Models File declaration validation, composition, and reporting", () =>
     }
   });
 
-  test("rejects invalid HTTP headers and single-line fields alongside composed metadata problems", async () => {
+  test("reports invalid declarations before checking composed models", async () => {
     const home = makeTempDir();
     writeFileSync(
       join(home, MODELS_FILE_NAME),
       JSON.stringify(
         {
           providers: {
+            "cross-field": {
+              variant: "messages",
+              baseUrl: "https://example.test/v1",
+              models: [{ id: "large-output", contextWindow: 64, maxOutputTokens: 128 }],
+            },
             invalid: {
               variant: "chat_completions",
               baseUrl: "https://example.test/one\u2028two",
               headers: { "Bad Name": "value", "X-Value": "\r\nprivate-value" },
               models: [{ id: "one\u2028two" }, { id: "one\ttwo" }],
-            },
-            "cross-field": {
-              variant: "messages",
-              baseUrl: "https://example.test/v1",
-              models: [{ id: "large-output", contextWindow: 64, maxOutputTokens: 128 }],
             },
           },
         },
@@ -375,7 +398,6 @@ describe("Models File declaration validation, composition, and reporting", () =>
       ["invalid_value", 'providers.invalid.headers["X-Value"]'],
       ["invalid_value", "providers.invalid.models[0].id"],
       ["invalid_value", "providers.invalid.models[1].id"],
-      ["composed_model", "providers.cross-field.models[0]"],
     ]);
     expect(modelsFile.notice).not.toContain("private-value");
   });
@@ -862,6 +884,51 @@ describe("End-to-end startup modes and fake HTTP requests", () => {
     expect(cmdStderr).toContain(
       formatAutoApproveKeyCommandRefusal(join(cmdHome, MODELS_FILE_NAME), "other-provider"),
     );
+  });
+
+  test("headless exits 2 when CODING_AGENT_HOME is a regular file", async () => {
+    const repo = makeTempDir("repo-");
+    const home = join(makeTempDir(), "not-a-directory");
+    writeFileSync(home, "");
+    const taskFile = join(repo, "task.txt");
+    writeFileSync(taskFile, "Say hello");
+    const launcher = createConfiguredChildLauncher();
+    if (!launcher.ok) throw new Error(launcher.message);
+
+    // On Windows both a file and a path nested below a file can look like missing paths.
+    for (const invalidHome of [home, join(home, "nested")]) {
+      const outputDir = join(makeTempDir("out-"), "never-created");
+      let stderr = "";
+      let openRunCalled = false;
+      const result = await runHeadless({
+        args: {
+          model: "openai/gpt-5.4",
+          taskFile,
+          outputDir,
+          repoRoot: repo,
+          approvalPolicy: "auto-approve",
+          profile: "default",
+        },
+        cwd: repo,
+        env: { CODING_AGENT_HOME: invalidHome, OPENAI_API_KEY: "sk-test-openai-key" },
+        stdout: () => {},
+        stderr: (text) => {
+          stderr += text;
+        },
+        launcher: launcher.launcher,
+        signal: new AbortController().signal,
+        openRun: async () => {
+          openRunCalled = true;
+          throw new Error("should not open");
+        },
+      });
+
+      expect(result.exitCode).toBe(2);
+      expect(stderr).toContain(join(invalidHome, MODELS_FILE_NAME));
+      expect(stderr).toContain("cannot be read");
+      expect(openRunCalled).toBe(false);
+      expect(existsSync(outputDir)).toBe(false);
+    }
   });
 
   test("headless runs Custom Provider (chat_completions + apiKeyEnv) and built-in override (baseUrl + case-insensitive headers) over fake HTTP, ignoring repo models.json", async () => {

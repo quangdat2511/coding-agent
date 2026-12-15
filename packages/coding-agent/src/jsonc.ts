@@ -239,12 +239,8 @@ export function parseJsonc(input: string): JsoncParseResult {
         advance();
       }
     }
-    const raw = text.slice(startIndex, index);
-    const value = Number(raw);
-    if (!Number.isFinite(value)) {
-      failSyntax("number out of range", start);
-    }
-    return { type: "number", position: start, value };
+    // A valid number token can overflow. Field validation decides its allowed range.
+    return { type: "number", position: start, value: Number(text.slice(startIndex, index)) };
   }
 
   function parseLiteral(literal: string, node: JsoncNode): JsoncNode {
