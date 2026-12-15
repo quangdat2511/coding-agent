@@ -11,7 +11,6 @@ const MARKER = /<!-- discord-thread: (\{.*?\}) -->/;
 const BOT_LOGIN = "github-actions[bot]";
 const WEBHOOK_USERNAME = "GitHub PR";
 const THREAD_NAME_LIMIT = 100;
-const COMMIT_TITLE_LIMIT = 150;
 const RECORD_FILE = "discord-thread.json";
 // The Discord PR Review Relay workflow uploads the submitted review under this name.
 const RELAY_ARTIFACT = "discord-review-event";
@@ -87,10 +86,6 @@ export type Plan =
   | { kind: "note"; message: DiscordMessage; archive?: boolean };
 
 export type Config = { userIds: Record<string, string>; tagId?: string };
-
-// `sameChange` is true when the push left the change of the pull request as it was, such as a
-// rebase onto a newer main with no conflict to fix.
-export type Push = { sha: string; title: string; reviewers: string[]; sameChange: boolean };
 
 export type Review = {
   id: number;
@@ -288,26 +283,6 @@ export function planEvent(
   }
 }
 
-export function planPush(
-  event: PullRequestEvent,
-  record: ThreadRecord | undefined,
-  config: Config,
-  push: Push | undefined,
-): Plan {
-  if (event.pull_request.draft) return { kind: "skip", reason: "Draft pull request." };
-  if (!record) return { kind: "skip", reason: "No post for this pull request." };
-  if (!push) return { kind: "skip", reason: "No details about the push." };
-  // The reviewers have nothing new to read, so the push does not ping them.
-  if (push.sameChange) {
-    return { kind: "skip", reason: "The push left the change of the pull request as it was." };
-  }
-  const content = [
-    `Chủ PR vừa push code mới: \`${push.sha.slice(0, 7)}\` ${push.title}`,
-    `Reviewer: ${people(push.reviewers, config.userIds)}`,
-  ].join("\n");
-  return { kind: "note", message: message(content, push.reviewers, config) };
-}
-
 function closeTogether(earlier: Review, later: Review): boolean {
   return Date.parse(later.submittedAt) - Date.parse(earlier.submittedAt) < REVIEW_BURST_MS;
 }
@@ -478,11 +453,8 @@ export function planMainPush(
   const cause = merged
     ? `sau khi #${merged.number} của ${mention(merged.login, config.userIds)} được merge`
     : `sau commit \`${after.slice(0, 7)}\` mới trên \`main\``;
-  const lines = [
-    `${mention(author, config.userIds)} PR đang conflict với \`main\` ${cause}.`,
-    "Khi còn conflict, GitHub không chạy CI và không báo review mới vào post này. Rebase lên `main` để gỡ conflict. Review trong lúc conflict sẽ được báo bù ở lần push sau.",
-  ];
-  return { kind: "note", message: message(lines.join("\n"), [author], config) };
+  const content = `${mention(author, config.userIds)} PR đang conflict với \`main\` ${cause}.`;
+  return { kind: "note", message: message(content, [author], config) };
 }
 
 // One event of a pull request timeline. `reviewer` is set on a review_requested event for a user.
@@ -657,32 +629,6 @@ async function findRecord(context: GitHubContext): Promise<ThreadRecord | undefi
   return (await findArtifactRecord(context)) ?? (await findCommentRecord(context));
 }
 
-// The requested reviewers and everyone who already reviewed, without the author or bots.
-async function pushDetails(
-  context: GitHubContext,
-  event: PullRequestEvent,
-  history: Review[],
-): Promise<Omit<Push, "sameChange">> {
-  const sha = event.after;
-  if (!sha) throw new Error("The synchronize event has no head commit.");
-  const commit = (await github(context, `/commits/${sha}`)) as { commit?: { message?: string } };
-  const [title = ""] = (commit.commit?.message ?? "").split("\n");
-  const author = event.pull_request.user.login.toLowerCase();
-  const reviewers: string[] = [];
-  const candidates = [
-    ...event.pull_request.requested_reviewers.map((reviewer) => reviewer.login),
-    ...history.map((review) => review.login),
-  ];
-  for (const login of candidates) {
-    if (!login || login.toLowerCase() === author || login.endsWith("[bot]")) continue;
-    if (reviewers.some((known) => known.toLowerCase() === login.toLowerCase())) continue;
-    reviewers.push(login);
-  }
-  const short =
-    title.length <= COMMIT_TITLE_LIMIT ? title : `${title.slice(0, COMMIT_TITLE_LIMIT - 1)}…`;
-  return { sha, title: short, reviewers };
-}
-
 // Every item of a paged GitHub list. `items` takes the items out of the answer for one page.
 async function listPages<T>(
   context: GitHubContext,
@@ -790,9 +736,10 @@ async function lateReviewPlans(
   return planLateReviews(author, missed, config, replies);
 }
 
-// A synchronize event: first the late notes for reviews the relay missed, then the push note. A
-// push that kept the change of the pull request, such as a clean rebase, gets no push note.
-async function postPush(
+// A synchronize event. The push itself gets no note, because the reviewers hear of new code when
+// the author requests their review again. The push only reports the reviews that the relay missed
+// while the pull request conflicted with main.
+async function postLateReviews(
   context: GitHubContext,
   dependencies: Dependencies,
   webhook: string,
@@ -800,37 +747,24 @@ async function postPush(
   event: PullRequestEvent,
   record: ThreadRecord | undefined,
 ): Promise<string> {
-  const ready = record !== undefined && !event.pull_request.draft;
+  if (event.pull_request.draft) return "Draft pull request.";
+  if (!record) return "No post for this pull request.";
+  const history = await listReviews(context);
+  let late: Plan[];
+  try {
+    late = await lateReviewPlans(context, event, record, config, history);
+  } catch (error) {
+    // The late notes are extra, so a failure to find them must not turn the run red.
+    const reason = error instanceof Error ? oneLine(error.message) : "?";
+    return `::warning::Could not look for missed reviews: ${reason}`;
+  }
   const lines: string[] = [];
-  let push: Push | undefined;
-  if (ready) {
-    const history = await listReviews(context);
-    let late: Plan[] = [];
-    try {
-      late = await lateReviewPlans(context, event, record, config, history);
-    } catch (error) {
-      // The late notes are extra, so a failure to find them must not cost the push note.
-      const reason = error instanceof Error ? oneLine(error.message) : "?";
-      lines.push(`::warning::Could not look for missed reviews: ${reason}`);
-    }
-    for (const note of late) {
-      if (note.kind !== "note") continue;
-      await postToDiscord(dependencies.fetch, webhook, { thread_id: record.id }, note.message);
-      lines.push(`Posted a late review note to thread ${record.id}.`);
-    }
-    // A push that kept the change gets no note, so it needs no commit title or reviewers.
-    push = (await pushKeptChange(context.env, dependencies.git, event, lines))
-      ? { sha: event.after ?? "", title: "", reviewers: [], sameChange: true }
-      : { ...(await pushDetails(context, event, history)), sameChange: false };
+  for (const note of late) {
+    if (note.kind !== "note") continue;
+    await postToDiscord(dependencies.fetch, webhook, { thread_id: record.id }, note.message);
+    lines.push(`Posted a late review note to thread ${record.id}.`);
   }
-  const plan = planPush(event, record, config, push);
-  if (plan.kind === "note" && record) {
-    await postToDiscord(dependencies.fetch, webhook, { thread_id: record.id }, plan.message);
-    lines.push(`Posted to thread ${record.id}.`);
-  } else if (plan.kind === "skip") {
-    lines.push(plan.reason);
-  }
-  return lines.join("\n");
+  return lines.length > 0 ? lines.join("\n") : "No missed review on the previous head.";
 }
 
 // Whether `head` merges into `base` without a conflict.
@@ -872,68 +806,6 @@ export async function branchChange(
     return { kind: "unchanged", reason: "The branch was already out of date." };
   }
   return { kind: "outdated" };
-}
-
-// The change that `head` makes to `main`: the diff from their merge base, without the index lines
-// and the hunk headers. A rebase onto a newer main gives the commits new hashes and moves the hunks
-// to other line numbers, but leaves the rest of the diff as it was.
-async function changeOf(git: Git, main: string, head: string): Promise<string> {
-  const base = await git(["merge-base", main, head]);
-  const fork = base.stdout.trim();
-  if (base.exitCode !== 0 || !fork) {
-    throw new Error(`git merge-base failed with ${base.exitCode}: ${oneLine(base.stderr)}`);
-  }
-  const diff = await git(["diff", "--no-color", "--no-ext-diff", fork, head]);
-  if (diff.exitCode !== 0) {
-    throw new Error(`git diff failed with ${diff.exitCode}: ${oneLine(diff.stderr)}`);
-  }
-  return diff.stdout
-    .split("\n")
-    .filter((line) => !line.startsWith("index "))
-    .map((line) => (line.startsWith("@@") ? "@@" : line))
-    .join("\n");
-}
-
-// Whether the push from `before` to `after` left the change of the pull request as it was. GitHub
-// keeps an approval after such a push, and the reviewers have nothing new to read. A change to
-// whitespace counts as a new change. If main changed lines next to the change, the context lines
-// differ, and the push counts as a new change.
-export async function sameChange(
-  git: Git,
-  main: string,
-  before: string,
-  after: string,
-): Promise<boolean> {
-  return (await changeOf(git, main, before)) === (await changeOf(git, main, after));
-}
-
-// Whether a push to the pull request kept its change. The checkout is main, so HEAD is main. When
-// git cannot tell, `lines` gets a warning and the push counts as a new change, so that the
-// reviewers still hear of it.
-async function pushKeptChange(
-  env: Record<string, string | undefined>,
-  git: Git,
-  event: PullRequestEvent,
-  lines: string[],
-): Promise<boolean> {
-  const { before, after } = event;
-  if (!before || !after) return false;
-  try {
-    // A force push leaves the previous head on no ref, but GitHub still serves it by its hash: the
-    // old head of PR #156 before its rebase, on no ref since, could still be fetched.
-    const fetched = await git(
-      ["fetch", "--no-tags", "--quiet", "origin", before, after],
-      gitAuth(env),
-    );
-    if (fetched.exitCode !== 0) {
-      throw new Error(`git fetch failed with ${fetched.exitCode}: ${oneLine(fetched.stderr)}`);
-    }
-    return await sameChange(git, "HEAD", before, after);
-  } catch (error) {
-    const reason = error instanceof Error ? oneLine(error.message) : "?";
-    lines.push(`::warning::Could not compare the push with the previous head: ${reason}`);
-    return false;
-  }
 }
 
 type PushEvent = { before: string; after: string };
@@ -1340,7 +1212,7 @@ export async function run(
   }
 
   if (event.action === "synchronize") {
-    return postPush(context, dependencies, webhook, config, event, record);
+    return postLateReviews(context, dependencies, webhook, config, event, record);
   }
   const plan = planEvent(event, record, config, dependencies.now());
   if (plan.kind === "skip") return plan.reason;

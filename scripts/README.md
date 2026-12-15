@@ -261,21 +261,10 @@ reviewer made just before it, such as `đã approve, kèm 3 lần comment`. The 
 code of the pull request, so a branch gets this wait only after you rebase it onto a `main` that
 has it.
 
-When the author
-pushes to a pull request that is ready for review, the note shows the new head commit. It mentions
-the requested reviewers and everyone who already reviewed. A push to a draft gets no note. If the
+A push to a pull request gets no note of its own. When the author finishes a round of fixes, the
+author requests the review again, and the note for that request mentions the reviewer. If the
 pull request title changes, the post keeps its first title, because a webhook cannot rename a
 thread.
-
-A push that leaves the change of the pull request as it was gets no push note, because the
-reviewers have nothing new to read. A rebase onto a newer `main` with no conflict to fix is such a
-push. GitHub also keeps an approval after it. The script fetches the previous head and the new head
-by their hashes, and takes the diff of each one from its merge base with `main`. It drops the
-`index` lines and the hunk headers, because a rebase changes the hashes and the line numbers. If
-the rest of the two diffs is the same, the script adds no note. A change to whitespace counts as a
-new change. If `main` changed lines next to the change of the pull request, the context lines
-differ, and the push also counts as a new change. If git cannot fetch or compare the two heads,
-the script prints a warning and adds the push note.
 
 GitHub starts no `pull_request` or `pull_request_review` workflow while a pull request has a merge
 conflict with `main`. CI does not run, and the relay does not run for a review. Two parts of the
@@ -290,18 +279,17 @@ mentions the author and names the merged pull request.
 
 A branch that already conflicted gets no second note. A branch that is only out of date gets no
 note. Each merge makes every open branch out of date. An out-of-date branch with no conflict can
-still merge, so it needs no note. On a push to `main` or to a pull request, the
-checkout fetches the full history of `main`. `git merge-tree` and the diff comparison need the
-merge base. Each fetch of a pull request commit gets the `GITHUB_TOKEN` through
+still merge, so it needs no note. On a push to `main`, the checkout fetches the full history of
+`main`, because `git merge-tree` needs the merge base. Each fetch of a pull request commit gets the `GITHUB_TOKEN` through
 `GIT_CONFIG_*` environment variables, so the token never appears on the command line or in
 `.git/config`.
 
-When the author pushes to a pull request with a post, the script first reports the reviews that
-the relay missed, and then adds the push note. A missed review is on the previous head commit, is
+When the author pushes to a ready pull request with a post, the script reports the reviews that
+the relay missed. A missed review is on the previous head commit, is
 from a person other than the author, came after the post, and has no relay run near its submit
 time. Each relay run counts for the latest review before it. A review submitted after the push is
 not missed, because the relay reports it under the new head. If the script cannot read the reviews
-or the relay runs, it prints a warning and still adds the push note. The script reads the relay runs only
+or the relay runs, it prints a warning. The script reads the relay runs only
 when someone other than the author reviewed the previous head. It adds one note for each reviewer,
 such as `yêu cầu sửa (báo trễ vì lúc đó PR đang conflict với main)`. A review made on an older
 commit than the head at that time is not found.
