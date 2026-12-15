@@ -149,7 +149,10 @@ export async function runInteractiveWithDirectory(
     env: safeEnv,
     redact,
     startup: effectiveStartup,
-  } = await prepareDirectoryStartup(options.env, options.cwd, options.credentials, startup);
+  } = await prepareDirectoryStartup(options.env, options.cwd, options.credentials, startup, {
+    launcher: options.launcher,
+    approvalPolicy: "ask",
+  });
   const providerDirectory = effectiveStartup.owner;
   const safeOptions: InteractiveOptions = { ...options, env: safeEnv, credentials };
   const refuse = (message: string): ExitCode => {
@@ -211,6 +214,7 @@ export async function runInteractiveWithDirectory(
   // yet is released too.
   let switcher: InteractiveSessionSwitcher | undefined;
   let extensionRuntime: StartupExtensionRuntime | undefined;
+  let stopNoticeListening = (): void => undefined;
   const release = () => {
     switcher?.releasePending();
     lock.taken?.lock?.release();
@@ -280,6 +284,9 @@ export async function runInteractiveWithDirectory(
         startupNotices.push(tone === undefined ? redacted : { text: redacted, tone });
       }
     };
+    stopNoticeListening = effectiveStartup.addNoticeListener((message) => {
+      emitExtensionNotice(message, "warning");
+    });
 
     const extensionUi = createExtensionUiStore({
       loadOrder: () => extensionRuntime?.listLoadedExtensionIds() ?? [],
@@ -631,6 +638,7 @@ export async function runInteractiveWithDirectory(
     }
     return code;
   } finally {
+    stopNoticeListening();
     await extensionRuntime?.waitForObservers().catch(() => undefined);
     await extensionRuntime?.shutdown("quit").catch(() => undefined);
     release();

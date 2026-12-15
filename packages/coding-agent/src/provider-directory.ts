@@ -5,11 +5,13 @@ import {
   defaultProviders,
   type Model,
   type ModelCost,
+  type ModelStream,
   PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER,
   type Provider,
   ProviderDirectory,
   type ThinkingLevel,
 } from "@coding-agent/ai";
+import type { ChildProcessLauncher } from "@coding-agent/tools";
 import {
   type AddOnlyRedactor,
   createAddOnlyRedactor,
@@ -17,6 +19,11 @@ import {
   SHORT_CREDENTIAL_THRESHOLD,
   shortCredentialNotice,
 } from "./diagnostics.ts";
+import {
+  createKeyCommandSource,
+  type KeyCommandApprovalPolicy,
+  type KeyCommandSource,
+} from "./key-command.ts";
 import {
   type BuiltInProviderDeclaration,
   type CustomProviderDeclaration,
@@ -234,6 +241,7 @@ export interface ProviderDirectoryStartup {
   readonly scrubEnvVars: readonly string[];
   readonly redactor: AddOnlyRedactor;
   readonly notices: readonly string[];
+  readonly addNoticeListener: (listener: (message: string) => void) => () => void;
 }
 
 export interface CreateProviderDirectoryStartupOptions {
@@ -241,6 +249,9 @@ export interface CreateProviderDirectoryStartupOptions {
   readonly loginPort?: ProviderLoginPort;
   readonly redactor?: AddOnlyRedactor;
   readonly catalogProviders?: readonly Provider[];
+  readonly launcher?: ChildProcessLauncher;
+  readonly home?: string;
+  readonly approvalPolicy?: KeyCommandApprovalPolicy;
 }
 
 export function createProviderDirectoryStartup(
@@ -251,11 +262,32 @@ export function createProviderDirectoryStartup(
   for (const credential of credentials) {
     redactor.add(credential);
   }
+  const noticeListeners = new Set<(message: string) => void>();
+  const emitNotice = (message: string): void => {
+    for (const listener of noticeListeners) {
+      try {
+        listener(message);
+      } catch {
+        // Isolate notice listener errors.
+      }
+    }
+  };
+  const keyCommandContext: KeyCommandContext | undefined =
+    options.launcher !== undefined && options.home !== undefined
+      ? {
+          launcher: options.launcher,
+          home: options.home,
+          approvalPolicy: options.approvalPolicy ?? "ask",
+          redactor,
+          onNotice: emitNotice,
+        }
+      : undefined;
   const { state, notices } = composeStartupState(
     credentials,
     options.modelsFile,
     options.loginPort,
     options.catalogProviders,
+    keyCommandContext,
   );
   const owner = createProviderDirectoryOwner(credentials, state);
   return {
@@ -265,6 +297,12 @@ export function createProviderDirectoryStartup(
     scrubEnvVars: options.modelsFile?.scrubEnvVars ?? [],
     redactor,
     notices,
+    addNoticeListener: (listener) => {
+      noticeListeners.add(listener);
+      return () => {
+        noticeListeners.delete(listener);
+      };
+    },
   };
 }
 
@@ -466,11 +504,20 @@ function createDeferredKeyCommandSource(providerId: string): ApiKeySource {
   };
 }
 
+interface KeyCommandContext {
+  readonly launcher: ChildProcessLauncher;
+  readonly home: string;
+  readonly approvalPolicy: KeyCommandApprovalPolicy;
+  readonly redactor: AddOnlyRedactor;
+  readonly onNotice: (message: string) => void;
+}
+
 interface ResolvedProviderAuth {
   readonly apiKeySource: ApiKeySource;
   readonly credentialStatus: CredentialStatus;
   readonly credential?: ResolvedCredential;
   readonly requiredEnvVars?: readonly [string, ...string[]];
+  readonly keyCommand?: KeyCommandSource;
 }
 
 export interface PreparedDirectoryStartup {
@@ -481,14 +528,20 @@ export interface PreparedDirectoryStartup {
   readonly modelsFile?: ModelsFileResult;
 }
 
+export interface PrepareDirectoryStartupOptions {
+  readonly launcher?: ChildProcessLauncher;
+  readonly approvalPolicy?: KeyCommandApprovalPolicy;
+}
+
 export async function prepareDirectoryStartup(
   env: Readonly<Record<string, string | undefined>>,
   cwd: string,
   providedCredentials?: CredentialSnapshot,
   startup?: ProviderDirectoryStartup,
+  options?: PrepareDirectoryStartupOptions,
 ): Promise<PreparedDirectoryStartup> {
-  const modelsFile =
-    startup !== undefined ? startup.modelsFile : await readModelsFile(codingAgentHome(env, cwd));
+  const home = codingAgentHome(env, cwd);
+  const modelsFile = startup !== undefined ? startup.modelsFile : await readModelsFile(home);
   const scrubEnvVars = startup?.scrubEnvVars ?? modelsFile?.scrubEnvVars ?? [];
   const {
     credentials,
@@ -507,6 +560,9 @@ export async function prepareDirectoryStartup(
     createProviderDirectoryStartup(credentials, {
       ...(modelsFile === undefined ? {} : { modelsFile }),
       redactor,
+      ...(options?.launcher === undefined ? {} : { launcher: options.launcher }),
+      home,
+      ...(options?.approvalPolicy === undefined ? {} : { approvalPolicy: options.approvalPolicy }),
     });
   return {
     credentials,
@@ -551,6 +607,7 @@ function resolveProviderAuth(
   credentials: CredentialSnapshot,
   loginPort: ProviderLoginPort | undefined,
   notices: string[],
+  keyCommandContext: KeyCommandContext | undefined,
 ): ResolvedProviderAuth {
   // Rank 1: Provider Login (future B4 port)
   const login = loginPort?.resolve(providerId);
@@ -572,6 +629,26 @@ function resolveProviderAuth(
         credentials,
         notices,
       );
+    }
+    if (keyCommandContext !== undefined) {
+      const keyCommand = createKeyCommandSource({
+        providerId,
+        argv: declared.argv,
+        launcher: keyCommandContext.launcher,
+        cwd: keyCommandContext.home,
+        approvalPolicy: keyCommandContext.approvalPolicy,
+        redactor: keyCommandContext.redactor,
+        onNotice: keyCommandContext.onNotice,
+      });
+      return {
+        apiKeySource: keyCommand.apiKeySource,
+        keyCommand,
+        credentialStatus: {
+          state: "ready",
+          source: "key_command",
+          note: "key_command_not_run",
+        },
+      };
     }
     return {
       apiKeySource: createDeferredKeyCommandSource(providerId),
@@ -605,6 +682,70 @@ function resolveProviderAuth(
   };
 }
 
+function isAuthRejectionError(error: {
+  readonly message: string;
+  readonly httpStatus?: number;
+}): boolean {
+  if (error.httpStatus === 401 || error.httpStatus === 403) return true;
+  if (error.httpStatus !== undefined) return false;
+  return /^(?:401|403)\b|^Google API error (?:401|403):/.test(error.message);
+}
+
+function streamWithKeyCommand(
+  baseStream: Provider["stream"],
+  model: Model,
+  context: Parameters<Provider["stream"]>[1],
+  options: Parameters<Provider["stream"]>[2],
+  auth: ResolvedProviderAuth,
+): ModelStream {
+  const keyCommand = auth.keyCommand;
+  if (keyCommand === undefined || options?.apiKey !== undefined) {
+    return baseStream(model, context, {
+      ...options,
+      apiKey: options?.apiKey ?? auth.apiKeySource.resolve(),
+    });
+  }
+  const resolutionPromise = keyCommand.resolveWithGeneration();
+  const inner = baseStream(model, context, {
+    ...options,
+    apiKey: resolutionPromise.then((resolution) => resolution.value),
+  });
+  let invalidated = false;
+  const invalidateIfAuthRejected = async (authRejected: boolean): Promise<void> => {
+    if (invalidated || !authRejected) return;
+    invalidated = true;
+    try {
+      const resolution = await resolutionPromise;
+      keyCommand.invalidate(resolution.generation);
+    } catch {
+      // Key Command failed before producing a cached credential.
+    }
+  };
+  return {
+    async *[Symbol.asyncIterator]() {
+      for await (const event of inner) {
+        if (event.type === "error") {
+          await invalidateIfAuthRejected(isAuthRejectionError(event.error));
+        }
+        yield event;
+      }
+    },
+    result: async () => {
+      try {
+        return await inner.result();
+      } catch (error) {
+        const httpStatus =
+          error !== null && typeof error === "object" && "httpStatus" in error
+            ? (error as { httpStatus?: number }).httpStatus
+            : undefined;
+        const message = error instanceof Error ? error.message : String(error);
+        await invalidateIfAuthRejected(isAuthRejectionError({ message, httpStatus }));
+        throw error;
+      }
+    },
+  };
+}
+
 function composeBuiltInProvider(
   provider: Provider,
   override: BuiltInProviderDeclaration | undefined,
@@ -613,6 +754,7 @@ function composeBuiltInProvider(
   credentials: CredentialSnapshot,
   loginPort: ProviderLoginPort | undefined,
   notices: string[],
+  keyCommandContext: KeyCommandContext | undefined,
 ): ComposedProvider {
   if (!isProviderId(provider.id)) throw new Error("Unexpected built-in Model Provider");
   if (blocked && blockingProblemId !== undefined) {
@@ -648,6 +790,7 @@ function composeBuiltInProvider(
     credentials,
     loginPort,
     notices,
+    keyCommandContext,
   );
 
   const composedModels: readonly Model[] =
@@ -676,17 +819,22 @@ function composeBuiltInProvider(
       auth: { apiKey: auth.apiKeySource },
       getModels: () => composedModels,
       stream: (model, context, options) =>
-        provider.stream(model, context, {
-          ...options,
-          ...(effectiveBaseUrl === undefined
-            ? {}
-            : { baseURL: options?.baseURL ?? effectiveBaseUrl }),
-          // The built-in stream applies its own headers, including any dynamic source.
-          ...(overrideHeaders === undefined
-            ? {}
-            : { headers: mergeHeadersCaseInsensitively(overrideHeaders, options?.headers) }),
-          apiKey: options?.apiKey ?? auth.apiKeySource.resolve(),
-        }),
+        streamWithKeyCommand(
+          provider.stream.bind(provider),
+          model,
+          context,
+          {
+            ...options,
+            ...(effectiveBaseUrl === undefined
+              ? {}
+              : { baseURL: options?.baseURL ?? effectiveBaseUrl }),
+            // The built-in stream applies its own headers, including any dynamic source.
+            ...(overrideHeaders === undefined
+              ? {}
+              : { headers: mergeHeadersCaseInsensitively(overrideHeaders, options?.headers) }),
+          },
+          auth,
+        ),
     },
     configuration: { usable: true, blockingProblemIds: [] },
     credentialStatus: auth.credentialStatus,
@@ -700,6 +848,7 @@ function composeCustomProvider(
   credentials: CredentialSnapshot,
   loginPort: ProviderLoginPort | undefined,
   notices: string[],
+  keyCommandContext: KeyCommandContext | undefined,
 ): ComposedProvider {
   const baseProvider = createCustomProvider({
     id: declaration.id,
@@ -717,16 +866,14 @@ function composeCustomProvider(
     credentials,
     loginPort,
     notices,
+    keyCommandContext,
   );
   return {
     provider: {
       ...baseProvider,
       auth: { apiKey: auth.apiKeySource },
       stream: (model, context, options) =>
-        baseProvider.stream(model, context, {
-          ...options,
-          apiKey: options?.apiKey ?? auth.apiKeySource.resolve(),
-        }),
+        streamWithKeyCommand(baseProvider.stream.bind(baseProvider), model, context, options, auth),
     },
     configuration: { usable: true, blockingProblemIds: [] },
     credentialStatus: auth.credentialStatus,
@@ -740,6 +887,7 @@ function composeStartupState(
   modelsFile: ModelsFileResult | undefined,
   loginPort: ProviderLoginPort | undefined,
   catalogProviders?: readonly Provider[],
+  keyCommandContext?: KeyCommandContext,
 ): { readonly state: DirectoryState; readonly notices: readonly string[] } {
   const notices: string[] = [];
   const problems: DirectoryProblem[] = [];
@@ -795,12 +943,15 @@ function composeStartupState(
       credentials,
       loginPort,
       notices,
+      keyCommandContext,
     );
   });
 
   if (modelsFile?.status === "loaded") {
     for (const custom of modelsFile.customProviders) {
-      providers.push(composeCustomProvider(custom, credentials, loginPort, notices));
+      providers.push(
+        composeCustomProvider(custom, credentials, loginPort, notices, keyCommandContext),
+      );
     }
   }
 
