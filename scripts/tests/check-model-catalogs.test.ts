@@ -82,13 +82,26 @@ describe("catalogProblems", () => {
     expect(problemsOf(change).join("\n")).toContain(message);
   });
 
+  it("accepts only disabled as the off value in the OpenCode Go catalog", () => {
+    const opencode = { ...entry, provider: "opencode" };
+    expect(
+      catalogProblems("opencode", [
+        { ...opencode, thinkingLevels: { off: "disabled", max: "max" } },
+      ]),
+    ).toEqual([]);
+    expect(catalogProblems("opencode", [opencode])).toEqual([
+      'vendor/model: OpenCode Go thinkingLevels.off must be "disabled"',
+    ]);
+  });
+
   it("rejects the same id twice within one Model Provider", () => {
     expect(catalogProblems("openrouter", [entry, entry])).toEqual(["vendor/model: duplicate id"]);
   });
 });
 
 describe("checkModelCatalogs", () => {
-  const valid = (provider: string) => JSON.stringify([{ ...entry, provider }]);
+  const valid = (provider: string) =>
+    JSON.stringify([{ ...entry, provider, thinkingLevels: { max: "high" } }]);
   const everyCatalog = Object.fromEntries(
     CATALOG_PROVIDERS.map((provider) => [`${provider}.models.json`, valid(provider)]),
   );

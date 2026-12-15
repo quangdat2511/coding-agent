@@ -1,7 +1,11 @@
 import OpenAI from "openai";
 import { calculateCost } from "../cost.ts";
 import type { ThinkingLevel } from "../model-validation.ts";
-import { rejectUnsupportedThinkingLevel, resolveThinkingLevelValue } from "../thinking-level.ts";
+import {
+  rejectUnsupportedThinkingLevel,
+  resolveThinkingLevelValue,
+  unsupportedThinkingLevelError,
+} from "../thinking-level.ts";
 import type {
   AssistantContentBlock,
   AssistantMessage,
@@ -210,6 +214,7 @@ function completedReasoning({ details, text }: PendingReasoning): ReasoningBlock
 export type ChatCompletionsThinkingLevelMapping =
   | "reasoning_effort"
   | "reasoning.effort"
+  | "deepseek_thinking"
   | "unsupported";
 
 export interface ChatCompletionsAdapterConfig {
@@ -220,6 +225,7 @@ export interface ChatCompletionsAdapterConfig {
 type ThinkingLevelRequestFields = {
   reasoning_effort?: string;
   reasoning?: { effort: string };
+  thinking?: { type: "enabled" | "disabled" };
 };
 
 function thinkingLevelRequestFields(
@@ -232,6 +238,15 @@ function thinkingLevelRequestFields(
     rejectUnsupportedThinkingLevel(model, thinkingLevel);
   }
   const providerValue = resolveThinkingLevelValue(model, thinkingLevel);
+  if (mapping === "deepseek_thinking") {
+    if (thinkingLevel !== "off") {
+      return { reasoning_effort: providerValue, thinking: { type: "enabled" } };
+    }
+    if (providerValue !== "disabled") {
+      throw unsupportedThinkingLevelError(model, thinkingLevel, 'off must map to "disabled"');
+    }
+    return { thinking: { type: providerValue } };
+  }
   return mapping === "reasoning.effort"
     ? { reasoning: { effort: providerValue } }
     : { reasoning_effort: providerValue };

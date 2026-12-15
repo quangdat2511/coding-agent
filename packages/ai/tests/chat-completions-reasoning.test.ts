@@ -10,6 +10,7 @@ import {
   type Message,
   type ModelStreamEvent,
 } from "../src/index.ts";
+import { createOpencodeProviderWithCatalog } from "../src/providers/opencode.ts";
 import { sseResponse, withFixtureFetch } from "./fixtures/fixture-fetch.ts";
 
 function reply(
@@ -240,133 +241,160 @@ it("uses streamed reasoning_content when the provider supplies no details", asyn
   });
 });
 
-it("sends OpenCode Go only its own model's reasoning after a model switch", async () => {
-  const provider = createOpencodeProvider();
-  const model = provider.getModels().find(({ id }) => id === goModelId);
-  if (!model) throw new Error(`Missing OpenCode Go model ${goModelId}`);
+it.each([
+  { label: "provider default", thinkingLevel: undefined },
+  { label: "max", thinkingLevel: "max" },
+] as const)(
+  "sends OpenCode Go only its own model's reasoning after a model switch ($label)",
+  async ({ thinkingLevel }) => {
+    const builtin = createOpencodeProvider();
+    const catalogModel = builtin.getModels().find(({ id }) => id === goModelId);
+    if (!catalogModel) throw new Error(`Missing OpenCode Go model ${goModelId}`);
+    const model =
+      thinkingLevel === undefined
+        ? catalogModel
+        : { ...catalogModel, thinkingLevels: { max: "max" } };
+    const provider =
+      thinkingLevel === undefined ? builtin : createOpencodeProviderWithCatalog([model]);
+    const streamOptions = { ...options, thinkingLevel };
 
-  // Two earlier models: one from another Model Provider, one from the same gateway. The gate
-  // drops both reasoning fields, so neither message carries reasoning_content.
-  const earlier: Message[] = [
-    { role: "user", content: "Look up the first value." },
-    {
-      role: "assistant",
-      model: modelId,
-      finishReason: { reason: "tool_call", rawReason: "tool_calls" },
-      content: [
-        {
-          type: "reasoning",
-          text: "OpenRouter reasoning",
-          signature: JSON.stringify([encrypted]),
-          api: "chat_completions",
-        },
-        { type: "tool_call", toolCallId: "old-1", name: "lookup", arguments: '{"key":"first"}' },
-      ],
-    },
-    {
-      role: "user",
-      content: [{ type: "tool_result", toolCallId: "old-1", content: "one", isError: false }],
-    },
-    {
-      role: "assistant",
-      model: "deepseek-v4-pro",
-      finishReason: { reason: "end_turn", rawReason: "stop" },
-      content: [
-        { type: "reasoning", text: "Pro reasoning", api: "chat_completions" },
-        { type: "text", text: "The first value is one." },
-      ],
-    },
-    { role: "user", content: "Look up the second value." },
-  ];
-  const tools = [
-    {
-      name: "lookup",
-      description: "Look up a value",
-      parameters: Type.Object({ key: Type.String() }),
-    },
-  ];
+    // Two earlier models: one from another Model Provider, one from the same gateway. The gate
+    // drops both reasoning fields, so neither message carries reasoning_content.
+    const earlier: Message[] = [
+      { role: "user", content: "Look up the first value." },
+      {
+        role: "assistant",
+        model: modelId,
+        finishReason: { reason: "tool_call", rawReason: "tool_calls" },
+        content: [
+          {
+            type: "reasoning",
+            text: "OpenRouter reasoning",
+            signature: JSON.stringify([encrypted]),
+            api: "chat_completions",
+          },
+          { type: "tool_call", toolCallId: "old-1", name: "lookup", arguments: '{"key":"first"}' },
+        ],
+      },
+      {
+        role: "user",
+        content: [{ type: "tool_result", toolCallId: "old-1", content: "one", isError: false }],
+      },
+      {
+        role: "assistant",
+        model: "deepseek-v4-pro",
+        finishReason: { reason: "end_turn", rawReason: "stop" },
+        content: [
+          { type: "reasoning", text: "Pro reasoning", api: "chat_completions" },
+          { type: "text", text: "The first value is one." },
+        ],
+      },
+      { role: "user", content: "Look up the second value." },
+    ];
+    const tools = [
+      {
+        name: "lookup",
+        description: "Look up a value",
+        parameters: Type.Object({ key: Type.String() }),
+      },
+    ];
 
-  const sent: { messages: unknown[]; tools: unknown }[] = [];
-  await withFixtureFetch(
-    async (request) => {
-      sent.push((await request.json()) as (typeof sent)[number]);
-      return sent.length === 1
-        ? reply(
-            [
-              { reasoning_content: "Need the " },
-              { reasoning_content: "second key.\n" },
-              { content: "Checking." },
-              toolCallDelta,
+    const sent: {
+      messages: unknown[];
+      tools: unknown;
+      reasoning_effort?: string;
+      thinking?: { type: string };
+    }[] = [];
+    await withFixtureFetch(
+      async (request) => {
+        sent.push((await request.json()) as (typeof sent)[number]);
+        return sent.length === 1
+          ? reply(
+              [
+                { reasoning_content: "Need the " },
+                { reasoning_content: "second key.\n" },
+                { content: "Checking." },
+                toolCallDelta,
+              ],
+              "tool_calls",
+              {
+                prompt_tokens: 100,
+                completion_tokens: 42,
+                prompt_tokens_details: { cached_tokens: 30 },
+                completion_tokens_details: { reasoning_tokens: 20 },
+              },
+            )
+          : reply([{ content: "The second value is two." }]);
+      },
+      async () => {
+        const turn = await provider
+          .stream(model, { messages: earlier, tools }, streamOptions)
+          .result();
+        expect(turn.content).toEqual([
+          { type: "reasoning", text: "Need the second key.\n", api: "chat_completions" },
+          { type: "text", text: "Checking." },
+          { type: "tool_call", toolCallId: "tool-1", name: "lookup", arguments: "{}" },
+        ]);
+        expect(turn.usage).toMatchObject({
+          inputTokens: 70,
+          outputTokens: 42,
+          cachedInputTokens: 30,
+          reasoningTokens: 20,
+        });
+        expect(turn.usage?.cost?.total).toBeCloseTo(0.00007158, 10);
+
+        const messages: Message[] = [
+          ...earlier,
+          turn,
+          {
+            role: "user",
+            content: [
+              { type: "tool_result", toolCallId: "tool-1", content: "two", isError: false },
             ],
-            "tool_calls",
-            {
-              prompt_tokens: 100,
-              completion_tokens: 42,
-              prompt_tokens_details: { cached_tokens: 30 },
-              completion_tokens_details: { reasoning_tokens: 20 },
-            },
-          )
-        : reply([{ content: "The second value is two." }]);
-    },
-    async () => {
-      const turn = await provider.stream(model, { messages: earlier, tools }, options).result();
-      expect(turn.content).toEqual([
-        { type: "reasoning", text: "Need the second key.\n", api: "chat_completions" },
-        { type: "text", text: "Checking." },
-        { type: "tool_call", toolCallId: "tool-1", name: "lookup", arguments: "{}" },
-      ]);
-      expect(turn.usage).toMatchObject({
-        inputTokens: 70,
-        outputTokens: 42,
-        cachedInputTokens: 30,
-        reasoningTokens: 20,
-      });
+          },
+        ];
+        await provider.stream(model, { messages, tools }, streamOptions).result();
+      },
+    );
 
-      const messages: Message[] = [
-        ...earlier,
-        turn,
-        {
-          role: "user",
-          content: [{ type: "tool_result", toolCallId: "tool-1", content: "two", isError: false }],
-        },
-      ];
-      await provider.stream(model, { messages, tools }, options).result();
-    },
-  );
-
-  const sentEarlier = [
-    { role: "user", content: "Look up the first value." },
-    {
-      role: "assistant",
-      content: null,
-      tool_calls: [
-        {
-          id: "old-1",
-          type: "function",
-          function: { name: "lookup", arguments: '{"key":"first"}' },
-        },
-      ],
-    },
-    { role: "tool", tool_call_id: "old-1", content: "one" },
-    { role: "assistant", content: "The first value is one." },
-    { role: "user", content: "Look up the second value." },
-  ];
-  expect(sent[0]?.messages).toEqual(sentEarlier);
-  expect(sent[1]?.messages).toEqual([
-    ...sentEarlier,
-    {
-      role: "assistant",
-      content: "Checking.",
-      tool_calls: [
-        { id: "tool-1", type: "function", function: { name: "lookup", arguments: "{}" } },
-      ],
-      reasoning_content: "Need the second key.\n",
-    },
-    { role: "tool", tool_call_id: "tool-1", content: "two" },
-  ]);
-  expect(sent[1]?.tools).toEqual(sent[0]?.tools);
-  expect(sent[1]?.tools).toMatchObject([{ type: "function", function: { name: "lookup" } }]);
-});
+    const sentEarlier = [
+      { role: "user", content: "Look up the first value." },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          {
+            id: "old-1",
+            type: "function",
+            function: { name: "lookup", arguments: '{"key":"first"}' },
+          },
+        ],
+      },
+      { role: "tool", tool_call_id: "old-1", content: "one" },
+      { role: "assistant", content: "The first value is one." },
+      { role: "user", content: "Look up the second value." },
+    ];
+    expect(sent[0]?.messages).toEqual(sentEarlier);
+    expect(sent[1]?.messages).toEqual([
+      ...sentEarlier,
+      {
+        role: "assistant",
+        content: "Checking.",
+        tool_calls: [
+          { id: "tool-1", type: "function", function: { name: "lookup", arguments: "{}" } },
+        ],
+        reasoning_content: "Need the second key.\n",
+      },
+      { role: "tool", tool_call_id: "tool-1", content: "two" },
+    ]);
+    for (const body of sent) {
+      expect(body.reasoning_effort).toBe(thinkingLevel);
+      expect(body.thinking).toEqual(thinkingLevel === undefined ? undefined : { type: "enabled" });
+    }
+    expect(sent[1]?.tools).toEqual(sent[0]?.tools);
+    expect(sent[1]?.tools).toMatchObject([{ type: "function", function: { name: "lookup" } }]);
+  },
+);
 
 it.each([createOpenAIProvider, createXaiProvider])(
   "%p does not preserve or send back reasoning",

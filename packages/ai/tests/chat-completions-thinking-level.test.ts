@@ -12,6 +12,7 @@ import {
   type Provider,
   type ThinkingLevel,
 } from "../src/index.ts";
+import { createOpencodeProviderWithCatalog } from "../src/providers/opencode.ts";
 import { sseResponse, withFixtureFetch } from "./fixtures/fixture-fetch.ts";
 
 function reply(content = "ok", usage?: Record<string, unknown>): Response {
@@ -68,6 +69,7 @@ it("omits thinking level fields when thinkingLevel is not provided", async () =>
     expect(sent).toHaveLength(1);
     expect(sent[0]).not.toHaveProperty("reasoning_effort");
     expect(sent[0]).not.toHaveProperty("reasoning");
+    expect(sent[0]).not.toHaveProperty("thinking");
   }
 });
 
@@ -343,6 +345,66 @@ it("refuses thinkingLevel before HTTP on OpenCode Go even with declared levels",
         { ...baseOptions, thinkingLevel: "low" },
       );
       await expect(ms.result()).rejects.toThrow(/Thinking Level/i);
+    },
+  );
+  expect(fetchCalls).toBe(0);
+});
+
+it("maps OpenCode Go's verified levels, including off and max aliases", async () => {
+  const candidate: Model = {
+    ...firstModel(createOpencodeProvider()),
+    thinkingLevels: { off: "disabled", high: "high", max: "high" },
+  };
+  const provider = createOpencodeProviderWithCatalog([candidate]);
+  const model = firstModel(provider);
+  const sent: Record<string, unknown>[] = [];
+
+  await withFixtureFetch(
+    async (request) => {
+      sent.push((await request.json()) as Record<string, unknown>);
+      return reply();
+    },
+    async () => {
+      for (const level of [undefined, "off", "high", "max"] as const) {
+        await provider
+          .stream(model, { messages: [] }, { ...baseOptions, thinkingLevel: level })
+          .result();
+      }
+    },
+  );
+
+  expect(sent).toHaveLength(4);
+  expect(sent[0]).not.toHaveProperty("thinking");
+  expect(sent[0]).not.toHaveProperty("reasoning_effort");
+  expect(sent[1]?.thinking).toEqual({ type: "disabled" });
+  expect(sent[1]).not.toHaveProperty("reasoning_effort");
+  for (const body of sent.slice(2)) {
+    expect(body.thinking).toEqual({ type: "enabled" });
+    expect(body.reasoning_effort).toBe("high");
+    expect(body).not.toHaveProperty("reasoning");
+  }
+});
+
+it("refuses a caller override of a verified OpenCode Go value before HTTP", async () => {
+  const catalogModel: Model = {
+    ...firstModel(createOpencodeProvider()),
+    thinkingLevels: { low: "low", max: "max" },
+  };
+  const provider = createOpencodeProviderWithCatalog([catalogModel]);
+  const changedModel = { ...firstModel(provider), thinkingLevels: { low: "high", max: "max" } };
+  let fetchCalls = 0;
+
+  await withFixtureFetch(
+    async () => {
+      fetchCalls += 1;
+      return reply();
+    },
+    async () => {
+      await expect(
+        provider
+          .stream(changedModel, { messages: [] }, { ...baseOptions, thinkingLevel: "low" })
+          .result(),
+      ).rejects.toThrow(/Thinking Level/i);
     },
   );
   expect(fetchCalls).toBe(0);

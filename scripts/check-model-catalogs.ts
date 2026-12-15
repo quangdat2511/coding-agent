@@ -77,6 +77,13 @@ function entryProblems(provider: string, entry: Record<string, unknown>): string
   const check = checkComposedModel(entry);
   if (!check.ok) {
     problems.push(...check.problems.map(({ field, code }) => `${field.join(".")} (${code})`));
+  } else if (
+    provider === "opencode" &&
+    isObject(entry.thinkingLevels) &&
+    Object.hasOwn(entry.thinkingLevels, "off") &&
+    entry.thinkingLevels.off !== "disabled"
+  ) {
+    problems.push('OpenCode Go thinkingLevels.off must be "disabled"');
   }
   return problems;
 }

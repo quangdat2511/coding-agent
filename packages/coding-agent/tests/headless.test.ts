@@ -315,6 +315,8 @@ describe("a headless run of the named task on OpenCode Go", () => {
           expect(request.url).toBe("https://opencode.ai/inference/go/openai/v1/chat/completions");
           expect(request.headers.get("user-agent")).toBe(`coding-agent/${BUILD_INFO.version}`);
           expect(request.headers.get("authorization")).toBe(`Bearer ${secret}`);
+          expect(request.body).not.toHaveProperty("thinking");
+          expect(request.body).not.toHaveProperty("reasoning_effort");
         }
         const session = sent[0]?.headers.get("x-opencode-session");
         expect(session).toBeTruthy();

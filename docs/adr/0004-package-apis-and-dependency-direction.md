@@ -203,7 +203,7 @@ resolve the model's declared provider value from `Model.thinkingLevels` and refu
 levels or models without declarations before any HTTP request, without adjusting or clamping. For
 Chat Completions, OpenAI, Custom `chat_completions`, and xAI map the resolved value (including a
 declared `off` value) to `reasoning_effort`, OpenRouter maps it to `reasoning.effort`, and OpenCode
-Go refuses `thinkingLevel` until gateway pass-through is verified.
+Go accepts only the model/value pairs declared after gateway pass-through is verified (CDA-369).
 
 **Amendment (CDA-367).** Google `generateContent` sends the model's declared value in
 `generationConfig.thinkingConfig.thinkingLevel`. An omitted level leaves `thinkingConfig` unset.
@@ -231,6 +231,13 @@ The Anthropic Model Catalog has no Thinking Level declarations. A live tool loop
 CDA-364 send-back path must verify each named value for its model before it is declared. Live
 verification for this amendment is pending usable Provider Credentials. Models controlled only
 by a token budget receive no Thinking Level declaration.
+
+**Amendment (CDA-369).** OpenCode Go sends the declared non-off value as `reasoning_effort`
+with `thinking: { type: "enabled" }`. For a declared `off` it sends only
+`thinking: { type: "disabled" }`. Omission leaves both fields unset. The adapter refuses
+a level before HTTP unless the supplied model's value matches the maintained OpenCode Go Model
+Catalog for that model and level. The catalog remains without Thinking Level declarations while
+live gateway verification is pending (see §10).
 
 ### 3. `@coding-agent/agent-core`
 
@@ -1472,6 +1479,25 @@ recorded here. `packages/ai/examples/opencode-reasoning-tool-loop.ts` runs the c
 on `deepseek-v4.1-flash`, then one whose history holds Assistant Messages from another model. Only
 if the gateway refuses the second case does the adapter send `reasoning_content: ""` on those
 messages, for the `opencode` path alone.
+
+**Amendment (CDA-369).** On 2026-12-15, the repository provider attempted the A3 live check
+with the available credentials. OpenCode Go refused the initial default request for
+`deepseek-v4.1-flash` with HTTP 403 (`permission_error`) and the request used to obtain earlier
+`deepseek-v4-pro` history with HTTP 400 (`invalid_request_error`, region/privacy restriction).
+A second credential source returned HTTP 401. No Tool Call completed. These responses provide
+no evidence about mixed-model replay or Thinking Level pass-through.
+
+Once a usable credential has access to both models, run
+`bun packages/ai/examples/opencode-reasoning-tool-loop.ts opencode` from the repository root.
+After A3 passes, run `bun packages/ai/examples/opencode-reasoning-tool-loop.ts thinking <model> <level> <provider-value>`
+for each candidate model/value pair. For `off`, the provider value is `disabled`. Retain the
+model, API variant, wire fields, tool-loop outcome and generation IDs when available. The runner
+requires a valid Tool Call, a Tool Result in the final answer, and exact `reasoning_content`
+send-back on the next request for reasoned Tool Calls. For `off` it compares a reasoned default
+loop on the same model with an explicit off loop that produces and sends neither reasoning format. A successful loop with a non-off value shows
+wire shape and send-back; it does not establish that the upstream applied the requested effort.
+Record evidence that the gateway passes it through before adding the verified value to the
+maintained catalog. Keep the paths covered offline with fake HTTP.
 
 ## Consequences
 
