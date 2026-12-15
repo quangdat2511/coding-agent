@@ -66,6 +66,9 @@ export const hang: Respond = hangQuiescingAfter(0);
 // Read by hang-provider.ts: the milliseconds a request takes to quiesce, or "Infinity".
 export const HANG_QUIESCE_MS_ENV_VAR = "CODING_AGENT_TEST_HANG_QUIESCE_MS";
 
+// Read by replay-provider.ts: the file that a `held:` answer waits for.
+export const RELEASE_FILE_ENV_VAR = "CODING_AGENT_TEST_RELEASE_FILE";
+
 // The naming request of an interactive Session (ADR 0009 §4.10) runs beside its first Agent Run,
 // so it would take whichever recorded response came next. A replay answers it apart, and refuses it
 // unless a test gives it an answer, so that the first line stays the Session name.
@@ -74,8 +77,12 @@ export interface NamingReplay {
   readonly sent?: SentRequest[];
 }
 
-const isNamingRequest = (request: SentRequest): boolean =>
-  JSON.stringify(request.body).includes(NAMING_SYSTEM_PROMPT);
+export const isNamingBody = (body: string): boolean => body.includes(NAMING_SYSTEM_PROMPT);
+
+// The TUI's layout engine, Yoga, fetches its WebAssembly from a data: URL when it loads, which is
+// not a request to the provider.
+export const isDataUrl = (input: string | URL | Request): boolean =>
+  (input instanceof Request ? input.url : input.toString()).startsWith("data:");
 
 const refuseNaming: Respond = () =>
   new Response(JSON.stringify({ error: { message: "the naming request is not replayed" } }), {
@@ -99,7 +106,7 @@ export function providerFetch(
         body: text === "" ? {} : JSON.parse(text),
         signal: init?.signal ?? undefined,
       };
-      if (isNamingRequest(request)) {
+      if (isNamingBody(JSON.stringify(request.body))) {
         naming.sent?.push(request);
         return (naming.respond ?? refuseNaming)(request);
       }
