@@ -39,6 +39,11 @@ export function createOpencodeProvider(options?: OpencodeProviderOptions): Provi
     },
     headers: () => ({ "x-opencode-session": opencodeSession }),
     models: applyCapabilities(OPENCODE_MODELS, defaultCaps, options?.modelOverrides),
-    api: { stream: createChatCompletionsStream({ thinkingLevelMapping: "unsupported" }) },
+    api: {
+      stream: createChatCompletionsStream({
+        roundTripReasoning: true,
+        thinkingLevelMapping: "unsupported",
+      }),
+    },
   });
 }

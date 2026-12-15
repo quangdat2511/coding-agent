@@ -324,6 +324,52 @@ describe("a headless run of the named task on OpenCode Go", () => {
     );
   });
 
+  it("sends the first turn's reasoning back with its Tool Result and logs the Reasoning Block", async () => {
+    const reasoning = "The task names one file. ";
+    // The recorded first turn has no reasoning, so one chunk of it goes before the recording.
+    const reasonedTurn: Respond = async (request) => {
+      const recorded = await (await replay(turns[0] as string)(request)).text();
+      const chunk = {
+        choices: [{ index: 0, finish_reason: null, delta: { reasoning_content: reasoning } }],
+      };
+      return new Response(`data: ${JSON.stringify(chunk)}\n\n${recorded}`, {
+        headers: { "content-type": "text/event-stream" },
+      });
+    };
+
+    await runNamedTask(
+      inOrder([reasonedTurn, replay(turns[1] as string)]),
+      async ({ result, sent, stdout, outputDir }) => {
+        expect(result.exitCode).toBe(0);
+        expect(JSON.stringify(sent[0]?.body)).not.toContain("reasoning_content");
+
+        const messages = sent[1]?.body.messages as { role: string }[];
+        expect(messages.at(-2)).toMatchObject({
+          role: "assistant",
+          content: "I'll read the file first.",
+          reasoning_content: reasoning,
+          tool_calls: [{ id: "call_named_read_1", function: { name: "read" } }],
+        });
+        expect(messages.at(-1)).toMatchObject({ role: "tool", tool_call_id: "call_named_read_1" });
+
+        expect(stdout).not.toContain(reasoning);
+        const [first] = (await loggedEvents(outputDir)).filter(
+          ({ type }) => type === "assistant_message_completed",
+        );
+        expect(first?.data).toMatchObject({
+          message: {
+            content: [
+              { type: "reasoning", text: reasoning, api: "chat_completions" },
+              { type: "text", text: "I'll read the file first." },
+              { type: "tool_call", toolCallId: "call_named_read_1" },
+            ],
+          },
+        });
+      },
+      { target, env: { OPENCODE_API_KEY: secret } },
+    );
+  });
+
   it("records provider opencode, the model id and pricing in run.json and the Go provider total in result.json", async () => {
     await runNamedTask(
       replayInOrder(turns),

@@ -239,3 +239,11 @@ On 2026-11-24, [CDA-147](https://datn-fit-hcmus.atlassian.net/browse/CDA-147) am
 
 - **Terminology**: Agent Session is renamed Agent Run, following ADR 0002 §8, and this record uses
   the new name in place. The `x-opencode-session` header keeps its name. Behavior is unchanged.
+
+On 2026-12-14, [CDA-365](https://datn-fit-hcmus.atlassian.net/browse/CDA-365) amended this record:
+
+- **Cost figures**: the OpenCode Go path sends the `reasoning_content` of earlier turns back
+  ([ADR 0004](./0004-package-apis-and-dependency-direction.md) §10), so each request carries more
+  input. The cost figures above are estimates until the next smoke job that
+  [ADR 0005](./0005-terminalbench-evaluation-protocol.md) §7 runs measures them. No price changes,
+  and no smoke job has run for this change. The live tool-loop check of the path is also pending.
