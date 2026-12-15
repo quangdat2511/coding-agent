@@ -434,10 +434,11 @@ Note.
 - Once, right after the first `run_started` and in parallel with that run, Coding Agent sends §2's
   naming request to the Session's model through the same `ModelPort`, with no tools and a 30 s
   timeout. **Amendment (CDA-368).** Naming requests Thinking Level `off` where the model supports
-  it and omits the level otherwise. Only `anthropic` gets a cap:
-  1,024 output tokens. The other providers keep their default, because one shared cap breaks
-  models: OpenAI reasoning models reject `max_tokens`, and a model that reasons first can spend a
-  small cap before it writes the name.
+  it and omits the level otherwise. Coding Agent requests an output cap of 1,024 tokens for
+  `anthropic` before applying the model's known Output Limit
+  ([ADR 0004 §2](./0004-package-apis-and-dependency-direction.md)). The other providers keep their
+  default. OpenAI reasoning models reject `max_tokens`, and a model that reasons first can spend
+  a small cap before it writes the name.
 - Only an answer that ended with `end_turn` or `stop_sequence` names the Session. Any other finish
   reason, such as `max_output_tokens` or `content_filter`, can cut the answer, so it is a failure.
 - The answer's first line, with control characters and quotes removed, redacted and cut to 60

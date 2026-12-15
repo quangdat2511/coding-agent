@@ -117,12 +117,13 @@ Each part of the decision is recorded once:
 
 - Compaction Threshold = Context Window − Output Reserve.
 - Output Reserve = max(the `outputReserve` setting, the output cap that Coding Agent sends for the
-  Session's model). The setting defaults to 16,384 (§5). Today only `anthropic` has an output cap,
-  32,000 (`SAMPLING_BY_PROVIDER` in `packages/coding-agent/src/run-config.ts`).
+  Session's model). The setting defaults to 16,384 (§5). For an ordinary Model Turn, Coding Agent
+  requests 32,000 output tokens for `anthropic` before applying the model's known Output Limit
+  ([ADR 0004 §2](./0004-package-apis-and-dependency-direction.md)).
 - If the result is below half the Context Window, the threshold is half the Context Window. A small
   window then does not compact before every Model Turn.
 - If Context Tokens are above the threshold, the `shouldCompact` method of the port returns true.
-- Examples:
+- Examples using the output cap actually sent:
 
 | Context Window | Output cap | Compaction Threshold |
 | --- | --- | --- |
