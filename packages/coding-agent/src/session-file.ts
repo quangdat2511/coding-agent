@@ -128,16 +128,18 @@ export interface SessionFileSystem {
 export interface SessionFile {
   // `submissionId` names the Coding Task of a `run_started`.
   save(event: RunEvent, submissionId?: string): void;
-  // Appends a `name` record. Only after the first run_started, which creates the file.
+  // Appends a `name` record. Only after the first run_started, so the file exists.
   saveName(naming: SessionNaming, occurredAt: string): void;
-  // Appends an `extension_entry` record, or buffers it until the first run_started creates the file.
+  // Appends an `extension_entry` record, or buffers it until the first accepted Coding Task creates
+  // the file.
   saveExtensionEntry(entry: StoredExtensionEntry): void;
-  // Appends an `extension_message` record, or buffers it until the first run_started creates the file.
+  // Appends an `extension_message` record, or buffers it until the first accepted Coding Task
+  // creates the file.
   // Callers (such as SessionController / ctx.sendMessage) should call `prepareExtensionMessage`
   // synchronously before `trySave` or active-run deferral so validation errors throw back to the
   // extension rather than becoming persistence notices; this method also validates defensively.
   saveExtensionMessage(message: StoredExtensionMessage): void;
-  // Appends a `usage` record, or buffers it until the first run_started creates the file.
+  // Appends a `usage` record, or buffers it until the first accepted Coding Task creates the file.
   saveUsage(entry: StoredUsageEntry): void;
   saveCompaction(compaction: StoredCompaction): void;
   // Appends a `session_model_selected` record, or buffers it until the first accepted Coding Task

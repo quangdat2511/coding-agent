@@ -571,9 +571,13 @@ function latestCompactionOf(log: readonly SessionLogEntry[]): LatestCompaction |
   return folded.ok ? folded.latestCompaction : undefined;
 }
 
-// Whether a Session's log holds a Coding Task, which a resumed Session's file was saved with.
+// Whether a Session's log holds a Coding Task, which a resumed Session's file was saved with. A
+// Coding Task accepted for starting is saved before its Agent Run opens, so one that never opened
+// a run counts too (ADR 0009 §4.5).
 function hasCodingTask(log: readonly SessionLogEntry[]): boolean {
-  return log.some((entry) => entry.type === "run_started");
+  return log.some(
+    (entry) => entry.type === "run_started" || entry.type === "submission_not_started",
+  );
 }
 
 function isCompletedCompaction(entry: SessionLogEntry): boolean {
@@ -755,7 +759,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // use first when it is another (ADR 0009 §4.11).
   let persistedSelection = opened.savedSelection;
   const newSubmissionId = options.newSubmissionId ?? (() => `submission-${crypto.randomUUID()}`);
-  // Whether the Session has a Session file: it is created with the first saved run_started.
+  // Whether the Session has a Session file: it is created with the first Coding Task accepted.
   let onDisk = hasCodingTask(log);
   let openRun = options.openRun;
   let compact = options.compact;
@@ -1133,7 +1137,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (turnExtensionMessage !== undefined) saveExtensionMessage(turnExtensionMessage);
     save(event, current);
     followExtensionUi(event);
-    // After the save, which creates the Session file at the first run_started.
+    // After the save, so the first run_started is on disk before the naming request starts.
     if (event.type === "run_started") askName(event.data.task.objective);
     // A taken Steer has left the queue (ADR 0009 §3.2), and a completed Model Turn updates the
     // Session Usage.

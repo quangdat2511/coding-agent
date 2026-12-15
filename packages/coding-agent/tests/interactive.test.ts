@@ -42,6 +42,7 @@ import {
 } from "../src/provider-directory.ts";
 import { captureCredentialSnapshot } from "../src/run-config.ts";
 import type { SessionController } from "../src/session-controller.ts";
+import { SCHEMA_VERSION } from "../src/session-file.ts";
 import { nodeHostProbes, shownPath } from "../src/session-lock.ts";
 import { NAMING_SYSTEM_PROMPT } from "../src/session-name.ts";
 import { sessionsFolder } from "../src/sessions-folder.ts";
@@ -1317,8 +1318,15 @@ describe("the Session file", () => {
       codingAgent: { version: "0.0.1", commit: null },
       tools: ["bash"],
     });
-    expect(events[0]).toMatchObject({ type: "run_started", sequence: 1 });
-    expect(events.at(-1)).toMatchObject({ type: "run_settled" });
+    // The selection and the prompt are saved first, then the Agent Run (ADR 0009 §4.5).
+    expect(events.slice(0, 2).map(({ record }) => record)).toEqual([
+      "session_model_selected",
+      "coding_task_submitted",
+    ]);
+    expect(events[1]).toMatchObject({ text: "Make the tests pass" });
+    const runEvents = events.filter(({ record }) => record === "event");
+    expect(runEvents[0]).toMatchObject({ type: "run_started", sequence: 1 });
+    expect(runEvents.at(-1)).toMatchObject({ type: "run_settled" });
     await finish(run);
   });
 
@@ -2225,7 +2233,10 @@ describe("--session", () => {
       condition: "newer",
       change: (lines: string[]) => [
         ...lines,
-        recordLine("event", {}).replace('"schemaVersion":1', '"schemaVersion":3'),
+        recordLine("event", {}).replace(
+          '"schemaVersion":1',
+          `"schemaVersion":${SCHEMA_VERSION + 1}`,
+        ),
       ],
       shown: "0b8f7a2e was saved by a newer Coding Agent. Use --resume to pick another.",
     },

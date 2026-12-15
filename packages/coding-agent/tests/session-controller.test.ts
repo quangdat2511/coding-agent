@@ -572,6 +572,50 @@ describe("a Session with a Session file", () => {
     });
   });
 
+  it("saves the prompt of a Follow-up before its run, and names that submission on its run_started", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const { controller, log } = start({
+        sessionFile: createSessionFile(sessionFileOptions(folder)),
+      });
+      const first = runIdOf(
+        await controller.act("session.submit", { text: "first", kind: "steer" }),
+      );
+      const approvalId = await approvalOf(log, first);
+      await controller.act("session.submit", { text: "second", kind: "followUp" });
+      const decided = await controller.act("run.resolveApproval", {
+        runId: first,
+        approvalId,
+        decision: "allow",
+      });
+      expect(decided).toEqual({ ok: true });
+
+      // The first run succeeds, and the Follow-up opens its own run, which waits for an Approval.
+      let lines = await savedLines(folder);
+      for (let tries = 0; tries < 100; tries++) {
+        lines = await savedLines(folder);
+        if (lines.filter(({ type }) => type === "run_started").length === 2) break;
+        await Bun.sleep(50);
+      }
+      controller.stop();
+      await controller.idle();
+
+      const submitted = lines.filter(({ record }) => record === "coding_task_submitted");
+      expect(submitted.map(({ text }) => text)).toEqual(["first", "second"]);
+      const started = lines.filter(({ type }) => type === "run_started");
+      expect(started.map(({ schemaVersion }) => schemaVersion)).toEqual([3, 3]);
+      expect(started.map(({ submissionId }) => submissionId)).toEqual(
+        submitted.map(({ submissionId }) => submissionId),
+      );
+      expect(new Set(submitted.map(({ submissionId }) => submissionId)).size).toBe(2);
+      // The prompt of the Follow-up is saved before its run starts, and the selection only once.
+      const order = lines.map(({ record, type }) => type ?? record);
+      expect(order.indexOf("coding_task_submitted", order.indexOf("run_settled"))).toBeLessThan(
+        order.lastIndexOf("run_started"),
+      );
+      expect(order.filter((record) => record === "session_model_selected")).toHaveLength(1);
+    });
+  });
+
   it.each([
     { failing: "create", attempted: ["create"] },
     { failing: "append", attempted: ["create", "append"] },
@@ -2611,6 +2655,31 @@ describe("the Session Actions", () => {
     await runTask(ran, "first", "cancel");
     expect(saved).toContain("run_started");
     expect(await previousSaved(ran)).toBe(true);
+  });
+
+  it("says that the Session left behind is saved when its only Coding Task never started", async () => {
+    // A resumed Session whose file holds a prompt that opened no Agent Run, and no run_started.
+    const saved: string[] = [];
+    const file: SessionFile = {
+      save: (event) => saved.push(event.type),
+      ...noSubmissionRecords,
+      saveName: () => {},
+      saveExtensionEntry: () => {},
+      saveExtensionMessage: () => {},
+      saveUsage: () => {},
+      saveCompaction: () => {},
+    };
+    const { controller } = start({
+      sessionFile: file,
+      sessions: fakeSwitcher().sessions,
+      savedSession: {
+        log: [{ type: "submission_not_started", submissionId: "submission-1", text: "Fix it" }],
+      },
+    });
+
+    const reply = await controller.act("session.new", { discard: 0 });
+
+    expect(reply.ok ? reply.previousSaved : reply).toBe(true);
   });
 
   it("switch to a new Session: the new lock first, then another opened, then the old lock released", async () => {

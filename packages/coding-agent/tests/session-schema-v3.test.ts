@@ -520,7 +520,7 @@ describe("the Session view", () => {
       model.sessionView.map((entry) => [entry.kind, "text" in entry ? entry.text : ""]),
     ).toEqual([
       ["user", "Fix it"],
-      ["notice", "This Coding Task did not start: boom. It was not sent again."],
+      ["notice", "This Coding Task did not start: boom. Resume does not send it again."],
     ]);
   });
 
@@ -532,7 +532,7 @@ describe("the Session view", () => {
 
     expect(model.sessionView.at(-1)).toMatchObject({
       kind: "notice",
-      text: "This Coding Task did not start: Coding Agent stopped first. It was not sent again.",
+      text: "This Coding Task did not start: Coding Agent stopped first. Resume does not send it again.",
     });
   });
 });
@@ -629,6 +629,38 @@ describe("a Session Controller with a Session file on disk", () => {
           reason: "the Transcript is not valid",
         },
       ]);
+    });
+  });
+
+  it("shows the same Usage of the earlier Agent Runs once the version 3 records follow them", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const earlier = [
+        headerLine(SAVED_SESSION_ID, root),
+        promptLine(),
+        ...runLines("run-1", "Fix it", "11:00"),
+        ...runLines("run-2", "Then this", "12:00"),
+      ];
+      const upgraded = [
+        ...earlier,
+        selectionLine("anthropic", "claude-opus-5"),
+        submittedLine("submission-1", "Next", "13:00:00"),
+        notStartedLine("submission-1", "boom", "13:00:01"),
+        v3("routing_call_started", routingCall),
+        v3("routing_call_completed", routingCompleted),
+      ];
+      const usageAfterResume = (lines: readonly string[]) => {
+        const saved = parseSavedSession(bytesOf(lines));
+        if (saved === undefined) throw new Error("not a Session file");
+        const controller = startOn(createSessionFile(sessionFileOptions(folder)), {
+          saved: { log: saved.log },
+        });
+        return controller.state().session.usage;
+      };
+
+      const before = usageAfterResume(earlier);
+      expect(before).toEqual({ inputTokens: 2, outputTokens: 2 });
+      // Neither the selection, a Coding Task, nor a Routing Call changes what was spent before.
+      expect(usageAfterResume(upgraded)).toEqual(before);
     });
   });
 

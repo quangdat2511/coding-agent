@@ -377,7 +377,8 @@ three compaction lines that the last bullet below names:
   since the Session was created come first, then the `session_model_selected` of the model in use,
   then the `coding_task_submitted`. The Agent Run opens after that, so a Coding Task whose run
   cannot open leaves its prompt in the file, followed by a `coding_task_not_started` with the
-  reason. A draft, a model or Thinking Level change, or an empty prompt in a new Session creates no
+  reason. The Run Events of that run are not saved, since it never started: no Agent Run is made up
+  for it. A draft, a model or Thinking Level change, or an empty prompt in a new Session creates no
   file. A write that fails keeps §4.5's rule.
 - Each line is appended synchronously as Coding Agent receives it, with no fsync, so a kill loses at
   most the line being written. Only the holder of the Session lock writes (§5).

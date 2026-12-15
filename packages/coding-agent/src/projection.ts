@@ -221,7 +221,7 @@ function projectNotStartedTask(task: SessionSubmissionNotStarted, prev: TuiModel
     {
       kind: "notice",
       id: `submission/${task.submissionId}/notice`,
-      text: `This Coding Task did not start: ${why}. It was not sent again.`,
+      text: `This Coding Task did not start: ${why}. Resume does not send it again.`,
     },
   );
 }
