@@ -1494,10 +1494,11 @@ for each candidate model/value pair. For `off`, the provider value is `disabled`
 model, API variant, wire fields, tool-loop outcome and generation IDs when available. The runner
 requires a valid Tool Call, a Tool Result in the final answer, and exact `reasoning_content`
 send-back on the next request for reasoned Tool Calls. For `off` it compares a reasoned default
-loop on the same model with an explicit off loop that produces and sends neither reasoning format. A successful loop with a non-off value shows
-wire shape and send-back; it does not establish that the upstream applied the requested effort.
-Record evidence that the gateway passes it through before adding the verified value to the
-maintained catalog. Keep the paths covered offline with fake HTTP.
+loop on the same model with an explicit off loop that produces and sends neither reasoning format.
+A successful loop with a non-off value shows wire shape and send-back; it does not establish that
+the upstream applied the requested Thinking Level. Record evidence that the gateway passes it
+through before adding the verified value to the maintained catalog. Keep the paths covered offline
+with fake HTTP.
 
 ## Consequences
 

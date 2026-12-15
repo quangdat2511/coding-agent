@@ -430,7 +430,8 @@ async function checkCandidate(candidate: ThinkingCandidate): Promise<void> {
   console.log(`RESULT  candidate=${model.id}/${level}=${value}  tool-loop=${verdict}`);
   if (level !== "off" && verdict === "passed") {
     console.log(
-      "The loop confirms wire shape and send-back. Verify upstream effort separately before declaring it.",
+      "The loop confirms wire shape and send-back. " +
+        "Verify the upstream applied the Thinking Level separately before declaring it.",
     );
   }
   if (verdict !== "passed") process.exitCode = 1;

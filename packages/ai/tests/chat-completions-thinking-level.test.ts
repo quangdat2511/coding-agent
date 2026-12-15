@@ -1,4 +1,5 @@
 import { expect, it } from "bun:test";
+import { Type } from "typebox";
 import {
   createCustomProvider,
   createOpenAIProvider,
@@ -6,6 +7,7 @@ import {
   createOpenRouterProvider,
   createProviderDirectory,
   createXaiProvider,
+  type Message,
   type Model,
   type ModelStream,
   type ModelStreamEvent,
@@ -404,6 +406,117 @@ it("refuses a caller override of a verified OpenCode Go value before HTTP", asyn
         provider
           .stream(changedModel, { messages: [] }, { ...baseOptions, thinkingLevel: "low" })
           .result(),
+      ).rejects.toThrow(/Thinking Level/i);
+    },
+  );
+  expect(fetchCalls).toBe(0);
+});
+
+it("keeps reasoning_effort absent across an OpenCode Go off tool loop", async () => {
+  const candidate: Model = {
+    ...firstModel(createOpencodeProvider()),
+    thinkingLevels: { off: "disabled", max: "high" },
+  };
+  const provider = createOpencodeProviderWithCatalog([candidate]);
+  const model = firstModel(provider);
+  const tools = [
+    {
+      name: "lookup",
+      description: "Look up a value",
+      parameters: Type.Object({ key: Type.String() }),
+    },
+  ];
+  const sent: Record<string, unknown>[] = [];
+  let turn = 0;
+
+  let finalContent: Message["content"] | undefined;
+  await withFixtureFetch(
+    async (request) => {
+      sent.push((await request.json()) as Record<string, unknown>);
+      turn += 1;
+      if (turn === 1) {
+        return sseResponse(
+          [
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call-1",
+                        type: "function",
+                        function: { name: "lookup", arguments: '{"key":"alpha"}' },
+                      },
+                    ],
+                  },
+                  finish_reason: null,
+                },
+              ],
+            })}\n\n`,
+            `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "tool_calls" }] })}\n\n`,
+            "data: [DONE]\n\n",
+          ].join(""),
+        );
+      }
+      return reply("alpha is one");
+    },
+    async () => {
+      const messages: Message[] = [{ role: "user", content: "Look up alpha." }];
+      const first = await provider
+        .stream(model, { messages, tools }, { ...baseOptions, thinkingLevel: "off" })
+        .result();
+      messages.push(first, {
+        role: "user",
+        content: [{ type: "tool_result", toolCallId: "call-1", content: "one", isError: false }],
+      });
+      const second = await provider
+        .stream(model, { messages, tools }, { ...baseOptions, thinkingLevel: "off" })
+        .result();
+      finalContent = second.content;
+    },
+  );
+
+  expect(finalContent).toEqual([{ type: "text", text: "alpha is one" }]);
+  expect(sent).toHaveLength(2);
+  for (const body of sent) {
+    expect(body.thinking).toEqual({ type: "disabled" });
+    expect(body).not.toHaveProperty("reasoning_effort");
+  }
+  expect(sent[1]?.messages).toEqual([
+    { role: "user", content: "Look up alpha." },
+    {
+      role: "assistant",
+      content: null,
+      tool_calls: [
+        {
+          id: "call-1",
+          type: "function",
+          function: { name: "lookup", arguments: '{"key":"alpha"}' },
+        },
+      ],
+    },
+    { role: "tool", tool_call_id: "call-1", content: "one" },
+  ]);
+});
+
+it("refuses an undeclared level on an OpenCode Go model with other verified levels before HTTP", async () => {
+  const catalogModel: Model = {
+    ...firstModel(createOpencodeProvider()),
+    thinkingLevels: { high: "high", max: "high" },
+  };
+  const provider = createOpencodeProviderWithCatalog([catalogModel]);
+  const model = firstModel(provider);
+  let fetchCalls = 0;
+
+  await withFixtureFetch(
+    async () => {
+      fetchCalls += 1;
+      return reply();
+    },
+    async () => {
+      await expect(
+        provider.stream(model, { messages: [] }, { ...baseOptions, thinkingLevel: "low" }).result(),
       ).rejects.toThrow(/Thinking Level/i);
     },
   );
