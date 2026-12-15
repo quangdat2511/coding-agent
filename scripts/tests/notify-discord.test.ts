@@ -18,7 +18,6 @@ import {
   planEvent,
   planLateReviews,
   planMainPush,
-  planPush,
   planReminder,
   planReview,
   type Replies,
@@ -27,7 +26,6 @@ import {
   reviewBurst,
   run,
   SCHEDULE_MINUTE,
-  sameChange,
   scheduledHour,
   type ThreadRecord,
   type TimelineEvent,
@@ -245,42 +243,6 @@ describe("planEvent", () => {
   });
 });
 
-describe("planPush", () => {
-  const push = {
-    sha: "abcdef1234567890",
-    title: "fix the summary",
-    reviewers: ["bob", "carol"],
-    sameChange: false,
-  };
-
-  it("notes the head commit and pings the reviewers", () => {
-    const plan = planPush(event({ action: "synchronize" }), record(), config, push);
-    if (plan.kind !== "note") throw new Error(`expected note, got ${plan.kind}`);
-    expect(plan.message.content).toBe(
-      "Chủ PR vừa push code mới: `abcdef1` fix the summary\nReviewer: <@222>, @carol",
-    );
-    expect(plan.message.allowed_mentions.users).toEqual(["222"]);
-  });
-
-  it("skips drafts, pull requests without a post, and missing details", () => {
-    expect(planPush(event({ action: "synchronize" }, true), record(), config, push).kind).toBe(
-      "skip",
-    );
-    expect(planPush(event({ action: "synchronize" }), undefined, config, push).kind).toBe("skip");
-    expect(planPush(event({ action: "synchronize" }), record(), config, undefined).kind).toBe(
-      "skip",
-    );
-  });
-
-  it("skips a push that left the change as it was, because the reviewers have nothing new", () => {
-    const rebased = { ...push, sameChange: true };
-    expect(planPush(event({ action: "synchronize" }), record(), config, rebased)).toEqual({
-      kind: "skip",
-      reason: "The push left the change of the pull request as it was.",
-    });
-  });
-});
-
 // A review submitted `minutes` after NOW.
 function review(id: number, state: string, login: string, minutes = 0): Review {
   return { id, state, login, submittedAt: new Date(NOW + minutes * 60 * 1000).toISOString() };
@@ -487,10 +449,7 @@ describe("planMainPush", () => {
     const plan = planMainPush("Alice", conflict, merged, AFTER, config);
     if (plan.kind !== "note") throw new Error(`expected note, got ${plan.kind}`);
     expect(plan.message.content).toBe(
-      [
-        "<@111> PR đang conflict với `main` sau khi #98 của <@222> được merge.",
-        "Khi còn conflict, GitHub không chạy CI và không báo review mới vào post này. Rebase lên `main` để gỡ conflict. Review trong lúc conflict sẽ được báo bù ở lần push sau.",
-      ].join("\n"),
+      "<@111> PR đang conflict với `main` sau khi #98 của <@222> được merge.",
     );
     expect(plan.message.allowed_mentions.users).toEqual(["111"]);
   });
@@ -498,8 +457,9 @@ describe("planMainPush", () => {
   it("names the commit when no pull request was merged", () => {
     const plan = planMainPush("Alice", conflict, undefined, AFTER, config);
     if (plan.kind !== "note") throw new Error(`expected note, got ${plan.kind}`);
-    const [first] = plan.message.content.split("\n");
-    expect(first).toBe("<@111> PR đang conflict với `main` sau commit `abcdef1` mới trên `main`.");
+    expect(plan.message.content).toBe(
+      "<@111> PR đang conflict với `main` sau commit `abcdef1` mới trên `main`.",
+    );
   });
 
   it("skips a branch that is only out of date, because GitHub shows that itself", () => {
@@ -518,7 +478,7 @@ describe("planMainPush", () => {
   });
 });
 
-describe("branchChange and sameChange", () => {
+describe("branchChange", () => {
   let directory = "";
 
   afterEach(async () => {
@@ -593,62 +553,6 @@ describe("branchChange and sameChange", () => {
     });
     // About 25 git processes, which take more than the default 5 seconds on Windows.
   }, 30_000);
-
-  it("tells a clean rebase from a push that changes the diff", async () => {
-    directory = await mkdtemp(join(tmpdir(), "notify-discord-git-"));
-    const git = gitIn(directory);
-    const commit = async (file: string, content: string): Promise<string> => {
-      await writeFile(join(directory, file), content);
-      await git(["add", "-A"]);
-      const committed = await git(["commit", "-q", "-m", `change ${file}`]);
-      if (committed.exitCode !== 0) throw new Error(committed.stderr);
-      return (await git(["rev-parse", "HEAD"])).stdout.trim();
-    };
-    const lines = Array.from({ length: 20 }, (_, index) => `line ${index + 1}`);
-    const file = (edit: (all: string[]) => void, top: string[] = []): string => {
-      const all = [...top, ...lines];
-      edit(all);
-      return `${all.join("\n")}\n`;
-    };
-
-    await git(["init", "-q", "-b", "main"]);
-    const base = await commit(
-      "a.txt",
-      file(() => {}),
-    );
-    await git(["switch", "-q", "-c", "feature", base]);
-    const before = await commit(
-      "a.txt",
-      file((all) => all.splice(14, 1, "feature")),
-    );
-    await git(["switch", "-q", "main"]);
-    await commit("b.txt", "other\n");
-    // Main adds lines at the top, so the hunk of the feature moves to other line numbers.
-    const top = ["new 1", "new 2", "new 3"];
-    const m2 = await commit(
-      "a.txt",
-      file(() => {}, top),
-    );
-    const onNewMain = async (branch: string, edit: (all: string[]) => void) => {
-      await git(["switch", "-q", "-c", branch, m2]);
-      return commit("a.txt", file(edit, top));
-    };
-    const rebased = await onNewMain("rebased", (all) => all.splice(17, 1, "feature"));
-    const edited = await onNewMain("edited", (all) => all.splice(17, 1, "feature, fixed"));
-    const spaced = await onNewMain("spaced", (all) => all.splice(17, 1, "feature "));
-
-    expect(await sameChange(git, "main", before, rebased)).toBe(true);
-    expect(await sameChange(git, "main", before, edited)).toBe(false);
-    expect(await sameChange(git, "main", before, spaced)).toBe(false);
-    // About 30 git processes, which take more than the default 5 seconds on Windows.
-  }, 30_000);
-
-  it("reports a git failure instead of a same change", async () => {
-    const failing: Git = async () => ({ exitCode: 128, stdout: "", stderr: "fatal: bad object" });
-    await expect(sameChange(failing, "main", "a", "b")).rejects.toThrow(
-      "git merge-base failed with 128: fatal: bad object",
-    );
-  });
 
   it("reports a git failure instead of a clean merge", async () => {
     const failing: Git = async () => ({ exitCode: 128, stdout: "", stderr: "fatal: bad object" });
@@ -1104,36 +1008,11 @@ describe("run", () => {
     expect(posts).toBe(1);
   });
 
-  it("notes a push and pings the requested reviewers and the people who reviewed", async () => {
-    const pushed = event({ action: "synchronize", after: "abcdef1234567890" });
-    const { calls, dependencies, env } = await setup(pushed, {
-      artifacts: [[artifact(7, "2026-11-02T00:00:00Z")]],
-      blobs: { 7: zip(JSON.stringify(record()), 0) },
-      responses: {
-        [`${API}/commits/abcdef1234567890`]: { commit: { message: "fix the summary\n\nDetails." } },
-        [`${API}/pulls/7/reviews?per_page=100&page=1`]: [
-          oldHeadReview(1, "COMMENTED", "dave", 0),
-          oldHeadReview(2, "COMMENTED", "Alice", 10),
-          oldHeadReview(3, "APPROVED", "bob", 20),
-          oldHeadReview(4, "COMMENTED", "copilot[bot]", 30),
-        ],
-      },
-    });
-
-    expect(await run(env, dependencies)).toBe("Posted to thread 999.");
-    expect(calls.at(-1)?.url).toBe(`${WEBHOOK}?thread_id=999`);
-    expect(calls.at(-1)?.body).toMatchObject({
-      content:
-        "Chủ PR vừa push code mới: `abcdef1` fix the summary\nReviewer: <@222>, @carol, @dave",
-      allowed_mentions: { parse: [], users: ["222"] },
-    });
-  });
-
-  it("does not read the push when the pull request has no post", async () => {
+  it("does not read the reviews when the pull request has no post", async () => {
     const pushed = event({ action: "synchronize", after: "abcdef1234567890" });
     const { calls, dependencies, env } = await setup(pushed);
     expect(await run(env, dependencies)).toBe("No post for this pull request.");
-    expect(calls.some((call) => call.url.includes("/commits/"))).toBe(false);
+    expect(calls.some((call) => call.url.includes("/reviews"))).toBe(false);
   });
 
   function relay(review: unknown) {
@@ -1273,9 +1152,7 @@ describe("run", () => {
     expect(posts.map((call) => call.url)).toEqual([`${WEBHOOK}?thread_id=999`]);
     expect(posts[0]?.body).toMatchObject({ allowed_mentions: { parse: [], users: ["111"] } });
     const content = (posts[0]?.body as { content?: string } | undefined)?.content;
-    expect(content).toStartWith(
-      "<@111> PR đang conflict với `main` sau khi #98 của <@222> được merge.\nKhi còn conflict,",
-    );
+    expect(content).toBe("<@111> PR đang conflict với `main` sau khi #98 của <@222> được merge.");
 
     expect(gitCalls.map((call) => call.args.join(" "))).toEqual([
       "fetch --no-tags --quiet origin +refs/pull/7/head:refs/discord/pr-7",
@@ -1328,96 +1205,33 @@ describe("run", () => {
   });
 
   const NEW_HEAD = "abcdef1234567890";
-  const FETCH_HEADS = `fetch --no-tags --quiet origin ${OLD_HEAD} ${NEW_HEAD}`;
-
-  // git's answers for a push from OLD_HEAD to NEW_HEAD, whose diffs from main are `before` and
-  // `after`. The hunk headers and index lines differ, as they do after a rebase.
-  function pushDiffs(before: string, after: string): Record<string, Partial<GitResult>> {
-    const diff = (index: string, hunk: string, body: string) =>
-      `diff --git a/a.txt b/a.txt\nindex ${index}\n--- a/a.txt\n+++ b/a.txt\n${hunk}\n${body}`;
-    return {
-      [`merge-base HEAD ${OLD_HEAD}`]: { stdout: "1111111\n" },
-      [`merge-base HEAD ${NEW_HEAD}`]: { stdout: "2222222\n" },
-      [`diff --no-color --no-ext-diff 1111111 ${OLD_HEAD}`]: {
-        stdout: diff("aaa..bbb 100644", "@@ -12,7 +12,7 @@", before),
-      },
-      [`diff --no-color --no-ext-diff 2222222 ${NEW_HEAD}`]: {
-        stdout: diff("ccc..ddd 100644", "@@ -15,7 +15,7 @@ top", after),
-      },
-    };
-  }
-
-  function latePush(
-    history: unknown[],
-    relayRuns: string[],
-    git = pushDiffs("-old\n+new\n", "-old\n+newer\n"),
-  ) {
+  function latePush(history: unknown[], relayRuns: string[]) {
     const runs = `${API}/actions/workflows/discord-pr-review-relay.yml/runs?event=pull_request_review&head_sha=${OLD_HEAD}&per_page=100&page=1`;
     return {
       artifacts: [[artifact(7, "2026-11-02T00:00:00Z")]],
       blobs: { 7: zip(JSON.stringify(record()), 0) },
       responses: {
-        [`${API}/commits/${NEW_HEAD}`]: { commit: { message: "fix the conflict" } },
         [`${API}/pulls/7/reviews?per_page=100&page=1`]: history,
         [runs]: { workflow_runs: relayRuns.map((created_at) => ({ created_at })) },
       },
-      git,
     };
   }
 
-  it("does not ping the reviewers for a push that left the change as it was", async () => {
+  it("posts nothing for a push when nobody reviewed the previous head", async () => {
     const pushed = event({ action: "synchronize", before: OLD_HEAD, after: NEW_HEAD });
-    const fixture = latePush([], [], pushDiffs("-old\n+new\n", "-old\n+new\n"));
-    const { calls, gitCalls, dependencies, env } = await setup(pushed, fixture);
+    const { calls, gitCalls, dependencies, env } = await setup(pushed, latePush([], []));
 
-    expect(await run(env, dependencies)).toBe(
-      "The push left the change of the pull request as it was.",
-    );
+    expect(await run(env, dependencies)).toBe("No missed review on the previous head.");
     expect(calls.some((call) => call.url.startsWith("https://discord.test/"))).toBe(false);
-    expect(gitCalls[0]?.args.join(" ")).toBe(FETCH_HEADS);
-    // The token reaches git through the environment, never through the arguments.
-    expect(gitCalls[0]?.env).toMatchObject({ GIT_CONFIG_COUNT: "1" });
-    expect(gitCalls.some((call) => call.args.join(" ").includes("token"))).toBe(false);
-    // The skipped note needs no commit title.
-    expect(calls.some((call) => call.url.includes("/commits/"))).toBe(false);
+    expect(gitCalls).toHaveLength(0);
   });
 
-  it("still reports a missed review when the push left the change as it was", async () => {
-    const pushed = event({ action: "synchronize", before: OLD_HEAD, after: NEW_HEAD });
-    const fixture = latePush(
-      [oldHeadReview(1, "CHANGES_REQUESTED", "bob", 60)],
-      [],
-      pushDiffs("-old\n+new\n", "-old\n+new\n"),
-    );
-    const { calls, dependencies, env } = await setup(pushed, fixture);
-
-    expect(await run(env, dependencies)).toBe(
-      [
-        "Posted a late review note to thread 999.",
-        "The push left the change of the pull request as it was.",
-      ].join("\n"),
-    );
-    const posts = calls.filter((call) => call.url.startsWith("https://discord.test/"));
-    expect(posts.map((call) => (call.body as { content: string }).content)).toEqual([
-      `<@222> yêu cầu sửa ${LATE}. <@111>`,
-    ]);
-  });
-
-  it("still pings the reviewers when git cannot compare the push", async () => {
-    const pushed = event({ action: "synchronize", before: OLD_HEAD, after: NEW_HEAD });
-    const fixture = latePush([], [], {
-      [FETCH_HEADS]: { exitCode: 128, stderr: "fatal: remote error: upload-pack: not our ref" },
-    });
-    const { calls, dependencies, env } = await setup(pushed, fixture);
-
-    expect(await run(env, dependencies)).toBe(
-      [
-        "::warning::Could not compare the push with the previous head: git fetch failed with 128: fatal: remote error: upload-pack: not our ref",
-        "Posted to thread 999.",
-      ].join("\n"),
-    );
-    const posts = calls.filter((call) => call.url.startsWith("https://discord.test/"));
-    expect(posts).toHaveLength(1);
+  it("skips a push to a draft", async () => {
+    const draft = event({ action: "synchronize", before: OLD_HEAD, after: NEW_HEAD }, true);
+    const fixture = latePush([oldHeadReview(1, "CHANGES_REQUESTED", "bob", 60)], []);
+    const { calls, dependencies, env } = await setup(draft, fixture);
+    expect(await run(env, dependencies)).toBe("Draft pull request.");
+    expect(calls.some((call) => call.url.includes("/reviews"))).toBe(false);
   });
 
   // A GitHub review object of OLD_HEAD, `seconds` after NOW.
@@ -1425,8 +1239,8 @@ describe("run", () => {
     return { id, state, user: { login }, submitted_at: at(seconds), commit_id: OLD_HEAD, body };
   }
 
-  it("reports the reviews the relay missed before the push note", async () => {
-    const pushed = event({ action: "synchronize", before: OLD_HEAD, after: "abcdef1234567890" });
+  it("reports the reviews the relay missed and adds no push note", async () => {
+    const pushed = event({ action: "synchronize", before: OLD_HEAD, after: NEW_HEAD });
     const fixture = latePush(
       [
         oldHeadReview(1, "CHANGES_REQUESTED", "bob", 60),
@@ -1438,22 +1252,19 @@ describe("run", () => {
     const { calls, dependencies, env } = await setup(pushed, fixture);
 
     expect(await run(env, dependencies)).toBe(
-      [
-        "Posted a late review note to thread 999.",
-        "Posted a late review note to thread 999.",
-        "Posted to thread 999.",
-      ].join("\n"),
+      ["Posted a late review note to thread 999.", "Posted a late review note to thread 999."].join(
+        "\n",
+      ),
     );
     const posts = calls.filter((call) => call.url.startsWith("https://discord.test/"));
     expect(posts.map((call) => (call.body as { content: string }).content)).toEqual([
       `<@222> yêu cầu sửa ${LATE}. <@111>`,
       `@carol đã comment review ${LATE}. <@111>`,
-      "Chủ PR vừa push code mới: `abcdef1` fix the conflict\nReviewer: <@222>, @carol, @dave",
     ]);
   });
 
-  it("still notes the push when the missed reviews cannot be read", async () => {
-    const pushed = event({ action: "synchronize", before: OLD_HEAD, after: "abcdef1234567890" });
+  it("warns when the missed reviews cannot be read", async () => {
+    const pushed = event({ action: "synchronize", before: OLD_HEAD, after: NEW_HEAD });
     const fixture = latePush([oldHeadReview(1, "CHANGES_REQUESTED", "bob", 60)], []);
     const { responses } = fixture as { responses: Record<string, unknown> };
     for (const url of Object.keys(responses)) {
@@ -1461,11 +1272,10 @@ describe("run", () => {
     }
     const { calls, dependencies, env } = await setup(pushed, fixture);
 
-    const [warning, posted] = (await run(env, dependencies)).split("\n");
-    expect(warning).toStartWith("::warning::Could not look for missed reviews: GitHub /actions/");
-    expect(posted).toBe("Posted to thread 999.");
-    const posts = calls.filter((call) => call.url.startsWith("https://discord.test/"));
-    expect(posts).toHaveLength(1);
+    expect(await run(env, dependencies)).toStartWith(
+      "::warning::Could not look for missed reviews: GitHub /actions/",
+    );
+    expect(calls.some((call) => call.url.startsWith("https://discord.test/"))).toBe(false);
   });
 
   it("reads every page of the open pull requests on a push to main", async () => {
@@ -1495,11 +1305,11 @@ describe("run", () => {
   });
 
   it("does not read the relay runs when nobody reviewed the old head", async () => {
-    const pushed = event({ action: "synchronize", before: OLD_HEAD, after: "abcdef1234567890" });
+    const pushed = event({ action: "synchronize", before: OLD_HEAD, after: NEW_HEAD });
     const fixture = latePush([oldHeadReview(1, "COMMENTED", "Alice", 60)], []);
     const { calls, dependencies, env } = await setup(pushed, fixture);
 
-    expect(await run(env, dependencies)).toBe("Posted to thread 999.");
+    expect(await run(env, dependencies)).toBe("No missed review on the previous head.");
     expect(calls.some((call) => call.url.includes("/actions/workflows/"))).toBe(false);
   });
 
