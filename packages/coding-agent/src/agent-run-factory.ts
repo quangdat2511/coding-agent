@@ -91,7 +91,8 @@ export interface AgentRunCompaction {
 
 export interface CompactorInput {
   readonly settings: CompactionSettings;
-  readonly modelConfig: Pick<ModelPortConfig, "model" | "sampling">;
+  readonly modelConfig: Pick<ModelPortConfig, "model">;
+  readonly outputCap: number | null;
   // The Session's model, which the summary request goes to.
   readonly model: SessionModelPort;
   readonly repoRoot: string;
@@ -104,6 +105,7 @@ export interface CompactorInput {
 export function compactorFor({
   settings,
   modelConfig,
+  outputCap,
   model,
   repoRoot,
   systemPromptAndToolsTokens,
@@ -115,7 +117,7 @@ export function compactorFor({
     repoRoot,
     contextWindow: contextWindowFor(modelConfig.model, settings),
     outputReserveSetting: settings.outputReserve,
-    outputCap: modelConfig.sampling.maxOutputTokens,
+    outputCap,
     keptMessagesBudget: settings.keptMessagesBudget,
     systemPromptAndToolsTokens,
     carriedMessages: request.transcript?.length ?? 0,
@@ -128,8 +130,14 @@ export function compactorFor({
 // prepared, so an Agent Run is never left opening.
 export type OpenAgentRun = (request: AgentRunRequest) => OpenRunResult;
 
+type OpenedModelRun = Extract<OpenRunResult, { ok: true }> & {
+  readonly turnOutputCap: number | null;
+};
+
 export interface ModelAgentRuns {
-  readonly open: OpenAgentRun;
+  readonly open: (
+    request: AgentRunRequest,
+  ) => OpenedModelRun | Extract<OpenRunResult, { ok: false }>;
   // Also carries the naming request.
   readonly model: SessionModelPort;
   // The Context Window of the model, as `contextWindowFor` gives it.
@@ -169,15 +177,13 @@ export type PreparedAgentRuns =
   | Extract<OpenRunResult, { ok: false }>;
 
 export type AgentRunFactoryResult =
-  | {
-      readonly ok: true;
-      readonly run: AgentRun;
+  | (OpenedModelRun & {
       readonly systemPrompt: string;
       readonly toolNames: readonly string[];
       readonly skippedInstructions: readonly SkippedProjectInstructions[];
       // The Context Window bound into the run's TranscriptCompactor, also when the switch is off.
       readonly contextWindow: number;
-    }
+    })
   | Extract<OpenRunResult, { ok: false }>;
 
 const countToolResults = (transcript: readonly Message[]): number =>
@@ -314,6 +320,7 @@ export async function prepareAgentRuns(
           const compactor = compactorFor({
             settings: config.compaction,
             modelConfig,
+            outputCap: model.turnOutputCap,
             model,
             repoRoot: workspace.workspace.repoRoot,
             systemPromptAndToolsTokens: systemPromptAndToolsTokens(systemPrompt),
@@ -321,7 +328,7 @@ export async function prepareAgentRuns(
           });
           const compaction = compactor === undefined ? {} : { compactor };
           if (active === undefined) {
-            return openAgentRun({
+            const opened = openAgentRun({
               model: runModel,
               systemPrompt,
               tools,
@@ -336,6 +343,7 @@ export async function prepareAgentRuns(
               ...compaction,
               wording: transcriptWording,
             });
+            return opened.ok ? { ...opened, turnOutputCap: model.turnOutputCap } : opened;
           }
 
           const issuedToolCallIds: string[] = [];
@@ -427,7 +435,7 @@ export async function prepareAgentRuns(
             result: () => rawRun.result(),
           };
 
-          return { ok: true, run: wrappedRun };
+          return { ok: true, run: wrappedRun, turnOutputCap: model.turnOutputCap };
         },
       };
     },

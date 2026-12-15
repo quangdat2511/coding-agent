@@ -1,5 +1,6 @@
 import {
   type ApiKeySource,
+  checkComposedModel,
   defaultProviders,
   type Model,
   type ModelCost,
@@ -164,6 +165,7 @@ function snapshotModel({
   name,
   provider,
   contextWindow,
+  maxOutputTokens,
   capabilities,
   cost,
   promptCache,
@@ -174,6 +176,7 @@ function snapshotModel({
     name,
     provider,
     ...(contextWindow === undefined ? {} : { contextWindow }),
+    ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
     ...(capabilities === undefined
       ? {}
       : {
@@ -218,9 +221,15 @@ function snapshotModel({
   });
 }
 
-function validMetadata({ contextWindow, cost, promptCache }: SnapshotModel): boolean {
+function validMetadata({
+  contextWindow,
+  maxOutputTokens,
+  cost,
+  promptCache,
+}: SnapshotModel): boolean {
   return (
     (contextWindow === undefined || (Number.isFinite(contextWindow) && contextWindow > 0)) &&
+    (maxOutputTokens === undefined || checkComposedModel({ contextWindow, maxOutputTokens }).ok) &&
     (cost === undefined ||
       Object.values(cost).every((price) => Number.isFinite(price) && price >= 0)) &&
     (promptCache === undefined ||

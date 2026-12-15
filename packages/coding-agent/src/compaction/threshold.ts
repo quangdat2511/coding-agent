@@ -6,8 +6,8 @@ export interface ThresholdSettings {
   readonly contextWindow: number | undefined;
   // The `outputReserve` setting. The Output Reserve is the larger of it and the output cap.
   readonly outputReserveSetting: number;
-  // The output cap that Coding Agent sends for the Session's model, `maxOutputTokens` of
-  // SAMPLING_BY_PROVIDER in run-config.ts, or null when it sends none.
+  // The clamped output cap that Coding Agent sends for an ordinary Model Turn, or null when
+  // Coding Agent omits the cap.
   readonly outputCap: number | null;
 }
 

@@ -92,9 +92,10 @@ Until the model names it, the Session name is the first non-empty line of the fi
 When that Coding Task starts, Coding Agent also asks the Session's model, through the same
 connection, to name the Session in at most 6 words (ADR 0009 §4.10). The request runs beside the
 Agent Run, with no tools and a 30 s timeout. It counts against no Run Limit and adds nothing to the
-Session view. Only `anthropic`, which requires an output cap, gets one: 1,024 tokens. The other
-providers keep their default, for the reason that [Model settings](#model-settings) gives. Coding
-Agent keeps the first line of the answer, without control characters or quotes, redacted and cut
+Session view. Coding Agent requests an output cap of 1,024 tokens for `anthropic` and applies
+the model's known Output Limit ([ADR 0004 §2](../../docs/adr/0004-package-apis-and-dependency-direction.md)).
+The other providers keep their default, as described in [Model settings](#model-settings).
+Coding Agent keeps the first line of the answer, without control characters or quotes, redacted and cut
 to 60 characters, and the frame shows it in place of the task's first line.
 If the request fails or times out, or the answer is empty or did not end normally (for example, it
 reached the output cap), the first line stays the name and no notice is shown. A Quit before the
@@ -1174,9 +1175,10 @@ The sampling settings and the transport retry bound are fixed by the build, not 
 the same under every profile. They are bound into the `ModelPort`, so Agent Core never reads them,
 and the resolved configuration records them for `run.json`.
 
-- **Max output tokens**: 32,000 for `anthropic`, and the provider's default (the model's full
-  output limit) for the others. Anthropic alone requires a cap, and without one `@coding-agent/ai`
-  falls back to 4,096 tokens, too few for a large `write`. One cap shared by every provider would
+- **Output cap** — Coding Agent requests 32,000 tokens for an ordinary `anthropic` Model Turn
+  before applying the model's known Output Limit (ADR 0004 §2). The other providers keep their
+  defaults. Anthropic alone requires a cap, and without one `@coding-agent/ai` falls back to 4,096
+  tokens, too few for a large `write`. One cap shared by every provider would
   break models: OpenAI reasoning models reject `max_tokens`, and some models allow fewer tokens
   than others.
 - **Temperature**: the provider's default for every provider.

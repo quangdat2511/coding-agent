@@ -2883,7 +2883,7 @@ describe("a consumer error", () => {
               if (!opened.ok) return opened;
               const { run: agentRun } = opened;
               return {
-                ok: true,
+                ...opened,
                 run: {
                   ...agentRun,
                   async *events(after) {
@@ -2933,7 +2933,7 @@ describe("a consumer error", () => {
               const events = () => {
                 throw new Error("the stream broke");
               };
-              return { ok: true, run: { ...opened.run, events } };
+              return { ...opened, run: { ...opened.run, events } };
             },
           };
         },
