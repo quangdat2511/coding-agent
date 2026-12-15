@@ -106,17 +106,18 @@ the peak schedule.
 
 ## OpenRouter
 
-Source: `GET https://openrouter.ai/api/v1/models`, read on **2026-11-30**, which returned 469 models,
-95 of them `:batch` variants. `bun run update:openrouter-models` writes the other models and their
-Model Cost to `openrouter.models.json` (see [the script notes](../../scripts/README.md#openrouter-catalog)),
-so the catalog, not this record, holds each rate.
+Source: `GET https://openrouter.ai/api/v1/models`, read on **2026-12-14**, which returned 466 models,
+88 of them `:batch` variants. `bun run update:openrouter-models` writes the others, except models with
+image output, and their Model Cost to `openrouter.models.json` (see
+[the script notes](../../scripts/README.md#openrouter-catalog)), so the catalog, not this record,
+holds each rate.
 
 - **`pricing` values are decimal strings in USD per single token.** Multiply by 1,000,000 for Model Cost.
   - `prompt` → input, `completion` → output.
   - `input_cache_read` → cacheRead.
   - `input_cache_write` → cacheWrite. A separate `input_cache_write_1h` also exists.
   - Other keys (`image`, `audio`, `web_search`, `internal_reasoning`, …) do not fit Model Cost.
-- **`"0"`** marks free models (13 ids, such as the `:free` variants and `openrouter/free`).
+- **`"0"`** marks free models (14 ids, such as the `:free` variants and `openrouter/free`).
 - **`"-1"`** marks routers whose price depends on the model they route to (9 ids, such as
   `openrouter/auto` and `openrouter/fusion`). Their price is unknown, not free.
 - **`overrides`** replaces the base rates in one of two cases:

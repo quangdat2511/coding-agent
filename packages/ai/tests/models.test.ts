@@ -69,12 +69,14 @@ describe("ProviderDirectory", () => {
       maxOutputTokens: 128_000,
       thinkingLevels: { low: "low", max: "high" },
     };
-    const originalLength = openRouterCatalog.length;
-    openRouterCatalog.push(known, unknown);
+    // The same array that the provider reads; typed as Model so an entry can leave metadata out.
+    const entries = openRouterCatalog as Model[];
+    const originalLength = entries.length;
+    entries.push(known, unknown);
     try {
       directory.setProvider(createOpenRouterProvider());
     } finally {
-      openRouterCatalog.length = originalLength;
+      entries.length = originalLength;
     }
 
     const knownModel = directory.getModel("openrouter", known.id);

@@ -190,6 +190,7 @@ The build stops with exit code 1 in these cases:
   entry.
 - `bun build` fails for a target.
 - `THIRD_PARTY_NOTICES.md` is missing from the repository root.
+- A Model Catalog file fails the [Model Catalog check](#model-catalog-check).
 - The executable that this host can run fails a check, or a check runs longer than 30 seconds.
 
 Linux on x86-64 or on arm64 can run one of the executables. On such a host, the build runs that
@@ -423,9 +424,9 @@ GitHub during a normal run. GitHub API calls (`/releases/latest`) happen only wh
 ## OpenRouter catalog
 
 `packages/ai/src/providers/openrouter.models.json` is generated from OpenRouter's public model list.
-It holds both which OpenRouter models the Provider Directory offers and each model's Model Cost. The
-runtime reads only the committed file and fetches no prices. Do not edit the file by hand, because
-the next run overwrites it.
+It holds which OpenRouter models the Provider Directory offers, and each model's Model Cost,
+Context Window, Output Limit and `thinkingLevels`. The runtime reads only the committed file and
+fetches nothing. Do not edit the file by hand, because the next run overwrites it.
 
 `scripts/update-openrouter-models.ts` runs by hand in a pull request, never in CI or during tests.
 To regenerate the catalog:
@@ -439,16 +440,18 @@ To regenerate the catalog:
 
    The script fetches `https://openrouter.ai/api/v1/models` and rewrites the catalog. It exits 1
    without rewriting it if the request fails, a model has no id, name, prompt price or completion
-   price, or a price that the catalog records is not a plain decimal or `-1`.
+   price, a price that the catalog records is not a plain decimal or `-1`, a Context Window, Output
+   Limit or curated entry is invalid, or a model is listed twice.
 3. Inspect `git diff packages/ai/src/providers/openrouter.models.json`. Models leave the catalog
-   when OpenRouter stops listing them. Check that the ADR 0007 fallback
-   `deepseek/deepseek-v4.1-flash-1017` is still there with a `cost`.
+   when OpenRouter stops listing them or lists image output for them. Check that the ADR 0007
+   fallback `deepseek/deepseek-v4.1-flash-1017` is still there with a `cost`.
 4. Run the offline checks and tests:
 
    ```sh
    bun run check
    bun run typecheck
-   bun test scripts/tests/update-openrouter-models.test.ts packages/ai/tests/providers.test.ts
+   bun run check:model-catalogs
+   bun test scripts/tests/update-openrouter-models.test.ts scripts/tests/check-model-catalogs.test.ts packages/ai/tests/providers.test.ts
    ```
 
 5. Open a pull request.
@@ -456,8 +459,42 @@ To regenerate the catalog:
 The script turns the list into catalog entries as follows:
 
 - A `:batch` variant is skipped.
+- A model whose `architecture.output_modalities` include `image` is skipped, because every catalog
+  model is a chat model.
 - OpenRouter's `prompt`, `completion`, `input_cache_read` and `input_cache_write` prices, in USD per
   token, become the `input`, `output`, `cacheRead` and `cacheWrite` rates of Model Cost, in USD per
   million tokens. A missing cache price becomes `0`.
 - A price of `-1`, which a router has, gives no Model Cost. A price of `0` gives a rate of `0`.
 - A time-of-day schedule is recorded at its peak rate. Prompt-length tiers are left out.
+- `context_length` becomes `contextWindow`, and `top_provider.max_completion_tokens` becomes
+  `maxOutputTokens`. An absent or null value is left out.
+
+### Curated thinkingLevels
+
+`scripts/openrouter-thinking-levels.json` maps `openrouter/<model id>` to that model's
+`thinkingLevels`, and to nothing else:
+
+```json
+{ "openrouter/vendor/model": { "off": "none", "max": "xhigh" } }
+```
+
+Nothing is inferred from `supported_parameters`. Add a value only after a tool loop through this
+repository's OpenRouter path has accepted it, and record that evidence in the pull request. Then
+regenerate the catalog. An entry for a model that the catalog leaves out has no effect, and the
+update command warns about it.
+
+## Model Catalog check
+
+`bun run check:model-catalogs` reads every `*.models.json` file in `packages/ai/src/providers`,
+without a network request. It lists each problem and exits 1 for:
+
+- a file that is not a non-empty JSON array, or a missing catalog of a built-in Model Provider;
+- an entry without an `id` or a non-blank `name`, or with the wrong `provider`;
+- the same `id` twice within one Model Provider;
+- a key other than `id`, `name`, `provider`, `cost`, `contextWindow`, `maxOutputTokens` and
+  `thinkingLevels`, so a catalog holds no capabilities and no `promptCache`;
+- a Model Cost that is not exactly four finite rates of 0 or more;
+- metadata that `checkComposedModel` rejects.
+
+`bun run build:artifact` runs this check first, so CI refuses a malformed catalog before it builds
+the executables. The test suite runs the same check.
