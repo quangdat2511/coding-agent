@@ -6,6 +6,7 @@ import {
   type Message,
   type Provider,
 } from "../src/index.ts";
+import { isCompleteResponse } from "../src/utils/messages.ts";
 import { loadRootEnv } from "./utils/env.ts";
 
 // Live acceptance check for sending OpenCode Go reasoning back in tool loops (CDA-365).
@@ -16,8 +17,8 @@ import { loadRootEnv } from "./utils/env.ts";
 // - `probe` reaches the same gateway through a Custom Provider, whose Chat Completions path already
 //   sends reasoning back. It answers what the gateway accepts before the OpenCode Go path is enabled.
 //
-// It prints HTTP statuses, generation ids and which messages carried `reasoning_content`. It never
-// prints reasoning text or the credential.
+// It prints HTTP statuses, error codes, generation ids and which messages carried
+// `reasoning_content`. It never prints reasoning text, a provider's error message or the credential.
 
 const MODEL = "deepseek-v4.1-flash";
 const EARLIER_MODEL = "deepseek-v4-pro";
@@ -40,17 +41,34 @@ interface Exchange {
   readonly model: string;
   readonly status: number;
   readonly generationId: string;
+  readonly errorCode: string | undefined;
   readonly reasoning: readonly (string | undefined)[];
 }
 
 type Verdict = "passed" | "refused" | "inconclusive" | "failed";
 
+// Holds only the HTTP status and error code: a provider's error message can quote reasoning text.
 class RequestFailure extends Error {
   constructor(
-    message: string,
     readonly httpStatus: number | undefined,
+    errorCode: string | undefined,
   ) {
-    super(message);
+    const code = errorCode === undefined ? "" : `, code ${errorCode}`;
+    super(`HTTP ${httpStatus ?? "none"}${code}`);
+  }
+}
+
+// A reply the adapter will not send back, so nothing can be checked against it.
+class IncompleteReply extends Error {}
+
+// The `error.code`, or else `error.type`, of a refusal, only when it looks like an identifier.
+function errorCodeOf(body: string): string | undefined {
+  try {
+    const { error } = JSON.parse(body) as { error?: { code?: unknown; type?: unknown } };
+    const code = error?.code ?? error?.type;
+    return typeof code === "string" && /^[\w.-]{1,64}$/.test(code) ? code : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -73,6 +91,7 @@ function observeFetch(): void {
         model: body.model,
         status: response.status,
         generationId: /"id":"(gw-[^"]+)"/.exec(text)?.[1] ?? "none",
+        errorCode: response.ok ? undefined : errorCodeOf(text),
         reasoning: body.messages
           .filter(({ role }) => role === "assistant")
           .map(({ reasoning_content }) => reasoning_content),
@@ -101,7 +120,7 @@ async function send(provider: Provider, modelId: string, messages: Message[]) {
   );
   for await (const event of stream) {
     if (event.type === "error") {
-      throw new RequestFailure(event.error.message, event.error.httpStatus);
+      throw new RequestFailure(event.error.httpStatus, exchanges.at(-1)?.errorCode);
     }
   }
   return stream.result();
@@ -121,6 +140,10 @@ async function runToolLoop(provider: Provider, modelId: string, messages: Messag
   messages.push({ role: "user", content: PROMPT });
   for (let turn = 0; turn < MAX_TURNS; turn++) {
     const message = await send(provider, modelId, messages);
+    const { reason, rawReason } = message.finishReason;
+    if (!isCompleteResponse(message.finishReason)) {
+      throw new IncompleteReply(`${modelId} did not finish its reply (${reason}, ${rawReason})`);
+    }
     messages.push(message);
     const calls = message.content.filter((block) => block.type === "tool_call");
     if (calls.length === 0) {
@@ -147,6 +170,19 @@ async function checkLoop(
 ): Promise<{ verdict: Verdict; detail: string }> {
   const from = exchanges.length;
   const { usedToolResult, reasoned } = await runToolLoop(provider, MODEL, [...earlier]);
+  // The first request of this loop holds no Assistant Message but the earlier model's.
+  if (earlier.length > 0) {
+    const sent = exchanges[from]?.reasoning ?? [];
+    if (sent.length === 0) {
+      return { verdict: "inconclusive", detail: "no earlier Assistant Message was sent" };
+    }
+    if (sent.some((reasoning) => reasoning !== undefined)) {
+      return {
+        verdict: "failed",
+        detail: "an earlier Assistant Message carried reasoning_content",
+      };
+    }
+  }
   const last = exchanges.slice(from).at(-1);
   if (!usedToolResult) {
     return { verdict: "inconclusive", detail: "the final answer did not use the Tool Result" };
@@ -172,18 +208,33 @@ async function check(
     try {
       ({ verdict, detail } = await checkLoop(provider, earlier));
     } catch (error) {
-      if (!(error instanceof RequestFailure)) throw error;
-      verdict = error.httpStatus === 400 ? "refused" : "failed";
-      detail = `HTTP ${error.httpStatus ?? "none"}: ${masked(error.message)}`;
+      if (error instanceof IncompleteReply) {
+        verdict = "inconclusive";
+      } else if (error instanceof RequestFailure) {
+        verdict = error.httpStatus === 400 ? "refused" : "failed";
+      } else {
+        throw error;
+      }
+      detail = error.message;
     }
     console.log(`  attempt ${attempt}: ${verdict} (${detail})`);
   }
   return verdict;
 }
 
-function masked(text: string): string {
-  const key = process.env.OPENCODE_API_KEY;
-  return (key ? text.replaceAll(key, "***") : text).slice(0, 400);
+// A complete tool loop on the earlier model, or undefined when no attempt gave one.
+async function earlierHistory(provider: Provider): Promise<Message[] | undefined> {
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    const messages: Message[] = [];
+    try {
+      await runToolLoop(provider, EARLIER_MODEL, messages);
+      return messages;
+    } catch (error) {
+      if (!(error instanceof IncompleteReply)) throw error;
+      console.log(`  attempt ${attempt}: inconclusive (${error.message})`);
+    }
+  }
+  return undefined;
 }
 
 function createProvider(path: string): Provider {
@@ -211,15 +262,18 @@ async function main(): Promise<void> {
   const sameModel = await check(`1. Tool loop on ${MODEL}`, provider, []);
 
   console.log(`\n2. Earlier tool loop on ${EARLIER_MODEL}, the history for check 3`);
-  const earlier: Message[] = [];
-  await runToolLoop(provider, EARLIER_MODEL, earlier);
-  const switched = await check(`3. Tool loop on ${MODEL} after the switch`, provider, earlier);
+  const earlier = await earlierHistory(provider);
+  const switched: Verdict =
+    earlier === undefined
+      ? "inconclusive"
+      : await check(`3. Tool loop on ${MODEL} after the switch`, provider, earlier);
 
   console.log(`\nRESULT  path=${path}  same-model=${sameModel}  switched-model=${switched}`);
   if (sameModel !== "passed" || switched !== "passed") process.exitCode = 1;
 }
 
 main().catch((error) => {
-  console.error("Check failed:", masked(error instanceof Error ? error.message : String(error)));
+  // Every provider failure arrives as a RequestFailure; the other errors are this script's own.
+  console.error("Check failed:", error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
 });
