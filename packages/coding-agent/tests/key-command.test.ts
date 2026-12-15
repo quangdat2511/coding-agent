@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Context, PROVIDER_CREDENTIAL_ENV_VARS } from "@coding-agent/ai";
@@ -7,6 +7,7 @@ import { BUILD_INFO } from "../src/build-info.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import { createAddOnlyRedactor, redactValue, shortCredentialNotice } from "../src/diagnostics.ts";
 import { runHeadless } from "../src/headless.ts";
+import { runInteractive } from "../src/interactive.ts";
 import { createKeyCommandSource, executeKeyCommand } from "../src/key-command.ts";
 import { createModelPort } from "../src/model-port.ts";
 import { projectSessionLogEntry } from "../src/projection.ts";
@@ -15,8 +16,18 @@ import {
   prepareDirectoryStartup,
   resolveDirectoryModel,
 } from "../src/provider-directory.ts";
-import { captureCredentialSnapshot, resolveModelSettings } from "../src/run-config.ts";
+import { resumeSession } from "../src/resume-session.ts";
+import {
+  captureCredentialSnapshot,
+  resolveModelSettings,
+  TRANSPORT_RETRY_BOUND,
+} from "../src/run-config.ts";
 import { openRunFiles } from "../src/run-files.ts";
+import { parseSavedSession } from "../src/saved-session.ts";
+import { createSessionFile } from "../src/session-file.ts";
+import { createSessionLocks } from "../src/session-lock.ts";
+import { sessionFileName, sessionsFolder } from "../src/sessions-folder.ts";
+import { awaitIdle, fakeTui, waitFor } from "./support/fake-tui.ts";
 import { onWindows } from "./support/platform.ts";
 
 // These tests spawn POSIX `#!/bin/sh` scripts with `chmodSync(0o755)` mode bits.
@@ -792,4 +803,485 @@ exit 9
     const startup = createProviderDirectoryStartup(snap);
     expect(startup.owner.reader.snapshot().revision).toBe(0);
   });
+
+  test.skipIf(posixOnly)(
+    "redacts credentials split across streamed TUI delta chunks during interactive runs",
+    async () => {
+      const home = makeTempDir("cda360-home-");
+      const repo = makeTempDir("cda360-repo-");
+      const binDir = makeTempDir("cda360-bin-");
+      const secret = "split-secret-token";
+      const script = writeExecutableScript(
+        binDir,
+        "get-split-key",
+        `#!/bin/sh
+echo "${secret}"
+`,
+      );
+
+      const server = Bun.serve({
+        port: 0,
+        fetch() {
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              const enc = new TextEncoder();
+              const chunks = [
+                'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"token: split-"},"finish_reason":null}]}\n\n',
+                'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"secret-token done"},"finish_reason":"stop"}]}\n\n',
+                "data: [DONE]\n\n",
+              ];
+              for (const chunk of chunks) {
+                controller.enqueue(enc.encode(chunk));
+              }
+              controller.close();
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          });
+        },
+      });
+
+      try {
+        writeModelsFile(home, {
+          providers: {
+            "custom-split": {
+              variant: "chat_completions",
+              baseUrl: `http://127.0.0.1:${server.port}`,
+              apiKeyCommand: [script],
+              models: [{ id: "m", name: "M" }],
+            },
+          },
+        });
+
+        const launcherRes = createConfiguredChildLauncher([]);
+        expect(launcherRes.ok).toBe(true);
+        if (!launcherRes.ok) return;
+
+        const snapshots: string[] = [];
+        const tui = fakeTui((model) => {
+          snapshots.push(JSON.stringify(model.sessionView));
+        });
+        const ready = Promise.withResolvers<void>();
+        const abort = new AbortController();
+
+        const exitPromise = runInteractive({
+          args: {
+            model: { provider: "custom-split", id: "m" },
+            approvalPolicy: "ask",
+            repoRoot: repo,
+          },
+          cwd: repo,
+          env: {
+            CODING_AGENT_HOME: home,
+            CODING_AGENT_OFFLINE: "1",
+          },
+          stdout: () => {},
+          stderr: () => {},
+          signal: abort.signal,
+          isTerminal: true,
+          launcher: launcherRes.launcher,
+          render: tui.render,
+          onReady: () => ready.resolve(),
+        });
+
+        await ready.promise;
+        const submitted = await tui.act("session.submit", { text: "say hi", kind: "steer" });
+        expect(submitted.ok).toBe(true);
+        await waitFor(
+          () => tui.latest().sessionView.some((e) => e.kind === "outcome"),
+          "run outcome",
+        );
+        await awaitIdle(tui);
+        const quit = await tui.act("app.quit", { discard: 0 });
+        expect(quit.ok).toBe(true);
+        expect(await exitPromise).toBe(0);
+
+        expect(snapshots.length).toBeGreaterThan(0);
+        for (const snapshot of snapshots) {
+          expect(snapshot).not.toContain(secret);
+        }
+        const finalView = snapshots.at(-1) ?? "";
+        expect(finalView).toContain("[redacted]");
+      } finally {
+        server.stop(true);
+      }
+    },
+  );
+
+  test.skipIf(posixOnly)(
+    "stops on HTTP 401 with x-should-retry: true under default transport retry bound",
+    async () => {
+      const home = makeTempDir("cda360-home-");
+      const binDir = makeTempDir("cda360-bin-");
+      const script = writeExecutableScript(
+        binDir,
+        "get-retry-key",
+        `#!/bin/sh
+echo "key-401"
+`,
+      );
+
+      let requestCount = 0;
+      const server = Bun.serve({
+        port: 0,
+        fetch() {
+          requestCount++;
+          return new Response(JSON.stringify({ error: { message: "unauthorized" } }), {
+            status: 401,
+            headers: {
+              "content-type": "application/json",
+              "x-should-retry": "true",
+            },
+          });
+        },
+      });
+
+      try {
+        writeModelsFile(home, {
+          providers: {
+            "custom-401": {
+              variant: "chat_completions",
+              baseUrl: `http://127.0.0.1:${server.port}`,
+              apiKeyCommand: [script],
+              models: [{ id: "m", name: "M" }],
+            },
+          },
+        });
+        const launcherRes = createConfiguredChildLauncher([]);
+        expect(launcherRes.ok).toBe(true);
+        if (!launcherRes.ok) return;
+
+        const prepared = await prepareDirectoryStartup(
+          { CODING_AGENT_HOME: home },
+          home,
+          undefined,
+          undefined,
+          { launcher: launcherRes.launcher, approvalPolicy: "ask" },
+        );
+        const resolved = resolveDirectoryModel(prepared.startup.owner, "custom-401", "m");
+        expect(resolved.ok).toBe(true);
+        if (!resolved.ok) return;
+
+        const modelPort = createModelPort({
+          model: { provider: "custom-401", id: "m", name: "M" },
+          bindModel: resolved.bindModel,
+          sampling: { temperature: null, maxOutputTokens: null },
+          transportRetryBound: TRANSPORT_RETRY_BOUND,
+        });
+
+        const events = [];
+        for await (const ev of modelPort.stream(
+          { messages: [{ role: "user", content: "hi" }] },
+          { signal: new AbortController().signal, parallelToolCalls: false },
+        )) {
+          events.push(ev);
+        }
+        expect(requestCount).toBe(1);
+        expect(events.some((e) => e.type === "error")).toBe(true);
+      } finally {
+        server.stop(true);
+      }
+    },
+  );
+
+  test.skipIf(posixOnly)(
+    "Google adapter invalidates Key Command cache on HTTP 403 but not on HTTP 200 stream error 403",
+    async () => {
+      const home = makeTempDir("cda360-home-");
+      const binDir = makeTempDir("cda360-bin-");
+      const keyFile = join(home, "google-key.txt");
+      writeFileSync(keyFile, "google-key-1", "utf8");
+      let keyCommandRuns = 0;
+      const script = writeExecutableScript(
+        binDir,
+        "get-google-key",
+        `#!/bin/sh
+cat "${keyFile}"
+`,
+      );
+
+      let mode: "stream-403" | "http-403" | "ok" = "stream-403";
+      const seenKeys: string[] = [];
+      const server = Bun.serve({
+        port: 0,
+        fetch(req) {
+          seenKeys.push(req.headers.get("x-goog-api-key") ?? "");
+          if (mode === "stream-403") {
+            return new Response('data: {"error":{"code":403,"message":"app error 403"}}\n\n', {
+              status: 200,
+              headers: { "content-type": "text/event-stream" },
+            });
+          }
+          if (mode === "http-403") {
+            return new Response(
+              JSON.stringify({ error: { code: 403, message: "http forbidden" } }),
+              { status: 403, headers: { "content-type": "application/json" } },
+            );
+          }
+          return new Response(
+            'data: {"candidates":[{"content":{"parts":[{"text":"ok"}],"role":"model"},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}\n\n',
+            { status: 200, headers: { "content-type": "text/event-stream" } },
+          );
+        },
+      });
+
+      try {
+        writeModelsFile(home, {
+          providers: {
+            google: {
+              baseUrl: `http://127.0.0.1:${server.port}`,
+              apiKeyCommand: [script],
+            },
+          },
+        });
+        const launcherRes = createConfiguredChildLauncher([]);
+        expect(launcherRes.ok).toBe(true);
+        if (!launcherRes.ok) return;
+        const countingLauncher = {
+          launch: (argv: readonly [string, ...string[]], opts: { cwd: string }) => {
+            keyCommandRuns++;
+            return launcherRes.launcher.launch(argv, opts);
+          },
+        };
+
+        const prepared = await prepareDirectoryStartup(
+          { CODING_AGENT_HOME: home },
+          home,
+          undefined,
+          undefined,
+          { launcher: countingLauncher, approvalPolicy: "ask" },
+        );
+        const resolved = resolveDirectoryModel(
+          prepared.startup.owner,
+          "google",
+          "gemini-2.5-flash",
+        );
+        expect(resolved.ok).toBe(true);
+        if (!resolved.ok) return;
+        const binding = resolved.bindModel();
+        expect(binding).toBeDefined();
+        if (!binding) return;
+
+        // Turn 1: HTTP 200 with in-stream error 403 -> must NOT invalidate cached key.
+        const events1 = [];
+        for await (const ev of binding.stream(binding.model, {
+          messages: [{ role: "user", content: "hi" }],
+        })) {
+          events1.push(ev);
+        }
+        expect(events1.some((e) => e.type === "error")).toBe(true);
+        expect(keyCommandRuns).toBe(1);
+
+        // Turn 2: HTTP 403 -> reuses cached key, then invalidates cache.
+        writeFileSync(keyFile, "google-key-2", "utf8");
+        mode = "http-403";
+        const events2 = [];
+        for await (const ev of binding.stream(binding.model, {
+          messages: [{ role: "user", content: "hi" }],
+        })) {
+          events2.push(ev);
+        }
+        expect(events2.some((e) => e.type === "error")).toBe(true);
+        expect(keyCommandRuns).toBe(1);
+
+        // Turn 3: Re-runs Key Command and recovers with google-key-2.
+        mode = "ok";
+        const events3 = [];
+        for await (const ev of binding.stream(binding.model, {
+          messages: [{ role: "user", content: "hi" }],
+        })) {
+          events3.push(ev);
+        }
+        expect(events3.some((e) => e.type === "turn_end")).toBe(true);
+        expect(keyCommandRuns).toBe(2);
+        expect(seenKeys).toEqual(["google-key-1", "google-key-1", "google-key-2"]);
+      } finally {
+        server.stop(true);
+      }
+    },
+  );
+
+  test("preserves Session structural fields when redacting a short credential matching a required field", async () => {
+    const home = makeTempDir("cda360-home-");
+    const repo = makeTempDir("cda360-repo-");
+    const folder = sessionsFolder(home, repo);
+    mkdirSync(folder, { recursive: true });
+
+    const redactor = createAddOnlyRedactor();
+    redactor.add({ reveal: () => "header" });
+    redactor.add({ reveal: () => "run_started" });
+
+    const sessionId = crypto.randomUUID();
+    const createdAt = "2026-01-01T00:00:00.000Z";
+    const file = createSessionFile({
+      folder,
+      createdAt,
+      sessionId,
+      repoRoot: repo,
+      codingAgent: BUILD_INFO,
+      toolNames: ["read"],
+      systemPrompt: "prompt with header and run_started",
+      redact: redactor.redact,
+    });
+
+    file.save({
+      type: "run_started",
+      runId: "run-1",
+      sequence: 1,
+      occurredAt: "2026-01-01T00:00:01.000Z",
+      data: {
+        task: { objective: "inspect header and run_started" },
+        carriedMessages: 0,
+      },
+    });
+    file.save({
+      type: "model_turn_started",
+      runId: "run-1",
+      sequence: 2,
+      occurredAt: "2026-01-01T00:00:01.500Z",
+      data: {
+        modelTurnId: "turn-1",
+        index: 0,
+        model: { provider: "openai", id: "gpt-4o", name: "GPT-4o" },
+      },
+    });
+    file.save({
+      type: "assistant_message_completed",
+      runId: "run-1",
+      sequence: 3,
+      occurredAt: "2026-01-01T00:00:02.000Z",
+      data: {
+        messageId: "msg-1",
+        outcome: "completed",
+        message: {
+          role: "assistant",
+          model: "gpt-4o",
+          finishReason: { reason: "end_turn", rawReason: "stop" },
+          content: [{ type: "text", text: "leaked header and run_started" }],
+          usage: {
+            inputTokens: 1,
+            outputTokens: 1,
+          },
+        },
+      },
+    });
+
+    const raw = readFileSync(join(folder, sessionFileName(createdAt, sessionId)), "utf8");
+    expect(raw).not.toContain("leaked header");
+    expect(raw).toContain('"record":"header"');
+    expect(raw).toContain('"type":"run_started"');
+
+    const parsed = parseSavedSession(Buffer.from(raw, "utf8"));
+    expect(parsed).toBeDefined();
+    expect(parsed?.condition).toBe("readable");
+
+    const locks = createSessionLocks({ home, repoRoot: repo });
+    const resumed = await resumeSession({
+      locks,
+      sessionId,
+      builtNow: {
+        codingAgent: BUILD_INFO,
+        toolNames: ["read"],
+        systemPrompt: "prompt with header and run_started",
+      },
+      builtNowNotices: [],
+      redact: redactor.redact,
+    });
+    if (!resumed.ok) {
+      throw new Error(`resumeSession failed: ${JSON.stringify(resumed)}`);
+    }
+    expect(resumed.ok).toBe(true);
+    const opened = resumed.read.open();
+    expect(opened.transcript?.length ?? 0).toBeGreaterThan(0);
+    await resumed.lock.release();
+  });
+
+  test.skipIf(posixOnly)(
+    "under ask policy, failing Key Command does not fall back to OPENAI_API_KEY and recovers on next turn",
+    async () => {
+      const home = makeTempDir("cda360-home-");
+      const binDir = makeTempDir("cda360-bin-");
+      const keyFile = join(home, "ask-key.txt");
+      const script = writeExecutableScript(
+        binDir,
+        "ask-key-cmd",
+        `#!/bin/sh
+cat "${keyFile}"
+`,
+      );
+
+      const seenAuthHeaders: string[] = [];
+      const server = Bun.serve({
+        port: 0,
+        fetch(req) {
+          seenAuthHeaders.push(req.headers.get("authorization") ?? "");
+          return new Response(
+            [
+              'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}',
+              "",
+              "data: [DONE]",
+              "",
+            ].join("\n"),
+            { status: 200, headers: { "content-type": "text/event-stream" } },
+          );
+        },
+      });
+
+      try {
+        writeModelsFile(home, {
+          providers: {
+            openai: {
+              baseUrl: `http://127.0.0.1:${server.port}`,
+              apiKeyCommand: [script],
+            },
+          },
+        });
+        const launcherRes = createConfiguredChildLauncher([]);
+        expect(launcherRes.ok).toBe(true);
+        if (!launcherRes.ok) return;
+
+        const prepared = await prepareDirectoryStartup(
+          {
+            CODING_AGENT_HOME: home,
+            OPENAI_API_KEY: "fallback-must-not-work",
+          },
+          home,
+          undefined,
+          undefined,
+          { launcher: launcherRes.launcher, approvalPolicy: "ask" },
+        );
+        const resolved = resolveDirectoryModel(prepared.startup.owner, "openai", "gpt-4o");
+        expect(resolved.ok).toBe(true);
+        if (!resolved.ok) return;
+        const binding = resolved.bindModel();
+        expect(binding).toBeDefined();
+        if (!binding) return;
+
+        // Turn 1: keyFile does not exist -> Key Command fails, 0 requests sent (no env fallback).
+        const events1 = [];
+        for await (const ev of binding.stream(binding.model, {
+          messages: [{ role: "user", content: "turn 1" }],
+        })) {
+          events1.push(ev);
+        }
+        expect(events1.some((e) => e.type === "error")).toBe(true);
+        expect(seenAuthHeaders).toEqual([]);
+
+        // Turn 2: keyFile created -> Key Command re-runs and recovers.
+        writeFileSync(keyFile, "recovered-ask-key", "utf8");
+        const events2 = [];
+        for await (const ev of binding.stream(binding.model, {
+          messages: [{ role: "user", content: "turn 2" }],
+        })) {
+          events2.push(ev);
+        }
+        expect(events2.some((e) => e.type === "turn_end")).toBe(true);
+        expect(seenAuthHeaders).toEqual(["Bearer recovered-ask-key"]);
+      } finally {
+        server.stop(true);
+      }
+    },
+  );
 });

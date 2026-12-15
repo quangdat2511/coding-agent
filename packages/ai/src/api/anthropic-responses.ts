@@ -18,7 +18,7 @@ import type {
 import { createModelEventStream } from "../utils/event-stream.ts";
 import { isCompleteResponse } from "../utils/messages.ts";
 import { isContextOverflowError } from "../utils/overflow.ts";
-import { sanitizeMaxRetries } from "../utils/retry.ts";
+import { fetchWithoutAuthRetry, sanitizeMaxRetries } from "../utils/retry.ts";
 
 export type AnthropicRawStopReason =
   | Anthropic.RawMessageDeltaEvent.Delta["stop_reason"]
@@ -337,7 +337,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         maxRetries: sanitizeMaxRetries(options?.maxRetries),
         // Delegate fetch dynamically to globalThis so runtime interceptors, test mocks,
         // and environment proxies are resolved on each request rather than frozen at module load.
-        fetch: (url, init) => globalThis.fetch(url, init),
+        fetch: (url, init) => fetchWithoutAuthRetry(url, init),
       });
       const cacheRetention = options?.cacheRetention ?? "short";
       const cacheControl =
@@ -606,6 +606,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         type: "error",
         error: {
           message: errorMessage,
+          ...(typeof httpStatus === "number" ? { httpStatus } : {}),
           ...(code !== undefined ? { code } : {}),
         },
       });

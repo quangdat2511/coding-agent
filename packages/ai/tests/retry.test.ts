@@ -437,5 +437,34 @@ for (const {
       expect(errorEvent).toBeDefined();
       await expect(streamObj.result()).rejects.toThrow();
     });
+
+    it("never retries HTTP 401/403 even when x-should-retry: true is returned", async () => {
+      let callCount = 0;
+      currentHandler = async () => {
+        callCount++;
+        return new Response(JSON.stringify({ error: { message: "unauthorized" } }), {
+          status: 401,
+          headers: {
+            "content-type": "application/json",
+            "x-should-retry": "true",
+          },
+        });
+      };
+
+      const streamObj = stream(model, context, {
+        apiKey: "test-key",
+        maxRetries: 2,
+      });
+
+      const events = await collectEvents(streamObj);
+
+      expect(callCount).toBe(1);
+      const errorEvent = events.find((e) => e.type === "error");
+      expect(errorEvent?.type).toBe("error");
+      if (errorEvent?.type === "error") {
+        expect(errorEvent.error.httpStatus).toBe(401);
+      }
+      await expect(streamObj.result()).rejects.toThrow();
+    });
   });
 }

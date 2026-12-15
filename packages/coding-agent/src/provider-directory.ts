@@ -686,9 +686,7 @@ function isAuthRejectionError(error: {
   readonly message: string;
   readonly httpStatus?: number;
 }): boolean {
-  if (error.httpStatus === 401 || error.httpStatus === 403) return true;
-  if (error.httpStatus !== undefined) return false;
-  return /^(?:401|403)\b|^Google API error (?:401|403):/.test(error.message);
+  return error.httpStatus === 401 || error.httpStatus === 403;
 }
 
 function streamWithKeyCommand(

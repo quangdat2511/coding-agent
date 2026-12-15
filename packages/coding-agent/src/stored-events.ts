@@ -7,9 +7,135 @@ const OMITTED_EVENTS: ReadonlySet<RunEventType> = new Set<RunEventType>([
   "verification_progress",
 ]);
 
+// Property names that form the schema of stored Session and Run records must stay intact even when
+// a short credential matches them, so saved records can still be parsed on resume.
+const STRUCTURAL_KEYS: ReadonlySet<string> = new Set([
+  "schemaVersion",
+  "record",
+  "type",
+  "runId",
+  "sequence",
+  "occurredAt",
+  "createdAt",
+  "sessionId",
+  "repoRoot",
+  "data",
+  "task",
+  "objective",
+  "message",
+  "messageId",
+  "assistantMessageId",
+  "role",
+  "content",
+  "outcome",
+  "status",
+  "kind",
+  "id",
+  "toolCall",
+  "toolCallId",
+  "providerToolCallId",
+  "toolName",
+  "arguments",
+  "result",
+  "isError",
+  "errorCode",
+  "truncated",
+  "details",
+  "error",
+  "failure",
+  "outcomeNote",
+  "toolResults",
+  "codingAgent",
+  "version",
+  "commit",
+  "tools",
+  "text",
+  "name",
+  "provider",
+  "model",
+  "usage",
+  "reason",
+  "tokensBefore",
+  "tokensAfter",
+  "notes",
+  "readFiles",
+  "modifiedFiles",
+  "extension",
+  "customType",
+  "display",
+  "triggerTurn",
+  "note",
+  "finishReason",
+  "summary",
+]);
+
+// String values that act as record discriminators, timestamps, or required metadata must stay
+// intact so resumed Sessions remain readable.
+const STRUCTURAL_VALUE_KEYS: ReadonlySet<string> = new Set([
+  "record",
+  "type",
+  "occurredAt",
+  "createdAt",
+  "sessionId",
+  "runId",
+  "messageId",
+  "assistantMessageId",
+  "toolCallId",
+  "providerToolCallId",
+  "id",
+  "role",
+  "outcome",
+  "status",
+  "reason",
+  "kind",
+  "finishReason",
+  "toolName",
+  "provider",
+  "extension",
+  "customType",
+  "note",
+  "version",
+  "commit",
+]);
+
+// Subtrees whose own object keys are user/tool/provider-supplied and may carry a credential.
+const FREEFORM_SUBTREE_KEYS: ReadonlySet<string> = new Set(["arguments", "details", "error"]);
+
+function redactStoredValue<T>(value: T, redact: Redact, parentKey?: string): T {
+  if (typeof value === "string") {
+    if (parentKey !== undefined && STRUCTURAL_VALUE_KEYS.has(parentKey)) return value;
+    return redact(value) as T;
+  }
+  if (Array.isArray(value)) {
+    const items = value.map((item) =>
+      parentKey === "tools" ? item : redactStoredValue(item, redact),
+    );
+    return (items.every((item, index) => item === value[index]) ? value : items) as T;
+  }
+  if (value === null || typeof value !== "object") return value;
+  const original = Object.entries(value);
+  const recordType = (value as { readonly record?: unknown }).record;
+  const entries = original.map(([name, item]) => {
+    const nextName = parentKey === "usage" || STRUCTURAL_KEYS.has(name) ? name : redact(name);
+    const isFreeform =
+      FREEFORM_SUBTREE_KEYS.has(name) || (name === "data" && recordType === "extension_entry");
+    const nextItem =
+      parentKey === "usage"
+        ? item
+        : isFreeform
+          ? redactValue(item, redact)
+          : redactStoredValue(item, redact, name);
+    return [nextName, nextItem] as const;
+  });
+  const unchanged = entries.every(
+    ([name, item], index) => name === original[index]?.[0] && item === original[index]?.[1],
+  );
+  return (unchanged ? value : Object.fromEntries(entries)) as T;
+}
+
 export const isStored = ({ type }: RunEvent): boolean => !OMITTED_EVENTS.has(type);
 
 export const versionedSerializer =
   (schemaVersion: number, redact: Redact) =>
   (content: object, indent?: number): string =>
-    `${JSON.stringify(redactValue({ schemaVersion, ...content }, redact), null, indent)}\n`;
+    `${JSON.stringify(redactStoredValue({ schemaVersion, ...content }, redact), null, indent)}\n`;
