@@ -24,7 +24,33 @@ describe("Google Thinking Level requests", () => {
   const context: Context = { messages: [{ role: "user", content: "Hello" }] };
   const options = { apiKey: "synthetic-key", maxRetries: 0 };
 
-  it("sends the exact declared provider value and keeps other generation controls", async () => {
+  it.each([
+    ["low", "LOW"],
+    ["medium", "MEDIUM"],
+    ["high", "HIGH"],
+    ["max", "HIGH"],
+  ] as const)("sends %s as %s for the catalog's Gemini 3.5 Flash-Lite", async (level, value) => {
+    const directory = createProviderDirectory();
+    const catalogModel = directory.getModel("google", "gemini-3.5-flash-lite");
+    if (catalogModel === undefined) throw new Error("Missing Gemini 3.5 Flash-Lite");
+
+    const sent: unknown[] = [];
+    await withFixtureFetch(
+      async (request) => {
+        sent.push(await request.json());
+        return sseResponse(loadFixture("google/text-streaming.txt"));
+      },
+      async () => {
+        await directory
+          .stream(catalogModel, context, { ...options, thinkingLevel: level })
+          .result();
+      },
+    );
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toHaveProperty("generationConfig.thinkingConfig.thinkingLevel", value);
+  });
+
+  it("keeps other generation controls when sending a Thinking Level", async () => {
     const directory = createProviderDirectory();
     const sent: unknown[] = [];
     await withFixtureFetch(
@@ -33,7 +59,6 @@ describe("Google Thinking Level requests", () => {
         return sseResponse(loadFixture("google/text-streaming.txt"));
       },
       async () => {
-        await directory.stream(model, context, { ...options, thinkingLevel: "max" }).result();
         await directory
           .stream(model, context, {
             ...options,
@@ -44,11 +69,8 @@ describe("Google Thinking Level requests", () => {
           .result();
       },
     );
-    expect(sent).toHaveLength(2);
+    expect(sent).toHaveLength(1);
     expect(sent[0]).toHaveProperty("generationConfig", {
-      thinkingConfig: { thinkingLevel: "HIGH" },
-    });
-    expect(sent[1]).toHaveProperty("generationConfig", {
       thinkingConfig: { thinkingLevel: "LOW" },
       temperature: 0,
       maxOutputTokens: 512,
