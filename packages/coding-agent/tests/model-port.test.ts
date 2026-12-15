@@ -701,6 +701,7 @@ describe("Thinking Level on a ModelPort", () => {
       await port.stream(context, request()).result();
       expect(sent[0]?.body).not.toHaveProperty("reasoning_effort");
       expect(sent[0]?.body).not.toHaveProperty("reasoning");
+      expect(sent[0]?.body).not.toHaveProperty("thinking");
     });
   });
 

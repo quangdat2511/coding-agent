@@ -16,7 +16,11 @@ export * from "./providers/anthropic.ts";
 export * from "./providers/custom.ts";
 export * from "./providers/google.ts";
 export * from "./providers/openai.ts";
-export * from "./providers/opencode.ts";
+export {
+  createOpencodeProvider,
+  type OpencodeProviderOptions,
+  type OpencodeVariant,
+} from "./providers/opencode.ts";
 export * from "./providers/openrouter.ts";
 export * from "./providers/registry.ts";
 export * from "./providers/xai.ts";
