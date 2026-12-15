@@ -667,6 +667,9 @@ following [CDA-180](https://datn-fit-hcmus.atlassian.net/browse/CDA-180) decisio
   `run limit maxCostUsd exhausted: observed $<observed> (<basis>), limit $<limit>` (`toFixed(4)`),
   where `basis` is `"provider"` when `totalFromProvider` is present and `>= total`, and `"catalog"`
   otherwise; `details` is `{ kind: "maxCostUsd", limit, observed, basis, catalogUsd, providerUsd? }`.
+  **Amendment (CDA-253):** protocol `basis` values stay `"provider"` and `"catalog"`; a Model Cost
+  declared or overridden in the Models File is still the application's own figure and reports
+  `basis: "catalog"`.
 
 On 2026-12-08, [CDA-290](https://datn-fit-hcmus.atlassian.net/browse/CDA-290),
 [CDA-291](https://datn-fit-hcmus.atlassian.net/browse/CDA-291) and

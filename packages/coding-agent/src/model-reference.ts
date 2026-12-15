@@ -22,7 +22,7 @@ const referenceOf = ({ provider, id }: InventoryModel): string => `${provider}/$
 const compareReferences = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 // Suggestions use Levenshtein distance. Stop once a row cannot reach the two-edit limit.
-function editDistanceWithinTwo(a: string, b: string): boolean {
+export function editDistanceWithinTwo(a: string, b: string): boolean {
   if (Math.abs(a.length - b.length) > 2) return false;
   let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
   for (let row = 1; row <= a.length; row++) {
@@ -68,6 +68,29 @@ function suggestionsFor(
     .sort((a, b) => a.rank - b.rank || compareReferences(a.reference, b.reference))
     .slice(0, 3)
     .map(({ reference }) => reference);
+}
+
+export function suggestModelsWithinProvider(
+  models: readonly InventoryModel[],
+  provider: string,
+  id: string,
+): string[] {
+  const providerModels = models.filter((model) => model.provider === provider);
+  const foldedId = foldCaseAndDots(id);
+  const lowerId = id.toLowerCase();
+  function rank(model: InventoryModel): number {
+    if (foldCaseAndDots(model.id) === foldedId) return 2;
+    if (model.id.toLowerCase().includes(lowerId) || model.name.toLowerCase().includes(lowerId)) {
+      return 3;
+    }
+    return editDistanceWithinTwo(id, model.id) ? 4 : Infinity;
+  }
+  return providerModels
+    .map((model) => ({ id: model.id, rank: rank(model) }))
+    .filter(({ rank }) => Number.isFinite(rank))
+    .sort((a, b) => a.rank - b.rank || compareReferences(a.id, b.id))
+    .slice(0, 3)
+    .map(({ id: modelId }) => modelId);
 }
 
 // The inventory includes every known model. Callers check credentials only after resolution.

@@ -35,6 +35,20 @@ _Avoid_: Enabled model, model allowlist, favorite model, model scope
 The person's own file of model declarations: Custom Providers, and changes to the models of built-in Model Providers. It is read once when Coding Agent starts, it is separate from the Settings File, and a repository never supplies one. If any part of it is invalid, none of it is used.
 _Avoid_: models.json, model config, custom models file
 
+<!-- Amendment (CDA-254, CDA-257, CDA-272) -->
+
+**Project Trust**:
+The person's decision to let Coding Agent load a repository's own configuration that can run code or change where model requests go. In stage 2 it covers only repository-local Extensions, which the Extension Trust Gate loads with `--trust-repo-extensions`; the Settings File and the Models File never come from a repository, so they need none.
+_Avoid_: Workspace trust, folder trust, repository allowlist
+
+**Environment Credential**:
+Provider Credentials read once at startup from an environment variable named by the application, by the Models File, or by an Extension's provider declaration.
+_Avoid_: env key, ambient credential
+
+**Key Command**:
+A program the person declares in the Models File whose output is a Model Provider's Provider Credentials. It runs when the provider is first needed and never under `"auto-approve"`.
+_Avoid_: `!command`, credential helper, shell key
+
 ### Sessions
 
 **Session**:
@@ -214,7 +228,7 @@ _Avoid_: Plugin manager, host, loader
 **Extension Trust Gate**:
 The policy boundary that decides which discovered User Extensions are allowed to load in-process
 (trusted by default for user-global and explicit CLI extensions; fail-closed for repository-local
-extensions unless opted in).
+extensions unless opted in). It applies Project Trust to User Extensions.
 _Avoid_: Sandbox, permission prompt, allowlist
 
 **Extension Hook**:

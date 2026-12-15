@@ -53,6 +53,34 @@ export interface ProviderOptions {
   headers?: Record<string, string> | (() => Record<string, string>);
 }
 
+function mergeHeadersCaseInsensitively(
+  base: Readonly<Record<string, string>> | undefined,
+  override: Readonly<Record<string, string>> | undefined,
+): Record<string, string> | undefined {
+  if (base === undefined && override === undefined) return undefined;
+  const byLower = new Map<string, { name: string; value: string }>();
+  if (base !== undefined) {
+    for (const [name, value] of Object.entries(base)) {
+      byLower.set(name.toLowerCase(), { name, value });
+    }
+  }
+  if (override !== undefined) {
+    for (const [name, value] of Object.entries(override)) {
+      byLower.set(name.toLowerCase(), { name, value });
+    }
+  }
+  const merged: Record<string, string> = {};
+  for (const { name, value } of byLower.values()) {
+    Object.defineProperty(merged, name, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return merged;
+}
+
 export function defineProvider(input: ProviderOptions): Provider {
   for (const [index, model] of input.models.entries()) {
     const check = checkComposedModel(model);
@@ -72,13 +100,7 @@ export function defineProvider(input: ProviderOptions): Provider {
     stream: (model, context, options) => {
       const apiKey = options?.apiKey ?? input.auth.apiKey?.resolve();
       const providerHeaders = typeof input.headers === "function" ? input.headers() : input.headers;
-      const mergedHeaders =
-        providerHeaders || options?.headers
-          ? {
-              ...providerHeaders,
-              ...options?.headers,
-            }
-          : undefined;
+      const mergedHeaders = mergeHeadersCaseInsensitively(providerHeaders, options?.headers);
 
       const mergedOptions: StreamOptions = {
         ...options,

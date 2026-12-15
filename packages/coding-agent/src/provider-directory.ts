@@ -1,22 +1,60 @@
 import {
   type ApiKeySource,
   checkComposedModel,
+  createCustomProvider,
   defaultProviders,
   type Model,
   type ModelCost,
   PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER,
   type Provider,
   ProviderDirectory,
+  type ThinkingLevel,
 } from "@coding-agent/ai";
-import { type CredentialSnapshot, isProviderId, type ResolvedCredential } from "./run-config.ts";
+import {
+  type AddOnlyRedactor,
+  createAddOnlyRedactor,
+  type Redact,
+  SHORT_CREDENTIAL_THRESHOLD,
+  shortCredentialNotice,
+} from "./diagnostics.ts";
+import {
+  type BuiltInProviderDeclaration,
+  type CustomProviderDeclaration,
+  type DeclaredCredential,
+  formatBlockedProviderRefusal,
+  type ModelsFileResult,
+  mergeHeadersCaseInsensitively,
+  readModelsFile,
+} from "./models-file.ts";
+import {
+  type CredentialSnapshot,
+  isProviderId,
+  prepareProcessCredentials,
+  type ResolvedCredential,
+} from "./run-config.ts";
+import { codingAgentHome } from "./sessions-folder.ts";
+
+export type CredentialSource =
+  | "login"
+  | "key_command"
+  | "models_file_env"
+  | "extension_env"
+  | "environment";
+
+export type CredentialStatusNote =
+  | "key_command_not_run"
+  | "login_expired_refreshable"
+  | "login_ignored";
 
 export type CredentialStatus =
-  | { readonly state: "ready" | "failing"; readonly source: CredentialSource }
+  | {
+      readonly state: "ready" | "failing";
+      readonly source: CredentialSource;
+      readonly note?: CredentialStatusNote;
+    }
   | { readonly state: "keyless" | "missing"; readonly source: "none" };
 
-type CredentialSource = "environment";
-
-interface DirectoryProblem {
+export interface DirectoryProblem {
   readonly id: string;
   readonly code: string;
   readonly source: "catalog" | "models_file";
@@ -31,7 +69,12 @@ interface Configuration {
   readonly blockingProblemIds: readonly string[];
 }
 
-type SnapshotModel = Readonly<Omit<Model, "cost"> & { cost?: Readonly<ModelCost> }>;
+export type SnapshotModel = Readonly<
+  Omit<Model, "cost" | "thinkingLevels"> & {
+    cost?: Readonly<ModelCost>;
+    thinkingLevels?: Readonly<Partial<Record<ThinkingLevel, string>>>;
+  }
+>;
 
 interface ProviderSnapshot {
   readonly id: string;
@@ -76,11 +119,23 @@ export function findModel(
     ?.models.find(({ id }) => id === modelId);
 }
 
+// Future B4 Provider Login port: when present for a provider, it takes rank 1 precedence over
+// Models File and Environment Credentials, unless the provider is blocked by configuration.
+export interface ProviderLoginBinding {
+  readonly source: ApiKeySource;
+  readonly status: CredentialStatus;
+}
+
+export interface ProviderLoginPort {
+  resolve(providerId: string): ProviderLoginBinding | undefined;
+}
+
 interface ComposedProvider {
   readonly provider: Provider;
   readonly credentialStatus: CredentialStatus;
   readonly configuration: Configuration;
   readonly credential?: ResolvedCredential;
+  readonly requiredEnvVars?: readonly [string, ...string[]];
 }
 
 interface DirectoryState {
@@ -96,6 +151,7 @@ interface CommittedState {
   readonly snapshot: ProviderDirectorySnapshot;
   readonly directory: ProviderDirectory;
   readonly credentials: ReadonlyMap<string, ResolvedCredential>;
+  readonly requiredEnvVars: ReadonlyMap<string, readonly [string, ...string[]]>;
 }
 
 export type ModelBinding = {
@@ -112,7 +168,13 @@ export type DirectoryModelResolution =
       readonly credential?: ResolvedCredential;
       readonly bindModel: () => ModelBinding | undefined;
     }
-  | { readonly ok: false; readonly code: "unknown_model" | "unusable_provider" | "no_credential" };
+  | { readonly ok: false; readonly code: "unknown_model" }
+  | { readonly ok: false; readonly code: "unusable_provider"; readonly message?: string }
+  | {
+      readonly ok: false;
+      readonly code: "no_credential";
+      readonly variables?: readonly [string, ...string[]];
+    };
 
 export function resolveDirectoryModel(
   owner: ProviderDirectoryOwner,
@@ -125,11 +187,26 @@ export function resolveDirectoryModel(
   if (provider === undefined || model === undefined) {
     return { ok: false, code: "unknown_model" };
   }
+  // Configuration usability guard runs BEFORE credential resolution (CDA-256, CDA-259).
   if (!provider.configuration.usable) {
-    return { ok: false, code: "unusable_provider" };
+    const blockingId = provider.configuration.blockingProblemIds[0];
+    const blockingProblem =
+      blockingId === undefined
+        ? undefined
+        : snapshot.problems.find((problem) => problem.id === blockingId);
+    return {
+      ok: false,
+      code: "unusable_provider",
+      ...(blockingProblem === undefined ? {} : { message: blockingProblem.message }),
+    };
   }
   if (provider.credentialStatus.state === "missing") {
-    return { ok: false, code: "no_credential" };
+    const variables = owner.execution.requiredEnvVars(providerId);
+    return {
+      ok: false,
+      code: "no_credential",
+      ...(variables === undefined ? {} : { variables }),
+    };
   }
   const credential = owner.execution.credential(providerId);
   return {
@@ -144,6 +221,7 @@ export interface ProviderDirectoryOwner {
   readonly reader: ProviderDirectoryReader;
   readonly execution: {
     credential(providerId: string): ResolvedCredential | undefined;
+    requiredEnvVars(providerId: string): readonly [string, ...string[]] | undefined;
     bind(providerId: string, modelId: string): ModelBinding | undefined;
   };
   readonly updates: { publish(state: DirectoryState): Publication };
@@ -152,12 +230,42 @@ export interface ProviderDirectoryOwner {
 export interface ProviderDirectoryStartup {
   readonly credentials: CredentialSnapshot;
   readonly owner: ProviderDirectoryOwner;
+  readonly modelsFile?: ModelsFileResult;
+  readonly scrubEnvVars: readonly string[];
+  readonly redactor: AddOnlyRedactor;
+  readonly notices: readonly string[];
+}
+
+export interface CreateProviderDirectoryStartupOptions {
+  readonly modelsFile?: ModelsFileResult;
+  readonly loginPort?: ProviderLoginPort;
+  readonly redactor?: AddOnlyRedactor;
+  readonly catalogProviders?: readonly Provider[];
 }
 
 export function createProviderDirectoryStartup(
   credentials: CredentialSnapshot,
+  options: CreateProviderDirectoryStartupOptions = {},
 ): ProviderDirectoryStartup {
-  return { credentials, owner: createProviderDirectoryOwner(credentials) };
+  const redactor = options.redactor ?? createAddOnlyRedactor();
+  for (const credential of credentials) {
+    redactor.add(credential);
+  }
+  const { state, notices } = composeStartupState(
+    credentials,
+    options.modelsFile,
+    options.loginPort,
+    options.catalogProviders,
+  );
+  const owner = createProviderDirectoryOwner(credentials, state);
+  return {
+    credentials,
+    owner,
+    ...(options.modelsFile === undefined ? {} : { modelsFile: options.modelsFile }),
+    scrubEnvVars: options.modelsFile?.scrubEnvVars ?? [],
+    redactor,
+    notices,
+  };
 }
 
 function snapshotModel({
@@ -166,10 +274,10 @@ function snapshotModel({
   provider,
   contextWindow,
   maxOutputTokens,
+  thinkingLevels,
   capabilities,
   cost,
   promptCache,
-  thinkingLevels,
 }: Model): SnapshotModel {
   return Object.freeze({
     id,
@@ -177,6 +285,9 @@ function snapshotModel({
     provider,
     ...(contextWindow === undefined ? {} : { contextWindow }),
     ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+    ...(thinkingLevels === undefined
+      ? {}
+      : { thinkingLevels: Object.freeze({ ...thinkingLevels }) }),
     ...(capabilities === undefined
       ? {}
       : {
@@ -215,21 +326,13 @@ function snapshotModel({
             ...(promptCache.long === undefined ? {} : { long: promptCache.long }),
           }),
         }),
-    ...(thinkingLevels === undefined
-      ? {}
-      : { thinkingLevels: Object.freeze({ ...thinkingLevels }) }),
   });
 }
 
-function validMetadata({
-  contextWindow,
-  maxOutputTokens,
-  cost,
-  promptCache,
-}: SnapshotModel): boolean {
+function validMetadata(model: SnapshotModel): boolean {
+  if (!checkComposedModel(model).ok) return false;
+  const { cost, promptCache } = model;
   return (
-    (contextWindow === undefined || (Number.isFinite(contextWindow) && contextWindow > 0)) &&
-    (maxOutputTokens === undefined || checkComposedModel({ contextWindow, maxOutputTokens }).ok) &&
     (cost === undefined ||
       Object.values(cost).every((price) => Number.isFinite(price) && price >= 0)) &&
     (promptCache === undefined ||
@@ -286,8 +389,15 @@ function compose(
     return invalid("invalid_problem");
   const directory = new ProviderDirectory();
   const credentials = new Map<string, ResolvedCredential>();
+  const requiredEnvVars = new Map<string, readonly [string, ...string[]]>();
   const providers: ProviderSnapshot[] = [];
-  for (const { provider, configuration, credentialStatus, credential } of state.providers) {
+  for (const {
+    provider,
+    configuration,
+    credentialStatus,
+    credential,
+    requiredEnvVars: providerEnvVars,
+  } of state.providers) {
     const { id, name } = provider;
     if (!id || !name || directory.getProvider(id) !== undefined) return invalid("invalid_provider");
     const blockingProblemIds = Object.freeze([...configuration.blockingProblemIds]);
@@ -323,6 +433,7 @@ function compose(
     const stream = provider.stream.bind(provider);
     directory.setProvider({ ...provider, getModels: () => models, stream });
     if (credential !== undefined) credentials.set(id, credential);
+    if (providerEnvVars !== undefined) requiredEnvVars.set(id, providerEnvVars);
     providers.push(
       Object.freeze({
         id,
@@ -339,38 +450,365 @@ function compose(
       snapshot: Object.freeze({ revision, providers: Object.freeze(providers), problems }),
       directory,
       credentials,
+      requiredEnvVars,
     },
   };
 }
 
-function builtInState(credentials: CredentialSnapshot): DirectoryState {
+function createDeferredKeyCommandSource(providerId: string): ApiKeySource {
   return {
-    problems: [],
-    providers: defaultProviders().map((provider) => {
-      if (!isProviderId(provider.id)) throw new Error("Unexpected built-in Model Provider");
-      const envVars = PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER[provider.id];
-      const credential = credentials.resolve(envVars);
-      const source: ApiKeySource = {
-        name: `${provider.name} API key`,
-        envVars,
-        resolve: async () => credential?.reveal(),
-      };
-      return {
-        provider: {
-          ...provider,
-          auth: { apiKey: source },
-          stream: (model, context, options) =>
-            provider.stream(model, context, { ...options, apiKey: source.resolve() }),
-        },
-        configuration: { usable: true, blockingProblemIds: [] },
-        credentialStatus:
-          credential === undefined
-            ? { state: "missing", source: "none" }
-            : { state: "ready", source: "environment" },
-        ...(credential === undefined ? {} : { credential }),
-      };
-    }),
+    name: `${providerId} key command`,
+    resolve: async () => {
+      throw new Error(
+        `The key command for ${JSON.stringify(providerId)} is not available for execution yet.`,
+      );
+    },
   };
+}
+
+interface ResolvedProviderAuth {
+  readonly apiKeySource: ApiKeySource;
+  readonly credentialStatus: CredentialStatus;
+  readonly credential?: ResolvedCredential;
+  readonly requiredEnvVars?: readonly [string, ...string[]];
+}
+
+export interface PreparedDirectoryStartup {
+  readonly credentials: CredentialSnapshot;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly redact: Redact;
+  readonly startup: ProviderDirectoryStartup;
+  readonly modelsFile?: ModelsFileResult;
+}
+
+export async function prepareDirectoryStartup(
+  env: Readonly<Record<string, string | undefined>>,
+  cwd: string,
+  providedCredentials?: CredentialSnapshot,
+  startup?: ProviderDirectoryStartup,
+): Promise<PreparedDirectoryStartup> {
+  const modelsFile =
+    startup !== undefined ? startup.modelsFile : await readModelsFile(codingAgentHome(env, cwd));
+  const scrubEnvVars = startup?.scrubEnvVars ?? modelsFile?.scrubEnvVars ?? [];
+  const {
+    credentials,
+    env: safeEnv,
+    redact,
+    redactor,
+  } = prepareProcessCredentials(
+    env,
+    startup?.credentials ?? providedCredentials,
+    process.platform,
+    scrubEnvVars,
+    startup?.redactor,
+  );
+  const effectiveStartup =
+    startup ??
+    createProviderDirectoryStartup(credentials, {
+      ...(modelsFile === undefined ? {} : { modelsFile }),
+      redactor,
+    });
+  return {
+    credentials,
+    env: safeEnv,
+    redact,
+    startup: effectiveStartup,
+    ...(modelsFile === undefined ? {} : { modelsFile }),
+  };
+}
+
+function resolveEnvCredentialAuth(
+  providerId: string,
+  providerName: string,
+  envVars: readonly [string, ...string[]],
+  source: "models_file_env" | "environment",
+  credentials: CredentialSnapshot,
+  notices: string[],
+): ResolvedProviderAuth {
+  const credential = credentials.resolve(envVars);
+  if (credential !== undefined && credential.reveal().length < SHORT_CREDENTIAL_THRESHOLD) {
+    notices.push(shortCredentialNotice(providerId));
+  }
+  const apiKeySource: ApiKeySource = {
+    name: `${providerName} API key`,
+    envVars,
+    resolve: async () => credential?.reveal(),
+  };
+  return {
+    apiKeySource,
+    credentialStatus:
+      credential === undefined ? { state: "missing", source: "none" } : { state: "ready", source },
+    ...(credential === undefined ? {} : { credential }),
+    requiredEnvVars: envVars,
+  };
+}
+
+function resolveProviderAuth(
+  providerId: string,
+  providerName: string,
+  declared: DeclaredCredential | undefined,
+  defaultEnvVars: readonly [string, ...string[]] | undefined,
+  credentials: CredentialSnapshot,
+  loginPort: ProviderLoginPort | undefined,
+  notices: string[],
+): ResolvedProviderAuth {
+  // Rank 1: Provider Login (future B4 port)
+  const login = loginPort?.resolve(providerId);
+  if (login !== undefined) {
+    return {
+      apiKeySource: login.source,
+      credentialStatus: login.status,
+    };
+  }
+
+  // Rank 2: Models File declaration (replaces built-in standard variables; never falls back)
+  if (declared !== undefined) {
+    if (declared.kind === "env") {
+      return resolveEnvCredentialAuth(
+        providerId,
+        providerName,
+        [declared.variable],
+        "models_file_env",
+        credentials,
+        notices,
+      );
+    }
+    return {
+      apiKeySource: createDeferredKeyCommandSource(providerId),
+      credentialStatus: {
+        state: "ready",
+        source: "key_command",
+        note: "key_command_not_run",
+      },
+    };
+  }
+
+  // Rank 3: Application-named Environment Credential (built-in providers only)
+  if (defaultEnvVars !== undefined) {
+    return resolveEnvCredentialAuth(
+      providerId,
+      providerName,
+      defaultEnvVars,
+      "environment",
+      credentials,
+      notices,
+    );
+  }
+
+  // Keyless Custom Provider (local runner)
+  return {
+    apiKeySource: {
+      name: `${providerName} API key`,
+      resolve: async () => "no-key",
+    },
+    credentialStatus: { state: "keyless", source: "none" },
+  };
+}
+
+function composeBuiltInProvider(
+  provider: Provider,
+  override: BuiltInProviderDeclaration | undefined,
+  blocked: boolean,
+  blockingProblemId: string | undefined,
+  credentials: CredentialSnapshot,
+  loginPort: ProviderLoginPort | undefined,
+  notices: string[],
+): ComposedProvider {
+  if (!isProviderId(provider.id)) throw new Error("Unexpected built-in Model Provider");
+  if (blocked && blockingProblemId !== undefined) {
+    const refusal = formatBlockedProviderRefusal(provider.id);
+    const login = loginPort?.resolve(provider.id);
+    const blockedSource: ApiKeySource = {
+      name: `${provider.name} API key`,
+      resolve: async () => {
+        throw new Error(refusal);
+      },
+    };
+    return {
+      provider: {
+        ...provider,
+        auth: { apiKey: blockedSource },
+        stream: () => {
+          throw new Error(refusal);
+        },
+      },
+      configuration: { usable: false, blockingProblemIds: [blockingProblemId] },
+      // Credential Status describes credentials independently of configuration usability
+      // (CDA-259 §3), while configuration.usable=false still blocks selection and execution.
+      credentialStatus: login?.status ?? { state: "missing", source: "none" },
+    };
+  }
+
+  const defaultEnvVars = PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER[provider.id];
+  const auth = resolveProviderAuth(
+    provider.id,
+    provider.name,
+    override?.credential,
+    defaultEnvVars,
+    credentials,
+    loginPort,
+    notices,
+  );
+
+  const composedModels: readonly Model[] =
+    override === undefined
+      ? provider.getModels()
+      : [
+          ...provider.getModels().map((model) => override.overriddenModels.get(model.id) ?? model),
+          ...override.addedModels,
+        ];
+
+  const baseHeaders = provider.headers;
+  const overrideHeaders = override?.headers;
+  const mergedHeaders: Provider["headers"] =
+    overrideHeaders === undefined
+      ? baseHeaders
+      : typeof baseHeaders === "function"
+        ? () => mergeHeadersCaseInsensitively(baseHeaders(), overrideHeaders) ?? {}
+        : mergeHeadersCaseInsensitively(baseHeaders, overrideHeaders);
+  const effectiveBaseUrl = override?.baseUrl ?? provider.baseUrl;
+
+  return {
+    provider: {
+      ...provider,
+      ...(effectiveBaseUrl === undefined ? {} : { baseUrl: effectiveBaseUrl }),
+      ...(mergedHeaders === undefined ? {} : { headers: mergedHeaders }),
+      auth: { apiKey: auth.apiKeySource },
+      getModels: () => composedModels,
+      stream: (model, context, options) =>
+        provider.stream(model, context, {
+          ...options,
+          ...(effectiveBaseUrl === undefined
+            ? {}
+            : { baseURL: options?.baseURL ?? effectiveBaseUrl }),
+          // The built-in stream applies its own headers, including any dynamic source.
+          ...(overrideHeaders === undefined
+            ? {}
+            : { headers: mergeHeadersCaseInsensitively(overrideHeaders, options?.headers) }),
+          apiKey: options?.apiKey ?? auth.apiKeySource.resolve(),
+        }),
+    },
+    configuration: { usable: true, blockingProblemIds: [] },
+    credentialStatus: auth.credentialStatus,
+    ...(auth.credential === undefined ? {} : { credential: auth.credential }),
+    ...(auth.requiredEnvVars === undefined ? {} : { requiredEnvVars: auth.requiredEnvVars }),
+  };
+}
+
+function composeCustomProvider(
+  declaration: CustomProviderDeclaration,
+  credentials: CredentialSnapshot,
+  loginPort: ProviderLoginPort | undefined,
+  notices: string[],
+): ComposedProvider {
+  const baseProvider = createCustomProvider({
+    id: declaration.id,
+    name: declaration.name,
+    variant: declaration.variant,
+    baseUrl: declaration.baseUrl,
+    ...(declaration.headers === undefined ? {} : { headers: { ...declaration.headers } }),
+    models: declaration.models.map(({ provider: _provider, ...model }) => model),
+  });
+  const auth = resolveProviderAuth(
+    declaration.id,
+    declaration.name,
+    declaration.credential,
+    undefined,
+    credentials,
+    loginPort,
+    notices,
+  );
+  return {
+    provider: {
+      ...baseProvider,
+      auth: { apiKey: auth.apiKeySource },
+      stream: (model, context, options) =>
+        baseProvider.stream(model, context, {
+          ...options,
+          apiKey: options?.apiKey ?? auth.apiKeySource.resolve(),
+        }),
+    },
+    configuration: { usable: true, blockingProblemIds: [] },
+    credentialStatus: auth.credentialStatus,
+    ...(auth.credential === undefined ? {} : { credential: auth.credential }),
+    ...(auth.requiredEnvVars === undefined ? {} : { requiredEnvVars: auth.requiredEnvVars }),
+  };
+}
+
+function composeStartupState(
+  credentials: CredentialSnapshot,
+  modelsFile: ModelsFileResult | undefined,
+  loginPort: ProviderLoginPort | undefined,
+  catalogProviders?: readonly Provider[],
+): { readonly state: DirectoryState; readonly notices: readonly string[] } {
+  const notices: string[] = [];
+  const problems: DirectoryProblem[] = [];
+  const blockedSet = new Set<string>();
+  const blockingProblemIdByProvider = new Map<string, string>();
+
+  if (modelsFile?.status === "file_error") {
+    notices.push(modelsFile.notice);
+    problems.push({
+      id: `models-file:${modelsFile.code}`,
+      code: modelsFile.code,
+      source: "models_file",
+      message: modelsFile.notice,
+      blocking: false,
+    });
+  } else if (modelsFile?.status === "declaration_error") {
+    notices.push(modelsFile.notice);
+    for (const providerId of modelsFile.blockedBuiltInProviders) {
+      blockedSet.add(providerId);
+      const problemId = `models-file:blocked:${providerId}`;
+      blockingProblemIdByProvider.set(providerId, problemId);
+      problems.push({
+        id: problemId,
+        code: "models_file_blocked",
+        source: "models_file",
+        providerId,
+        message: formatBlockedProviderRefusal(providerId),
+        blocking: true,
+      });
+    }
+    for (const [index, problem] of modelsFile.problems.entries()) {
+      problems.push({
+        id: `models-file:problem:${index}`,
+        code: problem.code,
+        source: "models_file",
+        ...(problem.providerId === undefined ? {} : { providerId: problem.providerId }),
+        field: problem.path,
+        message: `${problem.position.line}:${problem.position.column} ${problem.path}: ${problem.message}`,
+        blocking: false,
+      });
+    }
+  }
+
+  const builtInOverrides =
+    modelsFile?.status === "loaded" ? modelsFile.builtInOverrides : undefined;
+  const providers: ComposedProvider[] = (catalogProviders ?? defaultProviders()).map((provider) => {
+    const override = isProviderId(provider.id) ? builtInOverrides?.get(provider.id) : undefined;
+    return composeBuiltInProvider(
+      provider,
+      override,
+      blockedSet.has(provider.id),
+      blockingProblemIdByProvider.get(provider.id),
+      credentials,
+      loginPort,
+      notices,
+    );
+  });
+
+  if (modelsFile?.status === "loaded") {
+    for (const custom of modelsFile.customProviders) {
+      providers.push(composeCustomProvider(custom, credentials, loginPort, notices));
+    }
+  }
+
+  return { state: { providers, problems }, notices };
+}
+
+function builtInState(credentials: CredentialSnapshot): DirectoryState {
+  return composeStartupState(credentials, undefined, undefined).state;
 }
 
 export function createProviderDirectoryOwner(
@@ -411,6 +849,7 @@ export function createProviderDirectoryOwner(
     },
     execution: {
       credential: (id) => current.credentials.get(id),
+      requiredEnvVars: (id) => current.requiredEnvVars.get(id),
       bind(providerId, modelId) {
         const providerState = current.snapshot.providers.find(({ id }) => id === providerId);
         if (providerState === undefined || !isAvailable(providerState)) return undefined;

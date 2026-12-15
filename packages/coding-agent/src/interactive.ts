@@ -31,14 +31,10 @@ import type { InteractiveArgs } from "./interactive-args.ts";
 import { modelSettingsOf } from "./model-settings.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
 import { discoverPromptTemplates } from "./prompt-templates.ts";
-import {
-  createProviderDirectoryOwner,
-  type ProviderDirectoryStartup,
-} from "./provider-directory.ts";
+import { type ProviderDirectoryStartup, prepareDirectoryStartup } from "./provider-directory.ts";
 import { type PickedSession, type ReadSession, resumeSession } from "./resume-session.ts";
 import {
   type CredentialSnapshot,
-  prepareProcessCredentials,
   RUN_LIMITS_BY_PROFILE,
   resolveGivenModelSettings,
   resolveWorkspaceSettings,
@@ -152,8 +148,9 @@ export async function runInteractiveWithDirectory(
     credentials,
     env: safeEnv,
     redact,
-  } = prepareProcessCredentials(options.env, startup?.credentials ?? options.credentials);
-  const providerDirectory = startup?.owner ?? createProviderDirectoryOwner(credentials);
+    startup: effectiveStartup,
+  } = await prepareDirectoryStartup(options.env, options.cwd, options.credentials, startup);
+  const providerDirectory = effectiveStartup.owner;
   const safeOptions: InteractiveOptions = { ...options, env: safeEnv, credentials };
   const refuse = (message: string): ExitCode => {
     stderr(diagnostic(redact(message)));
@@ -223,6 +220,7 @@ export async function runInteractiveWithDirectory(
     let settings = start.settings;
     const startupNotices: Array<string | { readonly text: string; readonly tone?: ExtensionTone }> =
       [
+        ...effectiveStartup.notices.map(redact),
         ...settingsFile.problems.map(({ notice }) => notice),
         ...cacheWarmingSettings.startupNotices,
         ...compaction.problems.map(({ notice }) => notice),

@@ -13,14 +13,11 @@ import {
   createStartupExtensionRuntime,
   type StartupExtensionRuntime,
 } from "./extensions/runtime.ts";
-import {
-  createProviderDirectoryOwner,
-  type ProviderDirectoryStartup,
-} from "./provider-directory.ts";
+import { formatAutoApproveKeyCommandRefusal } from "./models-file.ts";
+import { type ProviderDirectoryStartup, prepareDirectoryStartup } from "./provider-directory.ts";
 import type { RunArgs } from "./run-args.ts";
 import {
   type CredentialSnapshot,
-  prepareProcessCredentials,
   type RunConfig,
   removeCreated,
   resolveRunConfig,
@@ -147,16 +144,47 @@ export async function runHeadlessWithDirectory(
   options: HeadlessOptions,
   startup?: ProviderDirectoryStartup,
 ): Promise<HeadlessResult> {
-  // Capture credentials in a closure before scrubbing `process.env` and any child environment so
-  // explicit `--extension` modules cannot inspect API keys via `process.env` (ADR 0001 §8).
+  // Read the single user-level Models File before credential capture when not already supplied by
+  // the CLI composition root, so `apiKeyEnv` names join the scrub set (CDA-254, CDA-257).
   const {
     credentials,
     env: safeEnv,
     redact,
-  } = prepareProcessCredentials(options.env, startup?.credentials ?? options.credentials);
-  const providerDirectory = startup?.owner ?? createProviderDirectoryOwner(credentials);
+    startup: effectiveStartup,
+    modelsFile,
+  } = await prepareDirectoryStartup(options.env, options.cwd, options.credentials, startup);
+  const providerDirectory = effectiveStartup.owner;
   const stdout = printer(options.stdout, redact);
   const stderr = printer(options.stderr, redact);
+
+  if (modelsFile?.status === "file_error") {
+    return refuse({ code: "INVALID_CONFIGURATION", message: modelsFile.refusal }, stderr);
+  }
+  if (modelsFile?.status === "declaration_error") {
+    for (const line of modelsFile.refusals) {
+      stderr(diagnostic(line));
+    }
+    return { exitCode: 2 };
+  }
+  if (
+    modelsFile?.status === "loaded" &&
+    options.args.approvalPolicy === "auto-approve" &&
+    modelsFile.keyCommandProviders[0] !== undefined
+  ) {
+    return refuse(
+      {
+        code: "INVALID_CONFIGURATION",
+        message: formatAutoApproveKeyCommandRefusal(
+          modelsFile.path,
+          modelsFile.keyCommandProviders[0],
+        ),
+      },
+      stderr,
+    );
+  }
+  for (const notice of effectiveStartup.notices) {
+    stderr(diagnostic(notice));
+  }
 
   if (
     options.args.profile === "terminalbench" &&

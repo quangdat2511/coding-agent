@@ -62,7 +62,10 @@ export function checkModel(
     case "unknown_model":
       return { ok: false, message: `${subject} is not a known model` };
     case "unusable_provider":
-      return { ok: false, message: `${subject} has an unusable provider configuration` };
+      return {
+        ok: false,
+        message: resolved.problem.message ?? `${subject} has an unusable provider configuration`,
+      };
     case "no_credential":
       return {
         ok: false,

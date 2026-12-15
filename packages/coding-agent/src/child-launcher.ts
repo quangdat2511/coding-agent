@@ -1,10 +1,12 @@
-import { PROVIDER_CREDENTIAL_ENV_VARS } from "@coding-agent/ai";
 import {
   type CreateChildProcessLauncherResult,
   createChildProcessLauncher,
 } from "@coding-agent/tools";
+import { credentialVariablesWith } from "./run-config.ts";
 
-/** The composition root supplies AI's complete name set without a tools → ai dependency. */
-export function createConfiguredChildLauncher(): CreateChildProcessLauncherResult {
-  return createChildProcessLauncher(PROVIDER_CREDENTIAL_ENV_VARS);
+/** The composition root supplies AI's complete name set plus Models File apiKeyEnv names without a tools → ai dependency. */
+export function createConfiguredChildLauncher(
+  extraCredentialEnvVars: readonly string[] = [],
+): CreateChildProcessLauncherResult {
+  return createChildProcessLauncher(credentialVariablesWith(extraCredentialEnvVars));
 }
