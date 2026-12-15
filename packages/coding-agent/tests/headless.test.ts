@@ -135,7 +135,7 @@ async function runNamedTask(
   });
 }
 
-it("runs from the injected Provider Directory after the startup environment changes", async () => {
+it("uses the startup credential and leaves Thinking Level to Google by default", async () => {
   const env = { GOOGLE_API_KEY: "captured-synthetic-key" };
   const credentials = captureCredentialSnapshot(env);
   const startup = createProviderDirectoryStartup(credentials);
@@ -149,8 +149,9 @@ it("runs from the injected Provider Directory after the startup environment chan
     ({ result, sent }) => {
       expect(result.exitCode).toBe(0);
       expect(sent).toHaveLength(readOnlyRun.length);
-      for (const { headers } of sent) {
+      for (const { body, headers } of sent) {
         expect(headers.get("x-goog-api-key")).toBe("captured-synthetic-key");
+        expect(body.generationConfig).not.toHaveProperty("thinkingConfig");
       }
       expect(revisions).toEqual([directory.reader.snapshot().revision]);
       expect(JSON.stringify(directory.reader.snapshot())).not.toContain("captured-synthetic-key");

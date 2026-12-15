@@ -16,7 +16,7 @@
  */
 
 import { calculateCost } from "../cost.ts";
-import { rejectUnsupportedThinkingLevel } from "../thinking-level.ts";
+import { resolveThinkingLevelValue } from "../thinking-level.ts";
 import type {
   AssistantMessage,
   Context,
@@ -176,6 +176,7 @@ interface GoogleRequestBody {
   generationConfig?: {
     temperature?: number;
     maxOutputTokens?: number;
+    thinkingConfig?: { thinkingLevel: string };
   };
 }
 
@@ -303,7 +304,9 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
 
   (async () => {
     try {
-      rejectUnsupportedThinkingLevel(model, options?.thinkingLevel);
+      const { thinkingLevel, temperature, maxTokens } = options ?? {};
+      const providerThinkingLevel =
+        thinkingLevel === undefined ? undefined : resolveThinkingLevelValue(model, thinkingLevel);
       const apiKey = await options?.apiKey;
       if (!apiKey) {
         eventStream.push({
@@ -316,13 +319,20 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
 
       const body = buildRequestBody(model, context);
 
-      if (options?.temperature !== undefined || options?.maxTokens !== undefined) {
+      if (
+        temperature !== undefined ||
+        maxTokens !== undefined ||
+        providerThinkingLevel !== undefined
+      ) {
         body.generationConfig = {};
-        if (options.temperature !== undefined) {
-          body.generationConfig.temperature = options.temperature;
+        if (temperature !== undefined) {
+          body.generationConfig.temperature = temperature;
         }
-        if (options.maxTokens !== undefined) {
-          body.generationConfig.maxOutputTokens = options.maxTokens;
+        if (maxTokens !== undefined) {
+          body.generationConfig.maxOutputTokens = maxTokens;
+        }
+        if (providerThinkingLevel !== undefined) {
+          body.generationConfig.thinkingConfig = { thinkingLevel: providerThinkingLevel };
         }
       }
 

@@ -655,6 +655,33 @@ describe("the request a Cache Warmer captures and replays", () => {
 });
 
 describe("Thinking Level on a ModelPort", () => {
+  it("sends Google's verified maximum and preserves it in a captured request", async () => {
+    const directory = createProviderDirectoryOwner(
+      captureCredentialSnapshot({ GOOGLE_API_KEY: secret }),
+    );
+    const settings = resolveModelSettings(
+      { provider: "google", id: "gemini-3.5-flash-lite" },
+      directory,
+    );
+    if (!settings.ok) throw new Error("the Gemini model was unavailable");
+    const port = createModelPort({ ...settings.value, thinkingLevel: "max" });
+    expect(port.thinkingLevel).toBe("max");
+    const captured = port.capture?.(context, request());
+    if (captured === undefined) throw new Error("the ModelPort did not capture the request");
+
+    await withProvider(replay("google/tool-call.txt"), async (sent) => {
+      await port.stream(context, request()).result();
+      expect(sent[0]?.body.generationConfig).toEqual({ thinkingConfig: { thinkingLevel: "HIGH" } });
+    });
+    await withProvider(replay("google/tool-call.txt"), async (sent) => {
+      await captured.replay({ maxTokens: 1, maxRetries: 0 }).result();
+      expect(sent[0]?.body.generationConfig).toEqual({
+        maxOutputTokens: 1,
+        thinkingConfig: { thinkingLevel: "HIGH" },
+      });
+    });
+  });
+
   it("omits thinkingLevel by default through the composition root, including on the recorded evaluation model", async () => {
     const directory = createProviderDirectoryOwner(
       captureCredentialSnapshot({ OPENCODE_API_KEY: secret }),

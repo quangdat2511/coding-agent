@@ -94,6 +94,12 @@
     "id": "gemini-3.5-flash-lite",
     "name": "Gemini 3.5 Flash Lite",
     "provider": "google",
+    "thinkingLevels": {
+      "low": "LOW",
+      "medium": "MEDIUM",
+      "high": "HIGH",
+      "max": "HIGH"
+    },
     "cost": {
       "input": 0.3,
       "output": 2.5,
