@@ -38,7 +38,12 @@ import type { SessionExtensionMessage, SessionLogEntry } from "../src/session-lo
 import { transcriptOf } from "../src/session-transcript.ts";
 import { heldCompactions } from "./support/held-compactions.ts";
 import { withTemporaryDirectory } from "./support/process.ts";
-import { SAVED_SESSION_ID, savedLines, sessionFileOptions } from "./support/session-file.ts";
+import {
+  noSubmissionRecords,
+  SAVED_SESSION_ID,
+  savedLines,
+  sessionFileOptions,
+} from "./support/session-file.ts";
 
 const LIMITS: RunLimits = { ...RUN_LIMITS_BY_PROFILE.default, maxModelTurns: 7 };
 const SYSTEM_PROMPT = "You are Coding Agent, built once for this Session.";
@@ -891,6 +896,8 @@ describe("ExtensionCommandContext — sendMessage (triggerTurn: false and valida
         "header",
         "system_prompt",
         "extension_message",
+        "session_model_selected",
+        "coding_task_submitted",
         "event",
       ]);
       expect(lines[2]).toMatchObject({
@@ -1124,10 +1131,12 @@ describe("ExtensionCommandContext — sendMessage (triggerTurn: true and transit
       expect(lines.map(({ record }) => record)).toEqual([
         "header",
         "system_prompt",
+        "session_model_selected",
+        "coding_task_submitted",
         "extension_message",
         "event",
       ]);
-      expect(lines[2]).toMatchObject({
+      expect(lines[4]).toMatchObject({
         record: "extension_message",
         extension: "ext-a",
         customType: "workflow.kickoff",
@@ -1171,8 +1180,15 @@ describe("ExtensionCommandContext — sendMessage (triggerTurn: true and transit
       expect(failedResult).toEqual({ ok: false, code: "failed", message: "model unavailable" });
       await controller.idle();
       expect(extensionMessagesOf(updates)).toEqual([]);
-      const linesAfterFailure = await savedLines(folder).catch(() => []);
-      expect(linesAfterFailure).toEqual([]);
+      // The extension_message is gone, but the prompt that opened no run stays in the file.
+      const linesAfterFailure = await savedLines(folder);
+      expect(linesAfterFailure.map(({ record }) => record)).toEqual([
+        "header",
+        "system_prompt",
+        "session_model_selected",
+        "coding_task_submitted",
+        "coding_task_not_started",
+      ]);
 
       // 2. display: false hides the turn in Session view while keeping it in Transcript.
       const okResult = await controller.commandActions.sendMessage(
@@ -1374,6 +1390,7 @@ describe("ExtensionCommandContext — sendMessage (triggerTurn: true and transit
     //    is appended AFTER run_started so `suppressNextTurnContent` still hides `display: false`.
     const throwingFile: SessionFile = {
       save: () => {},
+      ...noSubmissionRecords,
       saveCompaction: () => {},
       saveName: () => {},
       saveExtensionEntry: () => {},

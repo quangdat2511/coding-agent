@@ -69,6 +69,7 @@ import { withTemporaryDirectory } from "./support/process.ts";
 import { inOrder, replay, replayRejection, withProvider } from "./support/recorded-provider.ts";
 import { scriptedAgent } from "./support/scripted-agent.ts";
 import {
+  noSubmissionRecords,
   SAVED_SESSION_ID,
   savedLines,
   sessionFileNames,
@@ -434,7 +435,14 @@ describe("a Session with a Session file", () => {
       const first = await runTask(started, "first", "allow");
       const second = await runTask(started, "second", "cancel");
 
-      const [header, systemPrompt, ...events] = await savedLines(folder);
+      const [header, systemPrompt, ...rest] = await savedLines(folder);
+      const events = rest.filter(({ record }) => record === "event");
+      // The selection and each prompt are saved before the run opens (ADR 0009 §4.5).
+      expect(rest.filter(({ record }) => record !== "event").map(({ record }) => record)).toEqual([
+        "session_model_selected",
+        "coding_task_submitted",
+        "coding_task_submitted",
+      ]);
       expect(header).toEqual({
         schemaVersion: 1,
         record: "header",
@@ -452,7 +460,11 @@ describe("a Session with a Session file", () => {
       });
       const published = started.log().filter((entry) => entry.type !== "assistant_content_delta");
       expect(events).toEqual(
-        published.map((event) => ({ schemaVersion: 1, record: "event", ...event })),
+        published.map((event) =>
+          event.type === "run_started"
+            ? { schemaVersion: 3, record: "event", submissionId: expect.any(String), ...event }
+            : { schemaVersion: 1, record: "event", ...event },
+        ),
       );
       const typesOf = (runId: string) =>
         events.filter((event) => event.runId === runId).map(({ type }) => type);
@@ -497,7 +509,9 @@ describe("a Session with a Session file", () => {
       const started = start({ sessionFile: createSessionFile(sessionFileOptions(folder)) });
       await runTask(started, "first", "allow");
       await runTask(started, "second", "cancel");
-      const events = (await savedLines(folder)).slice(2) as unknown as RunEvent[];
+      const events = (await savedLines(folder)).filter(
+        ({ record }) => record === "event",
+      ) as unknown as RunEvent[];
       await runTask(started, "third", "cancel");
 
       const runs = Map.groupBy(events, ({ runId }) => runId);
@@ -510,7 +524,7 @@ describe("a Session with a Session file", () => {
     });
   });
 
-  it("creates the file only when a Coding Task starts, then writes what came before it too", async () => {
+  it("creates the file at the first Coding Task accepted, and keeps one whose run never started", async () => {
     await withTemporaryDirectory(async (folder) => {
       const started = start({
         openRun: changingFirstRun((run) => ({
@@ -533,15 +547,25 @@ describe("a Session with a Session file", () => {
         "cancellation_requested",
         "run_settled",
       ]);
-      expect(await sessionFileNames(folder)).toEqual([]);
+      // The refused run never started, so its events are not saved, but its prompt and why it did
+      // not start are (ADR 0009 §4.5).
+      expect((await savedLines(folder)).map(({ record }) => record)).toEqual([
+        "header",
+        "system_prompt",
+        "session_model_selected",
+        "coding_task_submitted",
+        "coding_task_not_started",
+      ]);
 
       await runTask(started, "second", "cancel");
       const types = (await savedLines(folder)).map(({ record, type }) => type ?? record);
-      expect(types.slice(0, 6)).toEqual([
+      expect(types.slice(0, 8)).toEqual([
         "header",
         "system_prompt",
-        "cancellation_requested",
-        "run_settled",
+        "session_model_selected",
+        "coding_task_submitted",
+        "coding_task_not_started",
+        "coding_task_submitted",
         "run_started",
         "model_turn_started",
       ]);
@@ -2563,6 +2587,7 @@ describe("the Session Actions", () => {
     const saved: string[] = [];
     const file: SessionFile = {
       save: (event) => saved.push(event.type),
+      ...noSubmissionRecords,
       saveName: () => {},
       saveExtensionEntry: () => {},
       saveExtensionMessage: () => {},
@@ -3079,6 +3104,7 @@ describe("SessionController extensions.reload", () => {
     const saved: string[] = [];
     const file: SessionFile = {
       save: (event) => saved.push(event.type),
+      ...noSubmissionRecords,
       saveName: () => {},
       saveExtensionEntry: () => {},
       saveExtensionMessage: () => {},
@@ -3522,6 +3548,7 @@ describe("cache warming through the Session Controller", () => {
         const savedUsages: unknown[] = [];
         const file: SessionFile = {
           save: () => {},
+          ...noSubmissionRecords,
           saveName: () => {},
           saveExtensionEntry: () => {},
           saveExtensionMessage: () => {},
@@ -3615,6 +3642,7 @@ describe("cache warming through the Session Controller", () => {
         const savedUsages: unknown[] = [];
         const file: SessionFile = {
           save: () => {},
+          ...noSubmissionRecords,
           saveName: () => {},
           saveExtensionEntry: () => {},
           saveExtensionMessage: () => {},
@@ -3669,6 +3697,7 @@ describe("cache warming through the Session Controller", () => {
         const savedUsages: unknown[] = [];
         const file: SessionFile = {
           save: () => {},
+          ...noSubmissionRecords,
           saveName: () => {},
           saveExtensionEntry: () => {},
           saveExtensionMessage: () => {},
@@ -3730,6 +3759,7 @@ describe("cache warming through the Session Controller", () => {
         const savedUsages: unknown[] = [];
         const file: SessionFile = {
           save: () => {},
+          ...noSubmissionRecords,
           saveName: () => {},
           saveExtensionEntry: () => {},
           saveExtensionMessage: () => {},
@@ -3773,6 +3803,7 @@ describe("cache warming through the Session Controller", () => {
         const savedUsages: unknown[] = [];
         const file: SessionFile = {
           save: () => {},
+          ...noSubmissionRecords,
           saveName: () => {},
           saveExtensionEntry: () => {},
           saveExtensionMessage: () => {},
@@ -3819,6 +3850,7 @@ describe("cache warming through the Session Controller", () => {
         const savedUsages: unknown[] = [];
         const file: SessionFile = {
           save: () => {},
+          ...noSubmissionRecords,
           saveName: () => {},
           saveExtensionEntry: () => {},
           saveExtensionMessage: () => {},
@@ -3953,6 +3985,7 @@ describe("cache warming through the Session Controller", () => {
           const savedUsages: unknown[] = [];
           const file: SessionFile = {
             save: () => {},
+            ...noSubmissionRecords,
             saveName: () => {},
             saveExtensionEntry: () => {},
             saveExtensionMessage: () => {},
@@ -4093,6 +4126,7 @@ describe("cache warming through the Session Controller", () => {
             },
             sessionFile: {
               save: () => {},
+              ...noSubmissionRecords,
               saveName: () => {},
               saveExtensionEntry: () => {},
               saveExtensionMessage: () => {},

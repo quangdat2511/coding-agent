@@ -53,7 +53,7 @@ async function saveThreeSessions(root: string, folder: string): Promise<string[]
     folder,
     NEWER_ID,
     [headerLine(NEWER_ID, root), promptLine()].map((line) =>
-      line.replace('"schemaVersion":1', '"schemaVersion":3'),
+      line.replace('"schemaVersion":1', '"schemaVersion":4'),
     ),
   );
   const nineOClock = new Date("2026-12-02T09:00:00.000Z");

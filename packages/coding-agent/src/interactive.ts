@@ -460,6 +460,30 @@ export async function runInteractiveWithDirectory(
         }
       }
     };
+
+    // A model given on the command line is a selection: a saved Session keeps it at once, even if
+    // no Coding Task follows (ADR 0009 §4.11).
+    let savedSelection = session.savedSelection;
+    if (resumed !== undefined && givenModel !== undefined) {
+      const given = chosen.value.model;
+      if (resumed.model?.provider !== given.provider || resumed.model.id !== given.id) {
+        try {
+          startupFile?.saveSelection({
+            occurredAt: systemClock.now(),
+            provider: given.provider,
+            id: given.id,
+            kind: "physical",
+          });
+          if (startupFile !== undefined) {
+            savedSelection = { provider: given.provider, id: given.id, kind: "physical" };
+          }
+        } catch (error) {
+          startupFile = undefined;
+          startupNotices.push(noLongerSavedNotice(messageOf(error)));
+        }
+      }
+    }
+
     const unloadedNotices =
       extensionRuntime?.bindSession({
         entries: session.extensionEntries ?? [],
@@ -470,6 +494,7 @@ export async function runInteractiveWithDirectory(
     session = {
       ...session,
       file: startupFile,
+      ...(savedSelection === undefined ? {} : { savedSelection }),
       notices: [...startupNotices, ...baseNotices, ...unloadedNotices],
     };
     const { provider, id } = chosen.value.model;

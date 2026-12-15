@@ -12,7 +12,12 @@ import {
 import { type InterruptedRun, interruptedEntryOf } from "./interrupted-run.ts";
 import type { ModelId } from "./run-config.ts";
 import { SCHEMA_VERSION, type SystemPromptRecord } from "./session-file.ts";
-import type { SavedLogEntry, StoredCompaction, StoredUsageEntry } from "./session-log.ts";
+import type {
+  ModelSelection,
+  SavedLogEntry,
+  StoredCompaction,
+  StoredUsageEntry,
+} from "./session-log.ts";
 import { provisionalSessionName } from "./session-name.ts";
 import { sameRepoRoot, sessionIdOf } from "./sessions-folder.ts";
 import { stripRawUsage } from "./turn-cost.ts";
@@ -39,6 +44,10 @@ export interface SavedSession {
   readonly extensionEntries: readonly StoredExtensionEntry[];
   readonly systemPrompt?: SystemPromptRecord;
   readonly openRunIds: readonly string[];
+  // The latest `session_model_selected`, absent when the file has none (ADR 0009 §4.11).
+  readonly selection?: ModelSelection;
+  // The Coding Tasks that opened no Agent Run (ADR 0009 §4.2).
+  readonly notStartedTasks: number;
   // Where the last well-formed line ends, when the file does not end in that line and a newline.
   readonly cutAt?: number;
 }
@@ -86,6 +95,26 @@ const isUserMessage = (value: unknown): boolean =>
   value.role === "user" &&
   (typeof value.content === "string" || Array.isArray(value.content));
 
+const isTime = (value: unknown): boolean =>
+  typeof value === "string" && !Number.isNaN(Date.parse(value));
+
+const isModelIdentity = (value: unknown): boolean =>
+  isObject(value) &&
+  typeof value.provider === "string" &&
+  typeof value.id === "string" &&
+  value.provider !== "" &&
+  value.id !== "";
+
+function isWellFormedRoutingCall(fields: Fields): boolean {
+  return (
+    isTime(fields.occurredAt) &&
+    areStrings(fields.callId, fields.submissionId) &&
+    isModelIdentity(fields.virtualModel) &&
+    isModelIdentity(fields.physicalModel) &&
+    (fields.subscriptionBacked === undefined || typeof fields.subscriptionBacked === "boolean")
+  );
+}
+
 function isWellFormedCompaction(compaction: Fields): boolean {
   const { compactionId, outcome, usage } = compaction;
   if (!areStrings(compactionId) || (usage !== undefined && !isWellFormedUsage(usage))) return false;
@@ -122,7 +151,10 @@ function isWellFormed(fields: Fields): boolean {
     case "header":
       return areStrings(fields.sessionId, fields.repoRoot) && !Number.isNaN(timeOf(fields));
     case "event":
-      return isWellFormedEvent(fields);
+      return (
+        isWellFormedEvent(fields) &&
+        (fields.submissionId === undefined || typeof fields.submissionId === "string")
+      );
     case "system_prompt":
       return (
         isObject(fields.codingAgent) &&
@@ -184,6 +216,35 @@ function isWellFormed(fields: Fields): boolean {
         isWellFormedUsage(fields.usage) &&
         (fields.note === undefined || fields.note === "extension override")
       );
+    case "session_model_selected":
+      return (
+        isTime(fields.occurredAt) &&
+        isModelIdentity(fields.model) &&
+        (fields.kind === "physical" || fields.kind === "virtual")
+      );
+    case "coding_task_submitted":
+      return (
+        isTime(fields.occurredAt) &&
+        areStrings(fields.submissionId, fields.text) &&
+        fields.submissionId !== ""
+      );
+    case "coding_task_not_started":
+      return (
+        isTime(fields.occurredAt) &&
+        areStrings(fields.submissionId, fields.reason) &&
+        fields.submissionId !== ""
+      );
+    case "routing_call_started":
+      return isWellFormedRoutingCall(fields);
+    case "routing_call_completed":
+      return (
+        isWellFormedRoutingCall(fields) &&
+        (fields.outcome === "completed" ||
+          fields.outcome === "failed" ||
+          fields.outcome === "cancelled") &&
+        typeof fields.accountingComplete === "boolean" &&
+        (fields.usage === undefined || isWellFormedUsage(fields.usage))
+      );
     default:
       return areStrings(fields.record);
   }
@@ -235,6 +296,21 @@ export function parseSavedSession(
   const extensionEntries: StoredExtensionEntry[] = [];
   const openRunIds = new Set<string>();
   let extensionMessageCount = 0;
+  let selection: ModelSelection | undefined;
+  const submissions = new Map<string, string>();
+  // The Coding Task with no outcome yet. When another starts, or the file ends, it was cut off.
+  let pending: string | undefined;
+  let notStartedTasks = 0;
+  const closePending = (): void => {
+    if (pending === undefined) return;
+    notStartedTasks++;
+    log.push({
+      type: "submission_not_started",
+      submissionId: pending,
+      text: submissions.get(pending) ?? "",
+    });
+    pending = undefined;
+  };
 
   for (const { line } of lines) {
     if (line.kind === "newer") condition = "newer";
@@ -246,11 +322,43 @@ export function parseSavedSession(
     if (condition !== "readable") continue;
     switch (record) {
       case "event": {
-        const event = fields as unknown as RunEvent;
+        const { submissionId, ...rest } = fields;
+        const event = rest as unknown as RunEvent;
+        if (event.type === "run_started") {
+          if (submissionId === pending) pending = undefined;
+          else closePending();
+        }
         events.push(event);
         log.push(event);
         if (event.type === "run_started") openRunIds.add(event.runId);
         if (event.type === "run_settled") openRunIds.delete(event.runId);
+        break;
+      }
+      case "session_model_selected": {
+        const { model, kind } = fields as {
+          model: { provider: string; id: string };
+          kind: ModelSelection["kind"];
+        };
+        selection = { provider: model.provider, id: model.id, kind };
+        break;
+      }
+      case "coding_task_submitted": {
+        const { submissionId, text } = fields as { submissionId: string; text: string };
+        closePending();
+        submissions.set(submissionId, text);
+        pending = submissionId;
+        break;
+      }
+      case "coding_task_not_started": {
+        const { submissionId, reason } = fields as { submissionId: string; reason: string };
+        if (pending === submissionId) pending = undefined;
+        notStartedTasks++;
+        log.push({
+          type: "submission_not_started",
+          submissionId,
+          text: submissions.get(submissionId) ?? "",
+          reason,
+        });
         break;
       }
       case "reasoning": {
@@ -313,7 +421,11 @@ export function parseSavedSession(
     }
   }
 
-  const firstTask = events.find((event) => event.type === "run_started")?.data.task.objective;
+  closePending();
+  // The first Coding Task accepted, even one that opened no Agent Run.
+  const firstTask =
+    [...submissions.values()][0] ??
+    events.find((event) => event.type === "run_started")?.data.task.objective;
   return {
     condition,
     ...(typeof repoRoot === "string" ? { repoRoot } : {}),
@@ -324,6 +436,8 @@ export function parseSavedSession(
     extensionEntries,
     ...(systemPrompt === undefined ? {} : { systemPrompt }),
     openRunIds: [...openRunIds],
+    ...(selection === undefined ? {} : { selection }),
+    notStartedTasks,
     ...(end + 1 === bytes.length ? {} : { cutAt: end }),
   };
 }
@@ -334,6 +448,14 @@ export const runEventsOf = (events: readonly RunEvent[], runId: string): readonl
 export function lastModelOf({ events }: SavedSession): ModelId | undefined {
   const model = events.findLast((event) => event.type === "model_turn_started")?.data.model;
   return model && { provider: model.provider, id: model.id };
+}
+
+// The model the Session selected for its next Coding Task: its latest selection record, or in a
+// file saved before schema version 3 the model of its last Model Turn (ADR 0009 §4.11).
+export function savedSelectionOf(saved: SavedSession): ModelSelection | undefined {
+  if (saved.selection !== undefined) return saved.selection;
+  const model = lastModelOf(saved);
+  return model && { ...model, kind: "physical" };
 }
 
 export const isSavedIn = ({ repoRoot }: SavedSession, root: string): boolean =>

@@ -9,16 +9,27 @@ import type { StoredExtensionEntry } from "./extensions/entries.ts";
 import { prepareExtensionMessage, type StoredExtensionMessage } from "./extensions/messages.ts";
 import { createOwnerOnlyFile } from "./files.ts";
 import type { InterruptedRun } from "./interrupted-run.ts";
-import type { StoredCompaction, StoredUsageEntry } from "./session-log.ts";
+import type {
+  StoredCompaction,
+  StoredNotStarted,
+  StoredRoutingCallCompleted,
+  StoredRoutingCallStarted,
+  StoredSelection,
+  StoredSubmission,
+  StoredUsageEntry,
+} from "./session-log.ts";
 import type { SessionNaming } from "./session-name.ts";
 import { sessionFileName } from "./sessions-folder.ts";
 import { isStored, versionedSerializer } from "./stored-events.ts";
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 // Only compaction lines are version 2, so a Session that never compacted opens in an older build.
+// Only the lines of the selection and of the Coding Tasks are version 3 (ADR 0009 §4.2), so an
+// older build refuses to resume a Session that has them instead of choosing a model without them.
 const LINE_VERSION = 1;
 const COMPACTION_LINE_VERSION = 2;
+const SELECTION_LINE_VERSION = 3;
 
 const WINDOWS_RETRIES = 3;
 const WINDOWS_RETRY_MS = 33;
@@ -74,7 +85,22 @@ export interface UsageRecord extends StoredUsageEntry {
 
 type CompactionRecord = { readonly record: "compaction" } & StoredCompaction;
 
-type EventRecord = { readonly record: "event" } & RunEvent;
+// `submissionId` names the Coding Task of a `run_started` line, beside the Run Event's envelope.
+type EventRecord = { readonly record: "event"; readonly submissionId?: string } & RunEvent;
+
+interface SelectionRecord {
+  readonly record: "session_model_selected";
+  readonly occurredAt: string;
+  readonly model: { readonly provider: string; readonly id: string };
+  readonly kind: StoredSelection["kind"];
+}
+
+type SubmissionRecord = { readonly record: "coding_task_submitted" } & StoredSubmission;
+type NotStartedRecord = { readonly record: "coding_task_not_started" } & StoredNotStarted;
+type RoutingStartedRecord = { readonly record: "routing_call_started" } & StoredRoutingCallStarted;
+type RoutingCompletedRecord = {
+  readonly record: "routing_call_completed";
+} & StoredRoutingCallCompleted;
 
 type SessionFileRecord =
   | HeaderRecord
@@ -86,7 +112,12 @@ type SessionFileRecord =
   | ExtensionMessageRecord
   | UsageRecord
   | CompactionRecord
-  | EventRecord;
+  | EventRecord
+  | SelectionRecord
+  | SubmissionRecord
+  | NotStartedRecord
+  | RoutingStartedRecord
+  | RoutingCompletedRecord;
 
 export interface SessionFileSystem {
   create(path: string, text: string): void;
@@ -95,7 +126,8 @@ export interface SessionFileSystem {
 }
 
 export interface SessionFile {
-  save(event: RunEvent): void;
+  // `submissionId` names the Coding Task of a `run_started`.
+  save(event: RunEvent, submissionId?: string): void;
   // Appends a `name` record. Only after the first run_started, which creates the file.
   saveName(naming: SessionNaming, occurredAt: string): void;
   // Appends an `extension_entry` record, or buffers it until the first run_started creates the file.
@@ -108,6 +140,14 @@ export interface SessionFile {
   // Appends a `usage` record, or buffers it until the first run_started creates the file.
   saveUsage(entry: StoredUsageEntry): void;
   saveCompaction(compaction: StoredCompaction): void;
+  // Appends a `session_model_selected` record, or buffers it until the first accepted Coding Task
+  // creates the file (ADR 0009 §4.5).
+  saveSelection(selection: StoredSelection): void;
+  // Appends a `coding_task_submitted` record. The first one creates the file.
+  saveSubmitted(submission: StoredSubmission): void;
+  saveNotStarted(notStarted: StoredNotStarted): void;
+  saveRoutingCallStarted(call: StoredRoutingCallStarted): void;
+  saveRoutingCallCompleted(call: StoredRoutingCallCompleted): void;
 }
 
 interface SessionFileAccess {
@@ -152,10 +192,26 @@ const isCompactionLine = (record: SessionFileRecord): boolean =>
   (record.record === "event" &&
     (record.type === "compaction_started" || record.type === "compaction_completed"));
 
+const SELECTION_RECORDS: ReadonlySet<string> = new Set([
+  "session_model_selected",
+  "coding_task_submitted",
+  "coding_task_not_started",
+  "routing_call_started",
+  "routing_call_completed",
+]);
+
+const isSelectionLine = (record: SessionFileRecord): boolean =>
+  SELECTION_RECORDS.has(record.record) ||
+  (record.record === "event" && record.submissionId !== undefined);
+
 function serializer(redact: Redact): (record: SessionFileRecord) => string {
   const line = versionedSerializer(LINE_VERSION, redact);
   const compactionLine = versionedSerializer(COMPACTION_LINE_VERSION, redact);
-  return (record) => (isCompactionLine(record) ? compactionLine : line)(record);
+  const selectionLine = versionedSerializer(SELECTION_LINE_VERSION, redact);
+  return (record) => {
+    if (isSelectionLine(record)) return selectionLine(record);
+    return (isCompactionLine(record) ? compactionLine : line)(record);
+  };
 }
 
 const systemPromptRecord = (
@@ -215,7 +271,7 @@ function eventForStorage(event: RunEvent, redact: Redact): RunEvent {
 function eventLines(
   line: (record: SessionFileRecord) => string,
   redact: Redact,
-): (event: RunEvent) => string {
+): (event: RunEvent, submissionId?: string) => string {
   const streamedReasoning = new Map<string, string>();
 
   function collectReasoning({ data }: AssistantContentDeltaEvent): void {
@@ -234,13 +290,24 @@ function eventLines(
     return line({ record: "reasoning", occurredAt, assistantMessageId: messageId, text });
   }
 
-  return (event) => {
+  return (event, submissionId) => {
     if (event.type === "assistant_content_delta") collectReasoning(event);
-    return isStored(event)
-      ? reasoningLineBefore(event) + line({ record: "event", ...eventForStorage(event, redact) })
-      : "";
+    if (!isStored(event)) return "";
+    const named =
+      event.type === "run_started" && submissionId !== undefined ? { submissionId } : {};
+    return (
+      reasoningLineBefore(event) +
+      line({ record: "event", ...named, ...eventForStorage(event, redact) })
+    );
   };
 }
+
+const selectionRecord = ({ occurredAt, provider, id, kind }: StoredSelection): SelectionRecord => ({
+  record: "session_model_selected",
+  occurredAt,
+  model: { provider, id },
+  kind,
+});
 
 const nameRecord = ({ name, usage }: SessionNaming, occurredAt: string): NameRecord => ({
   record: "name",
@@ -292,19 +359,20 @@ export function createSessionFile(options: SessionFileOptions): SessionFile {
     held += text;
   }
 
+  // Creates the file with everything held since the Session was created.
+  function createIfHeld(): void {
+    if (held === undefined) return;
+    const first = held;
+    write(() => files.create(path, first));
+    held = undefined;
+  }
+
   return {
-    save(event) {
-      const text = linesOf(event);
+    save(event, submissionId) {
+      const text = linesOf(event, submissionId);
       if (text === "") return;
-      if (held === undefined) {
-        write(() => files.append(path, text));
-        return;
-      }
-      held += text;
-      if (event.type !== "run_started") return;
-      const first = held;
-      write(() => files.create(path, first));
-      held = undefined;
+      appendOrHold(text);
+      if (event.type === "run_started") createIfHeld();
     },
     // The naming request starts only after the first run_started is saved, so the file exists.
     saveName(naming, occurredAt) {
@@ -316,6 +384,17 @@ export function createSessionFile(options: SessionFileOptions): SessionFile {
       appendOrHold(line(extensionMessageRecord(message, options.redact))),
     saveUsage: (entry) => appendOrHold(line(usageRecord(entry))),
     saveCompaction: (compaction) => appendOrHold(line({ record: "compaction", ...compaction })),
+    saveSelection: (selection) => appendOrHold(line(selectionRecord(selection))),
+    saveSubmitted(submission) {
+      appendOrHold(line({ record: "coding_task_submitted", ...submission }));
+      createIfHeld();
+    },
+    saveNotStarted: (notStarted) =>
+      appendOrHold(line({ record: "coding_task_not_started", ...notStarted })),
+    saveRoutingCallStarted: (call) =>
+      appendOrHold(line({ record: "routing_call_started", ...call })),
+    saveRoutingCallCompleted: (call) =>
+      appendOrHold(line({ record: "routing_call_completed", ...call })),
   };
 }
 
@@ -345,7 +424,7 @@ export function reopenSessionFile(options: ReopenSessionFileOptions): ReopenedSe
   }
 
   return {
-    save: (event) => append(linesOf(event)),
+    save: (event, submissionId) => append(linesOf(event, submissionId)),
     saveInterrupted: (run, occurredAt) =>
       append(line({ record: "interrupted", occurredAt, ...run })),
     saveSystemPrompt: (prompt, occurredAt) => append(line(systemPromptRecord(prompt, occurredAt))),
@@ -356,5 +435,11 @@ export function reopenSessionFile(options: ReopenSessionFileOptions): ReopenedSe
       append(line(extensionMessageRecord(message, options.redact))),
     saveUsage: (entry) => append(line(usageRecord(entry))),
     saveCompaction: (compaction) => append(line({ record: "compaction", ...compaction })),
+    saveSelection: (selection) => append(line(selectionRecord(selection))),
+    saveSubmitted: (submission) => append(line({ record: "coding_task_submitted", ...submission })),
+    saveNotStarted: (notStarted) =>
+      append(line({ record: "coding_task_not_started", ...notStarted })),
+    saveRoutingCallStarted: (call) => append(line({ record: "routing_call_started", ...call })),
+    saveRoutingCallCompleted: (call) => append(line({ record: "routing_call_completed", ...call })),
   };
 }

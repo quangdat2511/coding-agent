@@ -58,6 +58,7 @@ const shownEntry = {
   extension_message: "An Extension Message",
   usage: "Usage entry",
   compaction: "A compaction",
+  submission_not_started: "A Coding Task that did not start",
 } as const;
 
 // The model of a Session with nothing in its Session view yet.

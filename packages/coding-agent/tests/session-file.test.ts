@@ -346,7 +346,7 @@ describe("compaction lines", () => {
       });
 
       const lines = await savedLines(folder);
-      expect(SCHEMA_VERSION).toBe(2);
+      expect(SCHEMA_VERSION).toBe(3);
       expect(
         lines.map(({ schemaVersion, record, type }) => [schemaVersion, type ?? record]),
       ).toEqual([

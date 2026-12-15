@@ -679,7 +679,7 @@ describe("a refused resume", () => {
     { code: "damaged", lines: [...LINES.slice(0, 3), "{", ...LINES.slice(3)] },
     {
       code: "newer",
-      lines: [...LINES, recordLine("event", {}).replace('"schemaVersion":1', '"schemaVersion":3')],
+      lines: [...LINES, recordLine("event", {}).replace('"schemaVersion":1', '"schemaVersion":4')],
     },
     { code: "not_found", lines: [headerLine(SAVED_SESSION_ID, `${root}/api`), ...LINES.slice(1)] },
     {

@@ -19,6 +19,7 @@ import type {
   SessionLogEntry,
   SessionNotice,
   SessionReasoning,
+  SessionSubmissionNotStarted,
 } from "./session-log.ts";
 import { accumulateTurnCost, calculateTurnCost } from "./turn-cost.ts";
 
@@ -116,6 +117,8 @@ export function projectSessionLogEntry(
       return projectExtensionMessage(entry, prev);
     case "compaction":
       return projectManualCompaction(entry, prev);
+    case "submission_not_started":
+      return projectNotStartedTask(entry, prev);
     case "usage":
       return prev;
     default:
@@ -207,6 +210,20 @@ function projectNotice(notice: SessionNotice, prev: TuiModel): TuiModel {
     text: notice.text,
     ...(notice.tone === undefined ? {} : { tone: notice.tone }),
   });
+}
+
+// A Coding Task that opened no Agent Run is shown once, with why, and never sent again (ADR 0009
+// §4.2). A `run_started` that carries its submission shows the task as it always did.
+function projectNotStartedTask(task: SessionSubmissionNotStarted, prev: TuiModel): TuiModel {
+  const why = task.reason ?? "Coding Agent stopped first";
+  return append(
+    append(prev, { kind: "user", id: `submission/${task.submissionId}`, text: task.text }),
+    {
+      kind: "notice",
+      id: `submission/${task.submissionId}/notice`,
+      text: `This Coding Task did not start: ${why}. It was not sent again.`,
+    },
+  );
 }
 
 function projectManualCompaction(compaction: SessionCompaction, prev: TuiModel): TuiModel {

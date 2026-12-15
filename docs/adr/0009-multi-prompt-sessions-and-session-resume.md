@@ -308,6 +308,10 @@ three compaction lines that the last bullet below names:
 | `compaction` | `occurredAt`, then the data of `compaction_completed`: `compactionId`, `outcome`, `summary` and `cutPoint` on `completed`, `failure` on `failed`, `usage?` and `details?` | at the end of each Manual Compaction, whatever its outcome (§12) |
 | `reasoning` | `occurredAt`, `assistantMessageId`, `text` | just before the `assistant_message_completed` of a message whose reasoning streamed (§4.9) |
 | `extension_entry` | `occurredAt`, `extension`, `customType`, `data` | when an Extension appends state via `api.appendEntry` ([ADR 0011](./0011-extensions-api.md) §6); never shown to the model or in the Session view |
+| `session_model_selected` | `occurredAt`, `model` (`provider`, `id`), `kind` (`physical` or `virtual`) | **Amendment (CDA-372).** at the first Coding Task accepted for starting, and when the selection it records changes (§4.11); version 3 |
+| `coding_task_submitted` | `occurredAt`, `submissionId`, `text` | **Amendment (CDA-372).** when a Coding Task is accepted for starting, before its Agent Run opens (§4.5); version 3 |
+| `coding_task_not_started` | `occurredAt`, `submissionId`, `reason` | **Amendment (CDA-372).** when no Agent Run opened for an accepted Coding Task; version 3 |
+| `routing_call_started`, `routing_call_completed` | `occurredAt`, `callId`, `submissionId`, `virtualModel`, `physicalModel`, `subscriptionBacked?`; the second adds `outcome` (`completed`, `failed` or `cancelled`), `usage?` and `accountingComplete` | **Amendment (CDA-372).** around each model call a Virtual Model makes while routing (written by the routing work of Spec B part B3); version 3 |
 
 - Times are ISO-8601 strings, as `occurredAt` is, so every line has a time.
 - The file is linear, with no `id` and `parentId` tree. Branching is not in stage 1; a tree would be
@@ -325,6 +329,19 @@ three compaction lines that the last bullet below names:
 - The `compaction` record and the `event` lines of `compaction_started` and `compaction_completed`
   carry `schemaVersion: 2`. Every other line keeps `schemaVersion: 1`, and the reader's
   `SCHEMA_VERSION` is 2 (§12, 2026-12-08 amendment).
+- **Amendment (CDA-372).** The reader's `SCHEMA_VERSION` is 3. The five records above, and a
+  `run_started` `event` line that carries `submissionId` beside the envelope, are version 3; the Run
+  Event in it keeps its meaning. None of them enters the Transcript. The reader accepts versions 1,
+  2 and 3 in one file and keeps the compaction lines at version 2. Version is per line, so a version
+  1 or 2 file is upgraded by appending: nothing before the first version 3 line is rewritten, and
+  listing and inspecting a Session never write. A build that reads only version 2 sees a version 3
+  line, lists the Session as newer and refuses its resume (above), so it never resumes with a model
+  other than the selected one.
+- **Amendment (CDA-372).** A Coding Task that opened no Agent Run is listed and shown, never sent
+  again: a `coding_task_submitted` with a `coding_task_not_started` after it, or with no outcome at
+  all because Coding Agent stopped first (read as not started, with no record added), is a
+  submission without an Agent Run. A `run_started` carrying its `submissionId` ends it, and the
+  Session view shows the task once.
 
 #### 4.3 Location and file name
 
@@ -355,6 +372,13 @@ three compaction lines that the last bullet below names:
 - The file is created with `wx` at the first `run_started`, together with the header and the
   `system_prompt` record held since the Session was created. A Session quit before its first Coding
   Task leaves no file.
+- **Amendment (CDA-372).** The file is created at the first Coding Task accepted for starting, not at
+  its `run_started`, and before any routing: the header, the `system_prompt` and the records held
+  since the Session was created come first, then the `session_model_selected` of the model in use,
+  then the `coding_task_submitted`. The Agent Run opens after that, so a Coding Task whose run
+  cannot open leaves its prompt in the file, followed by a `coding_task_not_started` with the
+  reason. A draft, a model or Thinking Level change, or an empty prompt in a new Session creates no
+  file. A write that fails keeps §4.5's rule.
 - Each line is appended synchronously as Coding Agent receives it, with no fsync, so a kill loses at
   most the line being written. Only the holder of the Session lock writes (§5).
 - On Windows an append that fails with `EBUSY` or `EPERM`, as when an antivirus or indexer holds the
@@ -451,6 +475,18 @@ Note.
 
 - A Session's recorded model is the model of its last Model Turn, which `model_turn_started` records
   with its provider. One Session can mix models. Which model a start or a resume uses is §9.5's.
+- **Amendment (CDA-372).** The Session's selection, the model chosen for its next Coding Task, is
+  kept apart from the model its last Model Turn used. The latest `session_model_selected` is the
+  selection, whether `physical` or `virtual`, and a later Model Turn never replaces it: a Virtual
+  Model stays selected while `model_turn_started` records the physical model that ran. A saved
+  identity is looked up exactly and never resolved again. A Session with no `session_model_selected`
+  takes its selection from its last `model_turn_started`, as physical, and nothing is written for it
+  until its next Coding Task is accepted (§4.5), which saves the selection first. A model given on
+  the command line for a saved Session is saved as its selection once the Session is open, with no
+  Coding Task needed, and counts as activity (§4.12). When Ctrl+R keeps the current model because the
+  picked Session has none or an unusable one, that Session's saved selection stays until a Coding
+  Task is accepted. Coding Agent's own requests use the model of the last Model Turn, not the
+  selection.
 - The Google adapter sends a Provider Signature only when the Assistant Message's model equals the
   request's (ADR 0004 §10). Gemini 3 validates signatures only in the current turn, and a resumed
   run starts with a new Coding Task, so the signatures it drops sit in earlier turns. Google's
@@ -468,6 +504,9 @@ Note.
   a newer file, whose lines this build cannot read, is placed by its mtime (CDA-193).
 - Damaged and newer files are listed and marked. One listing function serves `session.list` and
   `coding-agent sessions`.
+- **Amendment (CDA-372).** The Session's model in an entry is its saved selection (§4.11), which counts
+  as activity like a Coding Task. An entry also gives the number of Coding Tasks that opened no
+  Agent Run when there is one. Listing reads only.
 
 #### 4.13 Accepted limits
 
@@ -1270,6 +1309,8 @@ coding-agent sessions [--repo-root <dir>] [--worktree <name>] [--json]
   "fix login redirect", is not a known model".
 - Order: pick the root, take the lock, read the file, then resolve and check the model. A failed
   check releases the lock before exit 2.
+- **Amendment (CDA-372).** A resumed Session's model is its saved selection (§4.11), looked up by its
+  saved provider and id. A Coding Task that opened no Agent Run is shown and never sent again.
 - An empty command line therefore starts the interactive path when a model is found.
 - In the TUI, Ctrl+N keeps the current Session's model. Ctrl+R takes the picked Session's model, and
   keeps the current one with a Session notice when the picked Session has none or its model fails

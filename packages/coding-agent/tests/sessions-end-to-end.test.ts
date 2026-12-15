@@ -348,3 +348,48 @@ describe("Worktrees", () => {
     TEST_MS,
   );
 });
+
+describe("a model given for a saved Session", () => {
+  it(
+    "is saved as the Session's selection at once, so the next Resume selects it with no Coding Task between",
+    async () => {
+      await withFolders(false, async (folders) => {
+        const folder = sessionsFolder(folders.home, folders.root);
+        const given = ["--provider", "google", "--model", "gemini-2.5-flash"];
+        const a = startAgent(provider, folders, READ_ONLY_RUN.fixtures);
+        let b: Agent | undefined;
+        let c: Agent | undefined;
+        try {
+          await runCodingTask(a, READ_TASK);
+          await quit(a);
+          const before = (await savedLines(folder)).length;
+
+          b = startAgent(["--continue", ...given], folders, []);
+          await mounted(b);
+          const added = (await savedLines(folder)).slice(before);
+          expect(added).toEqual([
+            expect.objectContaining({
+              schemaVersion: 3,
+              record: "session_model_selected",
+              model: { provider: "google", id: "gemini-2.5-flash" },
+              kind: "physical",
+            }),
+          ]);
+          await quit(b);
+
+          c = startAgent(["--continue"], folders, []);
+          expect((await mounted(c)).session.model).toEqual({
+            provider: "google",
+            id: "gemini-2.5-flash",
+          });
+          await quit(c);
+        } finally {
+          await a.stop();
+          await b?.stop();
+          await c?.stop();
+        }
+      });
+    },
+    TEST_MS,
+  );
+});
