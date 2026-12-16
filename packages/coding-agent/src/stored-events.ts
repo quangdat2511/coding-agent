@@ -159,27 +159,21 @@ const STRUCTURAL_KEYS: ReadonlySet<string> = new Set([
   "workspaceChanged",
 ]);
 
-// String values that act as record discriminators, timestamps, or required metadata must stay
+// String values that act as record discriminators, timestamps, or agent generated IDs must stay
 // intact so resumed Sessions remain readable.
-const STRUCTURAL_VALUE_KEYS: ReadonlySet<string> = new Set([
+const SCHEMA_VALUE_KEYS: ReadonlySet<string> = new Set([
   "record",
   "type",
-  "api",
-  "code",
   "failureKind",
   "finishedAt",
-  "providerId",
   "occurredAt",
   "createdAt",
   "sessionId",
   "runId",
   "messageId",
   "assistantMessageId",
-  "toolCallId",
-  "providerToolCallId",
   "callId",
   "submissionId",
-  "id",
   "role",
   "outcome",
   "status",
@@ -194,13 +188,7 @@ const STRUCTURAL_VALUE_KEYS: ReadonlySet<string> = new Set([
   "compactionId",
   "verificationId",
   "steerId",
-  "toolName",
-  "provider",
-  "extension",
-  "customType",
   "note",
-  "version",
-  "commit",
 ]);
 
 // Subtrees whose own object keys are user/tool/provider-supplied and may carry a credential.
@@ -208,13 +196,11 @@ const FREEFORM_SUBTREE_KEYS: ReadonlySet<string> = new Set(["arguments", "detail
 
 function redactStoredValue<T>(value: T, redact: Redact, parentKey?: string, eventType?: string): T {
   if (typeof value === "string") {
-    if (parentKey !== undefined && STRUCTURAL_VALUE_KEYS.has(parentKey)) return value;
+    if (parentKey !== undefined && SCHEMA_VALUE_KEYS.has(parentKey)) return value;
     return redact(value) as T;
   }
   if (Array.isArray(value)) {
-    const items = value.map((item) =>
-      parentKey === "tools" ? item : redactStoredValue(item, redact, undefined, eventType),
-    );
+    const items = value.map((item) => redactStoredValue(item, redact, undefined, eventType));
     return (items.every((item, index) => item === value[index]) ? value : items) as T;
   }
   if (value === null || typeof value !== "object") return value;
@@ -236,16 +222,24 @@ function redactStoredValue<T>(value: T, redact: Redact, parentKey?: string, even
         (parentKey === "data" &&
           (currentEventType === "compaction_started" ||
             (currentEventType === "tool_call_completed" && outcome === "skipped"))));
-    // Model identifiers are supplied by providers or users, so mask their values.
-    const isModelIdentifier =
-      (parentKey === "model" || parentKey === "physicalModel" || parentKey === "virtualModel") &&
-      (name === "id" || name === "provider");
-    const nextItem =
-      isReasonEnum || (name === "phase" && parentKey === "details")
-        ? item
-        : isFreeform || isModelIdentifier
-          ? redactValue(item, redact)
-          : redactStoredValue(item, redact, name, currentEventType);
+    // Only locally assigned tool IDs join events. IDs in message blocks come from the provider.
+    const isLocalId =
+      (name === "toolCallId" && type !== "tool_call" && type !== "tool_result") ||
+      (name === "id" &&
+        (parentKey === "toolCall" || type === "session_notice" || type === "extension_message"));
+    const isFailureEnum =
+      (name === "code" && parentKey === "failure") || (name === "phase" && parentKey === "details");
+    let nextItem = item;
+    if (!isReasonEnum && !isLocalId && !isFailureEnum) {
+      if (isFreeform) {
+        nextItem = redactValue(item, redact);
+      } else if (name === "customType" && typeof item === "string") {
+        // Bracketed redaction markers are not valid Extension record types.
+        nextItem = redact(item) === item ? item : "_";
+      } else {
+        nextItem = redactStoredValue(item, redact, name, currentEventType);
+      }
+    }
     return [STRUCTURAL_KEYS.has(name) ? name : redact(name), nextItem] as const;
   });
   const unchanged = entries.every(

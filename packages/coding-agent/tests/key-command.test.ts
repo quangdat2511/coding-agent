@@ -1179,7 +1179,12 @@ process.stdout.write(readFileSync(${JSON.stringify(keyFile)}));
       data: {
         modelTurnId: "turn-1",
         queueIndex: 0,
-        toolCall: { id: "call-1", providerId: "provider-call-1", name: "read", arguments: "{}" },
+        toolCall: {
+          id: "call-1",
+          providerId: "provider-approval-reason-secret",
+          name: "read-approval-reason-secret",
+          arguments: "{}",
+        },
       },
     });
     file.save({
@@ -1191,7 +1196,12 @@ process.stdout.write(readFileSync(${JSON.stringify(keyFile)}));
         toolCallId: "call-1",
         outcome: "skipped",
         reason: "CANCELLED",
-        result: { toolCallId: "call-1", toolName: "read", content: "CANCELLED", isError: true },
+        result: {
+          toolCallId: "call-1",
+          toolName: "read-approval-reason-secret",
+          content: "CANCELLED",
+          isError: true,
+        },
       },
     });
 
@@ -1206,6 +1216,8 @@ process.stdout.write(readFileSync(${JSON.stringify(keyFile)}));
     expect(raw).toContain('"content":"[redacted]","isError":true');
     expect(raw).toContain('"reason":"[redacted]"');
     expect(raw).toContain('"model":{"provider":"custom-[redacted]","id":"model-[redacted]"');
+    expect(raw).toContain('"providerId":"provider-[redacted]"');
+    expect(raw).toContain('"toolName":"read-[redacted]"');
     expect(raw).not.toContain("approval-reason-secret");
 
     const parsed = parseSavedSession(Buffer.from(raw, "utf8"));
