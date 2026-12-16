@@ -1520,11 +1520,10 @@ On 2026-12-16, [CDA-437](https://datn-fit-hcmus.atlassian.net/browse/CDA-437)
 ([ADR 0015](./0015-skills.md)) amended this record:
 
 - **TUI slash-command source and `session.submit` refusal additions** (§5): unexported
-  `TuiSlashCommandSource` adds
-  `{ readonly kind: "skill"; readonly origin: "cli" | "user" | "repo" | "extension"; readonly disableModelInvocation?: boolean }`
-  (omitting `extensionId` from TUI types), and `TuiActions["session.submit"]` extends its refusal
-  union with `unknown_skill`. `@coding-agent/tui` keeps zero new public exports and zero new
-  sibling dependencies.
+  `TuiSlashCommandSource` adds the `kind: "skill"` variant (see ADR 0015 §4.4, omitting
+  `extensionId` from TUI types), and `TuiActions["session.submit"]` extends its refusal union with
+  `unknown_skill`. `@coding-agent/tui` keeps zero new public exports and zero new sibling
+  dependencies.
 - **Coding Agent Skills and `./extensions` `resources_discover` additions** (§6, §9):
   `@coding-agent/coding-agent` owns Skill discovery/validation, the read-only `read_skill` tool
   (wired directly in `coding-agent` without changing `@coding-agent/agent-core` or

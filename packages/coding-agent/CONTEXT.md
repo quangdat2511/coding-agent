@@ -170,9 +170,9 @@ _Avoid_: Snippet, prompt macro, saved prompt, skill
 
 **Skill**:
 A discoverable Markdown instruction unit (either a directory containing `SKILL.md` with optional
-bundled resources or a root-level flat `.md` file in a Coding Agent skill directory) that exposes
-reusable task guidance to the model through the Skill Catalog and `read_skill`, or to the person
-through `/skill:<name>`.
+bundled resources or a root-level flat `.md` file in a native Coding Agent discovery root) that
+exposes reusable task guidance to the model through the Skill Catalog and `read_skill`, or to the
+person through `/skill:<name>`.
 _Avoid_: Prompt Template, Extension, plugin, snippet, playbook
 
 **Skill Root**:
@@ -275,8 +275,8 @@ _Avoid_: Custom message, Extension Entry, system note
 
 **Extension Reload**:
 The runtime operation (`/reload`) that shuts down active Extensions, invalidates stale handles,
-clears module caches, and reloads Extensions, Skills (`Skill Catalog` and `read_skill`), and
-Prompt Templates into a fresh Extension Runner without ending the Session.
+clears module caches, reloads Extensions into a fresh Extension Runner, and reloads Skills
+(`Skill Catalog` and `read_skill`) and Prompt Templates without ending the Session.
 _Avoid_: Resume, restart, refresh
 
 **Extension Shortcut**:

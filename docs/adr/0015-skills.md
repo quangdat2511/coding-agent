@@ -79,7 +79,7 @@ Coding Agent adopts a dual Pi-style layout:
   soon as a directory contains `SKILL.md`, load that `Skill` and **stop recursing** inside that
   directory. Sibling and nested supporting resources (`scripts/`, `references/`, `assets/`, or any
   other files or subdirectories) are bundled resources and are never scanned as Skills.
-- **Flat `*.md` Skills**: supported at the root level of native Coding Agent skill directories
+- **Flat `*.md` Skills**: supported at the root level of native Coding Agent discovery roots
   (`<CODING_AGENT_HOME>/skills/`, `<repoRoot>/.coding-agent/skills/`, CLI `--skill <dir>` without a
   direct `SKILL.md`, and `resources_discover` directory paths without a direct `SKILL.md`), and
   **not** at the root of `.agents/skills/` directories (matching Pi's `mode: "pi"` vs
@@ -272,10 +272,10 @@ Aligned with ADR 0011 §2.5 and ADR 0014 §4.7:
 - **Primary file load (`path` omitted)**:
   - Always re-reads from disk on each call (never serves stale cached body content).
   - Strips YAML frontmatter using the parser in §1.2.
-  - Returns a concise header naming the `Skill` and its canonical `Base directory` (for directory
-    Skills, enabling `bash` invocation of bundled `scripts/*` under `Approval Policy`; omitted for
-    flat `*.md` Skills), followed by numbered body lines (`line | content`, paginated via
-    `offset`/`limit` with default `300`).
+  - Returns a concise header naming the `Skill` and its canonical `Skill Root` (rendered as
+    `Base directory: <canonicalBaseDir>` for directory Skills, enabling `bash` invocation of
+    bundled `scripts/*` under `Approval Policy`; omitted for flat `*.md` Skills), followed by
+    numbered body lines (`line | content`, paginated via `offset`/`limit` with default `300`).
   - On page 1 (`offset === 1`) for directory Skills, includes a bounded recursive listing of
     bundled relative file paths (lexicographical order, skipping dotfiles/dotdirs, `node_modules`,
     and symlinks/junctions; capped at `100` entries with a truncation note directing the model to
@@ -306,9 +306,9 @@ Aligned with ADR 0011 §2.5 and ADR 0014 §4.7:
 - **Canonical pinning at discovery** (§2.3):
   - `canonicalFilePath = realpath(discoveredFilePath)`.
   - Directory Skills pin one unified **`Skill Root`**: `canonicalBaseDir = dirname(canonicalFilePath)`
-    (so `SKILL.md` always lives inside `Skill Root`, naturally supporting symlinked skill
-    directories or a symlinked `SKILL.md` for `user`/`cli`/non-repo-Extension roots while staying
-    strictly inside `canonicalRepoRoot` for repo-confined Skills).
+    (so `SKILL.md` always lives inside `Skill Root`, naturally supporting symlinked `Skill Root`s
+    or a symlinked `SKILL.md` for `user`/`cli`/non-repo-Extension roots while staying strictly
+    inside `canonicalRepoRoot` for repo-confined Skills).
   - Flat `*.md` Skills pin `canonicalBaseDir = undefined`, structurally preventing any bundled-path
     resolution.
   - Each resolved `Skill` carries a boolean `confinedToRepoRoot` flag that is `true` for both
@@ -391,8 +391,8 @@ Aligned with ADR 0011 §2.5 and ADR 0014 §4.7:
     `"."`) and stating `Base directory: <canonicalBaseDir>` (enabling `bash` execution of bundled
     `scripts/*` under ADR 0001's `Approval Policy`, aligned with `read_skill`'s header in §3.2). Do
     not inject an automatic recursive file listing into the expanded user message.
-  - **Flat `*.md` Skills** (`Skill Root` undefined): omit bundled-resource guidance and `Base
-    directory` (`<skill name="...">\n<body>\n</skill>`).
+  - **Flat `*.md` Skills** (`Skill Root` undefined): omit bundled-resource guidance and the
+    `Skill Root` header (`<skill name="...">\n<body>\n</skill>`).
 - **Trailing arguments**: if `args.trim()` is non-empty, append `\n\n<trimmed-args>` verbatim after
   `</skill>`. Do **not** run `$1`/`$@` placeholder substitution (Skills are distinct from `Prompt
   Template`s).
@@ -641,8 +641,8 @@ Use the `read_skill` tool with a skill's `name` to load its instructions when th
     preserving `DISCOVERY`'s guarantee that `Project Instructions` remain at the very end of the
     system prompt (ADR 0003).
   - `read_skill` renders in `# Tools` as a standard built-in tool line (`- read_skill`, no separate
-    `toolPromptMetadata` entry), since its schema and description come with its tool definition and
-    usage guidance lives inside `<skills>`.
+    `toolPromptMetadata` entry), since its schema and description come with its `Tool Declaration`
+    and usage guidance lives inside `<skills>`.
 
 #### 6.2 Visibility rules and `read_skill` gating
 
@@ -787,11 +787,17 @@ Mirror `Extension`s (ADR 0011 §2.5) rather than `Prompt Template`s (ADR 0014 §
   `--extension`, both Extension startup and Skill discovery are skipped completely (zero filesystem
   I/O, zero behavior diff on `TerminalBench Evaluation`, preserving ADR 0005 §5's invariant that
   `default` and `terminalbench` differ only in `Run Limits` under default invocation).
-- **Startup ordering and cleanup**: after `resolveRunConfig` and `--extension` startup (if any),
-  Skill discovery runs (`CLI --skill` → `Extension resources_discover("startup")`). Any fatal
-  startup error on an explicit CLI `--skill` removes `createdDirectories` (`removeCreated`), shuts
-  down `extensionRuntime` cleanly in `finally`, writes `coding-agent: ...` to `stderr`, and exits
-  with code `2` before writing `run.json` or opening an `Agent Run`.
+- **Startup ordering and cleanup**: follows the same two-phase order as §6.4. After
+  `resolveRunConfig`, static `CLI --skill` discovery runs first; any fatal startup error on an
+  explicit `--skill` removes `createdDirectories` (`removeCreated`), writes `coding-agent: ...` to
+  `stderr`, and exits with code `2` before initializing any `Extension`, writing `run.json`, or
+  opening an `Agent Run`. When `>= 1` model-invocable CLI `Skill` exists, `read_skill` is included
+  in `baseTools` before `--extension` `setup()` runs so `wrapTool("read_skill", ...)` and
+  `registerTool({ name: "read_skill", ... })` attach identically to Interactive startup. After
+  `setup()`, `resources_discover("startup")` merges Extension Skills into the final atomic
+  snapshot and adds `read_skill` if model-invocable Skills crossed `0 → >= 1` (with no
+  Extension-registered `read_skill`), shutting down `extensionRuntime` cleanly in `finally` on any
+  later failure.
 - **`/skill:<name>` strictly interactive-only**: `coding-agent run` **never** intercepts or expands
   `/skill:<name>` in the `--task-file` objective (preserving ADR 0005 §5's verbatim objective
   contract and ADR 0014's interactive-only `Slash Command` boundary). In Headless, Skills activate
@@ -825,7 +831,8 @@ This design was researched against two primary sources (captured in
 - Agent Skills `<dir>/SKILL.md` layout (stop recursing once `SKILL.md` is found; bundled resources
   untouched), `name` / `description` / `disable-model-invocation` frontmatter keys, lenient
   warn-and-load validation, and `.agents/skills` cross-tool discovery root.
-- Dual native vs. `.agents` scanning mode (flat root `*.md` in native skill directories only).
+- Dual native vs. `.agents` scanning mode (flat root `*.md` in native Coding Agent discovery roots
+  only).
 - XML `<skills>` + `<available_skills>` progressive-disclosure catalog structure and
   `/skill:<name> [args]` `<skill name="...">...</skill>` expansion wrapper.
 - `--skill <path>` and `--no-skills` CLI flags and the `resources_discover` Extension Hook
@@ -881,17 +888,17 @@ Five earlier records are amended with dated notes on 2026-12-16 by
   `--profile terminalbench`, accepts `--no-skills` as a no-op across profiles, keeps the
   zero-skill/zero-extension fast path, and keeps `--task-file` verbatim (no `/skill:<name>`
   expansion).
-- **[ADR 0009](./0009-multi-prompt-sessions-and-session-resume.md) §4.7 & §12**: `session.submit`
-  refusal union adds `unknown_skill`; `/reload` updates `session.systemPrompt` in-session and
-  persists an updated `system_prompt` record (updating the held pre-first-run record or appending
-  on disk, falling back to `stopSaving()` on I/O error) without bumping `schemaVersion: 1` and
-  while preserving `Resume` prompt freezing.
+- **[ADR 0009](./0009-multi-prompt-sessions-and-session-resume.md) §4.7, §7.3 & §12**:
+  `session.submit` refusal union adds `unknown_skill`; `/reload` updates `session.systemPrompt`
+  in-session and persists an updated `system_prompt` record (updating the held pre-first-run record
+  or appending on disk, falling back to `stopSaving()` on I/O error) without bumping
+  `schemaVersion: 1` and while preserving `Resume` prompt freezing.
 - **[ADR 0011](./0011-extensions-api.md) §2.7, §4, §7, §8, §9**: §7's deferred
   `resources_discover` seam is now specified (`ResourcesDiscoverReason`, `ResourcesDiscoverEvent`,
   `ResourcesDiscoverEventResult`, `5_000 ms` fail-open timeout, added to `DialogDisallowedHook`);
   §2.7 `extensions.reload` reflects the unified reload pipeline (static Skills → `setup()` →
   `resources_discover` → `read_skill` / `SlashCommandRegistry` / `systemPrompt`).
-- **[ADR 0014](./0014-slash-commands.md) §1.1, §1.2, §1.3, §5.6**: slot 3 (`source: "skill"`,
+- **[ADR 0014](./0014-slash-commands.md) §1.1, §1.2, §1.3, §2.3, §5.6**: slot 3 (`source: "skill"`,
   `/skill:<name>`) is populated; `/reload`'s built-in description updates to `"Reload Extensions,
   Skills, and Prompt Templates"`; `SlashCommandSource` / `TuiSlashCommandSource` adds the `"skill"`
   variant.
@@ -969,7 +976,8 @@ Confirmed **zero changes** to:
 - `@coding-agent/coding-agent` gains Skill discovery/validation, the `read_skill` tool, `Skill
   Catalog` rendering in `system-prompt.ts`, `/skill:<name>` slot 3 registration and expansion, the
   `resources_discover` `Extension Hook`, `--skill` / `--no-skills` CLI flags, Headless Skill
-  wiring, and unified `/reload` refresh with `Session file` `system_prompt` persistence.
+  wiring, and unified `Extension Reload` (`/reload`) with `Session file` `system_prompt`
+  persistence.
 - `@coding-agent/tui` gains additive internal updates to `TuiSlashCommandSource`,
   `sameSlashCommandSource`, `formatCommandSource`, `TuiActions["session.submit"]` (`unknown_skill`),
   and `describeSubmitRefusal`, with zero new public exports and zero new sibling dependencies.

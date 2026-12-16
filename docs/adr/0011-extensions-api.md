@@ -1037,10 +1037,9 @@ On 2026-12-16, [CDA-437](https://datn-fit-hcmus.atlassian.net/browse/CDA-437)
   `session_start` on Interactive startup, Headless with `--extension`, and `/reload`.
 - **Unified `extensions.reload` pipeline** (§2.7): `/reload` executes static Skill discovery
   (`cli` → `user` → `repo`) before `setup()` (wiring `read_skill` into `baseTools` when static
-  readable Skills exist), fires `resources_discover("reload")` after `setup()`, atomically
-  refreshes Skills, `read_skill`, `SlashCommandRegistry`, and `session.systemPrompt` for the next
-  `Agent Run` in the same `Session`, and persists an updated `system_prompt` record to the
-  `Session file`.
+  readable Skills exist), fires `resources_discover("reload")` after `setup()`, atomically reloads
+  Skills, `read_skill`, `SlashCommandRegistry`, and `session.systemPrompt` for the next `Agent Run`
+  in the same `Session`, and persists an updated `system_prompt` record to the `Session file`.
 
 ## Considered options
 
