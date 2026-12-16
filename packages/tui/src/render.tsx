@@ -44,8 +44,9 @@ import {
   detectHintStyle,
   detectKeySet,
   type HintStyle,
+  type KeyBindingProblem,
   type KeySet,
-  keyBindings,
+  resolveKeyBindings,
   type ShortcutConflict,
   withExtensionShortcuts,
 } from "./keys.ts";
@@ -133,6 +134,11 @@ export interface TuiProps {
   // are props and the shortcuts themselves are in the model.
   readonly onExtensionShortcut?: (command: string) => void | Promise<void>;
   readonly onShortcutConflicts?: (conflicts: readonly ShortcutConflict[]) => void;
+  // Gets what the Keybindings File of `model.keybindings` changed that was not applied (a key the
+  // TUI cannot read, a key a context keeps for itself, an unknown action, two bindings on one key),
+  // each time that list changes, for the Coding Agent to tell the person. The file itself is read
+  // by the Coding Agent: the TUI reads no file (ADR 0004).
+  readonly onKeyBindingProblems?: (problems: readonly KeyBindingProblem[]) => void;
   // Fetches dynamic argument completions for an Extension Command during the argument phase
   // (ADR 0014 §3.3, §5.6). Kept outside TuiModel/SessionController JSON state.
   readonly onRequestArgumentCompletions?: (
@@ -183,6 +189,7 @@ export function renderTui(props: {
   startInPicker?: boolean;
   onExtensionShortcut?: (command: string) => void | Promise<void>;
   onShortcutConflicts?: (conflicts: readonly ShortcutConflict[]) => void;
+  onKeyBindingProblems?: (problems: readonly KeyBindingProblem[]) => void;
   onRequestArgumentCompletions?: (
     command: string,
     argumentPrefix: string,
@@ -203,6 +210,9 @@ export function renderTui(props: {
       ...(props.onShortcutConflicts === undefined
         ? {}
         : { onShortcutConflicts: props.onShortcutConflicts }),
+      ...(props.onKeyBindingProblems === undefined
+        ? {}
+        : { onKeyBindingProblems: props.onKeyBindingProblems }),
       ...(props.onRequestArgumentCompletions === undefined
         ? {}
         : { onRequestArgumentCompletions: props.onRequestArgumentCompletions }),
@@ -226,13 +236,15 @@ export function mountTui(
   // Turns the spinner of the top border while a run or a Manual Compaction is shown.
   let spinner: ReturnType<typeof setInterval> | undefined;
   let model = props.model;
-  // The key table with the Extension Shortcuts of the model bound. An Extension Reload changes the
-  // shortcuts, so update() builds it again when they change. The conflicts are reported when they
-  // are not the ones already reported.
-  let shortcutsKey = JSON.stringify(model.shortcuts ?? []);
-  let registration = withExtensionShortcuts(keyBindings(props.keySet), model.shortcuts ?? []);
+  // The key table with the Keybindings File of the model applied and the Extension Shortcuts bound.
+  // An Extension Reload changes the shortcuts and `/reload` the file, so update() builds it again
+  // when either changes. The problems and conflicts are reported when they are not the ones already
+  // reported.
+  let tableKey = keyTableKey(model);
+  let registration = buildKeyTable();
   let bindings = registration.bindings;
   let reportedConflicts = "[]";
+  let reportedProblems = "[]";
   let position: ScrollPosition = FOLLOWING;
   // How every compaction row shows its notes. It starts collapsed and lasts until unmount, across
   // Session switches.
@@ -892,11 +904,29 @@ export function mountTui(
     }
   }
 
-  function rebindShortcuts() {
-    const key = JSON.stringify(model.shortcuts ?? []);
-    if (key !== shortcutsKey) {
-      shortcutsKey = key;
-      registration = withExtensionShortcuts(keyBindings(props.keySet), model.shortcuts ?? []);
+  function keyTableKey(of: TuiModel): string {
+    return JSON.stringify([of.keybindings ?? {}, of.shortcuts ?? []]);
+  }
+
+  function buildKeyTable() {
+    const resolved = resolveKeyBindings(props.keySet, model.keybindings ?? {});
+    const extension = withExtensionShortcuts(
+      resolved.bindings,
+      model.shortcuts ?? [],
+      resolved.shortcutKeys,
+    );
+    return {
+      bindings: extension.bindings,
+      conflicts: extension.conflicts,
+      problems: resolved.problems,
+    };
+  }
+
+  function rebindKeys() {
+    const key = keyTableKey(model);
+    if (key !== tableKey) {
+      tableKey = key;
+      registration = buildKeyTable();
       bindings = registration.bindings;
     }
   }
@@ -908,6 +938,13 @@ export function mountTui(
       reportedConflicts = key;
       if (registration.conflicts.length > 0) {
         props.onShortcutConflicts?.(registration.conflicts);
+      }
+    }
+    const problems = JSON.stringify(registration.problems);
+    if (problems !== reportedProblems) {
+      reportedProblems = problems;
+      if (registration.problems.length > 0) {
+        props.onKeyBindingProblems?.(registration.problems);
       }
     }
   }
@@ -1447,7 +1484,7 @@ export function mountTui(
       const before = overlayKey();
       const previous = model;
       model = next;
-      rebindShortcuts();
+      rebindKeys();
       autocomplete.updateSlashCommands(next.slashCommands ?? []);
       trackArrivals();
       pruneSettled();

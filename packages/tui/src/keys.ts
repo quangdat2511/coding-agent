@@ -162,31 +162,179 @@ export interface ShortcutRegistration {
   readonly conflicts: readonly ShortcutConflict[];
 }
 
+// A key string as the table and the Keybindings File write it: modifiers joined by "+" in front of
+// one key, such as "shift+enter", "ctrl+j", "escape" or "e". The syntax is what Ink 7.1.1 reports
+// reliably (`#17`): the modifiers `ctrl`, `shift` and `alt` (Ink's `meta`), in any order and each at
+// most once, and one key from KEY_NAMES or a single printable character. The kitty keyboard
+// protocol's `super` and the keys Ink does not report as keys at all are refused, and no layer
+// beyond Ink reads the terminal.
+interface ParsedKey {
+  readonly ctrl: boolean;
+  readonly shift: boolean;
+  readonly alt: boolean;
+  // Lowercase: a name from KEY_NAMES, or one printable character.
+  readonly name: string;
+}
+
+const MODIFIERS: ReadonlySet<string> = new Set(["ctrl", "shift", "alt"]);
+
+// The keys that have a name. `return` and `esc` are written as aliases of `enter` and `escape`, and
+// `pageUp` and `pageDown` are read without regard to case.
+const KEY_NAMES: ReadonlySet<string> = new Set([
+  "enter",
+  "escape",
+  "tab",
+  "space",
+  "backspace",
+  "delete",
+  "home",
+  "end",
+  "pageup",
+  "pagedown",
+  "up",
+  "down",
+  "left",
+  "right",
+]);
+
+const KEY_ALIASES: Readonly<Record<string, string>> = { return: "enter", esc: "escape" };
+
+// What a key string may name but Ink does not deliver as the key or modifier it names: `super` and
+// its other names, and the function keys, `insert` and `clear`. Such a word is refused, apart from
+// any other malformed one, so the diagnostic can say it is unsupported.
+const UNSUPPORTED_WORD =
+  /^(?:super|hyper|meta|cmd|command|win|windows|insert|clear|f(?:[1-9]|1[0-2]))$/;
+
+// A printable character on its own: not a space, a control character or "+".
+const PRINTABLE = /^[^\s\p{C}+]$/u;
+
+export type KeyIdResult =
+  | {
+      readonly ok: true;
+      // The key string in one canonical form: lowercase, aliases resolved, modifiers in the order
+      // ctrl, alt, shift. Two key strings for the same key have the same id.
+      readonly id: string;
+      readonly parsed: ParsedKey;
+    }
+  // `malformed` never carries the text, so a diagnostic cannot show what the person wrote. An
+  // `unsupported` word is one of a fixed list, which is safe to show.
+  | { readonly ok: false; readonly reason: "malformed" }
+  | { readonly ok: false; readonly reason: "unsupported"; readonly token: string };
+
+export function parseKeyId(text: string): KeyIdResult {
+  const parts = text.trim().toLowerCase().split("+");
+  for (const part of parts) {
+    if (UNSUPPORTED_WORD.test(part)) {
+      return { ok: false, reason: "unsupported", token: part };
+    }
+  }
+  const written = parts.at(-1) ?? "";
+  const modifiers = parts.slice(0, -1);
+  if (!modifiers.every((modifier) => MODIFIERS.has(modifier))) {
+    return { ok: false, reason: "malformed" };
+  }
+  if (new Set(modifiers).size !== modifiers.length) {
+    return { ok: false, reason: "malformed" };
+  }
+  const name = KEY_ALIASES[written] ?? written;
+  if (!KEY_NAMES.has(name) && !PRINTABLE.test(name)) {
+    return { ok: false, reason: "malformed" };
+  }
+  const parsed: ParsedKey = {
+    ctrl: modifiers.includes("ctrl"),
+    shift: modifiers.includes("shift"),
+    alt: modifiers.includes("alt"),
+    name,
+  };
+  const id = [parsed.ctrl ? "ctrl" : "", parsed.alt ? "alt" : "", parsed.shift ? "shift" : "", name]
+    .filter((part) => part !== "")
+    .join("+");
+  return { ok: true, id, parsed };
+}
+
+// The table's own strings are valid. A string that is not never matches a key press.
+function parseKey(keyString: string): ParsedKey {
+  const result = parseKeyId(keyString);
+  return result.ok ? result.parsed : { ctrl: false, shift: false, alt: false, name: "" };
+}
+
 // The press Ink reports for a key string, to ask the key table which binding it already has.
-function pressOf(parsed: ParsedKey): { input: string; key: KeyPress } | undefined {
+function pressOf(parsed: ParsedKey): { input: string; key: KeyPress } {
   const modifiers = { ctrl: parsed.ctrl, shift: parsed.shift, meta: parsed.alt };
   switch (parsed.name) {
     case "enter":
       return { input: "", key: { ...modifiers, return: true } };
     case "escape":
       return { input: "", key: { ...modifiers, escape: true } };
+    case "tab":
+      return { input: "", key: { ...modifiers, tab: true } };
+    case "backspace":
+      return { input: "", key: { ...modifiers, backspace: true } };
+    case "delete":
+      return { input: "", key: { ...modifiers, delete: true } };
+    case "home":
+      return { input: "", key: { ...modifiers, home: true } };
+    case "end":
+      return { input: "", key: { ...modifiers, end: true } };
+    case "pageup":
+      return { input: "", key: { ...modifiers, pageUp: true } };
+    case "pagedown":
+      return { input: "", key: { ...modifiers, pageDown: true } };
     case "up":
       return { input: "", key: { ...modifiers, upArrow: true } };
     case "down":
       return { input: "", key: { ...modifiers, downArrow: true } };
+    case "left":
+      return { input: "", key: { ...modifiers, leftArrow: true } };
+    case "right":
+      return { input: "", key: { ...modifiers, rightArrow: true } };
+    case "space":
+      return { input: " ", key: modifiers };
     default:
-      return parsed.name.length === 1 ? { input: parsed.name, key: modifiers } : undefined;
+      return { input: parsed.name, key: modifiers };
   }
 }
 
+const NAVIGATION_KEYS: ReadonlySet<string> = new Set([
+  "up",
+  "down",
+  "left",
+  "right",
+  "backspace",
+  "delete",
+  "home",
+  "end",
+]);
+
+// Whether a key is one the Keybindings File may not bind in a context, because the context types
+// or moves with it or scrolls by it. The Prompt and an edit type text, so they keep every printable
+// character without Ctrl or Alt (Space too) and every plain editing or navigation key. The queue
+// selection mode and the Session picker move by the plain Up and Down arrows. Page Up and Page
+// Down scroll the Session view in every context, with any modifier.
+function isFixedKey(context: KeyContext, key: ParsedKey): boolean {
+  if (key.name === "pageup" || key.name === "pagedown") {
+    return true;
+  }
+  const plain = !key.ctrl && !key.shift && !key.alt;
+  if (context === "queue" || context === "picker") {
+    return plain && (key.name === "up" || key.name === "down");
+  }
+  const printable = key.name === "space" || PRINTABLE.test(key.name);
+  if (printable) {
+    return !key.ctrl && !key.alt;
+  }
+  return plain && NAVIGATION_KEYS.has(key.name);
+}
+
 // Adds each Extension Shortcut to the Prompt context, in registration order, unless its key is
-// taken. A built-in binding always wins, and so does an earlier shortcut. A letter on its own, or an
-// arrow with no modifier, would stop the Prompt from typing or moving, so those keys are refused.
-// Where the user's own key table comes in (Group 3 `#17`), it rebinds a shortcut through the same
-// call and keeps the same rule.
+// taken. A built-in binding always wins, and so does an earlier shortcut. A key the Prompt types
+// with or moves by, such as a letter or an arrow, is refused (isFixedKey). `rebinds` is what the
+// Keybindings File gives a shortcut's command, as key ids that resolveKeyBindings has checked: they
+// replace the Extension's key, and none unbinds the shortcut. The same rules hold for them.
 export function withExtensionShortcuts(
   bindings: KeyBindings,
   shortcuts: readonly ExtensionShortcut[],
+  rebinds: Readonly<Record<string, readonly string[]>> = {},
 ): ShortcutRegistration {
   const prompt: Record<string, readonly string[] | undefined> = { ...bindings.prompt };
   const conflicts: ShortcutConflict[] = [];
@@ -198,37 +346,213 @@ export function withExtensionShortcuts(
     if (prompt[command] !== undefined) {
       continue;
     }
-    // Key strings are lowercase in the table, and an Extension may write "Ctrl+X".
-    const normalized = key.trim().toLowerCase();
-    const parsed = parseKeyStrictly(normalized);
-    const press = parsed === undefined ? undefined : pressOf(parsed);
-    if (parsed === undefined || press === undefined) {
-      conflicts.push({ command, key, reason: "unsupported" });
-      continue;
+    const rebound = Object.hasOwn(rebinds, command) ? rebinds[command] : undefined;
+    const bound: string[] = [];
+    for (const written of rebound ?? [key]) {
+      // An Extension may write "Ctrl+X", and the table's strings are canonical.
+      const parsedKey = parseKeyId(written);
+      if (!parsedKey.ok) {
+        conflicts.push({ command, key: written, reason: "unsupported" });
+        continue;
+      }
+      if (isFixedKey("prompt", parsedKey.parsed)) {
+        conflicts.push({ command, key: written, reason: "fixed" });
+        continue;
+      }
+      const press = pressOf(parsedKey.parsed);
+      const taken = bindingOf(
+        { ...bindings, prompt } as KeyBindings,
+        "prompt",
+        press.input,
+        press.key,
+      );
+      if (taken !== undefined) {
+        conflicts.push({ command, key: written, reason: "builtin", winner: taken });
+        continue;
+      }
+      if (bound.some((id) => id === parsedKey.id)) {
+        continue;
+      }
+      bound.push(parsedKey.id);
     }
-    const typed = parsed.name.length === 1 && !parsed.ctrl && !parsed.alt;
-    const arrow =
-      (parsed.name === "up" || parsed.name === "down") &&
-      !parsed.ctrl &&
-      !parsed.shift &&
-      !parsed.alt;
-    if (typed || arrow) {
-      conflicts.push({ command, key, reason: "fixed" });
-      continue;
+    // A shortcut the file names keeps an entry even with no key, so a second shortcut of the same
+    // command cannot take its place. An Extension's own key that was refused leaves no entry.
+    if (bound.length > 0 || rebound !== undefined) {
+      prompt[command] = bound;
     }
-    const taken = bindingOf(
-      { ...bindings, prompt } as KeyBindings,
-      "prompt",
-      press.input,
-      press.key,
-    );
-    if (taken !== undefined) {
-      conflicts.push({ command, key, reason: "builtin", winner: taken });
-      continue;
-    }
-    prompt[command] = [normalized];
   }
   return { bindings: { ...bindings, prompt: prompt as KeyBindings["prompt"] }, conflicts };
+}
+
+// What the Keybindings File changes, as the Coding Agent hands it over: the keys of each action it
+// names, which replace that action's keys. An empty list unbinds the action.
+export type KeyBindingOverrides = Readonly<Record<string, readonly string[]>>;
+
+// One thing in the Keybindings File that was not applied. A problem holds names and positions,
+// never what the person wrote: an action id is shown only when it looks like one, a key only
+// once it has been read as a key, and an unsupported word only from a fixed list.
+export type KeyBindingProblem =
+  // The action is not a built-in binding or an Extension Shortcut's command. `action` is left out
+  // when the text does not look like an id.
+  | { readonly kind: "unknownAction"; readonly action?: string }
+  // The `index`th key of an action is not a key string, or one the TUI cannot read.
+  | {
+      readonly kind: "invalidKey";
+      readonly action: string;
+      readonly index: number;
+      readonly reason: "malformed" | "unsupported";
+      readonly token?: string;
+    }
+  // The key is one that `contexts` keep for typing, moving or scrolling.
+  | {
+      readonly kind: "fixedKey";
+      readonly action: string;
+      readonly key: string;
+      readonly contexts: readonly KeyContext[];
+    }
+  // Two actions of one context claimed `key`, and `winner` kept it. `loserFrom` says whose binding
+  // lost it: a built-in default that the person's binding shadowed, or another binding of the
+  // person's that comes later in the table.
+  | {
+      readonly kind: "conflict";
+      readonly context: KeyContext;
+      readonly key: string;
+      readonly winner: string;
+      readonly loser: string;
+      readonly loserFrom: "default" | "user";
+    };
+
+export interface KeyBindingResolution {
+  // The key table with the person's keys in place of the defaults of the actions they name.
+  readonly bindings: KeyBindings;
+  readonly problems: readonly KeyBindingProblem[];
+  // The keys the person gave to Extension Shortcuts, as key ids, for withExtensionShortcuts. A
+  // command no loaded Extension registers stays unused here and is not a problem: the Extension may
+  // load after an Extension Reload.
+  readonly shortcutKeys: Readonly<Record<string, readonly string[]>>;
+}
+
+const CONTEXTS: readonly KeyContext[] = ["prompt", "queue", "edit", "picker"];
+// The contexts in which `mode.leave` has precedence: its keys never cancel the run as well.
+const MODAL_CONTEXTS: ReadonlySet<KeyContext> = new Set(["queue", "edit", "picker"]);
+const SAFE_NAME = /^[A-Za-z0-9_.@/:-]{1,128}$/;
+
+interface Row {
+  readonly id: string;
+  readonly overridden: boolean;
+  keys: string[];
+}
+
+// The key table of a key set with the Keybindings File applied (`#17`). An action the file names
+// has that file's keys in place of its defaults, in every context it belongs to, and `[]` leaves
+// it with none. Keys the TUI cannot read, keys a context keeps for itself and actions that do not
+// exist are left out with a problem, and the rest of the file still applies.
+//
+// Within a context a key belongs to one action. A key the person gave to an action wins over the
+// default of another action, which loses it, and over a later action of the person's, in the order
+// of the table. Where `mode.leave` and `run.cancel` share a modal context, `mode.leave` keeps its
+// keys, and `run.cancel` simply does not take them.
+export function resolveKeyBindings(
+  keySet: KeySet,
+  overrides: KeyBindingOverrides,
+): KeyBindingResolution {
+  const base = keyBindings(keySet);
+  const known = new Set<string>(CONTEXTS.flatMap((context) => Object.keys(base[context])));
+  const problems: KeyBindingProblem[] = [];
+  const shortcutKeys: Record<string, string[]> = {};
+  const given = new Map<string, string[]>();
+  for (const [action, written] of Object.entries(overrides)) {
+    const extension = isExtensionCommand(action);
+    if (!(extension || known.has(action)) || !SAFE_NAME.test(action)) {
+      problems.push({
+        kind: "unknownAction",
+        ...(SAFE_NAME.test(action) ? { action } : {}),
+      });
+      continue;
+    }
+    const keys: string[] = [];
+    written.forEach((text, index) => {
+      const key = parseKeyId(text);
+      if (!key.ok) {
+        problems.push({
+          kind: "invalidKey",
+          action,
+          index,
+          reason: key.reason,
+          ...(key.reason === "unsupported" ? { token: key.token } : {}),
+        });
+      } else if (!keys.includes(key.id)) {
+        keys.push(key.id);
+      }
+    });
+    if (extension) {
+      shortcutKeys[action] = keys;
+    } else {
+      given.set(action, keys);
+    }
+  }
+
+  // The contexts that refuse each key of each action, so the problem names them together.
+  const refused = new Map<string, Map<string, KeyContext[]>>();
+  const conflicts: KeyBindingProblem[] = [];
+  const tables: Record<string, Record<string, readonly string[]>> = {};
+  for (const context of CONTEXTS) {
+    const rows: Row[] = Object.entries(base[context]).map(([id, defaults]) => {
+      const own = given.get(id);
+      const keys =
+        own === undefined
+          ? [...(defaults as readonly string[])]
+          : own.filter((key) => {
+              if (!isFixedKey(context, parseKey(key))) {
+                return true;
+              }
+              const contexts = refused.get(id) ?? new Map<string, KeyContext[]>();
+              contexts.set(key, [...(contexts.get(key) ?? []), context]);
+              refused.set(id, contexts);
+              return false;
+            });
+      return { id, overridden: own !== undefined, keys };
+    });
+    if (MODAL_CONTEXTS.has(context)) {
+      const leave = rows.find((row) => row.id === "mode.leave")?.keys ?? [];
+      const cancel = rows.find((row) => row.id === "run.cancel");
+      if (cancel !== undefined) {
+        cancel.keys = cancel.keys.filter((key) => !leave.includes(key));
+      }
+    }
+    const owners = new Map<string, { readonly id: string; readonly overridden: boolean }>();
+    for (const overridden of [true, false]) {
+      for (const row of rows.filter((candidate) => candidate.overridden === overridden)) {
+        row.keys = row.keys.filter((key) => {
+          const holder = owners.get(key);
+          if (holder === undefined) {
+            owners.set(key, { id: row.id, overridden });
+            return true;
+          }
+          // Defaults never share a key, so two of them are not reported.
+          if (holder.overridden || overridden) {
+            conflicts.push({
+              kind: "conflict",
+              context,
+              key,
+              winner: holder.id,
+              loser: row.id,
+              loserFrom: overridden ? "user" : "default",
+            });
+          }
+          return false;
+        });
+      }
+    }
+    tables[context] = Object.fromEntries(rows.map((row) => [row.id, row.keys]));
+  }
+  for (const [action, contexts] of refused) {
+    for (const [key, where] of contexts) {
+      problems.push({ kind: "fixedKey", action, key, contexts: where });
+    }
+  }
+  problems.push(...conflicts);
+  return { bindings: tables as unknown as KeyBindings, problems, shortcutKeys };
 }
 
 // The binding in `context` that a key press stands for, if any.
@@ -247,80 +571,60 @@ export function bindingOf<C extends KeyContext>(
   return undefined;
 }
 
-// A Pi-style key string: modifiers joined by "+" in front of one key, such as "shift+enter",
-// "ctrl+j", "escape" or "e".
-interface ParsedKey {
-  readonly ctrl: boolean;
-  readonly shift: boolean;
-  readonly alt: boolean;
-  readonly name: string;
-}
-
-function parseKey(keyString: string): ParsedKey {
-  const parts = keyString.split("+");
-  const name = parts.at(-1) ?? "";
-  const modifiers = new Set(parts.slice(0, -1));
-  return {
-    ctrl: modifiers.has("ctrl"),
-    shift: modifiers.has("shift"),
-    alt: modifiers.has("alt"),
-    name,
-  };
-}
-
-const MODIFIERS: ReadonlySet<string> = new Set(["ctrl", "shift", "alt"]);
-
-// A key string an Extension wrote: the same as parseKey reads, but only when every part before the
-// key is a modifier the table knows, each at most once. parseKey reads the table's own strings and
-// ignores a word it does not know, which would bind "ctrl+foo+k" as Ctrl+K.
-function parseKeyStrictly(keyString: string): ParsedKey | undefined {
-  const parts = keyString.split("+");
-  const modifiers = parts.slice(0, -1);
-  const valid =
-    parts.at(-1) !== "" &&
-    modifiers.every((modifier) => MODIFIERS.has(modifier)) &&
-    new Set(modifiers).size === modifiers.length;
-  return valid ? parseKey(keyString) : undefined;
-}
-
-// Whether Ink's report of a key press, `input` and `key`, is the key a key string names. Ink
-// reports Alt as meta, and tells Shift+Enter from Enter only under the kitty keyboard protocol.
+// Whether Ink's report of a key press, `input` and `key`, is the key a key string names, with
+// exactly the modifiers it names. Ink reports Alt as meta, and tells Shift+Enter from Enter only
+// under the kitty keyboard protocol. It reports a capital letter with Shift, and Esc pressed with
+// Alt as Esc with meta.
 export function matchesKey(keyString: string, input: string, key: KeyPress): boolean {
   const parsed = parseKey(keyString);
   const ctrl = key.ctrl === true;
   const shift = key.shift === true;
   const alt = key.meta === true;
+  const exact = ctrl === parsed.ctrl && shift === parsed.shift && alt === parsed.alt;
   switch (parsed.name) {
     case "enter":
-      return (
-        key.return === true && ctrl === parsed.ctrl && shift === parsed.shift && alt === parsed.alt
-      );
+      return key.return === true && exact;
     case "escape":
-      return key.escape === true;
+      // A bare Esc takes the press whatever modifiers the terminal adds to it.
+      return key.escape === true && (exact || (!parsed.ctrl && !parsed.shift && !parsed.alt));
+    case "tab":
+      return key.tab === true && exact;
+    case "backspace":
+      return key.backspace === true && exact;
+    case "delete":
+      return key.delete === true && exact;
+    case "home":
+      return key.home === true && exact;
+    case "end":
+      return key.end === true && exact;
+    case "pageup":
+      return key.pageUp === true && exact;
+    case "pagedown":
+      return key.pageDown === true && exact;
     case "up":
-      return (
-        key.upArrow === true && ctrl === parsed.ctrl && shift === parsed.shift && alt === parsed.alt
-      );
+      return key.upArrow === true && exact;
     case "down":
-      return (
-        key.downArrow === true &&
-        ctrl === parsed.ctrl &&
-        shift === parsed.shift &&
-        alt === parsed.alt
-      );
+      return key.downArrow === true && exact;
+    case "left":
+      return key.leftArrow === true && exact;
+    case "right":
+      return key.rightArrow === true && exact;
+    case "space":
+      return input === " " && exact;
     default:
       break;
   }
   if (parsed.ctrl && parsed.name === "j") {
     // Ctrl+J is a line feed on its own in every terminal, and Ctrl with J under the kitty protocol.
-    return (input === "\n" && key.return !== true) || (ctrl && input === "j");
+    return (
+      (input === "\n" && key.return !== true && !parsed.shift && !parsed.alt) ||
+      (ctrl && input === "j" && shift === parsed.shift && alt === parsed.alt)
+    );
   }
   if (parsed.name.length !== 1) {
     return false;
   }
-  return (
-    input === parsed.name && ctrl === parsed.ctrl && shift === parsed.shift && alt === parsed.alt
-  );
+  return input.toLowerCase() === parsed.name && exact;
 }
 
 // A key string as the hints show it: macOS symbols with esc spelled out, or words.
@@ -341,21 +645,41 @@ export function keyLabel(keyString: string, style: HintStyle): string {
 const SYMBOLS: Readonly<Record<string, string>> = {
   enter: "⏎",
   escape: "esc",
+  tab: "⇥",
+  space: "space",
+  backspace: "⌫",
+  delete: "⌦",
+  home: "home",
+  end: "end",
+  pageup: "pgup",
+  pagedown: "pgdn",
   up: "↑",
   down: "↓",
+  left: "←",
+  right: "→",
 };
 
 const WORDS: Readonly<Record<string, string>> = {
   enter: "Enter",
   escape: "Esc",
+  tab: "Tab",
+  space: "Space",
+  backspace: "Backspace",
+  delete: "Delete",
+  home: "Home",
+  end: "End",
+  pageup: "PageUp",
+  pagedown: "PageDown",
   up: "Up",
   down: "Down",
+  left: "Left",
+  right: "Right",
 };
 
 // A letter after a modifier is written in capitals, as on the key cap; a letter on its own stays
 // as it is typed.
 function keyName(parsed: ParsedKey): string {
-  return parsed.ctrl || parsed.alt ? parsed.name.toUpperCase() : parsed.name;
+  return parsed.ctrl || parsed.alt || parsed.shift ? parsed.name.toUpperCase() : parsed.name;
 }
 
 // The first key of a binding, as the hints show it.
