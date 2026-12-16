@@ -360,10 +360,14 @@ three compaction lines that the last bullet below names:
 
 #### 4.4 Credentials and file modes
 
-- No credential enters any event or record. Every line passes through the redactor that
-  `events.jsonl` and the TUI already use, which replaces a credential value with `[redacted]` in
-  every string and property name. Where a tool printed the key, the resumed Transcript differs from
-  what the model saw.
+**Amendment (CDA-360).** Session records and projected Session entries keep schema field names,
+discriminators, and required structural values when they match a credential. Free text (including
+Approval and cancellation reasons), unknown field names, and keys and values in open maps such as
+tool details and raw provider usage are still masked. The Session file format is unchanged.
+
+
+Where a tool printed the key, the resumed Transcript differs from what the model saw.
+
 - Files are created `0600` and folders `0700`, passed on every OS. Windows keeps only the read-only
   bit, so there the profile's ACL protects them.
 

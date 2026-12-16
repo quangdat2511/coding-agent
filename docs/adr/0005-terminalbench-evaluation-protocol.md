@@ -934,9 +934,10 @@ them and decides neither.
   `ModelFailureDetails` of a `MODEL_FAILURE`, beside `phase`, `reason` and `rawReason`, and
   `result.json` holds it, so the second condition of §7 now has the value it reads. These limits
   decide which failures can meet that condition:
-  - Only the Chat Completions adapter records it, which covers `openai`, `openrouter`, `xai` and
-    `opencode`. The `anthropic` and `google` adapters do not, so a failure on either never meets
-    the condition.
+  - **Amendment (CDA-360).** Chat Completions, Anthropic Messages and Google GenerateContent
+    record HTTP refusals, including those from Custom Providers using Chat Completions or Messages.
+    Anthropic and Google failures can now satisfy the same §7 rerun rule (for example, HTTP 429
+    from Anthropic). The eligible status list is unchanged.
   - It is the status of a response that failed the request. After the SDK's transport retries it
     is the last attempt's.
   - An error that the provider sends after it answered HTTP 200 has no status, because the SDK

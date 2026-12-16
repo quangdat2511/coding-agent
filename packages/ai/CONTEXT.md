@@ -55,7 +55,7 @@ Declared behavioral differences between Model Providers and API variants that ca
 _Avoid_: Provider features, model flags, feature set
 
 **Transport Retry Bound**:
-The caller-specified maximum number of attempts the AI transport layer may make to re-issue a request that fails before the response stream opens. It never retries after the first stream event.
+The caller-specified maximum number of attempts the AI transport layer may make to re-issue a request that fails before the response stream opens. It never retries after the first stream event or an HTTP 401 or 403 response.
 _Avoid_: Run retry, agent retry, loop retry
 
 **Model Cost**:

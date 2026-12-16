@@ -1,3 +1,4 @@
+import type { ApprovalPolicy } from "@coding-agent/agent-core";
 import {
   type ApiKeySource,
   checkComposedModel,
@@ -19,11 +20,7 @@ import {
   SHORT_CREDENTIAL_THRESHOLD,
   shortCredentialNotice,
 } from "./diagnostics.ts";
-import {
-  createKeyCommandSource,
-  type KeyCommandApprovalPolicy,
-  type KeyCommandSource,
-} from "./key-command.ts";
+import { createKeyCommandSource, type KeyCommandSource } from "./key-command.ts";
 import {
   type BuiltInProviderDeclaration,
   type CustomProviderDeclaration,
@@ -251,7 +248,7 @@ export interface CreateProviderDirectoryStartupOptions {
   readonly catalogProviders?: readonly Provider[];
   readonly launcher?: ChildProcessLauncher;
   readonly home?: string;
-  readonly approvalPolicy?: KeyCommandApprovalPolicy;
+  readonly approvalPolicy?: ApprovalPolicy;
 }
 
 export function createProviderDirectoryStartup(
@@ -507,7 +504,7 @@ function createDeferredKeyCommandSource(providerId: string): ApiKeySource {
 interface KeyCommandContext {
   readonly launcher: ChildProcessLauncher;
   readonly home: string;
-  readonly approvalPolicy: KeyCommandApprovalPolicy;
+  readonly approvalPolicy: ApprovalPolicy;
   readonly redactor: AddOnlyRedactor;
   readonly onNotice: (message: string) => void;
 }
@@ -530,7 +527,7 @@ export interface PreparedDirectoryStartup {
 
 export interface PrepareDirectoryStartupOptions {
   readonly launcher?: ChildProcessLauncher;
-  readonly approvalPolicy?: KeyCommandApprovalPolicy;
+  readonly approvalPolicy?: ApprovalPolicy;
 }
 
 export async function prepareDirectoryStartup(
@@ -682,11 +679,8 @@ function resolveProviderAuth(
   };
 }
 
-function isAuthRejectionError(error: {
-  readonly message: string;
-  readonly httpStatus?: number;
-}): boolean {
-  return error.httpStatus === 401 || error.httpStatus === 403;
+function isAuthRejectionStatus(httpStatus: unknown): boolean {
+  return httpStatus === 401 || httpStatus === 403;
 }
 
 function streamWithKeyCommand(
@@ -704,10 +698,10 @@ function streamWithKeyCommand(
     });
   }
   const resolutionPromise = keyCommand.resolveWithGeneration();
-  const inner = baseStream(model, context, {
-    ...options,
-    apiKey: resolutionPromise.then((resolution) => resolution.value),
-  });
+  const apiKey = resolutionPromise.then((resolution) => resolution.value);
+  // An adapter can reject request options before it reads the credential promise.
+  void apiKey.catch(() => {});
+  const inner = baseStream(model, context, { ...options, apiKey });
   let invalidated = false;
   const invalidateIfAuthRejected = async (authRejected: boolean): Promise<void> => {
     if (invalidated || !authRejected) return;
@@ -723,7 +717,7 @@ function streamWithKeyCommand(
     async *[Symbol.asyncIterator]() {
       for await (const event of inner) {
         if (event.type === "error") {
-          await invalidateIfAuthRejected(isAuthRejectionError(event.error));
+          await invalidateIfAuthRejected(isAuthRejectionStatus(event.error.httpStatus));
         }
         yield event;
       }
@@ -734,10 +728,9 @@ function streamWithKeyCommand(
       } catch (error) {
         const httpStatus =
           error !== null && typeof error === "object" && "httpStatus" in error
-            ? (error as { httpStatus?: number }).httpStatus
+            ? error.httpStatus
             : undefined;
-        const message = error instanceof Error ? error.message : String(error);
-        await invalidateIfAuthRejected(isAuthRejectionError({ message, httpStatus }));
+        await invalidateIfAuthRejected(isAuthRejectionStatus(httpStatus));
         throw error;
       }
     },

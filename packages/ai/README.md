@@ -108,7 +108,7 @@ When calling `models.stream()`, the returned object is a structural `ModelStream
 - **`content_block_stop`**: Emitted when a content block finishes.
 - **`turn_delta`**: Emitted with incremental `usage` and/or `finishReason`.
 - **`turn_end`**: Emitted at turn completion with the final, complete `AssistantMessage`.
-- **`error`**: Emitted with `{ message: string, code?: string, httpStatus?: number }` if a mid-stream or request error occurs. `httpStatus` is set only by the Chat Completions adapter, for a request refused before the stream opened.
+- **`error`**: Emitted with `{ message: string, code?: string, httpStatus?: number }` if a mid-stream or request error occurs. `httpStatus` carries the last HTTP status when Chat Completions, Anthropic Messages, or Google GenerateContent refuses a request before the stream opens. It is absent for errors inside a successful HTTP stream. The rejection from `.result()` also carries that status when available.
 
 Reasoning Blocks appear only in the completed Assistant Message on `turn_end`.
 
@@ -234,8 +234,7 @@ and totals for models without Model Cost; OpenCode's `opencode.list_cost` stays 
 `ProviderDirectory.setProvider` replaces any previously registered provider
 matching the same `id`; built-in provider catalogs have no separate Model Cost override option.
 
-The `variant` also decides whether a failed request records its HTTP status as `httpStatus` on the
-error event: a `chat_completions` Custom Provider records it, a `messages` one does not.
+Both `chat_completions` and `messages` Custom Providers report `httpStatus` for HTTP refusals before the stream opens.
 
 
 ## Running Examples

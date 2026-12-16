@@ -1,3 +1,4 @@
+import type { ApprovalPolicy } from "@coding-agent/agent-core";
 import type { ApiKeySource } from "@coding-agent/ai";
 import type { ChildProcess, ChildProcessLauncher } from "@coding-agent/tools";
 import {
@@ -9,14 +10,12 @@ import {
 export const KEY_COMMAND_TIMEOUT_MS = 30_000;
 export const KEY_COMMAND_MAX_STDOUT_BYTES = 64 * 1024;
 
-export type KeyCommandApprovalPolicy = "ask" | "auto-approve";
-
 export interface KeyCommandExecutionOptions {
   readonly providerId: string;
   readonly argv: readonly [string, ...string[]];
   readonly launcher: ChildProcessLauncher;
   readonly cwd: string;
-  readonly approvalPolicy?: KeyCommandApprovalPolicy;
+  readonly approvalPolicy?: ApprovalPolicy;
   readonly timeoutMs?: number;
   readonly maxStdoutBytes?: number;
 }
