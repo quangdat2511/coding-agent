@@ -1110,7 +1110,11 @@ process.stdout.write(readFileSync(${JSON.stringify(keyFile)}));
       data: {
         modelTurnId: "turn-1",
         index: 0,
-        model: { provider: "openai", id: "gpt-4o", name: "GPT-4o" },
+        model: {
+          provider: "custom-approval-reason-secret",
+          id: "model-approval-reason-secret",
+          name: "Example model",
+        },
       },
     });
     file.save({
@@ -1201,6 +1205,7 @@ process.stdout.write(readFileSync(${JSON.stringify(keyFile)}));
     expect(raw).toContain('"reason":"CANCELLED"');
     expect(raw).toContain('"content":"[redacted]","isError":true');
     expect(raw).toContain('"reason":"[redacted]"');
+    expect(raw).toContain('"model":{"provider":"custom-[redacted]","id":"model-[redacted]"');
     expect(raw).not.toContain("approval-reason-secret");
 
     const parsed = parseSavedSession(Buffer.from(raw, "utf8"));

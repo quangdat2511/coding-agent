@@ -10,6 +10,7 @@ const OMITTED_EVENTS: ReadonlySet<RunEventType> = new Set<RunEventType>([
 
 // Known schema fields keep their names. Unknown fields and open maps still redact keys.
 const STRUCTURAL_KEYS: ReadonlySet<string> = new Set([
+  "accountingComplete",
   "api",
   "approval",
   "approvalId",
@@ -21,6 +22,7 @@ const STRUCTURAL_KEYS: ReadonlySet<string> = new Set([
   "cacheWrite",
   "cacheWrite1hTokens",
   "cacheWriteTokens",
+  "callId",
   "cachedInputTokens",
   "cancellation",
   "cancellationGraceMs",
@@ -96,6 +98,7 @@ const STRUCTURAL_KEYS: ReadonlySet<string> = new Set([
   "outputTokens",
   "partialChangesPossible",
   "phase",
+  "physicalModel",
   "policy",
   "pricing",
   "profile",
@@ -125,6 +128,8 @@ const STRUCTURAL_KEYS: ReadonlySet<string> = new Set([
   "stdout",
   "steerId",
   "summary",
+  "submissionId",
+  "subscriptionBacked",
   "systemPrompt",
   "task",
   "temperature",
@@ -149,6 +154,7 @@ const STRUCTURAL_KEYS: ReadonlySet<string> = new Set([
   "verification",
   "verificationId",
   "version",
+  "virtualModel",
   "wordingFailure",
   "workspaceChanged",
 ]);
@@ -171,6 +177,8 @@ const STRUCTURAL_VALUE_KEYS: ReadonlySet<string> = new Set([
   "assistantMessageId",
   "toolCallId",
   "providerToolCallId",
+  "callId",
+  "submissionId",
   "id",
   "role",
   "outcome",
@@ -228,10 +236,14 @@ function redactStoredValue<T>(value: T, redact: Redact, parentKey?: string, even
         (parentKey === "data" &&
           (currentEventType === "compaction_started" ||
             (currentEventType === "tool_call_completed" && outcome === "skipped"))));
+    // Model identifiers are supplied by providers or users, so mask their values.
+    const isModelIdentifier =
+      (parentKey === "model" || parentKey === "physicalModel" || parentKey === "virtualModel") &&
+      (name === "id" || name === "provider");
     const nextItem =
       isReasonEnum || (name === "phase" && parentKey === "details")
         ? item
-        : isFreeform
+        : isFreeform || isModelIdentifier
           ? redactValue(item, redact)
           : redactStoredValue(item, redact, name, currentEventType);
     return [STRUCTURAL_KEYS.has(name) ? name : redact(name), nextItem] as const;
