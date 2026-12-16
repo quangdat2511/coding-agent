@@ -38,8 +38,10 @@ Google documents separate input and output budgets for Gemini 3 and 2.5. The per
 limits do not establish a combined Context Window. These rows record the documented output
 limit for the selected model ID. Rolling aliases, Live API and Deep Research Interactions
 entries and other entries without matching limit documentation stay unpopulated. Google lists
-both Gemma 4 IDs under [Gemini API supported models](https://gemma.ai/deployment/gemini-api/#supported-models)
-and confirmed the hosted output limits in a developer support reply. See
+both Gemma 4 IDs under [Gemini API supported models](https://gemma.ai/deployment/gemini-api/#supported-models).
+Their output limits below reflect the `outputTokenLimit` returned by `models.get`, as defined in
+the [Models API reference](https://ai.google.dev/api/models). Google currently marks both IDs as
+`UNSTABLE_EXPERIMENTAL`, so these observed limits and model behavior may change. See
 [Gemini tokens](https://aistudio.google.com/docs/tokens#context-window) for Gemini budgets.
 
 | Model ID | Context Window | Output Limit | Source |
@@ -59,8 +61,8 @@ and confirmed the hosted output limits in a developer support reply. See
 | `gemini-3.5-flash-lite` | — | 65,536 | [Model documentation](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite) |
 | `gemini-3.6-flash` | — | 65,536 | [Model documentation](https://aistudio.google.com/docs/models/gemini-3.6-flash) |
 | `gemini-robotics-er-1.6-preview` | — | 65,536 | [Model documentation](https://aistudio.google.com/docs/models/gemini-robotics-er-1.6-preview) |
-| `gemma-4-26b-a4b-it` | — | 32,768 | [Google developer support](https://discuss.ai.google.dev/t/serving-specs-and-reproducibility-for-gemma-4-26b-a4b-it-and-gemma-4-31b-it-on-google-ai-studio/202523/3) |
-| `gemma-4-31b-it` | — | 32,768 | [Google developer support](https://discuss.ai.google.dev/t/serving-specs-and-reproducibility-for-gemma-4-26b-a4b-it-and-gemma-4-31b-it-on-google-ai-studio/202523/3) |
+| `gemma-4-26b-a4b-it` | — | 32,768 | [`models.get` `outputTokenLimit`](https://ai.google.dev/api/models) |
+| `gemma-4-31b-it` | — | 32,768 | [`models.get` `outputTokenLimit`](https://ai.google.dev/api/models) |
 
 ## OpenAI
 
