@@ -118,6 +118,16 @@ describe("ModelEventStream", () => {
     expect(stream.result()).rejects.toThrow("Something went wrong");
   });
 
+  it("preserves an HTTP status on the error returned by result()", async () => {
+    const stream = createModelEventStream();
+    stream.push({ type: "error", error: { message: "Unauthorized", httpStatus: 401 } });
+
+    await expect(stream.result()).rejects.toMatchObject({
+      message: "Unauthorized",
+      httpStatus: 401,
+    });
+  });
+
   it("should not cause unhandled rejection if consumed without calling result()", async () => {
     const stream = createModelEventStream();
     stream.push({ type: "error", error: { message: "Silent error" } });

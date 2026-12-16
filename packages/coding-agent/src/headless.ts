@@ -152,10 +152,16 @@ export async function runHeadlessWithDirectory(
     redact,
     startup: effectiveStartup,
     modelsFile,
-  } = await prepareDirectoryStartup(options.env, options.cwd, options.credentials, startup);
+  } = await prepareDirectoryStartup(options.env, options.cwd, options.credentials, startup, {
+    launcher: options.launcher,
+    approvalPolicy: options.args.approvalPolicy,
+  });
   const providerDirectory = effectiveStartup.owner;
   const stdout = printer(options.stdout, redact);
   const stderr = printer(options.stderr, redact);
+  const stopNoticeListening = effectiveStartup.addNoticeListener((message) => {
+    stderr(diagnostic(message));
+  });
 
   if (modelsFile?.status === "file_error") {
     return refuse({ code: "INVALID_CONFIGURATION", message: modelsFile.refusal }, stderr);
@@ -354,6 +360,7 @@ export async function runHeadlessWithDirectory(
     stderr(internalError(messageOf(error)));
     return { exitCode: 70 };
   } finally {
+    stopNoticeListening();
     stopListening();
     await extensionRuntime?.shutdown("quit").catch(() => undefined);
     await files?.close().catch(() => undefined);

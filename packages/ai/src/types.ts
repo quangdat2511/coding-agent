@@ -189,12 +189,9 @@ export type ModelStreamEvent =
       error: {
         message: string;
         code?: "context_overflow";
-        // The HTTP status of a provider response that refused the request before the stream opened.
-        // Only the Chat Completions adapter records it: the openai, openrouter, xai and opencode
-        // providers, and a Custom Provider whose variant is chat_completions. The other adapters
-        // (anthropic, google, and a Custom Provider whose variant is messages) record none, and no
-        // adapter sets one for an error sent after a 200 response. ADR 0005 §7 reads it to rerun a
-        // trial.
+        // The last HTTP response status when a provider refuses the request before the stream
+        // opens. Chat Completions, Anthropic Messages and Google GenerateContent report it.
+        // An error sent inside an HTTP 200 stream has no status. See ADR 0005 §7.
         httpStatus?: number;
       };
     };

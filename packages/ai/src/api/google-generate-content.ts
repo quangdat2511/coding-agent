@@ -295,6 +295,15 @@ function throwIfGoogleApiError(chunk: GoogleGenerateContentResponse): void {
 const RETRY_BASE_MS = 50;
 const RETRY_MAX_MS = 1000;
 
+class GoogleHttpError extends Error {
+  readonly httpStatus: number;
+
+  constructor(httpStatus: number, body: string) {
+    super(`Google API error ${httpStatus}: ${body}`);
+    this.httpStatus = httpStatus;
+  }
+}
+
 function backoffDelayMs(attempt: number): number {
   return Math.min(RETRY_BASE_MS * 2 ** attempt, RETRY_MAX_MS);
 }
@@ -369,15 +378,12 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
 
           // Non-retryable error
           const errorBody = await response.text();
-          throw new Error(`Google API error ${status}: ${errorBody}`);
+          throw new GoogleHttpError(status, errorBody);
         } catch (err) {
           if ((err as Error)?.name === "AbortError" || options?.signal?.aborted) {
             throw err;
           }
-          if (
-            attempt < maxRetries &&
-            !(err instanceof Error && err.message.startsWith("Google API error"))
-          ) {
+          if (attempt < maxRetries && !(err instanceof GoogleHttpError)) {
             lastError = err instanceof Error ? err : new Error(String(err));
             await new Promise((resolve) => setTimeout(resolve, backoffDelayMs(attempt)));
             continue;
@@ -593,8 +599,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
     } catch (error: unknown) {
       void Promise.resolve(options?.apiKey).catch(() => {});
       const errorMessage = error instanceof Error ? error.message : String(error);
-      const statusMatch = /^(?:Google API error|HTTP) (\d{3}):/.exec(errorMessage);
-      const httpStatus = statusMatch ? Number(statusMatch[1]) : undefined;
+      const httpStatus = error instanceof GoogleHttpError ? error.httpStatus : undefined;
       const code = isContextOverflowError({
         message: errorMessage,
         httpStatus,
@@ -605,6 +610,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         type: "error",
         error: {
           message: errorMessage,
+          ...(typeof httpStatus === "number" ? { httpStatus } : {}),
           ...(code !== undefined ? { code } : {}),
         },
       });

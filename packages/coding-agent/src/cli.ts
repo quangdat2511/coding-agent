@@ -204,6 +204,9 @@ async function main(
   try {
     const providerDirectory = createProviderDirectoryStartup(credentials, {
       ...(modelsFile === undefined ? {} : { modelsFile }),
+      launcher: children.launcher,
+      home: codingAgentHome(env, cwd),
+      approvalPolicy: parsed.command === "run" ? parsed.args.approvalPolicy : "ask",
     });
     // The interactive path goes straight on. The hardening above still applies to it.
     if (parsed.command === "interactive") {

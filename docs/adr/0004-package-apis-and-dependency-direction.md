@@ -185,11 +185,12 @@ unknown. `ProviderDirectory.getModel` preserves metadata through exact lookup.
 field has a source and read date in the [curated metadata evidence](../research/model-metadata.md).
 The Google catalog omits `gemini-3.1-flash-lite-image` under CDA-265.
 
-**Amendment (CDA-257, CDA-359).** `ai` accepts an asynchronous `ApiKeySource` for Provider
+**Amendment (CDA-257, CDA-359, CDA-360).** `ai` accepts an asynchronous `ApiKeySource` for Provider
 Credentials and performs no file I/O or process spawning. `coding-agent` owns reading and
 validating the Models File, composing Model Catalog and Models File declarations, enforcing
 credential source precedence and no-fallback blocking, widening the startup scrub set, maintaining
-the add-only redactor, and owning Key Command execution and caching.
+the add-only redactor, and owning lazy Key Command execution, single-flight deduplication,
+process-memory success caching, and HTTP 401/403 cache invalidation.
 
 **Amendment (CDA-355).** `StreamOptions.maxTokens` is the caller's output cap. AI passes the
 caller's cap through and retains each adapter's existing handling when it is absent. Coding Agent
@@ -787,6 +788,17 @@ in order, including reentrant updates. A new subscriber receives only revisions 
 initial snapshot from the queue. Subscriber exceptions are isolated. Snapshot problems describe
 committed state. A rejected operation returns its problems to its caller without publishing a
 revision.
+
+**Amendment (CDA-257, CDA-360).** Coding Agent executes declared Key Commands lazily under
+`"ask"` through the scrubbed child launcher (`CODING_AGENT_HOME` cwd, direct `argv` / `PATH`
+lookup, no shell, closed `stdin`, 30-second timeout then kill, `stdout` capped at 64 KiB of strict
+UTF-8 trimmed to the first line, nonzero exit rejected, `stderr` discarded). Each provider uses
+per-provider single-flight and process-memory success caching only (never caching failures or
+falling back to lower-precedence sources). HTTP 401/403 responses invalidate the cached result for
+that binding without automatic retry of the current turn, so the next turn re-runs the command.
+Resolved values join the add-only process redactor (retaining replaced values, with one first-use
+notice for values shorter than 8 characters), and failures expose only controlled diagnostics
+naming the provider and `argv[0]`.
 
 ### 7. Placement of later decisions
 

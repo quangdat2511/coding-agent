@@ -75,6 +75,7 @@ import {
   type SlashCommandEntry,
   type SlashCommandRegistry,
 } from "./slash-commands.ts";
+import { redactSessionLogEntry } from "./stored-events.ts";
 import { accumulateSessionUsage, type SessionUsage, stripRawUsage } from "./turn-cost.ts";
 
 // The Session Controller (ADR 0009 §7): it owns the current Session and its active Agent Run, and
@@ -746,7 +747,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       return item;
     },
   };
-  let log = (opened.log ?? []).map((entry) => redactValue(entry, redact));
+  let log = (opened.log ?? []).map((entry) => redactSessionLogEntry(entry, redact));
   session.usage = usageOf(log);
   session.latestCompaction = latestCompactionOf(log);
   measureContext();
@@ -921,7 +922,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   function append(entry: SessionLogEntry): void {
-    const shown = redactValue(entry, redact);
+    const shown = redactSessionLogEntry(entry, redact);
     log.push(shown);
     publish({ type: "appended", entry: shown });
   }
@@ -1711,7 +1712,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     session.model = { provider: next.model.provider, id: next.model.id };
     session.systemPrompt = opened.systemPrompt;
     session.transcript = opened.transcript ?? [];
-    log = (opened.log ?? []).map((entry) => redactValue(entry, redact));
+    log = (opened.log ?? []).map((entry) => redactSessionLogEntry(entry, redact));
     session.usage = usageOf(log);
     session.latestCompaction = latestCompactionOf(log);
     session.contextWindow = next.contextWindow;
@@ -1721,7 +1722,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     for (const item of opened.notices ?? []) {
       const entry =
         typeof item === "string" ? noticeEntry(item) : noticeEntry(item.text, item.tone);
-      log.push(redactValue(entry, redact));
+      log.push(redactSessionLogEntry(entry, redact));
     }
     sessionFile = opened.file;
     persistedSelection = opened.savedSelection;
@@ -1731,7 +1732,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         writeEntry: saveExtensionEntry,
         checkUnloaded: reason === "resume",
       }) ?? [];
-    for (const text of unloadedNotices) log.push(redactValue(noticeEntry(text), redact));
+    for (const text of unloadedNotices) log.push(redactSessionLogEntry(noticeEntry(text), redact));
     nameSession = opened.nameSession;
     openRun = next.openRun;
     compact = next.compact;

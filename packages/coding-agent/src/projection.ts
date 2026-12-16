@@ -398,21 +398,26 @@ function projectRunEvent(event: RunEvent, prev: TuiModel, options?: ProjectionOp
 
     case "assistant_content_delta": {
       const { kind, delta } = event.data;
+      const redact = options?.redact;
       return replace(
         prev,
         "assistant",
         entryId(event, "message", event.data.messageId),
         (entry) => {
           if (entry.status !== "streaming" || delta === "") return entry;
-          return kind === "reasoning"
-            ? { ...entry, reasoning: (entry.reasoning ?? "") + delta }
-            : { ...entry, text: entry.text + delta };
+          if (kind === "reasoning") {
+            const reasoning = (entry.reasoning ?? "") + delta;
+            return { ...entry, reasoning: redact ? redact(reasoning) : reasoning };
+          }
+          const text = entry.text + delta;
+          return { ...entry, text: redact ? redact(text) : text };
         },
       );
     }
 
     case "assistant_message_completed": {
       const { outcome, message } = event.data;
+      const redact = options?.redact;
       return replace(
         prev,
         "assistant",
@@ -421,7 +426,8 @@ function projectRunEvent(event: RunEvent, prev: TuiModel, options?: ProjectionOp
           // The completed message is authoritative. A message cut off before any text keeps what
           // streamed. Only text from the completed message is displayed.
           const text = textOf(message);
-          return { ...entry, text: text === "" ? entry.text : text, status: outcome };
+          const nextText = text === "" ? entry.text : text;
+          return { ...entry, text: redact ? redact(nextText) : nextText, status: outcome };
         },
       );
     }

@@ -22,7 +22,7 @@ import { createModelEventStream } from "../utils/event-stream.ts";
 import { isCompleteResponse } from "../utils/messages.ts";
 import { numberOrUndefined } from "../utils/number.ts";
 import { isContextOverflowError } from "../utils/overflow.ts";
-import { sanitizeMaxRetries } from "../utils/retry.ts";
+import { fetchWithoutAuthRetry, sanitizeMaxRetries } from "../utils/retry.ts";
 
 const PROMPT_CACHE_KEY_MAX = 64;
 
@@ -294,7 +294,7 @@ export function stream(
         maxRetries: sanitizeMaxRetries(options?.maxRetries),
         // Delegate fetch dynamically to globalThis so runtime interceptors, test mocks,
         // and environment proxies are resolved on each request rather than frozen at module load.
-        fetch: (url, init) => globalThis.fetch(url, init),
+        fetch: (url, init) => fetchWithoutAuthRetry(url, init),
       });
       const messages = buildParams(context, roundTripReasoning ? model.id : undefined);
       const tools = buildTools(context.tools);

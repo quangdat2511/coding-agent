@@ -132,8 +132,8 @@ describe("the HTTP status of a failed Chat Completions request", () => {
     );
   });
 
-  // Every provider whose adapter is openai-responses.ts carries the status. Anthropic and Google
-  // have adapters of their own, which do not (stated on ModelStreamEvent's error member).
+  // Every provider whose adapter is openai-responses.ts, anthropic-responses.ts, or
+  // google-generate-content.ts carries the HTTP status on HTTP error responses.
   it.each([
     ["openai", "gpt-4o-mini"],
     ["openrouter", "openai/gpt-4o-mini"],
@@ -153,11 +153,11 @@ describe("the HTTP status of a failed Chat Completions request", () => {
     });
   });
 
-  // A Custom Provider takes the adapter of its variant (providers/custom.ts), so the variant
-  // decides whether it records the status. The messages variant shares the Anthropic adapter.
+  // A Custom Provider takes the adapter of its variant (providers/custom.ts), and both
+  // chat_completions and messages record the HTTP status on HTTP error responses.
   it.each([
     ["chat_completions", 429],
-    ["messages", undefined],
+    ["messages", 429],
   ] as const)("a Custom Provider of variant %s records status %p", async (variant, expected) => {
     const directory = createProviderDirectory();
     directory.setProvider(
