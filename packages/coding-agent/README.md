@@ -694,7 +694,8 @@ The file holds one flat JSON object from an action id to a key or a list of keys
 ```
 
 - A key or a list **replaces** that action's default keys, it does not add to them. `[]` unbinds
-  the action, and the hints leave it out. The defaults are the standard set, or the Windows set on
+  the action, and the hints leave it out. An entry none of whose keys can be used is ignored, and
+  the action keeps its defaults. The defaults are the standard set, or the Windows set on
   Windows and under WSL.
 - The action ids are the ones of the key table: `prompt.submit`, `prompt.followUp`,
   `prompt.newLine`, `queue.select`, `queue.dequeue`, `session.new`, `picker.open`, `run.cancel`,
@@ -709,8 +710,11 @@ The file holds one flat JSON object from an action id to a key or a list of keys
 A key is zero to three modifiers (`ctrl`, `shift`, `alt`), joined with `+` in any order and each at
 most once, then one key: a single printable character, or `enter` (`return`), `escape` (`esc`),
 `tab`, `space`, `backspace`, `delete`, `home`, `end`, `pageUp`, `pageDown`, `up`, `down`, `left` or
-`right`. Case does not matter. These are the keys Ink 7.1.1 reports reliably. `super`, `f1` to
-`f12`, `insert` and `clear` are refused, and Coding Agent does not read the terminal beyond Ink.
+`right`. Write the `+` key as `plus`. Case does not matter. These are the keys Ink 7.1.1 reports
+reliably. `super`, `f1` to `f12`, `insert` and `clear` are refused, and so are `ctrl+h`, `ctrl+i` and
+`ctrl+m`, which a terminal sends as Backspace, Tab and Enter. Coding Agent does not read the terminal
+beyond Ink, so `shift` with `ctrl` or with a symbol reaches it only from a terminal that answers
+the kitty keyboard protocol, as `shift+enter` does.
 
 Some keys stay with the TUI: the Prompt and an edit keep every printable character without `Ctrl`
 or `Alt` (so `space` too) and the plain `up`, `down`, `left`, `right`, `backspace`, `delete`,
@@ -729,7 +733,8 @@ an action or a key, and never a value you wrote:
   ignored as a whole, and every action keeps its default keys.
 - An entry that is neither a key nor a list of keys, an action that does not exist, a key that is
   not valid or not supported, and a key that the TUI keeps are each ignored, and the rest of the
-  file still applies.
+  file still applies. The warning names an action only when it looks like an action id, so text you
+  pasted in its place is never shown.
 - A key that two actions share in one context is reported with the action that kept it.
 
 ## Extensions

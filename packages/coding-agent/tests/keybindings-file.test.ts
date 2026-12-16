@@ -91,30 +91,44 @@ describe("readKeybindingsFile", () => {
   it("ignores only the entries that are not a key or a list of keys, naming the action", async () => {
     const { read } = await readWith(
       JSON.stringify({
-        a: 1,
+        "a.b": 1,
         "session.new": "ctrl+t",
-        b: { key: VALUE },
-        "picker.open": ["ctrl+r", null],
-        c: null,
-        d: true,
+        "c.d": { key: VALUE },
+        "e.f": null,
+        "g.h": true,
       }),
     );
     expect(read.overrides).toEqual({ "session.new": ["ctrl+t"] });
     expect(read.notices).toEqual([
-      'Ignored the entry for "a" in keybindings.json: it must be a key or a list of keys.',
-      'Ignored the entry for "b" in keybindings.json: it must be a key or a list of keys.',
-      'Ignored the entry for "picker.open" in keybindings.json: it must be a key or a list of keys.',
-      'Ignored the entry for "c" in keybindings.json: it must be a key or a list of keys.',
-      'Ignored the entry for "d" in keybindings.json: it must be a key or a list of keys.',
+      'Ignored the entry for "a.b" in keybindings.json: it must be a key or a list of keys.',
+      'Ignored the entry for "c.d" in keybindings.json: it must be a key or a list of keys.',
+      'Ignored the entry for "e.f" in keybindings.json: it must be a key or a list of keys.',
+      'Ignored the entry for "g.h" in keybindings.json: it must be a key or a list of keys.',
     ]);
     expect(JSON.stringify(read.notices)).not.toContain(VALUE);
   });
 
-  it("does not name an action that does not look like an id", async () => {
-    const { read } = await readWith(JSON.stringify({ [`has space ${VALUE}`]: 1 }));
+  it("keeps the keys that are text of a list and ignores the others, naming the action", async () => {
+    const { read } = await readWith(
+      JSON.stringify({ "picker.open": ["ctrl+r", null, 7], "session.new": [VALUE.length] }),
+    );
+    expect(read.overrides).toEqual({ "picker.open": ["ctrl+r"] });
+    expect(read.notices).toEqual([
+      'Ignored keys of the entry for "picker.open" in keybindings.json: a key must be text.',
+      'Ignored a key of the entry for "session.new" in keybindings.json: a key must be text.',
+    ]);
+  });
+
+  it("does not name an action that does not look like an id, such as a pasted token", async () => {
+    const { read } = await readWith(
+      JSON.stringify({ [`has space ${VALUE}`]: 1, [VALUE]: 2, [`${VALUE}.x`]: [3] }),
+    );
     expect(read.notices).toEqual([
       "Ignored the entry in keybindings.json: it must be a key or a list of keys.",
+      "Ignored the entry in keybindings.json: it must be a key or a list of keys.",
+      "Ignored a key in keybindings.json: a key must be text.",
     ]);
+    expect(JSON.stringify(read.notices)).not.toContain(VALUE);
   });
 
   it("keeps a name like __proto__ as an entry of the result, not its prototype", async () => {

@@ -258,10 +258,35 @@ describe("resolveKeyBindings", () => {
     expect(JSON.stringify(problems)).not.toContain(SECRET);
   });
 
-  it("leaves an action with no valid key unbound, not on its defaults", () => {
-    const { bindings, problems } = resolve({ "session.new": ["f1"] });
-    expect(bindings.prompt["session.new"]).toEqual([]);
+  it("ignores an entry with no valid key, so the action keeps its defaults, and only [] unbinds", () => {
+    const { bindings, problems } = resolve({ "session.new": ["f1"], "picker.open": [] });
+    expect(bindings.prompt["session.new"]).toEqual(["ctrl+n"]);
+    expect(bindings.prompt["picker.open"]).toEqual([]);
     expect(problems).toHaveLength(1);
+  });
+
+  it("refuses the keys Ink delivers as Tab, Backspace and Enter when written as Ctrl with a letter", () => {
+    for (const letter of ["h", "i", "m"]) {
+      expect(parseKeyId(`ctrl+${letter}`)).toEqual({
+        ok: false,
+        reason: "unsupported",
+        token: `ctrl+${letter}`,
+      });
+    }
+    expect(parseKeyId("ctrl+alt+h").ok).toBe(true);
+    expect(parseKeyId("h").ok).toBe(true);
+  });
+
+  it('writes the plus key as plus, which matches the typed "+" and is a fixed key bare', () => {
+    expect(parseKeyId("ctrl+plus")).toMatchObject({ ok: true, id: "ctrl+plus" });
+    expect(matchesKey("ctrl+plus", "+", { ctrl: true })).toBe(true);
+    expect(matchesKey("ctrl+plus", "=", { ctrl: true })).toBe(false);
+    expect(keyLabel("ctrl+plus", "words")).toBe("Ctrl++");
+    const { bindings, problems } = resolve({ "session.new": ["plus", "alt+plus"] });
+    expect(bindings.prompt["session.new"]).toEqual(["alt+plus"]);
+    expect(problems).toEqual([
+      { kind: "fixedKey", action: "session.new", key: "plus", contexts: ["prompt"] },
+    ]);
   });
 
   describe("fixed keys", () => {
@@ -278,7 +303,9 @@ describe("resolveKeyBindings", () => {
         { kind: "fixedKey", action: "session.new", key: "space", contexts: ["prompt"] },
         { kind: "fixedKey", action: "session.new", key: "shift+x", contexts: ["prompt"] },
       ]);
-      expect(bindings.edit["prompt.newLine"]).toEqual([]);
+      // An edit refuses the same key, and an entry with nothing else leaves its defaults.
+      expect(bindings.edit["prompt.newLine"]).toEqual(["shift+enter", "ctrl+j"]);
+      expect(bindings.prompt["prompt.newLine"]).toEqual(["shift+enter", "ctrl+j"]);
     });
 
     it("forbids the plain editing and navigation keys in the Prompt and an edit", () => {
@@ -315,7 +342,8 @@ describe("resolveKeyBindings", () => {
         "session.resume": ["down"],
       });
       expect(bindings.queue["queue.delete"]).toEqual(["ctrl+d"]);
-      expect(bindings.picker["session.resume"]).toEqual([]);
+      // An entry of nothing but a key the picker keeps leaves the default.
+      expect(bindings.picker["session.resume"]).toEqual(["enter"]);
       expect(problems).toEqual([
         { kind: "fixedKey", action: "queue.delete", key: "up", contexts: ["queue"] },
         { kind: "fixedKey", action: "session.resume", key: "down", contexts: ["picker"] },
@@ -328,7 +356,7 @@ describe("resolveKeyBindings", () => {
       // An edit types text, so it refuses the letter, and the other two contexts take it.
       expect(bindings.queue["mode.leave"]).toEqual(["q"]);
       expect(bindings.picker["mode.leave"]).toEqual(["q"]);
-      expect(bindings.edit["mode.leave"]).toEqual([]);
+      expect(bindings.edit["mode.leave"]).toEqual(["escape"]);
       expect(problems).toEqual([
         { kind: "fixedKey", action: "mode.leave", key: "q", contexts: ["edit"] },
       ]);
@@ -433,7 +461,8 @@ describe("resolveKeyBindings", () => {
   it("keeps a name like __proto__ as data", () => {
     const overrides = JSON.parse('{"__proto__": ["ctrl+t"], "session.new": ["ctrl+u"]}');
     const { bindings, problems } = resolve(overrides);
-    expect(problems).toEqual([{ kind: "unknownAction", action: "__proto__" }]);
+    // It is no id, so no problem names it.
+    expect(problems).toEqual([{ kind: "unknownAction" }]);
     expect(bindings.prompt["session.new"]).toEqual(["ctrl+u"]);
   });
 });
@@ -506,6 +535,28 @@ describe("Extension Shortcuts rebound by the file", () => {
       { command: "ext.git.other", key: "ctrl+b", reason: "builtin", winner: "ext.lint.run" },
     ]);
     expect(bindings.prompt["ext.lint.run"]).toEqual(["ctrl+b"]);
+  });
+
+  it("keeps the Extension's own key when every key of the file is one the Prompt keeps", () => {
+    const { bindings, conflicts } = register({ "ext.git.status": ["x", "space"] });
+    expect(conflicts).toEqual([
+      { command: "ext.git.status", key: "x", reason: "fixed" },
+      { command: "ext.git.status", key: "space", reason: "fixed" },
+    ]);
+    expect(bindings.prompt["ext.git.status"]).toEqual(["ctrl+k"]);
+  });
+
+  it("keeps the Extension's own key when no key of the file can be read", () => {
+    const { bindings, conflicts, problems } = (() => {
+      const resolved = resolve({ "ext.git.status": ["f1"] });
+      return {
+        ...withExtensionShortcuts(resolved.bindings, [status], resolved.shortcutKeys),
+        problems: resolved.problems,
+      };
+    })();
+    expect(conflicts).toEqual([]);
+    expect(problems).toHaveLength(1);
+    expect(bindings.prompt["ext.git.status"]).toEqual(["ctrl+k"]);
   });
 
   it("ignores the keys the file gave to a command no Extension registers", () => {

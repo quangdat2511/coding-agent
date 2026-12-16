@@ -40,8 +40,11 @@ const readUtf8: ReadKeybindingsText = async (path) => {
   return text;
 };
 
-// An action id that is safe to name in a notice.
-const NAMEABLE = /^[A-Za-z0-9_.@/:-]{1,128}$/;
+// An action id that is safe to name in a notice: words joined by dots, or an Extension Shortcut's
+// `ext.` command. Any other text in the position of an action could be something pasted by mistake,
+// such as a token, so a notice then names no action. `@coding-agent/tui` words its problems by the
+// same rule.
+const NAMEABLE = /^(?:[a-z]+(?:\.[A-Za-z]+){1,3}|ext\.[A-Za-z0-9_.@/:-]{1,120})$/;
 
 export async function readKeybindingsFile(
   home: string,
@@ -72,27 +75,27 @@ export async function readKeybindingsFile(
   const overrides: [string, readonly string[]][] = [];
   const notices: string[] = [];
   for (const [action, value] of Object.entries(parsed)) {
-    const keys = keysOf(value);
-    if (keys !== undefined) {
-      overrides.push([action, keys]);
-      continue;
-    }
     const named = NAMEABLE.test(action) ? ` for "${action}"` : "";
-    notices.push(
-      `Ignored the entry${named} in ${KEYBINDINGS_FILE_NAME}: it must be a key or a list of keys.`,
-    );
+    if (typeof value === "string") {
+      overrides.push([action, [value]]);
+    } else if (Array.isArray(value)) {
+      // The keys that are text still apply, as a key the TUI cannot read is dropped by itself.
+      const keys = value.filter((key): key is string => typeof key === "string");
+      if (keys.length < value.length) {
+        notices.push(
+          `Ignored ${value.length - keys.length === 1 ? "a key" : "keys"}${named ? ` of the entry${named}` : ""} in ${KEYBINDINGS_FILE_NAME}: a key must be text.`,
+        );
+      }
+      // A list of nothing but wrong keys is ignored, and the action keeps its defaults; only [] unbinds.
+      if (keys.length > 0 || value.length === 0) overrides.push([action, keys]);
+    } else {
+      notices.push(
+        `Ignored the entry${named} in ${KEYBINDINGS_FILE_NAME}: it must be a key or a list of keys.`,
+      );
+    }
   }
   // fromEntries defines each id as an own property, so an id such as "__proto__" stays data.
   return { path, overrides: Object.fromEntries(overrides), notices };
-}
-
-// A key or a list of keys, as a list. Anything else is not a binding.
-function keysOf(value: unknown): readonly string[] | undefined {
-  if (typeof value === "string") return [value];
-  if (Array.isArray(value) && value.every((key) => typeof key === "string")) {
-    return value as readonly string[];
-  }
-  return undefined;
 }
 
 // The whole file is ignored, so every action keeps its default keys.

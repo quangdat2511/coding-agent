@@ -1,6 +1,7 @@
 import type { renderTui, TuiHandle, TuiHandlers, TuiModel } from "@coding-agent/tui";
 import { messageOf } from "./diagnostics.ts";
 import type { ExtensionToolRenderers } from "./extensions/tools.ts";
+import { KEYBINDINGS_FILE_NAME } from "./keybindings-file.ts";
 import {
   projectTuiSessionLogEntry,
   type TuiProjectionOptions,
@@ -130,7 +131,7 @@ const CONTEXT_NAMES = {
 // The warning for something in the Keybindings File that was not applied. It holds action ids and
 // keys the TUI has read, and never what the person wrote (see KeyBindingProblem).
 export function describeKeyBindingProblem(problem: KeyBindingProblem): string {
-  const file = "keybindings.json";
+  const file = KEYBINDINGS_FILE_NAME;
   switch (problem.kind) {
     case "unknownAction":
       return problem.action === undefined

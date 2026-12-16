@@ -195,6 +195,8 @@ const KEY_NAMES: ReadonlySet<string> = new Set([
   "down",
   "left",
   "right",
+  // "+" itself, which a key string cannot write because "+" joins its parts.
+  "plus",
 ]);
 
 const KEY_ALIASES: Readonly<Record<string, string>> = { return: "enter", esc: "escape" };
@@ -246,6 +248,16 @@ export function parseKeyId(text: string): KeyIdResult {
     alt: modifiers.includes("alt"),
     name,
   };
+  // A terminal sends Tab, Backspace and Enter as the control characters Ctrl+I, Ctrl+H and Ctrl+M,
+  // and Ink reports them as those keys, so Ctrl with one of these letters never arrives.
+  if (
+    parsed.ctrl &&
+    !parsed.alt &&
+    !parsed.shift &&
+    (name === "h" || name === "i" || name === "m")
+  ) {
+    return { ok: false, reason: "unsupported", token: `ctrl+${name}` };
+  }
   const id = [parsed.ctrl ? "ctrl" : "", parsed.alt ? "alt" : "", parsed.shift ? "shift" : "", name]
     .filter((part) => part !== "")
     .join("+");
@@ -290,6 +302,8 @@ function pressOf(parsed: ParsedKey): { input: string; key: KeyPress } {
       return { input: "", key: { ...modifiers, rightArrow: true } };
     case "space":
       return { input: " ", key: modifiers };
+    case "plus":
+      return { input: "+", key: modifiers };
     default:
       return { input: parsed.name, key: modifiers };
   }
@@ -319,7 +333,7 @@ function isFixedKey(context: KeyContext, key: ParsedKey): boolean {
   if (context === "queue" || context === "picker") {
     return plain && (key.name === "up" || key.name === "down");
   }
-  const printable = key.name === "space" || PRINTABLE.test(key.name);
+  const printable = key.name === "space" || key.name === "plus" || PRINTABLE.test(key.name);
   if (printable) {
     return !key.ctrl && !key.alt;
   }
@@ -347,38 +361,55 @@ export function withExtensionShortcuts(
       continue;
     }
     const rebound = Object.hasOwn(rebinds, command) ? rebinds[command] : undefined;
-    const bound: string[] = [];
-    for (const written of rebound ?? [key]) {
-      // An Extension may write "Ctrl+X", and the table's strings are canonical.
-      const parsedKey = parseKeyId(written);
-      if (!parsedKey.ok) {
-        conflicts.push({ command, key: written, reason: "unsupported" });
-        continue;
+    // Binds the first keys of `written` that are free, and names those that are not.
+    const bindKeys = (written: readonly string[]) => {
+      const bound: string[] = [];
+      const refused: ShortcutConflict[] = [];
+      for (const text of written) {
+        // An Extension may write "Ctrl+X", and the table's strings are canonical.
+        const parsedKey = parseKeyId(text);
+        if (!parsedKey.ok) {
+          refused.push({ command, key: text, reason: "unsupported" });
+          continue;
+        }
+        if (isFixedKey("prompt", parsedKey.parsed)) {
+          refused.push({ command, key: text, reason: "fixed" });
+          continue;
+        }
+        const press = pressOf(parsedKey.parsed);
+        const taken = bindingOf(
+          { ...bindings, prompt } as KeyBindings,
+          "prompt",
+          press.input,
+          press.key,
+        );
+        if (taken !== undefined) {
+          refused.push({ command, key: text, reason: "builtin", winner: taken });
+          continue;
+        }
+        if (!bound.includes(parsedKey.id)) {
+          bound.push(parsedKey.id);
+        }
       }
-      if (isFixedKey("prompt", parsedKey.parsed)) {
-        conflicts.push({ command, key: written, reason: "fixed" });
-        continue;
-      }
-      const press = pressOf(parsedKey.parsed);
-      const taken = bindingOf(
-        { ...bindings, prompt } as KeyBindings,
-        "prompt",
-        press.input,
-        press.key,
-      );
-      if (taken !== undefined) {
-        conflicts.push({ command, key: written, reason: "builtin", winner: taken });
-        continue;
-      }
-      if (bound.some((id) => id === parsedKey.id)) {
-        continue;
-      }
-      bound.push(parsedKey.id);
+      return { bound, refused };
+    };
+    let result = bindKeys(rebound ?? [key]);
+    conflicts.push(...result.refused);
+    // Keys of the file that the Prompt keeps are ignored, as an unreadable key is, so the
+    // Extension's own key stands. A key a built-in binding holds is a conflict, and it unbinds.
+    if (
+      rebound !== undefined &&
+      rebound.length > 0 &&
+      result.bound.length === 0 &&
+      result.refused.every(({ reason }) => reason === "fixed" || reason === "unsupported")
+    ) {
+      result = bindKeys([key]);
+      conflicts.push(...result.refused);
     }
     // A shortcut the file names keeps an entry even with no key, so a second shortcut of the same
     // command cannot take its place. An Extension's own key that was refused leaves no entry.
-    if (bound.length > 0 || rebound !== undefined) {
-      prompt[command] = bound;
+    if (result.bound.length > 0 || rebound !== undefined) {
+      prompt[command] = result.bound;
     }
   }
   return { bindings: { ...bindings, prompt: prompt as KeyBindings["prompt"] }, conflicts };
@@ -435,7 +466,11 @@ export interface KeyBindingResolution {
 const CONTEXTS: readonly KeyContext[] = ["prompt", "queue", "edit", "picker"];
 // The contexts in which `mode.leave` has precedence: its keys never cancel the run as well.
 const MODAL_CONTEXTS: ReadonlySet<KeyContext> = new Set(["queue", "edit", "picker"]);
-const SAFE_NAME = /^[A-Za-z0-9_.@/:-]{1,128}$/;
+// The ids of the table (`prompt.submit`, `mode.leave`) are words joined by dots, and an Extension
+// Shortcut's command is `ext.` and its id and name. Only text of that shape is named in a problem:
+// any other text could be something the person pasted by mistake, such as a token (the Coding Agent
+// words its own notices about the file by the same rule).
+const NAMEABLE_ACTION = /^(?:[a-z]+(?:\.[A-Za-z]+){1,3}|ext\.[A-Za-z0-9_.@/:-]{1,120})$/;
 
 interface Row {
   readonly id: string;
@@ -463,10 +498,10 @@ export function resolveKeyBindings(
   const given = new Map<string, string[]>();
   for (const [action, written] of Object.entries(overrides)) {
     const extension = isExtensionCommand(action);
-    if (!(extension || known.has(action)) || !SAFE_NAME.test(action)) {
+    if (!(extension || known.has(action)) || !NAMEABLE_ACTION.test(action)) {
       problems.push({
         kind: "unknownAction",
-        ...(SAFE_NAME.test(action) ? { action } : {}),
+        ...(NAMEABLE_ACTION.test(action) ? { action } : {}),
       });
       continue;
     }
@@ -485,6 +520,11 @@ export function resolveKeyBindings(
         keys.push(key.id);
       }
     });
+    // An entry none of whose keys can be read is ignored, and the action keeps its defaults. Only
+    // an empty list unbinds.
+    if (written.length > 0 && keys.length === 0) {
+      continue;
+    }
     if (extension) {
       shortcutKeys[action] = keys;
     } else {
@@ -499,19 +539,23 @@ export function resolveKeyBindings(
   for (const context of CONTEXTS) {
     const rows: Row[] = Object.entries(base[context]).map(([id, defaults]) => {
       const own = given.get(id);
-      const keys =
-        own === undefined
-          ? [...(defaults as readonly string[])]
-          : own.filter((key) => {
-              if (!isFixedKey(context, parseKey(key))) {
-                return true;
-              }
-              const contexts = refused.get(id) ?? new Map<string, KeyContext[]>();
-              contexts.set(key, [...(contexts.get(key) ?? []), context]);
-              refused.set(id, contexts);
-              return false;
-            });
-      return { id, overridden: own !== undefined, keys };
+      const fallback = [...(defaults as readonly string[])];
+      if (own === undefined) {
+        return { id, overridden: false, keys: fallback };
+      }
+      const kept = own.filter((key) => {
+        if (!isFixedKey(context, parseKey(key))) {
+          return true;
+        }
+        const contexts = refused.get(id) ?? new Map<string, KeyContext[]>();
+        contexts.set(key, [...(contexts.get(key) ?? []), context]);
+        refused.set(id, contexts);
+        return false;
+      });
+      // Keys that this context keeps are ignored, so an entry of nothing else leaves the defaults.
+      return kept.length === 0 && own.length > 0
+        ? { id, overridden: false, keys: fallback }
+        : { id, overridden: true, keys: kept };
     });
     if (MODAL_CONTEXTS.has(context)) {
       const leave = rows.find((row) => row.id === "mode.leave")?.keys ?? [];
@@ -621,10 +665,11 @@ export function matchesKey(keyString: string, input: string, key: KeyPress): boo
       (ctrl && input === "j" && shift === parsed.shift && alt === parsed.alt)
     );
   }
-  if (parsed.name.length !== 1) {
+  const typed = parsed.name === "plus" ? "+" : parsed.name;
+  if (typed.length !== 1) {
     return false;
   }
-  return input.toLowerCase() === parsed.name && exact;
+  return input.toLowerCase() === typed && exact;
 }
 
 // A key string as the hints show it: macOS symbols with esc spelled out, or words.
@@ -647,6 +692,7 @@ const SYMBOLS: Readonly<Record<string, string>> = {
   escape: "esc",
   tab: "⇥",
   space: "space",
+  plus: "+",
   backspace: "⌫",
   delete: "⌦",
   home: "home",
@@ -664,6 +710,7 @@ const WORDS: Readonly<Record<string, string>> = {
   escape: "Esc",
   tab: "Tab",
   space: "Space",
+  plus: "+",
   backspace: "Backspace",
   delete: "Delete",
   home: "Home",

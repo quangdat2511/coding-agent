@@ -235,7 +235,7 @@ export async function runInteractiveWithDirectory(
         ...cacheWarmingSettings.startupNotices,
         ...compaction.problems.map(({ notice }) => notice),
         ...modelSettings.startupNotices,
-        ...keybindingsFile.notices,
+        ...keybindingsFile.notices.map(redact),
       ];
     let worktree: OpenedWorktree | undefined;
     // `--worktree` moves the Repository Root into a Worktree of its own (ADR 0009 §6). The first

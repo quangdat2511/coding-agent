@@ -4750,10 +4750,13 @@ describe("the Keybindings File", () => {
     const run = start();
     await waitFor(() => run.tui.mounted(), "the TUI");
 
-    expect(run.tui.latest().keybindings).toEqual({ "queue.edit": ["x"] });
+    expect(run.tui.latest().keybindings).toEqual({
+      "picker.open": ["ctrl+t"],
+      "queue.edit": ["x"],
+    });
     expect(notices(run.tui.latest())).toEqual([
       'Ignored the entry for "session.new" in keybindings.json: it must be a key or a list of keys.',
-      'Ignored the entry for "picker.open" in keybindings.json: it must be a key or a list of keys.',
+      'Ignored a key of the entry for "picker.open" in keybindings.json: a key must be text.',
       'Ignored the entry for "run.cancel" in keybindings.json: it must be a key or a list of keys.',
       "Ignored the entry in keybindings.json: it must be a key or a list of keys.",
     ]);
