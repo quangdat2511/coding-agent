@@ -332,6 +332,33 @@ describe("reading a file", () => {
     ]);
   });
 
+  it("names a Session by its first Coding Task in file order, which a later submission does not replace", () => {
+    const earlier = [
+      headerLine(SAVED_SESSION_ID, root),
+      promptLine(),
+      ...runLines("run-1", "Fix the login bug", "11:00"),
+    ];
+    const upgraded = [
+      ...earlier,
+      submittedLine("submission-1", "Add tests", "12:00:00"),
+      ...submittedRunLines("submission-1", "run-2", "Add tests", "12:00"),
+    ];
+    const lostFirst = [
+      headerLine(SAVED_SESSION_ID, root),
+      promptLine(),
+      submittedLine("submission-1", "Never started", "11:00:00"),
+      notStartedLine("submission-1", "boom", "11:00:01"),
+      submittedLine("submission-2", "Then this", "11:05:00"),
+      ...submittedRunLines("submission-2", "run-1", "Then this", "11:05"),
+    ];
+
+    // A file saved before version 3 has no name record, and its first task is a run_started.
+    expect(parseSavedSession(bytesOf(earlier))?.name).toBe("Fix the login bug");
+    expect(parseSavedSession(bytesOf(upgraded))?.name).toBe("Fix the login bug");
+    // A first Coding Task that opened no Agent Run still names the Session.
+    expect(parseSavedSession(bytesOf(lostFirst))?.name).toBe("Never started");
+  });
+
   it("shows a Coding Task that opened no Agent Run once, with its reason, and never twice when its run did start", () => {
     const saved = parseSavedSession(
       bytesOf([

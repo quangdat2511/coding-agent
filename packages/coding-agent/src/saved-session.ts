@@ -301,6 +301,9 @@ export function parseSavedSession(
   // The Coding Task with no outcome yet. When another starts, or the file ends, it was cut off.
   let pending: string | undefined;
   let notStartedTasks = 0;
+  // The first Coding Task in file order, even one that opened no Agent Run. A file saved before
+  // version 3 has its first one as a run_started, which a later submission must not replace.
+  let firstTask: string | undefined;
   const closePending = (): void => {
     if (pending === undefined) return;
     notStartedTasks++;
@@ -325,6 +328,7 @@ export function parseSavedSession(
         const { submissionId, ...rest } = fields;
         const event = rest as unknown as RunEvent;
         if (event.type === "run_started") {
+          firstTask ??= event.data.task.objective;
           if (submissionId === pending) pending = undefined;
           else closePending();
         }
@@ -345,6 +349,7 @@ export function parseSavedSession(
       case "coding_task_submitted": {
         const { submissionId, text } = fields as { submissionId: string; text: string };
         closePending();
+        firstTask ??= text;
         submissions.set(submissionId, text);
         pending = submissionId;
         break;
@@ -422,10 +427,6 @@ export function parseSavedSession(
   }
 
   closePending();
-  // The first Coding Task accepted, even one that opened no Agent Run.
-  const firstTask =
-    [...submissions.values()][0] ??
-    events.find((event) => event.type === "run_started")?.data.task.objective;
   return {
     condition,
     ...(typeof repoRoot === "string" ? { repoRoot } : {}),
