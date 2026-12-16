@@ -96,7 +96,11 @@ export class ModelEventStream extends EventStream<ModelStreamEvent, AssistantMes
           return event.message;
         }
         if (event.type === "error") {
-          throw new Error(event.error.message);
+          const error = new Error(event.error.message);
+          if (event.error.httpStatus !== undefined) {
+            Object.assign(error, { httpStatus: event.error.httpStatus });
+          }
+          throw error;
         }
         throw new Error("Unexpected event type for final result");
       },

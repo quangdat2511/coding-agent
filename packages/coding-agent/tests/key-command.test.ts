@@ -810,7 +810,7 @@ exit 9
       const home = makeTempDir("cda360-home-");
       const repo = makeTempDir("cda360-repo-");
       const binDir = makeTempDir("cda360-bin-");
-      const secret = "split-secret-token";
+      const secret = "type";
       const script = writeExecutableScript(
         binDir,
         "get-split-key",
@@ -826,8 +826,8 @@ echo "${secret}"
             start(controller) {
               const enc = new TextEncoder();
               const chunks = [
-                'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"token: split-"},"finish_reason":null}]}\n\n',
-                'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"secret-token done"},"finish_reason":"stop"}]}\n\n',
+                'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"credential: ty"},"finish_reason":null}]}\n\n',
+                'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"pe is hidden"},"finish_reason":"stop"}]}\n\n',
                 "data: [DONE]\n\n",
               ];
               for (const chunk of chunks) {
@@ -1077,13 +1077,10 @@ cat "${keyFile}"
         // Turn 2: HTTP 403 -> reuses cached key, then invalidates cache.
         writeFileSync(keyFile, "google-key-2", "utf8");
         mode = "http-403";
-        const events2 = [];
-        for await (const ev of binding.stream(binding.model, {
+        const failedStream = binding.stream(binding.model, {
           messages: [{ role: "user", content: "hi" }],
-        })) {
-          events2.push(ev);
-        }
-        expect(events2.some((e) => e.type === "error")).toBe(true);
+        });
+        await expect(failedStream.result()).rejects.toMatchObject({ httpStatus: 403 });
         expect(keyCommandRuns).toBe(1);
 
         // Turn 3: Re-runs Key Command and recovers with google-key-2.
@@ -1112,6 +1109,8 @@ cat "${keyFile}"
     const redactor = createAddOnlyRedactor();
     redactor.add({ reveal: () => "header" });
     redactor.add({ reveal: () => "run_started" });
+    redactor.add({ reveal: () => "cutPoint" });
+    redactor.add({ reveal: () => "approval-reason-secret" });
 
     const sessionId = crypto.randomUUID();
     const createdAt = "2026-01-01T00:00:00.000Z";
@@ -1167,11 +1166,39 @@ cat "${keyFile}"
         },
       },
     });
+    file.save({
+      type: "compaction_completed",
+      runId: "run-1",
+      sequence: 4,
+      occurredAt: "2026-01-01T00:00:03.000Z",
+      data: {
+        compactionId: "compaction-1",
+        outcome: "completed",
+        summary: { role: "user", content: "summary" },
+        cutPoint: 1,
+      },
+    });
+    file.save({
+      type: "approval_resolved",
+      runId: "run-1",
+      sequence: 5,
+      occurredAt: "2026-01-01T00:00:04.000Z",
+      data: {
+        approvalId: "approval-1",
+        toolCallId: "call-1",
+        status: "cancelled",
+        decidedBy: "user",
+        reason: "approval-reason-secret",
+      },
+    });
 
     const raw = readFileSync(join(folder, sessionFileName(createdAt, sessionId)), "utf8");
     expect(raw).not.toContain("leaked header");
     expect(raw).toContain('"record":"header"');
     expect(raw).toContain('"type":"run_started"');
+    expect(raw).toContain('"cutPoint":1');
+    expect(raw).toContain('"reason":"[redacted]"');
+    expect(raw).not.toContain("approval-reason-secret");
 
     const parsed = parseSavedSession(Buffer.from(raw, "utf8"));
     expect(parsed).toBeDefined();

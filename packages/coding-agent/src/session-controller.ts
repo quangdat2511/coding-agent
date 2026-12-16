@@ -75,6 +75,7 @@ import {
   type SlashCommandEntry,
   type SlashCommandRegistry,
 } from "./slash-commands.ts";
+import { redactRunEvent } from "./stored-events.ts";
 import { accumulateSessionUsage, type SessionUsage, stripRawUsage } from "./turn-cost.ts";
 
 // The Session Controller (ADR 0009 §7): it owns the current Session and its active Agent Run, and
@@ -921,7 +922,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   function append(entry: SessionLogEntry): void {
-    const shown = redactValue(entry, redact);
+    const shown =
+      "runId" in entry && "sequence" in entry && "data" in entry
+        ? redactRunEvent(entry, redact)
+        : redactValue(entry, redact);
     log.push(shown);
     publish({ type: "appended", entry: shown });
   }
