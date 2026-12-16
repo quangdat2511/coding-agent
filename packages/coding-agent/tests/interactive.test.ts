@@ -35,6 +35,7 @@ import {
   runInteractiveWithDirectory,
 } from "../src/interactive.ts";
 import type { SessionRequest, WorktreeRequest } from "../src/interactive-args.ts";
+import type { ReadKeybindingsText } from "../src/keybindings-file.ts";
 import type { ModelPortConfig } from "../src/model-port.ts";
 import {
   createProviderDirectoryStartup,
@@ -142,6 +143,7 @@ interface Setup {
   readonly noExtensions?: true;
   readonly trustRepoExtensions?: true;
   readonly readSettingsText?: ReadSettingsText;
+  readonly readKeybindingsText?: ReadKeybindingsText;
   readonly cacheWarmingClock?: FakeWarmingClock;
 }
 
@@ -204,6 +206,9 @@ function start(setup: Setup = {}) {
         : { prepareAgentRuns: setup.prepare }
       : { prepareAgentRuns: scriptedAgent().prepare }),
     ...(setup.readSettingsText === undefined ? {} : { readSettingsText: setup.readSettingsText }),
+    ...(setup.readKeybindingsText === undefined
+      ? {}
+      : { readKeybindingsText: setup.readKeybindingsText }),
     ...(setup.cacheWarmingClock === undefined
       ? {}
       : { cacheWarmingClock: setup.cacheWarmingClock }),
@@ -4655,5 +4660,158 @@ describe("interactive extension discovery, trust gate, notices, and scrubbed res
     await run.tui.act("run.cancel", { runId: runId(run.tui) });
     await waitFor(() => run.tui.latest().run === undefined, "idle");
     await quit(run);
+  });
+});
+
+describe("the Keybindings File", () => {
+  const keybindingsPath = () => join(agentHome, "keybindings.json");
+
+  it("gives the TUI the keys of the file as lists, and no notice, when it is valid", async () => {
+    await writeFile(
+      keybindingsPath(),
+      JSON.stringify({
+        "session.new": "ctrl+t",
+        "run.cancel": ["ctrl+x", "alt+x"],
+        "picker.open": [],
+      }),
+    );
+    const run = start();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(run.tui.latest().keybindings).toEqual({
+      "session.new": ["ctrl+t"],
+      "run.cancel": ["ctrl+x", "alt+x"],
+      "picker.open": [],
+    });
+    expect(notices(run.tui.latest())).toEqual([]);
+    await finish(run);
+  });
+
+  it("leaves the model without keys when the file is missing or holds an empty object", async () => {
+    const missing = start();
+    await waitFor(() => missing.tui.mounted(), "the TUI");
+    expect(missing.tui.latest().keybindings).toBeUndefined();
+    expect(notices(missing.tui.latest())).toEqual([]);
+    await finish(missing);
+
+    await writeFile(keybindingsPath(), "{}");
+    const empty = start();
+    await waitFor(() => empty.tui.mounted(), "the TUI");
+    expect(empty.tui.latest().keybindings).toBeUndefined();
+    expect(notices(empty.tui.latest())).toEqual([]);
+    await finish(empty);
+  });
+
+  it("falls back to the default keys with one notice, never showing the content, when it is not valid JSON", async () => {
+    await writeFile(keybindingsPath(), `{"session.new": "${secret}"`);
+    const run = start();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(notices(run.tui.latest())).toEqual([
+      "Ignored keybindings.json: it is not valid JSON. Using the default keys.",
+    ]);
+    expect(run.tui.latest().keybindings).toBeUndefined();
+    expect(run.stderr).toEqual([]);
+    await finish(run);
+  });
+
+  it("falls back to the default keys when it is not an object, or cannot be read", async () => {
+    await writeFile(keybindingsPath(), JSON.stringify([`${secret}`]));
+    const array = start();
+    await waitFor(() => array.tui.mounted(), "the TUI");
+    expect(notices(array.tui.latest())).toEqual([
+      "Ignored keybindings.json: it is not a JSON object. Using the default keys.",
+    ]);
+    await finish(array);
+
+    const unreadable = start({
+      readKeybindingsText: async () => {
+        throw Object.assign(new Error(`permission denied ${secret}`), { code: "EACCES" });
+      },
+    });
+    await waitFor(() => unreadable.tui.mounted(), "the TUI");
+    expect(notices(unreadable.tui.latest())).toEqual([
+      "Ignored keybindings.json: it cannot be read. Using the default keys.",
+    ]);
+    await finish(unreadable);
+  });
+
+  it("ignores an entry of the wrong shape with a notice naming only the action, and applies the rest", async () => {
+    await writeFile(
+      keybindingsPath(),
+      JSON.stringify({
+        "session.new": 5,
+        "picker.open": ["ctrl+t", 7],
+        "run.cancel": { key: secret },
+        [`has spaces ${secret}`]: null,
+        "queue.edit": "x",
+      }),
+    );
+    const run = start();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(run.tui.latest().keybindings).toEqual({ "queue.edit": ["x"] });
+    expect(notices(run.tui.latest())).toEqual([
+      'Ignored the entry for "session.new" in keybindings.json: it must be a key or a list of keys.',
+      'Ignored the entry for "picker.open" in keybindings.json: it must be a key or a list of keys.',
+      'Ignored the entry for "run.cancel" in keybindings.json: it must be a key or a list of keys.',
+      "Ignored the entry in keybindings.json: it must be a key or a list of keys.",
+    ]);
+    expect(JSON.stringify(notices(run.tui.latest()))).not.toContain(secret);
+    await finish(run);
+  });
+
+  it("is never read from the repository", async () => {
+    await writeFile(join(repoRoot, "keybindings.json"), '{"session.new": "ctrl+t"}');
+    await mkdir(join(repoRoot, ".coding-agent"));
+    await writeFile(
+      join(repoRoot, ".coding-agent", "keybindings.json"),
+      '{"session.new": "ctrl+t"}',
+    );
+    const paths: string[] = [];
+    const run = start({
+      readKeybindingsText: async (path) => {
+        paths.push(path);
+        return await Bun.file(path).text();
+      },
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(paths).toEqual([keybindingsPath()]);
+    expect(run.tui.latest().keybindings).toBeUndefined();
+    await finish(run);
+  });
+
+  it("shows what the TUI did not apply as Session warning notices, without the file's values", async () => {
+    await writeFile(keybindingsPath(), JSON.stringify({ "session.new": ["super+n", "ctrl+r"] }));
+    const run = start();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    run.tui.reportKeyBindingProblems([
+      {
+        kind: "invalidKey",
+        action: "session.new",
+        index: 0,
+        reason: "unsupported",
+        token: "super",
+      },
+      {
+        kind: "conflict",
+        context: "prompt",
+        key: "ctrl+r",
+        winner: "session.new",
+        loser: "picker.open",
+        loserFrom: "default",
+      },
+      { kind: "unknownAction" },
+    ]);
+    await waitFor(() => notices(run.tui.latest()).length === 3, "the warning notices");
+
+    expect(notices(run.tui.latest())).toEqual([
+      'Ignored key 1 of "session.new" in keybindings.json: "super" is not a key or modifier this terminal UI can read.',
+      'ctrl+r in the Prompt now belongs to "session.new" from keybindings.json, so "picker.open" lost its default key.',
+      "Ignored an entry in keybindings.json: it is not an action.",
+    ]);
+    await finish(run);
   });
 });

@@ -140,6 +140,9 @@ export interface ControllerState {
   readonly widgets?: readonly ExtensionWidgetEntry[];
   // The Extension Shortcuts, as `ext.<extension>.<name>` with their default key (ADR 0011 §5.4).
   readonly shortcuts?: readonly ExtensionShortcutEntry[];
+  // The keys the Keybindings File gives to actions, by action id, left out when it gives none. The
+  // TUI applies them to its Key table (`#17`).
+  readonly keybindings?: Readonly<Record<string, readonly string[]>>;
   // The current Slash Commands in registry precedence order (built-ins, Extension Commands,
   // Prompt Templates), rebuilt on startup and after every Extension Reload (ADR 0014 §1.3).
   readonly slashCommands: readonly SlashCommandEntry[];
@@ -501,6 +504,8 @@ export interface SessionControllerOptions {
   // state, answers `dialog.resolve` through it and tells it what the Agent Run does (an Approval
   // asked, a cancellation, a Session switch).
   readonly extensionUi?: ExtensionUiStore;
+  // What the Keybindings File gave, from `readKeybindingsFile`, published in the state for the TUI.
+  readonly keybindings?: Readonly<Record<string, readonly string[]>>;
   // Initial Prompt Templates loaded at startup (ADR 0014 §4).
   readonly promptTemplates?: readonly PromptTemplate[];
   // Re-discovers Prompt Templates on `/reload` / `extensions.reload` (ADR 0014 §4.1, §4.7).
@@ -908,6 +913,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
         ? {}
         : { widgets: redactValue(ui.widgets, redact) }),
       ...(ui === undefined || ui.shortcuts.length === 0 ? {} : { shortcuts: ui.shortcuts }),
+      ...(options.keybindings === undefined || Object.keys(options.keybindings).length === 0
+        ? {}
+        : { keybindings: options.keybindings }),
       slashCommands: redactValue(slashCommands.entries, redact),
     };
   }
