@@ -10,11 +10,6 @@ The application that accepts a Coding Task and coordinates model interaction, co
 Agent Runs, and the Full-screen TUI.
 _Avoid_: Chatbot, assistant, model
 
-**Settings File**:
-The person's own file of Coding Agent settings, read once when Coding Agent starts. A repository
-never supplies one.
-_Avoid_: Config file, preferences, project settings
-
 <!-- Amendment (CDA-371) -->
 
 **Model Reference**:
@@ -38,7 +33,10 @@ _Avoid_: models.json, model config, custom models file
 <!-- Amendment (CDA-254, CDA-257, CDA-272) -->
 
 **Project Trust**:
-The person's decision to let Coding Agent load a repository's own configuration that can run code or change where model requests go. In stage 2 it covers only repository-local Extensions, which the Extension Trust Gate loads with `--trust-repo-extensions`; the Settings File and the Models File never come from a repository, so they need none.
+The person's decision to let Coding Agent load a repository's own configuration that can run code,
+alter settings, or change where model requests go. Pre-`#16`, it is enforced separately by the
+Extension Trust Gate (`--trust-repo-extensions`) and the Settings Trust Gate
+(`--trust-repo-settings`); the Models File never comes from a repository, so it needs none.
 _Avoid_: Workspace trust, folder trust, repository allowlist
 
 **Environment Credential**:
@@ -48,6 +46,33 @@ _Avoid_: env key, ambient credential
 **Key Command**:
 A program the person declares in the Models File whose output is a Model Provider's Provider Credentials. It runs when the provider is first needed and never under `"auto-approve"`.
 _Avoid_: `!command`, credential helper, shell key
+
+### Settings
+
+**Settings File**:
+A JSON file of Coding Agent settings, at either the global or repository tier. Interactive Sessions
+may write to it and re-read it on reload; headless runs treat it as global-only and read-only.
+_Avoid_: Config file, preferences, project settings
+
+**Global Settings File**:
+The person's own Settings File outside any repository, always loaded at startup and the sole file
+that carries global-only spend and security settings.
+_Avoid_: User settings, personal config, home config
+
+**Repository Settings File**:
+A Settings File inside a Repository Root that layers repository-level settings over the Global
+Settings File only when allowed by the Settings Trust Gate, never in headless runs.
+_Avoid_: Project settings, workspace config, local config
+
+**Effective Settings**:
+The resolved setting values Coding Agent applies after combining the Global Settings File, any
+trusted Repository Settings File, global-only rules, environment overrides, and defaults.
+_Avoid_: Merged config, runtime config, active preferences
+
+**Settings Trust Gate**:
+The policy boundary that decides whether a Repository Settings File is allowed to load and be
+written (fail-closed by default until opted in).
+_Avoid_: Trust store, settings allowlist, permission prompt
 
 ### Sessions
 
@@ -150,9 +175,9 @@ Prompt Templates.
 _Avoid_: Command, macro, bang command
 
 **Built-in Slash Command**:
-A Slash Command shipped inside Coding Agent (`/new`, `/resume`, `/compact`, `/reload`, `/help`,
-`/quit`) that takes highest precedence and routes directly to Session Controller operations or a
-Client Action.
+A Slash Command shipped inside Coding Agent (`/new`, `/resume`, `/compact`, `/reload`, `/settings`,
+`/help`, `/quit`) that takes highest precedence and routes directly to Session Controller
+operations or a Client Action.
 _Avoid_: Core command, native command, system command
 
 **Extension Command**:
@@ -234,8 +259,8 @@ _Avoid_: Plugin id, module name, slug
 
 **Extension API**:
 The registration surface passed to an Extension's factory function when it loads, through which the
-Extension registers Extension Tools, Extension Hooks, UI contributions, and reserved downstream
-seams.
+Extension reads Effective Settings and registers Extension Tools, Extension Hooks, UI
+contributions, and reserved downstream seams.
 _Avoid_: Plugin SDK, host API
 
 **Extension Runner**:
@@ -274,9 +299,10 @@ Session view.
 _Avoid_: Custom message, Extension Entry, system note
 
 **Extension Reload**:
-The runtime operation (`/reload`) that shuts down active Extensions, invalidates stale handles,
-clears module caches, reloads Extensions into a fresh Extension Runner, and reloads Skills
-(`Skill Catalog` and `read_skill`) and Prompt Templates without ending the Session.
+The runtime operation (`/reload`) that reloads Settings Files, shuts down active Extensions,
+invalidates stale handles, clears module caches, reloads Extensions into a fresh Extension Runner,
+and reloads Skills (`Skill Catalog` and `read_skill`) and Prompt Templates without ending the
+Session.
 _Avoid_: Resume, restart, refresh
 
 **Extension Shortcut**:

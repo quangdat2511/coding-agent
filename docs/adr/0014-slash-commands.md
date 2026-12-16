@@ -699,6 +699,20 @@ On 2026-12-16, [CDA-437](https://datn-fit-hcmus.atlassian.net/browse/CDA-437)
 - **`/reload` built-in description** (§1.2): updated to `"Reload Extensions, Skills, and Prompt
   Templates"`, reflecting the unified reload pipeline (ADR 0015 §6.4).
 
+On 2026-12-17, [CDA-448](https://datn-fit-hcmus.atlassian.net/browse/CDA-448)
+([ADR 0016](./0016-settings-manager.md) §2.4, §4.1) amended this record:
+
+- **Seventh Built-in Slash Command: `/settings`** (§1.2, §2.2, §2.3): adds zero-argument
+  `/settings` (`"View and edit Coding Agent settings"`, no aliases) to `BUILTINS` in
+  `SlashCommandRegistry` (rejecting trailing arguments with `invalid_args`). Dispatches in
+  `session.submit` after `Extension Hook` `input`, returning `ClientAction` `{ type:
+  "open_settings" }`. Allowed and editable during an active `Agent Run`, refused with `compacting`
+  during `Manual Compaction`, and preempted by `Approval overlay` and `Extension Dialog`.
+- **`/reload` settings ordering and description** (§1.2, §2.2): `/reload` executes
+  `await settingsManager.reload()` (fail-open) before reloading static Skills, Extensions, and
+  Prompt Templates, and updates its built-in description to `"Reload Settings, Extensions, Skills,
+  and Prompt Templates"`.
+
 ## Evidence behind this record
 
 - **Observed in Pi source** (`earendil-works/pi` `main` commit
