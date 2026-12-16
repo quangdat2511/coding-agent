@@ -146,11 +146,13 @@
   {
     "id": "gemma-4-26b-a4b-it",
     "name": "Gemma 4 26B A4B IT",
-    "provider": "google"
+    "provider": "google",
+    "maxOutputTokens": 32768
   },
   {
     "id": "gemma-4-31b-it",
     "name": "Gemma 4 31B IT",
-    "provider": "google"
+    "provider": "google",
+    "maxOutputTokens": 32768
   }
 ]

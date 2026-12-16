@@ -37,8 +37,10 @@ Message Batches beta limits are outside these rows.
 Google documents separate input and output budgets for Gemini 3 and 2.5. The per-model input
 limits do not establish a combined Context Window. These rows record the documented output
 limit for the selected model ID. Rolling aliases, Live API and Deep Research Interactions
-entries and other entries without matching limit documentation stay unpopulated.
-See [Gemini tokens](https://aistudio.google.com/docs/tokens#context-window).
+entries and other entries without matching limit documentation stay unpopulated. Google lists
+both Gemma 4 IDs under [Gemini API supported models](https://gemma.ai/deployment/gemini-api/#supported-models)
+and confirmed the hosted output limits in a developer support reply. See
+[Gemini tokens](https://aistudio.google.com/docs/tokens#context-window) for Gemini budgets.
 
 | Model ID | Context Window | Output Limit | Source |
 | --- | ---: | ---: | --- |
@@ -57,11 +59,16 @@ See [Gemini tokens](https://aistudio.google.com/docs/tokens#context-window).
 | `gemini-3.5-flash-lite` | — | 65,536 | [Model documentation](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite) |
 | `gemini-3.6-flash` | — | 65,536 | [Model documentation](https://aistudio.google.com/docs/models/gemini-3.6-flash) |
 | `gemini-robotics-er-1.6-preview` | — | 65,536 | [Model documentation](https://aistudio.google.com/docs/models/gemini-robotics-er-1.6-preview) |
+| `gemma-4-26b-a4b-it` | — | 32,768 | [Google developer support](https://discuss.ai.google.dev/t/serving-specs-and-reproducibility-for-gemma-4-26b-a4b-it-and-gemma-4-31b-it-on-google-ai-studio/202523/3) |
+| `gemma-4-31b-it` | — | 32,768 | [Google developer support](https://discuss.ai.google.dev/t/serving-specs-and-reproducibility-for-gemma-4-26b-a4b-it-and-gemma-4-31b-it-on-google-ai-studio/202523/3) |
 
 ## OpenAI
 
-The retired May 2024 GPT-4o snapshot has no verified snapshot-specific limits in the cited
-docs. The retained Realtime entry's limits are specific to its separate API.
+OpenAI publishes these token limits in each text model's details, with endpoint availability
+listed separately. This includes text models available through Responses only. A limit does
+not confer Chat Completions compatibility. The Realtime model uses a different interaction
+protocol, and its Realtime session limits are omitted. The retired May 2024 GPT-4o snapshot has
+no verified snapshot-specific limits in the cited docs.
 
 | Model ID | Context Window | Output Limit | Source |
 | --- | ---: | ---: | --- |
@@ -71,6 +78,8 @@ docs. The retained Realtime entry's limits are specific to its separate API.
 | `gpt-4.1-mini` | 1,047,576 | 32,768 | [Model documentation](https://developers.openai.com/api/docs/models/gpt-4.1-mini) |
 | `gpt-4.1-nano` | 1,047,576 | 32,768 | [Model documentation](https://developers.openai.com/api/docs/models/gpt-4.1-nano) |
 | `gpt-4o` | 128,000 | 16,384 | [Model documentation](https://developers.openai.com/api/docs/models/gpt-4o) |
+| `gpt-4o-2024-08-06` | 128,000 | 16,384 | [Model documentation](https://developers.openai.com/api/docs/models/gpt-4o?snapshot=gpt-4o-2024-08-06) |
+| `gpt-4o-2024-11-20` | 128,000 | 16,384 | [Model documentation](https://developers.openai.com/api/docs/models/gpt-4o?snapshot=gpt-4o-2024-11-20) |
 | `gpt-4o-mini` | 128,000 | 16,384 | [Model documentation](https://developers.openai.com/api/docs/models/gpt-4o-mini) |
 | `gpt-5` | 400,000 | 128,000 | [Model documentation](https://developers.openai.com/api/docs/models/gpt-5) |
 | `gpt-5-chat-latest` | 128,000 | 16,384 | [Model documentation](https://developers.openai.com/api/docs/models/gpt-5-chat-latest) |
@@ -83,6 +92,7 @@ docs. The retained Realtime entry's limits are specific to its separate API.
 | `gpt-5.2-pro` | 400,000 | 128,000 | [Model documentation](https://developers.openai.com/api/docs/models/gpt-5.2-pro) |
 | `gpt-5.3-chat-latest` | 128,000 | 16,384 | [Model documentation](https://developers.openai.com/api/docs/models/gpt-5.3-chat-latest) |
 | `gpt-5.3-codex` | 400,000 | 128,000 | [Model documentation](https://developers.openai.com/api/docs/models/gpt-5.3-codex) |
+| `gpt-5.3-codex-spark` | 128,000 | — | [Model documentation](https://openai.com/index/introducing-gpt-5-3-codex-spark/) |
 | `gpt-5.4` | 1,050,000 | 128,000 | [Model documentation](https://developers.openai.com/api/docs/models/gpt-5.4) |
 | `gpt-5.4-mini` | 400,000 | 128,000 | [Model documentation](https://developers.openai.com/api/docs/models/gpt-5.4-mini) |
 | `gpt-5.4-nano` | 400,000 | 128,000 | [Model documentation](https://developers.openai.com/api/docs/models/gpt-5.4-nano) |
@@ -98,9 +108,6 @@ docs. The retained Realtime entry's limits are specific to its separate API.
 | `o3-mini` | 200,000 | 100,000 | [Model documentation](https://developers.openai.com/api/docs/models/o3-mini) |
 | `o3-pro` | 200,000 | 100,000 | [Model documentation](https://developers.openai.com/api/docs/models/o3-pro) |
 | `o4-mini` | 200,000 | 100,000 | [Model documentation](https://developers.openai.com/api/docs/models/o4-mini) |
-| `gpt-4o-2024-08-06` | 128,000 | 16,384 | [Model documentation](https://developers.openai.com/api/docs/models/gpt-4o?snapshot=gpt-4o-2024-08-06) |
-| `gpt-4o-2024-11-20` | 128,000 | 16,384 | [Model documentation](https://developers.openai.com/api/docs/models/gpt-4o?snapshot=gpt-4o-2024-11-20) |
-| `gpt-5.3-codex-spark` | 128,000 | — | [Model documentation](https://openai.com/index/introducing-gpt-5-3-codex-spark/) |
 
 ## OpenCode Go
 

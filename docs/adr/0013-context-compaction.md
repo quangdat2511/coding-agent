@@ -192,16 +192,14 @@ model `opencode`/`deepseek-v4.1-flash` declares 1,000,000 tokens, preserving the
   returns false, and the Kept Messages budget has no cap of a quarter of the window (§8). Overflow
   Recovery and Manual Compaction still work, because they need no window. Coding Agent always passes
   a number today.
-- Reason for the default: 1,000,000 is the Context Window of the evaluation model
-  `opencode`/`deepseek-v4.1-flash` (ADR 0007). Pi reads each model's own window, and ADR 0005
-  compares the two agents under the same conditions. With a default of 200,000, the evaluation
-  model compacts above 183,616 tokens, and a long task then compacts where Pi does not.
+- The evaluation model originally relied on the 1,000,000-token fallback to match Pi's window
+  (ADR 0005 and ADR 0007). Before the catalog declared that window, a 200,000-token fallback
+  would have triggered compaction above 183,616 tokens.
 - Cost of the fallback: on a model with an unknown window smaller than the configured value, the
-  threshold may miss a chance to start a compaction
-  before the provider refuses the request at the real window. Overflow Recovery then compacts and
-  retries once. Until Group 3 builds the classifier of §13, that refusal settles `MODEL_FAILURE`, as
-  it does today. A person on such a model sets the value, for example 200,000 for Claude. A demo can
-  set 32,000 to show a compaction.
+  threshold may miss a chance to start a compaction before the provider refuses the request at
+  the real window. Overflow Recovery then compacts and retries once. Until Group 3 builds the
+  classifier of §13, that refusal settles `MODEL_FAILURE`. Set a lower fallback for models with
+  unknown windows, or use a Models File override to set an individual model's window.
 - A model change between Agent Runs resolves the Context Window again for the next Agent Run, from
   that run's model (ADR 0009 §9.5, as amended). It follows the model's known Context Window or
   falls back to the setting. Nothing new goes to the Session file.
