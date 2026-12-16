@@ -174,6 +174,11 @@ Context Tokens are the tokens that the next model request of a Session sends.
 
 **Amendment (CDA-354).** `Model.contextWindow` holds the validated Context Window when known.
 
+**Amendment (CDA-357).** Compaction uses the Context Window declared by a curated catalog model
+when available. The configured Context Window applies when that field is absent. The evaluation
+model `opencode`/`deepseek-v4.1-flash` declares 1,000,000 tokens, preserving the evaluation's
+983,616-token threshold (§2).
+
 - The setting is `compaction.contextWindow`, a whole number above zero, with a default of
   1,000,000 (§5).
 - One function in `packages/coding-agent/src/compaction/`, `contextWindowFor(model)`, is the only
@@ -191,14 +196,15 @@ Context Tokens are the tokens that the next model request of a Session sends.
   `opencode`/`deepseek-v4.1-flash` (ADR 0007). Pi reads each model's own window, and ADR 0005
   compares the two agents under the same conditions. With a default of 200,000, the evaluation
   model compacts above 183,616 tokens, and a long task then compacts where Pi does not.
-- Cost of the default: on a model with a smaller window, the threshold does not start a compaction
+- Cost of the fallback: on a model with an unknown window smaller than the configured value, the
+  threshold may miss a chance to start a compaction
   before the provider refuses the request at the real window. Overflow Recovery then compacts and
   retries once. Until Group 3 builds the classifier of §13, that refusal settles `MODEL_FAILURE`, as
   it does today. A person on such a model sets the value, for example 200,000 for Claude. A demo can
   set 32,000 to show a compaction.
 - A model change between Agent Runs resolves the Context Window again for the next Agent Run, from
-  that run's model (ADR 0009 §9.5, as amended). With the setting alone, the number stays the same.
-  After CDA-320, it follows the model's known Context Window. Nothing new goes to the Session file.
+  that run's model (ADR 0009 §9.5, as amended). It follows the model's known Context Window or
+  falls back to the setting. Nothing new goes to the Session file.
 
 ### 5. Settings
 
@@ -695,7 +701,7 @@ Context Window.
   before this build and runs after it differ in their prompt.
 - Overflow Recovery depends on Group 3's classifier. Until it lands, the threshold is the only
   automatic trigger, and the default Context Window of 1,000,000 makes it rare on smaller models.
-- The configured Context Window is a stopgap. When CDA-255 lands, `contextWindowFor` reads the
-  model first, and per-model overrides of the threshold and the budget become possible.
+- The configured Context Window is the fallback when `contextWindowFor` finds no known Context
+  Window on the model.
 - Cache Warming ([CDA-284](https://datn-fit-hcmus.atlassian.net/browse/CDA-284)) re-sends a request
   prefix that a compaction changes. How warming behaves right after a compaction is still open.

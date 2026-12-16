@@ -133,6 +133,10 @@ Slice 0 blocks every other slice and contains no agent behavior.
   each Thinking Level it supports (`thinkingLevels`). Missing metadata stays unknown. Provider
   and API-variant code owns Model Capabilities and provider defaults for `promptCache`.
 
+  **Amendment (CDA-357).** The five curated catalogs use
+  [documented per-model limits](../research/model-metadata.md). The offline catalog check
+  validates the committed files alongside the generated OpenRouter catalog.
+
 - Add the API-variant selector of ADR 0004 §2 and make Google conformant through its
   `generateContent` variant, replacing today's route through Gemini's OpenAI-compatible Chat
   Completions endpoint. The Interactions variant is not implemented in the MVP: it links turns

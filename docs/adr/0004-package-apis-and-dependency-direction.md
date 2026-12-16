@@ -181,6 +181,10 @@ are reserved for Spec B4.
 callers repeat cross-field validation after composing model declarations. A missing field remains
 unknown. `ProviderDirectory.getModel` preserves metadata through exact lookup.
 
+**Amendment (CDA-357).** The five curated catalogs carry documented model limits. Each populated
+field has a source and read date in the [curated metadata evidence](../research/model-metadata.md).
+The Google catalog omits `gemini-3.1-flash-lite-image` under CDA-265.
+
 **Amendment (CDA-257, CDA-359).** `ai` accepts an asynchronous `ApiKeySource` for Provider
 Credentials and performs no file I/O or process spawning. `coding-agent` owns reading and
 validating the Models File, composing Model Catalog and Models File declarations, enforcing

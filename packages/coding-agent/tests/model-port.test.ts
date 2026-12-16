@@ -382,6 +382,17 @@ describe("the sampling settings configuration binds", () => {
     });
   });
 
+  it("sends the catalog Output Limit when the requested cap is higher", async () => {
+    const sampling = { maxOutputTokens: 32_000, temperature: null };
+    const port = createModelPort(configFor("google", "gemini-2.0-flash", { sampling }));
+
+    await withProvider(replay("google/tool-call.txt"), async (sent) => {
+      await port.stream(context, request()).result();
+      expect(sent[0]?.body).toHaveProperty("generationConfig", { maxOutputTokens: 8192 });
+      expect(port.turnOutputCap).toBe(8192);
+    });
+  });
+
   it("leave every setting to the provider when none is set", async () => {
     const model = { ...catalogModel("openai", "gpt-4o-mini"), maxOutputTokens: 2_000 };
     const port = createModelPort(configFor("openai", model.id, { model }));
