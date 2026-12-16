@@ -198,3 +198,12 @@ export async function writeLockOf(
   );
   return path;
 }
+
+// The writers of the selection and the Coding Tasks, for a SessionFile that saves nothing.
+export const noSubmissionRecords = {
+  saveSelection: () => {},
+  saveSubmitted: () => {},
+  saveNotStarted: () => {},
+  saveRoutingCallStarted: () => {},
+  saveRoutingCallCompleted: () => {},
+};

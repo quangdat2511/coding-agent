@@ -1,5 +1,5 @@
 import type { CompactionCompletedEvent, RunEvent, UsageTotals } from "@coding-agent/agent-core";
-import type { UserMessage } from "@coding-agent/ai";
+import type { Usage, UserMessage } from "@coding-agent/ai";
 import type { StoredExtensionMessage } from "./extensions/messages.ts";
 import type { ExtensionTone } from "./extensions/public.ts";
 
@@ -60,13 +60,61 @@ export interface SessionExtensionMessage extends StoredExtensionMessage {
   readonly id: string;
 }
 
+// The model the Session selected for its next Coding Task (ADR 0009 §4.11). A Virtual Model is
+// `virtual`, and a later Model Turn on a physical model never replaces it.
+export interface ModelSelection {
+  readonly provider: string;
+  readonly id: string;
+  readonly kind: "physical" | "virtual";
+}
+
+export type StoredSelection = ModelSelection & { readonly occurredAt: string };
+
+export interface StoredSubmission {
+  readonly occurredAt: string;
+  readonly submissionId: string;
+  readonly text: string;
+}
+
+export interface StoredNotStarted {
+  readonly occurredAt: string;
+  readonly submissionId: string;
+  readonly reason: string;
+}
+
+export interface StoredRoutingCallStarted {
+  readonly occurredAt: string;
+  readonly callId: string;
+  readonly submissionId: string;
+  readonly virtualModel: { readonly provider: string; readonly id: string };
+  readonly physicalModel: { readonly provider: string; readonly id: string };
+  readonly subscriptionBacked?: boolean;
+}
+
+export interface StoredRoutingCallCompleted extends StoredRoutingCallStarted {
+  readonly outcome: "completed" | "failed" | "cancelled";
+  readonly usage?: Usage;
+  // Whether every Usage of the call is known, so that its cost is known.
+  readonly accountingComplete: boolean;
+}
+
+// A Coding Task that opened no Agent Run (ADR 0009 §4.2). `reason` is absent when Coding Agent
+// stopped before it saved one.
+export interface SessionSubmissionNotStarted {
+  readonly type: "submission_not_started";
+  readonly submissionId: string;
+  readonly text: string;
+  readonly reason?: string;
+}
+
 export type SavedLogEntry =
   | RunEvent
   | SessionReasoning
   | SessionInterruptedRun
   | CacheWarmUsageEntry
   | SessionCompaction
-  | SessionExtensionMessage;
+  | SessionExtensionMessage
+  | SessionSubmissionNotStarted;
 
 // One entry of a Session's log, in the order the Session Controller published it: a Run Event,
 // deltas and progress included, a Session notice, or the stored reasoning or interrupted run of a

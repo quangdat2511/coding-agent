@@ -3,7 +3,7 @@ import { systemClock } from "./clock-and-ids.ts";
 import { messageOf, type Redact } from "./diagnostics.ts";
 import { interruptedEntryOf, interruptedRunOf } from "./interrupted-run.ts";
 import type { ModelId } from "./run-config.ts";
-import { isSavedIn, lastModelOf, readSavedSession, runEventsOf } from "./saved-session.ts";
+import { isSavedIn, readSavedSession, runEventsOf, savedSelectionOf } from "./saved-session.ts";
 import type { OpenedSession, Reply, ResumeRefusal } from "./session-controller.ts";
 import {
   type BuiltSystemPrompt,
@@ -135,6 +135,7 @@ function readSaved(
     transcript: folded.transcript,
     log,
     extensionEntries: saved.extensionEntries,
+    ...(saved.selection === undefined ? {} : { savedSelection: saved.selection }),
   };
   const reason = rebuildReason(saved.systemPrompt, builtNow);
   const kept = reason === undefined ? saved.systemPrompt : undefined;
@@ -157,7 +158,8 @@ function readSaved(
     }
     return { ...session, systemPrompt, file, notices };
   };
-  const model = lastModelOf(saved);
+  const selected = savedSelectionOf(saved);
+  const model = selected && { provider: selected.provider, id: selected.id };
   return {
     ok: true,
     read: { id: sessionId, name: saved.name, ...(model === undefined ? {} : { model }), open },

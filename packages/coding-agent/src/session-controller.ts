@@ -60,6 +60,7 @@ import type { SessionListEntry } from "./session-list.ts";
 import type { SessionHolder } from "./session-lock.ts";
 import type {
   CacheWarmUsageEntry,
+  ModelSelection,
   SessionExtensionMessage,
   SessionLogEntry,
   StoredCompaction,
@@ -392,6 +393,9 @@ export interface OpenedSession {
   readonly transcript?: readonly Message[];
   readonly log?: readonly SessionLogEntry[];
   readonly extensionEntries?: readonly StoredExtensionEntry[];
+  // The selection its Session file records: absent in a new Session and in one saved before
+  // schema version 3 (ADR 0009 §4.11).
+  readonly savedSelection?: ModelSelection;
   readonly notices?: readonly (string | { readonly text: string; readonly tone?: ExtensionTone })[];
   // Sends the naming request (ADR 0009 §4.10), once, right after the Session's first run_started.
   // Only a Session created in this process has it: a resumed one never asks again. Left out, the
@@ -487,6 +491,8 @@ export interface SessionControllerOptions {
   readonly redact?: (text: string) => string;
   // Issues the id of each queued item. Defaults to `queued-<uuid>`.
   readonly newItemId?: () => string;
+  // Issues the id of each Coding Task accepted for starting. Defaults to `submission-<uuid>`.
+  readonly newSubmissionId?: () => string;
   // Left out, the Session Actions are refused with `failed`.
   readonly sessions?: SessionSwitcher;
   readonly extensions?: SessionExtensions;
@@ -565,9 +571,13 @@ function latestCompactionOf(log: readonly SessionLogEntry[]): LatestCompaction |
   return folded.ok ? folded.latestCompaction : undefined;
 }
 
-// Whether a Session's log holds a Coding Task, which a resumed Session's file was saved with.
+// Whether a Session's log holds a Coding Task, which a resumed Session's file was saved with. A
+// Coding Task accepted for starting is saved before its Agent Run opens, so one that never opened
+// a run counts too (ADR 0009 §4.5).
 function hasCodingTask(log: readonly SessionLogEntry[]): boolean {
-  return log.some((entry) => entry.type === "run_started");
+  return log.some(
+    (entry) => entry.type === "run_started" || entry.type === "submission_not_started",
+  );
 }
 
 function isCompletedCompaction(entry: SessionLogEntry): boolean {
@@ -645,6 +655,10 @@ interface ActiveRun {
   // whether Follow-ups start. A run whose start was refused ran no Coding Task, so it does neither.
   adopt: boolean;
   settled: boolean;
+  // The Coding Task this run was opened for (ADR 0009 §4.2).
+  readonly submissionId?: string;
+  // Whether its `run_started` came: a run that never started leaves nothing in the file.
+  started: boolean;
   // The Follow-up this run was opened for. When its start is refused, the Follow-up goes back to
   // the head of the queue once the run settles.
   followUp?: QueuedItem;
@@ -741,7 +755,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
   let extensionMessages = 0;
   const deferredExtensionMessages: StoredExtensionMessage[] = [];
   let sessionFile = opened.file;
-  // Whether the Session has a Session file: it is created with the first saved run_started.
+  // The selection the Session file records. A Coding Task accepted for starting saves the model in
+  // use first when it is another (ADR 0009 §4.11).
+  let persistedSelection = opened.savedSelection;
+  const newSubmissionId = options.newSubmissionId ?? (() => `submission-${crypto.randomUUID()}`);
+  // Whether the Session has a Session file: it is created with the first Coding Task accepted.
   let onDisk = hasCodingTask(log);
   let openRun = options.openRun;
   let compact = options.compact;
@@ -925,9 +943,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
     notify(noLongerSavedNotice(reason));
   }
 
-  function save(event: RunEvent): void {
+  function save(event: RunEvent, current: ActiveRun): void {
+    if (event.type === "run_started") current.started = true;
+    if (!current.started) return;
     try {
-      sessionFile?.save(event);
+      sessionFile?.save(event, current.submissionId);
       if (sessionFile !== undefined && event.type === "run_started") onDisk = true;
     } catch (error) {
       stopSaving(messageOf(error));
@@ -941,6 +961,31 @@ export function createSessionController(options: SessionControllerOptions): Sess
     } catch (error) {
       stopSaving(messageOf(error));
     }
+  }
+
+  // A Coding Task accepted for starting. The first one creates the Session file, with the model in
+  // use as the selection when the file records another, then the prompt, before any routing or
+  // Agent Run (ADR 0009 §4.5, §4.11).
+  function acceptTask(text: string): string {
+    const submissionId = newSubmissionId();
+    const occurredAt = now();
+    const { provider, id } = session.model;
+    trySave((file) => {
+      const saved = persistedSelection;
+      if (saved?.provider !== provider || saved.id !== id || saved.kind !== "physical") {
+        file.saveSelection({ occurredAt, provider, id, kind: "physical" });
+        persistedSelection = { provider, id, kind: "physical" };
+      }
+      file.saveSubmitted({ occurredAt, submissionId, text });
+      onDisk = true;
+    });
+    return submissionId;
+  }
+
+  // No Agent Run opened for the Coding Task. It stays in the file with the reason and is never sent
+  // again (ADR 0009 §4.2).
+  function rejectTask(submissionId: string, reason: string): void {
+    trySave((file) => file.saveNotStarted({ occurredAt: now(), submissionId, reason }));
   }
 
   function saveExtensionEntry(entry: StoredExtensionEntry): void {
@@ -1090,9 +1135,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
       measureContext();
     }
     if (turnExtensionMessage !== undefined) saveExtensionMessage(turnExtensionMessage);
-    save(event);
+    save(event, current);
     followExtensionUi(event);
-    // After the save, which creates the Session file at the first run_started.
+    // After the save, so the first run_started is on disk before the naming request starts.
     if (event.type === "run_started") askName(event.data.task.objective);
     // A taken Steer has left the queue (ADR 0009 §3.2), and a completed Model Turn updates the
     // Session Usage.
@@ -1184,6 +1229,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   function open(
     followUp?: QueuedItem,
     extensionMessage: StoredExtensionMessage | undefined = followUp?.extensionMessage,
+    submissionId?: string,
   ):
     | { readonly ok: true; readonly current: ActiveRun }
     | { readonly ok: false; readonly message: string } {
@@ -1226,6 +1272,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
       modelTurn: 0,
       adopt: true,
       settled: false,
+      started: false,
+      ...(submissionId === undefined ? {} : { submissionId }),
       ...(followUp === undefined ? {} : { followUp }),
       ...(extensionMessage === undefined ? {} : { extensionMessage }),
       ...(warmable === undefined ? {} : { warmable }),
@@ -1248,6 +1296,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       started = { accepted: false, code: "INVALID_STATE", message: messageOf(error) };
     }
     if (!started.accepted) {
+      if (current.submissionId !== undefined) rejectTask(current.submissionId, started.message);
       current.adopt = false;
       await current.run.dispatch({ type: "cancel" }).catch(() => undefined);
       return { ok: false, message: started.message };
@@ -1281,8 +1330,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // Opens the run of `item`, a Follow-up already out of the queue. A refused open or start puts it
   // back at the head of the queue with a Session notice (ADR 0009 §3.3).
   function runFollowUp(item: QueuedItem): void {
-    const opened = open(item);
+    const submissionId = acceptTask(item.text);
+    const opened = open(item, item.extensionMessage, submissionId);
     if (!opened.ok) {
+      rejectTask(submissionId, opened.message);
       restoreFollowUp(item);
       notify(followUpRefusedNotice(opened.message));
       publishState();
@@ -1458,8 +1509,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
     // With no run active, either kind runs at once, whatever waits (ADR 0009 §3.8). A failed open
     // adds no Session notice: the reply says why.
-    const opened = open();
-    if (!opened.ok) return failed(opened.message);
+    const submissionId = acceptTask(effectiveText);
+    const opened = open(undefined, undefined, submissionId);
+    if (!opened.ok) {
+      rejectTask(submissionId, opened.message);
+      return failed(opened.message);
+    }
     const started = await start(opened.current, effectiveText);
     if (!started.ok) return failed(started.message);
     return { ok: true, runId: opened.current.id };
@@ -1669,6 +1724,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       log.push(redactValue(entry, redact));
     }
     sessionFile = opened.file;
+    persistedSelection = opened.savedSelection;
     const unloadedNotices =
       options.extensions?.bindSession?.({
         entries: opened.extensionEntries ?? [],
@@ -2065,8 +2121,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
       publishState();
       return { ok: true };
     }
-    const opened = open(undefined, extensionMessage);
-    if (!opened.ok) return { ok: false, code: "failed", message: redact(opened.message) };
+    const submissionId = acceptTask(text);
+    const opened = open(undefined, extensionMessage, submissionId);
+    if (!opened.ok) {
+      rejectTask(submissionId, opened.message);
+      return { ok: false, code: "failed", message: redact(opened.message) };
+    }
     const started = await start(opened.current, text);
     if (!started.ok) return { ok: false, code: "failed", message: redact(started.message) };
     return { ok: true };

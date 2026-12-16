@@ -19,7 +19,7 @@ import { fakeModel, notesEvents, requestText, type Sent } from "./support/fake-s
 import { waitFor } from "./support/fake-tui.ts";
 import { heldCompactions } from "./support/held-compactions.ts";
 import { scriptedAgent } from "./support/scripted-agent.ts";
-import { SAVED_SESSION_ID } from "./support/session-file.ts";
+import { noSubmissionRecords, SAVED_SESSION_ID } from "./support/session-file.ts";
 
 const LIMITS: RunLimits = { ...RUN_LIMITS_BY_PROFILE.default, maxModelTurns: 7 };
 const SYSTEM_PROMPT = "Test.";
@@ -56,6 +56,7 @@ function recordingFile() {
   let failing = false;
   const file: SessionFile = {
     save: () => undefined,
+    ...noSubmissionRecords,
     saveName: () => undefined,
     saveExtensionEntry: () => undefined,
     saveExtensionMessage: () => undefined,
