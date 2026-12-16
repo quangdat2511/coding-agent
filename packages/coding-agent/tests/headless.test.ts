@@ -396,6 +396,26 @@ describe("a headless run of the named task on OpenCode Go", () => {
       { target, env: { OPENCODE_API_KEY: secret } },
     );
   });
+
+  it("uses the evaluation Model's catalog Context Window before the configured fallback", async () => {
+    const { prepare } = withSettings((path) =>
+      Bun.write(path, JSON.stringify({ compaction: { contextWindow: 200_000 } })),
+    );
+
+    await runNamedTask(
+      replayInOrder(turns),
+      async ({ outputDir, result }) => {
+        expect(result.exitCode).toBe(0);
+        const written = await Bun.file(join(outputDir, "run.json")).json();
+        expect(written.compaction).toMatchObject({
+          contextWindow: 1_000_000,
+          outputReserve: 16_384,
+        });
+      },
+      { target, prepare, env: { OPENCODE_API_KEY: secret } },
+    );
+  });
+
   it("sums provider and Model Cost per turn when only the first turn has a provider total", async () => {
     const secondWithoutCost: Respond = async (request) => {
       const response = await replay(turns[1] ?? "")(request);

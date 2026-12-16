@@ -51,6 +51,7 @@ describe("the model a ModelPort reports", () => {
       id: "gemini-2.5-flash",
       name: "Gemini 2.5 Flash",
       provider: "google",
+      maxOutputTokens: 65_536,
     });
     expect(port.capabilities).toEqual(GOOGLE_GENERATE_CONTENT_CAPABILITIES);
   });
@@ -379,6 +380,17 @@ describe("the sampling settings configuration binds", () => {
       expect(sent[0]?.body).toHaveProperty("max_tokens", 32);
       expect(sent[0]?.body).toHaveProperty("temperature", 0.2);
       expect(sent[1]?.body).toHaveProperty("max_tokens", 32_000);
+    });
+  });
+
+  it("sends the catalog Output Limit when the requested cap is higher", async () => {
+    const sampling = { maxOutputTokens: 90_000, temperature: null };
+    const port = createModelPort(configFor("google", "gemini-3.5-flash-lite", { sampling }));
+
+    await withProvider(replay("google/tool-call.txt"), async (sent) => {
+      await port.stream(context, request()).result();
+      expect(sent[0]?.body).toHaveProperty("generationConfig", { maxOutputTokens: 65_536 });
+      expect(port.turnOutputCap).toBe(65_536);
     });
   });
 

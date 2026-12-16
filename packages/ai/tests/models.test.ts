@@ -3,6 +3,7 @@ import { Value } from "typebox/value";
 import {
   checkComposedModel,
   createOpenRouterProvider,
+  createProviderDirectory,
   defineProvider,
   ModelMetadataSchema,
   ProviderDirectory,
@@ -13,6 +14,37 @@ import { createModelEventStream } from "../src/utils/event-stream.ts";
 import { loadFixture, sseResponse, withFixtureFetch } from "./fixtures/fixture-fetch.ts";
 
 describe("ProviderDirectory", () => {
+  it("looks up documented limits from each curated Model Catalog", () => {
+    const directory = createProviderDirectory();
+
+    expect(directory.getModel("anthropic", "claude-haiku-4-5")).toMatchObject({
+      contextWindow: 200_000,
+      maxOutputTokens: 64_000,
+    });
+    const google = directory.getModel("google", "gemini-3.5-flash-lite");
+    expect(google).toMatchObject({
+      maxOutputTokens: 65_536,
+      thinkingLevels: { low: "LOW", medium: "MEDIUM", high: "HIGH", max: "HIGH" },
+    });
+    expect(google).not.toHaveProperty("contextWindow");
+    expect(directory.getModel("openai", "gpt-5.6-sol")).toMatchObject({
+      contextWindow: 1_050_000,
+      maxOutputTokens: 128_000,
+    });
+    const flash = directory.getModel("opencode", "deepseek-v4.1-flash");
+    expect(flash).toMatchObject({ contextWindow: 1_000_000, maxOutputTokens: 384_000 });
+    expect(flash).not.toHaveProperty("thinkingLevels");
+    const grok = directory.getModel("xai", "grok-4.5");
+    expect(grok).toMatchObject({ contextWindow: 500_000 });
+    expect(grok).not.toHaveProperty("maxOutputTokens");
+  });
+
+  it("omits the Google image-output model and retains its chat sibling", () => {
+    const directory = createProviderDirectory();
+    expect(directory.getModel("google", "gemini-3.1-flash-lite-image")).toBeUndefined();
+    expect(directory.getModel("google", "gemini-3.1-flash-lite")?.id).toBe("gemini-3.1-flash-lite");
+  });
+
   const dummyModel: Model = {
     id: "test-model-1",
     name: "Test Model 1",
