@@ -55,11 +55,6 @@
     "provider": "google"
   },
   {
-    "id": "gemini-3.1-flash-lite-image",
-    "name": "Nano Banana 2 Lite",
-    "provider": "google"
-  },
-  {
     "id": "gemini-3.1-flash-lite-preview",
     "name": "Gemini 3.1 Flash Lite Preview",
     "provider": "google"
