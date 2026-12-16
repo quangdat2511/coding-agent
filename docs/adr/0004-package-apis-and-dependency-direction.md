@@ -1537,6 +1537,27 @@ On 2026-12-16, [CDA-437](https://datn-fit-hcmus.atlassian.net/browse/CDA-437)
   `@earendil-works/pi-coding-agent` `1.10.0`, `agentskills/agentskills` `main` @ `83021e2b`), and
   intentional divergences.
 
+On 2026-12-17, [CDA-448](https://datn-fit-hcmus.atlassian.net/browse/CDA-448)
+([ADR 0016](./0016-settings-manager.md)) amended this record:
+
+- **Agent Core `SteerSource.takeAll?()` addition** (§3): `SteerSource` gains optional
+  `takeAll?(): readonly { readonly id: string; readonly text: string }[]` to support
+  `steeringMode: "all"` while falling back to single `take()` when omitted.
+- **TUI `/settings` JSON Actions and `TuiClientAction` addition** (§5): `TuiActions` adds
+  JSON-only `settings.get` and `settings.update` Actions (see ADR 0016 §4.2), and unexported
+  `TuiClientAction` adds `{ type: "open_settings" }`. `@coding-agent/tui` keeps zero new public
+  exports and zero sibling imports.
+- **Coding Agent `SettingsManager` and `./extensions` `getSettings()` additions** (§6, §9):
+  `@coding-agent/coding-agent` owns the internal `src/settings/` two-tier storage core and static
+  feature `SettingsSectionDescriptor` catalog without adding root `src/index.ts` exports.
+  `@coding-agent/coding-agent/extensions` adds read-only `ExtensionAPI.getSettings():
+  ExtensionSettingsSnapshot` and `Extension*`-prefixed settings types in `src/extensions/public.ts`
+  while preserving the exact two runtime exports (`defineExtension`, `Type`) and the unidirectional
+  `packages/coding-agent/src/extensions/` internal boundary (§9).
+- **Pi `main` @ `b6c1a096` audit** (§8): ADR 0016 §6 records the adopted `SettingsManager` / key
+  names, MIT attribution (`earendil-works/pi` `main` @ `b6c1a096`,
+  `@earendil-works/pi-coding-agent` `1.10.0`), and intentional divergences.
+
 ## Consequences
 
 - `ai` tests against recorded provider fixtures with no other package present. Agent Core tests use

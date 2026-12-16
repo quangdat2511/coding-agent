@@ -1825,6 +1825,30 @@ On 2026-12-16, [CDA-437](https://datn-fit-hcmus.atlassian.net/browse/CDA-437)
   `run_started`, or appending a new `system_prompt` record once on disk, falling back to
   `stopSaving()` on I/O error per §4.5). `Resume` prompt freezing (§4.7) remains unchanged.
 
+On 2026-12-17, [CDA-448](https://datn-fit-hcmus.atlassian.net/browse/CDA-448)
+([ADR 0016](./0016-settings-manager.md) §3.3, §3.4, §4.1, §4.2) amended this record:
+
+- **Prompt Queue `"all"` delivery modes (`steeringMode`, `followUpMode`)** (§3): when
+  `steeringMode === "all"`, `Prompt Queue` drains all consecutive head `Steer`s up to any item
+  locked by `editing` (`SteerSource.takeAll?()`), marking all drained items `already_taken` and
+  committing each in FIFO order as its own `UserMessage` and `steer_taken` `Run Event` in the same
+  tick. When `followUpMode === "all"`, after a `succeeded` `Agent Run`, `Session Controller` drains
+  consecutive head `Follow-up`s stopping before `editing` and stopping at `Extension Message`
+  boundaries (so an item carrying `extensionMessage` runs as its own single-item `Agent Run`),
+  joins their texts with `"\n\n"` as one `Coding Task` objective (`already_started`), and restores
+  the whole batch in order via `putBackAll(items)` with `waiting = "failed"` if opening or starting
+  the run is refused.
+- **`/settings` `ClientAction` and `settings.get` / `settings.update` Actions** (§7.1, §7.3):
+  `session.submit` adds `{ type: "open_settings" }` to `ClientAction` for `/settings` (allowed
+  during an active `Agent Run`, refused `compacting` during `Manual Compaction`), and `Session
+  Controller` adds JSON-only Actions `settings.get` and `settings.update({ key, scope, value |
+  null })` (see ADR 0016 §4.2).
+- **Startup `defaultModel` fallback slot** (§9.5): interactive startup inserts
+  `Effective Settings.defaultModel` between the newest `Session` in the `Repository Root` (and
+  starting checkout under `--worktree`) and exiting `2` with `"No model: pass --model"`, failing
+  with a value-free/redacted exit-2 diagnostic if `defaultModel` cannot resolve. In-TUI `Ctrl+N` /
+  `/new` and `Ctrl+R` model rules remain unchanged.
+
 ## Considered options
 
 - **A `steer` command that pushes Steers into the Agent Run**, as the proposal named it. A pushed

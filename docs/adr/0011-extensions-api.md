@@ -1041,6 +1041,25 @@ On 2026-12-16, [CDA-437](https://datn-fit-hcmus.atlassian.net/browse/CDA-437)
   Skills, `read_skill`, `SlashCommandRegistry`, and `session.systemPrompt` for the next `Agent Run`
   in the same `Session`, and persists an updated `system_prompt` record to the `Session file`.
 
+On 2026-12-17, [CDA-448](https://datn-fit-hcmus.atlassian.net/browse/CDA-448)
+([ADR 0016](./0016-settings-manager.md) §2.4, §5.2) amended this record:
+
+- **Read-only `ExtensionAPI.getSettings()`** (§1.2, §8.1, §8.2): adds
+  `getSettings(): ExtensionSettingsSnapshot` to `ExtensionAPI` (alongside `Extension*`-prefixed
+  types in `packages/coding-agent/src/extensions/public.ts`, preserving the exact two runtime
+  exports `defineExtension` and `Type`), wired via a narrow `getSettings?: () =>
+  ExtensionSettingsSnapshot` port on `StartupExtensionsOptions`. Returns a fresh deep-cloned and
+  deep-frozen snapshot of validated canonical `Effective Settings` only (no raw unknown keys), is
+  callable in `setup(api)` as well as hooks/tools/commands/shortcuts, throws synchronously when the
+  handle is stale, and returns validated headless `compaction`/`retry`, fixed `cacheWarming: "off"`,
+  and defaults for interactive-only keys in `coding-agent run`. `isProjectTrusted()` and
+  `project_trust` remain deferred to `#16 Project trust`.
+- **Settings reload before `Extension Reload`** (§2.7): `/reload` runs
+  `await settingsManager.reload()` (flushing pending writes, re-evaluating `SettingsTrustGate`, and
+  failing open on file read/parse errors) **before** static Skill discovery and Extension `setup()`
+  so reloaded Extensions observe fresh `Effective Settings`, draining any settings errors as reload
+  notices without changing the `extensions.reload` reply shape.
+
 ## Considered options
 
 - **Creating a sixth workspace package (`@coding-agent/extensions`)**: rejected because Extensions

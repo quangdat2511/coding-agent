@@ -342,6 +342,22 @@ A `promptCache` override merges field by field onto the variant default, so over
   request that adapts code from Pi names the adapted files, and the `Copyright (c) 2026 Earendil
   Inc.` MIT notice is added in the post-MVP attribution pass.
 
+### 10. Amendments
+
+On 2026-12-17, [CDA-448](https://datn-fit-hcmus.atlassian.net/browse/CDA-448)
+([ADR 0016](./0016-settings-manager.md) §1.4, §3.1, §3.5, §5.1) amended this record:
+
+- **`notices.cacheWarming` repository-overridable when trusted** (§5): `notices.cacheWarming` is
+  pure UI display with zero spend, so a trusted `Repository Settings File` may override it (while
+  `CODING_AGENT_CACHE_WARMING_NOTICES` continues to override both files). `cacheWarming` remains
+  strictly global-only to preserve the autonomous-spend shield.
+- **Unified `SettingsManager` ownership** (§5): `cacheWarming` and `notices.cacheWarming` move from
+  startup-only `settings-file.ts` / `CacheWarmingSettingsHolder` to the unified writable and
+  `/reload`-able `SettingsManager` (via a feature-owned `SettingsSectionDescriptor` in
+  `cache-warming-settings.ts`), with `SettingsManager.subscribe(...)` driving
+  `CacheWarmer.onModeChanged()` immediately on `/settings` edits and `/reload`. Headless
+  `coding-agent run` continues fixing `cacheWarming` to `"off"` and ignoring both keys.
+
 ## Considered options
 
 - **Putting `CacheWarmer` inside `@coding-agent/agent-core` or `@coding-agent/ai`**: rejected because

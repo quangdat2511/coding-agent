@@ -659,6 +659,24 @@ On 2026-12-13, [CDA-320](https://datn-fit-hcmus.atlassian.net/browse/CDA-320) am
 `contextWindow`, so for those models Compaction uses the model's value instead of the configured
 Context Window.
 
+On 2026-12-17, [CDA-448](https://datn-fit-hcmus.atlassian.net/browse/CDA-448)
+([ADR 0016](./0016-settings-manager.md) §1.4, §2, §3.1, §3.5) amended this record:
+
+- **Two-tier writable and `/reload`-able `Settings File` via `SettingsManager`** (§5): interactive
+  Coding Agent replaces the startup-only `settings-file.ts` reader with the unified writable
+  two-tier `SettingsManager` (`Global Settings File` + `SettingsTrustGate`-gated `Repository
+  Settings File`, re-read on `/reload`). All four `compaction.*` keys remain **strictly
+  global-only** (ignored with a value-free notice if present in a trusted `Repository Settings
+  File`), preserving the spend shield, value-redaction invariant, and non-object `compaction`
+  per-child diagnostic parity.
+- **Live `next_run` compaction settings** (§4, §5): edits to `compaction.*` via `/settings` or
+  `/reload` apply on the next `Agent Run` and next `Manual Compaction` (never mutating an in-flight
+  `Agent Run`), while the status-bar fallback `contextWindow` display refreshes immediately when
+  the active model declares no `contextWindow`.
+- **Headless validation extension** (§5): `coding-agent run` stays global-only and read-only
+  (`SettingsManager.createReadOnly`) and extends its exit-code-2 validation order with `retry.*`
+  immediately after global file-level errors and `compaction.*` / `CODING_AGENT_COMPACTION`.
+
 ## Considered options
 
 - **Compaction logic in Agent Core**: rejected. Agent Core stays I/O-free (ADR 0004 §3), and the
