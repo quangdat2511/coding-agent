@@ -684,6 +684,21 @@ All four records below are amended with dated notes on 2026-12-09 by
   delegates to `session.compact`, and `Extension Message` records participate in Compaction as
   `role: "user"` messages (§3.5).
 
+### 8. Amendments
+
+On 2026-12-16, [CDA-437](https://datn-fit-hcmus.atlassian.net/browse/CDA-437)
+([ADR 0015](./0015-skills.md) §4) amended this record:
+
+- **Slot 3 populated (`source: "skill"`, `/skill:<name>`)** (§1.1, §1.3, §2.3, §5.6): every loaded
+  `Skill` (including `disable-model-invocation: true` Skills) registers into precedence slot 3
+  under `skill:<name>` (`argumentHint: "[args]"`), expanding on submit via `<skill name="...">`
+  re-read from disk (256 KiB UTF-8 fail-closed cap, verbatim trailing `[args]`). Unknown
+  `/skill:<missing>` and bare `/skill:` are refused with `unknown_skill` instead of falling
+  through. `SlashCommandSource` and unexported `TuiSlashCommandSource` add the `kind: "skill"`
+  variant (see ADR 0015 §4.4).
+- **`/reload` built-in description** (§1.2): updated to `"Reload Extensions, Skills, and Prompt
+  Templates"`, reflecting the unified reload pipeline (ADR 0015 §6.4).
+
 ## Evidence behind this record
 
 - **Observed in Pi source** (`earendil-works/pi` `main` commit

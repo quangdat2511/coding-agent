@@ -1516,6 +1516,27 @@ the upstream applied the requested Thinking Level. Record evidence that the gate
 through before adding the verified value to the maintained catalog. Keep the paths covered offline
 with fake HTTP.
 
+On 2026-12-16, [CDA-437](https://datn-fit-hcmus.atlassian.net/browse/CDA-437)
+([ADR 0015](./0015-skills.md)) amended this record:
+
+- **TUI slash-command source and `session.submit` refusal additions** (§5): unexported
+  `TuiSlashCommandSource` adds the `kind: "skill"` variant (see ADR 0015 §4.4, omitting
+  `extensionId` from TUI types), and `TuiActions["session.submit"]` extends its refusal union with
+  `unknown_skill`. `@coding-agent/tui` keeps zero new public exports and zero new sibling
+  dependencies.
+- **Coding Agent Skills and `./extensions` `resources_discover` additions** (§6, §9):
+  `@coding-agent/coding-agent` owns Skill discovery/validation, the read-only `read_skill` tool
+  (wired directly in `coding-agent` without changing `@coding-agent/agent-core` or
+  `@coding-agent/tools`), `Skill Catalog` rendering in `system-prompt.ts`, `/skill:<name>` slot 3
+  expansion, and `--skill` / `--no-skills` CLI flags. `@coding-agent/coding-agent/extensions` adds
+  the `resources_discover` `Extension Hook` (`ResourcesDiscoverReason`, `ResourcesDiscoverEvent`,
+  `ResourcesDiscoverEventResult`) while keeping the same two runtime exports (`defineExtension`,
+  `Type`) and the unidirectional `packages/coding-agent/src/extensions/` internal boundary (§9).
+- **Pi `main` @ `530afbb4` and Agent Skills `83021e2b` audit** (§8): ADR 0015 §8 records the
+  adopted names, MIT attribution (`earendil-works/pi` `main` @ `530afbb4`,
+  `@earendil-works/pi-coding-agent` `1.10.0`, `agentskills/agentskills` `main` @ `83021e2b`), and
+  intentional divergences.
+
 ## Consequences
 
 - `ai` tests against recorded provider fixtures with no other package present. Agent Core tests use

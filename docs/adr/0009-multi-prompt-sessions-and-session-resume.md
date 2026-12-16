@@ -1810,6 +1810,21 @@ amended this record:
   `Session view` it is hidden when `display: false` and shown as plain-text `[<extensionId>]` when
   `display: true`.
 
+On 2026-12-16, [CDA-437](https://datn-fit-hcmus.atlassian.net/browse/CDA-437)
+([ADR 0015](./0015-skills.md) §4.3, §6.4) amended this record:
+
+- **Unknown `/skill:` refusal on `session.submit`** (§7.3): `session.submit`'s refusal union adds
+  `unknown_skill` (`{ code: "unknown_skill", name, message }`) for any submission whose first
+  whitespace-delimited token after `/` starts with `skill:` and does not match a registered
+  command, refusing immediately (including during an active `Agent Run`, before `Prompt Queue`
+  enqueue) and restoring the `Prompt`.
+- **`system_prompt` record persistence on `/reload`** (§4.7): when `/reload` succeeds and either
+  `systemPrompt` text or sorted `toolNames` changed, `Session Controller` updates
+  `session.systemPrompt` for the next `Agent Run` and persists an updated `system_prompt` record
+  without bumping `schemaVersion: 1` (updating the buffered `held` record before the first
+  `run_started`, or appending a new `system_prompt` record once on disk, falling back to
+  `stopSaving()` on I/O error per §4.5). `Resume` prompt freezing (§4.7) remains unchanged.
+
 ## Considered options
 
 - **A `steer` command that pushes Steers into the Agent Run**, as the proposal named it. A pushed
