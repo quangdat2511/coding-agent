@@ -145,8 +145,8 @@ _Avoid_: UI event, side effect, callback
 
 **Slash Command**:
 A `/<name>` invocation entered in the Prompt during an interactive Session, resolved in strict
-precedence across Built-in Slash Commands, Extension Commands, the reserved `/skill:*` namespace,
-and Prompt Templates.
+precedence across Built-in Slash Commands, Extension Commands, Skills (`/skill:<name>`), and
+Prompt Templates.
 _Avoid_: Command, macro, bang command
 
 **Built-in Slash Command**:
@@ -165,6 +165,25 @@ A Markdown file discovered from CLI flags, user-global, or repository-local prom
 registers as a Slash Command and expands its positional placeholders into normal prompt text at
 submit time.
 _Avoid_: Snippet, prompt macro, saved prompt, skill
+
+### Skills
+
+**Skill**:
+A discoverable Markdown instruction unit (either a directory containing `SKILL.md` with optional
+bundled resources or a root-level flat `.md` file in a Coding Agent skill directory) that exposes
+reusable task guidance to the model through the Skill Catalog and `read_skill`, or to the person
+through `/skill:<name>`.
+_Avoid_: Prompt Template, Extension, plugin, snippet, playbook
+
+**Skill Root**:
+The canonical directory containing a directory Skill's `SKILL.md` that strictly bounds the bundled
+supporting resources readable through `read_skill`; flat Markdown Skills have none.
+_Avoid_: Skill directory, base directory, workspace root, Path Jail
+
+**Skill Catalog**:
+The bounded XML summary of model-visible Skills included in a Session's system prompt so the model
+knows when to load a Skill through `read_skill`.
+_Avoid_: Skill list, skill index, skills prompt
 
 ### Compaction
 
@@ -233,8 +252,8 @@ _Avoid_: Sandbox, permission prompt, allowlist
 
 **Extension Hook**:
 A handler an Extension registers for a named point in a Session or Agent Run, either observing it
-(it cannot change the outcome) or intercepting it (`input`, `tool_call`, or system prompt sections
-registered through the Extension API).
+(it cannot change the outcome) or affecting behavior (`input`, `tool_call`, `cache_warming_decision`,
+`resources_discover`, or system prompt sections registered through the Extension API).
 _Avoid_: Event, Run Event, listener, callback, middleware
 
 **Extension Tool**:
@@ -255,8 +274,9 @@ Session view.
 _Avoid_: Custom message, Extension Entry, system note
 
 **Extension Reload**:
-The runtime operation that shuts down active Extensions, invalidates stale handles, clears module
-caches, and reloads Extensions into a fresh Extension Runner without ending the Session.
+The runtime operation (`/reload`) that shuts down active Extensions, invalidates stale handles,
+clears module caches, and reloads Extensions, Skills (`Skill Catalog` and `read_skill`), and
+Prompt Templates into a fresh Extension Runner without ending the Session.
 _Avoid_: Resume, restart, refresh
 
 **Extension Shortcut**:

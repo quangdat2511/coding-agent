@@ -1024,6 +1024,24 @@ amended this record:
   distinct from state-only `Extension Entry`) with 64 KiB UTF-8 cap, redaction, and plain-text
   `[<extensionId>]` display when `display: true`.
 
+On 2026-12-16, [CDA-437](https://datn-fit-hcmus.atlassian.net/browse/CDA-437)
+([ADR 0015](./0015-skills.md) §5, §6.4) amended this record:
+
+- **`resources_discover` Extension Hook** (§4, §7, §8.1): specifies §7's deferred
+  `resources_discover` seam additively on `ExtensionAPI` (`ResourcesDiscoverReason = "startup" |
+  "reload"`, `ResourcesDiscoverEvent { cwd, reason }`, `ResourcesDiscoverEventResult {
+  skillPaths? }`), adds `"resources_discover"` to `ExtensionHookEventName` and
+  `DialogDisallowedHook`, runs handlers sequentially in Extension load + registration order with a
+  `5_000 ms` fail-open per-handler timeout, enforces strict `canonicalRepoRoot` containment on
+  paths returned by repository-local Extensions, and fires immediately after `setup()` and before
+  `session_start` on Interactive startup, Headless with `--extension`, and `/reload`.
+- **Unified `extensions.reload` pipeline** (§2.7): `/reload` executes static Skill discovery
+  (`cli` → `user` → `repo`) before `setup()` (wiring `read_skill` into `baseTools` when static
+  readable Skills exist), fires `resources_discover("reload")` after `setup()`, atomically
+  refreshes Skills, `read_skill`, `SlashCommandRegistry`, and `session.systemPrompt` for the next
+  `Agent Run` in the same `Session`, and persists an updated `system_prompt` record to the
+  `Session file`.
+
 ## Considered options
 
 - **Creating a sixth workspace package (`@coding-agent/extensions`)**: rejected because Extensions

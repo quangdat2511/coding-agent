@@ -489,6 +489,8 @@ coding-agent run
   --repo-root <dir>               optional  defaults to the process working directory
   --extension <path>              optional  repeatable; loads explicit extension (rejected under terminalbench)
   --no-extensions                 optional  accepted no-op in Headless mode (auto-discovery is off by default)
+  --skill <path>                  optional  repeatable; loads explicit skill (rejected under terminalbench; ADR 0015 §7)
+  --no-skills                     optional  accepted no-op in Headless mode (auto-discovery is off by default; ADR 0015 §7)
 ```
 
 **Amendment (CDA-371).** `run` requires `--model` and uses no Session or Settings File model
@@ -592,6 +594,12 @@ Inside a task container:
   `--profile terminalbench` rejects `--extension` with a usage error (exit code `2`), accepts
   `--no-extensions` as a no-op, and loads zero User Extensions, guaranteeing zero behavior change
   under evaluation.
+- **No Skills under evaluation (2026-12-16 amendment, [ADR 0015](./0015-skills.md) §7.3, [CDA-435](https://datn-fit-hcmus.atlassian.net/browse/CDA-435), [CDA-437](https://datn-fit-hcmus.atlassian.net/browse/CDA-437))**:
+  `coding-agent run` disables `user` and `repo` Skill auto-discovery by default across both
+  profiles, accepts repeatable `--skill <path>` under `--profile default`, rejects `--skill` with
+  a usage error (exit code `2`) under `--profile terminalbench`, accepts `--no-skills` as a no-op
+  across profiles, preserves the zero-skill/zero-extension fast path, and keeps `--task-file`
+  verbatim (never expanding `/skill:<name>`).
 - The headless agent acquires `rg` on the first `grep` call and `fd` on the first `find` call
   inside the task container. It checks the per-trial cache and then `PATH` for the pinned version.
   When neither has that version and the agent is online, it downloads the pinned asset under the
