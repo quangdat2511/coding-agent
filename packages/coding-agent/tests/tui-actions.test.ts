@@ -32,7 +32,13 @@ type RepliesTheTuiReads = Assert<
   }[keyof TuiActions]
 >;
 
-type SessionMirror = Assert<Bidirectional<ControllerState["session"], TuiModel["session"]>>;
+// Requiring every field in the comparison makes optional fields count in the mirror check.
+type RequiredSession<T extends { readonly model: object }> = Required<T> & {
+  readonly model: Required<T["model"]>;
+};
+type SessionMirror = Assert<
+  Bidirectional<RequiredSession<ControllerState["session"]>, RequiredSession<TuiModel["session"]>>
+>;
 
 // Extension UI JSON mirror types stay in sync in both directions between ControllerState and TuiModel.
 type PendingDialogsMirror = Assert<

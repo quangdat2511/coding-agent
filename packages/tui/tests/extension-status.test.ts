@@ -81,6 +81,29 @@ describe("Extension Status row", () => {
     expect(terminal.screen().at(-3)).toContain("google/gemini-test");
   });
 
+  it("measures and truncates a grapheme spanning two styled spans as a whole", async () => {
+    const terminal = createTestTerminal(14, 10);
+    const tui = mountOn(terminal, {
+      sessionView: [],
+      statuses: [
+        {
+          extensionId: "git",
+          key: "status",
+          spans: [
+            { text: "abc👩‍", tone: "accent" },
+            { text: "💻defgh", tone: "warning" },
+          ],
+        },
+      ],
+    });
+    await tui.flush();
+    expect(terminal.screen().at(-2)).toContain("abc👩‍💻defgh");
+
+    terminal.resize(10, 10);
+    await tui.flush();
+    expect(terminal.screen().at(-2)).toContain("abc👩‍💻…");
+  });
+
   it("drops widgets, Extension Status, the last Session view row and Footer in that order", async () => {
     const terminal = createTestTerminal(80, 9);
     const tui = mountOn(terminal, {

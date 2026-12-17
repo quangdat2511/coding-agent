@@ -1,7 +1,7 @@
 import stringWidth from "string-width";
 
 // Text cut to `columns` columns, with an ellipsis in place of what is cut. A non-positive budget
-// leaves no room even for the ellipsis, which callers such as sessionUsageLine may ask for.
+// leaves no room even for the ellipsis.
 export function truncate(text: string, columns: number): string {
   if (columns <= 0) {
     return "";

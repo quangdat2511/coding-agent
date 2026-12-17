@@ -1846,6 +1846,17 @@ On 2026-12-17, [CDA-448](https://datn-fit-hcmus.atlassian.net/browse/CDA-448)
   with a value-free/redacted exit-2 diagnostic if `defaultModel` cannot resolve. In-TUI `Ctrl+N` /
   `/new` and `Ctrl+R` model rules remain unchanged.
 
+On 2026-12-17, [CDA-413](https://datn-fit-hcmus.atlassian.net/browse/CDA-413) amended this record:
+
+- **Footer** (§8.2): replaces the Session Usage row and moves model information off the top
+  border. The Controller mirrors the Model Turn's cache read share of input plus cache reads
+  and writes (zero when all three are zero), model reasoning support, Thinking Level and
+  Automatic Compaction setting onto `TuiModel.session`. The share is restored from the latest
+  saved Model Turn, while Session Usage continues to include other requests. The TUI shows the
+  share to one decimal place once the Session has nonzero cache reads or writes.
+- **Extension Status row** (§8.2): shows statuses below the Footer, with the existing Extension
+  ordering and styling rules. See [ADR 0011 §5.2](./0011-extensions-api.md#52-extension-dialogs-notifications-statuses-and-widgets).
+
 ## Considered options
 
 - **A `steer` command that pushes Steers into the Agent Run**, as the proposal named it. A pushed
@@ -1900,17 +1911,6 @@ On 2026-12-17, [CDA-448](https://datn-fit-hcmus.atlassian.net/browse/CDA-448)
   a throwaway Session that §5.8's notice would show to other terminals.
 - **A new Session when `--continue` finds nothing**, as Pi does, and **Pi's picker before any
   Session exists**, which needs a picker that runs without a Session Controller.
-
-On 2026-12-17, [CDA-413](https://datn-fit-hcmus.atlassian.net/browse/CDA-413) amended this record:
-
-- **Footer** (§8.2): replaces the Session Usage row and moves model information off the top
-  border. The Controller mirrors the Model Turn's cache read share of input plus cache reads
-  and writes (zero when all three are zero), model reasoning support, Thinking Level and
-  Automatic Compaction setting onto `TuiModel.session`. The share is restored from the latest
-  saved Model Turn, while Session Usage continues to include other requests. The TUI shows the
-  share to one decimal place once the Session has nonzero cache reads or writes.
-- **Extension Status row** (§8.2): shows statuses below the Footer, with the existing Extension
-  ordering and styling rules. See [ADR 0011 §5.2](./0011-extensions-api.md#52-extension-dialogs-notifications-statuses-and-widgets).
 
 ## Consequences
 

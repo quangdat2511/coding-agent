@@ -9,18 +9,22 @@ const MIN_GAP = 2;
 const CONTEXT_SEPARATOR = " · ";
 
 function contextDisplay({ context, autoCompactEnabled }: TuiSession) {
-  if (context === undefined) return { variants: [""], tone: undefined };
+  if (context === undefined) return { variants: [""], tone: undefined } as const;
   const approx = context.estimated ? "~" : "";
   const auto = autoCompactEnabled ? " (auto)" : "";
   if (context.window === undefined) {
     const tokens = approx + formatTokens(context.tokens);
-    return { variants: [tokens + auto, tokens], tone: undefined };
+    return { variants: [tokens + auto, tokens], tone: undefined } as const;
   }
   const percent = (context.tokens / context.window) * 100;
   const share = `${approx}${Math.round(percent)}%`;
   const full = `${share}/${formatTokens(context.window)}`;
   const tone = percent > 90 ? "error" : percent > 70 ? "warning" : undefined;
   return { variants: [full + auto, full, share + auto, share], tone } as const;
+}
+
+function leftWidth(usage: string, context: string): number {
+  return stringWidth(context === "" ? usage : usage + CONTEXT_SEPARATOR + context);
 }
 
 function footerLine(session: TuiSession, columns: number) {
@@ -55,21 +59,17 @@ function footerLine(session: TuiSession, columns: number) {
     { usage: essentialUsage, context: compactContext, model: shortModel },
   ];
   for (const candidate of candidates) {
-    const leftWidth =
-      stringWidth(candidate.usage) +
-      (candidate.context ? stringWidth(CONTEXT_SEPARATOR + candidate.context) : 0);
-    const gap = columns - leftWidth - stringWidth(candidate.model);
+    const gap =
+      columns - leftWidth(candidate.usage, candidate.context) - stringWidth(candidate.model);
     if (gap >= MIN_GAP) {
       return { ...candidate, gap, tone: context.tone };
     }
   }
 
   // Keep the compact context while the left fits, then give the right any remaining columns.
-  const leftWidth =
-    stringWidth(essentialUsage) +
-    (compactContext === "" ? 0 : stringWidth(CONTEXT_SEPARATOR + compactContext));
-  if (leftWidth <= columns) {
-    const remaining = columns - leftWidth;
+  const width = leftWidth(essentialUsage, compactContext);
+  if (width <= columns) {
+    const remaining = columns - width;
     const cut = truncate(shortModel, remaining - MIN_GAP);
     return {
       usage: essentialUsage,
