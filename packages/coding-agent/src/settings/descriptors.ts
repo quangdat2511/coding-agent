@@ -1,0 +1,48 @@
+export type SettingScope = "global" | "repo";
+export type SettingSource = "env" | "repo" | "global" | "default";
+export type SettingApplies = "immediate" | "next_run" | "next_startup";
+export type SettingValueKind = "boolean" | "enum" | "integer" | "model_reference" | "readonly";
+
+export type SettingValidation<T> =
+  | {
+      readonly ok: true;
+      readonly value: T;
+      readonly ignored?: (file: string) => string;
+    }
+  | { readonly ok: false; readonly rule: string };
+
+export interface SettingEnvOverride<T> {
+  readonly variable: string;
+  parse(trimmed: string): SettingValidation<T>;
+}
+
+export interface SettingUiMetadata {
+  readonly label: string;
+  readonly description: string;
+  readonly kind: SettingValueKind;
+  readonly options?: readonly string[];
+  readonly min?: number;
+  readonly max?: number;
+  readonly clearable?: boolean;
+  readonly readOnlyReason?: string;
+}
+
+export interface SettingKeyDescriptor<T = unknown> {
+  readonly key: string;
+  readonly globalOnly: boolean;
+  readonly headlessRelevant: boolean;
+  readonly envOverride?: SettingEnvOverride<T>;
+  readonly defaultValue: T | undefined;
+  readonly applies: SettingApplies;
+  validate(value: unknown): SettingValidation<T>;
+  // Only for bounded values such as booleans, enums and numbers: a notice shows what it returns.
+  formatValue?(value: T): string;
+  readonly ui: SettingUiMetadata | "hidden";
+}
+
+export interface SettingsSectionDescriptor {
+  readonly id: string;
+  readonly title: string;
+  readonly parentObjectKey?: string;
+  readonly keys: readonly SettingKeyDescriptor[];
+}
