@@ -40,9 +40,9 @@ without shifting the Prompt or Footer.
 _Avoid_: Command palette, dropdown, suggestion popup
 
 **Footer**:
-The area directly under the Prompt with a compact row for Session Usage, Context Tokens, and the
-active model's status. A second row appears underneath when Extensions report non-empty
-Extension Statuses.
+The area below the Prompt and any visible scope row, with a compact row for Session Usage,
+Context Tokens, and the active model's status. A second row appears underneath when Extensions
+report non-empty Extension Statuses.
 _Avoid_: Session Usage row, usage line, status bar
 
 **Queue strip**:
@@ -87,7 +87,7 @@ _Avoid_: Popup, modal, custom component
 
 **Extension Status**:
 A short, keyed text an Extension contributes to the conditional row in the Footer.
-_Avoid_: Status bar, footer
+_Avoid_: Status bar
 
 **Extension Widget**:
 A block of up to ten lines an Extension keeps between the Session separator and the Queue strip
