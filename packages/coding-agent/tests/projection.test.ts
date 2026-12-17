@@ -35,6 +35,7 @@ const SESSION: TuiModel["session"] = {
   id: "session-1",
   name: "",
   root: "/repo",
+  gitBranch: null,
   model: { provider: "google", id: "gemini-test" },
 };
 const EMPTY: TuiModel = { sessionView: [], session: SESSION, queue: { items: [] } };

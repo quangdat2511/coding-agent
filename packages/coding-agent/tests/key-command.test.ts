@@ -646,6 +646,7 @@ process.stdout.write(readFileSync(${JSON.stringify(keyFile)}));
           id: "s1",
           name: "test",
           root: home,
+          gitBranch: null,
           model: { provider: "openai", id: "gpt-4o" },
         },
         queue: { items: [] },

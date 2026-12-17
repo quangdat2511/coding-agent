@@ -392,7 +392,13 @@ function appendedLogEntriesOf(updates: readonly ControllerUpdate[]): SessionLogE
 
 function projectSessionView(log: readonly SessionLogEntry[]) {
   let model = {
-    session: { id: SAVED_SESSION_ID, name: "", root: "/repo", model: { provider: "g", id: "m" } },
+    session: {
+      id: SAVED_SESSION_ID,
+      name: "",
+      root: "/repo",
+      gitBranch: null,
+      model: { provider: "g", id: "m" },
+    },
     queue: { items: [] },
     slashCommands: [],
     sessionView: [],

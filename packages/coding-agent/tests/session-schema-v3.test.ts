@@ -527,6 +527,7 @@ describe("the Session view", () => {
       id: "session-1",
       name: "",
       root: "/repo",
+      gitBranch: null,
       model: { provider: "google", id: "gemini-test" },
     },
     queue: { items: [] },

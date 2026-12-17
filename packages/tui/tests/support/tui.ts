@@ -21,6 +21,7 @@ export const SESSION: TuiModel["session"] = {
   id: "session-1",
   name: "",
   root: "/repo",
+  gitBranch: null,
   model: { provider: "google", id: "gemini-test" },
 };
 

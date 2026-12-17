@@ -172,9 +172,13 @@ export function formatRoot(root: string, homeDirectory: string): string {
   return rest.startsWith("/") || rest.startsWith("\\") ? `~${rest}` : root;
 }
 
-// The left of the top border identifies the Session and Repository Root.
+// The left of the top border identifies the Repository Root, branch, and Session.
 export function sessionTitle(session: TuiSession, home: string): string {
-  return [session.name, formatRoot(session.root, home)].filter(Boolean).join(" · ");
+  const root = formatRoot(session.root, home);
+  const branch = session.gitBranch;
+  const checkout =
+    branch === null ? root : branch === "(detached)" ? `${root} ${branch}` : `${root} (${branch})`;
+  return session.name === "" ? checkout : `${checkout} · ${session.name}`;
 }
 
 // The right of the top border. During a run, a spinner with the Model Turn under way, which is 0

@@ -99,6 +99,7 @@ export interface ControllerState {
     readonly name: string;
     // The absolute Repository Root.
     readonly root: string;
+    readonly gitBranch: string | null;
     readonly autoCompactEnabled?: boolean;
     // The latest Model Turn's cache hit percentage, independent of cumulative Session Usage.
     readonly cacheHitRate?: number;
@@ -357,6 +358,7 @@ export interface SessionController {
   // The interactive startup settings belong to this controller across Session switches.
   readonly modelSettings?: ModelSettings;
   state(): ControllerState;
+  setGitBranch(branch: string | null): void;
   // Sends an `opened` with the current log and state at once, then every later update. Returns the
   // function that stops the updates.
   subscribe(listener: (update: ControllerUpdate) => void): () => void;
@@ -847,6 +849,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // Follow-up's run was refused at open. Undefined after a success.
   let waiting: WaitingReason | undefined;
   let stopping = false;
+  let gitBranch: string | null = null;
   let idle: PromiseWithResolvers<void> | undefined;
   const quit = Promise.withResolvers<void>();
   // Present until the naming request is sent. Aborted by a Quit or a signal, after which the answer
@@ -922,6 +925,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         id: session.id,
         name: session.name,
         root: session.root,
+        gitBranch,
         model: { ...session.model },
         ...(session.thinkingLevel === undefined ? {} : { thinkingLevel: session.thinkingLevel }),
         ...(options.autoCompactEnabled === undefined
@@ -2266,6 +2270,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
   return {
     ...(options.modelSettings === undefined ? {} : { modelSettings: options.modelSettings }),
     state,
+    setGitBranch(branch) {
+      const shown = branch === null ? null : redact(branch);
+      if (stopping || shown === gitBranch) return;
+      gitBranch = shown;
+      publishState();
+    },
     subscribe(listener) {
       listeners.add(listener);
       try {

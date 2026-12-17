@@ -209,6 +209,7 @@ describe("a new Session", () => {
       id: SAVED_SESSION_ID,
       name: "",
       root: "/repo",
+      gitBranch: null,
       model: { provider: "google", id: "gemini-test" },
     });
     expect("usage" in session).toBe(false);
@@ -2950,6 +2951,7 @@ describe("the Session Actions", () => {
       id: "new-1",
       name: "",
       root: "/repo",
+      gitBranch: null,
       model: { provider: "google", id: "gemini-test" },
     });
     expect(last?.type === "opened" && notices(last.log)).toEqual(["new-1 opened"]);
@@ -3071,6 +3073,7 @@ describe("the Session Actions", () => {
       id: RESUMED_ID,
       name: "saved task",
       root: "/repo",
+      gitBranch: null,
       model: { provider: "anthropic", id: "claude-resumed" },
       usage: { inputTokens: 10, outputTokens: 3 },
       cacheHitRate: 0,

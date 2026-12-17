@@ -343,7 +343,7 @@ describe("an Agent Run that a crash cut off", () => {
   const redraw = ({ log = [] }: OpenedSession) => {
     const empty: TuiModel = {
       sessionView: [],
-      session: { id: "s", name: "", root, model: { provider: "p", id: "m" } },
+      session: { id: "s", name: "", root, gitBranch: null, model: { provider: "p", id: "m" } },
       queue: { items: [] },
     };
     return log.reduce((model, entry) => projectSessionLogEntry(entry, model), empty);
