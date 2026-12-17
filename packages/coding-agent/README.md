@@ -686,7 +686,7 @@ The file holds one flat JSON object from an action id to a key or a list of keys
 
 ```json
 {
-  "session.new": "ctrl+t",
+  "session.new": "alt+n",
   "prompt.followUp": ["ctrl+shift+f", "alt+f"],
   "picker.open": [],
   "ext.git.status": "ctrl+g"

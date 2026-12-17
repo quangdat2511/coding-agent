@@ -25,6 +25,10 @@ export type KeyContext = "prompt" | "queue" | "edit" | "picker";
 // keeping the old text, or the Session picker. `notes.toggle` shows or hides the notes of every
 // compaction row. Each context's router handles exactly its own ids, so a binding added here and
 // not routed fails to typecheck.
+//
+// The union is closed, so the Stage 2 tickets that add actions (CDA-383 and CDA-387) extend it
+// themselves. They decide the default keys of those actions; this table only lets the person
+// rebind them (Amendment on CDA-410, point 3).
 export interface ContextBindings {
   readonly prompt:
     | "prompt.submit"

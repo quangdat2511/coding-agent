@@ -8,7 +8,7 @@ import { readAtMost } from "./files.ts";
 // the keys of the Full-screen TUI. Like the Settings File it is read once at startup, never from a
 // repository, and a problem in it is a notice, never a refusal: the TUI starts with the default
 // keys for whatever the file did not give. It is a flat JSON object from an action id to a key or
-// a list of keys, such as `{ "session.new": "ctrl+t", "picker.open": [], "run.cancel": ["ctrl+x"] }`.
+// a list of keys, such as `{ "session.new": "alt+n", "picker.open": [], "run.cancel": ["ctrl+x"] }`.
 // A list replaces the default keys of the action, and an empty one unbinds it.
 //
 // This loader reads the file and checks its shape. Whether an action exists, whether a key is one
