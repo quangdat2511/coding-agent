@@ -66,7 +66,8 @@ function findCheckout(root: string): GitCheckout | undefined {
 
 function headFromLink(target: string): string | undefined {
   // Older files-backend repositories can store HEAD as a link to its branch.
-  return target.startsWith("refs/heads/") ? `ref: ${target}` : undefined;
+  const ref = process.platform === "win32" ? target.replaceAll("\\", "/") : target;
+  return ref.startsWith("refs/heads/") ? `ref: ${ref}` : undefined;
 }
 
 function readInitialHead(path: string): string | undefined {
