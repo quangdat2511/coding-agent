@@ -771,6 +771,16 @@ state. Execution captures the Provider, Model, endpoint, headers, and credential
 Agent Run opens. A later registration change takes effect for subsequent Agent Runs. Cache Warming
 replays the binding captured with its request.
 
+**Amendment (CDA-362).** A pinned binding captures the credential source identity rather than
+expiring access-token bytes, so token refresh within that binding remains possible before each
+Model Turn. Registration and credential-binding generations use non-reused private identities
+(including same-id unregister and re-register), distinct from public snapshot revisions. An
+asynchronous authentication success or failure updates current state only if both the registration
+and credential binding are still current; obsolete outcomes neither replace metadata or status nor
+create a misleading revision. Execution ports remain separate from the data-only
+`ProviderDirectoryReader`, and process-lifetime caches and status for still-effective
+registrations persist across Session switches.
+
 The internal `ProviderDirectoryReader` exposes `snapshot()` and `subscribe()`. Its snapshot
 contains safe model metadata, configuration usability, Credential Status, and current problems.
 `listModels` includes all models. `listAvailableModels` requires usable configuration and a
@@ -1006,6 +1016,11 @@ perform no credential resolution or I/O. Drive publication cases through an inje
 state-update port that uses the same validation and commit path as the owner. Observe results
 through the reader, including no-op identity, rejected updates, and ordered reentrant delivery.
 HTTP-driven Credential Status transitions are covered by [CDA-361](https://datn-fit-hcmus.atlassian.net/browse/CDA-361).
+
+**Amendment (CDA-362).** Pinned request behavior, same-id unregister/re-register and
+replacement, interleaved out-of-order authentication outcomes, refresh-byte replacement within a
+binding, and subsequent-run bindings are verified through the existing composition root and injected
+ports over fake HTTP without adding a public test SDK.
 
 ### 10. Amendments
 
