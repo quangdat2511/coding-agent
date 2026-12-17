@@ -591,9 +591,10 @@ While the autocomplete list is open, four keys are handled **before** the `Key t
   rows with no visible Extension Status row, the frame still shows four candidates, the counter
   row, the `Prompt`, and both borders. At low heights the list can temporarily displace the
   `Footer`.
-- If the closed layout shows an Extension Status row, reserve its row and the `Footer` before
-  allocating space to the list. The list may take the last `Session view` row, keeping the
-  `Prompt`, `Footer`, and Extension Status at the same positions when it opens or closes.
+- If the closed layout shows an Extension Status row, keep the last `Session view` row and the
+  `Footer` while autocomplete is open. The Extension Status row gives way when the list needs
+  its space (ADR 0017 §4). When this happens, the `Prompt` and `Footer` move down one row and
+  return to their original positions when the list closes.
 
 #### 5.6 `@coding-agent/tui` boundary additions
 

@@ -37,7 +37,7 @@ _Avoid_: Input box, command line, system prompt
 **Slash-command autocomplete**:
 The candidate list shown directly above the Prompt when a single-line input starts with `/` and the
 cursor is at its end, listing matching Slash Commands or an Extension Command's argument completions
-without shifting the Prompt or Footer.
+while keeping the Prompt and Footer in place when the Frame has room.
 _Avoid_: Command palette, dropdown, suggestion popup
 
 **Footer**:

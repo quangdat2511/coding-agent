@@ -81,9 +81,8 @@ export function innerColumns(columns: number): number {
   return Math.max(1, columns - 2 * SIDE);
 }
 
-// On short terminals Extension Widgets give way before the Extension Status row, which
-// normally needs at least one Session view row. With autocomplete open, the list can use that
-// last row while the Footer and Extension Status stay anchored below the Prompt (ADR 0014 §5.5).
+// On short terminals Extension Widgets give way before the Extension Status row, which in
+// turn gives way before the last Session view row, including during autocomplete (ADR 0014 §5.5).
 // D5 (CDA-413): CDA-387's scope row belongs between the Prompt and Footer. It gives way before
 // the Extension Status row. The Footer keeps its existing drop priority.
 export function frameLayout(
@@ -101,18 +100,19 @@ export function frameLayout(
   const insideBorders = spare - Number(bottom) - Number(top);
   const wantedQueue = Math.max(0, queueRows);
   const wantedStrip = wantedQueue + Number(wantedQueue > 0);
-  // Check the closed layout first: a Footer, an Extension Status and a Session view row.
-  // Reserve the two bottom rows before autocomplete takes any space above the Prompt.
-  const extensionStatus = hasExtensionStatus && insideBorders - wantedStrip >= 3;
-  const reserved = extensionStatus ? 2 : 0;
-  const beforeAutocomplete = insideBorders - reserved;
-  const autocomplete = Math.min(Math.max(0, autocompleteRows), beforeAutocomplete);
-  const inside = beforeAutocomplete - autocomplete;
+  const afterRequestedStrip = insideBorders - wantedStrip;
+  const statusFitsWhenClosed = hasExtensionStatus && afterRequestedStrip >= 3;
+  // If the closed layout shows status, keep a Session view row and the Footer. The status
+  // gives up its row if the list needs it.
+  const autocompleteBudget = statusFitsWhenClosed ? afterRequestedStrip - 2 : insideBorders;
+  const autocomplete = Math.min(Math.max(0, autocompleteRows), autocompleteBudget);
+  const inside = insideBorders - autocomplete;
   const queue = Math.min(wantedQueue, inside);
   const stripSeparator = queue > 0 && inside - queue >= 1;
   const afterQueue = inside - queue - Number(stripSeparator);
-  const footer = extensionStatus || afterQueue >= 1;
-  const viewAndSeparator = afterQueue - Number(footer && !extensionStatus);
+  const footer = afterQueue >= 1;
+  const extensionStatus = hasExtensionStatus && afterQueue >= 3;
+  const viewAndSeparator = afterQueue - Number(footer) - Number(extensionStatus);
   // The widgets need the separator above the Prompt, which the strip may already have.
   const widgetSeparator = stripSeparator ? 0 : 1;
   const wanted = Math.max(0, widgetRows);

@@ -1081,8 +1081,9 @@ export interface TuiModel {
   before the Extension Status row. The status row normally needs at least one Session view row.
   The Footer drops only after the Session view has no rows and before the Prompt separator or Queue
   strip gives up space. An Approval takes the Extension Status row when it needs that row to show
-  the summary and Allow. Slash-command autocomplete can use the last Session view row while
-  the Footer and Extension Status remain anchored (ADR 0014 §5.5).
+  the summary and Allow. When autocomplete opens with a visible Extension Status row, the status
+  gives way before the last Session view row, and the Prompt and Footer move down one row if
+  the status is dropped (ADR 0014 §5.5).
 - Decision D5 of CDA-413 places the Stage 2 scope row (CDA-387) between the Prompt and Footer.
   The scope row gives up its space before the Extension Status row.
 - The **Footer** sits directly below the Prompt. The left side shows `↑ ↓ R W CH% $` and Context

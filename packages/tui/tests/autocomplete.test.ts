@@ -395,30 +395,35 @@ describe("slash-command autocomplete in the Full-screen TUI", () => {
     expect(hint(terminal)).not.toBe(AUTOCOMPLETE_HINTS);
   });
 
-  it("keeps Prompt, Footer and Extension Status stationary when autocomplete opens at 80×6", async () => {
-    const terminal = createTestTerminal(80, 6);
+  it.each([6, 7])("keeps the last Session view row with autocomplete at 80×%i", async (height) => {
+    const terminal = createTestTerminal(80, height);
     const tui = mountOn(terminal, {
-      sessionView: [],
+      sessionView: [{ kind: "notice", id: "n-1", text: "previous turn" }],
       slashCommands: COMMANDS.slice(0, 1),
       statuses: [{ extensionId: "git", key: "branch", spans: [{ text: "git: main" }] }],
     });
     await tui.flush();
     const closed = terminal.screen();
+    expect(closed[1]).toContain("previous turn");
+    expect(closed.at(-2)).toContain("git: main");
 
     await terminal.press("/");
     await tui.flush();
     const opened = terminal.screen();
-    expect(opened[1]).toContain("▸ /new");
-    expect(opened[2]).toContain("› /");
-    expect(opened.slice(3, 5)).toEqual(closed.slice(3, 5));
-    expect(opened[4]).toContain("git: main");
+    expect(opened[1]).toContain("previous turn");
+    expect(opened[2]).toContain("▸ /new");
+    expect(opened[3]).toContain("› /");
+    expect(opened[4]).toContain("↑0 ↓0");
+    if (height === 6) {
+      expect(opened.join("\n")).not.toContain("git: main");
+    } else {
+      expect(opened.slice(4, -1)).toEqual(closed.slice(4, -1));
+    }
 
     await terminal.press(KEYS.escape);
     await tui.flush();
     const dismissed = terminal.screen();
-    expect(dismissed[1]).not.toContain("▸ /new");
-    expect(dismissed[2]).toContain("› /");
-    expect(dismissed.slice(3, 5)).toEqual(closed.slice(3, 5));
+    expect(dismissed.map((row) => row.replace("› /", "›  "))).toEqual(closed);
   });
 
   it("wraps selection with Up/Down and scrolls the 5-row window", async () => {
