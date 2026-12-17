@@ -15,6 +15,7 @@ import { sessionViewRows } from "../src/rows.ts";
 import type { TuiActions, TuiArgumentCompletionItem, TuiSlashCommand } from "../src/types.ts";
 import { createTestTerminal, KEYS } from "./support/terminal.ts";
 import {
+  footerRow,
   hint,
   manualClock,
   mountOn,
@@ -26,7 +27,6 @@ import {
   type TestModel,
   unframe,
   unmountTui,
-  usageRow,
   viewport,
 } from "./support/tui.ts";
 
@@ -96,7 +96,7 @@ function autocompleteLines(
   terminal: ReturnType<typeof createTestTerminal>,
   count: number,
 ): string[] {
-  // Slash-command autocomplete sits directly above Prompt (-3), Usage (-2), Bottom border (-1).
+  // Slash-command autocomplete sits directly above Prompt (-3), Footer (-2), Bottom border (-1).
   const screen = terminal.screen();
   return screen.slice(-3 - count, -3).map(unframe);
 }
@@ -232,13 +232,13 @@ describe("autocomplete row layout and windowing", () => {
 });
 
 describe("frameLayout with autocomplete", () => {
-  it("claims height from Session view first, keeping Prompt, Usage, and bottom border stationary", () => {
+  it("claims height from Session view first, keeping Prompt, Footer, and bottom border stationary", () => {
     const closed = frameLayout(24, 1, 0, 0, 0);
     const open = frameLayout(24, 1, 0, 0, 6);
     expect(open.autocomplete).toBe(6);
     expect(open.promptTop).toBe(closed.promptTop);
     expect(open.sessionViewHeight).toBe(closed.sessionViewHeight - 6);
-    expect(open.usage).toBe(true);
+    expect(open.footer).toBe(true);
     expect(open.bottom).toBe(true);
   });
 
@@ -353,7 +353,7 @@ describe("Extension Message rendering", () => {
 });
 
 describe("slash-command autocomplete in the Full-screen TUI", () => {
-  it("opens directly above Prompt on single-line `/` with cursor at end, keeping Usage and border stationary", async () => {
+  it("opens directly above Prompt on single-line `/` with cursor at end, keeping Footer and border stationary", async () => {
     const { tui, terminal } = mount({
       sessionView: [{ kind: "user", id: "u-1", text: "previous task" }],
       session: {
@@ -373,7 +373,7 @@ describe("slash-command autocomplete in the Full-screen TUI", () => {
     expect(hint(terminal)).toBe(AUTOCOMPLETE_HINTS);
     expect(terminal.screen().findIndex((row) => row.includes("$0.01"))).toBe(usageBefore);
     expect(terminal.screen().length - 1).toBe(bottomBefore);
-    expect(usageRow(terminal)).toContain("$0.01");
+    expect(footerRow(terminal)).toContain("$0.01");
 
     const lines = autocompleteLines(terminal, 6);
     expect(lines[0]).toContain("▸ /new");
@@ -393,6 +393,37 @@ describe("slash-command autocomplete in the Full-screen TUI", () => {
     await tui.flush();
     expect(promptRows(terminal)).toEqual(["› /", ""]);
     expect(hint(terminal)).not.toBe(AUTOCOMPLETE_HINTS);
+  });
+
+  it.each([6, 7])("keeps the last Session view row with autocomplete at 80×%i", async (height) => {
+    const terminal = createTestTerminal(80, height);
+    const tui = mountOn(terminal, {
+      sessionView: [{ kind: "notice", id: "n-1", text: "previous turn" }],
+      slashCommands: COMMANDS.slice(0, 1),
+      statuses: [{ extensionId: "git", key: "branch", spans: [{ text: "git: main" }] }],
+    });
+    await tui.flush();
+    const closed = terminal.screen();
+    expect(closed[1]).toContain("previous turn");
+    expect(closed.at(-2)).toContain("git: main");
+
+    await terminal.press("/");
+    await tui.flush();
+    const opened = terminal.screen();
+    expect(opened[1]).toContain("previous turn");
+    expect(opened[2]).toContain("▸ /new");
+    expect(opened[3]).toContain("› /");
+    expect(opened[4]).toContain("↑0 ↓0");
+    if (height === 6) {
+      expect(opened.join("\n")).not.toContain("git: main");
+    } else {
+      expect(opened.slice(4, -1)).toEqual(closed.slice(4, -1));
+    }
+
+    await terminal.press(KEYS.escape);
+    await tui.flush();
+    const dismissed = terminal.screen();
+    expect(dismissed.map((row) => row.replace("› /", "›  "))).toEqual(closed);
   });
 
   it("wraps selection with Up/Down and scrolls the 5-row window", async () => {

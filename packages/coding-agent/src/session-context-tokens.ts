@@ -2,7 +2,7 @@ import { measureContextTokens } from "./compaction/context-tokens.ts";
 import type { SessionLogEntry } from "./session-log.ts";
 import { transcriptOf } from "./session-transcript.ts";
 
-// The Session's Context Tokens against the Context Window, at the end of the Session Usage row
+// The Session's Context Tokens against the Context Window, on the Footer
 // (ADR 0009 §12).
 export interface SessionContextTokens {
   readonly tokens: number;

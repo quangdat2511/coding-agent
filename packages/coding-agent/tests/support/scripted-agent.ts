@@ -247,7 +247,12 @@ export function scriptedAgent({
         models?.push(model);
         const sessionModel = namingModel(sessionName);
         const contextWindow = contextWindowFor(model.model, config.compaction);
+        const { provider, id, thinkingLevels } = model.model;
         return {
+          selection: {
+            model: { provider, id, ...(thinkingLevels === undefined ? {} : { reasoning: true }) },
+            ...(model.thinkingLevel === undefined ? {} : { thinkingLevel: model.thinkingLevel }),
+          },
           open: (request) => {
             const opened = open(request);
             return opened.ok ? { ...opened, turnOutputCap: null } : opened;

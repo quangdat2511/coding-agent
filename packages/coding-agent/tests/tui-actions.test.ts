@@ -32,6 +32,14 @@ type RepliesTheTuiReads = Assert<
   }[keyof TuiActions]
 >;
 
+// Requiring every field in the comparison makes optional fields count in the mirror check.
+type RequiredSession<T extends { readonly model: object }> = Required<T> & {
+  readonly model: Required<T["model"]>;
+};
+type SessionMirror = Assert<
+  Bidirectional<RequiredSession<ControllerState["session"]>, RequiredSession<TuiModel["session"]>>
+>;
+
 // Extension UI JSON mirror types stay in sync in both directions between ControllerState and TuiModel.
 type PendingDialogsMirror = Assert<
   Bidirectional<
@@ -65,12 +73,13 @@ const asHandler = (
 ): (<K extends keyof TuiActions>(id: K, args: TuiActions[K]["args"]) => TuiActions[K]["reply"]) =>
   controller.act;
 
-describe("TuiActions and Extension UI mirror types", () => {
-  it("mirrors the Session Controller's Actions and Extension UI state", () => {
+describe("TuiActions and TuiModel mirror types", () => {
+  it("mirrors the Session Controller's Actions and TUI state", () => {
     const checks: [
       EveryTuiActionIsAControllerAction,
       ArgsTheControllerTakes,
       RepliesTheTuiReads,
+      SessionMirror,
       PendingDialogsMirror,
       StatusesMirror,
       WidgetsMirror,
@@ -78,8 +87,8 @@ describe("TuiActions and Extension UI mirror types", () => {
       KeybindingsMirror,
       SlashCommandsMirror,
       CompactionMirror,
-    ] = [true, true, true, true, true, true, true, true, true, true];
-    expect(checks).toEqual([true, true, true, true, true, true, true, true, true, true]);
+    ] = [true, true, true, true, true, true, true, true, true, true, true];
+    expect(checks.every((check) => check === true)).toBe(true);
     expect(typeof asHandler).toBe("function");
   });
 });

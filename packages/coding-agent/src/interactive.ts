@@ -511,14 +511,12 @@ export async function runInteractiveWithDirectory(
       ...(savedSelection === undefined ? {} : { savedSelection }),
       notices: [...startupNotices, ...baseNotices, ...unloadedNotices],
     };
-    const { provider, id } = chosen.value.model;
     const rootLocks = createSessionLocks({ home, repoRoot: settings.repoRoot });
     // Ctrl+N and Ctrl+R take the new Session's lock first, and the controller releases the
     // previous one once it has switched (§5.5). §5.8's notice is not repeated.
     switcher = createSessionSwitcher({
       locks: rootLocks,
       prepared,
-      model: { provider, id },
       runs,
       given: options.args.model !== undefined,
       providerDirectory,
@@ -541,7 +539,8 @@ export async function runInteractiveWithDirectory(
     const controller = createSessionController({
       session,
       root: settings.repoRoot,
-      model: { provider, id },
+      ...runs.selection,
+      autoCompactEnabled: compaction.settings.enabled,
       limits: RUN_LIMITS_BY_PROFILE.default,
       modelSettings,
       openRun: runs.open,

@@ -182,12 +182,16 @@ export interface TuiSession {
   // The absolute Repository Root.
   readonly root: string;
   // The model the next Agent Run uses.
-  readonly model: { readonly provider: string; readonly id: string };
+  readonly model: { readonly provider: string; readonly id: string; readonly reasoning?: boolean };
+  readonly thinkingLevel?: "off" | "low" | "medium" | "high" | "max";
+  readonly autoCompactEnabled?: boolean;
+  // The latest Model Turn's cache hit percentage, independent of cumulative Session Usage.
+  readonly cacheHitRate?: number;
   // Cumulative tokens and cost across completed Model Turns of this Session. Absent until the
   // first Model Turn completes (ADR 0009 §8.1 and §12).
   readonly usage?: SessionUsage;
   // The Context Tokens of the next model request against the Context Window, at the end of the
-  // Session Usage row. Absent until the Session holds a Model Turn or a compaction (ADR 0009 §12).
+  // Footer. Absent until the Session holds a Model Turn or a compaction (ADR 0009 §12).
   readonly context?: SessionContextTokens;
 }
 

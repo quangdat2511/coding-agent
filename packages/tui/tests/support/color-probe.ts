@@ -107,6 +107,22 @@ await tui.flush();
 colors.wait = colorOf(terminal, "WAIT");
 colors.waitingState = colorOf(terminal, "! waiting");
 colors.waitingReason = colorOf(terminal, "Follow-ups wait");
+for (const percent of [70, 71, 90, 91]) {
+  tui.update({
+    sessionView: [],
+    session: { ...session, context: { window: 1_000, tokens: percent * 10, estimated: false } },
+    statuses: [
+      {
+        extensionId: "extension",
+        key: "status",
+        spans: [{ text: "Extension " }, { text: "status cyan", tone: "accent" }],
+      },
+    ],
+  });
+  await tui.flush();
+  colors[`context${percent}`] = colorOf(terminal, `${percent}%/1.0k`);
+}
+colors.statusTone = colorOf(terminal, "status cyan");
 // The Session picker's marks, and which rows are dimmed.
 tui.update({ sessionView: [], session });
 await terminal.press("\u0012");

@@ -260,11 +260,12 @@ describe("the Session", () => {
 
     expect(configs).toHaveLength(1);
     expect(configs[0]?.approvalPolicy).toBe("ask");
-    expect(run.tui.latest().session).toEqual({
+    expect(run.tui.latest().session).toMatchObject({
       id: SESSION_ID,
       name: "",
       root: repoRoot,
       model: { provider: "google", id: READ_ONLY_RUN.model },
+      autoCompactEnabled: true,
     });
     expect(run.tui.latest().run).toBeUndefined();
     await finish(run);
@@ -276,6 +277,7 @@ describe("the Session", () => {
       await waitFor(() => run.tui.mounted(), "the TUI");
       expect(run.tui.latest().session).not.toHaveProperty("context");
       await runCodingTask(run.tui, "Make the tests pass");
+      expect(run.tui.latest().session.cacheHitRate).toBe(0);
       expect(run.tui.latest().session.context).toMatchObject({
         window: DEFAULT_COMPACTION_SETTINGS.contextWindow,
         estimated: false,
@@ -446,6 +448,7 @@ describe("the Settings File", () => {
       "Ignored CODING_AGENT_COMPACTION: it must be true, 1, false or 0.",
     ]);
     expect(configs.map(({ compaction }) => compaction.enabled)).toEqual([false]);
+    expect(run.tui.latest().session.autoCompactEnabled).toBe(false);
     await finish(run);
   });
 
@@ -1886,7 +1889,7 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
     await save(SAVED_ID, "fix login redirect", scripted);
     const run = start({ withoutModel: true });
     await waitFor(() => run.tui.mounted(), "the TUI");
-    expect(run.tui.latest().session.model).toEqual(shown(lite));
+    expect(run.tui.latest().session.model).toMatchObject(shown(lite));
 
     expect(await run.tui.act("session.resume", { sessionId: SAVED_ID, discard: 0 })).toEqual({
       ok: true,
@@ -1910,7 +1913,7 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
     expect(await following.tui.act("session.resume", { sessionId: SAVED_ID, discard: 0 })).toEqual({
       ok: true,
     });
-    expect(following.tui.latest().session.model).toEqual(shown(flash));
+    expect(following.tui.latest().session.model).toMatchObject(shown(flash));
     expect(models.map(({ model }) => shown(model))).toEqual([shown(lite), shown(flash)]);
     expect(notices(following.tui.latest())).toEqual([]);
     await quit(following);
@@ -2368,7 +2371,7 @@ describe("the model, without --provider and --model", () => {
       prepare: scriptedAgent({ models }).prepare,
     });
 
-    expect(run.tui.latest().session.model).toEqual(shown(lite));
+    expect(run.tui.latest().session.model).toMatchObject(shown(lite));
     expect(models.map(({ model }) => shown(model))).toEqual([shown(lite)]);
     expect(notices(run.tui.latest())).toEqual([]);
     await quit(run);
@@ -3557,6 +3560,11 @@ describe("with the real Agent Run factory and a recorded provider", () => {
           });
           try {
             await waitFor(() => run.tui.mounted(), "the TUI");
+            expect(run.tui.latest().session).toMatchObject({
+              model: { reasoning: true },
+              thinkingLevel: "high",
+              autoCompactEnabled: false,
+            });
             await submit(run.tui, "First Coding Task with enough text to require a cut.");
             await awaitOutcomes(run.tui, 1);
             await waitFor(

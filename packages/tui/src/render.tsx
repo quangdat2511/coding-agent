@@ -9,6 +9,7 @@ import {
   dialogFieldLayout,
   dialogGeometry,
   dialogView,
+  extensionStatusSpans,
   initialDialogState,
   widgetRows,
 } from "./extension-ui.ts";
@@ -408,6 +409,7 @@ export function mountTui(
     // take.
     const stripHidden = approvalOpen || mode === "dialog" || mode === "picker";
     const widgets = stripHidden ? [] : widgetRows(model.widgets, inner);
+    const statuses = extensionStatusSpans(model.statuses, inner);
     // The selected item expands, and an edit grows, to as many rows as the Prompt does.
     const maxItemRows = maxPromptRows(screenRows);
     const editLayout = (rows: number): EditorLayout => ({
@@ -422,13 +424,14 @@ export function mountTui(
       maxItemRows,
     });
     const completion = autocomplete.currentView();
-    const layoutFor = (view: QueueStripView) =>
+    const layoutFor = (view: QueueStripView, hasStatus = statuses.length > 0) =>
       frameLayout(
         screenRows,
         prompt.rows.length,
         stripHidden ? 0 : queueStripHeight(model.queue, view),
         widgets.length,
         wantedAutocompleteRows(completion),
+        hasStatus,
       );
     let edited = editLayout(maxItemRows);
     let strip = stripView(edited);
@@ -448,11 +451,21 @@ export function mountTui(
         frame = layoutFor(strip);
       }
     }
-    const overlay = overlayGeometry(inner, frame.sessionViewHeight);
+    let overlay = overlayGeometry(inner, frame.sessionViewHeight);
+    // Give the status row to the Approval only when that restores a visible summary and Allow.
+    if (approvalOpen && frame.extensionStatus && !canAllow(overlay)) {
+      const withoutStatus = layoutFor(strip, false);
+      const withSummary = overlayGeometry(inner, withoutStatus.sessionViewHeight);
+      if (canAllow(withSummary)) {
+        frame = withoutStatus;
+        overlay = withSummary;
+      }
+    }
     const reasonLayout: EditorLayout = { kind: "row", columns: overlay.reasonColumns };
     const dialogBox = dialogGeometry(inner, frame.sessionViewHeight);
     return {
       completion,
+      statuses,
       widgets,
       dialogBox,
       columns,
@@ -545,6 +558,7 @@ export function mountTui(
       overlay,
       reasonLayout,
       strip,
+      statuses,
       widgets,
       dialogBox,
     } = measure();
@@ -637,8 +651,7 @@ export function mountTui(
           queue={queueRows}
           autocomplete={laidOutAutocomplete}
           prompt={prompt}
-          usage={model.session.usage}
-          context={model.session.context}
+          session={model.session}
           hints={keyHints(
             hintMode(mode, overlay.summaryRows, dialogBox.rows, frame.autocomplete > 0),
             bindings,
@@ -648,9 +661,9 @@ export function mountTui(
             model.compaction !== undefined,
           )}
           // A notice takes the whole bottom border, so a confirmation is never cut for the counts
-          // or Extension Statuses.
+          // at narrow widths.
           counts={input.notice === undefined ? queueCounts(model.queue) : ""}
-          statuses={input.notice === undefined ? model.statuses : undefined}
+          statuses={statuses}
           notice={input.notice}
           overlay={overlayProps}
           dialog={dialogProps}

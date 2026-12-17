@@ -176,8 +176,9 @@ its unfinished Tool Calls as `cancelled`, with a notice. The model is told that 
 cut off and that each of those Tool Calls may or may not have run. The next Coding Task then runs as
 usual.
 
-The Session Usage row of a reopened Session sums the Model Turns and the compaction summary
-requests that its Session file holds.
+In a reopened Session, the Footer shows cumulative Session Usage from the saved Model Turns,
+compaction summaries and Cache Warming requests. Its cache hit rate comes from the latest Model
+Turn.
 `--continue` cannot be combined with `--resume` or `--session`. With `--worktree <name>`, it
 reopens the newest Session of that Worktree (see [Worktrees](#worktrees)).
 
@@ -835,7 +836,7 @@ Hooks and tools get a `ctx.ui`:
   the Approvals. Call them from `tool_call`, from a tool's `execute` or from a shortcut; elsewhere
   they answer at once with nothing. `Esc` closes a dialog, and `confirm` then gives `false`.
 - `notify` shows a Session notice.
-- `setStatus` puts a short text on the right of the bottom border.
+- `setStatus` puts a short text in the Extension Status row below the Footer.
 - `setWidget` keeps a block of up to 10 lines above the Prompt.
 
 A tool can also draw its own call and result with `renderCall` and `renderResult`. UI is plain data,

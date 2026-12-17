@@ -2,7 +2,7 @@ import stringWidth from "string-width";
 import { BORDER, type BoxGeometry, boxGeometry } from "./box.ts";
 import { type Editor, type EditorLayout, editorView } from "./editor.ts";
 import { wrap } from "./rows.ts";
-import { collapseInline, oneLine, oneRow, truncate } from "./text.ts";
+import { oneRow, truncate } from "./text.ts";
 import type {
   ExtensionStatusEntry,
   ExtensionStyledLine,
@@ -11,7 +11,7 @@ import type {
   PendingExtensionDialog,
 } from "./types.ts";
 
-// What Extensions put on screen (ADR 0011 §5): Extension Statuses on the bottom border, Extension
+// What Extensions put on screen (ADR 0011 §5): Extension Statuses below the Footer, Extension
 // Widgets above the Queue strip and Extension Dialogs in the overlay slot. All arrive as plain
 // data, and this module lays them out without Ink, so what each shows on a narrow or short terminal
 // is tested as data.
@@ -20,7 +20,6 @@ import type {
 export const WIDGET_MAX_LINES = 10;
 
 const STATUS_SEPARATOR = " · ";
-const STATUS_SEPARATOR_WIDTH = stringWidth(STATUS_SEPARATOR);
 
 // Entries in the order they show: Extensions in the order the model first names them, which is
 // their load order, and the keys of one Extension in ascending order.
@@ -41,30 +40,12 @@ function makeSpan(text: string, tone: ExtensionStyledSpan["tone"]): ExtensionSty
   return tone === undefined ? { text } : { text, tone };
 }
 
-export function spansWidth(spans: readonly ExtensionStyledSpan[]): number {
-  let width = 0;
-  for (const span of spans) {
-    width += stringWidth(span.text);
-  }
-  return width;
-}
-
-// Sanitizes a status's styled spans for one border row: collapses whitespace runs to one space,
-// strips control characters, preserves spaces between spans, and trims outer whitespace.
+// Replace line breaks and tabs with spaces while preserving the styling of each span.
 function normalizeStatusSpans(line: ExtensionStyledLine): ExtensionStyledSpan[] {
-  const spans: ExtensionStyledSpan[] = [];
-  let prevEndedWithSpace = false;
-  for (const span of line) {
-    let text = collapseInline(span.text);
-    if (prevEndedWithSpace && text.startsWith(" ")) {
-      text = text.slice(1);
-    }
-    if (text === "") {
-      continue;
-    }
-    prevEndedWithSpace = text.endsWith(" ");
-    spans.push(makeSpan(text, span.tone));
-  }
+  const spans = line.flatMap((span) => {
+    const text = span.text.replace(/[\r\n\t]/g, " ").replace(/\p{Cc}/gu, "");
+    return text === "" ? [] : [makeSpan(text, span.tone)];
+  });
   while (spans.length > 0) {
     const first = spans[0];
     if (first === undefined) break;
@@ -90,103 +71,36 @@ function normalizeStatusSpans(line: ExtensionStyledLine): ExtensionStyledSpan[] 
   return spans;
 }
 
-// Cuts a multi-span status known to exceed `columns` down to at most `columns` columns, ending in
-// "…" while keeping each span's tone. Returns empty when no character fits before "…".
-function truncateStatusSpans(
-  spans: readonly ExtensionStyledSpan[],
+// The Extension Status row, ordered by Extension load order then key (ADR 0011 §5.2).
+export function extensionStatusSpans(
+  statuses: readonly ExtensionStatusEntry[] = [],
   columns: number,
 ): ExtensionStyledSpan[] {
-  if (columns < 2) {
-    return [];
+  const row: ExtensionStyledSpan[] = [];
+  for (const entry of orderedEntries(statuses)) {
+    const spans = normalizeStatusSpans(entry.spans);
+    if (stringWidth(spans.map((span) => span.text).join("")) === 0) continue;
+    if (row.length > 0) row.push({ text: STATUS_SEPARATOR });
+    for (const span of spans) row.push(span);
   }
-  const limit = columns - 1;
+
+  // Measure the joined text so a grapheme spanning two tones stays intact when the row is cut.
+  const text = row.map((span) => span.text).join("");
+  const clipped = truncate(text, columns);
+  if (clipped === text) return row;
+  if (clipped === "") return [];
+
   const kept: ExtensionStyledSpan[] = [];
-  let used = 0;
-  for (const span of spans) {
-    let chunk = "";
-    for (const { segment } of new Intl.Segmenter().segment(span.text)) {
-      const next = stringWidth(segment);
-      if (used + next > limit) {
-        if (used === 0) {
-          return [];
-        }
-        if (chunk !== "") {
-          kept.push(makeSpan(`${chunk}…`, span.tone));
-        } else {
-          const prev = kept.at(-1);
-          if (prev !== undefined) {
-            kept[kept.length - 1] = makeSpan(`${prev.text}…`, prev.tone);
-          }
-        }
-        return kept;
-      }
-      chunk += segment;
-      used += next;
+  let remaining = clipped.length - 1; // Exclude the ellipsis.
+  for (const span of row) {
+    if (remaining <= span.text.length) {
+      kept.push(makeSpan(`${span.text.slice(0, remaining)}…`, span.tone));
+      break;
     }
-    if (chunk !== "") {
-      kept.push(makeSpan(chunk, span.tone));
-    }
+    kept.push(span);
+    remaining -= span.text.length;
   }
   return kept;
-}
-
-// The right side of the bottom border: Extension Statuses alongside the queue counts, separated by
-// " · ", ordered by Extension load order then key (ADR 0011 §5.2). Counts are reserved first so
-// narrow terminals truncate or drop statuses before ever displacing counts.
-export function bottomRightSpans(
-  statuses: readonly ExtensionStatusEntry[] | undefined,
-  counts: string,
-  budget: number,
-): ExtensionStyledSpan[] {
-  if (budget <= 0) {
-    return [];
-  }
-  const cleanCounts = oneLine(counts);
-  const countsWidth = stringWidth(cleanCounts);
-  if (countsWidth > budget) {
-    return [];
-  }
-  const statusBudget = countsWidth > 0 ? budget - countsWidth - STATUS_SEPARATOR_WIDTH : budget;
-  const keptStatuses: ExtensionStyledSpan[][] = [];
-  let remaining = statusBudget;
-  if (remaining > 0 && statuses !== undefined && statuses.length > 0) {
-    for (const entry of orderedEntries(statuses)) {
-      const cleaned = normalizeStatusSpans(entry.spans);
-      const width = spansWidth(cleaned);
-      if (cleaned.length === 0 || width === 0) {
-        continue;
-      }
-      const sep = keptStatuses.length > 0 ? STATUS_SEPARATOR_WIDTH : 0;
-      const available = remaining - sep;
-      if (width <= available) {
-        keptStatuses.push(cleaned);
-        remaining -= sep + width;
-      } else {
-        const cut = truncateStatusSpans(cleaned, available);
-        if (cut.length > 0) {
-          keptStatuses.push(cut);
-        }
-        break;
-      }
-    }
-  }
-  const result: ExtensionStyledSpan[] = [];
-  for (let i = 0; i < keptStatuses.length; i++) {
-    if (i > 0) {
-      result.push({ text: STATUS_SEPARATOR });
-    }
-    const item = keptStatuses[i];
-    if (item !== undefined) {
-      result.push(...item);
-    }
-  }
-  if (cleanCounts !== "") {
-    if (result.length > 0) {
-      result.push({ text: STATUS_SEPARATOR });
-    }
-    result.push({ text: cleanCounts });
-  }
-  return result;
 }
 
 // A styled line cut to `columns` columns, ending in an ellipsis where it is cut. A widget line

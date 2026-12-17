@@ -164,6 +164,9 @@ Per [CDA-413 D5](https://datn-fit-hcmus.atlassian.net/browse/CDA-413?focusedComm
 short terminals the scope row drops before the Extension Status row. Drop the Extension Status
 row immediately after Extension Widgets and before dropping the last Session view row. Drop
 the main Footer row only after the Session view reaches zero rows. Keep the Prompt visible.
+When Slash-command autocomplete opens with a visible Extension Status row, the status gives
+way before the last Session view row. The Prompt and main Footer row can move down one row
+when the status is dropped (ADR 0014 §5.5).
 
 The CDA-408 prototype compared widths of 120, 80, and 50 columns and heights of 9, 7, 6, and 5
 rows. The chosen layout combines the single main row and left-aligned Extension Statuses from

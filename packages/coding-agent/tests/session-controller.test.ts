@@ -1985,6 +1985,30 @@ describe("Session Usage", () => {
     cost: { input: total, output: 0, cacheRead: 0, cacheWrite: 0, total },
   });
 
+  it("uses the latest live Model Turn inputs and cache writes, then resets to 0 for a turn without usage", async () => {
+    const started = start({
+      openRun: openUsageRuns([
+        () =>
+          textTurnStream("cached", {
+            ...priced(80, 1_000, 0.01),
+            cachedInputTokens: 60,
+            cacheWriteTokens: 20,
+          }),
+        () => textTurnStream("empty usage"),
+      ]),
+    });
+
+    expect(started.controller.state().session.cacheHitRate).toBeUndefined();
+    await started.controller.act("session.submit", { text: "first", kind: "steer" });
+    await started.controller.idle();
+    expect(started.controller.state().session.cacheHitRate).toBe(37.5);
+
+    await started.controller.act("session.submit", { text: "second", kind: "steer" });
+    await started.controller.idle();
+    expect(started.controller.state().session.cacheHitRate).toBe(0);
+    expect(started.controller.state().session.usage?.cacheReadTokens).toBe(60);
+  });
+
   it("opens with all saved Model Turns and adds the next Agent Run without counting settled totals", async () => {
     const started = start({
       savedSession: {
@@ -2826,6 +2850,7 @@ describe("the Session Actions", () => {
       root: "/repo",
       model: { provider: "anthropic", id: "claude-resumed" },
       usage: { inputTokens: 10, outputTokens: 3 },
+      cacheHitRate: 0,
     });
     expect(last?.type === "opened" && last.log.map((entry) => entry.type)).toEqual([
       "model_turn_completed",
@@ -3950,7 +3975,7 @@ describe("cache warming through the Session Controller", () => {
     );
   });
 
-  it("sums model_turn_completed and cache_warm usage on Resume", () => {
+  it("restores the latest Model Turn cache hit rate while summing cache warming usage on Resume", () => {
     const started = start({
       savedSession: {
         log: [
@@ -3996,6 +4021,7 @@ describe("cache warming through the Session Controller", () => {
       },
     });
 
+    expect(started.controller.state().session.cacheHitRate).toBeCloseTo(83.333);
     expect(started.controller.state().session.usage).toEqual({
       inputTokens: 100,
       outputTokens: 21,

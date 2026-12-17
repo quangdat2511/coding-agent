@@ -26,8 +26,7 @@ export type ReadyAgentRuns = Extract<PreparedAgentRuns, { readonly ok: true }>;
 export interface SessionSwitcherOptions {
   readonly locks: SessionLocks;
   readonly prepared: ReadyAgentRuns;
-  // The current Session's model and the Agent Runs opened with it.
-  readonly model: ModelId;
+  // The current Session's Agent Runs and their model selection.
   readonly runs: ModelAgentRuns;
   // Whether `model` came from --provider and --model, which every Session then keeps.
   readonly given: boolean;
@@ -62,7 +61,7 @@ const failed = (message: string) => ({ ok: false, reason: { code: "failed", mess
 
 export function createSessionSwitcher(options: SessionSwitcherOptions): InteractiveSessionSwitcher {
   const { locks, prepared, redact } = options;
-  let current = { model: options.model, runs: options.runs };
+  let current = options.runs;
   // The lock a switch took that is neither committed nor abandoned.
   let pending: HeldLock | undefined;
 
@@ -82,15 +81,15 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
 
   function switchOf(
     lock: HeldLock | undefined,
-    next: { readonly model: ModelId; readonly runs: ModelAgentRuns },
+    next: ModelAgentRuns,
     open: () => OpenedSession,
   ): SessionSwitch {
     pending = lock;
     return {
-      model: next.model,
-      contextWindow: next.runs.contextWindow,
-      openRun: next.runs.open,
-      compact: next.runs.compact,
+      ...next.selection,
+      contextWindow: next.contextWindow,
+      openRun: next.open,
+      compact: next.compact,
       open,
       commit() {
         pending = undefined;
@@ -124,7 +123,7 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
         );
       }
       const lock = taken.ok ? taken.lock : undefined;
-      const { runs } = current;
+      const runs = current;
       return {
         ok: true,
         opened: switchOf(lock, current, () => ({
@@ -160,23 +159,24 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
       if (!read.ok) return read;
       const { model, name } = read.read;
       let next = current;
+      const currentModel = current.selection.model;
       let kept: string | undefined;
       try {
         // A given model wins with no notice, as it does for --continue, so it skips these steps.
         if (options.given) {
           next = current;
         } else if (model === undefined) {
-          kept = keptModelNotice(current.model, undefined);
-        } else if (model.provider !== current.model.provider || model.id !== current.model.id) {
+          kept = keptModelNotice(currentModel, undefined);
+        } else if (model.provider !== currentModel.provider || model.id !== currentModel.id) {
           const checked = checkModel(
             { ...model, from: { id: sessionId, name } },
             options.providerDirectory,
             redact,
           );
           if (checked.ok) {
-            next = { model, runs: prepared.withModel(checked.value) };
+            next = prepared.withModel(checked.value);
           } else {
-            kept = keptModelNotice(current.model, checked.message);
+            kept = keptModelNotice(currentModel, checked.message);
           }
         }
       } catch (error) {

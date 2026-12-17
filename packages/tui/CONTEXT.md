@@ -13,7 +13,8 @@ _Avoid_: CLI output, command prompt, terminal framework
 **Frame**:
 The border around the whole Full-screen TUI, enclosing the Session view, Queue strip, Prompt, and
 Footer. The top border shows Repository Root, Git branch when present, Session name, and run
-state, while the bottom border shows mode key hints or a brief notice, plus queue counts.
+state. The bottom border shows mode key hints or a brief amber notice, with queue counts on the
+right.
 _Avoid_: Status bar, chrome
 
 **Key table**:
@@ -36,13 +37,14 @@ _Avoid_: Input box, command line, system prompt
 **Slash-command autocomplete**:
 The candidate list shown directly above the Prompt when a single-line input starts with `/` and the
 cursor is at its end, listing matching Slash Commands or an Extension Command's argument completions
-without shifting the Prompt or Footer.
+while keeping the Prompt and Footer in place when the Frame has room.
 _Avoid_: Command palette, dropdown, suggestion popup
 
 **Footer**:
-The area below the Prompt and any visible scope row, with a compact row for Session Usage,
-Context Tokens, and the active model's status. A second row appears underneath when Extensions
-report non-empty Extension Statuses.
+The area below the Prompt and any visible scope row. Its compact main row shows cumulative
+Session Usage, the latest Model Turn's cache hit rate, and Context Tokens on the left. The active
+model's status, including its Thinking Level when available, appears on the right. A second row
+appears underneath when Extensions report non-empty Extension Statuses.
 _Avoid_: Session Usage row, usage line, status bar
 
 **Queue strip**:
@@ -86,7 +88,8 @@ Session switch.
 _Avoid_: Popup, modal, custom component
 
 **Extension Status**:
-A short, keyed text an Extension contributes to the conditional row in the Footer.
+A short, keyed text an Extension contributes to the Footer. All visible Extension Statuses
+share one left-aligned row below the main row.
 _Avoid_: Status bar
 
 **Extension Widget**:
