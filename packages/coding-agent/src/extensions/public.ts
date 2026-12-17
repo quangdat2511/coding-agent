@@ -292,6 +292,17 @@ export interface CacheWarmingDecisionEventResult {
   readonly action?: CacheWarmingAction;
 }
 
+export type ResourcesDiscoverReason = "startup" | "reload";
+
+export interface ResourcesDiscoverEvent {
+  readonly cwd: string;
+  readonly reason: ResourcesDiscoverReason;
+}
+
+export interface ResourcesDiscoverEventResult {
+  readonly skillPaths?: readonly string[];
+}
+
 export interface ToolCallEventResult {
   readonly block: true;
   readonly reason: string;
@@ -335,6 +346,14 @@ export interface ExtensionAPI {
       ctx: ExtensionContext,
       // biome-ignore lint/suspicious/noConfusingVoidType: ADR 0011 §8.1 contract allows async handlers to return without a value
     ) => CacheWarmingDecisionEventResult | void | Promise<CacheWarmingDecisionEventResult | void>,
+  ): void;
+  on(
+    event: "resources_discover",
+    handler: (
+      event: ResourcesDiscoverEvent,
+      ctx: ExtensionContext,
+      // biome-ignore lint/suspicious/noConfusingVoidType: ADR 0015 §5.1 contract allows async handlers to return without a value
+    ) => ResourcesDiscoverEventResult | void | Promise<ResourcesDiscoverEventResult | void>,
   ): void;
 
   registerTool<S extends TObject>(definition: ExtensionToolDefinition<S>): void;

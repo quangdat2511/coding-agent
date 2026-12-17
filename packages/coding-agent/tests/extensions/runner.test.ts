@@ -17,6 +17,7 @@ import {
   createExtensionRunner,
   DEFAULT_COMMAND_COMPLETION_TIMEOUT_MS,
   DEFAULT_INPUT_HOOK_TIMEOUT_MS,
+  DEFAULT_RESOURCES_DISCOVER_TIMEOUT_MS,
   DEFAULT_SESSION_SHUTDOWN_TIMEOUT_MS,
   DEFAULT_SESSION_START_TIMEOUT_MS,
   DEFAULT_SYSTEM_PROMPT_SECTION_TIMEOUT_MS,
@@ -2111,5 +2112,280 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
       extensionId: "ext-idle",
       hook: "command",
     });
+  });
+});
+
+describe("ExtensionRunner — resources_discover hook (ADR 0015 §5)", () => {
+  it("exports DEFAULT_RESOURCES_DISCOVER_TIMEOUT_MS as 5_000 ms", () => {
+    expect(DEFAULT_RESOURCES_DISCOVER_TIMEOUT_MS).toBe(5_000);
+  });
+
+  it("dispatches sequentially in extension load order and handler registration order with per-extension source metadata", async () => {
+    const order: string[] = [];
+    const runner = createExtensionRunner({
+      sessionId: "sess-discover",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+
+    const txBuiltin = runner.beginExtensionLoad("ext-builtin", "builtin");
+    txBuiltin.api.on("resources_discover", async (ev) => {
+      expect(Object.isFrozen(ev)).toBe(true);
+      order.push(`builtin-1:${ev.reason}:${ev.cwd}`);
+      await Bun.sleep(15);
+      order.push("builtin-1:done");
+      return { skillPaths: ["/builtin/a"] };
+    });
+    txBuiltin.api.on("resources_discover", () => {
+      order.push("builtin-2");
+      return { skillPaths: ["/builtin/b"] };
+    });
+    txBuiltin.commit();
+
+    const txUser = runner.beginExtensionLoad("ext-user", "user");
+    txUser.api.on("resources_discover", () => {
+      order.push("user-1");
+      return undefined;
+    });
+    txUser.commit();
+
+    const txRepo = runner.beginExtensionLoad("ext-repo", "repo");
+    txRepo.api.on("resources_discover", () => {
+      order.push("repo-1");
+      return { skillPaths: ["./repo-skills"] };
+    });
+    txRepo.commit();
+
+    const txCli = runner.beginExtensionLoad("ext-cli", "cli");
+    txCli.api.on("resources_discover", () => {
+      order.push("cli-1");
+      return { skillPaths: ["/cli/skills"] };
+    });
+    txCli.commit();
+
+    const contributions = await runner.dispatchResourcesDiscover({
+      cwd: "/repo/sub",
+      reason: "startup",
+    });
+
+    expect(order).toEqual([
+      "builtin-1:startup:/repo/sub",
+      "builtin-1:done",
+      "builtin-2",
+      "user-1",
+      "repo-1",
+      "cli-1",
+    ]);
+    expect(contributions).toEqual([
+      {
+        extensionId: "ext-builtin",
+        source: "builtin",
+        skillPaths: ["/builtin/a", "/builtin/b"],
+      },
+      {
+        extensionId: "ext-repo",
+        source: "repo",
+        skillPaths: ["./repo-skills"],
+      },
+      {
+        extensionId: "ext-cli",
+        source: "cli",
+        skillPaths: ["/cli/skills"],
+      },
+    ]);
+  });
+
+  it("passes ExtensionContext with runId === undefined and reflects bound session entries on reload", async () => {
+    let entries: ExtensionEntry[] = [];
+    const observed: Array<{
+      reason: string;
+      runId: string | undefined;
+      sessionId: string;
+      entryCount: number;
+    }> = [];
+
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui: createStubUI(),
+      getSessionStore: () => createStubSessionStore(entries),
+      cancelRun: async () => false,
+    });
+
+    const tx = runner.beginExtensionLoad("ext-ctx", "user");
+    tx.api.on("resources_discover", (ev, ctx) => {
+      observed.push({
+        reason: ev.reason,
+        runId: ctx.runId,
+        sessionId: ctx.sessionId,
+        entryCount: ctx.session.getEntries().length,
+      });
+      return { skillPaths: ["/skills"] };
+    });
+    tx.commit();
+
+    // Even if an active run were set, resources_discover must see runId === undefined.
+    runner.setActiveRun("run-active", new AbortController().signal);
+    await runner.dispatchResourcesDiscover({ cwd: "/repo", reason: "startup" });
+
+    entries = [{ customType: "state", data: { v: 1 }, occurredAt: "2026-01-01T00:00:00.000Z" }];
+    await runner.dispatchResourcesDiscover({ cwd: "/repo", reason: "reload" });
+
+    expect(observed).toEqual([
+      { reason: "startup", runId: undefined, sessionId: "sess-1", entryCount: 0 },
+      { reason: "reload", runId: undefined, sessionId: "sess-1", entryCount: 1 },
+    ]);
+  });
+
+  it("disallows Extension Dialogs during resources_discover and records a warning diagnostic", async () => {
+    const diagnostics: ExtensionDiagnostic[] = [];
+    const uiCalls: string[] = [];
+    const runner = createExtensionRunner({
+      sessionId: "sess-ui",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui: {
+        select: async (title) => {
+          uiCalls.push(`select:${title}`);
+          return "picked";
+        },
+        confirm: async (title) => {
+          uiCalls.push(`confirm:${title}`);
+          return true;
+        },
+        input: async (title) => {
+          uiCalls.push(`input:${title}`);
+          return "typed";
+        },
+        editor: async (title) => {
+          uiCalls.push(`editor:${title}`);
+          return "edited";
+        },
+        notify: (text) => {
+          uiCalls.push(`notify:${text}`);
+        },
+        setStatus: () => undefined,
+        setWidget: () => undefined,
+      },
+      cancelRun: async () => false,
+      onDiagnostic: (diag) => diagnostics.push(diag),
+    });
+
+    const results: Record<string, unknown> = {};
+    const tx = runner.beginExtensionLoad("ext-dialog", "user");
+    tx.api.on("resources_discover", async (_ev, ctx) => {
+      ctx.ui.notify("discovering");
+      results.select = await ctx.ui.select("Pick", ["a"]);
+      results.confirm = await ctx.ui.confirm("Ok?");
+      results.input = await ctx.ui.input("Name");
+      results.editor = await ctx.ui.editor("Body");
+      return { skillPaths: ["/ok"] };
+    });
+    tx.commit();
+
+    const contributions = await runner.dispatchResourcesDiscover({
+      cwd: "/repo",
+      reason: "startup",
+    });
+
+    expect(results).toEqual({
+      select: undefined,
+      confirm: false,
+      input: undefined,
+      editor: undefined,
+    });
+    expect(uiCalls).toEqual(["notify:discovering"]);
+    expect(diagnostics.map((d) => ({ hook: d.hook, level: d.level }))).toEqual([
+      { hook: "resources_discover", level: "warning" },
+      { hook: "resources_discover", level: "warning" },
+      { hook: "resources_discover", level: "warning" },
+      { hook: "resources_discover", level: "warning" },
+    ]);
+    expect(contributions).toEqual([
+      { extensionId: "ext-dialog", source: "user", skillPaths: ["/ok"] },
+    ]);
+  });
+
+  it("isolates throws, timeouts, malformed returns, and invalid skillPaths elements with redacted diagnostics", async () => {
+    const diagnostics: ExtensionDiagnostic[] = [];
+    const notices: ExtensionNotice[] = [];
+    const runner = createExtensionRunner({
+      sessionId: "sess-isolate",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+      redact: (text) => text.replaceAll("SECRET_TOKEN", "[REDACTED]"),
+      onDiagnostic: (diag) => diagnostics.push(diag),
+      onNotice: (notice) => notices.push(notice),
+      resourcesDiscoverTimeoutMs: 40,
+    });
+
+    const txBad = runner.beginExtensionLoad("ext-bad", "repo");
+    txBad.api.on("resources_discover", () => {
+      throw new Error("boom SECRET_TOKEN");
+    });
+    txBad.api.on("resources_discover", async () => {
+      await Bun.sleep(200);
+      return { skillPaths: ["/never"] };
+    });
+    txBad.api.on("resources_discover", () => "not-an-object" as unknown as undefined);
+    txBad.api.on("resources_discover", () => ({
+      skillPaths: "not-an-array" as unknown as readonly string[],
+    }));
+    txBad.api.on("resources_discover", () => ({
+      get skillPaths(): readonly string[] {
+        throw new Error("getter failed SECRET_TOKEN");
+      },
+    }));
+    txBad.api.on("resources_discover", () => ({
+      skillPaths: [
+        "./valid-1",
+        "",
+        "   \t\n ",
+        123 as unknown as string,
+        null as unknown as string,
+        "./valid-2",
+      ],
+    }));
+    txBad.commit();
+
+    const txGood = runner.beginExtensionLoad("ext-good", "cli");
+    txGood.api.on("resources_discover", () => ({
+      skillPaths: ["/good/skills"],
+    }));
+    txGood.commit();
+
+    const contributions = await runner.dispatchResourcesDiscover({
+      cwd: "/repo",
+      reason: "startup",
+    });
+
+    expect(contributions).toEqual([
+      {
+        extensionId: "ext-bad",
+        source: "repo",
+        skillPaths: ["./valid-1", "./valid-2"],
+      },
+      {
+        extensionId: "ext-good",
+        source: "cli",
+        skillPaths: ["/good/skills"],
+      },
+    ]);
+
+    expect(diagnostics.every((d) => d.hook === "resources_discover")).toBe(true);
+    expect(diagnostics.some((d) => d.message.includes("[REDACTED]"))).toBe(true);
+    expect(diagnostics.some((d) => d.message.includes("SECRET_TOKEN"))).toBe(false);
+    expect(diagnostics.some((d) => d.message.includes("timed out"))).toBe(true);
+    // 1 throw + 1 timeout + 1 non-object + 1 non-array skillPaths + 1 throwing getter + 4 invalid elements
+    expect(diagnostics).toHaveLength(9);
+    expect(notices.some((n) => n.message.includes("SECRET_TOKEN"))).toBe(false);
+
+    await runner.shutdown({ reason: "quit" });
+    expect(await runner.dispatchResourcesDiscover({ cwd: "/repo", reason: "reload" })).toEqual([]);
   });
 });

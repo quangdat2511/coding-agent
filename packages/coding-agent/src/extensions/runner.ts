@@ -8,6 +8,7 @@ import type {
   ToolRegistry,
 } from "@coding-agent/agent-core";
 import type { TSchema } from "typebox";
+import type { ExtensionSource } from "./discovery.ts";
 import { sanitizeErrorMessage } from "./errors.ts";
 import type { LoadedExtension } from "./loader.ts";
 import type {
@@ -31,6 +32,8 @@ import type {
   ExtensionUIContext,
   InputEvent,
   InputEventResult,
+  ResourcesDiscoverEvent,
+  ResourcesDiscoverEventResult,
   SessionShutdownEvent,
   SessionStartEvent,
   ToolCallEvent,
@@ -48,6 +51,7 @@ export const DEFAULT_SESSION_START_TIMEOUT_MS = 10_000;
 export const DEFAULT_SESSION_SHUTDOWN_TIMEOUT_MS = 5_000;
 export const DEFAULT_INPUT_HOOK_TIMEOUT_MS = 5_000;
 export const DEFAULT_CACHE_WARMING_DECISION_TIMEOUT_MS = 5_000;
+export const DEFAULT_RESOURCES_DISCOVER_TIMEOUT_MS = 5_000;
 export const DEFAULT_SYSTEM_PROMPT_SECTION_TIMEOUT_MS = 5_000;
 export const DEFAULT_COMMAND_COMPLETION_TIMEOUT_MS = 1_000;
 export const MAX_OBSERVER_QUEUE_SIZE = 1024;
@@ -141,6 +145,7 @@ export interface CreateExtensionRunnerOptions {
   readonly sessionShutdownTimeoutMs?: number;
   readonly inputTimeoutMs?: number;
   readonly cacheWarmingDecisionTimeoutMs?: number;
+  readonly resourcesDiscoverTimeoutMs?: number;
   readonly systemPromptSectionTimeoutMs?: number;
   readonly commandCompletionTimeoutMs?: number;
 }
@@ -154,6 +159,12 @@ export interface CacheWarmingDecisionDispatchOutcome {
   readonly extensionOverride: boolean;
 }
 
+export interface ResourcesDiscoverContribution {
+  readonly extensionId: string;
+  readonly source: ExtensionSource;
+  readonly skillPaths: readonly string[];
+}
+
 export interface RenderedSystemPromptSection {
   readonly extensionId: string;
   readonly id: string;
@@ -162,7 +173,7 @@ export interface RenderedSystemPromptSection {
 }
 
 export interface ExtensionRunner {
-  beginExtensionLoad(extensionId: string): ExtensionRunnerLoadTransaction;
+  beginExtensionLoad(extensionId: string, source?: ExtensionSource): ExtensionRunnerLoadTransaction;
   registerLoadedExtension(extension: LoadedExtension): void;
   getExtensionContext(extensionId: string): ExtensionContext;
   setSessionId(sessionId: string): void;
@@ -184,6 +195,9 @@ export interface ExtensionRunner {
     event: CacheWarmingDecisionEvent,
     signal?: AbortSignal,
   ): Promise<CacheWarmingDecisionDispatchOutcome>;
+  dispatchResourcesDiscover(
+    event: ResourcesDiscoverEvent,
+  ): Promise<readonly ResourcesDiscoverContribution[]>;
   /**
    * Wraps every tool in `registry` so `tool_call` hooks execute outermost in `prepare`
    * (after Agent Core Schema Validation, before any `wrapTool` `prepare` and before Approval).
@@ -240,6 +254,11 @@ interface ExtensionHookHandlerMap {
     ctx: ExtensionContext,
     // biome-ignore lint/suspicious/noConfusingVoidType: ADR 0011 §8.1 contract allows async handlers to return without a value
   ) => CacheWarmingDecisionEventResult | void | Promise<CacheWarmingDecisionEventResult | void>;
+  readonly resources_discover: (
+    event: ResourcesDiscoverEvent,
+    ctx: ExtensionContext,
+    // biome-ignore lint/suspicious/noConfusingVoidType: ADR 0015 §5.1 contract allows async handlers to return without a value
+  ) => ResourcesDiscoverEventResult | void | Promise<ResourcesDiscoverEventResult | void>;
 }
 
 type DialogDisallowedHook =
@@ -247,7 +266,8 @@ type DialogDisallowedHook =
   | "session_start"
   | "session_shutdown"
   | "run_event"
-  | "cache_warming_decision";
+  | "cache_warming_decision"
+  | "resources_discover";
 
 type IssueEmitter = (
   extensionId: string,
@@ -342,6 +362,54 @@ function parseShortcutCommand(
   const name = rest.slice(lastDot + 1);
   if (!SHORTCUT_NAME_PATTERN.test(name)) return undefined;
   return { extensionId, name };
+}
+
+function collectResourcesDiscoverSkillPaths(
+  extensionId: string,
+  outcome: unknown,
+  target: string[],
+  emitIssue: IssueEmitter,
+): void {
+  if (outcome === undefined) {
+    return;
+  }
+  if (outcome === null || typeof outcome !== "object" || Array.isArray(outcome)) {
+    emitIssue(
+      extensionId,
+      "resources_discover",
+      `Extension "${extensionId}" resources_discover hook returned a non-object result; skipping handler`,
+      "warning",
+    );
+    return;
+  }
+
+  const rawSkillPaths = (outcome as Record<string, unknown>).skillPaths;
+  if (rawSkillPaths === undefined) {
+    return;
+  }
+  if (!Array.isArray(rawSkillPaths)) {
+    emitIssue(
+      extensionId,
+      "resources_discover",
+      `Extension "${extensionId}" resources_discover hook returned non-array skillPaths; skipping handler`,
+      "warning",
+    );
+    return;
+  }
+
+  for (let i = 0; i < rawSkillPaths.length; i++) {
+    const entry = rawSkillPaths[i];
+    if (typeof entry !== "string" || entry.trim().length === 0) {
+      emitIssue(
+        extensionId,
+        "resources_discover",
+        `Extension "${extensionId}" resources_discover skillPaths[${i}] must be a non-empty string; skipping entry`,
+        "warning",
+      );
+      continue;
+    }
+    target.push(entry);
+  }
 }
 
 function combineAbortSignals(signals: readonly AbortSignal[]): AbortSignal {
@@ -528,6 +596,7 @@ class ExtensionObserverQueue {
 
 interface RegisteredExtensionState {
   readonly extensionId: string;
+  source: ExtensionSource;
   readonly hooks: ExtensionHookRegistration[];
   readonly sections: Map<string, ExtensionSystemPromptSection>;
   readonly shortcuts: Map<string, ExtensionShortcutOptions>;
@@ -580,6 +649,8 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
   const inputTimeoutMs = options.inputTimeoutMs ?? DEFAULT_INPUT_HOOK_TIMEOUT_MS;
   const cacheWarmingDecisionTimeoutMs =
     options.cacheWarmingDecisionTimeoutMs ?? DEFAULT_CACHE_WARMING_DECISION_TIMEOUT_MS;
+  const resourcesDiscoverTimeoutMs =
+    options.resourcesDiscoverTimeoutMs ?? DEFAULT_RESOURCES_DISCOVER_TIMEOUT_MS;
   const systemPromptSectionTimeoutMs =
     options.systemPromptSectionTimeoutMs ?? DEFAULT_SYSTEM_PROMPT_SECTION_TIMEOUT_MS;
   const commandCompletionTimeoutMs =
@@ -876,6 +947,15 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
         enumerable: true,
       },
     };
+    if (hook === "resources_discover") {
+      descriptorMap.runId = {
+        get() {
+          assertNotInvalidated(extensionId, "Context");
+          return undefined;
+        },
+        enumerable: true,
+      };
+    }
     if (extraSignal !== undefined || activeRunSignal !== undefined) {
       // Keep hook cancellation aligned with tool contexts and the active Agent Run.
       const signals = [runnerAbortController.signal];
@@ -988,7 +1068,10 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
     });
   };
 
-  const getOrCreateExtensionState = (extensionId: string): RegisteredExtensionState => {
+  const getOrCreateExtensionState = (
+    extensionId: string,
+    source?: ExtensionSource,
+  ): RegisteredExtensionState => {
     let state = extensionsById.get(extensionId);
     if (state === undefined) {
       const hooks: ExtensionHookRegistration[] = [];
@@ -1002,6 +1085,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       );
       state = {
         extensionId,
+        source: source ?? "user",
         hooks,
         sections: new Map(),
         shortcuts: new Map(),
@@ -1011,6 +1095,8 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       };
       extensions.push(state);
       extensionsById.set(extensionId, state);
+    } else if (source !== undefined) {
+      state.source = source;
     }
     return state;
   };
@@ -1040,7 +1126,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
     target.set(name, shortcutOptions);
   };
 
-  const createLoadTransaction = (extensionId: string) => {
+  const createLoadTransaction = (extensionId: string, source?: ExtensionSource) => {
     assertNotInvalidated(extensionId, "API");
     let phase: "loading" | "committed" | "rolled_back" = "loading";
     const stagedHooks: ExtensionHookRegistration[] = [];
@@ -1122,7 +1208,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       commit(): void {
         assertNotInvalidated(extensionId, "API");
         if (phase !== "loading") return;
-        const state = getOrCreateExtensionState(extensionId);
+        const state = getOrCreateExtensionState(extensionId, source);
         for (const section of stagedSections.values()) {
           if (state.sections.has(section.id)) {
             rollback();
@@ -1163,8 +1249,11 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
     };
   };
 
-  const beginExtensionLoad = (extensionId: string): ExtensionRunnerLoadTransaction => {
-    const tx = createLoadTransaction(extensionId);
+  const beginExtensionLoad = (
+    extensionId: string,
+    source?: ExtensionSource,
+  ): ExtensionRunnerLoadTransaction => {
+    const tx = createLoadTransaction(extensionId, source);
     return {
       api: tx.api,
       commit: tx.commit,
@@ -1173,7 +1262,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
   };
 
   const registerLoadedExtension = (extension: LoadedExtension): void => {
-    const tx = createLoadTransaction(extension.id);
+    const tx = createLoadTransaction(extension.id, extension.source);
     try {
       for (const hook of extension.registrations.hooks) {
         tx.registerHook(hook.event, hook.handler);
@@ -1424,6 +1513,67 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
         action: resolvedAction,
         extensionOverride: resolvedAction !== event.action,
       };
+    },
+    async dispatchResourcesDiscover(
+      event: ResourcesDiscoverEvent,
+    ): Promise<readonly ResourcesDiscoverContribution[]> {
+      const isShortCircuited = (): boolean => invalidated || shutdownPromise !== undefined;
+      if (isShortCircuited()) {
+        return [];
+      }
+
+      const frozenEvent: ResourcesDiscoverEvent = Object.freeze({
+        cwd: event.cwd,
+        reason: event.reason,
+      });
+
+      const snapshot = extensions.map((ext) => ({
+        extensionId: ext.extensionId,
+        source: ext.source,
+        handlers: filterExtensionHandlers(ext.hooks, "resources_discover"),
+      }));
+
+      const contributions: ResourcesDiscoverContribution[] = [];
+      for (const { extensionId, source, handlers } of snapshot) {
+        if (isShortCircuited()) {
+          break;
+        }
+        if (handlers.length === 0) {
+          continue;
+        }
+
+        const skillPaths: string[] = [];
+        const ctx = getHookContextWithoutDialogs(extensionId, "resources_discover");
+        for (const handler of handlers) {
+          if (isShortCircuited()) {
+            break;
+          }
+          try {
+            const outcome = await runWithTimeout(
+              () => handler(frozenEvent, ctx),
+              resourcesDiscoverTimeoutMs,
+              `Extension "${extensionId}" resources_discover hook`,
+            );
+            collectResourcesDiscoverSkillPaths(extensionId, outcome, skillPaths, emitIssue);
+          } catch (error) {
+            emitIssue(
+              extensionId,
+              "resources_discover",
+              `Extension "${extensionId}" resources_discover hook failed: ${sanitizeErrorMessage(error, redact, "extension error")}`,
+            );
+          }
+        }
+
+        if (skillPaths.length > 0) {
+          contributions.push({
+            extensionId,
+            source,
+            skillPaths,
+          });
+        }
+      }
+
+      return contributions;
     },
     decorateTool<S extends TSchema>(tool: ExecutableTool<S>): ExecutableTool<S> {
       return {

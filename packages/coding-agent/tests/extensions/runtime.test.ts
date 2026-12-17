@@ -815,4 +815,120 @@ describe("createStartupExtensionRuntime", () => {
 
     await runtime.shutdown("quit");
   });
+
+  it("dispatches resources_discover in Built-in -> User -> Repo -> CLI order with accurate source metadata and session entries on reload", async () => {
+    const cwdDir = join(repoDir, "nested");
+    await mkdir(join(homeDir, "extensions"), { recursive: true });
+    await mkdir(join(repoDir, ".coding-agent", "extensions"), { recursive: true });
+    await mkdir(cwdDir, { recursive: true });
+
+    const userExtPath = join(homeDir, "extensions", "user-skills.ts");
+    const repoExtPath = join(repoDir, ".coding-agent", "extensions", "repo-skills.ts");
+    const cliExtPath = join(sandbox, "cli-skills.ts");
+
+    await writeFile(
+      userExtPath,
+      [
+        "export default function (api) {",
+        "  api.on('resources_discover', (ev, ctx) => ({",
+        "    skillPaths: ['user:' + ev.reason + ':' + ev.cwd + ':run=' + String(ctx.runId) + ':entries=' + ctx.session.getEntries().length],",
+        "  }));",
+        "}",
+      ].join("\n"),
+    );
+    await writeFile(
+      repoExtPath,
+      [
+        "export default function (api) {",
+        "  api.on('resources_discover', () => ({ skillPaths: ['./repo-skills'] }));",
+        "}",
+      ].join("\n"),
+    );
+    await writeFile(
+      cliExtPath,
+      [
+        "export default function (api) {",
+        "  api.on('resources_discover', () => ({ skillPaths: ['/cli-skills'] }));",
+        "}",
+      ].join("\n"),
+    );
+
+    const runtime = await createStartupExtensionRuntime({
+      mode: "interactive",
+      sessionId: "sess-discover",
+      codingAgentHome: homeDir,
+      repoRoot: repoDir,
+      cwd: cwdDir,
+      cliExtensions: [cliExtPath],
+      trustRepoExtensions: true,
+      builtins: [
+        {
+          id: "builtin:skills",
+          setup: (api) => {
+            api.on("resources_discover", () => ({ skillPaths: ["/builtin-skills"] }));
+          },
+        },
+      ],
+      redact: (text) => text,
+      cancelRun: async () => false,
+    });
+
+    expect(await runtime.dispatchResourcesDiscover("startup")).toEqual([]);
+
+    const workspace = await createWorkspaceResolver(repoDir);
+    if (!workspace.ok) throw new Error(workspace.message);
+    if (runtime.binding === undefined) throw new Error("expected binding");
+    const prepared = await runtime.binding.prepare({
+      workspace: workspace.workspace,
+      baseTools: createBaseTools(),
+    });
+    if (!prepared.ok) throw new Error(prepared.message);
+
+    // Startup before bindSession: ctx.session.getEntries() is empty and sources are preserved.
+    const startupContributions = await runtime.dispatchResourcesDiscover("startup");
+    expect(startupContributions).toEqual([
+      {
+        extensionId: "builtin:skills",
+        source: "builtin",
+        skillPaths: ["/builtin-skills"],
+      },
+      {
+        extensionId: "user-skills",
+        source: "user",
+        skillPaths: [`user:startup:${cwdDir}:run=undefined:entries=0`],
+      },
+      {
+        extensionId: "repo-skills",
+        source: "repo",
+        skillPaths: ["./repo-skills"],
+      },
+      {
+        extensionId: "cli-skills",
+        source: "cli",
+        skillPaths: ["/cli-skills"],
+      },
+    ]);
+
+    // Bind session entries owned by user-skills, then dispatch reload.
+    runtime.bindSession({
+      entries: [
+        {
+          extension: "user-skills",
+          customType: "saved",
+          data: { ok: true },
+          occurredAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+      writeEntry: () => undefined,
+    });
+
+    const reloadContributions = await runtime.dispatchResourcesDiscover("reload");
+    expect(reloadContributions[1]).toEqual({
+      extensionId: "user-skills",
+      source: "user",
+      skillPaths: [`user:reload:${cwdDir}:run=undefined:entries=1`],
+    });
+
+    await runtime.shutdown("quit");
+  });
 });
