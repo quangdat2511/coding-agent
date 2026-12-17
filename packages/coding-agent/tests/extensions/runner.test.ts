@@ -157,7 +157,7 @@ describe("ExtensionRunner — ExtensionContext assembly, registration, and stale
       cancelRun: async () => false,
     });
 
-    const tx = runner.beginExtensionLoad("ext-a");
+    const tx = runner.beginExtensionLoad("ext-a", "user");
     tx.api.on("session_start", () => {});
     tx.commit();
 
@@ -230,7 +230,7 @@ describe("ExtensionRunner — session_start and session_shutdown lifecycle hooks
       cancelRun: async () => false,
     });
 
-    const txA = runner.beginExtensionLoad("ext-a");
+    const txA = runner.beginExtensionLoad("ext-a", "user");
     txA.api.on("session_start", async (event) => {
       order.push(`a1:${event.reason}`);
       // Registering a new handler during dispatch must not run in the current snapshot.
@@ -243,7 +243,7 @@ describe("ExtensionRunner — session_start and session_shutdown lifecycle hooks
     });
     txA.commit();
 
-    const txB = runner.beginExtensionLoad("ext-b");
+    const txB = runner.beginExtensionLoad("ext-b", "user");
     txB.api.on("session_start", (event) => {
       order.push(`b1:${event.reason}`);
     });
@@ -275,7 +275,7 @@ describe("ExtensionRunner — session_start and session_shutdown lifecycle hooks
       sessionShutdownTimeoutMs: 30,
     });
 
-    const txA = runner.beginExtensionLoad("ext-a");
+    const txA = runner.beginExtensionLoad("ext-a", "user");
     txA.api.on("session_start", () => {
       order.push("start-a");
       throw new Error("boom with SECRET_KEY");
@@ -287,7 +287,7 @@ describe("ExtensionRunner — session_start and session_shutdown lifecycle hooks
     });
     txA.commit();
 
-    const txB = runner.beginExtensionLoad("ext-b");
+    const txB = runner.beginExtensionLoad("ext-b", "user");
     txB.api.on("session_start", async () => {
       order.push("start-b-slow");
       await new Promise(() => {}); // hangs until timeout
@@ -298,7 +298,7 @@ describe("ExtensionRunner — session_start and session_shutdown lifecycle hooks
     });
     txB.commit();
 
-    const txC = runner.beginExtensionLoad("ext-c");
+    const txC = runner.beginExtensionLoad("ext-c", "user");
     txC.api.on("session_start", () => {
       order.push("start-c");
     });
@@ -338,7 +338,7 @@ describe("ExtensionRunner — input hook dispatch", () => {
       cancelRun: async () => false,
     });
 
-    const txA = runner.beginExtensionLoad("ext-a");
+    const txA = runner.beginExtensionLoad("ext-a", "user");
     txA.api.on("input", (event) => {
       seen.push(`a1:${event.kind}:${event.text}`);
       txA.api.on("input", () => ({ action: "transform", text: "late" }));
@@ -350,7 +350,7 @@ describe("ExtensionRunner — input hook dispatch", () => {
     });
     txA.commit();
 
-    const txB = runner.beginExtensionLoad("ext-b");
+    const txB = runner.beginExtensionLoad("ext-b", "user");
     txB.api.on("input", async (event) => {
       seen.push(`b1:${event.text}`);
       return { action: "transform", text: `${event.text} + b1` };
@@ -372,7 +372,7 @@ describe("ExtensionRunner — input hook dispatch", () => {
       cancelRun: async () => false,
     });
 
-    const txA = runner.beginExtensionLoad("ext-a");
+    const txA = runner.beginExtensionLoad("ext-a", "user");
     txA.api.on("input", () => {
       called.push("a1");
       return { action: "handled" };
@@ -382,7 +382,7 @@ describe("ExtensionRunner — input hook dispatch", () => {
     });
     txA.commit();
 
-    const txB = runner.beginExtensionLoad("ext-b");
+    const txB = runner.beginExtensionLoad("ext-b", "user");
     txB.api.on("input", () => {
       called.push("b1");
     });
@@ -409,14 +409,14 @@ describe("ExtensionRunner — input hook dispatch", () => {
       inputTimeoutMs: 30,
     });
 
-    const txA = runner.beginExtensionLoad("ext-a");
+    const txA = runner.beginExtensionLoad("ext-a", "user");
     txA.api.on("input", (event) => ({ action: "transform", text: `${event.text}!` }));
     txA.api.on("input", () => {
       throw new Error("bad input TOKEN_123");
     });
     txA.commit();
 
-    const txB = runner.beginExtensionLoad("ext-b");
+    const txB = runner.beginExtensionLoad("ext-b", "user");
     txB.api.on("input", async () => {
       await new Promise(() => {});
     });
@@ -465,7 +465,7 @@ describe("ExtensionRunner — tool_call outermost guard", () => {
     wrapTx.commit();
 
     let observedToolCallId = "";
-    const txA = runner.beginExtensionLoad("ext-a");
+    const txA = runner.beginExtensionLoad("ext-a", "user");
     txA.api.on("tool_call", (event) => {
       observedToolCallId = event.toolCallId;
       order.push(`hook-a:${event.toolName}`);
@@ -474,7 +474,7 @@ describe("ExtensionRunner — tool_call outermost guard", () => {
     });
     txA.commit();
 
-    const txB = runner.beginExtensionLoad("ext-b");
+    const txB = runner.beginExtensionLoad("ext-b", "user");
     txB.api.on("tool_call", (event) => {
       order.push(`hook-b:${JSON.stringify(event.input)}`);
       if (event.input.command === "rm -rf /") {
@@ -544,7 +544,7 @@ describe("ExtensionRunner — tool_call outermost guard", () => {
       onNotice: (n) => notices.push(n),
     });
 
-    const tx = runner.beginExtensionLoad("ext-guard");
+    const tx = runner.beginExtensionLoad("ext-guard", "user");
     tx.api.on("tool_call", () => {
       throw new Error("guard crashed SECRET_PW");
     });
@@ -643,7 +643,7 @@ describe("ExtensionRunner — run_event per-extension observer queues", () => {
       cancelRun: async () => false,
     });
 
-    const txSlow = runner.beginExtensionLoad("ext-slow");
+    const txSlow = runner.beginExtensionLoad("ext-slow", "user");
     txSlow.api.on("run_event", async (event) => {
       slowReceived.push(event.sequence);
       if (event.sequence === 1) {
@@ -652,7 +652,7 @@ describe("ExtensionRunner — run_event per-extension observer queues", () => {
     });
     txSlow.commit();
 
-    const txFast = runner.beginExtensionLoad("ext-fast");
+    const txFast = runner.beginExtensionLoad("ext-fast", "user");
     txFast.api.on("run_event", (event) => {
       fastReceived.push(event.sequence);
       if (event.sequence === 3) fastDone.resolve();
@@ -690,7 +690,7 @@ describe("ExtensionRunner — run_event per-extension observer queues", () => {
       onNotice: (n) => notices.push(n),
     });
 
-    const tx = runner.beginExtensionLoad("ext-laggy");
+    const tx = runner.beginExtensionLoad("ext-laggy", "user");
     tx.api.on("run_event", async (event) => {
       received.push(event);
       if (event.sequence === 0) {
@@ -751,7 +751,7 @@ describe("ExtensionRunner — run_event per-extension observer queues", () => {
       cancelRun: async () => false,
     });
 
-    const tx = runner.beginExtensionLoad("ext-drain");
+    const tx = runner.beginExtensionLoad("ext-drain", "user");
     tx.api.on("run_event", async (event) => {
       log.push(`event:${event.sequence}`);
       if (event.sequence === 1) {
@@ -793,7 +793,7 @@ describe("ExtensionRunner — registerSystemPromptSection", () => {
       cancelRun: async () => false,
     });
 
-    const txA = runner.beginExtensionLoad("ext-a");
+    const txA = runner.beginExtensionLoad("ext-a", "user");
     txA.api.registerSystemPromptSection({
       id: "summary",
       title: "A Summary",
@@ -813,7 +813,7 @@ describe("ExtensionRunner — registerSystemPromptSection", () => {
     txA.commit();
 
     // Same section id "summary" in a different extension is allowed (scoped by extensionId).
-    const txB = runner.beginExtensionLoad("ext-b");
+    const txB = runner.beginExtensionLoad("ext-b", "user");
     txB.api.registerSystemPromptSection({
       id: "summary",
       render(ctx) {
@@ -845,7 +845,7 @@ describe("ExtensionRunner — registerSystemPromptSection", () => {
       cancelRun: async () => false,
     });
 
-    const tx = runner.beginExtensionLoad("ext-dup");
+    const tx = runner.beginExtensionLoad("ext-dup", "user");
     tx.api.on("session_start", () => {
       hookRan = true;
     });
@@ -880,7 +880,7 @@ describe("ExtensionRunner — registerSystemPromptSection", () => {
       systemPromptSectionTimeoutMs: 30,
     });
 
-    const tx = runner.beginExtensionLoad("ext-sec");
+    const tx = runner.beginExtensionLoad("ext-sec", "user");
     tx.api.registerSystemPromptSection({
       id: "throws",
       render() {
@@ -972,7 +972,7 @@ describe("ExtensionRunner — registerSystemPromptSection", () => {
     });
 
     const gate = Promise.withResolvers<void>();
-    const tx = runner.beginExtensionLoad("ext-obs");
+    const tx = runner.beginExtensionLoad("ext-obs", "user");
     tx.api.on("run_event", async (event) => {
       if (event.runId === "run-1" && event.sequence === 1) {
         throw new Error("observer boom SECRET_OBS");
@@ -1019,7 +1019,7 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
       cancelRun: async () => false,
     });
 
-    const tx = runner.beginExtensionLoad("ext-sig");
+    const tx = runner.beginExtensionLoad("ext-sig", "user");
     tx.api.on("tool_call", async (_event, ctx) => {
       ctx.signal.addEventListener("abort", () => {
         observedAborted = true;
@@ -1053,7 +1053,7 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
       cancelRun: async () => false,
     });
 
-    const tx = runner.beginExtensionLoad("ext-id");
+    const tx = runner.beginExtensionLoad("ext-id", "user");
     tx.api.on("tool_call", (event) => {
       seenIds.push(event.toolCallId);
     });
@@ -1120,7 +1120,7 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
       sessionShutdownTimeoutMs: 40,
     });
 
-    const txA = runner.beginExtensionLoad("ext-a");
+    const txA = runner.beginExtensionLoad("ext-a", "user");
     txA.api.on("session_shutdown", async () => {
       called.push("a1");
       await new Promise(() => {}); // exhausts ext-a's 40ms budget
@@ -1131,7 +1131,7 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
     });
     txA.commit();
 
-    const txB = runner.beginExtensionLoad("ext-b");
+    const txB = runner.beginExtensionLoad("ext-b", "user");
     txB.api.on("session_shutdown", async () => {
       called.push("b1");
       await gate.promise;
@@ -1157,7 +1157,7 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
       cancelRun: async () => false,
     });
 
-    const tx = runner.beginExtensionLoad("ext-in");
+    const tx = runner.beginExtensionLoad("ext-in", "user");
     tx.api.on("input", () => {
       called = true;
       return { action: "transform", text: "rewritten" };
@@ -1208,7 +1208,7 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
     });
 
     const results: Record<string, unknown> = {};
-    const tx = runner.beginExtensionLoad("ext-ui");
+    const tx = runner.beginExtensionLoad("ext-ui", "user");
     tx.api.on("session_start", async (_e, ctx) => {
       ctx.ui.notify("started");
       results.startSelect = await ctx.ui.select("s", ["a"]);
@@ -1271,7 +1271,7 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
     });
 
     let capturedCtx: ExtensionContext | undefined;
-    const tx = runner.beginExtensionLoad("ext-switch");
+    const tx = runner.beginExtensionLoad("ext-switch", "user");
     tx.api.on("session_start", (ev, ctx) => {
       capturedCtx = ctx;
       events.push(`start:${ev.reason}:${ctx.sessionId}`);
@@ -1335,7 +1335,7 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
     });
 
     // Supports scoped extension ids containing '.', '@', and '/' by splitting on the last '.'.
-    const tx = runner.beginExtensionLoad("@acme/tools.v1");
+    const tx = runner.beginExtensionLoad("@acme/tools.v1", "user");
     tx.api.registerShortcut("ping", {
       key: "ctrl+p",
       description: "Ping",
@@ -1354,7 +1354,7 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
     tx.commit();
 
     // Invalid shortcut name (contains '.') throws during registration.
-    const badTx = runner.beginExtensionLoad("bad-ext");
+    const badTx = runner.beginExtensionLoad("bad-ext", "user");
     expect(() =>
       badTx.api.registerShortcut("bad.name", {
         key: "ctrl+x",
@@ -1404,7 +1404,7 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
       cancelRun: async () => false,
     });
 
-    const tx1 = runner.beginExtensionLoad("ext-1");
+    const tx1 = runner.beginExtensionLoad("ext-1", "user");
     tx1.api.on("cache_warming_decision", (event) => {
       seen.push({ id: "ext-1a", action: event.action, frozen: Object.isFrozen(event) });
       expect(() => {
@@ -1419,7 +1419,7 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
     });
     tx1.commit();
 
-    const tx2 = runner.beginExtensionLoad("ext-2");
+    const tx2 = runner.beginExtensionLoad("ext-2", "user");
     tx2.api.on("cache_warming_decision", (event) => {
       seen.push({ id: "ext-2a", action: event.action, frozen: Object.isFrozen(event) });
       return { action: "invalid" } as never;
@@ -1453,7 +1453,7 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
       ui: createStubUI(),
       cancelRun: async () => false,
     });
-    const tx3 = runner2.beginExtensionLoad("ext-3");
+    const tx3 = runner2.beginExtensionLoad("ext-3", "user");
     tx3.api.on("cache_warming_decision", () => ({ action: "stop" }));
     tx3.api.on("cache_warming_decision", () => undefined);
     tx3.commit();
@@ -1497,7 +1497,7 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
       cacheWarmingDecisionTimeoutMs: 25,
     });
 
-    const tx = runner.beginExtensionLoad("ext-issues");
+    const tx = runner.beginExtensionLoad("ext-issues", "user");
     tx.api.on("cache_warming_decision", async (_event, ctx) => {
       expect(await ctx.ui.select("s", ["a"])).toBeUndefined();
       expect(await ctx.ui.confirm("c")).toBe(false);
@@ -1545,7 +1545,7 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
       cancelRun: async () => false,
     });
 
-    const tx = runner.beginExtensionLoad("ext-abort");
+    const tx = runner.beginExtensionLoad("ext-abort", "user");
     tx.api.on("cache_warming_decision", (_event, ctx) => {
       calls.push(`first:${ctx.signal.aborted}`);
       controller.abort();
@@ -1590,7 +1590,7 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
       ui: createStubUI(),
       cancelRun: async () => false,
     });
-    const tx = runner.beginExtensionLoad("ext-abort-during-handler");
+    const tx = runner.beginExtensionLoad("ext-abort-during-handler", "user");
     tx.api.on("cache_warming_decision", async (_event, ctx) => {
       handlerStarted?.();
       await new Promise<void>((resolve) => {
@@ -1626,7 +1626,7 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
       cancelRun: async () => false,
     });
 
-    const txA = runner.beginExtensionLoad("ext-a");
+    const txA = runner.beginExtensionLoad("ext-a", "user");
     txA.api.registerCommand("deploy", {
       description: "Deploy app",
       argumentHint: "<env>",
@@ -1648,7 +1648,7 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
     ).toThrow(/after setup/);
 
     // Duplicate command within ext-b fails and rolls back all registrations of ext-b
-    const txB = runner.beginExtensionLoad("ext-b");
+    const txB = runner.beginExtensionLoad("ext-b", "user");
     txB.api.registerCommand("once", {
       description: "First",
       handler: () => undefined,
@@ -1662,7 +1662,7 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
     txB.rollback();
 
     // Another extension can register the same command name (cross-extension disambiguation is in SlashCommandRegistry)
-    const txC = runner.beginExtensionLoad("ext-c");
+    const txC = runner.beginExtensionLoad("ext-c", "user");
     txC.api.registerCommand("deploy", {
       description: "Second deploy",
       handler: () => undefined,
@@ -1711,7 +1711,7 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
       commandCompletionTimeoutMs: 25,
     });
 
-    const tx = runner.beginExtensionLoad("ext-comp");
+    const tx = runner.beginExtensionLoad("ext-comp", "user");
     tx.api.registerCommand("good", {
       description: "Good completions",
       getArgumentCompletions: async (prefix) => [
@@ -1839,7 +1839,7 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
     });
     runner.setActiveRun("run-42", runController.signal);
 
-    const tx = runner.beginExtensionLoad("ext-cmd");
+    const tx = runner.beginExtensionLoad("ext-cmd", "user");
     tx.api.registerCommand("workflow", {
       description: "Run workflow",
       async handler(args, ctx) {
@@ -1954,7 +1954,7 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
       },
     });
 
-    const tx = runner.beginExtensionLoad("ext-abort");
+    const tx = runner.beginExtensionLoad("ext-abort", "user");
     let stashedSettledCtx:
       | import("../../src/extensions/public.ts").ExtensionCommandContext
       | undefined;
@@ -2045,7 +2045,7 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
       cancelRun: async () => false,
     });
 
-    const tx = runner.beginExtensionLoad("ext-headless");
+    const tx = runner.beginExtensionLoad("ext-headless", "user");
     tx.api.registerCommand("run-me", {
       description: "Should not run in headless",
       getArgumentCompletions: () => {
@@ -2090,7 +2090,7 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
       },
     });
 
-    const tx = runner.beginExtensionLoad("ext-idle");
+    const tx = runner.beginExtensionLoad("ext-idle", "user");
     tx.api.registerCommand("deploy", {
       description: "Waits for idle without try/catch",
       async handler(_args, ctx) {

@@ -173,7 +173,7 @@ export interface RenderedSystemPromptSection {
 }
 
 export interface ExtensionRunner {
-  beginExtensionLoad(extensionId: string, source?: ExtensionSource): ExtensionRunnerLoadTransaction;
+  beginExtensionLoad(extensionId: string, source: ExtensionSource): ExtensionRunnerLoadTransaction;
   registerLoadedExtension(extension: LoadedExtension): void;
   getExtensionContext(extensionId: string): ExtensionContext;
   setSessionId(sessionId: string): void;
@@ -1070,7 +1070,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
 
   const getOrCreateExtensionState = (
     extensionId: string,
-    source?: ExtensionSource,
+    source: ExtensionSource,
   ): RegisteredExtensionState => {
     let state = extensionsById.get(extensionId);
     if (state === undefined) {
@@ -1085,7 +1085,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       );
       state = {
         extensionId,
-        source: source ?? "user",
+        source,
         hooks,
         sections: new Map(),
         shortcuts: new Map(),
@@ -1095,7 +1095,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       };
       extensions.push(state);
       extensionsById.set(extensionId, state);
-    } else if (source !== undefined) {
+    } else {
       state.source = source;
     }
     return state;
@@ -1126,7 +1126,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
     target.set(name, shortcutOptions);
   };
 
-  const createLoadTransaction = (extensionId: string, source?: ExtensionSource) => {
+  const createLoadTransaction = (extensionId: string, source: ExtensionSource) => {
     assertNotInvalidated(extensionId, "API");
     let phase: "loading" | "committed" | "rolled_back" = "loading";
     const stagedHooks: ExtensionHookRegistration[] = [];
@@ -1162,7 +1162,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
         stagedHooks.push({ event, handler });
         return;
       }
-      getOrCreateExtensionState(extensionId).hooks.push({ event, handler });
+      getOrCreateExtensionState(extensionId, source).hooks.push({ event, handler });
     };
 
     const api: ExtensionRunnerAPI = {
@@ -1177,7 +1177,11 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
           addSectionUnique(stagedSections, extensionId, section);
           return;
         }
-        addSectionUnique(getOrCreateExtensionState(extensionId).sections, extensionId, section);
+        addSectionUnique(
+          getOrCreateExtensionState(extensionId, source).sections,
+          extensionId,
+          section,
+        );
       },
 
       registerShortcut(name: string, shortcutOptions: ExtensionShortcutOptions): void {
@@ -1188,7 +1192,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
           return;
         }
         addShortcutUnique(
-          getOrCreateExtensionState(extensionId).shortcuts,
+          getOrCreateExtensionState(extensionId, source).shortcuts,
           extensionId,
           validated.name,
           validated.options,
@@ -1251,7 +1255,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
 
   const beginExtensionLoad = (
     extensionId: string,
-    source?: ExtensionSource,
+    source: ExtensionSource,
   ): ExtensionRunnerLoadTransaction => {
     const tx = createLoadTransaction(extensionId, source);
     return {
@@ -1277,7 +1281,9 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
         tx.api.registerCommand(command.name, command.options);
       }
       tx.commit();
-      getOrCreateExtensionState(extension.id).invalidators.push(() => extension.invalidate());
+      getOrCreateExtensionState(extension.id, extension.source).invalidators.push(() =>
+        extension.invalidate(),
+      );
     } catch (error) {
       tx.rollback();
       extension.invalidate();
@@ -1533,15 +1539,10 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
         handlers: filterExtensionHandlers(ext.hooks, "resources_discover"),
       }));
 
-      const contributions: ResourcesDiscoverContribution[] = [];
-      for (const { extensionId, source, handlers } of snapshot) {
-        if (isShortCircuited()) {
-          break;
-        }
-        if (handlers.length === 0) {
-          continue;
-        }
-
+      const runExtensionHandlers = async (
+        extensionId: string,
+        handlers: readonly ExtensionHookHandlerMap["resources_discover"][],
+      ): Promise<readonly string[]> => {
         const skillPaths: string[] = [];
         const ctx = getHookContextWithoutDialogs(extensionId, "resources_discover");
         for (const handler of handlers) {
@@ -1563,13 +1564,20 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
             );
           }
         }
+        return skillPaths;
+      };
 
+      const contributions: ResourcesDiscoverContribution[] = [];
+      for (const { extensionId, source, handlers } of snapshot) {
+        if (isShortCircuited()) {
+          break;
+        }
+        if (handlers.length === 0) {
+          continue;
+        }
+        const skillPaths = await runExtensionHandlers(extensionId, handlers);
         if (skillPaths.length > 0) {
-          contributions.push({
-            extensionId,
-            source,
-            skillPaths,
-          });
+          contributions.push({ extensionId, source, skillPaths });
         }
       }
 
