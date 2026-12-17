@@ -81,7 +81,7 @@ export function extensionStatusSpans(
     const spans = normalizeStatusSpans(entry.spans);
     if (stringWidth(spans.map((span) => span.text).join("")) === 0) continue;
     if (row.length > 0) row.push({ text: STATUS_SEPARATOR });
-    row.push(...spans);
+    for (const span of spans) row.push(span);
   }
 
   // Measure the joined text so a grapheme spanning two tones stays intact when the row is cut.

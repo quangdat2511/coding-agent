@@ -1086,8 +1086,8 @@ export interface TuiModel {
   the status is dropped (ADR 0014 §5.5).
 - Decision D5 of CDA-413 places the Stage 2 scope row (CDA-387) between the Prompt and Footer.
   The scope row gives up its space before the Extension Status row.
-- The **Footer** sits directly below the Prompt. The left side shows `↑ ↓ R W CH% $` and Context
-  Tokens. The right aligns `provider/model` and appends an available Thinking Level for a
+- The **Footer** sits below the Prompt and any visible scope row. The left side shows
+  `↑ ↓ R W CH% $` and Context Tokens. The right aligns `provider/model` and appends an available Thinking Level for a
   reasoning model. Keep at least two columns between the sides. In order, try the full content,
   drop the provider, narrow context, drop cache hit rate, drop cache writes then reads, truncate
   then drop the model side, and finally drop context and retain cost alone if usage still

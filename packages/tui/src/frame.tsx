@@ -101,17 +101,20 @@ export function frameLayout(
   const wantedQueue = Math.max(0, queueRows);
   const wantedStrip = wantedQueue + Number(wantedQueue > 0);
   const afterRequestedStrip = insideBorders - wantedStrip;
-  const statusFitsWhenClosed = hasExtensionStatus && afterRequestedStrip >= 3;
+  const footerAndSessionRows = 2;
+  const statusFitsWhenClosed = hasExtensionStatus && afterRequestedStrip > footerAndSessionRows;
   // If the closed layout shows status, keep a Session view row and the Footer. The status
   // gives up its row if the list needs it.
-  const autocompleteBudget = statusFitsWhenClosed ? afterRequestedStrip - 2 : insideBorders;
+  const autocompleteBudget = statusFitsWhenClosed
+    ? afterRequestedStrip - footerAndSessionRows
+    : insideBorders;
   const autocomplete = Math.min(Math.max(0, autocompleteRows), autocompleteBudget);
   const inside = insideBorders - autocomplete;
   const queue = Math.min(wantedQueue, inside);
   const stripSeparator = queue > 0 && inside - queue >= 1;
   const afterQueue = inside - queue - Number(stripSeparator);
   const footer = afterQueue >= 1;
-  const extensionStatus = hasExtensionStatus && afterQueue >= 3;
+  const extensionStatus = hasExtensionStatus && afterQueue > footerAndSessionRows;
   const viewAndSeparator = afterQueue - Number(footer) - Number(extensionStatus);
   // The widgets need the separator above the Prompt, which the strip may already have.
   const widgetSeparator = stripSeparator ? 0 : 1;
