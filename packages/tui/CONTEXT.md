@@ -12,14 +12,15 @@ _Avoid_: CLI output, command prompt, terminal framework
 
 **Frame**:
 The border around the whole Full-screen TUI, enclosing the Session view, Queue strip, Prompt, and
-Session Usage row. Its top border shows the Session and the run state, and its bottom border shows
-the key hints of the current mode, or a refusal or confirmation in their place until the next key.
-_Avoid_: Status bar, footer, chrome
+Footer. The top border shows Repository Root, Git branch when present, Session name, and run
+state, while the bottom border shows mode key hints or a brief notice, plus queue counts.
+_Avoid_: Status bar, chrome
 
 **Key table**:
-The data in `tui` that maps the keys of each context to a binding, an Action id or a TUI command
-id, with a standard set and a Windows set. The hints show each binding's first key.
-_Avoid_: Keymap, shortcuts, key bindings file
+The effective mapping from keys to Action IDs or TUI command IDs in each context. It starts from
+standard or Windows defaults and applies Keybindings File overrides, including rebinding or
+unbinding Extension Shortcuts.
+_Avoid_: Keymap, shortcuts, Keybindings File
 
 **Session view**:
 The area above the Prompt where the Full-screen TUI presents the Session: its Coding Tasks and
@@ -28,24 +29,21 @@ and notices.
 _Avoid_: Transcript, chat log, scrollback
 
 **Prompt**:
-The input under the Session view. With no run active, Enter or the Follow-up key runs its text as a
-Coding Task; during a run, Enter sends it as a Steer and the Follow-up key queues it as a Follow-up.
-Lines start with Shift+Enter or Ctrl+J.
+The input under the Session view, where submit or follow-up starts a Coding Task while idle.
+During a run, submit sends a Steer and follow-up queues a Follow-up.
 _Avoid_: Input box, command line, system prompt
 
 **Slash-command autocomplete**:
 The candidate list shown directly above the Prompt when a single-line input starts with `/` and the
 cursor is at its end, listing matching Slash Commands or an Extension Command's argument completions
-without shifting the Prompt or Session Usage row.
+without shifting the Prompt or Footer.
 _Avoid_: Command palette, dropdown, suggestion popup
 
-**Session Usage row**:
-The row directly under the Prompt showing the Session Usage of `coding-agent` (defined in
-`packages/coding-agent/CONTEXT.md`) as `↑ ↓ R W $`, then the Context Tokens against the Context
-Window, narrowed on narrow terminals. It is not the
-dedicated footer row yet: Group 3 `#17` owns whether it grows into one that also carries Extension
-Statuses.
-_Avoid_: Usage footer row, usage line, status bar
+**Footer**:
+The area below the Prompt and any visible scope row, with a compact row for Session Usage,
+Context Tokens, and the active model's status. A second row appears underneath when Extensions
+report non-empty Extension Statuses.
+_Avoid_: Session Usage row, usage line, status bar
 
 **Queue strip**:
 The rows above the Prompt showing each waiting Steer and Follow-up with its badge, and why
@@ -63,13 +61,13 @@ shown. It is omitted when neither is active, leaving only the Session separator 
 _Avoid_: Queue separator, bottom divider
 
 **Queue selection mode**:
-The mode, entered with Shift+Up, in which the person selects an item in the Queue strip to send
-now, edit or delete.
+The mode in which the person selects an item in the Queue strip to send now, edit, or delete.
+The default key to enter it is Shift+Up.
 _Avoid_: Queue mode, queue editor
 
 **Session picker**:
-The full-height list of the Repository Root's Sessions, opened with Ctrl+R, from which the person
-resumes one.
+The full-height list of the Repository Root's Sessions from which the person resumes one.
+The default key to open it is Ctrl+R.
 _Avoid_: Resume list, session browser
 
 **Approval overlay**:
@@ -88,10 +86,8 @@ Session switch.
 _Avoid_: Popup, modal, custom component
 
 **Extension Status**:
-A short keyed text an Extension keeps on the right side of the bottom border alongside the queue
-counts (or in the dedicated footer row that Group 3 `#17` may build from the Session Usage row),
-dropped first on a narrow terminal.
-_Avoid_: Status bar, footer
+A short, keyed text an Extension contributes to the conditional row in the Footer.
+_Avoid_: Status bar
 
 **Extension Widget**:
 A block of up to ten lines an Extension keeps between the Session separator and the Queue strip
@@ -102,16 +98,15 @@ view row beside them drops the widgets, whole, before the Session view.
 _Avoid_: Panel, header
 
 **Extension Shortcut**:
-A key an Extension binds to one of its commands, as `ext.<extension>.<name>`, in the Prompt context
-only. A built-in binding, a bare letter and a plain Up or Down arrow always keep their keys; the
-shortcut that loses is reported to the Coding Agent as a conflict and never fires.
+A named command an Extension registers as `ext.<extension>.<name>` with a default key in the
+Prompt context. The Keybindings File can rebind or unbind it, and built-in bindings win on
+conflict.
 _Avoid_: Hotkey, keybinding
 
 **Quit**:
 The person's own ending of the Full-screen TUI, made while no run is active and no Manual
-Compaction is under way by pressing the cancel key twice: Esc or Ctrl+C at the Prompt, Ctrl+C in a
-mode. The first press asks for confirmation and gives the number of waiting Follow-ups it discards.
-A signal is not a Quit.
+Compaction is under way by pressing an effective `run.cancel` key twice. The first press asks
+for confirmation and gives the number of waiting Follow-ups it discards.
 _Avoid_: Exit, close, abort, cancel
 
 ## Session view scrolling

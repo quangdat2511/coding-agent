@@ -30,6 +30,11 @@ _Avoid_: Enabled model, model allowlist, favorite model, model scope
 The person's own file of model declarations: Custom Providers, and changes to the models of built-in Model Providers. It is read once when Coding Agent starts, it is separate from the Settings File, and a repository never supplies one. If any part of it is invalid, none of it is used.
 _Avoid_: models.json, model config, custom models file
 
+**Keybindings File**:
+The user's global JSON file of Full-screen TUI key overrides, including Extension Shortcuts.
+Each entry replaces an action's default keys or unbinds it.
+_Avoid_: Key table, keymap, repository settings
+
 <!-- Amendment (CDA-254, CDA-257, CDA-272) -->
 
 **Project Trust**:
@@ -175,9 +180,9 @@ Prompt Templates.
 _Avoid_: Command, macro, bang command
 
 **Built-in Slash Command**:
-A Slash Command shipped inside Coding Agent (`/new`, `/resume`, `/compact`, `/reload`, `/settings`,
-`/help`, `/quit`) that takes highest precedence and routes directly to Session Controller
-operations or a Client Action.
+A Slash Command shipped inside Coding Agent that takes highest precedence and routes directly
+to Session Controller operations or a Client Action. Examples include `/new`, `/resume`,
+`/compact`, `/reload`, `/settings`, `/hotkeys`, `/help`, and `/quit`.
 _Avoid_: Core command, native command, system command
 
 **Extension Command**:
