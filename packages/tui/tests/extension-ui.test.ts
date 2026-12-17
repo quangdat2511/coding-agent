@@ -9,7 +9,7 @@ import {
   WIDGET_MAX_LINES,
   widgetRows,
 } from "../src/extension-ui.ts";
-import { sessionViewRows } from "../src/rows.ts";
+import { DEFAULT_VIEW, sessionViewRows } from "../src/rows.ts";
 import type {
   ExtensionTone,
   ExtensionWidgetEntry,
@@ -419,7 +419,7 @@ describe("extension_lines tool result and toned notice rows", () => {
         },
       },
     };
-    const rows = sessionViewRows([entry], 40);
+    const rows = sessionViewRows([entry], 40, { ...DEFAULT_VIEW, details: "expanded" });
     expect(rows.map((r) => r.spans)).toEqual([
       [{ text: "custom summary [succeeded]" }],
       [{ text: "  " }, { text: "ok", tone: "added" }, { text: " [31mdetail", tone: "meta" }],

@@ -3,7 +3,7 @@ import stringWidth from "string-width";
 import * as publicApi from "../src/index.ts";
 import { PROGRESS_ROWS } from "../src/rows.ts";
 import type { SessionViewEntry } from "../src/types.ts";
-import { createTestTerminal } from "./support/terminal.ts";
+import { createTestTerminal, type TestTerminal } from "./support/terminal.ts";
 import {
   FOOTER_HEIGHT,
   FRAME_COLUMNS,
@@ -12,6 +12,7 @@ import {
   mountOn,
   prompt,
   SESSION,
+  type TestTui,
   unmountTui,
   viewport,
 } from "./support/tui.ts";
@@ -23,12 +24,24 @@ const ROWS = 24;
 
 const TASK = "Sửa test đang lỗi trong src/math.ts";
 
-// These tests press no keys, so the TUI never calls a handler.
+// The key hints of the idle Prompt. With a Tool Call in the Session view the bottom border also
+// names `details.toggle`, which starts collapsed.
+const IDLE_HINTS = "Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit";
+const COLLAPSED_HINTS = `${IDLE_HINTS} · Ctrl+O details`;
+const EXPANDED_HINTS = `${IDLE_HINTS} · Ctrl+O hide details`;
+
+// These tests press no keys but Ctrl+O, which asks no handler for anything.
 function mount(
   sessionView: readonly SessionViewEntry[],
   terminal = createTestTerminal(WIDTH, ROWS),
 ) {
   return { tui: mountOn(terminal, { sessionView }), terminal };
+}
+
+// The Tool Call outputs start collapsed, so a test that reads them expands them first.
+async function expand(tui: TestTui, terminal: TestTerminal) {
+  await terminal.press("\u000f");
+  await tui.flush();
 }
 
 // A border row with its left and right text, as the frame draws it at WIDTH columns.
@@ -57,6 +70,10 @@ function screenOf(...rows: string[]): string[] {
 }
 
 function screenOfRows(screenRows: number, ...rows: string[]): string[] {
+  return screenWithHints(IDLE_HINTS, screenRows, ...rows);
+}
+
+function screenWithHints(hints: string, screenRows: number, ...rows: string[]): string[] {
   const sessionView = shellScreenRows(screenRows, ...rows).slice(
     0,
     screenRows - HEADER_HEIGHT - FOOTER_HEIGHT,
@@ -67,7 +84,7 @@ function screenOfRows(screenRows: number, ...rows: string[]): string[] {
     `├${"─".repeat(WIDTH - 2)}┤`,
     framed("›"),
     framed(footerText("↑0 ↓0", "google/gemini-test")),
-    border("╰╯", "Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit"),
+    border("╰╯", hints),
   ];
 }
 
@@ -106,9 +123,12 @@ describe("renderTui", () => {
       { kind: "tool_call", id: "call-2", toolName: "bash", summary: "bun test", status: "queued" },
     ]);
     await tui.flush();
+    await expand(tui, terminal);
 
     expect(terminal.screen()).toEqual(
-      screenOf(
+      screenWithHints(
+        EXPANDED_HINTS,
+        ROWS,
         `› ${TASK}`,
         "",
         "assistant [completed]",
@@ -176,9 +196,11 @@ describe("renderTui", () => {
       terminal,
     );
     await tui.flush();
+    await expand(tui, terminal);
 
     expect(terminal.screen()).toEqual(
-      screenOfRows(
+      screenWithHints(
+        EXPANDED_HINTS,
         ROWS + 1,
         "assistant [streaming]",
         "Reading",
@@ -225,9 +247,12 @@ describe("renderTui", () => {
       },
     ]);
     await tui.flush();
+    await expand(tui, terminal);
 
     expect(terminal.screen()).toEqual(
-      screenOf(
+      screenWithHints(
+        EXPANDED_HINTS,
+        ROWS,
         "edit src/math.ts [skipped, CANCELLED]",
         "  Not run: the Coding Task was cancelled first.",
         "",
@@ -268,7 +293,9 @@ describe("renderTui", () => {
     await tui.flush();
 
     expect(terminal.screen()).toEqual(
-      screenOf(
+      screenWithHints(
+        COLLAPSED_HINTS,
+        ROWS,
         "bash bun test [executing]",
         ...Array.from({ length: PROGRESS_ROWS }, (_, row) => `  line ${row + 4}`),
       ),
@@ -288,7 +315,19 @@ describe("renderTui", () => {
     });
     await tui.flush();
 
-    expect(terminal.screen()).toEqual(screenOf("bash bun test [succeeded]", "  8 pass"));
+    // A completed call collapses to one summary row, and Ctrl+O shows its output.
+    expect(terminal.screen()).toEqual(
+      screenWithHints(
+        COLLAPSED_HINTS,
+        ROWS,
+        "bash bun test [succeeded]",
+        "  ▸ 1 line of output · Ctrl+O shows them",
+      ),
+    );
+    await expand(tui, terminal);
+    expect(terminal.screen()).toEqual(
+      screenWithHints(EXPANDED_HINTS, ROWS, "bash bun test [succeeded]", "  8 pass"),
+    );
   });
 
   it.each([
@@ -391,7 +430,9 @@ describe("renderTui", () => {
     const steps: { sessionView: SessionViewEntry[]; screen: string[] }[] = [
       {
         sessionView: [task, message, { ...read, status: "queued" }],
-        screen: screenOf(
+        screen: screenWithHints(
+          COLLAPSED_HINTS,
+          ROWS,
           `› ${TASK}`,
           "",
           "assistant [completed]",
@@ -402,7 +443,9 @@ describe("renderTui", () => {
       },
       {
         sessionView: [task, message, { ...read, status: "executing" }],
-        screen: screenOf(
+        screen: screenWithHints(
+          COLLAPSED_HINTS,
+          ROWS,
           `› ${TASK}`,
           "",
           "assistant [completed]",
@@ -421,14 +464,16 @@ describe("renderTui", () => {
             result: { content: "1 | export const add = (a, b) => a - b;", isError: false },
           },
         ],
-        screen: screenOf(
+        screen: screenWithHints(
+          COLLAPSED_HINTS,
+          ROWS,
           `› ${TASK}`,
           "",
           "assistant [completed]",
           "I'll read the file first.",
           "",
           "read src/math.ts [succeeded]",
-          "  1 | export const add = (a, b) => a - b;",
+          "  ▸ 1 line of output · Ctrl+O shows them",
         ),
       },
       {
@@ -553,6 +598,7 @@ describe("renderTui", () => {
       },
     ]);
     await tui.flush();
+    await expand(tui, terminal);
 
     expect(viewport(terminal)[0]).toBe(`› ${TASK}`);
     expect(terminal.cell(1, 4)).toBe("S");
@@ -577,12 +623,15 @@ describe("renderTui", () => {
     } as const;
     const { tui, terminal } = mount([call]);
     await tui.flush();
+    await expand(tui, terminal);
     const expected = ["bash cat notes.txt [succeeded]", "  name    value", "  bell and backspace"];
-    expect(terminal.screen()).toEqual(screenOf(...expected));
+    expect(terminal.screen()).toEqual(screenWithHints(EXPANDED_HINTS, ROWS, ...expected));
 
     tui.update({ sessionView: [call, { kind: "user", id: "next", text: "Thanks" }] });
     await tui.flush();
-    expect(terminal.screen()).toEqual(screenOf(...expected, "", "› Thanks"));
+    expect(terminal.screen()).toEqual(
+      screenWithHints(EXPANDED_HINTS, ROWS, ...expected, "", "› Thanks"),
+    );
   });
 
   it("ignores updates after unmount and unmounts once", async () => {

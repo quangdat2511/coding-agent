@@ -44,6 +44,7 @@ import {
 import {
   detectHintStyle,
   detectKeySet,
+  firstKeyLabel,
   type HintStyle,
   type KeyBindingProblem,
   type KeySet,
@@ -87,7 +88,7 @@ import {
   STEER_GOES_FIRST,
   unresumable,
 } from "./replies.ts";
-import { hasCompactionNotes, type NotesView, sessionViewRows, TASK_MARKER } from "./rows.ts";
+import { type DisplayView, hasDetails, sessionViewRows, TASK_MARKER } from "./rows.ts";
 import type {
   PendingApproval,
   PendingExtensionDialog,
@@ -248,9 +249,11 @@ export function mountTui(
   let reportedConflicts = "[]";
   let reportedProblems = "[]";
   let position: ScrollPosition = FOLLOWING;
-  // How every compaction row shows its notes. It starts collapsed and lasts until unmount, across
+  // What `details.toggle` and `thinking.toggle` switch: the Tool Call outputs and the Compaction
+  // notes start collapsed, and the model's reasoning starts shown. Both last until unmount, across
   // Session switches.
-  let notes: NotesView = "collapsed";
+  let detailsExpanded = false;
+  let showThinking = true;
   // The text typed, kept here rather than in a component because the rows the Prompt takes decide
   // the rows the Session view gets.
   let input: InputState = { prompt: EMPTY_EDITOR };
@@ -564,7 +567,7 @@ export function mountTui(
     } = measure();
     const laidOutAutocomplete = autocomplete.layoutRows(completion, frame.autocomplete, inner);
     const viewportHeight = frame.sessionViewHeight;
-    const rows = sessionViewRows(model.sessionView, inner, notes, runningCompaction());
+    const rows = sessionViewRows(model.sessionView, inner, displayView(), runningCompaction());
     // With no Session view row in view there is nothing to scroll. Moving would anchor the viewport
     // out of sight, and once the terminal grew it would not follow new rows.
     if (viewportHeight > 0) {
@@ -657,7 +660,7 @@ export function mountTui(
             bindings,
             hints,
             model.queue.items.length > 0,
-            model.sessionView.some(hasCompactionNotes) ? notes : undefined,
+            model.sessionView.some(hasDetails) ? displayView().details : undefined,
             model.compaction !== undefined,
           )}
           // A notice takes the whole bottom border, so a confirmation is never cut for the counts
@@ -682,6 +685,20 @@ export function mountTui(
         />
       </StylingProvider>,
     );
+  }
+
+  // The display toggles, with the key labels that the collapsed rows name. The labels come from the
+  // key table as it is now, so a key rebound by `/reload` shows in every collapsed row at the next
+  // draw, and a key that is unbound is no longer named.
+  function displayView(): DisplayView {
+    const detailsKey = firstKeyLabel(bindings, "prompt", "details.toggle", hints);
+    const thinkingKey = firstKeyLabel(bindings, "prompt", "thinking.toggle", hints);
+    return {
+      details: detailsExpanded ? "expanded" : "collapsed",
+      thinking: showThinking ? "shown" : "collapsed",
+      ...(detailsKey === undefined ? {} : { detailsKey }),
+      ...(thinkingKey === undefined ? {} : { thinkingKey }),
+    };
   }
 
   // Whether the keys rest because the selected item left by itself less than QUIET_MS ago. While
@@ -812,9 +829,14 @@ export function mountTui(
             openPicker();
           }
           break;
-        case "toggleNotes":
-          if (mode === "prompt" && model.sessionView.some(hasCompactionNotes)) {
-            notes = notes === "collapsed" ? "expanded" : "collapsed";
+        case "toggleDetails":
+          if (mode === "prompt" && model.sessionView.some(hasDetails)) {
+            detailsExpanded = !detailsExpanded;
+          }
+          break;
+        case "toggleThinking":
+          if (mode === "prompt") {
+            showThinking = !showThinking;
           }
           break;
         case "resume":
