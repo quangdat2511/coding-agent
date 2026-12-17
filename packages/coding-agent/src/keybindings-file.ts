@@ -1,6 +1,8 @@
-import { readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { errnoOf } from "@coding-agent/tools";
+import { readAtMost } from "./files.ts";
 
 // The Keybindings File (`#17`): `<CODING_AGENT_HOME>/keybindings.json`, the person's own file of
 // the keys of the Full-screen TUI. Like the Settings File it is read once at startup, never from a
@@ -32,19 +34,34 @@ export interface KeybindingsFile {
 // unreadable on every platform.
 export type ReadKeybindingsText = (path: string) => Promise<string>;
 
+// The file is opened without blocking and read for at most one byte more than the limit, and only
+// when it is a regular file. A named pipe or a device in its place would otherwise hold the start
+// until something wrote to it, and an endless file would be read whole.
+const OPEN_FLAGS = constants.O_RDONLY | ((constants.O_NONBLOCK as number | undefined) ?? 0);
+const NOT_A_FILE = "ENOTFILE";
+
 const readUtf8: ReadKeybindingsText = async (path) => {
-  const text = await readFile(path, "utf8");
-  if (Buffer.byteLength(text, "utf8") > MAX_KEYBINDINGS_FILE_BYTES) {
-    throw Object.assign(new Error("too large"), { code: "E2BIG" });
+  const notAFile = () => Object.assign(new Error("not a regular file"), { code: NOT_A_FILE });
+  if (!(await stat(path)).isFile()) throw notAFile();
+  const handle = await open(path, OPEN_FLAGS);
+  try {
+    // The file may have been replaced between the two looks.
+    if (!(await handle.stat()).isFile()) throw notAFile();
+    const bytes = await readAtMost(handle, MAX_KEYBINDINGS_FILE_BYTES + 1);
+    if (bytes.byteLength > MAX_KEYBINDINGS_FILE_BYTES) {
+      throw Object.assign(new Error("too large"), { code: "E2BIG" });
+    }
+    return new TextDecoder("utf-8").decode(bytes);
+  } finally {
+    await handle.close();
   }
-  return text;
 };
 
 // An action id that is safe to name in a notice: words joined by dots, or an Extension Shortcut's
 // `ext.` command. Any other text in the position of an action could be something pasted by mistake,
 // such as a token, so a notice then names no action. `@coding-agent/tui` words its problems by the
 // same rule.
-const NAMEABLE = /^(?:[a-z]+(?:\.[A-Za-z]+){1,3}|ext\.[A-Za-z0-9_.@/:-]{1,120})$/;
+const NAMEABLE = /^(?:[a-z]+(?:\.[A-Za-z]+){1,3}|ext\.[A-Za-z0-9_.@/:-]{1,200})$/;
 
 export async function readKeybindingsFile(
   home: string,
@@ -58,7 +75,9 @@ export async function readKeybindingsFile(
     const code = errnoOf(error);
     // A missing CODING_AGENT_HOME counts as a missing file, as for the Settings File.
     if (code === "ENOENT" || code === "ENOTDIR") return { path, overrides: {}, notices: [] };
-    return ignored(path, code === "E2BIG" ? "is too large" : "cannot be read");
+    if (code === "E2BIG") return ignored(path, "is too large");
+    if (code === NOT_A_FILE) return ignored(path, "is not a regular file");
+    return ignored(path, "cannot be read");
   }
   let parsed: unknown;
   try {

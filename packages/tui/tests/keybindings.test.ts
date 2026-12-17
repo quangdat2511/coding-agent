@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { keyHints } from "../src/hints.ts";
+import { routeKey } from "../src/input.ts";
 import {
+  bindingOf,
   type KeyBindingProblem,
   type KeySet,
   keyBindings,
@@ -8,6 +10,7 @@ import {
   matchesKey,
   parseKeyId,
   resolveKeyBindings,
+  unmatchedShortcutOverrides,
   withExtensionShortcuts,
 } from "../src/keys.ts";
 import { createTestTerminal } from "./support/terminal.ts";
@@ -265,16 +268,28 @@ describe("resolveKeyBindings", () => {
     expect(problems).toHaveLength(1);
   });
 
-  it("refuses the keys Ink delivers as Tab, Backspace and Enter when written as Ctrl with a letter", () => {
+  it("accepts Ctrl+H, Ctrl+I and Ctrl+M, which Ink reports as Ctrl with the letter under kitty", () => {
     for (const letter of ["h", "i", "m"]) {
-      expect(parseKeyId(`ctrl+${letter}`)).toEqual({
-        ok: false,
-        reason: "unsupported",
-        token: `ctrl+${letter}`,
-      });
+      expect(parseKeyId(`ctrl+${letter}`)).toMatchObject({ ok: true, id: `ctrl+${letter}` });
+      // The report of the kitty keyboard protocol: the letter's code point, with Ctrl (5).
+      const press = { input: letter, key: { ctrl: true } };
+      expect(matchesKey(`ctrl+${letter}`, press.input, press.key)).toBe(true);
     }
-    expect(parseKeyId("ctrl+alt+h").ok).toBe(true);
-    expect(parseKeyId("h").ok).toBe(true);
+    // A legacy terminal's Tab, Backspace and Enter are those keys, not Ctrl with a letter.
+    expect(matchesKey("ctrl+i", "", { tab: true })).toBe(false);
+    expect(matchesKey("ctrl+h", "", { backspace: true })).toBe(false);
+    expect(matchesKey("ctrl+m", "\r", { return: true })).toBe(false);
+  });
+
+  it("reads a key past the Basic Multilingual Plane as one character", () => {
+    expect(parseKeyId("alt+💡")).toMatchObject({ ok: true, id: "alt+💡" });
+    expect(matchesKey("alt+💡", "💡", { meta: true })).toBe(true);
+    expect(matchesKey("alt+💡", "💡", {})).toBe(false);
+    expect(matchesKey("alt+💡", "💢", { meta: true })).toBe(false);
+    const { bindings, problems } = resolve({ "session.new": ["alt+💡"] });
+    expect(problems).toEqual([]);
+    expect(bindingOf(bindings, "prompt", "💡", { meta: true })).toBe("session.new");
+    expect(parseKeyId("💡💡")).toEqual({ ok: false, reason: "malformed" });
   });
 
   it('writes the plus key as plus, which matches the typed "+" and is a fixed key bare', () => {
@@ -567,6 +582,160 @@ describe("Extension Shortcuts rebound by the file", () => {
   });
 });
 
+describe("Esc with modifiers", () => {
+  const plainEsc = { escape: true };
+  const withMeta = { escape: true, meta: true };
+
+  it("lets Alt+Esc bound to an action win over the bare Esc of run.cancel", () => {
+    const { bindings, problems } = resolve({ "notes.toggle": ["alt+escape"] });
+    expect(problems).toEqual([]);
+    expect(bindingOf(bindings, "prompt", "", withMeta)).toBe("notes.toggle");
+    expect(bindingOf(bindings, "prompt", "", plainEsc)).toBe("run.cancel");
+    expect(routeKey("prompt", "", withMeta, bindings)).toEqual([{ kind: "toggleNotes" }]);
+  });
+
+  it("still takes an Esc that Ink reports with meta for the bare Esc when nothing binds Alt+Esc", () => {
+    const bindings = keyBindings("standard");
+    expect(bindingOf(bindings, "prompt", "", withMeta)).toBe("run.cancel");
+    expect(bindingOf(bindings, "queue", "", withMeta)).toBe("mode.leave");
+  });
+
+  it("does not take Ctrl+Esc or Shift+Esc for the bare Esc through the exact pass", () => {
+    const { bindings } = resolve({ "notes.toggle": ["ctrl+escape"] });
+    expect(bindingOf(bindings, "prompt", "", { escape: true, ctrl: true })).toBe("notes.toggle");
+  });
+});
+
+describe("a chunk of typed-ahead text and the line feed follow the key table", () => {
+  const typed = (text: string) => ({ kind: "insert" as const, text });
+  const submit = { kind: "submit" as const };
+
+  it("submits a chunk that ends in Enter, as before, with the default keys", () => {
+    const bindings = keyBindings("standard");
+    expect(routeKey("prompt", "hello\r", {}, bindings)).toEqual([typed("hello"), submit]);
+    expect(routeKey("edit", "hello\r", {}, bindings)).toEqual([typed("hello"), submit]);
+  });
+
+  it("types the text but submits nothing once the Prompt's Enter is unbound", () => {
+    const { bindings } = resolve({ "prompt.submit": [] });
+    expect(routeKey("prompt", "hello\r", {}, bindings)).toEqual([typed("hello")]);
+    expect(routeKey("prompt", "", { return: true }, bindings)).toEqual([]);
+  });
+
+  it("submits a chunk on the key the Prompt's submit moved to, not on Enter", () => {
+    const { bindings } = resolve({ "prompt.submit": ["ctrl+t"] });
+    expect(routeKey("prompt", "hello\r", {}, bindings)).toEqual([typed("hello")]);
+    expect(routeKey("prompt", "t", { ctrl: true }, bindings)).toEqual([submit]);
+  });
+
+  it("takes the action Enter was given instead, such as a Follow-up", () => {
+    const { bindings } = resolve({ "prompt.submit": [], "prompt.followUp": ["enter"] });
+    expect(routeKey("prompt", "hello\r", {}, bindings)).toEqual([
+      typed("hello"),
+      { kind: "followUp" },
+    ]);
+  });
+
+  it("does the same for the save key of an edit", () => {
+    const { bindings } = resolve({ "queue.editEnd": ["ctrl+t"] });
+    expect(routeKey("edit", "hello\r", {}, bindings)).toEqual([typed("hello")]);
+    expect(routeKey("edit", "t", { ctrl: true }, bindings)).toEqual([submit]);
+  });
+
+  it("keeps the fixed Enter of the Approval's deny reason and of an Extension Dialog", () => {
+    const { bindings } = resolve({ "prompt.submit": [] });
+    expect(routeKey("reason", "no\r", {}, bindings)).toEqual([typed("no"), submit]);
+    expect(routeKey("dialog", "x\r", {}, bindings, "input")).toEqual([typed("x"), submit]);
+  });
+
+  it("starts no line with a line feed that no binding takes, and keeps a pasted line break", () => {
+    const { bindings } = resolve({ "prompt.newLine": [] });
+    expect(routeKey("prompt", "\n", {}, bindings)).toEqual([]);
+    expect(routeKey("edit", "\n", {}, bindings)).toEqual([]);
+    expect(routeKey("prompt", "a\nb", {}, bindings)).toEqual([typed("a\nb")]);
+    expect(routeKey("prompt", "\n", {}, keyBindings("standard"))).toEqual([typed("\n")]);
+  });
+});
+
+describe("Extension Shortcut rebinding by command", () => {
+  const id = `@${"a".repeat(31)}-${"b".repeat(30)}`;
+  const longCommand = `ext.${id}.${"n".repeat(64)}`;
+
+  it("accepts a long valid command, and names it", () => {
+    expect(longCommand.length).toBeGreaterThan(120);
+    const resolved = resolve({ [longCommand]: [] });
+    expect(resolved.problems).toEqual([]);
+    expect(resolved.shortcutKeys).toEqual({ [longCommand]: [] });
+    const { bindings, conflicts } = withExtensionShortcuts(
+      resolved.bindings,
+      [{ command: longCommand, key: "ctrl+k" }],
+      resolved.shortcutKeys,
+    );
+    expect(conflicts).toEqual([]);
+    expect(bindings.prompt[longCommand as `ext.${string}.${string}`]).toEqual([]);
+  });
+
+  it("leaves a command that is too odd to name out of the problem about its key", () => {
+    const odd = `ext.${"x y ".repeat(60)}.run`;
+    const { problems } = resolve({ [odd]: ["f1", "ctrl+k"] });
+    expect(problems).toEqual([
+      { kind: "invalidKey", index: 0, reason: "unsupported", token: "f1" },
+    ]);
+  });
+
+  describe("unmatchedShortcutOverrides", () => {
+    const loaded = [
+      { command: "ext.git.status", key: "ctrl+k" },
+      { command: "ext.lint.run", key: "ctrl+l" },
+    ];
+
+    it("reports a command of a loaded Extension that has no such shortcut, and names it", () => {
+      const resolved = resolve({ "ext.git.stauts": ["ctrl+b"], "ext.git.status": ["ctrl+g"] });
+      expect(unmatchedShortcutOverrides(loaded, resolved.shortcutKeys)).toEqual([
+        { kind: "unknownAction", action: "ext.git.stauts" },
+      ]);
+    });
+
+    it("says nothing about an Extension with no shortcut loaded, which may be off or load later", () => {
+      const resolved = resolve({ "ext.other.run": ["ctrl+b"] });
+      expect(unmatchedShortcutOverrides(loaded, resolved.shortcutKeys)).toEqual([]);
+      expect(unmatchedShortcutOverrides([], resolved.shortcutKeys)).toEqual([]);
+    });
+
+    it("says nothing about a command that matches, whatever the keys", () => {
+      const resolved = resolve({ "ext.git.status": [], "ext.lint.run": ["ctrl+b"] });
+      expect(unmatchedShortcutOverrides(loaded, resolved.shortcutKeys)).toEqual([]);
+    });
+  });
+
+  it("tells the host about a mistyped shortcut of a loaded Extension, once, in the mounted TUI", async () => {
+    const reported: KeyBindingProblem[][] = [];
+    const terminal = createTestTerminal(100, 14);
+    const tui = mountOn(
+      terminal,
+      {
+        sessionView: [],
+        shortcuts: [{ command: "ext.git.status", key: "ctrl+k" }],
+        keybindings: { "ext.git.stauts": ["ctrl+b"] },
+      },
+      undefined,
+      {},
+      {},
+      { shortcuts: { onKeyBindingProblems: (problems) => reported.push([...problems]) } },
+    );
+    await tui.flush();
+    expect(reported).toEqual([[{ kind: "unknownAction", action: "ext.git.stauts" }]]);
+    // The keys stay in the model: the Extension's shortcut is registered by its own name.
+    tui.update({
+      sessionView: [],
+      shortcuts: [{ command: "ext.git.status", key: "ctrl+k" }],
+      keybindings: { "ext.git.stauts": ["ctrl+b"] },
+    });
+    await tui.flush();
+    expect(reported).toHaveLength(1);
+  });
+});
+
 describe("the TUI with a Keybindings File", () => {
   const CTRL_T = "\u0014";
   const CTRL_N = "\u000e";
@@ -670,6 +839,29 @@ describe("the TUI with a Keybindings File", () => {
     tui.update({ sessionView: [], keybindings: { "session.new": ["f2"] } });
     await tui.flush();
     expect(reported).toHaveLength(2);
+  });
+
+  it("does not submit a typed-ahead chunk when the Prompt's Enter is unbound", async () => {
+    const { handlers, calls } = recordingHandlers();
+    const { terminal, tui } = mountKeys({ "prompt.submit": [] }, [], handlers);
+    await tui.flush();
+    await terminal.press("hello\r");
+    await tui.flush();
+    expect(calls).toEqual([]);
+    expect(prompt(terminal)).toBe("› hello");
+  });
+
+  it("fires Ctrl+I from the kitty report of Ink, and leaves a legacy Tab alone", async () => {
+    const { handlers, calls } = recordingHandlers();
+    const { terminal, tui } = mountKeys({ "session.new": ["ctrl+i"] }, [], handlers);
+    await tui.flush();
+    // CSI u: the code point of "i", with the modifier value 5, which is Ctrl.
+    await terminal.press("\u001b[105;5u");
+    await tui.flush();
+    expect(calls.map((call) => call.id)).toEqual(["session.new"]);
+    await terminal.press("\t");
+    await tui.flush();
+    expect(calls).toHaveLength(1);
   });
 
   it("does not report a table with nothing to report", async () => {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
   KEYBINDINGS_FILE_NAME,
@@ -145,6 +146,37 @@ describe("readKeybindingsFile", () => {
       "Ignored keybindings.json: it cannot be read. Using the default keys.",
     ]);
   });
+
+  it("ignores a folder in place of the file, without reading it", async () => {
+    const read = await withTemporaryDirectory(async (home) => {
+      await mkdir(join(home, KEYBINDINGS_FILE_NAME));
+      return await readKeybindingsFile(home);
+    });
+    expect(read.overrides).toEqual({});
+    expect(read.notices).toEqual([
+      "Ignored keybindings.json: it is not a regular file. Using the default keys.",
+    ]);
+  });
+
+  // A named pipe has no writer here, so reading it would wait for ever. mkfifo does not exist on
+  // Windows.
+  it.skipIf(process.platform === "win32")(
+    "ignores a named pipe in place of the file at once, rather than wait for a writer",
+    async () => {
+      const read = await withTemporaryDirectory(async (home) => {
+        const made = Bun.spawnSync(["mkfifo", join(home, KEYBINDINGS_FILE_NAME)]);
+        expect(made.exitCode).toBe(0);
+        return await Promise.race([
+          readKeybindingsFile(home),
+          Bun.sleep(1_500).then(() => "waited"),
+        ]);
+      });
+      expect(read).not.toBe("waited");
+      expect(read).toMatchObject({
+        notices: ["Ignored keybindings.json: it is not a regular file. Using the default keys."],
+      });
+    },
+  );
 
   it("ignores a file larger than any keymap needs", async () => {
     const { read } = await readWith(

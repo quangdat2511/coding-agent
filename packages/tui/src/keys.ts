@@ -248,16 +248,9 @@ export function parseKeyId(text: string): KeyIdResult {
     alt: modifiers.includes("alt"),
     name,
   };
-  // A terminal sends Tab, Backspace and Enter as the control characters Ctrl+I, Ctrl+H and Ctrl+M,
-  // and Ink reports them as those keys, so Ctrl with one of these letters never arrives.
-  if (
-    parsed.ctrl &&
-    !parsed.alt &&
-    !parsed.shift &&
-    (name === "h" || name === "i" || name === "m")
-  ) {
-    return { ok: false, reason: "unsupported", token: `ctrl+${name}` };
-  }
+  // Ctrl+H, Ctrl+I and Ctrl+M are valid: under the kitty keyboard protocol Ink reports them as
+  // Ctrl with the letter. A legacy terminal sends them as the control characters of Backspace, Tab
+  // and Enter, and Ink reports those keys, so there such a binding never fires.
   const id = [parsed.ctrl ? "ctrl" : "", parsed.alt ? "alt" : "", parsed.shift ? "shift" : "", name]
     .filter((part) => part !== "")
     .join("+");
@@ -429,7 +422,8 @@ export type KeyBindingProblem =
   // The `index`th key of an action is not a key string, or one the TUI cannot read.
   | {
       readonly kind: "invalidKey";
-      readonly action: string;
+      // Left out when the action is an Extension Shortcut whose command is too odd to name.
+      readonly action?: string;
       readonly index: number;
       readonly reason: "malformed" | "unsupported";
       readonly token?: string;
@@ -470,7 +464,7 @@ const MODAL_CONTEXTS: ReadonlySet<KeyContext> = new Set(["queue", "edit", "picke
 // Shortcut's command is `ext.` and its id and name. Only text of that shape is named in a problem:
 // any other text could be something the person pasted by mistake, such as a token (the Coding Agent
 // words its own notices about the file by the same rule).
-const NAMEABLE_ACTION = /^(?:[a-z]+(?:\.[A-Za-z]+){1,3}|ext\.[A-Za-z0-9_.@/:-]{1,120})$/;
+const NAMEABLE_ACTION = /^(?:[a-z]+(?:\.[A-Za-z]+){1,3}|ext\.[A-Za-z0-9_.@/:-]{1,200})$/;
 
 interface Row {
   readonly id: string;
@@ -498,20 +492,23 @@ export function resolveKeyBindings(
   const given = new Map<string, string[]>();
   for (const [action, written] of Object.entries(overrides)) {
     const extension = isExtensionCommand(action);
-    if (!(extension || known.has(action)) || !NAMEABLE_ACTION.test(action)) {
+    // Whether the action exists is one question, and whether it may be named in a problem is
+    // another: a long but valid Extension Shortcut command is an action all the same.
+    if (!(extension || known.has(action))) {
       problems.push({
         kind: "unknownAction",
         ...(NAMEABLE_ACTION.test(action) ? { action } : {}),
       });
       continue;
     }
+    const named = NAMEABLE_ACTION.test(action);
     const keys: string[] = [];
     written.forEach((text, index) => {
       const key = parseKeyId(text);
       if (!key.ok) {
         problems.push({
           kind: "invalidKey",
-          action,
+          ...(named ? { action } : {}),
           index,
           reason: key.reason,
           ...(key.reason === "unsupported" ? { token: key.token } : {}),
@@ -599,6 +596,34 @@ export function resolveKeyBindings(
   return { bindings: tables as unknown as KeyBindings, problems, shortcutKeys };
 }
 
+// The keys the file gave to an Extension Shortcut's command that no loaded shortcut has, for an
+// Extension that is loaded: its shortcuts show it, so a command of its own id with another name is
+// most likely a typo. The keys stay in the model, so a reload that registers the shortcut applies
+// them. A command of an Extension that has no shortcut loaded is not reported: that Extension may
+// be off or load later.
+export function unmatchedShortcutOverrides(
+  shortcuts: readonly ExtensionShortcut[],
+  shortcutKeys: Readonly<Record<string, readonly string[]>>,
+): readonly KeyBindingProblem[] {
+  const commands = new Set(shortcuts.map(({ command }) => command));
+  const loaded = new Set(
+    shortcuts
+      .filter(({ command }) => isExtensionCommand(command))
+      .map(({ command }) => extensionOf(command)),
+  );
+  return Object.keys(shortcutKeys)
+    .filter((command) => !commands.has(command) && loaded.has(extensionOf(command)))
+    .map((command) => ({
+      kind: "unknownAction",
+      ...(NAMEABLE_ACTION.test(command) ? { action: command } : {}),
+    }));
+}
+
+// The Extension id of `ext.<extension>.<name>`: the name has no ".", so the last one splits it.
+function extensionOf(command: string): string {
+  return command.slice("ext.".length, command.lastIndexOf("."));
+}
+
 // The binding in `context` that a key press stands for, if any.
 export function bindingOf<C extends KeyContext>(
   bindings: KeyBindings,
@@ -606,20 +631,38 @@ export function bindingOf<C extends KeyContext>(
   input: string,
   key: KeyPress,
 ): ContextBindings[C] | undefined {
-  const table = bindings[context];
-  for (const [id, keys] of Object.entries(table) as [ContextBindings[C], readonly string[]][]) {
-    if (keys.some((keyString) => matchesKey(keyString, input, key))) {
-      return id;
+  const entries = Object.entries(bindings[context]) as [ContextBindings[C], readonly string[]][];
+  // A key that names its modifiers exactly wins over one that takes a press loosely, so Alt+Esc
+  // bound on its own does not also cancel through the bare Esc.
+  for (const loosely of [false, true]) {
+    for (const [id, keys] of entries) {
+      const match = loosely ? matchesKey : matchesKeyExactly;
+      if (keys.some((keyString) => match(keyString, input, key))) {
+        return id;
+      }
     }
   }
   return undefined;
 }
 
-// Whether Ink's report of a key press, `input` and `key`, is the key a key string names, with
-// exactly the modifiers it names. Ink reports Alt as meta, and tells Shift+Enter from Enter only
-// under the kitty keyboard protocol. It reports a capital letter with Shift, and Esc pressed with
-// Alt as Esc with meta.
+// Whether Ink's report of a key press, `input` and `key`, is the key a key string names. That is
+// matchesKeyExactly, and a bare "escape" also takes an Esc that carries modifiers: Ink reports Esc
+// pressed twice, which a legacy terminal sends for Esc, as Esc with meta, and cannot tell it from
+// Alt+Esc.
 export function matchesKey(keyString: string, input: string, key: KeyPress): boolean {
+  if (matchesKeyExactly(keyString, input, key)) {
+    return true;
+  }
+  const parsed = parseKey(keyString);
+  return (
+    parsed.name === "escape" && !parsed.ctrl && !parsed.shift && !parsed.alt && key.escape === true
+  );
+}
+
+// Whether the press is the key a key string names, with exactly the modifiers it names. Ink reports
+// Alt as meta, and tells Shift+Enter from Enter only under the kitty keyboard protocol. It reports a
+// capital letter with Shift.
+function matchesKeyExactly(keyString: string, input: string, key: KeyPress): boolean {
   const parsed = parseKey(keyString);
   const ctrl = key.ctrl === true;
   const shift = key.shift === true;
@@ -629,8 +672,7 @@ export function matchesKey(keyString: string, input: string, key: KeyPress): boo
     case "enter":
       return key.return === true && exact;
     case "escape":
-      // A bare Esc takes the press whatever modifiers the terminal adds to it.
-      return key.escape === true && (exact || (!parsed.ctrl && !parsed.shift && !parsed.alt));
+      return key.escape === true && exact;
     case "tab":
       return key.tab === true && exact;
     case "backspace":
@@ -666,7 +708,8 @@ export function matchesKey(keyString: string, input: string, key: KeyPress): boo
     );
   }
   const typed = parsed.name === "plus" ? "+" : parsed.name;
-  if (typed.length !== 1) {
+  // One character, which may take two UTF-16 units, as the parser counts it.
+  if ([...typed].length !== 1) {
     return false;
   }
   return input.toLowerCase() === typed && exact;

@@ -128,6 +128,11 @@ const CONTEXT_NAMES = {
   picker: "the Session picker",
 } as const;
 
+// An action as a warning names it, or "an entry" when it is too odd to name.
+function entryOf(action: string | undefined): string {
+  return action === undefined ? "an entry" : `"${action}"`;
+}
+
 // The warning for something in the Keybindings File that was not applied. It holds action ids and
 // keys the TUI has read, and never what the person wrote (see KeyBindingProblem).
 export function describeKeyBindingProblem(problem: KeyBindingProblem): string {
@@ -139,8 +144,8 @@ export function describeKeyBindingProblem(problem: KeyBindingProblem): string {
         : `Ignored "${problem.action}" in ${file}: it is not an action.`;
     case "invalidKey":
       return problem.reason === "unsupported"
-        ? `Ignored key ${problem.index + 1} of "${problem.action}" in ${file}: "${problem.token}" is not a key or modifier this terminal UI can read.`
-        : `Ignored key ${problem.index + 1} of "${problem.action}" in ${file}: it is not a valid key.`;
+        ? `Ignored key ${problem.index + 1} of ${entryOf(problem.action)} in ${file}: "${problem.token}" is not a key or modifier this terminal UI can read.`
+        : `Ignored key ${problem.index + 1} of ${entryOf(problem.action)} in ${file}: it is not a valid key.`;
     case "fixedKey":
       return `Ignored ${problem.key} for "${problem.action}" in ${file}: ${problem.contexts.map((context) => CONTEXT_NAMES[context]).join(" and ")} keep${problem.contexts.length === 1 ? "s" : ""} it for typing, moving or scrolling.`;
     case "conflict":

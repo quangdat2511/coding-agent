@@ -321,7 +321,21 @@ function routePromptKey(input: string, key: KeyPress, bindings: KeyBindings): re
   if (key.return) {
     return [];
   }
-  return routeTextKey(input, key, LINES);
+  // A line feed that no binding takes is not text either: with `prompt.newLine` rebound or
+  // unbound, Ctrl+J starts no line.
+  if (input === "\n") {
+    return [];
+  }
+  return routeTextKey(input, key, LINES, enterOf("prompt", bindings));
+}
+
+// What a plain Enter does in a context that types text, by the key table. A chunk of typed-ahead
+// text that ends in Enter does the same, so a rebound or unbound key table holds for it too.
+function enterOf(context: "prompt" | "edit", bindings: KeyBindings): readonly KeyAction[] {
+  const enter: KeyPress = { return: true };
+  return context === "prompt"
+    ? routePromptKey("", enter, bindings)
+    : routeEditKey("", enter, bindings);
 }
 
 // The queue selection mode reads its keys from the key table, and the arrows move the selection.
@@ -406,7 +420,10 @@ function routeEditKey(input: string, key: KeyPress, bindings: KeyBindings): read
   if (key.return) {
     return [];
   }
-  return routeTextKey(input, key, LINES);
+  if (input === "\n") {
+    return [];
+  }
+  return routeTextKey(input, key, LINES, enterOf("edit", bindings));
 }
 
 // An Extension Dialog's keys. Ctrl+C cancels the run shown, which closes the dialog, and Esc closes
@@ -508,7 +525,15 @@ function routeReasonKey(input: string, key: KeyPress): readonly KeyAction[] {
 
 // The keys of the text being typed once its own keys are taken: scroll keys go to the viewport and
 // editing keys to the text, so neither reaches the other, and the rest is typed text.
-function routeTextKey(input: string, key: KeyPress, policy: TextPolicy): readonly KeyAction[] {
+// `enter` is what a chunk that ends in Enter does after its text. The Approval's deny reason and the
+// Extension Dialogs have a fixed Enter, which submits; the Prompt and an edit pass what their key
+// table gives Enter, which is nothing once the person has moved or unbound it.
+function routeTextKey(
+  input: string,
+  key: KeyPress,
+  policy: TextPolicy,
+  enter: readonly KeyAction[] = [SUBMIT],
+): readonly KeyAction[] {
   const editing = routeEditingKey(key, policy);
   if (editing !== undefined) {
     return editing;
@@ -525,11 +550,11 @@ function routeTextKey(input: string, key: KeyPress, policy: TextPolicy): readonl
   // most once, when it ends in Enter, and a line break inside it is a line break in the text: a
   // paste never starts several Coding Tasks. Typing ahead pays for it. Two tasks typed with Enter
   // before Ink reads them go as one, and an Enter with more typing after it submits nothing.
-  const enter = /\r\n?$/.exec(input);
-  if (enter === null) {
+  const trailing = /\r\n?$/.exec(input);
+  if (trailing === null) {
     return insert(input, policy);
   }
-  return [...insert(input.slice(0, enter.index), policy), SUBMIT];
+  return [...insert(input.slice(0, trailing.index), policy), ...enter];
 }
 
 // A decision takes one key on its own. Enter decides nothing and neither does a chunk of several

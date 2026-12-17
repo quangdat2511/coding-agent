@@ -48,6 +48,7 @@ import {
   type KeySet,
   resolveKeyBindings,
   type ShortcutConflict,
+  unmatchedShortcutOverrides,
   withExtensionShortcuts,
 } from "./keys.ts";
 import { canAllow, overlayGeometry } from "./overlay.tsx";
@@ -918,7 +919,10 @@ export function mountTui(
     return {
       bindings: extension.bindings,
       conflicts: extension.conflicts,
-      problems: resolved.problems,
+      problems: [
+        ...resolved.problems,
+        ...unmatchedShortcutOverrides(model.shortcuts ?? [], resolved.shortcutKeys),
+      ],
     };
   }
 

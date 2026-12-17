@@ -711,10 +711,13 @@ A key is zero to three modifiers (`ctrl`, `shift`, `alt`), joined with `+` in an
 most once, then one key: a single printable character, or `enter` (`return`), `escape` (`esc`),
 `tab`, `space`, `backspace`, `delete`, `home`, `end`, `pageUp`, `pageDown`, `up`, `down`, `left` or
 `right`. Write the `+` key as `plus`. Case does not matter. These are the keys Ink 7.1.1 reports
-reliably. `super`, `f1` to `f12`, `insert` and `clear` are refused, and so are `ctrl+h`, `ctrl+i` and
-`ctrl+m`, which a terminal sends as Backspace, Tab and Enter. Coding Agent does not read the terminal
-beyond Ink, so `shift` with `ctrl` or with a symbol reaches it only from a terminal that answers
-the kitty keyboard protocol, as `shift+enter` does.
+reliably. `super`, `f1` to `f12`, `insert` and `clear` are refused. Coding Agent does not read the
+terminal beyond Ink, so `shift` with `ctrl` or with a symbol reaches it only from a terminal that
+answers the kitty keyboard protocol, as `shift+enter` does. The same holds for `ctrl+h`, `ctrl+i`
+and `ctrl+m`: a terminal without the protocol sends them as Backspace, Tab and Enter, and the
+binding never fires there. `alt+escape` is told apart from `escape` only where Ink reports the
+difference; a bare `escape` also takes the Esc that a legacy terminal sends as Esc with `alt`, unless
+an action is bound to `alt+escape`.
 
 Some keys stay with the TUI: the Prompt and an edit keep every printable character without `Ctrl`
 or `Alt` (so `space` too) and the plain `up`, `down`, `left`, `right`, `backspace`, `delete`,
