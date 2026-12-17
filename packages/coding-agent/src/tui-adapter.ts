@@ -1,6 +1,7 @@
 import type { renderTui, TuiHandle, TuiHandlers, TuiModel } from "@coding-agent/tui";
 import { messageOf } from "./diagnostics.ts";
 import type { ExtensionToolRenderers } from "./extensions/tools.ts";
+import { KEYBINDINGS_FILE_NAME } from "./keybindings-file.ts";
 import {
   projectTuiSessionLogEntry,
   type TuiProjectionOptions,
@@ -16,6 +17,9 @@ type RenderTuiProps = Parameters<typeof renderTui>[0];
 export type ShortcutConflict = Parameters<
   NonNullable<RenderTuiProps["onShortcutConflicts"]>
 >[0][number];
+export type KeyBindingProblem = Parameters<
+  NonNullable<RenderTuiProps["onKeyBindingProblems"]>
+>[0][number];
 export type RequestArgumentCompletions = NonNullable<
   RenderTuiProps["onRequestArgumentCompletions"]
 >;
@@ -29,6 +33,7 @@ export type RenderTui = (props: {
   startInPicker?: boolean;
   onExtensionShortcut?: (command: string) => void | Promise<void>;
   onShortcutConflicts?: (conflicts: readonly ShortcutConflict[]) => void;
+  onKeyBindingProblems?: (problems: readonly KeyBindingProblem[]) => void;
   onRequestArgumentCompletions?: RequestArgumentCompletions;
 }) => TuiHandle;
 
@@ -76,6 +81,7 @@ function withState(model: TuiModel, state: ControllerState): TuiModel {
     statuses: _shownStatuses,
     widgets: _shownWidgets,
     shortcuts: _shownShortcuts,
+    keybindings: _shownKeybindings,
     slashCommands: _shownSlashCommands,
     ...rest
   } = model;
@@ -89,6 +95,7 @@ function withState(model: TuiModel, state: ControllerState): TuiModel {
     ...(state.statuses === undefined ? {} : { statuses: state.statuses }),
     ...(state.widgets === undefined ? {} : { widgets: state.widgets }),
     ...(state.shortcuts === undefined ? {} : { shortcuts: state.shortcuts }),
+    ...(state.keybindings === undefined ? {} : { keybindings: state.keybindings }),
     slashCommands: state.slashCommands,
   };
 }
@@ -109,6 +116,45 @@ export function describeShortcutConflict(conflict: ShortcutConflict): string {
     default: {
       const unhandled: never = conflict.reason;
       throw new Error(`Unhandled shortcut conflict reason: ${String(unhandled)}`);
+    }
+  }
+}
+
+// The name of a context in a notice.
+const CONTEXT_NAMES = {
+  prompt: "the Prompt",
+  queue: "the queue selection mode",
+  edit: "an edit",
+  picker: "the Session picker",
+} as const;
+
+// An action as a warning names it, or "an entry" when it is too odd to name.
+function entryOf(action: string | undefined): string {
+  return action === undefined ? "an entry" : `"${action}"`;
+}
+
+// The warning for something in the Keybindings File that was not applied. It holds action ids and
+// keys the TUI has read, and never what the person wrote (see KeyBindingProblem).
+export function describeKeyBindingProblem(problem: KeyBindingProblem): string {
+  const file = KEYBINDINGS_FILE_NAME;
+  switch (problem.kind) {
+    case "unknownAction":
+      return problem.action === undefined
+        ? `Ignored an entry in ${file}: it is not an action.`
+        : `Ignored "${problem.action}" in ${file}: it is not an action.`;
+    case "invalidKey":
+      return problem.reason === "unsupported"
+        ? `Ignored key ${problem.index + 1} of ${entryOf(problem.action)} in ${file}: "${problem.token}" is not a key or modifier this terminal UI can read.`
+        : `Ignored key ${problem.index + 1} of ${entryOf(problem.action)} in ${file}: it is not a valid key.`;
+    case "fixedKey":
+      return `Ignored ${problem.key} for "${problem.action}" in ${file}: ${problem.contexts.map((context) => CONTEXT_NAMES[context]).join(" and ")} keep${problem.contexts.length === 1 ? "s" : ""} it for typing, moving or scrolling.`;
+    case "conflict":
+      return problem.loserFrom === "default"
+        ? `${problem.key} in ${CONTEXT_NAMES[problem.context]} now belongs to "${problem.winner}" from ${file}, so "${problem.loser}" lost its default key.`
+        : `${problem.key} in ${CONTEXT_NAMES[problem.context]} is bound to both "${problem.winner}" and "${problem.loser}" in ${file}; "${problem.winner}" keeps it.`;
+    default: {
+      const unhandled: never = problem;
+      throw new Error(`Unhandled key binding problem: ${JSON.stringify(unhandled)}`);
     }
   }
 }
@@ -211,6 +257,13 @@ export function attachTui(
       for (const conflict of conflicts) {
         queueMicrotask(() => {
           controller.notice(describeShortcutConflict(conflict), "warning");
+        });
+      }
+    },
+    onKeyBindingProblems: (problems) => {
+      for (const problem of problems) {
+        queueMicrotask(() => {
+          controller.notice(describeKeyBindingProblem(problem), "warning");
         });
       }
     },

@@ -48,6 +48,10 @@ type WidgetsMirror = Assert<
 type ShortcutsMirror = Assert<
   Bidirectional<NonNullable<ControllerState["shortcuts"]>, NonNullable<TuiModel["shortcuts"]>>
 >;
+// The Keybindings File's keys go to the TUI as they are.
+type KeybindingsMirror = Assert<
+  Bidirectional<NonNullable<ControllerState["keybindings"]>, NonNullable<TuiModel["keybindings"]>>
+>;
 type CompactionMirror = Assert<
   Bidirectional<NonNullable<ControllerState["compaction"]>, NonNullable<TuiModel["compaction"]>>
 >;
@@ -71,10 +75,11 @@ describe("TuiActions and Extension UI mirror types", () => {
       StatusesMirror,
       WidgetsMirror,
       ShortcutsMirror,
+      KeybindingsMirror,
       SlashCommandsMirror,
       CompactionMirror,
-    ] = [true, true, true, true, true, true, true, true, true];
-    expect(checks).toEqual([true, true, true, true, true, true, true, true, true]);
+    ] = [true, true, true, true, true, true, true, true, true, true];
+    expect(checks).toEqual([true, true, true, true, true, true, true, true, true, true]);
     expect(typeof asHandler).toBe("function");
   });
 });

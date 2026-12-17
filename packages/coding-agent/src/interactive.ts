@@ -28,6 +28,7 @@ import {
   type StartupExtensionRuntime,
 } from "./extensions/runtime.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
+import { type ReadKeybindingsText, readKeybindingsFile } from "./keybindings-file.ts";
 import { modelSettingsOf } from "./model-settings.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
 import { discoverPromptTemplates } from "./prompt-templates.ts";
@@ -126,6 +127,8 @@ export interface InteractiveOptions {
   readonly builtins?: readonly BuiltinExtensionDescriptor[];
   // Reads the Settings File's text. Defaults to the file system.
   readonly readSettingsText?: ReadSettingsText;
+  // Replaces how the Keybindings File is read, for tests.
+  readonly readKeybindingsText?: ReadKeybindingsText;
   // Schedules Cache Warming refreshes. Defaults to the monotonic system clock.
   readonly cacheWarmingClock?: WarmingClock;
 }
@@ -169,6 +172,9 @@ export async function runInteractiveWithDirectory(
   // Each invalid compaction value falls back to the next tier and gives its own notice.
   const compaction = compactionSettingsOf(settingsFile, safeEnv);
   const modelSettings = modelSettingsOf(settingsFile);
+  // The Keybindings File is read once here as well. A problem is a startup notice and the TUI keeps
+  // the default keys for what the file did not give.
+  const keybindingsFile = await readKeybindingsFile(home, options.readKeybindingsText);
   // Configuration is resolved before the TUI takes the screen, so a refusal reads as a plain error
   // on the terminal and exits 2. The Session's model is chosen only once its file is read.
   const start = await pickStart(safeOptions, home, redact);
@@ -229,6 +235,7 @@ export async function runInteractiveWithDirectory(
         ...cacheWarmingSettings.startupNotices,
         ...compaction.problems.map(({ notice }) => notice),
         ...modelSettings.startupNotices,
+        ...keybindingsFile.notices.map(redact),
       ];
     let worktree: OpenedWorktree | undefined;
     // `--worktree` moves the Repository Root into a Worktree of its own (ADR 0009 §6). The first
@@ -542,6 +549,7 @@ export async function runInteractiveWithDirectory(
       redact,
       sessions: switcher,
       extensionUi,
+      keybindings: keybindingsFile.overrides,
       promptTemplates: initialPromptTemplates.templates,
       reloadPromptTemplates: () =>
         discoverPromptTemplates({ ...promptTemplateOptions, mode: "reload" }),

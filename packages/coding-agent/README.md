@@ -478,6 +478,10 @@ selecting already copies the text. Other terminals may use a different selection
 | `Ctrl+C` in the Queue selection mode or an edit | cancels the Agent Run shown | a Quit press, as at the Prompt |
 | `SIGINT`, `SIGTERM` or `SIGHUP` | cancels the active Agent Run, discards the Prompt Queue, waits for the run to settle, then unmounts and releases the Session lock | discards the Prompt Queue, unmounts and releases the Session lock |
 
+The table lists the default keys. The hints on the bottom border show the first key of each action
+as you have bound it, and leave out an action you unbound. See [Keybindings File](#keybindings-file)
+to change the keys.
+
 `SIGHUP` comes when the terminal closes. Windows ends the process about 10 s after its console
 closes. The default Cancellation Grace Period is 5 s, so a cancelled Agent Run usually settles and
 releases the lock in time. If it does not, the next opener judges the lock stale.
@@ -669,6 +673,72 @@ An invalid value is a problem of its own:
   stop it.
 
 Neither text quotes the value.
+
+## Keybindings File
+
+The Keybindings File is your own file of Full-screen TUI keys: `~/.coding-agent/keybindings.json`,
+or `keybindings.json` in `CODING_AGENT_HOME` when that variable is set. Like the Settings File it
+is read from there only, never from a repository or the working directory, and only on the
+interactive path, once at startup. `src/keybindings-file.ts` reads and shapes it; the Full-screen
+TUI builds its Key table from the result and reads no file itself.
+
+The file holds one flat JSON object from an action id to a key or a list of keys:
+
+```json
+{
+  "session.new": "alt+n",
+  "prompt.followUp": ["ctrl+shift+f", "alt+f"],
+  "picker.open": [],
+  "ext.git.status": "ctrl+g"
+}
+```
+
+- A key or a list **replaces** that action's default keys, it does not add to them. `[]` unbinds
+  the action, and the hints leave it out. An entry none of whose keys can be used is ignored, and
+  the action keeps its defaults. The defaults are the standard set, or the Windows set on
+  Windows and under WSL.
+- The action ids are the ones of the key table: `prompt.submit`, `prompt.followUp`,
+  `prompt.newLine`, `queue.select`, `queue.dequeue`, `session.new`, `picker.open`, `run.cancel`,
+  `notes.toggle`, `queue.sendNow`, `queue.edit`, `queue.delete`, `queue.editEnd`, `session.resume`
+  and `mode.leave`. `prompt.newLine` applies to the Prompt and to an edit of a queued item.
+  `run.cancel` applies to the Prompt and the three modes; in the queue selection mode, an edit and
+  the Session picker, the keys of `mode.leave` stay with `mode.leave`.
+- `ext.<extension>.<name>` rebinds the Extension Shortcut of that command, or unbinds it with `[]`.
+  A built-in binding always wins over an Extension Shortcut, and an earlier Extension wins over a
+  later one. To give a built-in's key to an Extension, rebind or unbind the built-in first.
+
+A key is zero to three modifiers (`ctrl`, `shift`, `alt`), joined with `+` in any order and each at
+most once, then one key: a single printable character, or `enter` (`return`), `escape` (`esc`),
+`tab`, `space`, `backspace`, `delete`, `home`, `end`, `pageUp`, `pageDown`, `up`, `down`, `left` or
+`right`. Write the `+` key as `plus`. Case does not matter. These are the keys Ink 7.1.1 reports
+reliably. `super`, `f1` to `f12`, `insert` and `clear` are refused. Coding Agent does not read the
+terminal beyond Ink, so `shift` with `ctrl` or with a symbol reaches it only from a terminal that
+answers the kitty keyboard protocol, as `shift+enter` does. The same holds for `ctrl+h`, `ctrl+i`
+and `ctrl+m`: a terminal without the protocol sends them as Backspace, Tab and Enter, and the
+binding never fires there. `alt+escape` is told apart from `escape` only where Ink reports the
+difference; a bare `escape` also takes the Esc that a legacy terminal sends as Esc with `alt`, unless
+an action is bound to `alt+escape`.
+
+Some keys stay with the TUI: the Prompt and an edit keep every printable character without `Ctrl`
+or `Alt` (so `space` too) and the plain `up`, `down`, `left`, `right`, `backspace`, `delete`,
+`home` and `end`. The queue selection mode and the Session picker keep the plain `up` and `down`.
+`pageUp` and `pageDown` scroll the Session view in every context. The Approval overlay, an
+Extension Dialog and Slash-command autocomplete read fixed keys outside the table.
+
+Within one context a key belongs to one action. A key you give an action wins over another
+action's default key, which then loses that key. Two actions of yours on one key resolve in the
+order of the key table, so the same file always gives the same keys.
+
+A problem never stops the start, and each one is a warning in the Session view that names the file,
+an action or a key, and never a value you wrote:
+
+- A file that is not valid JSON, is not a JSON object, is larger than 256 KiB or cannot be read is
+  ignored as a whole, and every action keeps its default keys.
+- An entry that is neither a key nor a list of keys, an action that does not exist, a key that is
+  not valid or not supported, and a key that the TUI keeps are each ignored, and the rest of the
+  file still applies. The warning names an action only when it looks like an action id, so text you
+  pasted in its place is never shown.
+- A key that two actions share in one context is reported with the action that kept it.
 
 ## Extensions
 

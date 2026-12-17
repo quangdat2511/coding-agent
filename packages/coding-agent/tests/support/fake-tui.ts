@@ -2,7 +2,11 @@
 // handlers the host registered, so a test asks for Actions by calling them.
 import type { TuiActions, TuiHandle, TuiHandlers, TuiModel } from "@coding-agent/tui";
 import type { ControllerActions } from "../../src/session-controller.ts";
-import type { ArgumentCompletionItem, RequestArgumentCompletions } from "../../src/tui-adapter.ts";
+import type {
+  ArgumentCompletionItem,
+  KeyBindingProblem,
+  RequestArgumentCompletions,
+} from "../../src/tui-adapter.ts";
 
 export interface FakeTui {
   readonly render: (props: {
@@ -10,6 +14,7 @@ export interface FakeTui {
     handlers: TuiHandlers;
     startInPicker?: boolean;
     onExtensionShortcut?: (command: string) => void | Promise<void>;
+    onKeyBindingProblems?: (problems: readonly KeyBindingProblem[]) => void;
     onRequestArgumentCompletions?: RequestArgumentCompletions;
   }) => TuiHandle;
   readonly mounted: () => boolean;
@@ -18,6 +23,8 @@ export interface FakeTui {
   readonly handlers: () => TuiHandlers;
   // Invokes a registered Extension Shortcut callback, as a key press would.
   readonly triggerShortcut: (command: string) => Promise<void>;
+  // Reports what the TUI did not apply of the Keybindings File, as the real TUI does at mount.
+  readonly reportKeyBindingProblems: (problems: readonly KeyBindingProblem[]) => void;
   // Invokes the argument-completion callback wired by the TUI adapter.
   readonly requestArgumentCompletions: (
     command: string,
@@ -42,6 +49,7 @@ export function fakeTui(onUpdate?: (model: TuiModel, count: number) => void): Fa
   let registered: TuiHandlers | undefined;
   let onShortcut: ((command: string) => void | Promise<void>) | undefined;
   let onCompletions: RequestArgumentCompletions | undefined;
+  let onProblems: ((problems: readonly KeyBindingProblem[]) => void) | undefined;
   let mounted = false;
   let latest: TuiModel | undefined;
   let atUnmount: TuiModel | undefined;
@@ -52,9 +60,17 @@ export function fakeTui(onUpdate?: (model: TuiModel, count: number) => void): Fa
     return registered;
   };
   return {
-    render({ model, handlers, startInPicker, onExtensionShortcut, onRequestArgumentCompletions }) {
+    render({
+      model,
+      handlers,
+      startInPicker,
+      onExtensionShortcut,
+      onKeyBindingProblems,
+      onRequestArgumentCompletions,
+    }) {
       registered = handlers;
       onShortcut = onExtensionShortcut;
+      onProblems = onKeyBindingProblems;
       onCompletions = onRequestArgumentCompletions;
       inPicker = startInPicker === true;
       mounted = true;
@@ -75,6 +91,11 @@ export function fakeTui(onUpdate?: (model: TuiModel, count: number) => void): Fa
     async triggerShortcut(command) {
       if (onShortcut === undefined) throw new Error("no extension shortcut handler was registered");
       await onShortcut(command);
+    },
+    reportKeyBindingProblems(problems) {
+      if (onProblems === undefined)
+        throw new Error("no key binding problem handler was registered");
+      onProblems(problems);
     },
     async requestArgumentCompletions(command, argumentPrefix, signal) {
       if (onCompletions === undefined) {

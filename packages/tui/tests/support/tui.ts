@@ -90,7 +90,10 @@ export interface TestKeys {
   readonly hints?: HintStyle;
   readonly startInPicker?: boolean;
   // What the Coding Agent does with an Extension Shortcut and with the ones that were not bound.
-  readonly shortcuts?: Pick<TuiProps, "onExtensionShortcut" | "onShortcutConflicts">;
+  readonly shortcuts?: Pick<
+    TuiProps,
+    "onExtensionShortcut" | "onShortcutConflicts" | "onKeyBindingProblems"
+  >;
   readonly onRequestArgumentCompletions?: TuiProps["onRequestArgumentCompletions"];
 }
 

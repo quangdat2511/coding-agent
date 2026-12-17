@@ -32,6 +32,12 @@ export interface TuiModel {
   // context unless a built-in binding has its key, and binds them again when this list changes, as
   // it does after an Extension Reload.
   readonly shortcuts?: readonly ExtensionShortcut[];
+  // The keys the person's Keybindings File gives to actions, by action id, from the Coding Agent
+  // (the TUI reads no file, ADR 0004). A list replaces the keys of that action, an empty one
+  // unbinds it, and the TUI builds its Key table again when this changes. Each key is a key string
+  // such as "ctrl+p" or "shift+tab". An id of `ext.<extension>.<name>` rebinds an Extension
+  // Shortcut. Absent when the file gives none.
+  readonly keybindings?: Readonly<Record<string, readonly string[]>>;
   // The registered Slash Commands (built-ins, Extensions, Prompt Templates) for autocomplete
   // (ADR 0014 §1.3, §5.6).
   readonly slashCommands?: readonly TuiSlashCommand[];
