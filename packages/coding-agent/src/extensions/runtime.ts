@@ -33,6 +33,7 @@ import type {
   ExtensionToolWrapper,
   ExtensionUIContext,
   JsonValue,
+  ResourcesDiscoverReason,
   SessionShutdownReason,
   SessionStartReason,
   WrappedToolBase,
@@ -46,6 +47,7 @@ import {
   type ExtensionRunner,
   type RegisteredExtensionCommand,
   type RenderedSystemPromptSection,
+  type ResourcesDiscoverContribution,
 } from "./runner.ts";
 import {
   createStagingTransaction,
@@ -180,6 +182,9 @@ export interface StartupExtensionRuntime {
     event: CacheWarmingDecisionEvent,
     signal?: AbortSignal,
   ): Promise<CacheWarmingDecisionDispatchOutcome>;
+  dispatchResourcesDiscover(
+    reason: ResourcesDiscoverReason,
+  ): Promise<readonly ResourcesDiscoverContribution[]>;
   onSessionShutdown(reason: "new" | "resume"): Promise<void>;
   onSessionStart(reason: "new" | "resume", sessionId: string): Promise<void>;
   bindSession(input: SessionEntryBinding): readonly string[];
@@ -236,7 +241,7 @@ function createCompositeExtensionTransaction(params: {
 }): ExtensionTransaction {
   // `runnerTx` owns command validation/duplicate checks so composite loads validate once.
   const staging = createStagingTransaction(params.id, { validateCommands: false });
-  const runnerTx = params.runner.beginExtensionLoad(params.id);
+  const runnerTx = params.runner.beginExtensionLoad(params.id, params.source);
   const toolTx = params.toolManager.beginExtensionLoad({
     extensionId: params.id,
     kind: params.source === "builtin" ? "builtin" : "user",
@@ -468,6 +473,7 @@ export async function createStartupExtensionRuntime(
         action: event.action,
         extensionOverride: false,
       }),
+      dispatchResourcesDiscover: async () => [],
       onSessionShutdown: async () => undefined,
       onSessionStart: async () => undefined,
       bindSession: () => [],
@@ -759,6 +765,12 @@ export async function createStartupExtensionRuntime(
         return { action: event.action, extensionOverride: false };
       }
       return runner.dispatchCacheWarmingDecision(event, signal);
+    },
+    async dispatchResourcesDiscover(reason) {
+      if (runner === undefined) {
+        return [];
+      }
+      return runner.dispatchResourcesDiscover({ cwd: options.cwd, reason });
     },
     async onSessionShutdown(reason) {
       if (runner === undefined || !sessionStarted) return;

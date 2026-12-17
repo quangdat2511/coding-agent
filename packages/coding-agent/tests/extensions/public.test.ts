@@ -41,6 +41,9 @@ import type {
   PreparedCall,
   PrepareOutcome,
   RepoPath,
+  ResourcesDiscoverEvent,
+  ResourcesDiscoverEventResult,
+  ResourcesDiscoverReason,
   RunEvent,
   SessionShutdownEvent,
   SessionShutdownReason,
@@ -251,6 +254,40 @@ describe("Extensions public SDK (ADR 0011 §8)", () => {
     expect(command.argumentHint).toBe("<env>");
     expect(typeof factory).toBe("function");
   });
+
+  it("supports authoring resources_discover hooks with the exported types and zero new runtime exports", () => {
+    const startupReason: ResourcesDiscoverReason = "startup";
+    const reloadReason: ResourcesDiscoverReason = "reload";
+    const event = {
+      cwd: "/repo",
+      reason: startupReason,
+    } satisfies ResourcesDiscoverEvent;
+    const result = {
+      skillPaths: ["./skills", "/opt/shared/skills"],
+    } satisfies ResourcesDiscoverEventResult;
+    const emptyResult: ResourcesDiscoverEventResult = {};
+
+    const factory: ExtensionFactory = (api: ExtensionAPI) => {
+      api.on("resources_discover", (ev, ctx) => {
+        const reason: ResourcesDiscoverReason = ev.reason;
+        const _runId: string | undefined = ctx.runId;
+        return reason === "startup" ? { skillPaths: [ev.cwd] } : undefined;
+      });
+      api.on("resources_discover", async (ev) => ({
+        skillPaths: [ev.cwd],
+      }));
+      api.on("resources_discover", async () => {
+        // void return allowed
+      });
+    };
+
+    expect(reloadReason).toBe("reload");
+    expect(event.cwd).toBe("/repo");
+    expect(result.skillPaths).toEqual(["./skills", "/opt/shared/skills"]);
+    expect(emptyResult.skillPaths).toBeUndefined();
+    expect(typeof factory).toBe("function");
+    expect(Object.keys(sdk).sort()).toEqual(["Type", "defineExtension"]);
+  });
 });
 
 // Compile-time check that every remaining ADR 0011 §8.1 type alias is exported from public.ts.
@@ -261,6 +298,9 @@ export type VerifiedPublicTypeExports = readonly [
   PathResolution,
   PrepareOutcome<TObject>,
   RepoPath,
+  ResourcesDiscoverEvent,
+  ResourcesDiscoverEventResult,
+  ResourcesDiscoverReason,
   RunEvent,
   SessionShutdownReason,
   SessionStartReason,

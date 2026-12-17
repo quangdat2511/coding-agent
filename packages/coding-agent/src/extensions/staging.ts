@@ -18,7 +18,8 @@ export type ExtensionHookEventName =
   | "input"
   | "tool_call"
   | "run_event"
-  | "cache_warming_decision";
+  | "cache_warming_decision"
+  | "resources_discover";
 
 export interface ExtensionHookRegistration {
   readonly event: ExtensionHookEventName;

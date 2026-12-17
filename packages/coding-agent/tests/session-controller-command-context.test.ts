@@ -297,7 +297,7 @@ function setupWithRunner({
       commandActions: commandActionsProxy,
     });
     for (const cmd of commands) {
-      const tx = next.beginExtensionLoad(cmd.extensionId);
+      const tx = next.beginExtensionLoad(cmd.extensionId, "user");
       tx.api.registerCommand(cmd.name, cmd.options);
       tx.commit();
     }
@@ -459,7 +459,7 @@ describe("ExtensionCommandContext — waitForIdle", () => {
     const abortWaitFinished = Promise.withResolvers<void>();
     let shutdownAbortError: unknown;
 
-    const tx = getRunner().beginExtensionLoad("ext-b");
+    const tx = getRunner().beginExtensionLoad("ext-b", "user");
     tx.api.registerCommand("wait-abort", {
       description: "Wait and abort",
       async handler(_args, ctx) {
