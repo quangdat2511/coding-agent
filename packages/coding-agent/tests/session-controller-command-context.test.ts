@@ -94,6 +94,9 @@ interface FakeRun {
   readonly carriedTranscript: readonly Message[];
   readonly objective: string | undefined;
   readonly takeSteer: () => boolean;
+  // Takes every Steer the SteerSource's takeAll gives, each with its own steer_taken, as Agent Core
+  // does under steeringMode "all". Returns how many it took.
+  readonly takeAllSteers: () => number;
   readonly settle: (result: AgentResult) => void;
 }
 
@@ -128,6 +131,20 @@ function fakeRuns() {
         data: { steerId: item.id, message: { role: "user", content: item.text } },
       });
       return true;
+    };
+
+    const takeAllSteers = () => {
+      const items = input.steers?.takeAll?.() ?? [];
+      for (const item of items) {
+        emit({
+          type: "steer_taken",
+          runId: id,
+          sequence: ++sequence,
+          occurredAt: "2026-12-11T00:00:00.500Z",
+          data: { steerId: item.id, message: { role: "user", content: item.text } },
+        });
+      }
+      return items.length;
     };
 
     const settle = (result: AgentResult) => {
@@ -212,6 +229,7 @@ function fakeRuns() {
         return objective;
       },
       takeSteer,
+      takeAllSteers,
       settle,
     };
     runs.push(fake);
@@ -1493,5 +1511,150 @@ describe("ExtensionCommandContext — sendMessage (triggerTurn: true and transit
     });
     holdReload.resolve();
     await reloadPromise;
+  });
+});
+
+describe("Prompt Queue delivery modes with Extension Messages (ADR 0016 §3.4)", () => {
+  // Resolves once `runId`'s run_started is appended.
+  function runStarted(controller: SessionController, runId: string): Promise<void> {
+    const started = Promise.withResolvers<void>();
+    const unsubscribe = controller.subscribe((update) => {
+      if (
+        update.type === "appended" &&
+        update.entry.type === "run_started" &&
+        update.entry.runId === runId
+      ) {
+        unsubscribe();
+        started.resolve();
+      }
+    });
+    return started.promise;
+  }
+
+  it("never batches a Follow-up that carries an Extension Message under followUpMode all", async () => {
+    const { controller, fakes, updates } = setupWithRunner({ getFollowUpMode: () => "all" });
+
+    await controller.act("session.submit", { text: "running task", kind: "followUp" });
+    await controller.act("session.submit", { text: "f1", kind: "followUp" });
+    expect(
+      await controller.commandActions.sendMessage(
+        "ext-a",
+        { customType: "turn.followup", content: "Review the diff", display: true },
+        { triggerTurn: true },
+      ),
+    ).toEqual({ ok: true });
+    await controller.act("session.submit", { text: "f2", kind: "followUp" });
+    await controller.act("session.submit", { text: "f3", kind: "followUp" });
+
+    // The batch stops right before the Follow-up with the Extension Message.
+    let started = runStarted(controller, "run-2");
+    fakes.runs[0]?.settle(SUCCEEDED);
+    await started;
+    expect(fakes.runs[1]?.objective).toBe("f1");
+    expect(extensionMessagesOf(updates)).toEqual([]);
+
+    // It runs alone, its extension_message right before its run_started.
+    started = runStarted(controller, "run-3");
+    fakes.runs[1]?.settle(SUCCEEDED);
+    await started;
+    expect(fakes.runs[2]?.objective).toBe("Review the diff");
+    const log = appendedLogEntriesOf(updates);
+    const run3Started = log.findIndex(
+      (entry) => entry.type === "run_started" && entry.runId === "run-3",
+    );
+    expect(log[run3Started - 1]).toMatchObject({
+      type: "extension_message",
+      content: "Review the diff",
+      triggerTurn: true,
+    });
+
+    // The plain Follow-ups behind it run together.
+    started = runStarted(controller, "run-4");
+    fakes.runs[2]?.settle(SUCCEEDED);
+    await started;
+    expect(fakes.runs[3]?.objective).toBe("f2\n\nf3");
+    fakes.runs[3]?.settle(SUCCEEDED);
+    await controller.idle();
+
+    // The pairing holds: one Session view row for the Extension Message, no duplicate user message.
+    const entries = appendedLogEntriesOf(updates);
+    expect(transcriptOf(entries)).toMatchObject({
+      ok: true,
+      transcript: [
+        { role: "user", content: "running task" },
+        { role: "user", content: "f1" },
+        { role: "user", content: "Review the diff" },
+        { role: "user", content: "f2\n\nf3" },
+      ],
+    });
+    const view = projectSessionView(entries);
+    expect(view.filter((row) => row.kind === "extension_message")).toHaveLength(1);
+    expect(
+      view.filter((row) => row.kind === "user" && "text" in row && row.text === "Review the diff"),
+    ).toEqual([]);
+  });
+
+  it("pairs each Steer with its own Extension Message when steeringMode all takes several at once", async () => {
+    const { controller, fakes, updates } = setupWithRunner({ getSteeringMode: () => "all" });
+
+    await controller.act("session.submit", { text: "running task", kind: "followUp" });
+    await controller.commandActions.sendMessage(
+      "ext-a",
+      { customType: "turn.steer", content: "Check the types", display: false },
+      { triggerTurn: true, deliverAs: "steer" },
+    );
+    await controller.act("session.submit", { text: "keep it short", kind: "steer" });
+    await controller.commandActions.sendMessage(
+      "ext-a",
+      { customType: "turn.steer", content: "Run the linter", display: true },
+      { triggerTurn: true, deliverAs: "steer" },
+    );
+
+    const allTaken = Promise.withResolvers<void>();
+    let taken = 0;
+    const unsubscribe = controller.subscribe((update) => {
+      if (update.type === "appended" && update.entry.type === "steer_taken" && ++taken === 3) {
+        allTaken.resolve();
+      }
+    });
+    expect(fakes.runs[0]?.takeAllSteers()).toBe(3);
+    await allTaken.promise;
+    unsubscribe();
+    expect(controller.state().queue.items).toEqual([]);
+
+    const log = appendedLogEntriesOf(updates);
+    const steerTaken = log.flatMap((entry, index) =>
+      entry.type === "steer_taken" ? [{ entry, index }] : [],
+    );
+    expect(
+      steerTaken.map(({ entry }) =>
+        entry.type === "steer_taken" ? entry.data.message : undefined,
+      ),
+    ).toEqual([
+      { role: "user", content: "Check the types" },
+      { role: "user", content: "keep it short" },
+      { role: "user", content: "Run the linter" },
+    ]);
+    expect(log[(steerTaken[0]?.index ?? 0) - 1]).toMatchObject({
+      type: "extension_message",
+      content: "Check the types",
+    });
+    expect(log[(steerTaken[1]?.index ?? 0) - 1]?.type).toBe("steer_taken");
+    expect(log[(steerTaken[2]?.index ?? 0) - 1]).toMatchObject({
+      type: "extension_message",
+      content: "Run the linter",
+    });
+
+    fakes.runs[0]?.settle(SUCCEEDED);
+    await controller.idle();
+    expect(transcriptOf(appendedLogEntriesOf(updates))).toMatchObject({
+      ok: true,
+      transcript: [
+        { role: "user", content: "running task" },
+        { role: "user", content: "Check the types" },
+        { role: "user", content: "keep it short" },
+        { role: "user", content: "Run the linter" },
+      ],
+    });
   });
 });

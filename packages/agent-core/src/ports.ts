@@ -44,6 +44,9 @@ export interface IdSource {
 
 export interface SteerSource {
   take(): { readonly id: string; readonly text: string } | undefined;
+  // Removes and returns every Steer the run takes at one boundary, first in, first out (ADR 0016
+  // §3.4). Left out, the run takes one Steer with `take()`.
+  takeAll?(): readonly { readonly id: string; readonly text: string }[];
 }
 
 export type CompactionReason = "threshold" | "overflow";

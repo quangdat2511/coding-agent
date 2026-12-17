@@ -496,3 +496,243 @@ describe("a SteerSource that breaks its contract", () => {
     expect(model.requests).toHaveLength(0);
   });
 });
+
+describe('a SteerSource with takeAll, as under steeringMode "all"', () => {
+  it("takes every waiting Steer before the first Model Turn, each as its own user message and steer_taken, in order", async () => {
+    const steers = fakeSteers({ drainAll: true });
+    const { run, model, portCalls } = openTestRun({
+      steers,
+      model: { turns: [textTurn("Done.")] },
+    });
+    steers.send("Run bun test before you finish");
+    steers.send("Keep the public API");
+    steers.send("Write the changelog");
+
+    await run.dispatch({ type: "start", task });
+    await run.result();
+    const events = await collect(run.events());
+
+    expect(typesOf(events).slice(0, 5)).toEqual([
+      "run_started",
+      "steer_taken",
+      "steer_taken",
+      "steer_taken",
+      "model_turn_started",
+    ]);
+    expect(events.slice(1, 4).map(({ data }) => data)).toEqual([
+      { steerId: "queued-1", message: steer("Run bun test before you finish") },
+      { steerId: "queued-2", message: steer("Keep the public API") },
+      { steerId: "queued-3", message: steer("Write the changelog") },
+    ]);
+    // Committed in one tick: no port call lands between the takeAll and the three commits.
+    const steersCalls = portCalls.filter((call) => call.startsWith("steers."));
+    expect(steersCalls[0]).toBe("steers.takeAll()");
+    expect(steersCalls).not.toContain("steers.take()");
+    expect(model.requests[0]?.context.messages).toEqual([
+      taskMessage,
+      steer("Run bun test before you finish"),
+      steer("Keep the public API"),
+      steer("Write the changelog"),
+    ]);
+    expect(steers.waiting).toEqual([]);
+  });
+
+  it("takes every Steer sent during a Tool Call batch before the next Model Turn", async () => {
+    const steers = fakeSteers({ drainAll: true });
+    const { run, model } = openTestRun({
+      steers,
+      model: {
+        turns: [
+          whileStreaming(
+            () => {
+              steers.send("Use the helper in utils.ts");
+              steers.send("And keep it pure");
+            },
+            toolCallTurn({ toolCallId: "call-1", name: "echo", input: {} }),
+          ),
+          textTurn("Done."),
+        ],
+      },
+    });
+
+    await run.dispatch({ type: "start", task });
+    await run.result();
+    const types = typesOf(await collect(run.events()));
+    const taken = types.indexOf("steer_taken");
+
+    expect(types.slice(taken - 1, taken + 3)).toEqual([
+      "model_turn_completed",
+      "steer_taken",
+      "steer_taken",
+      "model_turn_started",
+    ]);
+    expect(model.requests).toHaveLength(2);
+    expect(model.requests[1]?.context.messages.slice(-2)).toEqual([
+      steer("Use the helper in utils.ts"),
+      steer("And keep it pure"),
+    ]);
+  });
+
+  it("takes every waiting Steer at a Candidate Completion and carries them all in one Model Turn", async () => {
+    const steers = fakeSteers({ drainAll: true });
+    const { run, model, verification } = openTestRun({
+      steers,
+      model: {
+        turns: [
+          whileStreaming(() => {
+            steers.send("Also handle negative numbers");
+            steers.send("And zero");
+          }, textTurn("Done.")),
+          textTurn("Negatives and zero handled."),
+        ],
+      },
+      limits: { maxModelTurns: 2 },
+    });
+
+    await run.dispatch({ type: "start", task });
+    const result = await run.result();
+    const types = typesOf(await collect(run.events()));
+    const taken = types.indexOf("steer_taken");
+
+    expect(types.slice(taken - 2, taken + 3)).toEqual([
+      "candidate_completion_detected",
+      "model_turn_completed",
+      "steer_taken",
+      "steer_taken",
+      "model_turn_started",
+    ]);
+    expect(model.requests).toHaveLength(2);
+    expect(model.requests[1]?.context.messages.slice(-3)).toEqual([
+      textMessage("Done."),
+      steer("Also handle negative numbers"),
+      steer("And zero"),
+    ]);
+    expect(verification.candidates.map(({ finalMessage }) => finalMessage)).toEqual([
+      textMessage("Negatives and zero handled."),
+    ]);
+    expect(result).toMatchObject({
+      outcome: "succeeded",
+      finalMessage: textMessage("Negatives and zero handled."),
+    });
+  });
+
+  it("verifies without calling takeAll when another Model Turn would breach a Run Limit", async () => {
+    const steers = fakeSteers({ drainAll: true });
+    const { run, verification, portCalls } = openTestRun({
+      steers,
+      model: {
+        turns: [
+          whileStreaming(() => {
+            steers.send("Also handle negative numbers");
+            steers.send("And zero");
+          }, textTurn("Done.")),
+        ],
+      },
+      limits: { maxModelTurns: 1 },
+    });
+
+    await run.dispatch({ type: "start", task });
+    const result = await run.result();
+
+    expect(result).toMatchObject({ outcome: "succeeded", finalMessage: textMessage("Done.") });
+    expect(typesOf(await collect(run.events()))).not.toContain("steer_taken");
+    expect(verification.candidates).toHaveLength(1);
+    // Only the call before the first Model Turn, when nothing waited yet.
+    expect(portCalls.filter((call) => call === "steers.takeAll()")).toHaveLength(1);
+    expect(steers.waiting).toEqual(["Also handle negative numbers", "And zero"]);
+  });
+
+  it("verifies when takeAll returns no Steer at a Candidate Completion", async () => {
+    const { run, verification } = openTestRun({
+      steers: { take: () => undefined, takeAll: () => [] },
+      model: { turns: [textTurn("Done.")] },
+    });
+
+    await run.dispatch({ type: "start", task });
+    const result = await run.result();
+
+    expect(result).toMatchObject({ outcome: "succeeded", finalMessage: textMessage("Done.") });
+    expect(typesOf(await collect(run.events()))).not.toContain("steer_taken");
+    expect(verification.candidates).toHaveLength(1);
+  });
+
+  it("falls back to one take per boundary when the source has no takeAll", async () => {
+    const steers = fakeSteers();
+    const { run, model, portCalls } = openTestRun({
+      steers,
+      model: { turns: [textTurn("First."), textTurn("Second.")] },
+      limits: { maxModelTurns: 2 },
+    });
+    steers.send("Keep the public API");
+    steers.send("Write the changelog");
+
+    await run.dispatch({ type: "start", task });
+    await run.result();
+
+    expect(model.requests.map(({ context }) => context.messages.at(-1))).toEqual([
+      steer("Keep the public API"),
+      steer("Write the changelog"),
+    ]);
+    expect(portCalls).not.toContain("steers.takeAll()");
+  });
+
+  it("settles INTERNAL_ERROR before any Model Turn when takeAll throws", async () => {
+    const { run, model } = openTestRun({
+      steers: {
+        take: () => undefined,
+        takeAll() {
+          throw new Error("the Prompt Queue is gone");
+        },
+      },
+      model: { turns: [textTurn("Done.")] },
+    });
+
+    await run.dispatch({ type: "start", task });
+    const result = await run.result();
+
+    expect(result).toMatchObject({
+      outcome: "failed",
+      failure: {
+        code: "INTERNAL_ERROR",
+        message: "SteerSource.takeAll threw: the Prompt Queue is gone",
+      },
+    });
+    expect(typesOf(await collect(run.events()))).toEqual(["run_started", "run_settled"]);
+    expect(model.requests).toHaveLength(0);
+  });
+
+  it.each([
+    { problem: "nothing", returned: undefined },
+    { problem: "one Steer that is not in a list", returned: { id: "queued-1", text: "Use bun" } },
+    {
+      problem: "a list with a Steer with empty text",
+      returned: [
+        { id: "queued-1", text: "Use bun test" },
+        { id: "queued-2", text: "" },
+      ],
+    },
+    { problem: "a promise of a list", returned: Promise.resolve([]) },
+  ])(
+    "settles INTERNAL_ERROR and commits no Steer when takeAll returns $problem",
+    async ({ returned }) => {
+      const { run, model } = openTestRun({
+        steers: { take: () => undefined, takeAll: () => returned as never },
+        model: { turns: [textTurn("Done.")] },
+      });
+
+      await run.dispatch({ type: "start", task });
+      const result = await run.result();
+
+      expect(result).toMatchObject({
+        outcome: "failed",
+        failure: {
+          code: "INTERNAL_ERROR",
+          message:
+            "SteerSource.takeAll must return an array of Steers with a string id and non-empty text",
+        },
+      });
+      expect(typesOf(await collect(run.events()))).toEqual(["run_started", "run_settled"]);
+      expect(model.requests).toHaveLength(0);
+    },
+  );
+});

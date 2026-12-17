@@ -156,7 +156,9 @@ _Avoid_: Message queue, pending input, queued prompts
 
 **Follow-up**:
 A Coding Task the person queues while another runs. It opens its own Agent Run after a run
-succeeds, or when the person sends it now while no run is active.
+succeeds, or when the person sends it now while no run is active. Under `followUpMode: "all"`, the
+Follow-ups that wait together open one Agent Run, their texts joined into one Coding Task. A
+Follow-up that carries an Extension Message always opens a run of its own.
 _Avoid_: Queued message, next prompt
 
 ### Session Controller

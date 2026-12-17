@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { AgentResult } from "@coding-agent/agent-core";
+import type { StoredExtensionMessage } from "../src/extensions/messages.ts";
 import { createPromptQueue, waitingAfter } from "../src/prompt-queue.ts";
 
 const QUEUED_ID = /^queued-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -72,10 +73,10 @@ describe("createPromptQueue", () => {
     const queue = counted();
     queue.enqueue("followUp", "f1");
     queue.enqueue("followUp", "f2");
-    const head = queue.startNext();
-    expect(head).toEqual({ id: "queued-1", text: "f1" });
+    const started = queue.startNextBatch("one-at-a-time");
+    expect(started).toEqual([{ id: "queued-1", text: "f1" }]);
     expect(queue.followUps()).toBe(1);
-    if (head !== undefined) queue.putBack(head);
+    queue.putBackAll(started);
     expect(queue.items().map((item) => item.id)).toEqual(["queued-1", "queued-2"]);
   });
 
@@ -85,7 +86,7 @@ describe("createPromptQueue", () => {
     queue.enqueue("steer", "s1");
     queue.discard();
     expect(queue.items()).toEqual([]);
-    expect(queue.startNext()).toBeUndefined();
+    expect(queue.startNextBatch("one-at-a-time")).toEqual([]);
   });
 
   it("knows where an id went: taken, started, or not queued", () => {
@@ -97,7 +98,7 @@ describe("createPromptQueue", () => {
     expect(queue.place("queued-1")).toEqual({ queued: "steer" });
     expect(queue.place("queued-2")).toEqual({ queued: "followUp" });
     queue.take();
-    queue.startNext();
+    queue.startNextBatch("one-at-a-time");
     queue.remove("queued-3");
     expect(queue.place("queued-1")).toEqual({ gone: "already_taken" });
     expect(queue.place("queued-2")).toEqual({ gone: "already_started" });
@@ -112,7 +113,7 @@ describe("createPromptQueue", () => {
     queue.enqueue("followUp", "f1");
     const item = queue.startNow("queued-1");
     expect(item).toEqual({ id: "queued-1", text: "f1" });
-    if (item !== undefined) queue.putBack(item);
+    if (item !== undefined) queue.putBackAll([item]);
     expect(queue.place("queued-1")).toEqual({ queued: "followUp" });
   });
 
@@ -140,10 +141,194 @@ describe("createPromptQueue", () => {
     expect(queue.take()).toBeUndefined();
     queue.settle();
     expect(queue.editing()).toBe("queued-1");
-    expect(queue.startNext()).toBeUndefined();
+    expect(queue.startNextBatch("one-at-a-time")).toEqual([]);
     queue.remove("queued-1");
     expect(queue.editing()).toBeUndefined();
-    expect(queue.startNext()).toEqual({ id: "queued-2", text: "s2" });
+    expect(queue.startNextBatch("one-at-a-time")).toEqual([{ id: "queued-2", text: "s2" }]);
+  });
+});
+
+const extensionMessage = (content: string): StoredExtensionMessage => ({
+  occurredAt: "2026-12-17T00:00:00.000Z",
+  extension: "reviewer",
+  customType: "review",
+  content,
+  display: true,
+  triggerTurn: true,
+});
+
+describe("takeAll", () => {
+  it("takes at most the head Steer under one-at-a-time, as take does", () => {
+    const queue = counted();
+    queue.enqueue("steer", "s1");
+    queue.enqueue("steer", "s2");
+    expect(queue.takeAll("one-at-a-time")).toEqual([{ id: "queued-1", text: "s1" }]);
+    expect(queue.items().map(({ id }) => id)).toEqual(["queued-2"]);
+    queue.setEditing("queued-2");
+    expect(queue.takeAll("one-at-a-time")).toEqual([]);
+  });
+
+  it("takes every Steer under all, first in, first out, and never a Follow-up", () => {
+    const queue = counted();
+    queue.enqueue("steer", "s1");
+    queue.enqueue("followUp", "f1");
+    queue.enqueue("steer", "s2");
+    queue.enqueue("steer", "s3", extensionMessage("look again"));
+    expect(queue.takeAll("all")).toEqual([
+      { id: "queued-1", text: "s1" },
+      { id: "queued-3", text: "s2" },
+      { id: "queued-4", text: "s3", extensionMessage: extensionMessage("look again") },
+    ]);
+    expect(queue.takeAll("all")).toEqual([]);
+    expect(queue.items()).toEqual([{ id: "queued-2", kind: "followUp", text: "f1" }]);
+    for (const id of ["queued-1", "queued-3", "queued-4"]) {
+      expect(queue.place(id)).toEqual({ gone: "already_taken" });
+    }
+  });
+
+  it("takes nothing under all when the head Steer is being edited", () => {
+    const queue = counted();
+    queue.enqueue("steer", "s1");
+    queue.enqueue("steer", "s2");
+    queue.setEditing("queued-1");
+    expect(queue.takeAll("all")).toEqual([]);
+    expect(queue.items().map(({ id }) => id)).toEqual(["queued-1", "queued-2"]);
+  });
+
+  it("stops under all just before the Steer being edited, which stays queued with those behind it", () => {
+    const queue = counted();
+    queue.enqueue("steer", "s1");
+    queue.enqueue("steer", "s2");
+    queue.enqueue("steer", "s3");
+    queue.enqueue("steer", "s4");
+    queue.setEditing("queued-3");
+    expect(queue.takeAll("all")).toEqual([
+      { id: "queued-1", text: "s1" },
+      { id: "queued-2", text: "s2" },
+    ]);
+    expect(queue.items().map(({ id }) => id)).toEqual(["queued-3", "queued-4"]);
+    expect(queue.place("queued-3")).toEqual({ queued: "steer" });
+    expect(queue.place("queued-4")).toEqual({ queued: "steer" });
+  });
+});
+
+describe("startNextBatch", () => {
+  it("starts at most the head Follow-up under one-at-a-time", () => {
+    const queue = counted();
+    queue.enqueue("followUp", "f1");
+    queue.enqueue("followUp", "f2");
+    expect(queue.startNextBatch("one-at-a-time")).toEqual([{ id: "queued-1", text: "f1" }]);
+    expect(queue.place("queued-1")).toEqual({ gone: "already_started" });
+    queue.setEditing("queued-2");
+    expect(queue.startNextBatch("one-at-a-time")).toEqual([]);
+  });
+
+  it("starts every Follow-up under all, first in, first out, and marks each one started", () => {
+    const queue = counted();
+    queue.enqueue("followUp", "f1");
+    queue.enqueue("steer", "s1");
+    queue.enqueue("followUp", "f2");
+    queue.enqueue("followUp", "f3");
+    expect(queue.startNextBatch("all")).toEqual([
+      { id: "queued-1", text: "f1" },
+      { id: "queued-3", text: "f2" },
+      { id: "queued-4", text: "f3" },
+    ]);
+    expect(queue.items()).toEqual([{ id: "queued-2", kind: "steer", text: "s1" }]);
+    for (const id of ["queued-1", "queued-3", "queued-4"]) {
+      expect(queue.place(id)).toEqual({ gone: "already_started" });
+    }
+    expect(queue.startNextBatch("all")).toEqual([]);
+  });
+
+  it("starts nothing under all when the head Follow-up is being edited", () => {
+    const queue = counted();
+    queue.enqueue("followUp", "f1");
+    queue.enqueue("followUp", "f2");
+    queue.setEditing("queued-1");
+    expect(queue.startNextBatch("all")).toEqual([]);
+    expect(queue.followUps()).toBe(2);
+  });
+
+  it("stops under all just before the Follow-up being edited, which waits with those behind it", () => {
+    const queue = counted();
+    queue.enqueue("followUp", "f1");
+    queue.enqueue("followUp", "f2");
+    queue.enqueue("followUp", "f3");
+    queue.setEditing("queued-2");
+    expect(queue.startNextBatch("all")).toEqual([{ id: "queued-1", text: "f1" }]);
+    expect(queue.items().map(({ id }) => id)).toEqual(["queued-2", "queued-3"]);
+  });
+
+  it("starts a head Follow-up that carries an Extension Message alone under all", () => {
+    const queue = counted();
+    queue.enqueue("followUp", "e1", extensionMessage("review"));
+    queue.enqueue("followUp", "f1");
+    queue.enqueue("followUp", "f2");
+    expect(queue.startNextBatch("all")).toEqual([
+      { id: "queued-1", text: "e1", extensionMessage: extensionMessage("review") },
+    ]);
+    expect(queue.startNextBatch("all")).toEqual([
+      { id: "queued-2", text: "f1" },
+      { id: "queued-3", text: "f2" },
+    ]);
+  });
+
+  it("stops a batch under all just before a Follow-up that carries an Extension Message", () => {
+    const queue = counted();
+    queue.enqueue("followUp", "f1");
+    queue.enqueue("followUp", "f2");
+    queue.enqueue("followUp", "e1", extensionMessage("review"));
+    queue.enqueue("followUp", "f3");
+    expect(queue.startNextBatch("all")).toEqual([
+      { id: "queued-1", text: "f1" },
+      { id: "queued-2", text: "f2" },
+    ]);
+    expect(queue.items().map(({ id }) => id)).toEqual(["queued-3", "queued-4"]);
+  });
+
+  it("starts consecutive Follow-ups that carry Extension Messages one by one under all", () => {
+    const queue = counted();
+    queue.enqueue("followUp", "e1", extensionMessage("first"));
+    queue.enqueue("followUp", "e2", extensionMessage("second"));
+    queue.enqueue("followUp", "f1");
+    expect(queue.startNextBatch("all").map(({ id }) => id)).toEqual(["queued-1"]);
+    expect(queue.startNextBatch("all").map(({ id }) => id)).toEqual(["queued-2"]);
+    expect(queue.startNextBatch("all").map(({ id }) => id)).toEqual(["queued-3"]);
+  });
+});
+
+describe("putBackAll", () => {
+  it("puts a started batch back at the head, in order, with its ids, ahead of Steers settled since", () => {
+    const queue = counted();
+    queue.enqueue("followUp", "f1");
+    queue.enqueue("followUp", "f2");
+    queue.enqueue("followUp", "e1", extensionMessage("review"));
+    const batch = queue.startNextBatch("all");
+    queue.enqueue("steer", "s1");
+    queue.settle();
+    queue.putBackAll(batch);
+    expect(queue.items()).toEqual([
+      { id: "queued-1", kind: "followUp", text: "f1" },
+      { id: "queued-2", kind: "followUp", text: "f2" },
+      { id: "queued-4", kind: "followUp", text: "s1" },
+      { id: "queued-3", kind: "followUp", text: "e1" },
+    ]);
+    expect(queue.place("queued-1")).toEqual({ queued: "followUp" });
+    expect(queue.place("queued-2")).toEqual({ queued: "followUp" });
+    // The batch starts again as it was, and the Extension Message still stops it.
+    expect(queue.startNextBatch("all").map(({ id }) => id)).toEqual([
+      "queued-1",
+      "queued-2",
+      "queued-4",
+    ]);
+  });
+
+  it("puts back nothing for an empty batch", () => {
+    const queue = counted();
+    queue.enqueue("followUp", "f1");
+    queue.putBackAll([]);
+    expect(queue.items().map(({ id }) => id)).toEqual(["queued-1"]);
   });
 });
 

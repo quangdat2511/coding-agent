@@ -1,4 +1,4 @@
-import type { AgentResult, SteerSource } from "@coding-agent/agent-core";
+import type { AgentResult } from "@coding-agent/agent-core";
 import type { StoredExtensionMessage } from "./extensions/messages.ts";
 
 // The Prompt Queue (ADR 0009 §3): the Steers and Follow-ups of a Session that wait to be taken or
@@ -15,6 +15,10 @@ export interface QueuedItem {
 
 export type QueuedKind = "steer" | "followUp";
 
+// How many queued items one boundary takes (ADR 0016 §3.4): `steeringMode` for the Steers taken
+// before a Model Turn, `followUpMode` for the Follow-ups that start the next Agent Run.
+export type PromptQueueMode = "one-at-a-time" | "all";
+
 // Why Follow-ups do not start: the last run failed, was cancelled or hit a Run Limit (§3.3).
 export type WaitingReason = "failed" | "cancelled" | "limit";
 
@@ -25,7 +29,9 @@ export type ItemPlace =
   | { readonly queued: QueuedKind }
   | { readonly gone: "already_taken" | "already_started" | "not_queued" };
 
-export interface PromptQueue extends SteerSource {
+// It is not itself an Agent Core `SteerSource`: the Session Controller adapts it, with the
+// `steeringMode` it reads at each boundary.
+export interface PromptQueue {
   // Adds `text` at the tail of its kind and returns the item's id, or undefined for text that is
   // empty or only whitespace, which is never queued. There is no length cap.
   enqueue(
@@ -37,17 +43,25 @@ export interface PromptQueue extends SteerSource {
   // queue or already taken (§3.2). A head Steer being edited is not taken, and neither is any
   // Steer behind it, so Steers keep their order (§3.6).
   take(): QueuedItem | undefined;
+  // The Steers one boundary takes, first in, first out, synchronously (ADR 0016 §3.4). Under
+  // "one-at-a-time" it is at most the head Steer, as `take` gives it. Under "all" it is every Steer
+  // from the head up to the one being edited, which stays queued with every Steer behind it.
+  takeAll(mode: PromptQueueMode): readonly QueuedItem[];
   // A run has settled: every waiting Steer becomes a Follow-up at the head of the Follow-ups,
   // keeping its id, text and order (§3.4). A Steer being edited stays in edit.
   settle(): void;
-  // Removes and returns the head Follow-up, whose run the controller opens. A head Follow-up being
-  // edited makes the queue wait, so nothing is returned (§3.6).
-  startNext(): QueuedItem | undefined;
+  // Removes and returns the Follow-ups whose run the controller opens next (ADR 0016 §3.4). Under
+  // "one-at-a-time" it is at most the head Follow-up. Under "all" it is every Follow-up from the
+  // head up to the one being edited or the next one that carries an Extension Message. A Follow-up
+  // that carries an Extension Message always starts alone, so its run pairs with that message. A
+  // head Follow-up being edited makes the queue wait, so nothing is returned (ADR 0009 §3.6).
+  startNextBatch(mode: PromptQueueMode): readonly QueuedItem[];
   // Removes and returns the Follow-up `id`, wherever it waits, for send now with no run active
   // (§3.6).
   startNow(id: string): QueuedItem | undefined;
-  // Puts back a Follow-up whose run was refused at open, at the head with the same id (§3.3).
-  putBack(item: QueuedItem): void;
+  // Puts back the Follow-ups whose run was refused at open or start, at the head in their order and
+  // with their ids (ADR 0009 §3.3, ADR 0016 §3.4).
+  putBackAll(items: readonly QueuedItem[]): void;
   // Turns the Follow-up `id` into a Steer at the tail of the Steers, with the same id, for send
   // now during a run (§3.6).
   promote(id: string): void;
@@ -91,6 +105,20 @@ export function createPromptQueue(
     return index === -1 ? undefined : list.splice(index, 1)[0];
   }
 
+  function take(): QueuedItem | undefined {
+    if (steers[0]?.id === editing) return undefined;
+    const item = steers.shift();
+    if (item !== undefined) gone.set(item.id, "already_taken");
+    return item;
+  }
+
+  function startNext(): QueuedItem | undefined {
+    if (followUps[0]?.id === editing) return undefined;
+    const item = followUps.shift();
+    if (item !== undefined) gone.set(item.id, "already_started");
+    return item;
+  }
+
   function empty(): void {
     steers.length = 0;
     followUps.length = 0;
@@ -108,29 +136,49 @@ export function createPromptQueue(
       (kind === "steer" ? steers : followUps).push(item);
       return item.id;
     },
-    take() {
-      if (steers[0]?.id === editing) return undefined;
-      const item = steers.shift();
-      if (item !== undefined) gone.set(item.id, "already_taken");
-      return item;
+    take,
+    takeAll(mode) {
+      if (mode === "one-at-a-time") {
+        const item = take();
+        return item === undefined ? [] : [item];
+      }
+      const end = steers.findIndex((item) => item.id === editing);
+      const taken = steers.splice(0, end === -1 ? steers.length : end);
+      for (const item of taken) gone.set(item.id, "already_taken");
+      return taken;
     },
     settle() {
       followUps.unshift(...steers.splice(0));
     },
-    startNext() {
-      if (followUps[0]?.id === editing) return undefined;
-      const item = followUps.shift();
-      if (item !== undefined) gone.set(item.id, "already_started");
-      return item;
+    startNextBatch(mode) {
+      if (mode === "one-at-a-time") {
+        const item = startNext();
+        return item === undefined ? [] : [item];
+      }
+      const head = followUps[0];
+      if (head === undefined || head.id === editing) return [];
+      let end = 1;
+      if (head.extensionMessage === undefined) {
+        while (end < followUps.length) {
+          const next = followUps[end];
+          if (next === undefined || next.id === editing || next.extensionMessage !== undefined) {
+            break;
+          }
+          end += 1;
+        }
+      }
+      const started = followUps.splice(0, end);
+      for (const item of started) gone.set(item.id, "already_started");
+      return started;
     },
     startNow(id) {
       const item = cut(followUps, id);
       if (item !== undefined) gone.set(item.id, "already_started");
       return item;
     },
-    putBack(item) {
-      gone.delete(item.id);
-      followUps.unshift(item);
+    putBackAll(items) {
+      for (const item of items) gone.delete(item.id);
+      followUps.unshift(...items);
     },
     promote(id) {
       const item = cut(followUps, id);
