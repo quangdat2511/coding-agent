@@ -296,6 +296,53 @@ it("resolves keyless and failing providers without a credential object and captu
   });
 });
 
+it("publishes added and removed Provider Login notes with the same binding", () => {
+  const provider = createOpenAIProvider();
+  const apiKey = {
+    name: "test login",
+    resolve: async () => {
+      throw new Error("Publication must not resolve the login");
+    },
+  };
+  const state = (note?: "login_expired_refreshable") => ({
+    providers: [
+      {
+        provider: { ...provider, auth: { apiKey } },
+        configuration: { usable: true, blockingProblemIds: [] },
+        auth: {
+          providerId: provider.id,
+          apiKeySource: apiKey,
+          credentialStatus: { state: "ready", source: "login", note } as const,
+        },
+      },
+    ],
+    problems: [],
+  });
+  const owner = createProviderDirectoryOwner(captureCredentialSnapshot({}), state());
+  const initial = owner.reader.snapshot();
+  const revisions: number[] = [];
+  owner.reader.subscribe(({ revision }) => revisions.push(revision));
+
+  expect(owner.updates.publish(state("login_expired_refreshable"))).toEqual({ ok: true });
+  const expired = owner.reader.snapshot();
+  expect(expired.providers[0]?.credentialStatus).toEqual({
+    state: "ready",
+    source: "login",
+    note: "login_expired_refreshable",
+  });
+  expect(expired.revision).toBe(initial.revision + 1);
+
+  expect(owner.updates.publish(state("login_expired_refreshable"))).toEqual({ ok: true });
+  expect(owner.reader.snapshot()).toBe(expired);
+
+  expect(owner.updates.publish(state())).toEqual({ ok: true });
+  const cleared = owner.reader.snapshot();
+  expect(cleared.providers[0]?.credentialStatus).toEqual({ state: "ready", source: "login" });
+  expect(cleared.revision).toBe(expired.revision + 1);
+  expect(expired.providers[0]?.credentialStatus.note).toBe("login_expired_refreshable");
+  expect(revisions).toEqual([initial.revision, expired.revision, cleared.revision]);
+});
+
 it("keeps rejected credentials across publication with the same binding", async () => {
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -313,7 +360,11 @@ it("keeps rejected credentials across publication with the same binding", async 
           auth: {
             providerId: provider.id,
             apiKeySource: apiKey,
-            credentialStatus: { state: "ready", source: "environment" } as const,
+            credentialStatus: {
+              state: "ready",
+              source: "login",
+              note: "login_expired_refreshable",
+            } as const,
           },
         },
       ],
@@ -336,7 +387,11 @@ it("keeps rejected credentials across publication with the same binding", async 
         .result(),
     ).rejects.toMatchObject({ httpStatus: 401 });
     const failed = owner.reader.snapshot();
-    expect(failed.providers[0]?.credentialStatus.state).toBe("failing");
+    expect(failed.providers[0]?.credentialStatus).toEqual({
+      state: "failing",
+      source: "login",
+      failure: { kind: "request_rejected", httpStatus: 401 },
+    });
 
     expect(owner.updates.publish(state)).toEqual({ ok: true });
     expect(owner.reader.snapshot()).toBe(failed);
@@ -344,6 +399,32 @@ it("keeps rejected credentials across publication with the same binding", async 
 
     const entry = state.providers[0];
     if (entry === undefined) throw new Error("Expected OpenAI provider");
+    expect(
+      owner.updates.publish({
+        ...state,
+        providers: [
+          {
+            ...entry,
+            auth: {
+              ...entry.auth,
+              credentialStatus: { state: "ready", source: "login" },
+            },
+          },
+        ],
+      }),
+    ).toEqual({ ok: true });
+    expect(owner.reader.snapshot()).toBe(failed);
+
+    expect(owner.updates.publish(state)).toEqual({ ok: true });
+    const expired = owner.reader.snapshot();
+    expect(expired.revision).toBe(failed.revision + 1);
+    expect(expired.providers[0]?.credentialStatus).toEqual({
+      state: "failing",
+      source: "login",
+      note: "login_expired_refreshable",
+      failure: { kind: "request_rejected", httpStatus: 401 },
+    });
+
     const replacement = { ...apiKey };
     owner.updates.publish({
       ...state,
@@ -356,7 +437,7 @@ it("keeps rejected credentials across publication with the same binding", async 
       ],
     });
     expect(owner.reader.snapshot().providers[0]?.credentialStatus.state).toBe("ready");
-    expect(owner.reader.snapshot().revision).toBe(failed.revision + 1);
+    expect(owner.reader.snapshot().revision).toBe(expired.revision + 1);
   } finally {
     server.stop(true);
   }

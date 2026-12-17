@@ -168,6 +168,7 @@ interface CommittedState {
   readonly snapshot: ProviderDirectorySnapshot;
   readonly directory: ProviderDirectory;
   readonly credentials: ReadonlyMap<string, ResolvedCredential>;
+  readonly configuredCredentialNotes: ReadonlyMap<string, CredentialStatus["note"]>;
   readonly requiredEnvVars: ReadonlyMap<string, readonly [string, ...string[]]>;
 }
 
@@ -435,6 +436,7 @@ function compose(
     return invalid("invalid_problem");
   const directory = new ProviderDirectory();
   const credentials = new Map<string, ResolvedCredential>();
+  const configuredCredentialNotes = new Map<string, CredentialStatus["note"]>();
   const requiredEnvVars = new Map<string, readonly [string, ...string[]]>();
   const providers: ProviderSnapshot[] = [];
   const previousProviders = new Map(previous?.snapshot.providers.map((entry) => [entry.id, entry]));
@@ -496,15 +498,24 @@ function compose(
     if (credential !== undefined) credentials.set(id, credential);
     if (providerEnvVars !== undefined) requiredEnvVars.set(id, providerEnvVars);
     const previousProvider = previousProviders.get(id);
-    // Carry observations forward only while the same credential binding is usable.
-    const effectiveStatus =
+    const configuredNote = credentialStatus.note;
+    if (configuredNote !== undefined) configuredCredentialNotes.set(id, configuredNote);
+    const observedStatus =
       configuration.usable &&
       previousProvider?.configuration.usable &&
       auth !== undefined &&
       previous?.directory.getProvider(id)?.auth.apiKey === auth.apiKeySource &&
       previousProvider.credentialStatus.source === credentialStatus.source
         ? previousProvider.credentialStatus
-        : snapshotStatus(credentialStatus);
+        : undefined;
+    // Keep observed authentication outcomes, but apply changes to the configured note.
+    // Compare against the last input so republishing it cannot restore an already-cleared note.
+    const effectiveStatus =
+      observedStatus === undefined
+        ? snapshotStatus(credentialStatus)
+        : previous?.configuredCredentialNotes.get(id) === configuredNote
+          ? observedStatus
+          : snapshotStatus({ ...observedStatus, note: configuredNote });
     providers.push(
       Object.freeze({
         id,
@@ -528,6 +539,7 @@ function compose(
       snapshot: Object.freeze({ revision, providers: Object.freeze(providers), problems }),
       directory,
       credentials,
+      configuredCredentialNotes,
       requiredEnvVars,
     },
   };
