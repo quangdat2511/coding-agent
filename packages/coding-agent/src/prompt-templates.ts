@@ -4,6 +4,7 @@ import { type PlatformPath, posix, win32 } from "node:path";
 import { normalizeWindowsShellPath } from "@coding-agent/tools";
 import { errorMessage } from "./extensions/errors.ts";
 import { canonicalPathKey, isPathWithin } from "./extensions/path-key.ts";
+import { parseFrontmatter } from "./frontmatter.ts";
 
 // Prompt Templates (ADR 0014 §4): Markdown files discovered from CLI paths, user-global and
 // repository-local prompt directories, each registering a Slash Command whose arguments expand
@@ -161,29 +162,8 @@ interface ParsedTemplateFile {
   readonly body: string;
 }
 
-// Splits optional `---` YAML frontmatter from the body as Pi does: line ends normalized to `\n`, a
-// leading byte order mark dropped, and the body after frontmatter trimmed. A file whose `---` never
-// closes has no frontmatter.
-// Throws when the frontmatter is not YAML or not a mapping of keys to values.
 function parseTemplateFile(raw: string): ParsedTemplateFile {
-  const text = raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
-  let fields: Record<string, unknown> = {};
-  let body = text;
-  // Splits the frontmatter exactly as Pi does, on purpose: the delimiters are prefixes, not whole
-  // `---` lines. A first line such as `---foo` still opens the frontmatter and the YAML starts at
-  // `oo`, since one character after `---` is dropped as the line break. Any later line that starts
-  // with `---` (such as `----` or `--- text`) closes it, and the rest of that line begins the body.
-  const end = text.startsWith("---") ? text.indexOf("\n---", 3) : -1;
-  if (end !== -1) {
-    const yaml = text.slice(4, end);
-    body = text.slice(end + 4).trim();
-    const parsed: unknown = yaml.trim() === "" ? null : Bun.YAML.parse(yaml);
-    if (parsed !== null && (typeof parsed !== "object" || Array.isArray(parsed))) {
-      throw new Error("frontmatter must be a mapping of keys to values");
-    }
-    fields = (parsed ?? {}) as Record<string, unknown>;
-  }
-
+  const { fields, body } = parseFrontmatter(raw);
   const description = nonBlankString(fields.description) ?? fallbackDescription(body);
   const argumentHint = nonBlankString(fields["argument-hint"]);
   return argumentHint === undefined ? { description, body } : { description, argumentHint, body };
