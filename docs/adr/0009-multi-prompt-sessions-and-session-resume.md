@@ -1065,34 +1065,31 @@ export interface TuiModel {
 
 #### 8.2 Frame
 
-- A frame surrounds the whole screen. The top border shows the Session name, the Repository Root and
-  the Session's model, with the run state on the right: a spinner with `running · turn 2/4` during
-  a run, an amber `! waiting` while Follow-ups wait (§3.3), and a green `● idle` otherwise.
-- Inside, top to bottom, using **Session separator** (below the Session view) and **Prompt
-  separator** (directly above the Prompt when widgets or queued items are shown):
-  - **With Queue strip (items queued):** the Session view (or Session picker, §8.5) → Session
-    separator → any active **Extension Widgets** (up to 10 lines each) → Queue strip → Prompt
-    separator → the Prompt, marked `›` → Session Usage row.
-  - **Without Queue strip (nothing queued):** the Session view (or Session picker, §8.5) → Session
-    separator → any active **Extension Widgets** (up to 10 lines each) → Prompt separator (omitted
-    when no widgets are active, leaving only Session separator above Prompt) → the Prompt, marked
-    `›` → Session Usage row.
-  The **Session Usage row** is the last row inside the frame, directly above the bottom border. On
-  short terminals (`frameLayout` extended in `CDA-238`, [ADR 0011](./0011-extensions-api.md)
-  §5.2), keeping the Prompt visible, elements drop in order: Session separator → Session view →
-  Session Usage row → Prompt separator → Queue strip → top border → bottom border. The Queue strip
-  therefore has higher priority than the Session Usage row: the usage row disappears before the
-  Queue strip's separator or rows are dropped. Where Extension Widgets fall in this drop order is
-  decided by CDA-238.
+- A Frame surrounds the whole screen. The top border shows the Session name and the Repository
+  Root, with the run state on the right: a spinner with `running · turn 2/4` during a run, an
+  amber `! waiting` while Follow-ups wait (§3.3), and a green `● idle` otherwise.
+- Inside, top to bottom: the Session view (or Session picker, §8.5), Session separator, any
+  Extension Widgets, Queue strip, Prompt separator (while the Queue strip or widgets show),
+  Prompt, Footer and conditional Extension Status row. On short terminals the widgets drop
+  before the Extension Status row. The status row needs at least one Session view row. The
+  Footer drops only after the Session view has no rows and before the Prompt separator or Queue
+  strip gives up space.
+- The **Footer** sits directly below the Prompt. The left side shows `↑ ↓ R W CH% $` and Context
+  Tokens. The right aligns `provider/model` and appends an available Thinking Level for a
+  reasoning model. Keep at least two columns between the sides. In order, try the full content,
+  drop the provider, narrow context, drop cache hit rate, drop cache writes then reads, truncate
+  then drop the model side, and finally drop context and retain cost alone if usage still
+  cannot fit. Truncate the remaining text with `…` if needed.
+- Context usage shows `<pct>%/<window> (auto)` when Automatic Compaction is enabled. First
+  omit `(auto)`, then try percentage with `(auto)`, then percentage alone. Without a Context
+  Window use the token count with optional `(auto)`. Keep `~` on estimates and use dim,
+  warning (above 70%) or error (above 90%) context text.
 - **Extension Dialogs** share the overlay slot over the bottom of the Session view with the
   Approval overlay, rendered one at a time from a single FIFO queue ordered by arrival
   ([ADR 0011](./0011-extensions-api.md) §5.2).
-- The bottom border holds the key hints for the current mode, or a notice in amber in their place,
-  and on the right the counts, such as `2 steer · 2 next`. **Extension Statuses** appear on the
-  right side of the bottom border alongside the counts (or, once Group 3 `#17` introduces the
-  dedicated footer row that the Session Usage row may grow into, in that row), separated by `·`
-  and ordered by extension load order then key, dropped before counts or usage fields on narrow
-  terminals ([ADR 0011](./0011-extensions-api.md) §5.2).
+- The bottom border holds the key hints for the current mode or a notice in amber in their
+  place. Queue counts such as `2 steer · 2 next` appear on the right when the notice does not
+  need the border.
 - Session notices are rows of the Session view, in amber.
 
 #### 8.3 Queue strip
@@ -1903,6 +1900,17 @@ On 2026-12-17, [CDA-448](https://datn-fit-hcmus.atlassian.net/browse/CDA-448)
   a throwaway Session that §5.8's notice would show to other terminals.
 - **A new Session when `--continue` finds nothing**, as Pi does, and **Pi's picker before any
   Session exists**, which needs a picker that runs without a Session Controller.
+
+On 2026-12-17, [CDA-413](https://datn-fit-hcmus.atlassian.net/browse/CDA-413) amended this record:
+
+- **Footer** (§8.2): replaces the Session Usage row and moves model information off the top
+  border. The Controller mirrors the Model Turn's cache read share of input plus cache reads
+  and writes (zero when all three are zero), model reasoning support, Thinking Level and
+  Automatic Compaction setting onto `TuiModel.session`. The share is restored from the latest
+  saved Model Turn, while Session Usage continues to include other requests. The TUI shows the
+  share to one decimal place once the Session has nonzero cache reads or writes.
+- **Extension Status row** (§8.2): shows statuses below the Footer, with the existing Extension
+  ordering and styling rules. See [ADR 0011 §5.2](./0011-extensions-api.md#52-extension-dialogs-notifications-statuses-and-widgets).
 
 ## Consequences
 

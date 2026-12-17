@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { fileURLToPath } from "node:url";
-import { formatRoot, frameLayout, SPINNER_MS, sessionUsageLine } from "../src/frame.tsx";
+import { formatRoot, frameLayout, SPINNER_MS } from "../src/frame.tsx";
 import { queueCounts, queueStripHeight, queueStripRows } from "../src/queue-strip.ts";
 import { mountTui } from "../src/render.tsx";
 import { QUIT_CONFIRMATION } from "../src/replies.ts";
@@ -67,6 +67,11 @@ describe("colors", () => {
       wait: 3,
       waitingState: 3,
       waitingReason: 3,
+      context70: null,
+      context71: 3,
+      context90: 3,
+      context91: 9,
+      statusTone: 4,
       // The Session picker's marks: green for this Session, amber for one open elsewhere, red for
       // one cut off (palette 1), and the default color for ✕ and ○. Held and damaged rows are dim.
       picker: {
@@ -81,11 +86,11 @@ describe("colors", () => {
 });
 
 describe("the top border", () => {
-  it("names the Session, its Repository Root from ~ and its model, with the idle state", async () => {
+  it("names the Session, its Repository Root from ~, with the idle state", async () => {
     const { tui, terminal } = mount({ sessionView: [], session: SHOP });
     await tui.flush();
     expect(topBorder(terminal)).toEqual({
-      left: "fix login redirect · ~/shop · google/gemini-test",
+      left: "fix login redirect · ~/shop",
       right: "● idle",
     });
   });
@@ -93,7 +98,7 @@ describe("the top border", () => {
   it("leaves the name out until the first Coding Task names the Session", async () => {
     const { tui, terminal } = mount({ sessionView: [], session: { ...SHOP, name: "" } });
     await tui.flush();
-    expect(topBorder(terminal).left).toBe("~/shop · google/gemini-test");
+    expect(topBorder(terminal).left).toBe("~/shop");
   });
 
   it("shows a turning spinner with the Model Turn during a run", async () => {
@@ -152,7 +157,7 @@ describe("the top border", () => {
 });
 
 describe("inside the frame", () => {
-  it("shows the Session view, a separator, the Prompt marked ›, and Session Usage, top to bottom", async () => {
+  it("shows the Session view, a separator, the Prompt marked ›, and Footer, top to bottom", async () => {
     const sessionView: SessionViewEntry[] = [{ kind: "user", id: "task", text: "Sửa test" }];
     const { tui, terminal } = mount({ sessionView });
     await terminal.press("abc");
@@ -161,7 +166,7 @@ describe("inside the frame", () => {
     expect(screen[1]).toBe(`│ › Sửa test${" ".repeat(70)} │`);
     expect(screen[ROWS - 4]).toBe(`├${"─".repeat(COLUMNS - 2)}┤`);
     expect(screen[ROWS - 3]).toBe(`│ › abc${" ".repeat(75)} │`);
-    expect(screen[ROWS - 2]).toBe(`│ ↑0 ↓0${" ".repeat(75)} │`);
+    expect(screen[ROWS - 2]).toBe(`│ ↑0 ↓0${" ".repeat(57)}google/gemini-test │`);
   });
 
   it("draws Session notices as amber rows of the Session view", async () => {
@@ -372,7 +377,7 @@ describe("frameLayout", () => {
       separator: true,
       queueSeparator: true,
       queue: 4,
-      usage: true,
+      footer: true,
       sessionViewHeight: 6,
       promptTop: 13,
       height: 16,
@@ -382,27 +387,27 @@ describe("frameLayout", () => {
       separator: false,
       queueSeparator: false,
       queue: 3,
-      usage: false,
+      footer: false,
       sessionViewHeight: 0,
       height: 6,
     });
     // A short terminal drops the Session view and the strip's separator before the strip, and the
-    // Session Usage row before the strip's rows, so the strip keeps its 4 rows at 8 rows.
+    // Footer row before the strip's rows, so the strip keeps its 4 rows at 8 rows.
     expect(frameLayout(8, 1, 4)).toMatchObject({
       separator: false,
       queueSeparator: true,
       queue: 4,
-      usage: false,
+      footer: false,
       sessionViewHeight: 0,
       promptTop: 6,
     });
   });
 
-  it("fills the screen, dropping the separator, the Session view, Session Usage and the borders in turn", () => {
+  it("fills the screen, dropping the separator, the Session view, Footer and the borders in turn", () => {
     expect(frameLayout(10, 1)).toMatchObject({
       top: true,
       separator: true,
-      usage: true,
+      footer: true,
       bottom: true,
       sessionViewHeight: 5,
       promptTop: 7,
@@ -410,113 +415,36 @@ describe("frameLayout", () => {
     });
     expect(frameLayout(5, 1)).toMatchObject({
       separator: false,
-      usage: true,
+      footer: true,
       sessionViewHeight: 1,
       height: 5,
     });
     expect(frameLayout(4, 1)).toMatchObject({
       top: true,
       sessionViewHeight: 0,
-      usage: true,
+      footer: true,
       bottom: true,
       height: 4,
     });
     expect(frameLayout(3, 1)).toMatchObject({
       top: true,
       sessionViewHeight: 0,
-      usage: false,
+      footer: false,
       bottom: true,
       height: 3,
     });
     expect(frameLayout(2, 1)).toMatchObject({
       top: false,
-      usage: false,
+      footer: false,
       bottom: true,
       height: 2,
     });
     expect(frameLayout(1, 1)).toMatchObject({
       top: false,
-      usage: false,
+      footer: false,
       bottom: false,
       height: 1,
     });
-  });
-
-  it("never exceeds the column budget in sessionUsageLine, even when columns <= 0", () => {
-    const usage = {
-      inputTokens: 12_000,
-      outputTokens: 4_600,
-      cacheReadTokens: 98_000,
-      cacheWriteTokens: 2_100,
-      costUsd: 0.012,
-    };
-    expect(sessionUsageLine(usage, 0)).toBe("");
-    expect(sessionUsageLine(usage, -3)).toBe("");
-    expect(sessionUsageLine(usage, 1)).toBe("…");
-  });
-});
-
-describe("the context part of sessionUsageLine", () => {
-  const usage = {
-    inputTokens: 1_200_000,
-    outputTokens: 48_000,
-    cacheReadTokens: 3_900_000,
-    cacheWriteTokens: 210_000,
-    costUsd: 4.87,
-  };
-  const measured = { tokens: 171_000, window: 200_000, estimated: false };
-  const estimate = { tokens: 20_000, window: 200_000, estimated: true };
-  const noWindow = { tokens: 20_000, estimated: true };
-
-  it("ends the row with the Context Tokens against the Context Window", () => {
-    expect(sessionUsageLine(usage, 57, measured)).toBe(
-      "↑1.2M ↓48k R3.9M W210k $4.87 · context 171k of 200k (86%)",
-    );
-  });
-
-  it("marks the tokens and the percentage of an estimate with ~", () => {
-    expect(sessionUsageLine(usage, 58, estimate)).toBe(
-      "↑1.2M ↓48k R3.9M W210k $4.87 · context ~20k of 200k (~10%)",
-    );
-    expect(sessionUsageLine(usage, 57, estimate)).toBe(
-      "↑1.2M ↓48k R3.9M W210k $4.87 · context ~10%",
-    );
-  });
-
-  it("narrows to the percentage, then drops the part before any usage field narrows", () => {
-    expect(sessionUsageLine(usage, 56, measured)).toBe(
-      "↑1.2M ↓48k R3.9M W210k $4.87 · context 86%",
-    );
-    expect(sessionUsageLine(usage, 42, measured)).toBe(
-      "↑1.2M ↓48k R3.9M W210k $4.87 · context 86%",
-    );
-    expect(sessionUsageLine(usage, 41, measured)).toBe("↑1.2M ↓48k R3.9M W210k $4.87");
-    expect(sessionUsageLine(usage, 28, measured)).toBe("↑1.2M ↓48k R3.9M W210k $4.87");
-    expect(sessionUsageLine(usage, 27, measured)).toBe("↑1.2M ↓48k R3.9M $4.87");
-  });
-
-  it("shows the tokens only without a known Context Window", () => {
-    expect(sessionUsageLine(usage, 43, noWindow)).toBe(
-      "↑1.2M ↓48k R3.9M W210k $4.87 · context ~20k",
-    );
-    expect(sessionUsageLine(usage, 80, noWindow)).toBe(
-      "↑1.2M ↓48k R3.9M W210k $4.87 · context ~20k",
-    );
-    expect(sessionUsageLine(usage, 42, noWindow)).toBe("↑1.2M ↓48k R3.9M W210k $4.87");
-  });
-
-  it("shows a percentage over 100% as it is", () => {
-    const overflow = { tokens: 230_000, window: 200_000, estimated: false };
-    expect(sessionUsageLine(usage, 80, overflow)).toBe(
-      "↑1.2M ↓48k R3.9M W210k $4.87 · context 230k of 200k (115%)",
-    );
-    expect(sessionUsageLine(usage, 45, overflow)).toBe(
-      "↑1.2M ↓48k R3.9M W210k $4.87 · context 115%",
-    );
-  });
-
-  it("shows no part without a context", () => {
-    expect(sessionUsageLine(usage, 80, undefined)).toBe("↑1.2M ↓48k R3.9M W210k $4.87");
   });
 });
 

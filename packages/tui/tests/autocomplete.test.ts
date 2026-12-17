@@ -15,6 +15,7 @@ import { sessionViewRows } from "../src/rows.ts";
 import type { TuiActions, TuiArgumentCompletionItem, TuiSlashCommand } from "../src/types.ts";
 import { createTestTerminal, KEYS } from "./support/terminal.ts";
 import {
+  footerRow,
   hint,
   manualClock,
   mountOn,
@@ -26,7 +27,6 @@ import {
   type TestModel,
   unframe,
   unmountTui,
-  usageRow,
   viewport,
 } from "./support/tui.ts";
 
@@ -238,7 +238,7 @@ describe("frameLayout with autocomplete", () => {
     expect(open.autocomplete).toBe(6);
     expect(open.promptTop).toBe(closed.promptTop);
     expect(open.sessionViewHeight).toBe(closed.sessionViewHeight - 6);
-    expect(open.usage).toBe(true);
+    expect(open.footer).toBe(true);
     expect(open.bottom).toBe(true);
   });
 
@@ -373,7 +373,7 @@ describe("slash-command autocomplete in the Full-screen TUI", () => {
     expect(hint(terminal)).toBe(AUTOCOMPLETE_HINTS);
     expect(terminal.screen().findIndex((row) => row.includes("$0.01"))).toBe(usageBefore);
     expect(terminal.screen().length - 1).toBe(bottomBefore);
-    expect(usageRow(terminal)).toContain("$0.01");
+    expect(footerRow(terminal)).toContain("$0.01");
 
     const lines = autocompleteLines(terminal, 6);
     expect(lines[0]).toContain("▸ /new");

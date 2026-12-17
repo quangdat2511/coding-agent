@@ -8,7 +8,7 @@ import {
   type SteerSource,
   type TranscriptCompactor,
 } from "@coding-agent/agent-core";
-import type { CacheRetention, Context, Message } from "@coding-agent/ai";
+import type { CacheRetention, Context, Message, ThinkingLevel } from "@coding-agent/ai";
 import {
   type ChildProcessLauncher,
   createDefaultTools,
@@ -134,7 +134,13 @@ type OpenedModelRun = Extract<OpenRunResult, { ok: true }> & {
   readonly turnOutputCap: number | null;
 };
 
+export interface RunModelSelection {
+  readonly model: { readonly provider: string; readonly id: string; readonly reasoning?: boolean };
+  readonly thinkingLevel?: ThinkingLevel;
+}
+
 export interface ModelAgentRuns {
+  readonly selection: RunModelSelection;
   readonly open: (
     request: AgentRunRequest,
   ) => OpenedModelRun | Extract<OpenRunResult, { ok: false }>;
@@ -269,13 +275,20 @@ export async function prepareAgentRuns(
     systemPromptAndToolsTokens,
     withModel: (modelConfig) => {
       const contextWindow = contextWindowFor(modelConfig.model, config.compaction);
+      const compactionModel = createModelPort(modelConfig);
+      const { provider, id, thinkingLevels } = compactionModel.identity;
+      const { thinkingLevel } = compactionModel;
       return {
+        selection: {
+          model: { provider, id, ...(thinkingLevels === undefined ? {} : { reasoning: true }) },
+          ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+        },
         get model() {
           return createModelPort(modelConfig);
         },
         contextWindow,
         compact: createManualCompaction({
-          model: createModelPort(modelConfig),
+          model: compactionModel,
           repoRoot: workspace.workspace.repoRoot,
           keptMessagesBudget: config.compaction.keptMessagesBudget,
           contextWindow,

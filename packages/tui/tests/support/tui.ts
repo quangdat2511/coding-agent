@@ -156,7 +156,7 @@ export const FRAME_COLUMNS = 4;
 // The frame rows above the Session view: the top border.
 export const HEADER_HEIGHT = 1;
 // The frame rows under the Session view while the Prompt has one row: the separator, the Prompt,
-// the Session Usage row and the bottom border.
+// the Footer and the bottom border.
 export const FOOTER_HEIGHT = 4;
 
 // A row inside the side borders, without them, the space inside each and trailing spaces.
@@ -167,22 +167,22 @@ export function unframe(row: string): string {
   return row.slice(2, -2).trimEnd();
 }
 
-// The text of each Prompt row, from the row after the separator to the Session Usage row.
+// The text of each Prompt row, from the row after the separator to the Footer.
 export function promptRows(terminal: TestTerminal): string[] {
   const screen = terminal.screen();
   const separator = screen.findLastIndex((row) => row.startsWith("├"));
   return screen.slice(separator + 1, -2).map(unframe);
 }
 
-// The Prompt's row while the Prompt has one row and both the Session Usage row and bottom border
+// The Prompt's row while the Prompt has one row and both the Footer and bottom border
 // show.
 export function prompt(terminal: TestTerminal): string | undefined {
   const row = terminal.screen().at(-3);
   return row === undefined ? undefined : unframe(row);
 }
 
-// The Session Usage row inside the frame, directly above the bottom border.
-export function usageRow(terminal: TestTerminal): string {
+// The Footer when no Extension Status row is shown.
+export function footerRow(terminal: TestTerminal): string {
   const row = terminal.screen().at(-2);
   return row === undefined ? "" : unframe(row);
 }

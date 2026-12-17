@@ -32,6 +32,8 @@ type RepliesTheTuiReads = Assert<
   }[keyof TuiActions]
 >;
 
+type SessionMirror = Assert<Bidirectional<ControllerState["session"], TuiModel["session"]>>;
+
 // Extension UI JSON mirror types stay in sync in both directions between ControllerState and TuiModel.
 type PendingDialogsMirror = Assert<
   Bidirectional<
@@ -65,12 +67,13 @@ const asHandler = (
 ): (<K extends keyof TuiActions>(id: K, args: TuiActions[K]["args"]) => TuiActions[K]["reply"]) =>
   controller.act;
 
-describe("TuiActions and Extension UI mirror types", () => {
-  it("mirrors the Session Controller's Actions and Extension UI state", () => {
+describe("TuiActions and TuiModel mirror types", () => {
+  it("mirrors the Session Controller's Actions and TUI state", () => {
     const checks: [
       EveryTuiActionIsAControllerAction,
       ArgsTheControllerTakes,
       RepliesTheTuiReads,
+      SessionMirror,
       PendingDialogsMirror,
       StatusesMirror,
       WidgetsMirror,

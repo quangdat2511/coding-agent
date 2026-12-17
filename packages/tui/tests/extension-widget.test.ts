@@ -64,13 +64,13 @@ describe("frameLayout with Extension Widgets", () => {
     });
   });
 
-  it("gives the Queue strip, the Session Usage row and the Prompt their rows first", () => {
+  it("gives the Queue strip, the Footer and the Prompt their rows first", () => {
     const withQueue = frameLayout(12, 1, 4, 3);
     expect(withQueue.queue).toBe(4);
     expect(withQueue.widgets).toBe(0);
     expect(withQueue.height).toBe(12);
     const bare = frameLayout(5, 1, 0, 3);
-    expect(bare).toMatchObject({ widgets: 0, usage: true, height: 5 });
+    expect(bare).toMatchObject({ widgets: 0, footer: true, height: 5 });
   });
 
   it("is the same layout as before when there are no widgets", () => {

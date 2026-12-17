@@ -16,7 +16,7 @@ import {
 } from "./support/tui.ts";
 
 // The width inside the frame, and the height of the whole terminal: the top border, a Session view
-// of 3 rows, the separator, the Prompt, the Session Usage row and the bottom border.
+// of 3 rows, the separator, the Prompt, the Footer row and the bottom border.
 const COLUMNS = 40;
 const SCREEN_ROWS = 8;
 
@@ -299,22 +299,23 @@ describe("Prompt", () => {
     await terminal.press("abc");
     await tui.flush();
     const screen = terminal.screen();
-    expect(screen[0]?.startsWith("╭─ /repo · ")).toBe(true);
-    expect(screen.slice(1, 4).map(unframe)).toEqual(["› Sửa test", "› abc", "↑0 ↓0"]);
+    expect(screen[0]?.startsWith("╭─ /repo ")).toBe(true);
+    expect(screen.slice(1, 3).map(unframe)).toEqual(["› Sửa test", "› abc"]);
+    expect(unframe(screen[3] ?? "")).toMatch(/^↑0 ↓0 +google\/gemini-test$/);
     expect(hint(terminal)).toStartWith("Enter steer · Alt+Enter");
   });
 
-  it("drops the Session view on a terminal of four rows, then Session Usage, then the top border", async () => {
+  it("drops the Session view on a terminal of four rows, then Footer, then the top border", async () => {
     const { tui, terminal } = mount([{ kind: "user", id: "task", text: "Sửa test" }], COLUMNS, 4);
     await terminal.press("abc");
     await tui.flush();
-    expect(terminal.screen()[0]?.startsWith("╭─ /repo · ")).toBe(true);
+    expect(terminal.screen()[0]?.startsWith("╭─ /repo ")).toBe(true);
     expect(prompt(terminal)).toBe("› abc");
-    expect(unframe(terminal.screen()[2] ?? "")).toBe("↑0 ↓0");
+    expect(unframe(terminal.screen()[2] ?? "")).toMatch(/^↑0 ↓0 +google\/gemini-test$/);
 
     terminal.resize(COLUMNS + FRAME_COLUMNS, 3);
     await tui.flush();
-    expect(terminal.screen()[0]?.startsWith("╭─ /repo · ")).toBe(true);
+    expect(terminal.screen()[0]?.startsWith("╭─ /repo ")).toBe(true);
     expect(unframe(terminal.screen()[1] ?? "")).toBe("› abc");
     expect(hint(terminal)).toStartWith("Enter steer · Alt+Enter follow-up");
 

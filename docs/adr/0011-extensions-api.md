@@ -487,11 +487,13 @@ internal `RowSpan` (`ADR 0004 §5`).
 - **Notifications**: `ctx.ui.notify(text, level?)` (`level`: `"info"` default, `"warning"`,
   `"error"`), mapped to tones and shown as a Session view notice prefixed with the Extension id.
   Notifications are ephemeral (not written to the Session file; gone on Resume).
-- **Extension Status**: `ctx.ui.setStatus(key, spans | undefined)`. Displayed on the right side of
-  the bottom border alongside the queue counts (or on the dedicated usage footer row once Group 3
-  `#17` introduces one), separated by `·`, ordered by Extension load order then `key`. On narrow
-  terminals, statuses are dropped before counts or usage fields, and each status truncates with
-  `…`. With no statuses set, the bottom border is unchanged.
+- **Extension Status**: `ctx.ui.setStatus(key, spans | undefined)`. Displayed in one left-aligned
+  row below the Footer when at least one status has visible text
+  ([CDA-413](https://datn-fit-hcmus.atlassian.net/browse/CDA-413)). Statuses retain their span tones,
+  ordered by Extension load order then `key` and separated by ` · `. Replace carriage returns,
+  newlines and tabs with spaces, and truncate the joined row with `…` at the inner Frame width.
+  [ADR 0009 §8.2](./0009-multi-prompt-sessions-and-session-resume.md#82-frame) owns the vertical
+  drop order.
 - **Extension Widget**: `ctx.ui.setWidget(key, lines | undefined)`. Capped at **10 lines per
   widget** (overflow replaced by one `meta` line `… N more`), ordered by Extension load order then
   `key`, with no `belowEditor` placement. Frame placement (with/without Queue strip) and

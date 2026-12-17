@@ -4,13 +4,8 @@ import stringWidth from "string-width";
 import type { AutocompleteRow, AutocompleteSpan } from "./autocomplete.ts";
 import { AMBER, BLUE, GREEN, TONE_COLOR, useColor } from "./colors.ts";
 import type { EditorView } from "./editor.ts";
-import {
-  bottomRightSpans,
-  type DialogGeometry,
-  type DialogView,
-  spansWidth,
-} from "./extension-ui.ts";
-import { formatCost, formatTokens } from "./format.ts";
+import type { DialogGeometry, DialogView } from "./extension-ui.ts";
+import { Footer } from "./footer.tsx";
 import type { KeyPress } from "./input.ts";
 import { ApprovalOverlay, ExtensionDialogOverlay, type OverlayGeometry } from "./overlay.tsx";
 import type { PickerMark, PickerRow } from "./picker.ts";
@@ -20,11 +15,8 @@ import { SessionView, ToneText } from "./session-view.tsx";
 import { useTerminalInput, type WheelDirection } from "./terminal-input.ts";
 import { oneLine, truncate } from "./text.ts";
 import type {
-  ExtensionStatusEntry,
   ExtensionStyledSpan,
   PendingApproval,
-  SessionContextTokens,
-  SessionUsage,
   TuiCompaction,
   TuiQueue,
   TuiRun,
@@ -32,9 +24,9 @@ import type {
 } from "./types.ts";
 
 // The stage 1 frame (ADR 0009 §8.2): a border around the whole screen. The top border names the
-// Session, its Repository Root and its model, with the run state on the right. Inside, top to
+// Session and its Repository Root, with the run state on the right. Inside, top to
 // bottom: the Session view, a separator, the Queue strip and a second separator while something
-// is queued, the Prompt, and the Session Usage row directly under it. Extension Widgets sit between
+// is queued, the Prompt, the Footer directly under it and a conditional Extension Status row. Extension Widgets sit between
 // the Session view's separator and the Queue strip, and a separator above the Prompt shows while
 // any of them or the Queue strip does. The bottom border holds the key hints of the current mode,
 // or a notice in their place, with the queue's counts on the right.
@@ -51,11 +43,12 @@ export const SPINNER_MS = 80;
 // How the frame shares out the rows of the terminal.
 export interface FrameLayout {
   // Whether each border, the separator, the separator above the Prompt (the Prompt separator, under
-  // the Queue strip or the Extension Widgets) and the Session Usage row show.
+  // the Queue strip or the Extension Widgets) and the Footer and Extension Status row show.
   readonly top: boolean;
   readonly separator: boolean;
   readonly queueSeparator: boolean;
-  readonly usage: boolean;
+  readonly footer: boolean;
+  readonly extensionStatus: boolean;
   readonly bottom: boolean;
   // The rows the Session view gets.
   readonly sessionViewHeight: number;
@@ -88,21 +81,16 @@ export function innerColumns(columns: number): number {
   return Math.max(1, columns - 2 * SIDE);
 }
 
-// How a terminal `screenRows` tall is shared out when the Prompt shows `promptRows` rows and the
-// Queue strip asks for `queueRows`. The Prompt always shows, then the borders, then the Queue strip,
-// whose rows the person typed and which the Session view gives way to, then the Session Usage row,
-// then the Extension Widgets, which ask for `widgetRows` rows, and last the Session view and its
-// separator. The widgets show whole or not at all, and only while the Session view keeps a row and
-// its separator, so a short terminal drops them before it takes the Session view's last row. A
-// shorter terminal drops the separator first, then the Session view, the Session Usage row, the
-// strip's separator, the strip's rows, the top border and the bottom border, so the frame always
-// fills the screen and is never taller.
+// On short terminals the Prompt, borders, autocomplete and Queue strip keep their priority.
+// Below the Footer, the Extension Status row fits only while the Session view has a row.
+// Extension Widgets also need both separators, so they give way before the status row.
 export function frameLayout(
   screenRows: number,
   promptRows = 1,
   queueRows = 0,
   widgetRows = 0,
   autocompleteRows = 0,
+  hasExtensionStatus = false,
 ): FrameLayout {
   const prompt = Math.max(1, Math.min(promptRows, screenRows));
   const spare = Math.max(0, screenRows - prompt);
@@ -115,8 +103,10 @@ export function frameLayout(
   const queue = Math.min(Math.max(0, queueRows), inside);
   const stripSeparator = queue > 0 && inside - queue >= 1;
   const afterQueue = inside - queue - (stripSeparator ? 1 : 0);
-  const usage = afterQueue >= 1;
-  const viewAndSeparator = afterQueue - (usage ? 1 : 0);
+  const footer = afterQueue >= 1;
+  const afterFooter = afterQueue - (footer ? 1 : 0);
+  const extensionStatus = hasExtensionStatus && afterFooter >= 2;
+  const viewAndSeparator = afterFooter - (extensionStatus ? 1 : 0);
   // The widgets need the separator above the Prompt, which the strip may already have.
   const widgetSeparator = stripSeparator ? 0 : 1;
   const wanted = Math.max(0, widgetRows);
@@ -135,7 +125,8 @@ export function frameLayout(
     top,
     separator,
     queueSeparator,
-    usage,
+    footer,
+    extensionStatus,
     bottom,
     sessionViewHeight,
     widgets,
@@ -147,7 +138,7 @@ export function frameLayout(
     queueTop,
     autocompleteTop,
     promptTop,
-    height: promptTop + prompt + (usage ? 1 : 0) + (bottom ? 1 : 0),
+    height: promptTop + prompt + Number(footer) + Number(extensionStatus) + Number(bottom),
   };
 }
 
@@ -170,16 +161,9 @@ export function formatRoot(root: string, homeDirectory: string): string {
   return rest.startsWith("/") || rest.startsWith("\\") ? `~${rest}` : root;
 }
 
-// The left of the top border: the Session name, empty until the first Coding Task, the Repository
-// Root and the Session's model.
+// The left of the top border identifies the Session and Repository Root.
 export function sessionTitle(session: TuiSession, home: string): string {
-  return [
-    session.name,
-    formatRoot(session.root, home),
-    `${session.model.provider}/${session.model.id}`,
-  ]
-    .filter((part) => part !== "")
-    .join(" · ");
+  return [session.name, formatRoot(session.root, home)].filter(Boolean).join(" · ");
 }
 
 // The right of the top border. During a run, a spinner with the Model Turn under way, which is 0
@@ -204,57 +188,6 @@ export function runState(
   return { text: `${spinner} running${turn}`, color: BLUE };
 }
 
-// One optional cache field, shown only once a Model Turn has reported above 0 and formatted with
-// its prefix: "R" for cache reads, "W" for cache writes.
-function reportedTokens(prefix: string, tokens: number | undefined): string | undefined {
-  return tokens !== undefined && tokens > 0 ? `${prefix}${formatTokens(tokens)}` : undefined;
-}
-
-// The context part of the Session Usage row, widest first: `context 171k of 200k (86%)`, then
-// `context 86%`. "~" marks an estimate. Without a Context Window both are `context 171k`.
-function contextParts(context: SessionContextTokens): readonly string[] {
-  const approx = context.estimated ? "~" : "";
-  const tokens = `${approx}${formatTokens(context.tokens)}`;
-  if (context.window === undefined) return [`context ${tokens}`];
-  const share = `${approx}${Math.round((context.tokens / context.window) * 100)}%`;
-  return [`context ${tokens} of ${formatTokens(context.window)} (${share})`, `context ${share}`];
-}
-
-// The Session Usage row inside the frame, directly under the Prompt: ↑ ↓ R W $ in order, then the
-// context part. It narrows the context part, then drops it, then drops W, then R, then ↑↓, then
-// truncates with "…" so "$" stays while cost is known (and ↑↓ stay last when cost is unknown).
-export function sessionUsageLine(
-  usage: SessionUsage | undefined,
-  columns: number,
-  context?: SessionContextTokens,
-): string {
-  const input = `↑${formatTokens(usage?.inputTokens ?? 0)}`;
-  const output = `↓${formatTokens(usage?.outputTokens ?? 0)}`;
-  const cacheRead = reportedTokens("R", usage?.cacheReadTokens);
-  const cacheWrite = reportedTokens("W", usage?.cacheWriteTokens);
-  const cost = usage?.costUsd !== undefined ? formatCost(usage.costUsd) : undefined;
-
-  // Widest first: the whole row with each context part, then without one, then without W, then
-  // without R, then "$" alone when cost is known. The first that fits `columns` is the row.
-  const line = (...parts: readonly (string | undefined)[]) =>
-    parts.filter((part): part is string => part !== undefined).join(" ");
-  const full = line(input, output, cacheRead, cacheWrite, cost);
-  const candidates = [
-    ...(context === undefined ? [] : contextParts(context).map((part) => `${full} · ${part}`)),
-    full,
-    line(input, output, cacheRead, cost),
-    line(input, output, cost),
-    ...(cost === undefined ? [] : [cost]),
-  ];
-
-  for (const candidate of candidates) {
-    if (stringWidth(candidate) <= columns) {
-      return candidate;
-    }
-  }
-  return truncate(candidates.at(-1) ?? "", columns);
-}
-
 // The overlay as it is drawn: the Approval, where its parts go, and the reason once one is typed.
 export interface OverlayProps {
   readonly approval: PendingApproval;
@@ -269,7 +202,7 @@ export interface DialogProps {
 }
 
 // The whole frame: the borders, the Session view rows in view with the Approval overlay over them,
-// the Prompt, and the Session Usage row. mountTui decides everything on it and renders it again for
+// the Prompt, the Footer and the conditional Extension Status row. mountTui decides everything on it and renders it again for
 // each frame; this component draws it, places the terminal's cursor and hands keys, paste and wheel
 // steps to mountTui.
 export function Frame({
@@ -283,8 +216,7 @@ export function Frame({
   queue,
   autocomplete,
   prompt,
-  usage,
-  context,
+  session,
   hints,
   counts,
   statuses,
@@ -314,16 +246,13 @@ export function Frame({
   autocomplete?: readonly AutocompleteRow[];
   // The rows of the Prompt in view.
   prompt: EditorView;
-  // The Session Usage to show directly under the Prompt, when the layout gives it a row.
-  usage: SessionUsage | undefined;
-  // The context part at the end of the Session Usage row.
-  context: SessionContextTokens | undefined;
+  session: TuiSession;
   // The key hints of the current mode.
   hints: string;
   // The queue's counts, on the right of the bottom border, or nothing.
   counts: string;
-  // The Extension Statuses, on the right of the bottom border alongside counts, or undefined.
-  statuses?: readonly ExtensionStatusEntry[];
+  // The styled Extension Status row, already fitted to the inner width.
+  statuses: readonly ExtensionStyledSpan[];
   // A refusal, a confirmation or the request to press again for Quit, shown in amber in place of
   // the key hints.
   notice: string | undefined;
@@ -414,16 +343,21 @@ export function Frame({
           </Text>
         ))}
       </Sides>
-      {layout.usage ? (
+      {layout.footer ? (
         <Sides height={1} inner={inner}>
-          <Text dimColor>{sessionUsageLine(usage, inner, context)}</Text>
+          <Footer session={session} columns={inner} />
+        </Sides>
+      ) : null}
+      {layout.extensionStatus ? (
+        <Sides height={1} inner={inner}>
+          <WidgetRow spans={statuses} />
         </Sides>
       ) : null}
       {layout.bottom ? (
         <BorderRow
           corners={["╰", "╯"]}
           left={notice === undefined ? { text: hints } : { text: notice, color: AMBER }}
-          rightSpans={bottomRightSpans(statuses, counts, borderRightBudget(columns))}
+          right={{ text: counts }}
           columns={columns}
         />
       ) : null}
@@ -614,13 +548,11 @@ function BorderRow({
   corners,
   left,
   right,
-  rightSpans,
   columns,
 }: {
   corners: readonly [string, string];
   left: Segment;
   right?: Segment;
-  rightSpans?: readonly ExtensionStyledSpan[];
   columns: number;
 }) {
   const leftColor = useColor(left.color);
@@ -629,18 +561,10 @@ function BorderRow({
   const end = `─${corners[1]}`;
   // The space around each text.
   const room = borderRoom(columns);
-  const rightBudget = borderRightBudget(columns);
-  const hasSpans = rightSpans !== undefined && rightSpans.length > 0;
-  const spansContentWidth = hasSpans ? spansWidth(rightSpans) : 0;
-  const keepSpans = hasSpans && spansContentWidth <= rightBudget;
-  const rightLine = keepSpans ? "" : oneLine(right?.text ?? "");
+  const rightLine = oneLine(right?.text ?? "");
   const rightText = rightLine === "" ? "" : ` ${rightLine} `;
-  const keepRight = !keepSpans && rightText !== "" && stringWidth(rightLine) <= rightBudget;
-  const rightWidth = keepSpans
-    ? spansContentWidth + BORDER_TEXT_PADDING
-    : keepRight
-      ? stringWidth(rightText)
-      : 0;
+  const keepRight = rightText !== "" && stringWidth(rightLine) <= borderRightBudget(columns);
+  const rightWidth = keepRight ? stringWidth(rightText) : 0;
   // The left text with a space each side, and at least one dash after it.
   const leftRoom = room - rightWidth - BORDER_MIN_DASHES - BORDER_TEXT_PADDING;
   const leftLine = oneLine(left.text);
@@ -651,18 +575,7 @@ function BorderRow({
       <Text dimColor>{start}</Text>
       {leftText === "" ? null : <Text color={leftColor}>{leftText}</Text>}
       <Text dimColor>{"─".repeat(dashes)}</Text>
-      {keepSpans ? (
-        <>
-          <Text> </Text>
-          {rightSpans.map((span, index) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: a border has a few spans, laid out again each frame
-            <ToneText key={index} span={span} />
-          ))}
-          <Text> </Text>
-        </>
-      ) : keepRight && right !== undefined ? (
-        <Text color={rightColor}>{rightText}</Text>
-      ) : null}
+      {keepRight && right !== undefined ? <Text color={rightColor}>{rightText}</Text> : null}
       <Text dimColor>{end}</Text>
     </Text>
   );

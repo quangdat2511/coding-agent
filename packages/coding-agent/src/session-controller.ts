@@ -10,7 +10,7 @@ import {
   type UsageTotals,
 } from "@coding-agent/agent-core";
 import type { CacheRetention, Message } from "@coding-agent/ai";
-import type { OpenAgentRun } from "./agent-run-factory.ts";
+import type { OpenAgentRun, RunModelSelection } from "./agent-run-factory.ts";
 import { CacheWarmer, type CacheWarmingOptions, type CacheWarmingStatus } from "./cache-warmer.ts";
 import { randomIds } from "./clock-and-ids.ts";
 import { AUTOMATIC_COMPACTION_STOPPED_NOTICE } from "./compaction/compactor.ts";
@@ -53,7 +53,6 @@ import {
   type PromptTemplate,
   parseTemplateArgs,
 } from "./prompt-templates.ts";
-import type { ModelId } from "./run-config.ts";
 import { type SessionContextTokens, sessionContextTokensOf } from "./session-context-tokens.ts";
 import { noLongerSavedNotice, SCHEMA_VERSION, type SessionFile } from "./session-file.ts";
 import type { SessionListEntry } from "./session-list.ts";
@@ -92,19 +91,20 @@ import { accumulateSessionUsage, type SessionUsage, stripRawUsage } from "./turn
 // §4.10).
 
 export interface ControllerState {
-  readonly session: {
+  readonly session: RunModelSelection & {
     readonly id: string;
     // Empty until the first Coding Task, then its first line until the model names the Session.
     readonly name: string;
     // The absolute Repository Root.
     readonly root: string;
-    // The model the next Agent Run uses.
-    readonly model: { readonly provider: string; readonly id: string };
+    readonly autoCompactEnabled?: boolean;
+    // The latest Model Turn's cache hit percentage, independent of cumulative Session Usage.
+    readonly cacheHitRate?: number;
     // Cumulative tokens and cost across completed Model Turns of this Session. Absent until the
     // first Model Turn completes (ADR 0009 §7.2 and §12).
     readonly usage?: SessionUsage;
     // The Context Tokens of the next model request against the Context Window, at the end of the
-    // Session Usage row. Absent until the Session holds a Model Turn or a compaction (ADR 0009 §12).
+    // Footer. Absent until the Session holds a Model Turn or a compaction (ADR 0009 §12).
     readonly context?: SessionContextTokens;
   };
   // From the start of a Manual Compaction until its `compaction` entry is published, with
@@ -416,9 +416,7 @@ export type ResumeRefusal =
 
 // A Session the controller can switch to. Its lock is taken and its file read, but nothing is
 // written to it yet. Either `open` and then `commit` are called, or `abandon` alone.
-export interface SessionSwitch {
-  // The model its Agent Runs use, and the function that opens them with it.
-  readonly model: ModelId;
+export interface SessionSwitch extends RunModelSelection {
   // The Context Window of `model`, left out when none is known.
   readonly contextWindow?: number;
   readonly openRun: OpenAgentRun;
@@ -480,11 +478,11 @@ export interface SessionExtensions {
   reload?(sessionId: string): Promise<SessionExtensionsReloadResult>;
 }
 
-export interface SessionControllerOptions {
+export interface SessionControllerOptions extends RunModelSelection {
   readonly session: OpenedSession;
   // The canonical Repository Root.
   readonly root: string;
-  readonly model: { readonly provider: string; readonly id: string };
+  readonly autoCompactEnabled?: boolean;
   readonly modelSettings?: ModelSettings;
   // Applied to each Agent Run; nothing limits a whole Session.
   readonly limits: RunLimits;
@@ -570,6 +568,15 @@ function usageOf(log: readonly SessionLogEntry[]): SessionUsage | undefined {
     if (added !== undefined) usage = accumulateSessionUsage(usage, added);
   }
   return usage;
+}
+
+function turnCacheHitRate({
+  inputTokens,
+  cachedInputTokens = 0,
+  cacheWriteTokens = 0,
+}: UsageTotals) {
+  const total = inputTokens + cachedInputTokens + cacheWriteTokens;
+  return total === 0 ? 0 : (cachedInputTokens / total) * 100;
 }
 
 function latestCompactionOf(log: readonly SessionLogEntry[]): LatestCompaction | undefined {
@@ -731,7 +738,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
   const session = {
     id: opened.id,
     root: options.root,
-    model: { provider: options.model.provider, id: options.model.id },
+    model: { ...options.model },
+    thinkingLevel: options.thinkingLevel,
+    cacheHitRate: undefined as number | undefined,
     systemPrompt: opened.systemPrompt,
     name: redact(opened.name ?? ""),
     transcript: opened.transcript ?? [],
@@ -753,7 +762,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     },
   };
   let log = (opened.log ?? []).map((entry) => redactSessionLogEntry(entry, redact));
-  session.usage = usageOf(log);
+  restoreUsage();
   session.latestCompaction = latestCompactionOf(log);
   measureContext();
   const listeners = new Set<(update: ControllerUpdate) => void>();
@@ -865,6 +874,13 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (usage !== undefined) cacheWarmer.observeModelTurn(usage);
   }
 
+  function restoreUsage(): void {
+    session.usage = usageOf(log);
+    const lastTurn = log.findLast((entry) => entry.type === "model_turn_completed");
+    session.cacheHitRate =
+      lastTurn === undefined ? undefined : turnCacheHitRate(lastTurn.data.usage);
+  }
+
   function measureContext(): void {
     const fixedTokens = options.systemPromptAndToolsTokens;
     session.context =
@@ -883,6 +899,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
         name: session.name,
         root: session.root,
         model: { ...session.model },
+        ...(session.thinkingLevel === undefined ? {} : { thinkingLevel: session.thinkingLevel }),
+        ...(options.autoCompactEnabled === undefined
+          ? {}
+          : { autoCompactEnabled: options.autoCompactEnabled }),
+        ...(session.cacheHitRate === undefined ? {} : { cacheHitRate: session.cacheHitRate }),
         ...(session.usage === undefined ? {} : { usage: { ...session.usage } }),
         ...(session.context === undefined ? {} : { context: { ...session.context } }),
       },
@@ -1137,6 +1158,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (event.type === "model_turn_completed") {
       current.warmable?.onTurnCompleted();
       cacheWarmer.observeModelTurn(event.data.usage);
+      session.cacheHitRate = turnCacheHitRate(event.data.usage);
     }
     const added = usageIn(event);
     if (added !== undefined) session.usage = accumulateSessionUsage(session.usage, added);
@@ -1717,11 +1739,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
     const opened = next.open();
     session.id = opened.id;
     session.name = redact(opened.name ?? "");
-    session.model = { provider: next.model.provider, id: next.model.id };
+    session.model = { ...next.model };
+    session.thinkingLevel = next.thinkingLevel;
     session.systemPrompt = opened.systemPrompt;
     session.transcript = opened.transcript ?? [];
     log = (opened.log ?? []).map((entry) => redactSessionLogEntry(entry, redact));
-    session.usage = usageOf(log);
+    restoreUsage();
     session.latestCompaction = latestCompactionOf(log);
     session.contextWindow = next.contextWindow;
     measureContext();
