@@ -710,8 +710,20 @@ describe("No-fallback blocking, credential precedence, isolation, and add-only r
             { maxRetries: 0, signal },
           )
           .result();
-      await expect(request()).rejects.toMatchObject({ httpStatus: 403 });
-      const failing = owner.reader.snapshot();
+      const published = Promise.withResolvers<ReturnType<typeof owner.reader.snapshot>>();
+      const stop = owner.reader.subscribe((snapshot) => {
+        if (snapshot !== first) published.resolve(snapshot);
+      });
+      const rejected = binding.stream(
+        binding.model,
+        {
+          messages: [{ role: "user", content: "hello without a stream consumer" }],
+        },
+        { maxRetries: 0 },
+      );
+      const failing = await published.promise;
+      await expect(rejected.result()).rejects.toMatchObject({ httpStatus: 403 });
+      stop();
       expect(failing.revision).toBe(first.revision + 1);
       const openai = failing.providers.find(({ id }) => id === "openai");
       expect(openai).toMatchObject({

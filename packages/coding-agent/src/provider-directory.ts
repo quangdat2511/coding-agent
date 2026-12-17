@@ -139,15 +139,21 @@ export class ProviderLoginExpiredError extends Error {
 type AuthenticationOutcome = "authenticated" | CredentialFailure;
 type RecordAuthentication = (auth: ResolvedProviderAuth, outcome: AuthenticationOutcome) => void;
 
-interface ComposedProvider {
-  readonly provider: Provider;
+interface ProviderAuthMetadata {
   readonly credentialStatus: CredentialStatus;
-  readonly configuration: Configuration;
-  readonly auth?: ResolvedProviderAuth;
   readonly subscriptionLogin?: boolean;
   readonly credential?: ResolvedCredential;
   readonly requiredEnvVars?: readonly [string, ...string[]];
+  readonly modelsFileEnv?: boolean;
 }
+
+type ComposedProvider = {
+  readonly provider: Provider;
+  readonly configuration: Configuration;
+} & (
+  | { readonly auth: ResolvedProviderAuth }
+  | (ProviderAuthMetadata & { readonly auth?: undefined })
+);
 
 interface DirectoryState {
   readonly providers: readonly ComposedProvider[];
@@ -430,15 +436,15 @@ function compose(
   const credentials = new Map<string, ResolvedCredential>();
   const requiredEnvVars = new Map<string, readonly [string, ...string[]]>();
   const providers: ProviderSnapshot[] = [];
-  for (const {
-    provider,
-    configuration,
-    credentialStatus,
-    auth,
-    subscriptionLogin,
-    credential,
-    requiredEnvVars: providerEnvVars,
-  } of state.providers) {
+  for (const entry of state.providers) {
+    const { provider, configuration, auth } = entry;
+    const {
+      credentialStatus,
+      subscriptionLogin,
+      credential,
+      requiredEnvVars: providerEnvVars,
+      modelsFileEnv,
+    } = entry.auth === undefined ? entry : entry.auth;
     const { id, name } = provider;
     if (!id || !name || directory.getProvider(id) !== undefined) return invalid("invalid_provider");
     const blockingProblemIds = Object.freeze([...configuration.blockingProblemIds]);
@@ -498,8 +504,8 @@ function compose(
           providerId: id,
           variable: credential?.variable,
           requiredEnvVars: providerEnvVars,
-          modelsFileEnv: auth?.modelsFileEnv,
-          subscriptionLogin: auth?.subscriptionLogin ?? subscriptionLogin,
+          modelsFileEnv,
+          subscriptionLogin,
         }),
       }),
     );
@@ -534,16 +540,11 @@ interface KeyCommandContext {
   readonly onNotice: (message: string) => void;
 }
 
-interface ResolvedProviderAuth {
+interface ResolvedProviderAuth extends ProviderAuthMetadata {
   readonly providerId: string;
   readonly apiKeySource: ApiKeySource;
-  readonly credentialStatus: CredentialStatus;
-  readonly credential?: ResolvedCredential;
-  readonly requiredEnvVars?: readonly [string, ...string[]];
   readonly keyCommand?: KeyCommandSource;
-  readonly modelsFileEnv?: boolean;
   readonly loginIgnored?: boolean;
-  readonly subscriptionLogin?: boolean;
 }
 
 export interface PreparedDirectoryStartup {
@@ -778,44 +779,39 @@ function streamWithCredentialStatus(
   void apiKey.catch(() => {});
 
   const inner = baseStream(model, context, { ...options, apiKey });
-  let terminalOutcome: Promise<void> | undefined;
-  const observe = async (outcome: AuthenticationOutcome): Promise<void> => {
-    if (keyCommand !== undefined && outcome !== "authenticated") {
-      const resolution = await keyCommandResolution?.catch(() => undefined);
-      if (resolution === undefined) return;
-      keyCommand.invalidate(resolution.generation);
-    }
-    record(auth, outcome);
-  };
-  const complete = (outcome: AuthenticationOutcome): Promise<void> =>
-    (terminalOutcome ??= observe(outcome));
+  // AI streams settle independently of their iterator. Publish even if a caller stops reading.
+  const result = inner.result().then(
+    (message) => {
+      record(auth, "authenticated");
+      return message;
+    },
+    async (error: unknown) => {
+      const rejection = requestRejection(
+        error !== null && typeof error === "object" && "httpStatus" in error
+          ? error.httpStatus
+          : undefined,
+      );
+      if (rejection === undefined) throw error;
+      if (keyCommand !== undefined) {
+        const resolution = await keyCommandResolution?.catch(() => undefined);
+        if (resolution === undefined) throw error;
+        keyCommand.invalidate(resolution.generation);
+      }
+      record(auth, rejection);
+      throw error;
+    },
+  );
+  // Consumers may iterate without calling result(). Both interfaces observe the same outcome.
+  const published = result.catch(() => {});
 
   return {
     async *[Symbol.asyncIterator]() {
       for await (const event of inner) {
-        if (event.type === "turn_end") await complete("authenticated");
-        if (event.type === "error") {
-          const rejection = requestRejection(event.error.httpStatus);
-          if (rejection !== undefined) await complete(rejection);
-        }
+        if (event.type === "turn_end" || event.type === "error") await published;
         yield event;
       }
     },
-    result: async () => {
-      try {
-        const result = await inner.result();
-        await complete("authenticated");
-        return result;
-      } catch (error) {
-        const rejection = requestRejection(
-          error !== null && typeof error === "object" && "httpStatus" in error
-            ? error.httpStatus
-            : undefined,
-        );
-        if (rejection !== undefined) await complete(rejection);
-        throw error;
-      }
-    },
+    result: () => result,
   };
 }
 
@@ -910,9 +906,6 @@ function composeBuiltInProvider(
     },
     configuration: { usable: true, blockingProblemIds: [] },
     auth,
-    credentialStatus: auth.credentialStatus,
-    ...(auth.credential === undefined ? {} : { credential: auth.credential }),
-    ...(auth.requiredEnvVars === undefined ? {} : { requiredEnvVars: auth.requiredEnvVars }),
   };
 }
 
@@ -948,9 +941,6 @@ function composeCustomProvider(
     },
     configuration: { usable: true, blockingProblemIds: [] },
     auth,
-    credentialStatus: auth.credentialStatus,
-    ...(auth.credential === undefined ? {} : { credential: auth.credential }),
-    ...(auth.requiredEnvVars === undefined ? {} : { requiredEnvVars: auth.requiredEnvVars }),
   };
 }
 
