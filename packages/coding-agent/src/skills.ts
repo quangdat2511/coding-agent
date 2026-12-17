@@ -1,5 +1,5 @@
 import type { Dirent, Stats } from "node:fs";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { type PlatformPath, posix, win32 } from "node:path";
 import { normalizeWindowsShellPath } from "@coding-agent/tools";
@@ -169,6 +169,45 @@ function isConfinedPathAllowed(
   return isPathWithin(state.canonicalRepoRoot, canonicalPath, state.platform);
 }
 
+async function resolveConfinedPath(
+  targetPath: string,
+  label: string,
+  ctx: ScanContext,
+  state: DiscoveryState,
+  options?: { readonly ignoreMissing?: boolean },
+): Promise<string | undefined> {
+  let canonicalPath: string;
+  try {
+    canonicalPath = await realpath(targetPath);
+  } catch (error) {
+    if (!(options?.ignoreMissing === true && isMissing(error))) {
+      addDiagnostic(
+        state,
+        ctx,
+        "error",
+        "read_error",
+        targetPath,
+        `Failed to resolve ${label}: ${errorMessage(error)}`,
+      );
+    }
+    return undefined;
+  }
+
+  if (!isConfinedPathAllowed(canonicalPath, ctx, state)) {
+    addDiagnostic(
+      state,
+      ctx,
+      "error",
+      "path_escape",
+      targetPath,
+      `${label} resolves outside the Repository Root: ${canonicalPath}`,
+    );
+    return undefined;
+  }
+
+  return canonicalPath;
+}
+
 function finalizeResult(state: DiscoveryState): SkillDiscoveryResult {
   const result: SkillDiscoveryResult = {
     skills: state.skills,
@@ -185,34 +224,10 @@ async function scanDirectory(
   visitedDirs: Set<string>,
   state: DiscoveryState,
 ): Promise<void> {
-  let canonicalDir: string;
-  try {
-    canonicalDir = await realpath(directory);
-  } catch (error) {
-    if (!isMissing(error)) {
-      addDiagnostic(
-        state,
-        ctx,
-        "error",
-        "read_error",
-        directory,
-        `Failed to resolve Skill folder: ${errorMessage(error)}`,
-      );
-    }
-    return;
-  }
-
-  if (!isConfinedPathAllowed(canonicalDir, ctx, state)) {
-    addDiagnostic(
-      state,
-      ctx,
-      "error",
-      "path_escape",
-      directory,
-      `Skill folder resolves outside the Repository Root: ${canonicalDir}`,
-    );
-    return;
-  }
+  const canonicalDir = await resolveConfinedPath(directory, "Skill folder", ctx, state, {
+    ignoreMissing: true,
+  });
+  if (canonicalDir === undefined) return;
 
   const dirKey = canonicalPathKey(canonicalDir, state.platform);
   if (visitedDirs.has(dirKey)) return;
@@ -282,6 +297,7 @@ async function loadCandidateFile(
   explicitSingleFile: boolean,
   ctx: ScanContext,
   state: DiscoveryState,
+  preResolvedCanonicalPath?: string,
 ): Promise<void> {
   const silentOnMissingOrInvalid = kind === "flat" && !explicitSingleFile;
   const fallbackName =
@@ -289,31 +305,9 @@ async function loadCandidateFile(
       ? state.path.basename(state.path.dirname(filePath))
       : state.path.basename(filePath).slice(0, -".md".length);
 
-  let canonicalFilePath: string;
-  try {
-    canonicalFilePath = await realpath(filePath);
-  } catch (error) {
-    addDiagnostic(
-      state,
-      ctx,
-      "error",
-      "read_error",
-      filePath,
-      `Failed to resolve Skill file: ${errorMessage(error)}`,
-    );
-    reserveName(state, fallbackName, filePath);
-    return;
-  }
-
-  if (!isConfinedPathAllowed(canonicalFilePath, ctx, state)) {
-    addDiagnostic(
-      state,
-      ctx,
-      "error",
-      "path_escape",
-      filePath,
-      `Skill file resolves outside the Repository Root: ${canonicalFilePath}`,
-    );
+  const canonicalFilePath =
+    preResolvedCanonicalPath ?? (await resolveConfinedPath(filePath, "Skill file", ctx, state));
+  if (canonicalFilePath === undefined) {
     reserveName(state, fallbackName, filePath);
     return;
   }
@@ -327,6 +321,7 @@ async function loadCandidateFile(
   try {
     raw = await readFile(canonicalFilePath, "utf8");
   } catch (error) {
+    state.seenFiles.add(fileKey);
     addDiagnostic(
       state,
       ctx,
@@ -344,6 +339,7 @@ async function loadCandidateFile(
     parsed = parseFrontmatter(raw);
   } catch (error) {
     if (silentOnMissingOrInvalid) return;
+    state.seenFiles.add(fileKey);
     addDiagnostic(
       state,
       ctx,
@@ -358,6 +354,7 @@ async function loadCandidateFile(
 
   if (!parsed.hasFrontmatter) {
     if (silentOnMissingOrInvalid) return;
+    state.seenFiles.add(fileKey);
     addDiagnostic(
       state,
       ctx,
@@ -382,6 +379,7 @@ async function loadCandidateFile(
   const description = typeof rawDescription === "string" ? rawDescription.trim() : "";
   if (description === "") {
     if (silentOnMissingOrInvalid) return;
+    state.seenFiles.add(fileKey);
     addDiagnostic(
       state,
       ctx,
@@ -395,6 +393,7 @@ async function loadCandidateFile(
   }
 
   if (hasNonStringName) {
+    state.seenFiles.add(fileKey);
     addDiagnostic(
       state,
       ctx,
@@ -407,6 +406,7 @@ async function loadCandidateFile(
   }
   const name = resolvedName;
   if (!isValidHardName(name)) {
+    state.seenFiles.add(fileKey);
     addDiagnostic(
       state,
       ctx,
@@ -516,6 +516,11 @@ async function scanExplicitPath(
   ctx: ScanContext,
   state: DiscoveryState,
 ): Promise<void> {
+  if (rawPath.trim() === "") {
+    addDiagnostic(state, ctx, "error", "not_found", rawPath, "Skill path cannot be empty");
+    return;
+  }
+
   const normalized = normalizeWindowsShellPath(rawPath, state.platform);
   const resolved = state.path.resolve(state.cwd, normalized);
 
@@ -524,14 +529,42 @@ async function scanExplicitPath(
     stats = await stat(resolved);
   } catch (error) {
     if (isMissing(error)) {
-      addDiagnostic(
-        state,
-        ctx,
-        "error",
-        "not_found",
-        resolved,
-        `Skill path not found: ${errorMessage(error)}`,
-      );
+      // Distinguish a broken symlink (lstat succeeds) from a genuinely missing path (ADR 0015 §2.3).
+      let isBrokenSymlink = false;
+      try {
+        await lstat(resolved);
+        isBrokenSymlink = true;
+      } catch {
+        isBrokenSymlink = false;
+      }
+
+      if (isBrokenSymlink) {
+        addDiagnostic(
+          state,
+          ctx,
+          "error",
+          "read_error",
+          resolved,
+          `Broken symlink at Skill path: ${errorMessage(error)}`,
+        );
+        if (resolved.endsWith(".md")) {
+          const base = state.path.basename(resolved);
+          const fallbackName =
+            base === "SKILL.md"
+              ? state.path.basename(state.path.dirname(resolved))
+              : base.slice(0, -".md".length);
+          reserveName(state, fallbackName, resolved);
+        }
+      } else {
+        addDiagnostic(
+          state,
+          ctx,
+          "error",
+          "not_found",
+          resolved,
+          `Skill path not found: ${errorMessage(error)}`,
+        );
+      }
     } else {
       addDiagnostic(
         state,
@@ -550,32 +583,10 @@ async function scanExplicitPath(
     return;
   }
 
+  let preResolvedCanonicalPath: string | undefined;
   if (ctx.confinedToRepoRoot) {
-    let canonicalPath: string;
-    try {
-      canonicalPath = await realpath(resolved);
-    } catch (error) {
-      addDiagnostic(
-        state,
-        ctx,
-        "error",
-        "read_error",
-        resolved,
-        `Failed to resolve Skill path: ${errorMessage(error)}`,
-      );
-      return;
-    }
-    if (!isConfinedPathAllowed(canonicalPath, ctx, state)) {
-      addDiagnostic(
-        state,
-        ctx,
-        "error",
-        "path_escape",
-        resolved,
-        `Skill path resolves outside the Repository Root: ${canonicalPath}`,
-      );
-      return;
-    }
+    preResolvedCanonicalPath = await resolveConfinedPath(resolved, "Skill path", ctx, state);
+    if (preResolvedCanonicalPath === undefined) return;
   }
 
   if (!stats.isFile() || !resolved.endsWith(".md")) {
@@ -591,22 +602,32 @@ async function scanExplicitPath(
   }
 
   const kind: SkillKind = state.path.basename(resolved) === "SKILL.md" ? "directory" : "flat";
-  await loadCandidateFile(resolved, kind, true, ctx, state);
+  await loadCandidateFile(resolved, kind, true, ctx, state, preResolvedCanonicalPath);
+}
+
+async function bestEffortCanonicalPath(target: string, path: PlatformPath): Promise<string> {
+  try {
+    return await realpath(target);
+  } catch {
+    return path.resolve(target);
+  }
 }
 
 // Walks ancestor directories from `cwd` up to `repoRoot` (inclusive, nearest-to-`cwd` first),
 // bounded strictly by `repoRoot`, excluding `userHome` so `~/.agents/skills/` is not scanned twice
 // as a repo-local root when `repoRoot === $HOME` (ADR 0015 §2.1).
-function repoAncestorAgentSkillDirs(
+async function repoAncestorAgentSkillDirs(
   cwd: string,
   repoRoot: string,
+  canonicalRepoRoot: string | undefined,
   userHome: string,
   path: PlatformPath,
   platform: NodeJS.Platform,
-): string[] {
-  const resolvedRepoRoot = path.resolve(repoRoot);
-  const resolvedCwd = path.resolve(cwd);
-  const homeKey = canonicalPathKey(path.resolve(userHome), platform);
+): Promise<string[]> {
+  const resolvedRepoRoot = canonicalRepoRoot ?? path.resolve(repoRoot);
+  const resolvedCwd = await bestEffortCanonicalPath(cwd, path);
+  const resolvedHome = await bestEffortCanonicalPath(userHome, path);
+  const homeKey = canonicalPathKey(resolvedHome, platform);
   const repoKey = canonicalPathKey(resolvedRepoRoot, platform);
 
   const dirs: string[] = [];
@@ -690,9 +711,10 @@ export async function discoverSkills(
       new Set<string>(),
       state,
     );
-    for (const dir of repoAncestorAgentSkillDirs(
+    for (const dir of await repoAncestorAgentSkillDirs(
       options.cwd,
       options.repoRoot,
+      canonicalRepoRoot,
       userHome,
       path,
       platform,

@@ -1011,4 +1011,160 @@ describe("mergeExtensionSkills (ADR 0015 §§5.2–5.3)", () => {
       ]);
     });
   });
+
+  it("rejects empty or whitespace-only explicit paths instead of scanning cwd", async () => {
+    await withLayout(async (layout) => {
+      // Place a valid skill directly in cwd so scanning cwd would load it.
+      await writeText(
+        join(layout.repoRoot, "cwd-skill", "SKILL.md"),
+        "---\ndescription: In cwd\n---\nBody\n",
+      );
+
+      const cliStartup = await discoverSkills(
+        baseOptions(layout, {
+          mode: "startup",
+          cliPaths: ["", "   "],
+          disableAutoDiscovery: true,
+        }),
+      );
+      expect(cliStartup.skills).toEqual([]);
+      expect(cliStartup.diagnostics).toMatchObject([
+        { code: "not_found", source: "cli", path: "", fatal: true },
+        { code: "not_found", source: "cli", path: "   ", fatal: true },
+      ]);
+
+      const base = await discoverSkills(baseOptions(layout, { disableAutoDiscovery: true }));
+      const extMerged = await mergeExtensionSkills(base, [
+        {
+          extensionId: "user:blank-ext",
+          paths: ["", " \t "],
+          confinedToRepoRoot: false,
+        },
+      ]);
+      expect(extMerged.skills).toEqual([]);
+      expect(extMerged.diagnostics).toMatchObject([
+        {
+          code: "not_found",
+          source: "extension",
+          extensionId: "user:blank-ext",
+          path: "",
+          fatal: false,
+        },
+        {
+          code: "not_found",
+          source: "extension",
+          extensionId: "user:blank-ext",
+          path: " \t ",
+          fatal: false,
+        },
+      ]);
+    });
+  });
+
+  it.skipIf(noSymlinks)(
+    "canonicalizes symlinked cwd, repoRoot, and userHome when walking ancestor .agents/skills",
+    async () => {
+      await withLayout(async (layout) => {
+        const deepCwd = join(layout.repoRoot, "apps", "web");
+        await mkdir(deepCwd, { recursive: true });
+        await writeText(
+          join(deepCwd, ".agents", "skills", "web-skill", "SKILL.md"),
+          "---\ndescription: Web ancestor skill\n---\nBody\n",
+        );
+
+        const repoAlias = join(layout.elsewhere, "repo-alias");
+        await symlink(layout.repoRoot, repoAlias, onWindows ? "junction" : "dir");
+        const aliasedCwd = join(repoAlias, "apps", "web");
+
+        const result = await discoverSkills(
+          baseOptions(layout, {
+            repoRoot: layout.repoRoot,
+            cwd: aliasedCwd,
+          }),
+        );
+        expect(result.diagnostics).toEqual([]);
+        expect(result.skills.map((s) => ({ name: s.name, source: s.source }))).toEqual([
+          { name: "web-skill", source: "repo" },
+        ]);
+
+        // Also verify repoRoot symlinked to userHome excludes ~/.agents/skills from repo walk.
+        const homeAlias = join(layout.elsewhere, "home-alias");
+        await symlink(layout.userHome, homeAlias, onWindows ? "junction" : "dir");
+        await writeText(
+          join(layout.userHome, ".agents", "skills", "home-only", "SKILL.md"),
+          "---\ndescription: Home agents skill\n---\nBody\n",
+        );
+        const homeResult = await discoverSkills(
+          baseOptions(layout, {
+            repoRoot: homeAlias,
+            cwd: homeAlias,
+          }),
+        );
+        expect(homeResult.diagnostics).toEqual([]);
+        expect(homeResult.skills.map((s) => ({ name: s.name, source: s.source }))).toEqual([
+          { name: "home-only", source: "user" },
+        ]);
+      });
+    },
+  );
+
+  it.skipIf(noSymlinks)(
+    "emits read_error for an explicit broken symlink and deduplicates hard-error diagnostics across duplicate canonical paths",
+    async () => {
+      await withLayout(async (layout) => {
+        const brokenLink = join(layout.elsewhere, "dangling.md");
+        await symlink(join(layout.elsewhere, "missing-target.md"), brokenLink);
+
+        const cliBroken = await discoverSkills(
+          baseOptions(layout, {
+            mode: "startup",
+            cliPaths: [brokenLink],
+            disableAutoDiscovery: true,
+          }),
+        );
+        expect(cliBroken.diagnostics).toMatchObject([
+          { code: "read_error", source: "cli", path: brokenLink, fatal: true },
+        ]);
+
+        // Two paths to the same broken canonical SKILL.md should emit only one invalid_frontmatter diagnostic.
+        const badSkillDir = join(layout.codingAgentHome, "skills", "bad-dup");
+        const badSkillFile = join(badSkillDir, "SKILL.md");
+        await writeText(badSkillFile, "---\ndescription: a: b: c\n---\nBody\n");
+        const badSkillAlias = join(layout.elsewhere, "bad-dup-alias");
+        await symlink(badSkillDir, badSkillAlias, onWindows ? "junction" : "dir");
+
+        const dedupBroken = await discoverSkills(
+          baseOptions(layout, {
+            mode: "reload",
+            cliPaths: [badSkillAlias],
+          }),
+        );
+        expect(
+          dedupBroken.diagnostics.filter((d) => d.code === "invalid_frontmatter"),
+        ).toHaveLength(1);
+
+        // Silently skipped flat *.md must NOT enter seenFiles, so an explicit extension path to it still errors.
+        const readmeFile = join(layout.codingAgentHome, "skills", "README.md");
+        await writeText(readmeFile, "# Not a skill\n");
+        const baseWithReadme = await discoverSkills(baseOptions(layout));
+        expect(baseWithReadme.diagnostics.filter((d) => d.path === readmeFile)).toEqual([]);
+
+        const mergedWithReadme = await mergeExtensionSkills(baseWithReadme, [
+          {
+            extensionId: "user:readme-ext",
+            paths: [readmeFile],
+            confinedToRepoRoot: false,
+          },
+        ]);
+        expect(mergedWithReadme.diagnostics.filter((d) => d.path === readmeFile)).toMatchObject([
+          {
+            code: "missing_description",
+            source: "extension",
+            extensionId: "user:readme-ext",
+            fatal: false,
+          },
+        ]);
+      });
+    },
+  );
 });
