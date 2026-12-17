@@ -869,14 +869,17 @@ interface ControllerState {
     id: string;
     name: string;
     root: string; // the absolute Repository Root
-    model: { provider: string; id: string }; // the model the next Agent Run uses (§9.5)
+    model: { provider: string; id: string; reasoning?: boolean }; // §9.5
+    thinkingLevel?: ThinkingLevel;
+    autoCompactEnabled?: boolean;
+    cacheHitRate?: number; // percentage for the latest Model Turn
+    usage?: SessionUsage;
+    context?: { tokens: number; window?: number; estimated: boolean }; // §12
   };
   // From the run's start until it settles.
   run?: { id: string; modelTurn: number; maxModelTurns: number };
   // From the start of a Manual Compaction until its `compaction` entry is published (§12).
   compaction?: { id: string; startedAt: number }; // startedAt in epoch ms
-  // The Context Tokens of the next request against the Context Window (§12).
-  context?: { tokens: number; window?: number; estimated: boolean };
   queue: {
     items: { id: string; kind: "steer" | "followUp"; text: string }[]; // Steers, then Follow-ups
     editing?: string; // the item locked for an edit
@@ -1034,7 +1037,11 @@ export interface TuiModel {
     id: string;
     name: string;
     root: string;
-    model: { provider: string; id: string };
+    model: { provider: string; id: string; reasoning?: boolean };
+    thinkingLevel?: "off" | "low" | "medium" | "high" | "max";
+    autoCompactEnabled?: boolean;
+    cacheHitRate?: number;
+    usage?: SessionUsage;
     context?: { tokens: number; window?: number; estimated: boolean }; // §7.2
   };
   run?: { id: string; modelTurn: number; maxModelTurns: number };
@@ -1071,9 +1078,13 @@ export interface TuiModel {
 - Inside, top to bottom: the Session view (or Session picker, §8.5), Session separator, any
   Extension Widgets, Queue strip, Prompt separator (while the Queue strip or widgets show),
   Prompt, Footer and conditional Extension Status row. On short terminals the widgets drop
-  before the Extension Status row. The status row needs at least one Session view row. The
-  Footer drops only after the Session view has no rows and before the Prompt separator or Queue
-  strip gives up space.
+  before the Extension Status row. The status row normally needs at least one Session view row.
+  The Footer drops only after the Session view has no rows and before the Prompt separator or Queue
+  strip gives up space. An Approval takes the Extension Status row when it needs that row to show
+  the summary and Allow. Slash-command autocomplete can use the last Session view row while
+  the Footer and Extension Status remain anchored (ADR 0014 §5.5).
+- Decision D5 of CDA-413 places the Stage 2 scope row (CDA-387) between the Prompt and Footer.
+  The scope row gives up its space before the Extension Status row.
 - The **Footer** sits directly below the Prompt. The left side shows `↑ ↓ R W CH% $` and Context
   Tokens. The right aligns `provider/model` and appends an available Thinking Level for a
   reasoning model. Keep at least two columns between the sides. In order, try the full content,

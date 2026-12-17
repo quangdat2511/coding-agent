@@ -96,7 +96,7 @@ function autocompleteLines(
   terminal: ReturnType<typeof createTestTerminal>,
   count: number,
 ): string[] {
-  // Slash-command autocomplete sits directly above Prompt (-3), Usage (-2), Bottom border (-1).
+  // Slash-command autocomplete sits directly above Prompt (-3), Footer (-2), Bottom border (-1).
   const screen = terminal.screen();
   return screen.slice(-3 - count, -3).map(unframe);
 }
@@ -232,7 +232,7 @@ describe("autocomplete row layout and windowing", () => {
 });
 
 describe("frameLayout with autocomplete", () => {
-  it("claims height from Session view first, keeping Prompt, Usage, and bottom border stationary", () => {
+  it("claims height from Session view first, keeping Prompt, Footer, and bottom border stationary", () => {
     const closed = frameLayout(24, 1, 0, 0, 0);
     const open = frameLayout(24, 1, 0, 0, 6);
     expect(open.autocomplete).toBe(6);
@@ -353,7 +353,7 @@ describe("Extension Message rendering", () => {
 });
 
 describe("slash-command autocomplete in the Full-screen TUI", () => {
-  it("opens directly above Prompt on single-line `/` with cursor at end, keeping Usage and border stationary", async () => {
+  it("opens directly above Prompt on single-line `/` with cursor at end, keeping Footer and border stationary", async () => {
     const { tui, terminal } = mount({
       sessionView: [{ kind: "user", id: "u-1", text: "previous task" }],
       session: {
@@ -393,6 +393,32 @@ describe("slash-command autocomplete in the Full-screen TUI", () => {
     await tui.flush();
     expect(promptRows(terminal)).toEqual(["› /", ""]);
     expect(hint(terminal)).not.toBe(AUTOCOMPLETE_HINTS);
+  });
+
+  it("keeps Prompt, Footer and Extension Status stationary when autocomplete opens at 80×6", async () => {
+    const terminal = createTestTerminal(80, 6);
+    const tui = mountOn(terminal, {
+      sessionView: [],
+      slashCommands: COMMANDS.slice(0, 1),
+      statuses: [{ extensionId: "git", key: "branch", spans: [{ text: "git: main" }] }],
+    });
+    await tui.flush();
+    const closed = terminal.screen();
+
+    await terminal.press("/");
+    await tui.flush();
+    const opened = terminal.screen();
+    expect(opened[1]).toContain("▸ /new");
+    expect(opened[2]).toContain("› /");
+    expect(opened.slice(3, 5)).toEqual(closed.slice(3, 5));
+    expect(opened[4]).toContain("git: main");
+
+    await terminal.press(KEYS.escape);
+    await tui.flush();
+    const dismissed = terminal.screen();
+    expect(dismissed[1]).not.toContain("▸ /new");
+    expect(dismissed[2]).toContain("› /");
+    expect(dismissed.slice(3, 5)).toEqual(closed.slice(3, 5));
   });
 
   it("wraps selection with Up/Down and scrolls the 5-row window", async () => {

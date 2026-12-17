@@ -533,8 +533,8 @@ displays exactly what the model received.
   its own.
 - It shows **at most 5 rows**, plus a dim `n/N ↑↓ more` counter row when more candidates match; the
   5-row window scrolls to follow the selected row.
-- The `Session Usage row` and bottom border remain directly under the `Prompt` and never shift when
-  the list opens or closes.
+- The `Prompt`, `Footer`, and bottom border stay in place as the list opens or closes, subject
+  to the short-terminal rules in §5.5.
 
 #### 5.2 Row layout, filtering, and argument phase
 
@@ -588,7 +588,12 @@ While the autocomplete list is open, four keys are handled **before** the `Key t
 - **Short terminals**: `frameLayout` adds autocomplete rows as a claimant between the borders /
   `Prompt` and the `Queue strip`. Autocomplete claims height from the `Session view` first, then
   from separators, `Queue strip`, and `Extension Widgets`, keeping at least 1 row. At 8 terminal
-  rows, the frame still shows four candidates, the counter row, the `Prompt`, and both borders.
+  rows with no visible Extension Status row, the frame still shows four candidates, the counter
+  row, the `Prompt`, and both borders. At low heights the list can temporarily displace the
+  `Footer`.
+- If the closed layout shows an Extension Status row, reserve its row and the `Footer` before
+  allocating space to the list. The list may take the last `Session view` row, keeping the
+  `Prompt`, `Footer`, and Extension Status at the same positions when it opens or closes.
 
 #### 5.6 `@coding-agent/tui` boundary additions
 
@@ -657,7 +662,7 @@ and 0013).
   (§4.2) until `#16 Project trust` lands.
 - **Above-`Prompt` autocomplete and required-arg `Enter` guard**: Pi renders below its editor and
   always submits on `Enter`; Coding Agent renders directly above the `Prompt` (keeping
-  `Session Usage row` stationary) and inserts `/name ` without submitting when `argumentHint`
+  `Footer` stationary) and inserts `/name ` without submitting when `argumentHint`
   starts with `<...>`.
 
 ---
@@ -766,7 +771,7 @@ On 2026-12-17, [CDA-448](https://datn-fit-hcmus.atlassian.net/browse/CDA-448)
   for shared team prompts; compensating controls (`repo` badge, user/CLI precedence, expanded
   `Session view`, `realpath` containment) address the prompt-injection surface until `#16`.
 - **Rendering autocomplete below the `Prompt` (Pi) or as inline ghost text**: rejected in CDA-326's
-  prototype because below-`Prompt` shifts the `Prompt` and `Session Usage row` on every open/close,
+  prototype because below-`Prompt` shifts the `Prompt` and `Footer` on every open/close,
   and ghost text shows only one candidate at a time.
 - **Echoing slash commands and results into `Session view` or adding a separate toast slot**:
   rejected in CDA-326 because echo/result rows clutter the `Session view` and a toast slot adds a

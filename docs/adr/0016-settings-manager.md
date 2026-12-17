@@ -516,7 +516,7 @@ export interface SettingsSnapshot {
 
 - **Placement inside `Frame`**: full-height view replacing the `Session view` slot inside the
   bordered `Frame` (the exact same `Frame` slot used by `Session picker`), leaving the `Prompt`,
-  `Session Usage row` / future Group 3 `#17` Footer, and bottom border chrome intact.
+  `Footer`, and bottom border chrome intact.
 - **Desktop layout (`columns >= 72 && height >= 10`) — Two-pane master-detail inspector**:
   - Top status row displays both tiers at once (`Global: ok|error · Repo: trusted|untrusted|none|error`)
     and active filter text when set.

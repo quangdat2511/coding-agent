@@ -15,7 +15,7 @@ import {
 } from "./support/tui.ts";
 
 // The width inside the frame, and the rows of the Session view, the Prompt and the bottom border:
-// the Session view gets 8 of them. The top border, the separator and the Session Usage row take
+// the Session view gets 8 of them. The top border, the separator and the Footer take
 // FRAME_ROWS more.
 const COLUMNS = 40;
 const SCREEN_ROWS = 10;
@@ -160,6 +160,27 @@ describe("Approval overlay", () => {
     clock.advance(QUIET_MS);
     await terminal.press("y");
     expect(decisions).toEqual([["approval-1", "allow"]]);
+  });
+
+  it("preserves Allow at 80×7 when an Extension Status would hide the summary", async () => {
+    const statuses = [{ extensionId: "git", key: "branch", spans: [{ text: "git: main" }] }];
+    const { tui, terminal, decisions, pause } = mount(
+      { sessionView: SESSION_VIEW, statuses },
+      80 - FRAME_COLUMNS,
+      7 - FRAME_ROWS,
+    );
+    await tui.flush();
+    expect(terminal.screen().join("\n")).toContain("git: main");
+
+    tui.update({ sessionView: SESSION_VIEW, pendingApproval: WRITE_APPROVAL, statuses });
+    await tui.flush();
+    expect(terminal.screen().join("\n")).toContain(WRITE_APPROVAL.summary);
+    expect(terminal.screen().join("\n")).not.toContain("git: main");
+    pause();
+    await terminal.press("y");
+    expect(decisions).toEqual([["approval-1", "allow"]]);
+    await tui.flush();
+    expect(terminal.screen().join("\n")).toContain("git: main");
   });
 
   it("covers the Session view rows it is drawn over", async () => {

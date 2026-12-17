@@ -40,6 +40,7 @@ function footerLine(session: TuiSession, columns: number) {
   const context = contextDisplay(session);
   const compactContext = context.variants.at(-1) ?? "";
   const thinking = model.reasoning && thinkingLevel !== undefined ? ` • ${thinkingLevel}` : "";
+  // CDA-425's `!` auth-failure marker belongs in both model variants so it participates in fitting.
   const fullModel = oneLine(`${model.provider}/${model.id}${thinking}`);
   const shortModel = oneLine(model.id + thinking);
   const usageText = (...cache: string[]) => [tokens, ...cache, cost].filter(Boolean).join(" ");

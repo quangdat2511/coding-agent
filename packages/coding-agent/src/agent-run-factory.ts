@@ -33,7 +33,7 @@ import {
   type SessionModelRequest,
   type WarmableModelRequest,
 } from "./model-port.ts";
-import type { RunConfig } from "./run-config.ts";
+import type { ModelId, RunConfig } from "./run-config.ts";
 import type { LatestCompaction } from "./session-transcript.ts";
 import {
   type AssembleSystemPromptResult,
@@ -135,7 +135,7 @@ type OpenedModelRun = Extract<OpenRunResult, { ok: true }> & {
 };
 
 export interface RunModelSelection {
-  readonly model: { readonly provider: string; readonly id: string; readonly reasoning?: boolean };
+  readonly model: ModelId & { readonly reasoning?: boolean };
   readonly thinkingLevel?: ThinkingLevel;
 }
 

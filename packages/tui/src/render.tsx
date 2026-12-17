@@ -424,14 +424,14 @@ export function mountTui(
       maxItemRows,
     });
     const completion = autocomplete.currentView();
-    const layoutFor = (view: QueueStripView) =>
+    const layoutFor = (view: QueueStripView, hasStatus = statuses.length > 0) =>
       frameLayout(
         screenRows,
         prompt.rows.length,
         stripHidden ? 0 : queueStripHeight(model.queue, view),
         widgets.length,
         wantedAutocompleteRows(completion),
-        statuses.length > 0,
+        hasStatus,
       );
     let edited = editLayout(maxItemRows);
     let strip = stripView(edited);
@@ -451,7 +451,16 @@ export function mountTui(
         frame = layoutFor(strip);
       }
     }
-    const overlay = overlayGeometry(inner, frame.sessionViewHeight);
+    let overlay = overlayGeometry(inner, frame.sessionViewHeight);
+    // Give the status row to the Approval only when that restores a visible summary and Allow.
+    if (approvalOpen && frame.extensionStatus && !canAllow(overlay)) {
+      const withoutStatus = layoutFor(strip, false);
+      const withSummary = overlayGeometry(inner, withoutStatus.sessionViewHeight);
+      if (canAllow(withSummary)) {
+        frame = withoutStatus;
+        overlay = withSummary;
+      }
+    }
     const reasonLayout: EditorLayout = { kind: "row", columns: overlay.reasonColumns };
     const dialogBox = dialogGeometry(inner, frame.sessionViewHeight);
     return {
