@@ -745,6 +745,11 @@ describe("No-fallback blocking, credential precedence, isolation, and add-only r
       expect(serialized).not.toContain("work-file-key");
       expect(serialized).not.toContain("synthetic refusal details");
       expect(serialized).not.toContain(server.url.href);
+
+      await server.stop(true);
+      await expect(request()).rejects.toThrow("Connection error");
+      expect(owner.reader.snapshot()).toBe(failing);
+      expect(owner.reader.snapshot().revision).toBe(failing.revision);
     } finally {
       server.stop(true);
     }

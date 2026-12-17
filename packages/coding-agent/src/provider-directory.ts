@@ -136,7 +136,7 @@ export class ProviderLoginExpiredError extends Error {
   }
 }
 
-type AuthenticationOutcome = "authenticated" | CredentialFailure;
+type AuthenticationOutcome = "authenticated" | "key_command_resolved" | CredentialFailure;
 type RecordAuthentication = (auth: ResolvedProviderAuth, outcome: AuthenticationOutcome) => void;
 
 interface ProviderAuthMetadata {
@@ -427,6 +427,7 @@ function compose(
   state: DirectoryState,
   revision: number,
   recordAuthentication: RecordAuthentication,
+  previous?: CommittedState,
 ): { readonly ok: true; readonly state: CommittedState } | (Publication & { ok: false }) {
   const problems = Object.freeze(state.problems.map(snapshotProblem));
   const problemsById = new Map(problems.map((problem) => [problem.id, problem]));
@@ -436,6 +437,7 @@ function compose(
   const credentials = new Map<string, ResolvedCredential>();
   const requiredEnvVars = new Map<string, readonly [string, ...string[]]>();
   const providers: ProviderSnapshot[] = [];
+  const previousProviders = new Map(previous?.snapshot.providers.map((entry) => [entry.id, entry]));
   for (const entry of state.providers) {
     const { provider, configuration, auth } = entry;
     const {
@@ -493,14 +495,24 @@ function compose(
     directory.setProvider({ ...provider, getModels: () => models, stream });
     if (credential !== undefined) credentials.set(id, credential);
     if (providerEnvVars !== undefined) requiredEnvVars.set(id, providerEnvVars);
+    const previousProvider = previousProviders.get(id);
+    // Carry observations forward only while the same credential binding is usable.
+    const effectiveStatus =
+      configuration.usable &&
+      previousProvider?.configuration.usable &&
+      auth !== undefined &&
+      previous?.directory.getProvider(id)?.auth.apiKey === auth.apiKeySource &&
+      previousProvider.credentialStatus.source === credentialStatus.source
+        ? previousProvider.credentialStatus
+        : snapshotStatus(credentialStatus);
     providers.push(
       Object.freeze({
         id,
         name,
         models,
         configuration: Object.freeze({ usable: configuration.usable, blockingProblemIds }),
-        credentialStatus: snapshotStatus(credentialStatus),
-        credentialLabel: formatCredentialLabel(credentialStatus, {
+        credentialStatus: effectiveStatus,
+        credentialLabel: formatCredentialLabel(effectiveStatus, {
           providerId: id,
           variable: credential?.variable,
           requiredEnvVars: providerEnvVars,
@@ -628,6 +640,13 @@ function resolveEnvCredentialAuth(
   };
 }
 
+function findProviderLogin(
+  loginPort: ProviderLoginPort | undefined,
+  providerId: string,
+): ProviderLoginBinding | undefined {
+  return loginPort?.ignored ? undefined : loginPort?.resolve(providerId);
+}
+
 function resolveProviderAuth(
   providerId: string,
   providerName: string,
@@ -638,7 +657,7 @@ function resolveProviderAuth(
   notices: string[],
   keyCommandContext: KeyCommandContext | undefined,
 ): ResolvedProviderAuth {
-  const login = loginPort?.ignored ? undefined : loginPort?.resolve(providerId);
+  const login = findProviderLogin(loginPort, providerId);
   if (login !== undefined) {
     return {
       providerId,
@@ -765,6 +784,7 @@ function streamWithCredentialStatus(
       if (key === undefined && source === "login") {
         throw new ProviderLoginExpiredError(auth.providerId);
       }
+      if (keyCommandResolution !== undefined) record(auth, "key_command_resolved");
       return key;
     } catch (error) {
       if (source === "key_command") {
@@ -828,7 +848,7 @@ function composeBuiltInProvider(
   if (!isProviderId(provider.id)) throw new Error("Unexpected built-in Model Provider");
   if (blocked && blockingProblemId !== undefined) {
     const refusal = formatBlockedProviderRefusal(provider.id);
-    const login = loginPort?.ignored ? undefined : loginPort?.resolve(provider.id);
+    const login = findProviderLogin(loginPort, provider.id);
     const blockedSource: ApiKeySource = {
       name: `${provider.name} API key`,
       resolve: async () => {
@@ -1078,12 +1098,16 @@ export function createProviderDirectoryOwner(
     if (provider === undefined || !provider.configuration.usable) return;
     const status = provider.credentialStatus;
     if (status.source === "none") return;
-    const notes = auth.loginIgnored ? { note: "login_ignored" as const } : {};
-    const next = snapshotStatus(
-      outcome === "authenticated"
-        ? { state: "ready", source: status.source, ...notes }
-        : { state: "failing", source: status.source, failure: outcome, ...notes },
-    );
+    const note = auth.loginIgnored ? "login_ignored" : undefined;
+    let next: CredentialStatus;
+    if (outcome === "key_command_resolved") {
+      if (status.note !== "key_command_not_run") return;
+      next = snapshotStatus({ ...status, note });
+    } else if (outcome === "authenticated") {
+      next = snapshotStatus({ state: "ready", source: status.source, note });
+    } else {
+      next = snapshotStatus({ state: "failing", source: status.source, failure: outcome, note });
+    }
     if (JSON.stringify(status) === JSON.stringify(next)) return;
     const credentialLabel = formatCredentialLabel(next, {
       providerId,
@@ -1135,7 +1159,7 @@ export function createProviderDirectoryOwner(
     },
     updates: {
       publish(state) {
-        const candidate = compose(state, current.snapshot.revision, recordAuthentication);
+        const candidate = compose(state, current.snapshot.revision, recordAuthentication, current);
         if (!candidate.ok) return candidate;
         const unchanged =
           JSON.stringify(candidate.state.snapshot) === JSON.stringify(current.snapshot);

@@ -1,4 +1,5 @@
 import { expect, it } from "bun:test";
+import { createOpenAIProvider } from "@coding-agent/ai";
 import {
   createProviderDirectoryOwner,
   findModel,
@@ -293,4 +294,70 @@ it("resolves keyless and failing providers without a credential object and captu
     ok: false,
     code: "no_credential",
   });
+});
+
+it("keeps rejected credentials across publication with the same binding", async () => {
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => Response.json({ error: { message: "rejected" } }, { status: 401 }),
+  });
+  try {
+    const provider = createOpenAIProvider();
+    const apiKey = { name: "test", resolve: async () => "synthetic-credential" };
+    const state = {
+      providers: [
+        {
+          provider: { ...provider, auth: { apiKey } },
+          configuration: { usable: true, blockingProblemIds: [] },
+          auth: {
+            providerId: provider.id,
+            apiKeySource: apiKey,
+            credentialStatus: { state: "ready", source: "environment" } as const,
+          },
+        },
+      ],
+      problems: [],
+    };
+    const owner = createProviderDirectoryOwner(captureCredentialSnapshot({}), state);
+    const observed: number[] = [];
+    owner.reader.subscribe(({ revision }) => observed.push(revision));
+    const binding = owner.execution.bind("openai", "gpt-4o");
+    if (binding === undefined) throw new Error("Expected OpenAI binding");
+    await expect(
+      binding
+        .stream(
+          binding.model,
+          {
+            messages: [{ role: "user", content: "hello" }],
+          },
+          { baseURL: server.url.href, maxRetries: 0 },
+        )
+        .result(),
+    ).rejects.toMatchObject({ httpStatus: 401 });
+    const failed = owner.reader.snapshot();
+    expect(failed.providers[0]?.credentialStatus.state).toBe("failing");
+
+    expect(owner.updates.publish(state)).toEqual({ ok: true });
+    expect(owner.reader.snapshot()).toBe(failed);
+    expect(observed).toEqual([failed.revision - 1, failed.revision]);
+
+    const entry = state.providers[0];
+    if (entry === undefined) throw new Error("Expected OpenAI provider");
+    const replacement = { ...apiKey };
+    owner.updates.publish({
+      ...state,
+      providers: [
+        {
+          ...entry,
+          provider: { ...entry.provider, auth: { apiKey: replacement } },
+          auth: { ...entry.auth, apiKeySource: replacement },
+        },
+      ],
+    });
+    expect(owner.reader.snapshot().providers[0]?.credentialStatus.state).toBe("ready");
+    expect(owner.reader.snapshot().revision).toBe(failed.revision + 1);
+  } finally {
+    server.stop(true);
+  }
 });
