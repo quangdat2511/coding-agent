@@ -17,7 +17,7 @@ import { readAtMost } from "./files.ts";
 
 export const KEYBINDINGS_FILE_NAME = "keybindings.json";
 
-// The most bytes read from the file. A larger one is not a keymap and is ignored.
+// The most bytes read from the file. A larger one is not a Keybindings File and is ignored.
 export const MAX_KEYBINDINGS_FILE_BYTES = 256 * 1024;
 
 export interface KeybindingsFile {
@@ -83,7 +83,7 @@ export async function readKeybindingsFile(
   try {
     // Notepad, among other editors, can start the file with a byte order mark, which JSON.parse
     // refuses.
-    parsed = JSON.parse(text.replace(/^﻿/, ""));
+    parsed = JSON.parse(text.replace(/^\uFEFF/, ""));
   } catch {
     // The parser's message is never shown: it quotes the text near the error, which can be a value.
     return ignored(path, "is not valid JSON");

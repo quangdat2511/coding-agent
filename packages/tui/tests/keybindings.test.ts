@@ -145,6 +145,10 @@ describe("matchesKey for the full key surface", () => {
     expect(matchesKey("ctrl+shift+j", "\n", {})).toBe(false);
     expect(matchesKey("ctrl+j", "j", { ctrl: true })).toBe(true);
     expect(matchesKey("ctrl+j", "j", { ctrl: true, meta: true })).toBe(false);
+    // Kitty reports Shift with a capital letter.
+    expect(matchesKey("ctrl+shift+j", "J", { ctrl: true, shift: true })).toBe(true);
+    expect(matchesKey("ctrl+shift+j", "j", { ctrl: true, shift: true })).toBe(true);
+    expect(matchesKey("ctrl+j", "J", { ctrl: true, shift: true })).toBe(false);
   });
 
   it("writes the new keys as hints in both styles, with a capital after a modifier", () => {
@@ -221,11 +225,23 @@ describe("resolveKeyBindings", () => {
       expect(bindings[context]["mode.leave"]).toEqual(["escape"]);
       expect(bindings[context]["run.cancel"]).toEqual(["ctrl+x"]);
     }
-    const moved = resolve({ "mode.leave": ["ctrl+c"] }).bindings;
-    expect(moved.queue["mode.leave"]).toEqual(["ctrl+c"]);
-    expect(moved.queue["run.cancel"]).toEqual([]);
+    const moved = resolve({ "mode.leave": ["ctrl+c"] });
+    expect(moved.bindings.queue["mode.leave"]).toEqual(["ctrl+c"]);
+    expect(moved.bindings.queue["run.cancel"]).toEqual([]);
     // In the Prompt, run.cancel keeps Ctrl+C: mode.leave is not a Prompt binding.
-    expect(moved.prompt["run.cancel"]).toEqual(["escape", "ctrl+c"]);
+    expect(moved.bindings.prompt["run.cancel"]).toEqual(["escape", "ctrl+c"]);
+    // A key the person gave to mode.leave takes the default of run.cancel with a warning, as it
+    // would from any other action.
+    expect(moved.problems).toEqual(
+      (["queue", "edit", "picker"] as const).map((context) => ({
+        kind: "conflict",
+        context,
+        key: "ctrl+c",
+        winner: "mode.leave",
+        loser: "run.cancel",
+        loserFrom: "default",
+      })),
+    );
   });
 
   it("ignores an unknown action and names it only when it looks like an id", () => {
@@ -673,6 +689,26 @@ describe("Extension Shortcut rebinding by command", () => {
     );
     expect(conflicts).toEqual([]);
     expect(bindings.prompt[longCommand as `ext.${string}.${string}`]).toEqual([]);
+  });
+
+  it("lets an Extension Shortcut take Alt+Esc, Ctrl+Esc and Shift+Esc beside the bare Esc of run.cancel", () => {
+    for (const key of ["alt+escape", "ctrl+escape", "shift+escape"]) {
+      const resolved = resolve({ "ext.git.status": [key] });
+      const { bindings, conflicts } = withExtensionShortcuts(
+        resolved.bindings,
+        [{ command: "ext.git.status", key: "ctrl+k" }],
+        resolved.shortcutKeys,
+      );
+      expect(conflicts).toEqual([]);
+      expect(bindings.prompt["ext.git.status"]).toEqual([key]);
+    }
+    // The bare Esc is still run.cancel's.
+    const bare = withExtensionShortcuts(keyBindings("standard"), [
+      { command: "ext.git.status", key: "escape" },
+    ]);
+    expect(bare.conflicts).toEqual([
+      { command: "ext.git.status", key: "escape", reason: "builtin", winner: "run.cancel" },
+    ]);
   });
 
   it("leaves a command that is too odd to name out of the problem about its key", () => {

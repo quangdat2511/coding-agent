@@ -263,36 +263,32 @@ function parseKey(keyString: string): ParsedKey {
   return result.ok ? result.parsed : { ctrl: false, shift: false, alt: false, name: "" };
 }
 
+// The flag of Ink's KeyPress that each named key sets. A press names a key by this flag, so the
+// key table and the press built from a key string read the same list.
+const NAMED_KEY_FLAGS: Readonly<Record<string, keyof KeyPress>> = {
+  enter: "return",
+  escape: "escape",
+  tab: "tab",
+  backspace: "backspace",
+  delete: "delete",
+  home: "home",
+  end: "end",
+  pageup: "pageUp",
+  pagedown: "pageDown",
+  up: "upArrow",
+  down: "downArrow",
+  left: "leftArrow",
+  right: "rightArrow",
+};
+
 // The press Ink reports for a key string, to ask the key table which binding it already has.
 function pressOf(parsed: ParsedKey): { input: string; key: KeyPress } {
   const modifiers = { ctrl: parsed.ctrl, shift: parsed.shift, meta: parsed.alt };
+  const flag = NAMED_KEY_FLAGS[parsed.name];
+  if (flag !== undefined) {
+    return { input: "", key: { ...modifiers, [flag]: true } };
+  }
   switch (parsed.name) {
-    case "enter":
-      return { input: "", key: { ...modifiers, return: true } };
-    case "escape":
-      return { input: "", key: { ...modifiers, escape: true } };
-    case "tab":
-      return { input: "", key: { ...modifiers, tab: true } };
-    case "backspace":
-      return { input: "", key: { ...modifiers, backspace: true } };
-    case "delete":
-      return { input: "", key: { ...modifiers, delete: true } };
-    case "home":
-      return { input: "", key: { ...modifiers, home: true } };
-    case "end":
-      return { input: "", key: { ...modifiers, end: true } };
-    case "pageup":
-      return { input: "", key: { ...modifiers, pageUp: true } };
-    case "pagedown":
-      return { input: "", key: { ...modifiers, pageDown: true } };
-    case "up":
-      return { input: "", key: { ...modifiers, upArrow: true } };
-    case "down":
-      return { input: "", key: { ...modifiers, downArrow: true } };
-    case "left":
-      return { input: "", key: { ...modifiers, leftArrow: true } };
-    case "right":
-      return { input: "", key: { ...modifiers, rightArrow: true } };
     case "space":
       return { input: " ", key: modifiers };
     case "plus":
@@ -370,11 +366,14 @@ export function withExtensionShortcuts(
           continue;
         }
         const press = pressOf(parsedKey.parsed);
+        // Exactly: a built-in on the bare Esc does not hold Alt+Esc, which the key table gives to
+        // the Extension Shortcut first.
         const taken = bindingOf(
           { ...bindings, prompt } as KeyBindings,
           "prompt",
           press.input,
           press.key,
+          true,
         );
         if (taken !== undefined) {
           refused.push({ command, key: text, reason: "builtin", winner: taken });
@@ -555,10 +554,13 @@ export function resolveKeyBindings(
         : { id, overridden: true, keys: kept };
     });
     if (MODAL_CONTEXTS.has(context)) {
-      const leave = rows.find((row) => row.id === "mode.leave")?.keys ?? [];
+      // Only the default keys of `mode.leave` are kept from `run.cancel` without a word. Keys the
+      // person gave to `mode.leave` take part in the conflicts below, so one that takes a key of
+      // `run.cancel` is reported.
+      const leave = rows.find((row) => row.id === "mode.leave");
       const cancel = rows.find((row) => row.id === "run.cancel");
-      if (cancel !== undefined) {
-        cancel.keys = cancel.keys.filter((key) => !leave.includes(key));
+      if (cancel !== undefined && leave !== undefined && !leave.overridden) {
+        cancel.keys = cancel.keys.filter((key) => !leave.keys.includes(key));
       }
     }
     const owners = new Map<string, { readonly id: string; readonly overridden: boolean }>();
@@ -624,17 +626,19 @@ function extensionOf(command: string): string {
   return command.slice("ext.".length, command.lastIndexOf("."));
 }
 
-// The binding in `context` that a key press stands for, if any.
+// The binding in `context` that a key press stands for, if any. `exactly` leaves out the second
+// pass, so a bare "escape" does not take an Esc that carries modifiers.
 export function bindingOf<C extends KeyContext>(
   bindings: KeyBindings,
   context: C,
   input: string,
   key: KeyPress,
+  exactly = false,
 ): ContextBindings[C] | undefined {
   const entries = Object.entries(bindings[context]) as [ContextBindings[C], readonly string[]][];
   // A key that names its modifiers exactly wins over one that takes a press loosely, so Alt+Esc
   // bound on its own does not also cancel through the bare Esc.
-  for (const loosely of [false, true]) {
+  for (const loosely of exactly ? [false] : [false, true]) {
     for (const [id, keys] of entries) {
       const match = loosely ? matchesKey : matchesKeyExactly;
       if (keys.some((keyString) => match(keyString, input, key))) {
@@ -668,33 +672,11 @@ function matchesKeyExactly(keyString: string, input: string, key: KeyPress): boo
   const shift = key.shift === true;
   const alt = key.meta === true;
   const exact = ctrl === parsed.ctrl && shift === parsed.shift && alt === parsed.alt;
+  const flag = NAMED_KEY_FLAGS[parsed.name];
+  if (flag !== undefined) {
+    return key[flag] === true && exact;
+  }
   switch (parsed.name) {
-    case "enter":
-      return key.return === true && exact;
-    case "escape":
-      return key.escape === true && exact;
-    case "tab":
-      return key.tab === true && exact;
-    case "backspace":
-      return key.backspace === true && exact;
-    case "delete":
-      return key.delete === true && exact;
-    case "home":
-      return key.home === true && exact;
-    case "end":
-      return key.end === true && exact;
-    case "pageup":
-      return key.pageUp === true && exact;
-    case "pagedown":
-      return key.pageDown === true && exact;
-    case "up":
-      return key.upArrow === true && exact;
-    case "down":
-      return key.downArrow === true && exact;
-    case "left":
-      return key.leftArrow === true && exact;
-    case "right":
-      return key.rightArrow === true && exact;
     case "space":
       return input === " " && exact;
     default:
@@ -704,7 +686,7 @@ function matchesKeyExactly(keyString: string, input: string, key: KeyPress): boo
     // Ctrl+J is a line feed on its own in every terminal, and Ctrl with J under the kitty protocol.
     return (
       (input === "\n" && key.return !== true && !parsed.shift && !parsed.alt) ||
-      (ctrl && input === "j" && shift === parsed.shift && alt === parsed.alt)
+      (ctrl && input.toLowerCase() === "j" && shift === parsed.shift && alt === parsed.alt)
     );
   }
   const typed = parsed.name === "plus" ? "+" : parsed.name;

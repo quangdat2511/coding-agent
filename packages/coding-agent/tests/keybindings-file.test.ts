@@ -8,6 +8,7 @@ import {
   readKeybindingsFile,
 } from "../src/keybindings-file.ts";
 import { describeKeyBindingProblem, type KeyBindingProblem } from "../src/tui-adapter.ts";
+import { noFifos } from "./support/platform.ts";
 import { withTemporaryDirectory } from "./support/process.ts";
 
 // A value that a text about the file must never show.
@@ -158,9 +159,9 @@ describe("readKeybindingsFile", () => {
     ]);
   });
 
-  // A named pipe has no writer here, so reading it would wait for ever. mkfifo does not exist on
+  // A named pipe has no writer here, so reading it would wait for ever. There are no named pipes on
   // Windows.
-  it.skipIf(process.platform === "win32")(
+  it.skipIf(noFifos)(
     "ignores a named pipe in place of the file at once, rather than wait for a writer",
     async () => {
       const read = await withTemporaryDirectory(async (home) => {
@@ -178,7 +179,7 @@ describe("readKeybindingsFile", () => {
     },
   );
 
-  it("ignores a file larger than any keymap needs", async () => {
+  it("ignores a file larger than any Keybindings File needs", async () => {
     const { read } = await readWith(
       JSON.stringify({ "session.new": "x".repeat(MAX_KEYBINDINGS_FILE_BYTES) }),
     );
