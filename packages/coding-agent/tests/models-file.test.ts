@@ -26,6 +26,7 @@ import {
   findModel,
   listAvailableModels,
   listModels,
+  ProviderLoginExpiredError,
   resolveDirectoryModel,
 } from "../src/provider-directory.ts";
 import {
@@ -631,6 +632,7 @@ describe("No-fallback blocking, credential precedence, isolation, and add-only r
     // OpenAI does NOT fall back to OPENAI_API_KEY!
     const openaiSnap = snap.providers.find((p) => p.id === "openai");
     expect(openaiSnap?.credentialStatus).toEqual({ state: "missing", source: "none" });
+    expect(openaiSnap?.credentialLabel).toBe("no credential: UNSET_WORK_OPENAI_KEY is not set");
     const firstOpenAiModel = openaiSnap?.models[0];
     if (firstOpenAiModel === undefined) throw new Error("Missing openai model");
     const openaiRes = resolveDirectoryModel(startup.owner, "openai", firstOpenAiModel.id);
@@ -642,6 +644,7 @@ describe("No-fallback blocking, credential precedence, isolation, and add-only r
     // Keyless custom provider is available and usable
     const localSnap = snap.providers.find((p) => p.id === "local-runner");
     expect(localSnap?.credentialStatus).toEqual({ state: "keyless", source: "none" });
+    expect(localSnap?.credentialLabel).toBe("no key needed");
     expect(resolveDirectoryModel(startup.owner, "local-runner", "local-m1").ok).toBe(true);
 
     // Key Command is lazy (not run at startup)
@@ -651,6 +654,206 @@ describe("No-fallback blocking, credential precedence, isolation, and add-only r
       source: "key_command",
       note: "key_command_not_run",
     });
+    expect(cmdSnap?.credentialLabel).toBe("key command (not run yet)");
+  });
+
+  test("ignores unusable login input and publishes auth rejections for the Models File credential", async () => {
+    const home = makeTempDir("cda361-home-");
+    const sent: string[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        sent.push(req.headers.get("authorization") ?? "");
+        return Response.json({ error: { message: "synthetic refusal details" } }, { status: 403 });
+      },
+    });
+
+    try {
+      writeFileSync(
+        join(home, MODELS_FILE_NAME),
+        JSON.stringify({
+          providers: {
+            openai: { baseUrl: server.url.href, apiKeyEnv: "WORK_OPENAI_KEY" },
+          },
+        }),
+      );
+      const modelsFile = await readModelsFile(home);
+      const env = { OPENAI_API_KEY: "ambient-key", WORK_OPENAI_KEY: "work-file-key" };
+      const credentials = captureCredentialSnapshot(env, process.platform, modelsFile.scrubEnvVars);
+      const { owner } = createProviderDirectoryStartup(credentials, {
+        modelsFile,
+        loginPort: {
+          ignored: true,
+          resolve() {
+            throw new Error("Ignored login input must not be read");
+          },
+        },
+      });
+      const first = owner.reader.snapshot();
+      expect(first.providers.find(({ id }) => id === "openai")).toMatchObject({
+        credentialStatus: { state: "ready", source: "models_file_env", note: "login_ignored" },
+        credentialLabel: "WORK_OPENAI_KEY (models.json)",
+      });
+      const binding = owner.execution.bind("openai", "gpt-4o");
+      if (binding === undefined) throw new Error("Expected the fallback credential to be usable");
+      expect(sent).toEqual([]);
+      env.WORK_OPENAI_KEY = "subsequent-work-key";
+
+      const request = (signal?: AbortSignal) =>
+        binding
+          .stream(
+            binding.model,
+            {
+              messages: [{ role: "user", content: "hello" }],
+            },
+            { maxRetries: 0, signal },
+          )
+          .result();
+      await expect(request()).rejects.toMatchObject({ httpStatus: 403 });
+      const failing = owner.reader.snapshot();
+      expect(failing.revision).toBe(first.revision + 1);
+      const openai = failing.providers.find(({ id }) => id === "openai");
+      expect(openai).toMatchObject({
+        credentialStatus: {
+          state: "failing",
+          source: "models_file_env",
+          note: "login_ignored",
+          failure: { kind: "request_rejected", httpStatus: 403 },
+        },
+        credentialLabel: "⚠ last request rejected (403)",
+      });
+      if (openai?.credentialStatus.state !== "failing") throw new Error("Expected rejection");
+      expect(Object.isFrozen(openai.credentialStatus.failure)).toBe(true);
+      await expect(request()).rejects.toMatchObject({ httpStatus: 403 });
+      await expect(request(AbortSignal.abort())).rejects.toThrow();
+      expect(owner.reader.snapshot()).toBe(failing);
+      expect(sent).toEqual(["Bearer work-file-key", "Bearer work-file-key"]);
+      const serialized = JSON.stringify(failing);
+      expect(serialized).not.toContain("work-file-key");
+      expect(serialized).not.toContain("synthetic refusal details");
+      expect(serialized).not.toContain(server.url.href);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("publishes login readiness offline and changes status only for dead login or authenticated success", async () => {
+    const home = makeTempDir("cda361-home-");
+    const modelId = "gpt-4o";
+    const sent: string[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        sent.push(req.headers.get("authorization") ?? "");
+        return new Response(
+          'data: {"id":"turn","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      },
+    });
+
+    try {
+      writeFileSync(
+        join(home, MODELS_FILE_NAME),
+        JSON.stringify({
+          providers: {
+            openai: { baseUrl: server.url.href, apiKeyEnv: "WORK_OPENAI_KEY" },
+          },
+        }),
+      );
+      const modelsFile = await readModelsFile(home);
+      const credentials = captureCredentialSnapshot(
+        { OPENAI_API_KEY: "ambient-key", WORK_OPENAI_KEY: "work-file-key" },
+        process.platform,
+        modelsFile.scrubEnvVars,
+      );
+      const refreshTimeout = new Error("synthetic refresh timeout");
+      let failure: Error | undefined = refreshTimeout;
+      let loginResolutions = 0;
+      const { owner } = createProviderDirectoryStartup(credentials, {
+        modelsFile,
+        loginPort: {
+          resolve: (id) =>
+            id === "openai"
+              ? {
+                  status: { state: "ready", source: "login", note: "login_expired_refreshable" },
+                  source: {
+                    name: "synthetic login",
+                    resolve: async () => {
+                      loginResolutions++;
+                      if (failure !== undefined) throw failure;
+                      return "synthetic-login-value";
+                    },
+                  },
+                  subscriptionBacked: true,
+                }
+              : undefined,
+        },
+      });
+      const first = owner.reader.snapshot();
+      const observed: Array<{ published: number; current: number }> = [];
+      const stop = owner.reader.subscribe((snapshot) => {
+        observed.push({ published: snapshot.revision, current: owner.reader.snapshot().revision });
+      });
+      expect(first.providers.find(({ id }) => id === "openai")).toMatchObject({
+        credentialStatus: { state: "ready", source: "login", note: "login_expired_refreshable" },
+        credentialLabel: "signed in (subscription)",
+      });
+      const model = findModel(first, "openai", modelId);
+      if (model === undefined) throw new Error("Expected an exact model match");
+      expect(listModels(first)).toContain(model);
+      expect(listAvailableModels(first)).toContain(model);
+      const binding = owner.execution.bind("openai", modelId);
+      if (binding === undefined) throw new Error("Expected login-ready model");
+      expect(loginResolutions).toBe(0);
+      expect(sent).toEqual([]);
+
+      const request = () =>
+        binding
+          .stream(
+            binding.model,
+            {
+              messages: [{ role: "user", content: "hello" }],
+            },
+            { maxRetries: 0 },
+          )
+          .result();
+      await expect(request()).rejects.toThrow(refreshTimeout.message);
+      expect(owner.reader.snapshot()).toBe(first);
+
+      failure = new ProviderLoginExpiredError("openai");
+      await expect(request()).rejects.toThrow(failure.message);
+      const dead = owner.reader.snapshot();
+      expect(dead.providers.find(({ id }) => id === "openai")).toMatchObject({
+        credentialStatus: { state: "failing", source: "login", failure: { kind: "login_expired" } },
+        credentialLabel: "⚠ sign-in expired: run /login openai",
+      });
+      expect(listAvailableModels(dead)).toContain(model);
+      expect(sent).toEqual([]);
+      await expect(request()).rejects.toThrow(failure.message);
+      expect(owner.reader.snapshot()).toBe(dead);
+
+      failure = undefined;
+      await request();
+      const recovered = owner.reader.snapshot();
+      expect(recovered.providers.find(({ id }) => id === "openai")?.credentialStatus).toEqual({
+        state: "ready",
+        source: "login",
+      });
+      expect(observed).toEqual([
+        { published: first.revision, current: first.revision },
+        { published: dead.revision, current: dead.revision },
+        { published: recovered.revision, current: recovered.revision },
+      ]);
+      expect(recovered.revision).toBe(first.revision + 2);
+      expect(sent).toEqual(["Bearer synthetic-login-value"]);
+      expect(JSON.stringify(recovered)).not.toContain("synthetic-login");
+      stop();
+    } finally {
+      server.stop(true);
+    }
   });
 
   test("treats an unset environment variable with an inherited name as missing", () => {

@@ -14,6 +14,12 @@ import {
 } from "@coding-agent/ai";
 import type { ChildProcessLauncher } from "@coding-agent/tools";
 import {
+  type CredentialFailure,
+  type CredentialStatus,
+  formatCredentialLabel,
+  snapshotStatus,
+} from "./credential-status.ts";
+import {
   type AddOnlyRedactor,
   createAddOnlyRedactor,
   type Redact,
@@ -37,26 +43,6 @@ import {
   type ResolvedCredential,
 } from "./run-config.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
-
-export type CredentialSource =
-  | "login"
-  | "key_command"
-  | "models_file_env"
-  | "extension_env"
-  | "environment";
-
-export type CredentialStatusNote =
-  | "key_command_not_run"
-  | "login_expired_refreshable"
-  | "login_ignored";
-
-export type CredentialStatus =
-  | {
-      readonly state: "ready" | "failing";
-      readonly source: CredentialSource;
-      readonly note?: CredentialStatusNote;
-    }
-  | { readonly state: "keyless" | "missing"; readonly source: "none" };
 
 export interface DirectoryProblem {
   readonly id: string;
@@ -85,6 +71,7 @@ interface ProviderSnapshot {
   readonly name: string;
   readonly models: readonly SnapshotModel[];
   readonly credentialStatus: CredentialStatus;
+  readonly credentialLabel: string;
   readonly configuration: Configuration;
 }
 
@@ -127,17 +114,37 @@ export function findModel(
 // Models File and Environment Credentials, unless the provider is blocked by configuration.
 export interface ProviderLoginBinding {
   readonly source: ApiKeySource;
-  readonly status: CredentialStatus;
+  readonly status: {
+    readonly state: "ready";
+    readonly source: "login";
+    readonly note?: "login_expired_refreshable";
+  };
+  readonly subscriptionBacked?: boolean;
 }
 
 export interface ProviderLoginPort {
+  // A file-level error is an offline input. Credential resolution happens through the binding.
+  readonly ignored?: boolean;
   resolve(providerId: string): ProviderLoginBinding | undefined;
 }
+
+// The future Provider Login resolver signals a dead login with this error. Other resolver
+// errors (for example network errors during refresh) leave Credential Status unchanged.
+export class ProviderLoginExpiredError extends Error {
+  constructor(providerId: string) {
+    super(`Sign-in for ${providerId} has expired. Run /login ${providerId}.`);
+  }
+}
+
+type AuthenticationOutcome = "authenticated" | CredentialFailure;
+type RecordAuthentication = (auth: ResolvedProviderAuth, outcome: AuthenticationOutcome) => void;
 
 interface ComposedProvider {
   readonly provider: Provider;
   readonly credentialStatus: CredentialStatus;
   readonly configuration: Configuration;
+  readonly auth?: ResolvedProviderAuth;
+  readonly subscriptionLogin?: boolean;
   readonly credential?: ResolvedCredential;
   readonly requiredEnvVars?: readonly [string, ...string[]];
 }
@@ -375,10 +382,6 @@ function validMetadata(model: SnapshotModel): boolean {
   );
 }
 
-function snapshotStatus(status: CredentialStatus): CredentialStatus {
-  return Object.freeze({ ...status });
-}
-
 function snapshotProblem({
   id,
   code,
@@ -417,6 +420,7 @@ function invalid(
 function compose(
   state: DirectoryState,
   revision: number,
+  recordAuthentication: RecordAuthentication,
 ): { readonly ok: true; readonly state: CommittedState } | (Publication & { ok: false }) {
   const problems = Object.freeze(state.problems.map(snapshotProblem));
   const problemsById = new Map(problems.map((problem) => [problem.id, problem]));
@@ -430,6 +434,8 @@ function compose(
     provider,
     configuration,
     credentialStatus,
+    auth,
+    subscriptionLogin,
     credential,
     requiredEnvVars: providerEnvVars,
   } of state.providers) {
@@ -465,7 +471,19 @@ function compose(
       }
       modelIds.add(model.id);
     }
-    const stream = provider.stream.bind(provider);
+    const baseStream = provider.stream.bind(provider);
+    const stream: Provider["stream"] =
+      auth === undefined
+        ? baseStream
+        : (model, context, options) =>
+            streamWithCredentialStatus(
+              baseStream,
+              model,
+              context,
+              options,
+              auth,
+              recordAuthentication,
+            );
     directory.setProvider({ ...provider, getModels: () => models, stream });
     if (credential !== undefined) credentials.set(id, credential);
     if (providerEnvVars !== undefined) requiredEnvVars.set(id, providerEnvVars);
@@ -476,6 +494,13 @@ function compose(
         models,
         configuration: Object.freeze({ usable: configuration.usable, blockingProblemIds }),
         credentialStatus: snapshotStatus(credentialStatus),
+        credentialLabel: formatCredentialLabel(credentialStatus, {
+          providerId: id,
+          variable: credential?.variable,
+          requiredEnvVars: providerEnvVars,
+          modelsFileEnv: auth?.modelsFileEnv,
+          subscriptionLogin: auth?.subscriptionLogin ?? subscriptionLogin,
+        }),
       }),
     );
   }
@@ -510,11 +535,15 @@ interface KeyCommandContext {
 }
 
 interface ResolvedProviderAuth {
+  readonly providerId: string;
   readonly apiKeySource: ApiKeySource;
   readonly credentialStatus: CredentialStatus;
   readonly credential?: ResolvedCredential;
   readonly requiredEnvVars?: readonly [string, ...string[]];
   readonly keyCommand?: KeyCommandSource;
+  readonly modelsFileEnv?: boolean;
+  readonly loginIgnored?: boolean;
+  readonly subscriptionLogin?: boolean;
 }
 
 export interface PreparedDirectoryStartup {
@@ -588,7 +617,9 @@ function resolveEnvCredentialAuth(
     resolve: async () => credential?.reveal(),
   };
   return {
+    providerId,
     apiKeySource,
+    modelsFileEnv: source === "models_file_env",
     credentialStatus:
       credential === undefined ? { state: "missing", source: "none" } : { state: "ready", source },
     ...(credential === undefined ? {} : { credential }),
@@ -606,15 +637,44 @@ function resolveProviderAuth(
   notices: string[],
   keyCommandContext: KeyCommandContext | undefined,
 ): ResolvedProviderAuth {
-  // Rank 1: Provider Login (future B4 port)
-  const login = loginPort?.resolve(providerId);
+  const login = loginPort?.ignored ? undefined : loginPort?.resolve(providerId);
   if (login !== undefined) {
     return {
+      providerId,
       apiKeySource: login.source,
       credentialStatus: login.status,
+      subscriptionLogin: login.subscriptionBacked,
     };
   }
+  const auth = resolveFileOrEnvironmentAuth(
+    providerId,
+    providerName,
+    declared,
+    defaultEnvVars,
+    credentials,
+    notices,
+    keyCommandContext,
+  );
+  if (!loginPort?.ignored) return auth;
+  return {
+    ...auth,
+    loginIgnored: true,
+    credentialStatus: {
+      ...auth.credentialStatus,
+      note: auth.credentialStatus.note ?? "login_ignored",
+    },
+  };
+}
 
+function resolveFileOrEnvironmentAuth(
+  providerId: string,
+  providerName: string,
+  declared: DeclaredCredential | undefined,
+  defaultEnvVars: readonly [string, ...string[]] | undefined,
+  credentials: CredentialSnapshot,
+  notices: string[],
+  keyCommandContext: KeyCommandContext | undefined,
+): ResolvedProviderAuth {
   // Rank 2: Models File declaration (replaces built-in standard variables; never falls back)
   if (declared !== undefined) {
     if (declared.kind === "env") {
@@ -627,28 +687,22 @@ function resolveProviderAuth(
         notices,
       );
     }
-    if (keyCommandContext !== undefined) {
-      const keyCommand = createKeyCommandSource({
-        providerId,
-        argv: declared.argv,
-        launcher: keyCommandContext.launcher,
-        cwd: keyCommandContext.home,
-        approvalPolicy: keyCommandContext.approvalPolicy,
-        redactor: keyCommandContext.redactor,
-        onNotice: keyCommandContext.onNotice,
-      });
-      return {
-        apiKeySource: keyCommand.apiKeySource,
-        keyCommand,
-        credentialStatus: {
-          state: "ready",
-          source: "key_command",
-          note: "key_command_not_run",
-        },
-      };
-    }
+    const keyCommand =
+      keyCommandContext === undefined
+        ? undefined
+        : createKeyCommandSource({
+            providerId,
+            argv: declared.argv,
+            launcher: keyCommandContext.launcher,
+            cwd: keyCommandContext.home,
+            approvalPolicy: keyCommandContext.approvalPolicy,
+            redactor: keyCommandContext.redactor,
+            onNotice: keyCommandContext.onNotice,
+          });
     return {
-      apiKeySource: createDeferredKeyCommandSource(providerId),
+      providerId,
+      apiKeySource: keyCommand?.apiKeySource ?? createDeferredKeyCommandSource(providerId),
+      keyCommand,
       credentialStatus: {
         state: "ready",
         source: "key_command",
@@ -671,6 +725,7 @@ function resolveProviderAuth(
 
   // Keyless Custom Provider (local runner)
   return {
+    providerId,
     apiKeySource: {
       name: `${providerName} API key`,
       resolve: async () => "no-key",
@@ -679,58 +734,85 @@ function resolveProviderAuth(
   };
 }
 
-function isAuthRejectionStatus(httpStatus: unknown): boolean {
-  return httpStatus === 401 || httpStatus === 403;
+function requestRejection(status: unknown): CredentialFailure | undefined {
+  if (status === 401 || status === 403) return { kind: "request_rejected", httpStatus: status };
 }
 
-function streamWithKeyCommand(
+function streamWithCredentialStatus(
   baseStream: Provider["stream"],
   model: Model,
   context: Parameters<Provider["stream"]>[1],
   options: Parameters<Provider["stream"]>[2],
   auth: ResolvedProviderAuth,
+  record: RecordAuthentication,
 ): ModelStream {
-  const keyCommand = auth.keyCommand;
-  if (keyCommand === undefined || options?.apiKey !== undefined) {
-    return baseStream(model, context, {
-      ...options,
-      apiKey: options?.apiKey ?? auth.apiKeySource.resolve(),
-    });
+  // Overrides and keyless requests do not provide evidence about the configured credential.
+  if (options?.apiKey !== undefined) return baseStream(model, context, options);
+  const source = auth.credentialStatus.source;
+  if (source === "none") {
+    return baseStream(model, context, { ...options, apiKey: auth.apiKeySource.resolve() });
   }
-  const resolutionPromise = keyCommand.resolveWithGeneration();
-  const apiKey = resolutionPromise.then((resolution) => resolution.value);
+
+  const keyCommand = auth.keyCommand;
+  const keyCommandResolution = keyCommand?.resolveWithGeneration();
+  const apiKey = (async () => {
+    try {
+      const key =
+        keyCommandResolution === undefined
+          ? await auth.apiKeySource.resolve()
+          : (await keyCommandResolution).value;
+      if (key === undefined && source === "login") {
+        throw new ProviderLoginExpiredError(auth.providerId);
+      }
+      return key;
+    } catch (error) {
+      if (source === "key_command") {
+        record(auth, { kind: "key_command_failed" });
+      } else if (source === "login" && error instanceof ProviderLoginExpiredError) {
+        record(auth, { kind: "login_expired" });
+      }
+      throw error;
+    }
+  })();
   // An adapter can reject request options before it reads the credential promise.
   void apiKey.catch(() => {});
+
   const inner = baseStream(model, context, { ...options, apiKey });
-  let invalidated = false;
-  const invalidateIfAuthRejected = async (authRejected: boolean): Promise<void> => {
-    if (invalidated || !authRejected) return;
-    invalidated = true;
-    try {
-      const resolution = await resolutionPromise;
+  let terminalOutcome: Promise<void> | undefined;
+  const observe = async (outcome: AuthenticationOutcome): Promise<void> => {
+    if (keyCommand !== undefined && outcome !== "authenticated") {
+      const resolution = await keyCommandResolution?.catch(() => undefined);
+      if (resolution === undefined) return;
       keyCommand.invalidate(resolution.generation);
-    } catch {
-      // Key Command failed before producing a cached credential.
     }
+    record(auth, outcome);
   };
+  const complete = (outcome: AuthenticationOutcome): Promise<void> =>
+    (terminalOutcome ??= observe(outcome));
+
   return {
     async *[Symbol.asyncIterator]() {
       for await (const event of inner) {
+        if (event.type === "turn_end") await complete("authenticated");
         if (event.type === "error") {
-          await invalidateIfAuthRejected(isAuthRejectionStatus(event.error.httpStatus));
+          const rejection = requestRejection(event.error.httpStatus);
+          if (rejection !== undefined) await complete(rejection);
         }
         yield event;
       }
     },
     result: async () => {
       try {
-        return await inner.result();
+        const result = await inner.result();
+        await complete("authenticated");
+        return result;
       } catch (error) {
-        const httpStatus =
+        const rejection = requestRejection(
           error !== null && typeof error === "object" && "httpStatus" in error
             ? error.httpStatus
-            : undefined;
-        await invalidateIfAuthRejected(isAuthRejectionStatus(httpStatus));
+            : undefined,
+        );
+        if (rejection !== undefined) await complete(rejection);
         throw error;
       }
     },
@@ -750,7 +832,7 @@ function composeBuiltInProvider(
   if (!isProviderId(provider.id)) throw new Error("Unexpected built-in Model Provider");
   if (blocked && blockingProblemId !== undefined) {
     const refusal = formatBlockedProviderRefusal(provider.id);
-    const login = loginPort?.resolve(provider.id);
+    const login = loginPort?.ignored ? undefined : loginPort?.resolve(provider.id);
     const blockedSource: ApiKeySource = {
       name: `${provider.name} API key`,
       resolve: async () => {
@@ -768,7 +850,12 @@ function composeBuiltInProvider(
       configuration: { usable: false, blockingProblemIds: [blockingProblemId] },
       // Credential Status describes credentials independently of configuration usability
       // (CDA-259 §3), while configuration.usable=false still blocks selection and execution.
-      credentialStatus: login?.status ?? { state: "missing", source: "none" },
+      credentialStatus: login?.status ?? {
+        state: "missing",
+        source: "none",
+        ...(loginPort?.ignored ? { note: "login_ignored" } : {}),
+      },
+      subscriptionLogin: login?.subscriptionBacked,
     };
   }
 
@@ -810,24 +897,19 @@ function composeBuiltInProvider(
       auth: { apiKey: auth.apiKeySource },
       getModels: () => composedModels,
       stream: (model, context, options) =>
-        streamWithKeyCommand(
-          provider.stream.bind(provider),
-          model,
-          context,
-          {
-            ...options,
-            ...(effectiveBaseUrl === undefined
-              ? {}
-              : { baseURL: options?.baseURL ?? effectiveBaseUrl }),
-            // The built-in stream applies its own headers, including any dynamic source.
-            ...(overrideHeaders === undefined
-              ? {}
-              : { headers: mergeHeadersCaseInsensitively(overrideHeaders, options?.headers) }),
-          },
-          auth,
-        ),
+        provider.stream(model, context, {
+          ...options,
+          ...(effectiveBaseUrl === undefined
+            ? {}
+            : { baseURL: options?.baseURL ?? effectiveBaseUrl }),
+          // The built-in stream applies its own headers, including any dynamic source.
+          ...(overrideHeaders === undefined
+            ? {}
+            : { headers: mergeHeadersCaseInsensitively(overrideHeaders, options?.headers) }),
+        }),
     },
     configuration: { usable: true, blockingProblemIds: [] },
+    auth,
     credentialStatus: auth.credentialStatus,
     ...(auth.credential === undefined ? {} : { credential: auth.credential }),
     ...(auth.requiredEnvVars === undefined ? {} : { requiredEnvVars: auth.requiredEnvVars }),
@@ -863,10 +945,9 @@ function composeCustomProvider(
     provider: {
       ...baseProvider,
       auth: { apiKey: auth.apiKeySource },
-      stream: (model, context, options) =>
-        streamWithKeyCommand(baseProvider.stream.bind(baseProvider), model, context, options, auth),
     },
     configuration: { usable: true, blockingProblemIds: [] },
+    auth,
     credentialStatus: auth.credentialStatus,
     ...(auth.credential === undefined ? {} : { credential: auth.credential }),
     ...(auth.requiredEnvVars === undefined ? {} : { requiredEnvVars: auth.requiredEnvVars }),
@@ -957,7 +1038,7 @@ export function createProviderDirectoryOwner(
   credentials: CredentialSnapshot,
   initial: DirectoryState = builtInState(credentials),
 ): ProviderDirectoryOwner {
-  const first = compose(initial, 0);
+  const first = compose(initial, 0, recordAuthentication);
   if (!first.ok) throw new Error(first.problem.message);
   let current = first.state;
 
@@ -976,6 +1057,59 @@ export function createProviderDirectoryOwner(
       // A failed subscriber cannot interrupt delivery or turn a committed update into a failure.
     }
   };
+
+  function commit(state: CommittedState, providers: readonly ProviderSnapshot[]): void {
+    const snapshot = Object.freeze({
+      ...state.snapshot,
+      providers,
+      revision: current.snapshot.revision + 1,
+    });
+    current = { ...state, snapshot };
+    pending.push(snapshot);
+    if (notifying) return;
+    notifying = true;
+    try {
+      for (const next of pending) {
+        for (const subscriber of subscribers) {
+          if (subscriber.revision < next.revision) notify(subscriber, next);
+        }
+      }
+    } finally {
+      pending.length = 0;
+      notifying = false;
+    }
+  }
+
+  function recordAuthentication(auth: ResolvedProviderAuth, outcome: AuthenticationOutcome): void {
+    const { providerId } = auth;
+    if (current.directory.getProvider(providerId)?.auth.apiKey !== auth.apiKeySource) return;
+    const { providers } = current.snapshot;
+    const provider = providers.find(({ id }) => id === providerId);
+    if (provider === undefined || !provider.configuration.usable) return;
+    const status = provider.credentialStatus;
+    if (status.source === "none") return;
+    const notes = auth.loginIgnored ? { note: "login_ignored" as const } : {};
+    const next = snapshotStatus(
+      outcome === "authenticated"
+        ? { state: "ready", source: status.source, ...notes }
+        : { state: "failing", source: status.source, failure: outcome, ...notes },
+    );
+    if (JSON.stringify(status) === JSON.stringify(next)) return;
+    const credentialLabel = formatCredentialLabel(next, {
+      providerId,
+      variable: auth.credential?.variable,
+      subscriptionLogin: auth.subscriptionLogin,
+    });
+    const updated = Object.freeze({
+      ...provider,
+      credentialStatus: next,
+      credentialLabel,
+    });
+    commit(
+      current,
+      Object.freeze(providers.map((entry) => (entry === provider ? updated : entry))),
+    );
+  }
 
   return {
     reader: {
@@ -1011,7 +1145,7 @@ export function createProviderDirectoryOwner(
     },
     updates: {
       publish(state) {
-        const candidate = compose(state, current.snapshot.revision);
+        const candidate = compose(state, current.snapshot.revision, recordAuthentication);
         if (!candidate.ok) return candidate;
         const unchanged =
           JSON.stringify(candidate.state.snapshot) === JSON.stringify(current.snapshot);
@@ -1019,24 +1153,7 @@ export function createProviderDirectoryOwner(
           current = { ...candidate.state, snapshot: current.snapshot };
           return { ok: true };
         }
-        const snapshot = Object.freeze({
-          ...candidate.state.snapshot,
-          revision: current.snapshot.revision + 1,
-        });
-        current = { ...candidate.state, snapshot };
-        pending.push(snapshot);
-        if (notifying) return { ok: true };
-        notifying = true;
-        try {
-          for (const next of pending) {
-            for (const subscriber of subscribers) {
-              if (subscriber.revision < next.revision) notify(subscriber, next);
-            }
-          }
-        } finally {
-          pending.length = 0;
-          notifying = false;
-        }
+        commit(candidate.state, candidate.state.snapshot.providers);
         return { ok: true };
       },
     },

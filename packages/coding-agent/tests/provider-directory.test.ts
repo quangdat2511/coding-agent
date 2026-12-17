@@ -14,6 +14,13 @@ it("lists the built-in catalog before first publication and filters availability
   );
   const snapshot = owner.reader.snapshot();
   expect(listModels(snapshot).length).toBeGreaterThan(6);
+  expect(snapshot.providers.find(({ id }) => id === "google")).toMatchObject({
+    credentialStatus: { state: "ready", source: "environment" },
+    credentialLabel: "GEMINI_API_KEY",
+  });
+  expect(snapshot.providers.find(({ id }) => id === "openai")?.credentialLabel).toBe(
+    "no credential: set OPENAI_API_KEY",
+  );
   expect(listAvailableModels(snapshot).map(({ id }) => id)).toContain("gemini-2.5-flash");
   expect(listAvailableModels(snapshot).every((model) => model.provider === "google")).toBe(true);
   expect(findModel(snapshot, "openai", "gpt-4o-mini")?.id).toBe("gpt-4o-mini");
@@ -98,6 +105,33 @@ it("copies and freezes safe metadata and keeps object identity for a no-op", () 
   expect(owner.updates.publish(candidate())).toEqual({ ok: true });
   expect(owner.reader.snapshot()).toBe(first);
   expect(observed).toEqual([first.revision]);
+});
+
+it("projects an Extension environment source using the startup variable name", () => {
+  const credentials = captureCredentialSnapshot(
+    { EXTENSION_KEY: "synthetic-extension-credential" },
+    process.platform,
+    ["EXTENSION_KEY"],
+  );
+  const state = candidate();
+  const entry = state.providers[0];
+  if (entry === undefined) throw new Error("Missing fixture provider");
+  const owner = createProviderDirectoryOwner(credentials, {
+    ...state,
+    providers: [
+      {
+        ...entry,
+        credential: credentials.resolve(["EXTENSION_KEY"]),
+        credentialStatus: { state: "ready", source: "extension_env" },
+      },
+    ],
+  });
+  const snapshot = owner.reader.snapshot();
+  expect(snapshot.providers[0]).toMatchObject({
+    credentialStatus: { state: "ready", source: "extension_env" },
+    credentialLabel: "EXTENSION_KEY",
+  });
+  expect(JSON.stringify(snapshot)).not.toContain("synthetic-extension-credential");
 });
 
 it("rejects invalid initial state and publishes only committed configuration problems", () => {
@@ -231,7 +265,11 @@ it("resolves keyless and failing providers without a credential object and captu
       providers: [
         {
           ...entry,
-          credentialStatus: { state: "failing", source: "environment" },
+          credentialStatus: {
+            state: "failing",
+            source: "environment",
+            failure: { kind: "request_rejected", httpStatus: 403 },
+          },
         },
       ],
       problems: [],

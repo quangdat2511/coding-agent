@@ -52,6 +52,16 @@ _Avoid_: env key, ambient credential
 A program the person declares in the Models File whose output is a Model Provider's Provider Credentials. It runs when the provider is first needed and never under `"auto-approve"`.
 _Avoid_: `!command`, credential helper, shell key
 
+<!-- Amendment (CDA-361) -->
+
+**Credential Status**:
+Whether a Model Provider can be used with the Provider Credentials found, and from which source, judged without any network request and without running a Key Command. It is ready, keyless, missing, or failing after a request was refused. The sources, in order, are a Provider Login, the Models File (an Environment Credential it names, or a Key Command), and an Environment Credential the application names; the first source configured for a Model Provider is the only one used. A Model Provider registered by an Extension can use only an Environment Credential from the startup snapshot.
+_Avoid_: Auth status, login state, configured provider
+
+**Available Model**:
+A model whose Model Provider's configuration is usable and whose Credential Status is ready, keyless or failing; a Virtual Model is available while its Extension's registration of it is in effect. Only Available Models can be selected.
+_Avoid_: Configured model, enabled model, authenticated model
+
 ### Settings
 
 **Settings File**:

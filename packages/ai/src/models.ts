@@ -33,6 +33,7 @@ export interface Provider {
   variant?: ApiVariant;
   baseUrl?: string;
   auth: ProviderCredentials;
+  subscriptionBacked?: true;
   headers?: Record<string, string> | (() => Record<string, string>);
   getModels(): readonly Model[];
   stream(model: Model, context: Context, options?: StreamOptions): ModelStream;
@@ -48,6 +49,7 @@ export interface ProviderOptions {
   variant?: ApiVariant;
   baseUrl?: string;
   auth: ProviderCredentials;
+  subscriptionBacked?: true;
   models: readonly Model[];
   api: ProviderApi;
   headers?: Record<string, string> | (() => Record<string, string>);
@@ -95,6 +97,9 @@ export function defineProvider(input: ProviderOptions): Provider {
     variant: input.variant,
     baseUrl: input.baseUrl,
     auth: input.auth,
+    ...(input.subscriptionBacked === undefined
+      ? {}
+      : { subscriptionBacked: input.subscriptionBacked }),
     headers: input.headers,
     getModels: () => input.models,
     stream: (model, context, options) => {

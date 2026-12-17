@@ -485,6 +485,27 @@ process.stdout.write(readFileSync(${JSON.stringify(keyFile)}));
         events1.push(ev);
       }
       expect(events1.some((e) => e.type === "error" && e.error.httpStatus === 401)).toBe(true);
+      const failing = prepared.startup.owner.reader.snapshot();
+      expect(failing.revision).toBe(snap.revision + 1);
+      expect(failing.providers.find(({ id }) => id === "openai")).toMatchObject({
+        credentialStatus: {
+          state: "failing",
+          source: "key_command",
+          failure: { kind: "request_rejected", httpStatus: 401 },
+        },
+        credentialLabel: "⚠ last request rejected (401)",
+      });
+      expect(
+        Object.isFrozen(failing.providers.find(({ id }) => id === "openai")?.credentialStatus),
+      ).toBe(true);
+      expect(JSON.stringify(failing)).not.toContain("rotating-secret");
+      const subsequentSetup = await prepareDirectoryStartup(
+        { CODING_AGENT_HOME: home, OPENAI_API_KEY: "new-ambient-key" },
+        home,
+        undefined,
+        prepared.startup,
+      );
+      expect(subsequentSetup.startup.owner.reader.snapshot()).toBe(failing);
       expect(seenAuthHeaders).toEqual(["Bearer rotating-secret-v1"]);
       expect(readFileSync(countFile, "utf8").trim().split("\n").length).toBe(1);
 
@@ -499,6 +520,7 @@ process.stdout.write(readFileSync(${JSON.stringify(keyFile)}));
         events2.push(ev);
       }
       expect(events2.some((e) => e.type === "error" && e.error.httpStatus === 500)).toBe(true);
+      expect(prepared.startup.owner.reader.snapshot()).toBe(failing);
       expect(seenAuthHeaders).toEqual(["Bearer rotating-secret-v1", "Bearer rotating-secret-v2"]);
       expect(readFileSync(countFile, "utf8").trim().split("\n").length).toBe(2);
 
@@ -512,6 +534,17 @@ process.stdout.write(readFileSync(${JSON.stringify(keyFile)}));
         events3.push(ev);
       }
       expect(events3.some((e) => e.type === "turn_end")).toBe(true);
+      const recovered = prepared.startup.owner.reader.snapshot();
+      expect(recovered.revision).toBe(failing.revision + 1);
+      expect(recovered.providers.find(({ id }) => id === "openai")).toMatchObject({
+        credentialStatus: { state: "ready", source: "key_command" },
+        credentialLabel: "key command",
+      });
+      expect(snap.providers.find(({ id }) => id === "openai")?.credentialStatus).toEqual({
+        state: "ready",
+        source: "key_command",
+        note: "key_command_not_run",
+      });
       expect(readFileSync(countFile, "utf8").trim().split("\n").length).toBe(2);
 
       // Add-only redactor retains BOTH v1 and v2 across persisted Run Events and rendered TUI output!
@@ -1046,6 +1079,16 @@ process.stdout.write(readFileSync(${JSON.stringify(keyFile)}));
         messages: [{ role: "user", content: "hi" }],
       });
       await expect(failedStream.result()).rejects.toMatchObject({ httpStatus: 403 });
+      expect(
+        prepared.startup.owner.reader.snapshot().providers.find(({ id }) => id === "google"),
+      ).toMatchObject({
+        credentialStatus: {
+          state: "failing",
+          source: "key_command",
+          failure: { kind: "request_rejected", httpStatus: 403 },
+        },
+        credentialLabel: "⚠ last request rejected (403)",
+      });
       expect(seenKeys).toEqual(["google-key-1", "google-key-1", "google-key-1"]);
       expect(keyCommandRuns).toBe(1);
 
@@ -1312,6 +1355,17 @@ process.stdout.write(readFileSync(${JSON.stringify(keyFile)}));
         events1.push(ev);
       }
       expect(events1.some((e) => e.type === "error")).toBe(true);
+      const failing = prepared.startup.owner.reader.snapshot();
+      const openai = failing.providers.find(({ id }) => id === "openai");
+      expect(openai).toMatchObject({
+        credentialStatus: {
+          state: "failing",
+          source: "key_command",
+          failure: { kind: "key_command_failed" },
+        },
+        credentialLabel: "⚠ key command failed",
+      });
+      expect(JSON.stringify(failing)).not.toContain(keyFile);
       expect(seenAuthHeaders).toEqual([]);
 
       for (const [stdout, message] of [
@@ -1323,6 +1377,7 @@ process.stdout.write(readFileSync(${JSON.stringify(keyFile)}));
           messages: [{ role: "user", content: "check key limits" }],
         });
         await expect(stream.result()).rejects.toThrow(message);
+        expect(prepared.startup.owner.reader.snapshot()).toBe(failing);
         expect(seenAuthHeaders).toEqual([]);
       }
 

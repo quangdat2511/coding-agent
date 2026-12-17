@@ -54,6 +54,7 @@ export function createOpencodeProviderWithCatalog(
   return defineProvider({
     id: "opencode",
     name: "OpenCode Go",
+    subscriptionBacked: true,
     variant,
     baseUrl: "https://opencode.ai/inference/go/openai/v1",
     auth: {
