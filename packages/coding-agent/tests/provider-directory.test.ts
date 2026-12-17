@@ -1,4 +1,5 @@
 import { expect, it } from "bun:test";
+import { createOpenAIProvider } from "@coding-agent/ai";
 import {
   createProviderDirectoryOwner,
   findModel,
@@ -14,6 +15,13 @@ it("lists the built-in catalog before first publication and filters availability
   );
   const snapshot = owner.reader.snapshot();
   expect(listModels(snapshot).length).toBeGreaterThan(6);
+  expect(snapshot.providers.find(({ id }) => id === "google")).toMatchObject({
+    credentialStatus: { state: "ready", source: "environment" },
+    credentialLabel: "GEMINI_API_KEY",
+  });
+  expect(snapshot.providers.find(({ id }) => id === "openai")?.credentialLabel).toBe(
+    "no credential: set OPENAI_API_KEY",
+  );
   expect(listAvailableModels(snapshot).map(({ id }) => id)).toContain("gemini-2.5-flash");
   expect(listAvailableModels(snapshot).every((model) => model.provider === "google")).toBe(true);
   expect(findModel(snapshot, "openai", "gpt-4o-mini")?.id).toBe("gpt-4o-mini");
@@ -98,6 +106,33 @@ it("copies and freezes safe metadata and keeps object identity for a no-op", () 
   expect(owner.updates.publish(candidate())).toEqual({ ok: true });
   expect(owner.reader.snapshot()).toBe(first);
   expect(observed).toEqual([first.revision]);
+});
+
+it("projects an Extension environment source using the startup variable name", () => {
+  const credentials = captureCredentialSnapshot(
+    { EXTENSION_KEY: "synthetic-extension-credential" },
+    process.platform,
+    ["EXTENSION_KEY"],
+  );
+  const state = candidate();
+  const entry = state.providers[0];
+  if (entry === undefined) throw new Error("Missing fixture provider");
+  const owner = createProviderDirectoryOwner(credentials, {
+    ...state,
+    providers: [
+      {
+        ...entry,
+        credential: credentials.resolve(["EXTENSION_KEY"]),
+        credentialStatus: { state: "ready", source: "extension_env" },
+      },
+    ],
+  });
+  const snapshot = owner.reader.snapshot();
+  expect(snapshot.providers[0]).toMatchObject({
+    credentialStatus: { state: "ready", source: "extension_env" },
+    credentialLabel: "EXTENSION_KEY",
+  });
+  expect(JSON.stringify(snapshot)).not.toContain("synthetic-extension-credential");
 });
 
 it("rejects invalid initial state and publishes only committed configuration problems", () => {
@@ -231,7 +266,11 @@ it("resolves keyless and failing providers without a credential object and captu
       providers: [
         {
           ...entry,
-          credentialStatus: { state: "failing", source: "environment" },
+          credentialStatus: {
+            state: "failing",
+            source: "environment",
+            failure: { kind: "request_rejected", httpStatus: 403 },
+          },
         },
       ],
       problems: [],
@@ -255,4 +294,151 @@ it("resolves keyless and failing providers without a credential object and captu
     ok: false,
     code: "no_credential",
   });
+});
+
+it("publishes added and removed Provider Login notes with the same binding", () => {
+  const provider = createOpenAIProvider();
+  const apiKey = {
+    name: "test login",
+    resolve: async () => {
+      throw new Error("Publication must not resolve the login");
+    },
+  };
+  const state = (note?: "login_expired_refreshable") => ({
+    providers: [
+      {
+        provider: { ...provider, auth: { apiKey } },
+        configuration: { usable: true, blockingProblemIds: [] },
+        auth: {
+          providerId: provider.id,
+          apiKeySource: apiKey,
+          credentialStatus: { state: "ready", source: "login", note } as const,
+        },
+      },
+    ],
+    problems: [],
+  });
+  const owner = createProviderDirectoryOwner(captureCredentialSnapshot({}), state());
+  const initial = owner.reader.snapshot();
+  const revisions: number[] = [];
+  owner.reader.subscribe(({ revision }) => revisions.push(revision));
+
+  expect(owner.updates.publish(state("login_expired_refreshable"))).toEqual({ ok: true });
+  const expired = owner.reader.snapshot();
+  expect(expired.providers[0]?.credentialStatus).toEqual({
+    state: "ready",
+    source: "login",
+    note: "login_expired_refreshable",
+  });
+  expect(expired.revision).toBe(initial.revision + 1);
+
+  expect(owner.updates.publish(state("login_expired_refreshable"))).toEqual({ ok: true });
+  expect(owner.reader.snapshot()).toBe(expired);
+
+  expect(owner.updates.publish(state())).toEqual({ ok: true });
+  const cleared = owner.reader.snapshot();
+  expect(cleared.providers[0]?.credentialStatus).toEqual({ state: "ready", source: "login" });
+  expect(cleared.revision).toBe(expired.revision + 1);
+  expect(expired.providers[0]?.credentialStatus.note).toBe("login_expired_refreshable");
+  expect(revisions).toEqual([initial.revision, expired.revision, cleared.revision]);
+});
+
+it("keeps rejected credentials across publication with the same binding", async () => {
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => Response.json({ error: { message: "rejected" } }, { status: 401 }),
+  });
+  try {
+    const provider = createOpenAIProvider();
+    const apiKey = { name: "test", resolve: async () => "synthetic-credential" };
+    const state = {
+      providers: [
+        {
+          provider: { ...provider, auth: { apiKey } },
+          configuration: { usable: true, blockingProblemIds: [] },
+          auth: {
+            providerId: provider.id,
+            apiKeySource: apiKey,
+            credentialStatus: {
+              state: "ready",
+              source: "login",
+              note: "login_expired_refreshable",
+            } as const,
+          },
+        },
+      ],
+      problems: [],
+    };
+    const owner = createProviderDirectoryOwner(captureCredentialSnapshot({}), state);
+    const observed: number[] = [];
+    owner.reader.subscribe(({ revision }) => observed.push(revision));
+    const binding = owner.execution.bind("openai", "gpt-4o");
+    if (binding === undefined) throw new Error("Expected OpenAI binding");
+    await expect(
+      binding
+        .stream(
+          binding.model,
+          {
+            messages: [{ role: "user", content: "hello" }],
+          },
+          { baseURL: server.url.href, maxRetries: 0 },
+        )
+        .result(),
+    ).rejects.toMatchObject({ httpStatus: 401 });
+    const failed = owner.reader.snapshot();
+    expect(failed.providers[0]?.credentialStatus).toEqual({
+      state: "failing",
+      source: "login",
+      failure: { kind: "request_rejected", httpStatus: 401 },
+    });
+
+    expect(owner.updates.publish(state)).toEqual({ ok: true });
+    expect(owner.reader.snapshot()).toBe(failed);
+    expect(observed).toEqual([failed.revision - 1, failed.revision]);
+
+    const entry = state.providers[0];
+    if (entry === undefined) throw new Error("Expected OpenAI provider");
+    expect(
+      owner.updates.publish({
+        ...state,
+        providers: [
+          {
+            ...entry,
+            auth: {
+              ...entry.auth,
+              credentialStatus: { state: "ready", source: "login" },
+            },
+          },
+        ],
+      }),
+    ).toEqual({ ok: true });
+    expect(owner.reader.snapshot()).toBe(failed);
+
+    expect(owner.updates.publish(state)).toEqual({ ok: true });
+    const expired = owner.reader.snapshot();
+    expect(expired.revision).toBe(failed.revision + 1);
+    expect(expired.providers[0]?.credentialStatus).toEqual({
+      state: "failing",
+      source: "login",
+      note: "login_expired_refreshable",
+      failure: { kind: "request_rejected", httpStatus: 401 },
+    });
+
+    const replacement = { ...apiKey };
+    owner.updates.publish({
+      ...state,
+      providers: [
+        {
+          ...entry,
+          provider: { ...entry.provider, auth: { apiKey: replacement } },
+          auth: { ...entry.auth, apiKeySource: replacement },
+        },
+      ],
+    });
+    expect(owner.reader.snapshot().providers[0]?.credentialStatus.state).toBe("ready");
+    expect(owner.reader.snapshot().revision).toBe(expired.revision + 1);
+  } finally {
+    server.stop(true);
+  }
 });

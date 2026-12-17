@@ -54,6 +54,12 @@ is exhausted, which is why item 2 turns that into a rule rather than an assumpti
 The recorded job runs **`opencode`** — OpenCode's Go subscription gateway, not its pay-as-you-go
 Zen plan — with **`deepseek-v4.1-flash`**.
 
+**Amendment (CDA-361).** The built-in `opencode` provider definition marks it as subscription-backed.
+[CDA-261](https://datn-fit-hcmus.atlassian.net/browse/CDA-261) owns recording the per-Model-Turn flag,
+and [CDA-270](https://datn-fit-hcmus.atlassian.net/browse/CDA-270) owns using that flag to show
+`(sub)` or `(part sub)` in Session Usage, as decided in
+[CDA-258](https://datn-fit-hcmus.atlassian.net/browse/CDA-258?focusedCommentId=10505).
+
 1. **One provider and model, declared, and changeable between jobs.** The job declares
    `opencode`/`deepseek-v4.1-flash` in its manifest and in `run.json`. The model is a flag, never
    baked into the artifact or the composition root, so a later job on another model is a separate

@@ -24,6 +24,9 @@ describe("Built-in Providers & Registry", () => {
     const providerIds = providers.map((p) => p.id);
 
     expect(providerIds).toEqual(["anthropic", "google", "openai", "opencode", "openrouter", "xai"]);
+    expect(
+      providers.filter(({ subscriptionBacked }) => subscriptionBacked).map(({ id }) => id),
+    ).toEqual(["opencode"]);
   });
 
   it("should export all provider factories from index", () => {

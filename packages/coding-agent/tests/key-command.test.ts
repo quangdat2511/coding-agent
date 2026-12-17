@@ -376,7 +376,7 @@ process.stdout.write(readFileSync(${JSON.stringify(keyFile)}));
     );
 
     const seenAuthHeaders: string[] = [];
-    let httpMode: "401" | "500" | "200" = "401";
+    let httpMode: "401" | "500" | "200" = "500";
     const server = Bun.serve({
       port: 0,
       async fetch(req) {
@@ -475,43 +475,98 @@ process.stdout.write(readFileSync(${JSON.stringify(keyFile)}));
         messages: [{ role: "user", content: "hello" }],
       };
 
-      // Turn 1: HTTP 401 -> runs Key Command once, fails turn WITHOUT automatic retry, invalidates cache
+      const request = async () => {
+        const events = [];
+        for await (const event of port.stream(ctx, {
+          signal: new AbortController().signal,
+          parallelToolCalls: false,
+        })) {
+          events.push(event);
+        }
+        return events;
+      };
+
+      // The first command succeeds even though the request receives HTTP 500.
+      expect(await request()).toContainEqual(
+        expect.objectContaining({
+          type: "error",
+          error: expect.objectContaining({ httpStatus: 500 }),
+        }),
+      );
+      const commandRan = prepared.startup.owner.reader.snapshot();
+      expect(commandRan.revision).toBe(snap.revision + 1);
+      expect(commandRan.providers.find(({ id }) => id === "openai")).toMatchObject({
+        credentialStatus: { state: "ready", source: "key_command" },
+        credentialLabel: "key command",
+      });
+      expect(
+        commandRan.providers.find(({ id }) => id === "openai")?.credentialStatus.note,
+      ).toBeUndefined();
+
+      // HTTP 401 reuses the cached key, invalidates it, and fails without an automatic retry.
       httpMode = "401";
-      const events1 = [];
-      for await (const ev of port.stream(ctx, {
-        signal: new AbortController().signal,
-        parallelToolCalls: false,
-      })) {
-        events1.push(ev);
-      }
-      expect(events1.some((e) => e.type === "error" && e.error.httpStatus === 401)).toBe(true);
-      expect(seenAuthHeaders).toEqual(["Bearer rotating-secret-v1"]);
+      expect(await request()).toContainEqual(
+        expect.objectContaining({
+          type: "error",
+          error: expect.objectContaining({ httpStatus: 401 }),
+        }),
+      );
+      const failing = prepared.startup.owner.reader.snapshot();
+      expect(failing.revision).toBe(commandRan.revision + 1);
+      expect(failing.providers.find(({ id }) => id === "openai")).toMatchObject({
+        credentialStatus: {
+          state: "failing",
+          source: "key_command",
+          failure: { kind: "request_rejected", httpStatus: 401 },
+        },
+        credentialLabel: "⚠ last request rejected (401)",
+      });
+      expect(
+        Object.isFrozen(failing.providers.find(({ id }) => id === "openai")?.credentialStatus),
+      ).toBe(true);
+      expect(JSON.stringify(failing)).not.toContain("rotating-secret");
+      const subsequentSetup = await prepareDirectoryStartup(
+        { CODING_AGENT_HOME: home, OPENAI_API_KEY: "new-ambient-key" },
+        home,
+        undefined,
+        prepared.startup,
+      );
+      expect(subsequentSetup.startup.owner.reader.snapshot()).toBe(failing);
+      expect(seenAuthHeaders).toEqual(["Bearer rotating-secret-v1", "Bearer rotating-secret-v1"]);
       expect(readFileSync(countFile, "utf8").trim().split("\n").length).toBe(1);
 
-      // Turn 2: Key Command rotates to v2, HTTP 500 -> does NOT invalidate v2
+      // Key Command rotates to v2. HTTP 500 keeps both the credential cache and the failing snapshot.
       writeFileSync(keyFile, "rotating-secret-v2", "utf8");
       httpMode = "500";
-      const events2 = [];
-      for await (const ev of port.stream(ctx, {
-        signal: new AbortController().signal,
-        parallelToolCalls: false,
-      })) {
-        events2.push(ev);
-      }
-      expect(events2.some((e) => e.type === "error" && e.error.httpStatus === 500)).toBe(true);
-      expect(seenAuthHeaders).toEqual(["Bearer rotating-secret-v1", "Bearer rotating-secret-v2"]);
+      expect(await request()).toContainEqual(
+        expect.objectContaining({
+          type: "error",
+          error: expect.objectContaining({ httpStatus: 500 }),
+        }),
+      );
+      expect(prepared.startup.owner.reader.snapshot()).toBe(failing);
+      expect(seenAuthHeaders).toEqual([
+        "Bearer rotating-secret-v1",
+        "Bearer rotating-secret-v1",
+        "Bearer rotating-secret-v2",
+      ]);
       expect(readFileSync(countFile, "utf8").trim().split("\n").length).toBe(2);
 
-      // Turn 3: HTTP 200 -> reuses cached v2 WITHOUT re-running Key Command!
+      // HTTP 200 reuses v2 and clears failing.
       httpMode = "200";
-      const events3 = [];
-      for await (const ev of port.stream(ctx, {
-        signal: new AbortController().signal,
-        parallelToolCalls: false,
-      })) {
-        events3.push(ev);
-      }
-      expect(events3.some((e) => e.type === "turn_end")).toBe(true);
+      const recoveredEvents = await request();
+      expect(recoveredEvents.some((event) => event.type === "turn_end")).toBe(true);
+      const recovered = prepared.startup.owner.reader.snapshot();
+      expect(recovered.revision).toBe(failing.revision + 1);
+      expect(recovered.providers.find(({ id }) => id === "openai")).toMatchObject({
+        credentialStatus: { state: "ready", source: "key_command" },
+        credentialLabel: "key command",
+      });
+      expect(snap.providers.find(({ id }) => id === "openai")?.credentialStatus).toEqual({
+        state: "ready",
+        source: "key_command",
+        note: "key_command_not_run",
+      });
       expect(readFileSync(countFile, "utf8").trim().split("\n").length).toBe(2);
 
       // Add-only redactor retains BOTH v1 and v2 across persisted Run Events and rendered TUI output!
@@ -549,7 +604,7 @@ process.stdout.write(readFileSync(${JSON.stringify(keyFile)}));
         },
         prepared.redact,
       );
-      const turnEndEvent = events3.find((e) => e.type === "turn_end");
+      const turnEndEvent = recoveredEvents.find((e) => e.type === "turn_end");
       expect(turnEndEvent).toBeDefined();
       if (turnEndEvent?.type !== "turn_end") return;
       const leakedEvent = {
@@ -1046,6 +1101,16 @@ process.stdout.write(readFileSync(${JSON.stringify(keyFile)}));
         messages: [{ role: "user", content: "hi" }],
       });
       await expect(failedStream.result()).rejects.toMatchObject({ httpStatus: 403 });
+      expect(
+        prepared.startup.owner.reader.snapshot().providers.find(({ id }) => id === "google"),
+      ).toMatchObject({
+        credentialStatus: {
+          state: "failing",
+          source: "key_command",
+          failure: { kind: "request_rejected", httpStatus: 403 },
+        },
+        credentialLabel: "⚠ last request rejected (403)",
+      });
       expect(seenKeys).toEqual(["google-key-1", "google-key-1", "google-key-1"]);
       expect(keyCommandRuns).toBe(1);
 
@@ -1312,6 +1377,17 @@ process.stdout.write(readFileSync(${JSON.stringify(keyFile)}));
         events1.push(ev);
       }
       expect(events1.some((e) => e.type === "error")).toBe(true);
+      const failing = prepared.startup.owner.reader.snapshot();
+      const openai = failing.providers.find(({ id }) => id === "openai");
+      expect(openai).toMatchObject({
+        credentialStatus: {
+          state: "failing",
+          source: "key_command",
+          failure: { kind: "key_command_failed" },
+        },
+        credentialLabel: "⚠ key command failed",
+      });
+      expect(JSON.stringify(failing)).not.toContain(keyFile);
       expect(seenAuthHeaders).toEqual([]);
 
       for (const [stdout, message] of [
@@ -1323,6 +1399,7 @@ process.stdout.write(readFileSync(${JSON.stringify(keyFile)}));
           messages: [{ role: "user", content: "check key limits" }],
         });
         await expect(stream.result()).rejects.toThrow(message);
+        expect(prepared.startup.owner.reader.snapshot()).toBe(failing);
         expect(seenAuthHeaders).toEqual([]);
       }
 
