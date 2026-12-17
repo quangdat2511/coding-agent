@@ -674,7 +674,7 @@ export function mountTui(
           layout={frame}
           columns={columns}
           title={sessionTitle(model.session, home)}
-          state={runState(model.run, now(), model.queue.waiting, model.compaction)}
+          state={runState(model, columns, now())}
           picker={picker}
           settings={settings?.rows}
           widgets={frame.widgets > 0 ? widgets : []}

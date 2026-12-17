@@ -838,6 +838,9 @@ Hooks and tools get a `ctx.ui`:
   the Approvals. Call them from `tool_call`, from a tool's `execute` or from a shortcut; elsewhere
   they answer at once with nothing. `Esc` closes a dialog, and `confirm` then gives `false`.
 - `notify` shows a Session notice.
+- `setWorkingMessage(text)` supplies a single-line label in the Frame's running indicator. The
+  latest write wins. Pass `undefined` to clear it, or let Agent Run completion or Extension Reload
+  clear it automatically.
 - `setStatus` puts a short text in the Extension Status row below the Footer.
 - `setWidget` keeps a block of up to 10 lines above the Prompt.
 
@@ -849,8 +852,8 @@ that would type a character without `Ctrl` or `Alt`, and an unmodified `Up` or `
 A refused key shows a notice.
 
 In `coding-agent run`, `ctx.hasUI` is `false`: dialogs answer at once with nothing, so a guard that
-asks `confirm` blocks, `notify` goes to standard error, and statuses, widgets, shortcuts and
-renderers do nothing.
+asks `confirm` blocks, `notify` goes to standard error, and working messages, statuses, widgets,
+shortcuts, and renderers do nothing.
 
 ### Extension state and reload
 

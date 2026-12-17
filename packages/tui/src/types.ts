@@ -16,6 +16,8 @@ export interface TuiModel {
   readonly compaction?: TuiCompaction;
   // The Agent Run shown, from its start until it settles. The cancel keys name it.
   readonly run?: TuiRun;
+  // The latest Extension text for the Frame's running indicator (ADR 0017 §4).
+  readonly workingMessage?: string;
   // The Prompt Queue, which the Queue strip shows above the Prompt.
   readonly queue: TuiQueue;
   // The Extension Dialogs waiting for an answer, in arrival order, from the Session Controller's

@@ -133,6 +133,189 @@ function startInteractive(options: {
 }
 
 describe("Extensions API source-mode end-to-end integration", () => {
+  it("projects the latest Extension working message and clears it on run end and reload", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const repoRoot = join(directory, "repo");
+      const agentHome = join(directory, "home");
+      await cp(NAMED_TASK_REPO, repoRoot, { recursive: true });
+
+      const clearMessage = Promise.withResolvers<void>();
+      const messageCleared = Promise.withResolvers<void>();
+      const restoreMessage = Promise.withResolvers<void>();
+      const finishRun = Promise.withResolvers<void>();
+      const writeLateMessage = Promise.withResolvers<void>();
+      const lateWriteFinished = Promise.withResolvers<void>();
+      const builtins: readonly BuiltinExtensionDescriptor[] = [
+        {
+          id: "builtin:progress",
+          setup(api) {
+            api.on("run_event", async (event, ctx) => {
+              if (event.type !== "model_turn_started") return;
+              ctx.ui.setWorkingMessage("Checking files");
+              await clearMessage.promise;
+              ctx.ui.setWorkingMessage(undefined);
+              messageCleared.resolve();
+              await restoreMessage.promise;
+              ctx.ui.setWorkingMessage("Finishing checks");
+              await writeLateMessage.promise;
+              ctx.ui.setWorkingMessage("Stale progress from the previous run");
+              lateWriteFinished.resolve();
+            });
+            api.registerShortcut("prepare", {
+              key: "ctrl+g",
+              description: "Set the next working message",
+              handler(ctx) {
+                ctx.ui.setWorkingMessage("Preparing another run");
+              },
+            });
+          },
+        },
+        {
+          id: "builtin:initial-progress",
+          setup(api) {
+            api.on("session_start", (event, ctx) => {
+              if (event.reason === "startup") ctx.ui.setWorkingMessage("Starting checks");
+            });
+          },
+        },
+      ];
+
+      await withProvider(
+        async () => {
+          await finishRun.promise;
+          return googleTextResponse("Checks complete.");
+        },
+        async () => {
+          const { tui, exited } = startInteractive({
+            cwd: directory,
+            repoRoot,
+            agentHome,
+            builtins,
+          });
+          try {
+            await waitFor(() => tui.mounted(), "TUI mount");
+            expect(tui.latest().workingMessage).toBe("Starting checks");
+            expect(
+              await tui.act("session.submit", { text: "Check the files", kind: "steer" }),
+            ).toMatchObject({ ok: true });
+            await waitFor(
+              () => tui.latest().workingMessage === "Checking files",
+              "working message from the latest Extension",
+            );
+            expect(tui.latest().run).toBeDefined();
+
+            clearMessage.resolve();
+            await messageCleared.promise;
+            expect(tui.latest()).not.toHaveProperty("workingMessage");
+            expect(tui.latest().run).toBeDefined();
+            restoreMessage.resolve();
+            await waitFor(
+              () => tui.latest().workingMessage === "Finishing checks",
+              "restored working message",
+            );
+
+            finishRun.resolve();
+            await awaitOutcomes(tui, 1);
+            await awaitIdle(tui);
+            expect(tui.latest()).not.toHaveProperty("workingMessage");
+
+            writeLateMessage.resolve();
+            await lateWriteFinished.promise;
+            expect(tui.latest()).not.toHaveProperty("workingMessage");
+
+            await tui.triggerShortcut("ext.builtin:progress.prepare");
+            expect(tui.latest().workingMessage).toBe("Preparing another run");
+            expect(await tui.reloadExtensions()).toMatchObject({ ok: true });
+            expect(tui.latest()).not.toHaveProperty("workingMessage");
+          } finally {
+            clearMessage.resolve();
+            restoreMessage.resolve();
+            finishRun.resolve();
+            writeLateMessage.resolve();
+            if (tui.mounted()) {
+              await awaitIdle(tui);
+              expect(await tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+              expect(await exited).toBe(0);
+            }
+          }
+        },
+      );
+    });
+  });
+
+  it("keeps late Extension Tool writes from restoring a finished run's working message", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const repoRoot = join(directory, "repo");
+      const agentHome = join(directory, "home");
+      await cp(NAMED_TASK_REPO, repoRoot, { recursive: true });
+
+      const releaseLateWrites = Promise.withResolvers<void>();
+      const lateWrites: Promise<void>[] = [];
+      const progress: BuiltinExtensionDescriptor = {
+        id: "builtin:tool-progress",
+        setup(api) {
+          api.on("tool_call", (_event, ctx) => {
+            ctx.ui.setWorkingMessage("Preparing a tool");
+            lateWrites.push(
+              releaseLateWrites.promise.then(() => {
+                ctx.ui.setWorkingMessage("Stale tool_call progress");
+              }),
+            );
+          });
+          api.registerTool({
+            name: "check_progress",
+            description: "Check progress",
+            parameters: Type.Object({}),
+            mutation: "read_only",
+            async execute(_prepared, ctx) {
+              ctx.ui.setWorkingMessage("Executing a tool");
+              lateWrites.push(
+                releaseLateWrites.promise.then(() => {
+                  ctx.ui.setWorkingMessage("Stale execute progress");
+                }),
+              );
+              return { isError: false, content: "Check complete." };
+            },
+          });
+        },
+      };
+
+      await withProvider(
+        inOrder([
+          () => googleToolCallsResponse([{ name: "check_progress", id: "check-1", args: {} }]),
+          () => googleTextResponse("Done."),
+        ]),
+        async () => {
+          const { tui, exited } = startInteractive({
+            cwd: directory,
+            repoRoot,
+            agentHome,
+            builtins: [progress],
+          });
+          await waitFor(() => tui.mounted(), "TUI mount");
+          try {
+            expect(
+              await tui.act("session.submit", { text: "Check progress", kind: "steer" }),
+            ).toMatchObject({ ok: true });
+            await awaitOutcomes(tui, 1);
+            await awaitIdle(tui);
+            expect(lateWrites).toHaveLength(2);
+            expect(tui.latest()).not.toHaveProperty("workingMessage");
+
+            releaseLateWrites.resolve();
+            await Promise.all(lateWrites);
+            expect(tui.latest()).not.toHaveProperty("workingMessage");
+          } finally {
+            releaseLateWrites.resolve();
+            await awaitIdle(tui);
+            expect(await tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+            expect(await exited).toBe(0);
+          }
+        },
+      );
+    });
+  });
+
   it("exercises User Extension + replaceable Built-in Extension across Extension Tools, wrapTool, tool_call block, input hooks, run_event, prompt sections, UI primitives, renderers, entries+Resume, and live reload", async () => {
     await withTemporaryDirectory(async (directory) => {
       const repoRoot = join(directory, "repo");

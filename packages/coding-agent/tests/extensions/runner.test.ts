@@ -45,6 +45,7 @@ function createStubUI(): ExtensionUIContext {
       return undefined;
     },
     notify() {},
+    setWorkingMessage() {},
     setStatus() {},
     setWidget() {},
   };
@@ -1193,6 +1194,7 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
       notify(text) {
         uiCalls.push(`${extId}:notify:${text}`);
       },
+      setWorkingMessage() {},
       setStatus() {},
       setWidget() {},
     });
@@ -2267,6 +2269,7 @@ describe("ExtensionRunner — resources_discover hook (ADR 0015 §5)", () => {
         notify: (text) => {
           uiCalls.push(`notify:${text}`);
         },
+        setWorkingMessage: () => undefined,
         setStatus: () => undefined,
         setWidget: () => undefined,
       },

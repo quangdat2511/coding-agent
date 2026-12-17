@@ -70,6 +70,7 @@ export interface ExtensionUiState {
   readonly pendingDialogs: readonly PendingExtensionDialog[];
   // Extension load order, then key.
   readonly statuses: readonly ExtensionStatusEntry[];
+  readonly workingMessage?: string;
   readonly widgets: readonly ExtensionWidgetEntry[];
   readonly shortcuts: readonly ExtensionShortcutEntry[];
 }
@@ -98,7 +99,10 @@ export interface ExtensionUiStore {
   clearApprovals(): void;
   // Closes every open dialog with its no-answer value (Agent Run cancellation, Session switch).
   closeDialogs(): void;
-  // Closes every dialog and drops every status and widget (Extension Reload, session_shutdown).
+  // Drops the working message when its Agent Run ends.
+  clearWorkingMessage(): void;
+  // Closes every dialog and drops statuses, widgets, and the working message (Extension Reload,
+  // session_shutdown).
   clear(): void;
   setShortcuts(shortcuts: readonly ExtensionShortcutEntry[]): void;
 }
@@ -220,6 +224,7 @@ export function createExtensionUiStore(options: ExtensionUiStoreOptions): Extens
   const queue: QueueItem[] = [];
   const statuses = new Map<string, ExtensionStatusEntry>();
   const widgets = new Map<string, ExtensionWidgetEntry>();
+  let workingMessage: string | undefined;
   let shortcuts: readonly ExtensionShortcutEntry[] = [];
   const contexts = new Map<string, ExtensionUIContext>();
 
@@ -315,6 +320,12 @@ export function createExtensionUiStore(options: ExtensionUiStoreOptions): Extens
   const optionalString = (value: unknown): boolean =>
     value === undefined || typeof value === "string";
 
+  function setWorkingMessage(text: string | undefined): void {
+    if (text === workingMessage) return;
+    workingMessage = text;
+    changed();
+  }
+
   function create(extensionId: string): ExtensionUIContext {
     return Object.freeze<ExtensionUIContext>({
       select(title, selectOptions, dialogOptions) {
@@ -370,6 +381,13 @@ export function createExtensionUiStore(options: ExtensionUiStoreOptions): Extens
         const shown: ExtensionNotifyLevel =
           typeof level === "string" && NOTIFY_LEVELS.has(level) ? level : "info";
         options.onNotify(extensionId, text, shown);
+      },
+      setWorkingMessage(text) {
+        if (!optionalString(text)) {
+          diagnose(extensionId, "ctx.ui.setWorkingMessage was called with invalid arguments");
+          return;
+        }
+        setWorkingMessage(text);
       },
       setStatus(key, spans) {
         updateKeyedEntry({
@@ -541,6 +559,7 @@ export function createExtensionUiStore(options: ExtensionUiStoreOptions): Extens
           item.type === "dialog" ? [pendingOf(item.dialog)] : [],
         ),
         statuses: ordered(statuses.values()),
+        ...(workingMessage === undefined ? {} : { workingMessage }),
         widgets: ordered(widgets.values()),
         shortcuts: [...shortcuts],
       };
@@ -597,9 +616,11 @@ export function createExtensionUiStore(options: ExtensionUiStoreOptions): Extens
       activateAfterApprovalRemoval();
     },
     closeDialogs: closeAll,
+    clearWorkingMessage: () => setWorkingMessage(undefined),
     clear() {
       const closedDialogs = removeAllDialogs();
-      const hadEntries = statuses.size > 0 || widgets.size > 0;
+      const hadEntries = statuses.size > 0 || widgets.size > 0 || workingMessage !== undefined;
+      workingMessage = undefined;
       statuses.clear();
       widgets.clear();
       if (closedDialogs) activate();

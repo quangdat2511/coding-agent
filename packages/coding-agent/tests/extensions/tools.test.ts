@@ -52,6 +52,7 @@ function createStubExtensionContext(overrides?: Partial<ExtensionContext>): Exte
         return undefined;
       },
       notify() {},
+      setWorkingMessage() {},
       setStatus() {},
       setWidget() {},
     },

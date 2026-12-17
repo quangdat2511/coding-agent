@@ -132,6 +132,64 @@ describe("the top border", () => {
     expect(topBorder(terminal).right).toBe("● idle");
   });
 
+  it.each([
+    [120, 40, "~/shop · fix login redirect"],
+    [80, 36, "~/shop · fix login red…"],
+    [50, 21, "~/shop…"],
+  ])("shows the Repository Root and Model Turn at %i columns", async (columns, cap, left) => {
+    const terminal = createTestTerminal(columns, ROWS);
+    const tui = mountOn(
+      terminal,
+      { sessionView: [], session: SHOP, run: RUN, workingMessage: "界".repeat(25) },
+      undefined,
+      {},
+      { now: manualClock().now },
+    );
+    await tui.flush();
+    expect(topBorder(terminal).left).toBe(left);
+    expect(topBorder(terminal).right).toBe(
+      `⠋ ${"界".repeat(Math.floor((cap - 1) / 2))}… · turn 2/4`,
+    );
+  });
+
+  it("shows a working message on one row and restores the default running label on clear", async () => {
+    const model = { sessionView: [], run: RUN };
+    const { tui, terminal } = mount({ ...model, workingMessage: "Checking\rfiles\nwith\ttests" });
+    await tui.flush();
+    expect(topBorder(terminal).right).toBe("⠋ Checking files with tests · turn 2/4");
+
+    tui.update({ ...model, workingMessage: "\r\n\t" });
+    await tui.flush();
+    expect(topBorder(terminal).right).toBe("⠋ running · turn 2/4");
+
+    tui.update({ sessionView: [], workingMessage: "Queued for a future run" });
+    await tui.flush();
+    expect(topBorder(terminal).right).toBe("● idle");
+  });
+
+  it.each([
+    [24, "⠋ abc… · turn 2/4"],
+    [23, ""],
+  ])(
+    "requires at least four columns for a working message at %i columns",
+    async (columns, right) => {
+      const terminal = createTestTerminal(columns, ROWS);
+      const tui = mountOn(
+        terminal,
+        { sessionView: [], run: RUN, workingMessage: "abcdef" },
+        undefined,
+        {},
+        { now: manualClock().now },
+      );
+      await tui.flush();
+      // On the narrower terminal even the default running label exceeds the border budget.
+      const top = terminal.screen()[0];
+      expect(top).toEndWith("─╮");
+      if (right === "") expect(top).not.toContain("⠋");
+      else expect(top).toContain(right);
+    },
+  );
+
   it("stops the spinner when the first frame fails", async () => {
     const terminal = createTestTerminal(COLUMNS, ROWS);
     // An entry kind the Session view cannot lay out makes the first frame throw after the spinner

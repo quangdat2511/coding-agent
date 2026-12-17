@@ -176,6 +176,7 @@ export interface ExtensionRunner {
   beginExtensionLoad(extensionId: string, source: ExtensionSource): ExtensionRunnerLoadTransaction;
   registerLoadedExtension(extension: LoadedExtension): void;
   getExtensionContext(extensionId: string): ExtensionContext;
+  getToolContext(extensionId: string, signal: AbortSignal): ExtensionContext;
   setSessionId(sessionId: string): void;
   setActiveRun(runId: string, signal: AbortSignal): void;
   clearActiveRun(): void;
@@ -505,7 +506,7 @@ class ExtensionObserverQueue {
   constructor(
     private readonly extensionId: string,
     private readonly getHandlers: () => readonly ExtensionHookHandlerMap["run_event"][],
-    private readonly getContext: () => ExtensionContext,
+    private readonly getContext: (event: RunEvent) => ExtensionContext,
     private readonly isStopped: () => boolean,
     private readonly redact: (text: string) => string,
     private readonly emitIssue: IssueEmitter,
@@ -570,7 +571,7 @@ class ExtensionObserverQueue {
           const nextEvent = this.queue.shift();
           if (nextEvent === undefined) break;
           const handlers = this.getHandlers();
-          const ctx = this.getContext();
+          const ctx = this.getContext(nextEvent);
           for (const handler of handlers) {
             if (this.isStopped()) break;
             try {
@@ -791,6 +792,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
     disallowedDialogHook?: DialogDisallowedHook,
     guardOptions?: {
       readonly assertValid?: () => void;
+      readonly canSetWorkingMessage?: () => boolean;
       readonly wrapDialogOpts?: (
         opts?: ExtensionDialogOptions,
       ) => ExtensionDialogOptions | undefined;
@@ -847,6 +849,10 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       },
       notify(text, level) {
         resolveBaseUI(extensionId, assertValid).notify(text, level);
+      },
+      setWorkingMessage(text) {
+        const ui = resolveBaseUI(extensionId, assertValid);
+        if (guardOptions?.canSetWorkingMessage?.() !== false) ui.setWorkingMessage(text);
       },
       setStatus(key, spans) {
         resolveBaseUI(extensionId, assertValid).setStatus(key, spans);
@@ -934,10 +940,13 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
   const getHookContextWithoutDialogs = (
     extensionId: string,
     hook: DialogDisallowedHook,
-    extraSignal?: AbortSignal,
+    {
+      extraSignal,
+      canSetWorkingMessage,
+    }: { extraSignal?: AbortSignal; canSetWorkingMessage?: () => boolean } = {},
   ): ExtensionContext => {
     const baseCtx = getExtensionContext(extensionId);
-    const restrictedUI = createGuardedUI(extensionId, hook);
+    const restrictedUI = createGuardedUI(extensionId, hook, { canSetWorkingMessage });
     const descriptorMap: PropertyDescriptorMap = {
       ui: {
         get() {
@@ -966,14 +975,27 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
     return Object.freeze(Object.create(baseCtx, descriptorMap) as ExtensionContext);
   };
 
-  const getToolCallContext = (extensionId: string, prepSignal: AbortSignal): ExtensionContext => {
+  const getToolContext = (extensionId: string, toolSignal: AbortSignal): ExtensionContext => {
     const baseCtx = getExtensionContext(extensionId);
-    const signals: AbortSignal[] = [prepSignal, runnerAbortController.signal];
+    const runId = activeRunId;
+    // A tool hook or execute callback can resume after cancellation or after a Follow-up starts.
+    const ui = createGuardedUI(extensionId, undefined, {
+      canSetWorkingMessage: () =>
+        runId !== undefined && activeRunId === runId && !toolSignal.aborted,
+    });
+    const signals: AbortSignal[] = [toolSignal, runnerAbortController.signal];
     if (activeRunSignal !== undefined) {
       signals.push(activeRunSignal);
     }
     return Object.freeze(
       Object.create(baseCtx, {
+        ui: {
+          get() {
+            assertNotInvalidated(extensionId, "Context");
+            return ui;
+          },
+          enumerable: true,
+        },
         signal: signalDescriptor(extensionId, signals),
       }) as ExtensionContext,
     );
@@ -1078,7 +1100,11 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       const observerQueue = new ExtensionObserverQueue(
         extensionId,
         () => filterExtensionHandlers(hooks, "run_event"),
-        () => getHookContextWithoutDialogs(extensionId, "run_event"),
+        (event) =>
+          getHookContextWithoutDialogs(extensionId, "run_event", {
+            // Queued observers can run after their Agent Run has settled.
+            canSetWorkingMessage: () => event.type !== "run_settled" && event.runId === activeRunId,
+          }),
         () => observersStopped || invalidated,
         redact,
         emitIssue,
@@ -1356,6 +1382,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
     beginExtensionLoad,
     registerLoadedExtension,
     getExtensionContext,
+    getToolContext,
     setSessionId(sessionId: string): void {
       if (invalidated) return;
       currentSessionId = sessionId;
@@ -1463,7 +1490,9 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
         if (isShortCircuited()) {
           return fallback;
         }
-        const ctx = getHookContextWithoutDialogs(extensionId, "cache_warming_decision", signal);
+        const ctx = getHookContextWithoutDialogs(extensionId, "cache_warming_decision", {
+          extraSignal: signal,
+        });
         let outcome: unknown;
         let abortHandler: (() => void) | undefined;
         const aborted = signal
@@ -1591,7 +1620,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
           if (handlers.length > 0) {
             const toolCallId = resolveToolCallId(tool.name);
             for (const { extensionId, handler } of handlers) {
-              const ctx = getToolCallContext(extensionId, prepCtx.signal);
+              const ctx = getToolContext(extensionId, prepCtx.signal);
               const event: ToolCallEvent = {
                 toolCallId,
                 toolName: tool.name,

@@ -52,6 +52,9 @@ type PendingDialogsMirror = Assert<
     NonNullable<TuiModel["pendingDialogs"]>
   >
 >;
+type WorkingMessageMirror = Assert<
+  Bidirectional<Pick<ControllerState, "workingMessage">, Pick<TuiModel, "workingMessage">>
+>;
 type StatusesMirror = Assert<
   Bidirectional<NonNullable<ControllerState["statuses"]>, NonNullable<TuiModel["statuses"]>>
 >;
@@ -87,12 +90,13 @@ describe("TuiActions and TuiModel mirror types", () => {
       SessionMirror,
       PendingDialogsMirror,
       StatusesMirror,
+      WorkingMessageMirror,
       WidgetsMirror,
       ShortcutsMirror,
       KeybindingsMirror,
       SlashCommandsMirror,
       CompactionMirror,
-    ] = [true, true, true, true, true, true, true, true, true, true, true];
+    ] = [true, true, true, true, true, true, true, true, true, true, true, true];
     expect(checks.every((check) => check === true)).toBe(true);
     expect(typeof asHandler).toBe("function");
   });
