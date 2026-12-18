@@ -10,6 +10,7 @@ import type {
   ExtensionWidgetEntry,
   PendingExtensionDialog,
 } from "./types.ts";
+import { windowTop } from "./viewport.ts";
 
 // What Extensions put on screen (ADR 0011 §5): Extension Statuses below the Footer, Extension
 // Widgets above the Queue strip and Extension Dialogs in the overlay slot. All arrive as plain
@@ -252,15 +253,6 @@ export function dialogFieldLayout(
       throw new Error(`Unhandled dialog: ${JSON.stringify(unhandled)}`);
     }
   }
-}
-
-// The window of a select's options: it moves only as far as it must to show the selected one.
-function windowTop(selected: number, top: number, rows: number, count: number): number {
-  let next = Math.min(top, selected);
-  if (selected >= next + rows) {
-    next = selected - rows + 1;
-  }
-  return Math.max(0, Math.min(next, count - rows));
 }
 
 // The dialog's rows on the terminal. When rows are short, the selected option comes first, then a

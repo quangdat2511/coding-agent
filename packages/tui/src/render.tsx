@@ -75,6 +75,7 @@ import {
   describeQuitRefusal,
   describeResumeRefusal,
   describeSendNowRefusal,
+  describeSettingsGetRefusal,
   describeSubmitRefusal,
   NEW_SESSION_DURING_RUN,
   newSessionConfirmation,
@@ -84,10 +85,23 @@ import {
   resumeConfirmation,
   SELECTED_FOLLOW_UP_STARTED,
   SELECTED_STEER_TAKEN,
+  SETTINGS_NOT_READ,
+  type SettingsUpdateOutcome,
   STEER_GOES_FIRST,
   unresumable,
 } from "./replies.ts";
 import { hasCompactionNotes, type NotesView, sessionViewRows, TASK_MARKER } from "./rows.ts";
+import { type SettingsLayout, settingsField, settingsLayout } from "./settings-layout.ts";
+import {
+  labelledFeedback,
+  OPENED_SETTINGS,
+  type SettingsAction,
+  type SettingsMode,
+  type SettingsState,
+  type SettingUpdate,
+  settingReplied,
+  settingsStep,
+} from "./settings-state.ts";
 import type {
   PendingApproval,
   PendingExtensionDialog,
@@ -272,6 +286,8 @@ export function mountTui(
   let pickerOpenings = 0;
   // The first Session row of the picker in view, kept from frame to frame.
   let pickerTop = 0;
+  let settingsOpenings = 0;
+  let settingsListTop = 0;
   // The order in which the Approval and the Extension Dialogs first showed in the model. They share
   // one first-in, first-out queue, and the person answers the one that came first (ADR 0011 §5.2).
   const arrivals = new Map<string, number>();
@@ -404,10 +420,11 @@ export function mountTui(
     // border.
     const mode = modeNow();
     const approvalOpen = mode === "approval" || mode === "reason";
-    // The Session picker takes the place of the Session view and the Queue strip, and an Extension
-    // Dialog, like the Approval overlay, gets the rows the strip and the Extension Widgets would
-    // take.
-    const stripHidden = approvalOpen || mode === "dialog" || mode === "picker";
+    // The Session picker and /settings take the place of the Session view and the Queue strip, and an
+    // Extension Dialog, like the Approval overlay, gets the rows the strip and the Extension Widgets
+    // would take.
+    const stripHidden =
+      approvalOpen || mode === "dialog" || mode === "picker" || isSettingsMode(mode);
     const widgets = stripHidden ? [] : widgetRows(model.widgets, inner);
     const statuses = extensionStatusSpans(model.statuses, inner);
     // The selected item expands, and an edit grows, to as many rows as the Prompt does.
@@ -515,6 +532,10 @@ export function mountTui(
         return "edit";
       case "picker":
         return "picker";
+      case "settings":
+      case "settingsFilter":
+      case "settingsEdit":
+        return mode;
       case "approval":
         return summaryRows === 0 ? "denyOnly" : "approval";
       case "reason":
@@ -605,6 +626,12 @@ export function mountTui(
       picker = laidOut.rows;
       pickerTop = laidOut.top;
     }
+    let settings: SettingsLayout | undefined;
+    if (isSettingsMode(mode) && input.settings !== undefined) {
+      const size = { columns: inner, height: viewportHeight };
+      settings = settingsLayout(input.settings, size, settingsListTop);
+      settingsListTop = settings.listTop;
+    }
     let cursor: { x: number; y: number } | undefined;
     if (mode === "prompt") {
       cursor = promptCell(frame, prompt.cursor.row, prompt.cursor.column);
@@ -631,6 +658,8 @@ export function mountTui(
         border + 1 + dialogProps.view.cursor.column,
         boxTop + border + dialogProps.view.cursor.row,
       );
+    } else if (settings?.cursor !== undefined) {
+      cursor = sessionViewCell(frame, settings.cursor.x, settings.cursor.y);
     } else if (reason !== undefined && overlay.height > 0) {
       cursor = sessionViewCell(
         frame,
@@ -647,6 +676,7 @@ export function mountTui(
           title={sessionTitle(model.session, home)}
           state={runState(model.run, now(), model.queue.waiting, model.compaction)}
           picker={picker}
+          settings={settings?.rows}
           widgets={frame.widgets > 0 ? widgets : []}
           queue={queueRows}
           autocomplete={laidOutAutocomplete}
@@ -678,7 +708,11 @@ export function mountTui(
             );
           }}
           onPaste={(text: string) => perform(routePaste(modeNow(), text, dialogOnTop()?.kind))}
-          onWheel={(direction) => draw(direction * WHEEL_ROWS)}
+          onWheel={(direction) => {
+            if (settings === undefined) {
+              draw(direction * WHEEL_ROWS);
+            }
+          }}
         />
       </StylingProvider>,
     );
@@ -749,6 +783,8 @@ export function mountTui(
             }
           } else if (mode === "prompt") {
             input = { ...input, prompt: edit(input.prompt, action, promptLayout) };
+          } else if (isSettingsMode(mode)) {
+            stepSettings(action);
           }
           break;
         case "submit":
@@ -760,6 +796,8 @@ export function mountTui(
             answerDialog(dialog);
           } else if (mode === "prompt") {
             submitTask("steer");
+          } else if (isSettingsMode(mode)) {
+            stepSettings(action);
           }
           break;
         case "selectQueue": {
@@ -780,6 +818,8 @@ export function mountTui(
             moveSelection(action.direction);
           } else if (mode === "picker") {
             movePicker(action.direction);
+          } else if (isSettingsMode(mode)) {
+            stepSettings(action);
           } else if (mode === "dialog" && dialog?.kind === "select") {
             const state = dialogStateOf(dialog);
             const last = Math.max(0, dialog.options.length - 1);
@@ -846,6 +886,16 @@ export function mountTui(
             input = { ...input, selected: undefined };
           } else if (mode === "picker") {
             input = { ...input, picker: undefined };
+          } else if (isSettingsMode(mode)) {
+            stepSettings(action);
+          }
+          break;
+        case "filterSettings":
+        case "editSetting":
+        case "switchScope":
+        case "unsetSetting":
+          if (mode === "settings") {
+            stepSettings(action);
           }
           break;
         case "followUp":
@@ -1030,6 +1080,10 @@ export function mountTui(
     switch (action.type) {
       case "open_picker":
         openPicker();
+        draw();
+        break;
+      case "open_settings":
+        openSettings();
         draw();
         break;
       case "confirm_new":
@@ -1225,7 +1279,7 @@ export function mountTui(
     }
     const opening = ++pickerOpenings;
     pickerTop = 0;
-    input = { ...input, picker: { taken: new Map() } };
+    input = { ...input, settings: undefined, picker: { taken: new Map() } };
     handlers.onAction("session.list", {}).then(
       (reply) => {
         const picker = input.picker;
@@ -1257,6 +1311,69 @@ export function mountTui(
         showNotice(`The request failed: ${messageOf(error)}`);
       },
     );
+  }
+
+  function openSettings() {
+    const opening = ++settingsOpenings;
+    settingsListTop = 0;
+    input = { ...input, picker: undefined, settings: OPENED_SETTINGS };
+    const close = (notice: string) => {
+      input = { ...input, settings: undefined };
+      showNotice(notice);
+    };
+    handlers.onAction("settings.get", {}).then(
+      (reply) => {
+        const { settings } = input;
+        if (settings === undefined || opening !== settingsOpenings) {
+          return;
+        }
+        if (!reply.ok) {
+          close(describeSettingsGetRefusal(reply.reason));
+          return;
+        }
+        input = { ...input, settings: { ...settings, snapshot: reply.snapshot } };
+        draw();
+      },
+      () => {
+        if (input.settings !== undefined && opening === settingsOpenings) {
+          close(SETTINGS_NOT_READ);
+        }
+      },
+    );
+  }
+
+  function stepSettings(action: SettingsAction) {
+    if (input.settings === undefined) {
+      return;
+    }
+    const { inner, frame } = measure();
+    const size = { columns: inner, height: frame.sessionViewHeight };
+    const { state, update } = settingsStep(
+      input.settings,
+      action,
+      settingsField(input.settings, size),
+    );
+    input = { ...input, settings: state };
+    if (state !== undefined && update !== undefined) {
+      updateSetting(state, update);
+    }
+  }
+
+  function updateSetting(sentFrom: SettingsState, update: SettingUpdate) {
+    const opening = settingsOpenings;
+    const answered = (outcome: SettingsUpdateOutcome) => {
+      if (opening === settingsOpenings && input.settings !== undefined) {
+        input = { ...input, settings: settingReplied(input.settings, update, outcome) };
+        draw();
+        return;
+      }
+      const notice = labelledFeedback(sentFrom, update, outcome);
+      if (notice !== undefined) {
+        showNotice(notice);
+      }
+    };
+    // The error is not shown: it may quote the value of the setting.
+    handlers.onAction("settings.update", update).then(answered, () => answered("failed"));
   }
 
   // Up and Down move the picker's selection and stop at the first and the last row.
@@ -1531,6 +1648,10 @@ export function mountTui(
     },
     flush: () => mounted.waitUntilRenderFlush(),
   };
+}
+
+function isSettingsMode(mode: InputMode): mode is SettingsMode {
+  return mode === "settings" || mode === "settingsFilter" || mode === "settingsEdit";
 }
 
 // The picker with a row that lost the race to another terminal, shown as open there.

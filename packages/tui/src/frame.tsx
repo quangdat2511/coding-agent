@@ -12,6 +12,8 @@ import type { PickerMark, PickerRow } from "./picker.ts";
 import { BADGE_COLUMNS, EDIT_MARKER, type QueueStripRow, textColumn } from "./queue-strip.ts";
 import { type RowSpan, type SessionViewRow, TASK_CONTINUATION, TASK_MARKER } from "./rows.ts";
 import { SessionView, ToneText } from "./session-view.tsx";
+import type { SettingsRow } from "./settings-layout.ts";
+import { SettingsView } from "./settings-view.tsx";
 import { useTerminalInput, type WheelDirection } from "./terminal-input.ts";
 import { oneLine, truncate } from "./text.ts";
 import type {
@@ -221,6 +223,7 @@ export function Frame({
   title,
   state,
   picker,
+  settings,
   widgets,
   queue,
   autocomplete,
@@ -247,6 +250,7 @@ export function Frame({
   state: { readonly text: string; readonly color: string };
   // The rows of the Session picker while it is open, drawn in place of the Session view.
   picker: readonly PickerRow[] | undefined;
+  settings: readonly SettingsRow[] | undefined;
   // The rows of the Extension Widgets, as many as the layout gives them: all or none.
   widgets: readonly (readonly RowSpan[])[];
   // The rows of the Queue strip, as many as the layout gives it.
@@ -298,10 +302,12 @@ export function Frame({
       ) : null}
       {layout.sessionViewHeight > 0 ? (
         <Sides height={layout.sessionViewHeight} inner={inner}>
-          {picker === undefined ? (
-            <SessionView rows={rows} height={layout.sessionViewHeight} />
-          ) : (
+          {picker !== undefined ? (
             <PickerView rows={picker} height={layout.sessionViewHeight} />
+          ) : settings !== undefined ? (
+            <SettingsView rows={settings} height={layout.sessionViewHeight} />
+          ) : (
+            <SessionView rows={rows} height={layout.sessionViewHeight} />
           )}
           {overlay === undefined || picker !== undefined ? null : (
             <ApprovalOverlay

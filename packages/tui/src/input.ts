@@ -1,6 +1,12 @@
 import type { EditAction, Editor } from "./editor.ts";
 import type { DialogState } from "./extension-ui.ts";
 import { bindingOf, isExtensionCommand, type KeyBindings, matchesKey } from "./keys.ts";
+import {
+  type SettingsCommand,
+  type SettingsMode,
+  type SettingsState,
+  settingsMode,
+} from "./settings-state.ts";
 import type {
   PendingApproval,
   PendingExtensionDialog,
@@ -11,15 +17,26 @@ import type {
 // The input policy: which mode has the keyboard and what each key press or paste means in it. It
 // decides which actions a key stands for, and mountTui carries them out, so a new mode adds an
 // entry to MODES here instead of key handling in a component. The Prompt reads its keys from the
-// key table (keys.ts); the Approval overlay and its deny reason keep fixed keys (ADR 0009 §8.7).
+// key table (keys.ts); the Approval overlay and its deny reason (ADR 0009 §8.7) and /settings keep
+// fixed keys.
 
-// Which part of the TUI has the keyboard. The Session view shares every mode: Page Up and Page Down
-// scroll it in each. "prompt" types a Coding Task, "queue" selects a queued item to send now, edit
+// Which part of the TUI has the keyboard. Page Up and Page Down scroll the Session view in each mode
+// that shows it. "prompt" types a Coding Task, "queue" selects a queued item to send now, edit
 // or delete (the queue selection mode), "edit" types the new text of a queued item, "picker" picks
-// a Session to resume in the Session picker, "approval" decides the pending Approval, "reason"
-// types why it is denied and "dialog" answers the Extension Dialog on top. The Approval overlay and
-// an Extension Dialog take the keys from any other mode, which comes back once they are decided.
-export type InputMode = "prompt" | "queue" | "edit" | "picker" | "approval" | "reason" | "dialog";
+// a Session to resume in the Session picker, "settings" picks a setting in /settings,
+// "settingsFilter" types the filter of its list and "settingsEdit" the new value of a setting,
+// "approval" decides the pending Approval, "reason" types why it is denied and "dialog" answers the
+// Extension Dialog on top. The Approval overlay and an Extension Dialog take the keys from any other
+// mode, which comes back once they are decided.
+export type InputMode =
+  | "prompt"
+  | "queue"
+  | "edit"
+  | "picker"
+  | SettingsMode
+  | "approval"
+  | "reason"
+  | "dialog";
 
 // What an Extension Dialog asks for, which decides its keys.
 export type DialogKind = PendingExtensionDialog["kind"];
@@ -61,6 +78,7 @@ export interface InputState {
   // confirmation gave: the next key, if it is a cancel key too, quits and discards that many.
   readonly quitPending?: number;
   readonly picker?: PickerState;
+  readonly settings?: SettingsState;
   // The Extension Dialog on top: its text, selection and whether a key has been accepted for it.
   // It starts again for each dialog.
   readonly dialog?: DialogState;
@@ -91,6 +109,9 @@ export function inputMode(
     }
     if (state.picker !== undefined) {
       return "picker";
+    }
+    if (state.settings !== undefined) {
+      return settingsMode(state.settings);
     }
     return state.selected === undefined ? "prompt" : "queue";
   }
@@ -182,7 +203,7 @@ export type KeyAction =
   | { readonly kind: "editItem" }
   | { readonly kind: "deleteItem" }
   // Leaves the queue selection mode or the Session picker for the Prompt, or an edit for the queue
-  // selection mode.
+  // selection mode. In /settings it drops the edit, then the filter, and then closes the view.
   | { readonly kind: "leave" }
   // Ctrl+N: switches to a new Session.
   | { readonly kind: "newSession" }
@@ -191,7 +212,8 @@ export type KeyAction =
   // Enter in the Session picker: resumes the selected Session.
   | { readonly kind: "resume" }
   // Ctrl+O: shows or hides the notes of every compaction row.
-  | { readonly kind: "toggleNotes" };
+  | { readonly kind: "toggleNotes" }
+  | SettingsCommand;
 
 // The keys that decide the pending Approval, as the overlay and the key hints name them.
 export const ALLOW_KEY = "y";
@@ -222,6 +244,41 @@ export const DIALOG_SUBMIT_KEY = "enter";
 export const DIALOG_DISMISS_KEY = "escape";
 export const DIALOG_NEW_LINE_KEYS = ["shift+enter", "ctrl+j"] as const;
 
+export const SETTINGS_KEYS = {
+  edit: ["enter", "space"],
+  editGlobal: ["g"],
+  editRepo: ["r"],
+  switchScope: ["tab"],
+  unset: ["x", "backspace", "delete"],
+  filter: ["/"],
+  up: ["up", "k"],
+  down: ["down", "j"],
+  submit: ["enter"],
+  leave: ["escape"],
+  cancel: ["ctrl+c"],
+} as const;
+
+type SettingsActions = readonly (readonly [readonly string[], KeyAction])[];
+
+const SETTINGS_ACTIONS: SettingsActions = [
+  [SETTINGS_KEYS.cancel, CANCEL],
+  [SETTINGS_KEYS.leave, LEAVE],
+  [SETTINGS_KEYS.up, { kind: "select", direction: -1 }],
+  [SETTINGS_KEYS.down, { kind: "select", direction: 1 }],
+  [SETTINGS_KEYS.filter, { kind: "filterSettings" }],
+  [SETTINGS_KEYS.switchScope, { kind: "switchScope" }],
+  [SETTINGS_KEYS.edit, { kind: "editSetting" }],
+  [SETTINGS_KEYS.editGlobal, { kind: "editSetting", scope: "global" }],
+  [SETTINGS_KEYS.editRepo, { kind: "editSetting", scope: "repo" }],
+  [SETTINGS_KEYS.unset, { kind: "unsetSetting" }],
+];
+
+const SETTINGS_TEXT_ACTIONS: SettingsActions = [
+  [SETTINGS_KEYS.cancel, CANCEL],
+  [SETTINGS_KEYS.leave, LEAVE],
+  [SETTINGS_KEYS.submit, SUBMIT],
+];
+
 // What one mode does with a key press and with pasted text. `dialog` is the kind of the Extension
 // Dialog on top, which only the dialog mode reads.
 interface ModePolicy {
@@ -249,6 +306,9 @@ const MODES: Record<InputMode, ModePolicy> = {
   queue: { key: routeQueueKey, paste: () => [] },
   edit: { key: routeEditKey, paste: (text) => insert(text, LINES) },
   picker: { key: routePickerKey, paste: () => [] },
+  settings: { key: routeSettingsKey, paste: () => [] },
+  settingsFilter: { key: routeSettingsFilterKey, paste: (text) => insert(text, ONE_ROW) },
+  settingsEdit: { key: routeSettingsText, paste: (text) => insert(text, ONE_ROW) },
   approval: { key: routeApprovalKey, paste: () => [] },
   reason: { key: routeReasonKey, paste: (text) => insert(text, ONE_ROW) },
   dialog: {
@@ -395,6 +455,40 @@ function routePickerKey(input: string, key: KeyPress, bindings: KeyBindings): re
     return [{ kind: "select", direction: 1 }];
   }
   return [];
+}
+
+function settingsAction(
+  actions: SettingsActions,
+  input: string,
+  key: KeyPress,
+): KeyAction | undefined {
+  const withoutShift = { ...key, shift: false };
+  const pressed = (keyString: string) =>
+    matchesKey(keyString, input, keyString.length === 1 ? withoutShift : key);
+  return actions.find(([keys]) => keys.some(pressed))?.[1];
+}
+
+function routeSettingsKey(input: string, key: KeyPress): readonly KeyAction[] {
+  const action = settingsAction(SETTINGS_ACTIONS, input, key);
+  return action === undefined ? [] : [action];
+}
+
+function routeSettingsFilterKey(input: string, key: KeyPress): readonly KeyAction[] {
+  return key.upArrow || key.downArrow
+    ? routeSettingsKey(input, key)
+    : routeSettingsText(input, key);
+}
+
+// Page Up and Page Down do nothing here: the Session view they scroll is hidden.
+function routeSettingsText(input: string, key: KeyPress): readonly KeyAction[] {
+  const action = settingsAction(SETTINGS_TEXT_ACTIONS, input, key);
+  if (action !== undefined) {
+    return [action];
+  }
+  if (key.return || matchesKey(LINE_FEED_KEY, input, key) || routeScroll(key) !== undefined) {
+    return [];
+  }
+  return routeTextKey(input, key, ONE_ROW);
 }
 
 // An edit of a queued item types lines as the Prompt does: Enter saves, the new line keys start a

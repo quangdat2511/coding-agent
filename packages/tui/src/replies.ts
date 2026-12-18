@@ -1,4 +1,10 @@
-import type { TuiActions, TuiSessionHolder, TuiSessionListEntry } from "./types.ts";
+import type {
+  SettingEntry,
+  SettingsUpdateReply,
+  TuiActions,
+  TuiSessionHolder,
+  TuiSessionListEntry,
+} from "./types.ts";
 
 // The words of every refusal the TUI can get back. The Session Controller replies with a code, and
 // the TUI words it for the Action it asked for (ADR 0009 §7.3 and §8.1).
@@ -415,6 +421,96 @@ export function describeCompactionCancelRefusal(reason: Refusal<"compaction.canc
     default: {
       const unhandled: never = reason;
       throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+export const SETTINGS_NOT_READ = "The settings could not be read.";
+
+export function describeSettingsGetRefusal(reason: Refusal<"settings.get">): string {
+  switch (reason.code) {
+    case "compacting":
+      return "A compaction is running; open /settings once it ends.";
+    case "reloading":
+      return "Extensions are reloading; open /settings once reload completes.";
+    case "stopping":
+      return STOPPING;
+    default: {
+      const unhandled: never = reason;
+      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+export type SettingsUpdateOutcome = SettingsUpdateReply | "failed";
+
+export function describeSettingsUpdate(
+  outcome: SettingsUpdateOutcome,
+  entry: SettingEntry | undefined,
+): string | undefined {
+  if (outcome === "failed") {
+    return "The request failed; the setting may not have changed.";
+  }
+  if (!outcome.ok) {
+    return describeSettingsUpdateRefusal(outcome.reason, entry);
+  }
+  return (
+    outcome.notice ??
+    (outcome.persisted
+      ? undefined
+      : "The change is in effect but was not saved to the Settings File.")
+  );
+}
+
+export function describeSettingsUpdateRefusal(
+  reason: Refusal<"settings.update">,
+  entry: SettingEntry | undefined,
+): string {
+  switch (reason.code) {
+    case "unknown_key":
+      return "Coding Agent has no such setting.";
+    case "read_only":
+      return "This setting is read-only here; edit it in settings.json.";
+    case "global_only":
+      return "Only the Global Settings File can set this.";
+    case "repo_untrusted":
+      return "The Repository Settings File is not trusted; start with --trust-repo-settings to edit it.";
+    case "invalid_value":
+      return describeAcceptedValue(entry);
+    case "write_failed":
+      return "The Settings File could not be written; the change was not saved.";
+    case "compacting":
+      return "A compaction is running; change settings once it ends.";
+    case "reloading":
+      return "Extensions are reloading; change settings once reload completes.";
+    case "stopping":
+      return STOPPING;
+    default: {
+      const unhandled: never = reason;
+      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+function describeAcceptedValue({ kind, min, max }: Partial<SettingEntry> = {}): string {
+  switch (kind) {
+    case "integer":
+      if (min !== undefined && max !== undefined) {
+        return `Enter a whole number from ${min} to ${max}.`;
+      }
+      return min === undefined
+        ? "Enter a whole number."
+        : `Enter a whole number of ${min} or more.`;
+    case "model_reference":
+      return "Enter a Model Reference, such as provider/model-id.";
+    case "boolean":
+    case "enum":
+    case "readonly":
+    case undefined:
+      return "This setting does not take that value.";
+    default: {
+      const unhandled: never = kind;
+      throw new Error(`Unhandled setting kind: ${JSON.stringify(unhandled)}`);
     }
   }
 }
