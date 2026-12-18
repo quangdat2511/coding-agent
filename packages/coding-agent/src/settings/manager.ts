@@ -83,7 +83,8 @@ export class SettingsWriteError extends Error {
   }
 }
 
-export type SettingsListener = (effective: Readonly<SettingsObject>) => void;
+// Hears the typed Effective Settings after each accepted change and each reload (ADR 0016 §5.1).
+export type SettingsListener = (effective: EffectiveSettings) => void;
 
 export interface SettingsWriteOutcome {
   readonly persisted: boolean;
@@ -278,7 +279,9 @@ export class SettingsManager {
       },
       repoFile: {
         path: repo.path,
-        exists: this.#repoExists,
+        // A Repository Settings File that is the Global Settings File is no second tier, so the
+        // snapshot shows it as missing (ADR 0016 §1.3).
+        exists: this.#repoExists && state.kind !== "same_as_global",
         trusted: state.kind === "trusted",
         ...(state.kind === "untrusted" ? { trustReason: state.reason } : {}),
         ...(repoError === undefined ? {} : { loadError: `${repo.label} ${repoError}` }),
@@ -439,9 +442,10 @@ export class SettingsManager {
   }
 
   #notify(): void {
+    const settings = this.getSettings();
     for (const { listener } of this.#subscriptions) {
       try {
-        listener(this.#effective);
+        listener(settings);
       } catch {}
     }
   }

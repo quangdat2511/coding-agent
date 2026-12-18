@@ -32,13 +32,6 @@ export function enumSetting<T extends string>(
       : { ok: false, rule };
 }
 
-// The words of a rule that lists choices: "off, streaming or idle".
-export function choicesText(options: readonly string[]): string {
-  return options.length < 2
-    ? options.join("")
-    : `${options.slice(0, -1).join(", ")} or ${options.at(-1)}`;
-}
-
 // The value of a boolean environment variable, such as CODING_AGENT_COMPACTION: `true`, `1`,
 // `false` or `0`, with case and surrounding whitespace ignored. A blank value counts as unset, as it
 // does for CODING_AGENT_HOME, and gives an undefined value. Any other value is not ok, and the

@@ -5,6 +5,7 @@ import { modelSettingsOf } from "../../src/model-settings.ts";
 import { effectiveTransportRetryBound } from "../../src/retry-settings.ts";
 import { effectiveSettingsOf, SETTINGS_CATALOG } from "../../src/settings/catalog.ts";
 import { SettingsManager } from "../../src/settings/manager.ts";
+import { keySegments, readPath } from "../../src/settings/objects.ts";
 import type { SettingsFile } from "../../src/settings-file.ts";
 import { expectNoSecret, SECRET } from "./support.ts";
 
@@ -209,18 +210,28 @@ describe("Stage 4 key validation", () => {
   const accepts: readonly [string, unknown][] = [
     ["cacheWarming", "off"],
     ["cacheWarming", "streaming"],
+    ["cacheWarming", "idle"],
     ["notices.cacheWarming", true],
+    ["notices.cacheWarming", false],
+    ["steeringMode", "one-at-a-time"],
     ["steeringMode", "all"],
+    ["followUpMode", "one-at-a-time"],
     ["followUpMode", "all"],
+    ["compaction.enabled", true],
     ["compaction.enabled", false],
     ["compaction.contextWindow", 1],
     ["compaction.outputReserve", Number.MAX_SAFE_INTEGER],
     ["compaction.keptMessagesBudget", 5_000],
+    ["retry.enabled", true],
     ["retry.enabled", false],
     ["retry.maxRetries", 0],
     ["retry.maxRetries", 10],
     ["defaultModel", "anthropic/claude-sonnet-4-5"],
     ["defaultModel", "provider/model:with:colons"],
+    ["defaultThinkingLevel", "off"],
+    ["defaultThinkingLevel", "low"],
+    ["defaultThinkingLevel", "medium"],
+    ["defaultThinkingLevel", "high"],
     ["defaultThinkingLevel", "max"],
     ["scopedModels", ["a/b", { model: "c/d", thinkingLevel: "low" }]],
   ];
@@ -474,6 +485,35 @@ describe("Stage 4 typed Effective Settings", () => {
     expect(manager.getSettings().retry).toEqual({ enabled: false, maxRetries: 5 });
     expect(effectiveTransportRetryBound(manager.getSettings().retry)).toBe(0);
     expect(effectiveTransportRetryBound(before.retry)).toBe(5);
+  });
+
+  it("gives every catalog key, so a key added to the catalog cannot go missing", async () => {
+    // One valid value for each key that is not its default. A key added to the catalog fails here
+    // until it gets a value, and then fails again until `effectiveSettingsOf` reads it.
+    const manager = await loaded({
+      cacheWarming: "streaming",
+      notices: { cacheWarming: true },
+      steeringMode: "all",
+      followUpMode: "all",
+      compaction: {
+        enabled: false,
+        contextWindow: 50_000,
+        outputReserve: 8_000,
+        keptMessagesBudget: 4_000,
+      },
+      retry: { enabled: false, maxRetries: 7 },
+      defaultModel: "a/b",
+      defaultThinkingLevel: "high",
+      scopedModels: ["c/d"],
+    });
+    const settings = manager.getSettings() as unknown as Readonly<Record<string, unknown>>;
+    for (const { key } of keysOf()) {
+      expect({ key, source: manager.inspect(key).source }).toEqual({ key, source: "global" });
+      expect({ key, value: readPath(settings, keySegments(key)) }).toEqual({
+        key,
+        value: manager.get(key),
+      });
+    }
   });
 
   it("reads a tree built from other sections as the defaults", () => {

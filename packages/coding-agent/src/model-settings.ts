@@ -140,7 +140,7 @@ export const DEFAULT_THINKING_LEVEL_SETTING: SettingKeyDescriptor<ThinkingLevel>
   formatValue: (level) => level,
   ui: {
     label: "Default thinking level",
-    description: "The Thinking Level for a Scoped Model that sets none.",
+    description: "The Thinking Level of a new Session, unless its Scoped Model sets one.",
     kind: "enum",
     options: THINKING_LEVELS,
     clearable: true,

@@ -174,7 +174,8 @@ export const COMPACTION_CONTEXT_WINDOW_SETTING = numberSetting(
 export const COMPACTION_OUTPUT_RESERVE_SETTING = numberSetting(
   "outputReserve",
   "Output reserve",
-  "The tokens kept free for the model's answer, before the model's own output cap.",
+  "The tokens kept free below the Context Window for the model's reply. When the output cap " +
+    "Coding Agent sends is larger, that is used instead.",
 );
 
 export const COMPACTION_KEPT_MESSAGES_BUDGET_SETTING = numberSetting(

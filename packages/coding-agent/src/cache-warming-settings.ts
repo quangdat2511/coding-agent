@@ -68,8 +68,8 @@ export const CACHE_WARMING_SETTING: SettingKeyDescriptor<CacheWarmingMode> = {
   ui: {
     label: "Cache warming",
     description:
-      "When Coding Agent sends small requests that keep the prompt cache warm: never, while a " +
-      "response streams, or also while the Session is idle.",
+      "When Coding Agent sends small requests that keep the prompt cache warm: never, during an " +
+      "Agent Run, or also while the Session is idle after one.",
     kind: "enum",
     options: CACHE_WARMING_MODES,
   },

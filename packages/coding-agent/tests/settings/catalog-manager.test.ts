@@ -223,25 +223,47 @@ describe("Stage 4 SettingsSnapshot", () => {
   });
 
   it("keeps the repository file state whole while a reload waits for the file status", async () => {
-    let release: () => void = () => {};
+    // A test that never reaches the held call fails by its timeout instead of hanging.
+    const asked = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
     let statusCalls = 0;
-    class SlowStatusStorage extends InMemorySettingsStorage {
+    class HeldStatusStorage extends InMemorySettingsStorage {
       override async repoStatus() {
         statusCalls += 1;
-        if (statusCalls > 1) await new Promise<void>((resolve) => (release = resolve));
+        if (statusCalls > 1) {
+          asked.resolve();
+          await released.promise;
+        }
         return await super.repoStatus();
       }
     }
     const manager = await SettingsManager.fromStorage(
-      new SlowStatusStorage({ repo: "{}" }),
+      new HeldStatusStorage({ repo: "{}" }),
       TRUSTED,
     );
     const reload = manager.reload();
-    while (statusCalls < 2) await Promise.resolve();
+    await asked.promise;
     expect(manager.getSnapshot().repoFile).toMatchObject({ exists: true, trusted: true });
-    release();
+    released.resolve();
     await reload;
     expect(manager.getSnapshot().repoFile).toMatchObject({ exists: true, trusted: true });
+  });
+
+  it("shows a Repository Settings File that is the Global Settings File as missing", async () => {
+    class SameFileStorage extends InMemorySettingsStorage {
+      override async repoStatus() {
+        return { exists: true, sameAsGlobal: true };
+      }
+    }
+    const manager = await SettingsManager.fromStorage(
+      new SameFileStorage({ global: "{}", repo: "{}" }),
+      TRUSTED,
+    );
+    expect(manager.getSnapshot().repoFile).toEqual({
+      path: ".coding-agent/settings.json",
+      exists: false,
+      trusted: false,
+    });
   });
 });
 
