@@ -3,6 +3,8 @@ import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { Terminal } from "@xterm/headless";
 import { sessionsFolder } from "../src/sessions-folder.ts";
+import { waitFor } from "./support/fake-tui.ts";
+import { git, initRepository } from "./support/git.ts";
 import { READ_ONLY_RUN } from "./support/named-task.ts";
 import { noPseudoTerminal, onWindows } from "./support/platform.ts";
 import {
@@ -478,6 +480,41 @@ describe("the coding-agent executable on the interactive path", () => {
       });
     },
     10_000,
+  );
+
+  it.skipIf(noPseudoTerminal)(
+    "redraws the top border on an external checkout with a named Session",
+    async () => {
+      await withTemporaryDirectory(async (cwd) => {
+        const root = await realpath(cwd);
+        await initRepository(root);
+        const home = agentHome(root);
+        await writeSessionLines(sessionsFolder(home.CODING_AGENT_HOME, root), SAVED_SESSION_ID, [
+          headerLine(SAVED_SESSION_ID, root),
+          promptLine(),
+          ...runLines("run-1", "Fix login", "11:00"),
+        ]);
+        const { child, output } = startCliOnTerminal(
+          [...provider, "--session", SAVED_SESSION_ID],
+          root,
+          { GOOGLE_API_KEY: secret },
+        );
+        try {
+          await waitFor(() => output().includes("(main) · Fix login"), "the initial top border");
+          await git(root, "switch", "-c", "feature/login");
+          await waitFor(
+            () => output().includes("(feature/login) · Fix login"),
+            "the updated top border",
+          );
+          child.kill("SIGTERM");
+          expect(await child.exited).toBe(130);
+        } finally {
+          child.kill("SIGKILL");
+          await child.exited;
+        }
+      });
+    },
+    15_000,
   );
 
   it("keeps the headless command line as it was", async () => {

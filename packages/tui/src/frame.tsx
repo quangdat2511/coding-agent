@@ -25,8 +25,8 @@ import type {
   TuiSession,
 } from "./types.ts";
 
-// The stage 1 frame (ADR 0009 §8.2): a border around the whole screen. The top border names the
-// Session and its Repository Root, with the run state on the right. Inside, top to
+// The stage 1 frame (ADR 0009 §8.2): a border around the whole screen. The top border shows the
+// Repository Root, branch, and Session name, with the run state on the right. Inside, top to
 // bottom: the Session view, a separator, the Queue strip and a second separator while something
 // is queued, the Prompt, the Footer directly under it and a conditional Extension Status row. Extension Widgets sit between
 // the Session view's separator and the Queue strip, and a separator above the Prompt shows while
@@ -172,9 +172,13 @@ export function formatRoot(root: string, homeDirectory: string): string {
   return rest.startsWith("/") || rest.startsWith("\\") ? `~${rest}` : root;
 }
 
-// The left of the top border identifies the Session and Repository Root.
+// The left of the top border identifies the Repository Root, branch, and Session.
 export function sessionTitle(session: TuiSession, home: string): string {
-  return [session.name, formatRoot(session.root, home)].filter(Boolean).join(" · ");
+  const root = formatRoot(session.root, home);
+  const branch = session.gitBranch;
+  const checkout =
+    branch === null ? root : branch === "(detached)" ? `${root} ${branch}` : `${root} (${branch})`;
+  return session.name === "" ? checkout : `${checkout} · ${session.name}`;
 }
 
 // The right of the top border. During a run, a spinner with the Model Turn under way, which is 0

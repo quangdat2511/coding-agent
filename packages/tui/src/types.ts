@@ -188,6 +188,8 @@ export interface TuiSession {
   readonly name: string;
   // The absolute Repository Root.
   readonly root: string;
+  // The live Git branch, (detached), or null outside a Git repository.
+  readonly gitBranch: string | null;
   // The model the next Agent Run uses.
   readonly model: { readonly provider: string; readonly id: string; readonly reasoning?: boolean };
   readonly thinkingLevel?: "off" | "low" | "medium" | "high" | "max";

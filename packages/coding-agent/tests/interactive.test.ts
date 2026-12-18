@@ -253,6 +253,21 @@ async function finish(run: ReturnType<typeof start>): Promise<void> {
 }
 
 describe("the Session", () => {
+  it("publishes branch changes while the Full-screen TUI stays open", async () => {
+    await initRepository(repoRoot);
+    const run = start();
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      expect(run.tui.latest().session.gitBranch).toBe("main");
+      await git(repoRoot, "switch", "-c", "feature/login");
+      await waitFor(() => run.tui.latest().session.gitBranch === "feature/login", "the new branch");
+      await git(repoRoot, "switch", "--detach");
+      await waitFor(() => run.tui.latest().session.gitBranch === "(detached)", "detached HEAD");
+      expect(run.tui.latest().session.id).toBe(SESSION_ID);
+    } finally {
+      await finish(run);
+    }
+  });
   it("is prepared once under the ask policy, and the TUI shows its id, root and model", async () => {
     const configs: AgentRunsConfig[] = [];
     const run = start({ prepare: scriptedAgent({ configs }).prepare });
@@ -2489,6 +2504,7 @@ describe("a Session started with --worktree", () => {
     const path = await worktreePath();
 
     expect(run.tui.latest().session.root).toBe(path);
+    expect(run.tui.latest().session.gitBranch).toBe("coding-agent/fix-login");
     expect(configs[0]?.givenRepoRoot).toBe(path);
     expect(notices(run.tui.latest())).toEqual([
       `Worktree fix-login at ${shownPath(path, homedir())}, branch coding-agent/fix-login from ${await git(repoRoot, "rev-parse", "--short", "HEAD")}`,

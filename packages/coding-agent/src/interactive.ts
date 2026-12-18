@@ -27,6 +27,7 @@ import {
   createStartupExtensionRuntime,
   type StartupExtensionRuntime,
 } from "./extensions/runtime.ts";
+import { watchGitBranch } from "./git-branch-watcher.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { type ReadKeybindingsText, readKeybindingsFile } from "./keybindings-file.ts";
 import { modelSettingsOf } from "./model-settings.ts";
@@ -624,12 +625,20 @@ export async function runInteractiveWithDirectory(
         return null;
       }
     };
-    const code = await runSession(controller, prepared.acquirer, safeOptions, render, {
-      cacheWarmingNotices: () => cacheWarmingHolder.getCacheWarmingNotices(),
-      ...(runtime.renderersOf === undefined ? {} : { renderersOf: runtime.renderersOf }),
-      redact,
-      requestArgumentCompletions,
-    });
+    // The finalized Repository Root stays fixed across Ctrl+N and Ctrl+R. Open a fresh
+    // watcher on each interactive invocation, after resolving --session and --worktree.
+    const gitBranchWatcher = watchGitBranch(settings.repoRoot, safeEnv, controller.setGitBranch);
+    let code: ExitCode;
+    try {
+      code = await runSession(controller, prepared.acquirer, safeOptions, render, {
+        cacheWarmingNotices: () => cacheWarmingHolder.getCacheWarmingNotices(),
+        ...(runtime.renderersOf === undefined ? {} : { renderersOf: runtime.renderersOf }),
+        redact,
+        requestArgumentCompletions,
+      });
+    } finally {
+      gitBranchWatcher.dispose();
+    }
     if (worktree === undefined) {
       // The Session the TUI ended on, which Ctrl+N or Ctrl+R may have switched to.
       const { id, name } = controller.state().session;

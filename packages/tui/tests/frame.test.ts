@@ -86,19 +86,29 @@ describe("colors", () => {
 });
 
 describe("the top border", () => {
-  it("names the Session, its Repository Root from ~, with the idle state", async () => {
-    const { tui, terminal } = mount({ sessionView: [], session: SHOP });
+  it("shows the Repository Root and branch before the Session name", async () => {
+    const { tui, terminal } = mount({ sessionView: [], session: { ...SHOP, gitBranch: "main" } });
     await tui.flush();
     expect(topBorder(terminal)).toEqual({
-      left: "fix login redirect · ~/shop",
+      left: "~/shop (main) · fix login redirect",
       right: "● idle",
     });
+    tui.update({ sessionView: [], session: { ...SHOP, gitBranch: "(detached)" } });
+    await tui.flush();
+    expect(topBorder(terminal).left).toBe("~/shop (detached) · fix login redirect");
+
+    tui.update({ sessionView: [], session: { ...SHOP, gitBranch: null } });
+    await tui.flush();
+    expect(topBorder(terminal).left).toBe("~/shop · fix login redirect");
   });
 
   it("leaves the name out until the first Coding Task names the Session", async () => {
-    const { tui, terminal } = mount({ sessionView: [], session: { ...SHOP, name: "" } });
+    const { tui, terminal } = mount({
+      sessionView: [],
+      session: { ...SHOP, name: "", gitBranch: "feature/login" },
+    });
     await tui.flush();
-    expect(topBorder(terminal).left).toBe("~/shop");
+    expect(topBorder(terminal).left).toBe("~/shop (feature/login)");
   });
 
   it("shows a turning spinner with the Model Turn during a run", async () => {
@@ -152,7 +162,7 @@ describe("the top border", () => {
     const terminal = createTestTerminal(40, ROWS);
     const tui = mountOn(terminal, { sessionView: [], session: SHOP }, undefined, {}, {});
     await tui.flush();
-    expect(terminal.screen()[0]).toBe("╭─ fix login redirect · ~/s… ─ ● idle ─╮");
+    expect(terminal.screen()[0]).toBe("╭─ ~/shop · fix login redir… ─ ● idle ─╮");
   });
 });
 
