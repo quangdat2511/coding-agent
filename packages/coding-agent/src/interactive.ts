@@ -173,8 +173,8 @@ export async function runInteractiveWithDirectory(
   // Each invalid compaction value falls back to the next tier and gives its own notice.
   const compaction = compactionSettingsOf(settingsFile, safeEnv);
   const modelSettings = modelSettingsOf(settingsFile);
-  // The Keybindings File is read once here as well. A problem is a startup notice and the TUI keeps
-  // the default keys for what the file did not give.
+  // The Keybindings File is read here and again on each `/reload`. A problem is a notice and the TUI
+  // keeps the default keys for what the file did not give.
   const keybindingsFile = await readKeybindingsFile(home, options.readKeybindingsText);
   // Configuration is resolved before the TUI takes the screen, so a refusal reads as a plain error
   // on the terminal and exits 2. The Session's model is chosen only once its file is read.
@@ -550,6 +550,7 @@ export async function runInteractiveWithDirectory(
       sessions: switcher,
       extensionUi,
       keybindings: keybindingsFile.overrides,
+      reloadKeybindings: () => readKeybindingsFile(home, options.readKeybindingsText),
       promptTemplates: initialPromptTemplates.templates,
       reloadPromptTemplates: () =>
         discoverPromptTemplates({ ...promptTemplateOptions, mode: "reload" }),

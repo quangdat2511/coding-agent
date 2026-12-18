@@ -484,8 +484,9 @@ selecting already copies the text. Other terminals may use a different selection
 | `SIGINT`, `SIGTERM` or `SIGHUP` | cancels the active Agent Run, discards the Prompt Queue, waits for the run to settle, then unmounts and releases the Session lock | discards the Prompt Queue, unmounts and releases the Session lock |
 
 The table lists the default keys. The hints on the bottom border show the first key of each action
-as you have bound it, and leave out an action you unbound. See [Keybindings File](#keybindings-file)
-to change the keys.
+as you have bound it, and leave out an action you unbound. `/hotkeys` lists every key in effect in
+the Session view, also during an Agent Run. See [Keybindings File](#keybindings-file) to change the
+keys.
 
 `SIGHUP` comes when the terminal closes. Windows ends the process about 10 s after its console
 closes. The default Cancellation Grace Period is 5 s, so a cancelled Agent Run usually settles and
@@ -684,8 +685,18 @@ Neither text quotes the value.
 The Keybindings File is your own file of Full-screen TUI keys: `~/.coding-agent/keybindings.json`,
 or `keybindings.json` in `CODING_AGENT_HOME` when that variable is set. Like the Settings File it
 is read from there only, never from a repository or the working directory, and only on the
-interactive path, once at startup. `src/keybindings-file.ts` reads and shapes it; the Full-screen
-TUI builds its Key table from the result and reads no file itself.
+interactive path: at startup and again on each `/reload`. `src/keybindings-file.ts` reads and shapes
+it; the Full-screen TUI builds its Key table from the result and reads no file itself.
+
+`/reload` applies a changed file at once: the keys and the hints change without a restart, and what
+does not apply is reported again, even if an earlier warning said the same. A file that is no longer
+valid JSON puts every action back on its default keys. A `/reload` that fails, as when the
+Project Instructions cannot be read, leaves the keys as they were.
+
+`/hotkeys` shows the keys in effect by context, then the Extension Shortcuts, each with the action id
+to use in this file. An unbound action is not listed. The list is the Full-screen TUI's own: it is
+never saved in the Session file or sent to the model, it goes away when you switch Sessions, and it
+keeps the keys it showed, so run `/hotkeys` again after a `/reload`.
 
 The file holds one flat JSON object from an action id to a key or a list of keys:
 
@@ -866,8 +877,8 @@ else its `package.json` name, else its file or folder name. `coding-agent run` w
 file, so there the entries last for the run only.
 
 The Session Controller has an `extensions.reload` Action that loads the Extensions again between
-Agent Runs. No key or command of the Full-screen TUI runs it yet, so restart Coding Agent to pick up
-a changed Extension.
+Agent Runs. `/reload` runs it, and also reads the Prompt Templates and the
+[Keybindings File](#keybindings-file) again.
 
 ## Listing Sessions
 

@@ -719,6 +719,21 @@ On 2026-12-17, [CDA-448](https://datn-fit-hcmus.atlassian.net/browse/CDA-448)
   Prompt Templates, and updates its built-in description to `"Reload Settings, Extensions, Skills,
   and Prompt Templates"`.
 
+On 2026-12-18, [CDA-419](https://datn-fit-hcmus.atlassian.net/browse/CDA-419)
+([ADR 0017](./0017-keybindings-and-status.md) §3) amended this record:
+
+- **Built-in Slash Command `/hotkeys`** (§1.2, §2.2, §2.3): adds zero-argument `/hotkeys`
+  (`"List the keys in effect"`, no aliases) between `/reload` and `/help`. Like `/help` it runs
+  during an active `Agent Run` and is refused with `compacting` during `Manual Compaction`. It
+  returns `ClientAction` `{ type: "show_hotkeys" }`, because only the `Full-screen TUI` knows the
+  effective `Key table`. The TUI adds the list to the `Session view` itself, so the list never
+  reaches the `Session Controller`'s log or the `Session file`.
+- **`/reload` also reads the `Keybindings File`** (§1.2): after the Extensions and Prompt Templates
+  have reloaded, and as a step separate from any Credentials File recheck. A refused or failed reload
+  keeps the keys. The new keys and the new `Extension Shortcut`s reach the TUI in one state, with
+  `keyTableRevision` counted up so that remaining conflicts are reported again. The built-in
+  description names the Keybindings File too.
+
 ## Evidence behind this record
 
 - **Observed in Pi source** (`earendil-works/pi` `main` commit

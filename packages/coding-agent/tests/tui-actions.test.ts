@@ -68,6 +68,12 @@ type ShortcutsMirror = Assert<
 type KeybindingsMirror = Assert<
   Bidirectional<NonNullable<ControllerState["keybindings"]>, NonNullable<TuiModel["keybindings"]>>
 >;
+type KeyTableRevisionMirror = Assert<
+  Bidirectional<
+    Required<Pick<ControllerState, "keyTableRevision">>,
+    Required<Pick<TuiModel, "keyTableRevision">>
+  >
+>;
 type CompactionMirror = Assert<
   Bidirectional<NonNullable<ControllerState["compaction"]>, NonNullable<TuiModel["compaction"]>>
 >;
@@ -94,6 +100,7 @@ describe("TuiActions and TuiModel mirror types", () => {
       WidgetsMirror,
       ShortcutsMirror,
       KeybindingsMirror,
+      KeyTableRevisionMirror,
       SlashCommandsMirror,
       CompactionMirror,
     ] = [true, true, true, true, true, true, true, true, true, true, true, true];

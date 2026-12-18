@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TuiModel } from "@coding-agent/tui";
@@ -242,6 +242,86 @@ describe("interactive /reload prompt template retention and error degradation", 
   });
 });
 
+describe("interactive /reload of the Keybindings File", () => {
+  const writeKeys = (text: string) => writeFile(join(agentHome, "keybindings.json"), text);
+  const reload = (tui: FakeTui) => tui.act("session.submit", { text: "/reload", kind: "steer" });
+  const reloaded = { ok: true, handled: true } as const;
+
+  it("gives the TUI the keys of the changed file, and none once the file is gone", async () => {
+    await writeKeys('{"session.new": "ctrl+t"}');
+    const run = await startInteractive({});
+    await run.ready;
+    const session = run.tui.latest().session.id;
+    expect(run.tui.latest().keybindings).toEqual({ "session.new": ["ctrl+t"] });
+    expect(run.tui.latest().keyTableRevision).toBeUndefined();
+
+    await writeKeys('{"picker.open": [], "session.new": ["alt+n", "ctrl+t"]}');
+    expect(await reload(run.tui)).toEqual(reloaded);
+    expect(run.tui.latest().keybindings).toEqual({
+      "picker.open": [],
+      "session.new": ["alt+n", "ctrl+t"],
+    });
+    expect(run.tui.latest().keyTableRevision).toBe(1);
+
+    await rm(join(agentHome, "keybindings.json"));
+    expect(await reload(run.tui)).toEqual(reloaded);
+    expect(run.tui.latest().keybindings).toBeUndefined();
+    expect(run.tui.latest().keyTableRevision).toBe(2);
+    expect(noticesOf(run.tui.latest())).toEqual([]);
+    expect(run.tui.latest().session.id).toBe(session);
+    expect(await run.quit()).toBe(0);
+  });
+
+  it("warns on each /reload about a broken file, uses the default keys and shows no value", async () => {
+    await writeKeys('{"session.new": "ctrl+t"}');
+    const run = await startInteractive({});
+    await run.ready;
+
+    await writeKeys('{"session.new": "sk-pasted-by-mistake"');
+    expect(await reload(run.tui)).toEqual(reloaded);
+    expect(run.tui.latest().keybindings).toBeUndefined();
+    expect(await reload(run.tui)).toEqual(reloaded);
+    const warning = "Ignored keybindings.json: it is not valid JSON. Using the default keys.";
+    expect(noticesOf(run.tui.latest())).toEqual([warning, warning]);
+
+    await writeKeys('{"session.new": 5, "picker.open": "alt+r"}');
+    expect(await reload(run.tui)).toEqual(reloaded);
+    expect(run.tui.latest().keybindings).toEqual({ "picker.open": ["alt+r"] });
+    expect(noticesOf(run.tui.latest()).at(-1)).toBe(
+      'Ignored the entry for "session.new" in keybindings.json: it must be a key or a list of keys.',
+    );
+    expect(await run.quit()).toBe(0);
+  });
+
+  it("publishes the new shortcuts only together with the new keys", async () => {
+    let key = "ctrl+g";
+    const extension: BuiltinExtensionDescriptor = {
+      id: "builtin:git",
+      setup(api) {
+        api.registerShortcut("status", { key, description: "Show the status", handler() {} });
+      },
+    };
+    const seen: string[] = [];
+    const tui = fakeTui((model) => {
+      const pair = JSON.stringify([model.shortcuts?.map((each) => each.key), model.keybindings]);
+      if (seen.at(-1) !== pair) seen.push(pair);
+    });
+    await writeKeys('{"session.new": "alt+g"}');
+    const run = await startInteractive({ tui, builtins: [extension] });
+    await run.ready;
+    seen.length = 0;
+
+    // The new shortcut takes the key the file gave before, so the old file with it is a conflict.
+    key = "alt+g";
+    await writeKeys('{"session.new": "ctrl+g"}');
+    expect(await reload(run.tui)).toEqual(reloaded);
+    const before = JSON.stringify([["ctrl+g"], { "session.new": ["alt+g"] }]);
+    const after = JSON.stringify([["alt+g"], { "session.new": ["ctrl+g"] }]);
+    expect(seen.filter((pair) => pair !== before)).toEqual([after]);
+    expect(await run.quit()).toBe(0);
+  });
+});
+
 describe("interactive extension commands and argument completions", () => {
   it("gives up on a completion that never answers after the default 1_000 ms", async () => {
     const extension: BuiltinExtensionDescriptor = {
@@ -433,7 +513,8 @@ describe("interactive Built-in Slash Commands", () => {
       expect(await submit(run.tui, "/help")).toEqual({ ok: true, handled: true });
 
       const help = noticesOf(run.tui.latest()).join("\n");
-      for (const name of ["new", "resume", "compact", "reload", "help", "quit", "ship", "review"]) {
+      const builtins = ["new", "resume", "compact", "reload", "hotkeys", "help", "quit"];
+      for (const name of [...builtins, "ship", "review"]) {
         expect(help).toContain(`/${name}`);
       }
       expect(sent).toHaveLength(0);
@@ -481,6 +562,35 @@ describe("interactive Built-in Slash Commands", () => {
     expect(sessionId(run.tui)).toBe(first);
     expect(run.requests).toHaveLength(1);
     await cancelRun(run.tui);
+    expect(await run.quit()).toBe(0);
+  });
+
+  it("asks the Client to show the keys with /hotkeys, at any time, and saves nothing", async () => {
+    const run = await startScripted();
+    const shows = { ok: true, handled: true, clientAction: { type: "show_hotkeys" } } as const;
+    const savedText = async () => {
+      const folder = sessionsFolder(agentHome, repoRoot);
+      const names = (await readdir(folder)).filter((name) => name.endsWith(".jsonl"));
+      return (await Promise.all(names.map((name) => readFile(join(folder, name), "utf8")))).join(
+        "",
+      );
+    };
+    expect(await submit(run.tui, "/hotkeys")).toEqual(shows);
+    expect(run.requests).toHaveLength(0);
+
+    await submit(run.tui, "first task");
+    await awaitApproval(run.tui);
+    const saved = await savedText();
+    expect(saved).toContain("first task");
+    const { sessionView } = run.tui.latest();
+    expect(await submit(run.tui, "/hotkeys")).toEqual(shows);
+    expect(run.tui.latest().sessionView).toEqual(sessionView);
+    expect(run.tui.latest().queue.items).toEqual([]);
+    expect(await savedText()).toBe(saved);
+
+    await cancelRun(run.tui);
+    expect(await savedText()).not.toContain("hotkeys");
+    expect(run.requests).toHaveLength(1);
     expect(await run.quit()).toBe(0);
   });
 
