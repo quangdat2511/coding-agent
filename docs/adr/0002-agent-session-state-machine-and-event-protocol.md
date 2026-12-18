@@ -795,6 +795,18 @@ every compaction rule, and Agent Core commits what the port returns.
 - **Consequences**: compaction is decided by this amendment and ADR 0013. Replay recovery, remote
   operation, concurrent tools and other retries still need later decisions.
 
+On 2026-12-18, [CDA-452](https://datn-fit-hcmus.atlassian.net/browse/CDA-452)
+([ADR 0016](./0016-settings-manager.md) §3.4) amended this record:
+
+- **Steers** (§3, the Steers item of the 2026-11-26 amendment): `SteerSource` gains optional
+  `takeAll()`. A source that has it gives every Steer of a boundary at once, and the run commits
+  each one in order as its own user message and its own `steer_taken`, in the same tick. "At most
+  one per Model Turn" holds only for a source without `takeAll`. A `takeAll` that throws, or
+  returns anything but an array of Steers with a string id and non-empty text, settles
+  `INTERNAL_ERROR` and commits none of them.
+- **Order before a Model Turn** (§3, §6, the CDA-290 amendment): step 4 calls `takeAll` when the
+  source has it, and `steer_taken` in each order repeats once per Steer taken.
+
 ## Consequences
 
 - TUI, headless evaluation, and tests consume the same ordered protocol without knowing provider

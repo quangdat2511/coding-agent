@@ -1869,6 +1869,13 @@ On 2026-12-17, [CDA-413](https://datn-fit-hcmus.atlassian.net/browse/CDA-413) am
 - **Extension Status row** (§8.2): shows statuses below the Footer, with the existing Extension
   ordering and styling rules. See [ADR 0011 §5.2](./0011-extensions-api.md#52-extension-dialogs-notifications-statuses-and-widgets).
 
+On 2026-12-18, [CDA-452](https://datn-fit-hcmus.atlassian.net/browse/CDA-452)
+([ADR 0016](./0016-settings-manager.md) §3.4) amended this record:
+
+- **Follow-up refused notice** (§7.2): when a batch of more than one Follow-up cannot start, the
+  notice reads "The next <n> Follow-ups could not start: <message>. They are back at the head of
+  the queue."
+
 ## Considered options
 
 - **A `steer` command that pushes Steers into the Agent Run**, as the proposal named it. A pushed
