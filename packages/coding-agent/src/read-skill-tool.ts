@@ -503,6 +503,15 @@ async function resolveBundledTarget(
   }
 
   const skillRoot = skill.canonicalBaseDir;
+  if (skill.confinedToRepoRoot && !isPathWithin(canonicalRepoRoot, skillRoot, env.platform)) {
+    return {
+      ok: false,
+      error: {
+        code: "PATH_OUTSIDE_REPO",
+        message: `${displayLabel} resolves outside the Repository Root`,
+      },
+    };
+  }
   const resolvedTarget = env.pathImpl.resolve(skillRoot, normalized);
   const rel = env.pathImpl.relative(skillRoot, resolvedTarget);
   if (rel === ".." || rel.startsWith(`..${env.pathImpl.sep}`) || env.pathImpl.isAbsolute(rel)) {

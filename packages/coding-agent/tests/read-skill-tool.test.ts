@@ -307,6 +307,45 @@ describe("read_skill: primary file loading (ADR 0015 §3.2)", () => {
     });
   });
 
+  it.skipIf(noSymlinks)(
+    "skips symlinked files and directories in the page-1 bundled listing",
+    async () => {
+      await withTemporaryDirectory(async (dir) => {
+        const repoRoot = join(dir, "repo");
+        const skillsRoot = join(dir, "skills");
+        const outsideDir = join(dir, "outside");
+        await mkdir(repoRoot, { recursive: true });
+        await writeText(join(outsideDir, "secret.md"), "secret\n");
+        const { prepareCtx, executeCtx } = await makeContext(repoRoot);
+
+        const skill = await makeDirectorySkill(
+          skillsRoot,
+          "symlink-listing",
+          "---\ndescription: Symlink listing\n---\nBody\n",
+        );
+        const base = skill.canonicalBaseDir;
+        await writeText(join(base, "references", "real.md"), "real\n");
+        await symlink(
+          join(base, "references", "real.md"),
+          join(base, "references", "link-file.md"),
+        );
+        await symlink(outsideDir, join(base, "link-dir"));
+
+        const tool = createReadSkillTool({ getSkills: () => [skill] });
+        const prep = await tool.prepare({ name: "symlink-listing" }, prepareCtx);
+        expect(prep.ok).toBe(true);
+        if (!prep.ok) return;
+        const out = await tool.execute(prep.prepared, executeCtx);
+        expect(out.isError).toBe(false);
+        if (out.isError) return;
+        expect(out.content).toContain("- references/real.md");
+        expect(out.content).not.toContain("link-file.md");
+        expect(out.content).not.toContain("link-dir");
+        expect(out.content).not.toContain("secret.md");
+      });
+    },
+  );
+
   it("applies the shared 40 KiB UTF-8 boundToolOutput cap", async () => {
     await withTemporaryDirectory(async (dir) => {
       const repoRoot = join(dir, "repo");
@@ -719,6 +758,38 @@ describe("read_skill: security invariants and TOCTOU protection (ADR 0015 §3.4)
       if (!resBundled.ok) {
         expect(resBundled.code).toBe("PATH_OUTSIDE_REPO");
       }
+
+      // Missing bundled path on an escaped repo-confined Skill must return PATH_OUTSIDE_REPO
+      // without probing the filesystem outside Repository Root.
+      let probedFs = false;
+      const spyFs: ReadSkillFileSystem = {
+        lstat: async (p) => {
+          probedFs = true;
+          return nodeFs.lstat(p);
+        },
+        realpath: async (p) => {
+          probedFs = true;
+          return nodeFs.realpath(p);
+        },
+        readdir: async (p) => {
+          probedFs = true;
+          return nodeFs.readdir(p);
+        },
+        open: async (p, flags) => {
+          probedFs = true;
+          return nodeFs.open(p, flags);
+        },
+      };
+      const spyTool = createReadSkillToolWith({ getSkills: () => [escapedSkill] }, spyFs);
+      const resMissing = await spyTool.prepare(
+        { name: "escaped-repo-skill", path: "references/does-not-exist.md" },
+        prepareCtx,
+      );
+      expect(resMissing.ok).toBe(false);
+      if (!resMissing.ok) {
+        expect(resMissing.code).toBe("PATH_OUTSIDE_REPO");
+      }
+      expect(probedFs).toBe(false);
     });
   });
 
