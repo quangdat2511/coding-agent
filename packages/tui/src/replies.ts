@@ -49,6 +49,8 @@ export function describeSubmitRefusal(reason: Refusal<"session.submit">): string
         return `/${reason.command} is ambiguous; use ${list}.`;
       }
       return reason.message;
+    case "unknown_skill":
+      return reason.message !== "" ? reason.message : `Unknown Skill "${reason.name}".`;
     case "focus_too_long":
       return focusTooLong(reason.limit);
     case "nothing_to_compact":
