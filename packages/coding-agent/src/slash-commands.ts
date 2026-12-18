@@ -1,12 +1,21 @@
 // The SlashCommandRegistry (ADR 0014 §1): one immutable snapshot of every Slash Command a Session
 // can dispatch, built on startup and on each Extension Reload.
 
+import type { SkillSource } from "./skills.ts";
+
 export type PromptTemplateOrigin = "cli" | "user" | "repo";
 
-// `"skill"` is reserved between Extension Commands and Prompt Templates for #11 Skills.
+// `"skill"` is reserved between Extension Commands and Prompt Templates for #11 Skills; no entry
+// has it until the registry registers Skills (ADR 0015 §4.3).
 export type SlashCommandSource =
   | { readonly kind: "builtin" }
   | { readonly kind: "extension"; readonly extensionId: string }
+  | {
+      readonly kind: "skill";
+      readonly origin: SkillSource;
+      // Set only when true: the model cannot load the Skill itself (ADR 0015 §4.4).
+      readonly disableModelInvocation?: boolean;
+    }
   | { readonly kind: "prompt"; readonly origin: PromptTemplateOrigin };
 
 export interface SlashCommandEntry {

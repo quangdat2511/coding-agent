@@ -89,6 +89,12 @@ function sameSlashCommandSource(a: TuiSlashCommandSource, b: TuiSlashCommandSour
       return true;
     case "extension":
       return b.kind === "extension" && a.extensionId === b.extensionId;
+    case "skill":
+      return (
+        b.kind === "skill" &&
+        a.origin === b.origin &&
+        a.disableModelInvocation === b.disableModelInvocation
+      );
     case "prompt":
       return b.kind === "prompt" && a.origin === b.origin;
   }
@@ -154,14 +160,15 @@ export function filterSlashCommands(
     .map((match) => match.item);
 }
 
-// Built-in commands show no source badge; Extension commands and Prompt Templates show theirs
-// (ADR 0014 §5.2).
+// Built-in commands show no source badge; Extension commands, Skills and Prompt Templates show
+// theirs (ADR 0014 §5.2, ADR 0015 §4.4).
 export function formatCommandSource(source: TuiSlashCommandSource): string {
   switch (source.kind) {
     case "builtin":
       return "";
     case "extension":
       return `ext:${source.extensionId}`;
+    case "skill":
     case "prompt":
       return source.origin;
   }

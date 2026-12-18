@@ -2,9 +2,12 @@ import { afterEach, describe, expect, it } from "bun:test";
 import {
   autocompleteRows,
   autocompleteView,
+  enterCompletion,
   filterSlashCommands,
+  formatCommandSource,
   sameSlashCommands,
   scoreCommand,
+  tabCompletionText,
   wantedAutocompleteRows,
 } from "../src/autocomplete.ts";
 import { frameLayout } from "../src/frame.tsx";
@@ -231,6 +234,64 @@ describe("autocomplete row layout and windowing", () => {
   });
 });
 
+describe("Skill command source", () => {
+  type SkillOrigin = Extract<TuiSlashCommand["source"], { kind: "skill" }>["origin"];
+  const skill = (origin: SkillOrigin, disableModelInvocation?: boolean): TuiSlashCommand => ({
+    name: "skill:pdf",
+    source:
+      disableModelInvocation === undefined
+        ? { kind: "skill", origin }
+        : { kind: "skill", origin, disableModelInvocation },
+    description: "Extract text from PDFs",
+    argumentHint: "[args]",
+  });
+
+  it("shows the origin as the badge, with or without disableModelInvocation", () => {
+    for (const origin of ["cli", "user", "repo", "extension"] as const) {
+      expect(formatCommandSource(skill(origin).source)).toBe(origin);
+      expect(formatCommandSource(skill(origin, true).source)).toBe(origin);
+    }
+  });
+
+  it("tells snapshots apart by origin and disableModelInvocation", () => {
+    expect(sameSlashCommands([skill("repo", true)], [skill("repo", true)])).toBe(true);
+    expect(sameSlashCommands([skill("repo")], [skill("user")])).toBe(false);
+    expect(sameSlashCommands([skill("repo")], [skill("repo", true)])).toBe(false);
+  });
+
+  const skills: readonly TuiSlashCommand[] = [
+    skill("repo", true),
+    { ...skill("user"), name: "skill:release-notes", description: "Draft release notes" },
+  ];
+  const commands = [...COMMANDS, ...skills];
+
+  it("lists every Skill for /skill: and matches a fragment of a Skill name", () => {
+    expect(filterSlashCommands(commands, "skill:").map((entry) => entry.name)).toEqual([
+      "skill:pdf",
+      "skill:release-notes",
+    ]);
+    expect(filterSlashCommands(commands, "pdf").map((entry) => entry.name)).toEqual(["skill:pdf"]);
+  });
+
+  it("completes the selected Skill: Tab leaves room for [args], Enter submits at once", () => {
+    const view = autocompleteView(commands, "/skill:", 7, 1);
+    if (view === undefined) {
+      throw new Error("autocomplete did not open");
+    }
+    expect(tabCompletionText(view)).toEqual({ text: "/skill:release-notes ", dismiss: false });
+    expect(enterCompletion(view)).toEqual({ text: "/skill:release-notes", submit: true });
+    expect(autocompleteView(commands, "/skill:release-notes ", 21, 0)?.phase).toBe("hint");
+
+    const rows = autocompleteRows(view, 5, 80).rows.map((row) =>
+      row.map((span) => span.text).join(""),
+    );
+    expect(rows[0]).toContain("/skill:pdf [args]");
+    expect(rows[0]?.endsWith("repo")).toBe(true);
+    expect(rows[1]).toContain("▸ /skill:release-notes");
+    expect(rows[1]?.endsWith("user")).toBe(true);
+  });
+});
+
 describe("frameLayout with autocomplete", () => {
   it("claims height from Session view first, keeping Prompt, Footer, and bottom border stationary", () => {
     const closed = frameLayout(24, 1, 0, 0, 0);
@@ -291,6 +352,19 @@ describe("autocomplete key routing and refusal wording", () => {
     expect(routeAutocompleteKey("", { upArrow: true, shift: true })).toBeUndefined();
     expect(routeAutocompleteKey("", { return: true, shift: true })).toBeUndefined();
     expect(routeAutocompleteKey("c", { ctrl: true })).toBeUndefined();
+  });
+
+  it("words an unknown_skill refusal", () => {
+    expect(
+      describeSubmitRefusal({
+        code: "unknown_skill",
+        name: "pfd",
+        message: "Unknown Skill /skill:pfd.",
+      }),
+    ).toBe("Unknown Skill /skill:pfd.");
+    expect(describeSubmitRefusal({ code: "unknown_skill", name: "pfd", message: "" })).toBe(
+      'Unknown Skill "pfd".',
+    );
   });
 
   it("words run_active, compacting, reloading, invalid_args, and ambiguous_command refusals", () => {
@@ -589,6 +663,25 @@ describe("slash-command autocomplete in the Full-screen TUI", () => {
     await tui.flush();
     expect(prompt(terminal)).toBe("› /deploy x");
     expect(hint(terminal)).toBe("/deploy is ambiguous; use /deploy:1, /deploy:2.");
+  });
+
+  it("restores the Prompt text of an unknown_skill refusal and names it in the bottom border", async () => {
+    const { tui, terminal } = mount(
+      { sessionView: [], slashCommands: COMMANDS },
+      {
+        "session.submit": async () => ({
+          ok: false,
+          reason: { code: "unknown_skill", name: "pfd", message: "Unknown Skill /skill:pfd." },
+        }),
+      },
+    );
+    await tui.flush();
+
+    await terminal.press("/skill:pfd report.pdf", KEYS.enter);
+    await tui.flush();
+
+    expect(prompt(terminal)).toBe("› /skill:pfd report.pdf");
+    expect(hint(terminal)).toBe("Unknown Skill /skill:pfd.");
   });
 
   it("handles clientAction open_picker, confirm_new, and confirm_quit", async () => {

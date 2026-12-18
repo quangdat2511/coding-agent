@@ -47,6 +47,12 @@ export interface TuiModel {
 export type TuiSlashCommandSource =
   | { readonly kind: "builtin" }
   | { readonly kind: "extension"; readonly extensionId: string }
+  | {
+      readonly kind: "skill";
+      readonly origin: "cli" | "user" | "repo" | "extension";
+      // Set only when true: the model cannot load the Skill itself (ADR 0015 §4.4).
+      readonly disableModelInvocation?: boolean;
+    }
   | { readonly kind: "prompt"; readonly origin: "cli" | "user" | "repo" };
 
 export interface TuiSlashCommand {
@@ -392,6 +398,12 @@ type AmbiguousCommand = {
   readonly candidates: readonly string[];
   readonly message: string;
 };
+// A `/skill:` command that names no loaded Skill (ADR 0015 §4.3).
+type UnknownSkill = {
+  readonly code: "unknown_skill";
+  readonly name: string;
+  readonly message: string;
+};
 // Another queued item is locked for an edit.
 type Editing = { readonly code: "editing" };
 // The id an Action names is no longer queued: a run took it as a Steer, it started as a
@@ -483,7 +495,8 @@ export interface TuiActions {
   // `kind` says what the text becomes, a Steer or a Follow-up, and the reply carries the item's id.
   // Slash Commands may reply with `handled: true` and an optional `clientAction`, or be refused
   // with `run_active`, `compacting`, `reloading`, `invalid_args`, `ambiguous_command`,
-  // `focus_too_long`, or `nothing_to_compact` (ADR 0014 §2.3, §5.4, §5.6).
+  // `focus_too_long`, `nothing_to_compact`, or `unknown_skill` (ADR 0014 §2.3, §5.4, §5.6,
+  // ADR 0015 §4.3).
   readonly "session.submit": {
     readonly args: { readonly text: string; readonly kind: "steer" | "followUp" };
     readonly reply: Promise<
@@ -497,6 +510,7 @@ export interface TuiActions {
         | Reloading
         | InvalidArgs
         | AmbiguousCommand
+        | UnknownSkill
         | FocusTooLong
         | NothingToCompact
         | Failed
