@@ -1,4 +1,5 @@
 import { errnoOf } from "@coding-agent/tools";
+import { type EffectiveSettings, effectiveSettingsOf, SETTINGS_CATALOG } from "./catalog.ts";
 import type {
   SettingKeyDescriptor,
   SettingScope,
@@ -24,6 +25,12 @@ import {
   type SettingsFileNames,
 } from "./resolve.ts";
 import {
+  envSnapshotValueOf,
+  type SettingEntry,
+  type SettingsSnapshot,
+  snapshotValueOf,
+} from "./snapshot.ts";
+import {
   InMemorySettingsStorage,
   type RepoSettingsFile,
   type SettingsRead,
@@ -37,7 +44,9 @@ import {
 } from "./trust.ts";
 
 export interface SettingsManagerOptions {
-  readonly sections: readonly SettingsSectionDescriptor[];
+  // The sections whose keys the manager knows. Coding Agent passes none and gets the static
+  // catalog of Stage 4 settings. Tests pass their own.
+  readonly sections?: readonly SettingsSectionDescriptor[];
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly trustGate?: SettingsTrustGate;
 }
@@ -92,7 +101,7 @@ interface GateFailure {
 type RepoState =
   | { readonly kind: "none" }
   | { readonly kind: "same_as_global" }
-  | { readonly kind: "untrusted" }
+  | { readonly kind: "untrusted"; readonly reason: string }
   | { readonly kind: "trusted" };
 
 type Parsed =
@@ -154,6 +163,7 @@ function faultOf(error: unknown, verb: "read" | "written"): string {
 
 export class SettingsManager {
   readonly #storage: SettingsStorage;
+  readonly #sections: readonly SettingsSectionDescriptor[];
   readonly #keys: ReadonlyMap<string, SettingKeyDescriptor>;
   readonly #env: Readonly<Record<string, string | undefined>>;
   readonly #trustGate: SettingsTrustGate;
@@ -164,6 +174,7 @@ export class SettingsManager {
     repo: undefined,
   };
   #repoState: RepoState = { kind: "none" };
+  #repoExists = false;
   readonly #loadErrors: Partial<Record<SettingScope, string>> = {};
   readonly #dirty: Record<SettingScope, Map<string, DirtyMark>> = {
     global: new Map(),
@@ -171,7 +182,13 @@ export class SettingsManager {
   };
   #sequence = 0;
   #resolutions = new Map<string, SettingResolution>();
+  // The problems of each key at the last resolution, kept after `drainErrors()` for the headless
+  // check.
+  #problems = new Map<string, readonly SettingsError[]>();
   #effective: Readonly<SettingsObject> = freezeSettings({});
+  #typed:
+    | { readonly from: Readonly<SettingsObject>; readonly settings: EffectiveSettings }
+    | undefined;
   readonly #subscriptions = new Set<{ readonly listener: SettingsListener }>();
   #errors: SettingsError[] = [];
   #writeQueue: Promise<void> = Promise.resolve();
@@ -185,8 +202,9 @@ export class SettingsManager {
   ) {
     this.#storage = storage;
     this.#readOnly = access === "read_only";
+    this.#sections = options.sections ?? SETTINGS_CATALOG;
     this.#keys = new Map(
-      options.sections.flatMap((section) => section.keys.map((key) => [key.key, key] as const)),
+      this.#sections.flatMap((section) => section.keys.map((key) => [key.key, key] as const)),
     );
     this.#env = options.env ?? process.env;
     this.#trustGate = options.trustGate ?? createPreProjectSettingsTrustGate();
@@ -237,6 +255,58 @@ export class SettingsManager {
 
   getEffective(): Readonly<SettingsObject> {
     return this.#effective;
+  }
+
+  // Effective Settings with a type for each key of the static catalog. A key that the manager does
+  // not know reads as its default.
+  getSettings(): EffectiveSettings {
+    if (this.#typed?.from !== this.#effective) {
+      this.#typed = { from: this.#effective, settings: effectiveSettingsOf(this.#effective) };
+    }
+    return this.#typed.settings;
+  }
+
+  getSnapshot(): SettingsSnapshot {
+    const { global, repo } = this.#files;
+    const globalError = this.#loadErrors.global;
+    const repoError = this.#loadErrors.repo;
+    const state = this.#repoState;
+    return freezeSettings({
+      globalFile: {
+        path: global.path,
+        ...(globalError === undefined ? {} : { loadError: `${global.label} ${globalError}` }),
+      },
+      repoFile: {
+        path: repo.path,
+        exists: this.#repoExists,
+        trusted: state.kind === "trusted",
+        ...(state.kind === "untrusted" ? { trustReason: state.reason } : {}),
+        ...(repoError === undefined ? {} : { loadError: `${repo.label} ${repoError}` }),
+      },
+      entries: this.#sections.flatMap((section) =>
+        section.keys.flatMap((descriptor) => {
+          const entry = this.#entryOf(section, descriptor);
+          return entry === undefined ? [] : [entry];
+        }),
+      ),
+    });
+  }
+
+  // The refusal that ends a headless run with exit code 2 (ADR 0016 §2.5), or undefined when
+  // nothing is wrong. The checks go in order: the Global Settings File as a whole, then each key
+  // that headless runs use, in catalog order, so the `compaction` keys and
+  // CODING_AGENT_COMPACTION come before the `retry` keys. Other keys and unknown keys play no
+  // part. Like every settings text, the refusal names no value.
+  getHeadlessRefusal(): string | undefined {
+    const fault = this.#loadErrors.global;
+    if (fault !== undefined) return loadProblem("global", "startup", fault, this.#files).refusal;
+    for (const descriptor of this.#keys.values()) {
+      if (!descriptor.headlessRelevant) continue;
+      for (const problem of this.#problems.get(descriptor.key) ?? []) {
+        if (problem.scope !== "repo" && problem.refusal !== undefined) return problem.refusal;
+      }
+    }
+    return undefined;
   }
 
   getGlobalRaw(): Readonly<SettingsObject> {
@@ -291,6 +361,37 @@ export class SettingsManager {
     const errors = this.#errors;
     this.#errors = [];
     return errors;
+  }
+
+  #entryOf(
+    section: SettingsSectionDescriptor,
+    descriptor: SettingKeyDescriptor,
+  ): SettingEntry | undefined {
+    const { ui } = descriptor;
+    const resolution = this.#resolutions.get(descriptor.key);
+    if (ui === "hidden" || resolution === undefined) return undefined;
+    const envValue = envSnapshotValueOf(descriptor, resolution.envValue);
+    return {
+      key: descriptor.key,
+      label: ui.label,
+      section: section.title,
+      description: ui.description,
+      kind: ui.kind,
+      ...(ui.options === undefined ? {} : { options: [...ui.options] }),
+      ...(ui.min === undefined ? {} : { min: ui.min }),
+      ...(ui.max === undefined ? {} : { max: ui.max }),
+      ...(ui.clearable === undefined ? {} : { clearable: ui.clearable }),
+      globalOnly: descriptor.globalOnly,
+      applies: descriptor.applies,
+      effectiveValue: snapshotValueOf(descriptor, resolution.value),
+      effectiveSource: resolution.source,
+      ...(resolution.envVar === undefined ? {} : { envVar: resolution.envVar }),
+      ...(envValue === undefined ? {} : { envValue }),
+      globalValue: snapshotValueOf(descriptor, resolution.globalValue),
+      repoValue: snapshotValueOf(descriptor, resolution.repoValue),
+      defaultValue: snapshotValueOf(descriptor, resolution.defaultValue),
+      ...(ui.readOnlyReason === undefined ? {} : { readOnlyReason: ui.readOnlyReason }),
+    };
   }
 
   #writable(key: string, scope: SettingScope): SettingKeyDescriptor {
@@ -398,6 +499,7 @@ export class SettingsManager {
       for (const [key, mark] of marks) {
         if (mark.sequence <= applied) marks.delete(key);
       }
+      if (scope === "repo") this.#repoExists = true;
       return { persisted: true };
     } catch (error) {
       if (!(error instanceof UnparsableFile)) {
@@ -419,10 +521,12 @@ export class SettingsManager {
       SettingsObject
     >;
     const resolutions: SettingResolution[] = [];
+    const keyProblems = new Map<string, readonly SettingsError[]>();
     for (const descriptor of this.#keys.values()) {
       const resolved = resolveSetting(descriptor, tiers, this.#files);
       const { resolution } = resolved;
       resolutions.push(resolution);
+      keyProblems.set(descriptor.key, resolved.problems);
       if (descriptor.headlessRelevant || !this.#readOnly) problems.push(...resolved.problems);
       const segments = keySegments(descriptor.key);
       const place = (tree: SettingsObject, value: unknown) => {
@@ -437,6 +541,7 @@ export class SettingsManager {
       [valid.global, valid.repo, valid.env].reduce(mergeSettings, valid.default),
     );
     this.#effective = effective;
+    this.#problems = keyProblems;
     this.#resolutions = new Map(
       resolutions.map((resolution) => [
         resolution.key,
@@ -474,7 +579,11 @@ export class SettingsManager {
   }
 
   async #loadRepo(mode: LoadMode, start: number): Promise<void> {
-    this.#repoState = await this.#repoStateNow();
+    // Both fields change together after every await, so a snapshot taken during a reload never
+    // mixes the old trust state with a new `exists`.
+    const { state, exists } = await this.#repoStateNow();
+    this.#repoState = state;
+    this.#repoExists = exists;
     if (this.#repoState.kind === "trusted") {
       await this.#loadScope("repo", mode, start);
       return;
@@ -484,13 +593,14 @@ export class SettingsManager {
     delete this.#loadErrors.repo;
   }
 
-  async #repoStateNow(): Promise<RepoState> {
+  async #repoStateNow(): Promise<{ readonly state: RepoState; readonly exists: boolean }> {
     const repo = this.#storage.repo;
-    if (repo === undefined) return { kind: "none" };
+    if (repo === undefined) return { state: { kind: "none" }, exists: false };
     const status = await this.#storage.repoStatus();
-    if (status.sameAsGlobal) return { kind: "same_as_global" };
+    const { exists } = status;
+    if (status.sameAsGlobal) return { state: { kind: "same_as_global" }, exists };
     const decision = await this.#evaluateTrust(repo);
-    if (decision.allowed) return { kind: "trusted" };
+    if (decision.allowed) return { state: { kind: "trusted" }, exists };
     if (status.exists) {
       this.#errors.push({
         kind: "untrusted",
@@ -501,7 +611,7 @@ export class SettingsManager {
             : `Repository Settings File skipped (${repo.path}): ${decision.reason}.`,
       });
     }
-    return { kind: "untrusted" };
+    return { state: { kind: "untrusted", reason: decision.reason }, exists };
   }
 
   async #evaluateTrust(repo: RepoSettingsFile): Promise<SettingsTrustDecision | GateFailure> {
