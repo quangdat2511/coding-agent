@@ -245,8 +245,14 @@ export function attachTui(
     draw();
   }
 
-  const onAction: TuiHandlers["onAction"] = (id, args) =>
-    controller.act(id, args as never) as ReturnType<TuiHandlers["onAction"]>;
+  const onAction: TuiHandlers["onAction"] = (id, args) => {
+    if (id === "settings.get" || id === "settings.update") {
+      return Promise.reject(
+        new Error(`The Session Controller does not carry ${id} yet`),
+      ) as ReturnType<TuiHandlers["onAction"]>;
+    }
+    return controller.act(id, args as never) as ReturnType<TuiHandlers["onAction"]>;
+  };
 
   const handle = render({
     model,

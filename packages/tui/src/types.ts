@@ -74,6 +74,7 @@ export interface TuiArgumentCompletionItem {
 // or /quit when waiting Follow-ups require confirmation (ADR 0014 §2.3, §5.6).
 export type TuiClientAction =
   | { readonly type: "open_picker" }
+  | { readonly type: "open_settings" }
   | { readonly type: "confirm_new"; readonly count: number }
   | { readonly type: "confirm_quit"; readonly count: number };
 
@@ -455,6 +456,64 @@ type ResumeRefusal =
   | { readonly code: "newer" }
   | { readonly code: "not_found" };
 
+export type SettingScope = "global" | "repo";
+export type SettingSource = "env" | "repo" | "global" | "default";
+export type SettingApplies = "immediate" | "next_run" | "next_startup";
+export type SettingValueKind = "boolean" | "enum" | "integer" | "model_reference" | "readonly";
+export type SettingScalarValue = string | number | boolean | null;
+
+export interface SettingEntry {
+  readonly key: string;
+  readonly label: string;
+  readonly section: string;
+  readonly description: string;
+  readonly kind: SettingValueKind;
+  readonly options?: readonly string[];
+  readonly min?: number;
+  readonly max?: number;
+  readonly clearable?: boolean;
+  readonly globalOnly: boolean;
+  readonly applies: SettingApplies;
+  readonly effectiveValue: SettingScalarValue | readonly string[];
+  readonly effectiveSource: SettingSource;
+  readonly envVar?: string;
+  readonly envValue?: SettingScalarValue;
+  readonly globalValue: SettingScalarValue | readonly string[];
+  readonly repoValue: SettingScalarValue | readonly string[];
+  readonly defaultValue: SettingScalarValue | readonly string[];
+  readonly readOnlyReason?: string;
+}
+
+export interface SettingsSnapshot {
+  readonly globalFile: { readonly path: string; readonly loadError?: string };
+  readonly repoFile: {
+    readonly path: string;
+    readonly exists: boolean;
+    readonly trusted: boolean;
+    readonly trustReason?: string;
+    readonly loadError?: string;
+  };
+  readonly entries: readonly SettingEntry[];
+}
+
+export type SettingsGetReply = TuiReply<
+  { readonly snapshot: SettingsSnapshot },
+  Compacting | Reloading | Stopping
+>;
+
+export type SettingsUpdateReply = TuiReply<
+  { readonly snapshot: SettingsSnapshot; readonly persisted: boolean; readonly notice?: string },
+  | { readonly code: "unknown_key" }
+  | { readonly code: "read_only" }
+  | { readonly code: "global_only" }
+  | { readonly code: "repo_untrusted" }
+  | { readonly code: "invalid_value" }
+  | { readonly code: "write_failed" }
+  | Compacting
+  | Reloading
+  | Stopping
+>;
+
 // tui's own mirror of the Session Controller's Actions (ADR 0009 §7.3 and §8.1): their ids, args and
 // replies. tui imports nothing, so a type-level test in coding-agent checks that the controller's
 // Actions are assignable to these.
@@ -586,6 +645,19 @@ export interface TuiActions {
   readonly "compaction.cancel": {
     readonly args: { readonly compactionId: string };
     readonly reply: Promise<TuiReply<object, Settled | Stopping>>;
+  };
+  readonly "settings.get": {
+    readonly args: Readonly<Record<string, never>>;
+    readonly reply: Promise<SettingsGetReply>;
+  };
+  // A `value` of null unsets the key in the Settings File of `scope`.
+  readonly "settings.update": {
+    readonly args: {
+      readonly key: string;
+      readonly scope: SettingScope;
+      readonly value: SettingScalarValue;
+    };
+    readonly reply: Promise<SettingsUpdateReply>;
   };
 }
 

@@ -47,3 +47,12 @@ export function positionAt(
 export function pageRows(height: number): number {
   return Math.max(1, height - 1);
 }
+
+// The first row in view of a list: the window moves only as far as it must to show the selected row.
+export function windowTop(selected: number, top: number, rows: number, count: number): number {
+  let next = Math.min(top, selected);
+  if (selected >= next + rows) {
+    next = selected - rows + 1;
+  }
+  return Math.max(0, Math.min(next, count - rows));
+}

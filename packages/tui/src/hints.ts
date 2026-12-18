@@ -6,6 +6,7 @@ import {
   DIALOG_SUBMIT_KEY,
   FIXED_CANCEL_KEYS,
   FIXED_SUBMIT_KEY,
+  SETTINGS_KEYS,
 } from "./input.ts";
 import {
   type ContextBindings,
@@ -23,9 +24,9 @@ import type { NotesView } from "./rows.ts";
 // it selects nothing otherwise.
 
 // "prompt" with a run shown, "idle" with none, and the same for the queue selection mode, whose
-// cancel key cancels the run shown or, with none, is a Quit press. The Approval overlay and its
-// deny reason keep fixed keys outside the key table, and "denyOnly" is the overlay with no room to
-// show what would be allowed. An Extension Dialog has the hints of what it asks for, and
+// cancel key cancels the run shown or, with none, is a Quit press. /settings, the Approval overlay
+// and its deny reason keep fixed keys outside the key table, and "denyOnly" is the overlay with no
+// room to show what would be allowed. An Extension Dialog has the hints of what it asks for, and
 // "dialogHidden" is a dialog with no room on the terminal, which only Esc closes.
 export type HintMode =
   | "prompt"
@@ -35,6 +36,9 @@ export type HintMode =
   | "queueIdle"
   | "edit"
   | "picker"
+  | "settings"
+  | "settingsFilter"
+  | "settingsEdit"
   | "approval"
   | "denyOnly"
   | "reason"
@@ -48,7 +52,8 @@ export type HintMode =
 export const AUTOCOMPLETE_HINTS = "↑↓ choose · Tab complete · Enter run · Esc close";
 
 const SEPARATOR = " · ";
-// The arrows that move in the queue selection mode and the Session picker, outside the key table.
+// The arrows that move in the queue selection mode, the Session picker and /settings, outside the key
+// table.
 const UP_KEY = "up";
 const DOWN_KEY = "down";
 
@@ -140,6 +145,28 @@ export function keyHints(
         bound("picker", "mode.leave", "close"),
         cancelCompaction("picker"),
       ];
+      break;
+    case "settings":
+      hints = [
+        fixed(SETTINGS_KEYS.edit[0], "edit"),
+        fixed(SETTINGS_KEYS.switchScope[0], "scope"),
+        fixed(SETTINGS_KEYS.unset[0], "unset"),
+        fixed(SETTINGS_KEYS.filter[0], "filter"),
+        fixed(SETTINGS_KEYS.leave[0], "back"),
+        fixed(SETTINGS_KEYS.editGlobal[0], "global"),
+        fixed(SETTINGS_KEYS.editRepo[0], "repo"),
+        move,
+      ];
+      break;
+    case "settingsFilter":
+      hints = [
+        fixed(SETTINGS_KEYS.submit[0], "done"),
+        move,
+        fixed(SETTINGS_KEYS.leave[0], "clear"),
+      ];
+      break;
+    case "settingsEdit":
+      hints = [fixed(SETTINGS_KEYS.submit[0], "save"), fixed(SETTINGS_KEYS.leave[0], "cancel")];
       break;
     case "approval":
       hints = [

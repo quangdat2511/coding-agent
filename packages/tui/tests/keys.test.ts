@@ -207,6 +207,16 @@ describe("keyHints", () => {
     expect(keyHints("reason", bindings, "symbols")).toBe("⏎ deny · esc cancel");
   });
 
+  it("lists the fixed keys of /settings, its filter and its field", () => {
+    expect(keyHints("settings", bindings, "symbols")).toBe(
+      "⏎ edit · ⇥ scope · x unset · / filter · esc back · g global · r repo · ↑/↓ move",
+    );
+    expect(keyHints("settingsFilter", bindings, "words")).toBe(
+      "Enter done · Up/Down move · Esc clear",
+    );
+    expect(keyHints("settingsEdit", bindings, "words")).toBe("Enter save · Esc cancel");
+  });
+
   it("lists Ctrl+Q for a Follow-up with the Windows key set, and leaves Alt+Enter unlisted", () => {
     expect(keyHints("prompt", keyBindings("windows"), "words")).toBe(
       "Enter steer · Ctrl+Q follow-up · Esc cancel · Shift+Enter new line",
