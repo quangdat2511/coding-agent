@@ -410,9 +410,11 @@ A frame surrounds the Full-screen TUI. The left side of its top border shows the
 (using `~` for your home directory), the current Git branch and the Session name, as in
 `~/shop (main) · Fix login`. The branch updates when the checkout changes, shows `(detached)` for
 detached HEAD and is omitted outside Git. An unnamed Session omits the separator and name.
-The right side shows the run state: a spinner with `running · turn 2/4` during an Agent Run, an amber `! waiting` while Follow-ups wait,
-and `● idle` otherwise. Inside the frame, the Session view is above a separator and the Prompt,
-marked `›`. The bottom border shows the key hints of the current mode, and on the right the
+On the right, it shows a spinner with
+`running · turn 2/4` during an Agent Run, a spinner with `compacting` during Manual Compaction,
+an amber `! waiting` while Follow-ups wait, or `● idle`. An Extension can replace `running` with
+a working message. Inside the frame, the Session view is above a separator and the Prompt, marked
+`›`. The bottom border shows the key hints of the current mode, and on the right the
 counts of the Prompt Queue, such as `2 steer · 2 next`. On macOS the hints use key symbols (`⏎`,
 `⌥`, `⇧`, `⌃`). Elsewhere they use words. The TUI reads the Windows key set on Windows and under
 WSL, and the standard set elsewhere

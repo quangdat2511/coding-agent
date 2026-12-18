@@ -787,6 +787,12 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
     return options.getUI ? options.getUI(extensionId) : options.ui;
   };
 
+  // Invocations started at idle may prepare the next run's working message.
+  const captureWorkingMessageGuard = (): (() => boolean) => {
+    const runId = activeRunId;
+    return () => runId === undefined || runId === activeRunId;
+  };
+
   const createGuardedUI = (
     extensionId: string,
     disallowedDialogHook?: DialogDisallowedHook,
@@ -942,7 +948,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
     hook: DialogDisallowedHook,
     {
       extraSignal,
-      canSetWorkingMessage,
+      canSetWorkingMessage = captureWorkingMessageGuard(),
     }: { extraSignal?: AbortSignal; canSetWorkingMessage?: () => boolean } = {},
   ): ExtensionContext => {
     const baseCtx = getExtensionContext(extensionId);
@@ -1024,6 +1030,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
 
     const guardedUI = createGuardedUI(extensionId, undefined, {
       assertValid: assertCommandContextValid,
+      canSetWorkingMessage: captureWorkingMessageGuard(),
       wrapDialogOpts: withCommandSignal,
     });
     const guardedSession = createGuardedSessionStore(extensionId, assertCommandContextValid);
@@ -1421,12 +1428,13 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       if (invalidated || shutdownPromise !== undefined || !options.hasUI) {
         return { action: "continue", text: event.text, transformed: false };
       }
+      const canSetWorkingMessage = captureWorkingMessageGuard();
       const handlers = snapshotHandlers("input");
       let currentText = event.text;
       let transformed = false;
 
       for (const { extensionId, handler } of handlers) {
-        const ctx = getHookContextWithoutDialogs(extensionId, "input");
+        const ctx = getHookContextWithoutDialogs(extensionId, "input", { canSetWorkingMessage });
         let outcome: unknown;
         try {
           outcome = await runWithTimeout(
@@ -1473,6 +1481,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
         return fallback;
       }
 
+      const canSetWorkingMessage = captureWorkingMessageGuard();
       const handlers = snapshotHandlers("cache_warming_decision");
       if (handlers.length === 0) {
         return fallback;
@@ -1492,6 +1501,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
         }
         const ctx = getHookContextWithoutDialogs(extensionId, "cache_warming_decision", {
           extraSignal: signal,
+          canSetWorkingMessage: () => canSetWorkingMessage() && signal?.aborted !== true,
         });
         let outcome: unknown;
         let abortHandler: (() => void) | undefined;
@@ -1757,7 +1767,22 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       const ext = extensionsById.get(parsed.extensionId);
       const shortcut = ext?.shortcuts.get(parsed.name);
       if (shortcut === undefined) return;
-      const ctx = getExtensionContext(parsed.extensionId);
+      const { extensionId } = parsed;
+      const baseCtx = getExtensionContext(extensionId);
+      const ui = createGuardedUI(extensionId, undefined, {
+        canSetWorkingMessage: captureWorkingMessageGuard(),
+      });
+      const ctx = Object.freeze(
+        Object.create(baseCtx, {
+          ui: {
+            get() {
+              assertNotInvalidated(extensionId, "Context");
+              return ui;
+            },
+            enumerable: true,
+          },
+        }) as ExtensionContext,
+      );
       try {
         await shortcut.handler(ctx);
       } catch (error) {
@@ -1869,7 +1894,6 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
         invalidated: false,
       };
       inFlightCommands.add(invocation);
-      const ctx = createCommandContext(extensionId, invocation);
       const displayName = invokedName ?? name;
 
       return (async () => {
@@ -1880,7 +1904,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
             return;
           }
           // No fixed wall-clock timeout: bounded by per-invocation ctx.signal on reload/shutdown.
-          await command.handler(args, ctx);
+          await command.handler(args, createCommandContext(extensionId, invocation));
         } catch (error) {
           const message = `Extension "${extensionId}" command "/${displayName}" failed: ${sanitizeErrorMessage(error, redact, "extension error")}`;
           if (invocation.controller.signal.aborted) {

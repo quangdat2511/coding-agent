@@ -890,6 +890,7 @@ interface ControllerState {
   pendingDialogs?: readonly PendingExtensionDialog[];
   statuses?: readonly ExtensionStatusEntry[];
   widgets?: readonly ExtensionWidgetEntry[];
+  workingMessage?: string;
 }
 
 type ControllerUpdate =
@@ -908,8 +909,9 @@ type ControllerUpdate =
   only the task.
 - The adapter redraws on `opened` from an empty `TuiModel`, projects each `appended` entry with
   `projectSessionLogEntry` (ADR 0004 §10), and maps each `state` onto `TuiModel`'s `session`, `run`,
-  `queue`, `pendingDialogs`, `statuses`, and `widgets` (the last three shaped in
-  [ADR 0011](./0011-extensions-api.md) §5.5). `compaction` maps onto `TuiModel.compaction`, and
+  `queue`, `pendingDialogs`, `statuses`, `widgets`, and `workingMessage`.
+  [ADR 0011](./0011-extensions-api.md) §5 defines the Extension UI state.
+  `compaction` maps onto `TuiModel.compaction`, and
   `context` onto `TuiModel.session.context`.
 - Session notices belong to the Session's history and show as rows of the Session view, as text the
   controller writes:
@@ -1056,6 +1058,7 @@ export interface TuiModel {
   pendingDialogs?: readonly PendingExtensionDialog[];
   statuses?: readonly ExtensionStatusEntry[];
   widgets?: readonly ExtensionWidgetEntry[];
+  workingMessage?: string;
 }
 ```
 

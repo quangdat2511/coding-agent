@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { TuiModel } from "@coding-agent/tui";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import type { BuiltinExtensionDescriptor } from "../src/extensions/loader.ts";
-import { Type } from "../src/extensions/public.ts";
+import { type ExtensionUIContext, Type } from "../src/extensions/public.ts";
 import { runHeadless } from "../src/headless.ts";
 import { runInteractive } from "../src/interactive.ts";
 import type { InteractiveArgs } from "../src/interactive-args.ts";
@@ -12,6 +12,7 @@ import { type FakeTui, fakeTui, waitFor } from "./support/fake-tui.ts";
 import { NAMED_TASK_FILE, NAMED_TASK_REPO, READ_ONLY_RUN } from "./support/named-task.ts";
 import { bunLikeShebang, runProcess, withTemporaryDirectory } from "./support/process.ts";
 import {
+  hang,
   inOrder,
   replayInOrder,
   type SentRequest,
@@ -242,6 +243,103 @@ describe("Extensions API source-mode end-to-end integration", () => {
       );
     });
   });
+
+  it.each(["shortcut", "command", "input"] as const)(
+    "ignores a late %s working message after cancellation",
+    async (source) => {
+      await withTemporaryDirectory(async (directory) => {
+        const repoRoot = join(directory, "repo");
+        const agentHome = join(directory, "home");
+        await cp(NAMED_TASK_REPO, repoRoot, { recursive: true });
+
+        const releaseHandler = Promise.withResolvers<void>();
+        const handlerFinished = Promise.withResolvers<void>();
+        const finishSecondRun = Promise.withResolvers<void>();
+        const progress: BuiltinExtensionDescriptor = {
+          id: "builtin:late-progress",
+          setup(api) {
+            const handle = async (ui: ExtensionUIContext) => {
+              ui.setWorkingMessage("Checking files");
+              await releaseHandler.promise;
+              ui.setWorkingMessage("Stale progress");
+              handlerFinished.resolve();
+            };
+            api.registerShortcut("progress", {
+              key: "ctrl+g",
+              description: "Show progress",
+              handler: (ctx) => handle(ctx.ui),
+            });
+            api.registerCommand("progress", {
+              description: "Show progress",
+              handler: (_args, ctx) => handle(ctx.ui),
+            });
+            api.on("input", async (event, ctx) => {
+              if (event.text !== "Show progress") return;
+              await handle(ctx.ui);
+              return { action: "handled" };
+            });
+          },
+        };
+
+        await withProvider(
+          inOrder([
+            hang,
+            async () => {
+              await finishSecondRun.promise;
+              return googleTextResponse("Done.");
+            },
+          ]),
+          async () => {
+            const { tui, exited } = startInteractive({
+              cwd: directory,
+              repoRoot,
+              agentHome,
+              builtins: [progress],
+            });
+            await waitFor(() => tui.mounted(), "TUI mount");
+            try {
+              await tui.act("session.submit", { text: "Start first run", kind: "steer" });
+              await waitFor(() => tui.latest().run?.modelTurn === 1, "first Model Turn");
+              const runId = tui.latest().run?.id;
+              if (runId === undefined) throw new Error("Expected an active run");
+              const dispatched =
+                source === "shortcut"
+                  ? tui.triggerShortcut("ext.builtin:late-progress.progress")
+                  : tui.act("session.submit", {
+                      text: source === "command" ? "/progress" : "Show progress",
+                      kind: "steer",
+                    });
+              await waitFor(
+                () => tui.latest().workingMessage === "Checking files",
+                "handler working message",
+              );
+
+              expect(await tui.act("run.cancel", { runId })).toMatchObject({ ok: true });
+              await awaitOutcomes(tui, 1);
+              await awaitIdle(tui);
+              expect(outcomesOf(tui.latest())).toEqual(["cancelled"]);
+              expect(tui.latest()).not.toHaveProperty("workingMessage");
+
+              releaseHandler.resolve();
+              await handlerFinished.promise;
+              await dispatched;
+              await tui.act("session.submit", { text: "Start second run", kind: "steer" });
+              await waitFor(() => tui.latest().run?.modelTurn === 1, "second Model Turn");
+              expect(tui.latest()).not.toHaveProperty("workingMessage");
+            } finally {
+              releaseHandler.resolve();
+              finishSecondRun.resolve();
+              const runId = tui.latest().run?.id;
+              if (runId !== undefined) await tui.act("run.cancel", { runId });
+              await awaitIdle(tui);
+              expect(await tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+              expect(await exited).toBe(0);
+            }
+          },
+        );
+      });
+    },
+  );
 
   it("keeps late Extension Tool writes from restoring a finished run's working message", async () => {
     await withTemporaryDirectory(async (directory) => {

@@ -452,7 +452,7 @@ describe("ExtensionRunner — tool_call outermost guard", () => {
           order.push(`base.prepare:${JSON.stringify(input)}`);
         }),
       ]),
-      getExtensionContext: (id) => runner.getExtensionContext(id),
+      getToolContext: runner.getToolContext,
       redact: (t) => t,
     });
 

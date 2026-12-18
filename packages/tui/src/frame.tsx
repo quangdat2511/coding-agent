@@ -174,9 +174,8 @@ export function sessionTitle(session: TuiSession, home: string): string {
   return session.name === "" ? checkout : `${checkout} · ${session.name}`;
 }
 
-// The right of the top border. During a run, a spinner with the Model Turn under way, which is 0
-// until the first one starts; during a Manual Compaction, a spinner with "compacting"; an amber
-// "! waiting" while Follow-ups wait; otherwise idle. `now` turns the spinner.
+// During an Agent Run, show a spinner, a working message or "running", and the Model Turn once it
+// starts. `columns` sets the message budget and `now` turns the spinner.
 export function runState(
   {
     run,

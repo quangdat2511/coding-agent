@@ -583,7 +583,7 @@ export async function createStartupExtensionRuntime(
     });
     const createdToolManager = createExtensionToolManager({
       baseTools: params.baseTools,
-      getExtensionContext: createdRunner.getToolContext,
+      getToolContext: createdRunner.getToolContext,
       redact: options.redact,
       ...(options.onToolDiagnostic !== undefined ? { onDiagnostic: options.onToolDiagnostic } : {}),
     });
