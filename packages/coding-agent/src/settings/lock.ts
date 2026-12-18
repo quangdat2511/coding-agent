@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { open, readFile, stat, unlink } from "node:fs/promises";
+import { open, readdir, readFile, stat, unlink } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { errnoOf } from "@coding-agent/tools";
 import {
   BOOT_TIME_TOLERANCE_MS,
@@ -24,6 +25,7 @@ export interface SettingsLockFiles {
   create(path: string, text: string): Promise<void>;
   read(path: string): Promise<FoundLockFile | undefined>;
   remove(path: string): Promise<void>;
+  list(folder: string): Promise<readonly string[]>;
 }
 
 export interface SettingsLockOptions {
@@ -72,6 +74,7 @@ export const nodeSettingsLockFiles: SettingsLockFiles = {
       if (errnoOf(error) !== "ENOENT") throw error;
     }
   },
+  list: (folder) => readdir(folder),
 };
 
 function parseRecord(text: string): SettingsLockRecord | undefined {
@@ -177,6 +180,17 @@ export async function withSettingsLock<T>(
     }
   }
 
+  // Only safe while holding the lock: no stale lock is left for these guards to protect.
+  async function removeLeftoverGuards(): Promise<void> {
+    const folder = dirname(target);
+    for (const name of await files.list(folder).catch(() => [])) {
+      if (!name.startsWith(`${basename(target)}.`) || !name.endsWith(".guard")) continue;
+      const guard = join(folder, name);
+      const found = await peek(guard);
+      if (found !== undefined && isStale(found)) await files.remove(guard).catch(() => undefined);
+    }
+  }
+
   const deadline = host.now() + SETTINGS_LOCK_WAIT_MS;
   let delay = FIRST_RETRY_MS;
   while (!(await acquire(lockPath))) {
@@ -186,6 +200,7 @@ export async function withSettingsLock<T>(
     delay = Math.min(delay * 2, LONGEST_RETRY_MS);
   }
   try {
+    await removeLeftoverGuards();
     return await body();
   } finally {
     try {

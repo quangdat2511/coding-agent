@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { chmod, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { errnoOf } from "@coding-agent/tools";
 import type { FoundLockFile, HostProbes } from "../../src/session-lock.ts";
@@ -86,6 +86,10 @@ function steppedProcess(
     async remove(path) {
       await turn();
       folder.delete(path);
+    },
+    async list() {
+      await turn();
+      return [...folder.keys()];
     },
   };
   const host = fakeHost({ kill: (owner) => (alive.includes(owner) ? "signalled" : "ESRCH") });
@@ -243,7 +247,7 @@ describe("settings file lock", () => {
   });
 
   test("lets one process in, wherever another died in a takeover and however the rest interleave", async () => {
-    const pauses = Array.from({ length: 13 }, (_, count) => count);
+    const pauses = Array.from({ length: 18 }, (_, count) => count);
     for (const diedAfter of pauses) {
       for (const firstPausedAfter of pauses) {
         for (const secondPausedAfter of pauses) {
@@ -269,6 +273,59 @@ describe("settings file lock", () => {
         }
       }
     }
+  });
+
+  test("leaves only its own lock, wherever another process died in a takeover", async () => {
+    for (let diedAfter = 0; diedAfter < 18; diedAfter++) {
+      const folder = new Map([["settings.json.lock", { text: otherOwner(), mtimeMs: Date.now() }]]);
+      await steppedProcess(folder, { pid: 2, alive: [1] }).step(diedAfter);
+      const next = steppedProcess(folder, { pid: 1, alive: [1] });
+      await next.step();
+
+      expect({ diedAfter, holdsLock: next.holdsLock, left: [...folder.keys()] }).toEqual({
+        diedAfter,
+        holdsLock: true,
+        left: ["settings.json.lock"],
+      });
+    }
+  });
+
+  test("cleans up only guards of the same target that a crash left", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const left = otherOwner({ pid: OTHER_PID + 1 });
+      await writeFile(join(directory, "settings.json.left.guard"), left);
+      await writeFile(join(directory, "settings.json.live.guard"), otherOwner());
+      await writeFile(join(directory, "settings.json.left.txt"), left);
+      await writeFile(join(directory, "trust.json.left.guard"), left);
+      const host = fakeHost({ kill: (pid) => (pid === OTHER_PID ? "signalled" : "ESRCH") });
+
+      await withSettingsLock(join(directory, "settings.json"), async () => undefined, host.options);
+
+      expect((await readdir(directory)).sort()).toEqual([
+        "settings.json.left.txt",
+        "settings.json.live.guard",
+        "trust.json.left.guard",
+      ]);
+    });
+  });
+
+  test("runs the body even when it cannot look for guards", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const files: SettingsLockFiles = {
+        ...nodeSettingsLockFiles,
+        async list() {
+          throw refusedWith("EACCES");
+        },
+      };
+
+      const result = await withSettingsLock(
+        join(directory, "settings.json"),
+        async () => "written",
+        { ...fakeHost().options, files },
+      );
+
+      expect(result).toBe("written");
+    });
   });
 
   test.each([
