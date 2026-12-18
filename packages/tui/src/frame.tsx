@@ -16,14 +16,7 @@ import type { SettingsRow } from "./settings-layout.ts";
 import { SettingsView } from "./settings-view.tsx";
 import { useTerminalInput, type WheelDirection } from "./terminal-input.ts";
 import { oneLine, truncate } from "./text.ts";
-import type {
-  ExtensionStyledSpan,
-  PendingApproval,
-  TuiCompaction,
-  TuiQueue,
-  TuiRun,
-  TuiSession,
-} from "./types.ts";
+import type { ExtensionStyledSpan, PendingApproval, TuiModel, TuiSession } from "./types.ts";
 
 // The stage 1 frame (ADR 0009 §8.2): a border around the whole screen. The top border shows the
 // Repository Root, branch, and Session name, with the run state on the right. Inside, top to
@@ -181,26 +174,39 @@ export function sessionTitle(session: TuiSession, home: string): string {
   return session.name === "" ? checkout : `${checkout} · ${session.name}`;
 }
 
-// The right of the top border. During a run, a spinner with the Model Turn under way, which is 0
-// until the first one starts; during a Manual Compaction, a spinner with "compacting"; an amber
-// "! waiting" while Follow-ups wait; otherwise idle. `now` turns the spinner.
+// During an Agent Run, show a spinner, a working message or "running", and the Model Turn once it
+// starts. `columns` sets the message budget and `now` turns the spinner.
 export function runState(
-  run: TuiRun | undefined,
+  {
+    run,
+    queue,
+    compaction,
+    workingMessage,
+  }: Pick<TuiModel, "run" | "queue" | "compaction" | "workingMessage">,
+  columns: number,
   now: number,
-  waiting?: TuiQueue["waiting"],
-  compaction?: TuiCompaction,
 ): { readonly text: string; readonly color: string } {
   const spinner = SPINNER[Math.floor(now / SPINNER_MS) % SPINNER.length] ?? SPINNER[0];
   if (run === undefined) {
     if (compaction !== undefined) {
       return { text: `${spinner} compacting`, color: BLUE };
     }
-    return waiting === undefined
+    return queue.waiting === undefined
       ? { text: "● idle", color: GREEN }
       : { text: "! waiting", color: AMBER };
   }
   const turn = run.modelTurn > 0 ? ` · turn ${run.modelTurn}/${run.maxModelTurns}` : "";
-  return { text: `${spinner} running${turn}`, color: BLUE };
+  const prefix = `${spinner} `;
+  const message = oneLine(workingMessage ?? "");
+  const rightBudget = borderRightBudget(columns);
+  // Reserve the spinner and Model Turn, and leave room for the Session title (ADR 0017 §4).
+  const messageBudget = Math.min(
+    40,
+    Math.floor(rightBudget / 2),
+    rightBudget - stringWidth(prefix + turn),
+  );
+  const label = message !== "" && messageBudget >= 4 ? truncate(message, messageBudget) : "running";
+  return { text: `${prefix}${label}${turn}`, color: BLUE };
 }
 
 // The overlay as it is drawn: the Approval, where its parts go, and the reason once one is typed.

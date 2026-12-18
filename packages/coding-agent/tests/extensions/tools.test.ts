@@ -52,6 +52,7 @@ function createStubExtensionContext(overrides?: Partial<ExtensionContext>): Exte
         return undefined;
       },
       notify() {},
+      setWorkingMessage() {},
       setStatus() {},
       setWidget() {},
     },
@@ -139,7 +140,7 @@ describe("Extension Tool Manager — registration validation and conflicts", () 
     const base = createBaseRegistry([createBaseTool("read", "read_only")]);
     const manager = createExtensionToolManager({
       baseTools: base,
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: identityRedact,
     });
 
@@ -160,7 +161,7 @@ describe("Extension Tool Manager — registration validation and conflicts", () 
   it("rejects invalid tool names, empty descriptions, non-object schemas, and invalid mutations", () => {
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry(),
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: identityRedact,
     });
     const tx = manager.beginExtensionLoad({ extensionId: "ext-a", kind: "user" });
@@ -237,7 +238,7 @@ describe("Extension Tool Manager — registration validation and conflicts", () 
   it("fails transactional load on duplicate tool name within the same extension and rolls back all registrations", () => {
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry(),
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: identityRedact,
     });
     const tx = manager.beginExtensionLoad({ extensionId: "ext-a", kind: "user" });
@@ -257,7 +258,7 @@ describe("Extension Tool Manager — registration validation and conflicts", () 
     ]);
     const manager = createExtensionToolManager({
       baseTools: base,
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: identityRedact,
     });
 
@@ -310,7 +311,7 @@ describe("Extension Tool Manager — registration validation and conflicts", () 
     const diagnostics: ExtensionToolDiagnostic[] = [];
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry(),
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: identityRedact,
       onDiagnostic: (d) => diagnostics.push(d),
     });
@@ -348,7 +349,7 @@ describe("Extension Tool Manager — wrapTool", () => {
     const base = createBaseRegistry([createBaseTool("bash", "mutating")]);
     const manager = createExtensionToolManager({
       baseTools: base,
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: identityRedact,
     });
 
@@ -430,7 +431,7 @@ describe("Extension Tool Manager — wrapTool", () => {
     const diagnostics: ExtensionToolDiagnostic[] = [];
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: identityRedact,
       onDiagnostic: (d) => diagnostics.push(d),
     });
@@ -452,7 +453,7 @@ describe("Extension Tool Manager — wrapTool", () => {
   it("rejects wrapTool attempts that downgrade mutation from mutating to read_only", () => {
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry([createBaseTool("write", "mutating")]),
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: identityRedact,
     });
 
@@ -473,7 +474,7 @@ describe("Extension Tool Manager — wrapTool", () => {
     const diagnostics: ExtensionToolDiagnostic[] = [];
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry(),
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: identityRedact,
       onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
     });
@@ -518,7 +519,7 @@ describe("Extension Tool Manager — wrapTool", () => {
     const diagnostics: ExtensionToolDiagnostic[] = [];
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: identityRedact,
       onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
     });
@@ -546,7 +547,7 @@ describe("Extension Tool Manager — wrapTool", () => {
     const diagnostics: ExtensionToolDiagnostic[] = [];
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: identityRedact,
       onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
     });
@@ -569,7 +570,7 @@ describe("Extension Tool Manager — wrapTool", () => {
   it("allows wrapTool to upgrade mutation from read_only to mutating", () => {
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: identityRedact,
     });
 
@@ -587,7 +588,7 @@ describe("Extension Tool Manager — adapted ExecutableTool (prepare, execute, b
   it("synthesizes default prepare with paths: [] and length-bounded summary when prepare is omitted", async () => {
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry(),
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: identityRedact,
     });
 
@@ -627,7 +628,7 @@ describe("Extension Tool Manager — adapted ExecutableTool (prepare, execute, b
 
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry(),
-      getExtensionContext: () =>
+      getToolContext: () =>
         createStubExtensionContext({
           sessionId: "sess-42",
           signal: extController.signal,
@@ -675,7 +676,7 @@ describe("Extension Tool Manager — adapted ExecutableTool (prepare, execute, b
   it("enforces the 40 KiB UTF-8 Output Budget via boundToolOutput", async () => {
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry(),
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: identityRedact,
     });
 
@@ -714,7 +715,7 @@ describe("Extension Tool Manager — adapted ExecutableTool (prepare, execute, b
     const secret = "sk-super-secret-token";
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry(),
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: (text) => text.replaceAll(secret, "[redacted]"),
     });
 
@@ -852,7 +853,7 @@ describe("Extension Tool Manager — adapted ExecutableTool (prepare, execute, b
     const secret = "sk-boundary-secret-12345";
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry(),
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: (text) => text.replaceAll(secret, "[redacted]"),
     });
 
@@ -899,7 +900,7 @@ describe("Extension Tool Manager — adapted ExecutableTool (prepare, execute, b
 
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry(),
-      getExtensionContext: () => getterCtx,
+      getToolContext: () => getterCtx,
       redact: identityRedact,
     });
 
@@ -933,7 +934,7 @@ describe("Extension Tool Manager — prompt metadata, dynamic updates, and stale
   it("carries promptSnippet (falling back to description) and promptGuidelines, and is empty when no extensions are loaded", () => {
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: identityRedact,
     });
 
@@ -975,7 +976,7 @@ describe("Extension Tool Manager — prompt metadata, dynamic updates, and stale
     let registryChangeCount = 0;
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: identityRedact,
       onDiagnostic: (d) => diagnostics.push(d),
       onRegistryChanged: () => {
@@ -1063,7 +1064,7 @@ describe("Extension Tool Manager — prompt metadata, dynamic updates, and stale
   it("throws synchronously on stale api handles after invalidate()", () => {
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: identityRedact,
     });
 
@@ -1081,7 +1082,7 @@ describe("Extension Tool Manager — prompt metadata, dynamic updates, and stale
   it("allows an owner to change its own dynamic tool mutation from mutating to read_only, but still prevents downgrading an overridden core tool", () => {
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry([createBaseTool("write", "mutating")]),
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: identityRedact,
     });
 
@@ -1131,7 +1132,7 @@ describe("Extension Tool Manager — prompt metadata, dynamic updates, and stale
     const diagnostics: ExtensionToolDiagnostic[] = [];
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: identityRedact,
       onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
     });
@@ -1161,7 +1162,7 @@ describe("Extension Tool Manager — prompt metadata, dynamic updates, and stale
   it("treats non-string content on isError: false as TOOL_INTERNAL_ERROR and strips stack traces on missing errorCode", async () => {
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry(),
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: identityRedact,
     });
 
@@ -1242,7 +1243,7 @@ describe("Extension Tool Manager — prompt metadata, dynamic updates, and stale
   it("calls redact at most once on error content even when error.message falls back to content", async () => {
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry(),
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       // Non-idempotent redactor: wraps each invocation so double-redaction is immediately visible
       redact: (text) => `[R:${text}]`,
     });
@@ -1279,7 +1280,7 @@ describe("Extension Tool Manager — prompt metadata, dynamic updates, and stale
   it("preserves per-renderer extensionId when wrapTool overrides only renderCall", () => {
     const manager = createExtensionToolManager({
       baseTools: createBaseRegistry(),
-      getExtensionContext: () => createStubExtensionContext(),
+      getToolContext: () => createStubExtensionContext(),
       redact: (text) => text,
     });
 

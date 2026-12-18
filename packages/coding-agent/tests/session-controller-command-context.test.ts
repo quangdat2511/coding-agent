@@ -85,6 +85,7 @@ const NOOP_UI: ExtensionUIContext = {
   input: async () => undefined,
   editor: async () => undefined,
   notify: () => {},
+  setWorkingMessage: () => {},
   setStatus: () => {},
   setWidget: () => {},
 };

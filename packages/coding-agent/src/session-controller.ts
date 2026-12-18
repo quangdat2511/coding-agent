@@ -140,6 +140,7 @@ export interface ControllerState {
   readonly pendingDialogs?: readonly PendingExtensionDialog[];
   // Extension load order, then key.
   readonly statuses?: readonly ExtensionStatusEntry[];
+  readonly workingMessage?: string;
   readonly widgets?: readonly ExtensionWidgetEntry[];
   // The Extension Shortcuts, as `ext.<extension>.<name>` with their default key (ADR 0011 §5.4).
   readonly shortcuts?: readonly ExtensionShortcutEntry[];
@@ -958,6 +959,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       ...(ui === undefined || ui.statuses.length === 0
         ? {}
         : { statuses: redactValue(ui.statuses, redact) }),
+      ...(ui?.workingMessage === undefined ? {} : { workingMessage: redact(ui.workingMessage) }),
       ...(ui === undefined || ui.widgets.length === 0
         ? {}
         : { widgets: redactValue(ui.widgets, redact) }),
@@ -1217,6 +1219,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   function finish(current: ActiveRun, result: AgentResult | undefined): void {
     if (current.settled) return;
     current.settled = true;
+    options.extensionUi?.clearWorkingMessage();
     cacheWarmer.onRunSettled();
     // Clear any pending Approval even when the event stream ended abnormally before `run_settled`,
     // so queued Extension Dialogs behind it are never blocked.

@@ -259,9 +259,9 @@ and trust gating are therefore the primary security boundary:
 1. Refuse with `run_active` if an Agent Run is active, or `stopping` if shutting down.
 2. Tear down the active `ExtensionRunner`: stop observer queues and drop queued events, emit
    `session_shutdown` (`reason: "reload"`) with per-extension `5_000 ms` timeout and failure
-   isolation, clear all extension UI state (statuses, widgets, and close open Extension Dialogs
-   with their no-answer values), and invalidate all stale `ExtensionAPI` and `ExtensionContext`
-   handles (any subsequent call on a stale handle throws synchronously).
+   isolation, clear Extension Statuses, Extension Widgets, and the working message, and close open
+   Extension Dialogs with their no-answer values. Invalidate all stale `ExtensionAPI` and
+   `ExtensionContext` handles (any subsequent call on a stale handle throws synchronously).
 3. Evict Bun module caches via `delete require.cache[canonicalPath]` across all extension root
    subtrees **plus** any previously failed `canonicalPath`s (avoiding Bun ESM cache poisoning
    verified in `CDA-220`).
@@ -464,7 +464,8 @@ internal `RowSpan` (`ADR 0004 §5`).
   `TERM=dumb`, CI).
 - Stage 2 exposes no Box/layout primitives and no extension-authored Ink/React components. Pi's
   `custom()`, factory `setFooter`/`setHeader`, `setEditorComponent`, autocomplete providers,
-  `onTerminalInput`, themes, working indicators, and `setTitle` are excluded.
+  `onTerminalInput`, themes, custom working indicator factories, and `setTitle` are excluded.
+  [ADR 0017 §4](./0017-keybindings-and-status.md#4-frame-and-footer) adds a declarative working message.
 
 #### 5.2 Extension Dialogs, notifications, Statuses, and Widgets
 
@@ -487,6 +488,11 @@ internal `RowSpan` (`ADR 0004 §5`).
 - **Notifications**: `ctx.ui.notify(text, level?)` (`level`: `"info"` default, `"warning"`,
   `"error"`), mapped to tones and shown as a Session view notice prefixed with the Extension id.
   Notifications are ephemeral (not written to the Session file; gone on Resume).
+- **Working message**: `ctx.ui.setWorkingMessage(text | undefined)` supplies a plain-text label for
+  the running indicator. The latest write wins, and an Agent Run's end or Extension Reload clears
+  the message. Writes from callbacks associated with an Agent Run are ignored after that run ends.
+  Shortcuts and Commands invoked at idle can prepare a message for the next Agent Run.
+  [ADR 0017 §4](./0017-keybindings-and-status.md#4-frame-and-footer) defines the layout.
 - **Extension Status**: `ctx.ui.setStatus(key, spans | undefined)`. Displayed in one left-aligned
   row below the Footer when at least one status has visible text
   ([CDA-413](https://datn-fit-hcmus.atlassian.net/browse/CDA-413)). Statuses retain their span tones,
@@ -498,8 +504,8 @@ internal `RowSpan` (`ADR 0004 §5`).
   widget** (overflow replaced by one `meta` line `… N more`), ordered by Extension load order then
   `key`, with no `belowEditor` placement. Frame placement (with/without Queue strip) and
   `frameLayout` drop order are owned by [ADR 0009 §8.2](./0009-multi-prompt-sessions-and-session-resume.md#82-frame).
-- **UI state teardown**: an Extension's statuses and widgets are cleared, and its open Extension
-  Dialogs closed with their no-answer values, on `Extension Reload` or `session_shutdown`.
+- **UI state teardown**: Extension Reload and `session_shutdown` clear Extension Statuses, Extension
+  Widgets, and the working message, and close open Extension Dialogs with their no-answer values.
 
 #### 5.3 Own-tool renderers (`renderCall` / `renderResult`)
 
@@ -535,8 +541,8 @@ executed in Coding Agent's projection:
 #### 5.5 Session Controller JSON transport and Headless degradation
 
 - Per `ADR 0009 §7.1`, no functions cross the Session Controller boundary. `ControllerState` carries
-  `pendingDialogs`, `statuses`, and `widgets` as JSON data; the TUI adapter projects them into
-  `TuiModel`:
+  `pendingDialogs`, `statuses`, `widgets`, and `workingMessage` as JSON data. The TUI adapter
+  projects them into `TuiModel`.
 
 ```ts
 export type PendingExtensionDialog =
@@ -606,8 +612,8 @@ export interface ExtensionWidgetEntry {
   type-level assignability test in `packages/coding-agent`.
 - **Headless degradation**: `ctx.hasUI` is `false`; all dialog methods resolve immediately with
   their no-answer values (so a `tool_call` guard calling `confirm` blocks fail-closed in Headless);
-  `ctx.ui.notify` writes to diagnostics; `setStatus` and `setWidget` are no-ops; shortcuts and tool
-  renderers are unused.
+  `ctx.ui.notify` writes to diagnostics, and `setWorkingMessage`, `setStatus`, and `setWidget` are
+  no-ops. Shortcuts and tool renderers are unused.
 
 ### 6. Extension Entry persistence and Resume semantics
 
@@ -789,6 +795,7 @@ export interface ExtensionUIContext {
     opts?: ExtensionDialogOptions,
   ): Promise<string | undefined>;
   notify(text: string, level?: ExtensionNotifyLevel): void;
+  setWorkingMessage(text: string | undefined): void;
   setStatus(key: string, spans: ExtensionStyledLine | undefined): void;
   setWidget(key: string, lines: readonly ExtensionStyledLine[] | undefined): void;
 }

@@ -213,7 +213,7 @@ export interface StartupExtensionRuntime {
 
 /**
  * Headless UI context per ADR 0011 §5.5: dialogs resolve immediately with their no-answer values,
- * `notify` forwards to diagnostics/notices, and status/widget updates are no-ops.
+ * `notify` forwards to diagnostics/notices, and working message, status, and widget updates are no-ops.
  */
 export function createHeadlessExtensionUI(
   onNotify?: (text: string, level: ExtensionNotifyLevel) => void,
@@ -226,6 +226,7 @@ export function createHeadlessExtensionUI(
     notify: (text, level = "info") => {
       onNotify?.(text, level);
     },
+    setWorkingMessage: () => undefined,
     setStatus: () => undefined,
     setWidget: () => undefined,
   });
@@ -582,7 +583,7 @@ export async function createStartupExtensionRuntime(
     });
     const createdToolManager = createExtensionToolManager({
       baseTools: params.baseTools,
-      getExtensionContext: (extensionId) => createdRunner.getExtensionContext(extensionId),
+      getToolContext: createdRunner.getToolContext,
       redact: options.redact,
       ...(options.onToolDiagnostic !== undefined ? { onDiagnostic: options.onToolDiagnostic } : {}),
     });

@@ -118,7 +118,7 @@ export interface ExtensionToolLoadTransaction {
 
 export interface CreateExtensionToolManagerOptions {
   readonly baseTools: ToolRegistry;
-  getExtensionContext(extensionId: string): ExtensionContext;
+  getToolContext(extensionId: string, signal: AbortSignal): ExtensionContext;
   redact(text: string): string;
   onDiagnostic?(diagnostic: ExtensionToolDiagnostic): void;
   onRegistryChanged?(): void;
@@ -154,7 +154,7 @@ interface CommitContext {
 
 interface AdapterRuntime {
   readonly extensionId: string;
-  getExtensionContext(extensionId: string): ExtensionContext;
+  getToolContext(extensionId: string, signal: AbortSignal): ExtensionContext;
   redact(text: string): string;
 }
 
@@ -463,7 +463,7 @@ async function runExecuteSafely(
   runtime: AdapterRuntime,
 ): Promise<ToolOutcome> {
   try {
-    const extCtx = runtime.getExtensionContext(runtime.extensionId);
+    const extCtx = runtime.getToolContext(runtime.extensionId, ctx.signal);
     const mergedCtx = createMergedExecuteContext(extCtx, ctx);
     const raw = await executeFn(prepared, mergedCtx);
     return normalizeOutcome(raw, runtime.redact);
@@ -644,7 +644,7 @@ export function createExtensionToolManager(
 
       const runtime: AdapterRuntime = {
         extensionId: owner.extensionId,
-        getExtensionContext: options.getExtensionContext,
+        getToolContext: options.getToolContext,
         redact,
       };
 

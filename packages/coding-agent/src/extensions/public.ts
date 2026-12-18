@@ -90,6 +90,8 @@ export interface ExtensionUIContext {
     opts?: ExtensionDialogOptions,
   ): Promise<string | undefined>;
   notify(text: string, level?: ExtensionNotifyLevel): void;
+  /** Sets the Frame's running label. The latest write wins. Cleared by undefined, run end, or Extension Reload. */
+  setWorkingMessage(text: string | undefined): void;
   setStatus(key: string, spans: ExtensionStyledLine | undefined): void;
   setWidget(key: string, lines: readonly ExtensionStyledLine[] | undefined): void;
 }
