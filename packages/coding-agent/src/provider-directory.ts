@@ -145,6 +145,7 @@ type RecordAuthentication = (
   auth: ResolvedProviderAuth,
   identity: AuthenticationIdentity,
   outcome: AuthenticationOutcome,
+  keyCommandGeneration?: symbol,
 ) => void;
 
 interface ProviderRegistration {
@@ -152,7 +153,9 @@ interface ProviderRegistration {
   readonly bindingId: number;
   readonly usable: boolean;
   readonly endpoint?: string;
+  readonly variant: Provider["variant"];
   readonly headers?: Provider["headers"];
+  readonly stream: Provider["stream"];
   readonly auth?: ResolvedProviderAuth;
 }
 
@@ -463,7 +466,6 @@ interface GenerationAllocator {
 function compose(
   state: DirectoryState,
   revision: number,
-  recordAuthentication: RecordAuthentication,
   allocate: GenerationAllocator,
   previous?: CommittedState,
 ): { readonly ok: true; readonly state: CommittedState } | (Publication & { ok: false }) {
@@ -519,13 +521,18 @@ function compose(
       }
       modelIds.add(model.id);
     }
+    const headers =
+      typeof provider.headers === "object"
+        ? Object.freeze({ ...provider.headers })
+        : provider.headers;
     const previousRegistration = previous?.registrations.get(id);
     const sameRegistration =
-      previousRegistration !== undefined &&
-      Boolean(previousRegistration.usable) &&
+      previousRegistration?.usable === true &&
       configuration.usable &&
       previousRegistration.endpoint === provider.baseUrl &&
-      sameHeaders(previousRegistration.headers, provider.headers);
+      previousRegistration.variant === provider.variant &&
+      previousRegistration.stream === provider.stream &&
+      sameHeaders(previousRegistration.headers, headers);
     const registrationId = sameRegistration
       ? previousRegistration.registrationId
       : allocate.nextRegistrationId();
@@ -537,31 +544,23 @@ function compose(
       previousRegistration.auth.keyCommand === auth.keyCommand &&
       previousRegistration.auth.credentialStatus.source === auth.credentialStatus.source;
     const bindingId = sameBinding ? previousRegistration.bindingId : allocate.nextBindingId();
-    const identity: AuthenticationIdentity = { registrationId, bindingId };
     registrations.set(id, {
       registrationId,
       bindingId,
       usable: configuration.usable,
       endpoint: provider.baseUrl,
-      headers: provider.headers,
+      variant: provider.variant,
+      headers,
+      stream: provider.stream,
       auth,
     });
 
-    const baseStream = provider.stream.bind(provider);
-    const stream: Provider["stream"] =
-      auth === undefined
-        ? baseStream
-        : (model, context, options) =>
-            streamWithCredentialStatus(
-              baseStream,
-              model,
-              context,
-              options,
-              auth,
-              identity,
-              recordAuthentication,
-            );
-    directory.setProvider({ ...provider, getModels: () => models, stream });
+    directory.setProvider({
+      ...provider,
+      headers,
+      getModels: () => models,
+      stream: provider.stream,
+    });
     if (credential !== undefined) credentials.set(id, credential);
     if (providerEnvVars !== undefined) requiredEnvVars.set(id, providerEnvVars);
     const previousProvider = previousProviders.get(id);
@@ -886,12 +885,10 @@ function streamWithCredentialStatus(
           : undefined,
       );
       if (rejection === undefined) throw error;
-      if (keyCommand !== undefined) {
-        const resolution = await keyCommandResolution?.catch(() => undefined);
-        if (resolution === undefined) throw error;
-        keyCommand.invalidate(resolution.generation);
+      const resolution = await keyCommandResolution?.catch(() => undefined);
+      if (keyCommand === undefined || resolution !== undefined) {
+        record(auth, identity, rejection, resolution?.generation);
       }
-      record(auth, identity, rejection);
       throw error;
     },
   );
@@ -986,17 +983,22 @@ function composeBuiltInProvider(
       ...(mergedHeaders === undefined ? {} : { headers: mergedHeaders }),
       auth: { apiKey: auth.apiKeySource },
       getModels: () => composedModels,
-      stream: (model, context, options) =>
-        provider.stream(model, context, {
-          ...options,
-          ...(effectiveBaseUrl === undefined
-            ? {}
-            : { baseURL: options?.baseURL ?? effectiveBaseUrl }),
-          // The built-in stream applies its own headers, including any dynamic source.
-          ...(overrideHeaders === undefined
-            ? {}
-            : { headers: mergeHeadersCaseInsensitively(overrideHeaders, options?.headers) }),
-        }),
+      stream: (model, context, options, pinned) =>
+        provider.stream(
+          model,
+          context,
+          {
+            ...options,
+            ...(effectiveBaseUrl === undefined
+              ? {}
+              : { baseURL: options?.baseURL ?? effectiveBaseUrl }),
+            // The built-in stream applies its own headers, including any dynamic source.
+            ...(pinned !== undefined || overrideHeaders === undefined
+              ? {}
+              : { headers: mergeHeadersCaseInsensitively(overrideHeaders, options?.headers) }),
+          },
+          pinned,
+        ),
     },
     configuration: { usable: true, blockingProblemIds: [] },
     auth,
@@ -1128,7 +1130,7 @@ export function createProviderDirectoryOwner(
     nextRegistrationId: () => ++nextRegistrationId,
     nextBindingId: () => ++nextBindingId,
   };
-  const first = compose(initial, 0, recordAuthentication, allocate);
+  const first = compose(initial, 0, allocate);
   if (!first.ok) throw new Error(first.problem.message);
   let current = first.state;
 
@@ -1171,19 +1173,29 @@ export function createProviderDirectoryOwner(
   }
 
   function recordAuthentication(
-    auth: ResolvedProviderAuth,
+    requestAuth: ResolvedProviderAuth,
     identity: AuthenticationIdentity,
     outcome: AuthenticationOutcome,
+    keyCommandGeneration?: symbol,
   ): void {
-    const { providerId } = auth;
+    const { providerId } = requestAuth;
     const registration = current.registrations.get(providerId);
     if (
-      registration === undefined ||
+      registration?.auth === undefined ||
       registration.registrationId !== identity.registrationId ||
       registration.bindingId !== identity.bindingId
     ) {
+      // A replaced run can still invalidate its own cache if the current binding does not share it.
+      if (
+        keyCommandGeneration !== undefined &&
+        requestAuth.keyCommand !== registration?.auth?.keyCommand
+      ) {
+        requestAuth.keyCommand?.invalidate(keyCommandGeneration);
+      }
       return;
     }
+    const { auth } = registration;
+    if (keyCommandGeneration !== undefined) auth.keyCommand?.invalidate(keyCommandGeneration);
     const { providers } = current.snapshot;
     const provider = providers.find(({ id }) => id === providerId);
     if (provider === undefined || !provider.configuration.usable) return;
@@ -1236,27 +1248,44 @@ export function createProviderDirectoryOwner(
         if (providerState === undefined || !isAvailable(providerState)) return undefined;
         const provider = current.directory.getProvider(providerId);
         const model = current.directory.getModel(providerId, modelId);
-        if (provider === undefined || model === undefined) return undefined;
+        const registration = current.registrations.get(providerId);
+        if (provider === undefined || model === undefined || registration === undefined)
+          return undefined;
+        const { auth, registrationId, bindingId } = registration;
         const rawHeaders =
           typeof provider.headers === "function" ? provider.headers() : provider.headers;
         const headers = rawHeaders === undefined ? undefined : Object.freeze({ ...rawHeaders });
+        const baseStream: Provider["stream"] = (model, context, options) =>
+          provider.stream(
+            model,
+            context,
+            { ...options, baseURL: options?.baseURL ?? provider.baseUrl },
+            { headers },
+          );
+        const identity = { registrationId, bindingId };
         return {
           model,
           ...(provider.baseUrl === undefined ? {} : { endpoint: provider.baseUrl }),
           ...(headers === undefined ? {} : { headers }),
-          stream: provider.stream,
+          stream:
+            auth === undefined
+              ? baseStream
+              : (model, context, options) =>
+                  streamWithCredentialStatus(
+                    baseStream,
+                    model,
+                    context,
+                    options,
+                    auth,
+                    identity,
+                    recordAuthentication,
+                  ),
         };
       },
     },
     updates: {
       publish(state) {
-        const candidate = compose(
-          state,
-          current.snapshot.revision,
-          recordAuthentication,
-          allocate,
-          current,
-        );
+        const candidate = compose(state, current.snapshot.revision, allocate, current);
         if (!candidate.ok) return candidate;
         const unchanged =
           JSON.stringify(candidate.state.snapshot) === JSON.stringify(current.snapshot);

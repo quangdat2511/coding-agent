@@ -1,16 +1,23 @@
 import { expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createCustomProvider, createOpenAIProvider } from "@coding-agent/ai";
+import {
+  type ApiKeySource,
+  createCustomProvider,
+  createOpenAIProvider,
+  defineProvider,
+  type Provider,
+} from "@coding-agent/ai";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
+import { createAddOnlyRedactor } from "../src/diagnostics.ts";
+import { createKeyCommandSource, type KeyCommandSource } from "../src/key-command.ts";
 import { createModelPort } from "../src/model-port.ts";
 import {
   createProviderDirectoryOwner,
   findModel,
   listAvailableModels,
   listModels,
-  prepareDirectoryStartup,
   resolveDirectoryModel,
 } from "../src/provider-directory.ts";
 import { captureCredentialSnapshot } from "../src/run-config.ts";
@@ -449,6 +456,67 @@ it("keeps rejected credentials across publication with the same binding", async 
   }
 });
 
+function customProvider({
+  modelName,
+  variant = "chat_completions",
+  ...options
+}: {
+  id: string;
+  baseUrl: string;
+  headers?: Record<string, string>;
+  modelName?: string;
+  variant?: "chat_completions" | "messages";
+}): Provider {
+  return createCustomProvider({
+    ...options,
+    variant,
+    models: [{ id: "m", name: modelName ?? "Model" }],
+  });
+}
+
+function authenticatedState(
+  provider: Provider,
+  apiKeySource: ApiKeySource,
+  source: "environment" | "login" | "key_command" = "login",
+  keyCommand?: KeyCommandSource,
+) {
+  return {
+    providers: [
+      {
+        provider: { ...provider, auth: { apiKey: apiKeySource } },
+        configuration: { usable: true, blockingProblemIds: [] },
+        auth: {
+          providerId: provider.id,
+          apiKeySource,
+          keyCommand,
+          credentialStatus: { state: "ready", source } as const,
+        },
+      },
+    ],
+    problems: [],
+  };
+}
+
+function openPort(owner: ReturnType<typeof createProviderDirectoryOwner>, providerId: string) {
+  const resolved = resolveDirectoryModel(owner, providerId, "m");
+  if (!resolved.ok) throw new Error(`Expected resolved model ${providerId}/m`);
+  return createModelPort({
+    model: resolved.model,
+    bindModel: resolved.bindModel,
+    sampling: { temperature: null, maxOutputTokens: null },
+    transportRetryBound: 0,
+  });
+}
+
+function sendTurn(port: ReturnType<typeof openPort>) {
+  return port
+    .stream(
+      { messages: [{ role: "user", content: "hello" }] },
+      { signal: new AbortController().signal, parallelToolCalls: false },
+    )
+    .result();
+}
+
 function chatCompletionSse(text: string): Response {
   const payload = [
     `data: ${JSON.stringify({
@@ -502,76 +570,23 @@ it("pins provider, model, endpoint, headers, and credential binding for active r
     },
   });
   try {
-    const makeCustomState = (options: {
-      id: string;
-      baseUrl: string;
-      apiKeySource: { name: string; resolve: () => Promise<string | undefined> };
-      headers?: Record<string, string>;
-      modelName?: string;
-      source?: "environment" | "login";
-    }) => {
-      const provider = createCustomProvider({
-        id: options.id,
-        name: options.id,
-        variant: "chat_completions",
-        baseUrl: options.baseUrl,
-        ...(options.headers === undefined ? {} : { headers: options.headers }),
-        models: [
-          {
-            id: "m",
-            name: options.modelName ?? "Model",
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          },
-        ],
-      });
-      return {
-        providers: [
-          {
-            provider: { ...provider, auth: { apiKey: options.apiKeySource } },
-            configuration: { usable: true, blockingProblemIds: [] },
-            auth: {
-              providerId: provider.id,
-              apiKeySource: options.apiKeySource,
-              credentialStatus: {
-                state: "ready",
-                source: options.source ?? "environment",
-              } as const,
-            },
-          },
-        ],
-        problems: [],
-      };
-    };
-
-    const openPort = (
-      owner: ReturnType<typeof createProviderDirectoryOwner>,
-      providerId: string,
-      modelId: string,
-    ) => {
-      const resolved = resolveDirectoryModel(owner, providerId, modelId);
-      if (!resolved.ok) throw new Error(`Expected resolved model ${providerId}/${modelId}`);
-      return createModelPort({
-        model: resolved.model,
-        bindModel: resolved.bindModel,
-        sampling: { temperature: null, maxOutputTokens: null },
-        transportRetryBound: 0,
-      });
-    };
-
     const makeState = (baseUrl: string, headerValue: string, token: string, modelName: string) =>
-      makeCustomState({
-        id: "custom-pinned",
-        baseUrl,
-        headers: { "x-binding": headerValue },
-        apiKeySource: { name: `key-${headerValue}`, resolve: async () => token },
-        modelName,
-      });
+      authenticatedState(
+        customProvider({
+          id: "custom-pinned",
+          baseUrl,
+          headers: { "x-binding": headerValue },
+          modelName,
+        }),
+        { name: `key-${headerValue}`, resolve: async () => token },
+        "environment",
+      );
 
     const owner = createProviderDirectoryOwner(
       captureCredentialSnapshot({}),
       makeState(server1.url.href, "first", "synthetic-token-1", "First model"),
     );
-    const run1Port = openPort(owner, "custom-pinned", "m");
+    const run1Port = openPort(owner, "custom-pinned");
 
     // Replace the registration in the owner while Run 1 is active.
     expect(
@@ -608,7 +623,7 @@ it("pins provider, model, endpoint, headers, and credential binding for active r
     expect(requests2).toEqual([]);
 
     // Subsequent run binds the updated registration.
-    const run2Port = openPort(owner, "custom-pinned", "m");
+    const run2Port = openPort(owner, "custom-pinned");
     expect(run2Port.identity.name).toBe("Second model");
     const turn2 = await run2Port.stream(context, req).result();
     expect(turn2.content).toEqual([{ type: "text", text: "from-run-2" }]);
@@ -648,61 +663,18 @@ it("allows token refresh within a pinned credential binding across turns", async
       name: "refreshing-login",
       resolve: async () => `synthetic-access-token-v${++tokenVersion}`,
     };
-    const provider = createCustomProvider({
-      id: "refresh-provider",
-      name: "Refresh Provider",
-      variant: "chat_completions",
-      baseUrl: server.url.href,
-      models: [
-        {
-          id: "m",
-          name: "Model",
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        },
-      ],
-    });
-    const owner = createProviderDirectoryOwner(captureCredentialSnapshot({}), {
-      providers: [
-        {
-          provider: { ...provider, auth: { apiKey: refreshingSource } },
-          configuration: { usable: true, blockingProblemIds: [] },
-          auth: {
-            providerId: provider.id,
-            apiKeySource: refreshingSource,
-            credentialStatus: { state: "ready", source: "login" },
-          },
-        },
-      ],
-      problems: [],
-    });
-
-    const resolved = resolveDirectoryModel(owner, "refresh-provider", "m");
-    if (!resolved.ok) throw new Error("Expected resolved model");
-    const port = createModelPort({
-      model: resolved.model,
-      bindModel: resolved.bindModel,
-      sampling: { temperature: null, maxOutputTokens: null },
-      transportRetryBound: 0,
-    });
+    const provider = customProvider({ id: "refresh-provider", baseUrl: server.url.href });
+    const owner = createProviderDirectoryOwner(
+      captureCredentialSnapshot({}),
+      authenticatedState(provider, refreshingSource),
+    );
+    const port = openPort(owner, provider.id);
 
     // Even if the owner later replaces the binding, the active run refreshes within its pinned source.
     const replacementSource = { name: "replacement", resolve: async () => "replacement-token" };
-    expect(
-      owner.updates.publish({
-        providers: [
-          {
-            provider: { ...provider, auth: { apiKey: replacementSource } },
-            configuration: { usable: true, blockingProblemIds: [] },
-            auth: {
-              providerId: provider.id,
-              apiKeySource: replacementSource,
-              credentialStatus: { state: "ready", source: "login" },
-            },
-          },
-        ],
-        problems: [],
-      }),
-    ).toEqual({ ok: true });
+    expect(owner.updates.publish(authenticatedState(provider, replacementSource))).toEqual({
+      ok: true,
+    });
 
     const context = { messages: [{ role: "user" as const, content: "hi" }] };
     const req = { signal: new AbortController().signal, parallelToolCalls: false as const };
@@ -752,43 +724,13 @@ it("ignores stale authentication outcomes after same-id unregister/re-register, 
 
   try {
     const sharedSource = { name: "shared", resolve: async () => "synthetic-shared-key" };
-    const makeState = (
-      apiKeySource = sharedSource,
-      baseUrl = server.url.href,
-      headers?: Record<string, string>,
-    ) => {
-      const provider = createCustomProvider({
-        id: "flaky",
-        name: "Flaky",
-        variant: "chat_completions",
-        baseUrl,
-        ...(headers === undefined ? {} : { headers }),
-        models: [
-          {
-            id: "m",
-            name: "Model",
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          },
-        ],
-      });
-      return {
-        providers: [
-          {
-            provider: { ...provider, auth: { apiKey: apiKeySource } },
-            configuration: { usable: true, blockingProblemIds: [] },
-            auth: {
-              providerId: provider.id,
-              apiKeySource,
-              credentialStatus: { state: "ready", source: "login" } as const,
-            },
-          },
-        ],
-        problems: [],
-      };
-    };
+    const provider = customProvider({ id: "flaky", baseUrl: server.url.href });
 
     // 1. Same-id unregister then re-register with the exact same ApiKeySource object reference.
-    const owner = createProviderDirectoryOwner(captureCredentialSnapshot({}), makeState());
+    const owner = createProviderDirectoryOwner(
+      captureCredentialSnapshot({}),
+      authenticatedState(provider, sharedSource),
+    );
     const binding1 = owner.execution.bind("flaky", "m");
     if (binding1 === undefined) throw new Error("Expected binding1");
     mode = "deferred-401";
@@ -800,7 +742,7 @@ it("ignores stale authentication outcomes after same-id unregister/re-register, 
 
     // Unregister, then re-register with the same id and same ApiKeySource reference.
     expect(owner.updates.publish({ providers: [], problems: [] })).toEqual({ ok: true });
-    expect(owner.updates.publish(makeState(sharedSource))).toEqual({ ok: true });
+    expect(owner.updates.publish(authenticatedState(provider, sharedSource))).toEqual({ ok: true });
     const afterReregister = owner.reader.snapshot();
     const revisions: number[] = [];
     const unsubscribe = owner.reader.subscribe(({ revision }) => revisions.push(revision));
@@ -815,7 +757,7 @@ it("ignores stale authentication outcomes after same-id unregister/re-register, 
     expect(revisions).toEqual([afterReregister.revision]);
     unsubscribe();
 
-    // 2. Endpoint/header replacement with the same ApiKeySource ignores stale 401.
+    // 2. Header replacement with the same ApiKeySource ignores stale 401.
     const binding2 = owner.execution.bind("flaky", "m");
     if (binding2 === undefined) throw new Error("Expected binding2");
     mode = "deferred-401";
@@ -824,13 +766,14 @@ it("ignores stale authentication outcomes after same-id unregister/re-register, 
       .stream(binding2.model, { messages: [{ role: "user", content: "hi" }] }, { maxRetries: 0 })
       .result();
     await arrived2;
-    expect(owner.updates.publish(makeState(sharedSource, server.url.href, { "x-v": "2" }))).toEqual(
-      { ok: true },
-    );
-    const afterEndpointChange = owner.reader.snapshot();
+    const newHeaders = { ...provider, headers: { "x-v": "2" } };
+    expect(owner.updates.publish(authenticatedState(newHeaders, sharedSource))).toEqual({
+      ok: true,
+    });
+    const afterHeaderChange = owner.reader.snapshot();
     rejectInFlight();
     await expect(inFlight2).rejects.toMatchObject({ httpStatus: 401 });
-    expect(owner.reader.snapshot()).toBe(afterEndpointChange);
+    expect(owner.reader.snapshot()).toBe(afterHeaderChange);
 
     // 3. Interleaved out-of-order: old 200 finishes after new binding already failed with 401.
     const binding3 = owner.execution.bind("flaky", "m");
@@ -843,7 +786,7 @@ it("ignores stale authentication outcomes after same-id unregister/re-register, 
     await arrived3;
 
     const newerSource = { name: "newer", resolve: async () => "synthetic-newer-key" };
-    expect(owner.updates.publish(makeState(newerSource, server.url.href, { "x-v": "2" }))).toEqual({
+    expect(owner.updates.publish(authenticatedState(newHeaders, newerSource))).toEqual({
       ok: true,
     });
     const binding4 = owner.execution.bind("flaky", "m");
@@ -866,100 +809,174 @@ it("ignores stale authentication outcomes after same-id unregister/re-register, 
   }
 });
 
-it("preserves process-lifetime Key Command cache and credential status across runs at the composition root", async () => {
-  const home = mkdtempSync(join(tmpdir(), "cda362-home-"));
-  const binDir = join(home, "bin");
-  mkdirSync(binDir, { recursive: true });
-  const scriptPath = join(binDir, "emit-key.mjs");
-  writeFileSync(scriptPath, 'process.stdout.write("synthetic-session-key\\n");\n', "utf8");
+it.each(["variant", "stream", "endpoint"] as const)(
+  "ignores a deferred 401 after changing only the provider %s",
+  async (change) => {
+    const arrived = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<Response>();
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: async (request) => {
+        await request.arrayBuffer();
+        arrived.resolve();
+        return await reply.promise;
+      },
+    });
+    try {
+      const apiKey = { name: "shared", resolve: async () => "synthetic-shared-key" };
+      const options = { id: "replacement", baseUrl: server.url.href };
+      const provider = customProvider(options);
+      const state = authenticatedState(provider, apiKey);
+      const owner = createProviderDirectoryOwner(captureCredentialSnapshot({}), state);
+      const result = sendTurn(openPort(owner, provider.id));
+      await arrived.promise;
+      const replacement = {
+        variant: customProvider({ ...options, variant: "messages" }),
+        stream: { ...provider, stream: customProvider(options).stream },
+        endpoint: { ...provider, baseUrl: `${options.baseUrl}replacement` },
+      }[change];
+      owner.updates.publish(authenticatedState(replacement, apiKey));
+      const afterReplacement = owner.reader.snapshot();
 
-  const seenAuth: Array<string | null> = [];
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch: (request) => {
-      seenAuth.push(request.headers.get("authorization"));
-      return chatCompletionSse("ok");
-    },
-  });
+      reply.resolve(Response.json({ error: { message: "rejected" } }, { status: 401 }));
+      await expect(result).rejects.toMatchObject({ httpStatus: 401 });
+      expect(owner.reader.snapshot()).toBe(afterReplacement);
+      expect(afterReplacement.providers[0]?.credentialStatus.state).toBe("ready");
+    } finally {
+      server.stop(true);
+    }
+  },
+);
 
-  try {
-    writeFileSync(
-      join(home, "models.json"),
-      JSON.stringify({
-        providers: {
-          "session-custom": {
-            variant: "chat_completions",
-            baseUrl: server.url.href,
-            apiKeyCommand: [process.execPath, scriptPath],
-            models: [{ id: "m", name: "M" }],
+it.each(["static", "dynamic"] as const)(
+  "pins %s headers for requests and Cache Warming replay each time a run opens",
+  async (kind) => {
+    const arrived = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<Response>();
+    const seen: Array<[string | null, string | null]> = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: async (request) => {
+        await request.arrayBuffer();
+        seen.push([request.headers.get("x-before"), request.headers.get("x-after")]);
+        if (seen.length !== 1) return chatCompletionSse("ok");
+        arrived.resolve();
+        return await reply.promise;
+      },
+    });
+    try {
+      const headers: Record<string, string> = { "x-before": "original" };
+      const adapter = customProvider({ id: "headers", baseUrl: server.url.href });
+      const provider = defineProvider({
+        id: adapter.id,
+        baseUrl: adapter.baseUrl,
+        auth: adapter.auth,
+        headers: kind === "dynamic" ? () => headers : headers,
+        models: adapter.getModels(),
+        api: adapter,
+      });
+      const apiKey = { name: "shared", resolve: async () => "synthetic-shared-key" };
+      const state = authenticatedState(provider, apiKey);
+      const owner = createProviderDirectoryOwner(captureCredentialSnapshot({}), state);
+      const old = openPort(owner, provider.id);
+      const oldResult = sendTurn(old);
+      await arrived.promise;
+      const capture = old.capture?.(
+        { messages: [{ role: "user", content: "hello" }] },
+        { signal: new AbortController().signal, parallelToolCalls: false },
+      );
+      if (capture === undefined) throw new Error("Expected warmable request");
+
+      delete headers["x-before"];
+      headers["x-after"] = "updated";
+      if (kind === "static") {
+        // A different run opened before publication also sees the committed headers.
+        await sendTurn(openPort(owner, provider.id));
+      }
+      owner.updates.publish(state);
+      const committed = owner.reader.snapshot();
+      reply.resolve(Response.json({ error: { message: "rejected" } }, { status: 401 }));
+      await expect(oldResult).rejects.toMatchObject({ httpStatus: 401 });
+      if (kind === "static") expect(owner.reader.snapshot()).toBe(committed);
+      await sendTurn(old);
+      await capture.replay().result();
+      await sendTurn(openPort(owner, provider.id));
+      const expected: typeof seen = [["original", null]];
+      if (kind === "static") expected.push(["original", null]);
+      expected.push(["original", null], ["original", null], [null, "updated"]);
+      expect(seen).toEqual(expected);
+    } finally {
+      server.stop(true);
+    }
+  },
+);
+
+it.each([401, 403] as const)(
+  "invalidates a shared Key Command cache only for the current binding's HTTP %i",
+  async (status) => {
+    const arrived = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<Response>();
+    const rejection = () => Response.json({ error: { message: "rejected" } }, { status });
+    let requests = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: async (request) => {
+        await request.arrayBuffer();
+        requests++;
+        if (requests === 1) {
+          arrived.resolve();
+          return await reply.promise;
+        }
+        return requests === 4 ? rejection() : chatCompletionSse("ok");
+      },
+    });
+    const home = mkdtempSync(join(tmpdir(), "cda362-shared-cache-"));
+    try {
+      const launcherResult = createConfiguredChildLauncher([]);
+      if (!launcherResult.ok) throw new Error(launcherResult.message);
+      let launches = 0;
+      const script = join(home, "emit-key.mjs");
+      writeFileSync(script, 'process.stdout.write("synthetic-session-key\\n");\n', "utf8");
+      const provider = customProvider({ id: "key-command", baseUrl: server.url.href });
+      const keyCommand = createKeyCommandSource({
+        providerId: provider.id,
+        argv: [process.execPath, script],
+        cwd: home,
+        launcher: {
+          launch: (argv, options) => {
+            launches++;
+            return launcherResult.launcher.launch(argv, options);
           },
         },
-      }),
-      "utf8",
-    );
+        redactor: createAddOnlyRedactor(),
+      });
+      const state = (entry: Provider) =>
+        authenticatedState(entry, keyCommand.apiKeySource, "key_command", keyCommand);
+      const owner = createProviderDirectoryOwner(captureCredentialSnapshot({}), state(provider));
+      const stale = sendTurn(openPort(owner, provider.id));
+      await arrived.promise;
+      owner.updates.publish(state({ ...provider, headers: { "x-binding": "new" } }));
+      const current = openPort(owner, provider.id);
+      await sendTurn(current);
+      const beforeRejection = owner.reader.snapshot();
+      expect(launches).toBe(1);
 
-    const launcherResult = createConfiguredChildLauncher([]);
-    if (!launcherResult.ok) throw new Error(launcherResult.message);
-    let commandLaunches = 0;
-    const countingLauncher = {
-      launch: (argv: readonly [string, ...string[]], opts: { cwd: string }) => {
-        commandLaunches++;
-        return launcherResult.launcher.launch(argv, opts);
-      },
-    };
+      reply.resolve(rejection());
+      await expect(stale).rejects.toMatchObject({ httpStatus: status });
+      expect(owner.reader.snapshot()).toBe(beforeRejection);
+      await sendTurn(current);
+      expect(launches).toBe(1);
 
-    const prepared = await prepareDirectoryStartup(
-      { CODING_AGENT_HOME: home },
-      home,
-      undefined,
-      undefined,
-      { launcher: countingLauncher, approvalPolicy: "ask" },
-    );
-    const { owner } = prepared.startup;
-    expect(commandLaunches).toBe(0);
-    expect(
-      owner.reader.snapshot().providers.find(({ id }) => id === "session-custom")?.credentialStatus,
-    ).toEqual({
-      state: "ready",
-      source: "key_command",
-      note: "key_command_not_run",
-    });
-
-    // Session 1 run
-    const resolved1 = resolveDirectoryModel(owner, "session-custom", "m");
-    if (!resolved1.ok) throw new Error("Expected resolved1");
-    const port1 = createModelPort({
-      model: resolved1.model,
-      bindModel: resolved1.bindModel,
-      sampling: { temperature: null, maxOutputTokens: null },
-      transportRetryBound: 0,
-    });
-    const req = { signal: new AbortController().signal, parallelToolCalls: false as const };
-    await port1.stream({ messages: [{ role: "user", content: "session 1" }] }, req).result();
-    expect(commandLaunches).toBe(1);
-    expect(
-      owner.reader.snapshot().providers.find(({ id }) => id === "session-custom")?.credentialStatus,
-    ).toEqual({
-      state: "ready",
-      source: "key_command",
-    });
-
-    // Simulated Session switch on the same process-lifetime owner: reuses cache and status.
-    const resolved2 = resolveDirectoryModel(owner, "session-custom", "m");
-    if (!resolved2.ok) throw new Error("Expected resolved2");
-    const port2 = createModelPort({
-      model: resolved2.model,
-      bindModel: resolved2.bindModel,
-      sampling: { temperature: null, maxOutputTokens: null },
-      transportRetryBound: 0,
-    });
-    await port2.stream({ messages: [{ role: "user", content: "session 2" }] }, req).result();
-    expect(commandLaunches).toBe(1);
-    expect(seenAuth).toEqual(["Bearer synthetic-session-key", "Bearer synthetic-session-key"]);
-    expect(JSON.stringify(owner.reader.snapshot())).not.toContain("synthetic-session-key");
-  } finally {
-    server.stop(true);
-    rmSync(home, { recursive: true, force: true });
-  }
-});
+      await expect(sendTurn(current)).rejects.toMatchObject({ httpStatus: status });
+      expect(owner.reader.snapshot().providers[0]?.credentialStatus.state).toBe("failing");
+      await sendTurn(current);
+      expect(launches).toBe(2);
+    } finally {
+      server.stop(true);
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);

@@ -40,6 +40,7 @@ import type { ModelPortConfig } from "../src/model-port.ts";
 import {
   createProviderDirectoryStartup,
   type ProviderDirectoryStartup,
+  prepareDirectoryStartup,
 } from "../src/provider-directory.ts";
 import { captureCredentialSnapshot } from "../src/run-config.ts";
 import type { SessionController } from "../src/session-controller.ts";
@@ -123,7 +124,7 @@ interface Setup {
   readonly prepare?: Prepare | undefined;
   readonly isTerminal?: boolean;
   readonly env?: Record<string, string>;
-  readonly provider?: "google" | "anthropic" | "opencode" | "openrouter";
+  readonly provider?: string;
   readonly model?: string;
   // Leaves out --provider and --model, so that the model follows the Session.
   readonly withoutModel?: true;
@@ -268,6 +269,105 @@ describe("the Session", () => {
       await finish(run);
     }
   });
+
+  it("reuses Key Command cache and Credential Status after a Session switch", async () => {
+    const provider = "session-custom";
+    const newId = "b2c3d4e5-0000-4000-8000-000000000088";
+    const seenAuth: Array<string | null> = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: async (request) => {
+        await request.arrayBuffer();
+        seenAuth.push(request.headers.get("authorization"));
+        const chunks = [
+          { delta: { content: "Done" }, finish_reason: null },
+          { delta: {}, finish_reason: "stop" },
+        ].map((choice) => `data: ${JSON.stringify({ choices: [{ index: 0, ...choice }] })}\n\n`);
+        return new Response(`${chunks.join("")}data: [DONE]\n\n`, {
+          headers: { "content-type": "text/event-stream" },
+        });
+      },
+    });
+    try {
+      const script = join(agentHome, "emit-key.mjs");
+      await writeFile(script, 'process.stdout.write("synthetic-session-key\\n");\n');
+      await writeFile(
+        join(agentHome, "models.json"),
+        JSON.stringify({
+          providers: {
+            [provider]: {
+              variant: "chat_completions",
+              baseUrl: server.url.href,
+              apiKeyCommand: [process.execPath, script],
+              models: [{ id: "m", name: "M" }],
+            },
+          },
+        }),
+      );
+      const baseLauncher = realLauncher();
+      let commandLaunches = 0;
+      const launcher: ChildProcessLauncher = {
+        launch: (argv, options) => {
+          if (argv.includes(script)) commandLaunches++;
+          return baseLauncher.launch(argv, options);
+        },
+      };
+      const env = offlineEnv({ CODING_AGENT_HOME: agentHome });
+      const { startup } = await prepareDirectoryStartup(env, repoRoot, undefined, undefined, {
+        launcher,
+        approvalPolicy: "ask",
+      });
+      const status = () =>
+        startup.owner.reader.snapshot().providers.find(({ id }) => id === provider)
+          ?.credentialStatus;
+      expect(commandLaunches).toBe(0);
+      expect(status()?.note).toBe("key_command_not_run");
+
+      const run = start({
+        provider,
+        model: "m",
+        startup,
+        env,
+        launcher,
+        prepare: undefined,
+        noExtensions: true,
+        sessionIds: [SESSION_ID, newId],
+      });
+      try {
+        await waitFor(() => run.tui.mounted(), "the TUI");
+        await submit(run.tui, "First task");
+        await awaitOutcomes(run.tui, 1);
+        await awaitIdle(run.tui);
+        expect(outcomes(run.tui.latest())).toEqual(["succeeded"]);
+        expect(commandLaunches).toBe(1);
+        expect(status()).toEqual({ state: "ready", source: "key_command" });
+        const authenticated = startup.owner.reader.snapshot();
+        const firstSessionRequests = seenAuth.length;
+        expect(firstSessionRequests).toBeGreaterThan(0);
+
+        expect(await run.tui.act("session.new", { discard: 0 })).toMatchObject({
+          ok: true,
+          sessionId: newId,
+        });
+        expect(startup.owner.reader.snapshot()).toBe(authenticated);
+        await submit(run.tui, "Second task");
+        await awaitOutcomes(run.tui, 1);
+        await awaitIdle(run.tui);
+        expect(outcomes(run.tui.latest())).toEqual(["succeeded"]);
+        expect(startup.owner.reader.snapshot()).toBe(authenticated);
+        expect(commandLaunches).toBe(1);
+        expect(seenAuth.length).toBeGreaterThan(firstSessionRequests);
+        expect(seenAuth.every((header) => header === "Bearer synthetic-session-key")).toBe(true);
+        expect(JSON.stringify(authenticated)).not.toContain("synthetic-session-key");
+      } finally {
+        await finish(run);
+      }
+    } finally {
+      server.stop(true);
+    }
+  });
+
   it("is prepared once under the ask policy, and the TUI shows its id, root and model", async () => {
     const configs: AgentRunsConfig[] = [];
     const run = start({ prepare: scriptedAgent({ configs }).prepare });
