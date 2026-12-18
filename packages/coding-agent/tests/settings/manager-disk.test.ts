@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { chmod, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { SettingsManager } from "../../src/settings/manager.ts";
-import { permissionsIgnored } from "../support/platform.ts";
+import { permissionsIgnored, symlinksDisallowed } from "../support/platform.ts";
 import {
   expectNoSecret,
   refusalOf,
@@ -12,6 +12,8 @@ import {
   TRUSTING_GATE,
   withSettingsLayout,
 } from "./support.ts";
+
+const noSymlinks = await symlinksDisallowed();
 
 async function withLayout(body: (layout: SettingsLayout) => Promise<void>): Promise<void> {
   await withSettingsLayout(async (layout) => {
@@ -122,6 +124,35 @@ describe("SettingsManager on disk", () => {
       expectNoSecret(manager.drainErrors());
       expect(await readFile(join(outside, "settings.json"), "utf8")).toBe(text);
       expect(await readdir(outside)).toEqual(["settings.json"]);
+    });
+  });
+
+  test.skipIf(noSymlinks)("reports a link to a missing file until the file is back", async () => {
+    await withLayout(async ({ home, repoRoot, globalFile }) => {
+      const dotfile = join(dirname(home), "dotfile.json");
+      await symlink(dotfile, globalFile);
+      const manager = await SettingsManager.create({
+        home,
+        repoRoot,
+        sections: TEST_SECTIONS,
+        env: {},
+      });
+
+      expect(manager.drainErrors()).toEqual([
+        {
+          kind: "file",
+          scope: "global",
+          message:
+            "Ignored settings.json: it is a symbolic link to a missing file. Using the default values.",
+          refusal: `invalid configuration: ${globalFile} is a symbolic link to a missing file`,
+        },
+      ]);
+
+      await writeFile(dotfile, '{ "theme": "dark" }');
+      await manager.reload();
+
+      expect(manager.drainErrors()).toEqual([]);
+      expect(manager.get("theme")).toBe("dark");
     });
   });
 

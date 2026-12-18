@@ -331,7 +331,7 @@ export class SettingsManager {
     this.#tiers[scope] = tier;
     applyPatch(tier, keySegments(key), cloneSettings(value));
     this.#sequence += 1;
-    this.#dirty[scope].set(key, { value, sequence: this.#sequence });
+    this.#dirty[scope].set(key, { value: cloneSettings(value), sequence: this.#sequence });
     this.#resolve();
     this.#notify();
     return this.#write(scope);

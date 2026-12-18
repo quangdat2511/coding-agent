@@ -119,8 +119,8 @@ export interface SettingsTrustGate {
 - **Untrusted skip behavior**:
   - Silent when `<repoRoot>/.coding-agent/settings.json` does not exist.
   - When the file exists and `SettingsTrustGate` denies trust, skip it **without reading or parsing
-    its contents** and emit one startup `Session notice` naming the skipped path and
-    `--trust-repo-settings`.
+    its contents** and emit one `Session notice`, at startup and again on every `/reload`, naming
+    the skipped path and `--trust-repo-settings`.
 
 #### 1.3 Symlinks, Windows junctions, containment, and same-file deduplication
 
@@ -257,7 +257,8 @@ a `Repository Settings File`, even when the repository is trusted:
     reloading Skills, Extensions, and Prompt Templates.
   - If a previously corrupted file is repaired on disk before `/reload`, **disk wins** on `/reload`:
     the `loadError` write guard clears, dirty marks reset, and disk persistence resumes.
-  - Newly invalid per-key values drain as value-free `Session notice`s and fall back per tier.
+  - Invalid per-key values drain as value-free `Session notice`s on every `/reload`, including the
+    ones already reported before, and fall back per tier.
 
 #### 2.5 Headless (`coding-agent run`) contract (preserves ADR 0005, ADR 0012 §5, ADR 0013 §5)
 

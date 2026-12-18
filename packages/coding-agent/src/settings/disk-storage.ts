@@ -139,9 +139,18 @@ export class DiskSettingsStorage implements SettingsStorage {
     return { path: this.repo.path, containedIn: this.repo.root, newFolderMode: UMASK_FOLDER_MODE };
   }
 
-  async #fileToRead(policy: SettingsFilePolicy): Promise<string | undefined> {
+  async #existingFile(policy: SettingsFilePolicy): Promise<string | undefined> {
     const file = await unlessMissing(realpath(policy.path));
     if (file !== undefined) return await this.#contained(policy, file);
+    if ((await unlessMissing(lstat(policy.path)))?.isSymbolicLink()) {
+      throw new SettingsStorageError("is a symbolic link to a missing file");
+    }
+    return undefined;
+  }
+
+  async #fileToRead(policy: SettingsFilePolicy): Promise<string | undefined> {
+    const file = await this.#existingFile(policy);
+    if (file !== undefined) return file;
     const folder = await unlessMissing(realpath(dirname(policy.path)));
     if (folder !== undefined) await this.#contained(policy, folder);
     return undefined;
@@ -149,11 +158,8 @@ export class DiskSettingsStorage implements SettingsStorage {
 
   // The real path, so the lock, the temporary file and the rename land beside a link's target.
   async #fileToWrite(policy: SettingsFilePolicy): Promise<string> {
-    const file = await unlessMissing(realpath(policy.path));
-    if (file !== undefined) return await this.#contained(policy, file);
-    if ((await unlessMissing(lstat(policy.path)))?.isSymbolicLink()) {
-      throw new SettingsStorageError("is a symbolic link to a missing file");
-    }
+    const file = await this.#existingFile(policy);
+    if (file !== undefined) return file;
     await mkdir(dirname(policy.path), { recursive: true, mode: policy.newFolderMode });
     const folder = await this.#contained(policy, await realpath(dirname(policy.path)));
     return join(folder, basename(policy.path));

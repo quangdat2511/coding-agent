@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { chmod, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { errnoOf } from "@coding-agent/tools";
-import type { HostProbes } from "../../src/session-lock.ts";
+import type { FoundLockFile, HostProbes } from "../../src/session-lock.ts";
 import {
   nodeSettingsLockFiles,
   type SettingsLockFiles,
@@ -59,6 +59,62 @@ const otherOwner = (overrides: Record<string, unknown> = {}): string =>
   });
 
 const total = (values: readonly number[]) => values.reduce((sum, value) => sum + value, 0);
+
+const refusedWith = (code: string) => Object.assign(new Error(code), { code });
+const never = () => new Promise<never>(() => undefined);
+
+// A process that does one file operation per step, and stops where it would sleep or run its body.
+function steppedProcess(
+  folder: Map<string, FoundLockFile>,
+  { pid, alive }: { readonly pid: number; readonly alive: readonly number[] },
+) {
+  let resume: (() => void) | undefined;
+  const turn = () =>
+    new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+  const files: SettingsLockFiles = {
+    async create(path, text) {
+      await turn();
+      if (folder.has(path)) throw refusedWith("EEXIST");
+      folder.set(path, { text, mtimeMs: Date.now() });
+    },
+    async read(path) {
+      await turn();
+      return folder.get(path);
+    },
+    async remove(path) {
+      await turn();
+      folder.delete(path);
+    },
+  };
+  const host = fakeHost({ kill: (owner) => (alive.includes(owner) ? "signalled" : "ESRCH") });
+  const stepped = {
+    holdsLock: false,
+    async step(times = Number.POSITIVE_INFINITY) {
+      for (let count = 0; count < times && resume !== undefined; count++) {
+        const go = resume;
+        resume = undefined;
+        go();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    },
+  };
+  void withSettingsLock(
+    "settings.json",
+    async () => {
+      stepped.holdsLock = true;
+      await never();
+    },
+    {
+      probes: { ...host.options.probes, pid },
+      instanceId: `instance-${pid}`,
+      sleep: never,
+      files,
+    },
+  );
+  return stepped;
+}
 
 describe("settings file lock", () => {
   test("holds <target>.lock while the body runs and removes it after", async () => {
@@ -186,6 +242,35 @@ describe("settings file lock", () => {
     });
   });
 
+  test("lets one process in, wherever another died in a takeover and however the rest interleave", async () => {
+    const pauses = Array.from({ length: 13 }, (_, count) => count);
+    for (const diedAfter of pauses) {
+      for (const firstPausedAfter of pauses) {
+        for (const secondPausedAfter of pauses) {
+          const folder = new Map([
+            ["settings.json.lock", { text: otherOwner(), mtimeMs: Date.now() }],
+          ]);
+          const alive = [1, 2];
+          await steppedProcess(folder, { pid: 3, alive }).step(diedAfter);
+          const first = steppedProcess(folder, { pid: 1, alive });
+          const second = steppedProcess(folder, { pid: 2, alive });
+          await first.step(firstPausedAfter);
+          await second.step(secondPausedAfter);
+          await first.step();
+          await second.step();
+
+          const holders = [first, second].filter((process) => process.holdsLock).length;
+          expect({ diedAfter, firstPausedAfter, secondPausedAfter, holders }).toEqual({
+            diedAfter,
+            firstPausedAfter,
+            secondPausedAfter,
+            holders: 1,
+          });
+        }
+      }
+    }
+  });
+
   test.each([
     {
       name: "another machine's lock, whatever its PID",
@@ -242,7 +327,7 @@ describe("settings file lock", () => {
         ...nodeSettingsLockFiles,
         async create(path, text) {
           creates += 1;
-          if (creates === 1) throw Object.assign(new Error("pending delete"), { code: "EPERM" });
+          if (creates === 1) throw refusedWith("EPERM");
           await nodeSettingsLockFiles.create(path, text);
         },
       };
@@ -258,6 +343,27 @@ describe("settings file lock", () => {
 
       expect(ran).toBe(runs);
       if (!runs) expect(errnoOf(failure)).toBe("EPERM");
+    });
+  });
+
+  test("on win32, soon passes on an EPERM that does not go away", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const host = fakeHost();
+      const files: SettingsLockFiles = {
+        ...nodeSettingsLockFiles,
+        async create() {
+          throw refusedWith("EPERM");
+        },
+      };
+
+      const failure = await withSettingsLock(
+        join(directory, "settings.json"),
+        async () => undefined,
+        { ...host.options, platform: "win32", files },
+      ).catch((error: unknown) => error);
+
+      expect(errnoOf(failure)).toBe("EPERM");
+      expect(total(host.slept)).toBeLessThan(200);
     });
   });
 
@@ -292,7 +398,7 @@ describe("settings file lock", () => {
       const files: SettingsLockFiles = {
         ...nodeSettingsLockFiles,
         async read() {
-          throw Object.assign(new Error("pending delete"), { code: "EPERM" });
+          throw refusedWith("EPERM");
         },
       };
 

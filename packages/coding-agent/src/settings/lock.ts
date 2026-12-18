@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { open, readFile, stat, unlink } from "node:fs/promises";
 import { errnoOf } from "@coding-agent/tools";
 import {
@@ -7,6 +7,8 @@ import {
   type HostProbes,
   nodeHostProbes,
   PROCESS_INSTANCE_ID,
+  WINDOWS_EPERM_RETRIES,
+  WINDOWS_EPERM_RETRY_MS,
 } from "../session-lock.ts";
 import { isPlainObject } from "./objects.ts";
 import { SettingsStorageError } from "./storage.ts";
@@ -98,6 +100,9 @@ function parseRecord(text: string): SettingsLockRecord | undefined {
   return { schemaVersion, instanceId, pid, hostname, bootTime, acquiredAt, token };
 }
 
+const fingerprint = (text: string): string =>
+  createHash("sha256").update(text).digest("hex").slice(0, 16);
+
 export async function withSettingsLock<T>(
   target: string,
   body: () => Promise<T>,
@@ -109,7 +114,6 @@ export async function withSettingsLock<T>(
   const platform = options.platform ?? process.platform;
   const files = options.files ?? nodeSettingsLockFiles;
   const lockPath = `${target}.lock`;
-  const guardPath = `${target}.guard`;
   const record: SettingsLockRecord = {
     schemaVersion: SCHEMA_VERSION,
     instanceId,
@@ -131,14 +135,18 @@ export async function withSettingsLock<T>(
   }
 
   async function create(path: string): Promise<boolean> {
-    try {
-      await files.create(path, text);
-      return true;
-    } catch (error) {
-      const code = errnoOf(error);
-      // On Windows a `wx` fails with EPERM while a delete of the same file is still pending.
-      if (code === "EEXIST" || (code === "EPERM" && platform === "win32")) return false;
-      throw error;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await files.create(path, text);
+        return true;
+      } catch (error) {
+        const code = errnoOf(error);
+        if (code === "EEXIST") return false;
+        // On Windows a `wx` fails with EPERM while a delete of the same file is still pending.
+        const retry = platform === "win32" && code === "EPERM" && attempt < WINDOWS_EPERM_RETRIES;
+        if (!retry) throw error;
+        await sleep(WINDOWS_EPERM_RETRY_MS);
+      }
     }
   }
 
@@ -151,37 +159,27 @@ export async function withSettingsLock<T>(
     }
   }
 
-  async function takeGuard(): Promise<boolean> {
-    if (await create(guardPath)) return true;
-    const found = await peek(guardPath);
+  async function acquire(path: string): Promise<boolean> {
+    if (await create(path)) return true;
+    const found = await peek(path);
     if (found === undefined || !isStale(found)) return false;
-    await files.remove(guardPath).catch(() => undefined);
-    return await create(guardPath);
-  }
-
-  async function takeOver(staleText: string): Promise<boolean> {
-    if (!(await takeGuard())) return false;
+    // Named after the stale file, so a process that judged it too late cannot delete a live guard.
+    const guard = `${target}.${fingerprint(found.text)}.guard`;
+    if (!(await acquire(guard))) return false;
     try {
-      // Another process may have taken the stale lock over since it was judged.
-      if ((await peek(lockPath))?.text === staleText) {
-        await files.remove(lockPath).catch(() => undefined);
+      // Another process may have replaced the stale file since it was judged.
+      if ((await peek(path))?.text === found.text) {
+        await files.remove(path).catch(() => undefined);
       }
-      return await create(lockPath);
+      return await create(path);
     } finally {
-      await files.remove(guardPath).catch(() => undefined);
+      await files.remove(guard).catch(() => undefined);
     }
-  }
-
-  async function take(): Promise<boolean> {
-    if (await create(lockPath)) return true;
-    const found = await peek(lockPath);
-    if (found === undefined || !isStale(found)) return false;
-    return await takeOver(found.text);
   }
 
   const deadline = host.now() + SETTINGS_LOCK_WAIT_MS;
   let delay = FIRST_RETRY_MS;
-  while (!(await take())) {
+  while (!(await acquire(lockPath))) {
     const remaining = deadline - host.now();
     if (remaining <= 0) throw new SettingsStorageError("is locked by another process");
     await sleep(Math.min(delay, remaining));

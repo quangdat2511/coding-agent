@@ -17,6 +17,17 @@ import {
 
 const sections = TEST_SECTIONS;
 
+const anything: SettingKeyDescriptor = {
+  key: "extra",
+  globalOnly: false,
+  headlessRelevant: false,
+  defaultValue: "none",
+  applies: "immediate",
+  validate: (value) => ({ ok: true, value }),
+  ui: "hidden",
+};
+const ANYTHING_GOES = [{ id: "extra", title: "Extra", keys: [anything] }];
+
 const messagesOf = (manager: SettingsManager): string[] => {
   const errors = manager.drainErrors();
   expectNoSecret(errors);
@@ -212,17 +223,8 @@ describe("SettingsManager invalid values", () => {
   });
 
   it("rejects null even for a key whose validator accepts anything", async () => {
-    const anything: SettingKeyDescriptor = {
-      key: "extra",
-      globalOnly: false,
-      headlessRelevant: false,
-      defaultValue: "none",
-      applies: "immediate",
-      validate: (value) => ({ ok: true, value }),
-      ui: "hidden",
-    };
     const manager = await SettingsManager.inMemory({
-      sections: [{ id: "extra", title: "Extra", keys: [anything] }],
+      sections: ANYTHING_GOES,
       global: { extra: null },
     });
 
@@ -347,6 +349,19 @@ describe("SettingsManager writes", () => {
     expect(storage.text("global")).toBe(
       '{\n  "theme": "dark",\n  "unknown": {\n    "keep": 1\n  }\n}\n',
     );
+  });
+
+  it("writes the value as it was when it was set, whatever the caller does to it later", async () => {
+    const storage = new InMemorySettingsStorage({});
+    const manager = await SettingsManager.fromStorage(storage, { sections: ANYTHING_GOES });
+    const list = ["first"];
+
+    const written = manager.set("extra", list, "global");
+    list.push("second");
+    await written;
+
+    expect(manager.get("extra")).toEqual(["first"]);
+    expect(JSON.parse(storage.text("global") ?? "")).toEqual({ extra: ["first"] });
   });
 
   it("refuses a write at once, naming no value", async () => {
@@ -740,6 +755,23 @@ describe("SettingsManager reload", () => {
       notices: { tips: true },
       theme: "dark",
     });
+  });
+
+  it("reports again what is still wrong", async () => {
+    const manager = await SettingsManager.inMemory({
+      sections,
+      global: { theme: SECRET },
+      repo: { theme: "dark" },
+    });
+    const atStartup = messagesOf(manager);
+
+    await manager.reload();
+
+    expect(atStartup).toEqual([
+      "Untrusted Repository Settings File skipped (.coding-agent/settings.json). Pass --trust-repo-settings to load it.",
+      "Ignored theme in settings.json: it must be light or dark. Using light.",
+    ]);
+    expect(messagesOf(manager)).toEqual(atStartup);
   });
 
   it("asks the Settings Trust Gate again", async () => {

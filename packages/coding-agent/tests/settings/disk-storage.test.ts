@@ -170,7 +170,7 @@ describe("DiskSettingsStorage", () => {
     },
   );
 
-  test.skipIf(noSymlinks)("refuses to write through a link to a missing file", async () => {
+  test.skipIf(noSymlinks)("refuses to read or write a link to a missing file", async () => {
     await withLayout(async ({ home, globalFile }) => {
       const dotfiles = join(dirname(home), "dotfiles");
       await mkdir(dotfiles);
@@ -178,7 +178,7 @@ describe("DiskSettingsStorage", () => {
       await symlink(join(dotfiles, "settings.json"), globalFile);
       const storage = new DiskSettingsStorage({ home });
 
-      expect(await storage.read("global")).toEqual({ kind: "missing" });
+      expect(await faultOf(storage.read("global"))).toBe("is a symbolic link to a missing file");
       expect(await faultOf(storage.update("global", () => "{}\n"))).toBe(
         "is a symbolic link to a missing file",
       );
