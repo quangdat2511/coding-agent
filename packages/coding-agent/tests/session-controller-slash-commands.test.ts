@@ -8,6 +8,7 @@ import type {
   RunLimits,
 } from "@coding-agent/agent-core";
 import type { OpenAgentRun } from "../src/agent-run-factory.ts";
+import { createExtensionUiStore } from "../src/extension-ui.ts";
 import type { InputEvent } from "../src/extensions/public.ts";
 import type { InputDispatchOutcome } from "../src/extensions/runner.ts";
 import type { PromptTemplate } from "../src/prompt-templates.ts";
@@ -268,6 +269,7 @@ describe("SessionController slash commands — startup projection and fallthroug
       "resume",
       "compact",
       "reload",
+      "hotkeys",
       "help",
       "quit",
       "deploy:1",
@@ -323,7 +325,7 @@ describe("SessionController slash commands — guards and input hook ordering", 
     });
     expect(await controller.act("session.compact", {})).toMatchObject({ ok: true });
 
-    for (const text of ["/help", "/review", "normal task"]) {
+    for (const text of ["/help", "/hotkeys", "/review", "normal task"]) {
       expect(await controller.act("session.submit", { text, kind: "steer" })).toEqual({
         ok: false,
         reason: { code: "compacting" },
@@ -650,7 +652,7 @@ describe("SessionController slash commands — built-in commands and ClientActio
 
   it("refuses unexpected arguments on zero-argument built-ins with invalid_args", async () => {
     const { controller, fakes } = setup();
-    for (const name of ["new", "resume", "reload", "help", "quit"]) {
+    for (const name of ["new", "resume", "reload", "hotkeys", "help", "quit"]) {
       expect(
         await controller.act("session.submit", { text: `/${name} extra`, kind: "steer" }),
       ).toEqual({
@@ -1044,6 +1046,7 @@ describe("SessionController slash commands — /reload rebuilds registry and sta
       "resume",
       "compact",
       "reload",
+      "hotkeys",
       "help",
       "quit",
       "oldcmd",
@@ -1063,6 +1066,7 @@ describe("SessionController slash commands — /reload rebuilds registry and sta
       "resume",
       "compact",
       "reload",
+      "hotkeys",
       "help",
       "quit",
       "newcmd",
@@ -1094,6 +1098,72 @@ describe("SessionController slash commands — /reload rebuilds registry and sta
     expect(fakes.runs[1]?.objective).toBe("/oldtpl hello");
     fakes.runs[1]?.settle(SUCCEEDED);
     await controller.idle();
+  });
+
+  it("replaces the keys of the Keybindings File, with its notices as warnings", async () => {
+    const { controller, notices } = setup({
+      extensions: {
+        dispatchInput: passthroughInput,
+        reload: async () => ({
+          ok: true,
+          loaded: [],
+          failed: [],
+          skipped: [],
+          systemPrompt: SYSTEM_PROMPT,
+        }),
+      },
+      keybindings: { "session.new": ["ctrl+t"] },
+      reloadKeybindings: async () => ({
+        path: "/home/dev/.coding-agent/keybindings.json",
+        overrides: { "picker.open": [] },
+        notices: ["Ignored an entry."],
+      }),
+    });
+
+    expect(await controller.act("extensions.reload", {})).toMatchObject({ ok: true });
+
+    expect(controller.state().keybindings).toEqual({ "picker.open": [] });
+    expect(controller.state().keyTableRevision).toBe(1);
+    expect(notices().map(({ text, tone }) => [text, tone])).toEqual([
+      ["Ignored an entry.", "warning"],
+    ]);
+    // A Session switch keeps the keys: they belong to the person, not to the Session.
+    expect(await controller.act("session.new", { discard: 0 })).toMatchObject({ ok: true });
+    expect(controller.state().keybindings).toEqual({ "picker.open": [] });
+  });
+
+  it("keeps the keys when the reload fails, and still publishes the shortcuts loaded by then", async () => {
+    const extensionUi = createExtensionUiStore({ onNotify: () => {} });
+    extensionUi.setShortcuts([{ command: "ext.git.old", key: "ctrl+g" }]);
+    let reads = 0;
+    let during: unknown;
+    const { controller, updates } = setup({
+      extensionUi,
+      extensions: {
+        dispatchInput: passthroughInput,
+        reload: async () => {
+          extensionUi.setShortcuts([{ command: "ext.git.new", key: "ctrl+l" }]);
+          during = controller.state().shortcuts;
+          return { ok: false, message: "no system prompt" };
+        },
+      },
+      keybindings: { "session.new": ["ctrl+t"] },
+      reloadKeybindings: async () => {
+        reads += 1;
+        return { path: "", overrides: {}, notices: [] };
+      },
+    });
+
+    expect(await controller.act("extensions.reload", {})).toMatchObject({ ok: false });
+
+    expect(reads).toBe(0);
+    expect(during).toEqual([{ command: "ext.git.old", key: "ctrl+g" }]);
+    const last = updates.at(-1);
+    expect(last?.type === "state" && last.state.shortcuts).toEqual([
+      { command: "ext.git.new", key: "ctrl+l" },
+    ]);
+    expect(controller.state().keybindings).toEqual({ "session.new": ["ctrl+t"] });
+    expect(controller.state().keyTableRevision).toBeUndefined();
   });
 
   it("turns unexpected reloadPromptTemplates failures into a Session notice without crashing reload", async () => {

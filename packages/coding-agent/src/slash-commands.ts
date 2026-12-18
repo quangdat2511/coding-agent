@@ -25,7 +25,14 @@ export interface SlashCommandEntry {
   readonly argumentHint?: string;
 }
 
-export type BuiltinSlashCommandName = "new" | "resume" | "compact" | "reload" | "help" | "quit";
+export type BuiltinSlashCommandName =
+  | "new"
+  | "resume"
+  | "compact"
+  | "reload"
+  | "hotkeys"
+  | "help"
+  | "quit";
 
 // A base command name: lowercase ASCII, 1 to 64 characters; `:` is kept for namespaces and the
 // cross-extension suffixes (ADR 0014 §1.1).
@@ -33,14 +40,18 @@ const COMMAND_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 const BUILTIN_SOURCE: SlashCommandSource = Object.freeze({ kind: "builtin" });
 
-// Exactly six, in the order of ADR 0014 §1.2, with no aliases. Frozen, since every snapshot shares
-// these objects.
+// In the order of ADR 0014 §1.2 and its amendments, with no aliases. Frozen, since every snapshot
+// shares these objects.
 const BUILTINS: readonly SlashCommandEntry[] = Object.freeze(
   [
     { name: "new", description: "Start a new Session" },
     { name: "resume", description: "Resume a saved Session" },
     { name: "compact", description: "Compact the Session context", argumentHint: "[focus]" },
-    { name: "reload", description: "Reload Extensions and Prompt Templates" },
+    {
+      name: "reload",
+      description: "Reload Extensions, Prompt Templates, and the Keybindings File",
+    },
+    { name: "hotkeys", description: "List the keys in effect" },
     { name: "help", description: "List the available Slash Commands" },
     { name: "quit", description: "Quit Coding Agent" },
   ].map((builtin) => entryOf(builtin.name, BUILTIN_SOURCE, builtin)),

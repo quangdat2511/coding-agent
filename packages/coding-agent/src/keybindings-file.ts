@@ -5,10 +5,10 @@ import { errnoOf } from "@coding-agent/tools";
 import { readAtMost } from "./files.ts";
 
 // The Keybindings File (`#17`): `<CODING_AGENT_HOME>/keybindings.json`, the person's own file of
-// the keys of the Full-screen TUI. Like the Settings File it is read once at startup, never from a
-// repository, and a problem in it is a notice, never a refusal: the TUI starts with the default
-// keys for whatever the file did not give. It is a flat JSON object from an action id to a key or
-// a list of keys, such as `{ "session.new": "alt+n", "picker.open": [], "run.cancel": ["ctrl+x"] }`.
+// the keys of the Full-screen TUI. It is read at startup and again on each `/reload`, never from a
+// repository, and a problem in it is a notice, never a refusal: the TUI uses the default keys for
+// whatever the file did not give. It is a flat JSON object from an action id to a key or a list of
+// keys, such as `{ "session.new": "alt+n", "picker.open": [], "run.cancel": ["ctrl+x"] }`.
 // A list replaces the default keys of the action, and an empty one unbinds it.
 //
 // This loader reads the file and checks its shape. Whether an action exists, whether a key is one
@@ -25,7 +25,7 @@ export interface KeybindingsFile {
   readonly path: string;
   // The keys of each action the file gives, as lists. Empty when the file is missing or ignored.
   readonly overrides: Readonly<Record<string, readonly string[]>>;
-  // Startup notices about the file. Each names the file and an action, never a value, so a notice
+  // Notices about the file. Each names the file and an action, never a value, so a notice
   // cannot show what the person wrote, such as a credential pasted into the wrong file.
   readonly notices: readonly string[];
 }

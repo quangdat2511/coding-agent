@@ -877,6 +877,47 @@ describe("the TUI with a Keybindings File", () => {
     expect(reported).toHaveLength(2);
   });
 
+  it("tells the host again after a /reload about what still does not apply", async () => {
+    const reported: KeyBindingProblem[][] = [];
+    const conflicts: string[][] = [];
+    const model = {
+      sessionView: [],
+      keybindings: { "session.new": ["ctrl+r"] },
+      shortcuts: [{ command: "ext.git.new", key: "ctrl+r" }],
+    };
+    const terminal = createTestTerminal(100, 14);
+    const tui = mountOn(
+      terminal,
+      model,
+      undefined,
+      {},
+      {},
+      {
+        shortcuts: {
+          onKeyBindingProblems: (problems) => reported.push([...problems]),
+          onShortcutConflicts: (lost) => conflicts.push(lost.map(({ command }) => command)),
+        },
+      },
+    );
+    await tui.flush();
+    expect([reported.length, conflicts.length]).toEqual([1, 1]);
+
+    tui.update({ ...model, keyTableRevision: 1 });
+    await tui.flush();
+    expect(reported).toHaveLength(2);
+    expect(reported[1]).toEqual(reported[0] ?? []);
+    expect(conflicts).toEqual([["ext.git.new"], ["ext.git.new"]]);
+
+    // Any other update of the same model reports nothing.
+    tui.update({ ...model, keyTableRevision: 1 });
+    await tui.flush();
+    expect([reported.length, conflicts.length]).toEqual([2, 2]);
+
+    tui.update({ sessionView: [], keyTableRevision: 2 });
+    await tui.flush();
+    expect([reported.length, conflicts.length]).toEqual([2, 2]);
+  });
+
   it("does not submit a typed-ahead chunk when the Prompt's Enter is unbound", async () => {
     const { handlers, calls } = recordingHandlers();
     const { terminal, tui } = mountKeys({ "prompt.submit": [] }, [], handlers);

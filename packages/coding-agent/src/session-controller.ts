@@ -39,6 +39,7 @@ import type {
 } from "./extensions/public.ts";
 import type { ExtensionCommandActionsPort, InputDispatchOutcome } from "./extensions/runner.ts";
 import type { ExtensionReloadSummary } from "./extensions/runtime.ts";
+import type { KeybindingsFile } from "./keybindings-file.ts";
 import type { WarmableModelRequest } from "./model-port.ts";
 import type { ModelSettings } from "./model-settings.ts";
 import {
@@ -146,6 +147,9 @@ export interface ControllerState {
   // The keys the Keybindings File gives to actions, by action id, left out when it gives none. The
   // TUI applies them to its Key table (`#17`).
   readonly keybindings?: Readonly<Record<string, readonly string[]>>;
+  // Counts the Extension Reloads that read the Keybindings File again, left out before the first,
+  // so the TUI reports again what it could not apply.
+  readonly keyTableRevision?: number;
   // The current Slash Commands in registry precedence order (built-ins, Extension Commands,
   // Prompt Templates), rebuilt on startup and after every Extension Reload (ADR 0014 §1.3).
   readonly slashCommands: readonly SlashCommandEntry[];
@@ -192,6 +196,7 @@ type NothingToCompact = { readonly code: "nothing_to_compact" };
 // (ADR 0014 §2.3).
 export type ClientAction =
   | { readonly type: "open_picker" }
+  | { readonly type: "show_hotkeys" }
   | { readonly type: "confirm_new"; readonly count: number }
   | { readonly type: "confirm_quit"; readonly count: number };
 // An Action named an id that is no longer queued (ADR 0009 §3.7): a run took it as a Steer, it
@@ -508,6 +513,9 @@ export interface SessionControllerOptions extends RunModelSelection {
   readonly extensionUi?: ExtensionUiStore;
   // What the Keybindings File gave, from `readKeybindingsFile`, published in the state for the TUI.
   readonly keybindings?: Readonly<Record<string, readonly string[]>>;
+  // Reads the Keybindings File again on `/reload` / `extensions.reload` (ADR 0017 §3). It never
+  // rejects: a file that cannot be used gives no keys and a notice.
+  readonly reloadKeybindings?: () => Promise<KeybindingsFile>;
   // Initial Prompt Templates loaded at startup (ADR 0014 §4).
   readonly promptTemplates?: readonly PromptTemplate[];
   // Re-discovers Prompt Templates on `/reload` / `extensions.reload` (ADR 0014 §4.1, §4.7).
@@ -817,6 +825,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // Incremented on Session switch (`adopt`) and `extensions.reload` to reject stale async `submit`s.
   let sessionGeneration = 0;
   let reloadGeneration = 0;
+  let keybindings = options.keybindings;
+  let keyTableRevision = 0;
+  // The Extension Shortcuts from before an Extension Reload, published until it ends. The TUI then
+  // gets the new shortcuts and the new keys together, and reports no conflict between new shortcuts
+  // and the keys of the old file.
+  let heldShortcuts: ControllerState["shortcuts"];
   let promptTemplates: readonly PromptTemplate[] = options.promptTemplates ?? [];
   let promptTemplatesByName = new Map<string, PromptTemplate>();
   let slashCommands: SlashCommandRegistry = buildSlashCommandRegistry({}).registry;
@@ -920,6 +934,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     const shownWaiting = active === undefined && queue.followUps() > 0 ? waiting : undefined;
     const editing = queue.editing();
     const ui = options.extensionUi?.state();
+    const shortcuts = heldShortcuts ?? ui?.shortcuts ?? [];
     return {
       session: {
         id: session.id,
@@ -961,10 +976,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
       ...(ui === undefined || ui.widgets.length === 0
         ? {}
         : { widgets: redactValue(ui.widgets, redact) }),
-      ...(ui === undefined || ui.shortcuts.length === 0 ? {} : { shortcuts: ui.shortcuts }),
-      ...(options.keybindings === undefined || Object.keys(options.keybindings).length === 0
+      ...(shortcuts.length === 0 ? {} : { shortcuts }),
+      ...(keybindings === undefined || Object.keys(keybindings).length === 0
         ? {}
-        : { keybindings: options.keybindings }),
+        : { keybindings }),
+      ...(keyTableRevision === 0 ? {} : { keyTableRevision }),
       slashCommands: redactValue(slashCommands.entries, redact),
     };
   }
@@ -1433,7 +1449,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return undefined;
   }
 
-  const isAllowedDuringRun = (command: string): boolean => command === "help";
+  const isAllowedDuringRun = (command: string): boolean =>
+    command === "help" || command === "hotkeys";
 
   // Runs a discard-confirming built-in (`/new` or `/quit`): executes immediately when no Follow-ups
   // wait, or returns the matching `ClientAction` with the waiting count (ADR 0014 §1.2, §2.3).
@@ -1477,6 +1494,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
         const reply = await reloadExtensions();
         return reply.ok ? { ok: true, handled: true } : { ok: false, reason: reply.reason };
       }
+      // Only the TUI knows the keys in effect, so it adds the block itself (ADR 0017 §3).
+      case "hotkeys":
+        return { ok: true, handled: true, clientAction: { type: "show_hotkeys" } };
       case "help":
         for (const group of formatHelpGroups(slashCommands.entries)) {
           notify(group, "meta");
@@ -1902,6 +1922,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     // Idle warming replays the old system prompt, so it stops before that prompt is replaced.
     cacheWarmer.cancel();
     reloading = true;
+    heldShortcuts = options.extensionUi?.state().shortcuts;
     // The dialogs of the Extensions that go close with their no-answer values (ADR 0011 §2.7).
     options.extensionUi?.closeDialogs();
     try {
@@ -1922,6 +1943,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
           templateNotices.push(`Failed to reload Prompt Templates: ${messageOf(error)}`);
         }
       }
+      const reloadedKeys = await options.reloadKeybindings?.();
+      if (stopping) return refused("stopping");
       reloadGeneration += 1;
       session.systemPrompt = result.systemPrompt;
       measureContext();
@@ -1932,15 +1955,26 @@ export function createSessionController(options: SessionControllerOptions): Sess
       for (const text of result.notices ?? []) notify(text);
       for (const text of templateNotices) notify(text, "warning");
       for (const text of registryNotices) notify(text, "warning");
+      if (reloadedKeys !== undefined) {
+        keybindings = reloadedKeys.overrides;
+        keyTableRevision += 1;
+        for (const text of reloadedKeys.notices) notify(text, "warning");
+      }
       const { loaded, failed: failedEntries, skipped } = result;
       // The shortcuts and Slash Commands the reloaded Extensions and Prompt Templates registered
-      // are in the state now.
+      // and the keys of the Keybindings File are in the state now.
+      heldShortcuts = undefined;
       publishState();
       return redactValue({ ok: true, loaded, failed: failedEntries, skipped }, redact);
     } catch (error) {
       return failed(messageOf(error));
     } finally {
       reloading = false;
+      // The reload ended early, but the Extensions may have been loaded again.
+      if (heldShortcuts !== undefined) {
+        heldShortcuts = undefined;
+        if (!stopping) publishState();
+      }
     }
   }
 

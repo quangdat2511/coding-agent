@@ -38,6 +38,9 @@ export interface TuiModel {
   // such as "ctrl+p" or "shift+tab". An id of `ext.<extension>.<name>` rebinds an Extension
   // Shortcut. Absent when the file gives none.
   readonly keybindings?: Readonly<Record<string, readonly string[]>>;
+  // Counts the `/reload`s that read the Keybindings File again, absent before the first. When it
+  // changes, the TUI reports every problem and conflict again, even those it already reported.
+  readonly keyTableRevision?: number;
   // The registered Slash Commands (built-ins, Extensions, Prompt Templates) for autocomplete
   // (ADR 0014 §1.3, §5.6).
   readonly slashCommands?: readonly TuiSlashCommand[];
@@ -70,11 +73,12 @@ export interface TuiArgumentCompletionItem {
   readonly description?: string;
 }
 
-// Not exported from index.ts. A Client-local effect returned by session.submit for /resume, /new,
-// or /quit when waiting Follow-ups require confirmation (ADR 0014 §2.3, §5.6).
+// Not exported from index.ts. A Client-local effect returned by session.submit for /resume,
+// /hotkeys, or /new or /quit when waiting Follow-ups require confirmation (ADR 0014 §2.3, §5.6).
 export type TuiClientAction =
   | { readonly type: "open_picker" }
   | { readonly type: "open_settings" }
+  | { readonly type: "show_hotkeys" }
   | { readonly type: "confirm_new"; readonly count: number }
   | { readonly type: "confirm_quit"; readonly count: number };
 

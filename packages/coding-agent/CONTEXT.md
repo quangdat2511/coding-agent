@@ -318,8 +318,8 @@ _Avoid_: Custom message, Extension Entry, system note
 **Extension Reload**:
 The runtime operation (`/reload`) that reloads Settings Files, shuts down active Extensions,
 invalidates stale handles, clears module caches, reloads Extensions into a fresh Extension Runner,
-and reloads Skills (`Skill Catalog` and `read_skill`) and Prompt Templates without ending the
-Session.
+and reloads Skills (`Skill Catalog` and `read_skill`), Prompt Templates and the Keybindings File
+without ending the Session.
 _Avoid_: Resume, restart, refresh
 
 **Extension Shortcut**:

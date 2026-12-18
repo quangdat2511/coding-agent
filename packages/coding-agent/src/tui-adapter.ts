@@ -82,6 +82,7 @@ function withState(model: TuiModel, state: ControllerState): TuiModel {
     widgets: _shownWidgets,
     shortcuts: _shownShortcuts,
     keybindings: _shownKeybindings,
+    keyTableRevision: _shownKeyTableRevision,
     slashCommands: _shownSlashCommands,
     ...rest
   } = model;
@@ -96,6 +97,7 @@ function withState(model: TuiModel, state: ControllerState): TuiModel {
     ...(state.widgets === undefined ? {} : { widgets: state.widgets }),
     ...(state.shortcuts === undefined ? {} : { shortcuts: state.shortcuts }),
     ...(state.keybindings === undefined ? {} : { keybindings: state.keybindings }),
+    ...(state.keyTableRevision === undefined ? {} : { keyTableRevision: state.keyTableRevision }),
     slashCommands: state.slashCommands,
   };
 }

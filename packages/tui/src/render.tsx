@@ -29,6 +29,7 @@ import {
   sessionViewCell,
 } from "./frame.tsx";
 import { type HintMode, keyHints } from "./hints.ts";
+import { formatHotkeys } from "./hotkeys.ts";
 import {
   type DialogKind,
   type InputMode,
@@ -105,6 +106,7 @@ import {
 import type {
   PendingApproval,
   PendingExtensionDialog,
+  SessionViewEntry,
   TuiArgumentCompletionItem,
   TuiClientAction,
   TuiHandle,
@@ -261,10 +263,15 @@ export function mountTui(
   let bindings = registration.bindings;
   let reportedConflicts = "[]";
   let reportedProblems = "[]";
+  let reportedRevision = model.keyTableRevision;
   let position: ScrollPosition = FOLLOWING;
   // How every compaction row shows its notes. It starts collapsed and lasts until unmount, across
   // Session switches.
   let notes: NotesView = "collapsed";
+  // The blocks `/hotkeys` added to the Session view, each under the entry that was last when it ran.
+  // Only the TUI holds them, so nothing can save them, and a Session switch drops them.
+  let hotkeys: readonly { readonly after?: string; readonly entry: SessionViewEntry }[] = [];
+  let hotkeysShown = 0;
   // The text typed, kept here rather than in a component because the rows the Prompt takes decide
   // the rows the Session view gets.
   let input: InputState = { prompt: EMPTY_EDITOR };
@@ -585,7 +592,7 @@ export function mountTui(
     } = measure();
     const laidOutAutocomplete = autocomplete.layoutRows(completion, frame.autocomplete, inner);
     const viewportHeight = frame.sessionViewHeight;
-    const rows = sessionViewRows(model.sessionView, inner, notes, runningCompaction());
+    const rows = sessionViewRows(shownSessionView(), inner, notes, runningCompaction());
     // With no Session view row in view there is nothing to scroll. Moving would anchor the viewport
     // out of sight, and once the terminal grew it would not follow new rows.
     if (viewportHeight > 0) {
@@ -998,8 +1005,14 @@ export function mountTui(
     }
   }
 
-  // Tells the Coding Agent which shortcuts were not bound, once for each list of conflicts.
+  // Tells the Coding Agent which shortcuts were not bound, once for each list of conflicts and
+  // again after each `/reload`.
   function reportConflicts() {
+    if (model.keyTableRevision !== reportedRevision) {
+      reportedRevision = model.keyTableRevision;
+      reportedConflicts = "[]";
+      reportedProblems = "[]";
+    }
     const key = JSON.stringify(registration.conflicts);
     if (key !== reportedConflicts) {
       reportedConflicts = key;
@@ -1086,6 +1099,10 @@ export function mountTui(
         openSettings();
         draw();
         break;
+      case "show_hotkeys":
+        showHotkeys();
+        draw();
+        break;
       case "confirm_new":
         input = {
           ...input,
@@ -1107,6 +1124,32 @@ export function mountTui(
         throw new Error(`Unhandled clientAction: ${JSON.stringify(unhandled)}`);
       }
     }
+  }
+
+  // Adds the keys in effect now to the Session view. A block keeps what it showed, so after a
+  // `/reload` the person runs `/hotkeys` again.
+  function showHotkeys() {
+    const last = model.sessionView.at(-1);
+    const entry: SessionViewEntry = {
+      kind: "notice",
+      id: `tui/hotkeys-${++hotkeysShown}`,
+      text: formatHotkeys(bindings, hints),
+      tone: "meta",
+    };
+    hotkeys = [...hotkeys, { ...(last === undefined ? {} : { after: last.id }), entry }];
+  }
+
+  // The Session view of the model with the `/hotkeys` blocks in their places.
+  function shownSessionView(): readonly SessionViewEntry[] {
+    if (hotkeys.length === 0) {
+      return model.sessionView;
+    }
+    const blocksAfter = (id: string | undefined) =>
+      hotkeys.filter(({ after }) => after === id).map(({ entry }) => entry);
+    return [
+      ...blocksAfter(undefined),
+      ...model.sessionView.flatMap((entry) => [entry, ...blocksAfter(entry.id)]),
+    ];
   }
 
   // Puts `text` ahead of the draft, with `separator` between them when there is a draft. The
@@ -1456,6 +1499,7 @@ export function mountTui(
     // Another Session is shown from its newest row, with nothing of the last one's queue selected.
     if (next.session.id !== previous.session.id) {
       position = FOLLOWING;
+      hotkeys = [];
       input = { ...input, selected: undefined, edit: undefined };
       return;
     }
