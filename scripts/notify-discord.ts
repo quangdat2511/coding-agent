@@ -38,6 +38,9 @@ const CREATION_WINDOW_MS = 2 * 60 * 1000;
 // review_requested can arrive before the run that creates the post has uploaded its artifact.
 const RECORD_WAIT_MS = 60 * 1000;
 const RECORD_POLL_MS = 5 * 1000;
+// GitHub lists an artifact a few moments before its zip can be downloaded, and answers 404 until
+// then. A run that starts while another run uploads the post's artifact sees that 404.
+const ARTIFACT_WAIT_MS = 30 * 1000;
 // Each single comment and each reply in a review thread is a COMMENTED review of its own. The relay
 // workflow waits two minutes after a comment, and a newer review from the same reviewer cancels
 // that wait, so a burst of comments reaches Discord as one note. Reviews closer together than this
@@ -566,6 +569,7 @@ const defaults: Dependencies = {
 type GitHubContext = {
   env: Record<string, string | undefined>;
   fetch: Fetch;
+  sleep: (ms: number) => Promise<void>;
   number: number;
 };
 
@@ -592,11 +596,16 @@ type Artifact = { id: number; name: string; expired: boolean; created_at: string
 async function downloadArtifact(context: GitHubContext, id: number): Promise<string> {
   // GitHub redirects to signed storage, which must not receive the GitHub token.
   const path = `/actions/artifacts/${id}/zip`;
-  let download = await githubFetch(context, path, { redirect: "manual" });
-  const location = download.headers.get("location");
-  if (location !== null) download = await context.fetch(location);
-  if (!download.ok) throw new Error(`GitHub ${path} failed with ${download.status}.`);
-  return readZipEntry(new Uint8Array(await download.arrayBuffer()));
+  for (let waited = 0; ; waited += RECORD_POLL_MS) {
+    let download = await githubFetch(context, path, { redirect: "manual" });
+    const location = download.headers.get("location");
+    if (location !== null) download = await context.fetch(location);
+    if (download.ok) return readZipEntry(new Uint8Array(await download.arrayBuffer()));
+    if (download.status !== 404 || waited >= ARTIFACT_WAIT_MS) {
+      throw new Error(`GitHub ${path} failed with ${download.status}.`);
+    }
+    await context.sleep(RECORD_POLL_MS);
+  }
 }
 
 async function findArtifactRecord(context: GitHubContext): Promise<ThreadRecord | undefined> {
@@ -895,7 +904,12 @@ async function postMainPush(
 ): Promise<string> {
   const { before, after } = event;
   if (!before || /^0+$/.test(before)) return "The push has no earlier main to compare with.";
-  const repository: GitHubContext = { env, fetch: dependencies.fetch, number: 0 };
+  const repository: GitHubContext = {
+    env,
+    fetch: dependencies.fetch,
+    sleep: dependencies.sleep,
+    number: 0,
+  };
   const merged = await mergedPull(repository, after);
   return checkReadyPulls(repository, async (pull, context) => {
     const record = await findRecord(context);
@@ -948,7 +962,12 @@ async function postReminders(
   config: Config,
   mode: "due" | "all",
 ): Promise<string> {
-  const repository: GitHubContext = { env, fetch: dependencies.fetch, number: 0 };
+  const repository: GitHubContext = {
+    env,
+    fetch: dependencies.fetch,
+    sleep: dependencies.sleep,
+    number: 0,
+  };
   return checkReadyPulls(repository, async (pull, context) => {
     const pending = (pull.requested_reviewers ?? [])
       .map((reviewer) => reviewer.login)
@@ -974,7 +993,12 @@ async function postReview(
   config: Config,
   event: WorkflowRunEvent,
 ): Promise<string> {
-  const repository: GitHubContext = { env, fetch: dependencies.fetch, number: 0 };
+  const repository: GitHubContext = {
+    env,
+    fetch: dependencies.fetch,
+    sleep: dependencies.sleep,
+    number: 0,
+  };
   const { artifacts } = (await github(
     repository,
     `/actions/runs/${event.workflow_run.id}/artifacts`,
@@ -1201,7 +1225,12 @@ export async function run(
   }
 
   const event = payload as PullRequestEvent;
-  const context: GitHubContext = { env, fetch: dependencies.fetch, number: event.number };
+  const context: GitHubContext = {
+    env,
+    fetch: dependencies.fetch,
+    sleep: dependencies.sleep,
+    number: event.number,
+  };
 
   let record = await findRecord(context);
   if (!record && event.action === "review_requested" && !event.pull_request.draft) {
