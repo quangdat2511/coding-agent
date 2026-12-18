@@ -103,7 +103,7 @@ describe("TuiActions and TuiModel mirror types", () => {
       KeyTableRevisionMirror,
       SlashCommandsMirror,
       CompactionMirror,
-    ] = [true, true, true, true, true, true, true, true, true, true, true, true];
+    ] = [true, true, true, true, true, true, true, true, true, true, true, true, true];
     expect(checks.every((check) => check === true)).toBe(true);
     expect(typeof asHandler).toBe("function");
   });
