@@ -674,6 +674,10 @@ describe("run", () => {
   type Fixture = {
     artifacts?: Artifact[][];
     blobs?: Record<number, Uint8Array>;
+    // How many downloads of an artifact, by ID, GitHub answers with 404 before the zip is ready.
+    notReady?: Record<number, number>;
+    // The status GitHub always answers with for the download of an artifact, by ID.
+    downloadStatus?: Record<number, number>;
     comments?: unknown[][];
     // Other GitHub API responses, by full URL.
     responses?: Record<string, unknown>;
@@ -708,6 +712,7 @@ describe("run", () => {
     const gitCalls: Array<{ args: string[]; env: Record<string, string> | undefined }> = [];
     const artifactListings = [...(fixture.artifacts ?? [])];
     const commentListings = [...(fixture.comments ?? [])];
+    const notReady = { ...fixture.notReady };
     const dependencies: Dependencies = {
       fetch: async (url, init = {}) => {
         const method = init.method ?? "GET";
@@ -730,6 +735,14 @@ describe("run", () => {
         }
         const download = /\/actions\/artifacts\/(\d+)\/zip$/.exec(url);
         if (download) {
+          const id = Number(download[1]);
+          const status = fixture.downloadStatus?.[id];
+          if (status !== undefined) return new Response("error", { status });
+          const misses = notReady[id] ?? 0;
+          if (misses > 0) {
+            notReady[id] = misses - 1;
+            return new Response("Not Found", { status: 404 });
+          }
           const location = `https://blob.test/${download[1]}`;
           return new Response(null, { status: 302, headers: { location } });
         }
@@ -954,6 +967,47 @@ describe("run", () => {
     expect(sleeps).toEqual([5000, 5000]);
     expect(calls.at(-1)?.url).toBe(`${WEBHOOK}?thread_id=999`);
     expect(calls.at(-1)?.body).toMatchObject({ content: "@dave được request review." });
+  });
+
+  it("waits for an artifact that is listed but cannot be downloaded yet", async () => {
+    const requested = event({ action: "review_requested", requested_reviewer: { login: "dave" } });
+    const { calls, sleeps, dependencies, env } = await setup(requested, {
+      artifacts: [[artifact(7, "2026-11-02T00:00:00Z")]],
+      blobs: { 7: zip(JSON.stringify(record()), 8, true) },
+      notReady: { 7: 2 },
+    });
+
+    expect(await run(env, dependencies)).toBe("Posted to thread 999.");
+    expect(sleeps).toEqual([5000, 5000]);
+    expect(calls.at(-1)?.url).toBe(`${WEBHOOK}?thread_id=999`);
+    expect(calls.at(-1)?.body).toMatchObject({ content: "@dave được request review." });
+  });
+
+  it("gives up on an artifact that stays missing for 30 seconds", async () => {
+    const requested = event({ action: "review_requested", requested_reviewer: { login: "dave" } });
+    const { calls, sleeps, dependencies, env } = await setup(requested, {
+      artifacts: [[artifact(7, "2026-11-02T00:00:00Z")]],
+      notReady: { 7: 100 },
+    });
+
+    await expect(run(env, dependencies)).rejects.toThrow(
+      "GitHub /actions/artifacts/7/zip failed with 404.",
+    );
+    expect(sleeps).toEqual(Array(6).fill(5000));
+    expect(calls.some((call) => call.url.startsWith("https://discord.test/"))).toBe(false);
+  });
+
+  it("fails at once when the artifact download answers anything but 404", async () => {
+    const requested = event({ action: "review_requested", requested_reviewer: { login: "dave" } });
+    const { sleeps, dependencies, env } = await setup(requested, {
+      artifacts: [[artifact(7, "2026-11-02T00:00:00Z")]],
+      downloadStatus: { 7: 500 },
+    });
+
+    await expect(run(env, dependencies)).rejects.toThrow(
+      "GitHub /actions/artifacts/7/zip failed with 500.",
+    );
+    expect(sleeps).toEqual([]);
   });
 
   it("reports a failed webhook call without the webhook URL", async () => {

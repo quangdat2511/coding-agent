@@ -236,6 +236,11 @@ to draft, a new ready for review, a reopen, a merge, and a close. If the pull re
 again, the note lists the reviewers. A reviewer requested within two minutes of the post, and
 already mentioned in it, gets no second mention.
 
+A reviewer is often requested a few seconds after the event that creates the post. The run for that
+request then waits up to 60 seconds for the artifact to appear. GitHub lists a new artifact a few
+moments before it lets the run download it, and answers 404 until then. The run tries the download
+again every 5 seconds for up to 30 seconds before it fails.
+
 Posts created before the artifact keep the thread ID in a hidden marker on a `github-actions[bot]`
 comment. If a pull request has no artifact, the script reads that marker. If a pull request stays
 open longer than 90 days, it loses its artifact, and later events no longer reach its post.
