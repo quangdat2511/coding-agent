@@ -473,7 +473,8 @@ selecting already copies the text. Other terminals may use a different selection
 | `Esc` or `Ctrl+C` | cancels the Agent Run shown | the first press asks to press again and gives the number of waiting Follow-ups that Quit discards; a second press, as the next key, quits |
 | `Ctrl+N` | refused with a notice | starts a new Session; with Follow-ups waiting, the first press asks first |
 | `Ctrl+R` | refused with a notice | opens the Session picker |
-| `Ctrl+O` | shows or hides the notes of every compaction row | shows or hides the notes of every compaction row |
+| `Ctrl+O` | shows or hides the output of every Tool Call and the notes of every compaction row | shows or hides the output of every Tool Call and the notes of every compaction row |
+| `Alt+T` | shows the model's reasoning or collapses it to one line | shows the model's reasoning or collapses it to one line |
 | `Enter`, `Up`, `Down` and `Esc` in the Session picker | the picker does not open during a run | resumes the selected Session, moves, closes the picker |
 | `Esc` in the Queue selection mode or an edit | leaves the mode only | leaves the mode only |
 | `Ctrl+C` in the Queue selection mode or an edit | cancels the Agent Run shown | a Quit press, as at the Prompt |
@@ -482,6 +483,11 @@ selecting already copies the text. Other terminals may use a different selection
 The table lists the default keys. The hints on the bottom border show the first key of each action
 as you have bound it, and leave out an action you unbound. See [Keybindings File](#keybindings-file)
 to change the keys.
+
+Tool Call outputs and compaction notes start collapsed to one summary row, and the model's reasoning
+starts shown. A collapsed row names the key that shows it, as you have bound it, and names none when
+you unbound the action. The hint of `Ctrl+O` is on the bottom border while the Session view holds a
+Tool Call or compaction notes. `Alt+T` has no hint there.
 
 `SIGHUP` comes when the terminal closes. Windows ends the process about 10 s after its console
 closes. The default Cancellation Grace Period is 5 s, so a cancelled Agent Run usually settles and
@@ -700,8 +706,9 @@ The file holds one flat JSON object from an action id to a key or a list of keys
   Windows and under WSL.
 - The action ids are the ones of the key table: `prompt.submit`, `prompt.followUp`,
   `prompt.newLine`, `queue.select`, `queue.dequeue`, `session.new`, `picker.open`, `run.cancel`,
-  `notes.toggle`, `queue.sendNow`, `queue.edit`, `queue.delete`, `queue.editEnd`, `session.resume`
-  and `mode.leave`. `prompt.newLine` applies to the Prompt and to an edit of a queued item.
+  `details.toggle`, `thinking.toggle`, `queue.sendNow`, `queue.edit`, `queue.delete`,
+  `queue.editEnd`, `session.resume` and `mode.leave`. `prompt.newLine` applies to the Prompt and to
+  an edit of a queued item.
   `run.cancel` applies to the Prompt and the three modes; in the queue selection mode, an edit and
   the Session picker, the keys of `mode.leave` stay with `mode.leave`.
 - `ext.<extension>.<name>` rebinds the Extension Shortcut of that command, or unbinds it with `[]`.

@@ -598,16 +598,75 @@ describe("Extension Shortcuts rebound by the file", () => {
   });
 });
 
+describe("the display toggles", () => {
+  it("routes details.toggle and thinking.toggle in both key sets", () => {
+    for (const set of ["standard", "windows"] as const) {
+      const { bindings } = resolve({}, set);
+      expect(routeKey("prompt", "o", { ctrl: true }, bindings)).toEqual([
+        { kind: "toggleDetails" },
+      ]);
+      expect(routeKey("prompt", "t", { meta: true }, bindings)).toEqual([
+        { kind: "toggleThinking" },
+      ]);
+    }
+  });
+
+  it("rebinds each toggle, which replaces its default key", () => {
+    const { bindings, problems } = resolve({
+      "details.toggle": ["ctrl+d"],
+      "thinking.toggle": ["alt+shift+t", "ctrl+k"],
+    });
+    expect(problems).toEqual([]);
+    expect(bindings.prompt["details.toggle"]).toEqual(["ctrl+d"]);
+    expect(bindings.prompt["thinking.toggle"]).toEqual(["alt+shift+t", "ctrl+k"]);
+    expect(routeKey("prompt", "o", { ctrl: true }, bindings)).toEqual([]);
+    expect(routeKey("prompt", "t", { meta: true }, bindings)).toEqual([]);
+    expect(routeKey("prompt", "k", { ctrl: true }, bindings)).toEqual([{ kind: "toggleThinking" }]);
+  });
+
+  it("unbinds each toggle with an empty list", () => {
+    const { bindings, problems } = resolve({ "details.toggle": [], "thinking.toggle": [] });
+    expect(problems).toEqual([]);
+    expect(bindings.prompt["details.toggle"]).toEqual([]);
+    expect(bindings.prompt["thinking.toggle"]).toEqual([]);
+    expect(bindingOf(bindings, "prompt", "o", { ctrl: true })).toBeUndefined();
+    expect(bindingOf(bindings, "prompt", "t", { meta: true })).toBeUndefined();
+  });
+
+  it("no longer knows notes.toggle, which details.toggle replaced", () => {
+    const { bindings, problems } = resolve({ "notes.toggle": ["ctrl+k"] });
+    expect(problems).toEqual([{ kind: "unknownAction", action: "notes.toggle" }]);
+    expect(bindingOf(bindings, "prompt", "o", { ctrl: true })).toBe("details.toggle");
+    expect(bindingOf(bindings, "prompt", "k", { ctrl: true })).toBeUndefined();
+  });
+
+  it("gives Alt+T to the key of the file when another action of the file claims it", () => {
+    const { bindings, problems } = resolve({ "session.new": ["alt+t"] });
+    expect(bindingOf(bindings, "prompt", "t", { meta: true })).toBe("session.new");
+    expect(bindings.prompt["thinking.toggle"]).toEqual([]);
+    expect(problems).toEqual([
+      {
+        kind: "conflict",
+        context: "prompt",
+        key: "alt+t",
+        winner: "session.new",
+        loser: "thinking.toggle",
+        loserFrom: "default",
+      },
+    ]);
+  });
+});
+
 describe("Esc with modifiers", () => {
   const plainEsc = { escape: true };
   const withMeta = { escape: true, meta: true };
 
   it("lets Alt+Esc bound to an action win over the bare Esc of run.cancel", () => {
-    const { bindings, problems } = resolve({ "notes.toggle": ["alt+escape"] });
+    const { bindings, problems } = resolve({ "details.toggle": ["alt+escape"] });
     expect(problems).toEqual([]);
-    expect(bindingOf(bindings, "prompt", "", withMeta)).toBe("notes.toggle");
+    expect(bindingOf(bindings, "prompt", "", withMeta)).toBe("details.toggle");
     expect(bindingOf(bindings, "prompt", "", plainEsc)).toBe("run.cancel");
-    expect(routeKey("prompt", "", withMeta, bindings)).toEqual([{ kind: "toggleNotes" }]);
+    expect(routeKey("prompt", "", withMeta, bindings)).toEqual([{ kind: "toggleDetails" }]);
   });
 
   it("still takes an Esc that Ink reports with meta for the bare Esc when nothing binds Alt+Esc", () => {
@@ -617,8 +676,8 @@ describe("Esc with modifiers", () => {
   });
 
   it("does not take Ctrl+Esc or Shift+Esc for the bare Esc through the exact pass", () => {
-    const { bindings } = resolve({ "notes.toggle": ["ctrl+escape"] });
-    expect(bindingOf(bindings, "prompt", "", { escape: true, ctrl: true })).toBe("notes.toggle");
+    const { bindings } = resolve({ "details.toggle": ["ctrl+escape"] });
+    expect(bindingOf(bindings, "prompt", "", { escape: true, ctrl: true })).toBe("details.toggle");
   });
 });
 

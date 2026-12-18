@@ -72,6 +72,9 @@ for (const [name, env] of Object.entries(ENVIRONMENTS)) {
     { env },
   );
   await tui.flush();
+  // The diff is the output of a Tool Call, which starts collapsed: Ctrl+O expands it.
+  await terminal.press("\u000f");
+  await tui.flush();
   result[name] = {
     header: colorOf(terminal, "edit src/app.ts"),
     gutter: colorOf(terminal, "11"),

@@ -15,7 +15,7 @@ import {
   type KeyContext,
   keyLabel,
 } from "./keys.ts";
-import type { NotesView } from "./rows.ts";
+import type { DetailsView } from "./rows.ts";
 
 // The key hints of each mode, for the bottom border (ADR 0009 §8.8). Each hint shows a binding's
 // first key, so a second key such as Ctrl+J, or Alt+Enter on Windows, stays unlisted. The modes list
@@ -52,9 +52,10 @@ const SEPARATOR = " · ";
 const UP_KEY = "up";
 const DOWN_KEY = "down";
 
-// `queued` says whether anything is queued, for the Prompt's queue hint. `notes` is how the
-// compaction rows show their notes, absent while the Session view holds no row with notes. The
-// notes hint comes last, so a narrow terminal cuts it first. While `compacting`, a Manual
+// `queued` says whether anything is queued, for the Prompt's queue hint. `details` is how the Tool
+// Calls and the compaction rows show their output and notes, absent while the Session view holds no
+// Tool Call and no compaction row with notes. The details hint comes last, so a narrow terminal
+// cuts it first. `thinking.toggle` has no hint (ADR 0017 §3). While `compacting`, a Manual
 // Compaction is shown: the Prompt names only its cancel key, and the other modes that read the key
 // table name it in place of Quit.
 export function keyHints(
@@ -62,7 +63,7 @@ export function keyHints(
   bindings: KeyBindings,
   style: HintStyle,
   queued = false,
-  notes?: NotesView,
+  details?: DetailsView,
   compacting = false,
 ): string {
   const bound = <C extends KeyContext>(context: C, id: ContextBindings[C], label: string) => {
@@ -78,10 +79,10 @@ export function keyHints(
   const cancelCompaction = (context: KeyContext) =>
     compacting ? bound(context, "run.cancel", "cancel compaction") : undefined;
   const queue = queued ? binding("queue.select", "queue") : undefined;
-  const notesHint =
-    notes === undefined
+  const detailsHint =
+    details === undefined
       ? undefined
-      : binding("notes.toggle", notes === "expanded" ? "hide notes" : "notes");
+      : binding("details.toggle", details === "expanded" ? "hide details" : "details");
   const fixed = (keyString: string, label: string) => `${keyLabel(keyString, style)} ${label}`;
   const move = `${keyLabel(UP_KEY, style)}/${keyLabel(DOWN_KEY, style)} move`;
   let hints: (string | undefined)[];
@@ -93,7 +94,7 @@ export function keyHints(
         queue,
         binding("run.cancel", "cancel"),
         binding("prompt.newLine", "new line"),
-        notesHint,
+        detailsHint,
       ];
       break;
     case "idle":
@@ -107,7 +108,7 @@ export function keyHints(
         binding("picker.open", "resume"),
         binding("session.new", "new"),
         quit("prompt"),
-        notesHint,
+        detailsHint,
       ];
       break;
     case "autocomplete":
