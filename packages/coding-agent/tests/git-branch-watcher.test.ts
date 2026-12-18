@@ -32,7 +32,7 @@ describe("the Git branch watcher", () => {
     });
   });
 
-  it("discovers a Worktree from a nested directory and follows its own HEAD", async () => {
+  it("discovers a linked worktree from a nested directory and follows its own HEAD", async () => {
     await withTemporaryDirectory(async (root) => {
       const repo = join(root, "repo");
       const worktree = join(root, "worktree");
@@ -48,10 +48,16 @@ describe("the Git branch watcher", () => {
         expect(branches).toEqual(["feature/login"]);
         const unicodeBranch = "feature/space\u2028end\u00a0";
         await git(worktree, "switch", "-c", unicodeBranch);
-        await waitFor(() => branches.at(-1) !== "feature/login", "the Worktree's new branch");
+        await waitFor(
+          () => branches.at(-1) !== "feature/login",
+          "the linked worktree's new branch",
+        );
         expect(branches.at(-1)).toBe(unicodeBranch);
         await git(worktree, "switch", "--detach");
-        await waitFor(() => branches.at(-1) === "(detached)", "the Worktree's detached HEAD");
+        await waitFor(
+          () => branches.at(-1) === "(detached)",
+          "the linked worktree's detached HEAD",
+        );
         expect(await git(repo, "branch", "--show-current")).toBe("main");
       } finally {
         watcher.dispose();
@@ -142,7 +148,7 @@ describe("the Git branch watcher", () => {
   }, 10_000);
 
   it.skipIf(noReftable)(
-    "polls a reftable Worktree's own tables.list and resolves branch and detached HEAD",
+    "polls a reftable linked worktree's own tables.list and resolves branch and detached HEAD",
     async () => {
       await withTemporaryDirectory(async (root) => {
         const repo = join(root, "repo");
@@ -252,6 +258,81 @@ describe("the Git branch watcher", () => {
       expect(stopped).toBe(true);
     });
   });
+
+  it("restarts reftable polling after a transient HEAD read failure", async () => {
+    await withTemporaryDirectory(async (root) => {
+      const metadata = join(root, ".git");
+      const head = join(metadata, "HEAD");
+      const reftableHead = "ref: refs/heads/.invalid";
+      await mkdir(metadata);
+      await writeHead(metadata, reftableHead);
+
+      const branches: Array<string | null> = [];
+      let changed = () => {};
+      let tablesChanged = () => {};
+      let activePolls = 0;
+      let branch = "recovered";
+      const watcher = watchGitBranch(root, process.env, (value) => branches.push(value), {
+        watchHeadDirectory: (_head, onChange) => {
+          changed = onChange;
+          return () => {};
+        },
+        poll: (_path, _interval, onChange) => {
+          tablesChanged = onChange;
+          activePolls++;
+          return () => activePolls--;
+        },
+        readSymbolicBranch: async () => branch,
+      });
+      try {
+        expect(activePolls).toBe(1);
+        await unlink(head);
+        changed();
+        await waitFor(() => activePolls === 0, "teardown after the failed read");
+        await writeHead(metadata, reftableHead);
+        await waitFor(() => branches.at(-1) === "recovered", "the retried reftable watcher", 6_000);
+        expect(activePolls).toBe(1);
+        branch = "after-recovery";
+        tablesChanged();
+        await waitFor(() => branches.at(-1) === "after-recovery", "the next reftable poll update");
+      } finally {
+        watcher.dispose();
+      }
+      expect(activePolls).toBe(0);
+    });
+  }, 10_000);
+
+  // This reproduces the Linux native watcher staying attached to the old directory inode.
+  it.skipIf(process.platform !== "linux")(
+    "reattaches when the metadata directory is replaced before the debounce expires",
+    async () => {
+      await withTemporaryDirectory(async (root) => {
+        const metadata = join(root, ".git");
+        const replacement = join(root, "replacement");
+        await mkdir(metadata);
+        await writeHead(metadata, "ref: refs/heads/before");
+        await mkdir(replacement);
+        await writeHead(replacement, "ref: refs/heads/replacement");
+
+        const branches: Array<string | null> = [];
+        const watcher = watchGitBranch(root, process.env, (branch) => branches.push(branch));
+        try {
+          expect(branches).toEqual(["before"]);
+          await rename(metadata, join(root, "old"));
+          await rename(replacement, metadata);
+          await waitFor(() => branches.at(-1) === "replacement", "watcher reattachment", 7_000);
+          await writeHead(metadata, "ref: refs/heads/after");
+          await waitFor(
+            () => branches.at(-1) === "after",
+            "an update in the new metadata directory",
+          );
+        } finally {
+          watcher.dispose();
+        }
+      });
+    },
+    10_000,
+  );
 
   it("tears down a failed watcher and rereads HEAD after the five-second retry", async () => {
     await withTemporaryDirectory(async (root) => {

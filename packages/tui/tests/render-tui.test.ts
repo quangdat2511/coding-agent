@@ -500,7 +500,7 @@ describe("renderTui", () => {
         return Reflect.apply(write, stdout, [chunk, ...options]);
       };
       const tui = mountTui({
-        model: { sessionView: [], session: { ...${JSON.stringify(SESSION)} }, queue: { items: [] } },
+        model: { sessionView: [], session: ${JSON.stringify(SESSION)}, queue: { items: [] } },
         handlers: { onAction: async () => ({ ok: true }) },
         keySet: "standard",
         hints: "words",

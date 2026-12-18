@@ -4,12 +4,13 @@ import {
   lstatSync,
   readFileSync,
   readlinkSync,
+  type Stats,
   statSync,
   unwatchFile,
   watch,
   watchFile,
 } from "node:fs";
-import { lstat, readFile, readlink } from "node:fs/promises";
+import { lstat, readFile, readlink, stat } from "node:fs/promises";
 import { release } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -56,7 +57,7 @@ function findCheckout(root: string): GitCheckout | undefined {
       return {
         root: directory,
         head: join(gitDir, "HEAD"),
-        // A linked Worktree has a private stack for HEAD and shares the repository's branch refs.
+        // A linked worktree has a private stack for HEAD and shares the repository's branch refs.
         tables: Array.from(directories, (dir) => join(dir, "reftable", "tables.list")),
       };
     }
@@ -71,20 +72,16 @@ function headFromLink(target: string): string | undefined {
 }
 
 function readInitialHead(path: string): string | undefined {
-  try {
-    const info = lstatSync(path);
-    if (info.isSymbolicLink()) return headFromLink(readlinkSync(path));
-    if (info.isFile()) return trimLineEndings(readFileSync(path, "utf8"));
-  } catch {}
+  const info = lstatSync(path);
+  if (info.isSymbolicLink()) return headFromLink(readlinkSync(path));
+  if (info.isFile()) return trimLineEndings(readFileSync(path, "utf8"));
   return undefined;
 }
 
 async function readLiveHead(path: string): Promise<string | undefined> {
-  try {
-    const info = await lstat(path);
-    if (info.isSymbolicLink()) return headFromLink(await readlink(path));
-    if (info.isFile()) return trimLineEndings(await readFile(path, "utf8"));
-  } catch {}
+  const info = await lstat(path);
+  if (info.isSymbolicLink()) return headFromLink(await readlink(path));
+  if (info.isFile()) return trimLineEndings(await readFile(path, "utf8"));
   return undefined;
 }
 
@@ -128,6 +125,7 @@ function watchHeadDirectory(
       changed(false);
     }
   });
+  // FSWatcher emits errors at runtime, but Bun's FSWatcher type omits .on().
   EventEmitter.prototype.on.call(watcher, "error", failed);
   return () => watcher.close();
 }
@@ -148,9 +146,10 @@ const branchIo = { watchHeadDirectory, poll, readSymbolicBranch, isWslMount };
 
 interface Connection {
   readonly checkout: GitCheckout;
+  readonly directory: Stats;
   stopNative?: () => void;
   stopHeadPoll?: () => void;
-  readonly tables: Array<() => void>;
+  readonly stopTablePolls: Array<() => void>;
 }
 
 export function watchGitBranch(
@@ -174,12 +173,12 @@ export function watchGitBranch(
 
   function updateTablePolling(active: Connection, reftable: boolean): void {
     if (connection !== active) return;
-    if (reftable && active.tables.length === 0) {
+    if (reftable && active.stopTablePolls.length === 0) {
       for (const table of active.checkout.tables) {
-        active.tables.push(io.poll(table, 250, () => changed(active)));
+        active.stopTablePolls.push(io.poll(table, 250, () => changed(active)));
       }
     } else if (!reftable) {
-      for (const stop of active.tables.splice(0)) stop();
+      for (const stop of active.stopTablePolls.splice(0)) stop();
     }
   }
 
@@ -192,7 +191,7 @@ export function watchGitBranch(
     if (active !== undefined) {
       active.stopNative?.();
       active.stopHeadPoll?.();
-      for (const stop of active.tables) stop();
+      for (const stop of active.stopTablePolls) stop();
     }
   }
 
@@ -213,8 +212,13 @@ export function watchGitBranch(
   async function readBranch(active: Connection): Promise<string | null> {
     const { checkout } = active;
     const head = await readLiveHead(checkout.head);
-    updateTablePolling(active, head === REFTABLE_HEAD);
+    // A native watcher can keep following the old directory after Git metadata is replaced.
+    const directory = await stat(dirname(checkout.head));
     if (connection !== active) return null;
+    if (directory.dev !== active.directory.dev || directory.ino !== active.directory.ino) {
+      throw new Error("Git metadata directory was replaced");
+    }
+    updateTablePolling(active, head === REFTABLE_HEAD);
     if (head !== REFTABLE_HEAD) return branchFromHead(head);
     return io.readSymbolicBranch({ cwd: checkout.root, env: gitEnv, signal: lifetime.signal });
   }
@@ -250,21 +254,22 @@ export function watchGitBranch(
   }
 
   function connect(initial: boolean): void {
-    let checkout: GitCheckout | undefined;
+    let active: Connection;
     try {
-      checkout = findCheckout(root);
+      const checkout = findCheckout(root);
+      if (checkout === undefined) {
+        publish(null);
+        // Only retry discovery for a checkout that was previously found or failed to open.
+        if (!initial) reconnectLater();
+        return;
+      }
+      active = { checkout, directory: statSync(dirname(checkout.head)), stopTablePolls: [] };
     } catch {
       if (initial) publish(null);
       reconnectLater();
       return;
     }
-    if (checkout === undefined) {
-      publish(null);
-      if (!initial) reconnectLater();
-      return;
-    }
-
-    const active: Connection = { checkout, tables: [] };
+    const { checkout } = active;
     connection = active;
     const onChange = (resetDebounce?: boolean) => changed(active, resetDebounce);
     const nativeFailed = () => {
@@ -289,7 +294,14 @@ export function watchGitBranch(
       return;
     }
 
-    const head = readInitialHead(checkout.head);
+    let head: string | undefined;
+    try {
+      head = readInitialHead(checkout.head);
+    } catch {
+      reconnectLater();
+      publish(null);
+      return;
+    }
     if (head !== REFTABLE_HEAD) {
       publish(branchFromHead(head));
       return;

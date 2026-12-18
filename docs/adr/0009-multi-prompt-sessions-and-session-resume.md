@@ -869,6 +869,7 @@ interface ControllerState {
     id: string;
     name: string;
     root: string; // the absolute Repository Root
+    gitBranch: string | null; // ADR 0017 §5
     model: { provider: string; id: string; reasoning?: boolean }; // §9.5
     thinkingLevel?: ThinkingLevel;
     autoCompactEnabled?: boolean;
@@ -1037,6 +1038,7 @@ export interface TuiModel {
     id: string;
     name: string;
     root: string;
+    gitBranch: string | null;
     model: { provider: string; id: string; reasoning?: boolean };
     thinkingLevel?: "off" | "low" | "medium" | "high" | "max";
     autoCompactEnabled?: boolean;
@@ -1072,9 +1074,11 @@ export interface TuiModel {
 
 #### 8.2 Frame
 
-- A Frame surrounds the whole screen. The top border shows the Session name and the Repository
-  Root, with the run state on the right: a spinner with `running · turn 2/4` during a run, an
-  amber `! waiting` while Follow-ups wait (§3.3), and a green `● idle` otherwise.
+- A Frame surrounds the whole screen. The top border shows the Repository Root, live Git branch
+  and Session name on the left, as in `~/shop (main) · Fix login` (ADR 0017 §4 and §5). The branch
+  is omitted outside Git and the separator and name are omitted for an unnamed Session. The
+  right side shows the run state: a spinner with `running · turn 2/4` during a run, an amber
+  `! waiting` while Follow-ups wait (§3.3), and a green `● idle` otherwise.
 - Inside, top to bottom: the Session view (or Session picker, §8.5), Session separator, any
   Extension Widgets, Queue strip, Prompt separator (while the Queue strip or widgets show),
   Prompt, Footer and conditional Extension Status row. On short terminals the widgets drop

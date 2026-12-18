@@ -406,9 +406,11 @@ git branch -D coding-agent/<name>
 If git refuses because the Worktree has changes that you do not need, add `--force`. Delete the
 branch only when its commits are on another branch or you do not need them.
 
-A frame surrounds the Full-screen TUI. Its top border shows the Session name, the Repository Root
-(from `~` under your home directory) and the Session's model, with the run state on the right: a
-spinner with `running · turn 2/4` during an Agent Run, an amber `! waiting` while Follow-ups wait,
+A frame surrounds the Full-screen TUI. The left side of its top border shows the Repository Root
+(using `~` for your home directory), the current Git branch and the Session name, as in
+`~/shop (main) · Fix login`. The branch updates when the checkout changes, shows `(detached)` for
+detached HEAD and is omitted outside Git. An unnamed Session omits the separator and name.
+The right side shows the run state: a spinner with `running · turn 2/4` during an Agent Run, an amber `! waiting` while Follow-ups wait,
 and `● idle` otherwise. Inside the frame, the Session view is above a separator and the Prompt,
 marked `›`. The bottom border shows the key hints of the current mode, and on the right the
 counts of the Prompt Queue, such as `2 steer · 2 next`. On macOS the hints use key symbols (`⏎`,
