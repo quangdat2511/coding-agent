@@ -1,0 +1,526 @@
+import { errnoOf } from "@coding-agent/tools";
+import type {
+  SettingKeyDescriptor,
+  SettingScope,
+  SettingsSectionDescriptor,
+} from "./descriptors.ts";
+import { DiskSettingsStorage } from "./disk-storage.ts";
+import type { SettingsError } from "./errors.ts";
+import {
+  applyPatch,
+  cloneSettings,
+  DELETE,
+  freezeSettings,
+  isPlainObject,
+  keySegments,
+  mergeSettings,
+  readPath,
+  type SettingsObject,
+} from "./objects.ts";
+import {
+  globalOnlyProblems,
+  resolveSetting,
+  type SettingResolution,
+  type SettingsFileNames,
+} from "./resolve.ts";
+import {
+  InMemorySettingsStorage,
+  type RepoSettingsFile,
+  type SettingsRead,
+  type SettingsStorage,
+  SettingsStorageError,
+} from "./storage.ts";
+import {
+  createPreProjectSettingsTrustGate,
+  type SettingsTrustDecision,
+  type SettingsTrustGate,
+} from "./trust.ts";
+
+export interface SettingsManagerOptions {
+  readonly sections: readonly SettingsSectionDescriptor[];
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly trustGate?: SettingsTrustGate;
+}
+
+export interface DiskSettingsManagerOptions extends SettingsManagerOptions {
+  readonly home: string;
+  readonly repoRoot: string;
+}
+
+export interface ReadOnlySettingsManagerOptions extends Omit<SettingsManagerOptions, "trustGate"> {
+  readonly home: string;
+}
+
+export interface InMemorySettingsOptions extends SettingsManagerOptions {
+  readonly global?: Readonly<SettingsObject>;
+  readonly repo?: Readonly<SettingsObject>;
+}
+
+export type SettingsWriteErrorCode =
+  | "read_only"
+  | "unknown_key"
+  | "invalid_value"
+  | "global_only"
+  | "repo_untrusted"
+  | "repo_unavailable";
+
+export class SettingsWriteError extends Error {
+  constructor(
+    readonly code: SettingsWriteErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "SettingsWriteError";
+  }
+}
+
+export type SettingsListener = (effective: Readonly<SettingsObject>) => void;
+
+export interface SettingsWriteOutcome {
+  readonly persisted: boolean;
+}
+
+export const GLOBAL_SETTINGS_LABEL = "settings.json";
+export const REPO_SETTINGS_LABEL = ".coding-agent/settings.json";
+
+interface GateFailure {
+  readonly allowed: false;
+  readonly code: "gate_failed";
+  readonly reason: string;
+}
+
+type RepoState =
+  | { readonly kind: "none" }
+  | { readonly kind: "same_as_global" }
+  | { readonly kind: "untrusted" }
+  | { readonly kind: "trusted" };
+
+type Parsed =
+  | { readonly ok: true; readonly value: SettingsObject }
+  | { readonly ok: false; readonly fault: string };
+
+type LoadMode = "startup" | "reload";
+
+type SettingsAccess = "read_write" | "read_only";
+
+interface DirtyMark {
+  readonly value: unknown;
+  readonly sequence: number;
+}
+
+class UnparsableFile extends Error {
+  constructor(readonly fault: string) {
+    super(fault);
+  }
+}
+
+const serialize = (value: Readonly<SettingsObject>): string =>
+  `${JSON.stringify(value, null, 2)}\n`;
+
+function parseSettingsText(text: string): Parsed {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text.replace(/^\uFEFF/u, ""));
+  } catch {
+    // JSON.parse's message quotes the text near the error, which can be a secret.
+    return { ok: false, fault: "is not valid JSON" };
+  }
+  return isPlainObject(parsed)
+    ? { ok: true, value: parsed as SettingsObject }
+    : { ok: false, fault: "is not a JSON object" };
+}
+
+function loadProblem(
+  scope: SettingScope,
+  mode: LoadMode,
+  fault: string,
+  files: SettingsFileNames,
+): SettingsError {
+  const { label, path } = files[scope];
+  const message =
+    mode === "reload"
+      ? `Could not reload ${label}: it ${fault}. Keeping its last loaded values.`
+      : scope === "global"
+        ? `Ignored ${label}: it ${fault}. Using the default values.`
+        : `Ignored ${label}: it ${fault}.`;
+  return { kind: "file", scope, message, refusal: `invalid configuration: ${path} ${fault}` };
+}
+
+function faultOf(error: unknown, verb: "read" | "written"): string {
+  if (error instanceof SettingsStorageError) return error.fault;
+  const code = errnoOf(error);
+  return code === undefined ? `cannot be ${verb}` : `cannot be ${verb} (${code})`;
+}
+
+export class SettingsManager {
+  readonly #storage: SettingsStorage;
+  readonly #keys: ReadonlyMap<string, SettingKeyDescriptor>;
+  readonly #env: Readonly<Record<string, string | undefined>>;
+  readonly #trustGate: SettingsTrustGate;
+  readonly #readOnly: boolean;
+  readonly #files: SettingsFileNames;
+  readonly #tiers: { global: SettingsObject; repo: SettingsObject | undefined } = {
+    global: {},
+    repo: undefined,
+  };
+  #repoState: RepoState = { kind: "none" };
+  readonly #loadErrors: Partial<Record<SettingScope, string>> = {};
+  readonly #dirty: Record<SettingScope, Map<string, DirtyMark>> = {
+    global: new Map(),
+    repo: new Map(),
+  };
+  #sequence = 0;
+  #resolutions = new Map<string, SettingResolution>();
+  #effective: Readonly<SettingsObject> = freezeSettings({});
+  readonly #subscriptions = new Set<{ readonly listener: SettingsListener }>();
+  #errors: SettingsError[] = [];
+  #writeQueue: Promise<void> = Promise.resolve();
+  // A queued write that has not started yet also persists the changes made after it was queued.
+  readonly #queuedWrites: Partial<Record<SettingScope, Promise<SettingsWriteOutcome>>> = {};
+
+  private constructor(
+    storage: SettingsStorage,
+    options: SettingsManagerOptions,
+    access: SettingsAccess,
+  ) {
+    this.#storage = storage;
+    this.#readOnly = access === "read_only";
+    this.#keys = new Map(
+      options.sections.flatMap((section) => section.keys.map((key) => [key.key, key] as const)),
+    );
+    this.#env = options.env ?? process.env;
+    this.#trustGate = options.trustGate ?? createPreProjectSettingsTrustGate();
+    this.#files = {
+      global: { label: GLOBAL_SETTINGS_LABEL, path: storage.globalPath },
+      repo: { label: REPO_SETTINGS_LABEL, path: storage.repo?.path ?? REPO_SETTINGS_LABEL },
+    };
+  }
+
+  static async create(options: DiskSettingsManagerOptions): Promise<SettingsManager> {
+    const storage = new DiskSettingsStorage({ home: options.home, repoRoot: options.repoRoot });
+    return await SettingsManager.fromStorage(storage, options);
+  }
+
+  static async createReadOnly(options: ReadOnlySettingsManagerOptions): Promise<SettingsManager> {
+    const storage = new DiskSettingsStorage({ home: options.home });
+    const manager = new SettingsManager(storage, options, "read_only");
+    await manager.#readAll("startup", 0);
+    return manager;
+  }
+
+  static async inMemory(options: InMemorySettingsOptions): Promise<SettingsManager> {
+    const storage = new InMemorySettingsStorage({
+      ...(options.global === undefined ? {} : { global: serialize(options.global) }),
+      ...(options.repo === undefined ? {} : { repo: serialize(options.repo) }),
+    });
+    return await SettingsManager.fromStorage(storage, options);
+  }
+
+  static async fromStorage(
+    storage: SettingsStorage,
+    options: SettingsManagerOptions,
+  ): Promise<SettingsManager> {
+    const manager = new SettingsManager(storage, options, "read_write");
+    await manager.#readAll("startup", 0);
+    return manager;
+  }
+
+  get(key: string): unknown {
+    return this.inspect(key).value;
+  }
+
+  inspect(key: string): SettingResolution {
+    const resolution = this.#resolutions.get(key);
+    if (resolution === undefined) throw new Error(`${key} is not a known setting`);
+    return resolution;
+  }
+
+  getEffective(): Readonly<SettingsObject> {
+    return this.#effective;
+  }
+
+  getGlobalRaw(): Readonly<SettingsObject> {
+    return freezeSettings(cloneSettings(this.#tiers.global));
+  }
+
+  getRepoRaw(): Readonly<SettingsObject> {
+    const repo = this.#loadErrors.repo === undefined ? this.#tiers.repo : undefined;
+    return freezeSettings(cloneSettings(repo ?? {}));
+  }
+
+  set(key: string, value: unknown, scope: SettingScope): Promise<SettingsWriteOutcome> {
+    const descriptor = this.#writable(key, scope);
+    const validation = descriptor.validate(value);
+    if (!validation.ok) throw new SettingsWriteError("invalid_value", `${key} ${validation.rule}`);
+    if (value === null || value === undefined) {
+      throw new SettingsWriteError("invalid_value", `${key} must not be null`);
+    }
+    if (validation.ignored !== undefined) {
+      throw new SettingsWriteError("invalid_value", `${key} has entries that are not valid`);
+    }
+    return this.#change(scope, key, validation.value);
+  }
+
+  unset(key: string, scope: SettingScope): Promise<SettingsWriteOutcome> {
+    this.#writable(key, scope);
+    return this.#change(scope, key, DELETE);
+  }
+
+  async reload(): Promise<void> {
+    const start = this.#sequence;
+    await this.#enqueue(() => this.#readAll("reload", start));
+  }
+
+  async flush(): Promise<void> {
+    for (;;) {
+      const queue = this.#writeQueue;
+      await queue;
+      if (queue === this.#writeQueue) return;
+    }
+  }
+
+  subscribe(listener: SettingsListener): () => void {
+    const subscription = { listener };
+    this.#subscriptions.add(subscription);
+    return () => {
+      this.#subscriptions.delete(subscription);
+    };
+  }
+
+  drainErrors(): readonly SettingsError[] {
+    const errors = this.#errors;
+    this.#errors = [];
+    return errors;
+  }
+
+  #writable(key: string, scope: SettingScope): SettingKeyDescriptor {
+    if (this.#readOnly) {
+      throw new SettingsWriteError("read_only", "the settings cannot be changed in this run");
+    }
+    const descriptor = this.#keys.get(key);
+    if (descriptor === undefined) {
+      throw new SettingsWriteError("unknown_key", `${key} is not a known setting`);
+    }
+    if (scope === "global") return descriptor;
+    if (descriptor.globalOnly) {
+      throw new SettingsWriteError(
+        "global_only",
+        `${key} can only be set in the Global Settings File`,
+      );
+    }
+    switch (this.#repoState.kind) {
+      case "trusted":
+        return descriptor;
+      case "untrusted":
+        throw new SettingsWriteError(
+          "repo_untrusted",
+          "the Repository Settings File is not trusted",
+        );
+      case "same_as_global":
+        throw new SettingsWriteError(
+          "repo_unavailable",
+          "the Repository Settings File is the Global Settings File",
+        );
+      case "none":
+        throw new SettingsWriteError("repo_unavailable", "there is no Repository Settings File");
+    }
+  }
+
+  #change(scope: SettingScope, key: string, value: unknown): Promise<SettingsWriteOutcome> {
+    const tier = this.#tiers[scope] ?? {};
+    this.#tiers[scope] = tier;
+    applyPatch(tier, keySegments(key), cloneSettings(value));
+    this.#sequence += 1;
+    this.#dirty[scope].set(key, { value: cloneSettings(value), sequence: this.#sequence });
+    this.#resolve();
+    this.#notify();
+    return this.#write(scope);
+  }
+
+  #notify(): void {
+    for (const { listener } of this.#subscriptions) {
+      try {
+        listener(this.#effective);
+      } catch {}
+    }
+  }
+
+  #write(scope: SettingScope): Promise<SettingsWriteOutcome> {
+    const queued = this.#queuedWrites[scope];
+    if (queued !== undefined) return queued;
+    const write = this.#enqueue(async () => {
+      delete this.#queuedWrites[scope];
+      return await this.#persist(scope);
+    });
+    this.#queuedWrites[scope] = write;
+    return write;
+  }
+
+  #enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.#writeQueue.then(task);
+    this.#writeQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  async #persist(scope: SettingScope): Promise<SettingsWriteOutcome> {
+    const { label } = this.#files[scope];
+    const notSaved = (message: string): SettingsWriteOutcome => {
+      this.#errors.push({ kind: "write", scope, message });
+      return { persisted: false };
+    };
+    if (scope === "repo" && this.#repoState.kind !== "trusted") {
+      // A reload withdrew trust after the change was accepted.
+      return notSaved(
+        `Changes to ${label} are not saved: the Repository Settings File is not trusted.`,
+      );
+    }
+    const marks = this.#dirty[scope];
+    if (marks.size === 0) return { persisted: true };
+    const loadError = this.#loadErrors[scope];
+    if (loadError !== undefined) {
+      return notSaved(`Changes to ${label} are not saved while it ${loadError}.`);
+    }
+    let applied = 0;
+    try {
+      await this.#storage.update(scope, (current) => {
+        const parsed: Parsed =
+          current === undefined ? { ok: true, value: {} } : parseSettingsText(current);
+        if (!parsed.ok) throw new UnparsableFile(parsed.fault);
+        for (const [key, mark] of marks) {
+          applyPatch(parsed.value, keySegments(key), mark.value);
+          applied = Math.max(applied, mark.sequence);
+        }
+        return serialize(parsed.value);
+      });
+      for (const [key, mark] of marks) {
+        if (mark.sequence <= applied) marks.delete(key);
+      }
+      return { persisted: true };
+    } catch (error) {
+      if (!(error instanceof UnparsableFile)) {
+        return notSaved(`Could not save ${label}: it ${faultOf(error, "written")}.`);
+      }
+      this.#loadErrors[scope] = error.fault;
+      return notSaved(`Changes to ${label} are not saved while it ${error.fault}.`);
+    }
+  }
+
+  #resolve(): SettingsError[] {
+    const tiers = { env: this.#env, ...this.#tiers };
+    const problems =
+      tiers.repo === undefined
+        ? []
+        : globalOnlyProblems(this.#keys.values(), tiers.repo, this.#files);
+    const valid = { default: {}, global: {}, repo: {}, env: {} } satisfies Record<
+      string,
+      SettingsObject
+    >;
+    const resolutions: SettingResolution[] = [];
+    for (const descriptor of this.#keys.values()) {
+      const resolved = resolveSetting(descriptor, tiers, this.#files);
+      const { resolution } = resolved;
+      resolutions.push(resolution);
+      if (descriptor.headlessRelevant || !this.#readOnly) problems.push(...resolved.problems);
+      const segments = keySegments(descriptor.key);
+      const place = (tree: SettingsObject, value: unknown) => {
+        if (value !== undefined) applyPatch(tree, segments, cloneSettings(value));
+      };
+      place(valid.default, resolution.defaultValue);
+      place(valid.global, resolution.globalValue);
+      place(valid.repo, resolution.repoValue);
+      place(valid.env, resolution.envValue);
+    }
+    const effective = freezeSettings(
+      [valid.global, valid.repo, valid.env].reduce(mergeSettings, valid.default),
+    );
+    this.#effective = effective;
+    this.#resolutions = new Map(
+      resolutions.map((resolution) => [
+        resolution.key,
+        { ...resolution, value: readPath(effective, keySegments(resolution.key)) },
+      ]),
+    );
+    return problems;
+  }
+
+  async #readAll(mode: LoadMode, start: number): Promise<void> {
+    await this.#loadScope("global", mode, start);
+    await this.#loadRepo(mode, start);
+    this.#errors.push(...this.#resolve());
+    this.#notify();
+  }
+
+  async #loadScope(scope: SettingScope, mode: LoadMode, start: number): Promise<void> {
+    const read = await this.#readFile(scope);
+    if (!read.ok) {
+      this.#loadErrors[scope] = read.fault;
+      if (mode === "startup" || this.#tiers[scope] === undefined) this.#tiers[scope] = {};
+      this.#errors.push(loadProblem(scope, mode, read.fault, this.#files));
+      return;
+    }
+    delete this.#loadErrors[scope];
+    const marks = this.#dirty[scope];
+    for (const [key, mark] of marks) {
+      if (mark.sequence > start) {
+        applyPatch(read.value, keySegments(key), cloneSettings(mark.value));
+      } else {
+        marks.delete(key);
+      }
+    }
+    this.#tiers[scope] = read.value;
+  }
+
+  async #loadRepo(mode: LoadMode, start: number): Promise<void> {
+    this.#repoState = await this.#repoStateNow();
+    if (this.#repoState.kind === "trusted") {
+      await this.#loadScope("repo", mode, start);
+      return;
+    }
+    this.#tiers.repo = undefined;
+    this.#dirty.repo.clear();
+    delete this.#loadErrors.repo;
+  }
+
+  async #repoStateNow(): Promise<RepoState> {
+    const repo = this.#storage.repo;
+    if (repo === undefined) return { kind: "none" };
+    const status = await this.#storage.repoStatus();
+    if (status.sameAsGlobal) return { kind: "same_as_global" };
+    const decision = await this.#evaluateTrust(repo);
+    if (decision.allowed) return { kind: "trusted" };
+    if (status.exists) {
+      this.#errors.push({
+        kind: "untrusted",
+        scope: "repo",
+        message:
+          decision.code === "untrusted_repo_settings"
+            ? `Untrusted Repository Settings File skipped (${repo.path}). Pass --trust-repo-settings to load it.`
+            : `Repository Settings File skipped (${repo.path}): ${decision.reason}.`,
+      });
+    }
+    return { kind: "untrusted" };
+  }
+
+  async #evaluateTrust(repo: RepoSettingsFile): Promise<SettingsTrustDecision | GateFailure> {
+    try {
+      return await this.#trustGate.evaluate({ repoRoot: repo.root, settingsPath: repo.path });
+    } catch {
+      return { allowed: false, code: "gate_failed", reason: "the Settings Trust Gate failed" };
+    }
+  }
+
+  async #readFile(scope: SettingScope): Promise<Parsed> {
+    let read: SettingsRead;
+    try {
+      read = await this.#storage.read(scope);
+    } catch (error) {
+      return { ok: false, fault: faultOf(error, "read") };
+    }
+    if (read.kind === "missing") return { ok: true, value: {} };
+    const parsed = parseSettingsText(read.text);
+    return parsed.ok ? { ok: true, value: cloneSettings(parsed.value) } : parsed;
+  }
+}
