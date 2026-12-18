@@ -79,10 +79,20 @@ async function open(options?: OpenOptions) {
 
 afterEach(unmountTui);
 
+const LIST_COLUMNS = 43;
+const INSPECTOR_COLUMNS = 50;
+
+const sizeForView = (columns: number, height: number) => ({
+  columns: columns + FRAME_COLUMNS,
+  rows: HEADER_HEIGHT + height + FOOTER_HEIGHT,
+});
+
+const header = (terminal: TestTerminal) => viewport(terminal)[0];
+
 const selectedRow = (terminal: TestTerminal) =>
   viewport(terminal)
     .find((row) => row.startsWith("▸"))
-    ?.slice(0, 43)
+    ?.slice(0, LIST_COLUMNS)
     .trimEnd();
 
 const inspector = (terminal: TestTerminal) => {
@@ -103,8 +113,8 @@ const EVERY_SOURCE: FakeSettings = {
 };
 
 describe("the two panes of /settings", () => {
-  // At 100 columns the frame leaves 96, of which the list takes 43 and the inspector 50.
-  const row = (list: string, inspector = "") => `${list.padEnd(43)} │ ${inspector}`.trimEnd();
+  const row = (list: string, inspector = "") =>
+    `${list.padEnd(LIST_COLUMNS)} │ ${inspector}`.trimEnd();
   const item = (mark: string, name: string, value: string) => `${mark} ${name.padEnd(24)} ${value}`;
 
   it("list every key by section beside the precedence of the selected one", async () => {
@@ -116,7 +126,7 @@ describe("the two panes of /settings", () => {
     ]);
     expect(viewport(terminal)).toEqual([
       `Global: ok · Repo: trusted${" ".repeat(55)}Scope: [Global]`,
-      `${"─".repeat(44)}┬${"─".repeat(51)}`,
+      `${"─".repeat(LIST_COLUMNS + 1)}┬${"─".repeat(INSPECTOR_COLUMNS + 1)}`,
       row("Runtime & Notices", "Cache warming"),
       row(item("▸E", "Cache warming", "streaming"), "cacheWarming · Runtime & Notices"),
       row(item(" R", "Cache warming notices", "true")),
@@ -124,7 +134,7 @@ describe("the two panes of /settings", () => {
       row(item(" R", "Steering mode", "all"), "Env var:   CODING_AGENT_CACHE_WARMING = streaming"),
       row(item(" ·", "Follow-up mode", "one-at-a-time"), "Global:    idle"),
       row("Compaction", "Repo:      global-only (spend/security)"),
-      row(item(" E", "Auto-compaction", "false"), "Default:   idle"),
+      row(item(" E", "Automatic Compaction", "false"), "Default:   idle"),
       row(item(" G", "Output reserve", "32768"), "Applies:   immediate"),
       row(item(" ·", "Kept messages budget", "20000")),
       row(
@@ -164,11 +174,26 @@ describe("opening and closing /settings", () => {
   it("says that it is loading until the snapshot arrives", async () => {
     const get = held<SettingsGetReply>();
     const { terminal, settled } = await open({ replies: { "settings.get": get.reply } });
-    expect(viewport(terminal)[0]).toBe("Loading settings…");
+    expect(header(terminal)).toBe("Loading settings…");
 
     get.resolve({ ok: true, snapshot: settingsSnapshot() });
     await settled();
-    expect(viewport(terminal)[0]).toStartWith("Global: ok · Repo: trusted");
+    expect(header(terminal)).toStartWith("Global: ok · Repo: trusted");
+  });
+
+  it("keeps the filter and the scope chosen before the snapshot arrives", async () => {
+    const get = held<SettingsGetReply>();
+    const { terminal, press, settled, updates } = await open({
+      replies: { "settings.get": get.reply },
+    });
+
+    await press(KEYS.tab, "/", "warmin");
+    get.resolve({ ok: true, snapshot: settingsSnapshot() });
+    await settled();
+    await press("g");
+    expect(header(terminal)).toStartWith("Global: ok · Repo: trusted · Filter: warming ");
+    expect(header(terminal)).toEndWith(" Scope: [Repo]");
+    expect(updates()).toEqual([]);
   });
 
   it("goes back to the Session view on Esc, with the keys in the Prompt again", async () => {
@@ -217,7 +242,7 @@ describe("opening and closing /settings", () => {
 
     first.resolve({ ok: true, snapshot: settingsSnapshot() });
     await settled();
-    expect(viewport(terminal)[0]).toBe("Loading settings…");
+    expect(header(terminal)).toBe("Loading settings…");
     second.resolve({ ok: false, reason: { code: "reloading" } });
     await settled();
     expect(viewport(terminal).slice(0, 2)).toEqual(SESSION_ROWS);
@@ -253,13 +278,9 @@ describe("moving in /settings", () => {
         global: { defaultModel: "anthropic/claude-sonnet-4-5", defaultThinkingLevel: "low" },
       },
     });
-    const inspector = () =>
-      viewport(terminal)
-        .slice(2)
-        .map((row) => row.slice(46));
 
     await press("j");
-    expect(inspector().slice(3, 10)).toEqual([
+    expect(inspector(terminal).slice(3, 10)).toEqual([
       "Effective: false (default)",
       "Env var:   CODING_AGENT_CACHE_WARMING_NOTICES",
       "           (unset)",
@@ -269,7 +290,7 @@ describe("moving in /settings", () => {
       "Applies:   immediate",
     ]);
     await press(...Array.from({ length: 4 }, () => "j"));
-    expect(inspector().slice(3, 8)).toEqual([
+    expect(inspector(terminal).slice(3, 8)).toEqual([
       "Effective: 16384 (default)",
       "Global:    (unset)",
       "Repo:      global-only (spend/security)",
@@ -277,7 +298,7 @@ describe("moving in /settings", () => {
       "Applies:   next Agent Run",
     ]);
     await press(...Array.from({ length: 5 }, () => "j"));
-    expect(inspector().slice(3, 8)).toEqual([
+    expect(inspector(terminal).slice(3, 8)).toEqual([
       "Effective: anthropic/claude-sonnet-4-5 (global)",
       "Global:    anthropic/claude-sonnet-4-5",
       "Repo:      (unset)",
@@ -285,7 +306,7 @@ describe("moving in /settings", () => {
       "Applies:   next startup",
     ]);
     await press("j");
-    expect(inspector().slice(3, 8)).toEqual([
+    expect(inspector(terminal).slice(3, 8)).toEqual([
       "Effective: high (repo)",
       "Global:    low",
       "Repo:      high",
@@ -295,8 +316,7 @@ describe("moving in /settings", () => {
   });
 
   it("scrolls the list only as far as it must, and keeps the header of a first key in view", async () => {
-    // Ten rows inside the borders: the status row, the rule and eight rows of the list.
-    const { terminal, press } = await open({ rows: 15 });
+    const { terminal, press } = await open(sizeForView(96, 10));
     const list = () =>
       viewport(terminal)
         .slice(2)
@@ -315,7 +335,6 @@ describe("moving in /settings", () => {
 });
 
 describe("the filter of /settings", () => {
-  const header = (terminal: TestTerminal) => viewport(terminal)[0];
   const listed = (terminal: TestTerminal) =>
     viewport(terminal)
       .slice(2)
@@ -368,6 +387,16 @@ describe("the filter of /settings", () => {
     expect(viewport(terminal).slice(0, 2)).toEqual(SESSION_ROWS);
   });
 
+  it("keeps the key the filter found, or the one before it when no key matches", async () => {
+    const { terminal, press } = await open();
+
+    await press("/", "max tr", KEYS.enter, KEYS.escape);
+    expect(listed(terminal)).toHaveLength(18);
+    expect(listed(terminal)).toContain("▸· Max transport retries");
+    await press("/", "zzz", KEYS.escape);
+    expect(listed(terminal)).toContain("▸· Max transport retries");
+  });
+
   it("gives the keys back to the list on Enter and stays until Esc", async () => {
     const { terminal, press } = await open();
 
@@ -411,7 +440,6 @@ describe("the filter of /settings", () => {
 
 describe("editing a boolean in /settings", () => {
   const key = "notices.cacheWarming";
-  const header = (terminal: TestTerminal) => viewport(terminal)[0];
 
   it("toggles it at once in the Global Settings File on g, Enter and Space", async () => {
     const { terminal, press, updates } = await open();
@@ -552,7 +580,7 @@ describe("editing an integer in /settings", () => {
 
     await press("/", "transport", KEYS.enter, "j", "g", "9", KEYS.escape);
     expect(inspector(terminal).join("\n")).not.toContain("Edit");
-    expect(viewport(terminal)[0]).toContain("Filter: transport");
+    expect(header(terminal)).toContain("Filter: transport");
     await press("k");
     expect(selectedRow(terminal)).toBe("▸· Transport retries        true");
     expect(updates()).toEqual([]);
@@ -742,7 +770,7 @@ describe("what /settings does not edit", () => {
   it("names the flag that trusts the Repository Settings File", async () => {
     const { terminal, press, updates } = await open({ settings: { repoFile: UNTRUSTED } });
 
-    expect(viewport(terminal)[0]).toStartWith("Global: ok · Repo: untrusted ");
+    expect(header(terminal)).toStartWith("Global: ok · Repo: untrusted ");
     await press("j", "r");
     const rows = inspector(terminal);
     expect(rows).toContain("Repo:      untrusted (--trust-repo-settings)");
@@ -833,7 +861,7 @@ describe("the answer to an edit in /settings", () => {
       replies: { "settings.update": answer({ persisted: false, notice }, settings) },
     });
 
-    expect(viewport(terminal)[0]).toStartWith("Global: error · Repo: trusted ");
+    expect(header(terminal)).toStartWith("Global: error · Repo: trusted ");
     await press(...onSteeringMode, "g");
     expect(selectedRow(terminal)).toBe("▸G Steering mode            all");
     expect(feedback(terminal)).toBe(notice);
@@ -852,21 +880,38 @@ describe("the answer to an edit in /settings", () => {
     );
   });
 
-  it("gives the notice of a higher tier that still decides the value", async () => {
-    const notice = "Saved; .coding-agent/settings.json still overrides it until unset there.";
-    const settings = { repo: { [key]: "one-at-a-time" } };
-    const { terminal, press } = await open({
-      settings,
-      replies: {
-        "settings.update": answer({ notice }, { ...settings, global: { [key]: "all" } }),
-      },
-    });
+  for (const [what, overridden, value, settings, row, notice] of [
+    [
+      "the Repository Settings File",
+      "steeringMode",
+      "all",
+      { repo: { steeringMode: "one-at-a-time" } },
+      "▸R Steering mode            one-at-a-time",
+      "Saved; .coding-agent/settings.json still overrides it until unset there.",
+    ],
+    [
+      "an env var",
+      "notices.cacheWarming",
+      true,
+      { env: { "notices.cacheWarming": false } },
+      "▸E Cache warming notices    false",
+      "Saved; CODING_AGENT_CACHE_WARMING_NOTICES still pins it until unset.",
+    ],
+  ] as const) {
+    it(`gives the notice of a change that ${what} still overrides`, async () => {
+      const { terminal, press } = await open({
+        settings,
+        replies: {
+          "settings.update": answer({ notice }, { ...settings, global: { [overridden]: value } }),
+        },
+      });
 
-    await press(...onSteeringMode, "g");
-    expect(selectedRow(terminal)).toBe("▸R Steering mode            one-at-a-time");
-    expect(inspector(terminal)).toContain("Global:    all");
-    expect(feedback(terminal)).toBe(notice);
-  });
+      await press("/", overridden, KEYS.enter, "g");
+      expect(selectedRow(terminal)).toBe(row);
+      expect(inspector(terminal)).toContain(`Global:    ${value}`);
+      expect(inspector(terminal).join(" ")).toContain(notice);
+    });
+  }
 
   const refusals = [
     ["unknown_key", "Coding Agent has no such setting."],
@@ -930,6 +975,24 @@ describe("the answer to an edit in /settings", () => {
     );
   });
 
+  for (const [layout, size] of [
+    ["two panes", {}],
+    ["one column", { columns: 48, rows: 14 }],
+  ] as const) {
+    it(`still shows in ${layout} while the filter matches no key`, async () => {
+      const update = held<SettingsUpdateReply>();
+      const { terminal, press, settled } = await open({
+        ...size,
+        replies: { "settings.update": update.reply },
+      });
+
+      await press("j", "j", "g", "/", "zzz");
+      update.resolve({ ok: false, reason: { code: "stopping" } });
+      await settled();
+      expect(viewport(terminal).join(" ")).toContain("Steering mode: Coding Agent is stopping.");
+    });
+  }
+
   it("moves to the bottom border once the view has closed", async () => {
     const replies = [
       held<SettingsUpdateReply>(),
@@ -962,9 +1025,10 @@ describe("the answer to an edit in /settings", () => {
 });
 
 describe("/settings on a small terminal", () => {
-  // A row of the one column: the value takes 35% of the width, or 13 columns on a narrow one.
-  const item = (mark: string, name: string, value: string, columns: number) =>
-    `${mark} ${name.padEnd(columns - 4 - Math.max(13, Math.floor(columns * 0.35)))} ${value}`;
+  const item = (mark: string, name: string, value: string, columns: number) => {
+    const valueColumns = Math.max(13, Math.floor(columns * 0.35));
+    return `${mark} ${name.padEnd(columns - valueColumns - 4)} ${value}`;
+  };
 
   it("lists the keys in one column above the details of the selected one", async () => {
     const { terminal, press } = await open({ columns: 60, rows: 20, settings: EVERY_SOURCE });
@@ -978,7 +1042,7 @@ describe("/settings on a small terminal", () => {
       item(" R", "Steering mode", "all", 56),
       item(" ·", "Follow-up mode", "one-at-a-time", 56),
       "Compaction",
-      item(" E", "Auto-compaction", "false", 56),
+      item(" E", "Automatic Compaction", "false", 56),
       item(" G", "Output reserve", "32768", 56),
       item(" ·", "Kept messages budget", "20000", 56),
       item(" ·", "Context window", "1000000", 56),
@@ -987,7 +1051,7 @@ describe("/settings on a small terminal", () => {
       "Pinned by CODING_AGENT_CACHE_WARMING · Global: idle · R…",
     ]);
     await press("j", "j", KEYS.tab);
-    expect(viewport(terminal)[0]).toEndWith("   Scope: [Repo]");
+    expect(header(terminal)).toEndWith("   Scope: [Repo]");
     expect(viewport(terminal).at(-1)).toBe("Global: (unset) · Repo: all · Applies: immediate");
     await press("j", "j");
     expect(viewport(terminal).at(-1)).toStartWith(
@@ -1002,7 +1066,7 @@ describe("/settings on a small terminal", () => {
   it("keeps a space between a status that is cut and the scope", async () => {
     const { terminal } = await open({ columns: 40, rows: 14 });
 
-    expect(viewport(terminal)[0]).toBe("Global: ok · Repo: … Scope: [Global]");
+    expect(header(terminal)).toBe("Global: ok · Repo: … Scope: [Global]");
   });
 
   it("keeps the list, the rule and two rows of details on 48x14", async () => {
@@ -1053,10 +1117,7 @@ describe("/settings on a small terminal", () => {
     [72, 9, "one column"],
   ] as const) {
     it(`takes ${layout} when the frame leaves it ${columns}x${height}`, async () => {
-      const { terminal } = await open({
-        columns: columns + FRAME_COLUMNS,
-        rows: height + HEADER_HEIGHT + FOOTER_HEIGHT,
-      });
+      const { terminal } = await open(sizeForView(columns, height));
 
       const shown = viewport(terminal);
       expect(shown).toHaveLength(height);
@@ -1209,6 +1270,44 @@ describe("the inspector of /settings on 80x24", () => {
     ]);
   });
 
+  it("wraps them on a shorter terminal too, for as long as the rows last", async () => {
+    const { terminal, tui, press } = await open({
+      ...size,
+      rows: 20,
+      settings: { repoFile: UNTRUSTED },
+    });
+    await press("j");
+
+    expect(inspector(terminal)).toEqual([
+      "Cache warming notices · notices.cacheW…",
+      "Effective: false (default)",
+      "Env var:   CODING_AGENT_CACHE_WARMING_N",
+      "           OTICES (unset)",
+      "Global:    (unset)",
+      "Repo:      untrusted",
+      "           (--trust-repo-settings)",
+      "Default:   false",
+      "Applies:   immediate",
+      "Shows a notice for each cache warming",
+      "request.",
+      "",
+      "",
+    ]);
+    terminal.resize(80, 16);
+    await tui.flush();
+    expect(inspector(terminal)).toEqual([
+      "Cache warming notices · notices.cacheW…",
+      "Effective: false (default)",
+      "Env var:   CODING_AGENT_CACHE_WARMING_N",
+      "           OTICES (unset)",
+      "Global:    (unset)",
+      "Repo:      untrusted (--trust-repo-set…",
+      "Default:   false",
+      "Applies:   immediate",
+      "Shows a notice for each cache warming …",
+    ]);
+  });
+
   it("cuts the description before it moves a fact", async () => {
     const { terminal, press } = await open({
       ...size,
@@ -1230,8 +1329,7 @@ describe("the inspector of /settings on 80x24", () => {
 });
 
 describe("the inspector of /settings on a short terminal", () => {
-  // Ten rows inside the borders, so the inspector has eight.
-  const size = { columns: 100, rows: 15 };
+  const size = sizeForView(96, 10);
 
   it("gives up its blank rows before any of its facts", async () => {
     const { terminal } = await open({ ...size, settings: EVERY_SOURCE });
@@ -1266,7 +1364,7 @@ describe("the inspector of /settings on a short terminal", () => {
   });
 
   it("cuts each fact to one row where the pane is narrow", async () => {
-    const { terminal } = await open({ columns: 76, rows: 15 });
+    const { terminal } = await open(sizeForView(72, 10));
 
     expect(inspector(terminal)).toEqual([
       "Cache warming · cacheWarming",
@@ -1363,7 +1461,7 @@ describe("/settings during an Agent Run", () => {
       await press(answer);
       expect(calls.at(-1)).toEqual(call);
 
-      expect(viewport(terminal)[0]).toContain("Filter: output reserve");
+      expect(header(terminal)).toContain("Filter: output reserve");
       expect(inspector(terminal)).toContain("Edit Global: 163840");
       await press("1", KEYS.enter);
       expect(updates()).toEqual([
@@ -1539,4 +1637,27 @@ describe("the layout of /settings", () => {
       expect(sizes.filter((size) => !fits(state, size))).toEqual([]);
     });
   }
+
+  it("moves no fact when an edit opens below them", () => {
+    const before: SettingsState = {
+      ...OPENED_SETTINGS,
+      selected: "defaultModel",
+      snapshot: settingsSnapshot({
+        global: { defaultModel: "anthropic/claude-sonnet-4-5" },
+        repoFile: UNTRUSTED,
+      }),
+    };
+    const facts = (state: SettingsState, height: number) => {
+      const { rows } = settingsLayout(state, { columns: 76, height }, 0);
+      const texts = rows.map((row) => row.map((span) => span.text).join(""));
+      return texts.slice(0, texts.findIndex((text) => text.includes("Applies:")) + 1);
+    };
+    const edited = after(before, { kind: "editSetting" });
+    expect(edited.edit).toBeDefined();
+
+    for (const height of [10, 11, 12, 13, 14, 15, 16, 17, 18]) {
+      expect(facts(before, height).at(-1)).toContain("next startup");
+      expect(facts(edited, height)).toEqual(facts(before, height));
+    }
+  });
 });

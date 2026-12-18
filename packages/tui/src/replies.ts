@@ -442,19 +442,21 @@ export function describeSettingsGetRefusal(reason: Refusal<"settings.get">): str
   }
 }
 
+export type SettingsUpdateOutcome = SettingsUpdateReply | "failed";
+
 export function describeSettingsUpdate(
-  reply: SettingsUpdateReply | "failed",
+  outcome: SettingsUpdateOutcome,
   entry: SettingEntry | undefined,
 ): string | undefined {
-  if (reply === "failed") {
+  if (outcome === "failed") {
     return "The request failed; the setting may not have changed.";
   }
-  if (!reply.ok) {
-    return describeSettingsUpdateRefusal(reply.reason, entry);
+  if (!outcome.ok) {
+    return describeSettingsUpdateRefusal(outcome.reason, entry);
   }
   return (
-    reply.notice ??
-    (reply.persisted
+    outcome.notice ??
+    (outcome.persisted
       ? undefined
       : "The change is in effect but was not saved to the Settings File.")
   );
@@ -490,20 +492,25 @@ export function describeSettingsUpdateRefusal(
   }
 }
 
-function describeAcceptedValue(entry: SettingEntry | undefined): string {
-  switch (entry?.kind) {
-    case "integer": {
-      const { min, max } = entry;
+function describeAcceptedValue({ kind, min, max }: Partial<SettingEntry> = {}): string {
+  switch (kind) {
+    case "integer":
       if (min !== undefined && max !== undefined) {
         return `Enter a whole number from ${min} to ${max}.`;
       }
       return min === undefined
         ? "Enter a whole number."
         : `Enter a whole number of ${min} or more.`;
-    }
     case "model_reference":
       return "Enter a Model Reference, such as provider/model-id.";
-    default:
+    case "boolean":
+    case "enum":
+    case "readonly":
+    case undefined:
       return "This setting does not take that value.";
+    default: {
+      const unhandled: never = kind;
+      throw new Error(`Unhandled setting kind: ${JSON.stringify(unhandled)}`);
+    }
   }
 }

@@ -28,6 +28,11 @@ export interface SettingsSize {
   readonly height: number;
 }
 
+interface SettingFact {
+  readonly label: string;
+  readonly value: string;
+}
+
 interface Cell {
   readonly x: number;
   readonly y: number;
@@ -53,8 +58,9 @@ const VALUE_SHARE = 0.35;
 const MIN_VALUE_COLUMNS = 13;
 const FACT_COLUMNS = 11;
 const FILTER_LABEL = "Filter: ";
-// The heading and one row of entries, between two blank rows.
 const MIN_PREVIEW_ROWS = 4;
+const HEADING_ROWS = 1;
+const FIELD_ROWS = 1;
 
 const SOURCE_MARK: Readonly<Record<SettingSource, { text: string; color?: string }>> = {
   env: { text: "E", color: AMBER },
@@ -257,25 +263,14 @@ function valueText(value: SettingEntry["effectiveValue"]): string {
   return oneLine(String(value));
 }
 
-function inspectorPane(
-  state: SettingsState,
-  snapshot: SettingsSnapshot,
-  { columns, height }: SettingsSize,
-): Pane {
+function inspectorPane(state: SettingsState, snapshot: SettingsSnapshot, size: SettingsSize): Pane {
   const entry = selectedSetting(state);
+  const action = actionPane(state, entry, size.columns);
   if (entry === undefined) {
-    return { rows: [] };
+    return action;
   }
-  const action = actionPane(state, entry, columns);
-  const room = Math.max(0, height - action.rows.length);
-  const above = spaciousFacts(entry, snapshot, columns);
-  const preview = listedEntries(entry).length === 0 ? 0 : MIN_PREVIEW_ROWS;
-  const described = above.length + 1 + proseLines(entry.description, columns).length;
-  // Decided by the whole pane and not by `room`, so an edit that opens under the facts moves none.
-  const spacious = described + preview <= height && above.length + preview <= room;
-  const about = spacious
-    ? spaciousRows(above, entry, { columns, height: room })
-    : denseRows(entry, snapshot, { columns, height: room });
+  const room = Math.max(0, size.height - action.rows.length);
+  const about = spaciousRows(entry, snapshot, size, room) ?? denseRows(entry, snapshot, size, room);
   const gap = action.rows.length > 0 && about.length < room ? [BLANK] : [];
   return {
     rows: [...about, ...gap, ...action.rows],
@@ -283,53 +278,49 @@ function inspectorPane(
   };
 }
 
-function spaciousFacts(
+function spaciousRows(
   entry: SettingEntry,
   snapshot: SettingsSnapshot,
-  columns: number,
-): readonly SettingsRow[] {
-  return [
+  { columns, height }: SettingsSize,
+  room: number,
+): readonly SettingsRow[] | undefined {
+  const entries = listedEntries(entry);
+  const preview = entries.length === 0 ? 0 : MIN_PREVIEW_ROWS;
+  const facts: readonly SettingsRow[] = [
     [{ text: truncate(oneLine(entry.label), columns), bold: true }],
     [{ text: truncate(oneLine(`${entry.key} · ${entry.section}`), columns), dim: true }],
     BLANK,
-    ...settingFacts(entry, snapshot).flatMap(({ label, value }) =>
-      proseLines(value, columns - FACT_COLUMNS).map((line, index) =>
-        factRow(index === 0 ? `${label}:` : "", line),
-      ),
-    ),
+    ...factRows(settingFacts(entry, snapshot), columns, Number.POSITIVE_INFINITY),
   ];
-}
-
-function spaciousRows(
-  above: readonly SettingsRow[],
-  entry: SettingEntry,
-  { columns, height }: SettingsSize,
-): readonly SettingsRow[] {
-  const entries = listedEntries(entry);
-  const preview = entries.length === 0 ? 0 : MIN_PREVIEW_ROWS;
-  const room = height - above.length - 1 - preview;
-  const text = spaced([above, styled(clippedLines(entry.description, columns, room))]);
-  return spaced([text, previewRows(entries, columns, height - text.length - 2)]);
+  const description = proseLines(entry.description, columns);
+  const allFits = facts.length + 1 + description.length + preview <= height;
+  const factsFit = facts.length + preview <= room;
+  if (!allFits || !factsFit) {
+    return undefined;
+  }
+  const descriptionRoom = room - facts.length - 1 - preview;
+  const text = spaced([facts, styled(clippedLines(entry.description, columns, descriptionRoom))]);
+  return spaced([text, previewRows(entries, columns, room - text.length - 2)]);
 }
 
 function denseRows(
   entry: SettingEntry,
   snapshot: SettingsSnapshot,
   { columns, height }: SettingsSize,
+  room: number,
 ): readonly SettingsRow[] {
   const entries = listedEntries(entry).join(", ");
   const facts = [
     ...settingFacts(entry, snapshot),
     ...(entries === "" ? [] : [{ label: "Entries", value: oneLine(entries) }]),
   ];
+  const roomWithFieldOpen = Math.min(room, height - FIELD_ROWS);
   const above: readonly SettingsRow[] = [
     [{ text: truncate(oneLine(`${entry.label} · ${entry.key}`), columns), bold: true }],
-    ...facts.map(({ label, value }) =>
-      factRow(`${label}:`, truncate(value, columns - FACT_COLUMNS)),
-    ),
+    ...factRows(facts, columns, roomWithFieldOpen - HEADING_ROWS),
   ];
-  const description = clippedLines(entry.description, columns, height - above.length);
-  return [...above, ...styled(description)].slice(0, height);
+  const description = clippedLines(entry.description, columns, room - above.length);
+  return [...above, ...styled(description)].slice(0, room);
 }
 
 function spaced(blocks: readonly (readonly SettingsRow[])[]): readonly SettingsRow[] {
@@ -338,8 +329,24 @@ function spaced(blocks: readonly (readonly SettingsRow[])[]): readonly SettingsR
     .flatMap((block, index) => (index === 0 ? block : [BLANK, ...block]));
 }
 
-function factRow(label: string, value: string): SettingsRow {
-  return [{ text: label.padEnd(FACT_COLUMNS), dim: true }, { text: value }];
+function factRows(
+  facts: readonly SettingFact[],
+  columns: number,
+  rows: number,
+): readonly SettingsRow[] {
+  const valueColumns = columns - FACT_COLUMNS;
+  let spare = rows - facts.length;
+  return facts.flatMap(({ label, value }) => {
+    const wrapped = proseLines(value, valueColumns);
+    const lines = wrapped.length - 1 <= spare ? wrapped : [truncate(value, valueColumns)];
+    spare -= lines.length - 1;
+    return lines.map(
+      (line, index): SettingsRow => [
+        { text: (index === 0 ? `${label}:` : "").padEnd(FACT_COLUMNS), dim: true },
+        { text: line },
+      ],
+    );
+  });
 }
 
 function previewRows(
@@ -365,10 +372,10 @@ function listedEntries({ effectiveValue }: SettingEntry): readonly string[] {
   return effectiveValue !== null && typeof effectiveValue === "object" ? effectiveValue : [];
 }
 
-function actionPane(state: SettingsState, entry: SettingEntry, columns: number): Pane {
+function actionPane(state: SettingsState, entry: SettingEntry | undefined, columns: number): Pane {
   const feedback =
     state.feedback === undefined
-      ? styled(proseLines(entry.readOnlyReason ?? "", columns), { dim: true })
+      ? styled(proseLines(entry?.readOnlyReason ?? "", columns), { dim: true })
       : styled(proseLines(state.feedback, columns), { color: AMBER });
   if (state.edit === undefined) {
     return { rows: feedback };
@@ -383,21 +390,21 @@ function detailPane(
   { columns, height }: SettingsSize,
 ): Pane {
   const entry = selectedSetting(state);
+  const { edit, feedback } = state;
+  if (feedback !== undefined && (edit === undefined || height <= 1)) {
+    return { rows: styled(clippedLines(feedback, columns, height), { color: AMBER }) };
+  }
   if (entry === undefined) {
-    return { rows: Array.from({ length: height }, () => BLANK) };
+    return { rows: [] };
   }
   const facts: SettingsRow = [
     { text: truncate(entry.readOnlyReason ?? tierText(entry, snapshot), columns), dim: true },
   ];
-  const feedback = state.feedback;
-  if (state.edit !== undefined && (feedback === undefined || height > 1)) {
-    const { row, cursor } = editRow(state.edit, columns);
+  if (edit !== undefined) {
+    const { row, cursor } = editRow(edit, columns);
     const below: SettingsRow =
       feedback === undefined ? facts : [{ text: truncate(feedback, columns), color: AMBER }];
     return { rows: [row, below].slice(0, height), cursor };
-  }
-  if (feedback !== undefined) {
-    return { rows: styled(clippedLines(feedback, columns, height), { color: AMBER }) };
   }
   const about = listedEntries(entry).join(", ") || entry.description;
   return {
@@ -471,10 +478,7 @@ function repoText(
     : { value: "untrusted", why: "--trust-repo-settings" };
 }
 
-function settingFacts(
-  entry: SettingEntry,
-  snapshot: SettingsSnapshot,
-): readonly { readonly label: string; readonly value: string }[] {
+function settingFacts(entry: SettingEntry, snapshot: SettingsSnapshot): readonly SettingFact[] {
   const { envVar, envValue } = entry;
   const repo = repoText(entry, snapshot);
   return [

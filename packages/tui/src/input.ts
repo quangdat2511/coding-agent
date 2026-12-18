@@ -1,11 +1,15 @@
 import type { EditAction, Editor } from "./editor.ts";
 import type { DialogState } from "./extension-ui.ts";
 import { bindingOf, isExtensionCommand, type KeyBindings, matchesKey } from "./keys.ts";
-import { type SettingsMode, type SettingsState, settingsMode } from "./settings-state.ts";
+import {
+  type SettingsCommand,
+  type SettingsMode,
+  type SettingsState,
+  settingsMode,
+} from "./settings-state.ts";
 import type {
   PendingApproval,
   PendingExtensionDialog,
-  SettingScope,
   TuiSessionHolder,
   TuiSessionListEntry,
 } from "./types.ts";
@@ -209,10 +213,7 @@ export type KeyAction =
   | { readonly kind: "resume" }
   // Ctrl+O: shows or hides the notes of every compaction row.
   | { readonly kind: "toggleNotes" }
-  | { readonly kind: "filterSettings" }
-  | { readonly kind: "editSetting"; readonly scope?: SettingScope }
-  | { readonly kind: "switchScope" }
-  | { readonly kind: "unsetSetting" };
+  | SettingsCommand;
 
 // The keys that decide the pending Approval, as the overlay and the key hints name them.
 export const ALLOW_KEY = "y";
@@ -456,14 +457,14 @@ function routePickerKey(input: string, key: KeyPress, bindings: KeyBindings): re
   return [];
 }
 
-// A letter counts in either case, as in the Approval overlay.
 function settingsAction(
   actions: SettingsActions,
   input: string,
   key: KeyPress,
 ): KeyAction | undefined {
+  const withoutShift = { ...key, shift: false };
   const pressed = (keyString: string) =>
-    matchesKey(keyString, input, keyString.length === 1 ? { ...key, shift: false } : key);
+    matchesKey(keyString, input, keyString.length === 1 ? withoutShift : key);
   return actions.find(([keys]) => keys.some(pressed))?.[1];
 }
 

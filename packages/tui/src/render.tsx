@@ -86,6 +86,7 @@ import {
   SELECTED_FOLLOW_UP_STARTED,
   SELECTED_STEER_TAKEN,
   SETTINGS_NOT_READ,
+  type SettingsUpdateOutcome,
   STEER_GOES_FIRST,
   unresumable,
 } from "./replies.ts";
@@ -104,7 +105,6 @@ import {
 import type {
   PendingApproval,
   PendingExtensionDialog,
-  SettingsUpdateReply,
   TuiArgumentCompletionItem,
   TuiClientAction,
   TuiHandle,
@@ -1321,21 +1321,21 @@ export function mountTui(
       input = { ...input, settings: undefined };
       showNotice(notice);
     };
-    const stillOpen = () => opening === settingsOpenings && input.settings !== undefined;
     handlers.onAction("settings.get", {}).then(
       (reply) => {
-        if (!stillOpen()) {
+        const { settings } = input;
+        if (settings === undefined || opening !== settingsOpenings) {
           return;
         }
         if (!reply.ok) {
           close(describeSettingsGetRefusal(reply.reason));
           return;
         }
-        input = { ...input, settings: { ...OPENED_SETTINGS, snapshot: reply.snapshot } };
+        input = { ...input, settings: { ...settings, snapshot: reply.snapshot } };
         draw();
       },
       () => {
-        if (stillOpen()) {
+        if (input.settings !== undefined && opening === settingsOpenings) {
           close(SETTINGS_NOT_READ);
         }
       },
@@ -1361,13 +1361,13 @@ export function mountTui(
 
   function updateSetting(sentFrom: SettingsState, update: SettingUpdate) {
     const opening = settingsOpenings;
-    const answered = (reply: SettingsUpdateReply | "failed") => {
+    const answered = (outcome: SettingsUpdateOutcome) => {
       if (opening === settingsOpenings && input.settings !== undefined) {
-        input = { ...input, settings: settingReplied(input.settings, update, reply) };
+        input = { ...input, settings: settingReplied(input.settings, update, outcome) };
         draw();
         return;
       }
-      const notice = labelledFeedback(sentFrom, update, reply);
+      const notice = labelledFeedback(sentFrom, update, outcome);
       if (notice !== undefined) {
         showNotice(notice);
       }

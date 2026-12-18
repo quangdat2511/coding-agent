@@ -57,7 +57,7 @@ const CATALOG: readonly DescribedSetting[] = [
   },
   {
     key: "compaction.enabled",
-    label: "Auto-compaction",
+    label: "Automatic Compaction",
     section: "Compaction",
     description: "Compacts the Transcript before it outgrows the Context Window.",
     kind: "boolean",

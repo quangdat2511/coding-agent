@@ -1,11 +1,14 @@
 import { type EditAction, type Editor, type EditorLayout, EMPTY_EDITOR, edit } from "./editor.ts";
-import { describeSettingsUpdate, describeSettingsUpdateRefusal } from "./replies.ts";
+import {
+  describeSettingsUpdate,
+  describeSettingsUpdateRefusal,
+  type SettingsUpdateOutcome,
+} from "./replies.ts";
 import type {
   SettingEntry,
   SettingScalarValue,
   SettingScope,
   SettingsSnapshot,
-  SettingsUpdateReply,
   TuiActions,
 } from "./types.ts";
 
@@ -32,15 +35,18 @@ export interface SettingsState {
 
 export type SettingsMode = "settings" | "settingsFilter" | "settingsEdit";
 
+export type SettingsCommand =
+  | { readonly kind: "filterSettings" }
+  | { readonly kind: "editSetting"; readonly scope?: SettingScope }
+  | { readonly kind: "switchScope" }
+  | { readonly kind: "unsetSetting" };
+
 export type SettingsAction =
   | EditAction
   | { readonly kind: "submit" }
   | { readonly kind: "leave" }
   | { readonly kind: "select"; readonly direction: -1 | 1 }
-  | { readonly kind: "filterSettings" }
-  | { readonly kind: "editSetting"; readonly scope?: SettingScope }
-  | { readonly kind: "switchScope" }
-  | { readonly kind: "unsetSetting" };
+  | SettingsCommand;
 
 export interface SettingsStep {
   readonly state: SettingsState | undefined;
@@ -77,30 +83,28 @@ export function settingsStep(
     case "backspace":
     case "delete":
     case "move":
-      return { state: typed(state, action, field) };
+      return { state: typeText(state, action, field) };
     case "submit":
       return state.edit === undefined
         ? { state: { ...state, filtering: false } }
-        : submitted(state, state.edit);
+        : submitEdit(state, state.edit);
     case "leave":
       if (state.edit !== undefined) {
         return { state: { ...state, edit: undefined } };
       }
-      return isFiltered(state)
-        ? { state: { ...state, filter: EMPTY_EDITOR, filtering: false } }
-        : { state: undefined };
+      return { state: isFiltered(state) ? clearFilter(state) : undefined };
     case "select":
-      return { state: moved(state, action.direction) };
+      return { state: moveSelection(state, action.direction) };
     case "filterSettings":
       return { state: { ...state, filtering: true } };
     case "editSetting":
-      return changed(state, action.scope ?? state.targetScope);
+      return editSetting(state, action.scope ?? state.targetScope);
     case "switchScope": {
       const targetScope = state.targetScope === "global" ? "repo" : "global";
       return { state: { ...state, targetScope } };
     }
     case "unsetSetting":
-      return unset(state);
+      return unsetSetting(state);
     default: {
       const unhandled: never = action;
       throw new Error(`Unhandled settings action: ${JSON.stringify(unhandled)}`);
@@ -111,27 +115,27 @@ export function settingsStep(
 export function settingReplied(
   before: SettingsState,
   update: SettingUpdate,
-  reply: SettingsUpdateReply | "failed",
+  outcome: SettingsUpdateOutcome,
 ): SettingsState {
   const state = withoutSaving(before, update);
   const { edit: open } = state;
-  const ok = reply !== "failed" && reply.ok;
+  const ok = outcome !== "failed" && outcome.ok;
   const answered = open?.sent === update ? (ok ? undefined : { ...open, sent: undefined }) : open;
-  const next = { ...state, edit: answered, ...(ok ? { snapshot: reply.snapshot } : {}) };
+  const next = { ...state, edit: answered, ...(ok ? { snapshot: outcome.snapshot } : {}) };
   const feedback =
     selectedSetting(next)?.key === update.key
-      ? describeSettingsUpdate(reply, settingOf(next, update))
-      : labelledFeedback(next, update, reply);
+      ? describeSettingsUpdate(outcome, settingOf(next, update))
+      : labelledFeedback(next, update, outcome);
   return { ...next, feedback: feedback ?? state.feedback };
 }
 
 export function labelledFeedback(
   state: SettingsState,
   update: SettingUpdate,
-  reply: SettingsUpdateReply | "failed",
+  outcome: SettingsUpdateOutcome,
 ): string | undefined {
   const entry = settingOf(state, update);
-  const feedback = describeSettingsUpdate(reply, entry);
+  const feedback = describeSettingsUpdate(outcome, entry);
   return feedback === undefined ? undefined : `${entry?.label ?? update.key}: ${feedback}`;
 }
 
@@ -174,14 +178,19 @@ export function selectedSetting(state: SettingsState): SettingEntry | undefined 
   return visible.find((entry) => entry.key === state.selected) ?? visible[0];
 }
 
-function moved(state: SettingsState, direction: -1 | 1): SettingsState {
+function clearFilter(state: SettingsState): SettingsState {
+  const selected = selectedSetting(state)?.key ?? state.selected;
+  return { ...state, selected, filter: EMPTY_EDITOR, filtering: false };
+}
+
+function moveSelection(state: SettingsState, direction: -1 | 1): SettingsState {
   const visible = visibleSettings(state);
   const at = visible.findIndex((entry) => entry.key === selectedSetting(state)?.key);
   const next = visible[Math.min(Math.max(at + direction, 0), visible.length - 1)];
   return next === undefined ? state : { ...state, selected: next.key };
 }
 
-function typed(state: SettingsState, action: EditAction, field: EditorLayout): SettingsState {
+function typeText(state: SettingsState, action: EditAction, field: EditorLayout): SettingsState {
   if (state.edit !== undefined) {
     const { key, scope, editor } = state.edit;
     return { ...state, edit: { key, scope, editor: edit(editor, action, field) } };
@@ -189,7 +198,7 @@ function typed(state: SettingsState, action: EditAction, field: EditorLayout): S
   return state.filtering ? { ...state, filter: edit(state.filter, action, field) } : state;
 }
 
-function submitted(state: SettingsState, open: SettingEdit): SettingsStep {
+function submitEdit(state: SettingsState, open: SettingEdit): SettingsStep {
   const entry = selectedSetting(state);
   if (entry === undefined || open.sent !== undefined) {
     return { state };
@@ -200,7 +209,7 @@ function submitted(state: SettingsState, open: SettingEdit): SettingsStep {
     return { state: { ...state, feedback } };
   }
   const update = { key: open.key, scope: open.scope, value };
-  return sent({ ...state, edit: { ...open, sent: update } }, update);
+  return requestUpdate({ ...state, edit: { ...open, sent: update } }, update);
 }
 
 function acceptedValue(entry: SettingEntry, text: string): SettingScalarValue | undefined {
@@ -212,7 +221,7 @@ function acceptedValue(entry: SettingEntry, text: string): SettingScalarValue | 
   return Number.isSafeInteger(value) && value >= min && value <= max ? value : undefined;
 }
 
-function changed(state: SettingsState, scope: SettingScope): SettingsStep {
+function editSetting(state: SettingsState, scope: SettingScope): SettingsStep {
   const entry = selectedSetting(state);
   if (entry === undefined) {
     return { state };
@@ -224,11 +233,13 @@ function changed(state: SettingsState, scope: SettingScope): SettingsStep {
   switch (entry.kind) {
     case "boolean": {
       const value = inheritedValue(state, entry, scope) !== true;
-      return sent(state, { key: entry.key, scope, value });
+      return requestUpdate(state, { key: entry.key, scope, value });
     }
     case "enum": {
       const value = nextOption(state, entry, scope);
-      return value === undefined ? { state } : sent(state, { key: entry.key, scope, value });
+      return value === undefined
+        ? { state }
+        : requestUpdate(state, { key: entry.key, scope, value });
     }
     case "integer":
     case "model_reference": {
@@ -236,12 +247,16 @@ function changed(state: SettingsState, scope: SettingScope): SettingsStep {
       const editor = { text, cursor: text.length, start: 0 };
       return { state: { ...state, selected: entry.key, edit: { key: entry.key, scope, editor } } };
     }
-    default:
+    case "readonly":
       return { state };
+    default: {
+      const unhandled: never = entry.kind;
+      throw new Error(`Unhandled setting kind: ${JSON.stringify(unhandled)}`);
+    }
   }
 }
 
-function unset(state: SettingsState): SettingsStep {
+function unsetSetting(state: SettingsState): SettingsStep {
   const entry = selectedSetting(state);
   if (entry === undefined) {
     return { state };
@@ -251,7 +266,7 @@ function unset(state: SettingsState): SettingsStep {
   const scope = repoHasValue ? "repo" : "global";
   const feedback = editRefusal(state, entry, scope);
   return feedback === undefined
-    ? sent(state, { key: entry.key, scope, value: null })
+    ? requestUpdate(state, { key: entry.key, scope, value: null })
     : { state: { ...state, feedback } };
 }
 
@@ -287,7 +302,7 @@ function nextOption(
   return cycle[(cycle.indexOf(current as string | null) + 1) % cycle.length];
 }
 
-function sent(state: SettingsState, update: SettingUpdate): SettingsStep {
+function requestUpdate(state: SettingsState, update: SettingUpdate): SettingsStep {
   const saving = new Map(state.saving).set(savingKey(update), update);
   return { state: { ...state, selected: update.key, saving }, update };
 }

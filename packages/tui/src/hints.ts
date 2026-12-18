@@ -17,6 +17,7 @@ import {
   keyLabel,
 } from "./keys.ts";
 import type { NotesView } from "./rows.ts";
+import type { SettingsMode } from "./settings-state.ts";
 
 // The key hints of each mode, for the bottom border (ADR 0009 §8.8). Each hint shows a binding's
 // first key, so a second key such as Ctrl+J, or Alt+Enter on Windows, stays unlisted. The modes list
@@ -36,9 +37,7 @@ export type HintMode =
   | "queueIdle"
   | "edit"
   | "picker"
-  | "settings"
-  | "settingsFilter"
-  | "settingsEdit"
+  | SettingsMode
   | "approval"
   | "denyOnly"
   | "reason"
