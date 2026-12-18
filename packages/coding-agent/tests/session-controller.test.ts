@@ -1242,10 +1242,14 @@ function fakeRuns(
   return { runs, openRun };
 }
 
-function startQueue(refuse?: Parameters<typeof fakeRuns>[0]) {
+function startQueue(refuse?: Parameters<typeof fakeRuns>[0], options: StartOptions = {}) {
   const fakes = fakeRuns(refuse);
   let items = 0;
-  const started = start({ openRun: fakes.openRun, newItemId: () => `queued-${++items}` });
+  const started = start({
+    openRun: fakes.openRun,
+    newItemId: () => `queued-${++items}`,
+    ...options,
+  });
   const submit = (text: string, kind: "steer" | "followUp") =>
     started.controller.act("session.submit", { text, kind });
   const queue = () => started.controller.state().queue;
@@ -1539,6 +1543,225 @@ describe("the Prompt Queue", () => {
 
     expect(started.runs).toHaveLength(1);
     expect(started.queue()).toEqual({ items: [] });
+  });
+});
+
+describe("the Prompt Queue delivery modes (ADR 0016 §3.4)", () => {
+  // Live readers over a mode the test changes mid-Session.
+  function modes(steering: "one-at-a-time" | "all", followUp: "one-at-a-time" | "all") {
+    const current = { steering, followUp };
+    return {
+      current,
+      options: {
+        getSteeringMode: () => current.steering,
+        getFollowUpMode: () => current.followUp,
+      } satisfies StartOptions,
+    };
+  }
+
+  it("opens one run for every waiting Follow-up under followUpMode all, their texts joined by a blank line", async () => {
+    const { options } = modes("one-at-a-time", "all");
+    const started = startQueue(undefined, options);
+    runIdOf(await started.submit("first", "steer"));
+    await started.submit("add tests", "followUp");
+    await started.submit("update the README", "followUp");
+    await started.submit("bump the version", "followUp");
+
+    started.runs[0]?.settle(SUCCEEDED);
+    await started.runOpened(2);
+    await waitFor(() => started.runs[1]?.objective !== undefined, "the batch's start");
+
+    expect(started.runs[1]?.objective).toBe("add tests\n\nupdate the README\n\nbump the version");
+    expect(started.queue()).toEqual({ items: [] });
+    for (const itemId of ["queued-1", "queued-2", "queued-3"]) {
+      expect(started.controller.act("queue.delete", { itemId })).toEqual({
+        ok: false,
+        reason: { code: "already_started" },
+      });
+    }
+    started.runs[1]?.settle(SUCCEEDED);
+    await started.controller.idle();
+    expect(started.runs).toHaveLength(2);
+  });
+
+  it("opens one run per Follow-up under followUpMode one-at-a-time, and when no mode reader is given", async () => {
+    for (const options of [modes("all", "one-at-a-time").options, {}]) {
+      const started = startQueue(undefined, options);
+      runIdOf(await started.submit("first", "steer"));
+      await started.submit("add tests", "followUp");
+      await started.submit("update the README", "followUp");
+
+      started.runs[0]?.settle(SUCCEEDED);
+      await started.runOpened(2);
+      await waitFor(() => started.runs[1]?.objective !== undefined, "the Follow-up's start");
+
+      expect(started.runs[1]?.objective).toBe("add tests");
+      expect(started.queue().items.map(({ id }) => id)).toEqual(["queued-2"]);
+      started.controller.stop();
+      await started.controller.idle();
+    }
+  });
+
+  it("stops a Follow-up batch just before the Follow-up being edited, which waits with those behind it", async () => {
+    const { options } = modes("one-at-a-time", "all");
+    const started = startQueue(undefined, options);
+    runIdOf(await started.submit("first", "steer"));
+    await started.submit("add tests", "followUp");
+    await started.submit("update the README", "followUp");
+    await started.submit("bump the version", "followUp");
+    expect(started.controller.act("queue.edit", { itemId: "queued-2" })).toEqual({ ok: true });
+
+    started.runs[0]?.settle(SUCCEEDED);
+    await started.runOpened(2);
+    await waitFor(() => started.runs[1]?.objective !== undefined, "the batch's start");
+
+    expect(started.runs[1]?.objective).toBe("add tests");
+    expect(started.queue()).toEqual({
+      items: [
+        { id: "queued-2", kind: "followUp", text: "update the README" },
+        { id: "queued-3", kind: "followUp", text: "bump the version" },
+      ],
+      editing: "queued-2",
+    });
+    started.controller.stop();
+    await started.controller.idle();
+  });
+
+  it("starts the whole batch when the edit of the head Follow-up ends after a success", async () => {
+    const { options } = modes("one-at-a-time", "all");
+    const started = startQueue(undefined, options);
+    runIdOf(await started.submit("first", "steer"));
+    await started.submit("add tests", "followUp");
+    await started.submit("update the README", "followUp");
+    expect(started.controller.act("queue.edit", { itemId: "queued-1" })).toEqual({ ok: true });
+
+    started.runs[0]?.settle(SUCCEEDED);
+    await started.controller.idle();
+    expect(started.runs).toHaveLength(1);
+
+    expect(
+      started.controller.act("queue.editEnd", { itemId: "queued-1", text: "add unit tests" }),
+    ).toEqual({ ok: true });
+    await started.runOpened(2);
+    await waitFor(() => started.runs[1]?.objective !== undefined, "the batch's start");
+    expect(started.runs[1]?.objective).toBe("add unit tests\n\nupdate the README");
+    started.controller.stop();
+    await started.controller.idle();
+  });
+
+  it.each([
+    ["open", "the repository is gone"],
+    ["start", "the run refused to start"],
+  ] as const)(
+    "puts every Follow-up of a batch whose run is refused at %s back at the head, in order, with its id",
+    async (at, message) => {
+      const { options } = modes("one-at-a-time", "all");
+      const started = startQueue((index) => (index === 1 ? { at, message } : undefined), options);
+      runIdOf(await started.submit("first", "steer"));
+      await started.submit("add tests", "followUp");
+      await started.submit("update the README", "followUp");
+
+      started.runs[0]?.settle(SUCCEEDED);
+      await waitFor(
+        () => notices(started.log()).includes(followUpRefusedNotice(message, 2)),
+        "the refusal notice",
+      );
+      await started.controller.idle();
+
+      expect(started.queue()).toEqual({
+        items: [
+          { id: "queued-1", kind: "followUp", text: "add tests" },
+          { id: "queued-2", kind: "followUp", text: "update the README" },
+        ],
+        waiting: "failed",
+      });
+      expect(notices(started.log())).toEqual([
+        `The next 2 Follow-ups could not start: ${message}. They are back at the head of the queue.`,
+      ]);
+      // The ids are queued again, so the queue Actions find them.
+      expect(started.controller.act("queue.edit", { itemId: "queued-2" })).toEqual({ ok: true });
+      started.controller.stop();
+      await started.controller.idle();
+    },
+  );
+
+  it("gives the run a SteerSource whose takeAll takes every Steer under steeringMode all, up to the one being edited", async () => {
+    const { options } = modes("all", "one-at-a-time");
+    const started = startQueue(undefined, options);
+    runIdOf(await started.submit("first", "steer"));
+    await started.submit("a", "steer");
+    await started.submit("later", "followUp");
+    await started.submit("b", "steer");
+    await started.submit("c", "steer");
+    await started.submit("d", "steer");
+    expect(started.controller.act("queue.edit", { itemId: "queued-5" })).toEqual({ ok: true });
+    const steers = started.runs[0]?.request.steers;
+
+    expect(steers?.takeAll?.()).toEqual([
+      { id: "queued-1", text: "a" },
+      { id: "queued-3", text: "b" },
+      { id: "queued-4", text: "c" },
+    ]);
+    expect(started.queue().items.map(({ id }) => id)).toEqual(["queued-5", "queued-2"]);
+    expect(steers?.takeAll?.()).toEqual([]);
+    started.controller.stop();
+    await started.controller.idle();
+  });
+
+  it("applies a change of either mode at the next boundary, with no restart", async () => {
+    const { current, options } = modes("one-at-a-time", "one-at-a-time");
+    const started = startQueue(undefined, options);
+    runIdOf(await started.submit("first", "steer"));
+    await started.submit("s1", "steer");
+    await started.submit("s2", "steer");
+    await started.submit("s3", "steer");
+    const steers = started.runs[0]?.request.steers;
+
+    expect(steers?.takeAll?.()).toEqual([{ id: "queued-1", text: "s1" }]);
+    current.steering = "all";
+    expect(steers?.takeAll?.()).toEqual([
+      { id: "queued-2", text: "s2" },
+      { id: "queued-3", text: "s3" },
+    ]);
+
+    await started.submit("f1", "followUp");
+    await started.submit("f2", "followUp");
+    await started.submit("f3", "followUp");
+    started.runs[0]?.settle(SUCCEEDED);
+    await started.runOpened(2);
+    await waitFor(() => started.runs[1]?.objective !== undefined, "the first Follow-up");
+    expect(started.runs[1]?.objective).toBe("f1");
+
+    current.followUp = "all";
+    started.runs[1]?.settle(SUCCEEDED);
+    await started.runOpened(3);
+    await waitFor(() => started.runs[2]?.objective !== undefined, "the batch");
+    expect(started.runs[2]?.objective).toBe("f2\n\nf3");
+    started.runs[2]?.settle(SUCCEEDED);
+    await started.controller.idle();
+  });
+
+  it("falls back to one-at-a-time when a mode reader throws or returns another value", async () => {
+    const started = startQueue(undefined, {
+      getSteeringMode: () => {
+        throw new Error("the Settings File is gone");
+      },
+      getFollowUpMode: () => "every" as never,
+    });
+    runIdOf(await started.submit("first", "steer"));
+    await started.submit("s1", "steer");
+    await started.submit("s2", "steer");
+    await started.submit("f1", "followUp");
+    expect(started.runs[0]?.request.steers?.takeAll?.()).toEqual([{ id: "queued-1", text: "s1" }]);
+
+    started.runs[0]?.settle(SUCCEEDED);
+    await started.runOpened(2);
+    await waitFor(() => started.runs[1]?.objective !== undefined, "the Follow-up's start");
+    // The leftover Steer became the head Follow-up and starts alone, without f1.
+    expect(started.runs[1]?.objective).toBe("s2");
+    expect(started.queue().items.map(({ id }) => id)).toEqual(["queued-3"]);
+    started.controller.stop();
+    await started.controller.idle();
   });
 });
 

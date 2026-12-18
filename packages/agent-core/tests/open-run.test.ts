@@ -308,6 +308,11 @@ describe("refusing an invalid configuration", () => {
       change: () => ({ steers: { take: "next" } }),
     },
     {
+      problem: "a Steer source whose takeAll is not a function",
+      field: "steers.takeAll",
+      change: () => ({ steers: { take: () => undefined, takeAll: "all" } }),
+    },
+    {
       problem: "a compactor that is not a port",
       field: "compactor",
       change: () => ({ compactor: "compact at 80%" }),

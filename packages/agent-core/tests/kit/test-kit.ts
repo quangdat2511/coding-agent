@@ -60,6 +60,7 @@ export function createTestKit(options: TestKitOptions = {}): TestKit {
   const ids = sequentialIds();
   const wording = options.wording ?? fakeWording();
   const { steers, compactor } = options;
+  const takeAll = steers?.takeAll;
   const tools = (options.tools ?? [fakeTool()]).map(
     (tool): ExecutableTool => ({
       ...tool,
@@ -106,7 +107,17 @@ export function createTestKit(options: TestKitOptions = {}): TestKit {
       ...(options.transcript === undefined ? {} : { transcript: options.transcript }),
       ...(steers === undefined
         ? {}
-        : { steers: { take: () => record("steers.take()", () => steers.take()) } }),
+        : {
+            steers: {
+              take: () => record("steers.take()", () => steers.take()),
+              ...(takeAll === undefined
+                ? {}
+                : {
+                    // No fallback for what takeAll returns, so a test sees the run's own check.
+                    takeAll: () => record("steers.takeAll()", () => takeAll.call(steers)),
+                  }),
+            },
+          }),
       ...(compactor === undefined
         ? {}
         : {

@@ -138,7 +138,11 @@ function checkWorkspace(value: unknown): ConfigProblem | undefined {
 function checkSteers(value: unknown): ConfigProblem | undefined {
   if (value === undefined) return undefined;
   if (!isRecord(value)) return problem("steers", "steers must be a SteerSource");
-  return checkPort("steers", value, ["take"]);
+  const missing = checkPort("steers", value, ["take"]);
+  if (missing) return missing;
+  return value.takeAll === undefined || typeof value.takeAll === "function"
+    ? undefined
+    : problem("steers.takeAll", "steers.takeAll must be a function");
 }
 
 function checkCompactor(value: unknown): ConfigProblem | undefined {

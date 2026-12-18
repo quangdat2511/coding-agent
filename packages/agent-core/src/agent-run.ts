@@ -1457,26 +1457,52 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
   }
 
   // No await between take and commit: a Steer is either still queued or already in the Transcript.
+  // A source with `takeAll` gives every Steer of this boundary at once, and each one becomes its own
+  // user message and its own steer_taken, in order (ADR 0016 §3.4).
   function takeSteer(): "taken" | "none" | "settled" {
-    if (config.steers === undefined) return "none";
-    let taken: unknown;
-    try {
-      taken = config.steers.take();
-    } catch (error) {
-      return failInternal(`SteerSource.take threw: ${messageOf(error)}`);
-    }
-    if (taken === undefined) return "none";
-    if (!isSteer(taken)) {
-      return failInternal(
-        "SteerSource.take must return undefined or a Steer with a string id and non-empty text",
+    const taken = takeFromSource();
+    if (taken === "settled") return "settled";
+    if (taken.length === 0) return "none";
+    for (const steer of taken) {
+      const message: UserMessage = { role: "user", content: steer.text };
+      commit(
+        { ...state, transcript: [...state.transcript, message] },
+        { type: "steer_taken", data: { steerId: steer.id, message } },
       );
     }
-    const message: UserMessage = { role: "user", content: taken.text };
-    commit(
-      { ...state, transcript: [...state.transcript, message] },
-      { type: "steer_taken", data: { steerId: taken.id, message } },
-    );
     return "taken";
+  }
+
+  function takeFromSource(): readonly NonNullable<ReturnType<SteerSource["take"]>>[] | "settled" {
+    const source = config.steers;
+    if (source === undefined) return [];
+    if (source.takeAll === undefined) {
+      let taken: unknown;
+      try {
+        taken = source.take();
+      } catch (error) {
+        return failInternal(`SteerSource.take threw: ${messageOf(error)}`);
+      }
+      if (taken === undefined) return [];
+      if (!isSteer(taken)) {
+        return failInternal(
+          "SteerSource.take must return undefined or a Steer with a string id and non-empty text",
+        );
+      }
+      return [taken];
+    }
+    let taken: unknown;
+    try {
+      taken = source.takeAll();
+    } catch (error) {
+      return failInternal(`SteerSource.takeAll threw: ${messageOf(error)}`);
+    }
+    if (!Array.isArray(taken) || !taken.every(isSteer)) {
+      return failInternal(
+        "SteerSource.takeAll must return an array of Steers with a string id and non-empty text",
+      );
+    }
+    return taken;
   }
 
   function steerCandidate(): "steered" | "verify" | "settled" {

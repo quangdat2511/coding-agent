@@ -7,6 +7,7 @@ import {
   type IdSource,
   type RunEvent,
   type RunLimits,
+  type SteerSource,
   type UsageTotals,
 } from "@coding-agent/agent-core";
 import type { CacheRetention, Message } from "@coding-agent/ai";
@@ -42,6 +43,7 @@ import type { WarmableModelRequest } from "./model-port.ts";
 import type { ModelSettings } from "./model-settings.ts";
 import {
   createPromptQueue,
+  type PromptQueueMode,
   type QueuedItem,
   type QueuedKind,
   type WaitingReason,
@@ -522,6 +524,11 @@ export interface SessionControllerOptions extends RunModelSelection {
   // The estimate of the system prompt and the Tool Declarations that every model request sends.
   // Left out, the state carries no Context Tokens.
   readonly systemPromptAndToolsTokens?: (systemPrompt: string) => number;
+  // The live `steeringMode` and `followUpMode` (ADR 0016 §3.4), read again at each boundary, so a
+  // change applies at the next one without a restart. Left out, or when a reader throws or returns
+  // anything but "all", the mode is "one-at-a-time".
+  readonly getSteeringMode?: () => PromptQueueMode;
+  readonly getFollowUpMode?: () => PromptQueueMode;
 }
 
 // The message of a Session Action's `failed` refusal when the controller has no SessionSwitcher.
@@ -617,9 +624,22 @@ function lastAssistantMessageUsage(log: readonly SessionLogEntry[]): UsageTotals
 export const CANCELLATION_TIMEOUT_NOTICE =
   "A tool did not stop when the Coding Task was cancelled and may still be changing the repository.";
 
-// The Session notice a Follow-up adds when its run could not start (ADR 0009 §7.2).
-export function followUpRefusedNotice(message: string): string {
-  return `The next Follow-up could not start: ${message}. It is back at the head of the queue.`;
+// The Session notice a Follow-up adds when its run could not start (ADR 0009 §7.2). `count` is the
+// number of Follow-ups the run was opened for, more than one under `followUpMode: "all"`.
+export function followUpRefusedNotice(message: string, count = 1): string {
+  return count > 1
+    ? `The next ${count} Follow-ups could not start: ${message}. They are back at the head of the queue.`
+    : `The next Follow-up could not start: ${message}. It is back at the head of the queue.`;
+}
+
+// A mode reader that is missing, throws or returns anything else means "one-at-a-time", so a broken
+// setting never stops a run or the queue.
+function readMode(read: (() => PromptQueueMode) | undefined): PromptQueueMode {
+  try {
+    return read?.() === "all" ? "all" : "one-at-a-time";
+  } catch {
+    return "one-at-a-time";
+  }
 }
 
 interface WarmableTurnHandoff {
@@ -672,9 +692,10 @@ interface ActiveRun {
   readonly submissionId?: string;
   // Whether its `run_started` came: a run that never started leaves nothing in the file.
   started: boolean;
-  // The Follow-up this run was opened for. When its start is refused, the Follow-up goes back to
-  // the head of the queue once the run settles.
-  followUp?: QueuedItem;
+  // The Follow-ups this run was opened for, in queue order: one, or more under
+  // `followUpMode: "all"`. When its start is refused, they go back to the head of the queue once the
+  // run settles.
+  followUps?: readonly QueuedItem[];
   // Turn-triggered Extension Message to emit and persist right before this run's `run_started`.
   extensionMessage?: StoredExtensionMessage;
   readonly warmable?: WarmableTurnHandoff;
@@ -751,15 +772,18 @@ export function createSessionController(options: SessionControllerOptions): Sess
   };
   const queue = createPromptQueue(options.newItemId);
   const takenSteers = new Map<string, StoredExtensionMessage>();
-  // Every run takes its Steers from the Prompt Queue. Agent Core receives only `take`.
-  const steers = {
+  const remember = (item: QueuedItem): QueuedItem => {
+    if (item.extensionMessage !== undefined) takenSteers.set(item.id, item.extensionMessage);
+    return item;
+  };
+  // Every run takes its Steers from the Prompt Queue. Agent Core calls `takeAll` at each boundary,
+  // which reads `steeringMode` then, so a change applies at the next boundary (ADR 0016 §3.4).
+  const steers: SteerSource = {
     take: () => {
       const item = queue.take();
-      if (item?.extensionMessage !== undefined) {
-        takenSteers.set(item.id, item.extensionMessage);
-      }
-      return item;
+      return item === undefined ? undefined : remember(item);
     },
+    takeAll: () => queue.takeAll(readMode(options.getSteeringMode)).map(remember),
   };
   let log = (opened.log ?? []).map((entry) => redactSessionLogEntry(entry, redact));
   restoreUsage();
@@ -1209,10 +1233,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (current.adopt) {
       waiting = waitingAfter(result);
       if (waiting === undefined) startFollowUp();
-    } else if (current.followUp !== undefined) {
-      // Put back after the leftover Steers became Follow-ups, so it is the head (ADR 0009 §3.3).
-      restoreFollowUp(current.followUp);
-      current.followUp = undefined;
+    } else if (current.followUps !== undefined) {
+      // Put back after the leftover Steers became Follow-ups, so they are the head (ADR 0009 §3.3).
+      restoreFollowUps(current.followUps);
+      current.followUps = undefined;
     } else if (waiting === undefined && queue.followUps() > 0) {
       // A run refused at open does not move the queue on (ADR 0009 §3.3).
       waiting = "failed";
@@ -1256,10 +1280,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   // Opens an Agent Run over the Session's Transcript and makes it the active one, synchronously, so
-  // nothing else can open a run in between. `followUp` is the Follow-up the run is opened for.
+  // nothing else can open a run in between. `followUps` are the Follow-ups the run is opened for.
   function open(
-    followUp?: QueuedItem,
-    extensionMessage: StoredExtensionMessage | undefined = followUp?.extensionMessage,
+    followUps?: readonly QueuedItem[],
+    extensionMessage?: StoredExtensionMessage,
     submissionId?: string,
   ):
     | { readonly ok: true; readonly current: ActiveRun }
@@ -1305,7 +1329,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       settled: false,
       started: false,
       ...(submissionId === undefined ? {} : { submissionId }),
-      ...(followUp === undefined ? {} : { followUp }),
+      ...(followUps === undefined ? {} : { followUps }),
       ...(extensionMessage === undefined ? {} : { extensionMessage }),
       ...(warmable === undefined ? {} : { warmable }),
     };
@@ -1339,14 +1363,15 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return ok;
   }
 
-  // Opens the head Follow-up's run, right after a run settled `succeeded` (ADR 0009 §3.3). Nothing
-  // starts once the controller is stopping, and a head Follow-up being edited makes the queue wait
-  // (§3.6).
+  // Opens the head Follow-up's run, right after a run settled `succeeded` (ADR 0009 §3.3). Under
+  // `followUpMode: "all"`, read now, the run takes every Follow-up the queue gives as one batch
+  // (ADR 0016 §3.4). Nothing starts once the controller is stopping, and a head Follow-up being
+  // edited makes the queue wait (§3.6).
   function startFollowUp(): void {
     if (stopping) return;
-    const item = queue.startNext();
-    if (item === undefined) return;
-    runFollowUp(item);
+    const items = queue.startNextBatch(readMode(options.getFollowUpMode));
+    if (items.length === 0) return;
+    runFollowUps(items);
   }
 
   // The edit of the head Follow-up has ended, by queue.editEnd or by queue.delete of that item: if
@@ -1358,37 +1383,41 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (active === undefined && compaction === undefined && waiting === undefined) startFollowUp();
   }
 
-  // Opens the run of `item`, a Follow-up already out of the queue. A refused open or start puts it
-  // back at the head of the queue with a Session notice (ADR 0009 §3.3).
-  function runFollowUp(item: QueuedItem): void {
-    const submissionId = acceptTask(item.text);
-    const opened = open(item, item.extensionMessage, submissionId);
+  // Opens the run of `items`, Follow-ups already out of the queue. Their texts, joined by a blank
+  // line, are the run's one Coding Task (ADR 0016 §3.4). Only a Follow-up alone can carry an
+  // Extension Message: the queue never batches one. A refused open or start puts them all back at
+  // the head of the queue with a Session notice (ADR 0009 §3.3).
+  function runFollowUps(items: readonly QueuedItem[]): void {
+    const text = items.map((item) => item.text).join("\n\n");
+    const extensionMessage = items.length === 1 ? items[0]?.extensionMessage : undefined;
+    const submissionId = acceptTask(text);
+    const opened = open(items, extensionMessage, submissionId);
     if (!opened.ok) {
       rejectTask(submissionId, opened.message);
-      restoreFollowUp(item);
-      notify(followUpRefusedNotice(opened.message));
+      restoreFollowUps(items);
+      notify(followUpRefusedNotice(opened.message, items.length));
       publishState();
       return;
     }
     const current = opened.current;
-    void start(current, item.text).then((started) => {
+    void start(current, text).then((started) => {
       if (started.ok) return;
       // The refused run is active until it settles, and Steers typed meanwhile wait for it, so
-      // finish puts the Follow-up back once they became Follow-ups. A run that settled before
+      // finish puts the Follow-ups back once they became Follow-ups. A run that settled before
       // its start was refused has no finish left to do it.
-      if (current.settled && current.followUp !== undefined) {
-        restoreFollowUp(current.followUp);
-        current.followUp = undefined;
+      if (current.settled && current.followUps !== undefined) {
+        restoreFollowUps(current.followUps);
+        current.followUps = undefined;
       }
-      notify(followUpRefusedNotice(started.message));
+      notify(followUpRefusedNotice(started.message, items.length));
       publishState();
     });
   }
 
-  // A Follow-up whose run was refused goes back to the head with the same id, and the queue does
-  // not move on (ADR 0009 §3.3).
-  function restoreFollowUp(item: QueuedItem): void {
-    queue.putBack(item);
+  // Follow-ups whose run was refused go back to the head in their order with the same ids, and the
+  // queue does not move on (ADR 0009 §3.3, ADR 0016 §3.4).
+  function restoreFollowUps(items: readonly QueuedItem[]): void {
+    queue.putBackAll(items);
     waiting = "failed";
   }
 
@@ -1647,7 +1676,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     // With no run active, the Follow-up opens its run now, ahead of the other Follow-ups, whatever
     // the last run's outcome.
     const item = queue.startNow(itemId);
-    if (item !== undefined) runFollowUp(item);
+    if (item !== undefined) runFollowUps([item]);
     return ok;
   }
 
