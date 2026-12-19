@@ -19,8 +19,8 @@ import type { AgentRunFlags, ProviderId } from "./flags.ts";
 import { resolveModelReference } from "./model-reference.ts";
 import {
   createProviderDirectoryOwner,
-  listModels,
   type ModelBinding,
+  modelInventoryOf,
   type ProviderDirectoryOwner,
   resolveDirectoryModel,
 } from "./provider-directory.ts";
@@ -66,8 +66,6 @@ export const SAMPLING_BY_PROVIDER: Readonly<Record<ProviderId, SamplingSettings>
   xai: Object.freeze({ maxOutputTokens: null, temperature: null }),
   opencode: Object.freeze({ maxOutputTokens: null, temperature: null }),
 });
-
-export const TRANSPORT_RETRY_BOUND = 2;
 
 // The only way to configure a verification command, for every entry point. It is not a flag,
 // because ADR 0005 §3 fixes the command line, and not a repository file, because the repository
@@ -272,7 +270,6 @@ export interface AgentRunSettings {
   readonly credential?: ResolvedCredential;
   readonly bindModel: () => ModelBinding | undefined;
   readonly sampling: SamplingSettings;
-  readonly transportRetryBound: number;
   // The canonical Repository Root.
   readonly repoRoot: string;
   // The root as the command line spelled it, resolved against the working directory. It may pass
@@ -555,7 +552,7 @@ export interface ModelId {
 
 export type ModelSettings = Pick<
   AgentRunSettings,
-  "model" | "credential" | "bindModel" | "sampling" | "transportRetryBound"
+  "model" | "credential" | "bindModel" | "sampling"
 >;
 
 // Each entry point words it for where the model came from.
@@ -613,7 +610,6 @@ export function resolveModelSettings(
       ...(resolved.credential === undefined ? {} : { credential: resolved.credential }),
       bindModel: resolved.bindModel,
       sampling: isProviderId(provider) ? SAMPLING_BY_PROVIDER[provider] : DEFAULT_CUSTOM_SAMPLING,
-      transportRetryBound: TRANSPORT_RETRY_BOUND,
     },
   } as const;
 }
@@ -649,12 +645,8 @@ export function resolveGivenModelSettings(
   owner: ProviderDirectoryOwner,
   credentials?: CredentialSource,
 ): Checked<ModelSettings> {
-  const snapshot = owner.reader.snapshot();
   const reference = resolveModelReference(
-    {
-      providers: snapshot.providers.map(({ id }) => id),
-      models: listModels(snapshot),
-    },
+    modelInventoryOf(owner.reader.snapshot()),
     text,
     provider,
   );

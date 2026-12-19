@@ -6,7 +6,6 @@ import { type AgentRunFactoryResult, openRun } from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import { AUTOMATIC_COMPACTION_STOPPED_NOTICE } from "./compaction/compactor.ts";
-import { type CompactionSettings, compactionSettingsOf } from "./compaction/settings.ts";
 import { diagnostic, messageOf } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import {
@@ -15,6 +14,7 @@ import {
 } from "./extensions/runtime.ts";
 import { formatAutoApproveKeyCommandRefusal } from "./models-file.ts";
 import { type ProviderDirectoryStartup, prepareDirectoryStartup } from "./provider-directory.ts";
+import { effectiveTransportRetryBound } from "./retry-settings.ts";
 import type { RunArgs } from "./run-args.ts";
 import {
   type CredentialSnapshot,
@@ -24,7 +24,8 @@ import {
 } from "./run-config.ts";
 import { openRunFiles, type RunFiles, type RunRecord } from "./run-files.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
-import { readSettingsFile } from "./settings-file.ts";
+import type { EffectiveSettings } from "./settings/catalog.ts";
+import { SettingsManager } from "./settings/manager.ts";
 import { collectRunCost } from "./turn-cost.ts";
 
 export interface HeadlessOptions {
@@ -110,7 +111,7 @@ function printer(write: (text: string) => void, redact: (text: string) => string
 
 function runRecord(
   config: RunConfig,
-  compaction: CompactionSettings,
+  { compaction, retry }: EffectiveSettings,
   {
     systemPrompt,
     toolNames,
@@ -123,7 +124,7 @@ function runRecord(
     provider: config.model.provider,
     model: config.model.id,
     sampling: { ...config.sampling, maxOutputTokens: turnOutputCap },
-    transportRetryBound: config.transportRetryBound,
+    transportRetryBound: effectiveTransportRetryBound(retry),
     repoRoot: config.repoRoot,
     profile: config.profile,
     limits: config.limits,
@@ -207,16 +208,17 @@ export async function runHeadlessWithDirectory(
   }
 
   const home = codingAgentHome(safeEnv, options.cwd);
-  // The Settings File is read before any Agent Run, and a problem in it ends the run with exit code
-  // 2 (ADR 0013 §5): nobody reads a notice in an unattended run. A missing file is not a problem.
-  // Headless reads only the `compaction` key: `cacheWarming` stays off here, so it is never checked.
-  // The profile plays no part, so both Evaluation Profiles bind the same values.
-  const settingsFile = await readSettingsFile(home);
-  const compaction = compactionSettingsOf(settingsFile, safeEnv);
-  const [settingsProblem] = [...settingsFile.problems, ...compaction.problems];
-  if (settingsProblem !== undefined) {
-    return refuse({ code: "INVALID_CONFIGURATION", message: settingsProblem.refusal }, stderr);
+  // The Global Settings File is read before any Agent Run, and a problem in it ends the run with
+  // exit code 2 (ADR 0013 §5): nobody reads a notice in an unattended run. A missing file is not a
+  // problem. A read-only manager never looks at the Repository Settings File, and headless checks
+  // only the `compaction` and `retry` keys. The profile plays no part, so both Evaluation Profiles
+  // bind the same values.
+  const settingsManager = await SettingsManager.createReadOnly({ home, env: safeEnv });
+  const settingsRefusal = settingsManager.getHeadlessRefusal();
+  if (settingsRefusal !== undefined) {
+    return refuse({ code: "INVALID_CONFIGURATION", message: settingsRefusal }, stderr);
   }
+  const settings = settingsManager.getSettings();
 
   const resolved = await resolveRunConfig(options.args, {
     cwd: options.cwd,
@@ -264,7 +266,7 @@ export async function runHeadlessWithDirectory(
     const opened = await (options.openRun ?? openRun)(
       {
         ...config,
-        compaction: compaction.settings,
+        getSettings: () => settings,
         onThrashGuard: () => stderr(diagnostic(AUTOMATIC_COMPACTION_STOPPED_NOTICE)),
         cacheRetention: resolveCacheRetention(undefined, safeEnv),
         sessionId,
@@ -286,11 +288,7 @@ export async function runHeadlessWithDirectory(
       stderr(diagnostic(`Project Instructions candidate ${path} skipped: ${reason}`));
     }
 
-    files = await openRunFiles(
-      config.outputDir,
-      runRecord(config, compaction.settings, opened),
-      redact,
-    );
+    files = await openRunFiles(config.outputDir, runRecord(config, settings, opened), redact);
     // Never awaited by the Agent Run, so a failed write surfaces only once it has settled.
     const logged = failureOf(files.logEvents(agentRun.events()));
     const runCost = collectRunCost(agentRun.events(), config.model.cost !== undefined);

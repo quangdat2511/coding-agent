@@ -249,6 +249,12 @@ describe("refusing a bad invocation", () => {
       message: 'unknown flag "--trust-repo-extensions"',
     },
     {
+      name: "--trust-repo-settings, which is interactive-only",
+      argv: [...valid, "--trust-repo-settings"],
+      flag: "--trust-repo-settings",
+      message: 'unknown flag "--trust-repo-settings"',
+    },
+    {
       name: "a value for --no-extensions",
       argv: [...valid, "--no-extensions=yes"],
       flag: "--no-extensions",

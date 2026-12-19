@@ -365,6 +365,7 @@ export interface SessionController {
   readonly modelSettings?: ModelSettings;
   state(): ControllerState;
   setGitBranch(branch: string | null): void;
+  settingsChanged(): void;
   // Sends an `opened` with the current log and state at once, then every later update. Returns the
   // function that stops the updates.
   subscribe(listener: (update: ControllerUpdate) => void): () => void;
@@ -427,8 +428,8 @@ export type ResumeRefusal =
 // A Session the controller can switch to. Its lock is taken and its file read, but nothing is
 // written to it yet. Either `open` and then `commit` are called, or `abandon` alone.
 export interface SessionSwitch extends RunModelSelection {
-  // The Context Window of `model`, left out when none is known.
-  readonly contextWindow?: number;
+  // The current Context Window of `model`, left out when none is known.
+  readonly contextWindow?: () => number;
   readonly openRun: OpenAgentRun;
   // Runs a Manual Compaction on `model`. Left out, `session.compact` is refused with `failed`.
   readonly compact?: CompactSession;
@@ -492,7 +493,7 @@ export interface SessionControllerOptions extends RunModelSelection {
   readonly session: OpenedSession;
   // The canonical Repository Root.
   readonly root: string;
-  readonly autoCompactEnabled?: boolean;
+  readonly getAutoCompactEnabled?: () => boolean;
   readonly modelSettings?: ModelSettings;
   // Applied to each Agent Run; nothing limits a whole Session.
   readonly limits: RunLimits;
@@ -529,9 +530,9 @@ export interface SessionControllerOptions extends RunModelSelection {
   readonly cacheRetention?: CacheRetention;
   // Left out, Cache Warming stays off. The interactive path passes the Session's setting.
   readonly cacheWarming?: CacheWarmingOptions;
-  // The Context Window of `model`, left out when none is known. A Session switch takes the one of
-  // its SessionSwitch.
-  readonly contextWindow?: number;
+  // The current Context Window of `model`, left out when none is known. A Session switch takes the
+  // one of its SessionSwitch.
+  readonly contextWindow?: () => number;
   // The estimate of the system prompt and the Tool Declarations that every model request sends.
   // Left out, the state carries no Context Tokens.
   readonly systemPromptAndToolsTokens?: (systemPrompt: string) => number;
@@ -928,7 +929,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     session.context =
       fixedTokens === undefined
         ? undefined
-        : sessionContextTokensOf(log, session.contextWindow, fixedTokens(session.systemPrompt));
+        : sessionContextTokensOf(log, session.contextWindow?.(), fixedTokens(session.systemPrompt));
   }
 
   function state(): ControllerState {
@@ -944,9 +945,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
         gitBranch,
         model: { ...session.model },
         ...(session.thinkingLevel === undefined ? {} : { thinkingLevel: session.thinkingLevel }),
-        ...(options.autoCompactEnabled === undefined
+        ...(options.getAutoCompactEnabled === undefined
           ? {}
-          : { autoCompactEnabled: options.autoCompactEnabled }),
+          : { autoCompactEnabled: options.getAutoCompactEnabled() }),
         ...(session.cacheHitRate === undefined ? {} : { cacheHitRate: session.cacheHitRate }),
         ...(session.usage === undefined ? {} : { usage: { ...session.usage } }),
         ...(session.context === undefined ? {} : { context: { ...session.context } }),
@@ -2311,6 +2312,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
       const shown = branch === null ? null : redact(branch);
       if (stopping || shown === gitBranch) return;
       gitBranch = shown;
+      publishState();
+    },
+    settingsChanged() {
+      if (stopping) return;
+      cacheWarmer.onModeChanged();
+      measureContext();
       publishState();
     },
     subscribe(listener) {

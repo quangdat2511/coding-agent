@@ -32,32 +32,17 @@ export function enumSetting<T extends string>(
       : { ok: false, rule };
 }
 
-// The value of a boolean environment variable, such as CODING_AGENT_COMPACTION: `true`, `1`,
-// `false` or `0`, with case and surrounding whitespace ignored. A blank value counts as unset, as it
-// does for CODING_AGENT_HOME, and gives an undefined value. Any other value is not ok, and the
-// feature that reads the variable words the problem.
-export type BooleanVariable =
-  | { readonly ok: true; readonly value: boolean | undefined }
-  | { readonly ok: false };
-
-export function parseBooleanVariable(text: string | undefined): BooleanVariable {
-  const given = text?.trim().toLowerCase() ?? "";
-  if (given === "") return { ok: true, value: undefined };
-  if (given === "true" || given === "1") return { ok: true, value: true };
-  if (given === "false" || given === "0") return { ok: true, value: false };
-  return { ok: false };
-}
-
-// An environment override read with `parseBooleanVariable`. The Settings Manager treats a blank
-// variable as unset before it calls `parse`.
+// The override of a boolean environment variable, such as CODING_AGENT_COMPACTION: `true`, `1`,
+// `false` or `0`, with case ignored. The Settings Manager trims the variable, and treats a blank one
+// as unset, before it calls `parse`.
 export function booleanVariableOverride(variable: string): SettingEnvOverride<boolean> {
   return {
     variable,
     parse(trimmed) {
-      const parsed = parseBooleanVariable(trimmed);
-      return parsed.ok && parsed.value !== undefined
-        ? { ok: true, value: parsed.value }
-        : { ok: false, rule: BOOLEAN_VARIABLE_RULE };
+      const given = trimmed.toLowerCase();
+      if (given === "true" || given === "1") return { ok: true, value: true };
+      if (given === "false" || given === "0") return { ok: true, value: false };
+      return { ok: false, rule: BOOLEAN_VARIABLE_RULE };
     },
   };
 }

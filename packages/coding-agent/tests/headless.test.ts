@@ -4,10 +4,11 @@ import { chmod, cp, mkdir, readdir, realpath, symlink } from "node:fs/promises";
 import { basename, delimiter, join } from "node:path";
 import { createCustomProvider } from "@coding-agent/ai";
 import type { ChildProcessLauncher } from "@coding-agent/tools";
-import { type AgentRunConfig, openRun } from "../src/agent-run-factory.ts";
+import { openRun } from "../src/agent-run-factory.ts";
 import { BUILD_INFO } from "../src/build-info.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import { AUTOMATIC_COMPACTION_STOPPED_NOTICE } from "../src/compaction/compactor.ts";
+import type { CompactionSettings } from "../src/compaction/settings.ts";
 import { SUMMARY_SYSTEM_PROMPT } from "../src/compaction/summary-request.ts";
 import type { ProviderId } from "../src/flags.ts";
 import {
@@ -1568,6 +1569,124 @@ describe("a headless run and the Settings File", () => {
     },
   );
 
+  it.each<{
+    name: string;
+    text: string;
+    env: Record<string, string>;
+    problem: (path: string) => string;
+  }>([
+    {
+      name: "an invalid file before every key",
+      text: `{"compaction": {"enabled": "${secret}"}, "retry": {"maxRetries": 99}`,
+      env: { CODING_AGENT_COMPACTION: "fasle" },
+      problem: (path: string) => `${path} is not valid JSON`,
+    },
+    {
+      name: "the compaction keys before the retry keys",
+      text: JSON.stringify({
+        retry: { enabled: secret, maxRetries: 99 },
+        compaction: { keptMessagesBudget: 0 },
+      }),
+      env: {},
+      problem: (path: string) =>
+        `compaction.keptMessagesBudget in ${path} must be a whole number above zero`,
+    },
+    {
+      name: "CODING_AGENT_COMPACTION before the retry keys",
+      text: JSON.stringify({ retry: { enabled: secret } }),
+      env: { CODING_AGENT_COMPACTION: "fasle" },
+      problem: () => "CODING_AGENT_COMPACTION must be true, 1, false or 0",
+    },
+    {
+      name: "retry.enabled before retry.maxRetries",
+      text: JSON.stringify({ retry: { maxRetries: 11, enabled: secret } }),
+      env: {},
+      problem: (path: string) => `retry.enabled in ${path} must be true or false`,
+    },
+    {
+      name: "retry.maxRetries above its bound",
+      text: JSON.stringify({ retry: { maxRetries: 11 }, steeringMode: secret }),
+      env: {},
+      problem: (path: string) => `retry.maxRetries in ${path} must be a whole number from 0 to 10`,
+    },
+  ])("exits 2 with one line and no value, reporting $name", async ({ text, env, problem }) => {
+    const { settings, prepare } = withSettings((path) => Bun.write(path, text));
+    await runNamedTask(
+      inOrder([googleTurn({ text: "never reached" })]),
+      ({ result, stderr, sent, outputDir }) => {
+        expect(result).toEqual({ exitCode: 2 });
+        expect(stderr).toBe(`coding-agent: invalid configuration: ${problem(settings.path)}\n`);
+        expect(sent).toHaveLength(0);
+        expect(existsSync(outputDir)).toBe(false);
+      },
+      { prepare, env },
+    );
+  });
+
+  it.each([
+    { retry: { enabled: false, maxRetries: 5 }, bound: 0 },
+    { retry: { maxRetries: 0 }, bound: 0 },
+    { retry: { maxRetries: 1 }, bound: 1 },
+    { retry: {}, bound: 2 },
+  ])(
+    "retries each request $bound times for retry $retry and records the bound in run.json",
+    async ({ retry, bound }) => {
+      const { prepare } = withSettings((path) => Bun.write(path, JSON.stringify({ retry })));
+      await runNamedTask(
+        replayRejection("opencode/http-503.synthetic.json", 503),
+        async ({ result, sent, outputDir }) => {
+          expect(result.exitCode).toBe(1);
+          expect(sent).toHaveLength(bound + 1);
+          const record = await Bun.file(join(outputDir, "run.json")).json();
+          expect(record).toMatchObject({ schemaVersion: 2, transportRetryBound: bound });
+        },
+        {
+          prepare,
+          target: { provider: "opencode", model: "deepseek-v4.1-flash" },
+          env: { OPENCODE_API_KEY: secret },
+        },
+      );
+    },
+  );
+
+  it("records the highest bound, 10, in run.json", async () => {
+    const { prepare } = withSettings((path) =>
+      Bun.write(path, JSON.stringify({ retry: { maxRetries: 10 } })),
+    );
+    await runNamedTask(
+      inOrder([googleTurn({ text: "done" })]),
+      async ({ outputDir }) => {
+        const record = await Bun.file(join(outputDir, "run.json")).json();
+        expect(record.transportRetryBound).toBe(10);
+      },
+      { prepare, profile: "terminalbench" },
+    );
+  });
+
+  it("ignores the interactive-only keys and unknown keys without a line", async () => {
+    const { prepare } = withSettings((path) =>
+      Bun.write(
+        path,
+        JSON.stringify({
+          steeringMode: secret,
+          followUpMode: 7,
+          defaultModel: "openai/*",
+          future: { retry: secret },
+        }),
+      ),
+    );
+    await runNamedTask(
+      inOrder([googleTurn({ text: "done" })]),
+      ({ result, stderr }) => {
+        expect(result.exitCode).toBe(0);
+        expect(stderr).toBe(
+          "coding-agent: succeeded; workspace changed: no\n" + "coding-agent: usage: ↑0 ↓0 $0.00\n",
+        );
+      },
+      { prepare },
+    );
+  });
+
   it("runs when compaction holds a key that it does not know", async () => {
     const { prepare } = withSettings((path) =>
       Bun.write(path, JSON.stringify({ compaction: { reserveTokens: "bogus" } })),
@@ -1583,7 +1702,7 @@ describe("a headless run and the Settings File", () => {
   });
 
   it("binds the same compaction values under --profile default and terminalbench", async () => {
-    const bound: Record<string, AgentRunConfig["compaction"]> = {};
+    const bound: Record<string, CompactionSettings> = {};
     for (const profile of ["default", "terminalbench"] as const) {
       const { prepare } = withSettings((path) =>
         Bun.write(
@@ -1603,7 +1722,7 @@ describe("a headless run and the Settings File", () => {
           profile,
           env: { CODING_AGENT_COMPACTION: "false" },
           openRun: (config, ...rest) => {
-            bound[profile] = config.compaction;
+            bound[profile] = config.getSettings().compaction;
             return openRun(config, ...rest);
           },
         },
@@ -1619,7 +1738,7 @@ describe("a headless run and the Settings File", () => {
   });
 
   it("binds the defaults with no Settings File and no variable", async () => {
-    let compaction: AgentRunConfig["compaction"] | undefined;
+    let compaction: CompactionSettings | undefined;
     await runNamedTask(
       inOrder([googleTurn({ text: "done" })]),
       ({ result }) => {
@@ -1627,7 +1746,7 @@ describe("a headless run and the Settings File", () => {
       },
       {
         openRun: (config, ...rest) => {
-          compaction = config.compaction;
+          compaction = config.getSettings().compaction;
           return openRun(config, ...rest);
         },
       },
@@ -1640,22 +1759,27 @@ describe("a headless run and the Settings File", () => {
     });
   });
 
-  it("is never read from the repository or the working directory", async () => {
-    await runNamedTask(
-      inOrder([googleTurn({ text: "done" })]),
-      ({ result, stderr }) => {
-        expect(result.exitCode).toBe(0);
-        expect(stderr).not.toContain("invalid configuration");
-      },
-      {
-        prepare: async (repoRoot, _outputDir, directory) => {
-          await Bun.write(join(repoRoot, "settings.json"), "not json");
-          await Bun.write(join(repoRoot, ".coding-agent", "settings.json"), "not json");
-          await Bun.write(join(directory, "settings.json"), "not json");
+  it.each(["default", "terminalbench"] as const)(
+    "is never read from the repository or the working directory under --profile %s",
+    async (profile) => {
+      await runNamedTask(
+        inOrder([googleTurn({ text: "done" })]),
+        ({ result, stderr }) => {
+          expect(result.exitCode).toBe(0);
+          expect(stderr).not.toContain("invalid configuration");
+          expect(stderr).not.toContain("settings.json");
         },
-      },
-    );
-  });
+        {
+          prepare: async (repoRoot, _outputDir, directory) => {
+            await Bun.write(join(repoRoot, "settings.json"), "not json");
+            await Bun.write(join(repoRoot, ".coding-agent", "settings.json"), "not json");
+            await Bun.write(join(directory, "settings.json"), "not json");
+          },
+          profile,
+        },
+      );
+    },
+  );
 });
 
 describe("a headless run that compacts", () => {

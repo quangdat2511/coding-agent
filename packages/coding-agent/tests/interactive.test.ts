@@ -36,7 +36,7 @@ import {
 } from "../src/interactive.ts";
 import type { SessionRequest, WorktreeRequest } from "../src/interactive-args.ts";
 import type { ReadKeybindingsText } from "../src/keybindings-file.ts";
-import type { ModelPortConfig } from "../src/model-port.ts";
+import type { SessionModelConfig } from "../src/model-port.ts";
 import {
   createProviderDirectoryStartup,
   type ProviderDirectoryStartup,
@@ -48,7 +48,9 @@ import { SCHEMA_VERSION } from "../src/session-file.ts";
 import { nodeHostProbes, shownPath } from "../src/session-lock.ts";
 import { NAMING_SYSTEM_PROMPT } from "../src/session-name.ts";
 import { sessionsFolder } from "../src/sessions-folder.ts";
-import type { ReadSettingsText } from "../src/settings-file.ts";
+import { DiskSettingsStorage } from "../src/settings/disk-storage.ts";
+import { type DiskSettingsManagerOptions, SettingsManager } from "../src/settings/manager.ts";
+import { InMemorySettingsStorage, type SettingsStorage } from "../src/settings/storage.ts";
 import { worktreeFolderName } from "../src/worktree.ts";
 import { awaitApproval, awaitIdle, type FakeTui, fakeTui, waitFor } from "./support/fake-tui.ts";
 import { git, initRepository } from "./support/git.ts";
@@ -143,7 +145,8 @@ interface Setup {
   readonly extensions?: readonly string[];
   readonly noExtensions?: true;
   readonly trustRepoExtensions?: true;
-  readonly readSettingsText?: ReadSettingsText;
+  readonly trustRepoSettings?: true;
+  readonly createSettingsManager?: InteractiveOptions["createSettingsManager"];
   readonly readKeybindingsText?: ReadKeybindingsText;
   readonly cacheWarmingClock?: FakeWarmingClock;
 }
@@ -187,6 +190,9 @@ function start(setup: Setup = {}) {
       ...(setup.trustRepoExtensions === undefined
         ? {}
         : { trustRepoExtensions: setup.trustRepoExtensions }),
+      ...(setup.trustRepoSettings === undefined
+        ? {}
+        : { trustRepoSettings: setup.trustRepoSettings }),
     },
     cwd: setup.cwd ?? repoRoot,
     // The Session lock goes to a temporary CODING_AGENT_HOME, never the developer's.
@@ -206,7 +212,9 @@ function start(setup: Setup = {}) {
         ? {}
         : { prepareAgentRuns: setup.prepare }
       : { prepareAgentRuns: scriptedAgent().prepare }),
-    ...(setup.readSettingsText === undefined ? {} : { readSettingsText: setup.readSettingsText }),
+    ...(setup.createSettingsManager === undefined
+      ? {}
+      : { createSettingsManager: setup.createSettingsManager }),
     ...(setup.readKeybindingsText === undefined
       ? {}
       : { readKeybindingsText: setup.readKeybindingsText }),
@@ -246,6 +254,45 @@ const sessionLinesOf = (root: string, sessionId: string, objective: string, minu
 ];
 const saveSession = (root: string, sessionId: string, objective: string, minute = "11:00") =>
   writeSessionLines(folderOf(root), sessionId, sessionLinesOf(root, sessionId, objective, minute));
+
+// Keeps the Settings Manager that the run creates, so a test can change a setting under it.
+function heldSettings() {
+  const created: { options: DiskSettingsManagerOptions; manager: SettingsManager }[] = [];
+  const latest = () => {
+    const held = created.at(-1);
+    if (held === undefined) throw new Error("no Settings Manager was created");
+    return held;
+  };
+  return {
+    created,
+    options: () => latest().options,
+    manager: () => latest().manager,
+    create: async (options: DiskSettingsManagerOptions) => {
+      const manager = await SettingsManager.create(options);
+      created.push({ options, manager });
+      return manager;
+    },
+  };
+}
+
+// A storage whose writes take a while, so a run that does not wait for them ends first.
+const slowWrites = (storage: SettingsStorage): SettingsStorage => ({
+  globalPath: storage.globalPath,
+  ...(storage.repo === undefined ? {} : { repo: storage.repo }),
+  repoStatus: () => storage.repoStatus(),
+  read: (scope) => storage.read(scope),
+  update: async (scope, change) => {
+    await Bun.sleep(100);
+    await storage.update(scope, change);
+  },
+});
+
+const writeRepoSettings = async (root: string, settings: unknown) => {
+  await mkdir(join(root, ".coding-agent"), { recursive: true });
+  const path = join(root, ".coding-agent", "settings.json");
+  await writeFile(path, typeof settings === "string" ? settings : JSON.stringify(settings));
+  return path;
+};
 
 // Ends a run whose Coding Task has settled.
 async function finish(run: ReturnType<typeof start>): Promise<void> {
@@ -441,14 +488,6 @@ describe("the Session", () => {
 describe("the Settings File", () => {
   const settingsPath = () => join(agentHome, "settings.json");
 
-  // Reads the real file and records each path read.
-  const recordingRead = (paths: string[]): ReadSettingsText => {
-    return async (path) => {
-      paths.push(path);
-      return await Bun.file(path).text();
-    };
-  };
-
   it("is one startup notice, without the value, when it is not valid JSON, and the start goes on", async () => {
     await writeFile(settingsPath(), `{"compaction": {"enabled": ${secret}}}`);
     const run = start();
@@ -462,15 +501,12 @@ describe("the Settings File", () => {
   });
 
   it("is one startup notice with the error code when it cannot be read", async () => {
-    const run = start({
-      readSettingsText: async () => {
-        throw Object.assign(new Error("permission denied"), { code: "EACCES" });
-      },
-    });
+    await mkdir(settingsPath());
+    const run = start();
     await waitFor(() => run.tui.mounted(), "the TUI");
 
     expect(notices(run.tui.latest())).toEqual([
-      "Ignored settings.json: it cannot be read (EACCES). Using the default values.",
+      "Ignored settings.json: it cannot be read (EISDIR). Using the default values.",
     ]);
     await finish(run);
   });
@@ -513,23 +549,100 @@ describe("the Settings File", () => {
     await waitFor(() => run.tui.mounted(), "the TUI");
 
     expect(notices(run.tui.latest())).toEqual([
-      "Scoped models: ignored entries 4, 6, 7, 8, 9, 10, 11, 12 in settings.json. Use a Model Reference or an object with model and optional thinkingLevel (off, low, medium, high or max). Globs are unsupported.",
       "Ignored defaultThinkingLevel in settings.json: it must be off, low, medium, high or max.",
+      "Scoped models: ignored entries 4, 6, 7, 8, 9, 10, 11, 12 in settings.json. Use a Model Reference or an object with model and optional thinkingLevel (off, low, medium, high or max). Globs are unsupported.",
     ]);
     expect(run.stderr).toEqual([]);
     await finish(run);
   });
 
-  it("is never read from the repository", async () => {
+  it("skips an untrusted Repository Settings File with one notice that names its path and the flag", async () => {
     await writeFile(join(repoRoot, "settings.json"), "not json");
-    await mkdir(join(repoRoot, ".coding-agent"));
-    await writeFile(join(repoRoot, ".coding-agent", "settings.json"), "not json");
-    const paths: string[] = [];
-    const run = start({ readSettingsText: recordingRead(paths) });
+    const path = await writeRepoSettings(repoRoot, "not json");
+    const run = start({ trustRepoExtensions: true });
     await waitFor(() => run.tui.mounted(), "the TUI");
 
-    expect(paths).toEqual([settingsPath()]);
-    expect(notices(run.tui.latest())).toEqual([]);
+    expect(notices(run.tui.latest())).toEqual([
+      `Untrusted Repository Settings File skipped (${path}). Pass --trust-repo-settings to load it.`,
+    ]);
+    await finish(run);
+  });
+
+  it("loads the Repository Settings File with --trust-repo-settings, and ignores global-only and invalid keys in it", async () => {
+    await writeFile(
+      settingsPath(),
+      JSON.stringify({ compaction: { contextWindow: 200_000 }, steeringMode: "all" }),
+    );
+    await writeRepoSettings(repoRoot, {
+      cacheWarming: "streaming",
+      compaction: { contextWindow: 1 },
+      retry: { maxRetries: 10 },
+      steeringMode: secret,
+      followUpMode: "all",
+      notices: { cacheWarming: true },
+    });
+    const settings = heldSettings();
+    const run = start({ trustRepoSettings: true, createSettingsManager: settings.create });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(notices(run.tui.latest())).toEqual([
+      "Ignored cacheWarming in .coding-agent/settings.json: it can only be set in the Global Settings File.",
+      "Ignored compaction in .coding-agent/settings.json: it can only be set in the Global Settings File.",
+      "Ignored retry in .coding-agent/settings.json: it can only be set in the Global Settings File.",
+      "Ignored steeringMode in .coding-agent/settings.json: it must be one-at-a-time or all. Using the value in settings.json.",
+    ]);
+    expect(settings.manager().getSettings()).toMatchObject({
+      cacheWarming: "idle",
+      compaction: { contextWindow: 200_000 },
+      retry: { maxRetries: 2 },
+      steeringMode: "all",
+      followUpMode: "all",
+      notices: { cacheWarming: true },
+    });
+    await finish(run);
+  });
+
+  it("does not trust repository extensions with --trust-repo-settings", async () => {
+    await mkdir(join(repoRoot, ".coding-agent", "extensions"), { recursive: true });
+    await writeFile(
+      join(repoRoot, ".coding-agent", "extensions", "repo.ts"),
+      'throw new Error("an untrusted extension must not run");\n',
+    );
+    const run = start({ trustRepoSettings: true });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    const shown = notices(run.tui.latest());
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toContain("--trust-repo-extensions");
+    await finish(run);
+  });
+
+  it("is loaded for the Repository Root before any Extension", async () => {
+    const marker = join(repoRoot, "extension-loaded");
+    const extension = join(repoRoot, "marker.ts");
+    await writeFile(
+      extension,
+      [
+        'import { writeFileSync } from "node:fs";',
+        `export default function () { writeFileSync(${JSON.stringify(marker)}, ""); }`,
+      ].join("\n"),
+    );
+    const loadedFirst: boolean[] = [];
+    const settings = heldSettings();
+    const run = start({
+      prepare: undefined,
+      launcher: realLauncher(),
+      extensions: [extension],
+      createSettingsManager: async (options) => {
+        loadedFirst.push(!existsSync(marker));
+        return await settings.create(options);
+      },
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(loadedFirst).toEqual([true]);
+    expect(existsSync(marker)).toBe(true);
+    expect(settings.options()).toMatchObject({ home: agentHome, repoRoot });
     await finish(run);
   });
 
@@ -544,7 +657,9 @@ describe("the Settings File", () => {
       expect(notices(run.tui.latest())).toEqual([
         "Ignored compaction.outputReserve in settings.json: it must be a whole number above zero. Using 16,384.",
       ]);
-      expect(configs.map(({ compaction }) => compaction.outputReserve)).toEqual([16_384]);
+      expect(configs.map(({ getSettings }) => getSettings().compaction.outputReserve)).toEqual([
+        16_384,
+      ]);
       expect(run.stderr).toEqual([]);
       await finish(run);
     },
@@ -562,7 +677,7 @@ describe("the Settings File", () => {
     expect(notices(run.tui.latest())).toEqual([
       "Ignored CODING_AGENT_COMPACTION: it must be true, 1, false or 0.",
     ]);
-    expect(configs.map(({ compaction }) => compaction.enabled)).toEqual([false]);
+    expect(configs.map(({ getSettings }) => getSettings().compaction.enabled)).toEqual([false]);
     expect(run.tui.latest().session.autoCompactEnabled).toBe(false);
     await finish(run);
   });
@@ -588,7 +703,7 @@ describe("the Settings File", () => {
     await waitFor(() => run.tui.mounted(), "the TUI");
 
     expect(notices(run.tui.latest())).toEqual([]);
-    expect(configs.map(({ compaction }) => compaction)).toEqual([
+    expect(configs.map(({ getSettings }) => getSettings().compaction)).toEqual([
       { enabled: false, contextWindow: 200_000, outputReserve: 8_192, keptMessagesBudget: 30_000 },
     ]);
     await finish(run);
@@ -606,7 +721,7 @@ describe("the Settings File", () => {
       "Ignored compaction.outputReserve in settings.json: it must be a whole number above zero. Using 16,384.",
       "Ignored compaction.keptMessagesBudget in settings.json: it must be a whole number above zero. Using 20,000.",
     ]);
-    expect(configs.map(({ compaction }) => compaction)).toEqual([
+    expect(configs.map(({ getSettings }) => getSettings().compaction)).toEqual([
       {
         enabled: true,
         contextWindow: 1_000_000,
@@ -617,23 +732,27 @@ describe("the Settings File", () => {
     await finish(run);
   });
 
-  it("is read once at startup, and Ctrl+N and Ctrl+R do not read it again", async () => {
+  it("is not read again by Ctrl+N or Ctrl+R", async () => {
     const SAVED_ID = "9f8e7d6c-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
     await saveSession(repoRoot, SAVED_ID, "fix login redirect");
     await writeFile(
       settingsPath(),
       JSON.stringify({ scopedModels: secret, defaultThinkingLevel: "off" }),
     );
-    const paths: string[] = [];
+    const settings = heldSettings();
     const run = start({
       sessionIds: [SESSION_ID, "7c6b5a49-4c1d-4e5f-9a6b-7c8d9e0f1a2b"],
-      readSettingsText: recordingRead(paths),
+      createSettingsManager: settings.create,
     });
     await waitFor(() => run.tui.mounted(), "the TUI");
     const scopeNotice = "Ignored scopedModels in settings.json: it must be an array.";
     expect(notices(run.tui.latest())).toEqual([scopeNotice]);
     await runCodingTask(run.tui, "first");
-    const edited = JSON.stringify({ scopedModels: ["future/model"], defaultThinkingLevel: null });
+    const edited = JSON.stringify({
+      scopedModels: ["future/model"],
+      defaultThinkingLevel: null,
+      compaction: { enabled: false },
+    });
     await writeFile(settingsPath(), edited);
 
     expect(await run.tui.act("session.new", { discard: 0 })).toMatchObject({ ok: true });
@@ -641,7 +760,13 @@ describe("the Settings File", () => {
       ok: true,
     });
 
-    expect(paths).toEqual([settingsPath()]);
+    expect(settings.created).toHaveLength(1);
+    expect(settings.manager().getSettings()).toMatchObject({
+      scopedModels: [],
+      defaultThinkingLevel: "off",
+      compaction: { enabled: true },
+    });
+    expect(run.tui.latest().session.autoCompactEnabled).toBe(true);
     expect(notices(run.tui.latest())).not.toContain(scopeNotice);
     expect(notices(run.tui.latest()).join("\n")).not.toContain("defaultThinkingLevel");
     await quit(run);
@@ -664,10 +789,10 @@ describe("the Settings File", () => {
     await waitFor(() => run.tui.mounted(), "the TUI");
 
     expect(notices(run.tui.latest())).toEqual([
-      "Ignored cacheWarming in settings.json: it must be off, streaming or idle. Using idle.",
       "Ignored CODING_AGENT_CACHE_WARMING: it must be off, streaming or idle.",
-      "Ignored notices.cacheWarming in settings.json: it must be true or false. Using false.",
+      "Ignored cacheWarming in settings.json: it must be off, streaming or idle. Using idle.",
       "Ignored CODING_AGENT_CACHE_WARMING_NOTICES: it must be true, 1, false or 0.",
+      "Ignored notices.cacheWarming in settings.json: it must be true or false. Using false.",
     ]);
     await finish(run);
   });
@@ -801,6 +926,314 @@ describe("the Settings File", () => {
       );
     },
   );
+});
+
+describe("a setting changed while the Session is open", () => {
+  const settingsPath = () => join(agentHome, "settings.json");
+  const unavailable = () =>
+    new Response("unavailable", { status: 503, headers: { "retry-after-ms": "0" } });
+
+  const opened = async (setup: Setup = {}) => {
+    const settings = heldSettings();
+    const run = start({ createSettingsManager: settings.create, ...setup });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    return { run, settings };
+  };
+
+  it("shows compaction.contextWindow and compaction.enabled at once for a model that declares no window", async () => {
+    const { run, settings } = await opened();
+    await runCodingTask(run.tui, "Make the tests pass");
+    expect(run.tui.latest().session.context?.window).toBe(
+      DEFAULT_COMPACTION_SETTINGS.contextWindow,
+    );
+
+    void settings.manager().set("compaction.contextWindow", 50_000, "global");
+    void settings.manager().set("compaction.enabled", false, "global");
+
+    expect(run.tui.latest().session.context?.window).toBe(50_000);
+    expect(run.tui.latest().session.autoCompactEnabled).toBe(false);
+    await finish(run);
+  });
+
+  it("keeps the Context Window that the model declares", async () => {
+    await writeFile(
+      join(agentHome, "models.json"),
+      JSON.stringify({
+        providers: {
+          local: {
+            variant: "chat_completions",
+            baseUrl: "http://127.0.0.1:9/v1",
+            models: [{ id: "m", name: "M", contextWindow: 128_000 }],
+          },
+        },
+      }),
+    );
+    const { run, settings } = await opened({ provider: "local", model: "m" });
+    await runCodingTask(run.tui, "Make the tests pass");
+
+    void settings.manager().set("compaction.contextWindow", 50_000, "global");
+
+    expect(run.tui.latest().session.context?.window).toBe(128_000);
+    await finish(run);
+  });
+
+  it("shows the changed Context Window after Ctrl+N", async () => {
+    const { run, settings } = await opened({
+      sessionIds: [SESSION_ID, "7c6b5a49-4c1d-4e5f-9a6b-7c8d9e0f1a2b"],
+    });
+    expect(await run.tui.act("session.new", { discard: 0 })).toMatchObject({ ok: true });
+    await runCodingTask(run.tui, "Make the tests pass");
+
+    void settings.manager().set("compaction.contextWindow", 50_000, "global");
+
+    expect(run.tui.latest().session.context?.window).toBe(50_000);
+    await finish(run);
+  });
+
+  it.each(["off", "streaming"])(
+    "stops an idle Session's Cache Warming at once when cacheWarming becomes %s",
+    async (mode) => {
+      const clock = new FakeWarmingClock();
+      await withProvider(replay("anthropic/text-turn.txt"), async () => {
+        const { run, settings } = await opened({
+          prepare: undefined,
+          launcher: realLauncher(),
+          provider: "anthropic",
+          model: "claude-haiku-4-5",
+          cacheWarmingClock: clock,
+          env: offlineEnv({ ANTHROPIC_API_KEY: secret, CODING_AGENT_CACHE_RETENTION: "short" }),
+        });
+        try {
+          await submit(run.tui, "first task");
+          await awaitOutcomes(run.tui, 1);
+          await awaitIdle(run.tui);
+          expect(clock.pending).toBe(1);
+
+          void settings.manager().set("cacheWarming", mode, "global");
+          expect(clock.pending).toBe(0);
+
+          void settings.manager().set("cacheWarming", "idle", "global");
+          await submit(run.tui, "second task");
+          await awaitOutcomes(run.tui, 2);
+          await awaitIdle(run.tui);
+          expect(clock.pending).toBe(1);
+        } finally {
+          await finish(run);
+        }
+      });
+    },
+  );
+
+  it("shows or hides Cache Warming notices with notices.cacheWarming", async () => {
+    const savedId = "9f8e7d6c-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+    await writeSessionLines(folderOf(repoRoot), savedId, [
+      ...sessionLinesOf(repoRoot, savedId, "fix login redirect"),
+      recordLine("usage", {
+        kind: "cache_warm",
+        occurredAt: "2026-12-09T10:05:00.000Z",
+        provider: "anthropic",
+        model: "claude-haiku-4-5",
+        usage: {
+          inputTokens: 0,
+          outputTokens: 1,
+          cost: { input: 0, output: 0.003, cacheRead: 0, cacheWrite: 0, total: 0.003 },
+        },
+      }),
+    ]);
+    const { run, settings } = await opened();
+    const warmNotices = async () => {
+      expect(await run.tui.act("session.resume", { sessionId: savedId, discard: 0 })).toEqual({
+        ok: true,
+      });
+      const shown = notices(run.tui.latest()).filter((text) => text.startsWith("Cache warmed"));
+      expect(await run.tui.act("session.new", { discard: 0 })).toMatchObject({ ok: true });
+      return shown.length;
+    };
+
+    expect(await warmNotices()).toBe(0);
+    void settings.manager().set("notices.cacheWarming", true, "global");
+    expect(await warmNotices()).toBe(1);
+    void settings.manager().set("notices.cacheWarming", false, "global");
+    expect(await warmNotices()).toBe(0);
+    await finish(run);
+  });
+
+  it("takes steeringMode at the next boundary", async () => {
+    const answer = Promise.withResolvers<void>();
+    const turn = replay("anthropic/text-turn.txt");
+    await withProvider(
+      async (request) => {
+        await answer.promise;
+        return turn(request);
+      },
+      async (sent) => {
+        const { run, settings } = await opened({
+          prepare: undefined,
+          launcher: realLauncher(),
+          provider: "anthropic",
+          model: "claude-haiku-4-5",
+          env: offlineEnv({ ANTHROPIC_API_KEY: secret }),
+        });
+        try {
+          await submit(run.tui, "first task");
+          await waitFor(() => sent.length === 1, "the first request");
+          await submit(run.tui, "steer one");
+          await submit(run.tui, "steer two");
+          void settings.manager().set("steeringMode", "all", "global");
+          answer.resolve();
+          await awaitOutcomes(run.tui, 1);
+          await awaitIdle(run.tui);
+
+          const second = JSON.stringify(sent[1]?.body);
+          expect(second).toContain("steer one");
+          expect(second).toContain("steer two");
+        } finally {
+          await finish(run);
+        }
+      },
+    );
+  });
+
+  it("takes followUpMode at the next boundary", async () => {
+    const { run, settings } = await opened();
+    await submit(run.tui, "first");
+    await awaitApproval(run.tui);
+    for (const text of ["second", "third"]) {
+      await run.tui.act("session.submit", { text, kind: "followUp" });
+    }
+    void settings.manager().set("followUpMode", "all", "global");
+
+    await decide(run.tui, "allow");
+    await awaitOutcomes(run.tui, 1);
+    await awaitApproval(run.tui);
+    expect(run.tui.latest().queue.items).toEqual([]);
+    await finish(run);
+  });
+
+  it("binds retry.* to the next Agent Run and leaves the active one alone", async () => {
+    await writeFile(settingsPath(), JSON.stringify({ retry: { maxRetries: 0 } }));
+    const answer = Promise.withResolvers<void>();
+    await withProvider(
+      async () => {
+        await answer.promise;
+        return unavailable();
+      },
+      async (sent) => {
+        const { run, settings } = await opened({ prepare: undefined, launcher: realLauncher() });
+        try {
+          await submit(run.tui, "first task");
+          await waitFor(() => sent.length === 1, "the first request");
+          void settings.manager().set("retry.maxRetries", 2, "global");
+          answer.resolve();
+          await awaitOutcomes(run.tui, 1);
+          await awaitIdle(run.tui);
+          expect(sent).toHaveLength(1);
+
+          await submit(run.tui, "second task");
+          await awaitOutcomes(run.tui, 2);
+          await awaitIdle(run.tui);
+          expect(sent).toHaveLength(4);
+
+          void settings.manager().set("retry.enabled", false, "global");
+          await submit(run.tui, "third task");
+          await awaitOutcomes(run.tui, 3);
+          await awaitIdle(run.tui);
+          expect(sent).toHaveLength(5);
+        } finally {
+          await finish(run);
+        }
+      },
+    );
+  });
+
+  it("binds retry.* to the naming request of the next Session", async () => {
+    await writeFile(settingsPath(), JSON.stringify({ retry: { maxRetries: 0 } }));
+    const naming: SentRequest[] = [];
+    await withProvider(
+      replay("anthropic/text-turn.txt"),
+      async () => {
+        const { run, settings } = await opened({
+          prepare: undefined,
+          launcher: realLauncher(),
+          provider: "anthropic",
+          model: "claude-haiku-4-5",
+          env: offlineEnv({ ANTHROPIC_API_KEY: secret }),
+        });
+        try {
+          void settings.manager().set("retry.maxRetries", 1, "global");
+          await submit(run.tui, "first task");
+          await waitFor(() => naming.length === 2, "the retried naming request");
+          await awaitOutcomes(run.tui, 1);
+          await awaitIdle(run.tui);
+          expect(naming).toHaveLength(2);
+        } finally {
+          await finish(run);
+        }
+      },
+      { respond: unavailable, sent: naming },
+    );
+  });
+
+  it("sends a Cache Warming refresh once, whatever retry.maxRetries is", async () => {
+    await writeFile(settingsPath(), JSON.stringify({ retry: { maxRetries: 3 } }));
+    const clock = new FakeWarmingClock();
+    let warming = false;
+    const recorded = await Bun.file(
+      join(import.meta.dir, "fixtures/anthropic/text-turn.txt"),
+    ).text();
+    // Large enough that the expected savings of one refresh pass the minimum.
+    const turn = recorded.replace('"input_tokens":25', '"input_tokens":900000');
+    await withProvider(
+      () =>
+        warming
+          ? unavailable()
+          : new Response(turn, { headers: { "content-type": "text/event-stream" } }),
+      async (sent) => {
+        const { run } = await opened({
+          prepare: undefined,
+          launcher: realLauncher(),
+          provider: "anthropic",
+          model: "claude-haiku-4-5",
+          cacheWarmingClock: clock,
+          env: offlineEnv({ ANTHROPIC_API_KEY: secret, CODING_AGENT_CACHE_RETENTION: "short" }),
+        });
+        try {
+          await submit(run.tui, "first task");
+          await awaitOutcomes(run.tui, 1);
+          await awaitIdle(run.tui);
+          expect(sent).toHaveLength(1);
+          warming = true;
+          clock.advanceBy(270_000);
+          clock.fireDue();
+          expect(clock.pending).toBe(0);
+          // The warmer arms its next refresh only once the failed one has ended.
+          await waitFor(() => clock.pending === 1, "the end of the warm request");
+          expect(sent).toHaveLength(2);
+        } finally {
+          await finish(run);
+        }
+      },
+    );
+  });
+
+  it.each(["Quit", "a signal"])("is on disk before %s ends the run", async (end) => {
+    const storage = new InMemorySettingsStorage();
+    let manager: SettingsManager | undefined;
+    const run = start({
+      createSettingsManager: async (options) => {
+        manager = await SettingsManager.fromStorage(slowWrites(storage), options);
+        return manager;
+      },
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    void manager?.set("followUpMode", "all", "global");
+
+    if (end === "Quit") expect(run.tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+    else run.controller.abort();
+
+    expect(await run.exited).toBe(end === "Quit" ? 0 : 130);
+    expect(JSON.parse(storage.text("global") ?? "{}")).toEqual({ followUpMode: "all" });
+  });
 });
 
 describe("a Coding Task", () => {
@@ -2021,7 +2454,7 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
   it("takes the resumed Session's model, and keeps one given with --provider and --model", async () => {
     await save(NEWEST_ID, "add rate limits", lite, "12:00");
     await save(SAVED_ID, "fix login redirect", flash);
-    const models: ModelPortConfig[] = [];
+    const models: SessionModelConfig[] = [];
     const following = start({ withoutModel: true, prepare: scriptedAgent({ models }).prepare });
     await waitFor(() => following.tui.mounted(), "the TUI");
 
@@ -2478,7 +2911,7 @@ describe("the model, without --provider and --model", () => {
     await save(OTHER_ID, "used first", "11:00", flash);
     await save(SESSION_ID, "used last", "12:00", lite);
     await saveWithoutModelTurn(NEWEST_ID, "13:00");
-    const models: ModelPortConfig[] = [];
+    const models: SessionModelConfig[] = [];
 
     const run = await opened({
       withoutModel: true,
@@ -2551,6 +2984,175 @@ describe("the model, without --provider and --model", () => {
     expect(await Bun.file(path).text()).toBe(before);
     expect(existsSync(join(folder(), `${SESSION_ID}.lock`))).toBe(false);
     expect(run.tui.mounted()).toBe(false);
+  });
+
+  describe("with a defaultModel", () => {
+    const NEW_ID = "7c6b5a49-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+    const settingsPath = () => join(agentHome, "settings.json");
+    const setDefault = (defaultModel: string) =>
+      writeFile(settingsPath(), JSON.stringify({ defaultModel }));
+    const ofFlash = `${flash.provider}/${flash.id}`;
+
+    it.each([ofFlash, flash.id])(
+      "starts a new Session with %s when no Session has a Model Turn",
+      async (reference) => {
+        await saveWithoutModelTurn(OTHER_ID, "13:00");
+        await setDefault(reference);
+        const models: SessionModelConfig[] = [];
+
+        const run = await opened({
+          withoutModel: true,
+          prepare: scriptedAgent({ models }).prepare,
+        });
+
+        expect(run.tui.latest().session.model).toMatchObject(shown(flash));
+        expect(models.map(({ model }) => shown(model))).toEqual([shown(flash)]);
+        expect(notices(run.tui.latest())).toEqual([]);
+        await quit(run);
+      },
+    );
+
+    it("gives it to a resumed Session when no Session has a Model Turn", async () => {
+      await saveWithoutModelTurn(SESSION_ID, "13:00");
+      await setDefault(ofFlash);
+
+      const run = await opened({ withoutModel: true, continueLatest: true });
+
+      expect(run.tui.latest().session).toMatchObject({ id: SESSION_ID, model: shown(flash) });
+      await quit(run);
+    });
+
+    it.each<{ name: string; setup: Setup }>([
+      { name: "--model", setup: {} },
+      {
+        name: "the model of the Session that --continue resumes",
+        setup: { withoutModel: true, continueLatest: true },
+      },
+      {
+        name: "the model of the Session that --session resumes",
+        setup: { withoutModel: true, session: { id: SESSION_ID, anyRoot: true } },
+      },
+      {
+        name: "the model of the newest Session with a Model Turn",
+        setup: { withoutModel: true, sessionId: NEW_ID },
+      },
+    ])("never reads it when $name applies", async ({ setup }) => {
+      await save(SESSION_ID, "used last", "12:00", lite);
+      await setDefault("nobody/no-such-model");
+
+      const run = await opened(setup);
+
+      expect(run.tui.latest().session.model).toMatchObject(shown(lite));
+      expect(notices(run.tui.latest()).join("\n")).not.toContain("defaultModel");
+      await quit(run);
+    });
+
+    it("takes the one of a trusted Repository Settings File over the global one", async () => {
+      await setDefault("nobody/no-such-model");
+      await writeRepoSettings(repoRoot, { defaultModel: ofFlash });
+
+      const run = await opened({ withoutModel: true, trustRepoSettings: true });
+
+      expect(run.tui.latest().session.model).toMatchObject(shown(flash));
+      await quit(run);
+    });
+
+    it("keeps the Session's model on Ctrl+N after the setting changes", async () => {
+      await setDefault(ofFlash);
+      const settings = heldSettings();
+      const run = await opened({
+        withoutModel: true,
+        sessionIds: [SESSION_ID, NEW_ID],
+        createSettingsManager: settings.create,
+      });
+      await settings.manager().set("defaultModel", `${lite.provider}/${lite.id}`, "global");
+
+      expect(await run.tui.act("session.new", { discard: 0 })).toMatchObject({ ok: true });
+
+      expect(run.tui.latest().session).toMatchObject({ id: NEW_ID, model: shown(flash) });
+      await quit(run);
+    });
+
+    const localProvider = (models: readonly string[]) => ({
+      variant: "chat_completions",
+      baseUrl: "http://127.0.0.1:9/v1",
+      models: models.map((id) => ({ id, name: id })),
+    });
+
+    it.each<{
+      name: string;
+      reference: string;
+      providers?: Record<string, unknown>;
+      message: (file: string) => string;
+    }>([
+      {
+        name: "an unknown model",
+        reference: `google/${secret}-pasted`,
+        message: (file) => `defaultModel in ${file} is not a known model`,
+      },
+      {
+        name: "an unknown provider",
+        reference: "pasted-by-mistake/large",
+        message: (file) => `defaultModel in ${file} is not a known model`,
+      },
+      {
+        name: "an id that two providers serve",
+        reference: "shared-model",
+        providers: {
+          one: localProvider(["shared-model"]),
+          two: localProvider(["shared-model"]),
+        },
+        message: (file) => `defaultModel in ${file} names more than one model`,
+      },
+      {
+        name: "a provider with an unusable configuration",
+        reference: "openai/gpt-5",
+        providers: { openai: { baseUrl: "not a url" } },
+        message: (file) => `defaultModel in ${file} has an unusable provider configuration`,
+      },
+      {
+        name: "a model without its credential",
+        reference: "anthropic/claude-sonnet-4-5",
+        message: (file) =>
+          `anthropic/claude-sonnet-4-5 from defaultModel in ${file} has no credential: set ANTHROPIC_API_KEY`,
+      },
+    ])(
+      "exits 2 on $name, naming the setting and its file",
+      async ({ reference, providers, message }) => {
+        await setDefault(reference);
+        if (providers !== undefined) {
+          await writeFile(join(agentHome, "models.json"), JSON.stringify({ providers }));
+        }
+
+        const run = start({ withoutModel: true });
+
+        expect(await run.exited).toBe(2);
+        expect(run.stderr.join("")).toBe(`coding-agent: ${message(settingsPath())}\n`);
+        expect(run.tui.mounted()).toBe(false);
+        expect(existsSync(join(folder(), `${SESSION_ID}.lock`))).toBe(false);
+      },
+    );
+
+    it("names the Repository Settings File when the failing value comes from it", async () => {
+      await setDefault(ofFlash);
+      const path = await writeRepoSettings(repoRoot, { defaultModel: "nobody/no-such-model" });
+
+      const run = start({ withoutModel: true, trustRepoSettings: true });
+
+      expect(await run.exited).toBe(2);
+      expect(run.stderr.join("")).toBe(
+        `coding-agent: defaultModel in ${path} is not a known model\n`,
+      );
+    });
+
+    it("exits 2 with no model when the setting itself is not valid", async () => {
+      await setDefault("openai/*");
+
+      const run = start({ withoutModel: true });
+
+      expect(await run.exited).toBe(2);
+      expect(run.stderr.join("")).toBe("coding-agent: No model: pass --model\n");
+    });
   });
 
   it("is checked only once the Session's lock is taken", async () => {
@@ -2982,6 +3584,83 @@ describe("a Session started with --worktree", () => {
     expect(run.stderr.join("")).toBe("");
     expect(run.tui.latest().session.model).toEqual({ provider: "google", id: "gemini-2.5-flash" });
     await finish(run);
+  }, 30_000);
+
+  it("prefers the model of the starting checkout over defaultModel, and falls back to it", async () => {
+    await writeFile(
+      join(agentHome, "settings.json"),
+      JSON.stringify({ defaultModel: "google/gemini-2.5-flash" }),
+    );
+    const startedWith = async () => {
+      const run = start({
+        launcher: realLauncher(),
+        worktree: { name: "fix-login" },
+        withoutModel: true,
+      });
+      await waitFor(() => run.tui.mounted() || run.stderr.length > 0, "the TUI or a refusal");
+      expect(run.stderr.join("")).toBe("");
+      const { id } = run.tui.latest().session.model;
+      await finish(run);
+      return id;
+    };
+
+    expect(await startedWith()).toBe("gemini-2.5-flash");
+    const mainId = "1a2b3c4d-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+    const lite = { provider: "google", id: READ_ONLY_RUN.model, name: "Flash-Lite" };
+    await writeSessionLines(folderOf(repoRoot), mainId, [
+      headerLine(mainId, repoRoot),
+      promptLine(),
+      ...runLines("run-1", "tidy the docs", "11:00", { model: lite }),
+    ]);
+    expect(await startedWith()).toBe(lite.id);
+  }, 30_000);
+
+  it("reads the Repository Settings File of the Worktree, not of the starting checkout", async () => {
+    await writeRepoSettings(repoRoot, { followUpMode: "all" });
+    await git(repoRoot, "add", "--force", ".coding-agent/settings.json");
+    await git(repoRoot, "commit", "--quiet", "-m", "settings");
+    await writeRepoSettings(repoRoot, "not json");
+    const settings = heldSettings();
+    const run = start({
+      launcher: realLauncher(),
+      worktree: { name: "fix-login" },
+      trustRepoSettings: true,
+      createSettingsManager: settings.create,
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(settings.created).toHaveLength(1);
+    expect(settings.options().repoRoot).toBe(await worktreePath());
+    expect(settings.manager().getSettings().followUpMode).toBe("all");
+    expect(notices(run.tui.latest())).toHaveLength(1);
+    await finish(run);
+  }, 30_000);
+
+  it("writes a pending Repository Settings change before cleanup looks at the Worktree", async () => {
+    let manager: SettingsManager | undefined;
+    const run = start({
+      launcher: realLauncher(),
+      worktree: { name: "fix-login" },
+      trustRepoSettings: true,
+      createSettingsManager: async (options) => {
+        manager = await SettingsManager.fromStorage(
+          slowWrites(new DiskSettingsStorage(options)),
+          options,
+        );
+        return manager;
+      },
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    const path = await worktreePath();
+
+    void manager?.set("followUpMode", "all", "repo");
+    expect(run.tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+    expect(await run.exited).toBe(0);
+
+    expect(run.stdout.join("")).toStartWith(`Worktree kept at ${shownPath(path, homedir())}`);
+    expect(await Bun.file(join(path, ".coding-agent", "settings.json")).json()).toEqual({
+      followUpMode: "all",
+    });
   }, 30_000);
 });
 
@@ -4072,7 +4751,7 @@ describe("interactive extension discovery, trust gate, notices, and scrubbed res
     process.env.GOOGLE_API_KEY = secret;
     process.env.ANTHROPIC_API_KEY = "sk-ant-resume-key";
     try {
-      const models: ModelPortConfig[] = [];
+      const models: SessionModelConfig[] = [];
       const run = start({
         withoutModel: true,
         prepare: scriptedAgent({ models }).prepare,

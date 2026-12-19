@@ -28,13 +28,15 @@ import type { ExtensionSystemPromptReason } from "./extensions/public.ts";
 import type { ActiveAgentRunExtensions, AgentRunExtensionsBinding } from "./extensions/runtime.ts";
 import {
   createModelPort,
-  type ModelPortConfig,
+  type SessionModelConfig,
   type SessionModelPort,
   type SessionModelRequest,
   type WarmableModelRequest,
 } from "./model-port.ts";
+import { effectiveTransportRetryBound } from "./retry-settings.ts";
 import type { ModelId, RunConfig } from "./run-config.ts";
 import type { LatestCompaction } from "./session-transcript.ts";
+import type { EffectiveSettings } from "./settings/catalog.ts";
 import {
   type AssembleSystemPromptResult,
   assembleSystemPrompt,
@@ -48,13 +50,12 @@ export type { AgentRunExtensionsBinding } from "./extensions/runtime.ts";
 
 export type AgentRunsConfig = Pick<RunConfig, "givenRepoRoot" | "verification"> & {
   readonly approvalPolicy: ApprovalPolicy;
-  // Read once at startup from the Settings File and CODING_AGENT_COMPACTION, the same way under
-  // both Evaluation Profiles (ADR 0013 §5).
-  readonly compaction: CompactionSettings;
+  // Each Agent Run, Manual Compaction and naming request reads it once, so none sees a later change.
+  readonly getSettings: () => Pick<EffectiveSettings, "compaction" | "retry">;
 };
 
 export type AgentRunConfig = AgentRunsConfig &
-  ModelPortConfig &
+  SessionModelConfig &
   Pick<RunConfig, "limits"> &
   AgentRunCompaction & {
     readonly sessionId?: string;
@@ -91,7 +92,7 @@ export interface AgentRunCompaction {
 
 export interface CompactorInput {
   readonly settings: CompactionSettings;
-  readonly modelConfig: Pick<ModelPortConfig, "model">;
+  readonly modelConfig: Pick<SessionModelConfig, "model">;
   readonly outputCap: number | null;
   // The Session's model, which the summary request goes to.
   readonly model: SessionModelPort;
@@ -144,10 +145,10 @@ export interface ModelAgentRuns {
   readonly open: (
     request: AgentRunRequest,
   ) => OpenedModelRun | Extract<OpenRunResult, { ok: false }>;
-  // Also carries the naming request.
+  // A new port on each read, for a naming request.
   readonly model: SessionModelPort;
-  // The Context Window of the model, as `contextWindowFor` gives it.
-  readonly contextWindow: number;
+  // The Context Window of the model under the current settings, as `contextWindowFor` gives it.
+  readonly contextWindow: () => number;
   // Runs a Manual Compaction on the model, whether or not the compaction switch is on.
   readonly compact: CompactSession;
 }
@@ -173,7 +174,7 @@ export type PreparedAgentRuns =
         { readonly ok: true } | SystemPromptFailure
       >;
       // The interactive path knows the model only once the Session's file is read.
-      readonly withModel: (config: ModelPortConfig) => ModelAgentRuns;
+      readonly withModel: (config: SessionModelConfig) => ModelAgentRuns;
       // The estimate of the system prompt and the current Tool Declarations (ADR 0013 §3).
       readonly systemPromptAndToolsTokens: (systemPrompt: string) => number;
       // The one `grep` and `find` of the Session take rg and fd from, so the interactive path can
@@ -274,26 +275,34 @@ export async function prepareAgentRuns(
     acquirer,
     systemPromptAndToolsTokens,
     withModel: (modelConfig) => {
-      const contextWindow = contextWindowFor(modelConfig.model, config.compaction);
-      const compactionModel = createModelPort(modelConfig);
-      const { provider, id, thinkingLevels } = compactionModel.identity;
-      const { thinkingLevel } = compactionModel;
+      const portWith = ({ retry }: Pick<EffectiveSettings, "retry">) =>
+        createModelPort({
+          ...modelConfig,
+          transportRetryBound: effectiveTransportRetryBound(retry),
+        });
+      const contextWindowWith = ({ compaction }: Pick<EffectiveSettings, "compaction">) =>
+        contextWindowFor(modelConfig.model, compaction);
+      const { identity, thinkingLevel } = portWith(config.getSettings());
+      const { provider, id, thinkingLevels } = identity;
       return {
         selection: {
           model: { provider, id, ...(thinkingLevels === undefined ? {} : { reasoning: true }) },
           ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
         },
         get model() {
-          return createModelPort(modelConfig);
+          return portWith(config.getSettings());
         },
-        contextWindow,
-        compact: createManualCompaction({
-          model: compactionModel,
-          repoRoot: workspace.workspace.repoRoot,
-          keptMessagesBudget: config.compaction.keptMessagesBudget,
-          contextWindow,
-          systemPromptAndToolsTokens,
-        }),
+        contextWindow: () => contextWindowWith(config.getSettings()),
+        compact: (request, signal) => {
+          const settings = config.getSettings();
+          return createManualCompaction({
+            model: portWith(settings),
+            repoRoot: workspace.workspace.repoRoot,
+            keptMessagesBudget: settings.compaction.keptMessagesBudget,
+            contextWindow: contextWindowWith(settings),
+            systemPromptAndToolsTokens,
+          })(request, signal);
+        },
         open: (request) => {
           const {
             systemPrompt,
@@ -305,8 +314,9 @@ export async function prepareAgentRuns(
             cacheRetention,
             onWarmableRequest,
           } = request;
+          const settings = config.getSettings();
           // A Session can outlive a registration. Bind the current one when each Run opens.
-          const model = createModelPort(modelConfig);
+          const model = portWith(settings);
           const effectiveRequest = (modelRequest: SessionModelRequest): SessionModelRequest => ({
             ...modelRequest,
             ...(sessionId === undefined ? {} : { sessionId }),
@@ -331,7 +341,7 @@ export async function prepareAgentRuns(
           const active = getActiveExtensions();
           const tools = active === undefined ? baseTools : currentTools().registry;
           const compactor = compactorFor({
-            settings: config.compaction,
+            settings: settings.compaction,
             modelConfig,
             outputCap: model.turnOutputCap,
             model,
@@ -483,6 +493,6 @@ export async function openRun(
     systemPrompt,
     toolNames,
     skippedInstructions,
-    contextWindow: runs.contextWindow,
+    contextWindow: runs.contextWindow(),
   };
 }

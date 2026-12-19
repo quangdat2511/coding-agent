@@ -10,12 +10,7 @@ import {
 } from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import type { WarmingClock } from "./cache-warmer.ts";
-import {
-  cacheWarmingSettingsOf,
-  createCacheWarmingSettingsHolder,
-} from "./cache-warming-settings.ts";
 import { systemClock } from "./clock-and-ids.ts";
-import { compactionSettingsOf } from "./compaction/settings.ts";
 import { pickLatest } from "./continue-latest.ts";
 import { diagnostic, messageOf, type Redact } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
@@ -30,7 +25,6 @@ import {
 import { watchGitBranch } from "./git-branch-watcher.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { type ReadKeybindingsText, readKeybindingsFile } from "./keybindings-file.ts";
-import { modelSettingsOf } from "./model-settings.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
 import { discoverPromptTemplates } from "./prompt-templates.ts";
 import { type ProviderDirectoryStartup, prepareDirectoryStartup } from "./provider-directory.ts";
@@ -59,7 +53,7 @@ import {
   shownPath,
   unsavedSessionsNotice,
 } from "./session-lock.ts";
-import { resolveSessionModel } from "./session-model.ts";
+import { type DefaultModel, resolveSessionModel } from "./session-model.ts";
 import { sessionNamer } from "./session-name.ts";
 import {
   createSessionSwitcher,
@@ -67,7 +61,8 @@ import {
   skippedInstructionsNotices,
 } from "./session-switcher.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
-import { type ReadSettingsText, readSettingsFile } from "./settings-file.ts";
+import { type DiskSettingsManagerOptions, SettingsManager } from "./settings/manager.ts";
+import { createPreProjectSettingsTrustGate } from "./settings/trust.ts";
 import { type AttachOptions, attachTui, type RenderTui } from "./tui-adapter.ts";
 import { gitThrough, type OpenedWorktree, openWorktree } from "./worktree.ts";
 import {
@@ -90,8 +85,9 @@ import {
 // branch are both gone is refused rather than created (§6.10). With `--resume`, a new
 // Session starts and the TUI opens with the Session picker showing. Ctrl+N and Ctrl+R switch to a
 // new Session or another saved one of the same root, through the Session Controller. Without
-// `--model`, the model follows the Session. The Settings File is read once, at
-// startup, and a problem in it is a startup notice (ADR 0013 §5).
+// `--model`, the model follows the Session, then `defaultModel`. One Settings Manager holds the
+// Effective Settings from startup to the end of the run, and a problem in a Settings File is a
+// startup notice.
 
 export interface InteractiveOptions {
   readonly args: InteractiveArgs;
@@ -126,8 +122,9 @@ export interface InteractiveOptions {
   readonly newSessionId?: () => string;
   // Built-in Extensions loaded before User Extensions (ADR 0011 §2.2).
   readonly builtins?: readonly BuiltinExtensionDescriptor[];
-  // Reads the Settings File's text. Defaults to the file system.
-  readonly readSettingsText?: ReadSettingsText;
+  readonly createSettingsManager?: (
+    options: DiskSettingsManagerOptions,
+  ) => Promise<SettingsManager>;
   // Replaces how the Keybindings File is read, for tests.
   readonly readKeybindingsText?: ReadKeybindingsText;
   // Schedules Cache Warming refreshes. Defaults to the monotonic system clock.
@@ -145,6 +142,7 @@ export async function runInteractiveWithDirectory(
   const { stderr, signal } = options;
   const render = options.render ?? renderTui;
   const prepareAgentRuns = options.prepareAgentRuns ?? prepareRealAgentRuns;
+  const createSettingsManager = options.createSettingsManager ?? SettingsManager.create;
 
   // Capture credentials in a closure before scrubbing `process.env` and downstream environments, so
   // User Extensions cannot read keys out of `process.env` while Ctrl+R resume checks still work.
@@ -164,15 +162,6 @@ export async function runInteractiveWithDirectory(
     return 2;
   };
   const home = codingAgentHome(safeEnv, options.cwd);
-  // Read once, before anything that uses a setting. Ctrl+N and Ctrl+R keep what was read here, so a
-  // change to the file takes effect at the next start (ADR 0013 §5). A problem never stops the
-  // start: it becomes a startup notice, and every feature uses its defaults.
-  const settingsFile = await readSettingsFile(home, options.readSettingsText);
-  const cacheWarmingSettings = cacheWarmingSettingsOf(settingsFile, safeEnv);
-  const cacheWarmingHolder = createCacheWarmingSettingsHolder(cacheWarmingSettings);
-  // Each invalid compaction value falls back to the next tier and gives its own notice.
-  const compaction = compactionSettingsOf(settingsFile, safeEnv);
-  const modelSettings = modelSettingsOf(settingsFile);
   // The Keybindings File is read here and again on each `/reload`. A problem is a notice and the TUI
   // keeps the default keys for what the file did not give.
   const keybindingsFile = await readKeybindingsFile(home, options.readKeybindingsText);
@@ -222,6 +211,7 @@ export async function runInteractiveWithDirectory(
   let switcher: InteractiveSessionSwitcher | undefined;
   let extensionRuntime: StartupExtensionRuntime | undefined;
   let stopNoticeListening = (): void => undefined;
+  let stopSettingsListening = (): void => undefined;
   const release = () => {
     switcher?.releasePending();
     lock.taken?.lock?.release();
@@ -230,14 +220,7 @@ export async function runInteractiveWithDirectory(
   try {
     let settings = start.settings;
     const startupNotices: Array<string | { readonly text: string; readonly tone?: ExtensionTone }> =
-      [
-        ...effectiveStartup.notices.map(redact),
-        ...settingsFile.problems.map(({ notice }) => notice),
-        ...cacheWarmingSettings.startupNotices,
-        ...compaction.problems.map(({ notice }) => notice),
-        ...modelSettings.startupNotices,
-        ...keybindingsFile.notices.map(redact),
-      ];
+      [...effectiveStartup.notices.map(redact), ...keybindingsFile.notices.map(redact)];
     let worktree: OpenedWorktree | undefined;
     // `--worktree` moves the Repository Root into a Worktree of its own (ADR 0009 §6). The first
     // Session lock is taken on that root before the Worktree is looked at, and a refusal releases
@@ -279,6 +262,18 @@ export async function runInteractiveWithDirectory(
         if ((await waitForRemoval({ guard, stderr, signal })) === "cancelled") return 130;
       }
     }
+
+    // Only now is the Repository Root final, after `--session` and `--worktree`.
+    const settingsManager = await createSettingsManager({
+      home,
+      repoRoot: settings.repoRoot,
+      env: safeEnv,
+      trustGate: createPreProjectSettingsTrustGate({
+        trustRepoSettings: options.args.trustRepoSettings === true,
+      }),
+    });
+    startupNotices.push(...settingsManager.drainErrors().map(({ message }) => redact(message)));
+    const getSettings = () => settingsManager.getSettings();
 
     const notifyTone = (level: ExtensionNotifyLevel): ExtensionTone =>
       level === "error" ? "error" : level === "warning" ? "warning" : "accent";
@@ -380,7 +375,7 @@ export async function runInteractiveWithDirectory(
     // Run in it, as is the system prompt of a new one. A failure exits 2 before the TUI draws
     // (ADR 0009 §7.7).
     const prepared = await prepareAgentRuns(
-      { ...settings, approvalPolicy: options.args.approvalPolicy, compaction: compaction.settings },
+      { ...settings, approvalPolicy: options.args.approvalPolicy, getSettings },
       options.launcher,
       safeEnv,
       options.cwd,
@@ -423,17 +418,19 @@ export async function runInteractiveWithDirectory(
     // Chosen with the lock held and the file read but not yet written, so a refusal leaves both.
     // In a Worktree whose root has no Session with a Model Turn, the starting checkout's root is
     // searched next (§9.5).
+    const defaultModel = defaultModelOf(settingsManager);
     const chosen =
       givenModel ??
-      (await resolveSessionModel(
-        resumed ?? { id: sessionId },
-        createSessionLocks({ home, repoRoot: settings.repoRoot }),
-        providerDirectory,
+      (await resolveSessionModel({
+        opened: resumed ?? { id: sessionId },
+        locks: createSessionLocks({ home, repoRoot: settings.repoRoot }),
+        ...(worktree === undefined
+          ? {}
+          : { startingLocks: createSessionLocks({ home, repoRoot: start.settings.repoRoot }) }),
+        ...(defaultModel === undefined ? {} : { defaultModel }),
+        owner: providerDirectory,
         redact,
-        worktree === undefined
-          ? undefined
-          : createSessionLocks({ home, repoRoot: start.settings.repoRoot }),
-      ));
+      }));
     if (!chosen.ok) return refuse(chosen.message);
     const cacheRetention = resolveCacheRetention(undefined, safeEnv);
     const runs = prepared.withModel(chosen.value);
@@ -457,7 +454,7 @@ export async function runInteractiveWithDirectory(
         id: sessionId,
         systemPrompt: prepared.systemPrompt,
         file,
-        nameSession: sessionNamer({ model: runs.model, redact }),
+        nameSession: sessionNamer({ model: () => runs.model, redact }),
       };
     } else {
       const opened = resumed.open();
@@ -537,13 +534,16 @@ export async function runInteractiveWithDirectory(
     const invalidateCompletions = (): void => {
       completionGeneration += 1;
     };
+    const { scopedModels, defaultThinkingLevel } = getSettings();
     const controller = createSessionController({
       session,
       root: settings.repoRoot,
       ...runs.selection,
-      autoCompactEnabled: compaction.settings.enabled,
+      getAutoCompactEnabled: () => getSettings().compaction.enabled,
+      getSteeringMode: () => getSettings().steeringMode,
+      getFollowUpMode: () => getSettings().followUpMode,
       limits: RUN_LIMITS_BY_PROFILE.default,
-      modelSettings,
+      modelSettings: { scopedModels, defaultThinkingLevel },
       openRun: runs.open,
       compact: runs.compact,
       redact,
@@ -558,7 +558,7 @@ export async function runInteractiveWithDirectory(
       contextWindow: runs.contextWindow,
       systemPromptAndToolsTokens: prepared.systemPromptAndToolsTokens,
       cacheWarming: {
-        mode: cacheWarmingHolder.getCacheWarmingMode,
+        mode: () => getSettings().cacheWarming,
         decide: (event, signal) => runtime.dispatchCacheWarmingDecision(event, signal),
         ...(options.cacheWarmingClock === undefined ? {} : { clock: options.cacheWarmingClock }),
       },
@@ -604,6 +604,7 @@ export async function runInteractiveWithDirectory(
       },
     });
     activeController = controller;
+    stopSettingsListening = settingsManager.subscribe(controller.settingsChanged);
     const requestArgumentCompletions: AttachOptions["requestArgumentCompletions"] = async (
       command,
       argumentPrefix,
@@ -632,13 +633,15 @@ export async function runInteractiveWithDirectory(
     let code: ExitCode;
     try {
       code = await runSession(controller, prepared.acquirer, safeOptions, render, {
-        cacheWarmingNotices: () => cacheWarmingHolder.getCacheWarmingNotices(),
+        cacheWarmingNotices: () => getSettings().notices.cacheWarming,
         ...(runtime.renderersOf === undefined ? {} : { renderersOf: runtime.renderersOf }),
         redact,
         requestArgumentCompletions,
       });
     } finally {
       gitBranchWatcher.dispose();
+      // Before cleanup looks at the Worktree, which a pending Repository Settings write changes.
+      await settingsManager.flush();
     }
     if (worktree === undefined) {
       // The Session the TUI ended on, which Ctrl+N or Ctrl+R may have switched to.
@@ -656,11 +659,20 @@ export async function runInteractiveWithDirectory(
     return code;
   } finally {
     stopNoticeListening();
+    stopSettingsListening();
     await extensionRuntime?.waitForObservers().catch(() => undefined);
     await extensionRuntime?.shutdown("quit").catch(() => undefined);
     release();
     process.off("exit", release);
   }
+}
+
+function defaultModelOf(settingsManager: SettingsManager): DefaultModel | undefined {
+  const reference = settingsManager.getSettings().defaultModel;
+  if (reference === undefined) return undefined;
+  const { repoFile, globalFile } = settingsManager.getSnapshot();
+  const { source } = settingsManager.inspect("defaultModel");
+  return { reference, file: source === "repo" ? repoFile.path : globalFile.path };
 }
 
 type PickedStart =

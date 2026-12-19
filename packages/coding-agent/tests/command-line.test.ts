@@ -86,18 +86,22 @@ describe("choosing between the two entry points", () => {
     }
   });
 
-  it.each(["--worktree", "--continue", "-c", "--session", "--trust-repo-extensions"])(
-    "refuses %s on a run line",
-    (flag) => {
-      expect(parseCommandLine([...run, flag], cwd)).toMatchObject({
-        ok: false,
-        code: "USAGE_ERROR",
-        flag,
-        message: `unknown flag "${flag}"`,
-        usage: USAGE,
-      });
-    },
-  );
+  it.each([
+    "--worktree",
+    "--continue",
+    "-c",
+    "--session",
+    "--trust-repo-extensions",
+    "--trust-repo-settings",
+  ])("refuses %s on a run line", (flag) => {
+    expect(parseCommandLine([...run, flag], cwd)).toMatchObject({
+      ok: false,
+      code: "USAGE_ERROR",
+      flag,
+      message: `unknown flag "${flag}"`,
+      usage: USAGE,
+    });
+  });
 
   it("refuses --extension with --profile terminalbench using run usage", () => {
     expect(

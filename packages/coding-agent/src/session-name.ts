@@ -92,7 +92,8 @@ export function sessionNameFrom(answer: string, redact: Redact): string {
 }
 
 export interface NameSessionOptions {
-  readonly model: SessionModelPort;
+  // Called once for each naming request, which then keeps the port it got.
+  readonly model: () => SessionModelPort;
   readonly redact: Redact;
   readonly timeoutMs?: number;
 }
@@ -124,10 +125,11 @@ export function sessionNamer({
 }
 
 async function answerOf(
-  model: SessionModelPort,
+  modelOf: () => SessionModelPort,
   objective: string,
   signal: AbortSignal,
 ): Promise<AssistantMessage | undefined> {
+  const model = modelOf();
   const cap = namingOutputCap(model.identity.provider);
   const stream = model.stream(
     { systemPrompt: NAMING_SYSTEM_PROMPT, messages: [{ role: "user", content: objective }] },

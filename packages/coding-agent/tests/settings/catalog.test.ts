@@ -1,12 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { cacheWarmingSettingsOf } from "../../src/cache-warming-settings.ts";
-import { compactionSettingsOf } from "../../src/compaction/settings.ts";
-import { modelSettingsOf } from "../../src/model-settings.ts";
 import { effectiveTransportRetryBound } from "../../src/retry-settings.ts";
 import { effectiveSettingsOf, SETTINGS_CATALOG } from "../../src/settings/catalog.ts";
 import { SettingsManager } from "../../src/settings/manager.ts";
 import { keySegments, readPath } from "../../src/settings/objects.ts";
-import type { SettingsFile } from "../../src/settings-file.ts";
 import { expectNoSecret, SECRET } from "./support.ts";
 
 const keysOf = () => SETTINGS_CATALOG.flatMap((section) => section.keys);
@@ -25,12 +21,6 @@ const messagesOf = (manager: SettingsManager): string[] => {
   expectNoSecret(errors);
   return errors.map((error) => error.message);
 };
-
-const fileOf = (values: Record<string, unknown>): SettingsFile => ({
-  path: "settings.json",
-  values,
-  problems: [],
-});
 
 describe("Stage 4 settings catalog", () => {
   it("lists the five sections in /settings order", () => {
@@ -323,32 +313,83 @@ describe("Stage 4 key validation", () => {
   });
 });
 
-describe("Stage 4 parity with the startup readers", () => {
+describe("Stage 4 problem texts", () => {
   it("gives one problem for each compaction key when compaction is not an object", async () => {
     for (const compaction of [7, "on", [], null]) {
       const manager = await loaded({ compaction });
-      const errors = manager.drainErrors();
-      const old = compactionSettingsOf(fileOf({ compaction }), {}).problems;
-      expect(errors.map(({ message, refusal }) => ({ notice: message, refusal }))).toEqual([
-        ...old,
-      ]);
-      expect(errors.map((error) => error.key)).toEqual([
-        "compaction.enabled",
-        "compaction.contextWindow",
-        "compaction.outputReserve",
-        "compaction.keptMessagesBudget",
+      const wholeNumber = "must be a whole number above zero";
+      expect(manager.drainErrors().map(({ message, refusal }) => ({ message, refusal }))).toEqual([
+        {
+          message:
+            "Ignored compaction.enabled in settings.json: it must be true or false. Using true.",
+          refusal:
+            "invalid configuration: compaction.enabled in settings.json must be true or false",
+        },
+        ...(
+          [
+            ["contextWindow", "1,000,000"],
+            ["outputReserve", "16,384"],
+            ["keptMessagesBudget", "20,000"],
+          ] as const
+        ).map(([key, used]) => ({
+          message: `Ignored compaction.${key} in settings.json: it ${wholeNumber}. Using ${used}.`,
+          refusal: `invalid configuration: compaction.${key} in settings.json ${wholeNumber}`,
+        })),
       ]);
     }
   });
 
-  it("words each compaction problem as compactionSettingsOf does", async () => {
-    const values = { compaction: { enabled: "no", contextWindow: 0, outputReserve: 1.5 } };
-    const env = { CODING_AGENT_COMPACTION: "maybe" };
-    const manager = await loaded(values, env);
-    const old = compactionSettingsOf(fileOf(values), env).problems;
-    expect(
-      manager.drainErrors().map(({ message, refusal }) => ({ notice: message, refusal })),
-    ).toEqual([...old]);
+  it("names CODING_AGENT_COMPACTION before the compaction keys, and keeps the valid keys", async () => {
+    const manager = await loaded(
+      { compaction: { enabled: "no", contextWindow: 0, outputReserve: 4_096 } },
+      { CODING_AGENT_COMPACTION: "maybe" },
+    );
+    expect(manager.drainErrors().map(({ message, refusal }) => ({ message, refusal }))).toEqual([
+      {
+        message: "Ignored CODING_AGENT_COMPACTION: it must be true, 1, false or 0.",
+        refusal: "invalid configuration: CODING_AGENT_COMPACTION must be true, 1, false or 0",
+      },
+      {
+        message:
+          "Ignored compaction.enabled in settings.json: it must be true or false. Using true.",
+        refusal: "invalid configuration: compaction.enabled in settings.json must be true or false",
+      },
+      {
+        message:
+          "Ignored compaction.contextWindow in settings.json: it must be a whole number above zero. Using 1,000,000.",
+        refusal:
+          "invalid configuration: compaction.contextWindow in settings.json must be a whole number above zero",
+      },
+    ]);
+    expect(manager.getSettings().compaction).toEqual({
+      enabled: true,
+      contextWindow: 1_000_000,
+      outputReserve: 4_096,
+      keptMessagesBudget: 20_000,
+    });
+  });
+
+  it("names the value that a valid variable puts in place of an invalid one", async () => {
+    const manager = await loaded(
+      { compaction: { enabled: "no" } },
+      { CODING_AGENT_COMPACTION: "false" },
+    );
+    expect(manager.getSettings().compaction.enabled).toBe(false);
+    expect(messagesOf(manager)).toEqual([
+      "Ignored compaction.enabled in settings.json: it must be true or false. Using false.",
+    ]);
+  });
+
+  it("does not compare two compaction values", async () => {
+    const compaction = {
+      enabled: true,
+      contextWindow: 10,
+      outputReserve: 1_000_000,
+      keptMessagesBudget: 999_999,
+    };
+    const manager = await loaded({ compaction });
+    expect(manager.getSettings().compaction).toEqual(compaction);
+    expect(messagesOf(manager)).toEqual([]);
   });
 
   it("gives one problem for each retry key when retry is not an object", async () => {
@@ -377,36 +418,41 @@ describe("Stage 4 parity with the startup readers", () => {
   it("gives one problem for notices.cacheWarming when notices is not an object", async () => {
     for (const notices of [true, "on", [1], null]) {
       const manager = await loaded({ notices });
-      const old = cacheWarmingSettingsOf(fileOf({ notices }), {}).startupNotices;
-      expect(messagesOf(manager)).toEqual([...old]);
-      expect(old).toHaveLength(1);
+      expect(messagesOf(manager)).toEqual([
+        "Ignored notices.cacheWarming in settings.json: it must be true or false. Using false.",
+      ]);
     }
   });
 
-  it("words cache warming and model problems as the startup readers do", async () => {
-    const values = {
-      cacheWarming: "always",
-      defaultThinkingLevel: "huge",
-      scopedModels: ["a/b", "c/*", { model: "d/e", thinkingLevel: "xhigh" }],
-    };
-    const manager = await loaded(values, { CODING_AGENT_CACHE_WARMING: "sometimes" });
-    const oldCache = cacheWarmingSettingsOf(fileOf(values), {
-      CODING_AGENT_CACHE_WARMING: "sometimes",
-    }).startupNotices;
-    const oldModels = modelSettingsOf(fileOf(values)).startupNotices;
-    expect(messagesOf(manager).sort()).toEqual([...oldCache, ...oldModels].sort());
+  it("names the rule of each cache warming and model key", async () => {
+    const manager = await loaded(
+      {
+        cacheWarming: "always",
+        defaultThinkingLevel: "huge",
+        scopedModels: ["a/b", "c/*", { model: "d/e", thinkingLevel: "xhigh" }],
+      },
+      { CODING_AGENT_CACHE_WARMING: "sometimes", CODING_AGENT_CACHE_WARMING_NOTICES: "maybe" },
+    );
+    expect(messagesOf(manager).sort()).toEqual([
+      "Ignored CODING_AGENT_CACHE_WARMING: it must be off, streaming or idle.",
+      "Ignored CODING_AGENT_CACHE_WARMING_NOTICES: it must be true, 1, false or 0.",
+      "Ignored cacheWarming in settings.json: it must be off, streaming or idle. Using idle.",
+      "Ignored defaultThinkingLevel in settings.json: it must be off, low, medium, high or max.",
+      "Scoped models: ignored entries 2, 3 in settings.json. Use a Model Reference or an object " +
+        "with model and optional thinkingLevel (off, low, medium, high or max). Globs are unsupported.",
+    ]);
   });
 });
 
 describe("Stage 4 model keys", () => {
-  it("keeps the valid scopedModels entries in order and names the others by position", async () => {
+  it("keeps the valid scopedModels entries in order, duplicates too, and names the others by position", async () => {
     const manager = await loaded({
-      scopedModels: ["a/b", 7, { model: "c/d", thinkingLevel: "high" }, "e/*", { model: "f/g" }],
+      scopedModels: ["a/b", 7, { model: "a/b", thinkingLevel: "high" }, "e/*", { model: "f/g:x" }],
     });
-    expect(manager.getSettings().scopedModels).toEqual([
+    expect(manager.getSettings().scopedModels).toStrictEqual([
       { model: "a/b" },
-      { model: "c/d", thinkingLevel: "high" },
-      { model: "f/g" },
+      { model: "a/b", thinkingLevel: "high" },
+      { model: "f/g:x" },
     ]);
     expect(messagesOf(manager)).toEqual([
       "Scoped models: ignored entries 2, 4 in settings.json. Use a Model Reference or an object " +

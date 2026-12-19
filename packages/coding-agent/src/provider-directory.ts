@@ -90,6 +90,10 @@ export function listModels(snapshot: ProviderDirectorySnapshot): readonly Snapsh
   return Object.freeze(snapshot.providers.flatMap((provider) => provider.models));
 }
 
+export function modelInventoryOf(snapshot: ProviderDirectorySnapshot) {
+  return { providers: snapshot.providers.map(({ id }) => id), models: listModels(snapshot) };
+}
+
 function isAvailable(provider: ProviderSnapshot): boolean {
   return provider.configuration.usable && provider.credentialStatus.state !== "missing";
 }

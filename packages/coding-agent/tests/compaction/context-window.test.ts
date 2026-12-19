@@ -1,21 +1,14 @@
 import { describe, expect, it } from "bun:test";
 import { createCustomProvider, type Message, type Model } from "@coding-agent/ai";
 import { contextWindowFor } from "../../src/compaction/context-window.ts";
-import { compactionSettingsOf } from "../../src/compaction/settings.ts";
+import { DEFAULT_COMPACTION_SETTINGS } from "../../src/compaction/settings.ts";
 import { compactionThreshold, isCompactionDue } from "../../src/compaction/threshold.ts";
 import { SAMPLING_BY_PROVIDER } from "../../src/run-config.ts";
 
-const PATH = "/home/ana/.coding-agent/settings.json";
-
-const settingsWith = (contextWindow?: number) =>
-  compactionSettingsOf(
-    {
-      path: PATH,
-      values: contextWindow === undefined ? {} : { compaction: { contextWindow } },
-      problems: [],
-    },
-    {},
-  ).settings;
+const settingsWith = (contextWindow: number = DEFAULT_COMPACTION_SETTINGS.contextWindow) => ({
+  ...DEFAULT_COMPACTION_SETTINGS,
+  contextWindow,
+});
 
 // No model of a bundled Model Catalog declares a Context Window yet, so these models are written
 // out with one, the way a catalog entry or a `models.json` override gives it.

@@ -79,7 +79,7 @@ describe("the naming request", () => {
       sent,
     );
 
-    await sessionNamer({ model, redact })("Fix the login redirect loop", live());
+    await sessionNamer({ model: () => model, redact })("Fix the login redirect loop", live());
 
     expect(sent).toHaveLength(1);
     expect(sent[0]?.context).toEqual({
@@ -103,7 +103,7 @@ describe("the naming request", () => {
       "anthropic",
     );
 
-    await sessionNamer({ model, redact })("task", live());
+    await sessionNamer({ model: () => model, redact })("task", live());
 
     expect(sent[0]?.request.maxOutputTokens).toBe(NAMING_ANTHROPIC_MAX_OUTPUT_TOKENS);
     expect(NAMING_ANTHROPIC_MAX_OUTPUT_TOKENS).toBe(1024);
@@ -115,7 +115,7 @@ describe("the naming request", () => {
       const cut = fakeModel(() =>
         streamOf([{ type: "turn_end", message: answer("Fix the login redi", true, reason) }]),
       );
-      expect(await sessionNamer({ model: cut, redact })("task", live())).toBeUndefined();
+      expect(await sessionNamer({ model: () => cut, redact })("task", live())).toBeUndefined();
     },
   );
 
@@ -123,22 +123,22 @@ describe("the naming request", () => {
     const stopped = fakeModel(() =>
       streamOf([{ type: "turn_end", message: answer("Fix login", true, "stop_sequence") }]),
     );
-    expect(await sessionNamer({ model: stopped, redact })("task", live())).toEqual({
+    expect(await sessionNamer({ model: () => stopped, redact })("task", live())).toEqual({
       name: "Fix login",
       usage,
     });
   });
 
   it("gives the cleaned name with the request's usage", async () => {
-    const named = await sessionNamer({ model: answering('"Fix login redirect"\nmore'), redact })(
-      "task",
-      live(),
-    );
+    const named = await sessionNamer({
+      model: () => answering('"Fix login redirect"\nmore'),
+      redact,
+    })("task", live());
     expect(named).toEqual({ name: "Fix login redirect", usage });
   });
 
   it("leaves the usage out when the provider reported none", async () => {
-    const named = await sessionNamer({ model: answering("Fix login", false), redact })(
+    const named = await sessionNamer({ model: () => answering("Fix login", false), redact })(
       "task",
       live(),
     );
@@ -147,7 +147,7 @@ describe("the naming request", () => {
 
   it("gives no name for an empty answer", async () => {
     expect(
-      await sessionNamer({ model: answering(' "" '), redact })("task", live()),
+      await sessionNamer({ model: () => answering(' "" '), redact })("task", live()),
     ).toBeUndefined();
   });
 
@@ -166,16 +166,28 @@ describe("the naming request", () => {
       result: () => Promise.reject(new Error("socket closed")),
     };
 
-    expect(await sessionNamer({ model: failing, redact })("task", live())).toBeUndefined();
-    expect(await sessionNamer({ model: throwing, redact })("task", live())).toBeUndefined();
+    expect(await sessionNamer({ model: () => failing, redact })("task", live())).toBeUndefined();
+    expect(await sessionNamer({ model: () => throwing, redact })("task", live())).toBeUndefined();
     expect(
-      await sessionNamer({ model: fakeModel(() => rejecting), redact })("task", live()),
+      await sessionNamer({
+        model: () => {
+          throw new Error("no port");
+        },
+        redact,
+      })("task", live()),
+    ).toBeUndefined();
+    expect(
+      await sessionNamer({ model: () => fakeModel(() => rejecting), redact })("task", live()),
     ).toBeUndefined();
   });
 
   it("gives no name at the timeout and aborts the request, even when the stream ignores it", async () => {
     const sent: Sent[] = [];
-    const namer = sessionNamer({ model: fakeModel(() => stuck, sent), redact, timeoutMs: 20 });
+    const namer = sessionNamer({
+      model: () => fakeModel(() => stuck, sent),
+      redact,
+      timeoutMs: 20,
+    });
 
     expect(await namer("task", live())).toBeUndefined();
     expect(sent[0]?.request.signal.aborted).toBe(true);
@@ -186,7 +198,11 @@ describe("the naming request", () => {
       type: "turn_end",
       message: answer("Fix login redirect"),
     });
-    const namer = sessionNamer({ model: fakeModel(() => openAfterEnd), redact, timeoutMs: 1_000 });
+    const namer = sessionNamer({
+      model: () => fakeModel(() => openAfterEnd),
+      redact,
+      timeoutMs: 1_000,
+    });
 
     expect((await namer("task", live()))?.name).toBe("Fix login redirect");
   });
@@ -194,7 +210,7 @@ describe("the naming request", () => {
   it("gives no name once its signal is aborted, as by a Quit", async () => {
     const sent: Sent[] = [];
     const quit = new AbortController();
-    const namer = sessionNamer({ model: fakeModel(() => stuck, sent), redact });
+    const namer = sessionNamer({ model: () => fakeModel(() => stuck, sent), redact });
 
     const named = namer("task", quit.signal);
     quit.abort();
