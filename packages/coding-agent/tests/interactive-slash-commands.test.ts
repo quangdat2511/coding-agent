@@ -513,7 +513,16 @@ describe("interactive Built-in Slash Commands", () => {
       expect(await submit(run.tui, "/help")).toEqual({ ok: true, handled: true });
 
       const help = noticesOf(run.tui.latest()).join("\n");
-      const builtins = ["new", "resume", "compact", "reload", "hotkeys", "help", "quit"];
+      const builtins = [
+        "new",
+        "resume",
+        "compact",
+        "reload",
+        "settings",
+        "hotkeys",
+        "help",
+        "quit",
+      ];
       for (const name of [...builtins, "ship", "review"]) {
         expect(help).toContain(`/${name}`);
       }

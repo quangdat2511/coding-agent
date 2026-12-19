@@ -955,6 +955,40 @@ describe("a setting changed while the Session is open", () => {
     await finish(run);
   });
 
+  it("takes an edit in /settings during an Agent Run, and writes it", async () => {
+    const { run } = await opened();
+    await submit(run.tui, "Make the tests pass");
+    await awaitApproval(run.tui);
+
+    expect(await submit(run.tui, "/settings")).toEqual({
+      ok: true,
+      handled: true,
+      clientAction: { type: "open_settings" },
+    });
+    expect(await run.tui.act("settings.get", {})).toMatchObject({
+      ok: true,
+      snapshot: { globalFile: { path: settingsPath() }, repoFile: { trusted: false } },
+    });
+    const changed = await run.tui.act("settings.update", {
+      key: "compaction.contextWindow",
+      scope: "global",
+      value: 50_000,
+    });
+
+    expect(changed).toMatchObject({ ok: true, persisted: true });
+    expect(await Bun.file(settingsPath()).json()).toEqual({
+      compaction: { contextWindow: 50_000 },
+    });
+    expect(run.tui.latest().run).toBeDefined();
+    expect(run.tui.latest().queue.items).toEqual([]);
+
+    await decide(run.tui, "allow");
+    await awaitOutcomes(run.tui, 1);
+    expect(outcomes(run.tui.latest())).toEqual(["succeeded"]);
+    expect(run.tui.latest().session.context?.window).toBe(50_000);
+    await finish(run);
+  });
+
   it("keeps the Context Window that the model declares", async () => {
     await writeFile(
       join(agentHome, "models.json"),
@@ -1009,8 +1043,13 @@ describe("a setting changed while the Session is open", () => {
           await awaitIdle(run.tui);
           expect(clock.pending).toBe(1);
 
-          void settings.manager().set("cacheWarming", mode, "global");
+          const changed = run.tui.act("settings.update", {
+            key: "cacheWarming",
+            scope: "global",
+            value: mode,
+          });
           expect(clock.pending).toBe(0);
+          expect(await changed).toMatchObject({ ok: true, persisted: true });
 
           void settings.manager().set("cacheWarming", "idle", "global");
           await submit(run.tui, "second task");
