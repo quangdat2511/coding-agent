@@ -1,7 +1,6 @@
-// Strict JSONC parser for the Models File (CDA-254, CDA-256).
-// Supports `//` line comments, `/* ... */` block comments, and trailing commas before `}` or `]`,
-// all strictly outside strings. Tracks 1-based line and column positions for every node and object
-// key, and rejects duplicate keys in any object at the second key's position.
+// Parses Models File JSONC (CDA-254, CDA-256) and plain Credentials File JSON (CDA-374).
+// The default JSONC mode accepts comments and trailing commas outside strings. Both modes track
+// 1-based line and column positions and reject duplicate keys at the second key's position.
 
 export interface Position {
   readonly line: number;

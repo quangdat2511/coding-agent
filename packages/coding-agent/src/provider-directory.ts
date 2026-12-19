@@ -332,6 +332,10 @@ export function createProviderDirectoryStartup(
     credentialsFile?.status === "file_error" || credentialsFile?.status === "auto_approve_refusal"
       ? credentialsFile.refusal
       : undefined;
+  const credentialsNotice =
+    credentialsFile?.status === "loaded" || credentialsFile?.status === "file_error"
+      ? credentialsFile.notice
+      : undefined;
   const { state, notices } = composeStartupState(
     credentials,
     options.modelsFile,
@@ -346,8 +350,7 @@ export function createProviderDirectoryStartup(
     ...(options.modelsFile === undefined ? {} : { modelsFile: options.modelsFile }),
     scrubEnvVars: options.modelsFile?.scrubEnvVars ?? [],
     redactor,
-    notices:
-      credentialsFile?.status === "file_error" ? [...notices, credentialsFile.notice] : notices,
+    notices: credentialsNotice === undefined ? notices : [...notices, credentialsNotice],
     ...(credentialsFileRefusal === undefined ? {} : { credentialsFileRefusal }),
     addNoticeListener: (listener) => {
       noticeListeners.add(listener);

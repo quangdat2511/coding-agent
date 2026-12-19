@@ -960,6 +960,9 @@ top-level public exports are added beyond `ThinkingLevel` (already audited above
 `StreamOptions.thinkingLevel` and `ModelPort.thinkingLevel` use the accepted Thinking Level glossary
 term rather than Pi's `SimpleStreamOptions.reasoning`.
 
+**Amendment (CDA-374).** The additional AI export `providerLoginFlows` supplies flow metadata
+to Coding Agent. Pi `9841914c71a74d81abe07f751aefd271fd924e63` has no matching public export.
+
 Names for the Model Registry work follow the [CDA-253 naming decision](https://datn-fit-hcmus.atlassian.net/browse/CDA-253?focusedCommentId=10486), with the Model Type outcome from CDA-265.
 
 | Pi export (package, commit) | Decision |
