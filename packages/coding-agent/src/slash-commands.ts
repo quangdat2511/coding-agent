@@ -5,8 +5,8 @@ import type { SkillSource } from "./skills.ts";
 
 export type PromptTemplateOrigin = "cli" | "user" | "repo";
 
-// `"skill"` is reserved between Extension Commands and Prompt Templates for #11 Skills; no entry
-// has it until the registry registers Skills (ADR 0015 §4.3).
+// `"skill"` sits in slot 3 between Extension Commands and Prompt Templates (ADR 0014 §1.1,
+// ADR 0015 §4.3).
 export type SlashCommandSource =
   | { readonly kind: "builtin" }
   | { readonly kind: "extension"; readonly extensionId: string }
@@ -37,6 +37,10 @@ export type BuiltinSlashCommandName =
 // A base command name: lowercase ASCII, 1 to 64 characters; `:` is kept for namespaces and the
 // cross-extension suffixes (ADR 0014 §1.1).
 const COMMAND_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+// Hard validation boundary for Skill names (ADR 0015 §1.3, §4.3): non-empty, no whitespace, `:`, `/`.
+const HARD_INVALID_SKILL_NAME = /[\s:/]/;
+const SKILL_COMMAND_PREFIX = "skill:";
+const SKILL_ARGUMENT_HINT = "[args]";
 
 const BUILTIN_SOURCE: SlashCommandSource = Object.freeze({ kind: "builtin" });
 
@@ -49,7 +53,7 @@ const BUILTINS: readonly SlashCommandEntry[] = Object.freeze(
     { name: "compact", description: "Compact the Session context", argumentHint: "[focus]" },
     {
       name: "reload",
-      description: "Reload Extensions, Prompt Templates, and the Keybindings File",
+      description: "Reload Extensions, Skills, Prompt Templates, and the Keybindings File",
     },
     { name: "hotkeys", description: "List the keys in effect" },
     { name: "help", description: "List the available Slash Commands" },
@@ -64,8 +68,9 @@ export interface SlashCommandNotice {
     | "invalid_name"
     | "extension_shadowed_by_builtin"
     | "extension_renamed"
+    | "skill_shadowed"
     | "prompt_shadowed";
-  // The command name as the Extension or the Prompt Template gave it.
+  // The command name as the Extension, Skill, or Prompt Template gave it.
   readonly name: string;
   // Set when the command is an Extension Command.
   readonly extensionId?: string;
@@ -88,6 +93,17 @@ export type SlashCommandLookup =
       // The name the Extension passed to `registerCommand`, which finds its handler.
       readonly registeredName: string;
       readonly args: string;
+    }
+  | {
+      readonly kind: "skill";
+      readonly name: string;
+      readonly origin: SkillSource;
+      readonly args: string;
+    }
+  | {
+      readonly kind: "unknown_skill";
+      readonly name: string;
+      readonly message: string;
     }
   | {
       readonly kind: "prompt";
@@ -115,6 +131,14 @@ export interface ExtensionCommandRegistration {
   readonly argumentHint?: string;
 }
 
+// A loaded Skill registered into slot 3 as `/skill:<name>` (ADR 0015 §4.3).
+export interface SkillRegistration {
+  readonly name: string;
+  readonly description: string;
+  readonly origin: SkillSource;
+  readonly disableModelInvocation?: boolean;
+}
+
 // A Prompt Template that won among the templates (ADR 0014 §4.5); its body stays with the loader.
 export interface PromptTemplateRegistration {
   readonly name: string;
@@ -126,6 +150,8 @@ export interface PromptTemplateRegistration {
 export interface SlashCommandRegistryInputs {
   // In Extension load order, which decides the `:1`, `:2` suffixes (ADR 0014 §3.2).
   readonly extensionCommands?: readonly ExtensionCommandRegistration[];
+  // In Skill discovery precedence order (`cli` → `user` → `repo` → `extension`, ADR 0015 §4.3).
+  readonly skills?: readonly SkillRegistration[];
   readonly promptTemplates?: readonly PromptTemplateRegistration[];
 }
 
@@ -138,6 +164,7 @@ type Target =
     }
   // A bare name two or more Extensions registered: reserved, and refused (ADR 0014 §3.2).
   | { readonly kind: "ambiguous"; readonly candidates: string[] }
+  | { readonly kind: "skill"; readonly skill: SkillRegistration }
   | { readonly kind: "prompt"; readonly template: PromptTemplateRegistration };
 
 export function buildSlashCommandRegistry(inputs: SlashCommandRegistryInputs): {
@@ -194,6 +221,37 @@ export function buildSlashCommandRegistry(inputs: SlashCommandRegistryInputs): {
     }
     targets.set(name, { kind: "extension", name, command });
     entries.push(entryOf(name, { kind: "extension", extensionId: command.extensionId }, command));
+  }
+  for (const skill of inputs.skills ?? []) {
+    if (skill.name.length === 0 || HARD_INVALID_SKILL_NAME.test(skill.name)) {
+      notices.push({
+        code: "invalid_name",
+        name: skill.name,
+        message: `Skipped Skill ${JSON.stringify(skill.name)}: a Skill name must be non-empty and cannot contain whitespace, ":" or "/".`,
+      });
+      continue;
+    }
+    const commandName = `${SKILL_COMMAND_PREFIX}${skill.name}`;
+    const taken = targets.get(commandName);
+    if (taken !== undefined) {
+      notices.push({
+        code: "skill_shadowed",
+        name: skill.name,
+        message: `Dropped Skill /${commandName}: ${takenBy(taken)} already uses that name.`,
+      });
+      continue;
+    }
+    targets.set(commandName, { kind: "skill", skill });
+    const source: SlashCommandSource =
+      skill.disableModelInvocation === true
+        ? { kind: "skill", origin: skill.origin, disableModelInvocation: true }
+        : { kind: "skill", origin: skill.origin };
+    entries.push(
+      entryOf(commandName, source, {
+        description: skill.description,
+        argumentHint: SKILL_ARGUMENT_HINT,
+      }),
+    );
   }
   for (const template of inputs.promptTemplates ?? []) {
     if (!COMMAND_NAME.test(template.name)) {
@@ -255,6 +313,8 @@ function takenBy(target: Target): string {
       return `the Extension Command from ${target.command.extensionId}`;
     case "ambiguous":
       return "more than one Extension Command";
+    case "skill":
+      return "an earlier Skill";
     case "prompt":
       return "an earlier Prompt Template";
   }
@@ -276,7 +336,18 @@ function lookup(targets: ReadonlyMap<string, Target>, text: string): SlashComman
   const parsed = parse(text);
   if (parsed === undefined) return FALLTHROUGH;
   const target = targets.get(parsed.token);
-  if (target === undefined) return FALLTHROUGH;
+  if (target === undefined) {
+    if (parsed.token.startsWith(SKILL_COMMAND_PREFIX)) {
+      const skillName = parsed.token.slice(SKILL_COMMAND_PREFIX.length);
+      return {
+        kind: "unknown_skill",
+        name: skillName,
+        message:
+          skillName === "" ? "Missing Skill name after /skill:." : `Unknown Skill "${skillName}".`,
+      };
+    }
+    return FALLTHROUGH;
+  }
   if (target.kind === "ambiguous") {
     const list = target.candidates.map((candidate) => `/${candidate}`).join(", ");
     return {
@@ -285,6 +356,10 @@ function lookup(targets: ReadonlyMap<string, Target>, text: string): SlashComman
       candidates: [...target.candidates],
       message: `/${parsed.token} is registered more than once; use one of ${list}.`,
     };
+  }
+  if (target.kind === "skill") {
+    const { name, origin } = target.skill;
+    return { kind: "skill", name, origin, args: parsed.args };
   }
   if (target.kind === "prompt") {
     const { name, origin } = target.template;
@@ -309,23 +384,33 @@ function lookup(targets: ReadonlyMap<string, Target>, text: string): SlashComman
   return { kind: "builtin", name };
 }
 
-// Formats `/help` output as ephemeral Session notice rows grouped by source (ADR 0014 §1.2, §4.2).
+// Formats `/help` output as ephemeral Session notice rows grouped by source (ADR 0014 §1.2, §4.2,
+// ADR 0015 §4.4).
 export function formatHelpGroups(entries: readonly SlashCommandEntry[]): readonly string[] {
   const builtins = entries.filter((entry) => entry.source.kind === "builtin");
   const extensions = entries.filter((entry) => entry.source.kind === "extension");
+  const skills = entries.filter((entry) => entry.source.kind === "skill");
   const prompts = entries.filter((entry) => entry.source.kind === "prompt");
 
   const formatEntry = (entry: SlashCommandEntry): string => {
     const usage =
       entry.argumentHint === undefined ? `/${entry.name}` : `/${entry.name} ${entry.argumentHint}`;
     const desc = entry.description === "" ? "" : ` — ${entry.description}`;
-    const source =
-      entry.source.kind === "builtin"
-        ? ""
-        : entry.source.kind === "extension"
-          ? ` (ext:${entry.source.extensionId})`
-          : ` (${entry.source.origin})`;
-    return `  ${usage}${desc}${source}`;
+    const formatSource = (source: SlashCommandSource): string => {
+      switch (source.kind) {
+        case "builtin":
+          return "";
+        case "extension":
+          return ` (ext:${source.extensionId})`;
+        case "skill":
+          return source.disableModelInvocation === true
+            ? ` (${source.origin}, manual)`
+            : ` (${source.origin})`;
+        case "prompt":
+          return ` (${source.origin})`;
+      }
+    };
+    return `  ${usage}${desc}${formatSource(entry.source)}`;
   };
 
   const groups: string[] = [];
@@ -334,6 +419,9 @@ export function formatHelpGroups(entries: readonly SlashCommandEntry[]): readonl
   }
   if (extensions.length > 0) {
     groups.push(["Extension commands:", ...extensions.map(formatEntry)].join("\n"));
+  }
+  if (skills.length > 0) {
+    groups.push(["Skills:", ...skills.map(formatEntry)].join("\n"));
   }
   if (prompts.length > 0) {
     groups.push(["Prompt templates:", ...prompts.map(formatEntry)].join("\n"));
