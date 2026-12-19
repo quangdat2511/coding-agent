@@ -580,7 +580,6 @@ export const NO_COMPACTION = "Compaction is not available here";
 export const UNREQUESTED_CANCELLATION =
   "the compaction reported a cancellation that was not requested";
 
-// The error of a settings Action when the controller has no Settings Manager.
 export const NO_SETTINGS = "Settings are not available here";
 
 // The most Unicode code points of trimmed focus text that `session.compact` takes.
@@ -2157,7 +2156,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return options.settings;
   }
 
-  async function getSettings(): ControllerActions["settings.get"]["reply"] {
+  async function readSettings(): ControllerActions["settings.get"]["reply"] {
     const blocked = settingsGuard();
     if (blocked !== undefined) return blocked;
     return redactValue({ ok: true, snapshot: settingsPort().getSnapshot() }, redact);
@@ -2199,7 +2198,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     "app.quit": quitApp,
     "session.compact": compactSession,
     "compaction.cancel": cancelCompaction,
-    "settings.get": getSettings,
+    "settings.get": readSettings,
     "settings.update": changeSetting,
   };
 

@@ -14,13 +14,11 @@ import {
   type SettingsStorage,
 } from "../src/settings/storage.ts";
 import { createPreProjectSettingsTrustGate } from "../src/settings/trust.ts";
-import { HeldWriteStorage, SECRET } from "./settings/support.ts";
+import { HeldWriteStorage, json, SECRET } from "./settings/support.ts";
 import { heldCompactions } from "./support/held-compactions.ts";
 
 const GLOBAL_PATH = "/home/ana/.coding-agent/settings.json";
 const REPO_PATH = "/repo/.coding-agent/settings.json";
-
-const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
 
 const storageOf = (texts: InMemorySettingsTexts = {}) =>
   new InMemorySettingsStorage(texts, { global: GLOBAL_PATH, repoRoot: "/repo", repo: REPO_PATH });
@@ -29,11 +27,9 @@ interface SetupOptions extends Partial<SessionControllerOptions> {
   readonly storage?: SettingsStorage;
   readonly trusted?: boolean;
   readonly env?: Readonly<Record<string, string>>;
-  // The options that read the Settings Manager again at each use.
   readonly live?: (manager: SettingsManager) => Partial<SessionControllerOptions>;
 }
 
-// A controller on a real Settings Manager, joined as the interactive path joins them.
 async function setup({ storage, trusted = true, env = {}, live, ...options }: SetupOptions = {}) {
   const manager = await SettingsManager.fromStorage(storage ?? storageOf(), {
     env,
@@ -56,7 +52,6 @@ async function setup({ storage, trusted = true, env = {}, live, ...options }: Se
   return { controller, manager };
 }
 
-// Every reply crosses JSON, and none may show a value that a person pasted by mistake.
 async function replyOf<K extends ActionId>(
   controller: ReturnType<typeof createSessionController>,
   id: K,

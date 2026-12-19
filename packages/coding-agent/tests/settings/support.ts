@@ -47,6 +47,8 @@ export class RecordingStorage implements SettingsStorage {
 
 export const SECRET = "sk-pasted-by-mistake";
 
+export const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
+
 const BOOLEAN_RULE = "must be true or false";
 const POSITIVE_RULE = "must be a whole number above zero";
 
