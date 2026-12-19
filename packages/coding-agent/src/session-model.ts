@@ -2,12 +2,7 @@ import { homedir } from "node:os";
 import { messageOf, type Redact } from "./diagnostics.ts";
 import { resolveModelReference } from "./model-reference.ts";
 import { modelInventoryOf, type ProviderDirectoryOwner } from "./provider-directory.ts";
-import {
-  type ModelId,
-  type ModelProblem,
-  type ModelSettings,
-  resolveModelSettings,
-} from "./run-config.ts";
+import { type ModelProblem, type ModelSettings, resolveModelSettings } from "./run-config.ts";
 import type { SavedModelIdentity } from "./saved-session.ts";
 import { listSessions, type SessionListEntry } from "./session-list.ts";
 import { type SessionLocks, shownPath } from "./session-lock.ts";

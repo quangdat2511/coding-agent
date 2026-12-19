@@ -160,6 +160,14 @@ export interface RunModelSelection {
   readonly thinkingLevel?: ThinkingLevel;
 }
 
+export interface SessionRunModel extends RunModelSelection {
+  readonly openRun: OpenAgentRun;
+  // The current Context Window of `model`, left out when none is known.
+  readonly contextWindow?: () => number;
+  // Optional for callers that supply an Agent Run without a compaction port.
+  readonly compact?: CompactSession;
+}
+
 export interface ModelAgentRuns {
   readonly selection: RunModelSelection;
   readonly open: (
@@ -183,6 +191,15 @@ export interface AgentRunSkillsBinding {
    * prompt assembly (fires `resources_discover("startup")` and merges Extension Skills).
    */
   readonly finalizeStartupSkills?: () => Promise<readonly Skill[]>;
+}
+
+export function sessionRunModelOf(runs: ModelAgentRuns): SessionRunModel {
+  return {
+    ...runs.selection,
+    contextWindow: runs.contextWindow,
+    openRun: runs.open,
+    compact: runs.compact,
+  };
 }
 
 export type RebuiltSystemPromptResult = AssembleSystemPromptResult & {

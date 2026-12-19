@@ -8,6 +8,7 @@ import {
   type AgentRunsConfig,
   type PreparedAgentRuns,
   prepareAgentRuns as prepareRealAgentRuns,
+  sessionRunModelOf,
 } from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import type { WarmingClock } from "./cache-warmer.ts";
@@ -671,7 +672,7 @@ export async function runInteractiveWithDirectory(
     const controller = createSessionController({
       session,
       root: settings.repoRoot,
-      ...runs.selection,
+      ...sessionRunModelOf(runs),
       getAutoCompactEnabled: () => getSettings().compaction.enabled,
       getSteeringMode: () => getSettings().steeringMode,
       getFollowUpMode: () => getSettings().followUpMode,
@@ -681,8 +682,6 @@ export async function runInteractiveWithDirectory(
       // Fail-open: a Settings File that cannot be read keeps its last loaded values.
       reloadSettings: () => reloadSettingsNotices(settingsManager, redact),
       models: { check, prepare: prepared.withModel },
-      openRun: runs.open,
-      compact: runs.compact,
       redact,
       sessions: switcher,
       extensionUi,
@@ -693,7 +692,6 @@ export async function runInteractiveWithDirectory(
       reloadPromptTemplates: () =>
         discoverPromptTemplates({ ...promptTemplateOptions, mode: "reload" }),
       cacheRetention,
-      contextWindow: runs.contextWindow,
       systemPromptAndToolsTokens: prepared.systemPromptAndToolsTokens,
       cacheWarming: {
         mode: () => getSettings().cacheWarming,

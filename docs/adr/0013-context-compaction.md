@@ -381,7 +381,11 @@ ends in a Context Overflow. ADR 0002 gives its order inside an Agent Run.
 
 ### 9. The summary request
 
-One summary request on the Session's model turns the replaced messages into notes.
+**Amendment (CDA-375).** An interactive Session sends the summary request to the physical model
+of its last Model Turn. Before the next Agent Run sends its first Model Turn, Automatic
+Compaction uses the previous physical model. It skips a threshold check that cannot use that model.
+Manual Compaction and required Overflow Recovery report a model availability failure. In a
+headless run, the summary uses the run's model.
 
 - The request holds a system prompt and one user message. It sends no tools, and it does not send
   the Transcript as messages. A request that sends the Transcript as it is cannot work after a

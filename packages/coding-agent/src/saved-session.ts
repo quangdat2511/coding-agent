@@ -328,7 +328,7 @@ export function parseSavedSession(
       record !== "interrupted" &&
       !Number.isNaN(time)
     ) {
-      lastActivity = Math.max(lastActivity, time);
+      lastActivity = time;
     }
     if (condition !== "readable") continue;
     switch (record) {

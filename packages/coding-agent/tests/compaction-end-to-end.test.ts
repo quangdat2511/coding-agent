@@ -131,6 +131,11 @@ describe("Automatic Compaction in a Session", () => {
             1,
           );
 
+          // Selecting the next model cannot change later requests of this Agent Run.
+          expect(
+            await agent.act("model.select", { provider: "google", id: "gemini-2.5-flash" }),
+          ).toEqual({ ok: true });
+
           await Bun.write(releaseFile, "");
           const done = await agent.waitUntil(
             (model) => model.run === undefined && outcomes(model).length > 0,
@@ -163,6 +168,15 @@ describe("Automatic Compaction in a Session", () => {
           ["event", "compaction_completed"],
         ]);
         expect(lines.filter(({ record }) => record === "compaction")).toEqual([]);
+        expect(lines.filter(({ type }) => type === "model_turn_started")).toEqual(
+          Array.from({ length: 3 }, () =>
+            expect.objectContaining({
+              data: expect.objectContaining({
+                model: expect.objectContaining({ provider: "google", id: "gemini-3.5-flash-lite" }),
+              }),
+            }),
+          ),
+        );
       });
     },
     TEST_MS,
@@ -234,6 +248,9 @@ describe("Manual Compaction in a Session", () => {
             (model) => model.compaction !== undefined,
             "running compaction",
           );
+          expect(
+            await agent.act("model.select", { provider: "google", id: "gemini-2.5-flash" }),
+          ).toEqual({ ok: false, reason: { code: "compacting" } });
           const seconds = async () => {
             const [row] = rowsWith(await screenOf(running), "compaction [running, manual]");
             const [, minutes, rest] = /(\d+):(\d\d)/.exec(row ?? "") ?? [];
