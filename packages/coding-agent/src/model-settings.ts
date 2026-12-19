@@ -106,8 +106,8 @@ export const DEFAULT_MODEL_SETTING: SettingKeyDescriptor<string> = {
   ui: {
     label: "Default model",
     description:
-      "The model of a new Session when no --model is given and no earlier Session in this " +
-      "Repository Root used one. Write it as <provider>/<model-id> or <model-id>.",
+      "The startup model when there is no --model flag or saved selection to resume. " +
+      "Write it as <provider>/<model-id> or <model-id>.",
     kind: "model_reference",
     clearable: true,
   },
