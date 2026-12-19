@@ -608,19 +608,26 @@ Settings File, the Global Settings File and its default. The result is the Effec
 | [`compaction.*`](#compaction-settings) | | | `CODING_AGENT_COMPACTION`, for `enabled` only | no | in the next Agent Run |
 | [`retry.*`](#transport-retry-settings) | | | | no | in the next Agent Run |
 | `defaultModel` | a Model Reference | none | | yes | at the next start |
-| `defaultThinkingLevel` | `off`, `low`, `medium`, `high`, `max` | none | | yes | at the next start |
-| `scopedModels` | Model References, or objects with `model` and `thinkingLevel` | `[]` | | yes | at the next start |
+| `defaultThinkingLevel` | `off`, `low`, `medium`, `high`, `max` | none | | yes | at once |
+| `scopedModels` | Model References, or objects with `model` and `thinkingLevel` | `[]` | | yes | at once |
 
-`defaultThinkingLevel` and `scopedModels` are read and checked, but nothing uses them yet.
+`defaultThinkingLevel` and `scopedModels` are read and checked. The Session Controller exposes
+their current values as `modelSettings`, but no key uses them yet.
 
 A repository cannot set a key marked "no", because such a key could cost you money. Coding Agent
 ignores it there with a notice. It ignores a key that it does not know, so a file written for a
 newer build still works.
 
 One Settings Manager (`src/settings/manager.ts`) holds the Effective Settings while the interactive
-path runs. It reads the files once, at startup, so Ctrl+N and Ctrl+R do not read them again. The
-last column applies to a change made through the Settings Manager. Quit waits until every change is
-written.
+path runs. It reads the files at startup, and Ctrl+N and Ctrl+R do not read them again. `/reload`
+reads them again first, before the Extensions, so an Extension that loads again reads the new
+values. The last column applies to a change made through the Settings Manager or `/reload`. Quit
+waits until every change is written.
+
+If a file cannot be used at a `/reload`, the Settings Manager keeps the values that it loaded last
+from that file and writes no change to it. The Session view shows one notice, for example "Could
+not reload settings.json: it is not valid JSON. Keeping its last loaded values.", and the reload
+goes on. After you repair the file, the next `/reload` reads it and writes to it again.
 
 A missing file counts as an empty object. If a file is not valid JSON, is not a JSON object, or
 cannot be read, Coding Agent ignores the whole file:
@@ -876,6 +883,7 @@ only, with a Session notice.
 | `registerSystemPromptSection` | adds a section to the Session's [system prompt](#system-prompt) |
 | `registerShortcut` | binds a key at the Prompt |
 | `appendEntry` | saves state in the [Session file](#session-files), which `ctx.session.getEntries` reads back |
+| `getSettings` | gives a frozen copy of the checked [Effective Settings](#settings-files), never a key that Coding Agent does not know |
 
 A `mutating` Extension Tool waits for an Approval under `ask`, like `write`. Its output is cut at
 40 KiB. Extension Tools reach repository files safely only if they resolve paths through
@@ -920,8 +928,15 @@ else its `package.json` name, else its file or folder name. `coding-agent run` w
 file, so there the entries last for the run only.
 
 The Session Controller has an `extensions.reload` Action that loads the Extensions again between
-Agent Runs. `/reload` runs it, and also reads the Prompt Templates and the
-[Keybindings File](#keybindings-file) again.
+Agent Runs. `/reload` runs it. It first reads the [Settings Files](#settings-files) again, and after
+the Extensions it reads the Prompt Templates and the [Keybindings File](#keybindings-file) again.
+
+`api.getSettings()` works in `setup()` and in every hook, tool, command and shortcut. Each call
+gives a new copy, and a change to the copy throws in strict mode and changes nothing else. A handle
+from before a reload, or from a `setup()` that failed, throws. Extensions cannot change a Settings
+File. In `coding-agent run`, the copy has the checked `compaction` and `retry` values,
+`cacheWarming: "off"`, and the defaults of every other key, whatever the Global Settings File
+says.
 
 ## Listing Sessions
 

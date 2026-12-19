@@ -2,6 +2,7 @@ import type { TObject } from "typebox";
 import type {
   ExtensionAPI,
   ExtensionCommandOptions,
+  ExtensionSettingsSnapshot,
   ExtensionShortcutOptions,
   ExtensionSystemPromptSection,
   ExtensionToolDefinition,
@@ -9,6 +10,7 @@ import type {
   JsonValue,
   WrappedToolBase,
 } from "./public.ts";
+import { defaultExtensionSettings, extensionSettingsSnapshot } from "./settings.ts";
 
 export const EXTENSION_COMMAND_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
@@ -145,6 +147,11 @@ export interface CreateStagingTransactionOptions {
    * `registerCommand` calls and only records them for the committed snapshot. Defaults to true.
    */
   readonly validateCommands?: boolean;
+  /**
+   * Reads the Effective Settings behind `api.getSettings()` (ADR 0016 §5.2). Left out, the
+   * Extension reads the headless defaults.
+   */
+  readonly getSettings?: () => ExtensionSettingsSnapshot;
 }
 
 /**
@@ -160,6 +167,7 @@ export function createStagingTransaction(
   options?: CreateStagingTransactionOptions,
 ): ExtensionTransaction {
   const validateCommands = options?.validateCommands ?? true;
+  const readSettings = options?.getSettings ?? (() => defaultExtensionSettings("headless"));
   let stale = false;
   let committed = false;
   const hooks: ExtensionHookRegistration[] = [];
@@ -216,6 +224,10 @@ export function createStagingTransaction(
     appendEntry(customType: string, data: JsonValue) {
       assertActive();
       entries.push({ customType, data });
+    },
+    getSettings() {
+      assertActive();
+      return extensionSettingsSnapshot(readSettings());
     },
   };
 
