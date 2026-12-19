@@ -46,9 +46,9 @@ class ParseFailure extends Error {
   }
 }
 
-export function parseJsonc(input: string): JsoncParseResult {
+export function parseJsonc(input: string, { strict = false } = {}): JsoncParseResult {
   // Strip a single leading UTF-8 BOM (U+FEFF); a second BOM is invalid JSONC.
-  const text = input.startsWith("\uFEFF") ? input.slice(1) : input;
+  const text = !strict && input.startsWith("\uFEFF") ? input.slice(1) : input;
   const length = text.length;
   let index = 0;
   let line = 1;
@@ -88,7 +88,7 @@ export function parseJsonc(input: string): JsoncParseResult {
         advance();
         continue;
       }
-      if (ch === "/" && index + 1 < length) {
+      if (!strict && ch === "/" && index + 1 < length) {
         const next = text[index + 1];
         if (next === "/") {
           advance();
@@ -284,7 +284,7 @@ export function parseJsonc(input: string): JsoncParseResult {
       if (next === ",") {
         advance();
         skipTrivia();
-        if (peek() === "}") {
+        if (!strict && peek() === "}") {
           advance();
           depth--;
           return { type: "object", position: start, properties };
@@ -320,7 +320,7 @@ export function parseJsonc(input: string): JsoncParseResult {
       if (next === ",") {
         advance();
         skipTrivia();
-        if (peek() === "]") {
+        if (!strict && peek() === "]") {
           advance();
           depth--;
           return { type: "array", position: start, items };

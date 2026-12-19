@@ -6,6 +6,7 @@ import { checkAncestorCredentials } from "./ancestor-credentials.ts";
 import { BUILD_INFO, formatVersion } from "./build-info.ts";
 import { createConfiguredChildLauncher } from "./child-launcher.ts";
 import { parseCommandLine } from "./command-line.ts";
+import { readProviderLoginStatuses, readStartupCredentials } from "./credentials-file.ts";
 import { diagnostic, redactorOfFlagDiagnostics } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import { runHeadlessWithDirectory } from "./headless.ts";
@@ -110,9 +111,10 @@ async function main(
   }
   // Read the single user-level Models File once after argument parsing and before credential
   // capture for interactive, run, and models; sessions/version/usage paths never read it (CDA-254).
+  const home = codingAgentHome(env, cwd);
   let modelsFile: ModelsFileResult | undefined;
   if (parsed.command === "interactive" || parsed.command === "run" || parsed.command === "models") {
-    modelsFile = await readModelsFile(codingAgentHome(env, cwd));
+    modelsFile = await readModelsFile(home);
   }
   const scrubEnvVars = modelsFile?.scrubEnvVars ?? [];
   // Snapshot credentials into a closure and scrub process.env immediately after argument parsing,
@@ -152,9 +154,21 @@ async function main(
     return await printModels({
       args: parsed.args,
       cwd,
+      readLoginStatuses: () => readProviderLoginStatuses(home),
       stdout: stdout.write,
       stderr: stderr.write,
     });
+  }
+  const credentialsFile =
+    parsed.command === "run" || parsed.command === "interactive"
+      ? await readStartupCredentials(
+          home,
+          parsed.command === "run" ? parsed.args.approvalPolicy : "ask",
+        )
+      : undefined;
+  if (credentialsFile?.status === "auto_approve_refusal") {
+    stderr.write(diagnostic(redactorOfFlagDiagnostics(credentials)(credentialsFile.refusal)));
+    return 2;
   }
   // The "auto-approve" steps, in this order. The interactive path runs under "ask", which ADR 0001
   // §8 exempts from both, so it keeps its capabilities and skips the ancestor check
@@ -204,8 +218,9 @@ async function main(
   try {
     const providerDirectory = createProviderDirectoryStartup(credentials, {
       ...(modelsFile === undefined ? {} : { modelsFile }),
+      ...(credentialsFile === undefined ? {} : { credentialsFile }),
       launcher: children.launcher,
-      home: codingAgentHome(env, cwd),
+      home,
       approvalPolicy: parsed.command === "run" ? parsed.args.approvalPolicy : "ask",
     });
     // The interactive path goes straight on. The hardening above still applies to it.

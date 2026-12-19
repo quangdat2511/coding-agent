@@ -486,6 +486,17 @@ describe("the Session", () => {
   });
 });
 
+it("shows one Credentials File notice and keeps the Environment Credential usable", async () => {
+  await writeFile(join(agentHome, "credentials.json"), "{synthetic-secret", { mode: 0o600 });
+  const run = start();
+  await waitFor(() => run.tui.mounted(), "the TUI");
+  expect(notices(run.tui.latest())).toEqual([
+    "Ignored credentials.json: it is not valid JSON (line 1, column 2). Sign-ins are not used; environment keys still are.",
+  ]);
+  expect(run.stderr).toEqual([]);
+  await finish(run);
+});
+
 describe("the Settings File", () => {
   const settingsPath = () => join(agentHome, "settings.json");
 

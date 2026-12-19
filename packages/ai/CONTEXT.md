@@ -30,6 +30,16 @@ _Avoid_: Model database, provider catalog, model source
 Authentication information and secret resolution needed to communicate with a Model Provider.
 _Avoid_: Provider auth, API key credential
 
+<!-- Amendment (CDA-374) -->
+
+**Provider Login**:
+Provider Credentials obtained by the person signing in to a Model Provider, either expiring and refreshed by Coding Agent, or permanent.
+_Avoid_: OAuth credential, stored auth, session token
+
+**Subscription Login**:
+A Provider Login tied to a subscription plan rather than per-token billing.
+_Avoid_: Subscription auth, plan credential
+
 **Content Block**:
 A typed unit of structured content within a message: text, reasoning, tool_call, or tool_result.
 _Avoid_: Content item, message part, chunk
