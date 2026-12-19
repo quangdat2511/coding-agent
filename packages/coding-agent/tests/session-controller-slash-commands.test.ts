@@ -1,4 +1,6 @@
 import { describe, expect, it } from "bun:test";
+import { mkdir, realpath, unlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type {
   AgentResult,
   AgentRun,
@@ -24,6 +26,8 @@ import {
 } from "../src/session-controller.ts";
 import { createSessionFile, type SessionFile } from "../src/session-file.ts";
 import type { SessionLogEntry } from "../src/session-log.ts";
+import type { Skill } from "../src/skills.ts";
+import { attachTui } from "../src/tui-adapter.ts";
 import { heldCompactions } from "./support/held-compactions.ts";
 import { withTemporaryDirectory } from "./support/process.ts";
 import { SAVED_SESSION_ID, savedLines, sessionFileOptions } from "./support/session-file.ts";
@@ -1274,5 +1278,313 @@ describe("SessionController slash commands — /reload rebuilds registry and sta
     expect(controller.resolveExtensionCommand("unknown")).toBeUndefined();
     expect(controller.resolveExtensionCommand("")).toBeUndefined();
     expect(controller.resolveExtensionCommand("status extra")).toBeUndefined();
+  });
+});
+
+describe("SessionController slash commands — Skills", () => {
+  async function writeSkillFile(
+    root: string,
+    name: string,
+    content: string,
+    options: {
+      readonly kind?: "directory" | "flat";
+      readonly source?: Skill["source"];
+      readonly disableModelInvocation?: boolean;
+      readonly confinedToRepoRoot?: boolean;
+      readonly description?: string;
+    } = {},
+  ): Promise<Skill> {
+    const kind = options.kind ?? "flat";
+    if (kind === "directory") {
+      const dir = join(root, name);
+      await mkdir(dir, { recursive: true });
+      const filePath = join(dir, "SKILL.md");
+      await writeFile(filePath, content, "utf8");
+      return {
+        name,
+        description: options.description ?? `Skill ${name}`,
+        disableModelInvocation: options.disableModelInvocation ?? false,
+        kind: "directory",
+        filePath,
+        canonicalFilePath: await realpath(filePath),
+        canonicalBaseDir: await realpath(dir),
+        source: options.source ?? "user",
+        confinedToRepoRoot: options.confinedToRepoRoot ?? false,
+      };
+    }
+    const filePath = join(root, `${name}.md`);
+    await writeFile(filePath, content, "utf8");
+    return {
+      name,
+      description: options.description ?? `Skill ${name}`,
+      disableModelInvocation: options.disableModelInvocation ?? false,
+      kind: "flat",
+      filePath,
+      canonicalFilePath: await realpath(filePath),
+      source: options.source ?? "user",
+      confinedToRepoRoot: options.confinedToRepoRoot ?? false,
+    };
+  }
+
+  it("refuses unknown /skill:<missing> and bare /skill: both idle and during an active run, while bare /skill falls through", async () => {
+    await withTemporaryDirectory(async (dir) => {
+      const pdf = await writeSkillFile(dir, "pdf", "---\ndescription: PDF\n---\nExtract text.");
+      const { controller, fakes } = setup({ root: dir, skills: [pdf] });
+
+      // Idle refusals
+      expect(
+        await controller.act("session.submit", { text: "/skill:missing", kind: "steer" }),
+      ).toEqual({
+        ok: false,
+        reason: { code: "unknown_skill", name: "missing", message: 'Unknown Skill "missing".' },
+      });
+      expect(await controller.act("session.submit", { text: "/skill:", kind: "steer" })).toEqual({
+        ok: false,
+        reason: { code: "unknown_skill", name: "", message: "Missing Skill name after /skill:." },
+      });
+      expect(fakes.runs).toHaveLength(0);
+
+      // Bare /skill follows standard ADR 0014 fallthrough and starts a run
+      const bare = await controller.act("session.submit", { text: "/skill", kind: "steer" });
+      expect(bare).toEqual({ ok: true, runId: "run-1" });
+      expect(fakes.runs[0]?.objective).toBe("/skill");
+
+      // Active run: unknown_skill is refused immediately before Prompt Queue enqueue
+      expect(
+        await controller.act("session.submit", { text: "/skill:nope arg", kind: "steer" }),
+      ).toEqual({
+        ok: false,
+        reason: { code: "unknown_skill", name: "nope", message: 'Unknown Skill "nope".' },
+      });
+      expect(await controller.act("session.submit", { text: "/skill:", kind: "followUp" })).toEqual(
+        {
+          ok: false,
+          reason: { code: "unknown_skill", name: "", message: "Missing Skill name after /skill:." },
+        },
+      );
+      expect(controller.state().queue.items).toEqual([]);
+      fakes.runs[0]?.settle(SUCCEEDED);
+    });
+  });
+
+  it("runs input hooks before /skill:<name> dispatch and does not re-run hooks or re-parse leading / on expanded text", async () => {
+    await withTemporaryDirectory(async (dir) => {
+      const slashBody = await writeSkillFile(
+        dir,
+        "slash-body",
+        "---\ndescription: Starts with slash\n---\n/help should stay literal",
+      );
+      const seenInputs: InputEvent[] = [];
+      const { controller, fakes } = setup({
+        root: dir,
+        skills: [slashBody],
+        extensions: {
+          dispatchInput: async (event) => {
+            seenInputs.push(event);
+            if (event.text === "alias") {
+              return { action: "continue", text: "/skill:slash-body extra", transformed: true };
+            }
+            if (event.text === "/skill:slash-body stop") {
+              return { action: "handled", transformed: false };
+            }
+            return { action: "continue", text: event.text, transformed: false };
+          },
+        },
+      });
+
+      expect(
+        await controller.act("session.submit", { text: "/skill:slash-body stop", kind: "steer" }),
+      ).toEqual({ ok: true, handled: true });
+      expect(fakes.runs).toHaveLength(0);
+
+      const transformed = await controller.act("session.submit", { text: "alias", kind: "steer" });
+      expect(transformed).toEqual({ ok: true, runId: "run-1" });
+      expect(fakes.runs[0]?.objective).toBe(
+        '<skill name="slash-body">\n/help should stay literal\n</skill>\n\nextra',
+      );
+      expect(seenInputs).toEqual([
+        { text: "/skill:slash-body stop", kind: "task" },
+        { text: "alias", kind: "task" },
+      ]);
+      fakes.runs[0]?.settle(SUCCEEDED);
+    });
+  });
+
+  it("expands /skill:<name> into Prompt Queue while busy and refuses during Manual Compaction", async () => {
+    await withTemporaryDirectory(async (dir) => {
+      const review = await writeSkillFile(
+        dir,
+        "review",
+        "---\ndescription: Review\n---\nCheck edge cases.",
+      );
+      const compactions = heldCompactions();
+      const { controller, fakes } = setup({
+        root: dir,
+        skills: [review],
+        compact: compactions.compact,
+      });
+
+      // Start an active run
+      await controller.act("session.submit", { text: "first task", kind: "steer" });
+      const queuedSteer = await controller.act("session.submit", {
+        text: "/skill:review focus on auth",
+        kind: "steer",
+      });
+      const queuedFollowUp = await controller.act("session.submit", {
+        text: "/skill:review",
+        kind: "followUp",
+      });
+      expect(queuedSteer).toEqual({ ok: true, itemId: expect.any(String) });
+      expect(queuedFollowUp).toEqual({ ok: true, itemId: expect.any(String) });
+      expect(controller.state().queue.items).toEqual([
+        {
+          id: expect.any(String),
+          kind: "steer",
+          text: '<skill name="review">\nCheck edge cases.\n</skill>\n\nfocus on auth',
+        },
+        {
+          id: expect.any(String),
+          kind: "followUp",
+          text: '<skill name="review">\nCheck edge cases.\n</skill>',
+        },
+      ]);
+      // Clear queue and finish run so we can start Manual Compaction
+      controller.act("queue.dequeue", {});
+      fakes.runs[0]?.settle(SUCCEEDED);
+      await controller.idle();
+
+      // During Manual Compaction, /skill:<name> is refused with compacting
+      const compacting = await controller.act("session.compact", {});
+      expect(compacting.ok).toBe(true);
+      expect(
+        await controller.act("session.submit", { text: "/skill:review", kind: "steer" }),
+      ).toEqual({ ok: false, reason: { code: "compacting" } });
+      expect(
+        await controller.act("session.submit", { text: "/skill:missing", kind: "steer" }),
+      ).toEqual({ ok: false, reason: { code: "compacting" } });
+      compactions.end();
+      await controller.idle();
+    });
+  });
+
+  it("persists and displays expanded text, handles disable-model-invocation: true in /help, and refuses empty/failed expansion", async () => {
+    await withTemporaryDirectory(async (dir) => {
+      const manual = await writeSkillFile(
+        dir,
+        "release",
+        "---\ndescription: Release checklist\ndisable-model-invocation: true\n---\nTag and publish.",
+        {
+          kind: "directory",
+          source: "repo",
+          disableModelInvocation: true,
+          confinedToRepoRoot: true,
+        },
+      );
+      const emptySkill = await writeSkillFile(dir, "empty", "---\ndescription: Empty\n---\n   ");
+      const brokenSkill = await writeSkillFile(dir, "broken", "---\ndescription: Broken\n---\nhi");
+      await unlink(brokenSkill.canonicalFilePath);
+
+      const sessionFile = createSessionFile(sessionFileOptions(dir));
+      const { controller, fakes, notices } = setup({
+        root: dir,
+        sessionFile,
+        skills: [manual, emptySkill, brokenSkill],
+      });
+
+      // Attach TUI adapter to verify slashCommands projection, unknown_skill forwarding, and Session view display
+      let latestModel: Parameters<Parameters<typeof attachTui>[1]>[0]["model"] | undefined;
+      let capturedOnAction:
+        | Parameters<Parameters<typeof attachTui>[1]>[0]["handlers"]["onAction"]
+        | undefined;
+      const attached = attachTui(controller, (props) => {
+        latestModel = props.model;
+        capturedOnAction = props.handlers.onAction;
+        return {
+          update(next) {
+            latestModel = next;
+          },
+          async unmount() {},
+        };
+      });
+
+      expect(latestModel?.slashCommands?.find((entry) => entry.name === "skill:release")).toEqual({
+        name: "skill:release",
+        source: { kind: "skill", origin: "repo", disableModelInvocation: true },
+        description: "Skill release",
+        argumentHint: "[args]",
+      });
+
+      // TUI adapter forwards unknown_skill refusal unchanged
+      expect(
+        await capturedOnAction?.("session.submit", { text: "/skill:ghost", kind: "steer" }),
+      ).toEqual({
+        ok: false,
+        reason: { code: "unknown_skill", name: "ghost", message: 'Unknown Skill "ghost".' },
+      });
+
+      // /help renders Skills group with (repo, manual)
+      expect(await controller.act("session.submit", { text: "/help", kind: "steer" })).toEqual({
+        ok: true,
+        handled: true,
+      });
+      expect(
+        notices().some((n) =>
+          n.text.includes("Skills:\n  /skill:release [args] — Skill release (repo, manual)"),
+        ),
+      ).toBe(true);
+
+      // Empty body + empty args -> empty_text
+      expect(
+        await controller.act("session.submit", { text: "/skill:empty", kind: "steer" }),
+      ).toEqual({ ok: false, reason: { code: "empty_text" } });
+
+      // Missing file on disk -> failed (never falls through raw /skill:broken)
+      expect(
+        await controller.act("session.submit", { text: "/skill:broken", kind: "steer" }),
+      ).toMatchObject({ ok: false, reason: { code: "failed", message: expect.any(String) } });
+      expect(fakes.runs).toHaveLength(0);
+
+      // Explicit /skill:release expands and persists/displays expanded text
+      const submitted = await controller.act("session.submit", {
+        text: "/skill:release v1.2.3",
+        kind: "steer",
+      });
+      expect(submitted).toEqual({ ok: true, runId: "run-1" });
+      const expandedObjective = fakes.runs[0]?.objective ?? "";
+      expect(expandedObjective).toContain('<skill name="release">');
+      expect(expandedObjective).toContain(`Base directory: ${manual.canonicalBaseDir}`);
+      expect(expandedObjective).toContain("Tag and publish.");
+      expect(expandedObjective).toEndWith("</skill>\n\nv1.2.3");
+
+      // Session view shows expanded text
+      expect(
+        latestModel?.sessionView.some(
+          (row) => row.kind === "user" && row.text === expandedObjective,
+        ),
+      ).toBe(true);
+
+      // Session file persists expanded text (not raw /skill:release)
+      fakes.runs[0]?.settle(SUCCEEDED);
+      await controller.idle();
+      const lines = await savedLines(dir);
+      const savedStart = lines.find((line) => line.type === "run_started");
+      expect(savedStart).toBeDefined();
+      expect(JSON.stringify(savedStart)).toContain(JSON.stringify(expandedObjective));
+      expect(JSON.stringify(savedStart)).not.toContain("/skill:release");
+      attached.detach();
+    });
+  });
+
+  it("keeps ExtensionCommandContext.sendUserMessage strictly non-re-entrant for /skill:<name>", async () => {
+    await withTemporaryDirectory(async (dir) => {
+      const pdf = await writeSkillFile(dir, "pdf", "---\ndescription: PDF\n---\nExpanded body.");
+      const { controller, fakes } = setup({ root: dir, skills: [pdf] });
+
+      const reply = await controller.commandActions.sendUserMessage("/skill:pdf arg1");
+      expect(reply).toEqual({ ok: true });
+      expect(fakes.runs).toHaveLength(1);
+      expect(fakes.runs[0]?.objective).toBe("/skill:pdf arg1");
+      fakes.runs[0]?.settle(SUCCEEDED);
+    });
   });
 });

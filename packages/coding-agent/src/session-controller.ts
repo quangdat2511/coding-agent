@@ -77,6 +77,8 @@ import {
   type SettingUpdateRefusal,
   updateSetting,
 } from "./settings/update.ts";
+import { expandSkillInvocation } from "./skill-expansion.ts";
+import type { Skill } from "./skills.ts";
 import {
   type BuiltinSlashCommandName,
   buildSlashCommandRegistry,
@@ -160,7 +162,8 @@ export interface ControllerState {
   // so the TUI reports again what it could not apply.
   readonly keyTableRevision?: number;
   // The current Slash Commands in registry precedence order (built-ins, Extension Commands,
-  // Prompt Templates), rebuilt on startup and after every Extension Reload (ADR 0014 §1.3).
+  // Skills, Prompt Templates), rebuilt on startup and after every Extension Reload (ADR 0014 §1.3,
+  // ADR 0015 §4.3).
   readonly slashCommands: readonly SlashCommandEntry[];
 }
 
@@ -195,6 +198,11 @@ type AmbiguousCommand = {
   readonly code: "ambiguous_command";
   readonly command: string;
   readonly candidates: readonly string[];
+  readonly message: string;
+};
+type UnknownSkill = {
+  readonly code: "unknown_skill";
+  readonly name: string;
   readonly message: string;
 };
 type Editing = { readonly code: "editing" };
@@ -267,6 +275,7 @@ export interface ControllerActions {
         | Reloading
         | InvalidArgs
         | AmbiguousCommand
+        | UnknownSkill
         | FocusTooLong
         | NothingToCompact
         | Failed
@@ -541,6 +550,8 @@ export interface SessionControllerOptions extends RunModelSelection {
   // Reads the Keybindings File again on `/reload` / `extensions.reload` (ADR 0017 §3). It never
   // rejects: a file that cannot be used gives no keys and a notice.
   readonly reloadKeybindings?: () => Promise<KeybindingsFile>;
+  // Initial Skills loaded at startup (ADR 0015 §4.3).
+  readonly skills?: readonly Skill[];
   // Initial Prompt Templates loaded at startup (ADR 0014 §4).
   readonly promptTemplates?: readonly PromptTemplate[];
   // Re-discovers Prompt Templates on `/reload` / `extensions.reload` (ADR 0014 §4.1, §4.7).
@@ -858,14 +869,25 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // gets the new shortcuts and the new keys together, and reports no conflict between new shortcuts
   // and the keys of the old file.
   let heldShortcuts: ControllerState["shortcuts"];
+  let skills: readonly Skill[] = options.skills ?? [];
+  let skillsByName = new Map<string, Skill>();
   let promptTemplates: readonly PromptTemplate[] = options.promptTemplates ?? [];
   let promptTemplatesByName = new Map<string, PromptTemplate>();
   let slashCommands: SlashCommandRegistry = buildSlashCommandRegistry({}).registry;
 
   function rebuildSlashCommands(
     extensionCommands: readonly ExtensionCommandRegistration[],
+    activeSkills: readonly Skill[],
     templates: readonly PromptTemplate[],
   ): readonly string[] {
+    skills = activeSkills;
+    // First-wins matches `buildSlashCommandRegistry` (ADR 0015 §4.3).
+    skillsByName = new Map();
+    for (const skill of activeSkills) {
+      if (!skillsByName.has(skill.name)) {
+        skillsByName.set(skill.name, skill);
+      }
+    }
     promptTemplates = templates;
     // First-wins matches `buildSlashCommandRegistry` (ADR 0014 §4.5).
     promptTemplatesByName = new Map();
@@ -876,6 +898,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
     const built = buildSlashCommandRegistry({
       extensionCommands,
+      skills: activeSkills.map((skill) => ({
+        name: skill.name,
+        description: skill.description,
+        origin: skill.source,
+        ...(skill.disableModelInvocation ? { disableModelInvocation: true } : {}),
+      })),
       promptTemplates: templates.map((template) => ({
         name: template.name,
         description: template.description,
@@ -1137,6 +1165,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
   for (const text of rebuildSlashCommands(
     options.extensions?.listCommands?.() ?? [],
+    skills,
     promptTemplates,
   )) {
     notify(text, "warning");
@@ -1591,6 +1620,16 @@ export function createSessionController(options: SessionControllerOptions): Sess
         },
       };
     }
+    if (lookedUp.kind === "unknown_skill") {
+      return {
+        ok: false,
+        reason: {
+          code: "unknown_skill",
+          name: lookedUp.name,
+          message: redact(lookedUp.message),
+        },
+      };
+    }
     if (lookedUp.kind === "extension") {
       const invocation: ExtensionCommandInvocation = {
         extensionId: lookedUp.extensionId,
@@ -1608,6 +1647,32 @@ export function createSessionController(options: SessionControllerOptions): Sess
           );
         });
       return { ok: true, handled: true };
+    }
+    if (lookedUp.kind === "skill") {
+      const skill = skillsByName.get(lookedUp.name);
+      if (skill === undefined) {
+        return {
+          ok: false,
+          reason: {
+            code: "unknown_skill",
+            name: lookedUp.name,
+            message: redact(`Unknown Skill "${lookedUp.name}".`),
+          },
+        };
+      }
+      const expectedSession = sessionGeneration;
+      const expectedReload = reloadGeneration;
+      const expanded = await expandSkillInvocation(skill, lookedUp.args, {
+        canonicalRepoRoot: session.root,
+      });
+      const afterExpand = submitGuard();
+      if (afterExpand !== undefined) return afterExpand;
+      if (expectedSession !== sessionGeneration) return failed(SWITCH_UNDER_WAY);
+      if (expectedReload !== reloadGeneration) return failed(RELOADED_DURING_SUBMIT);
+      if (!expanded.ok) {
+        return expanded.code === "empty_text" ? refused("empty_text") : failed(expanded.message);
+      }
+      effectiveText = expanded.text;
     }
     if (lookedUp.kind === "prompt") {
       const template = promptTemplatesByName.get(lookedUp.name);
@@ -1981,6 +2046,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       measureContext();
       const registryNotices = rebuildSlashCommands(
         options.extensions?.listCommands?.() ?? [],
+        skills,
         nextTemplates,
       );
       for (const text of result.notices ?? []) notify(text);
