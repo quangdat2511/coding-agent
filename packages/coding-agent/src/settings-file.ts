@@ -80,18 +80,6 @@ function ignored(path: string, fault: string): SettingsFile {
   };
 }
 
-// The value of a boolean environment variable, such as CODING_AGENT_COMPACTION: `true`, `1`,
-// `false` or `0`, with case and surrounding whitespace ignored. A blank value counts as unset, as it
-// does for CODING_AGENT_HOME, and gives an undefined value. Any other value is not ok, and the
-// feature that reads the variable words the problem.
-export type BooleanVariable =
-  | { readonly ok: true; readonly value: boolean | undefined }
-  | { readonly ok: false };
-
-export function parseBooleanVariable(text: string | undefined): BooleanVariable {
-  const given = text?.trim().toLowerCase() ?? "";
-  if (given === "") return { ok: true, value: undefined };
-  if (given === "true" || given === "1") return { ok: true, value: true };
-  if (given === "false" || given === "0") return { ok: true, value: false };
-  return { ok: false };
-}
+// The Settings Manager's descriptors parse the same boolean variables, so the parser lives with
+// them. This loader re-exports it until its callers move to the Settings Manager.
+export { type BooleanVariable, parseBooleanVariable } from "./settings/values.ts";

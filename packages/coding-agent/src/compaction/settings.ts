@@ -1,3 +1,5 @@
+import type { SettingKeyDescriptor, SettingsSectionDescriptor } from "../settings/descriptors.ts";
+import { booleanSetting, booleanVariableOverride, integerSetting } from "../settings/values.ts";
 import {
   parseBooleanVariable,
   SETTINGS_FILE_NAME,
@@ -118,3 +120,78 @@ function keyProblem(
 function formatNumber(value: number): string {
   return value.toLocaleString("en-US");
 }
+
+// The Compaction section of the Settings Manager (ADR 0016 §3.1). Every key stays in the Global
+// Settings File, because a repository could make a run cost more, for example with a small Context
+// Window (ADR 0013 §5). Headless runs read and check every key, and a problem ends them with exit
+// code 2. Because each key reads through `compaction`, a `compaction` value that is not an object
+// gives one problem for each key, as `compactionSettingsOf` does.
+
+const validateWholeNumber = integerSetting(1, Number.MAX_SAFE_INTEGER, WHOLE_NUMBER_RULE);
+
+function numberSetting(
+  key: NumberKey,
+  label: string,
+  description: string,
+): SettingKeyDescriptor<number> {
+  return {
+    key: `compaction.${key}`,
+    globalOnly: true,
+    headlessRelevant: true,
+    defaultValue: DEFAULT_COMPACTION_SETTINGS[key],
+    applies: "next_run",
+    validate: validateWholeNumber,
+    formatValue: formatNumber,
+    ui: { label, description, kind: "integer", min: 1 },
+  };
+}
+
+export const COMPACTION_ENABLED_SETTING: SettingKeyDescriptor<boolean> = {
+  key: "compaction.enabled",
+  globalOnly: true,
+  headlessRelevant: true,
+  envOverride: booleanVariableOverride(COMPACTION_VARIABLE),
+  defaultValue: DEFAULT_COMPACTION_SETTINGS.enabled,
+  applies: "next_run",
+  validate: booleanSetting,
+  formatValue: String,
+  ui: {
+    label: "Automatic compaction",
+    description:
+      "Compact the Transcript when it nears the Context Window, and after a context overflow. " +
+      "Manual Compaction works either way.",
+    kind: "boolean",
+  },
+};
+
+// The status bar shows a change at once when the Session's model declares no Context Window.
+export const COMPACTION_CONTEXT_WINDOW_SETTING = numberSetting(
+  "contextWindow",
+  "Context window",
+  "The Context Window in tokens for a model that declares none.",
+);
+
+export const COMPACTION_OUTPUT_RESERVE_SETTING = numberSetting(
+  "outputReserve",
+  "Output reserve",
+  "The tokens kept free below the Context Window for the model's reply. When the output cap " +
+    "Coding Agent sends is larger, that is used instead.",
+);
+
+export const COMPACTION_KEPT_MESSAGES_BUDGET_SETTING = numberSetting(
+  "keptMessagesBudget",
+  "Kept messages budget",
+  "The tokens of recent messages that a compaction keeps as they are.",
+);
+
+export const COMPACTION_SECTION: SettingsSectionDescriptor = {
+  id: "compaction",
+  title: "Compaction",
+  parentObjectKey: "compaction",
+  keys: [
+    COMPACTION_ENABLED_SETTING,
+    COMPACTION_CONTEXT_WINDOW_SETTING,
+    COMPACTION_OUTPUT_RESERVE_SETTING,
+    COMPACTION_KEPT_MESSAGES_BUDGET_SETTING,
+  ],
+};

@@ -550,19 +550,21 @@ describe("SettingsManager write queue", () => {
 
 describe("SettingsManager subscribers", () => {
   it("hears each accepted change at once, past a subscriber that throws", async () => {
-    const manager = await SettingsManager.inMemory({ sections });
+    const manager = await SettingsManager.inMemory({});
     const seen: unknown[] = [];
     manager.subscribe(() => {
       throw new Error("a subscriber failed");
     });
     const unsubscribe = manager.subscribe((effective) => seen.push(effective));
 
-    const written = manager.set("theme", "dark", "global");
+    const written = manager.set("steeringMode", "all", "global");
 
-    expect(seen).toEqual([manager.getEffective()]);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toBe(manager.getSettings());
+    expect(manager.getSettings().steeringMode).toBe("all");
     expect(await written).toEqual({ persisted: true });
     unsubscribe();
-    await manager.set("theme", "light", "global");
+    await manager.set("steeringMode", "one-at-a-time", "global");
     expect(seen).toHaveLength(1);
   });
 
@@ -663,16 +665,16 @@ describe("SettingsManager load errors", () => {
 
 describe("SettingsManager reload", () => {
   it("reads both files again and tells subscribers", async () => {
-    const storage = new InMemorySettingsStorage({ global: '{"theme":"light"}' });
-    const manager = await SettingsManager.fromStorage(storage, { sections });
-    const themes: unknown[] = [];
-    manager.subscribe((effective) => themes.push(effective.theme));
-    storage.setText("global", '{"theme":"dark"}');
+    const storage = new InMemorySettingsStorage({ global: '{"followUpMode":"one-at-a-time"}' });
+    const manager = await SettingsManager.fromStorage(storage, {});
+    const modes: unknown[] = [];
+    manager.subscribe((effective) => modes.push(effective.followUpMode));
+    storage.setText("global", '{"followUpMode":"all"}');
 
     await manager.reload();
 
-    expect(manager.get("theme")).toBe("dark");
-    expect(themes).toEqual(["dark"]);
+    expect(manager.get("followUpMode")).toBe("all");
+    expect(modes).toEqual(["all"]);
   });
 
   it("writes every queued change before it reads", async () => {

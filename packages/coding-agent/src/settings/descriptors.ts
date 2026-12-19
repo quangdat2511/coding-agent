@@ -3,6 +3,11 @@ export type SettingSource = "env" | "repo" | "global" | "default";
 export type SettingApplies = "immediate" | "next_run" | "next_startup";
 export type SettingValueKind = "boolean" | "enum" | "integer" | "model_reference" | "readonly";
 
+// A value as `settings.get` shows it (ADR 0016 §4.2). `null` stands for no value, because
+// `undefined` cannot cross JSON.
+export type SettingScalarValue = string | number | boolean | null;
+export type SettingSnapshotValue = SettingScalarValue | readonly string[];
+
 export type SettingValidation<T> =
   | {
       readonly ok: true;
@@ -37,6 +42,9 @@ export interface SettingKeyDescriptor<T = unknown> {
   validate(value: unknown): SettingValidation<T>;
   // Only for bounded values such as booleans, enums and numbers: a notice shows what it returns.
   formatValue?(value: T): string;
+  // How a snapshot shows a value that is neither a scalar nor a list of strings, such as a list of
+  // objects. Without it, a snapshot shows such a value as null.
+  snapshotValue?(value: T): SettingSnapshotValue;
   readonly ui: SettingUiMetadata | "hidden";
 }
 
