@@ -11,7 +11,13 @@ import {
   type UsageTotals,
 } from "@coding-agent/agent-core";
 import type { CacheRetention, Message } from "@coding-agent/ai";
-import type { ModelAgentRuns, OpenAgentRun, RunModelSelection } from "./agent-run-factory.ts";
+import {
+  type ModelAgentRuns,
+  type OpenAgentRun,
+  type RunModelSelection,
+  type SessionRunModel,
+  sessionRunModelOf,
+} from "./agent-run-factory.ts";
 import { CacheWarmer, type CacheWarmingOptions, type CacheWarmingStatus } from "./cache-warmer.ts";
 import { randomIds } from "./clock-and-ids.ts";
 import { AUTOMATIC_COMPACTION_STOPPED_NOTICE } from "./compaction/compactor.ts";
@@ -213,7 +219,7 @@ type Gone =
 export interface ControllerActions {
   readonly "model.select": {
     readonly args: ModelId;
-    readonly reply: Promise<Reply<object, Failed | Stopping>>;
+    readonly reply: Promise<Reply<object, Compacting | Failed | Stopping>>;
   };
   readonly "session.new": {
     // Switches to a new Session with the current Session's model. `discard` is the number of
@@ -406,8 +412,9 @@ export interface OpenedSession {
   readonly id: string;
   // Built once, when the Session is created, and reused by every Agent Run (ADR 0003 §5).
   readonly systemPrompt: string;
-  // Left out, the Session is not saved.
+  // The writer, left out when the Session cannot be saved in this process.
   readonly file?: SessionFile;
+  // A resumed Session already has a file, including legacy files without a Coding Task.
   readonly saved?: true;
   readonly name?: string;
   readonly transcript?: readonly Message[];
@@ -435,14 +442,6 @@ export type ResumeRefusal =
   | { readonly code: "newer" }
   | { readonly code: "not_found" }
   | Failed;
-
-export interface SessionRunModel extends RunModelSelection {
-  // The Context Window of `model`, left out when none is known.
-  readonly contextWindow?: number;
-  readonly openRun: OpenAgentRun;
-  // Runs a Manual Compaction on `model`. Left out, `session.compact` is refused with `failed`.
-  readonly compact?: CompactSession;
-}
 
 // A Session the controller can switch to. Its lock is taken and its file read, but nothing is
 // written to it yet. Either `open` and then `commit` are called, or `abandon` alone.
@@ -1842,6 +1841,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   async function selectModel(model: ModelId): ControllerActions["model.select"]["reply"] {
     if (stopping) return refused("stopping");
+    if (compaction !== undefined) return refused("compacting");
     if (switching || transitioning) return failed(SWITCH_UNDER_WAY);
     if (reloading) return failed(RELOAD_UNDER_WAY);
     const models = options.models;
@@ -1852,13 +1852,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         notify(checked.message, "warning");
         return failed(redact(checked.message));
       }
-      const runs = models.prepare(checked.value);
-      useRunModel({
-        ...runs.selection,
-        contextWindow: runs.contextWindow,
-        openRun: runs.open,
-        compact: runs.compact,
-      });
+      useRunModel(sessionRunModelOf(models.prepare(checked.value)));
     } catch (error) {
       const message = redact(messageOf(error));
       notify(message, "warning");

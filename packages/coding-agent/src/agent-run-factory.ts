@@ -151,6 +151,13 @@ export interface RunModelSelection {
   readonly thinkingLevel?: ThinkingLevel;
 }
 
+export interface SessionRunModel extends RunModelSelection {
+  readonly openRun: OpenAgentRun;
+  readonly contextWindow?: number;
+  // Optional for callers that supply an Agent Run without a compaction port.
+  readonly compact?: CompactSession;
+}
+
 export interface ModelAgentRuns {
   readonly selection: RunModelSelection;
   readonly open: (
@@ -162,6 +169,15 @@ export interface ModelAgentRuns {
   readonly contextWindow: number;
   // Runs a Manual Compaction on the model, whether or not the compaction switch is on.
   readonly compact: CompactSession;
+}
+
+export function sessionRunModelOf(runs: ModelAgentRuns): SessionRunModel {
+  return {
+    ...runs.selection,
+    contextWindow: runs.contextWindow,
+    openRun: runs.open,
+    compact: runs.compact,
+  };
 }
 
 export type RebuiltSystemPromptResult = AssembleSystemPromptResult & {

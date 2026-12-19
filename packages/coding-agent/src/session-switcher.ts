@@ -1,4 +1,8 @@
-import type { PreparedAgentRuns } from "./agent-run-factory.ts";
+import {
+  type PreparedAgentRuns,
+  type SessionRunModel,
+  sessionRunModelOf,
+} from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import type { Redact } from "./diagnostics.ts";
@@ -8,7 +12,6 @@ import type { ModelId } from "./run-config.ts";
 import type {
   NamePhysicalSession,
   OpenedSession,
-  SessionRunModel,
   SessionSwitch,
   SessionSwitcher,
 } from "./session-controller.ts";
@@ -167,13 +170,7 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
           );
           if (checked.ok) {
             if (model.provider !== currentModel.provider || model.id !== currentModel.id) {
-              const runs = prepared.withModel(checked.value);
-              next = {
-                ...runs.selection,
-                contextWindow: runs.contextWindow,
-                openRun: runs.open,
-                compact: runs.compact,
-              };
+              next = sessionRunModelOf(prepared.withModel(checked.value));
             }
           } else {
             kept = keptModelNotice(currentModel, checked.message);

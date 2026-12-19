@@ -339,6 +339,22 @@ describe("the coding-agent executable on the interactive path", () => {
     15_000,
   );
 
+  it.skipIf(noPseudoTerminal)(
+    "reports an unknown default without echoing its value",
+    async () => {
+      await withTemporaryDirectory(async (root) => {
+        const settingsFile = join(agentHome(root).CODING_AGENT_HOME, "settings.json");
+        const privateReference = "private-value-in-settings";
+        await Bun.write(settingsFile, JSON.stringify({ defaultModel: privateReference }));
+        const { child, output } = startCliOnTerminal([], root, { GOOGLE_API_KEY: secret });
+        expect(await child.exited).toBe(2);
+        expect(output()).toContain(`defaultModel in ${settingsFile} is not a known model`);
+        expect(output()).not.toContain(privateReference);
+      });
+    },
+    15_000,
+  );
+
   it("exits 2 and points to coding-agent run when its output is not a terminal", async () => {
     const { exitCode, stdout, stderr } = await run(provider, { GOOGLE_API_KEY: secret });
 

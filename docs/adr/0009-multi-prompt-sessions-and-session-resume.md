@@ -460,9 +460,9 @@ Note.
 
 - Until the model names it, a Session's name is the first non-empty line of its first Coding Task
   with whitespace collapsed, cut to the row width where it is shown.
-- Once, right after the first `run_started` and in parallel with that run, Coding Agent sends §2's
-  naming request to the Session's model through the same `ModelPort`, with no tools and a 30 s
-  timeout. **Amendment (CDA-368).** Naming requests Thinking Level `off` where the model supports
+- **Amendment (CDA-375).** When the first physical Model Turn starts, Coding Agent sends §2's
+  optional naming request to that physical model if available (§9.5). It runs beside the Agent Run
+  with no tools and a 30 s timeout. **Amendment (CDA-368).** Naming requests Thinking Level `off` where the model supports
   it and omits the level otherwise. Coding Agent requests an output cap of 1,024 tokens for
   `anthropic` before applying the model's known Output Limit
   ([ADR 0004 §2](./0004-package-apis-and-dependency-direction.md)). The other providers keep their
@@ -492,6 +492,9 @@ Note.
   picked Session has none or an unusable one, that Session's saved selection stays until a Coding
   Task is accepted. Coding Agent's own requests use the model of the last Model Turn, not the
   selection.
+- **Amendment (CDA-375).** A deliberate selection also saves the effective model immediately for a
+  saved Session, including when confirming the model temporarily retained after Ctrl+R. A CLI
+  override also writes an explicit selection when it matches a legacy Session's last Model Turn.
 - The Google adapter sends a Provider Signature only when the Assistant Message's model equals the
   request's (ADR 0004 §10). Gemini 3 validates signatures only in the current turn, and a resumed
   run starts with a new Coding Task, so the signatures it drops sit in earlier turns. Google's
@@ -505,6 +508,8 @@ Note.
   matches, each read in full. An entry gives the Session name, the last activity (the time of the
   last line), the number of Coding Tasks (`run_started` lines, so Steers do not count), the
   Session's model, and a status (§7.6).
+- **Amendment (CDA-375).** Last activity is the timestamp of the last activity record. A
+  system prompt rebuild or interrupted-run repair from inspection does not move the Session.
 - Entries are ordered by newest activity, and `--continue` uses the same order, not file mtime. Only
   a newer file, whose lines this build cannot read, is placed by its mtime (CDA-193).
 - Damaged and newer files are listed and marked. One listing function serves `session.list` and
@@ -938,7 +943,8 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 #### 7.3 Actions and replies
 
 - Every Action returns a reply, `{ ok: true, ... }` or `{ ok: false, reason }`: synchronously for
-  `queue.*` and `app.quit`, and through a Promise for `session.*` and `run.*`. State changes still
+  `queue.*` and `app.quit`, and through a Promise for `session.*`, `run.*` and `model.select`.
+  State changes still
   arrive as updates; a reply only answers its Action.
 - A reason is a code, with data where needed, and the client words it.
 - After `app.quit` or a signal, every Action is refused with `stopping`. `not_queued` is an id that
@@ -946,6 +952,7 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 
 | Action | Args | Reply | `ok` carries | Refusals |
 | --- | --- | --- | --- | --- |
+| `model.select` (**Amendment (CDA-375)**) | `provider`, exact model `id` | Promise | nothing | `compacting`, `failed {message}` |
 | `session.submit` | `text`, `kind` | Promise | `runId`, `itemId`, or `handled: true` | `empty_text`, `compacting`, `failed {message}` |
 | `session.new` | `discard` | Promise | `sessionId` | `run_active`, `compacting`, `follow_ups_waiting {count}`, `failed {message}` |
 | `session.list` | none | Promise | `root`, `sessions` | `failed {message}` |
@@ -1712,6 +1719,7 @@ These sections changed in place: §2, §4.2, §7.2, §7.3, §8.1 and §8.7.
   - `compacting` refuses `session.submit`, `queue.sendNow`, `session.new`, `session.resume`,
     `extensions.reload`, `app.quit` and a second `session.compact`. `session.submit` checks it
     before and after the Extension `input` hooks, as it checks a Session switch.
+  - **Amendment (CDA-375).** `model.select` is refused with `compacting` during Manual Compaction.
   - Allowed during a Manual Compaction: `queue.edit`, `queue.editEnd`, `queue.delete`,
     `queue.dequeue`, `session.list` and `dialog.resolve`. Extension Shortcuts still run.
   - `ControllerActions` and `TuiActions` gain both Actions. `extensions.reload` gets `compacting`
