@@ -172,7 +172,13 @@ export interface SessionsListing {
 const JSON_SCHEMA_VERSION = 1;
 
 export function sessionsJson(listing: SessionsListing): string {
-  return `${JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...listing }, null, 2)}\n`;
+  const sessions = listing.sessions.map((entry) => {
+    const { model } = entry;
+    return model === undefined
+      ? entry
+      : { ...entry, model: { provider: model.provider, id: model.id } };
+  });
+  return `${JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...listing, sessions }, null, 2)}\n`;
 }
 
 export function sessionsTable(

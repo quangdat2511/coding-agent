@@ -11,7 +11,13 @@ interface ModelInventory<Model extends InventoryModel> {
 
 type Resolution<Model extends InventoryModel> =
   | { readonly ok: true; readonly model: Model }
-  | { readonly ok: false; readonly field: "--model" | "--provider"; readonly message: string };
+  | { readonly ok: false; readonly field: "--provider"; readonly message: string }
+  | {
+      readonly ok: false;
+      readonly field: "--model";
+      readonly code: "ambiguous_model" | "unknown_model";
+      readonly message: string;
+    };
 
 export function hasModelReferenceSyntax(text: string): boolean {
   return text !== "" && text.trim() === text && !text.startsWith("/") && !text.endsWith("/");
@@ -124,6 +130,7 @@ export function resolveModelReference<Model extends InventoryModel>(
     return {
       ok: false,
       field: "--model",
+      code: "ambiguous_model",
       message: `${subject} names more than one model: ${candidates}. Write it as <provider>/<model-id>`,
     };
   }
@@ -132,5 +139,10 @@ export function resolveModelReference<Model extends InventoryModel>(
   const suggested = suggestionsFor(models, text, id, provider);
   const hint = suggested.length === 0 ? "" : `; did you mean ${suggested.join(" or ")}?`;
   const kind = provider === undefined ? "model" : `${provider} model`;
-  return { ok: false, field: "--model", message: `${subject} is not a known ${kind}${hint}` };
+  return {
+    ok: false,
+    field: "--model",
+    code: "unknown_model",
+    message: `${subject} is not a known ${kind}${hint}`,
+  };
 }

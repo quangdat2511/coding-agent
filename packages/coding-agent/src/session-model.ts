@@ -1,14 +1,16 @@
 import { homedir } from "node:os";
 import { messageOf, type Redact } from "./diagnostics.ts";
-import type { ProviderDirectoryOwner } from "./provider-directory.ts";
-import { type ModelId, type ModelSettings, resolveModelSettings } from "./run-config.ts";
+import { resolveModelReference } from "./model-reference.ts";
+import { listModels, type ProviderDirectoryOwner } from "./provider-directory.ts";
+import { type ModelProblem, type ModelSettings, resolveModelSettings } from "./run-config.ts";
+import type { SavedModelIdentity } from "./saved-session.ts";
 import { listSessions, type SessionListEntry } from "./session-list.ts";
 import { type SessionLocks, shownPath } from "./session-lock.ts";
 import { shownSessionName } from "./session-name.ts";
 
 type ModelSource = { readonly id: string; readonly name?: string };
 
-export type ChosenModel = ModelId & { readonly from: ModelSource };
+export type ChosenModel = SavedModelIdentity & { readonly from: ModelSource };
 
 type SessionFacts = Pick<SessionListEntry, "id" | "name" | "model">;
 
@@ -21,7 +23,7 @@ export interface ModelFacts {
   readonly startingCheckout?: readonly SessionListEntry[];
 }
 
-// The model of the newest Session with a Model Turn, by last activity.
+// The saved selection of the most recently active Session that has one.
 function newestModel(listed: readonly SessionListEntry[]): ChosenModel | undefined {
   let newest: SessionListEntry | undefined;
   for (const entry of listed) {
@@ -52,30 +54,55 @@ export function checkModel(
   owner: ProviderDirectoryOwner,
   redact: Redact,
 ): CheckedModel {
-  const resolved = resolveModelSettings(chosen, owner);
-  if (resolved.ok) return resolved;
+  const resolved = chosen.kind === "virtual" ? undefined : resolveModelSettings(chosen, owner);
+  if (resolved?.ok) return resolved;
   const { from } = chosen;
   // Redacted before the name is cut: a cut credential would no longer match.
   const session = shownSessionName({ id: from.id, name: redact(from.name ?? "") });
   const subject = `${chosen.provider}/${chosen.id}, the model of Session ${session},`;
-  switch (resolved.problem.code) {
+  return {
+    ok: false,
+    message:
+      resolved === undefined
+        ? `${subject} is a Virtual Model that is no longer registered`
+        : modelProblemMessage(subject, resolved.problem),
+  };
+}
+
+export function modelProblemMessage(subject: string, problem: ModelProblem): string {
+  switch (problem.code) {
     case "unknown_model":
-      return { ok: false, message: `${subject} is not a known model` };
+      return `${subject} is not a known model`;
     case "unusable_provider":
-      return {
-        ok: false,
-        message: resolved.problem.message ?? `${subject} has an unusable provider configuration`,
-      };
+      return `${subject} has an unusable provider configuration${problem.message === undefined ? "" : `: ${problem.message}`}`;
     case "no_credential":
-      return {
-        ok: false,
-        message: `${subject} has no credential: set ${resolved.problem.variables.join(" or ")}`,
-      };
-    default: {
-      const unhandled: never = resolved.problem;
-      throw new Error(`Unhandled model problem: ${JSON.stringify(unhandled)}`);
-    }
+      return `${subject} has no credential${problem.variables === undefined ? "" : `: set ${problem.variables.join(" or ")}`}`;
   }
+}
+
+function checkDefault(
+  configured: { readonly reference: string; readonly path: string },
+  owner: ProviderDirectoryOwner,
+): CheckedModel {
+  const snapshot = owner.reader.snapshot();
+  const subject = `defaultModel in ${configured.path}`;
+  const reference = resolveModelReference(
+    { providers: snapshot.providers.map(({ id }) => id), models: listModels(snapshot) },
+    configured.reference,
+  );
+  if (!reference.ok) {
+    const reason =
+      reference.field === "--model" && reference.code === "ambiguous_model"
+        ? "names more than one model"
+        : "is not a known model";
+    return { ok: false, message: `${subject} ${reason}` };
+  }
+  const { provider, id } = reference.model;
+  const checked = resolveModelSettings({ provider, id }, owner);
+  if (checked.ok) return checked;
+  const modelSubject =
+    checked.problem.code === "no_credential" ? `${provider}/${id} from ${subject}` : subject;
+  return { ok: false, message: modelProblemMessage(modelSubject, checked.problem) };
 }
 
 async function listedIn(
@@ -102,7 +129,11 @@ export async function resolveSessionModel(
   owner: ProviderDirectoryOwner,
   redact: Redact,
   startingLocks?: SessionLocks,
+  configured?: { readonly reference: string; readonly path: string },
 ): Promise<CheckedModel> {
+  if (opened.model === undefined && configured !== undefined) {
+    return checkDefault(configured, owner);
+  }
   let facts: ModelFacts = { opened, listed: [] };
   if (opened.model === undefined) {
     const here = await listedIn(locks);

@@ -12,11 +12,12 @@ import {
 import { type InterruptedRun, interruptedEntryOf } from "./interrupted-run.ts";
 import type { ModelId } from "./run-config.ts";
 import { SCHEMA_VERSION, type SystemPromptRecord } from "./session-file.ts";
-import type {
-  ModelSelection,
-  SavedLogEntry,
-  StoredCompaction,
-  StoredUsageEntry,
+import {
+  lastPhysicalModelOf,
+  type ModelSelection,
+  type SavedLogEntry,
+  type StoredCompaction,
+  type StoredUsageEntry,
 } from "./session-log.ts";
 import { provisionalSessionName } from "./session-name.ts";
 import { sameRepoRoot, sessionIdOf } from "./sessions-folder.ts";
@@ -321,7 +322,17 @@ export function parseSavedSession(
     if (line.kind !== "record") continue;
     const { schemaVersion: _version, record, ...fields } = line.fields;
     const time = timeOf(fields);
-    if (record !== "usage" && !Number.isNaN(time)) lastActivity = time;
+    // Opening for inspection can rebuild the prompt, repair interrupted runs, or write
+    // Extension state from a lifecycle hook.
+    if (
+      record !== "usage" &&
+      record !== "system_prompt" &&
+      record !== "interrupted" &&
+      record !== "extension_entry" &&
+      !Number.isNaN(time)
+    ) {
+      lastActivity = time;
+    }
     if (condition !== "readable") continue;
     switch (record) {
       case "event": {
@@ -447,7 +458,7 @@ export const runEventsOf = (events: readonly RunEvent[], runId: string): readonl
   events.filter((event) => event.runId === runId);
 
 export function lastModelOf({ events }: SavedSession): ModelId | undefined {
-  const model = events.findLast((event) => event.type === "model_turn_started")?.data.model;
+  const model = lastPhysicalModelOf(events);
   return model && { provider: model.provider, id: model.id };
 }
 
@@ -457,6 +468,16 @@ export function savedSelectionOf(saved: SavedSession): ModelSelection | undefine
   if (saved.selection !== undefined) return saved.selection;
   const model = lastModelOf(saved);
   return model && { ...model, kind: "physical" };
+}
+
+// Keep the kind of a saved Virtual Model so it cannot match a physical registration.
+export type SavedModelIdentity = ModelId & { readonly kind?: "virtual" };
+
+export function savedModelOf(saved: SavedSession): SavedModelIdentity | undefined {
+  const selection = savedSelectionOf(saved);
+  if (selection === undefined) return undefined;
+  const { provider, id, kind } = selection;
+  return kind === "virtual" ? { provider, id, kind } : { provider, id };
 }
 
 export const isSavedIn = ({ repoRoot }: SavedSession, root: string): boolean =>

@@ -69,6 +69,7 @@ export type CacheWarmingDecide = (
 export interface CacheWarmerOptions {
   readonly mode: CacheWarmingMode | (() => CacheWarmingMode);
   readonly identity: () => CacheWarmingIdentity;
+  readonly canReplay?: (model: Model) => boolean;
   readonly clock?: WarmingClock;
   readonly decide?: CacheWarmingDecide;
   // Called after each successful, non-aborted refresh. CDA-330 persists it.
@@ -116,6 +117,7 @@ interface ActiveRun {
 export class CacheWarmer {
   private readonly mode: () => CacheWarmingMode;
   private readonly identity: () => CacheWarmingIdentity;
+  private readonly canReplay: CacheWarmerOptions["canReplay"];
   private readonly clock: WarmingClock;
   private readonly decide: CacheWarmingDecide;
   private readonly onWarmed?: (warmed: CacheWarmed) => void;
@@ -133,6 +135,7 @@ export class CacheWarmer {
     const mode = options.mode;
     this.mode = typeof mode === "function" ? mode : () => mode;
     this.identity = options.identity;
+    this.canReplay = options.canReplay;
     this.clock = options.clock ?? systemWarmingClock;
     this.decide = options.decide ?? (async (event) => event.action);
     this.onWarmed = options.onWarmed;
@@ -367,6 +370,10 @@ export class CacheWarmer {
       return;
     }
 
+    if (this.canReplay?.(run.request.model) === false) {
+      this.stop("the last physical model is unavailable");
+      return;
+    }
     run.extensionOverride = extensionOverride;
     try {
       const message = await run.request

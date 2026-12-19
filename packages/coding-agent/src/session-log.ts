@@ -120,3 +120,7 @@ export type SavedLogEntry =
 // deltas and progress included, a Session notice, or the stored reasoning or interrupted run of a
 // resumed Session.
 export type SessionLogEntry = SavedLogEntry | SessionNotice;
+
+export function lastPhysicalModelOf(log: readonly SessionLogEntry[] | undefined) {
+  return log?.findLast((entry) => entry.type === "model_turn_started")?.data.model;
+}

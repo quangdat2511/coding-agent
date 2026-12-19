@@ -120,33 +120,24 @@ and goes on in memory.
 
 ### The Session's model
 
-Without `--model`, the model follows the Session (ADR 0009 §9.5), so an empty
-command line starts Coding Agent whenever a model is found:
+At startup Coding Agent chooses the first source that supplies a model (ADR 0009 §9.5):
 
-- `--continue` and `--session` use the model of the reopened Session's last Model Turn.
-- A new Session, or a reopened one with no Model Turn, uses the model of the newest Session with a
-  Model Turn in the Repository Root, newest by last activity. For `--session`, that is the
-  reopened Session's own root.
-- In a process started with `--worktree`, when no Session of the Worktree's root has a Model Turn,
-  the newest one of the starting checkout's Repository Root gives the model.
-- With no such Session, Coding Agent exits 2: "No model: pass --model".
+1. `--model`, with optional `--provider`.
+2. The saved selection opened by `--continue` or `--session`. A legacy Session uses its last physical
+   Model Turn.
+3. `defaultModel` in `<CODING_AGENT_HOME>/settings.json`, for example
+   `{"defaultModel":"google/gemini-2.5-flash"}`.
+4. The saved selection of the most recently active Session with a selection in the Repository Root.
+   With `--worktree`, the starting checkout's history is considered when the Worktree has none.
 
-Given flags always win. Wherever the model came from, it must be listed in the Provider Directory
-and have its credential set. Otherwise Coding Agent exits 2 and says where the model came from, for
-example `anthropic/claude-x, the model of Session "fix login redirect", is not a known model`.
-Given flags are checked right after the check for a terminal, before any lock or Worktree, so a
-mistyped model leaves no Worktree or branch behind. A model from a Session is chosen only once
-Coding Agent holds the Session's lock and has read its file, and the lock is released before it
-exits 2. Both checks come after the check for a terminal, so off a terminal a bad model is reported
-only as the missing terminal. The frame's top line shows the model, and no
-notice says where it came from. A Session started in a new Worktree therefore takes the model of
-the checkout it was started from. When neither has a Session with a Model Turn, Coding Agent exits
-2 once the Worktree exists, and the Worktree stays. A refused model leaves a reopened Session's file
-as it was.
+A physical model must be an Available Model with usable provider configuration and Credential
+Status `ready`, `keyless` or `failing`. An unusable candidate exits 2 and names its source and the
+reason. With no candidate, startup exits 2 with `No model: pass --model`.
 
-Coding Agent reads Session files before it knows which model runs, so the interactive path replaces
-every provider credential set in the environment, not only the model's, with `[redacted]`.
-`src/session-model.ts` chooses and checks the model.
+Model flags are checked after the terminal check and before taking a lock or creating a Worktree.
+A saved selection is checked under its Session lock. Startup releases the lock on refusal. A
+successful CLI override is saved immediately when opening an existing Session. In a new Session,
+the first accepted Coding Task saves its selection. `coding-agent run` always requires `--model`.
 
 ### Continuing a Session
 
@@ -256,9 +247,10 @@ row shows a mark, the Session name, the last activity, the number of Coding Task
 
 The picker opens on the newest Session that is not the current one. If another terminal opens a
 Session after the picker listed it, `Enter` shows "was just opened in another terminal" and dims the
-row. A resumed Session takes the model of its last Model Turn. If it has none, or that model fails
-the checks of [the Session's model](#the-sessions-model), the current model stays and a notice says
-"Kept" with the reason. A model given with `--model` stays for every Session.
+row. A resumed Session takes its saved selection. When the selection is absent or unusable, the
+current model stays in memory with a notice that gives the reason. The next accepted Coding Task
+saves the retained model. A deliberate selection saves the chosen model immediately. Model flags
+apply at the initial opening.
 
 If Follow-ups wait in the Prompt Queue, the first `Ctrl+N` or `Enter` asks first and gives their
 number. The second press, as the next key, discards them and switches. During a Coding Task both
@@ -589,8 +581,9 @@ a file could choose settings that cost you money.
 The file holds one JSON object. Each feature reads its own key and ignores the others, so a file
 written for a newer build still works. This build reads the `compaction` key (see
 [Compaction settings](#compaction-settings)). The interactive path also reads `cacheWarming`,
-`notices.cacheWarming`, `scopedModels` and `defaultThinkingLevel`. The latter two are validated
-at startup and kept for model selection and Thinking Level work tracked separately.
+`notices.cacheWarming`, `defaultModel`, `scopedModels` and `defaultThinkingLevel`. It validates
+`scopedModels` and `defaultThinkingLevel` at startup for model selection and Thinking Level work
+tracked separately.
 
 Both entry points read the file once, at startup, through `src/settings-file.ts`. A change takes
 effect at the next start, so Ctrl+N and Ctrl+R keep the values that were read. A byte order mark at

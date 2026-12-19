@@ -19,7 +19,10 @@ import {
   type ToolAcquirer,
 } from "@coding-agent/tools";
 import { randomIds, systemClock } from "./clock-and-ids.ts";
-import { createTranscriptCompactor } from "./compaction/compactor.ts";
+import {
+  createTranscriptCompactor,
+  type TranscriptCompactorBinding,
+} from "./compaction/compactor.ts";
 import { estimateSystemPromptAndTools } from "./compaction/context-tokens.ts";
 import { contextWindowFor } from "./compaction/context-window.ts";
 import { type CompactSession, createManualCompaction } from "./compaction/manual-compaction.ts";
@@ -34,6 +37,7 @@ import {
   type WarmableModelRequest,
 } from "./model-port.ts";
 import type { ModelId, RunConfig } from "./run-config.ts";
+import type { CheckedModel } from "./session-model.ts";
 import type { LatestCompaction } from "./session-transcript.ts";
 import {
   type AssembleSystemPromptResult,
@@ -87,6 +91,11 @@ export interface AgentRunCompaction {
   // Called at most once per Agent Run, the first time the thrash guard keeps a due compaction from
   // running.
   readonly onThrashGuard: () => void;
+  // Interactive Sessions use the previous physical Model Turn until this run sends its own.
+  readonly lastPhysical?: {
+    readonly beforeRun: ModelId | undefined;
+    readonly check: (model: ModelId) => CheckedModel;
+  };
 }
 
 export interface CompactorInput {
@@ -98,6 +107,7 @@ export interface CompactorInput {
   readonly repoRoot: string;
   readonly systemPromptAndToolsTokens: number;
   readonly request: Pick<AgentRunRequest, "transcript" | "latestCompaction" | "compaction">;
+  readonly summaryModel?: TranscriptCompactorBinding["summaryModel"];
 }
 
 // The TranscriptCompactor of one Agent Run, or none when the switch is off or the run asks for no
@@ -110,10 +120,12 @@ export function compactorFor({
   repoRoot,
   systemPromptAndToolsTokens,
   request,
+  summaryModel,
 }: CompactorInput): TranscriptCompactor | undefined {
   if (!settings.enabled || request.compaction === undefined) return undefined;
   return createTranscriptCompactor({
     model,
+    summaryModel,
     repoRoot,
     contextWindow: contextWindowFor(modelConfig.model, settings),
     outputReserveSetting: settings.outputReserve,
@@ -139,6 +151,13 @@ export interface RunModelSelection {
   readonly thinkingLevel?: ThinkingLevel;
 }
 
+export interface SessionRunModel extends RunModelSelection {
+  readonly openRun: OpenAgentRun;
+  readonly contextWindow?: number;
+  // Optional for callers that supply an Agent Run without a compaction port.
+  readonly compact?: CompactSession;
+}
+
 export interface ModelAgentRuns {
   readonly selection: RunModelSelection;
   readonly open: (
@@ -150,6 +169,15 @@ export interface ModelAgentRuns {
   readonly contextWindow: number;
   // Runs a Manual Compaction on the model, whether or not the compaction switch is on.
   readonly compact: CompactSession;
+}
+
+export function sessionRunModelOf(runs: ModelAgentRuns): SessionRunModel {
+  return {
+    ...runs.selection,
+    contextWindow: runs.contextWindow,
+    openRun: runs.open,
+    compact: runs.compact,
+  };
 }
 
 export type RebuiltSystemPromptResult = AssembleSystemPromptResult & {
@@ -307,6 +335,26 @@ export async function prepareAgentRuns(
           } = request;
           // A Session can outlive a registration. Bind the current one when each Run opens.
           const model = createModelPort(modelConfig);
+          const lastPhysical = request.compaction?.lastPhysical;
+          let sentModelTurn = false;
+          const summaryModel: TranscriptCompactorBinding["summaryModel"] =
+            lastPhysical === undefined
+              ? undefined
+              : () => {
+                  const identity = sentModelTurn ? model.identity : lastPhysical.beforeRun;
+                  if (identity === undefined) {
+                    return {
+                      ok: false,
+                      message: "The Session has no physical Model Turn to compact with",
+                    };
+                  }
+                  const checked = lastPhysical.check(identity);
+                  if (!checked.ok) return checked;
+                  return {
+                    ok: true,
+                    model: () => (sentModelTurn ? model : createModelPort(checked.value)),
+                  };
+                };
           const effectiveRequest = (modelRequest: SessionModelRequest): SessionModelRequest => ({
             ...modelRequest,
             ...(sessionId === undefined ? {} : { sessionId }),
@@ -315,11 +363,13 @@ export async function prepareAgentRuns(
           const runModel =
             sessionId === undefined &&
             cacheRetention === undefined &&
-            onWarmableRequest === undefined
+            onWarmableRequest === undefined &&
+            lastPhysical === undefined
               ? model
               : {
                   ...model,
                   stream: (context: Context, request: SessionModelRequest) => {
+                    sentModelTurn = true;
                     const effective = effectiveRequest(request);
                     if (onWarmableRequest !== undefined) {
                       const captured = model.capture?.(context, effective);
@@ -338,6 +388,7 @@ export async function prepareAgentRuns(
             repoRoot: workspace.workspace.repoRoot,
             systemPromptAndToolsTokens: systemPromptAndToolsTokens(systemPrompt),
             request,
+            summaryModel,
           });
           const compaction = compactor === undefined ? {} : { compactor };
           if (active === undefined) {
