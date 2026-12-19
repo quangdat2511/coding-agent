@@ -252,12 +252,24 @@ export class SlowReadStorage extends RecordingStorage {
   }
 }
 
+export const accessDenied = (): Error =>
+  Object.assign(new Error(`EACCES: permission denied, ${SECRET}`), { code: "EACCES" });
+
 export class UnreadableStorage extends RecordingStorage {
   override async read(scope: SettingScope): Promise<SettingsRead> {
-    if (scope === "global") {
-      throw Object.assign(new Error(`EACCES: permission denied, ${SECRET}`), { code: "EACCES" });
-    }
+    if (scope === "global") throw accessDenied();
     return await super.read(scope);
+  }
+}
+
+export class UnwritableStorage extends InMemorySettingsStorage {
+  writable = false;
+  beforeFailure: () => void = () => undefined;
+
+  override async update(scope: SettingScope, change: SettingsChange): Promise<void> {
+    if (this.writable) return await super.update(scope, change);
+    this.beforeFailure();
+    throw accessDenied();
   }
 }
 

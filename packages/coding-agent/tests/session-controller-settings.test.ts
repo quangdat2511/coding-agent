@@ -14,7 +14,7 @@ import {
   type SettingsStorage,
 } from "../src/settings/storage.ts";
 import { createPreProjectSettingsTrustGate } from "../src/settings/trust.ts";
-import { HeldWriteStorage, json, SECRET } from "./settings/support.ts";
+import { HeldWriteStorage, json, SECRET, UnwritableStorage } from "./settings/support.ts";
 import { heldCompactions } from "./support/held-compactions.ts";
 
 const GLOBAL_PATH = "/home/ana/.coding-agent/settings.json";
@@ -249,13 +249,9 @@ describe("settings.update", () => {
     ).toEqual({ ok: false, reason: { code: "repo_untrusted" } });
   });
 
-  it("refuses with write_failed, and nothing else, when the file cannot be written", async () => {
-    class UnwritableStorage extends InMemorySettingsStorage {
-      override async update(): Promise<void> {
-        throw Object.assign(new Error(`EACCES: permission denied, ${SECRET}`), { code: "EACCES" });
-      }
-    }
-    const { controller } = await setup({ storage: new UnwritableStorage() });
+  it("refuses with write_failed, and undoes the change, when the file cannot be written", async () => {
+    const storage = new UnwritableStorage();
+    const { controller, manager } = await setup({ storage });
 
     expect(
       await replyOf(controller, "settings.update", {
@@ -264,6 +260,20 @@ describe("settings.update", () => {
         value: "all",
       }),
     ).toEqual({ ok: false, reason: { code: "write_failed" } });
+    expect(manager.getSettings().steeringMode).toBe("one-at-a-time");
+
+    storage.writable = true;
+    const reply = await replyOf(controller, "settings.update", {
+      key: "followUpMode",
+      scope: "global",
+      value: "all",
+    });
+
+    expect(shownEntry(reply, "steeringMode")).toMatchObject({
+      effectiveValue: "one-at-a-time",
+      effectiveSource: "default",
+    });
+    expect(storage.text("global")).toBe(json({ followUpMode: "all" }));
   });
 
   it.each([

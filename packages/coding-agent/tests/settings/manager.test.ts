@@ -1,8 +1,9 @@
 import { describe, expect, it } from "bun:test";
 import type { SettingKeyDescriptor } from "../../src/settings/descriptors.ts";
-import { SettingsManager } from "../../src/settings/manager.ts";
+import { SettingsManager, type SettingsWriteOutcome } from "../../src/settings/manager.ts";
 import { InMemorySettingsStorage } from "../../src/settings/storage.ts";
 import {
+  accessDenied,
   expectNoSecret,
   HeldWriteStorage,
   RecordingStorage,
@@ -13,6 +14,7 @@ import {
   TEST_SECTIONS,
   TRUSTING_GATE,
   UnreadableStorage,
+  UnwritableStorage,
 } from "./support.ts";
 
 const sections = TEST_SECTIONS;
@@ -674,6 +676,116 @@ describe("SettingsManager load errors", () => {
     expect(messagesOf(manager)).toEqual([
       "Changes to settings.json are not saved while it is not valid JSON.",
     ]);
+  });
+});
+
+describe("SettingsManager failed writes", () => {
+  it("goes back to the saved value, and tells subscribers", async () => {
+    const storage = new UnwritableStorage({ global: '{"followUpMode":"all"}' });
+    const manager = await SettingsManager.fromStorage(storage, {});
+    const modes: unknown[] = [];
+    manager.subscribe((effective) => modes.push(effective.followUpMode));
+
+    const written = manager.set("followUpMode", "one-at-a-time", "global");
+
+    expect(await written).toEqual({ persisted: false });
+    expect(manager.get("followUpMode")).toBe("all");
+    expect(modes).toEqual(["one-at-a-time", "all"]);
+    expect(messagesOf(manager)).toEqual([
+      "Could not save settings.json: it cannot be written (EACCES).",
+    ]);
+  });
+
+  it("keeps the failed change out of the next write", async () => {
+    const storage = new UnwritableStorage({ global: "{}" });
+    const manager = await SettingsManager.fromStorage(storage, { sections });
+    await manager.set("theme", "dark", "global");
+    storage.writable = true;
+
+    expect(await manager.set("notices.tips", true, "global")).toEqual({ persisted: true });
+
+    expect(JSON.parse(storage.text("global") ?? "")).toEqual({ notices: { tips: true } });
+  });
+
+  it("puts back every change of the write, with the keys around them", async () => {
+    const saved = { theme: "dark", notices: { tips: true }, network: 5, unknown: { keep: 1 } };
+    const storage = new UnwritableStorage({ global: JSON.stringify(saved) });
+    const manager = await SettingsManager.fromStorage(storage, { sections });
+
+    const written = [
+      manager.unset("notices.tips", "global"),
+      manager.set("network.timeout", 9, "global"),
+      manager.set("theme", "light", "global"),
+    ];
+
+    expect(await Promise.all(written)).toEqual(written.map(() => ({ persisted: false })));
+    expect(manager.getGlobalRaw()).toEqual(saved);
+  });
+
+  it("puts back a failed Repository Settings File change only", async () => {
+    const storage = new UnwritableStorage({ repo: '{"network":{"timeout":5}}' });
+    storage.writable = true;
+    const manager = await SettingsManager.fromStorage(storage, {
+      sections,
+      trustGate: TRUSTING_GATE,
+    });
+    await manager.set("theme", "dark", "global");
+    storage.writable = false;
+
+    await manager.set("network.timeout", 9, "repo");
+
+    expect(manager.get("network.timeout")).toBe(5);
+    expect(manager.get("theme")).toBe("dark");
+  });
+
+  it("keeps a change made during the failed write, which has a write of its own", async () => {
+    const storage = new UnwritableStorage({ global: "{}" });
+    const manager = await SettingsManager.fromStorage(storage, { sections });
+    const later: Promise<SettingsWriteOutcome>[] = [];
+    storage.beforeFailure = () => {
+      storage.writable = true;
+      later.push(manager.set("notices.tips", true, "global"));
+    };
+
+    expect(await manager.set("theme", "dark", "global")).toEqual({ persisted: false });
+    expect(manager.get("theme")).toBe("light");
+    expect(manager.get("notices.tips")).toBe(true);
+
+    expect(await Promise.all(later)).toEqual([{ persisted: true }]);
+    expect(JSON.parse(storage.text("global") ?? "")).toEqual({ notices: { tips: true } });
+  });
+
+  it("goes back to a value that was saved while the failed change was made", async () => {
+    class OneWriteStorage extends HeldWriteStorage {
+      #writes = 0;
+
+      override async update(...args: Parameters<HeldWriteStorage["update"]>): Promise<void> {
+        this.#writes += 1;
+        if (this.#writes > 1) throw accessDenied();
+        await super.update(...args);
+      }
+    }
+    const storage = new OneWriteStorage({ global: '{"network":{"timeout":10}}' });
+    const manager = await SettingsManager.fromStorage(storage, { sections });
+    const first = manager.set("network.timeout", 20, "global");
+    await storage.stored;
+
+    const second = manager.set("network.timeout", 30, "global");
+    storage.release();
+
+    expect(await Promise.all([first, second])).toEqual([{ persisted: true }, { persisted: false }]);
+    expect(manager.get("network.timeout")).toBe(20);
+  });
+
+  it("goes back to what the last reload read", async () => {
+    const storage = new UnwritableStorage({ global: '{"network":{"timeout":10}}' });
+    const manager = await SettingsManager.fromStorage(storage, { sections });
+    storage.setText("global", '{"network":{"timeout":20}}');
+    await manager.reload();
+
+    await manager.set("network.timeout", 30, "global");
+
+    expect(manager.get("network.timeout")).toBe(20);
   });
 });
 

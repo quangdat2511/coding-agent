@@ -221,6 +221,11 @@ a `Repository Settings File`, even when the repository is trusted:
   immediately and enqueue disk persistence onto a serialized async `writeQueue`. `await flush()`
   waits for all queued writes to settle; it is awaited on clean interactive `Quit`, before `/reload`,
   and by `Session Controller`'s `settings.update` Action (§4.2).
+- **Failed write**: when a write fails for any reason other than the corrupted-file guard below
+  (for example a permission error or a lock timeout), the scope goes back to its last saved values,
+  the dirty marks of that write are dropped so a later write does not save the change, a value-free
+  error is recorded, and `subscribe(...)` listeners hear the restored `Effective Settings`. A change
+  made while the write was running stays, because it has a queued write of its own.
 - **Corrupted-file write guard**: if a scope fails read, JSON parse, or non-object root validation
   (including a trusted `Repository Settings File`), treat that scope as `{}` (so valid Global +
   defaults still apply when Repo is broken), record a value-free error, and arm that scope's
@@ -510,7 +515,7 @@ export interface SettingsSnapshot {
     - When an env override or a trusted `Repository Settings File` override still shadows the edit,
       `persisted: true` and `notice` states that the higher-precedence override pins
       `Effective Settings` until unset.
-  - Refusals (all value-free, upholding ADR 0013 §5):
+  - Refusals (all value-free, upholding ADR 0013 §5; `write_failed` also undoes the change, §2.3):
     `"unknown_key" | "read_only" | "global_only" | "repo_untrusted" | "invalid_value" | "write_failed" | "compacting" | "reloading" | "stopping"`.
 
 #### 4.3 `Full-screen TUI` settings view
