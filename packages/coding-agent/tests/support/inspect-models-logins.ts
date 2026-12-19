@@ -6,8 +6,9 @@ plugin({
   setup(build) {
     build.onLoad({ filter: /[/\\]models-command\.ts$/ }, () => ({
       contents: `
-        export async function printModels({ readLoginStatuses, stdout }) {
-          const { ignored, providers } = await readLoginStatuses();
+        export async function printModels({ readLoginStatuses, stdout, stderr }) {
+          const { ignored, notice, providers } = await readLoginStatuses();
+          if (notice !== undefined) stderr(notice + "\\n");
           stdout(JSON.stringify({ ignored, providers: Object.fromEntries(providers) }) + "\\n");
           return 0;
         }

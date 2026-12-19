@@ -1,4 +1,7 @@
 import { closeSync, openSync, unlinkSync, writeFileSync } from "node:fs";
+import { stat } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { errnoOf } from "@coding-agent/tools";
 
 // The one method of a node:fs/promises FileHandle that readAtMost needs, so tests can pass a fake.
 export interface ReadableHandle {
@@ -20,6 +23,21 @@ export async function readAtMost(handle: ReadableHandle, limit: number): Promise
     length += bytesRead;
   }
   return buffer.subarray(0, length);
+}
+
+// Windows can report ENOENT when an intermediate path component is a file.
+export async function hasNonDirectoryAncestor(path: string): Promise<boolean> {
+  let parent = dirname(resolve(path));
+  while (true) {
+    try {
+      return !(await stat(parent)).isDirectory();
+    } catch (error) {
+      if (errnoOf(error) !== "ENOENT") throw error;
+      const ancestor = dirname(parent);
+      if (ancestor === parent) return false;
+      parent = ancestor;
+    }
+  }
 }
 
 export function createOwnerOnlyFile(path: string, text: string): void {

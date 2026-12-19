@@ -26,6 +26,7 @@ import { estimateSystemPromptAndTools } from "./compaction/context-tokens.ts";
 import { contextWindowFor } from "./compaction/context-window.ts";
 import { type CompactSession, createManualCompaction } from "./compaction/manual-compaction.ts";
 import type { CompactionSettings } from "./compaction/settings.ts";
+import type { Redact } from "./diagnostics.ts";
 import type { ExtensionSystemPromptReason } from "./extensions/public.ts";
 import type { ActiveAgentRunExtensions, AgentRunExtensionsBinding } from "./extensions/runtime.ts";
 import {
@@ -41,6 +42,7 @@ import type { ModelId, RunConfig } from "./run-config.ts";
 import type { LatestCompaction } from "./session-transcript.ts";
 import type { EffectiveSettings } from "./settings/catalog.ts";
 import type { Skill } from "./skills.ts";
+import { redactSessionLogEntry } from "./stored-events.ts";
 import {
   type AssembleSystemPromptResult,
   assembleSystemPrompt,
@@ -55,6 +57,7 @@ export type { AgentRunExtensionsBinding } from "./extensions/runtime.ts";
 
 export type AgentRunsConfig = Pick<RunConfig, "givenRepoRoot" | "verification"> & {
   readonly approvalPolicy: ApprovalPolicy;
+  readonly redact?: Redact;
   // Each Agent Run, Manual Compaction and naming request reads it once, so none sees a later change.
   readonly getSettings: () => Pick<EffectiveSettings, "compaction" | "retry">;
 };
@@ -483,7 +486,9 @@ export async function prepareAgentRuns(
             }
             const events = (async () => {
               for await (const event of rawRun.events()) {
-                active.observeRunEvent(event);
+                active.observeRunEvent(
+                  config.redact === undefined ? event : redactSessionLogEntry(event, config.redact),
+                );
               }
             })();
             const detachExt = active.attachRun({

@@ -1,11 +1,11 @@
 import { constants, type Stats } from "node:fs";
-import { lstat, open, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { lstat, open } from "node:fs/promises";
+import { join } from "node:path";
 import type { ApprovalPolicy } from "@coding-agent/agent-core";
 import { type ProviderLogin, type ProviderLoginFlow, providerLoginFlows } from "@coding-agent/ai";
 import { errnoOf } from "@coding-agent/tools";
 import type { AddOnlyRedactor } from "./diagnostics.ts";
-import { readAtMost } from "./files.ts";
+import { hasNonDirectoryAncestor, readAtMost } from "./files.ts";
 import { type JsoncNode, parseJsonc } from "./jsonc.ts";
 import type { ProviderLoginBinding, ProviderLoginPort } from "./provider-directory.ts";
 
@@ -58,19 +58,8 @@ async function fileEntry(path: string): Promise<Stats | undefined> {
   } catch (error) {
     if (errnoOf(error) !== "ENOENT") throw error;
   }
-  // Windows can return ENOENT when a parent component is a file.
-  let parent = dirname(path);
-  while (true) {
-    try {
-      if (!(await stat(parent)).isDirectory()) throw new Error("Not a directory");
-      return undefined;
-    } catch (error) {
-      if (errnoOf(error) !== "ENOENT") throw error;
-      const ancestor = dirname(parent);
-      if (ancestor === parent) throw error;
-      parent = ancestor;
-    }
-  }
+  if (await hasNonDirectoryAncestor(path)) throw new Error("A parent path is not a directory");
+  return undefined;
 }
 
 function objectFields(node: JsoncNode | undefined): Map<string, JsoncNode> | undefined {
@@ -197,7 +186,8 @@ export async function readStartupCredentials(
 
 type LoginStatus = Omit<ProviderLoginBinding, "source">;
 
-function loginStatus(flow: ProviderLoginFlow): LoginStatus {
+function loginStatus(flow: ProviderLoginFlow): LoginStatus | undefined {
+  if (!flow.enabled) return undefined;
   return {
     status: { state: "ready", source: "login" },
     subscriptionBacked: flow.subscriptionBacked,
@@ -208,16 +198,20 @@ function loginStatus(flow: ProviderLoginFlow): LoginStatus {
 // This port has no approval policy, does not acquire a lock, and never refreshes.
 export async function readProviderLoginStatuses(home: string): Promise<{
   readonly ignored: boolean;
+  readonly notice?: string;
   readonly providers: ReadonlyMap<string, LoginStatus>;
 }> {
   const result = await readCredentialsFile(home);
   const providers = new Map<string, LoginStatus>();
   if (result.status === "loaded") {
     for (const { flow } of result.logins) {
-      if (flow.enabled) providers.set(flow.providerId, loginStatus(flow));
+      const status = loginStatus(flow);
+      if (status !== undefined) providers.set(flow.providerId, status);
     }
   }
-  return { ignored: result.status === "file_error", providers };
+  return result.status === "file_error"
+    ? { ignored: true, notice: result.notice, providers }
+    : { ignored: false, providers };
 }
 
 export function bindStoredLogins(
@@ -233,9 +227,10 @@ export function bindStoredLogins(
         const { refresh } = login;
         redactor.add({ reveal: () => refresh });
       }
-      if (!flow.enabled) continue;
+      const status = loginStatus(flow);
+      if (status === undefined) continue;
       bindings.set(flow.providerId, {
-        ...loginStatus(flow),
+        ...status,
         source: {
           name: `${flow.providerId} sign-in`,
           resolve: async () =>

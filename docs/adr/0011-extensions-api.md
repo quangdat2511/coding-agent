@@ -383,7 +383,7 @@ Controller:
 | --- | --- | --- | --- |
 | `api.on("session_start", fn)` | Observing | Session startup, new, resume, or reload (`reason: "startup" \| "resume" \| "new" \| "reload"`) | `void \| Promise<void>`; `10_000 ms` timeout |
 | `api.on("session_shutdown", fn)` | Observing | Quit, reload, new, or resume (`reason: "quit" \| "reload" \| "new" \| "resume"`) | `void \| Promise<void>`; `5_000 ms` timeout; cannot veto |
-| `api.on("run_event", fn)` | Observing | Every `RunEvent` from `ADR 0002` unchanged (including `verification_*` and `run_settled`) | `void \| Promise<void>`; delivered via per-extension observer queue |
+| `api.on("run_event", fn)` | Observing | Every `RunEvent` from `ADR 0002` (including `verification_*` and `run_settled`) | `void \| Promise<void>`; delivered via per-extension observer queue |
 | `api.on("input", fn)` | Intercepting | `session.submit` (`kind: "task" \| "followUp" \| "steer"`, where `"task"` is derived when `session.submit` runs with no active Agent Run per `ADR 0009 §3.8`); Interactive only, **before** future `#8` slash-command dispatch | `{ action: "continue" }`, `{ action: "transform", text }` (chained), or `{ action: "handled" }` (first short-circuits; no run opens, nothing queued); `5_000 ms` timeout |
 | `api.on("tool_call", fn)` | Intercepting | Outermost wrapper around `ExecutableTool.prepare` — after `Schema Validation`, before any `wrapTool` `prepare` and before `Approval` | `{ block: true, reason }` turns the call into a `ToolResult` with `PERMISSION_DENIED`; cannot patch input |
 | `api.registerSystemPromptSection(section)` | Intercepting (build-time) | Session system prompt build (new Session, `Extension Reload`, rebuild on Resume per `ADR 0009 §4.7`) | `render({ repoRoot, reason })` returns `string \| undefined` (sync or async); `5_000 ms` per-section timeout |
@@ -391,7 +391,9 @@ Controller:
 Explicit exclusions in Stage 2:
 
 - **No Pi-named event duplicates** (`agent_start`, `turn_start`, `tool_execution_end`, etc.):
-  `run_event` forwards `RunEvent` directly.
+  `run_event` forwards the `RunEvent` shape.
+  **Amendment (CDA-374).** Coding Agent redacts credential values in observer payloads before
+  forwarding them, preserving the event discriminants and structural fields.
 - **No per-Model-Turn `context` transform or `before_agent_start`**: what the model sees must equal
   the `Transcript` recorded in the Session file, and system prompts are built once per Session
   lifecycle point and stored in the `system_prompt` record so Resume stays reproducible and prompt
