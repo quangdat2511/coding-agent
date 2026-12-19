@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { realpath } from "node:fs/promises";
+import { readdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { Terminal } from "@xterm/headless";
 import { sessionsFolder } from "../src/sessions-folder.ts";
@@ -19,6 +19,7 @@ import {
   promptLine,
   runLines,
   SAVED_SESSION_ID,
+  savedLines,
   writeSessionLines,
 } from "./support/session-file.ts";
 
@@ -269,6 +270,73 @@ describe("the coding-agent executable on the interactive path", () => {
       });
     },
     30_000,
+  );
+
+  it.skipIf(noPseudoTerminal)(
+    "uses the saved selection before the default; flags replace it on disk",
+    async () => {
+      await withTemporaryDirectory(async (directory) => {
+        const root = await realpath(directory);
+        const home = agentHome(root).CODING_AGENT_HOME;
+        const folder = sessionsFolder(home, root);
+        await Bun.write(
+          join(home, "settings.json"),
+          JSON.stringify({ defaultModel: "google/gemini-2.5-flash" }),
+        );
+        await writeSessionLines(folder, SAVED_SESSION_ID, [
+          headerLine(SAVED_SESSION_ID, root),
+          promptLine(),
+          ...runLines("run-1", "fix login redirect", "11:00", {
+            model: { provider: "google", id: READ_ONLY_RUN.model, name: "Flash-Lite" },
+          }),
+        ]);
+        const env = { GOOGLE_API_KEY: secret };
+        await expectStartupModel(["--continue"], root, env, `google/${READ_ONLY_RUN.model}`);
+        await expectStartupModel(
+          ["--continue", "--model", "google/gemini-2.5-flash"],
+          root,
+          env,
+          "google/gemini-2.5-flash",
+        );
+        expect(
+          (await savedLines(folder)).filter(({ record }) => record === "session_model_selected"),
+        ).toEqual([
+          expect.objectContaining({
+            model: { provider: "google", id: "gemini-2.5-flash" },
+            kind: "physical",
+          }),
+        ]);
+        await expectStartupModel(["--continue"], root, env, "google/gemini-2.5-flash");
+      });
+    },
+    30_000,
+  );
+
+  it.skipIf(noPseudoTerminal)(
+    "refuses an unusable default ahead of history and releases its lock",
+    async () => {
+      await withTemporaryDirectory(async (directory) => {
+        const root = await realpath(directory);
+        const home = agentHome(root).CODING_AGENT_HOME;
+        const folder = sessionsFolder(home, root);
+        const settingsFile = join(home, "settings.json");
+        await Bun.write(settingsFile, JSON.stringify({ defaultModel: "claude-haiku-4-5" }));
+        await writeSessionLines(folder, SAVED_SESSION_ID, [
+          headerLine(SAVED_SESSION_ID, root),
+          promptLine(),
+          ...runLines("run-1", "fix login redirect", "11:00", {
+            model: { provider: "google", id: READ_ONLY_RUN.model, name: "Flash-Lite" },
+          }),
+        ]);
+        const { child, output } = startCliOnTerminal([], root, { GOOGLE_API_KEY: secret });
+        expect(await child.exited).toBe(2);
+        expect(output()).toContain(
+          `anthropic/claude-haiku-4-5 from defaultModel in ${settingsFile} has no credential: set ANTHROPIC_API_KEY`,
+        );
+        expect(await readdir(folder)).toEqual([expect.stringMatching(/\.jsonl$/)]);
+      });
+    },
+    15_000,
   );
 
   it("exits 2 and points to coding-agent run when its output is not a terminal", async () => {

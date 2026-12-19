@@ -13,6 +13,7 @@ export interface ScopedModel {
 }
 
 export interface ModelSettings {
+  readonly defaultModel?: string;
   readonly scopedModels: readonly ScopedModel[];
   readonly defaultThinkingLevel: ThinkingLevel | undefined;
   readonly startupNotices: readonly string[];
@@ -31,19 +32,19 @@ function isThinkingLevel(value: unknown): value is ThinkingLevel {
   return typeof value === "string" && Object.hasOwn(thinkingLevels, value);
 }
 
-function isScopedModelReference(value: unknown): value is string {
+function isSettingsModelReference(value: unknown): value is string {
   return (
     typeof value === "string" && hasModelReferenceSyntax(value) && !/[*?[\]{}]|[@+!]\(/u.test(value)
   );
 }
 
 function readScopedModel(value: unknown): ScopedModel | undefined {
-  if (isScopedModelReference(value)) return { model: value };
+  if (isSettingsModelReference(value)) return { model: value };
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
   if (Object.keys(value).some((key) => key !== "model" && key !== "thinkingLevel"))
     return undefined;
   const { model, thinkingLevel } = value as Readonly<Record<string, unknown>>;
-  if (!isScopedModelReference(model)) return undefined;
+  if (!isSettingsModelReference(model)) return undefined;
   if (thinkingLevel === undefined) return { model };
   if (isThinkingLevel(thinkingLevel)) return { model, thinkingLevel };
   return undefined;
@@ -78,7 +79,11 @@ function ignoredEntriesNotice(invalidEntries: readonly number[], file: string): 
 // Keep references verbatim, including unresolved and duplicate entries, for later resolution.
 // Report only keys and entry positions. A Settings File value may contain a pasted credential.
 export function modelSettingsOf(file: SettingsFile): ModelSettings {
-  const { scopedModels: scope, defaultThinkingLevel: level } = file.values;
+  const {
+    defaultModel: configured,
+    scopedModels: scope,
+    defaultThinkingLevel: level,
+  } = file.values;
   const scopedModels: ScopedModel[] = [];
   const startupNotices: string[] = [];
   if (Array.isArray(scope)) {
@@ -97,7 +102,18 @@ export function modelSettingsOf(file: SettingsFile): ModelSettings {
       `Ignored defaultThinkingLevel in ${SETTINGS_FILE_NAME}: it must be ${levelChoices}.`,
     );
   }
-  return { scopedModels, defaultThinkingLevel, startupNotices };
+  const defaultModel = isSettingsModelReference(configured) ? configured : undefined;
+  if (configured !== undefined && defaultModel === undefined) {
+    startupNotices.push(
+      `Ignored defaultModel in ${SETTINGS_FILE_NAME}: it must be a Model Reference without globs.`,
+    );
+  }
+  return {
+    ...(defaultModel === undefined ? {} : { defaultModel }),
+    scopedModels,
+    defaultThinkingLevel,
+    startupNotices,
+  };
 }
 
 // The Models section of the Settings Manager (ADR 0016 §3.1, §3.2). These keys choose what a

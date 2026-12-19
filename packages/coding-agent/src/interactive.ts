@@ -37,8 +37,10 @@ import { type ProviderDirectoryStartup, prepareDirectoryStartup } from "./provid
 import { type PickedSession, type ReadSession, resumeSession } from "./resume-session.ts";
 import {
   type CredentialSnapshot,
+  type ModelId,
   RUN_LIMITS_BY_PROFILE,
   resolveGivenModelSettings,
+  resolveModelSettings,
   resolveWorkspaceSettings,
   type WorkspaceSettings,
 } from "./run-config.ts";
@@ -46,6 +48,7 @@ import { savedSessionName } from "./saved-session.ts";
 import { pickSessionById, resumeLine } from "./session-by-id.ts";
 import {
   createSessionController,
+  type NamePhysicalSession,
   type OpenedSession,
   type SessionController,
 } from "./session-controller.ts";
@@ -59,7 +62,7 @@ import {
   shownPath,
   unsavedSessionsNotice,
 } from "./session-lock.ts";
-import { resolveSessionModel } from "./session-model.ts";
+import { type CheckedModel, modelProblemMessage, resolveSessionModel } from "./session-model.ts";
 import { sessionNamer } from "./session-name.ts";
 import {
   createSessionSwitcher,
@@ -420,9 +423,7 @@ export async function runInteractiveWithDirectory(
     }
     if (signal.aborted) return 130;
 
-    // Chosen with the lock held and the file read but not yet written, so a refusal leaves both.
-    // In a Worktree whose root has no Session with a Model Turn, the starting checkout's root is
-    // searched next (§9.5).
+    // Resolve the chosen source under the lock, before writing to the Session file (§9.5).
     const chosen =
       givenModel ??
       (await resolveSessionModel(
@@ -433,10 +434,29 @@ export async function runInteractiveWithDirectory(
         worktree === undefined
           ? undefined
           : createSessionLocks({ home, repoRoot: start.settings.repoRoot }),
+        modelSettings.defaultModel === undefined
+          ? undefined
+          : { reference: modelSettings.defaultModel, path: settingsFile.path },
       ));
     if (!chosen.ok) return refuse(chosen.message);
     const cacheRetention = resolveCacheRetention(undefined, safeEnv);
     const runs = prepared.withModel(chosen.value);
+    const check = (identity: ModelId): CheckedModel => {
+      const checked = resolveModelSettings(identity, providerDirectory);
+      return checked.ok
+        ? checked
+        : {
+            ok: false,
+            message: modelProblemMessage(`${identity.provider}/${identity.id}`, checked.problem),
+          };
+    };
+    const nameSession: NamePhysicalSession = async (objective, nameSignal, identity) => {
+      if (nameSignal.aborted) return undefined;
+      const checked = check(identity);
+      if (!checked.ok) return undefined;
+      const model = prepared.withModel(checked.value).model;
+      return sessionNamer({ model, redact })(objective, nameSignal);
+    };
     const taken = lock.taken;
     let session: OpenedSession;
     let baseNotices: NonNullable<OpenedSession["notices"]>;
@@ -457,7 +477,7 @@ export async function runInteractiveWithDirectory(
         id: sessionId,
         systemPrompt: prepared.systemPrompt,
         file,
-        nameSession: sessionNamer({ model: runs.model, redact }),
+        nameSession,
       };
     } else {
       const opened = resumed.open();
@@ -481,7 +501,11 @@ export async function runInteractiveWithDirectory(
     let savedSelection = session.savedSelection;
     if (resumed !== undefined && givenModel !== undefined) {
       const given = chosen.value.model;
-      if (resumed.model?.provider !== given.provider || resumed.model.id !== given.id) {
+      if (
+        savedSelection?.provider !== given.provider ||
+        savedSelection.id !== given.id ||
+        savedSelection.kind !== "physical"
+      ) {
         try {
           startupFile?.saveSelection({
             occurredAt: systemClock.now(),
@@ -518,8 +542,7 @@ export async function runInteractiveWithDirectory(
     switcher = createSessionSwitcher({
       locks: rootLocks,
       prepared,
-      runs,
-      given: options.args.model !== undefined,
+      nameSession,
       providerDirectory,
       redact,
       newSessionId: options.newSessionId ?? (() => crypto.randomUUID()),
@@ -544,6 +567,7 @@ export async function runInteractiveWithDirectory(
       autoCompactEnabled: compaction.settings.enabled,
       limits: RUN_LIMITS_BY_PROFILE.default,
       modelSettings,
+      models: { check, prepare: prepared.withModel },
       openRun: runs.open,
       compact: runs.compact,
       redact,

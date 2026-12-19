@@ -562,7 +562,7 @@ export type ModelSettings = Pick<
 export type ModelProblem =
   | { readonly code: "unknown_model" }
   | { readonly code: "unusable_provider"; readonly message?: string }
-  | { readonly code: "no_credential"; readonly variables: readonly [string, ...string[]] };
+  | { readonly code: "no_credential"; readonly variables?: readonly [string, ...string[]] };
 
 export type ResolvedModel =
   | { readonly ok: true; readonly value: ModelSettings }
@@ -590,9 +590,10 @@ export function resolveModelSettings(
         ? PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER[provider]
         : undefined;
       const variables = resolved.variables ?? fallbackVars;
-      if (variables !== undefined) {
-        return { ok: false, problem: { code: "no_credential", variables } };
-      }
+      return {
+        ok: false,
+        problem: { code: "no_credential", ...(variables === undefined ? {} : { variables }) },
+      };
     }
     if (resolved.code === "unusable_provider") {
       return {
@@ -633,8 +634,8 @@ export function givenModelRefusal(given: ModelId, problem: ModelProblem): Refusa
       );
     case "no_credential":
       return refuse(
-        problem.variables[0],
-        `no credential for --provider ${given.provider}: set ${problem.variables.join(" or ")}`,
+        problem.variables?.[0] ?? "--provider",
+        `no credential for --provider ${given.provider}${problem.variables === undefined ? "" : `: set ${problem.variables.join(" or ")}`}`,
       );
     default: {
       const unhandled: never = problem;
@@ -669,8 +670,8 @@ export function resolveGivenModelSettings(
   if (model.problem.code === "no_credential") {
     const { variables } = model.problem;
     return refuse(
-      variables[0],
-      `no credential for ${resolvedProvider}/${reference.model.id}: set ${variables.join(" or ")}`,
+      variables?.[0] ?? "--model",
+      `no credential for ${resolvedProvider}/${reference.model.id}${variables === undefined ? "" : `: set ${variables.join(" or ")}`}`,
     );
   }
   return givenModelRefusal({ provider: resolvedProvider, id: reference.model.id }, model.problem);

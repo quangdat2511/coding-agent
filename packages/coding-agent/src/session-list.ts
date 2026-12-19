@@ -4,8 +4,9 @@ import { errnoOf } from "@coding-agent/tools";
 import {
   isSavedIn,
   parseSavedSession,
+  type SavedModelIdentity,
   type SavedSession,
-  savedSelectionOf,
+  savedModelOf,
 } from "./saved-session.ts";
 import type { SessionHolder, SessionLocks } from "./session-lock.ts";
 import { sessionIdOf } from "./sessions-folder.ts";
@@ -28,7 +29,7 @@ export interface SessionListEntry {
   // Coding Tasks that opened no Agent Run. Absent when there is none.
   readonly notStartedTasks?: number;
   // The saved selection (ADR 0009 §4.11). Absent without one or a Model Turn.
-  readonly model?: { readonly provider: string; readonly id: string };
+  readonly model?: SavedModelIdentity;
   readonly status: SessionStatus;
 }
 
@@ -62,8 +63,7 @@ async function entryOf(
     const found = await orWhenMissing(stat(path), undefined);
     return found && { id, lastActivity: Math.trunc(found.mtimeMs), status };
   }
-  const selected = savedSelectionOf(saved);
-  const model = selected && { provider: selected.provider, id: selected.id };
+  const model = savedModelOf(saved);
   return {
     id,
     name: saved.name,
