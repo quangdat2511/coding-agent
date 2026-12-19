@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { messageOf, type Redact } from "./diagnostics.ts";
-import type { ProviderDirectoryOwner } from "./provider-directory.ts";
+import { resolveModelReference } from "./model-reference.ts";
+import { modelInventoryOf, type ProviderDirectoryOwner } from "./provider-directory.ts";
 import { type ModelId, type ModelSettings, resolveModelSettings } from "./run-config.ts";
 import { listSessions, type SessionListEntry } from "./session-list.ts";
 import { type SessionLocks, shownPath } from "./session-lock.ts";
@@ -92,17 +93,66 @@ async function listedIn(
   }
 }
 
+export interface DefaultModel {
+  readonly reference: string;
+  readonly file: string;
+}
+
+// An unresolved reference is never shown: it can be a credential pasted into the wrong key.
+function checkDefaultModel(
+  { reference, file }: DefaultModel,
+  owner: ProviderDirectoryOwner,
+): CheckedModel {
+  const subject = `defaultModel in ${file}`;
+  const found = resolveModelReference(modelInventoryOf(owner.reader.snapshot()), reference);
+  if (!found.ok) {
+    const problem =
+      found.code === "ambiguous" ? "names more than one model" : "is not a known model";
+    return { ok: false, message: `${subject} ${problem}` };
+  }
+  const { provider, id } = found.model;
+  const resolved = resolveModelSettings({ provider, id }, owner);
+  if (resolved.ok) return resolved;
+  switch (resolved.problem.code) {
+    case "unknown_model":
+      return { ok: false, message: `${subject} is not a known model` };
+    case "unusable_provider":
+      return { ok: false, message: `${subject} has an unusable provider configuration` };
+    case "no_credential":
+      return {
+        ok: false,
+        message:
+          `${provider}/${id} from ${subject} has no credential: ` +
+          `set ${resolved.problem.variables.join(" or ")}`,
+      };
+    default: {
+      const unhandled: never = resolved.problem;
+      throw new Error(`Unhandled model problem: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+export interface SessionModelSources {
+  readonly opened: SessionFacts;
+  readonly locks: SessionLocks;
+  // Set in a process started with `--worktree`.
+  readonly startingLocks?: SessionLocks;
+  readonly defaultModel?: DefaultModel;
+  readonly owner: ProviderDirectoryOwner;
+  readonly redact: Redact;
+}
+
 // Lists the Repository Root's Sessions only when the opened Session gives no model, since that
 // reads every Session file, and the starting checkout's only when the Repository
-// Root's give none either. `startingLocks` is the starting checkout's root in a process started
-// with `--worktree`.
-export async function resolveSessionModel(
-  opened: SessionFacts,
-  locks: SessionLocks,
-  owner: ProviderDirectoryOwner,
-  redact: Redact,
-  startingLocks?: SessionLocks,
-): Promise<CheckedModel> {
+// Root's give none either.
+export async function resolveSessionModel({
+  opened,
+  locks,
+  startingLocks,
+  defaultModel,
+  owner,
+  redact,
+}: SessionModelSources): Promise<CheckedModel> {
   let facts: ModelFacts = { opened, listed: [] };
   if (opened.model === undefined) {
     const here = await listedIn(locks);
@@ -115,6 +165,7 @@ export async function resolveSessionModel(
     }
   }
   const chosen = chooseModel(facts);
-  if (chosen === undefined) return { ok: false, message: "No model: pass --model" };
-  return checkModel(chosen, owner, redact);
+  if (chosen !== undefined) return checkModel(chosen, owner, redact);
+  if (defaultModel !== undefined) return checkDefaultModel(defaultModel, owner);
+  return { ok: false, message: "No model: pass --model" };
 }

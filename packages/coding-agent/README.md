@@ -44,6 +44,7 @@ cancels with one key. `runInteractive` in `src/interactive.ts` implements this.
 coding-agent [--model <model-reference>] [--provider <provider>] [--repo-root <dir>] [--worktree [name]]
              [-c | --continue | -r | --resume | --session <id>]
              [--extension <path>]... [--no-extensions] [--trust-repo-extensions]
+             [--trust-repo-settings]
 ```
 
 | Option | | |
@@ -58,10 +59,11 @@ coding-agent [--model <model-reference>] [--provider <provider>] [--repo-root <d
 | `--extension <path>` | optional | repeatable; load an extension file or directory |
 | `--no-extensions` | optional | disable auto-discovery while keeping explicit `--extension <path>` entries |
 | `--trust-repo-extensions` | optional | opt in to loading repository-local extensions under `.coding-agent/extensions/` |
+| `--trust-repo-settings` | optional | load the [Repository Settings File](#settings-files), `.coding-agent/settings.json` |
 
 The provider credential is read from the environment, as for `coding-agent run`. The options are
-the base flags shared with `run`, plus `--worktree`, `--continue`, `--resume`, `--session`, and
-`--trust-repo-extensions`. A Model Reference is case-sensitive. A known provider prefix takes
+the base flags shared with `run`, plus `--worktree`, `--continue`, `--resume`, `--session`,
+`--trust-repo-extensions` and `--trust-repo-settings`. Neither trust flag implies the other. A Model Reference is case-sensitive. A known provider prefix takes
 precedence over a bare id. For a literal id such as `google/gemma-4-31b-it:free`, use
 `--model openrouter/google/gemma-4-31b-it:free` or pass `--provider openrouter` with the literal id.
 `--provider` alone exits 2 with "--provider needs --model". `coding-agent run` requires
@@ -129,19 +131,24 @@ command line starts Coding Agent whenever a model is found:
   reopened Session's own root.
 - In a process started with `--worktree`, when no Session of the Worktree's root has a Model Turn,
   the newest one of the starting checkout's Repository Root gives the model.
-- With no such Session, Coding Agent exits 2: "No model: pass --model".
+- With no such Session, the `defaultModel` of the [Effective Settings](#settings-files) gives the
+  model.
+- With no `defaultModel` either, Coding Agent exits 2: "No model: pass --model".
 
 Given flags always win. Wherever the model came from, it must be listed in the Provider Directory
 and have its credential set. Otherwise Coding Agent exits 2 and says where the model came from, for
 example `anthropic/claude-x, the model of Session "fix login redirect", is not a known model`.
+A `defaultModel` that does not resolve is never quoted, because it can be a credential pasted into
+the wrong key. The line names the Settings File instead, for example `defaultModel in
+/home/ana/.coding-agent/settings.json is not a known model`.
 Given flags are checked right after the check for a terminal, before any lock or Worktree, so a
 mistyped model leaves no Worktree or branch behind. A model from a Session is chosen only once
 Coding Agent holds the Session's lock and has read its file, and the lock is released before it
 exits 2. Both checks come after the check for a terminal, so off a terminal a bad model is reported
 only as the missing terminal. The frame's top line shows the model, and no
 notice says where it came from. A Session started in a new Worktree therefore takes the model of
-the checkout it was started from. When neither has a Session with a Model Turn, Coding Agent exits
-2 once the Worktree exists, and the Worktree stays. A refused model leaves a reopened Session's file
+the checkout it was started from. When neither has a Session with a Model Turn and there is no
+`defaultModel`, Coding Agent exits 2 once the Worktree exists, and the Worktree stays. A refused model leaves a reopened Session's file
 as it was.
 
 Coding Agent reads Session files before it knows which model runs, so the interactive path replaces
@@ -578,32 +585,53 @@ run or in a `compaction` record, replaces the Transcript with its summary and th
 would send the replaced messages again. The listing reads lines without folding them, so it shows
 such a Session as usable until its resume is refused. Only a bug or a hand edit writes such a line.
 
-## Settings File
+## Settings Files
 
-The Settings File is your own file of Coding Agent settings: `~/.coding-agent/settings.json`, or
-`settings.json` in `CODING_AGENT_HOME` when that variable is set.
-[ADR 0013 §5](../../docs/adr/0013-context-compaction.md) is the design. Coding Agent reads only this
-file. It never reads a `settings.json` from a repository or from the working directory, because such
-a file could choose settings that cost you money.
+Coding Agent reads up to two Settings Files, each holding one JSON object
+([ADR 0016](../../docs/adr/0016-settings-manager.md)):
 
-The file holds one JSON object. Each feature reads its own key and ignores the others, so a file
-written for a newer build still works. This build reads the `compaction` key (see
-[Compaction settings](#compaction-settings)). The interactive path also reads `cacheWarming`,
-`notices.cacheWarming`, `scopedModels` and `defaultThinkingLevel`. The latter two are validated
-at startup and kept for model selection and Thinking Level work tracked separately.
+- The **Global Settings File** is your own: `~/.coding-agent/settings.json`, or `settings.json` in
+  `CODING_AGENT_HOME` when that variable is set. Both entry points read it.
+- The **Repository Settings File** is `.coding-agent/settings.json` in the Repository Root, which
+  under `--worktree` is the Worktree. Only the interactive path reads it, and only with
+  `--trust-repo-settings`. Without the flag, the Session view says that the file was skipped.
+  `coding-agent run` never looks for it.
 
-Both entry points read the file once, at startup, through `src/settings-file.ts`. A change takes
-effect at the next start, so Ctrl+N and Ctrl+R keep the values that were read. A byte order mark at
-the start of the file is accepted.
+Each setting takes the first valid value of its environment variable, the trusted Repository
+Settings File, the Global Settings File and its default. The result is the Effective Settings.
 
-A missing file counts as an empty object. If the file is not valid JSON, is not a JSON object, or
-cannot be read, Coding Agent ignores the whole file, and every feature uses its defaults:
+| Key | Values | Default | Variable | Repository | Takes effect |
+| --- | --- | --- | --- | --- | --- |
+| `cacheWarming` | `off`, `streaming`, `idle` | `idle` | `CODING_AGENT_CACHE_WARMING` | no | at once |
+| `notices.cacheWarming` | boolean | `false` | `CODING_AGENT_CACHE_WARMING_NOTICES` | yes | at once |
+| `steeringMode`, `followUpMode` | `one-at-a-time`, `all` | `one-at-a-time` | | yes | at the next boundary |
+| [`compaction.*`](#compaction-settings) | | | `CODING_AGENT_COMPACTION`, for `enabled` only | no | in the next Agent Run |
+| [`retry.*`](#transport-retry-settings) | | | | no | in the next Agent Run |
+| `defaultModel` | a Model Reference | none | | yes | at the next start |
+| `defaultThinkingLevel` | `off`, `low`, `medium`, `high`, `max` | none | | yes | at the next start |
+| `scopedModels` | Model References, or objects with `model` and `thinkingLevel` | `[]` | | yes | at the next start |
+
+`defaultThinkingLevel` and `scopedModels` are read and checked, but nothing uses them yet.
+
+A repository cannot set a key marked "no", because such a key could cost you money. Coding Agent
+ignores it there with a notice. It ignores a key that it does not know, so a file written for a
+newer build still works.
+
+One Settings Manager (`src/settings/manager.ts`) holds the Effective Settings while the interactive
+path runs. It reads the files once, at startup, so Ctrl+N and Ctrl+R do not read them again. The
+last column applies to a change made through the Settings Manager. Quit waits until every change is
+written.
+
+A missing file counts as an empty object. If a file is not valid JSON, is not a JSON object, or
+cannot be read, Coding Agent ignores the whole file:
 
 - On the interactive path, the start goes on, and the Session view shows one notice, for example
   "Ignored settings.json: it is not valid JSON. Using the default values."
 - `coding-agent run` exits 2 before any Agent Run opens. One line on standard error names the path,
   for example `coding-agent: invalid configuration: /home/ana/.coding-agent/settings.json is not
-  valid JSON`. Nobody reads a notice in an unattended run.
+  valid JSON`. Nobody reads a notice in an unattended run. It checks the file, then the `compaction`
+  keys and `CODING_AGENT_COMPACTION`, then the `retry` keys, and ignores every other key, even an
+  invalid one.
 
 Neither text quotes the content of the file, so a value that you pasted there by mistake is never
 shown.
@@ -630,17 +658,14 @@ The `compaction` key holds the four settings of
 - `contextWindow`, `outputReserve` and `keptMessagesBudget` are whole numbers above zero. No rule
   compares two of them.
 - `contextWindow` is the Context Window of a model that declares none. No bundled model declares a
-  Context Window yet, so today every model gets this setting. A Custom Provider's model always gets
-  it, because a Custom Provider configuration cannot declare a Context Window yet. A model that
-  declares its own Context Window uses that value, and this setting does not change it. A wrong
-  catalog value is corrected for its model in `models.json`
-  ([CDA-256](https://datn-fit-hcmus.atlassian.net/browse/CDA-256)), not in this setting. Coding
-  Agent does not read `models.json` yet.
-- Each setting takes a valid value of the variable first, then a valid value of the file, then the
-  default. A `compaction` value that is not an object makes each of the four keys invalid. Coding
-  Agent ignores a key that it does not know.
-- `src/compaction/settings.ts` reads them (`compactionSettingsOf`), and both entry points pass the
-  result to the Agent Run factory. `src/compaction/context-window.ts` (`contextWindowFor`) is the
+  Context Window yet, but `models.json` can declare one for a model. A model that declares its own
+  Context Window uses that value, and this setting does not change it.
+- All four keys work only in the Global Settings File. Each setting takes a valid value of the
+  variable first, then a valid value of the file, then the default. A `compaction` value that is not
+  an object makes each of the four keys invalid. Coding Agent ignores a key that it does not know.
+- `src/compaction/settings.ts` describes them to the Settings Manager. The Agent Run factory reads
+  them when an Agent Run opens and when a Manual Compaction starts, so a change never reaches work
+  that is already running. `src/compaction/context-window.ts` (`contextWindowFor`) is the
   only place that turns a model into a Context Window. It returns the model's `contextWindow` when
   it is a whole number above zero, and the `contextWindow` setting otherwise.
 - In a Session, each Agent Run compacts before a Model Turn when the Context Tokens pass the
@@ -663,7 +688,7 @@ The `compaction` key holds the four settings of
   controller checks the result with `applyCompaction` and writes one `compaction` record whatever
   the outcome. `/compact` does not call the Action yet.
 - Both Evaluation Profiles read the same file and variable. `--profile terminalbench` changes only
-  the Run Limits. A TerminalBench container has no Settings File, so an evaluation uses the defaults
+  the Run Limits. A TerminalBench container has no Global Settings File, so an evaluation uses the defaults
   unless the job passes the variable.
 
 An invalid value is a problem of its own:
@@ -675,16 +700,34 @@ An invalid value is a problem of its own:
 - `coding-agent run` exits 2 before any Agent Run opens. One line on standard error names the key or
   the variable and its rule, for example `coding-agent: invalid configuration:
   compaction.outputReserve in /home/ana/.coding-agent/settings.json must be a whole number above
-  zero`. `coding-agent run` reads only the `compaction` key, so an invalid `cacheWarming` does not
-  stop it.
+  zero`.
 
 Neither text quotes the value.
+
+### Transport retry settings
+
+The `retry` key of the Global Settings File bounds how often a model request is sent again before
+its response stream opens. This example shows the defaults:
+
+```json
+{
+  "retry": {
+    "enabled": true,
+    "maxRetries": 2
+  }
+}
+```
+
+- `maxRetries` is a whole number from 0 to 10. With `enabled` false the bound is 0.
+- Every Agent Run, Manual Compaction and naming request uses the bound in force when it starts. A
+  Cache Warming refresh is always sent once.
+- `coding-agent run` reads both keys, and `transportRetryBound` in `run.json` records the bound.
 
 ## Keybindings File
 
 The Keybindings File is your own file of Full-screen TUI keys: `~/.coding-agent/keybindings.json`,
-or `keybindings.json` in `CODING_AGENT_HOME` when that variable is set. Like the Settings File it
-is read from there only, never from a repository or the working directory, and only on the
+or `keybindings.json` in `CODING_AGENT_HOME` when that variable is set. Like the Global Settings
+File it is read from there only, never from a repository or the working directory, and only on the
 interactive path: at startup and again on each `/reload`. `src/keybindings-file.ts` reads and shapes
 it; the Full-screen TUI builds its Key table from the result and reads no file itself.
 
@@ -1180,7 +1223,7 @@ provider.
 
 `coding-agent run` takes the flags ADR 0005 §3 lists (plus repeatable `--extension <path>` outside
 `--profile terminalbench` and `--no-extensions` as a Headless no-op per ADR 0011 §2.4–§2.5), and
-everything else comes from the environment and the [Settings File](#settings-file). No file in the
+everything else comes from the environment and the [Global Settings File](#settings-files). No file in the
 repository or the working directory can configure the agent: the executable does not autoload
 `.env` or `bunfig.toml`.
 
@@ -1260,9 +1303,10 @@ environment variable changes them. `run.json` records the profile name and its r
 
 ### Model settings
 
-The sampling settings and the transport retry bound are fixed by the build, not by a flag, and are
-the same under every profile. They are bound into the `ModelPort`, so Agent Core never reads them,
-and the resolved configuration records them for `run.json`.
+The sampling settings are fixed by the build, and the transport retry bound comes from the
+[`retry` settings](#transport-retry-settings). No flag changes them, and they are the same under
+every profile. They are bound into the `ModelPort`, so Agent Core never reads them, and `run.json`
+records them.
 
 - **Output cap** — Coding Agent requests 32,000 tokens for an ordinary `anthropic` Model Turn
   before applying the model's known Output Limit (ADR 0004 §2). The other providers keep their
@@ -1271,7 +1315,8 @@ and the resolved configuration records them for `run.json`.
   break models: OpenAI reasoning models reject `max_tokens`, and some models allow fewer tokens
   than others.
 - **Temperature**: the provider's default for every provider.
-- **Transport retry bound**: 2. `@coding-agent/ai` re-issues a request only before its response
+- **Transport retry bound**: `retry.maxRetries`, 2 by default, or 0 when `retry.enabled` is false.
+  `@coding-agent/ai` re-issues a request only before its response
   stream opens ([ADR 0004 §2](../../docs/adr/0004-package-apis-and-dependency-direction.md)), so a
   transient 429 or 5xx at the start of a Model Turn does not end the run.
 
@@ -1302,8 +1347,8 @@ tool descriptions, because each tool definition gives them to the model on every
 
 If the repository has Project Instructions, the prompt also contains them. The Coding Agent looks
 for `AGENTS.md` and then `CLAUDE.md` in the Repository Root. It uses the first one that it finds
-and does not read the other. It reads nothing else from the repository at startup. The model uses
-its tools to read other files on demand.
+and does not read the other. The prompt takes nothing else from the repository at startup. The model
+uses its tools to read other files on demand.
 
 The Path Jail is the rule that keeps tool paths inside the Repository Root and off symbolic links.
 To count as found, a candidate must be a regular file that the `read` tool can open, or a link to
@@ -1347,9 +1392,12 @@ end them early. The escaped form counts toward the limit. The rest of the conten
 
 Each of these exits 2 before any Agent Run opens, with the reason on standard error:
 
-- a [Settings File](#settings-file) that is not valid JSON, is not a JSON object, or cannot be read;
-- an invalid `CODING_AGENT_COMPACTION`, or an invalid value of a `compaction` key in the Settings
-  File (see [Compaction settings](#compaction-settings));
+- a [Global Settings File](#settings-files) that is not valid JSON, is not a JSON object, or cannot
+  be read;
+- an invalid `CODING_AGENT_COMPACTION`, or an invalid value of a `compaction` key in the Global
+  Settings File (see [Compaction settings](#compaction-settings));
+- an invalid value of a `retry` key in the Global Settings File (see
+  [Transport retry settings](#transport-retry-settings));
 - a model the provider does not list;
 - no credential in the provider's variables (a blank value counts as none);
 - a blank `CODING_AGENT_VERIFICATION_COMMAND`;

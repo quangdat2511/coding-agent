@@ -101,6 +101,7 @@ it.each([
   ...[
     "--worktree",
     "--trust-repo-extensions",
+    "--trust-repo-settings",
     "--model",
     "--thinking",
     "--available",

@@ -11,7 +11,13 @@ interface ModelInventory<Model extends InventoryModel> {
 
 type Resolution<Model extends InventoryModel> =
   | { readonly ok: true; readonly model: Model }
-  | { readonly ok: false; readonly field: "--model" | "--provider"; readonly message: string };
+  | {
+      readonly ok: false;
+      readonly code: "unknown_provider" | "unknown_model" | "ambiguous";
+      readonly field: "--model" | "--provider";
+      // Quotes the given text, so only a message about a command line flag may use it.
+      readonly message: string;
+    };
 
 export function hasModelReferenceSyntax(text: string): boolean {
   return text !== "" && text.trim() === text && !text.startsWith("/") && !text.endsWith("/");
@@ -103,6 +109,7 @@ export function resolveModelReference<Model extends InventoryModel>(
   if (explicitProvider !== undefined && !providers.includes(explicitProvider)) {
     return {
       ok: false,
+      code: "unknown_provider",
       field: "--provider",
       message: `--provider ${JSON.stringify(explicitProvider)} is not a known provider`,
     };
@@ -123,6 +130,7 @@ export function resolveModelReference<Model extends InventoryModel>(
     const candidates = matches.map(referenceOf).sort(compareReferences).join(", ");
     return {
       ok: false,
+      code: "ambiguous",
       field: "--model",
       message: `${subject} names more than one model: ${candidates}. Write it as <provider>/<model-id>`,
     };
@@ -132,5 +140,10 @@ export function resolveModelReference<Model extends InventoryModel>(
   const suggested = suggestionsFor(models, text, id, provider);
   const hint = suggested.length === 0 ? "" : `; did you mean ${suggested.join(" or ")}?`;
   const kind = provider === undefined ? "model" : `${provider} model`;
-  return { ok: false, field: "--model", message: `${subject} is not a known ${kind}${hint}` };
+  return {
+    ok: false,
+    code: "unknown_model",
+    field: "--model",
+    message: `${subject} is not a known ${kind}${hint}`,
+  };
 }

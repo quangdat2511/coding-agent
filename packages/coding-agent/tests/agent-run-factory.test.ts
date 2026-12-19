@@ -3,19 +3,38 @@ import { chmod, cp, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/prom
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import type { AgentRun } from "@coding-agent/agent-core";
+import type { Message } from "@coding-agent/ai";
 import { compactorFor, prepareAgentRuns } from "../src/agent-run-factory.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
-import { DEFAULT_COMPACTION_SETTINGS } from "../src/compaction/settings.ts";
+import {
+  type CompactionSettings,
+  DEFAULT_COMPACTION_SETTINGS,
+} from "../src/compaction/settings.ts";
+import { SUMMARY_SYSTEM_PROMPT } from "../src/compaction/summary-request.ts";
 import { createStartupExtensionRuntime } from "../src/extensions/runtime.ts";
 import type { WarmableModelRequest } from "../src/model-port.ts";
+import {
+  DEFAULT_TRANSPORT_RETRY_SETTINGS,
+  type TransportRetrySettings,
+} from "../src/retry-settings.ts";
 import { RUN_LIMITS_BY_PROFILE, resolveAgentRunSettings } from "../src/run-config.ts";
 import { assistant, sized, user } from "./support/compaction-messages.ts";
 import { fakeModel } from "./support/fake-session-model.ts";
 import { NAMED_TASK_REPO, READ_ONLY_RUN } from "./support/named-task.ts";
 import { onWindows } from "./support/platform.ts";
-import { hang, replayInOrder, withProvider } from "./support/recorded-provider.ts";
+import {
+  hang,
+  inOrder,
+  type Respond,
+  replay,
+  replayInOrder,
+  withProvider,
+} from "./support/recorded-provider.ts";
 
 let repoRoot: string;
+
+const live = () => new AbortController().signal;
 
 beforeEach(async () => {
   repoRoot = await realpath(await mkdtemp(join(tmpdir(), "coding-agent-factory-")));
@@ -25,20 +44,43 @@ afterEach(async () => {
   await rm(repoRoot, { recursive: true, force: true });
 });
 
+function settingsReader(
+  compaction: Partial<CompactionSettings> = {},
+  retry: Partial<TransportRetrySettings> = {},
+) {
+  let current = {
+    compaction: { ...DEFAULT_COMPACTION_SETTINGS, ...compaction },
+    retry: { ...DEFAULT_TRANSPORT_RETRY_SETTINGS, ...retry },
+  };
+  return {
+    getSettings: () => current,
+    changeCompaction(change: Partial<CompactionSettings>) {
+      current = { ...current, compaction: { ...current.compaction, ...change } };
+    },
+    changeRetry(change: Partial<TransportRetrySettings>) {
+      current = { ...current, retry: { ...current.retry, ...change } };
+    },
+  };
+}
+
 async function resolvedSettings(env: Record<string, string> = {}) {
   const settings = await resolveAgentRunSettings(
     { provider: "google", model: READ_ONLY_RUN.model, repoRoot },
     { cwd: repoRoot, env: { GOOGLE_API_KEY: "sk-test-credential-value", ...env } },
   );
   if (!settings.ok) throw new Error(settings.message);
-  return { ...settings.value, compaction: DEFAULT_COMPACTION_SETTINGS };
+  return { ...settings.value, getSettings: settingsReader().getSettings };
 }
 
-async function prepare(env: Record<string, string>, cwd = repoRoot) {
+async function prepare(
+  env: Record<string, string>,
+  cwd = repoRoot,
+  { getSettings } = settingsReader(),
+) {
   const launcher = createConfiguredChildLauncher();
   if (!launcher.ok) throw new Error(launcher.message);
   const prepared = await prepareAgentRuns(
-    { ...(await resolvedSettings(env)), approvalPolicy: "ask" },
+    { ...(await resolvedSettings(env)), getSettings, approvalPolicy: "ask" },
     launcher.launcher,
     env,
     cwd,
@@ -57,7 +99,7 @@ describe("preparing a Session's Agent Runs", () => {
   it("gives the Context Window of the compaction settings and estimates the prompt and tools", async () => {
     const prepared = await prepare({});
 
-    expect(prepared.withModel(await resolvedSettings()).contextWindow).toBe(
+    expect(prepared.withModel(await resolvedSettings()).contextWindow()).toBe(
       DEFAULT_COMPACTION_SETTINGS.contextWindow,
     );
     const tools = prepared.systemPromptAndToolsTokens("");
@@ -66,24 +108,16 @@ describe("preparing a Session's Agent Runs", () => {
   });
 
   it("binds a Manual Compaction to the model, which runs with the compaction switch off", async () => {
-    const launcher = createConfiguredChildLauncher();
-    if (!launcher.ok) throw new Error(launcher.message);
-    const settings = {
-      ...(await resolvedSettings()),
-      compaction: { ...DEFAULT_COMPACTION_SETTINGS, enabled: false, keptMessagesBudget: 10 },
-    };
-    const prepared = await prepareAgentRuns(
-      { ...settings, approvalPolicy: "ask" },
-      launcher.launcher,
+    const prepared = await prepare(
       {},
       repoRoot,
+      settingsReader({ enabled: false, keptMessagesBudget: 10 }),
     );
-    if (!prepared.ok) throw new Error(prepared.message);
     // Aborted first, so the summary request never reaches a provider.
     const abort = new AbortController();
     abort.abort();
 
-    const started = prepared.withModel(settings).compact(
+    const started = prepared.withModel(await resolvedSettings()).compact(
       {
         systemPrompt: prepared.systemPrompt,
         transcript: [user(sized(20)), assistant(sized(20)), user("Next"), assistant("Done.")],
@@ -372,6 +406,127 @@ describe("preparing a Session's Agent Runs", () => {
       { runId: preCancelId, outcome: "cancelled" },
       { runId: activeRunId, outcome: "cancelled" },
     ]);
+  });
+});
+
+describe("settings that change while a Session is open", () => {
+  const unavailable: Respond = () =>
+    new Response("unavailable", { status: 503, headers: { "retry-after-ms": "0" } });
+  const answer = replay(READ_ONLY_RUN.fixtures[2] ?? "");
+
+  async function openRuns(reader: ReturnType<typeof settingsReader>) {
+    const prepared = await prepare({}, repoRoot, reader);
+    const runs = prepared.withModel(await resolvedSettings());
+    const open = (transcript?: readonly Message[]) => {
+      const opened = runs.open({
+        systemPrompt: "Test.",
+        limits: RUN_LIMITS_BY_PROFILE.default,
+        compaction: { onThrashGuard: () => undefined },
+        ...(transcript === undefined ? {} : { transcript }),
+      });
+      if (!opened.ok) throw new Error(opened.message);
+      return opened.run;
+    };
+    const settle = async (run: AgentRun) => {
+      await run.dispatch({ type: "start", task: { objective: "Say hello" } });
+      return await run.result();
+    };
+    return { runs, open, settle };
+  }
+
+  it("binds retry.* to the next Agent Run and not to the one already open", async () => {
+    const reader = settingsReader({}, { maxRetries: 0 });
+    const { open, settle } = await openRuns(reader);
+    const bound = open();
+    reader.changeRetry({ maxRetries: 1 });
+    const next = open();
+    reader.changeRetry({ enabled: false, maxRetries: 5 });
+    const last = open();
+
+    const attempts: number[] = [];
+    for (const run of [bound, next, last]) {
+      await withProvider(unavailable, async (sent) => {
+        expect(await settle(run)).toMatchObject({ outcome: "failed" });
+        attempts.push(sent.length);
+      });
+    }
+    expect(attempts).toEqual([1, 2, 1]);
+  });
+
+  it("binds retry.* to the next naming request and Manual Compaction", async () => {
+    const reader = settingsReader({ keptMessagesBudget: 10 }, { maxRetries: 0 });
+    const { runs } = await openRuns(reader);
+    const attemptsOf = async (send: () => Promise<unknown>) => {
+      let attempts = 0;
+      await withProvider(unavailable, async (sent) => {
+        await send();
+        attempts = sent.length;
+      });
+      return attempts;
+    };
+    const name = () =>
+      runs.model
+        .stream({ messages: [user("Hi")] }, { signal: live(), parallelToolCalls: false })
+        .result()
+        .catch(() => undefined);
+    const compact = async () => {
+      const started = runs.compact(
+        {
+          systemPrompt: "Test.",
+          transcript: [user(sized(20)), assistant(sized(20)), user("Next"), assistant("Done.")],
+          latestCompaction: undefined,
+        },
+        live(),
+      );
+      if (!started.started) throw new Error("the Manual Compaction did not start");
+      expect(await started.outcome).toMatchObject({ outcome: "failed" });
+    };
+
+    expect([await attemptsOf(name), await attemptsOf(compact)]).toEqual([1, 1]);
+    reader.changeRetry({ maxRetries: 1 });
+    expect([await attemptsOf(name), await attemptsOf(compact)]).toEqual([2, 2]);
+  });
+
+  it("gives Automatic Compaction the settings of the moment its Agent Run opens", async () => {
+    const reader = settingsReader({ keptMessagesBudget: 20 });
+    const { open, settle } = await openRuns(reader);
+    const transcript = [
+      user(sized(200)),
+      { ...assistant(sized(200)), usage: { inputTokens: 30_000, outputTokens: 10 } },
+    ];
+    const bound = open(transcript);
+    reader.changeCompaction({ contextWindow: 40_000 });
+    const next = open(transcript);
+    reader.changeCompaction({ enabled: false });
+    const last = open(transcript);
+
+    const summaries: boolean[][] = [];
+    for (const run of [bound, next, last]) {
+      await withProvider(inOrder([answer, answer]), async (sent) => {
+        expect(await settle(run)).toMatchObject({ outcome: "succeeded" });
+        summaries.push(
+          sent.map(({ body }) => JSON.stringify(body).includes(SUMMARY_SYSTEM_PROMPT)),
+        );
+      });
+    }
+    expect(summaries).toEqual([[false], [true, false], [false]]);
+  });
+
+  it("gives the Context Window and Kept Messages budget of the moment", async () => {
+    const reader = settingsReader({ keptMessagesBudget: 1_000_000 });
+    const { runs } = await openRuns(reader);
+    const request = {
+      systemPrompt: "Test.",
+      transcript: [user(sized(20)), assistant(sized(20)), user("Next"), assistant("Done.")],
+      latestCompaction: undefined,
+    };
+    const aborted = AbortSignal.abort();
+
+    expect(runs.contextWindow()).toBe(DEFAULT_COMPACTION_SETTINGS.contextWindow);
+    expect(runs.compact(request, aborted).started).toBe(false);
+    reader.changeCompaction({ contextWindow: 50_000, keptMessagesBudget: 10 });
+    expect(runs.contextWindow()).toBe(50_000);
+    expect(runs.compact(request, aborted).started).toBe(true);
   });
 });
 

@@ -5,7 +5,6 @@ import type {
   SettingsSectionDescriptor,
   SettingValidation,
 } from "./settings/descriptors.ts";
-import { SETTINGS_FILE_NAME, type SettingsFile } from "./settings-file.ts";
 
 export interface ScopedModel {
   readonly model: string;
@@ -15,7 +14,6 @@ export interface ScopedModel {
 export interface ModelSettings {
   readonly scopedModels: readonly ScopedModel[];
   readonly defaultThinkingLevel: ThinkingLevel | undefined;
-  readonly startupNotices: readonly string[];
 }
 
 const thinkingLevels = {
@@ -73,31 +71,6 @@ function ignoredEntriesNotice(invalidEntries: readonly number[], file: string): 
     `Use a Model Reference or an object with model and optional thinkingLevel (${levelChoices}). ` +
     "Globs are unsupported."
   );
-}
-
-// Keep references verbatim, including unresolved and duplicate entries, for later resolution.
-// Report only keys and entry positions. A Settings File value may contain a pasted credential.
-export function modelSettingsOf(file: SettingsFile): ModelSettings {
-  const { scopedModels: scope, defaultThinkingLevel: level } = file.values;
-  const scopedModels: ScopedModel[] = [];
-  const startupNotices: string[] = [];
-  if (Array.isArray(scope)) {
-    const read = readScopedModels(scope);
-    scopedModels.push(...read.kept);
-    if (read.invalidEntries.length > 0) {
-      startupNotices.push(ignoredEntriesNotice(read.invalidEntries, SETTINGS_FILE_NAME));
-    }
-  } else if (scope !== undefined) {
-    startupNotices.push(`Ignored scopedModels in ${SETTINGS_FILE_NAME}: it must be an array.`);
-  }
-
-  const defaultThinkingLevel = isThinkingLevel(level) ? level : undefined;
-  if (level !== undefined && defaultThinkingLevel === undefined) {
-    startupNotices.push(
-      `Ignored defaultThinkingLevel in ${SETTINGS_FILE_NAME}: it must be ${levelChoices}.`,
-    );
-  }
-  return { scopedModels, defaultThinkingLevel, startupNotices };
 }
 
 // The Models section of the Settings Manager (ADR 0016 §3.1, §3.2). These keys choose what a

@@ -156,12 +156,6 @@ describe("choosing the model settings", () => {
       expect(JSON.parse(JSON.stringify(resolved.config)).sampling).toEqual(sampling);
     },
   );
-
-  it("records a transport retry bound of 2", async () => {
-    const resolved = await resolveWith();
-    if (!resolved.ok) throw new Error(`expected a configuration, got: ${resolved.message}`);
-    expect(JSON.parse(JSON.stringify(resolved.config)).transportRetryBound).toBe(2);
-  });
 });
 
 describe("selecting the provider and model", () => {

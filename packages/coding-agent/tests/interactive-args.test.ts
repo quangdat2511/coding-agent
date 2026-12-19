@@ -194,6 +194,24 @@ describe("parsing the interactive options", () => {
     });
   });
 
+  it("takes --trust-repo-settings and --trust-repo-extensions separately", () => {
+    const base = { repoRoot: cwd, approvalPolicy: "ask" } as const;
+    expect(parseInteractiveArgs(["--trust-repo-settings"], cwd)).toEqual({
+      ok: true,
+      args: { ...base, trustRepoSettings: true },
+    });
+    expect(parseInteractiveArgs(["--trust-repo-extensions"], cwd)).toEqual({
+      ok: true,
+      args: { ...base, trustRepoExtensions: true },
+    });
+    expect(parseInteractiveArgs(["--trust-repo-settings", "--trust-repo-extensions"], cwd)).toEqual(
+      {
+        ok: true,
+        args: { ...base, trustRepoExtensions: true, trustRepoSettings: true },
+      },
+    );
+  });
+
   it("normalizes Windows shell paths on --extension when platform is win32", () => {
     expect(
       parseInteractiveArgs(
@@ -453,6 +471,18 @@ describe("refusing a bad interactive invocation", () => {
       message: "--trust-repo-extensions was given more than once",
     },
     {
+      name: "a value for --trust-repo-settings",
+      argv: [...valid, "--trust-repo-settings=yes"],
+      flag: "--trust-repo-settings",
+      message: "--trust-repo-settings takes no value",
+    },
+    {
+      name: "a repeated --trust-repo-settings",
+      argv: [...valid, "--trust-repo-settings", "--trust-repo-settings"],
+      flag: "--trust-repo-settings",
+      message: "--trust-repo-settings was given more than once",
+    },
+    {
       name: "an empty --prompt-template=",
       argv: [...valid, "--prompt-template="],
       flag: "--prompt-template",
@@ -497,6 +527,7 @@ describe("the interactive usage text", () => {
       "--extension <path>",
       "--no-extensions",
       "--trust-repo-extensions",
+      "--trust-repo-settings",
       "--prompt-template <path>",
       "--no-prompt-templates",
     ]) {

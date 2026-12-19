@@ -17,11 +17,7 @@ import {
   resolveDirectoryModel,
 } from "../src/provider-directory.ts";
 import { resumeSession } from "../src/resume-session.ts";
-import {
-  captureCredentialSnapshot,
-  resolveModelSettings,
-  TRANSPORT_RETRY_BOUND,
-} from "../src/run-config.ts";
+import { captureCredentialSnapshot, resolveModelSettings } from "../src/run-config.ts";
 import { openRunFiles } from "../src/run-files.ts";
 import { parseSavedSession } from "../src/saved-session.ts";
 import { createSessionFile } from "../src/session-file.ts";
@@ -989,7 +985,7 @@ process.exit(9);
         model: { provider: "custom-401", id: "m", name: "M" },
         bindModel: resolved.bindModel,
         sampling: { temperature: null, maxOutputTokens: null },
-        transportRetryBound: TRANSPORT_RETRY_BOUND,
+        transportRetryBound: 2,
       });
 
       const events = [];

@@ -2790,7 +2790,7 @@ function fakeSwitcher(
     // Holds the lock until the test lets it go, so the test can act meanwhile.
     readonly gate?: Promise<void>;
     // The Context Window each switch carries.
-    readonly contextWindow?: number;
+    readonly contextWindow?: () => number;
   } = {},
 ) {
   const steps: string[] = [];
@@ -4617,7 +4617,7 @@ describe("compactions in a Session", () => {
     }));
     const started = start({
       openRun: scriptedAgent({ compactor, usage: { inputTokens: 900, outputTokens: 100 } }).open,
-      contextWindow: 200_000,
+      contextWindow: () => 200_000,
       systemPromptAndToolsTokens: () => 5_000,
     });
     const contextAfter = (type: RunEvent["type"]) => {
@@ -4734,7 +4734,7 @@ describe("compactions in a Session", () => {
 });
 
 describe("the Context Tokens in the state", () => {
-  const CONTEXT = { contextWindow: 200_000, systemPromptAndToolsTokens: () => 5_000 };
+  const CONTEXT = { contextWindow: () => 200_000, systemPromptAndToolsTokens: () => 5_000 };
   // A saved Agent Run of one Model Turn that reported `usage`.
   const savedRun = (runId: string, usage: Usage): SessionLogEntry[] => {
     const envelope = { runId, occurredAt: "2026-12-03T00:00:00.000Z" };
@@ -4836,10 +4836,38 @@ describe("the Context Tokens in the state", () => {
     });
   });
 
+  it("follows a changed Context Window and compaction switch once settingsChanged is called", () => {
+    const current = { contextWindow: 200_000, autoCompact: true };
+    const started = start({
+      ...CONTEXT,
+      contextWindow: () => current.contextWindow,
+      getAutoCompactEnabled: () => current.autoCompact,
+      savedSession: { log: savedRun("saved", { inputTokens: 300, outputTokens: 20 }) },
+    });
+    expect(started.controller.state().session).toMatchObject({
+      context: { window: 200_000 },
+      autoCompactEnabled: true,
+    });
+
+    current.contextWindow = 50_000;
+    current.autoCompact = false;
+    started.controller.settingsChanged();
+
+    expect(started.updates.at(-1)).toMatchObject({
+      type: "state",
+      state: {
+        session: {
+          context: { tokens: 320, window: 50_000, estimated: false },
+          autoCompactEnabled: false,
+        },
+      },
+    });
+  });
+
   it("measures the Session again on a switch, with the Context Window of the switch", async () => {
     const switcher = fakeSwitcher({
       saved: { log: savedRun("other", { inputTokens: 7_000, outputTokens: 500 }) },
-      contextWindow: 128_000,
+      contextWindow: () => 128_000,
     });
     const started = start({
       ...CONTEXT,

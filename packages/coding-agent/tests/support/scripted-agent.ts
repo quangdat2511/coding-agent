@@ -27,7 +27,7 @@ import type {
 } from "../../src/agent-run-factory.ts";
 import { contextWindowFor } from "../../src/compaction/context-window.ts";
 import { createManualCompaction } from "../../src/compaction/manual-compaction.ts";
-import type { ModelPortConfig, SessionModelPort } from "../../src/model-port.ts";
+import type { SessionModelConfig, SessionModelPort } from "../../src/model-port.ts";
 import { transcriptWording } from "../../src/transcript-wording.ts";
 
 const DEFAULT_USAGE: Usage = { inputTokens: 1, outputTokens: 1 };
@@ -128,7 +128,7 @@ export interface ScriptedAgentOptions {
   // The configuration the host prepared the Session's Agent Runs with.
   readonly configs?: AgentRunsConfig[];
   // The model the host gave the Session, each time it gave one.
-  readonly models?: ModelPortConfig[];
+  readonly models?: SessionModelConfig[];
   // What each opened Agent Run was asked to start from, in order.
   readonly requests?: AgentRunRequest[];
   // The acquirer the prepared Session hands out. Left out, rg and fd are already there.
@@ -246,7 +246,7 @@ export function scriptedAgent({
       withModel: (model) => {
         models?.push(model);
         const sessionModel = namingModel(sessionName);
-        const contextWindow = contextWindowFor(model.model, config.compaction);
+        const contextWindow = () => contextWindowFor(model.model, config.getSettings().compaction);
         const { provider, id, thinkingLevels } = model.model;
         return {
           selection: {
@@ -259,13 +259,14 @@ export function scriptedAgent({
           },
           model: sessionModel,
           contextWindow,
-          compact: createManualCompaction({
-            model: sessionModel,
-            repoRoot,
-            keptMessagesBudget: config.compaction.keptMessagesBudget,
-            contextWindow,
-            systemPromptAndToolsTokens: () => 0,
-          }),
+          compact: (request, signal) =>
+            createManualCompaction({
+              model: sessionModel,
+              repoRoot,
+              keptMessagesBudget: config.getSettings().compaction.keptMessagesBudget,
+              contextWindow: contextWindow(),
+              systemPromptAndToolsTokens: () => 0,
+            })(request, signal),
         };
       },
       systemPromptAndToolsTokens: () => 0,

@@ -141,7 +141,7 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
                   redact,
                 }),
           notices,
-          nameSession: sessionNamer({ model: runs.model, redact }),
+          nameSession: sessionNamer({ model: () => runs.model, redact }),
         })),
       };
     },

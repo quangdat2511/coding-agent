@@ -10,11 +10,12 @@ import type {
 import { BUILD_INFO } from "./build-info.ts";
 import type { RunConfig } from "./run-config.ts";
 
-export type ModelPortConfig = Pick<
-  RunConfig,
-  "model" | "bindModel" | "sampling" | "transportRetryBound"
-> & {
+export type SessionModelConfig = Pick<RunConfig, "model" | "bindModel" | "sampling"> & {
   readonly thinkingLevel?: ThinkingLevel;
+};
+
+export type ModelPortConfig = SessionModelConfig & {
+  readonly transportRetryBound: number;
 };
 
 // The per-request options Agent Core and Coding Agent's auxiliary requests add to a port's

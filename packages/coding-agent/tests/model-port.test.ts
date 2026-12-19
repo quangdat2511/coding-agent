@@ -428,7 +428,7 @@ describe("the sampling settings configuration binds", () => {
     const model = { ...catalogModel("anthropic", "claude-haiku-4-5"), maxOutputTokens: 512 };
     const sampling = { maxOutputTokens: 32_000, temperature: null };
     const port = createModelPort(configFor("anthropic", model.id, { model, sampling }));
-    const nameSession = sessionNamer({ model: port, redact: (text) => text });
+    const nameSession = sessionNamer({ model: () => port, redact: (text) => text });
     const naming: SentRequest[] = [];
 
     await withProvider(
@@ -574,7 +574,7 @@ describe("the request a Cache Warmer captures and replays", () => {
       directory,
     );
     if (!settings.ok) throw new Error("the expected model was unavailable");
-    const port = createModelPort(settings.value);
+    const port = createModelPort({ ...settings.value, transportRetryBound: 2 });
     await withProvider(replay("anthropic/tool-call.txt"), async (sent) => {
       const original = request();
       const captured = port.capture?.(context, {
@@ -676,7 +676,11 @@ describe("Thinking Level on a ModelPort", () => {
       directory,
     );
     if (!settings.ok) throw new Error("the Gemini model was unavailable");
-    const port = createModelPort({ ...settings.value, thinkingLevel: "max" });
+    const port = createModelPort({
+      ...settings.value,
+      transportRetryBound: 2,
+      thinkingLevel: "max",
+    });
     expect(port.thinkingLevel).toBe("max");
     const captured = port.capture?.(context, request());
     if (captured === undefined) throw new Error("the ModelPort did not capture the request");
@@ -703,7 +707,7 @@ describe("Thinking Level on a ModelPort", () => {
       directory,
     );
     if (!settings.ok) throw new Error("the recorded evaluation model was unavailable");
-    const port = createModelPort(settings.value);
+    const port = createModelPort({ ...settings.value, transportRetryBound: 2 });
 
     expect(port.thinkingLevel).toBeUndefined();
     const captured = port.capture?.(context, request());
@@ -750,7 +754,11 @@ describe("Thinking Level on a ModelPort", () => {
     );
     const settings = resolveModelSettings({ provider: "openai", id: "gpt-4o-mini" }, owner);
     if (!settings.ok) throw new Error("the OpenAI model was unavailable in Provider Directory");
-    const port = createModelPort({ ...settings.value, thinkingLevel: "max" });
+    const port = createModelPort({
+      ...settings.value,
+      transportRetryBound: 2,
+      thinkingLevel: "max",
+    });
     expect(port.thinkingLevel).toBe("max");
 
     const captured = port.capture?.(context, request());

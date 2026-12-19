@@ -32,6 +32,7 @@ export const agentRunFlagHelp = {
 export const EXTENSION_FLAG = "--extension";
 export const NO_EXTENSIONS_FLAG = "--no-extensions";
 export const TRUST_REPO_EXTENSIONS_FLAG = "--trust-repo-extensions";
+export const TRUST_REPO_SETTINGS_FLAG = "--trust-repo-settings";
 export const PROMPT_TEMPLATE_FLAG = "--prompt-template";
 export const NO_PROMPT_TEMPLATES_FLAG = "--no-prompt-templates";
 
@@ -49,6 +50,11 @@ export const extensionFlagHelp = {
     "optional  allow repository-local extensions in .coding-agent/extensions/",
   ],
 } as const;
+
+export const trustRepoSettingsFlagHelp = [
+  TRUST_REPO_SETTINGS_FLAG,
+  "optional  load the Repository Settings File, .coding-agent/settings.json",
+] as const;
 
 export const promptTemplateFlagHelp = {
   promptTemplate: [
