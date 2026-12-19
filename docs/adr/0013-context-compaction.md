@@ -402,8 +402,7 @@ headless run, the summary uses the run's model.
   does not cut arguments. Text from the person and from the model is not cut.
 - The previous Compaction Summary is not serialized. Its notes go in `<previous_summary>`, with the
   update instructions (§10).
-- The request uses the Session's model through `SessionModelPort`, the port of the Session naming
-  request. In a headless run it uses the run's model.
+- The summary and naming requests both use `SessionModelPort`.
 - Output cap, as [CDA-192](https://datn-fit-hcmus.atlassian.net/browse/CDA-192) decided for the
   naming request: `anthropic` gets `maxOutputTokens: 8192`, and the other providers get no cap.
   One cap for every provider fails on OpenAI reasoning models, which reject `max_tokens`, and on

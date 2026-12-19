@@ -2652,20 +2652,39 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
     }
   });
 
-  it("does not advance history when inspection rebuilds a system prompt", async () => {
+  it("does not advance history for a prompt rebuild or an Extension entry written on Resume", async () => {
     await save(NEWEST_ID, "recent", flash, "13:00");
     await writeSessionLines(folder(), SAVED_ID, [
       headerLine(SAVED_ID, repoRoot),
       promptLine(),
       ...runLines("old-run", "older", "11:00", { model: lite }),
     ]);
-    const run = start({ withoutModel: true });
+    const extension = join(repoRoot, "resume-note.ts");
+    await writeFile(
+      extension,
+      `export default function (api) {
+      api.on("session_start", (event) => {
+        if (event.reason === "resume") api.appendEntry("resume.note", { resumed: true });
+      });
+    };`,
+    );
+    const run = start({
+      withoutModel: true,
+      noExtensions: true,
+      extensions: [extension],
+      prepare: undefined,
+      launcher: realLauncher(),
+    });
     try {
       await waitFor(() => run.tui.mounted(), "the TUI");
+      expect(notices(run.tui.latest())).toEqual([]);
       expect(await run.tui.act("session.resume", { sessionId: SAVED_ID, discard: 0 })).toEqual({
         ok: true,
       });
-      expect(notices(run.tui.latest()).join(" ")).toContain("System prompt rebuilt");
+      expect(notices(run.tui.latest())).toEqual([expect.stringContaining("System prompt rebuilt")]);
+      expect(await savedLines(folder(), SAVED_ID)).toContainEqual(
+        expect.objectContaining({ record: "extension_entry", customType: "resume.note" }),
+      );
       const listed = await run.tui.act("session.list", {});
       expect(listed).toMatchObject({ ok: true, sessions: [{ id: NEWEST_ID }, { id: SAVED_ID }] });
     } finally {
@@ -2689,6 +2708,39 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
     expect(await run.exited).toBe(2);
     expect(run.stderr.join("")).toContain("is a Virtual Model that is no longer registered");
     expect(await locks()).toEqual([]);
+  });
+
+  it("still selects a model after its provider rejects a credential", async () => {
+    await withProvider(
+      () =>
+        Response.json(
+          { error: { code: 401, message: "Rejected test credential", status: "UNAUTHENTICATED" } },
+          { status: 401 },
+        ),
+      async (sent) => {
+        const env = offlineEnv();
+        const startup = createProviderDirectoryStartup(captureCredentialSnapshot(env));
+        const run = start({ env, startup, prepare: undefined, launcher: realLauncher() });
+        try {
+          await waitFor(() => run.tui.mounted(), "the TUI");
+          expect(await submit(run.tui, "try the first model")).toMatchObject({ ok: true });
+          await awaitOutcomes(run.tui, 1);
+          await awaitIdle(run.tui);
+          expect(
+            startup.owner.reader.snapshot().providers.find(({ id }) => id === "google")
+              ?.credentialStatus.state,
+          ).toBe("failing");
+          const calls = sent.length;
+          expect(await run.tui.act("model.select", shown(flash))).toEqual({ ok: true });
+          expect(sent).toHaveLength(calls);
+          expect(await selections(SESSION_ID)).toContainEqual(
+            expect.objectContaining({ model: shown(flash) }),
+          );
+        } finally {
+          await quit(run);
+        }
+      },
+    );
   });
 
   it("requires the last physical model for manual compaction when next selection is usable", async () => {

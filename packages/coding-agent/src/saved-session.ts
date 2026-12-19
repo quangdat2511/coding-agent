@@ -321,11 +321,13 @@ export function parseSavedSession(
     if (line.kind !== "record") continue;
     const { schemaVersion: _version, record, ...fields } = line.fields;
     const time = timeOf(fields);
-    // Opening for inspection may rebuild the system prompt or repair an interrupted run.
+    // Opening for inspection can rebuild the prompt, repair interrupted runs, or write
+    // Extension state from a lifecycle hook.
     if (
       record !== "usage" &&
       record !== "system_prompt" &&
       record !== "interrupted" &&
+      record !== "extension_entry" &&
       !Number.isNaN(time)
     ) {
       lastActivity = time;
