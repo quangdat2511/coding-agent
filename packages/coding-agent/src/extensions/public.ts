@@ -9,7 +9,7 @@ import type {
   ToolOutcome,
   WorkspaceResolver,
 } from "@coding-agent/agent-core";
-import type { CacheWarmingAction } from "@coding-agent/ai";
+import type { CacheWarmingAction, CacheWarmingMode, ThinkingLevel } from "@coding-agent/ai";
 import type { Static, TObject, TSchema } from "typebox";
 
 export type {
@@ -310,6 +310,46 @@ export interface ToolCallEventResult {
   readonly reason: string;
 }
 
+// --- Settings ---
+
+// The Effective Settings an Extension reads through `api.getSettings()` (ADR 0016 §5.2): only the
+// keys that the Settings Manager validated, never a raw value from a Settings File.
+
+export interface ExtensionCompactionSettings {
+  readonly enabled: boolean;
+  readonly contextWindow: number;
+  readonly outputReserve: number;
+  readonly keptMessagesBudget: number;
+}
+
+export interface ExtensionRetrySettings {
+  readonly enabled: boolean;
+  readonly maxRetries: number;
+}
+
+export interface ExtensionNoticesSettings {
+  readonly cacheWarming: boolean;
+}
+
+export interface ExtensionScopedModel {
+  readonly model: string;
+  readonly thinkingLevel?: ThinkingLevel;
+}
+
+export type ExtensionPromptQueueMode = "one-at-a-time" | "all";
+
+export interface ExtensionSettingsSnapshot {
+  readonly compaction: ExtensionCompactionSettings;
+  readonly retry: ExtensionRetrySettings;
+  readonly cacheWarming: CacheWarmingMode;
+  readonly notices: ExtensionNoticesSettings;
+  readonly steeringMode: ExtensionPromptQueueMode;
+  readonly followUpMode: ExtensionPromptQueueMode;
+  readonly defaultModel: string | undefined;
+  readonly defaultThinkingLevel: ThinkingLevel | undefined;
+  readonly scopedModels: readonly ExtensionScopedModel[];
+}
+
 // --- ExtensionAPI ---
 
 export interface ExtensionAPI {
@@ -365,4 +405,9 @@ export interface ExtensionAPI {
   registerShortcut(name: string, options: ExtensionShortcutOptions): void;
   registerCommand(name: string, options: ExtensionCommandOptions): void;
   appendEntry(customType: string, data: JsonValue): void;
+  // A fresh deep-frozen copy of the Effective Settings at the time of the call. It works in
+  // `setup()` and in every hook, tool, command and shortcut, and throws once the handle is stale.
+  // A headless run gives its `compaction` and `retry` values, `cacheWarming: "off"` and the
+  // defaults of the other keys.
+  getSettings(): ExtensionSettingsSnapshot;
 }

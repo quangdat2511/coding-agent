@@ -326,11 +326,11 @@ describe("command name validation", () => {
 });
 
 describe("Skills (slot 3)", () => {
-  it("updates /reload built-in description to include Skills", () => {
+  it("updates /reload built-in description to include Skills, Settings first (ADR 0016 §7)", () => {
     const { registry } = buildSlashCommandRegistry({});
     const reload = registry.entries.find((entry) => entry.name === "reload");
     expect(reload?.description).toBe(
-      "Reload Extensions, Skills, Prompt Templates, and the Keybindings File",
+      "Reload Settings, Extensions, Skills, Prompt Templates, and the Keybindings File",
     );
   });
 

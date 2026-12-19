@@ -391,7 +391,9 @@ export interface ResolvedExtensionCommand {
 }
 
 export interface SessionController {
-  // The interactive startup settings belong to this controller across Session switches.
+  // The `scopedModels` and `defaultThinkingLevel` that the controller was given. On the interactive
+  // path they read the Settings Manager at each access, so model cycling sees a `/settings` edit or
+  // a `/reload` at once (ADR 0016 §5.3). They belong to this controller across Session switches.
   readonly modelSettings?: ModelSettings;
   state(): ControllerState;
   setGitBranch(branch: string | null): void;
@@ -527,6 +529,11 @@ export interface SessionControllerOptions extends RunModelSelection {
   readonly modelSettings?: ModelSettings;
   // Left out, `settings.get` and `settings.update` reject.
   readonly settings?: SettingsPort;
+  // Reads the Settings Files again at the start of `/reload` / `extensions.reload`, before the
+  // Extensions, Prompt Templates and Keybindings File (ADR 0016 §2.4), and returns the value-free
+  // notices of the problems it found. A file that cannot be read keeps its last loaded values, so
+  // the reload goes on. Left out, the reload reads no Settings File.
+  readonly reloadSettings?: () => Promise<readonly string[]>;
   // Applied to each Agent Run; nothing limits a whole Session.
   readonly limits: RunLimits;
   readonly openRun: OpenAgentRun;
@@ -2008,6 +2015,17 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return ok;
   }
 
+  // Never rejects: an unexpected failure becomes a notice and the reload goes on, since the
+  // Settings Manager keeps the values it loaded last.
+  async function reloadSettings(): Promise<readonly string[]> {
+    if (options.reloadSettings === undefined) return [];
+    try {
+      return await options.reloadSettings();
+    } catch (error) {
+      return [`Failed to reload Settings: ${messageOf(error)}`];
+    }
+  }
+
   async function reloadExtensions(): ControllerActions["extensions.reload"]["reply"] {
     if (stopping) return refused("stopping");
     if (active !== undefined) return refused("run_active");
@@ -2023,6 +2041,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
     // The dialogs of the Extensions that go close with their no-answer values (ADR 0011 §2.7).
     options.extensionUi?.closeDialogs();
     try {
+      // Settings come first, so the Extensions read the new Effective Settings in `setup()`.
+      for (const text of await reloadSettings()) notify(text, "warning");
+      if (stopping) return refused("stopping");
       const result = await reload(session.id);
       if (stopping) return refused("stopping");
       if (!result.ok) return failed(result.message);
