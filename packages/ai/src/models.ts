@@ -36,7 +36,13 @@ export interface Provider {
   subscriptionBacked?: true;
   headers?: Record<string, string> | (() => Record<string, string>);
   getModels(): readonly Model[];
-  stream(model: Model, context: Context, options?: StreamOptions): ModelStream;
+  stream(
+    model: Model,
+    context: Context,
+    options?: StreamOptions,
+    // A binding supplies the provider defaults it captured, including the absence of headers.
+    pinned?: { readonly headers?: Readonly<Record<string, string>> },
+  ): ModelStream;
 }
 
 export interface ProviderApi {
@@ -102,9 +108,14 @@ export function defineProvider(input: ProviderOptions): Provider {
       : { subscriptionBacked: input.subscriptionBacked }),
     headers: input.headers,
     getModels: () => input.models,
-    stream: (model, context, options) => {
+    stream: (model, context, options, pinned) => {
       const apiKey = options?.apiKey ?? input.auth.apiKey?.resolve();
-      const providerHeaders = typeof input.headers === "function" ? input.headers() : input.headers;
+      const providerHeaders =
+        pinned === undefined
+          ? typeof input.headers === "function"
+            ? input.headers()
+            : input.headers
+          : pinned.headers;
       const mergedHeaders = mergeHeadersCaseInsensitively(providerHeaders, options?.headers);
 
       const mergedOptions: StreamOptions = {

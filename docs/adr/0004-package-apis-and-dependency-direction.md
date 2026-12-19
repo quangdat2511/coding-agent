@@ -192,6 +192,11 @@ credential source precedence and no-fallback blocking, widening the startup scru
 the add-only redactor, and owning lazy Key Command execution, single-flight deduplication,
 process-memory success caching, and HTTP 401/403 cache invalidation.
 
+**Amendment (CDA-362).** Coding Agent pins provider execution defaults and credential source
+identity at the Agent Run boundary. AI uses the captured headers for a pinned request and
+resolves its credential for each request. See §6 for the registration and binding lifetime
+rules.
+
 **Amendment (CDA-355).** `StreamOptions.maxTokens` is the caller's output cap. AI passes the
 caller's cap through and retains each adapter's existing handling when it is absent. Coding Agent
 first selects the requested cap, including any per-request override. When both the requested cap
@@ -771,6 +776,19 @@ state. Execution captures the Provider, Model, endpoint, headers, and credential
 Agent Run opens. A later registration change takes effect for subsequent Agent Runs. Cache Warming
 replays the binding captured with its request.
 
+**Amendment (CDA-362).** A pinned binding captures the credential source identity rather than
+expiring access-token bytes, so token refresh within that binding remains possible before each
+Model Turn. Registration and credential-binding generations use non-reused private identities
+(including same-id unregister and re-register), distinct from public snapshot revisions. An
+asynchronous authentication success or failure updates current state only if both the registration
+and credential binding are still current; obsolete outcomes neither replace metadata or status nor
+create a misleading revision. Changing the endpoint, headers configuration, or transport replaces
+the registration. Static headers are copied at publication and dynamic headers are evaluated
+when the binding opens. Requests and Cache Warming replays use those captured defaults.
+Execution ports remain separate from the data-only
+`ProviderDirectoryReader`, and process-lifetime caches and status for still-effective
+registrations persist across Session switches.
+
 The internal `ProviderDirectoryReader` exposes `snapshot()` and `subscribe()`. Its snapshot
 contains safe model metadata, configuration usability, Credential Status, and current problems.
 `listModels` includes all models. `listAvailableModels` requires usable configuration and a
@@ -796,6 +814,8 @@ UTF-8 trimmed to the first line, nonzero exit rejected, `stderr` discarded). Eac
 per-provider single-flight and process-memory success caching only (never caching failures or
 falling back to lower-precedence sources). HTTP 401/403 responses invalidate the cached result for
 that binding without automatic retry of the current turn, so the next turn re-runs the command.
+A rejection from a replaced binding cannot evict a cache still used by the current binding,
+even if the replacement reuses the same Key Command source.
 Resolved values join the add-only process redactor (retaining replaced values, with one first-use
 notice for values shorter than 8 characters), and failures expose only controlled diagnostics
 naming the provider and `argv[0]`.
@@ -1006,6 +1026,11 @@ perform no credential resolution or I/O. Drive publication cases through an inje
 state-update port that uses the same validation and commit path as the owner. Observe results
 through the reader, including no-op identity, rejected updates, and ordered reentrant delivery.
 HTTP-driven Credential Status transitions are covered by [CDA-361](https://datn-fit-hcmus.atlassian.net/browse/CDA-361).
+
+**Amendment (CDA-362).** Pinned request behavior, same-id unregister/re-register and
+replacement, interleaved out-of-order authentication outcomes, refresh-byte replacement within a
+binding, and subsequent-run bindings are verified through the existing composition root and injected
+ports over fake HTTP without adding a public test SDK.
 
 ### 10. Amendments
 

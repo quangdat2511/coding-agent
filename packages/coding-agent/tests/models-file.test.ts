@@ -888,7 +888,7 @@ describe("No-fallback blocking, credential precedence, isolation, and add-only r
     expect(redactor.redact("sample-first-key sample-second-key")).toBe("[redacted] [redacted]");
   });
 
-  test("applies dynamic catalog headers once per request, beneath Models File and request headers", async () => {
+  test("pins dynamic catalog headers once per binding, beneath Models File and request headers", async () => {
     const home = makeTempDir();
     writeFileSync(
       join(home, MODELS_FILE_NAME),
@@ -925,12 +925,15 @@ describe("No-fallback blocking, credential precedence, isolation, and add-only r
       catalogProviders: [catalog],
     });
 
+    expect(headerReads).toBe(0);
     const binding = owner.execution.bind("openai", model.id);
     if (binding === undefined) throw new Error("Expected a binding for the catalog model");
-    headerReads = 0;
-    expect(() =>
-      binding.stream(binding.model, { messages: [] }, { headers: { "x-request": "request" } }),
-    ).toThrow(stop.message);
+    expect(headerReads).toBe(1);
+    for (let turn = 0; turn < 2; turn++) {
+      expect(() =>
+        binding.stream(binding.model, { messages: [] }, { headers: { "x-request": "request" } }),
+      ).toThrow(stop.message);
+    }
     expect(headerReads).toBe(1);
   });
 

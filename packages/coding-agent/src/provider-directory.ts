@@ -137,7 +137,27 @@ export class ProviderLoginExpiredError extends Error {
 }
 
 type AuthenticationOutcome = "authenticated" | "key_command_resolved" | CredentialFailure;
-type RecordAuthentication = (auth: ResolvedProviderAuth, outcome: AuthenticationOutcome) => void;
+interface AuthenticationIdentity {
+  readonly registrationId: number;
+  readonly bindingId: number;
+}
+type RecordAuthentication = (
+  auth: ResolvedProviderAuth,
+  identity: AuthenticationIdentity,
+  outcome: AuthenticationOutcome,
+  keyCommandGeneration?: symbol,
+) => void;
+
+interface ProviderRegistration {
+  readonly registrationId: number;
+  readonly bindingId: number;
+  readonly usable: boolean;
+  readonly endpoint?: string;
+  readonly variant: Provider["variant"];
+  readonly headers?: Provider["headers"];
+  readonly stream: Provider["stream"];
+  readonly auth?: ResolvedProviderAuth;
+}
 
 interface ProviderAuthMetadata {
   readonly credentialStatus: CredentialStatus;
@@ -170,6 +190,7 @@ interface CommittedState {
   readonly credentials: ReadonlyMap<string, ResolvedCredential>;
   readonly configuredCredentialNotes: ReadonlyMap<string, CredentialStatus["note"]>;
   readonly requiredEnvVars: ReadonlyMap<string, readonly [string, ...string[]]>;
+  readonly registrations: ReadonlyMap<string, ProviderRegistration>;
 }
 
 export type ModelBinding = {
@@ -424,10 +445,28 @@ function invalid(
   };
 }
 
+function sameHeaders(
+  a: Provider["headers"] | undefined,
+  b: Provider["headers"] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  if (typeof a === "function" || typeof b === "function") return false;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every((key) => Object.hasOwn(b, key) && a[key] === b[key]);
+}
+
+interface GenerationAllocator {
+  nextRegistrationId(): number;
+  nextBindingId(): number;
+}
+
 function compose(
   state: DirectoryState,
   revision: number,
-  recordAuthentication: RecordAuthentication,
+  allocate: GenerationAllocator,
   previous?: CommittedState,
 ): { readonly ok: true; readonly state: CommittedState } | (Publication & { ok: false }) {
   const problems = Object.freeze(state.problems.map(snapshotProblem));
@@ -438,6 +477,7 @@ function compose(
   const credentials = new Map<string, ResolvedCredential>();
   const configuredCredentialNotes = new Map<string, CredentialStatus["note"]>();
   const requiredEnvVars = new Map<string, readonly [string, ...string[]]>();
+  const registrations = new Map<string, ProviderRegistration>();
   const providers: ProviderSnapshot[] = [];
   const previousProviders = new Map(previous?.snapshot.providers.map((entry) => [entry.id, entry]));
   for (const entry of state.providers) {
@@ -481,33 +521,52 @@ function compose(
       }
       modelIds.add(model.id);
     }
-    const baseStream = provider.stream.bind(provider);
-    const stream: Provider["stream"] =
-      auth === undefined
-        ? baseStream
-        : (model, context, options) =>
-            streamWithCredentialStatus(
-              baseStream,
-              model,
-              context,
-              options,
-              auth,
-              recordAuthentication,
-            );
-    directory.setProvider({ ...provider, getModels: () => models, stream });
+    const headers =
+      typeof provider.headers === "object"
+        ? Object.freeze({ ...provider.headers })
+        : provider.headers;
+    const previousRegistration = previous?.registrations.get(id);
+    const sameRegistration =
+      previousRegistration?.usable === true &&
+      configuration.usable &&
+      previousRegistration.endpoint === provider.baseUrl &&
+      previousRegistration.variant === provider.variant &&
+      previousRegistration.stream === provider.stream &&
+      sameHeaders(previousRegistration.headers, headers);
+    const registrationId = sameRegistration
+      ? previousRegistration.registrationId
+      : allocate.nextRegistrationId();
+    const sameBinding =
+      sameRegistration &&
+      auth !== undefined &&
+      previousRegistration.auth !== undefined &&
+      previousRegistration.auth.apiKeySource === auth.apiKeySource &&
+      previousRegistration.auth.keyCommand === auth.keyCommand &&
+      previousRegistration.auth.credentialStatus.source === auth.credentialStatus.source;
+    const bindingId = sameBinding ? previousRegistration.bindingId : allocate.nextBindingId();
+    registrations.set(id, {
+      registrationId,
+      bindingId,
+      usable: configuration.usable,
+      endpoint: provider.baseUrl,
+      variant: provider.variant,
+      headers,
+      stream: provider.stream,
+      auth,
+    });
+
+    directory.setProvider({
+      ...provider,
+      headers,
+      getModels: () => models,
+      stream: provider.stream,
+    });
     if (credential !== undefined) credentials.set(id, credential);
     if (providerEnvVars !== undefined) requiredEnvVars.set(id, providerEnvVars);
     const previousProvider = previousProviders.get(id);
     const configuredNote = credentialStatus.note;
     if (configuredNote !== undefined) configuredCredentialNotes.set(id, configuredNote);
-    const observedStatus =
-      configuration.usable &&
-      previousProvider?.configuration.usable &&
-      auth !== undefined &&
-      previous?.directory.getProvider(id)?.auth.apiKey === auth.apiKeySource &&
-      previousProvider.credentialStatus.source === credentialStatus.source
-        ? previousProvider.credentialStatus
-        : undefined;
+    const observedStatus = sameBinding ? previousProvider?.credentialStatus : undefined;
     // Keep observed authentication outcomes, but apply changes to the configured note.
     // Compare against the last input so republishing it cannot restore an already-cleared note.
     const effectiveStatus =
@@ -541,6 +600,7 @@ function compose(
       credentials,
       configuredCredentialNotes,
       requiredEnvVars,
+      registrations,
     },
   };
 }
@@ -776,6 +836,7 @@ function streamWithCredentialStatus(
   context: Parameters<Provider["stream"]>[1],
   options: Parameters<Provider["stream"]>[2],
   auth: ResolvedProviderAuth,
+  identity: AuthenticationIdentity,
   record: RecordAuthentication,
 ): ModelStream {
   // Overrides and keyless requests do not provide evidence about the configured credential.
@@ -796,13 +857,13 @@ function streamWithCredentialStatus(
       if (key === undefined && source === "login") {
         throw new ProviderLoginExpiredError(auth.providerId);
       }
-      if (keyCommandResolution !== undefined) record(auth, "key_command_resolved");
+      if (keyCommandResolution !== undefined) record(auth, identity, "key_command_resolved");
       return key;
     } catch (error) {
       if (source === "key_command") {
-        record(auth, { kind: "key_command_failed" });
+        record(auth, identity, { kind: "key_command_failed" });
       } else if (source === "login" && error instanceof ProviderLoginExpiredError) {
-        record(auth, { kind: "login_expired" });
+        record(auth, identity, { kind: "login_expired" });
       }
       throw error;
     }
@@ -814,7 +875,7 @@ function streamWithCredentialStatus(
   // AI streams settle independently of their iterator. Publish even if a caller stops reading.
   const result = inner.result().then(
     (message) => {
-      record(auth, "authenticated");
+      record(auth, identity, "authenticated");
       return message;
     },
     async (error: unknown) => {
@@ -824,12 +885,10 @@ function streamWithCredentialStatus(
           : undefined,
       );
       if (rejection === undefined) throw error;
-      if (keyCommand !== undefined) {
-        const resolution = await keyCommandResolution?.catch(() => undefined);
-        if (resolution === undefined) throw error;
-        keyCommand.invalidate(resolution.generation);
+      const resolution = await keyCommandResolution?.catch(() => undefined);
+      if (keyCommand === undefined || resolution !== undefined) {
+        record(auth, identity, rejection, resolution?.generation);
       }
-      record(auth, rejection);
       throw error;
     },
   );
@@ -924,17 +983,22 @@ function composeBuiltInProvider(
       ...(mergedHeaders === undefined ? {} : { headers: mergedHeaders }),
       auth: { apiKey: auth.apiKeySource },
       getModels: () => composedModels,
-      stream: (model, context, options) =>
-        provider.stream(model, context, {
-          ...options,
-          ...(effectiveBaseUrl === undefined
-            ? {}
-            : { baseURL: options?.baseURL ?? effectiveBaseUrl }),
-          // The built-in stream applies its own headers, including any dynamic source.
-          ...(overrideHeaders === undefined
-            ? {}
-            : { headers: mergeHeadersCaseInsensitively(overrideHeaders, options?.headers) }),
-        }),
+      stream: (model, context, options, pinned) =>
+        provider.stream(
+          model,
+          context,
+          {
+            ...options,
+            ...(effectiveBaseUrl === undefined
+              ? {}
+              : { baseURL: options?.baseURL ?? effectiveBaseUrl }),
+            // The built-in stream applies its own headers, including any dynamic source.
+            ...(pinned !== undefined || overrideHeaders === undefined
+              ? {}
+              : { headers: mergeHeadersCaseInsensitively(overrideHeaders, options?.headers) }),
+          },
+          pinned,
+        ),
     },
     configuration: { usable: true, blockingProblemIds: [] },
     auth,
@@ -1060,7 +1124,13 @@ export function createProviderDirectoryOwner(
   credentials: CredentialSnapshot,
   initial: DirectoryState = builtInState(credentials),
 ): ProviderDirectoryOwner {
-  const first = compose(initial, 0, recordAuthentication);
+  let nextRegistrationId = 0;
+  let nextBindingId = 0;
+  const allocate: GenerationAllocator = {
+    nextRegistrationId: () => ++nextRegistrationId,
+    nextBindingId: () => ++nextBindingId,
+  };
+  const first = compose(initial, 0, allocate);
   if (!first.ok) throw new Error(first.problem.message);
   let current = first.state;
 
@@ -1102,9 +1172,30 @@ export function createProviderDirectoryOwner(
     }
   }
 
-  function recordAuthentication(auth: ResolvedProviderAuth, outcome: AuthenticationOutcome): void {
-    const { providerId } = auth;
-    if (current.directory.getProvider(providerId)?.auth.apiKey !== auth.apiKeySource) return;
+  function recordAuthentication(
+    requestAuth: ResolvedProviderAuth,
+    identity: AuthenticationIdentity,
+    outcome: AuthenticationOutcome,
+    keyCommandGeneration?: symbol,
+  ): void {
+    const { providerId } = requestAuth;
+    const registration = current.registrations.get(providerId);
+    if (
+      registration?.auth === undefined ||
+      registration.registrationId !== identity.registrationId ||
+      registration.bindingId !== identity.bindingId
+    ) {
+      // A replaced run can still invalidate its own cache if the current binding does not share it.
+      if (
+        keyCommandGeneration !== undefined &&
+        requestAuth.keyCommand !== registration?.auth?.keyCommand
+      ) {
+        requestAuth.keyCommand?.invalidate(keyCommandGeneration);
+      }
+      return;
+    }
+    const { auth } = registration;
+    if (keyCommandGeneration !== undefined) auth.keyCommand?.invalidate(keyCommandGeneration);
     const { providers } = current.snapshot;
     const provider = providers.find(({ id }) => id === providerId);
     if (provider === undefined || !provider.configuration.usable) return;
@@ -1157,21 +1248,44 @@ export function createProviderDirectoryOwner(
         if (providerState === undefined || !isAvailable(providerState)) return undefined;
         const provider = current.directory.getProvider(providerId);
         const model = current.directory.getModel(providerId, modelId);
-        if (provider === undefined || model === undefined) return undefined;
+        const registration = current.registrations.get(providerId);
+        if (provider === undefined || model === undefined || registration === undefined)
+          return undefined;
+        const { auth, registrationId, bindingId } = registration;
         const rawHeaders =
           typeof provider.headers === "function" ? provider.headers() : provider.headers;
         const headers = rawHeaders === undefined ? undefined : Object.freeze({ ...rawHeaders });
+        const baseStream: Provider["stream"] = (model, context, options) =>
+          provider.stream(
+            model,
+            context,
+            { ...options, baseURL: options?.baseURL ?? provider.baseUrl },
+            { headers },
+          );
+        const identity = { registrationId, bindingId };
         return {
           model,
           ...(provider.baseUrl === undefined ? {} : { endpoint: provider.baseUrl }),
           ...(headers === undefined ? {} : { headers }),
-          stream: provider.stream,
+          stream:
+            auth === undefined
+              ? baseStream
+              : (model, context, options) =>
+                  streamWithCredentialStatus(
+                    baseStream,
+                    model,
+                    context,
+                    options,
+                    auth,
+                    identity,
+                    recordAuthentication,
+                  ),
         };
       },
     },
     updates: {
       publish(state) {
-        const candidate = compose(state, current.snapshot.revision, recordAuthentication, current);
+        const candidate = compose(state, current.snapshot.revision, allocate, current);
         if (!candidate.ok) return candidate;
         const unchanged =
           JSON.stringify(candidate.state.snapshot) === JSON.stringify(current.snapshot);
