@@ -312,15 +312,42 @@ describe("the coding-agent executable on the interactive path", () => {
     30_000,
   );
 
-  it.skipIf(noPseudoTerminal)(
-    "refuses an unusable default ahead of history and releases its lock",
-    async () => {
+  it.skipIf(noPseudoTerminal).each([
+    {
+      defaultModel: "claude-haiku-4-5",
+      configureDuplicate: false,
+      diagnostic: (file: string) =>
+        `anthropic/claude-haiku-4-5 from defaultModel in ${file} has no credential: set ANTHROPIC_API_KEY`,
+    },
+    {
+      defaultModel: "gemini-2.5-flash",
+      configureDuplicate: true,
+      diagnostic: (file: string) => `defaultModel in ${file} names more than one model`,
+    },
+  ])(
+    "refuses the unusable default $defaultModel ahead of history and releases its lock",
+    async ({ defaultModel, configureDuplicate, diagnostic }) => {
       await withTemporaryDirectory(async (directory) => {
         const root = await realpath(directory);
         const home = agentHome(root).CODING_AGENT_HOME;
         const folder = sessionsFolder(home, root);
         const settingsFile = join(home, "settings.json");
-        await Bun.write(settingsFile, JSON.stringify({ defaultModel: "claude-haiku-4-5" }));
+        await Bun.write(settingsFile, JSON.stringify({ defaultModel }));
+        if (configureDuplicate) {
+          await Bun.write(
+            join(home, "models.json"),
+            JSON.stringify({
+              providers: {
+                duplicate: {
+                  variant: "chat_completions",
+                  baseUrl: "https://example.invalid/v1",
+                  apiKeyEnv: "GOOGLE_API_KEY",
+                  models: [{ id: defaultModel, name: "Duplicate" }],
+                },
+              },
+            }),
+          );
+        }
         await writeSessionLines(folder, SAVED_SESSION_ID, [
           headerLine(SAVED_SESSION_ID, root),
           promptLine(),
@@ -330,9 +357,7 @@ describe("the coding-agent executable on the interactive path", () => {
         ]);
         const { child, output } = startCliOnTerminal([], root, { GOOGLE_API_KEY: secret });
         expect(await child.exited).toBe(2);
-        expect(output()).toContain(
-          `anthropic/claude-haiku-4-5 from defaultModel in ${settingsFile} has no credential: set ANTHROPIC_API_KEY`,
-        );
+        expect(output()).toContain(diagnostic(settingsFile));
         expect(await readdir(folder)).toEqual([expect.stringMatching(/\.jsonl$/)]);
       });
     },

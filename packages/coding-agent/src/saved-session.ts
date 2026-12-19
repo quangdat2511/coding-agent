@@ -12,11 +12,12 @@ import {
 import { type InterruptedRun, interruptedEntryOf } from "./interrupted-run.ts";
 import type { ModelId } from "./run-config.ts";
 import { SCHEMA_VERSION, type SystemPromptRecord } from "./session-file.ts";
-import type {
-  ModelSelection,
-  SavedLogEntry,
-  StoredCompaction,
-  StoredUsageEntry,
+import {
+  lastPhysicalModelOf,
+  type ModelSelection,
+  type SavedLogEntry,
+  type StoredCompaction,
+  type StoredUsageEntry,
 } from "./session-log.ts";
 import { provisionalSessionName } from "./session-name.ts";
 import { sameRepoRoot, sessionIdOf } from "./sessions-folder.ts";
@@ -457,7 +458,7 @@ export const runEventsOf = (events: readonly RunEvent[], runId: string): readonl
   events.filter((event) => event.runId === runId);
 
 export function lastModelOf({ events }: SavedSession): ModelId | undefined {
-  const model = events.findLast((event) => event.type === "model_turn_started")?.data.model;
+  const model = lastPhysicalModelOf(events);
   return model && { provider: model.provider, id: model.id };
 }
 

@@ -67,12 +67,13 @@ import { type SessionContextTokens, sessionContextTokensOf } from "./session-con
 import { noLongerSavedNotice, SCHEMA_VERSION, type SessionFile } from "./session-file.ts";
 import type { SessionListEntry } from "./session-list.ts";
 import type { SessionHolder } from "./session-lock.ts";
-import type {
-  CacheWarmUsageEntry,
-  ModelSelection,
-  SessionExtensionMessage,
-  SessionLogEntry,
-  StoredCompaction,
+import {
+  type CacheWarmUsageEntry,
+  lastPhysicalModelOf,
+  type ModelSelection,
+  type SessionExtensionMessage,
+  type SessionLogEntry,
+  type StoredCompaction,
 } from "./session-log.ts";
 import type { CheckedModel } from "./session-model.ts";
 import { type NameSession, provisionalSessionName } from "./session-name.ts";
@@ -816,8 +817,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     takeAll: () => queue.takeAll(readMode(options.getSteeringMode)).map(remember),
   };
   let log = (opened.log ?? []).map((entry) => redactSessionLogEntry(entry, redact));
-  let lastPhysicalModel = opened.log?.findLast((entry) => entry.type === "model_turn_started")?.data
-    .model;
+  let lastPhysicalModel = lastPhysicalModelOf(opened.log);
   restoreUsage();
   session.latestCompaction = latestCompactionOf(log);
   measureContext();
@@ -1884,8 +1884,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     session.systemPrompt = opened.systemPrompt;
     session.transcript = opened.transcript ?? [];
     log = (opened.log ?? []).map((entry) => redactSessionLogEntry(entry, redact));
-    lastPhysicalModel = opened.log?.findLast((entry) => entry.type === "model_turn_started")?.data
-      .model;
+    lastPhysicalModel = lastPhysicalModelOf(opened.log);
     restoreUsage();
     session.latestCompaction = latestCompactionOf(log);
     measureContext();

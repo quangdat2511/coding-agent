@@ -2059,6 +2059,24 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
     }
   });
 
+  it("uses Repository Root history when defaultModel has invalid syntax", async () => {
+    await save(SAVED_ID, "historical model", lite);
+    await writeFile(
+      join(agentHome, "settings.json"),
+      JSON.stringify({ defaultModel: "private-model-*" }),
+    );
+    const run = start({ withoutModel: true });
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      expect(run.tui.latest().session.model).toMatchObject(shown(lite));
+      expect(notices(run.tui.latest())).toEqual([
+        "Ignored defaultModel in settings.json: it must be a Model Reference without globs.",
+      ]);
+    } finally {
+      await quit(run);
+    }
+  });
+
   const selections = async (id: string) =>
     (await savedLines(folder(), id)).filter(({ record }) => record === "session_model_selected");
 
@@ -2257,6 +2275,44 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
         }
       },
     );
+  });
+
+  it("sends manual compaction to the last physical model after model.select", async () => {
+    await writeFile(
+      join(agentHome, "settings.json"),
+      JSON.stringify({ compaction: { keptMessagesBudget: 10 } }),
+    );
+    const answer = "google/named-task-read-only/turn-3.txt";
+    await withProvider(replayInOrder([answer, answer, answer]), async (sent) => {
+      const run = start({ prepare: undefined, launcher: realLauncher() });
+      try {
+        await waitFor(() => run.tui.mounted(), "the TUI");
+        for (const [index, text] of [
+          "Explain the first task in detail.",
+          "Now explain the second task.",
+        ].entries()) {
+          expect(await submit(run.tui, text)).toMatchObject({ ok: true });
+          await awaitOutcomes(run.tui, index + 1);
+          await awaitIdle(run.tui);
+        }
+        expect(await run.tui.act("model.select", shown(flash))).toEqual({ ok: true });
+        expect(await run.tui.act("session.compact", {})).toMatchObject({ ok: true });
+        await waitFor(
+          () => run.tui.latest().compaction === undefined,
+          "manual compaction to finish",
+        );
+
+        expect(sent).toHaveLength(3);
+        expect(new URL(sent[2]?.url ?? "").pathname).toEndWith(
+          `/models/${lite.id}:streamGenerateContent`,
+        );
+        expect(run.tui.latest().sessionView).toContainEqual(
+          expect.objectContaining({ kind: "compaction", reason: "manual", status: "completed" }),
+        );
+      } finally {
+        await finish(run);
+      }
+    });
   });
 
   it("requires the last physical model for manual compaction when next selection is usable", async () => {
