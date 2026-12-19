@@ -1,10 +1,11 @@
 import { expect, it } from "bun:test";
-import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { noModeBits } from "./support/platform.ts";
+import { noModeBits, symlinksDisallowed } from "./support/platform.ts";
 import { bunLikeShebang, runProcess, withTemporaryDirectory } from "./support/process.ts";
 
 const bin = join(import.meta.dir, "../src/cli.ts");
+const noSymlinks = await symlinksDisallowed();
 
 function run(
   cwd: string,
@@ -74,6 +75,17 @@ const xai = {
 };
 
 const credentials = JSON.stringify({ version: 1, logins: { openrouter, xai } });
+const disabledFlowNotice =
+  "Ignored stored sign-ins for xai because their flows are disabled. " +
+  "Other configured credential sources can still be used.";
+
+function inspectModelsLogins(cwd: string, home = cwd) {
+  const probe = join(import.meta.dir, "support", "inspect-models-logins.ts");
+  return runProcess([...bunLikeShebang, "--preload", probe, bin, "models"], {
+    cwd,
+    env: { CODING_AGENT_HOME: home },
+  });
+}
 
 it.each([
   { name: "JSONC comments", content: `// comment\n${credentials}`, error: "is not valid JSON" },
@@ -86,6 +98,11 @@ it.each([
   {
     name: "an unsupported version",
     content: '{"version":2,"logins":{}}',
+    error: "has an unsupported version",
+  },
+  {
+    name: "a future root schema",
+    content: '{"version":2,"entries":{},"newField":true}',
     error: "has an unsupported version",
   },
   {
@@ -144,6 +161,53 @@ it("refuses a nonregular Credentials File, including under the TerminalBench pro
     expect(await readdir(cwd)).toEqual(["credentials.json"]);
   });
 });
+
+it.skipIf(noSymlinks)("follows a Credentials File symlink for ask and models", async () => {
+  await withTemporaryDirectory(async (cwd) => {
+    const home = join(cwd, "home");
+    const target = join(cwd, "linked-credentials.json");
+    await mkdir(home);
+    await writeFile(target, `\uFEFF${JSON.stringify({ version: 1, logins: { openrouter } })}`, {
+      mode: 0o600,
+    });
+    await symlink(target, join(home, "credentials.json"));
+
+    // Startup reaches task validation only when the symlink target provides the credential.
+    const ask = await run(cwd, home, "ask", { model });
+    expect(ask.exitCode).toBe(2);
+    expect(ask.stderr).toContain("task.md");
+    expect(ask.stderr).not.toContain("no credential");
+
+    const listed = await inspectModelsLogins(cwd, home);
+    expect(listed).toMatchObject({ exitCode: 0, stderr: "" });
+    expect(JSON.parse(listed.stdout)).toEqual({
+      ignored: false,
+      providers: {
+        openrouter: { status: { state: "ready", source: "login" }, subscriptionBacked: false },
+      },
+    });
+
+    if (!noModeBits) {
+      await chmod(target, 0o644);
+      const exposed = await run(cwd, home, "ask", { model });
+      expect(exposed.exitCode).toBe(2);
+      expect(exposed.stderr).toContain("is readable by group or other");
+    }
+  });
+});
+
+it.skipIf(noSymlinks)(
+  "refuses a dangling Credentials File symlink under auto-approve",
+  async () => {
+    await withTemporaryDirectory(async (cwd) => {
+      await symlink(join(cwd, "missing.json"), join(cwd, "credentials.json"));
+      const result = await run(cwd, cwd, "auto-approve");
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr).toContain("credentials.json exists; sign-ins cannot be used");
+      expect(await readdir(cwd)).toEqual(["credentials.json"]);
+    });
+  },
+);
 
 it.skipIf(noModeBits)("rejects a Credentials File readable by group or other", async () => {
   await withTemporaryDirectory(async (cwd) => {
@@ -232,6 +296,7 @@ it("uses the stored login on the wire, redacts login tokens, and never retries w
         exit: 0,
       });
       expect(success.exitCode).toBe(0);
+      expect(success.stderr).toContain(disabledFlowNotice);
       expect(success.stdout).toBe("Done [redacted] [redacted] [redacted]\n");
       expect(authorization).toEqual([`Bearer ${access}`]);
       const out = join(cwd, "out");
@@ -263,6 +328,21 @@ it("uses the stored login on the wire, redacts login tokens, and never retries w
       expect(blocked.exitCode).toBe(2);
       expect(blocked.stderr).toContain("models.json");
       expect(authorization).toHaveLength(2);
+
+      reject = false;
+      await writeFile(
+        modelsPath,
+        JSON.stringify({ providers: { xai: { baseUrl: server.url.origin } } }),
+      );
+      const xaiKey = "synthetic-xai-environment";
+      const gated = await run(cwd, cwd, "ask", {
+        model: "xai/grok-4.3",
+        env: { XAI_API_KEY: xaiKey },
+        outputDir: "gated",
+      });
+      expect(gated.exitCode).toBe(0);
+      expect(gated.stderr).toContain(disabledFlowNotice);
+      expect(authorization).toEqual([`Bearer ${access}`, `Bearer ${access}`, `Bearer ${xaiKey}`]);
       expect(await readFile(path, "utf8")).toBe(credentials);
       expect(await readdir(cwd)).not.toContain("credentials.json.lock");
     } finally {
@@ -273,19 +353,12 @@ it("uses the stored login on the wire, redacts login tokens, and never retries w
 
 it("hands models an offline status projection even when a credentials lock exists", async () => {
   await withTemporaryDirectory(async (cwd) => {
-    const probe = join(import.meta.dir, "support", "inspect-models-logins.ts");
     const path = join(cwd, "credentials.json");
     const lock = join(cwd, "credentials.json.lock");
     await writeFile(path, credentials, { mode: 0o600 });
     await writeFile(lock, "lock owned by another process");
-    const models = () =>
-      runProcess([...bunLikeShebang, "--preload", probe, bin, "models"], {
-        cwd,
-        env: { CODING_AGENT_HOME: cwd },
-      });
-
-    const listed = await models();
-    expect(listed).toMatchObject({ exitCode: 0, stderr: "" });
+    const listed = await inspectModelsLogins(cwd);
+    expect(listed).toMatchObject({ exitCode: 0, stderr: `${disabledFlowNotice}\n` });
     expect(JSON.parse(listed.stdout)).toEqual({
       ignored: false,
       providers: {
@@ -294,7 +367,7 @@ it("hands models an offline status projection even when a credentials lock exist
     });
 
     await writeFile(path, "{damaged");
-    const degraded = await models();
+    const degraded = await inspectModelsLogins(cwd);
     expect(degraded).toMatchObject({
       exitCode: 0,
       stderr:
@@ -337,6 +410,7 @@ it("cancels a headless ask run when a Tool Call requires Approval", async () => 
       );
       const result = await run(cwd, cwd, "ask", { model });
       expect(result.exitCode).toBe(130);
+      expect(result.stderr).toContain("coding-agent: Headless mode cannot receive an Approval");
       expect(await readdir(cwd)).not.toContain("unexpected");
       const events = await readFile(join(cwd, "out", "events.jsonl"), "utf8");
       expect(events).toContain('"type":"approval_requested"');

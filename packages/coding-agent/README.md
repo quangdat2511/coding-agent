@@ -23,7 +23,8 @@ outside the Agent Run exits 70. A run that exits 0, 1 or 130 has written the thr
 The run prints the final assistant message on standard output. On standard error it prints one
 line with the outcome and whether the workspace changed, for example
 `coding-agent: succeeded; workspace changed: no`. A failed run adds a second line with the failure
-code and message. Every run that settles then prints the tokens and cost of its Model Turns and of
+code and message. A run cancelled because headless `ask` requires Approval prints that reason.
+Every run that settles then prints the tokens and cost of its Model Turns and of
 the summary request of each compaction, whatever its outcome, for example
 `coding-agent: usage: ↑12k ↓4.1k R8.0k W1.2k $0.042`: ↑ is uncached input, ↓ output, R
 cache reads and W cache writes, shown only when above zero. `$` is the cost recorded as `costUsd`
@@ -59,8 +60,9 @@ coding-agent [--model <model-reference>] [--provider <provider>] [--repo-root <d
 | `--no-extensions` | optional | disable auto-discovery while keeping explicit `--extension <path>` entries |
 | `--trust-repo-extensions` | optional | opt in to loading repository-local extensions under `.coding-agent/extensions/` |
 
-The provider credential is read from the environment, as for `coding-agent run`. The options are
-the base flags shared with `run`, plus `--worktree`, `--continue`, `--resume`, `--session`, and
+Interactive mode uses the same [provider credential precedence](#provider-credential) as
+`coding-agent run --approval-policy ask`. The options are the base flags shared with `run`, plus
+`--worktree`, `--continue`, `--resume`, `--session`, and
 `--trust-repo-extensions`. A Model Reference is case-sensitive. A known provider prefix takes
 precedence over a bare id. For a literal id such as `google/gemma-4-31b-it:free`, use
 `--model openrouter/google/gemma-4-31b-it:free` or pass `--provider openrouter` with the literal id.
@@ -1180,7 +1182,8 @@ provider.
 
 `coding-agent run` takes the flags ADR 0005 §3 lists (plus repeatable `--extension <path>` outside
 `--profile terminalbench` and `--no-extensions` as a Headless no-op per ADR 0011 §2.4–§2.5), and
-everything else comes from the environment and the [Settings File](#settings-file). No file in the
+other settings come from the environment and user-level files such as the
+[Settings File](#settings-file) and [Credentials File](#credentials-file). No file in the
 repository or the working directory can configure the agent: the executable does not autoload
 `.env` or `bunfig.toml`.
 
@@ -1197,8 +1200,9 @@ directory. `--model` must be listed for `--provider` in the `@coding-agent/ai` p
 
 ### Provider credential
 
-The credential is read only from the selected provider's environment variable, never from a flag,
-and is never printed or written.
+The selected provider uses its saved Provider Login first, then its Models File credential, then
+its Environment Credential. The first configured source remains authoritative when authentication
+fails. The provider credential value is redacted in output and run records.
 
 | `--provider` | Variable, first one set wins |
 | --- | --- |
@@ -1218,6 +1222,24 @@ Surrounding whitespace is ignored, and a blank variable counts as unset, so `goo
 the client with a `coding-agent/<version>` user agent, and every request of one Agent Run
 carries the same `x-opencode-session` header, which is what lets the gateway reuse its prompt
 cache.
+
+### Credentials File
+
+Interactive mode and `coding-agent run --approval-policy ask` read
+`<CODING_AGENT_HOME>/credentials.json` before loading User Extensions. The file holds Provider
+Logins in UTF-8 JSON and is limited to 1 MiB. Symbolic links are followed to regular files. On
+Linux and macOS the file must be unreadable by group and other users (use `chmod 600`).
+
+A file error gives interactive mode one startup notice and ignores the file. Headless `ask`
+exits 2 on a file error. A saved login for a disabled flow is skipped with a notice, and other
+configured credential sources can still be used.
+
+`coding-agent run --approval-policy auto-approve` checks for the file's presence and exits 2 before
+opening an Agent Run if the path exists. This applies to every provider and profile, including a
+dangling symbolic link at that path.
+
+If a Tool Call requires Approval under headless `ask`, the CLI cancels the run, explains why on
+stderr, and exits 130.
 
 ### Verification command
 
@@ -1345,13 +1367,14 @@ end them early. The escaped form counts toward the limit. The rest of the conten
 
 ### Configuration errors
 
-Each of these exits 2 before any Agent Run opens, with the reason on standard error:
+A [Credentials File problem](#credentials-file) can exit 2 before the Agent Run opens. The
+following checks also exit 2 before opening an Agent Run, with the reason on standard error:
 
 - a [Settings File](#settings-file) that is not valid JSON, is not a JSON object, or cannot be read;
 - an invalid `CODING_AGENT_COMPACTION`, or an invalid value of a `compaction` key in the Settings
   File (see [Compaction settings](#compaction-settings));
 - a model the provider does not list;
-- no credential in the provider's variables (a blank value counts as none);
+- no usable credential for the provider (a blank environment value counts as none);
 - a blank `CODING_AGENT_VERIFICATION_COMMAND`;
 - a repository root that does not exist, is not a directory, cannot be listed, or is not writable;
 - a task file that does not exist, is not a regular file, is larger than 1 MiB, cannot be read, is

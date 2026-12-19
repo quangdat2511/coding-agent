@@ -1,5 +1,5 @@
 import { constants, type Stats } from "node:fs";
-import { lstat, open } from "node:fs/promises";
+import { lstat, open, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { ApprovalPolicy } from "@coding-agent/agent-core";
 import { type ProviderLogin, type ProviderLoginFlow, providerLoginFlows } from "@coding-agent/ai";
@@ -12,11 +12,8 @@ import type { ProviderLoginBinding, ProviderLoginPort } from "./provider-directo
 const FILE_NAME = "credentials.json";
 const VERSION = 1;
 const MAX_BYTES = 1024 * 1024;
-const OPEN_FLAGS =
-  constants.O_RDONLY |
-  ((constants.O_NONBLOCK as number | undefined) ?? 0) |
-  ((constants.O_NOFOLLOW as number | undefined) ?? 0);
-const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const OPEN_FLAGS = constants.O_RDONLY | ((constants.O_NONBLOCK as number | undefined) ?? 0);
+const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 interface StoredLogin {
   readonly flow: ProviderLoginFlow;
@@ -25,7 +22,11 @@ interface StoredLogin {
 
 export type CredentialsFileResult =
   | { readonly status: "missing" }
-  | { readonly status: "loaded"; readonly logins: readonly StoredLogin[] }
+  | {
+      readonly status: "loaded";
+      readonly logins: readonly StoredLogin[];
+      readonly notice?: string;
+    }
   | { readonly status: "file_error"; readonly notice: string; readonly refusal: string };
 
 export type StartupCredentialsResult =
@@ -52,9 +53,9 @@ function unfitFile(path: string, found: Stats): CredentialsFileResult | undefine
   if (found.size > MAX_BYTES) return fileError(path, "is larger than 1 MiB");
 }
 
-async function fileEntry(path: string): Promise<Stats | undefined> {
+async function fileEntry(path: string, inspect: typeof stat): Promise<Stats | undefined> {
   try {
-    return await lstat(path);
+    return await inspect(path);
   } catch (error) {
     if (errnoOf(error) !== "ENOENT") throw error;
   }
@@ -126,20 +127,34 @@ function parseCredentials(path: string, bytes: Uint8Array): CredentialsFileResul
   }
 
   const root = objectFields(parsed.root);
-  const logins = objectFields(root?.get("logins"));
   const version = root?.get("version");
+  if (version?.type === "number" && version.value !== VERSION) {
+    return fileError(path, "has an unsupported version");
+  }
+  const logins = objectFields(root?.get("logins"));
   if (root?.size !== 2 || logins === undefined || version?.type !== "number") {
     return fileError(path, "has an invalid Credentials File schema");
   }
-  if (version.value !== VERSION) return fileError(path, "has an unsupported version");
 
   const stored: StoredLogin[] = [];
+  const disabledProviders: string[] = [];
   for (const [providerId, node] of logins) {
     const entry = parseLogin(providerId, node);
     if (entry === undefined) return fileError(path, "has an invalid Provider Login entry");
     stored.push(entry);
+    if (!entry.flow.enabled) disabledProviders.push(entry.flow.providerId);
   }
-  return { status: "loaded", logins: stored };
+  return {
+    status: "loaded",
+    logins: stored,
+    ...(disabledProviders.length === 0
+      ? {}
+      : {
+          notice:
+            `Ignored stored sign-ins for ${disabledProviders.join(", ")} because their flows are disabled. ` +
+            "Other configured credential sources can still be used.",
+        }),
+  };
 }
 
 // Read the same handle we validate, and cap reads even if the file grows after fstat.
@@ -147,7 +162,7 @@ async function readCredentialsFile(home: string): Promise<CredentialsFileResult>
   const path = join(home, FILE_NAME);
   let bytes: Uint8Array;
   try {
-    const entry = await fileEntry(path);
+    const entry = await fileEntry(path, stat);
     if (entry === undefined) return { status: "missing" };
     const beforeOpen = unfitFile(path, entry);
     if (beforeOpen !== undefined) return beforeOpen;
@@ -172,7 +187,8 @@ export async function readStartupCredentials(
   if (policy === "ask") return readCredentialsFile(home);
   const path = join(home, FILE_NAME);
   try {
-    if ((await fileEntry(path)) === undefined) return { status: "missing" };
+    // A dangling symlink still occupies the Credentials File path under auto-approve.
+    if ((await fileEntry(path, lstat)) === undefined) return { status: "missing" };
   } catch {
     return fileError(path, "cannot be checked for presence");
   }
@@ -209,9 +225,12 @@ export async function readProviderLoginStatuses(home: string): Promise<{
       if (status !== undefined) providers.set(flow.providerId, status);
     }
   }
-  return result.status === "file_error"
-    ? { ignored: true, notice: result.notice, providers }
-    : { ignored: false, providers };
+  const notice = result.status === "missing" ? undefined : result.notice;
+  return {
+    ignored: result.status === "file_error",
+    ...(notice === undefined ? {} : { notice }),
+    providers,
+  };
 }
 
 export function bindStoredLogins(

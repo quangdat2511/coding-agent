@@ -75,12 +75,14 @@ function refuse({ message }: Refusal, stderr: (text: string) => void): HeadlessR
   return { exitCode: 2 };
 }
 
+const HEADLESS_APPROVAL_CANCELLATION = "Headless mode cannot receive an Approval";
+
 // Headless mode cannot receive an Approval. Cancel instead of waiting indefinitely or
 // fabricating a person's decision. This observer is needed only under "ask".
 async function cancelOnApproval(run: AgentRun): Promise<void> {
   for await (const event of run.events()) {
     if (event.type !== "approval_requested") continue;
-    await run.dispatch({ type: "cancel", reason: "Headless mode cannot receive an Approval" });
+    await run.dispatch({ type: "cancel", reason: HEADLESS_APPROVAL_CANCELLATION });
     return;
   }
 }
@@ -94,8 +96,16 @@ function finalText({ finalMessage }: AgentResult): string {
 function describeOutcome(result: AgentResult): string {
   const changed = result.workspaceChanged ? "yes" : "no";
   const outcome = diagnostic(`${result.outcome}; workspace changed: ${changed}`);
-  if (result.outcome !== "failed") return outcome;
-  return outcome + diagnostic(`${result.failure.code}: ${result.failure.message}`);
+  if (result.outcome === "failed") {
+    return outcome + diagnostic(`${result.failure.code}: ${result.failure.message}`);
+  }
+  if (
+    result.outcome === "cancelled" &&
+    result.cancellation.reason === HEADLESS_APPROVAL_CANCELLATION
+  ) {
+    return outcome + diagnostic(result.cancellation.reason);
+  }
+  return outcome;
 }
 
 // The tokens of the Agent Result, compactions included, and their cost. R and W appear only
