@@ -1,6 +1,6 @@
 import { constants, type Stats } from "node:fs";
 import { open, stat } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { join } from "node:path";
 import {
   ANTHROPIC_MESSAGES_CAPABILITIES,
   type ComposedModelProblem,
@@ -23,7 +23,7 @@ import {
   XAI_CHAT_COMPLETIONS_CAPABILITIES,
 } from "@coding-agent/ai";
 import { errnoOf } from "@coding-agent/tools";
-import { readAtMost } from "./files.ts";
+import { hasNonDirectoryAncestor, readAtMost } from "./files.ts";
 import type { ProviderId } from "./flags.ts";
 import { type JsoncNode, type JsoncProperty, type Position, parseJsonc } from "./jsonc.ts";
 import { editDistanceWithinTwo, suggestModelsWithinProvider } from "./model-reference.ts";
@@ -451,21 +451,13 @@ function modelsFileIoError(path: string, error: unknown): ModelsFileResult {
 }
 
 async function checkMissingModelsFile(path: string): Promise<ModelsFileResult> {
-  // Windows can report ENOENT when an intermediate path component is a file.
-  let parent = dirname(resolve(path));
-  while (true) {
-    try {
-      if (!(await stat(parent)).isDirectory()) {
-        const reason = "cannot be read (a parent path is not a directory)";
-        return makeFileError(path, "io_error", `it ${reason}`, reason);
-      }
-      break;
-    } catch (error) {
-      if (errnoOf(error) !== "ENOENT") return modelsFileIoError(path, error);
+  try {
+    if (await hasNonDirectoryAncestor(path)) {
+      const reason = "cannot be read (a parent path is not a directory)";
+      return makeFileError(path, "io_error", `it ${reason}`, reason);
     }
-    const ancestor = dirname(parent);
-    if (ancestor === parent) break;
-    parent = ancestor;
+  } catch (error) {
+    return modelsFileIoError(path, error);
   }
   return { status: "missing", path, scrubEnvVars: [] };
 }

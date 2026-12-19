@@ -172,8 +172,12 @@ built-in providers' `ApiKeySource.resolve()` to the Environment Credentials capt
 The execution binding resolves the key when a request is sent and passes the promise to the
 existing AI transport. The reader in §6 derives baseline Credential Status from the same startup
 capture without resolving API keys.
-`ProviderLoginFlow`, `ProviderLogin`, `ProviderLoginInteraction`, and `createOpenRouterLoginFlow`
-are reserved for Spec B4.
+**Amendment (CDA-374).** `ai` owns sign-in flows and refresh over HTTP. It exposes
+`ProviderLogin`, `ProviderLoginFlow` and `providerLoginFlows` for stored logins and flow
+metadata. `ProviderLoginInteraction` and `createOpenRouterLoginFlow` are reserved for CDA-377.
+`coding-agent` owns the Credentials File, credential binding, lock, and the `/login` and
+`/logout` commands. `tui` owns the login dialog views. The Credentials File reader and the
+read-only status port for `coding-agent models` stay inside `coding-agent`.
 
 **Amendment (CDA-354).** `Model` carries optional `contextWindow`, `maxOutputTokens`, and
 `thinkingLevels` metadata. AI exports shared structural schemas and the pure
@@ -932,7 +936,7 @@ was checked against Pi `1.7.0`'s 15 runtime values and 149 types in `@earendil-w
 **Amendment (CDA-358).** [CDA-259's naming audit](https://datn-fit-hcmus.atlassian.net/browse/CDA-259?focusedCommentId=10508)
 keeps `ProviderDirectory` and found no exact public-export collisions at Pi
 `9841914c71a74d81abe07f751aefd271fd924e63` for `checkComposedModel`, `ComposedModelCheck`,
-`ComposedModelProblem`, and the four reserved Provider Login names in §2. The following table
+`ComposedModelProblem`, and the four Provider Login names originally reserved in §2. The following table
 records the disposition of Pi's candidate APIs.
 
 | Pi candidate | Coding Agent contract |
@@ -955,6 +959,9 @@ term. The packages have no matching names for `ModelMetadataSchema`, `checkCompo
 top-level public exports are added beyond `ThinkingLevel` (already audited above).
 `StreamOptions.thinkingLevel` and `ModelPort.thinkingLevel` use the accepted Thinking Level glossary
 term rather than Pi's `SimpleStreamOptions.reasoning`.
+
+**Amendment (CDA-374).** The additional AI export `providerLoginFlows` supplies flow metadata
+to Coding Agent. Pi `9841914c71a74d81abe07f751aefd271fd924e63` has no matching public export.
 
 Names for the Model Registry work follow the [CDA-253 naming decision](https://datn-fit-hcmus.atlassian.net/browse/CDA-253?focusedCommentId=10486), with the Model Type outcome from CDA-265.
 

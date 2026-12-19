@@ -1,3 +1,4 @@
+import type { readProviderLoginStatuses } from "./credentials-file.ts";
 import { diagnostic } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import type { ModelsArgs } from "./models-args.ts";
@@ -5,6 +6,7 @@ import type { ModelsArgs } from "./models-args.ts";
 interface PrintModelsOptions {
   readonly args: ModelsArgs;
   readonly cwd: string;
+  readonly readLoginStatuses: () => ReturnType<typeof readProviderLoginStatuses>;
   readonly stdout: (text: string) => void;
   readonly stderr: (text: string) => void;
 }

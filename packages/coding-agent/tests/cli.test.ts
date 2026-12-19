@@ -307,9 +307,15 @@ describe("the coding-agent executable", () => {
       expected: 'unknown flag "--nope"',
     },
     {
-      name: "an approval policy of ask",
-      args: ["run", ...required.slice(0, 6), "--approval-policy", "ask", ...required.slice(8)],
-      expected: '--approval-policy must be "auto-approve", not "ask"',
+      name: "an invalid approval policy",
+      args: [
+        "run",
+        ...required.slice(0, 6),
+        "--approval-policy",
+        "auto_approve",
+        ...required.slice(8),
+      ],
+      expected: '--approval-policy must be one of ask, auto-approve, not "auto_approve"',
     },
     {
       name: "an unknown profile",
