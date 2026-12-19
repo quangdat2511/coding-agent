@@ -69,7 +69,11 @@ function textTurn(usage: Usage, text: string): ModelStream {
 }
 
 // Turn 1 asks to run `bun test`, which needs an Approval; turn 2 answers with `answer`.
-function scriptedModel(answer: string, usage: Usage): ModelPort {
+function scriptedModel(
+  answer: string,
+  usage: Usage,
+  identity: ModelPort["identity"] = { id: "scripted", name: "Scripted", provider: "scripted" },
+): ModelPort {
   const call: ToolCallBlock = {
     type: "tool_call",
     toolCallId: "provider-call",
@@ -90,7 +94,7 @@ function scriptedModel(answer: string, usage: Usage): ModelPort {
     textTurn(usage, answer),
   ];
   return {
-    identity: { id: "scripted", name: "Scripted", provider: "scripted" },
+    identity,
     capabilities: {
       parallelToolCallControl: true,
       cancellation: "client_abort_only",
@@ -184,10 +188,13 @@ export function scriptedAgent({
     get: (name) => (name === "bash" ? (fakeBash as ExecutableTool) : undefined),
     list: () => [fakeBash as ExecutableTool],
   };
-  const open: OpenAgentRun = (request) => {
+  const open = (
+    request: AgentRunRequest,
+    identity?: ModelPort["identity"],
+  ): ReturnType<OpenAgentRun> => {
     requests?.push(request);
     const opened = openAgentRun({
-      model: scriptedModel(answer, usage),
+      model: scriptedModel(answer, usage, identity),
       systemPrompt: request.systemPrompt,
       ...(request.transcript === undefined ? {} : { transcript: request.transcript }),
       ...(request.steers === undefined ? {} : { steers: request.steers }),
@@ -254,7 +261,7 @@ export function scriptedAgent({
             ...(model.thinkingLevel === undefined ? {} : { thinkingLevel: model.thinkingLevel }),
           },
           open: (request) => {
-            const opened = open(request);
+            const opened = open(request, model.model);
             return opened.ok ? { ...opened, turnOutputCap: null } : opened;
           },
           model: sessionModel,

@@ -548,6 +548,11 @@ export interface TuiActions {
       >
     >;
   };
+  // Selects an exact model for the next Agent Run.
+  readonly "model.select": {
+    readonly args: { readonly provider: string; readonly id: string };
+    readonly reply: Promise<TuiReply<object, Failed | Stopping>>;
+  };
   // Switches to a saved Session. `discard` is as for session.new.
   readonly "session.resume": {
     readonly args: { readonly sessionId: string; readonly discard: number };

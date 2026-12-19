@@ -40,19 +40,19 @@ function isThinkingLevel(value: unknown): value is ThinkingLevel {
   return typeof value === "string" && Object.hasOwn(thinkingLevels, value);
 }
 
-function isScopedModelReference(value: unknown): value is string {
+function isSettingsModelReference(value: unknown): value is string {
   return (
     typeof value === "string" && hasModelReferenceSyntax(value) && !/[*?[\]{}]|[@+!]\(/u.test(value)
   );
 }
 
 function readScopedModel(value: unknown): ScopedModel | undefined {
-  if (isScopedModelReference(value)) return { model: value };
+  if (isSettingsModelReference(value)) return { model: value };
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
   if (Object.keys(value).some((key) => key !== "model" && key !== "thinkingLevel"))
     return undefined;
   const { model, thinkingLevel } = value as Readonly<Record<string, unknown>>;
-  if (!isScopedModelReference(model)) return undefined;
+  if (!isSettingsModelReference(model)) return undefined;
   if (thinkingLevel === undefined) return { model };
   if (isThinkingLevel(thinkingLevel)) return { model, thinkingLevel };
   return undefined;
@@ -100,7 +100,7 @@ export const DEFAULT_MODEL_SETTING: SettingKeyDescriptor<string> = {
   defaultValue: undefined,
   applies: "next_startup",
   validate: (value) =>
-    isScopedModelReference(value)
+    isSettingsModelReference(value)
       ? { ok: true, value }
       : { ok: false, rule: "must be a Model Reference without globs" },
   ui: {

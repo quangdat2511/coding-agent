@@ -297,6 +297,12 @@ later resolution. An invalid `defaultThinkingLevel` is ignored with its own star
 The notices keep Settings File values out of the TUI. `Ctrl+N` and `Ctrl+R` keep the startup values.
 The TUI never writes the Settings File. `coding-agent run` ignores both keys and their levels.
 
+**Amendment (CDA-375).** Interactive startup reads `defaultModel` from the same Global Settings
+File. It takes one Model Reference without globs, with colons treated literally. A malformed value
+is ignored with one startup notice that omits the value. A valid reference is resolved only when
+startup reaches that source (ADR 0009 §9.5). Selecting a model saves the Session's selection.
+`coding-agent run` requires `--model` and ignores `defaultModel`.
+
 ### 6. The thrash guard and a failed threshold compaction
 
 - A compaction can leave Context Tokens above the threshold. An example is a large batch of Tool

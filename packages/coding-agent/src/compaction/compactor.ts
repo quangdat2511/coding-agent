@@ -18,6 +18,9 @@ export const AUTOMATIC_COMPACTION_STOPPED_NOTICE =
 
 export interface TranscriptCompactorBinding extends ThresholdSettings {
   readonly model: SessionModelPort;
+  readonly summaryModel?: () =>
+    | { readonly ok: true; readonly model: () => SessionModelPort }
+    | { readonly ok: false; readonly message: string };
   readonly repoRoot: string;
   readonly keptMessagesBudget: number;
   readonly systemPromptAndToolsTokens: number;
@@ -97,14 +100,16 @@ export function createTranscriptCompactor(
       if (turnsFrom !== undefined && assistantMessagesFrom(transcript, turnsFrom) > 1) {
         consecutive = 0;
       }
-      return due;
+      return due && binding.summaryModel?.().ok !== false;
     },
 
     async compact({ transcript, reason }, { signal }): Promise<CompactionOutcome> {
       catchUp(transcript);
+      const resolved = binding.summaryModel?.();
+      if (resolved?.ok === false) return { outcome: "failed", message: resolved.message };
       const outcome = await runCompaction({
         transcript,
-        model: binding.model,
+        model: resolved?.model() ?? binding.model,
         signal,
         keptMessagesBudget: binding.keptMessagesBudget,
         contextWindow: binding.contextWindow,

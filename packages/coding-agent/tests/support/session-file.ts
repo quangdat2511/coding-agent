@@ -34,8 +34,10 @@ export async function sessionFileNames(folder: string): Promise<string[]> {
   return (await readdir(folder)).filter((name) => name.endsWith(".jsonl"));
 }
 
-export async function savedLines(folder: string): Promise<SavedLine[]> {
-  const [name, ...others] = await sessionFileNames(folder);
+export async function savedLines(folder: string, sessionId?: string): Promise<SavedLine[]> {
+  const files = await sessionFileNames(folder);
+  const [name, ...others] =
+    sessionId === undefined ? files : files.filter((file) => file.endsWith(`_${sessionId}.jsonl`));
   if (name === undefined || others.length > 0) {
     throw new Error(`expected one Session file, found ${[name, ...others].join(", ")}`);
   }

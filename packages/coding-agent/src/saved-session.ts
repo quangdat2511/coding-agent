@@ -321,7 +321,15 @@ export function parseSavedSession(
     if (line.kind !== "record") continue;
     const { schemaVersion: _version, record, ...fields } = line.fields;
     const time = timeOf(fields);
-    if (record !== "usage" && !Number.isNaN(time)) lastActivity = time;
+    // Opening for inspection may rebuild the system prompt or repair an interrupted run.
+    if (
+      record !== "usage" &&
+      record !== "system_prompt" &&
+      record !== "interrupted" &&
+      !Number.isNaN(time)
+    ) {
+      lastActivity = Math.max(lastActivity, time);
+    }
     if (condition !== "readable") continue;
     switch (record) {
       case "event": {
@@ -457,6 +465,16 @@ export function savedSelectionOf(saved: SavedSession): ModelSelection | undefine
   if (saved.selection !== undefined) return saved.selection;
   const model = lastModelOf(saved);
   return model && { ...model, kind: "physical" };
+}
+
+// Keep the kind of a saved Virtual Model so it cannot match a physical registration.
+export type SavedModelIdentity = ModelId & { readonly kind?: "virtual" };
+
+export function savedModelOf(saved: SavedSession): SavedModelIdentity | undefined {
+  const selection = savedSelectionOf(saved);
+  if (selection === undefined) return undefined;
+  const { provider, id, kind } = selection;
+  return kind === "virtual" ? { provider, id, kind } : { provider, id };
 }
 
 export const isSavedIn = ({ repoRoot }: SavedSession, root: string): boolean =>

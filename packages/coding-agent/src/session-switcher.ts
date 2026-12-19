@@ -1,4 +1,4 @@
-import type { ModelAgentRuns, PreparedAgentRuns } from "./agent-run-factory.ts";
+import type { PreparedAgentRuns } from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import type { Redact } from "./diagnostics.ts";
@@ -6,8 +6,10 @@ import type { ProviderDirectoryOwner } from "./provider-directory.ts";
 import { resumeSession } from "./resume-session.ts";
 import type { ModelId } from "./run-config.ts";
 import type {
+  NamePhysicalSession,
   OpenedSession,
   SessionNoticeInput,
+  SessionRunModel,
   SessionSwitch,
   SessionSwitcher,
 } from "./session-controller.ts";
@@ -15,7 +17,6 @@ import { createSessionFile } from "./session-file.ts";
 import { listSessions } from "./session-list.ts";
 import { type HeldLock, type SessionLocks, unsavedSessionsNotice } from "./session-lock.ts";
 import { checkModel } from "./session-model.ts";
-import { sessionNamer } from "./session-name.ts";
 import type {
   SkillCatalogTruncationDiagnostic,
   SkippedProjectInstructions,
@@ -26,18 +27,14 @@ import type {
 // Session Controller then switches and commits, which releases the previous Session's lock, or
 // abandons, which releases the new one. Each Session's system prompt is built from the files as
 // they are when it is opened. Ctrl+N keeps the current model. A resumed Session takes its own, or
-// keeps the current one with a Session notice when it has none or its model fails the checks. A
-// model given with --provider and --model always wins (§9.5), so every Session keeps it.
+// keeps the current one with a Session notice when it has none or its model fails the checks.
 
 export type ReadyAgentRuns = Extract<PreparedAgentRuns, { readonly ok: true }>;
 
 export interface SessionSwitcherOptions {
   readonly locks: SessionLocks;
   readonly prepared: ReadyAgentRuns;
-  // The current Session's Agent Runs and their model selection.
-  readonly runs: ModelAgentRuns;
-  // Whether `model` came from --provider and --model, which every Session then keeps.
-  readonly given: boolean;
+  readonly nameSession: NamePhysicalSession;
   readonly providerDirectory: ProviderDirectoryOwner;
   readonly redact: Redact;
   // Issues a new Session's id, which also names its lock.
@@ -75,7 +72,6 @@ const failed = (message: string) => ({ ok: false, reason: { code: "failed", mess
 
 export function createSessionSwitcher(options: SessionSwitcherOptions): InteractiveSessionSwitcher {
   const { locks, prepared, redact } = options;
-  let current = options.runs;
   // The lock a switch took that is neither committed nor abandoned.
   let pending: HeldLock | undefined;
 
@@ -98,19 +94,15 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
 
   function switchOf(
     lock: HeldLock | undefined,
-    next: ModelAgentRuns,
+    next: SessionRunModel,
     open: () => OpenedSession,
   ): SessionSwitch {
     pending = lock;
     return {
-      ...next.selection,
-      contextWindow: next.contextWindow,
-      openRun: next.open,
-      compact: next.compact,
+      ...next,
       open,
       commit() {
         pending = undefined;
-        current = next;
         options.onCommit(lock);
       },
       abandon() {
@@ -123,7 +115,7 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
   return {
     list: () => listSessions(locks),
 
-    async openNew() {
+    async openNew(current) {
       const built = await builtNow("new");
       if (!built.ok) return failed(built.message);
       const sessionId = options.newSessionId();
@@ -140,7 +132,6 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
         );
       }
       const lock = taken.ok ? taken.lock : undefined;
-      const runs = current;
       return {
         ok: true,
         opened: switchOf(lock, current, () => ({
@@ -159,12 +150,12 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
                   redact,
                 }),
           notices,
-          nameSession: sessionNamer({ model: () => runs.model, redact }),
+          nameSession: options.nameSession,
         })),
       };
     },
 
-    async resume(sessionId) {
+    async resume(sessionId, current) {
       const built = await builtNow("resume");
       if (!built.ok) return failed(built.message);
       const read = await resumeSession({
@@ -177,22 +168,27 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
       if (!read.ok) return read;
       const { model, name } = read.read;
       let next = current;
-      const currentModel = current.selection.model;
+      const currentModel = current.model;
       let kept: string | undefined;
       try {
-        // A given model wins with no notice, as it does for --continue, so it skips these steps.
-        if (options.given) {
-          next = current;
-        } else if (model === undefined) {
+        if (model === undefined) {
           kept = keptModelNotice(currentModel, undefined);
-        } else if (model.provider !== currentModel.provider || model.id !== currentModel.id) {
+        } else {
           const checked = checkModel(
             { ...model, from: { id: sessionId, name } },
             options.providerDirectory,
             redact,
           );
           if (checked.ok) {
-            next = prepared.withModel(checked.value);
+            if (model.provider !== currentModel.provider || model.id !== currentModel.id) {
+              const runs = prepared.withModel(checked.value);
+              next = {
+                ...runs.selection,
+                contextWindow: runs.contextWindow,
+                openRun: runs.open,
+                compact: runs.compact,
+              };
+            }
           } else {
             kept = keptModelNotice(currentModel, checked.message);
           }

@@ -2,8 +2,13 @@ import type { BuildInfo } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import { messageOf, type Redact } from "./diagnostics.ts";
 import { interruptedEntryOf, interruptedRunOf } from "./interrupted-run.ts";
-import type { ModelId } from "./run-config.ts";
-import { isSavedIn, readSavedSession, runEventsOf, savedSelectionOf } from "./saved-session.ts";
+import {
+  isSavedIn,
+  readSavedSession,
+  runEventsOf,
+  type SavedModelIdentity,
+  savedModelOf,
+} from "./saved-session.ts";
 import type {
   OpenedSession,
   Reply,
@@ -35,7 +40,7 @@ export interface ResumeSessionOptions {
 export interface ReadSession {
   readonly id: string;
   readonly name: string;
-  readonly model?: ModelId;
+  readonly model?: SavedModelIdentity;
   open(): OpenedSession;
 }
 
@@ -136,6 +141,7 @@ function readSaved(
   if (!folded.ok) return refused({ code: "damaged" });
   const session = {
     id: sessionId,
+    saved: true as const,
     name: saved.name,
     transcript: folded.transcript,
     log,
@@ -165,8 +171,7 @@ function readSaved(
     }
     return { ...session, systemPrompt, toolNames, file, notices };
   };
-  const selected = savedSelectionOf(saved);
-  const model = selected && { provider: selected.provider, id: selected.id };
+  const model = savedModelOf(saved);
   return {
     ok: true,
     read: { id: sessionId, name: saved.name, ...(model === undefined ? {} : { model }), open },

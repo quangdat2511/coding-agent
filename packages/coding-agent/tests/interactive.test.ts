@@ -2502,7 +2502,7 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
     await quit(run);
   });
 
-  it("takes the resumed Session's model, and keeps one given with --provider and --model", async () => {
+  it("uses flags only at the initial opening, then takes the resumed Session's model", async () => {
     await save(NEWEST_ID, "add rate limits", lite, "12:00");
     await save(SAVED_ID, "fix login redirect", flash);
     const models: SessionModelConfig[] = [];
@@ -2517,15 +2517,196 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
     expect(notices(following.tui.latest())).toEqual([]);
     await quit(following);
 
-    // --provider google --model <lite> always wins (ADR 0009 §9.5), with no notice.
+    // The initial selection from flags applies only to the first Session.
     const given = start();
     await waitFor(() => given.tui.mounted(), "the TUI");
     expect(await given.tui.act("session.resume", { sessionId: SAVED_ID, discard: 0 })).toEqual({
       ok: true,
     });
-    expect(given.tui.latest().session).toMatchObject({ id: SAVED_ID, model: shown(lite) });
+    expect(given.tui.latest().session).toMatchObject({ id: SAVED_ID, model: shown(flash) });
     expect(notices(given.tui.latest())).toEqual([]);
     await quit(given);
+  });
+
+  it("uses defaultModel before Repository Root history", async () => {
+    await save(SAVED_ID, "historical model", lite);
+    await writeFile(
+      join(agentHome, "settings.json"),
+      JSON.stringify({ defaultModel: `google/${flash.id}` }),
+    );
+    const run = start({ withoutModel: true });
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      expect(run.tui.latest().session.model).toMatchObject(shown(flash));
+    } finally {
+      await quit(run);
+    }
+  });
+
+  const selections = async (id: string) =>
+    (await savedLines(folder(), id)).filter(({ record }) => record === "session_model_selected");
+
+  it("validates exact selection, carries it through Ctrl+N and creates no empty Session", async () => {
+    const run = start({ sessionIds: [SESSION_ID, NEW_ID] });
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      expect(
+        await run.tui.act("model.select", { provider: "google", id: "Gemini-2.5-flash" }),
+      ).toMatchObject({
+        ok: false,
+        reason: { message: expect.stringContaining("is not a known model") },
+      });
+      expect(run.tui.latest().session.model).toMatchObject(shown(lite));
+      expect(await run.tui.act("model.select", shown(flash))).toEqual({ ok: true });
+      expect(await run.tui.act("session.new", { discard: 0 })).toMatchObject({
+        ok: true,
+        sessionId: NEW_ID,
+        previousSaved: false,
+      });
+      expect(run.tui.latest().session.model).toMatchObject(shown(flash));
+      expect(await sessionFileNames(folder())).toEqual([]);
+    } finally {
+      await quit(run);
+    }
+  });
+
+  it("persists a selection during a run and uses it only for the next run", async () => {
+    const run = start();
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      await submit(run.tui, "first task");
+      await awaitApproval(run.tui);
+      expect(await run.tui.act("model.select", shown(flash))).toEqual({ ok: true });
+      expect((await selections(SESSION_ID)).map(({ model }) => model)).toEqual([
+        shown(lite),
+        shown(flash),
+      ]);
+      expect(run.tui.latest().session.model).toMatchObject(shown(flash));
+      await decide(run.tui, "allow");
+      await awaitIdle(run.tui);
+      await runCodingTask(run.tui, "next task");
+      const turns = (await savedLines(folder(), SESSION_ID)).filter(
+        ({ type }) => type === "model_turn_started",
+      );
+      expect(turns.map(({ data }) => data)).toEqual([
+        expect.objectContaining({ model: expect.objectContaining(shown(lite)) }),
+        expect.objectContaining({ model: expect.objectContaining(shown(lite)) }),
+        expect.objectContaining({ model: expect.objectContaining(shown(flash)) }),
+        expect.objectContaining({ model: expect.objectContaining(shown(flash)) }),
+      ]);
+    } finally {
+      await finish(run);
+    }
+  });
+
+  it.each(["absent", "unusable"])(
+    "retains the current model for Ctrl+R with %s saved selection until a Coding Task is accepted",
+    async (target) => {
+      const path =
+        target === "unusable"
+          ? await save(SAVED_ID, "old intent", scripted)
+          : await writeSessionLines(folder(), SAVED_ID, [
+              headerLine(SAVED_ID, repoRoot),
+              promptLine({ codingAgent: BUILD_INFO, tools: ["bash"] }),
+            ]);
+      const file = Bun.file(path);
+      const before = await file.text();
+      const run = start();
+      try {
+        await waitFor(() => run.tui.mounted(), "the TUI");
+        expect(await run.tui.act("session.resume", { sessionId: SAVED_ID, discard: 0 })).toEqual({
+          ok: true,
+        });
+        expect(notices(run.tui.latest()).join(" ")).toContain(`Kept google/${lite.id}`);
+        expect(await file.text()).toBe(before);
+        await runCodingTask(run.tui, "accept retained selection");
+        expect(await selections(SAVED_ID)).toEqual([
+          expect.objectContaining({ model: shown(lite), kind: "physical" }),
+        ]);
+      } finally {
+        await finish(run);
+      }
+    },
+  );
+
+  it("saves a deliberate retained selection immediately and uses its activity for history", async () => {
+    await save(SAVED_ID, "older", scripted);
+    await save(NEWEST_ID, "recent", flash, "13:00");
+    const run = start();
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      await run.tui.act("session.resume", { sessionId: SAVED_ID, discard: 0 });
+      expect(await run.tui.act("model.select", shown(lite))).toEqual({ ok: true });
+      expect(await selections(SAVED_ID)).toEqual([
+        expect.objectContaining({ model: shown(lite), kind: "physical" }),
+      ]);
+    } finally {
+      await quit(run);
+    }
+    const reopened = start({ withoutModel: true });
+    try {
+      await waitFor(() => reopened.tui.mounted(), "the TUI");
+      expect(reopened.tui.latest().session.model).toMatchObject(shown(lite));
+    } finally {
+      await quit(reopened);
+    }
+  });
+
+  it("does not advance history when inspection rebuilds a system prompt", async () => {
+    await save(NEWEST_ID, "recent", flash, "13:00");
+    await writeSessionLines(folder(), SAVED_ID, [
+      headerLine(SAVED_ID, repoRoot),
+      promptLine(),
+      ...runLines("old-run", "older", "11:00", { model: lite }),
+    ]);
+    const run = start({ withoutModel: true });
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      expect(await run.tui.act("session.resume", { sessionId: SAVED_ID, discard: 0 })).toEqual({
+        ok: true,
+      });
+      expect(notices(run.tui.latest()).join(" ")).toContain("System prompt rebuilt");
+      const listed = await run.tui.act("session.list", {});
+      expect(listed).toMatchObject({ ok: true, sessions: [{ id: NEWEST_ID }, { id: SAVED_ID }] });
+    } finally {
+      await quit(run);
+    }
+  });
+
+  it("refuses an exact saved Virtual Model whose registration is absent", async () => {
+    await writeSessionLines(folder(), SAVED_ID, [
+      headerLine(SAVED_ID, repoRoot),
+      promptLine(),
+      ...runLines("old-run", "old virtual choice", "11:00", { model: lite }),
+      recordLine("session_model_selected", {
+        schemaVersion: 3,
+        occurredAt: "2026-12-02T12:00:00.000Z",
+        kind: "virtual",
+        model: shown(flash),
+      }),
+    ]);
+    const run = start({ withoutModel: true, session: { id: SAVED_ID, anyRoot: false } });
+    expect(await run.exited).toBe(2);
+    expect(run.stderr.join("")).toContain("is a Virtual Model that is no longer registered");
+    expect(await locks()).toEqual([]);
+  });
+
+  it("requires the last physical model for manual compaction when next selection is usable", async () => {
+    await save(SAVED_ID, "old physical turn", scripted);
+    const run = start({ session: { id: SAVED_ID, anyRoot: false } });
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      expect(run.tui.latest().session.model).toMatchObject(shown(lite));
+      expect(await run.tui.act("session.compact", {})).toMatchObject({
+        ok: false,
+        reason: { message: "scripted/scripted-1 is not a known model" },
+      });
+      expect(await selections(SAVED_ID)).toEqual([
+        expect.objectContaining({ model: shown(lite), kind: "physical" }),
+      ]);
+    } finally {
+      await quit(run);
+    }
   });
 
   it("goes on unsaved on Ctrl+N when the new Session's lock cannot be taken", async () => {
@@ -2947,8 +3128,8 @@ describe("the model, without --provider and --model", () => {
   // A Session whose last activity is at `minute`, with no Model Turn.
   const saveWithoutModelTurn = (sessionId: string, minute: string) =>
     writeSessionLines(folder(), sessionId, [
-      headerLine(sessionId, repoRoot),
-      promptLine({ occurredAt: `2026-12-02T${minute}:00.000Z` }),
+      recordLine("header", { sessionId, repoRoot, createdAt: `2026-12-02T${minute}:00.000Z` }),
+      promptLine(),
     ]);
 
   const opened = async (setup: Setup) => {
