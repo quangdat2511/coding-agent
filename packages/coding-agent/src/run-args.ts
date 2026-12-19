@@ -26,7 +26,7 @@ export type Profile = "default" | "terminalbench";
 
 export interface RunArgs extends AgentRunFlags {
   readonly taskFile: string;
-  readonly approvalPolicy: "auto-approve";
+  readonly approvalPolicy: "ask" | "auto-approve";
   readonly outputDir: string;
   readonly profile: Profile;
   readonly extensions?: readonly string[];
@@ -38,7 +38,10 @@ export type ParseRunArgsResult = { readonly ok: true; readonly args: RunArgs } |
 
 const profiles = { default: true, terminalbench: true } satisfies Record<Profile, true>;
 
-const approvalPolicies = { "auto-approve": true } satisfies Record<RunArgs["approvalPolicy"], true>;
+const approvalPolicies = { ask: true, "auto-approve": true } satisfies Record<
+  RunArgs["approvalPolicy"],
+  true
+>;
 
 export const flagOf = {
   ...agentRunFlagOf,
@@ -56,7 +59,7 @@ const fieldOf = fieldsOf(flagOf);
 const command = "run";
 
 export const USAGE = `usage: coding-agent ${command} ${flagOf.taskFile} <path> ${flagOf.model} <model-reference>
-                    [${flagOf.provider} <provider>] ${flagOf.approvalPolicy} auto-approve
+                    [${flagOf.provider} <provider>] ${flagOf.approvalPolicy} <policy>
                     ${flagOf.outputDir} <dir> [${flagOf.profile} <name>] [${flagOf.repoRoot} <dir>]
                     [${EXTENSION_FLAG} <path>]... [${NO_EXTENSIONS_FLAG}] [${NO_PROMPT_TEMPLATES_FLAG}]
        coding-agent --version
@@ -65,7 +68,7 @@ ${flagTable([
   [`${flagOf.taskFile} <path>`, "required  file whose entire content is the Coding Task objective"],
   agentRunFlagHelp.provider,
   [agentRunFlagHelp.model[0], `required  ${agentRunFlagHelp.model[1]}`],
-  [`${flagOf.approvalPolicy} auto-approve`, 'required  only "auto-approve" is accepted'],
+  [`${flagOf.approvalPolicy} <policy>`, "required  ask | auto-approve"],
   [`${flagOf.outputDir} <dir>`, "required  directory the run writes its files into"],
   [`${flagOf.profile} <name>`, `optional  ${Object.keys(profiles).join(" | ")} (default: default)`],
   agentRunFlagHelp.repoRoot,

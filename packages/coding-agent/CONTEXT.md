@@ -30,6 +30,12 @@ _Avoid_: Enabled model, model allowlist, favorite model, model scope
 The person's own file of model declarations: Custom Providers, and changes to the models of built-in Model Providers. It is read once when Coding Agent starts, it is separate from the Settings File, and a repository never supplies one. If any part of it is invalid, none of it is used.
 _Avoid_: models.json, model config, custom models file
 
+<!-- Amendment (CDA-374) -->
+
+**Credentials File**:
+The person's own file of Provider Logins, written only by signing in and out. It is never read under `"auto-approve"`, and a repository never supplies one.
+_Avoid_: auth.json, auth storage, token store
+
 **Keybindings File**:
 The user's global JSON file of Full-screen TUI key overrides, including Extension Shortcuts.
 Each entry replaces an action's default keys or unbinds it.

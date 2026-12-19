@@ -63,11 +63,14 @@ describe("choosing between the two entry points", () => {
 
   it("keeps every run error as parseRunArgs reports it", () => {
     expect(
-      parseCommandLine([...run.slice(0, 7), "--approval-policy", "ask", ...run.slice(9)], cwd),
+      parseCommandLine(
+        [...run.slice(0, 7), "--approval-policy", "auto_approve", ...run.slice(9)],
+        cwd,
+      ),
     ).toMatchObject({
       ok: false,
       flag: "--approval-policy",
-      message: '--approval-policy must be "auto-approve", not "ask"',
+      message: '--approval-policy must be one of ask, auto-approve, not "auto_approve"',
     });
   });
 

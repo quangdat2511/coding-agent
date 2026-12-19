@@ -20,6 +20,11 @@ import {
   snapshotStatus,
 } from "./credential-status.ts";
 import {
+  bindStoredLogins,
+  readStartupCredentials,
+  type StartupCredentialsResult,
+} from "./credentials-file.ts";
+import {
   type AddOnlyRedactor,
   createAddOnlyRedactor,
   type Redact,
@@ -110,7 +115,7 @@ export function findModel(
     ?.models.find(({ id }) => id === modelId);
 }
 
-// Future B4 Provider Login port: when present for a provider, it takes rank 1 precedence over
+// Provider Login execution port: when present for a provider, it takes rank 1 precedence over
 // Models File and Environment Credentials, unless the provider is blocked by configuration.
 export interface ProviderLoginBinding {
   readonly source: ApiKeySource;
@@ -128,7 +133,7 @@ export interface ProviderLoginPort {
   resolve(providerId: string): ProviderLoginBinding | undefined;
 }
 
-// The future Provider Login resolver signals a dead login with this error. Other resolver
+// The Provider Login resolver signals a dead login with this error. Other resolver
 // errors (for example network errors during refresh) leave Credential Status unchanged.
 export class ProviderLoginExpiredError extends Error {
   constructor(providerId: string) {
@@ -273,12 +278,14 @@ export interface ProviderDirectoryStartup {
   readonly scrubEnvVars: readonly string[];
   readonly redactor: AddOnlyRedactor;
   readonly notices: readonly string[];
+  readonly credentialsFileRefusal?: string;
   readonly addNoticeListener: (listener: (message: string) => void) => () => void;
 }
 
 export interface CreateProviderDirectoryStartupOptions {
   readonly modelsFile?: ModelsFileResult;
   readonly loginPort?: ProviderLoginPort;
+  readonly credentialsFile?: StartupCredentialsResult;
   readonly redactor?: AddOnlyRedactor;
   readonly catalogProviders?: readonly Provider[];
   readonly launcher?: ChildProcessLauncher;
@@ -314,10 +321,17 @@ export function createProviderDirectoryStartup(
           onNotice: emitNotice,
         }
       : undefined;
+  const { credentialsFile } = options;
+  const loginPort =
+    credentialsFile === undefined ? options.loginPort : bindStoredLogins(credentialsFile, redactor);
+  const credentialsFileRefusal =
+    credentialsFile?.status === "file_error" || credentialsFile?.status === "auto_approve_refusal"
+      ? credentialsFile.refusal
+      : undefined;
   const { state, notices } = composeStartupState(
     credentials,
     options.modelsFile,
-    options.loginPort,
+    loginPort,
     options.catalogProviders,
     keyCommandContext,
   );
@@ -328,7 +342,9 @@ export function createProviderDirectoryStartup(
     ...(options.modelsFile === undefined ? {} : { modelsFile: options.modelsFile }),
     scrubEnvVars: options.modelsFile?.scrubEnvVars ?? [],
     redactor,
-    notices,
+    notices:
+      credentialsFile?.status === "file_error" ? [...notices, credentialsFile.notice] : notices,
+    ...(credentialsFileRefusal === undefined ? {} : { credentialsFileRefusal }),
     addNoticeListener: (listener) => {
       noticeListeners.add(listener);
       return () => {
@@ -671,6 +687,7 @@ export async function prepareDirectoryStartup(
     createProviderDirectoryStartup(credentials, {
       ...(modelsFile === undefined ? {} : { modelsFile }),
       redactor,
+      credentialsFile: await readStartupCredentials(home, options?.approvalPolicy ?? "ask"),
       ...(options?.launcher === undefined ? {} : { launcher: options.launcher }),
       home,
       ...(options?.approvalPolicy === undefined ? {} : { approvalPolicy: options.approvalPolicy }),

@@ -439,6 +439,19 @@ per line, each naming the file, a position and a key path, never a value), or de
 Command under `"auto-approve"`. The process exits before any Agent Run opens and before it writes
 anything. A missing file is not an error. `--profile terminalbench` still changes only `RunLimits`.
 
+**Amendment (CDA-374) — Credentials File (§3):** Exit code 2 also covers a Credentials File
+present under `"auto-approve"` or a Credentials File with a file-level error under `"ask"`.
+The check applies to every Model Provider and Evaluation Profile. Under `"auto-approve"` it
+probes only for the file's presence. Under `"ask"` the Credentials File is a regular private
+file at `<CODING_AGENT_HOME>/credentials.json`, capped at 1 MiB and read as strict UTF-8 JSON.
+Version 1 has `version` and `logins` at the root, with one entry per Model Provider in
+`logins`. Each entry contains `flow`, `kind`, `access` and `obtainedAt`, plus `refresh` and
+`expires` for an expiring login. Subscription comes from flow metadata. On POSIX the reader
+rejects group- or other-readable files. Windows has no POSIX mode-bit check.
+`coding-agent models` has no Approval Policy. It can read Credentials File status without
+locking or refreshing, and a Credentials File read failure alone does not cause exit 2.
+
+
 ### 2. Coding Agent artifact
 
 A recorded job evaluates a standalone executable, not a source checkout. It is built from a commit
@@ -483,7 +496,7 @@ coding-agent run
   --task-file <path>              required  UTF-8 file whose entire content is the Coding Task objective
   --model <model-reference>       required  <provider>/<model-id> or <model-id>
   --provider <provider>           optional  anthropic | openrouter | openai | google | xai | opencode
-  --approval-policy auto-approve  required  omission or any other value is a usage error
+  --approval-policy <policy>     required  ask | auto-approve (Amendment CDA-374)
   --output-dir <dir>              required  created when missing
   --profile <name>                optional  default | terminalbench; defaults to default
   --repo-root <dir>               optional  defaults to the process working directory
@@ -505,6 +518,11 @@ person who runs `coding-agent run` outside a harness must opt in on the command 
 choice is also visible in the recorded invocation. The flag only makes the choice explicit. It does
 not detect whether the process really runs in an isolated harness, which remains the caller's
 obligation under ADR 0001 §4.
+
+**Amendment (CDA-374).** The headless entry point accepts an explicit `--approval-policy ask`
+for runs that can proceed without human Approval, including runs using a Provider Login.
+If an Approval is requested, the headless run cancels with exit 130 because it cannot receive
+an Approval decision. TerminalBench invocations continue to pass `--approval-policy auto-approve`.
 
 The task is read from a file because Harbor instructions are long Markdown documents, and a file
 avoids shell quoting and argument-length limits. There are no per-limit flags. An Evaluation
