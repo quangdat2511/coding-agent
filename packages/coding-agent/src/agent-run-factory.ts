@@ -24,6 +24,7 @@ import { estimateSystemPromptAndTools } from "./compaction/context-tokens.ts";
 import { contextWindowFor } from "./compaction/context-window.ts";
 import { type CompactSession, createManualCompaction } from "./compaction/manual-compaction.ts";
 import type { CompactionSettings } from "./compaction/settings.ts";
+import type { Redact } from "./diagnostics.ts";
 import type { ExtensionSystemPromptReason } from "./extensions/public.ts";
 import type { ActiveAgentRunExtensions, AgentRunExtensionsBinding } from "./extensions/runtime.ts";
 import {
@@ -35,6 +36,7 @@ import {
 } from "./model-port.ts";
 import type { ModelId, RunConfig } from "./run-config.ts";
 import type { LatestCompaction } from "./session-transcript.ts";
+import { redactSessionLogEntry } from "./stored-events.ts";
 import {
   type AssembleSystemPromptResult,
   assembleSystemPrompt,
@@ -48,6 +50,7 @@ export type { AgentRunExtensionsBinding } from "./extensions/runtime.ts";
 
 export type AgentRunsConfig = Pick<RunConfig, "givenRepoRoot" | "verification"> & {
   readonly approvalPolicy: ApprovalPolicy;
+  readonly redact?: Redact;
   // Read once at startup from the Settings File and CODING_AGENT_COMPACTION, the same way under
   // both Evaluation Profiles (ADR 0013 §5).
   readonly compaction: CompactionSettings;
@@ -400,7 +403,9 @@ export async function prepareAgentRuns(
             }
             const events = (async () => {
               for await (const event of rawRun.events()) {
-                active.observeRunEvent(event);
+                active.observeRunEvent(
+                  config.redact === undefined ? event : redactSessionLogEntry(event, config.redact),
+                );
               }
             })();
             const detachExt = active.attachRun({

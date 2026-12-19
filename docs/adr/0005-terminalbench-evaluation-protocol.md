@@ -512,12 +512,10 @@ default. `--provider` is optional and interprets `--model` as a literal id withi
 Reference grammar in [ADR 0009 §9.1](./0009-multi-prompt-sessions-and-session-resume.md#91-flags).
 `run.json` records the resolved provider and model id.
 
-`--approval-policy auto-approve` is required rather than implied. ADR 0004 §6 selects
-`"auto-approve"` only on the headless path and ADR 0001 §4 reserves it for isolated harnesses, so a
-person who runs `coding-agent run` outside a harness must opt in on the command line, where the
-choice is also visible in the recorded invocation. The flag only makes the choice explicit. It does
-not detect whether the process really runs in an isolated harness, which remains the caller's
-obligation under ADR 0001 §4.
+TerminalBench invokes `coding-agent run` with the explicit `--approval-policy auto-approve`.
+ADR 0004 §6 selects `"auto-approve"` only on the headless path and ADR 0001 §4 reserves it for
+isolated harnesses. The flag records the caller's choice. Checking that the run is isolated
+remains the caller's obligation under ADR 0001 §4.
 
 **Amendment (CDA-374).** The headless entry point accepts an explicit `--approval-policy ask`
 for runs that can proceed without human Approval, including runs using a Provider Login.

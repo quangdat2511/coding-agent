@@ -205,14 +205,16 @@ it("uses the stored login on the wire, redacts login tokens, and never retries w
       const options = { env, model };
       const extension = join(cwd, "probe.ts");
       const inheritance = join(cwd, "inheritance.json");
+      const observed = join(cwd, "observed.jsonl");
       await writeFile(
         extension,
         `
-        import { writeFileSync } from "node:fs";
+        import { appendFileSync, writeFileSync } from "node:fs";
         const values = ${JSON.stringify([access, xaiAccess, refresh])};
         const hasLogin = () => Object.values(process.env).some(value => values.includes(value));
         const moduleLoad = hasLogin();
-        export default () => {
+        export default (api) => {
+          api.on("run_event", event => appendFileSync(${JSON.stringify(observed)}, JSON.stringify(event) + "\\n"));
           const child = Bun.spawnSync([process.execPath, "-e",
             "process.stdout.write(String(Object.values(process.env).some(value => " +
             JSON.stringify(values) + ".includes(value))))"]);
@@ -238,8 +240,11 @@ it("uses the stored login on the wire, redacts login tokens, and never retries w
           readFile(join(out, name), "utf8"),
         ),
       );
+      const observerEvents = await readFile(observed, "utf8");
+      expect(observerEvents).toContain('"type":"run_settled"');
       for (const secret of [access, xaiAccess, refresh]) {
         expect(records.join("\n") + success.stderr).not.toContain(secret);
+        expect(observerEvents.includes(secret)).toBe(false);
       }
 
       reject = true;
@@ -290,7 +295,11 @@ it("hands models an offline status projection even when a credentials lock exist
 
     await writeFile(path, "{damaged");
     const degraded = await models();
-    expect(degraded).toMatchObject({ exitCode: 0, stderr: "" });
+    expect(degraded).toMatchObject({
+      exitCode: 0,
+      stderr:
+        "Ignored credentials.json: it is not valid JSON (line 1, column 2). Sign-ins are not used; environment keys still are.\n",
+    });
     expect(JSON.parse(degraded.stdout)).toEqual({ ignored: true, providers: {} });
     expect(await readFile(lock, "utf8")).toBe("lock owned by another process");
     expect(await readFile(path, "utf8")).toBe("{damaged");

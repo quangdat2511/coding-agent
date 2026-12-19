@@ -1,6 +1,7 @@
 // Parses `coding-agent run` (ADR 0005 §3). Usage errors are decided before any file or
 // environment I/O; values stay verbatim and resolving paths, reading the task file, and checking
 // credentials or models belong in run-config.ts, after the `parsed.ok` check in cli.ts.
+import type { ApprovalPolicy } from "@coding-agent/agent-core";
 import { normalizeWindowsShellPath } from "@coding-agent/tools";
 import {
   type AgentRunFlags,
@@ -26,7 +27,7 @@ export type Profile = "default" | "terminalbench";
 
 export interface RunArgs extends AgentRunFlags {
   readonly taskFile: string;
-  readonly approvalPolicy: "ask" | "auto-approve";
+  readonly approvalPolicy: ApprovalPolicy;
   readonly outputDir: string;
   readonly profile: Profile;
   readonly extensions?: readonly string[];

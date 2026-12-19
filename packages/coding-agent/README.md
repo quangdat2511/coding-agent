@@ -1498,9 +1498,9 @@ hardening fail, and checks that the run exits 70 before it resolves the configur
 
 ## Dropping CAP_SYS_PTRACE
 
-This step applies to `coding-agent run` on Linux, which runs under `"auto-approve"`. The interactive
-path runs under `"ask"` and keeps its capabilities. It follows the non-dumpable mark and the
-[ancestor check](#ancestor-check), and comes before the configuration and the first child. See the CDA-121 amendment of
+This step applies on Linux when `coding-agent run` uses `--approval-policy auto-approve`.
+The process keeps its capabilities under `"ask"`. The drop follows the non-dumpable mark and
+the [ancestor check](#ancestor-check), and precedes the first child. See the CDA-121 amendment of
 [ADR 0001 §7](../../docs/adr/0001-tool-contracts-and-safety-policy.md) for the rule and its evidence.
 
 The non-dumpable mark does not stop a reader that holds `CAP_SYS_PTRACE`, and root in a Modal

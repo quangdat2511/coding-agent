@@ -279,6 +279,7 @@ export async function runHeadlessWithDirectory(
     const opened = await (options.openRun ?? openRun)(
       {
         ...config,
+        redact,
         compaction: compaction.settings,
         onThrashGuard: () => stderr(diagnostic(AUTOMATIC_COMPACTION_STOPPED_NOTICE)),
         cacheRetention: resolveCacheRetention(undefined, safeEnv),
