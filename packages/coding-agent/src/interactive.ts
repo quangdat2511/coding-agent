@@ -345,6 +345,8 @@ export async function runInteractiveWithDirectory(
       getUI: (extensionId) => extensionUi.contextFor(extensionId),
       onShortcutsChanged: (shortcuts) => extensionUi.setShortcuts(shortcuts),
       onClearUi: () => extensionUi.clear(),
+      // Read at each call, so an Extension sees a `/settings` edit or a `/reload` at once.
+      getSettings,
     });
     if (extensionRuntime.fatalError !== undefined) return refuse(extensionRuntime.fatalError);
 
@@ -534,7 +536,6 @@ export async function runInteractiveWithDirectory(
     const invalidateCompletions = (): void => {
       completionGeneration += 1;
     };
-    const { scopedModels, defaultThinkingLevel } = getSettings();
     const controller = createSessionController({
       session,
       root: settings.repoRoot,
@@ -543,7 +544,15 @@ export async function runInteractiveWithDirectory(
       getSteeringMode: () => getSettings().steeringMode,
       getFollowUpMode: () => getSettings().followUpMode,
       limits: RUN_LIMITS_BY_PROFILE.default,
-      modelSettings: { scopedModels, defaultThinkingLevel },
+      getModelSettings: () => {
+        const { scopedModels, defaultThinkingLevel } = getSettings();
+        return { scopedModels, defaultThinkingLevel };
+      },
+      // Fail-open: a Settings File that cannot be read keeps its last loaded values.
+      reloadSettings: async () => {
+        await settingsManager.reload();
+        return settingsManager.drainErrors().map(({ message }) => redact(message));
+      },
       openRun: runs.open,
       compact: runs.compact,
       redact,

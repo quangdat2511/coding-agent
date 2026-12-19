@@ -21,6 +21,13 @@ describe("buildSlashCommandRegistry", () => {
     expect(notices).toEqual([]);
   });
 
+  it("describes /reload by what it reads again, Settings first (ADR 0016 §7)", () => {
+    const { registry } = buildSlashCommandRegistry({});
+    expect(registry.entries.find((entry) => entry.name === "reload")?.description).toBe(
+      "Reload Settings, Extensions, Skills, and Prompt Templates",
+    );
+  });
+
   it("hands out a deeply frozen snapshot that one caller cannot change for the next", () => {
     const { registry } = buildSlashCommandRegistry({
       extensionCommands: [{ extensionId: "ops", name: "deploy", description: "Deploy" }],

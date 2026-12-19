@@ -8,6 +8,7 @@ import { systemClock } from "./clock-and-ids.ts";
 import { AUTOMATIC_COMPACTION_STOPPED_NOTICE } from "./compaction/compactor.ts";
 import { diagnostic, messageOf } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
+import type { ExtensionSettingsSnapshot } from "./extensions/public.ts";
 import {
   createStartupExtensionRuntime,
   type StartupExtensionRuntime,
@@ -24,7 +25,7 @@ import {
 } from "./run-config.ts";
 import { openRunFiles, type RunFiles, type RunRecord } from "./run-files.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
-import type { EffectiveSettings } from "./settings/catalog.ts";
+import { type EffectiveSettings, effectiveSettingsOf } from "./settings/catalog.ts";
 import { SettingsManager } from "./settings/manager.ts";
 import { collectRunCost } from "./turn-cost.ts";
 
@@ -107,6 +108,16 @@ function printer(write: (text: string) => void, redact: (text: string) => string
       write(redact(text));
     } catch {}
   };
+}
+
+// What `api.getSettings()` gives an Extension in a headless run (ADR 0016 §5.2): the validated
+// `compaction` and `retry` keys, Cache Warming off (ADR 0012 §5), and the catalog defaults of the
+// interactive-only keys, which a headless run never validates, whatever the Settings File says.
+function headlessExtensionSettings({
+  compaction,
+  retry,
+}: EffectiveSettings): ExtensionSettingsSnapshot {
+  return { ...effectiveSettingsOf({}), compaction, retry, cacheWarming: "off" };
 }
 
 function runRecord(
@@ -253,6 +264,7 @@ export async function runHeadlessWithDirectory(
         onDiagnostic: (diag) => stderr(diagnostic(diag.message)),
         onToolDiagnostic: (diag) => stderr(diagnostic(`${diag.extensionId}: ${diag.message}`)),
         onUiNotify: (extId, text) => stderr(diagnostic(`${extId}: ${text}`)),
+        getSettings: () => headlessExtensionSettings(settings),
       });
       if (extensionRuntime.fatalError !== undefined) {
         await removeCreated(createdDirectories);

@@ -322,6 +322,47 @@ describe("interactive /reload of the Keybindings File", () => {
   });
 });
 
+describe("interactive /reload of the Settings Files", () => {
+  const writeSettings = (text: string) => writeFile(join(agentHome, "settings.json"), text);
+  const reload = (tui: FakeTui) => tui.act("session.submit", { text: "/reload", kind: "steer" });
+  const reloaded = { ok: true, handled: true } as const;
+
+  it("reads them before the Extensions, keeps the last values of a broken file and reads it once repaired", async () => {
+    const seen: number[] = [];
+    const extension: BuiltinExtensionDescriptor = {
+      id: "builtin:reader",
+      setup(api) {
+        seen.push(api.getSettings().compaction.contextWindow);
+      },
+    };
+    await writeSettings('{"compaction": {"contextWindow": 100000}}');
+    const run = await startInteractive({ builtins: [extension] });
+    await run.ready;
+    expect(seen).toEqual([100_000]);
+
+    await writeSettings('{"compaction": {"contextWindow": 250000}}');
+    expect(await reload(run.tui)).toEqual(reloaded);
+    expect(seen).toEqual([100_000, 250_000]);
+
+    await writeSettings('{"compaction": {"contextWindow": "sk-pasted-by-mistake"');
+    expect(await run.tui.reloadExtensions()).toEqual({
+      ok: true,
+      loaded: [{ id: "builtin:reader", source: "builtin" }],
+      failed: [],
+      skipped: [],
+    });
+    expect(seen).toEqual([100_000, 250_000, 250_000]);
+
+    await writeSettings('{"compaction": {"contextWindow": 300000}}');
+    expect(await reload(run.tui)).toEqual(reloaded);
+    expect(seen).toEqual([100_000, 250_000, 250_000, 300_000]);
+    expect(noticesOf(run.tui.latest())).toEqual([
+      "Could not reload settings.json: it is not valid JSON. Keeping its last loaded values.",
+    ]);
+    expect(await run.quit()).toBe(0);
+  });
+});
+
 describe("interactive extension commands and argument completions", () => {
   it("gives up on a completion that never answers after the default 1_000 ms", async () => {
     const extension: BuiltinExtensionDescriptor = {

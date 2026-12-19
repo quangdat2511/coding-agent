@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
 import { chmod, cp, mkdir, readdir, realpath, symlink } from "node:fs/promises";
-import { basename, delimiter, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { createCustomProvider } from "@coding-agent/ai";
 import type { ChildProcessLauncher } from "@coding-agent/tools";
 import { openRun } from "../src/agent-run-factory.ts";
@@ -2027,6 +2027,92 @@ describe("headless extension defaults and --extension wiring", () => {
           );
         },
         env: { CODING_AGENT_HOME: "agent-home" },
+      },
+    );
+  });
+
+  it("gives an --extension the checked compaction and retry values and the defaults of every other key", async () => {
+    const settingsFile = {
+      compaction: { contextWindow: 500_000 },
+      retry: { maxRetries: 4 },
+      cacheWarming: "streaming",
+      notices: { cacheWarming: true },
+      steeringMode: "all",
+      followUpMode: secret,
+      defaultModel: "google/gemini-2.5-flash",
+      defaultThinkingLevel: "bogus",
+      scopedModels: ["google/gemini-2.5-flash"],
+      apiKey: secret,
+    };
+    const { prepare: writeSettingsFile } = withSettings((path) =>
+      Bun.write(path, JSON.stringify(settingsFile)),
+    );
+    await runNamedTask(
+      replayInOrder(readOnlyRun),
+      async ({ result, stderr, repoRoot }) => {
+        expect(result.exitCode).toBe(0);
+        expect(stderr).not.toContain(secret);
+        expect(stderr).not.toMatch(/followUpMode|defaultThinkingLevel/);
+        const seen = await Bun.file(join(dirname(repoRoot), "settings-seen.json")).json();
+        const expected = {
+          compaction: {
+            enabled: true,
+            contextWindow: 500_000,
+            outputReserve: 16_384,
+            keptMessagesBudget: 20_000,
+          },
+          retry: { enabled: true, maxRetries: 4 },
+          cacheWarming: "off",
+          notices: { cacheWarming: false },
+          steeringMode: "one-at-a-time",
+          followUpMode: "one-at-a-time",
+          scopedModels: [],
+        };
+        expect(seen).toEqual({
+          setup: expected,
+          sessionStart: expected,
+          keys: [
+            "compaction",
+            "retry",
+            "cacheWarming",
+            "notices",
+            "steeringMode",
+            "followUpMode",
+            "defaultModel",
+            "defaultThinkingLevel",
+            "scopedModels",
+          ],
+          unset: { defaultModel: true, defaultThinkingLevel: true },
+          frozen: true,
+        });
+      },
+      {
+        extensions: ["settings-ext.ts"],
+        prepare: async (repoRoot, outputDir, directory) => {
+          await writeSettingsFile(repoRoot, outputDir, directory);
+          await Bun.write(
+            join(directory, "settings-ext.ts"),
+            [
+              "import { writeFileSync } from 'node:fs';",
+              "import { join } from 'node:path';",
+              "const seen = {};",
+              "export default function (api) {",
+              "  const first = api.getSettings();",
+              "  seen.setup = first;",
+              "  seen.keys = Object.keys(first);",
+              "  seen.unset = {",
+              "    defaultModel: first.defaultModel === undefined,",
+              "    defaultThinkingLevel: first.defaultThinkingLevel === undefined,",
+              "  };",
+              "  seen.frozen = Object.isFrozen(first) && Object.isFrozen(first.compaction);",
+              "  api.on('session_start', () => {",
+              "    seen.sessionStart = api.getSettings();",
+              "    writeFileSync(join(import.meta.dir, 'settings-seen.json'), JSON.stringify(seen));",
+              "  });",
+              "}",
+            ].join("\n"),
+          );
+        },
       },
     );
   });
