@@ -355,6 +355,36 @@ describe("the coding-agent executable on the interactive path", () => {
     15_000,
   );
 
+  it.skipIf(noPseudoTerminal)(
+    "reports a configuration-blocked model from the Settings File",
+    async () => {
+      await withTemporaryDirectory(async (root) => {
+        const home = agentHome(root).CODING_AGENT_HOME;
+        const settingsFile = join(home, "settings.json");
+        await Bun.write(settingsFile, JSON.stringify({ defaultModel: "google/gemini-2.5-flash" }));
+        await Bun.write(
+          join(home, "models.json"),
+          JSON.stringify({
+            providers: {
+              google: { apiKeyEnv: "WORK_GOOGLE_KEY" },
+              broken: { variant: "chat_completions" },
+            },
+          }),
+        );
+        const { child, output } = startCliOnTerminal([], root, {
+          GOOGLE_API_KEY: secret,
+          WORK_GOOGLE_KEY: "synthetic-work-google-key",
+        });
+        expect(await child.exited).toBe(2);
+        expect(output()).toContain(
+          `defaultModel in ${settingsFile} has an unusable provider configuration`,
+        );
+        expect(output()).toContain("models.json");
+      });
+    },
+    15_000,
+  );
+
   it("exits 2 and points to coding-agent run when its output is not a terminal", async () => {
     const { exitCode, stdout, stderr } = await run(provider, { GOOGLE_API_KEY: secret });
 

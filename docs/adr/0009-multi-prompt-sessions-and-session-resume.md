@@ -505,11 +505,12 @@ Note.
 #### 4.12 Listing
 
 - A Repository Root's Sessions are the `*.jsonl` files in its folder whose header `repoRoot`
-  matches, each read in full. An entry gives the Session name, the last activity (the time of the
-  last line), the number of Coding Tasks (`run_started` lines, so Steers do not count), the
-  Session's model, and a status (§7.6).
-- **Amendment (CDA-375).** Last activity is the timestamp of the last activity record. A
-  system prompt rebuild or interrupted-run repair from inspection does not move the Session.
+  matches, each read in full. An entry gives the Session name, the last activity, the number of
+  Coding Tasks (`run_started` lines, so Steers do not count), the Session's model, and a status
+  (§7.6).
+- **Amendment (CDA-375).** Last activity is the timestamp of the last activity record. System
+  prompt rebuilds, interrupted-run repairs and Extension state entries do not change the order
+  of Sessions in history.
 - Entries are ordered by newest activity, and `--continue` uses the same order, not file mtime. Only
   a newer file, whose lines this build cannot read, is placed by its mtime (CDA-193).
 - Damaged and newer files are listed and marked. One listing function serves `session.list` and
@@ -1334,8 +1335,7 @@ coding-agent sessions [--repo-root <dir>] [--worktree <name>] [--json]
 
 A legacy Session's last physical Model Turn supplies its selection when there is no
 `session_model_selected` record. A deliberate selection counts as activity. Opening a Session
-for inspection, including rebuilding its system prompt or closing an interrupted Agent Run's
-records, does not advance its activity.
+for inspection does not advance its activity (§4.12).
 
 - **Amendment (CDA-371).** A model read from a Session is looked up by its saved provider and id.
   A selected model row also supplies an exact identity. Only typed Model References use the grammar

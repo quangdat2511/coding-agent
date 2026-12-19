@@ -249,7 +249,8 @@ The picker opens on the newest Session that is not the current one. If another t
 Session after the picker listed it, `Enter` shows "was just opened in another terminal" and dims the
 row. A resumed Session takes its saved selection. When the selection is absent or unusable, the
 current model stays in memory with a notice that gives the reason. The next accepted Coding Task
-saves the retained selection. Model flags apply at the initial opening.
+saves the retained model. A deliberate selection saves the chosen model immediately. Model flags
+apply at the initial opening.
 
 If Follow-ups wait in the Prompt Queue, the first `Ctrl+N` or `Enter` asks first and gives their
 number. The second press, as the next key, discards them and switches. During a Coding Task both
