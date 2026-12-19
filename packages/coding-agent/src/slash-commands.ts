@@ -30,6 +30,7 @@ export type BuiltinSlashCommandName =
   | "resume"
   | "compact"
   | "reload"
+  | "settings"
   | "hotkeys"
   | "help"
   | "quit";
@@ -51,6 +52,7 @@ const BUILTINS: readonly SlashCommandEntry[] = Object.freeze(
       name: "reload",
       description: "Reload Extensions, Prompt Templates, and the Keybindings File",
     },
+    { name: "settings", description: "View and edit Coding Agent settings" },
     { name: "hotkeys", description: "List the keys in effect" },
     { name: "help", description: "List the available Slash Commands" },
     { name: "quit", description: "Quit Coding Agent" },

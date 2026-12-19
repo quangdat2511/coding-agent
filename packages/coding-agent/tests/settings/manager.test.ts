@@ -617,6 +617,20 @@ describe("SettingsManager load errors", () => {
     ]);
   });
 
+  it("records the warning once however many changes a broken file keeps out", async () => {
+    const storage = new InMemorySettingsStorage({ global: "not json" });
+    const manager = await SettingsManager.fromStorage(storage, { sections });
+    manager.drainErrors();
+
+    await manager.set("theme", "dark", "global");
+    await manager.set("theme", "light", "global");
+    const warning = "Changes to settings.json are not saved while it is not valid JSON.";
+    expect(messagesOf(manager)).toEqual([warning]);
+
+    await manager.unset("theme", "global");
+    expect(messagesOf(manager)).toEqual([warning]);
+  });
+
   it("strips a byte order mark before parsing", async () => {
     const storage = new InMemorySettingsStorage({ global: '\uFEFF{"theme":"dark"}' });
     const manager = await SettingsManager.fromStorage(storage, { sections });

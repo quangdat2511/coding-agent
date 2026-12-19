@@ -15,6 +15,8 @@ import {
   type SessionSwitch,
   type SessionSwitcher,
 } from "../src/session-controller.ts";
+import { SettingsManager } from "../src/settings/manager.ts";
+import { InMemorySettingsStorage } from "../src/settings/storage.ts";
 import type { ExtensionCommandRegistration } from "../src/slash-commands.ts";
 import { attachTui, type RequestArgumentCompletions } from "../src/tui-adapter.ts";
 import { heldCompactions } from "./support/held-compactions.ts";
@@ -91,6 +93,7 @@ describe("attachTui slashCommands and argument completions", () => {
         "resume",
         "compact",
         "reload",
+        "settings",
         "hotkeys",
         "help",
         "quit",
@@ -108,6 +111,7 @@ describe("attachTui slashCommands and argument completions", () => {
         "resume",
         "compact",
         "reload",
+        "settings",
         "hotkeys",
         "help",
         "quit",
@@ -448,6 +452,65 @@ describe("attachTui Manual Compaction", () => {
       expect(models.slice(shownRow + 1).every((model) => model.compaction === undefined)).toBe(
         true,
       );
+    } finally {
+      detach();
+    }
+  });
+});
+
+describe("attachTui settings", () => {
+  it("carries open_settings, settings.get and settings.update between the TUI and the controller", async () => {
+    const storage = new InMemorySettingsStorage();
+    const controller = createSessionController({
+      session: { id: "44444444-4444-4444-8444-444444444444", systemPrompt: "sys" },
+      root: "/repo",
+      model: { provider: "google", id: "gemini-test" },
+      limits: LIMITS,
+      openRun: unusedOpenRun,
+      settings: await SettingsManager.fromStorage(storage, { env: {} }),
+    });
+    let handlers: TuiHandlers | undefined;
+    const { detach } = attachTui(controller, (props): TuiHandle => {
+      handlers = props.handlers;
+      return { update() {}, async unmount() {} };
+    });
+
+    try {
+      expect(
+        await handlers?.onAction("session.submit", { text: "/settings", kind: "steer" }),
+      ).toEqual({ ok: true, handled: true, clientAction: { type: "open_settings" } });
+
+      const opened = await handlers?.onAction("settings.get", {});
+      const steeringMode = expect.objectContaining({
+        key: "steeringMode",
+        effectiveValue: "one-at-a-time",
+        effectiveSource: "default",
+      });
+      expect(opened).toMatchObject({ ok: true, snapshot: { globalFile: {}, repoFile: {} } });
+      expect(opened?.ok && opened.snapshot.entries).toContainEqual(steeringMode);
+
+      const changed = await handlers?.onAction("settings.update", {
+        key: "steeringMode",
+        scope: "global",
+        value: "all",
+      });
+      expect(changed).toMatchObject({ ok: true, persisted: true });
+      expect(changed?.ok && changed.snapshot.entries).toContainEqual(
+        expect.objectContaining({
+          key: "steeringMode",
+          effectiveValue: "all",
+          effectiveSource: "global",
+        }),
+      );
+      expect(storage.text("global")).toBe('{\n  "steeringMode": "all"\n}\n');
+
+      expect(
+        await handlers?.onAction("settings.update", {
+          key: "scopedModels",
+          scope: "global",
+          value: null,
+        }),
+      ).toEqual({ ok: false, reason: { code: "read_only" } });
     } finally {
       detach();
     }

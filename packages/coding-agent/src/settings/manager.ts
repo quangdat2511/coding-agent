@@ -473,7 +473,10 @@ export class SettingsManager {
   async #persist(scope: SettingScope): Promise<SettingsWriteOutcome> {
     const { label } = this.#files[scope];
     const notSaved = (message: string): SettingsWriteOutcome => {
-      this.#errors.push({ kind: "write", scope, message });
+      // Each change retries the write, so a file that stays broken would repeat its warning.
+      if (!this.#errors.some((error) => error.message === message)) {
+        this.#errors.push({ kind: "write", scope, message });
+      }
       return { persisted: false };
     };
     if (scope === "repo" && this.#repoState.kind !== "trusted") {

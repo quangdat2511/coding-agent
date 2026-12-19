@@ -69,6 +69,14 @@ import type {
 } from "./session-log.ts";
 import { type NameSession, provisionalSessionName } from "./session-name.ts";
 import { type LatestCompaction, transcriptOf } from "./session-transcript.ts";
+import type { SettingsSnapshot } from "./settings/snapshot.ts";
+import {
+  type AcceptedSettingUpdate,
+  type SettingsPort,
+  type SettingUpdate,
+  type SettingUpdateRefusal,
+  updateSetting,
+} from "./settings/update.ts";
 import {
   type BuiltinSlashCommandName,
   buildSlashCommandRegistry,
@@ -197,6 +205,7 @@ type NothingToCompact = { readonly code: "nothing_to_compact" };
 // (ADR 0014 §2.3).
 export type ClientAction =
   | { readonly type: "open_picker" }
+  | { readonly type: "open_settings" }
   | { readonly type: "show_hotkeys" }
   | { readonly type: "confirm_new"; readonly count: number }
   | { readonly type: "confirm_quit"; readonly count: number };
@@ -350,6 +359,18 @@ export interface ControllerActions {
     readonly args: { readonly compactionId: string };
     readonly reply: Promise<Reply<object, Settled | Stopping>>;
   };
+  readonly "settings.get": {
+    readonly args: Readonly<Record<string, never>>;
+    readonly reply: Promise<
+      Reply<{ readonly snapshot: SettingsSnapshot }, Compacting | Reloading | Stopping>
+    >;
+  };
+  readonly "settings.update": {
+    readonly args: SettingUpdate;
+    readonly reply: Promise<
+      Reply<AcceptedSettingUpdate, SettingUpdateRefusal | Compacting | Reloading | Stopping>
+    >;
+  };
 }
 
 export type ActionId = keyof ControllerActions;
@@ -495,6 +516,8 @@ export interface SessionControllerOptions extends RunModelSelection {
   readonly root: string;
   readonly getAutoCompactEnabled?: () => boolean;
   readonly modelSettings?: ModelSettings;
+  // Left out, `settings.get` and `settings.update` reject.
+  readonly settings?: SettingsPort;
   // Applied to each Agent Run; nothing limits a whole Session.
   readonly limits: RunLimits;
   readonly openRun: OpenAgentRun;
@@ -556,6 +579,9 @@ export const NO_EXTENSION_RELOAD = "Extensions cannot be reloaded here";
 export const NO_COMPACTION = "Compaction is not available here";
 export const UNREQUESTED_CANCELLATION =
   "the compaction reported a cancellation that was not requested";
+
+// The error of a settings Action when the controller has no Settings Manager.
+export const NO_SETTINGS = "Settings are not available here";
 
 // The most Unicode code points of trimmed focus text that `session.compact` takes.
 const FOCUS_LIMIT = 2_000;
@@ -1454,7 +1480,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   const isAllowedDuringRun = (command: string): boolean =>
-    command === "help" || command === "hotkeys";
+    command === "help" || command === "hotkeys" || command === "settings";
 
   // Runs a discard-confirming built-in (`/new` or `/quit`): executes immediately when no Follow-ups
   // wait, or returns the matching `ClientAction` with the waiting count (ADR 0014 §1.2, §2.3).
@@ -1498,6 +1524,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
         const reply = await reloadExtensions();
         return reply.ok ? { ok: true, handled: true } : { ok: false, reason: reply.reason };
       }
+      case "settings":
+        return { ok: true, handled: true, clientAction: { type: "open_settings" } };
       // Only the TUI knows the keys in effect, so it adds the block itself (ADR 0017 §3).
       case "hotkeys":
         return { ok: true, handled: true, clientAction: { type: "show_hotkeys" } };
@@ -2117,6 +2145,32 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return ok;
   }
 
+  function settingsGuard() {
+    if (stopping) return refused("stopping");
+    if (reloading) return refused("reloading");
+    if (compaction !== undefined) return refused("compacting");
+    return undefined;
+  }
+
+  function settingsPort(): SettingsPort {
+    if (options.settings === undefined) throw new Error(NO_SETTINGS);
+    return options.settings;
+  }
+
+  async function getSettings(): ControllerActions["settings.get"]["reply"] {
+    const blocked = settingsGuard();
+    if (blocked !== undefined) return blocked;
+    return redactValue({ ok: true, snapshot: settingsPort().getSnapshot() }, redact);
+  }
+
+  async function changeSetting(
+    update: ControllerActions["settings.update"]["args"],
+  ): ControllerActions["settings.update"]["reply"] {
+    const blocked = settingsGuard();
+    if (blocked !== undefined) return blocked;
+    return redactValue(await updateSetting(settingsPort(), update), redact);
+  }
+
   async function runShortcut(command: string): Promise<void> {
     if (stopping || transitioning || reloading) return;
     try {
@@ -2145,6 +2199,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     "app.quit": quitApp,
     "session.compact": compactSession,
     "compaction.cancel": cancelCompaction,
+    "settings.get": getSettings,
+    "settings.update": changeSetting,
   };
 
   async function commandWaitForIdle(signal: AbortSignal): Promise<void> {
