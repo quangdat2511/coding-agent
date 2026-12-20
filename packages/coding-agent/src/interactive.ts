@@ -63,6 +63,7 @@ import {
 } from "./session-switcher.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
 import { type DiskSettingsManagerOptions, SettingsManager } from "./settings/manager.ts";
+import { reloadSettingsNotices } from "./settings/reload.ts";
 import { createPreProjectSettingsTrustGate } from "./settings/trust.ts";
 import { type AttachOptions, attachTui, type RenderTui } from "./tui-adapter.ts";
 import { gitThrough, type OpenedWorktree, openWorktree } from "./worktree.ts";
@@ -548,10 +549,7 @@ export async function runInteractiveWithDirectory(
       modelSettings: liveModelSettings(getSettings),
       settings: settingsManager,
       // Fail-open: a Settings File that cannot be read keeps its last loaded values.
-      reloadSettings: async () => {
-        await settingsManager.reload();
-        return settingsManager.drainErrors().map(({ message }) => redact(message));
-      },
+      reloadSettings: () => reloadSettingsNotices(settingsManager, redact),
       openRun: runs.open,
       compact: runs.compact,
       redact,

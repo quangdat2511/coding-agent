@@ -13,6 +13,7 @@ import {
   type SessionExtensions,
 } from "../src/session-controller.ts";
 import { SettingsManager } from "../src/settings/manager.ts";
+import { reloadSettingsNotices } from "../src/settings/reload.ts";
 import { createPreProjectSettingsTrustGate } from "../src/settings/trust.ts";
 import { scriptedAgent } from "./support/scripted-agent.ts";
 import { SAVED_SESSION_ID } from "./support/session-file.ts";
@@ -67,11 +68,9 @@ function start(options: Partial<Omit<SessionControllerOptions, "session">>) {
   return { controller, notices };
 }
 
-// The same port as the interactive path: reload, then drain the value-free notices.
-const reloaderOf = (manager: SettingsManager) => async () => {
-  await manager.reload();
-  return manager.drainErrors().map(({ message }) => message);
-};
+// The same port as the interactive path.
+const reloaderOf = (manager: SettingsManager) => () =>
+  reloadSettingsNotices(manager, (text) => text);
 
 async function diskManager(): Promise<SettingsManager> {
   return await SettingsManager.create({
@@ -220,7 +219,7 @@ describe("Session Controller extensions.reload and the Settings Files", () => {
     await runtime.shutdown("quit");
   });
 
-  it("writes nothing to a file that a reload found broken, and writes again once it is repaired", async () => {
+  it("writes nothing to a file that a reload found broken, writes again once it is repaired, and never shows that failed write as a reload problem", async () => {
     await writeSettings('{"cacheWarming": "idle"}');
     const manager = await diskManager();
     const { controller, notices } = start({
@@ -250,9 +249,9 @@ describe("Session Controller extensions.reload and the Settings Files", () => {
       cacheWarming: "off",
       $schema: "kept",
     });
+    // The failed write came back in the reply of the write, so the second reload shows nothing.
     expect(notices().map(({ text }) => text)).toEqual([
       "Could not reload settings.json: it is not valid JSON. Keeping its last loaded values.",
-      "Changes to settings.json are not saved while it is not valid JSON.",
     ]);
   });
 
