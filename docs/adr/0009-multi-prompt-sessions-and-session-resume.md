@@ -1328,7 +1328,7 @@ coding-agent sessions [--repo-root <dir>] [--worktree <name>] [--json]
 
 1. Initial `--model` and optional `--provider`.
 2. The saved selection of the Session opened by `--continue` or `--session`, if present.
-3. `defaultModel` from the Global Settings File.
+3. `defaultModel` from the Effective Settings (ADR 0016 §3.3).
 4. The saved selection of the most recently active Session with a selection in the Repository Root.
 5. The equivalent history of the starting checkout, only when started with `--worktree`.
 6. Exit 2 with `No model: pass --model`.
@@ -1881,7 +1881,7 @@ On 2026-12-17, [CDA-448](https://datn-fit-hcmus.atlassian.net/browse/CDA-448)
   during an active `Agent Run`, refused `compacting` during `Manual Compaction`), and `Session
   Controller` adds JSON-only Actions `settings.get` and `settings.update({ key, scope, value |
   null })` (see ADR 0016 §4.2).
-- **Startup `defaultModel` slot** (§9.5, **Amendment (CDA-375)**): the Settings File's
+- **Startup `defaultModel` slot** (§9.5, **Amendment (CDA-375)**): the Effective Settings'
   `defaultModel` is checked after the resumed Session's selection and before history. A configured
   reference that cannot resolve exits 2 with a value-free or redacted diagnostic.
 

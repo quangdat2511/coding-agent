@@ -93,10 +93,9 @@ the Session is saved in a [Session file](#session-files), and
 [`--continue`](#continuing-a-session) or [`--session`](#opening-a-session-by-id) opens it again.
 
 Until the model names it, the Session name is the first non-empty line of the first Coding Task.
-When that Coding Task starts, Coding Agent also asks the Session's model, through the same
-connection, to name the Session in at most 6 words (ADR 0009 §4.10). The request runs beside the
-Agent Run, with no tools and a 30 s timeout. It counts against no Run Limit and adds nothing to the
-Session view. Coding Agent requests an output cap of 1,024 tokens for `anthropic` and applies
+When its first Model Turn starts, Coding Agent also asks the model of that turn to name the Session
+in at most 6 words (ADR 0009 §4.10). The request runs beside the Agent Run, with no tools and a 30 s
+timeout. It counts against no Run Limit and adds nothing to the Session view. Coding Agent requests an output cap of 1,024 tokens for `anthropic` and applies
 the model's known Output Limit ([ADR 0004 §2](../../docs/adr/0004-package-apis-and-dependency-direction.md)).
 The other providers keep their default, as described in [Model settings](#model-settings).
 Coding Agent keeps the first line of the answer, without control characters or quotes, redacted and cut
@@ -692,9 +691,9 @@ The `compaction` key holds the four settings of
 - The Session Controller's `session.compact { focus? }` runs a Manual Compaction while no Agent Run
   is active, whatever `enabled` says, and the thrash guard does not count it.
   `createManualCompaction` (`src/compaction/manual-compaction.ts`) refuses with
-  `nothing_to_compact` before any model call, then runs `runCompaction` on the Session's model. The
-  controller checks the result with `applyCompaction` and writes one `compaction` record whatever
-  the outcome. `/compact` does not call the Action yet.
+  `nothing_to_compact` before any model call, then runs `runCompaction` on the model of the
+  Session's last Model Turn. The controller checks the result with `applyCompaction` and writes one
+  `compaction` record whatever the outcome. `/compact` does not call the Action yet.
 - Both Evaluation Profiles read the same file and variable. `--profile terminalbench` changes only
   the Run Limits. A TerminalBench container has no Global Settings File, so an evaluation uses the defaults
   unless the job passes the variable.

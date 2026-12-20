@@ -344,8 +344,10 @@ Repository `Settings File`s and aligning with `CONTEXT.md`'s **Model Reference**
 4. Repository Root history, then starting-checkout history when opened with `--worktree`.
 5. Exit code 2 with `No model: pass --model`.
 
-CDA-375 reads the key from the Global Settings File through the shared loader. The Effective
-Settings rules in this record apply when the two-tier manager is wired into startup.
+The value comes from the Effective Settings, so a trusted Repository Settings File can set it. This
+order follows [CDA-261](https://datn-fit-hcmus.atlassian.net/browse/CDA-261) and supersedes the one
+in [CDA-431](https://datn-fit-hcmus.atlassian.net/browse/CDA-431), which CDA-455 built and which
+read `defaultModel` only after history.
 
 When startup reaches step 3 and a syntactically valid `defaultModel` fails resolution against
 `ProviderDirectory`, exit with code `2` and a credential-safe message naming the setting and file —

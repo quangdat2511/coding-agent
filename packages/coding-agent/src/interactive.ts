@@ -106,7 +106,7 @@ import {
 // branch are both gone is refused rather than created (§6.10). With `--resume`, a new
 // Session starts and the TUI opens with the Session picker showing. Ctrl+N and Ctrl+R switch to a
 // new Session or another saved one of the same root, through the Session Controller. Without
-// `--model`, the model follows the Session, then `defaultModel`. One Settings Manager holds the
+// `--model`, the model comes from the source that ADR 0009 §9.5 picks. One Settings Manager holds the
 // Effective Settings from startup to the end of the run, and a problem in a Settings File is a
 // startup notice.
 

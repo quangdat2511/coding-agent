@@ -3372,10 +3372,6 @@ describe("the model, without --provider and --model", () => {
         name: "the model of the Session that --session resumes",
         setup: { withoutModel: true, session: { id: SESSION_ID, anyRoot: true } },
       },
-      {
-        name: "the model of the newest Session with a Model Turn",
-        setup: { withoutModel: true, sessionId: NEW_ID },
-      },
     ])("never reads it when $name applies", async ({ setup }) => {
       await save(SESSION_ID, "used last", "12:00", lite);
       await setDefault("nobody/no-such-model");
@@ -3926,25 +3922,11 @@ describe("a Session started with --worktree", () => {
     await finish(run);
   }, 30_000);
 
-  it("prefers the model of the starting checkout over defaultModel, and falls back to it", async () => {
+  it("uses defaultModel before the model of the starting checkout", async () => {
     await writeFile(
       join(agentHome, "settings.json"),
       JSON.stringify({ defaultModel: "google/gemini-2.5-flash" }),
     );
-    const startedWith = async () => {
-      const run = start({
-        launcher: realLauncher(),
-        worktree: { name: "fix-login" },
-        withoutModel: true,
-      });
-      await waitFor(() => run.tui.mounted() || run.stderr.length > 0, "the TUI or a refusal");
-      expect(run.stderr.join("")).toBe("");
-      const { id } = run.tui.latest().session.model;
-      await finish(run);
-      return id;
-    };
-
-    expect(await startedWith()).toBe("gemini-2.5-flash");
     const mainId = "1a2b3c4d-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
     const lite = { provider: "google", id: READ_ONLY_RUN.model, name: "Flash-Lite" };
     await writeSessionLines(folderOf(repoRoot), mainId, [
@@ -3952,7 +3934,15 @@ describe("a Session started with --worktree", () => {
       promptLine(),
       ...runLines("run-1", "tidy the docs", "11:00", { model: lite }),
     ]);
-    expect(await startedWith()).toBe(lite.id);
+    const run = start({
+      launcher: realLauncher(),
+      worktree: { name: "fix-login" },
+      withoutModel: true,
+    });
+    await waitFor(() => run.tui.mounted() || run.stderr.length > 0, "the TUI or a refusal");
+    expect(run.stderr.join("")).toBe("");
+    expect(run.tui.latest().session.model.id).toBe("gemini-2.5-flash");
+    await finish(run);
   }, 30_000);
 
   it("reads the Repository Settings File of the Worktree, not of the starting checkout", async () => {

@@ -297,10 +297,10 @@ later resolution. An invalid `defaultThinkingLevel` is ignored with its own star
 The notices keep Settings File values out of the TUI. `Ctrl+N` and `Ctrl+R` keep the startup values.
 The TUI never writes the Settings File. `coding-agent run` ignores both keys and their levels.
 
-**Amendment (CDA-375).** Interactive startup reads `defaultModel` from the same Global Settings
-File. It takes one Model Reference without globs, with colons treated literally. A malformed value
-is ignored with one startup notice that omits the value. A valid reference is resolved only when
-startup reaches that source (ADR 0009 §9.5). Selecting a model saves the Session's selection.
+**Amendment (CDA-375).** Interactive startup reads `defaultModel` from the Effective Settings
+(ADR 0016 §3.3). It takes one Model Reference without globs, with colons treated literally. A
+malformed value is ignored with one startup notice that omits the value. A valid reference is
+resolved only when startup reaches that source (ADR 0009 §9.5). Selecting a model saves the Session's selection.
 `coding-agent run` requires `--model` and ignores `defaultModel`.
 
 ### 6. The thrash guard and a failed threshold compaction
@@ -563,7 +563,11 @@ mapping for Gemini's `CONTINUATION`.
   Agent Run. Overflow Recovery fails the same way, and the Agent Run settles `MODEL_FAILURE`. A
   Manual Compaction fails too. The person switches back to the larger model or starts a new
   Session. Cutting the oldest serialized messages until the request fits was rejected, because it
-  reopens §9 for a case that needs CDA-255 first.
+  reopens §9 for a case that needs CDA-255 first. **Amendment (CDA-375).** In an interactive
+  Session, the check before the first Model Turn and a Manual Compaction send the summary request to
+  the previous physical model (§9), so this example compacts. When that model is no longer usable,
+  the check is skipped, a Manual Compaction is refused, and Overflow Recovery uses the new model, so
+  it can still fail as described.
 - The overflow text of OpenCode Go is unknown. Until a real sample is captured, the classifier can
   miss it, and then Overflow Recovery does not start for the recorded TerminalBench provider. With a
   1,000,000-token window, the recorded tasks do not come near one.
