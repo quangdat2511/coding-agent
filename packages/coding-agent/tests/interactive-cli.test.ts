@@ -401,10 +401,9 @@ describe("the coding-agent executable on the interactive path", () => {
           WORK_GOOGLE_KEY: "synthetic-work-google-key",
         });
         expect(await child.exited).toBe(2);
-        expect(output()).toContain(
-          `defaultModel in ${settingsFile} has an unusable provider configuration`,
+        expect(output().trim()).toBe(
+          `coding-agent: defaultModel in ${settingsFile} has an unusable provider configuration`,
         );
-        expect(output()).toContain("models.json");
       });
     },
     15_000,
