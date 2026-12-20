@@ -4,7 +4,7 @@ import { buildSlashCommandRegistry } from "../src/slash-commands.ts";
 const BUILTIN = { kind: "builtin" } as const;
 
 describe("buildSlashCommandRegistry", () => {
-  it("lists exactly the seven Built-in Slash Commands, with no aliases", () => {
+  it("lists exactly the eight Built-in Slash Commands, with no aliases", () => {
     const { registry, notices } = buildSlashCommandRegistry({});
     expect(registry.entries.map((entry) => [entry.name, entry.source, entry.argumentHint])).toEqual(
       [
@@ -12,12 +12,16 @@ describe("buildSlashCommandRegistry", () => {
         ["resume", BUILTIN, undefined],
         ["compact", BUILTIN, "[focus]"],
         ["reload", BUILTIN, undefined],
+        ["settings", BUILTIN, undefined],
         ["hotkeys", BUILTIN, undefined],
         ["help", BUILTIN, undefined],
         ["quit", BUILTIN, undefined],
       ],
     );
     for (const entry of registry.entries) expect(entry.description).not.toBe("");
+    expect(registry.entries.find((entry) => entry.name === "settings")?.description).toBe(
+      "View and edit Coding Agent settings",
+    );
     expect(notices).toEqual([]);
   });
 
@@ -42,7 +46,7 @@ describe("buildSlashCommandRegistry", () => {
 describe("SlashCommandRegistry.lookup for Built-in Slash Commands", () => {
   const { registry } = buildSlashCommandRegistry({});
 
-  it.each(["new", "resume", "reload", "hotkeys", "help", "quit"])(
+  it.each(["new", "resume", "reload", "settings", "hotkeys", "help", "quit"])(
     "resolves /%s with no arguments",
     (name) => {
       expect(registry.lookup(`/${name}`)).toEqual({ kind: "builtin", name });
@@ -50,7 +54,7 @@ describe("SlashCommandRegistry.lookup for Built-in Slash Commands", () => {
     },
   );
 
-  it.each(["new", "resume", "reload", "hotkeys", "help", "quit"])(
+  it.each(["new", "resume", "reload", "settings", "hotkeys", "help", "quit"])(
     "rejects arguments after /%s with invalid_args",
     (name) => {
       const result = registry.lookup(`/${name} now please`);
@@ -303,7 +307,7 @@ describe("command name validation", () => {
       extensionCommands: bad.map((name) => ({ extensionId: "ops", name, description: "Bad" })),
       promptTemplates: [{ name: "My", description: "Bad", origin: "repo" }],
     });
-    expect(registry.entries.map((entry) => entry.source.kind)).toEqual(Array(7).fill("builtin"));
+    expect(registry.entries.map((entry) => entry.source.kind)).toEqual(Array(8).fill("builtin"));
     expect(registry.lookup("/Deploy")).toEqual({ kind: "fallthrough" });
     expect(registry.lookup("/deploy:1")).toEqual({ kind: "fallthrough" });
     expect(notices.map((notice) => notice.code)).toEqual(Array(8).fill("invalid_name"));

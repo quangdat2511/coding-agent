@@ -174,6 +174,8 @@ export class SettingsManager {
     global: {},
     repo: undefined,
   };
+  // Each tier without the changes that are not in its file yet. A failed write goes back to it.
+  readonly #saved: Record<SettingScope, SettingsObject> = { global: {}, repo: {} };
   #repoState: RepoState = { kind: "none" };
   #repoExists = false;
   readonly #loadErrors: Partial<Record<SettingScope, string>> = {};
@@ -473,7 +475,10 @@ export class SettingsManager {
   async #persist(scope: SettingScope): Promise<SettingsWriteOutcome> {
     const { label } = this.#files[scope];
     const notSaved = (message: string): SettingsWriteOutcome => {
-      this.#errors.push({ kind: "write", scope, message });
+      // Each change retries the write, so a file that stays broken would repeat its warning.
+      if (!this.#errors.some((error) => error.message === message)) {
+        this.#errors.push({ kind: "write", scope, message });
+      }
       return { persisted: false };
     };
     if (scope === "repo" && this.#repoState.kind !== "trusted") {
@@ -488,30 +493,49 @@ export class SettingsManager {
     if (loadError !== undefined) {
       return notSaved(`Changes to ${label} are not saved while it ${loadError}.`);
     }
-    let applied = 0;
+    const attempted = this.#sequence;
+    let written: ReadonlyMap<string, DirtyMark> = new Map();
     try {
       await this.#storage.update(scope, (current) => {
         const parsed: Parsed =
           current === undefined ? { ok: true, value: {} } : parseSettingsText(current);
         if (!parsed.ok) throw new UnparsableFile(parsed.fault);
-        for (const [key, mark] of marks) {
-          applyPatch(parsed.value, keySegments(key), mark.value);
-          applied = Math.max(applied, mark.sequence);
-        }
+        written = new Map(marks);
+        for (const [key, mark] of written) applyPatch(parsed.value, keySegments(key), mark.value);
         return serialize(parsed.value);
       });
-      for (const [key, mark] of marks) {
-        if (mark.sequence <= applied) marks.delete(key);
+      for (const [key, mark] of written) {
+        applyPatch(this.#saved[scope], keySegments(key), cloneSettings(mark.value));
+        if (marks.get(key) === mark) marks.delete(key);
       }
       if (scope === "repo") this.#repoExists = true;
       return { persisted: true };
     } catch (error) {
       if (!(error instanceof UnparsableFile)) {
+        this.#undo(scope, attempted);
         return notSaved(`Could not save ${label}: it ${faultOf(error, "written")}.`);
       }
       this.#loadErrors[scope] = error.fault;
       return notSaved(`Changes to ${label} are not saved while it ${error.fault}.`);
     }
+  }
+
+  // A change made after `upTo` stays, because a later write of its own is queued.
+  #undo(scope: SettingScope, upTo: number): void {
+    this.#restart(scope, this.#saved[scope], upTo);
+    this.#resolve();
+    this.#notify();
+  }
+
+  #restart(scope: SettingScope, saved: SettingsObject, upTo: number): void {
+    const marks = this.#dirty[scope];
+    const tier = cloneSettings(saved);
+    for (const [key, mark] of marks) {
+      if (mark.sequence > upTo) applyPatch(tier, keySegments(key), cloneSettings(mark.value));
+      else marks.delete(key);
+    }
+    this.#saved[scope] = saved;
+    this.#tiers[scope] = tier;
   }
 
   #resolve(): SettingsError[] {
@@ -571,15 +595,7 @@ export class SettingsManager {
       return;
     }
     delete this.#loadErrors[scope];
-    const marks = this.#dirty[scope];
-    for (const [key, mark] of marks) {
-      if (mark.sequence > start) {
-        applyPatch(read.value, keySegments(key), cloneSettings(mark.value));
-      } else {
-        marks.delete(key);
-      }
-    }
-    this.#tiers[scope] = read.value;
+    this.#restart(scope, read.value, start);
   }
 
   async #loadRepo(mode: LoadMode, start: number): Promise<void> {
@@ -593,6 +609,7 @@ export class SettingsManager {
       return;
     }
     this.#tiers.repo = undefined;
+    this.#saved.repo = {};
     this.#dirty.repo.clear();
     delete this.#loadErrors.repo;
   }

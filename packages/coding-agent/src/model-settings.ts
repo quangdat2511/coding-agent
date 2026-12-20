@@ -16,6 +16,17 @@ export interface ModelSettings {
   readonly defaultThinkingLevel: ThinkingLevel | undefined;
 }
 
+export function liveModelSettings(getSettings: () => ModelSettings): ModelSettings {
+  return {
+    get scopedModels() {
+      return getSettings().scopedModels;
+    },
+    get defaultThinkingLevel() {
+      return getSettings().defaultThinkingLevel;
+    },
+  };
+}
+
 const thinkingLevels = {
   off: true,
   low: true,

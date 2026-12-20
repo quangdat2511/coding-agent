@@ -269,6 +269,7 @@ describe("SessionController slash commands — startup projection and fallthroug
       "resume",
       "compact",
       "reload",
+      "settings",
       "hotkeys",
       "help",
       "quit",
@@ -325,7 +326,7 @@ describe("SessionController slash commands — guards and input hook ordering", 
     });
     expect(await controller.act("session.compact", {})).toMatchObject({ ok: true });
 
-    for (const text of ["/help", "/hotkeys", "/review", "normal task"]) {
+    for (const text of ["/help", "/settings", "/hotkeys", "/review", "normal task"]) {
       expect(await controller.act("session.submit", { text, kind: "steer" })).toEqual({
         ok: false,
         reason: { code: "compacting" },
@@ -650,9 +651,51 @@ describe("SessionController slash commands — built-in commands and ClientActio
     });
   });
 
+  it("asks the Client to open the settings with /settings, idle or during an Agent Run", async () => {
+    const opens = { ok: true, handled: true, clientAction: { type: "open_settings" } } as const;
+    const { controller, fakes } = setup();
+    expect(await controller.act("session.submit", { text: "/settings", kind: "steer" })).toEqual(
+      opens,
+    );
+    expect(fakes.runs).toHaveLength(0);
+
+    await controller.act("session.submit", { text: "running", kind: "steer" });
+    for (const kind of ["steer", "followUp"] as const) {
+      expect(await controller.act("session.submit", { text: "/settings", kind })).toEqual(opens);
+    }
+    expect(controller.state().queue.items).toEqual([]);
+
+    fakes.runs[0]?.settle(SUCCEEDED);
+    await controller.idle();
+  });
+
+  it("gives /settings to the input hook first, which can handle or replace it", async () => {
+    const seen: string[] = [];
+    const { controller } = setup({
+      extensions: {
+        dispatchInput: async ({ text }) => {
+          seen.push(text);
+          if (text === "prefs") return { action: "continue", text: "/settings", transformed: true };
+          return { action: "handled" };
+        },
+      },
+    });
+
+    expect(await controller.act("session.submit", { text: "/settings", kind: "steer" })).toEqual({
+      ok: true,
+      handled: true,
+    });
+    expect(await controller.act("session.submit", { text: "prefs", kind: "steer" })).toEqual({
+      ok: true,
+      handled: true,
+      clientAction: { type: "open_settings" },
+    });
+    expect(seen).toEqual(["/settings", "prefs"]);
+  });
+
   it("refuses unexpected arguments on zero-argument built-ins with invalid_args", async () => {
     const { controller, fakes } = setup();
-    for (const name of ["new", "resume", "reload", "hotkeys", "help", "quit"]) {
+    for (const name of ["new", "resume", "reload", "settings", "hotkeys", "help", "quit"]) {
       expect(
         await controller.act("session.submit", { text: `/${name} extra`, kind: "steer" }),
       ).toEqual({
@@ -665,16 +708,20 @@ describe("SessionController slash commands — built-in commands and ClientActio
       });
     }
 
-    // During an active run, `/help extra` still fails with invalid_args (not run_active).
+    // During an active run, the built-ins a run allows still fail with invalid_args (not run_active).
     await controller.act("session.submit", { text: "running", kind: "steer" });
-    expect(await controller.act("session.submit", { text: "/help extra", kind: "steer" })).toEqual({
-      ok: false,
-      reason: {
-        code: "invalid_args",
-        command: "help",
-        message: "/help takes no arguments.",
-      },
-    });
+    for (const name of ["help", "settings"]) {
+      expect(
+        await controller.act("session.submit", { text: `/${name} extra`, kind: "steer" }),
+      ).toEqual({
+        ok: false,
+        reason: {
+          code: "invalid_args",
+          command: name,
+          message: `/${name} takes no arguments.`,
+        },
+      });
+    }
     fakes.runs[0]?.settle(SUCCEEDED);
     await controller.idle();
   });
@@ -734,6 +781,7 @@ describe("SessionController slash commands — /help", () => {
       // Grouped by source: built-ins, extensions, prompt templates.
       expect(joined).toContain("/new");
       expect(joined).toContain("/compact [focus]");
+      expect(joined).toContain("/settings — View and edit Coding Agent settings");
       expect(joined).toContain("/help");
       expect(joined).toContain("/deploy <env>");
       expect(joined).toContain("ext:deploy-ext");
@@ -1046,6 +1094,7 @@ describe("SessionController slash commands — /reload rebuilds registry and sta
       "resume",
       "compact",
       "reload",
+      "settings",
       "hotkeys",
       "help",
       "quit",
@@ -1066,6 +1115,7 @@ describe("SessionController slash commands — /reload rebuilds registry and sta
       "resume",
       "compact",
       "reload",
+      "settings",
       "hotkeys",
       "help",
       "quit",

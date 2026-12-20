@@ -2,11 +2,9 @@ import { describe, expect, it } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { SettingsManager } from "../../src/settings/manager.ts";
 import { InMemorySettingsStorage } from "../../src/settings/storage.ts";
-import { SECRET, TRUSTING_GATE, withSettingsLayout } from "./support.ts";
+import { json, SECRET, TRUSTING_GATE, withSettingsLayout } from "./support.ts";
 
 const TRUSTED = { trustGate: TRUSTING_GATE };
-
-const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
 
 describe("Stage 4 precedence and provenance", () => {
   it("takes env, then trusted repo, then global, then the default", async () => {

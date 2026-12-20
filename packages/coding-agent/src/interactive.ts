@@ -25,6 +25,7 @@ import {
 import { watchGitBranch } from "./git-branch-watcher.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { type ReadKeybindingsText, readKeybindingsFile } from "./keybindings-file.ts";
+import { liveModelSettings } from "./model-settings.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
 import { discoverPromptTemplates } from "./prompt-templates.ts";
 import { type ProviderDirectoryStartup, prepareDirectoryStartup } from "./provider-directory.ts";
@@ -534,7 +535,6 @@ export async function runInteractiveWithDirectory(
     const invalidateCompletions = (): void => {
       completionGeneration += 1;
     };
-    const { scopedModels, defaultThinkingLevel } = getSettings();
     const controller = createSessionController({
       session,
       root: settings.repoRoot,
@@ -543,7 +543,8 @@ export async function runInteractiveWithDirectory(
       getSteeringMode: () => getSettings().steeringMode,
       getFollowUpMode: () => getSettings().followUpMode,
       limits: RUN_LIMITS_BY_PROFILE.default,
-      modelSettings: { scopedModels, defaultThinkingLevel },
+      modelSettings: liveModelSettings(getSettings),
+      settings: settingsManager,
       openRun: runs.open,
       compact: runs.compact,
       redact,

@@ -608,8 +608,8 @@ Settings File, the Global Settings File and its default. The result is the Effec
 | [`compaction.*`](#compaction-settings) | | | `CODING_AGENT_COMPACTION`, for `enabled` only | no | in the next Agent Run |
 | [`retry.*`](#transport-retry-settings) | | | | no | in the next Agent Run |
 | `defaultModel` | a Model Reference | none | | yes | at the next start |
-| `defaultThinkingLevel` | `off`, `low`, `medium`, `high`, `max` | none | | yes | at the next start |
-| `scopedModels` | Model References, or objects with `model` and `thinkingLevel` | `[]` | | yes | at the next start |
+| `defaultThinkingLevel` | `off`, `low`, `medium`, `high`, `max` | none | | yes | at once |
+| `scopedModels` | Model References, or objects with `model` and `thinkingLevel` | `[]` | | yes | at once |
 
 `defaultThinkingLevel` and `scopedModels` are read and checked, but nothing uses them yet.
 
@@ -618,9 +618,18 @@ ignores it there with a notice. It ignores a key that it does not know, so a fil
 newer build still works.
 
 One Settings Manager (`src/settings/manager.ts`) holds the Effective Settings while the interactive
-path runs. It reads the files once, at startup, so Ctrl+N and Ctrl+R do not read them again. The
-last column applies to a change made through the Settings Manager. Quit waits until every change is
-written.
+path runs. It reads the files once, at startup, so Ctrl+N and Ctrl+R do not read them again. Quit
+waits until every change is written.
+
+`/settings` shows each setting with its value in every tier, and works during an Agent Run too. It
+changes a setting in the Global Settings File, or in a trusted Repository Settings File if the
+Repository column says yes. The last column says when a change takes effect. `scopedModels` is
+read-only there: edit it in the file. A change that a variable or the Repository Settings File still
+overrides is saved, and the view says what overrides it. A change to a file that Coding Agent could
+not load applies until Quit, but the file stays as it is. If a write fails for another reason, such
+as a missing permission, the setting goes back to its last saved value. The TUI reads and changes
+the settings only through the `settings.get` and `settings.update` Actions of the Session
+Controller, and `src/settings/update.ts` holds the rules of a change.
 
 A missing file counts as an empty object. If a file is not valid JSON, is not a JSON object, or
 cannot be read, Coding Agent ignores the whole file:
