@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { buildSlashCommandRegistry } from "../src/slash-commands.ts";
+import { buildSlashCommandRegistry, formatHelpGroups } from "../src/slash-commands.ts";
 
 const BUILTIN = { kind: "builtin" } as const;
 
@@ -88,7 +88,7 @@ describe("SlashCommandRegistry.lookup fallthrough", () => {
     "/New",
     "/HELP",
     "/helpme",
-    "/skill:review",
+    "/skill",
     "please /new",
     "",
   ])("lets %p through as normal prompt text", (text) => {
@@ -322,5 +322,210 @@ describe("command name validation", () => {
       name: "My",
       message: expect.stringContaining("Prompt Template"),
     });
+  });
+});
+
+describe("Skills (slot 3)", () => {
+  it("updates /reload built-in description to include Skills", () => {
+    const { registry } = buildSlashCommandRegistry({});
+    const reload = registry.entries.find((entry) => entry.name === "reload");
+    expect(reload?.description).toBe(
+      "Reload Extensions, Skills, Prompt Templates, and the Keybindings File",
+    );
+  });
+
+  it("registers Skills into slot 3 between Extension Commands and Prompt Templates in discovery order", () => {
+    const { registry, notices } = buildSlashCommandRegistry({
+      extensionCommands: [{ extensionId: "ops", name: "deploy", description: "Deploy" }],
+      skills: [
+        { name: "cli-tool", description: "CLI skill", origin: "cli" },
+        {
+          name: "user-manual",
+          description: "Manual user skill",
+          origin: "user",
+          disableModelInvocation: true,
+        },
+        {
+          name: "repo-guide",
+          description: "Repo skill",
+          origin: "repo",
+          disableModelInvocation: false,
+        },
+        { name: "ext-helper", description: "Extension skill", origin: "extension" },
+      ],
+      promptTemplates: [{ name: "review", description: "Review", origin: "repo" }],
+    });
+    expect(notices).toEqual([]);
+    expect(registry.entries.map((entry) => entry.source.kind)).toEqual([
+      "builtin",
+      "builtin",
+      "builtin",
+      "builtin",
+      "builtin",
+      "builtin",
+      "builtin",
+      "builtin",
+      "extension",
+      "skill",
+      "skill",
+      "skill",
+      "skill",
+      "prompt",
+    ]);
+    const skillEntries = registry.entries.filter((entry) => entry.source.kind === "skill");
+    expect(skillEntries).toEqual([
+      {
+        name: "skill:cli-tool",
+        source: { kind: "skill", origin: "cli" },
+        description: "CLI skill",
+        argumentHint: "[args]",
+      },
+      {
+        name: "skill:user-manual",
+        source: { kind: "skill", origin: "user", disableModelInvocation: true },
+        description: "Manual user skill",
+        argumentHint: "[args]",
+      },
+      {
+        name: "skill:repo-guide",
+        source: { kind: "skill", origin: "repo" },
+        description: "Repo skill",
+        argumentHint: "[args]",
+      },
+      {
+        name: "skill:ext-helper",
+        source: { kind: "skill", origin: "extension" },
+        description: "Extension skill",
+        argumentHint: "[args]",
+      },
+    ]);
+    // disableModelInvocation is omitted when false.
+    expect("disableModelInvocation" in (skillEntries[2]?.source ?? {})).toBe(false);
+  });
+
+  it("accepts warn-and-loaded Skill names, looks up case-sensitively, and skips hard-invalid names", () => {
+    const longName = "A".repeat(70);
+    const { registry, notices } = buildSlashCommandRegistry({
+      skills: [
+        { name: "My_Skill.v2", description: "Mixed case", origin: "user" },
+        { name: "-leading--double-", description: "Hyphens", origin: "repo" },
+        { name: longName, description: "Long name", origin: "cli" },
+        { name: "", description: "Empty", origin: "user" },
+        { name: "bad name", description: "Space", origin: "user" },
+        { name: "bad:colon", description: "Colon", origin: "user" },
+        { name: "bad/slash", description: "Slash", origin: "user" },
+      ],
+    });
+    expect(registry.lookup("/skill:My_Skill.v2  arg1 arg2")).toEqual({
+      kind: "skill",
+      name: "My_Skill.v2",
+      origin: "user",
+      args: "arg1 arg2",
+    });
+    expect(registry.lookup("/skill:my_skill.v2")).toMatchObject({
+      kind: "unknown_skill",
+      name: "my_skill.v2",
+    });
+    expect(registry.lookup(`/skill:${longName}`)).toEqual({
+      kind: "skill",
+      name: longName,
+      origin: "cli",
+      args: "",
+    });
+    expect(notices.map((notice) => notice.code)).toEqual([
+      "invalid_name",
+      "invalid_name",
+      "invalid_name",
+      "invalid_name",
+    ]);
+  });
+
+  it("shadows a Skill when a tier-2 Extension Command occupies skill:<n>", () => {
+    const { registry, notices } = buildSlashCommandRegistry({
+      extensionCommands: [
+        { extensionId: "alpha", name: "skill", description: "Alpha skill cmd" },
+        { extensionId: "beta", name: "skill", description: "Beta skill cmd" },
+      ],
+      skills: [
+        { name: "1", description: "Colliding skill", origin: "repo" },
+        { name: "pdf", description: "PDF tools", origin: "user" },
+      ],
+    });
+    expect(registry.lookup("/skill:1 extra")).toEqual({
+      kind: "extension",
+      name: "skill:1",
+      extensionId: "alpha",
+      registeredName: "skill",
+      args: "extra",
+    });
+    expect(registry.lookup("/skill")).toMatchObject({
+      kind: "ambiguous_command",
+      command: "skill",
+      candidates: ["skill:1", "skill:2"],
+    });
+    expect(registry.lookup("/skill:pdf")).toEqual({
+      kind: "skill",
+      name: "pdf",
+      origin: "user",
+      args: "",
+    });
+    expect(notices.filter((notice) => notice.code === "skill_shadowed")).toEqual([
+      {
+        code: "skill_shadowed",
+        name: "1",
+        message: expect.stringMatching(/\/skill:1.*Extension Command from alpha/),
+      },
+    ]);
+  });
+
+  it("returns unknown_skill for missing /skill:<name> and bare /skill:, while bare /skill falls through", () => {
+    const { registry } = buildSlashCommandRegistry({
+      skills: [{ name: "pdf", description: "PDF tools", origin: "user" }],
+    });
+    expect(registry.lookup("/skill:missing arg")).toEqual({
+      kind: "unknown_skill",
+      name: "missing",
+      message: 'Unknown Skill "missing".',
+    });
+    expect(registry.lookup("/skill:")).toEqual({
+      kind: "unknown_skill",
+      name: "",
+      message: "Missing Skill name after /skill:.",
+    });
+    expect(registry.lookup("  /skill:   trailing")).toEqual({
+      kind: "unknown_skill",
+      name: "",
+      message: "Missing Skill name after /skill:.",
+    });
+    expect(registry.lookup("/skill")).toEqual({ kind: "fallthrough" });
+    expect(registry.lookup("/skill arg")).toEqual({ kind: "fallthrough" });
+  });
+
+  it("formats Skills in /help between Extension commands and Prompt templates", () => {
+    const { registry } = buildSlashCommandRegistry({
+      extensionCommands: [{ extensionId: "ops", name: "deploy", description: "Deploy" }],
+      skills: [
+        { name: "pdf", description: "Extract PDFs", origin: "user" },
+        {
+          name: "release",
+          description: "Release checklist",
+          origin: "repo",
+          disableModelInvocation: true,
+        },
+      ],
+      promptTemplates: [{ name: "review", description: "Review code", origin: "repo" }],
+    });
+    const groups = formatHelpGroups(registry.entries);
+    expect(groups).toHaveLength(4);
+    expect(groups[0]).toStartWith("Built-in commands:\n");
+    expect(groups[1]).toStartWith("Extension commands:\n");
+    expect(groups[2]).toBe(
+      [
+        "Skills:",
+        "  /skill:pdf [args] — Extract PDFs (user)",
+        "  /skill:release [args] — Release checklist (repo, manual)",
+      ].join("\n"),
+    );
+    expect(groups[3]).toStartWith("Prompt templates:\n");
   });
 });

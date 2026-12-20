@@ -123,7 +123,7 @@ function shouldSkipEntryName(name: string): boolean {
   return name.startsWith(".") || name === "node_modules";
 }
 
-function isValidHardName(name: string): boolean {
+export function isValidHardName(name: string): boolean {
   return name.length > 0 && !HARD_INVALID_NAME_CHARS.test(name);
 }
 
