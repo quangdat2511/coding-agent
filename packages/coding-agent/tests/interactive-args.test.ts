@@ -292,6 +292,64 @@ describe("parsing the interactive options", () => {
       args: { promptTemplates: ["/c/Users/dev/review.md"] },
     });
   });
+
+  it("accepts repeatable --skill and --no-skills independently of --no-extensions and --no-prompt-templates", () => {
+    expect(
+      parseInteractiveArgs(
+        ["--skill", "./pdf/SKILL.md", "--no-skills", "--skill=./custom-skills"],
+        cwd,
+      ),
+    ).toEqual({
+      ok: true,
+      args: {
+        repoRoot: cwd,
+        approvalPolicy: "ask",
+        skills: ["./pdf/SKILL.md", "./custom-skills"],
+        noSkills: true,
+      },
+    });
+    expect(
+      parseInteractiveArgs(["--no-extensions", "--no-prompt-templates", "--skill", "./a.md"], cwd),
+    ).toEqual({
+      ok: true,
+      args: {
+        repoRoot: cwd,
+        approvalPolicy: "ask",
+        noExtensions: true,
+        noPromptTemplates: true,
+        skills: ["./a.md"],
+      },
+    });
+    expect(parseInteractiveArgs(["--no-skills"], cwd)).toEqual({
+      ok: true,
+      args: {
+        repoRoot: cwd,
+        approvalPolicy: "ask",
+        noSkills: true,
+      },
+    });
+  });
+
+  it("normalizes Windows shell paths on --skill when platform is win32", () => {
+    expect(
+      parseInteractiveArgs(
+        ["--skill", "/c/Users/dev/pdf/SKILL.md", "--skill=/mnt/d/skills"],
+        "C:\\work",
+        "win32",
+      ),
+    ).toMatchObject({
+      ok: true,
+      args: {
+        skills: ["C:\\Users\\dev\\pdf\\SKILL.md", "D:\\skills"],
+      },
+    });
+    expect(
+      parseInteractiveArgs(["--skill", "/c/Users/dev/pdf/SKILL.md"], "/work", "linux"),
+    ).toMatchObject({
+      ok: true,
+      args: { skills: ["/c/Users/dev/pdf/SKILL.md"] },
+    });
+  });
 });
 
 describe("refusing a bad interactive invocation", () => {
@@ -506,6 +564,36 @@ describe("refusing a bad interactive invocation", () => {
       flag: "--no-prompt-templates",
       message: "--no-prompt-templates was given more than once",
     },
+    {
+      name: "a missing value for --skill",
+      argv: [...valid, "--skill"],
+      flag: "--skill",
+      message: "--skill requires a value",
+    },
+    {
+      name: "a value for --no-skills",
+      argv: [...valid, "--no-skills=yes"],
+      flag: "--no-skills",
+      message: "--no-skills takes no value",
+    },
+    {
+      name: "a repeated --no-skills",
+      argv: [...valid, "--no-skills", "--no-skills"],
+      flag: "--no-skills",
+      message: "--no-skills was given more than once",
+    },
+    {
+      name: "a short alias -s for --skill",
+      argv: [...valid, "-s", "./skill.md"],
+      flag: "-s",
+      message: 'unknown flag "-s"',
+    },
+    {
+      name: "a short alias -ns for --no-skills",
+      argv: [...valid, "-ns"],
+      flag: "-ns",
+      message: 'unknown flag "-ns"',
+    },
   ] satisfies { name: string; argv: string[]; flag?: string; message: string }[])(
     "exits with a usage error on $name",
     ({ argv, flag, message }) => {
@@ -530,6 +618,8 @@ describe("the interactive usage text", () => {
       "--trust-repo-settings",
       "--prompt-template <path>",
       "--no-prompt-templates",
+      "--skill <path>",
+      "--no-skills",
     ]) {
       expect(INTERACTIVE_USAGE).toContain(flag);
     }

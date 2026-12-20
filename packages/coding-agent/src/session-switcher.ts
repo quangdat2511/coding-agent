@@ -75,7 +75,12 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
         toolNames: built.toolNames ?? prepared.toolNames,
         codingAgent: BUILD_INFO,
       },
-      notices: skippedInstructionsNotices(built.skipped),
+      notices: [
+        ...skippedInstructionsNotices(built.skipped),
+        ...(built.skillCatalogDiagnostic === undefined
+          ? []
+          : [built.skillCatalogDiagnostic.message]),
+      ],
     };
   }
 
@@ -129,6 +134,7 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
         opened: switchOf(lock, current, () => ({
           id: sessionId,
           systemPrompt: built.builtNow.systemPrompt,
+          toolNames: built.builtNow.toolNames,
           file:
             lock === undefined
               ? undefined

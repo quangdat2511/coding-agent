@@ -3,7 +3,13 @@
  * and lifecycle runner execution (ADR 0011 §2, §3, §4, §5.5). Kept inside `src/extensions/` so
  * workspace and extension import boundaries remain isolated.
  */
-import type { RepoPath, RunEvent, ToolRegistry, WorkspaceResolver } from "@coding-agent/agent-core";
+import type {
+  ExecutableTool,
+  RepoPath,
+  RunEvent,
+  ToolRegistry,
+  WorkspaceResolver,
+} from "@coding-agent/agent-core";
 import type { TObject } from "typebox";
 import { type ExtensionCacheEvictionPlan, evictExtensionCaches } from "./cache.ts";
 import {
@@ -71,6 +77,8 @@ const DEFAULT_OBSERVER_DRAIN_GRACE_MS = 50;
 
 export interface ActiveAgentRunExtensions {
   isActive(): boolean;
+  /** Adds a core tool post-`setup()` (e.g. `read_skill` from `resources_discover`) if absent. */
+  ensureCoreTool(tool: ExecutableTool): void;
   snapshot(): {
     readonly registry: ToolRegistry;
     readonly promptMetadata: readonly ExtensionToolPromptMetadata[];
@@ -172,6 +180,16 @@ export interface ExtensionRuntimeReloadResult extends ExtensionReloadSummary {
   readonly notices: readonly string[];
 }
 
+export interface ExtensionReloadOptions {
+  /**
+   * Optional hook invoked after teardown and cache eviction and before Extension `setup()`,
+   * returning the replacement base ToolRegistry for phase-1 conditional tools (e.g. `read_skill`).
+   */
+  readonly prepareBaseTools?: () => Promise<ToolRegistry | undefined>;
+  /** When true, caller invokes `dispatchSessionStart("reload")` after `resources_discover` and prompt assembly. */
+  readonly deferSessionStart?: boolean;
+}
+
 export interface StartupExtensionRuntime {
   readonly hasActiveExtensions: boolean;
   readonly fatalError?: string;
@@ -196,7 +214,10 @@ export interface StartupExtensionRuntime {
   onSessionStart(reason: "new" | "resume", sessionId: string): Promise<void>;
   bindSession(input: SessionEntryBinding): readonly string[];
   setEntrySink(writeEntry: ((entry: StoredExtensionEntry) => void) | undefined): void;
-  reload(sessionId: string): Promise<ExtensionRuntimeReloadResult>;
+  reload(
+    sessionId: string,
+    reloadOptions?: ExtensionReloadOptions,
+  ): Promise<ExtensionRuntimeReloadResult>;
   listLoadedExtensionIds(): readonly string[];
   listShortcuts(): readonly ExtensionShortcutBinding[];
   dispatchShortcut(command: string): Promise<void>;
@@ -695,9 +716,12 @@ export async function createStartupExtensionRuntime(
 
       const active: ActiveAgentRunExtensions = {
         isActive: () => loadedHandles.length > 0,
+        ensureCoreTool: (tool) => {
+          toolManager?.ensureCoreTool(tool);
+        },
         snapshot: () => {
           if (runner === undefined || toolManager === undefined) {
-            return { registry: baseTools, promptMetadata: [] };
+            return { registry: boundBaseTools ?? baseTools, promptMetadata: [] };
           }
           const snap = toolManager.snapshot();
           return {
@@ -810,7 +834,7 @@ export async function createStartupExtensionRuntime(
     setEntrySink(writeEntry) {
       entryStore.setSink(writeEntry);
     },
-    async reload(sessionId) {
+    async reload(sessionId, reloadOptions) {
       currentSessionId = sessionId;
       if (runner !== undefined && sessionStarted) {
         await runner.shutdown({ reason: "reload" });
@@ -827,6 +851,13 @@ export async function createStartupExtensionRuntime(
 
       if (lastEvictionPlan !== undefined) {
         evictExtensionCaches(lastEvictionPlan);
+      }
+
+      if (reloadOptions?.prepareBaseTools !== undefined) {
+        const nextBaseTools = await reloadOptions.prepareBaseTools();
+        if (nextBaseTools !== undefined) {
+          boundBaseTools = nextBaseTools;
+        }
       }
 
       const evaluated = await discoverAndEvaluateCandidates(options, trustGate, true);
@@ -855,9 +886,11 @@ export async function createStartupExtensionRuntime(
         return evaluatedOnlyResult();
       }
 
-      sessionStarted = true;
-      if (loaded.runner !== undefined) {
-        await loaded.runner.dispatchSessionStart({ reason: "reload" });
+      if (reloadOptions?.deferSessionStart !== true) {
+        sessionStarted = true;
+        if (loaded.runner !== undefined) {
+          await loaded.runner.dispatchSessionStart({ reason: "reload" });
+        }
       }
 
       return {

@@ -126,6 +126,12 @@ export interface CreateExtensionToolManagerOptions {
 
 export interface ExtensionToolManager {
   beginExtensionLoad(owner: ExtensionToolOwner): ExtensionToolLoadTransaction;
+  /**
+   * Registers a core tool in the base layer after Extension `setup()` (for example, `read_skill`
+   * when readable Skills cross `0 -> >= 1` during `resources_discover`, ADR 0015 §6.4).
+   * Never overrides an existing core or Extension-registered tool of the same name.
+   */
+  ensureCoreTool(tool: ExecutableTool): void;
   snapshot(): ExtensionToolSnapshot;
   // The renderers of the tool as it is registered now, absent for a tool that has none, such as the
   // built-in ones.
@@ -996,6 +1002,19 @@ export function createExtensionToolManager(
         },
         rollback,
       };
+    },
+
+    ensureCoreTool(tool: ExecutableTool): void {
+      if (invalidated || entries.has(tool.name)) return;
+      entries.set(tool.name, {
+        tool,
+        source: "core",
+        ownerId: undefined,
+        replaceable: true,
+        wrappedBy: [],
+      });
+      revision += 1;
+      options.onRegistryChanged?.();
     },
 
     snapshot(): ExtensionToolSnapshot {

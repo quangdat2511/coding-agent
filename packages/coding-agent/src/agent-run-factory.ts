@@ -1,11 +1,13 @@
 import {
   type AgentRun,
   type ApprovalPolicy,
+  type ExecutableTool,
   type IdSource,
   type OpenRunResult,
   openAgentRun,
   type RunLimits,
   type SteerSource,
+  type ToolRegistry,
   type TranscriptCompactor,
 } from "@coding-agent/agent-core";
 import type { CacheRetention, Context, Message, ThinkingLevel } from "@coding-agent/ai";
@@ -33,14 +35,17 @@ import {
   type SessionModelRequest,
   type WarmableModelRequest,
 } from "./model-port.ts";
+import { createReadSkillTool } from "./read-skill-tool.ts";
 import { effectiveTransportRetryBound } from "./retry-settings.ts";
 import type { ModelId, RunConfig } from "./run-config.ts";
 import type { LatestCompaction } from "./session-transcript.ts";
 import type { EffectiveSettings } from "./settings/catalog.ts";
+import type { Skill } from "./skills.ts";
 import {
   type AssembleSystemPromptResult,
   assembleSystemPrompt,
   discoverProjectInstructions,
+  type SkillCatalogTruncationDiagnostic,
   type SkippedProjectInstructions,
   type SystemPromptFailure,
 } from "./system-prompt.ts";
@@ -153,6 +158,18 @@ export interface ModelAgentRuns {
   readonly compact: CompactSession;
 }
 
+export interface AgentRunSkillsBinding {
+  /** Phase-1 static Skills discovered before Extension `setup()` runs. */
+  readonly initialSkills: readonly Skill[];
+  /** Predicate deciding whether `read_skill` should be registered for the active Skills. */
+  readonly hasReadableSkill: (skills: readonly Skill[]) => boolean;
+  /**
+   * Phase-2 hook invoked right after Extension `setup()` completes and before initial system
+   * prompt assembly (fires `resources_discover("startup")` and merges Extension Skills).
+   */
+  readonly finalizeStartupSkills?: () => Promise<readonly Skill[]>;
+}
+
 export type RebuiltSystemPromptResult = AssembleSystemPromptResult & {
   readonly toolNames?: readonly string[];
 };
@@ -164,6 +181,7 @@ export type PreparedAgentRuns =
       readonly systemPrompt: string;
       readonly toolNames: readonly string[];
       readonly skippedInstructions: readonly SkippedProjectInstructions[];
+      readonly skillCatalogDiagnostic?: SkillCatalogTruncationDiagnostic;
       // Builds the system prompt again from the files as they are now, over the same tools and
       // workspace, for a Session created or resumed later in the process (ADR 0003 §5).
       readonly rebuildSystemPrompt: (
@@ -173,6 +191,12 @@ export type PreparedAgentRuns =
       readonly checkProjectInstructions?: () => Promise<
         { readonly ok: true } | SystemPromptFailure
       >;
+      // Phase-1 `/reload` hook: updates backing Skills to static discovery and returns the base
+      // ToolRegistry (with or without `read_skill`) to pass into Extension `setup()`.
+      readonly prepareReloadBaseTools?: (staticSkills: readonly Skill[]) => ToolRegistry;
+      // Phase-2 `/reload` hook: updates backing Skills after `resources_discover("reload")` and
+      // ensures `read_skill` is added if readable Skills crossed `0 -> >= 1`.
+      readonly finalizeReloadSkills?: (finalSkills: readonly Skill[]) => void;
       // The interactive path knows the model only once the Session's file is read.
       readonly withModel: (config: SessionModelConfig) => ModelAgentRuns;
       // The estimate of the system prompt and the current Tool Declarations (ADR 0013 §3).
@@ -199,6 +223,13 @@ const countToolResults = (transcript: readonly Message[]): number =>
     return count + message.content.filter((block) => block.type === "tool_result").length;
   }, 0);
 
+function withExtraTool(base: ToolRegistry, tool: ExecutableTool): ToolRegistry {
+  return {
+    get: (name) => (name === tool.name ? tool : base.get(name)),
+    list: () => [...base.list(), tool],
+  };
+}
+
 // Resolves the Repository Root, registers the tools and builds the system prompt, then returns a
 // function that takes the model and opens each Agent Run of the Session over the same tools,
 // workspace, model and Verification Policy.
@@ -208,17 +239,45 @@ export async function prepareAgentRuns(
   env: Readonly<Record<string, string | undefined>>,
   cwd: string,
   extensions?: AgentRunExtensionsBinding,
+  skills?: AgentRunSkillsBinding,
 ): Promise<PreparedAgentRuns> {
   const workspace = await createWorkspaceResolver(config.givenRepoRoot);
   if (!workspace.ok) return workspace;
   const acquirer = createToolAcquirer({ launcher, env, cwd });
-  const baseTools = createDefaultTools(launcher, acquirer);
+  const defaultTools = createDefaultTools(launcher, acquirer);
+
+  let activeSkills: readonly Skill[] = skills?.initialSkills ?? [];
+  const readSkillTool: ExecutableTool | undefined =
+    skills === undefined ? undefined : createReadSkillTool({ getSkills: () => activeSkills });
+  const baseToolsFor = (includeReadSkill: boolean): ToolRegistry =>
+    includeReadSkill && readSkillTool !== undefined
+      ? withExtraTool(defaultTools, readSkillTool)
+      : defaultTools;
+
+  let currentBaseTools = baseToolsFor(skills?.hasReadableSkill(activeSkills) ?? false);
 
   let boundExtensions: ActiveAgentRunExtensions | undefined;
   if (extensions !== undefined) {
-    const bound = await extensions.prepare({ workspace: workspace.workspace, baseTools });
+    const bound = await extensions.prepare({
+      workspace: workspace.workspace,
+      baseTools: currentBaseTools,
+    });
     if (!bound.ok) return bound;
     boundExtensions = bound.active;
+  }
+
+  const applyFinalizedSkills = (nextSkills: readonly Skill[]): void => {
+    if (skills === undefined) return;
+    const hadReadable = skills.hasReadableSkill(activeSkills);
+    activeSkills = nextSkills;
+    if (!hadReadable && skills.hasReadableSkill(activeSkills) && readSkillTool !== undefined) {
+      currentBaseTools = baseToolsFor(true);
+      boundExtensions?.ensureCoreTool(readSkillTool);
+    }
+  };
+
+  if (skills?.finalizeStartupSkills !== undefined) {
+    applyFinalizedSkills(await skills.finalizeStartupSkills());
   }
 
   const getActiveExtensions = () => (boundExtensions?.isActive() ? boundExtensions : undefined);
@@ -226,7 +285,7 @@ export async function prepareAgentRuns(
   const currentTools = () => {
     const active = getActiveExtensions();
     return active === undefined
-      ? { registry: baseTools, promptMetadata: undefined }
+      ? { registry: currentBaseTools, promptMetadata: undefined }
       : active.snapshot();
   };
 
@@ -243,6 +302,7 @@ export async function prepareAgentRuns(
       platform: process.platform,
       ...(snap.promptMetadata !== undefined ? { toolPromptMetadata: snap.promptMetadata } : {}),
       ...(extensionSections !== undefined ? { extensionSections } : {}),
+      ...(skills !== undefined ? { skills: activeSkills } : {}),
     });
     if (!assembled.ok) return assembled;
     return {
@@ -267,11 +327,24 @@ export async function prepareAgentRuns(
       .registry.list()
       .map(({ name }) => name),
     skippedInstructions: prompt.skipped,
+    ...(prompt.skillCatalogDiagnostic === undefined
+      ? {}
+      : { skillCatalogDiagnostic: prompt.skillCatalogDiagnostic }),
     rebuildSystemPrompt,
     checkProjectInstructions: async () => {
       const found = await discoverProjectInstructions(workspace.workspace);
       return found.ok ? { ok: true } : found;
     },
+    ...(skills === undefined
+      ? {}
+      : {
+          prepareReloadBaseTools: (staticSkills: readonly Skill[]) => {
+            activeSkills = staticSkills;
+            currentBaseTools = baseToolsFor(skills.hasReadableSkill(activeSkills));
+            return currentBaseTools;
+          },
+          finalizeReloadSkills: applyFinalizedSkills,
+        }),
     acquirer,
     systemPromptAndToolsTokens,
     withModel: (modelConfig) => {
@@ -339,7 +412,7 @@ export async function prepareAgentRuns(
                   },
                 };
           const active = getActiveExtensions();
-          const tools = active === undefined ? baseTools : currentTools().registry;
+          const tools = active === undefined ? currentBaseTools : currentTools().registry;
           const compactor = compactorFor({
             settings: settings.compaction,
             modelConfig,

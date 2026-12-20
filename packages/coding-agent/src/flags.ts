@@ -35,6 +35,8 @@ export const TRUST_REPO_EXTENSIONS_FLAG = "--trust-repo-extensions";
 export const TRUST_REPO_SETTINGS_FLAG = "--trust-repo-settings";
 export const PROMPT_TEMPLATE_FLAG = "--prompt-template";
 export const NO_PROMPT_TEMPLATES_FLAG = "--no-prompt-templates";
+export const SKILL_FLAG = "--skill";
+export const NO_SKILLS_FLAG = "--no-skills";
 
 export const extensionFlagHelp = {
   extension: [
@@ -68,6 +70,14 @@ export const promptTemplateFlagHelp = {
   noPromptTemplatesHeadless: [
     NO_PROMPT_TEMPLATES_FLAG,
     "optional  accepted as a no-op (Prompt Templates are interactive-only)",
+  ],
+} as const;
+
+export const skillFlagHelp = {
+  skill: [`${SKILL_FLAG} <path>`, "optional  load a Skill .md file or directory (repeatable)"],
+  noSkills: [
+    NO_SKILLS_FLAG,
+    `optional  disable Skill auto-discovery (explicit ${SKILL_FLAG} still loads)`,
   ],
 } as const;
 
