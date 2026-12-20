@@ -170,6 +170,43 @@ describe("DiskSettingsStorage", () => {
     },
   );
 
+  test.skipIf(noSymlinks)(
+    "takes the lock and writes the temporary file beside the target of a linked Global Settings File",
+    async () => {
+      await withLayout(async ({ home, globalFile }) => {
+        const dotfiles = join(dirname(home), "dotfiles");
+        const target = join(dotfiles, "settings.json");
+        await mkdir(dotfiles);
+        await mkdir(home);
+        await writeFile(target, "{}\n");
+        await symlink(target, globalFile);
+        const renames: { from: string; to: string; lockBeside: boolean; inHome: string[] }[] = [];
+        const storage = new DiskSettingsStorage({
+          home,
+          rename: async (from, to) => {
+            renames.push({
+              from,
+              to,
+              lockBeside: existsSync(`${target}.lock`),
+              inHome: await readdir(home),
+            });
+            await rename(from, to);
+          },
+        });
+
+        await storage.update("global", () => '{ "theme": "dark" }\n');
+
+        expect(renames).toHaveLength(1);
+        expect(dirname(renames[0]?.from ?? "")).toBe(dotfiles);
+        expect(renames[0]?.to).toBe(target);
+        expect(renames[0]?.lockBeside).toBe(true);
+        expect(renames[0]?.inHome).toEqual(["settings.json"]);
+        expect((await lstat(globalFile)).isSymbolicLink()).toBe(true);
+        expect(await readdir(dotfiles)).toEqual(["settings.json"]);
+      });
+    },
+  );
+
   test.skipIf(noSymlinks)("refuses to read or write a link to a missing file", async () => {
     await withLayout(async ({ home, globalFile }) => {
       const dotfiles = join(dirname(home), "dotfiles");

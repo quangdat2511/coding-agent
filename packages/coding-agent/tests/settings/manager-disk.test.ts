@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { chmod, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { DiskSettingsStorage } from "../../src/settings/disk-storage.ts";
 import { SettingsManager } from "../../src/settings/manager.ts";
 import { permissionsIgnored, symlinksDisallowed } from "../support/platform.ts";
 import {
   expectNoSecret,
+  RecordingStorage,
   refusalOf,
   SECRET,
   type SettingsLayout,
@@ -171,6 +173,34 @@ describe("SettingsManager on disk", () => {
       expect(manager.inspect("theme")).toMatchObject({ value: "dark", source: "global" });
       expect(manager.get("spendMode")).toBe("on");
       expect(refusalOf(() => manager.set("theme", "light", "repo")).code).toBe("repo_unavailable");
+    });
+  });
+
+  test("reads, locks and writes once a file that is both tiers, at startup and at reload", async () => {
+    await withLayout(async ({ repoRoot, repoFolder, repoFile }) => {
+      await writeFile(repoFile, '{ "$schema": "./schema.json", "theme": "dark" }');
+      const storage = new RecordingStorage(new DiskSettingsStorage({ home: repoFolder, repoRoot }));
+      const manager = await SettingsManager.fromStorage(storage, {
+        sections: TEST_SECTIONS,
+        env: {},
+        trustGate: TRUSTING_GATE,
+      });
+
+      expect(storage.reads).toEqual(["global"]);
+      expect(await manager.set("notices.tips", true, "global")).toEqual({ persisted: true });
+      expect(storage.updates).toEqual(["global"]);
+      await manager.reload();
+
+      expect(storage.reads).toEqual(["global", "global"]);
+      expect(storage.updates).toEqual(["global"]);
+      expect(manager.drainErrors()).toEqual([]);
+      expect(manager.getSnapshot().repoFile).toMatchObject({ exists: false });
+      expect(await json(repoFile)).toEqual({
+        $schema: "./schema.json",
+        theme: "dark",
+        notices: { tips: true },
+      });
+      expect(await readdir(repoFolder)).toEqual(["settings.json"]);
     });
   });
 
