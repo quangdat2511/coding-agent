@@ -364,6 +364,7 @@ describe("Skills (slot 3)", () => {
       "builtin",
       "builtin",
       "builtin",
+      "builtin",
       "extension",
       "skill",
       "skill",
