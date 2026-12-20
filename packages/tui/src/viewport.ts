@@ -42,6 +42,22 @@ export function positionAt(
   return { kind: "anchored", entryId: row.entryId, offset: row.offset };
 }
 
+// The position to show once a display toggle has turned the rows `before` into `after`. When the
+// entry at the top of the view lost rows, the view moves to its first row, so its header and
+// summary row stay in sight instead of the offset landing past them.
+export function keepHeader(
+  before: readonly SessionViewRow[],
+  after: readonly SessionViewRow[],
+  position: ScrollPosition,
+): ScrollPosition {
+  if (position.kind === "following") {
+    return position;
+  }
+  const rowsOf = (rows: readonly SessionViewRow[]) =>
+    rows.filter((row) => row.entryId === position.entryId).length;
+  return rowsOf(after) < rowsOf(before) ? { ...position, offset: 0 } : position;
+}
+
 // The rows one Page Up or Page Down moves a viewport `height` rows tall: one row of the previous
 // view stays in sight, so the reader does not lose their place, and a page is at least one row.
 export function pageRows(height: number): number {

@@ -1,19 +1,16 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { fileURLToPath } from "node:url";
 import stringWidth from "string-width";
-import {
-  DEFAULT_VIEW,
-  type DisplayView,
-  type SessionViewRow,
-  sessionViewRows,
-} from "../src/rows.ts";
+import { DEFAULT_VIEW, type DisplayView, sessionViewRows } from "../src/rows.ts";
 import type { EditDiffRow, SessionViewEntry } from "../src/types.ts";
 import { createTestTerminal, type TestTerminal } from "./support/terminal.ts";
 import {
+  expand,
   FOOTER_HEIGHT,
   FRAME_COLUMNS,
   HEADER_HEIGHT,
   mountOn,
+  plainText,
   unmountTui,
   viewport,
 } from "./support/tui.ts";
@@ -59,8 +56,6 @@ const context = (lineNumber: number, text: string): EditDiffRow => ({
 });
 const GAP: EditDiffRow = { kind: "gap" };
 const TRUNCATED: EditDiffRow = { kind: "truncated" };
-
-const plainText = (row: SessionViewRow) => row.spans.map((span) => span.text).join("");
 
 // The text of the rows of one entry laid out at `columns`.
 function layout(entry: SessionViewEntry, columns: number): string[] {
@@ -328,12 +323,6 @@ function mount(sessionView: readonly SessionViewEntry[]) {
     VIEWPORT_ROWS + HEADER_HEIGHT + FOOTER_HEIGHT,
   );
   return { tui: mountOn(terminal, { sessionView }), terminal };
-}
-
-// A diff is the output of a Tool Call, which starts collapsed: Ctrl+O expands it.
-async function expand(tui: ReturnType<typeof mount>["tui"], terminal: TestTerminal) {
-  await terminal.press("\u000f");
-  await tui.flush();
 }
 
 function resize(terminal: TestTerminal, columns: number) {

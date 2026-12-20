@@ -92,7 +92,13 @@ import {
   STEER_GOES_FIRST,
   unresumable,
 } from "./replies.ts";
-import { type DisplayView, hasDetails, sessionViewRows, TASK_MARKER } from "./rows.ts";
+import {
+  type DisplayView,
+  hasDetails,
+  type SessionViewRow,
+  sessionViewRows,
+  TASK_MARKER,
+} from "./rows.ts";
 import { type SettingsLayout, settingsField, settingsLayout } from "./settings-layout.ts";
 import {
   labelledFeedback,
@@ -114,7 +120,14 @@ import type {
   TuiHandlers,
   TuiModel,
 } from "./types.ts";
-import { FOLLOWING, pageRows, positionAt, type ScrollPosition, topRow } from "./viewport.ts";
+import {
+  FOLLOWING,
+  keepHeader,
+  pageRows,
+  positionAt,
+  type ScrollPosition,
+  topRow,
+} from "./viewport.ts";
 
 // The terminal the TUI draws on: the process's own streams in renderTui, streams backed by
 // @xterm/headless in tests. Node's stream types keep Ink out of this signature.
@@ -198,6 +211,9 @@ const UNGATED_DIALOG_ACTIONS: ReadonlySet<KeyAction["kind"]> = new Set([
   "scroll",
 ]);
 
+// The toggles of what the Session view collapses: `details.toggle` and `thinking.toggle`.
+type DisplayToggle = "details" | "thinking";
+
 // `keySet` defaults to the Windows set on Windows and under WSL, and `hints` to symbols on macOS and
 // words elsewhere (ADR 0009 §8.1).
 export function renderTui(props: {
@@ -271,6 +287,15 @@ export function mountTui(
   // Session switches.
   let detailsExpanded = false;
   let showThinking = true;
+  // Where the reader was before the last toggle moved the view, and the row it left on top. The
+  // same toggle goes back there while that row is still on top.
+  let toggled:
+    | {
+        readonly toggle: DisplayToggle;
+        readonly from: ScrollPosition;
+        readonly top: SessionViewRow | undefined;
+      }
+    | undefined;
   // The blocks `/hotkeys` added to the Session view, each under the entry that was last when it ran.
   // Only the TUI holds them, so nothing can save them, and a Session switch drops them.
   let hotkeys: readonly { readonly after?: string; readonly entry: SessionViewEntry }[] = [];
@@ -742,6 +767,36 @@ export function mountTui(
     };
   }
 
+  // Switches one display toggle without losing the reader's place (ADR 0009 §8.7).
+  function toggleView(toggle: DisplayToggle) {
+    const { inner, frame } = measure();
+    const height = frame.sessionViewHeight;
+    const layOut = () =>
+      sessionViewRows(shownSessionView(), inner, displayView(), runningCompaction());
+    const before = layOut();
+    const top = before[topRow(before, height, position)];
+    const back =
+      toggled?.toggle === toggle &&
+      toggled.top?.entryId === top?.entryId &&
+      toggled.top?.offset === top?.offset
+        ? toggled.from
+        : undefined;
+    if (toggle === "details") {
+      detailsExpanded = !detailsExpanded;
+    } else {
+      showThinking = !showThinking;
+    }
+    // A view out of sight keeps its position, as it does in draw.
+    if (height === 0) {
+      return;
+    }
+    const after = layOut();
+    const next = back ?? keepHeader(before, after, position);
+    const nextTop = topRow(after, height, next);
+    toggled = back === undefined ? { toggle, from: position, top: after[nextTop] } : undefined;
+    position = positionAt(after, height, nextTop);
+  }
+
   // Whether the keys rest because the selected item left by itself less than QUIET_MS ago. While
   // they rest, a key reads as in the queue selection mode, even once the mode ended by itself:
   // Esc then leaves the mode, which is dropped, and does not cancel the run as in the Prompt.
@@ -878,12 +933,12 @@ export function mountTui(
           break;
         case "toggleDetails":
           if (mode === "prompt" && model.sessionView.some(hasDetails)) {
-            detailsExpanded = !detailsExpanded;
+            toggleView("details");
           }
           break;
         case "toggleThinking":
           if (mode === "prompt") {
-            showThinking = !showThinking;
+            toggleView("thinking");
           }
           break;
         case "resume":
@@ -1521,6 +1576,7 @@ export function mountTui(
     // Another Session is shown from its newest row, with nothing of the last one's queue selected.
     if (next.session.id !== previous.session.id) {
       position = FOLLOWING;
+      toggled = undefined;
       hotkeys = [];
       input = { ...input, selected: undefined, edit: undefined };
       return;

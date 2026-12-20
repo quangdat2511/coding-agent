@@ -1,13 +1,16 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import {
-  DEFAULT_VIEW,
-  type DisplayView,
-  type SessionViewRow,
-  sessionViewRows,
-} from "../src/rows.ts";
+import { DEFAULT_VIEW, type DisplayView, sessionViewRows } from "../src/rows.ts";
 import type { SessionViewEntry } from "../src/types.ts";
 import { createTestTerminal, type TestTerminal } from "./support/terminal.ts";
-import { FRAME_COLUMNS, hint, mountOn, unmountTui, viewport } from "./support/tui.ts";
+import {
+  expand,
+  FRAME_COLUMNS,
+  hint,
+  mountOn,
+  plainText,
+  unmountTui,
+  viewport,
+} from "./support/tui.ts";
 
 type ToolCall = Extract<SessionViewEntry, { kind: "tool_call" }>;
 type Assistant = Extract<SessionViewEntry, { kind: "assistant" }>;
@@ -16,8 +19,8 @@ type Compaction = Extract<SessionViewEntry, { kind: "compaction" }>;
 const CTRL_O = "\u000f";
 const CTRL_T = "\u0014";
 const CTRL_K = "\u000b";
-// Ink reads Esc followed by a letter as that letter with `meta`, which is how every terminal
-// delivers Alt+T.
+// Ink reads Esc followed by a letter as that letter with `meta`, which is what a terminal that
+// sends Alt as Meta delivers for Alt+T.
 const ALT_T = "\u001bt";
 const ALT_D = "\u001bd";
 
@@ -61,8 +64,6 @@ const compaction = (fields: Partial<Compaction> = {}): Compaction => ({
 const TOOL_HEADER = "bash npm test [succeeded]";
 const COMPACTION_HEADER = "compaction [completed, manual] 90k → 20k tokens";
 const ASSISTANT_HEADER = "assistant [completed]";
-
-const plainText = (row: SessionViewRow) => row.spans.map((span) => span.text).join("");
 
 function mount(
   sessionView: readonly SessionViewEntry[],
@@ -190,6 +191,26 @@ describe("details.toggle", () => {
       "  ▸ 3 lines of output · Ctrl+K shows them",
     );
     expect(rows(VIEW).at(-1)).toBe("  ▸ 3 lines of output · Ctrl+O shows them");
+  });
+
+  it("cuts the summary row on a narrow terminal rather than wrapping it", () => {
+    expect(sessionViewRows([toolCall()], 30, VIEW).map(plainText)).toEqual([
+      TOOL_HEADER,
+      "  ▸ 3 lines of output · Ctrl+…",
+    ]);
+  });
+
+  it("counts the lines as the expanded row breaks them, a lone carriage return included", () => {
+    const entry = toolCall({
+      result: { content: "first\rsecond\r\nthird\rexit code 0\r", isError: false },
+    });
+    expect(sessionViewRows([entry], COLUMNS, VIEW).map(plainText).at(-1)).toBe(
+      "  ▸ 4 lines of output · Ctrl+O shows them",
+    );
+    const expanded = sessionViewRows([entry], COLUMNS, { ...VIEW, details: "expanded" })
+      .map(plainText)
+      .filter((row) => row.trim() !== "");
+    expect(expanded).toEqual([TOOL_HEADER, "  first", "  second", "  third", "  exit code 0"]);
   });
 
   it("shows no hint and does nothing while no Tool Call or compaction note exists", async () => {
@@ -394,11 +415,101 @@ describe("thinking.toggle", () => {
     expect(shown(terminal)).toContain("  ▸ thinking (Alt+T shows)");
   });
 
+  it("cuts the summary row on a narrow terminal rather than wrapping it", () => {
+    const rows = sessionViewRows([assistant()], 24, { ...VIEW, thinking: "collapsed" });
+    expect(rows.map(plainText)).toEqual([
+      ASSISTANT_HEADER,
+      "  ▸ thinking (Alt+T sho…",
+      "All tests pass.",
+    ]);
+  });
+
   it("draws the summary row in the meta tone", () => {
     const rows = sessionViewRows([assistant()], COLUMNS, {
       ...VIEW,
       thinking: "collapsed",
     });
     expect(rows.at(1)?.spans).toEqual([{ text: "  ▸ thinking (Alt+T shows)", tone: "meta" }]);
+  });
+});
+
+describe("the reader's place across a toggle", () => {
+  const numbered = (name: string, count: number) =>
+    Array.from({ length: count }, (_, index) => `${name} ${index + 1}`).join("\n");
+  const call = (name: string, lines: number) =>
+    toolCall({
+      id: name,
+      summary: name,
+      result: { content: numbered(name, lines), isError: false },
+    });
+  // More calls than the viewport holds even collapsed, so a collapse does not end at the bottom.
+  const short = ["c", "d", "e", "f", "g", "h"].map((name) => call(name, 2));
+  const long = [call("one", 40), call("two", 40)];
+
+  // Mounts with the outputs expanded and the viewport inside the second call's output.
+  async function readingTheSecondCall(sessionView: readonly SessionViewEntry[], up: number) {
+    const { terminal, tui } = mount(sessionView);
+    await tui.flush();
+    await expand(tui, terminal);
+    tui.scrollBy(-up);
+    await tui.flush();
+    expect(viewport(terminal)[0]).toBe("  two 6");
+    return { terminal, tui };
+  }
+
+  it("shows the header of the call being read once it collapses, and goes back on the next press", async () => {
+    const { terminal, tui } = await readingTheSecondCall([...long, ...short], 44);
+    await terminal.press(CTRL_O);
+    await tui.flush();
+    expect(viewport(terminal).slice(0, 2)).toEqual([
+      "bash two [succeeded]",
+      "  ▸ 40 lines of output · Ctrl+O shows them",
+    ]);
+
+    await terminal.press(CTRL_O);
+    await tui.flush();
+    expect(viewport(terminal)[0]).toBe("  two 6");
+  });
+
+  it("goes back to the line after a collapse that fits the screen", async () => {
+    const { terminal, tui } = await readingTheSecondCall([...long, call("three", 40)], 62);
+    await terminal.press(CTRL_O);
+    await tui.flush();
+    expect(viewport(terminal)[0]).toBe("bash one [succeeded]");
+
+    await terminal.press(CTRL_O);
+    await tui.flush();
+    expect(viewport(terminal)[0]).toBe("  two 6");
+  });
+
+  it("stays where the reader scrolled to after a collapse", async () => {
+    const { terminal, tui } = await readingTheSecondCall([...long, ...short], 44);
+    await terminal.press(CTRL_O);
+    await tui.flush();
+    tui.scrollBy(-3);
+    await tui.flush();
+
+    await terminal.press(CTRL_O);
+    await tui.flush();
+    expect(viewport(terminal).slice(0, 2)).toEqual(["bash one [succeeded]", "  one 1"]);
+  });
+
+  it("does the same when thinking.toggle collapses the reasoning being read", async () => {
+    const { terminal, tui } = mount([assistant({ reasoning: numbered("thought", 30) }), ...short]);
+    await tui.flush();
+    tui.scrollBy(-25);
+    await tui.flush();
+    expect(viewport(terminal)[0]).toBe("  thought 10");
+
+    await terminal.press(ALT_T);
+    await tui.flush();
+    expect(viewport(terminal).slice(0, 2)).toEqual([
+      ASSISTANT_HEADER,
+      "  ▸ thinking (Alt+T shows)",
+    ]);
+
+    await terminal.press(ALT_T);
+    await tui.flush();
+    expect(viewport(terminal)[0]).toBe("  thought 10");
   });
 });

@@ -499,7 +499,8 @@ keys.
 Tool Call outputs and compaction notes start collapsed to one summary row, and the model's reasoning
 starts shown. A collapsed row names the key that shows it, as you have bound it, and names none when
 you unbound the action. The hint of `Ctrl+O` is on the bottom border while the Session view holds a
-Tool Call or compaction notes. `Alt+T` has no hint there.
+Tool Call or compaction notes. `Alt+T` has no hint there. Unbinding `details.toggle` or
+`thinking.toggle` leaves what it has collapsed with no key to show it, also after a `/reload`.
 
 `SIGHUP` comes when the terminal closes. Windows ends the process about 10 s after its console
 closes. The default Cancellation Grace Period is 5 s, so a cancelled Agent Run usually settles and

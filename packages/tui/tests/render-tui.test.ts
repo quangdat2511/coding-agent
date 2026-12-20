@@ -3,8 +3,9 @@ import stringWidth from "string-width";
 import * as publicApi from "../src/index.ts";
 import { PROGRESS_ROWS } from "../src/rows.ts";
 import type { SessionViewEntry } from "../src/types.ts";
-import { createTestTerminal, type TestTerminal } from "./support/terminal.ts";
+import { createTestTerminal } from "./support/terminal.ts";
 import {
+  expand,
   FOOTER_HEIGHT,
   FRAME_COLUMNS,
   footerRow,
@@ -12,7 +13,6 @@ import {
   mountOn,
   prompt,
   SESSION,
-  type TestTui,
   unmountTui,
   viewport,
 } from "./support/tui.ts";
@@ -36,12 +36,6 @@ function mount(
   terminal = createTestTerminal(WIDTH, ROWS),
 ) {
   return { tui: mountOn(terminal, { sessionView }), terminal };
-}
-
-// The Tool Call outputs start collapsed, so a test that reads them expands them first.
-async function expand(tui: TestTui, terminal: TestTerminal) {
-  await terminal.press("\u000f");
-  await tui.flush();
 }
 
 // A border row with its left and right text, as the frame draws it at WIDTH columns.

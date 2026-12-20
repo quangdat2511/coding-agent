@@ -3,8 +3,8 @@ import wrapAnsi from "wrap-ansi";
 import type { Tone } from "./colors.ts";
 import { diffLines } from "./diff-rows.ts";
 import { formatCost, formatTokens } from "./format.ts";
-import { oneRow } from "./text.ts";
-import type { ExtensionStyledLine, SessionViewEntry } from "./types.ts";
+import { oneRow, truncate } from "./text.ts";
+import type { EditDiffRow, ExtensionStyledLine, SessionViewEntry } from "./types.ts";
 
 // A run of text in one tone. Without a tone the text keeps the terminal's default foreground.
 export interface RowSpan {
@@ -187,7 +187,7 @@ function toolCallLines(entry: Entry<"tool_call">, columns: number, view: Display
   const { result } = entry;
   // Status, error code, skip reason and truncation are spelled out because colors depend on the
   // terminal.
-  const details = [
+  const statusText = [
     entry.status,
     result?.errorCode,
     entry.skipReason,
@@ -195,46 +195,71 @@ function toolCallLines(entry: Entry<"tool_call">, columns: number, view: Display
   ]
     .filter(Boolean)
     .join(", ");
-  const header = [entry.toolName, entry.summary, `[${details}]`].filter(Boolean).join(" ");
-  // A completed call whose output is collapsed shows its header and one summary row. An executing
-  // call keeps its Tool Progress rows, so a long command does not look stalled.
-  if (result !== undefined && view.details === "collapsed") {
-    const { count, noun } = toolOutput(result);
-    const summary = `▸ ${counted(count, "line")} of ${noun}${shows(view.detailsKey)}`;
-    return [
-      ...plain(wrap(header, columns)),
-      ...(count === 0 ? [] : toned(indented(summary, columns), "meta")),
-    ];
+  const header = plain(
+    wrap([entry.toolName, entry.summary, `[${statusText}]`].filter(Boolean).join(" "), columns),
+  );
+  // An executing call keeps its Tool Progress rows whatever the view, so a long command does not
+  // look stalled.
+  if (result === undefined) {
+    return [...header, ...plain(progressLines(entry.progress, columns))];
   }
-  // The header covers the whole diff. A diff that has no row shows the content as any other
-  // result does.
-  const detailsView = result?.details;
-  const output: Line[] =
-    result === undefined
-      ? plain(progressLines(entry.progress, columns))
-      : detailsView?.kind === "edit_diff" && detailsView.rows.length > 0
-        ? diffLines(detailsView.rows, columns)
-        : detailsView?.kind === "extension_lines"
-          ? extensionResultLines(detailsView.lines, columns)
-          : plain(indented(result.content, columns));
-  return [...plain(wrap(header, columns)), ...output];
+  const output = toolOutput(result);
+  if (view.details === "expanded") {
+    return [...header, ...outputLines(output, columns)];
+  }
+  const count = outputLineCount(output);
+  if (count === 0) {
+    return header;
+  }
+  const noun = output.kind === "diff" ? "diff" : "output";
+  const summary = `▸ ${counted(count, "line")} of ${noun}${shows(view.detailsKey)}`;
+  return [...header, ...summaryRow(summary, columns)];
 }
 
-// How much output a completed Tool Call has to show: the rows of its diff, the lines of an Extension
-// Tool's styled result, or the lines of its content, which a collapsed row counts.
-function toolOutput(result: NonNullable<Entry<"tool_call">["result"]>): {
-  count: number;
-  noun: string;
-} {
-  const shown = result.details;
-  if (shown?.kind === "edit_diff" && shown.rows.length > 0) {
-    return { count: shown.rows.length, noun: "diff" };
+// What a completed Tool Call has to show. An expanded row lays it out and a collapsed row counts
+// it, so both read the same classification of the Tool Result.
+type ToolOutput =
+  | { readonly kind: "diff"; readonly rows: readonly EditDiffRow[] }
+  | { readonly kind: "styled"; readonly lines: readonly ExtensionStyledLine[] }
+  | { readonly kind: "text"; readonly content: string };
+
+function toolOutput(result: NonNullable<Entry<"tool_call">["result"]>): ToolOutput {
+  const resultDetails = result.details;
+  // The header covers the whole diff. A diff that has no row shows the content as any other
+  // result does.
+  if (resultDetails?.kind === "edit_diff" && resultDetails.rows.length > 0) {
+    return { kind: "diff", rows: resultDetails.rows };
   }
-  if (shown?.kind === "extension_lines") {
-    return { count: shown.lines.length, noun: "output" };
+  if (resultDetails?.kind === "extension_lines") {
+    return { kind: "styled", lines: resultDetails.lines };
   }
-  const content = result.content.replace(/\s+$/, "");
-  return { count: content === "" ? 0 : content.split("\n").length, noun: "output" };
+  return { kind: "text", content: result.content };
+}
+
+function outputLines(output: ToolOutput, columns: number): Line[] {
+  switch (output.kind) {
+    case "diff":
+      return diffLines(output.rows, columns);
+    case "styled":
+      return extensionResultLines(output.lines, columns);
+    case "text":
+      return plain(indented(output.content, columns));
+  }
+}
+
+// The rows of a diff, the lines of an Extension Tool's styled result, or the lines of the content
+// as the expanded row breaks them, before any wrapping.
+function outputLineCount(output: ToolOutput): number {
+  switch (output.kind) {
+    case "diff":
+      return output.rows.length;
+    case "styled":
+      return output.lines.length;
+    case "text": {
+      const content = toDisplayText(output.content).replace(/\s+$/, "");
+      return content === "" ? 0 : content.split("\n").length;
+    }
+  }
 }
 
 // Lays out styled lines from an Extension Tool's `renderResult` (ADR 0011 §5.3): indented under
@@ -294,9 +319,7 @@ function assistantLines(entry: Entry<"assistant">, columns: number, view: Displa
     view.thinkingKey === undefined ? "▸ thinking" : `▸ thinking (${view.thinkingKey} shows)`;
   return [
     ...plain(wrap(`assistant [${entry.status}]`, columns)),
-    ...(collapsed
-      ? toned(indented(summary, columns), "meta")
-      : plain(indented(reasoning, columns))),
+    ...(collapsed ? summaryRow(summary, columns) : plain(indented(reasoning, columns))),
     ...plain(wrap(entry.text, columns)),
   ];
 }
@@ -391,6 +414,11 @@ function counted(count: number, noun: string): string {
 // Lines in one tone. A blank line has no span, as in plain.
 function toned(lines: readonly string[], tone: Tone): Line[] {
   return lines.map((text) => (text.trim() === "" ? NO_SPANS : [{ text, tone }]));
+}
+
+// The one row that stands for what is collapsed, cut rather than wrapped on a narrow terminal.
+function summaryRow(summary: string, columns: number): Line[] {
+  return toned([INDENT + truncate(summary, columns - INDENT.length)], "meta");
 }
 
 function indented(text: string, columns: number): string[] {

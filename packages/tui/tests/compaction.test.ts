@@ -3,7 +3,6 @@ import {
   DEFAULT_VIEW,
   type DisplayView,
   hasCompactionNotes,
-  type SessionViewRow,
   sessionViewRows,
 } from "../src/rows.ts";
 import type { SessionViewEntry } from "../src/types.ts";
@@ -14,6 +13,7 @@ import {
   FRAME_COLUMNS,
   HEADER_HEIGHT,
   mountOn,
+  plainText,
   unmountTui,
   viewport,
 } from "./support/tui.ts";
@@ -42,8 +42,6 @@ const completed = (fields: Partial<Compaction> = {}): Compaction =>
     costUsd: 0.041,
     ...fields,
   });
-
-const plainText = (row: SessionViewRow) => row.spans.map((span) => span.text).join("");
 
 function layout(
   entry: SessionViewEntry,

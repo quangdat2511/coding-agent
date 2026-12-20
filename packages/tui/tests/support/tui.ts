@@ -6,6 +6,7 @@ import {
   type TuiProps,
   type TuiStreams,
 } from "../../src/render.tsx";
+import type { SessionViewRow } from "../../src/rows.ts";
 import type { TuiActions, TuiHandlers, TuiModel } from "../../src/types.ts";
 import type { TestTerminal } from "./terminal.ts";
 
@@ -150,6 +151,15 @@ export function manualClock(): { now(): number; advance(ms: number): void } {
       time += ms;
     },
   };
+}
+
+// The text of a Session view row.
+export const plainText = (row: SessionViewRow) => row.spans.map((span) => span.text).join("");
+
+// The Tool Call outputs start collapsed, so a test that reads them presses Ctrl+O first.
+export async function expand(tui: Pick<TestTui, "flush">, terminal: TestTerminal): Promise<void> {
+  await terminal.press("\u000f");
+  await tui.flush();
 }
 
 // The frame columns beside the Session view and the Prompt: each side border and the space inside it.

@@ -91,8 +91,9 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
       "picker.open": ["ctrl+r"],
       "run.cancel": ["escape", "ctrl+c"],
       "details.toggle": ["ctrl+o"],
-      // Ctrl+T stays with the Thinking Level mode (CDA-383). Ink reports Alt as `meta`, which every
-      // terminal delivers.
+      // Ctrl+T stays with the Thinking Level mode (CDA-383). Ink reads Alt+T as `t` with `meta`
+      // when the terminal sends it as Esc then `t`, which some do only once set to, as Apple
+      // Terminal does with "Use Option as Meta key".
       "thinking.toggle": ["alt+t"],
     },
     queue: QUEUE_KEYS,
@@ -113,8 +114,9 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
       "picker.open": ["ctrl+r"],
       "run.cancel": ["escape", "ctrl+c"],
       "details.toggle": ["ctrl+o"],
-      // Ctrl+T stays with the Thinking Level mode (CDA-383). Ink reports Alt as `meta`, which every
-      // terminal delivers.
+      // Ctrl+T stays with the Thinking Level mode (CDA-383). Ink reads Alt+T as `t` with `meta`
+      // when the terminal sends it as Esc then `t`, which some do only once set to, as Apple
+      // Terminal does with "Use Option as Meta key".
       "thinking.toggle": ["alt+t"],
     },
     queue: QUEUE_KEYS,
