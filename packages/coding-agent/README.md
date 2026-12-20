@@ -618,8 +618,14 @@ ignores it there with a notice. It ignores a key that it does not know, so a fil
 newer build still works.
 
 One Settings Manager (`src/settings/manager.ts`) holds the Effective Settings while the interactive
-path runs. It reads the files once, at startup, so Ctrl+N and Ctrl+R do not read them again. Quit
-waits until every change is written.
+path runs. It reads the files at startup, and Ctrl+N and Ctrl+R do not read them again. `/reload`
+reads them again first, before the Extensions, so an Extension that loads again reads the new
+values. Quit waits until every change is written.
+
+If a file cannot be used at a `/reload`, the Settings Manager keeps the values that it loaded last
+from that file and writes no change to it. The Session view shows one notice, for example "Could
+not reload settings.json: it is not valid JSON. Keeping its last loaded values.", and the reload
+goes on. After you repair the file, the next `/reload` reads it and writes to it again.
 
 `/settings` shows each setting with its value in every tier, and works during an Agent Run too. It
 changes a setting in the Global Settings File, or in a trusted Repository Settings File if the
@@ -885,6 +891,7 @@ only, with a Session notice.
 | `registerSystemPromptSection` | adds a section to the Session's [system prompt](#system-prompt) |
 | `registerShortcut` | binds a key at the Prompt |
 | `appendEntry` | saves state in the [Session file](#session-files), which `ctx.session.getEntries` reads back |
+| `getSettings` | gives a frozen copy of the checked [Effective Settings](#settings-files), never a key that Coding Agent does not know |
 
 A `mutating` Extension Tool waits for an Approval under `ask`, like `write`. Its output is cut at
 40 KiB. Extension Tools reach repository files safely only if they resolve paths through
@@ -929,8 +936,15 @@ else its `package.json` name, else its file or folder name. `coding-agent run` w
 file, so there the entries last for the run only.
 
 The Session Controller has an `extensions.reload` Action that loads the Extensions again between
-Agent Runs. `/reload` runs it, and also reads the Prompt Templates and the
-[Keybindings File](#keybindings-file) again.
+Agent Runs. `/reload` runs it. It first reads the [Settings Files](#settings-files) again, and after
+the Extensions it reads the Prompt Templates and the [Keybindings File](#keybindings-file) again.
+
+`api.getSettings()` works in `setup()` and in every hook, tool, command and shortcut. Each call
+gives a new copy, and a change to the copy throws in strict mode and changes nothing else. A handle
+from before a reload, or from a `setup()` that failed, throws. Extensions cannot change a Settings
+File. In `coding-agent run`, the copy has the checked `compaction` and `retry` values,
+`cacheWarming: "off"`, and the defaults of every other key, whatever the Global Settings File
+says.
 
 ## Listing Sessions
 

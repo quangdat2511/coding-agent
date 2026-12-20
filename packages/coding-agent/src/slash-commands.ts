@@ -52,7 +52,8 @@ const BUILTINS: readonly SlashCommandEntry[] = Object.freeze(
     { name: "compact", description: "Compact the Session context", argumentHint: "[focus]" },
     {
       name: "reload",
-      description: "Reload Extensions, Skills, Prompt Templates, and the Keybindings File",
+      description:
+        "Reload Settings, Extensions, Skills, Prompt Templates, and the Keybindings File",
     },
     { name: "settings", description: "View and edit Coding Agent settings" },
     { name: "hotkeys", description: "List the keys in effect" },

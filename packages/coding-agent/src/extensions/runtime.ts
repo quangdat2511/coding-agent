@@ -26,6 +26,7 @@ import type {
   ExtensionCommandCompletionItem,
   ExtensionCommandOptions,
   ExtensionNotifyLevel,
+  ExtensionSettingsSnapshot,
   ExtensionShortcutOptions,
   ExtensionSystemPromptReason,
   ExtensionSystemPromptSection,
@@ -137,6 +138,12 @@ export interface StartupExtensionsOptions {
   readonly commandActions?: ExtensionCommandActionsPort;
   /** Optional UI state teardown hook invoked on session_shutdown and Extension Reload (CDA-239). */
   readonly onClearUi?: () => void;
+  /**
+   * Reads the Effective Settings behind `api.getSettings()` at each call (ADR 0016 §5.2). The
+   * runtime hands each Extension a deep-frozen copy of its known keys. Left out,
+   * `api.getSettings()` throws.
+   */
+  readonly getSettings?: () => ExtensionSettingsSnapshot;
 }
 
 export interface ExtensionRuntimeReloadLoadedEntry {
@@ -239,9 +246,13 @@ function createCompositeExtensionTransaction(params: {
   readonly runner: ExtensionRunner;
   readonly toolManager: ExtensionToolManager;
   readonly entryStore: ExtensionEntryStore;
+  readonly getSettings: (() => ExtensionSettingsSnapshot) | undefined;
 }): ExtensionTransaction {
   // `runnerTx` owns command validation/duplicate checks so composite loads validate once.
-  const staging = createStagingTransaction(params.id, { validateCommands: false });
+  const staging = createStagingTransaction(params.id, {
+    validateCommands: false,
+    getSettings: params.getSettings,
+  });
   const runnerTx = params.runner.beginExtensionLoad(params.id, params.source);
   const toolTx = params.toolManager.beginExtensionLoad({
     extensionId: params.id,
@@ -304,6 +315,10 @@ function createCompositeExtensionTransaction(params: {
         );
       }
       params.entryStore.append(params.id, customType, data);
+    },
+    // The staging handle turns stale on both rollback and invalidate, so it throws for this one.
+    getSettings(): ExtensionSettingsSnapshot {
+      return staging.api.getSettings();
     },
   };
 
@@ -604,6 +619,7 @@ export async function createStartupExtensionRuntime(
           runner: createdRunner,
           toolManager: createdToolManager,
           entryStore,
+          getSettings: options.getSettings,
         }),
     });
     loadedHandles = loadedResult.loaded;

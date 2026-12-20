@@ -63,6 +63,7 @@ import {
 } from "./session-switcher.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
 import { type DiskSettingsManagerOptions, SettingsManager } from "./settings/manager.ts";
+import { reloadSettingsNotices } from "./settings/reload.ts";
 import { createPreProjectSettingsTrustGate } from "./settings/trust.ts";
 import { type AttachOptions, attachTui, type RenderTui } from "./tui-adapter.ts";
 import { gitThrough, type OpenedWorktree, openWorktree } from "./worktree.ts";
@@ -346,6 +347,8 @@ export async function runInteractiveWithDirectory(
       getUI: (extensionId) => extensionUi.contextFor(extensionId),
       onShortcutsChanged: (shortcuts) => extensionUi.setShortcuts(shortcuts),
       onClearUi: () => extensionUi.clear(),
+      // Read at each call, so an Extension sees a `/settings` edit or a `/reload` at once.
+      getSettings,
     });
     if (extensionRuntime.fatalError !== undefined) return refuse(extensionRuntime.fatalError);
 
@@ -545,6 +548,8 @@ export async function runInteractiveWithDirectory(
       limits: RUN_LIMITS_BY_PROFILE.default,
       modelSettings: liveModelSettings(getSettings),
       settings: settingsManager,
+      // Fail-open: a Settings File that cannot be read keeps its last loaded values.
+      reloadSettings: () => reloadSettingsNotices(settingsManager, redact),
       openRun: runs.open,
       compact: runs.compact,
       redact,

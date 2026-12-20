@@ -10,10 +10,18 @@ import {
   createWorkspaceResolver,
 } from "@coding-agent/tools";
 import { createConfiguredChildLauncher } from "../../src/child-launcher.ts";
+import type { BuiltinExtensionDescriptor } from "../../src/extensions/loader.ts";
+import {
+  type ExtensionAPI,
+  type ExtensionSettingsSnapshot,
+  Type,
+} from "../../src/extensions/public.ts";
 import {
   createHeadlessExtensionUI,
   createStartupExtensionRuntime,
+  type StartupExtensionsOptions,
 } from "../../src/extensions/runtime.ts";
+import { effectiveSettingsOf } from "../../src/settings/catalog.ts";
 
 let sandbox: string;
 let homeDir: string;
@@ -929,6 +937,206 @@ describe("createStartupExtensionRuntime", () => {
       skillPaths: [`user:reload:${cwdDir}:run=undefined:entries=1`],
     });
 
+    await runtime.shutdown("quit");
+  });
+});
+
+describe("api.getSettings", () => {
+  const defaults: ExtensionSettingsSnapshot = effectiveSettingsOf({});
+  const settingsWith = (contextWindow: number): ExtensionSettingsSnapshot => ({
+    ...defaults,
+    compaction: { ...defaults.compaction, contextWindow },
+  });
+
+  async function startWith(
+    builtins: readonly BuiltinExtensionDescriptor[],
+    options: Partial<StartupExtensionsOptions> = {},
+  ) {
+    const runtime = await createStartupExtensionRuntime({
+      mode: "interactive",
+      sessionId: "sess-settings",
+      codingAgentHome: homeDir,
+      repoRoot: repoDir,
+      cwd: repoDir,
+      noExtensions: true,
+      builtins,
+      redact: (text) => text,
+      cancelRun: async () => false,
+      ...options,
+    });
+    const workspace = await createWorkspaceResolver(repoDir);
+    if (!workspace.ok) throw new Error(workspace.message);
+    if (runtime.binding === undefined) throw new Error("expected binding");
+    const prepared = await runtime.binding.prepare({
+      workspace: workspace.workspace,
+      baseTools: createBaseTools(),
+    });
+    return { runtime, prepared, workspace: workspace.workspace };
+  }
+
+  it("reads the live settings in setup(), hooks, tools, commands and shortcuts", async () => {
+    let current = settingsWith(100_000);
+    const seen: Record<string, number> = {};
+    const record = (where: string, api: ExtensionAPI) => {
+      seen[where] = api.getSettings().compaction.contextWindow;
+    };
+    const { runtime, prepared, workspace } = await startWith(
+      [
+        {
+          id: "builtin:reader",
+          setup(api) {
+            record("setup", api);
+            api.on("session_start", () => record("session_start", api));
+            api.registerTool({
+              name: "read_settings",
+              description: "Read the settings",
+              parameters: Type.Object({}),
+              mutation: "read_only",
+              async execute() {
+                record("tool", api);
+                return { isError: false, content: "read" };
+              },
+            });
+            api.registerCommand("read", {
+              description: "Read the settings",
+              handler: async () => record("command", api),
+            });
+            api.registerShortcut("read", {
+              key: "ctrl+g",
+              description: "Read the settings",
+              handler: () => record("shortcut", api),
+            });
+          },
+        },
+      ],
+      { getSettings: () => current },
+    );
+    if (!prepared.ok) throw new Error(prepared.message);
+    expect(seen).toEqual({ setup: 100_000 });
+
+    current = settingsWith(200_000);
+    await runtime.dispatchSessionStart("startup");
+    await runtime.dispatchCommand("builtin:reader", "read", "");
+    await runtime.dispatchShortcut(runtime.listShortcuts()[0]?.command ?? "");
+    const tool = prepared.active.snapshot().registry.get("read_settings");
+    if (tool === undefined) throw new Error("expected the read_settings tool");
+    const signal = new AbortController().signal;
+    const call = await tool.prepare({}, { workspace, signal });
+    if (!call.ok) throw new Error(call.message);
+    expect(await tool.execute(call.prepared, { workspace, signal, onProgress() {} })).toMatchObject(
+      { isError: false },
+    );
+    expect(seen).toEqual({
+      setup: 100_000,
+      session_start: 200_000,
+      tool: 200_000,
+      command: 200_000,
+      shortcut: 200_000,
+    });
+    await runtime.shutdown("quit");
+  });
+
+  it("gives a new deep-frozen copy at each call that holds only the known keys", async () => {
+    const secret = "sk-pasted-by-mistake";
+    const source = { ...settingsWith(300_000), apiKey: secret } as ExtensionSettingsSnapshot;
+    let api: ExtensionAPI | undefined;
+    const { runtime, prepared } = await startWith(
+      [
+        {
+          id: "builtin:holder",
+          setup(given) {
+            api = given;
+          },
+        },
+      ],
+      { getSettings: () => source },
+    );
+    if (!prepared.ok || api === undefined) throw new Error("expected a loaded Extension");
+    const first = api.getSettings();
+    const second = api.getSettings();
+    expect(first).not.toBe(second);
+    expect(first.compaction).not.toBe(second.compaction);
+    expect(first).toEqual(settingsWith(300_000));
+    expect(JSON.stringify(first)).not.toContain(secret);
+    expect(Object.isFrozen(first)).toBe(true);
+    expect(Object.isFrozen(first.compaction)).toBe(true);
+    expect(() => {
+      (first.compaction as { contextWindow: number }).contextWindow = 1;
+    }).toThrow(TypeError);
+    expect(source.compaction.contextWindow).toBe(300_000);
+    expect(api.getSettings().compaction.contextWindow).toBe(300_000);
+    await runtime.shutdown("quit");
+  });
+
+  it("throws in every mode when the runtime has no settings port", async () => {
+    const errors: string[] = [];
+    const reader: BuiltinExtensionDescriptor = {
+      id: "builtin:no-port",
+      setup(api) {
+        try {
+          api.getSettings();
+        } catch (error) {
+          errors.push((error as Error).message);
+        }
+      },
+    };
+    const interactive = await startWith([reader]);
+    const headless = await startWith([reader], { mode: "headless" });
+    expect(errors).toEqual([
+      'Extension "builtin:no-port" cannot read the Settings here',
+      'Extension "builtin:no-port" cannot read the Settings here',
+    ]);
+    await interactive.runtime.shutdown("quit");
+    await headless.runtime.shutdown("quit");
+  });
+
+  it("lets a reloaded Extension read the settings of the reload, and throws on the old handle", async () => {
+    let current = settingsWith(100_000);
+    const handles: ExtensionAPI[] = [];
+    const seen: number[] = [];
+    const { runtime, prepared } = await startWith(
+      [
+        {
+          id: "builtin:reloaded",
+          setup(api) {
+            handles.push(api);
+            seen.push(api.getSettings().compaction.contextWindow);
+          },
+        },
+      ],
+      { getSettings: () => current },
+    );
+    if (!prepared.ok) throw new Error(prepared.message);
+    await runtime.dispatchSessionStart("startup");
+
+    current = settingsWith(400_000);
+    await runtime.reload("sess-settings");
+    expect(seen).toEqual([100_000, 400_000]);
+    expect(() => handles[0]?.getSettings()).toThrow(/stale/i);
+    expect(handles[1]?.getSettings().compaction.contextWindow).toBe(400_000);
+    await runtime.shutdown("quit");
+  });
+
+  it("throws on the handle of a setup() that failed and was rolled back", async () => {
+    let rolledBack: ExtensionAPI | undefined;
+    const { runtime, prepared } = await startWith(
+      [
+        {
+          id: "builtin:broken",
+          setup(api) {
+            rolledBack = api;
+            expect(api.getSettings()).toEqual(defaults);
+            throw new Error("broken setup");
+          },
+        },
+      ],
+      { getSettings: () => defaults },
+    );
+    // A Built-in Extension whose setup() throws is skipped, not fatal.
+    if (!prepared.ok) throw new Error(prepared.message);
+    expect(runtime.listLoadedExtensionIds()).not.toContain("builtin:broken");
+    expect(rolledBack).toBeDefined();
+    expect(() => rolledBack?.getSettings()).toThrow(/stale/i);
     await runtime.shutdown("quit");
   });
 });
