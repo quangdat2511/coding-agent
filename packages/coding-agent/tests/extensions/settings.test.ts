@@ -1,10 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { ExtensionSettingsSnapshot } from "../../src/extensions/public.ts";
-import {
-  defaultExtensionSettings,
-  extensionSettingsSnapshot,
-} from "../../src/extensions/settings.ts";
-import { effectiveSettingsOf } from "../../src/settings/catalog.ts";
+import { extensionSettingsSnapshot } from "../../src/extensions/settings.ts";
 
 const secret = "sk-pasted-by-mistake";
 
@@ -24,19 +20,6 @@ const edited: ExtensionSettingsSnapshot = {
   defaultThinkingLevel: "high",
   scopedModels: [{ model: "anthropic/claude-sonnet-5", thinkingLevel: "low" }, { model: "gpt-5" }],
 };
-
-describe("defaultExtensionSettings", () => {
-  it("are the defaults of the Settings Manager's catalog on the interactive path", () => {
-    expect(defaultExtensionSettings("interactive")).toEqual(effectiveSettingsOf({}));
-  });
-
-  it("turn Cache Warming off in a headless run and keep every other default", () => {
-    expect(defaultExtensionSettings("headless")).toEqual({
-      ...effectiveSettingsOf({}),
-      cacheWarming: "off",
-    });
-  });
-});
 
 describe("extensionSettingsSnapshot", () => {
   it("copies the known keys into a new deep-frozen object", () => {

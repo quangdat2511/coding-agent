@@ -1,30 +1,5 @@
 import type { ExtensionScopedModel, ExtensionSettingsSnapshot } from "./public.ts";
 
-// The settings an Extension reads when nothing supplies Effective Settings, as in a runtime that a
-// test builds without a Settings Manager. They are the defaults of the Settings Manager's static
-// catalog (ADR 0016 §3.1). A headless run never warms the prompt cache (ADR 0012 §5), so its
-// `cacheWarming` is "off".
-export function defaultExtensionSettings(
-  mode: "headless" | "interactive",
-): ExtensionSettingsSnapshot {
-  return extensionSettingsSnapshot({
-    compaction: {
-      enabled: true,
-      contextWindow: 1_000_000,
-      outputReserve: 16_384,
-      keptMessagesBudget: 20_000,
-    },
-    retry: { enabled: true, maxRetries: 2 },
-    cacheWarming: mode === "headless" ? "off" : "idle",
-    notices: { cacheWarming: false },
-    steeringMode: "one-at-a-time",
-    followUpMode: "one-at-a-time",
-    defaultModel: undefined,
-    defaultThinkingLevel: undefined,
-    scopedModels: [],
-  });
-}
-
 function scopedModelOf({ model, thinkingLevel }: ExtensionScopedModel): ExtensionScopedModel {
   return Object.freeze(thinkingLevel === undefined ? { model } : { model, thinkingLevel });
 }

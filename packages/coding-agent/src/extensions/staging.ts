@@ -10,7 +10,7 @@ import type {
   JsonValue,
   WrappedToolBase,
 } from "./public.ts";
-import { defaultExtensionSettings, extensionSettingsSnapshot } from "./settings.ts";
+import { extensionSettingsSnapshot } from "./settings.ts";
 
 export const EXTENSION_COMMAND_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
@@ -148,8 +148,8 @@ export interface CreateStagingTransactionOptions {
    */
   readonly validateCommands?: boolean;
   /**
-   * Reads the Effective Settings behind `api.getSettings()` (ADR 0016 §5.2). Left out, the
-   * Extension reads the headless defaults.
+   * Reads the Effective Settings behind `api.getSettings()` (ADR 0016 §5.2). Left out,
+   * `api.getSettings()` throws, so a composition that forgets the port fails at once.
    */
   readonly getSettings?: () => ExtensionSettingsSnapshot;
 }
@@ -167,7 +167,7 @@ export function createStagingTransaction(
   options?: CreateStagingTransactionOptions,
 ): ExtensionTransaction {
   const validateCommands = options?.validateCommands ?? true;
-  const readSettings = options?.getSettings ?? (() => defaultExtensionSettings("headless"));
+  const readSettings = options?.getSettings;
   let stale = false;
   let committed = false;
   const hooks: ExtensionHookRegistration[] = [];
@@ -227,6 +227,9 @@ export function createStagingTransaction(
     },
     getSettings() {
       assertActive();
+      if (readSettings === undefined) {
+        throw new Error(`Extension "${extensionId}" cannot read the Settings here`);
+      }
       return extensionSettingsSnapshot(readSettings());
     },
   };

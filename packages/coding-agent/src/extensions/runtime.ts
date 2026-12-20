@@ -50,7 +50,6 @@ import {
   type RenderedSystemPromptSection,
   type ResourcesDiscoverContribution,
 } from "./runner.ts";
-import { defaultExtensionSettings } from "./settings.ts";
 import {
   createStagingTransaction,
   type ExtensionHookEventName,
@@ -141,8 +140,8 @@ export interface StartupExtensionsOptions {
   readonly onClearUi?: () => void;
   /**
    * Reads the Effective Settings behind `api.getSettings()` at each call (ADR 0016 §5.2). The
-   * runtime hands each Extension a deep-frozen copy of its known keys. Left out, Extensions read
-   * the defaults of the mode.
+   * runtime hands each Extension a deep-frozen copy of its known keys. Left out,
+   * `api.getSettings()` throws.
    */
   readonly getSettings?: () => ExtensionSettingsSnapshot;
 }
@@ -247,7 +246,7 @@ function createCompositeExtensionTransaction(params: {
   readonly runner: ExtensionRunner;
   readonly toolManager: ExtensionToolManager;
   readonly entryStore: ExtensionEntryStore;
-  readonly getSettings: () => ExtensionSettingsSnapshot;
+  readonly getSettings: (() => ExtensionSettingsSnapshot) | undefined;
 }): ExtensionTransaction {
   // `runnerTx` owns command validation/duplicate checks so composite loads validate once.
   const staging = createStagingTransaction(params.id, {
@@ -472,7 +471,6 @@ export async function createStartupExtensionRuntime(
     trustRepoExtensions: options.trustRepoExtensions === true,
   });
   const builtins = options.builtins ?? [];
-  const readSettings = options.getSettings ?? (() => defaultExtensionSettings(options.mode));
   const initial = await discoverAndEvaluateCandidates(options, trustGate, false);
   const notices: string[] = [...initial.notices];
 
@@ -621,7 +619,7 @@ export async function createStartupExtensionRuntime(
           runner: createdRunner,
           toolManager: createdToolManager,
           entryStore,
-          getSettings: readSettings,
+          getSettings: options.getSettings,
         }),
     });
     loadedHandles = loadedResult.loaded;
