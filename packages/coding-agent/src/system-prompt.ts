@@ -16,6 +16,7 @@ import type {
 } from "@coding-agent/agent-core";
 import { errnoOf, READ_OPEN_FLAGS } from "@coding-agent/tools";
 import { type ReadableHandle, readAtMost } from "./files.ts";
+import type { Skill } from "./skills.ts";
 
 // The files that can hold Project Instructions, in precedence order. Discovery stops at the first
 // one found, so a CLAUDE.md that mirrors AGENTS.md is not packaged twice.
@@ -27,6 +28,28 @@ export type ProjectInstructionsFile = (typeof PROJECT_INSTRUCTIONS_FILES)[number
 export const MAX_PROJECT_INSTRUCTIONS_BYTES = 32_768;
 
 export const PROJECT_INSTRUCTIONS_TRUNCATION_MARKER = "\n[...project instructions truncated...]\n";
+
+// Bounded Skill Catalog constants (ADR 0015 §6.3).
+export const MAX_SKILL_CATALOG_BYTES = 16_384;
+export const MAX_SKILL_CATALOG_ENTRIES = 100;
+export const MAX_SKILL_CATALOG_DESCRIPTION_CHARS = 1_024;
+
+export type SkillCatalogEntry = Pick<Skill, "name" | "description" | "disableModelInvocation">;
+
+export interface SkillCatalogTruncationDiagnostic {
+  readonly includedCount: number;
+  readonly omittedCount: number;
+  readonly totalVisibleCount: number;
+  readonly message: string;
+}
+
+export interface FormattedSkillCatalog {
+  readonly content: string | null;
+  readonly includedCount: number;
+  readonly omittedCount: number;
+  readonly truncated: boolean;
+  readonly diagnostic: SkillCatalogTruncationDiagnostic | null;
+}
 
 export interface ProjectInstructions {
   // The file the content was read from, relative to the Repository Root with "/" separators. It
@@ -64,6 +87,7 @@ export type AssembleSystemPromptResult =
       readonly systemPrompt: string;
       readonly instructions: ProjectInstructions | null;
       readonly skipped: readonly SkippedProjectInstructions[];
+      readonly skillCatalogDiagnostic?: SkillCatalogTruncationDiagnostic;
     }
   | SystemPromptFailure;
 
@@ -353,6 +377,7 @@ export interface SystemPromptEnvironment {
   readonly tools: readonly Pick<ExecutableTool, "name" | "mutation">[];
   readonly toolPromptMetadata?: readonly SystemPromptToolMetadata[];
   readonly extensionSections?: readonly SystemPromptExtensionSection[];
+  readonly skills?: readonly SkillCatalogEntry[];
 }
 
 // ADR 0003 §2's planning requirement. It names the registered mutating tools, so it never names a
@@ -414,6 +439,27 @@ const TOOLS_NOTE = "Each tool's description and parameters come with its tool de
 const INSTRUCTIONS_INTRO =
   "The repository's Project Instructions follow. They describe its conventions: follow them.";
 
+const READ_SKILL_TOOL_NAME = "read_skill";
+
+const SKILL_CATALOG_INTRO = [
+  "The following skills provide specialized instructions for specific tasks.",
+  "Use the `read_skill` tool with a skill's `name` to load its instructions when the task matches its description.",
+].join("\n");
+
+const SKILL_CATALOG_HEADER = ["<skills>", SKILL_CATALOG_INTRO, "", "<available_skills>"].join("\n");
+
+const SKILL_CATALOG_FOOTER = ["</available_skills>", "</skills>"].join("\n");
+
+const SKILL_CATALOG_TRUNCATED_FOOTER_PREFIX = "\n</available_skills>\n\n";
+const SKILL_CATALOG_TRUNCATED_FOOTER_SUFFIX = "\n</skills>";
+
+const SKILL_CATALOG_TRUNCATED_WRAPPER_BYTES =
+  encoder.encode(SKILL_CATALOG_HEADER).byteLength +
+  encoder.encode(SKILL_CATALOG_TRUNCATED_FOOTER_PREFIX).byteLength +
+  encoder.encode(SKILL_CATALOG_TRUNCATED_FOOTER_SUFFIX).byteLength;
+
+// Attribute values are double-quoted and may hold newlines from link targets; XML text nodes escape
+// all 5 predefined XML 1.0 entities (including `'`) instead of `\n`/`\r`.
 const ATTRIBUTE_ENTITIES: Readonly<Record<string, string>> = {
   "&": "&amp;",
   "<": "&lt;",
@@ -423,9 +469,140 @@ const ATTRIBUTE_ENTITIES: Readonly<Record<string, string>> = {
   "\r": "&#13;",
 };
 
+const XML_TEXT_ENTITIES: Readonly<Record<string, string>> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&apos;",
+};
+
 // A link's target can hold any character, so the path attribute is escaped.
 export function escapeAttribute(value: string): string {
   return value.replace(/[&<>"\n\r]/g, (character) => ATTRIBUTE_ENTITIES[character] ?? character);
+}
+
+function escapeXmlText(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => XML_TEXT_ENTITIES[character] ?? character);
+}
+
+function collapseWhitespace(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
+}
+
+function normalizeSkillDescription(description: string): string {
+  const collapsed = collapseWhitespace(description);
+  const codePoints = Array.from(collapsed);
+  if (codePoints.length <= MAX_SKILL_CATALOG_DESCRIPTION_CHARS) {
+    return collapsed;
+  }
+  return `${codePoints.slice(0, MAX_SKILL_CATALOG_DESCRIPTION_CHARS - 3).join("")}...`;
+}
+
+function skillCatalogInlineTruncationNote(omittedCount: number): string {
+  const noun = omittedCount === 1 ? "skill was" : "skills were";
+  return `Note: ${omittedCount} additional ${noun} omitted from this catalog due to catalog limits. The person can still invoke omitted skills explicitly via \`/skill:<name>\`.`;
+}
+
+function skillCatalogTruncationDiagnostic(
+  includedCount: number,
+  totalVisibleCount: number,
+): SkillCatalogTruncationDiagnostic {
+  const omittedCount = totalVisibleCount - includedCount;
+  const message =
+    includedCount === 0
+      ? omittedCount === 1
+        ? `Skill Catalog omitted completely: 1 model-visible skill was too large for the ${MAX_SKILL_CATALOG_BYTES}-byte catalog limit. Invoke it explicitly via /skill:<name>.`
+        : `Skill Catalog omitted completely: ${omittedCount} model-visible skills were too large for the ${MAX_SKILL_CATALOG_BYTES}-byte catalog limit. Invoke them explicitly via /skill:<name>.`
+      : `Skill Catalog truncated: omitted ${omittedCount} of ${totalVisibleCount} model-visible skills (${includedCount} included). Invoke omitted skills explicitly via /skill:<name>.`;
+  return { includedCount, omittedCount, totalVisibleCount, message };
+}
+
+function renderSkillCatalogBlock(entries: readonly string[], omittedCount: number): string {
+  if (omittedCount === 0) {
+    return [SKILL_CATALOG_HEADER, ...entries, SKILL_CATALOG_FOOTER].join("\n");
+  }
+  return (
+    [SKILL_CATALOG_HEADER, ...entries].join("\n") +
+    SKILL_CATALOG_TRUNCATED_FOOTER_PREFIX +
+    skillCatalogInlineTruncationNote(omittedCount) +
+    SKILL_CATALOG_TRUNCATED_FOOTER_SUFFIX
+  );
+}
+
+export function formatSkillCatalog(
+  skills: readonly SkillCatalogEntry[] | undefined,
+): FormattedSkillCatalog {
+  const visible = (skills ?? []).filter((skill) => !skill.disableModelInvocation);
+  if (visible.length === 0) {
+    return {
+      content: null,
+      includedCount: 0,
+      omittedCount: 0,
+      truncated: false,
+      diagnostic: null,
+    };
+  }
+  const renderedEntries = visible.map((skill) =>
+    [
+      "  <skill>",
+      `    <name>${escapeXmlText(skill.name)}</name>`,
+      `    <description>${escapeXmlText(normalizeSkillDescription(skill.description))}</description>`,
+      "  </skill>",
+    ].join("\n"),
+  );
+  if (renderedEntries.length <= MAX_SKILL_CATALOG_ENTRIES) {
+    const untruncated = renderSkillCatalogBlock(renderedEntries, 0);
+    if (encoder.encode(untruncated).byteLength <= MAX_SKILL_CATALOG_BYTES) {
+      return {
+        content: untruncated,
+        includedCount: renderedEntries.length,
+        omittedCount: 0,
+        truncated: false,
+        diagnostic: null,
+      };
+    }
+  }
+
+  const totalVisible = renderedEntries.length;
+  const included: string[] = [];
+  let entriesBytes = 0;
+
+  for (const entry of renderedEntries) {
+    if (included.length >= MAX_SKILL_CATALOG_ENTRIES) break;
+    const entryBytes = 1 + encoder.encode(entry).byteLength;
+    const maxRemainingOmitted = Math.max(1, totalVisible - (included.length + 1));
+    const noteBytes = encoder.encode(
+      skillCatalogInlineTruncationNote(maxRemainingOmitted),
+    ).byteLength;
+    if (
+      SKILL_CATALOG_TRUNCATED_WRAPPER_BYTES + entriesBytes + entryBytes + noteBytes <=
+      MAX_SKILL_CATALOG_BYTES
+    ) {
+      included.push(entry);
+      entriesBytes += entryBytes;
+    }
+  }
+
+  const includedCount = included.length;
+  const omittedCount = totalVisible - includedCount;
+  const diagnostic = skillCatalogTruncationDiagnostic(includedCount, totalVisible);
+  if (includedCount === 0) {
+    return {
+      content: null,
+      includedCount: 0,
+      omittedCount,
+      truncated: true,
+      diagnostic,
+    };
+  }
+  return {
+    content: renderSkillCatalogBlock(included, omittedCount),
+    includedCount,
+    omittedCount,
+    truncated: true,
+    diagnostic,
+  };
 }
 
 function formatToolsSection(
@@ -437,14 +614,15 @@ function formatToolsSection(
   }
   const metadataByName = new Map(toolPromptMetadata.map((item) => [item.name, item]));
   const toolLines = tools.map(({ name }) => {
-    const snippet = metadataByName.get(name)?.promptSnippet.replace(/\s+/g, " ").trim();
+    const rawSnippet = metadataByName.get(name)?.promptSnippet;
+    const snippet = rawSnippet === undefined ? undefined : collapseWhitespace(rawSnippet);
     return snippet !== undefined && snippet.length > 0 ? `- ${name}: ${snippet}` : `- ${name}`;
   });
   const guidelines: string[] = [];
   const seenGuidelines = new Set<string>();
   for (const { name } of tools) {
     for (const raw of metadataByName.get(name)?.promptGuidelines ?? []) {
-      const line = raw.replace(/\s+/g, " ").trim();
+      const line = collapseWhitespace(raw);
       if (line.length === 0 || seenGuidelines.has(line)) continue;
       seenGuidelines.add(line);
       guidelines.push(`- ${line}`);
@@ -477,18 +655,22 @@ function formatExtensionSections(
   return blocks;
 }
 
-// Builds the prompt from what discovery found. It reads nothing, so the same inputs always give
-// the same prompt, which run.json records.
-export function buildSystemPrompt(
+function buildSystemPromptWithDiagnostics(
   {
     workingDirectory,
     platform,
     tools,
     toolPromptMetadata,
     extensionSections,
+    skills,
   }: SystemPromptEnvironment,
   instructions: ProjectInstructions | null,
-): string {
+): {
+  readonly systemPrompt: string;
+  readonly skillCatalogDiagnostic: SkillCatalogTruncationDiagnostic | null;
+} {
+  const hasReadSkillTool = tools.some(({ name }) => name === READ_SKILL_TOOL_NAME);
+  const skillCatalog = hasReadSkillTool ? formatSkillCatalog(skills) : null;
   const sections = [
     ROLE,
     planning(tools),
@@ -506,6 +688,7 @@ export function buildSystemPrompt(
       `Platform: ${platform}`,
     ].join("\n"),
     ...formatExtensionSections(extensionSections),
+    ...(skillCatalog !== null && skillCatalog.content !== null ? [skillCatalog.content] : []),
   ];
   if (instructions !== null) {
     sections.push(
@@ -519,7 +702,19 @@ export function buildSystemPrompt(
       ].join("\n"),
     );
   }
-  return sections.join("\n\n");
+  return {
+    systemPrompt: sections.join("\n\n"),
+    skillCatalogDiagnostic: skillCatalog?.diagnostic ?? null,
+  };
+}
+
+// Builds the prompt from what discovery found. It reads nothing, so the same inputs always give
+// the same prompt, which run.json records.
+export function buildSystemPrompt(
+  environment: SystemPromptEnvironment,
+  instructions: ProjectInstructions | null,
+): string {
+  return buildSystemPromptWithDiagnostics(environment, instructions).systemPrompt;
 }
 
 export interface SystemPromptSources {
@@ -529,6 +724,7 @@ export interface SystemPromptSources {
   readonly platform: string;
   readonly toolPromptMetadata?: readonly SystemPromptToolMetadata[];
   readonly extensionSections?: readonly SystemPromptExtensionSection[];
+  readonly skills?: readonly SkillCatalogEntry[];
 }
 
 // The one entry point the Agent Run factory calls: discovers the Project Instructions and builds
@@ -539,6 +735,7 @@ export async function assembleSystemPrompt({
   platform,
   toolPromptMetadata,
   extensionSections,
+  skills,
 }: SystemPromptSources): Promise<AssembleSystemPromptResult> {
   const found = await discoverProjectInstructions(workspace);
   if (!found.ok) return found;
@@ -548,11 +745,16 @@ export async function assembleSystemPrompt({
     tools: tools.list(),
     ...(toolPromptMetadata !== undefined ? { toolPromptMetadata } : {}),
     ...(extensionSections !== undefined ? { extensionSections } : {}),
+    ...(skills !== undefined ? { skills } : {}),
   };
+  const built = buildSystemPromptWithDiagnostics(environment, found.instructions);
   return {
     ok: true,
-    systemPrompt: buildSystemPrompt(environment, found.instructions),
+    systemPrompt: built.systemPrompt,
     instructions: found.instructions,
     skipped: found.skipped,
+    ...(built.skillCatalogDiagnostic !== null
+      ? { skillCatalogDiagnostic: built.skillCatalogDiagnostic }
+      : {}),
   };
 }
