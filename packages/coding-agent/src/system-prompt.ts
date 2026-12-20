@@ -439,6 +439,8 @@ const TOOLS_NOTE = "Each tool's description and parameters come with its tool de
 const INSTRUCTIONS_INTRO =
   "The repository's Project Instructions follow. They describe its conventions: follow them.";
 
+const READ_SKILL_TOOL_NAME = "read_skill";
+
 const SKILL_CATALOG_INTRO = [
   "The following skills provide specialized instructions for specific tasks.",
   "Use the `read_skill` tool with a skill's `name` to load its instructions when the task matches its description.",
@@ -456,6 +458,17 @@ const SKILL_CATALOG_TRUNCATED_WRAPPER_BYTES =
   encoder.encode(SKILL_CATALOG_TRUNCATED_FOOTER_PREFIX).byteLength +
   encoder.encode(SKILL_CATALOG_TRUNCATED_FOOTER_SUFFIX).byteLength;
 
+// Attribute values are double-quoted and may hold newlines from link targets; XML text nodes escape
+// all 5 predefined XML 1.0 entities (including `'`) instead of `\n`/`\r`.
+const ATTRIBUTE_ENTITIES: Readonly<Record<string, string>> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "\n": "&#10;",
+  "\r": "&#13;",
+};
+
 const XML_TEXT_ENTITIES: Readonly<Record<string, string>> = {
   "&": "&amp;",
   "<": "&lt;",
@@ -464,12 +477,21 @@ const XML_TEXT_ENTITIES: Readonly<Record<string, string>> = {
   "'": "&apos;",
 };
 
+// A link's target can hold any character, so the path attribute is escaped.
+export function escapeAttribute(value: string): string {
+  return value.replace(/[&<>"\n\r]/g, (character) => ATTRIBUTE_ENTITIES[character] ?? character);
+}
+
 function escapeXmlText(value: string): string {
   return value.replace(/[&<>"']/g, (character) => XML_TEXT_ENTITIES[character] ?? character);
 }
 
+function collapseWhitespace(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
+}
+
 function normalizeSkillDescription(description: string): string {
-  const collapsed = description.replace(/\s+/g, " ").trim();
+  const collapsed = collapseWhitespace(description);
   const codePoints = Array.from(collapsed);
   if (codePoints.length <= MAX_SKILL_CATALOG_DESCRIPTION_CHARS) {
     return collapsed;
@@ -479,7 +501,7 @@ function normalizeSkillDescription(description: string): string {
 
 function skillCatalogInlineTruncationNote(omittedCount: number): string {
   const noun = omittedCount === 1 ? "skill was" : "skills were";
-  return `Note: ${omittedCount} additional ${noun} omitted from this catalog due to size limits. Invoke omitted skills explicitly via \`/skill:<name>\`.`;
+  return `Note: ${omittedCount} additional ${noun} omitted from this catalog due to catalog limits. The person can still invoke omitted skills explicitly via \`/skill:<name>\`.`;
 }
 
 function skillCatalogTruncationDiagnostic(
@@ -487,11 +509,12 @@ function skillCatalogTruncationDiagnostic(
   totalVisibleCount: number,
 ): SkillCatalogTruncationDiagnostic {
   const omittedCount = totalVisibleCount - includedCount;
-  const noun = omittedCount === 1 ? "skill was" : "skills were";
   const message =
     includedCount === 0
-      ? `Skill Catalog omitted completely: ${omittedCount} model-visible ${noun} too large for the ${MAX_SKILL_CATALOG_BYTES}-byte catalog limit. Invoke them explicitly via /skill:<name>.`
-      : `Skill Catalog truncated: ${omittedCount} of ${totalVisibleCount} model-visible ${noun} omitted (${includedCount} included). Invoke omitted skills explicitly via /skill:<name>.`;
+      ? omittedCount === 1
+        ? `Skill Catalog omitted completely: 1 model-visible skill was too large for the ${MAX_SKILL_CATALOG_BYTES}-byte catalog limit. Invoke it explicitly via /skill:<name>.`
+        : `Skill Catalog omitted completely: ${omittedCount} model-visible skills were too large for the ${MAX_SKILL_CATALOG_BYTES}-byte catalog limit. Invoke them explicitly via /skill:<name>.`
+      : `Skill Catalog truncated: omitted ${omittedCount} of ${totalVisibleCount} model-visible skills (${includedCount} included). Invoke omitted skills explicitly via /skill:<name>.`;
   return { includedCount, omittedCount, totalVisibleCount, message };
 }
 
@@ -582,20 +605,6 @@ export function formatSkillCatalog(
   };
 }
 
-const ATTRIBUTE_ENTITIES: Readonly<Record<string, string>> = {
-  "&": "&amp;",
-  "<": "&lt;",
-  ">": "&gt;",
-  '"': "&quot;",
-  "\n": "&#10;",
-  "\r": "&#13;",
-};
-
-// A link's target can hold any character, so the path attribute is escaped.
-export function escapeAttribute(value: string): string {
-  return value.replace(/[&<>"\n\r]/g, (character) => ATTRIBUTE_ENTITIES[character] ?? character);
-}
-
 function formatToolsSection(
   tools: SystemPromptEnvironment["tools"],
   toolPromptMetadata: readonly SystemPromptToolMetadata[] | undefined,
@@ -605,14 +614,15 @@ function formatToolsSection(
   }
   const metadataByName = new Map(toolPromptMetadata.map((item) => [item.name, item]));
   const toolLines = tools.map(({ name }) => {
-    const snippet = metadataByName.get(name)?.promptSnippet.replace(/\s+/g, " ").trim();
+    const rawSnippet = metadataByName.get(name)?.promptSnippet;
+    const snippet = rawSnippet === undefined ? undefined : collapseWhitespace(rawSnippet);
     return snippet !== undefined && snippet.length > 0 ? `- ${name}: ${snippet}` : `- ${name}`;
   });
   const guidelines: string[] = [];
   const seenGuidelines = new Set<string>();
   for (const { name } of tools) {
     for (const raw of metadataByName.get(name)?.promptGuidelines ?? []) {
-      const line = raw.replace(/\s+/g, " ").trim();
+      const line = collapseWhitespace(raw);
       if (line.length === 0 || seenGuidelines.has(line)) continue;
       seenGuidelines.add(line);
       guidelines.push(`- ${line}`);
@@ -644,8 +654,6 @@ function formatExtensionSections(
   }
   return blocks;
 }
-
-const READ_SKILL_TOOL_NAME = "read_skill";
 
 function buildSystemPromptWithDiagnostics(
   {

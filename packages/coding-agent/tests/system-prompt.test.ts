@@ -3,7 +3,12 @@ import * as nodeFs from "node:fs/promises";
 import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { PathResolution, WorkspaceResolver } from "@coding-agent/agent-core";
+import type {
+  ExecutableTool,
+  PathResolution,
+  ToolRegistry,
+  WorkspaceResolver,
+} from "@coding-agent/agent-core";
 import {
   createDefaultTools,
   createToolAcquirer,
@@ -34,6 +39,13 @@ function defaultTools() {
   if (!configured.ok) throw new Error(configured.message);
   const { launcher } = configured;
   return createDefaultTools(launcher, createToolAcquirer({ launcher, env: {} }));
+}
+
+function registryWithTool(base: ToolRegistry, tool: ExecutableTool): ToolRegistry {
+  return {
+    get: (name: string) => (name === tool.name ? tool : base.get(name)),
+    list: () => [...base.list(), tool],
+  };
 }
 
 const MAX = MAX_PROJECT_INSTRUCTIONS_BYTES;
@@ -795,10 +807,7 @@ describe("extension tool metadata and system prompt sections", () => {
     const workspace = await workspaceFor(repo);
     const base = defaultTools();
     const deployTool = { ...readTool(), name: "deploy_preview", mutation: "mutating" as const };
-    const withExtensionTool = {
-      get: (name: string) => (name === "deploy_preview" ? deployTool : base.get(name)),
-      list: () => [...base.list(), deployTool],
-    };
+    const withExtensionTool = registryWithTool(base, deployTool);
 
     const assembled = await assembleSystemPrompt({
       workspace,
@@ -1125,10 +1134,7 @@ describe("Skill Catalog in buildSystemPrompt and assembleSystemPrompt", () => {
     const workspace = await workspaceFor(repo);
     const base = defaultTools();
     const readSkillTool = { ...readTool(), name: "read_skill", mutation: "read_only" as const };
-    const toolsWithReadSkill = {
-      get: (name: string) => (name === "read_skill" ? readSkillTool : base.get(name)),
-      list: () => [...base.list(), readSkillTool],
-    };
+    const toolsWithReadSkill = registryWithTool(base, readSkillTool);
 
     const untruncated = await assembleSystemPrompt({
       workspace,
@@ -1139,6 +1145,28 @@ describe("Skill Catalog in buildSystemPrompt and assembleSystemPrompt", () => {
     if (!untruncated.ok) throw new Error(untruncated.message);
     expect(untruncated.systemPrompt).toContain("<name>pdf-tools</name>");
     expect(untruncated.skillCatalogDiagnostic).toBeUndefined();
+
+    const partial = await assembleSystemPrompt({
+      workspace,
+      tools: toolsWithReadSkill,
+      platform: "linux",
+      skills: [
+        skillEntry("pdf-tools", "Extract text from PDF."),
+        skillEntry("x".repeat(MAX_SKILL_CATALOG_BYTES), "Oversized."),
+      ],
+    });
+    if (!partial.ok) throw new Error(partial.message);
+    expect(partial.systemPrompt).toContain("<name>pdf-tools</name>");
+    expect(partial.systemPrompt).toContain(
+      "The person can still invoke omitted skills explicitly via `/skill:<name>`.",
+    );
+    expect(partial.skillCatalogDiagnostic).toEqual({
+      includedCount: 1,
+      omittedCount: 1,
+      totalVisibleCount: 2,
+      message:
+        "Skill Catalog truncated: omitted 1 of 2 model-visible skills (1 included). Invoke omitted skills explicitly via /skill:<name>.",
+    });
 
     const zeroFit = await assembleSystemPrompt({
       workspace,
@@ -1152,7 +1180,8 @@ describe("Skill Catalog in buildSystemPrompt and assembleSystemPrompt", () => {
       includedCount: 0,
       omittedCount: 1,
       totalVisibleCount: 1,
-      message: expect.stringContaining("1"),
+      message:
+        "Skill Catalog omitted completely: 1 model-visible skill was too large for the 16384-byte catalog limit. Invoke it explicitly via /skill:<name>.",
     });
 
     // Without read_skill, neither <skills> nor a truncation diagnostic is emitted.
