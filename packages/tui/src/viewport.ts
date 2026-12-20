@@ -42,10 +42,11 @@ export function positionAt(
   return { kind: "anchored", entryId: row.entryId, offset: row.offset };
 }
 
-// The position to show once a display toggle has turned the rows `before` into `after`. When the
-// entry at the top of the view lost rows, the view moves to its first row, so its header and
-// summary row stay in sight instead of the offset landing past them.
-export function keepHeader(
+// The position to show once a display toggle has turned the rows `before` into `after`, so the
+// reader keeps their place in the entry at the top of the view. Rows above the ones the toggle
+// changed stay where they are and rows below them keep showing the same text. A view among rows
+// that collapsed moves to the entry's first row, so its header and summary row stay in sight.
+export function keepPlace(
   before: readonly SessionViewRow[],
   after: readonly SessionViewRow[],
   position: ScrollPosition,
@@ -53,9 +54,29 @@ export function keepHeader(
   if (position.kind === "following") {
     return position;
   }
-  const rowsOf = (rows: readonly SessionViewRow[]) =>
-    rows.filter((row) => row.entryId === position.entryId).length;
-  return rowsOf(after) < rowsOf(before) ? { ...position, offset: 0 } : position;
+  const textsOf = (rows: readonly SessionViewRow[]) =>
+    rows
+      .filter((row) => row.entryId === position.entryId)
+      .map((row) => row.spans.map((span) => span.text).join(""));
+  const was = textsOf(before);
+  const is = textsOf(after);
+  const shorter = Math.min(was.length, is.length);
+  // The rows the toggle left as they were, above and below the ones it changed.
+  let above = 0;
+  while (above < shorter && was[above] === is[above]) {
+    above++;
+  }
+  if (position.offset < above) {
+    return position;
+  }
+  let below = 0;
+  while (below < shorter - above && was[was.length - 1 - below] === is[is.length - 1 - below]) {
+    below++;
+  }
+  if (position.offset >= was.length - below) {
+    return { ...position, offset: position.offset + is.length - was.length };
+  }
+  return is.length < was.length ? { ...position, offset: 0 } : position;
 }
 
 // The rows one Page Up or Page Down moves a viewport `height` rows tall: one row of the previous

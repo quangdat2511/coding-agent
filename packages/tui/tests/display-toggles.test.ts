@@ -494,6 +494,38 @@ describe("the reader's place across a toggle", () => {
     expect(viewport(terminal).slice(0, 2)).toEqual(["bash one [succeeded]", "  one 1"]);
   });
 
+  // A message whose reasoning is short and whose answer is longer than the viewport.
+  const longAnswer = assistant({
+    reasoning: numbered("thought", 3),
+    text: numbered("answer", 60),
+  });
+
+  it("keeps the line in view when the reasoning above it collapses", async () => {
+    const { terminal, tui } = mount([longAnswer]);
+    await tui.flush();
+    tui.scrollBy(-21);
+    await tui.flush();
+    expect(viewport(terminal)[0]).toBe("answer 25");
+
+    await terminal.press(ALT_T);
+    await tui.flush();
+    expect(viewport(terminal)[0]).toBe("answer 25");
+  });
+
+  it("keeps the line in view when the reasoning above it shows again", async () => {
+    const { terminal, tui } = mount([longAnswer]);
+    await tui.flush();
+    await terminal.press(ALT_T);
+    await tui.flush();
+    tui.scrollBy(-21);
+    await tui.flush();
+    expect(viewport(terminal)[0]).toBe("answer 25");
+
+    await terminal.press(ALT_T);
+    await tui.flush();
+    expect(viewport(terminal)[0]).toBe("answer 25");
+  });
+
   it("does the same when thinking.toggle collapses the reasoning being read", async () => {
     const { terminal, tui } = mount([assistant({ reasoning: numbered("thought", 30) }), ...short]);
     await tui.flush();

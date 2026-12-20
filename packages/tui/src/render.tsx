@@ -122,7 +122,7 @@ import type {
 } from "./types.ts";
 import {
   FOLLOWING,
-  keepHeader,
+  keepPlace,
   pageRows,
   positionAt,
   type ScrollPosition,
@@ -791,7 +791,7 @@ export function mountTui(
       return;
     }
     const after = layOut();
-    const next = back ?? keepHeader(before, after, position);
+    const next = back ?? keepPlace(before, after, position);
     const nextTop = topRow(after, height, next);
     toggled = back === undefined ? { toggle, from: position, top: after[nextTop] } : undefined;
     position = positionAt(after, height, nextTop);
