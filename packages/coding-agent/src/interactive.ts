@@ -44,6 +44,7 @@ import {
   createSessionController,
   type OpenedSession,
   type SessionController,
+  type SessionNoticeInput,
 } from "./session-controller.ts";
 import { createSessionFile, noLongerSavedNotice } from "./session-file.ts";
 import {
@@ -60,6 +61,7 @@ import { sessionNamer } from "./session-name.ts";
 import {
   createSessionSwitcher,
   type InteractiveSessionSwitcher,
+  skillCatalogNotice,
   skippedInstructionsNotices,
 } from "./session-switcher.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
@@ -138,8 +140,55 @@ export interface InteractiveOptions {
   ) => Promise<SettingsManager>;
   // Replaces how the Keybindings File is read, for tests.
   readonly readKeybindingsText?: ReadKeybindingsText;
+  // Overrides the home directory used for `~/.agents/skills/` discovery, for tests.
+  readonly userHome?: string;
   // Schedules Cache Warming refreshes. Defaults to the monotonic system clock.
   readonly cacheWarmingClock?: WarmingClock;
+}
+
+// Resolves the home directory for `~/.agents/skills/` (ADR 0015 §2.1), matching `os.homedir()`'s
+// precedence (`USERPROFILE` before `HOME` on Windows, `HOME` on POSIX) while allowing tests to
+// pass an explicit `userHome` seam.
+export function resolveSkillUserHome(
+  env: Readonly<Record<string, string | undefined>>,
+  override?: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (override !== undefined) return override;
+  const fromEnv =
+    platform === "win32" ? env.USERPROFILE?.trim() || env.HOME?.trim() : env.HOME?.trim();
+  return fromEnv && fromEnv.length > 0 ? fromEnv : homedir();
+}
+
+const isInteractiveReadableSkill = (skill: Skill): boolean =>
+  !skill.disableModelInvocation || skill.kind === "directory";
+
+const formatSkillNotice = (
+  diag: SkillDiagnostic,
+  redact: Redact,
+): { readonly text: string; readonly tone: "warning" } => {
+  const body = diag.message.includes(diag.path) ? diag.message : `${diag.path}: ${diag.message}`;
+  const prefixed =
+    diag.extensionId !== undefined && !body.startsWith(`[${diag.extensionId}] `)
+      ? `[${diag.extensionId}] ${body}`
+      : body;
+  return { text: redact(prefixed), tone: "warning" };
+};
+
+async function mergeDiscoveredSkills(
+  runtimeForDiscover: StartupExtensionRuntime,
+  base: SkillDiscoveryResult,
+  reason: "startup" | "reload",
+): Promise<SkillDiscoveryResult> {
+  const contributions = await runtimeForDiscover.dispatchResourcesDiscover(reason);
+  return await mergeExtensionSkills(
+    base,
+    contributions.map((entry) => ({
+      extensionId: entry.extensionId,
+      paths: entry.skillPaths,
+      confinedToRepoRoot: entry.source === "repo",
+    })),
+  );
 }
 
 export function runInteractive(options: InteractiveOptions): Promise<ExitCode> {
@@ -230,8 +279,10 @@ export async function runInteractiveWithDirectory(
   process.on("exit", release);
   try {
     let settings = start.settings;
-    const startupNotices: Array<string | { readonly text: string; readonly tone?: ExtensionTone }> =
-      [...effectiveStartup.notices.map(redact), ...keybindingsFile.notices.map(redact)];
+    const startupNotices: SessionNoticeInput[] = [
+      ...effectiveStartup.notices.map(redact),
+      ...keybindingsFile.notices.map(redact),
+    ];
     let worktree: OpenedWorktree | undefined;
     // `--worktree` moves the Repository Root into a Worktree of its own (ADR 0009 §6). The first
     // Session lock is taken on that root before the Worktree is looked at, and a refusal releases
@@ -387,51 +438,13 @@ export async function runInteractiveWithDirectory(
     // Phase-1 static Skill discovery (`cli` -> `user` -> `repo`, ADR 0015 §§1.4, 6.4, 7.2):
     // explicit `--skill` hard errors fail fast with exit code 2 before opening the TUI or running
     // Extension `setup()`. Initial `--skill` / `--no-skills` flags are retained across `/reload`.
-    const envUserHome =
-      safeEnv.HOME?.trim() ||
-      (process.platform === "win32" ? safeEnv.USERPROFILE?.trim() : undefined);
-    const skillUserHome =
-      envUserHome && envUserHome.length > 0
-        ? envUserHome
-        : safeEnv.CODING_AGENT_HOME !== undefined
-          ? home
-          : homedir();
     const skillDiscoveryOptions = {
       codingAgentHome: home,
-      userHome: skillUserHome,
+      userHome: resolveSkillUserHome(safeEnv, options.userHome),
       repoRoot: settings.repoRoot,
       cwd: options.cwd,
       ...(options.args.skills !== undefined ? { cliPaths: options.args.skills } : {}),
       ...(options.args.noSkills === true ? { disableAutoDiscovery: true } : {}),
-    };
-    const isInteractiveReadableSkill = (skill: Skill): boolean =>
-      !skill.disableModelInvocation || skill.kind === "directory";
-    const formatSkillNotice = (
-      diag: SkillDiagnostic,
-    ): { readonly text: string; readonly tone: "warning" } => {
-      const body = diag.message.includes(diag.path)
-        ? diag.message
-        : `${diag.path}: ${diag.message}`;
-      const prefixed =
-        diag.extensionId !== undefined && !body.startsWith(`[${diag.extensionId}] `)
-          ? `[${diag.extensionId}] ${body}`
-          : body;
-      return { text: redact(prefixed), tone: "warning" };
-    };
-    const mergeDiscoveredSkills = async (
-      runtimeForDiscover: StartupExtensionRuntime,
-      base: SkillDiscoveryResult,
-      reason: "startup" | "reload",
-    ): Promise<SkillDiscoveryResult> => {
-      const contributions = await runtimeForDiscover.dispatchResourcesDiscover(reason);
-      return await mergeExtensionSkills(
-        base,
-        contributions.map((entry) => ({
-          extensionId: entry.extensionId,
-          paths: entry.skillPaths,
-          confinedToRepoRoot: entry.source === "repo",
-        })),
-      );
     };
 
     const staticStartupSkills = await discoverSkills({
@@ -472,7 +485,7 @@ export async function runInteractiveWithDirectory(
     }
     if (extensionRuntime !== undefined) startupNotices.push(...extensionRuntime.notices);
     for (const diag of finalizedStartupSkills.diagnostics) {
-      startupNotices.push(formatSkillNotice(diag));
+      startupNotices.push(formatSkillNotice(diag, redact));
     }
     if (signal.aborted) return 130;
 
@@ -481,11 +494,9 @@ export async function runInteractiveWithDirectory(
       toolNames: prepared.toolNames,
       codingAgent: BUILD_INFO,
     };
-    const builtNowNotices = [
+    const builtNowNotices: SessionNoticeInput[] = [
       ...skippedInstructionsNotices(prepared.skippedInstructions),
-      ...(prepared.skillCatalogDiagnostic === undefined
-        ? []
-        : [redact(prepared.skillCatalogDiagnostic.message)]),
+      ...skillCatalogNotice(prepared.skillCatalogDiagnostic, redact),
     ];
     let resumed: ReadSession | undefined;
     if (picked === undefined) {
@@ -697,25 +708,29 @@ export async function runInteractiveWithDirectory(
             deferSessionStart: true,
           });
           invalidateCompletions();
+          if (staticReloadedSkills === undefined) {
+            throw new Error("Static Skill discovery did not run during reload");
+          }
           // Phase 2: fire `resources_discover("reload")`, merge Extension Skills, update `read_skill`.
-          const baseReloadedSkills =
-            staticReloadedSkills ??
-            (await discoverSkills({
-              ...skillDiscoveryOptions,
-              mode: "reload",
-            }));
           const finalReloadedSkills = await mergeDiscoveredSkills(
             runtime,
-            baseReloadedSkills,
+            staticReloadedSkills,
             "reload",
           );
           prepared.finalizeReloadSkills?.(finalReloadedSkills.skills);
           const rebuilt = await prepared.rebuildSystemPrompt("reload");
-          if (!rebuilt.ok) {
-            for (const text of reloaded.notices) emitExtensionNotice(text);
-            return { ok: false, message: rebuilt.message };
-          }
           await runtime.dispatchSessionStart("reload");
+          const skillNotices = finalReloadedSkills.diagnostics.map((diag) =>
+            formatSkillNotice(diag, redact),
+          );
+          if (!rebuilt.ok) {
+            return {
+              ok: false,
+              message: rebuilt.message,
+              skills: finalReloadedSkills.skills,
+              notices: [...reloaded.notices, ...skillNotices],
+            };
+          }
           const { loaded, failed, skipped, notices } = reloaded;
           return {
             ok: true,
@@ -728,15 +743,8 @@ export async function runInteractiveWithDirectory(
             notices: [
               ...notices,
               ...skippedInstructionsNotices(rebuilt.skipped),
-              ...finalReloadedSkills.diagnostics.map(formatSkillNotice),
-              ...(rebuilt.skillCatalogDiagnostic === undefined
-                ? []
-                : [
-                    {
-                      text: redact(rebuilt.skillCatalogDiagnostic.message),
-                      tone: "warning" as const,
-                    },
-                  ]),
+              ...skillNotices,
+              ...skillCatalogNotice(rebuilt.skillCatalogDiagnostic, redact),
             ],
           };
         },

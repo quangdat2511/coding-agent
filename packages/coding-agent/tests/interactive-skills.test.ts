@@ -1,13 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TuiModel } from "@coding-agent/tui";
 import { Type } from "typebox";
+import { prepareAgentRuns as prepareRealAgentRuns } from "../src/agent-run-factory.ts";
 import { BUILD_INFO } from "../src/build-info.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import type { BuiltinExtensionDescriptor } from "../src/extensions/loader.ts";
-import { type InteractiveOptions, runInteractive } from "../src/interactive.ts";
+import {
+  type InteractiveOptions,
+  resolveSkillUserHome,
+  runInteractive,
+} from "../src/interactive.ts";
 import type { InteractiveArgs } from "../src/interactive-args.ts";
 import { parseSavedSession } from "../src/saved-session.ts";
 import { sessionsFolder } from "../src/sessions-folder.ts";
@@ -64,6 +69,7 @@ async function startInteractive(options: {
   readonly cwd?: string;
   readonly args?: Partial<InteractiveArgs>;
   readonly builtins?: readonly BuiltinExtensionDescriptor[];
+  readonly prepare?: InteractiveOptions["prepareAgentRuns"];
 }) {
   const tui = options.tui ?? fakeTui();
   const stderrLines: string[] = [];
@@ -86,6 +92,7 @@ async function startInteractive(options: {
       CODING_AGENT_OFFLINE: "1",
       CODING_AGENT_CACHE_DIR: join(repoRoot, "cache"),
     },
+    userHome: agentHome,
     stdout: (text) => stdoutLines.push(text),
     stderr: (text) => stderrLines.push(text),
     signal: abort.signal,
@@ -94,6 +101,7 @@ async function startInteractive(options: {
     render: tui.render,
     onReady: () => ready.resolve(),
     ...(options.builtins === undefined ? {} : { builtins: options.builtins }),
+    ...(options.prepare === undefined ? {} : { prepareAgentRuns: options.prepare }),
   };
 
   const exitPromise = runInteractive(interactiveOptions);
@@ -367,6 +375,76 @@ describe("Interactive Skills startup, two-phase wiring, /reload, and /new / Resu
     await started.ready;
 
     expect(commandNamesOf(started.tui.latest())).toContain("skill:cwd-skill");
+    expect(await started.quit()).toBe(0);
+  });
+
+  it("matches os.homedir() precedence in resolveSkillUserHome (USERPROFILE before HOME on win32)", () => {
+    expect(resolveSkillUserHome({ HOME: "/home/dev" }, "/override", "linux")).toBe("/override");
+    expect(
+      resolveSkillUserHome(
+        { USERPROFILE: "C:\\Users\\profile", HOME: "C:\\Users\\gitbash" },
+        undefined,
+        "win32",
+      ),
+    ).toBe("C:\\Users\\profile");
+    expect(resolveSkillUserHome({ HOME: "C:\\Users\\gitbash" }, undefined, "win32")).toBe(
+      "C:\\Users\\gitbash",
+    );
+    expect(resolveSkillUserHome({ HOME: "/home/dev" }, undefined, "linux")).toBe("/home/dev");
+    expect(resolveSkillUserHome({ CODING_AGENT_HOME: "/custom" }, undefined, "linux")).toBe(
+      homedir(),
+    );
+  });
+
+  it("still dispatches session_start and syncs SlashCommandRegistry when rebuildSystemPrompt fails during /reload", async () => {
+    const initialSkill = await writeSkill(
+      join(repoRoot, ".coding-agent", "skills"),
+      "first",
+      "First",
+    );
+    const sessionStartReasons: string[] = [];
+    const ext: BuiltinExtensionDescriptor = {
+      id: "builtin:reload-fail-sync",
+      setup(api) {
+        api.on("session_start", (ev) => {
+          sessionStartReasons.push(ev.reason);
+        });
+      },
+    };
+
+    const started = await startInteractive({
+      builtins: [ext],
+      prepare: async (config, launcher, env, cwd, extensions, skills) => {
+        const real = await prepareRealAgentRuns(config, launcher, env, cwd, extensions, skills);
+        if (!real.ok) return real;
+        return {
+          ...real,
+          rebuildSystemPrompt: async (reason) => {
+            if (reason === "reload") {
+              return {
+                ok: false,
+                code: "INVALID_CONFIGURATION",
+                field: "systemPrompt",
+                message: "AGENTS.md became unreadable",
+              };
+            }
+            return await real.rebuildSystemPrompt(reason);
+          },
+        };
+      },
+    });
+    await started.ready;
+    expect(commandNamesOf(started.tui.latest())).toContain("skill:first");
+    expect(sessionStartReasons).toEqual(["startup"]);
+
+    await rm(initialSkill);
+    await writeSkill(join(repoRoot, ".coding-agent", "skills"), "second", "Second");
+    const reloaded = await started.tui.act("session.submit", { text: "/reload", kind: "steer" });
+    expect(reloaded.ok).toBe(false);
+    expect(sessionStartReasons).toEqual(["startup", "reload"]);
+    expect(commandNamesOf(started.tui.latest())).not.toContain("skill:first");
+    expect(commandNamesOf(started.tui.latest())).toContain("skill:second");
+
     expect(await started.quit()).toBe(0);
   });
 });

@@ -431,6 +431,8 @@ export interface SessionController {
   readonly commandActions: ExtensionCommandActionsPort;
 }
 
+export type SessionNoticeInput = string | { readonly text: string; readonly tone?: ExtensionTone };
+
 export interface OpenedSession {
   readonly id: string;
   // Built once, when the Session is created, and reused by every Agent Run (ADR 0003 §5).
@@ -446,7 +448,7 @@ export interface OpenedSession {
   // The selection its Session file records: absent in a new Session and in one saved before
   // schema version 3 (ADR 0009 §4.11).
   readonly savedSelection?: ModelSelection;
-  readonly notices?: readonly (string | { readonly text: string; readonly tone?: ExtensionTone })[];
+  readonly notices?: readonly SessionNoticeInput[];
   // Sends the naming request (ADR 0009 §4.10), once, right after the Session's first run_started.
   // Only a Session created in this process has it: a resumed one never asks again. Left out, the
   // first line stays the name.
@@ -499,12 +501,16 @@ export type SessionExtensionsReloadResult =
         readonly systemPrompt: string;
         readonly toolNames?: readonly string[];
         readonly skills?: readonly Skill[];
-        readonly notices?: readonly (
-          | string
-          | { readonly text: string; readonly tone?: ExtensionTone }
-        )[];
+        readonly notices?: readonly SessionNoticeInput[];
       })
-  | { readonly ok: false; readonly message: string };
+  | {
+      readonly ok: false;
+      readonly message: string;
+      // Populated when Extensions and Skills already reloaded before systemPrompt assembly failed,
+      // so SlashCommandRegistry stays synced with `read_skill` and the live ExtensionRunner.
+      readonly skills?: readonly Skill[];
+      readonly notices?: readonly SessionNoticeInput[];
+    };
 
 export interface ExtensionCommandInvocation {
   readonly extensionId: string;
@@ -2064,7 +2070,25 @@ export function createSessionController(options: SessionControllerOptions): Sess
       if (stopping) return refused("stopping");
       const result = await reload(session.id);
       if (stopping) return refused("stopping");
-      if (!result.ok) return failed(result.message);
+      if (!result.ok) {
+        if (result.skills !== undefined) {
+          reloadGeneration += 1;
+          const registryNotices = rebuildSlashCommands(
+            options.extensions?.listCommands?.() ?? [],
+            result.skills,
+            promptTemplates,
+          );
+          for (const item of result.notices ?? []) {
+            if (typeof item === "string") {
+              notify(item);
+            } else {
+              notify(item.text, item.tone);
+            }
+          }
+          for (const text of registryNotices) notify(text, "warning");
+        }
+        return failed(result.message);
+      }
       let nextTemplates = promptTemplates;
       const templateNotices: string[] = [];
       if (options.reloadPromptTemplates !== undefined) {

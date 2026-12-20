@@ -4,7 +4,12 @@ import { messageOf, type Redact } from "./diagnostics.ts";
 import { interruptedEntryOf, interruptedRunOf } from "./interrupted-run.ts";
 import type { ModelId } from "./run-config.ts";
 import { isSavedIn, readSavedSession, runEventsOf, savedSelectionOf } from "./saved-session.ts";
-import type { OpenedSession, Reply, ResumeRefusal } from "./session-controller.ts";
+import type {
+  OpenedSession,
+  Reply,
+  ResumeRefusal,
+  SessionNoticeInput,
+} from "./session-controller.ts";
 import {
   type BuiltSystemPrompt,
   noLongerSavedNotice,
@@ -21,7 +26,7 @@ export interface ResumeSessionOptions {
   readonly sessionId: string;
   readonly builtNow: BuiltSystemPrompt;
   // Shown only when the Session goes on with `builtNow`.
-  readonly builtNowNotices: readonly string[];
+  readonly builtNowNotices: readonly SessionNoticeInput[];
   readonly redact: Redact;
   readonly files?: SessionFileSystem;
 }
