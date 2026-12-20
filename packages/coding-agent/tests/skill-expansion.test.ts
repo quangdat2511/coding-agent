@@ -10,6 +10,8 @@ import type { Skill } from "../src/skills.ts";
 import { symlinksDisallowed } from "./support/platform.ts";
 import { withTemporaryDirectory } from "./support/process.ts";
 
+const noSymlinks = await symlinksDisallowed();
+
 async function makeDirectorySkill(
   root: string,
   name: string,
@@ -188,7 +190,7 @@ describe("expandSkillInvocation", () => {
     });
   });
 
-  it("fails closed when the file is missing, swapped to a symlink, or escapes repoRoot when confined", async () => {
+  it("fails closed when the file is missing or escapes repoRoot when confined", async () => {
     await withTemporaryDirectory(async (dir) => {
       const repoDir = join(dir, "repo");
       const outsideDir = join(dir, "outside");
@@ -220,22 +222,45 @@ describe("expandSkillInvocation", () => {
       expect(
         await expandSkillInvocation(missingSkill, "", { canonicalRepoRoot: canonicalRepo }),
       ).toMatchObject({ ok: false, code: "failed" });
+    });
+  });
 
-      // Swapped to a symlink after discovery (skipped when the host forbids creating symlinks).
-      if (!(await symlinksDisallowed())) {
+  // Creating a symbolic link requires a privilege that a Windows account may not hold.
+  it.skipIf(noSymlinks)(
+    "fails closed when the primary file is swapped to a symbolic link after discovery",
+    async () => {
+      await withTemporaryDirectory(async (dir) => {
+        const repoDir = join(dir, "repo");
+        const outsideDir = join(dir, "outside");
+        await mkdir(repoDir, { recursive: true });
+        await mkdir(outsideDir, { recursive: true });
+        const canonicalRepo = await realpath(repoDir);
+
+        const skill = await makeFlatSkill(
+          repoDir,
+          "swapped",
+          "---\ndescription: Swapped\n---\nhi",
+          {
+            source: "repo",
+            confinedToRepoRoot: true,
+          },
+        );
+        await unlink(skill.canonicalFilePath);
+
         const target = join(outsideDir, "target.md");
         await writeFile(target, "---\ndescription: Target\n---\nsecret", "utf8");
-        await symlink(target, missingSkill.canonicalFilePath);
+        await symlink(target, skill.canonicalFilePath);
+
         expect(
-          await expandSkillInvocation(missingSkill, "", { canonicalRepoRoot: canonicalRepo }),
+          await expandSkillInvocation(skill, "", { canonicalRepoRoot: canonicalRepo }),
         ).toMatchObject({
           ok: false,
           code: "failed",
           message: expect.stringMatching(/symbolic link/),
         });
-      }
-    });
-  });
+      });
+    },
+  );
 
   it("fails closed on realpath mismatch or non-regular file via injected fs", async () => {
     const skill: Skill = {
@@ -293,6 +318,87 @@ describe("expandSkillInvocation", () => {
       ok: false,
       code: "failed",
       message: expect.stringMatching(/not a regular file/),
+    });
+
+    // Fail-closed when canonicalRepoRoot cannot be resolved via realpath.
+    const failingRootFs: SkillExpansionFileSystem = {
+      lstat: async () => {
+        throw new Error("should not lstat");
+      },
+      realpath: async () => {
+        throw Object.assign(new Error("ENOENT: no such file"), { code: "ENOENT" });
+      },
+      open: async () => {
+        throw new Error("should not open");
+      },
+    };
+    expect(
+      await expandSkillInvocation(skill, "", {
+        canonicalRepoRoot: "/missing-repo",
+        fs: failingRootFs,
+        platform: "darwin",
+      }),
+    ).toMatchObject({
+      ok: false,
+      code: "failed",
+      message: expect.stringMatching(/Failed to resolve Repository Root/),
+    });
+
+    // ENXIO (FIFO) and EOPNOTSUPP (socket on macOS/BSD) map to non-regular file messages.
+    const enxioFs: SkillExpansionFileSystem = {
+      lstat: async () => ({ isSymbolicLink: () => false, isDirectory: () => false }),
+      realpath: async (p) => p,
+      open: async () => {
+        throw Object.assign(new Error("ENXIO"), { code: "ENXIO" });
+      },
+    };
+    expect(
+      await expandSkillInvocation(skill, "", {
+        canonicalRepoRoot: "/repo",
+        fs: enxioFs,
+        platform: "darwin",
+      }),
+    ).toMatchObject({
+      ok: false,
+      code: "failed",
+      message: expect.stringMatching(/not a regular file/),
+    });
+
+    const socketFs: SkillExpansionFileSystem = {
+      lstat: async () => ({
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+        isSocket: () => true,
+      }),
+      realpath: async (p) => p,
+      open: async () => {
+        throw Object.assign(new Error("EOPNOTSUPP"), { code: "EOPNOTSUPP" });
+      },
+    };
+    expect(
+      await expandSkillInvocation(skill, "", {
+        canonicalRepoRoot: "/repo",
+        fs: socketFs,
+        platform: "darwin",
+      }),
+    ).toMatchObject({
+      ok: false,
+      code: "failed",
+      message: expect.stringMatching(/not a regular file/),
+    });
+
+    // Long Skill names are quoted and bounded in error messages.
+    const longNameSkill: Skill = { ...skill, name: "a".repeat(150) };
+    expect(
+      await expandSkillInvocation(longNameSkill, "", {
+        canonicalRepoRoot: "/repo",
+        fs: enxioFs,
+        platform: "darwin",
+      }),
+    ).toMatchObject({
+      ok: false,
+      code: "failed",
+      message: expect.stringContaining("... (30 more characters)"),
     });
   });
 });

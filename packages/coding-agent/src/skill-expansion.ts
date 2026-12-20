@@ -5,12 +5,14 @@ import { isPathWithin } from "./extensions/path-key.ts";
 import { type ReadableHandle, readAtMost } from "./files.ts";
 import { parseFrontmatter } from "./frontmatter.ts";
 import type { Skill } from "./skills.ts";
+import { escapeAttribute } from "./system-prompt.ts";
 
 // Submit-time `/skill:<name>` expansion (ADR 0015 §§4.1–4.2): re-reads the Skill's canonical
 // file from disk with §3.4 safety checks, enforces a fail-closed 256 KiB UTF-8 cap, strips YAML
 // frontmatter, and wraps the body in `<skill name="...">...</skill>`.
 
 export const MAX_SKILL_EXPANSION_BYTES = 256 * 1024;
+const QUOTED_LIMIT = 120;
 
 // Neutralizes `<skill` and `</skill` tags in Skill bodies so untrusted content cannot close or
 // spoof the wrapper (ADR 0015 §4.1, matching WRAPPER_TAG in system-prompt.ts).
@@ -24,6 +26,7 @@ export type ExpandSkillResult =
 export interface SkillExpansionStats {
   isSymbolicLink(): boolean;
   isDirectory(): boolean;
+  isSocket?(): boolean;
 }
 
 export interface SkillExpansionFileHandle extends ReadableHandle {
@@ -49,12 +52,10 @@ const DEFAULT_FS: SkillExpansionFileSystem = {
   open: (path, flags) => nodeFs.open(path, flags),
 };
 
-function escapeXmlAttr(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
+function quote(text: string): string {
+  if (text.length <= QUOTED_LIMIT) return JSON.stringify(text);
+  const omitted = text.length - QUOTED_LIMIT;
+  return `${JSON.stringify(text.slice(0, QUOTED_LIMIT))}... (${omitted} more characters)`;
 }
 
 function neutralizeSkillTags(text: string): string {
@@ -65,14 +66,6 @@ function fail(message: string): ExpandSkillResult {
   return { ok: false, code: "failed", message };
 }
 
-async function resolveRepoRoot(fs: SkillExpansionFileSystem, repoRoot: string): Promise<string> {
-  try {
-    return await fs.realpath(repoRoot);
-  } catch {
-    return repoRoot;
-  }
-}
-
 export async function expandSkillInvocation(
   skill: Skill,
   args: string,
@@ -80,14 +73,18 @@ export async function expandSkillInvocation(
 ): Promise<ExpandSkillResult> {
   const fs = options.fs ?? DEFAULT_FS;
   const platform = options.platform ?? process.platform;
-  const label = `Skill "${skill.name}"`;
+  const label = `Skill ${quote(skill.name)}`;
 
-  let resolvedRepoRoot: string | undefined;
   if (skill.confinedToRepoRoot) {
     if (options.canonicalRepoRoot === undefined) {
       return fail(`${label} cannot be verified against the Repository Root.`);
     }
-    resolvedRepoRoot = await resolveRepoRoot(fs, options.canonicalRepoRoot);
+    let resolvedRepoRoot: string;
+    try {
+      resolvedRepoRoot = await fs.realpath(options.canonicalRepoRoot);
+    } catch (error) {
+      return fail(`Failed to resolve Repository Root for ${label}: ${errorMessage(error)}`);
+    }
     if (!isPathWithin(resolvedRepoRoot, skill.canonicalFilePath, platform)) {
       return fail(`${label} resolves outside the Repository Root.`);
     }
@@ -117,20 +114,17 @@ export async function expandSkillInvocation(
       `${label} primary file changed while being resolved; symbolic links are not followed.`,
     );
   }
-  if (
-    skill.confinedToRepoRoot &&
-    resolvedRepoRoot !== undefined &&
-    !isPathWithin(resolvedRepoRoot, resolvedPath, platform)
-  ) {
-    return fail(`${label} resolves outside the Repository Root.`);
-  }
 
   let handle: SkillExpansionFileHandle;
   try {
     handle = await fs.open(skill.canonicalFilePath, READ_OPEN_FLAGS);
   } catch (error) {
-    if (errnoOf(error) === "ELOOP") {
+    const code = errnoOf(error);
+    if (code === "ELOOP") {
       return fail(`${label} primary file is a symbolic link; symbolic links are not followed.`);
+    }
+    if (code === "ENXIO" || (code === "EOPNOTSUPP" && lstats.isSocket?.() === true)) {
+      return fail(`${label} primary path is not a regular file.`);
     }
     return fail(`Failed to open ${label}: ${errorMessage(error)}`);
   }
@@ -179,7 +173,7 @@ export async function expandSkillInvocation(
     innerParts.push(safeBody);
   }
 
-  const escapedName = escapeXmlAttr(skill.name);
+  const escapedName = escapeAttribute(skill.name);
   const inner = innerParts.join("\n\n");
   const wrapped =
     inner === ""

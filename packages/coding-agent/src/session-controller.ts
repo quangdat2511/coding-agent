@@ -798,6 +798,18 @@ function toCommandActionFailure(reason: {
   return { ok: false, code: reason.code };
 }
 
+function indexFirstByName<T extends { readonly name: string }>(
+  items: readonly T[],
+): Map<string, T> {
+  const byName = new Map<string, T>();
+  for (const item of items) {
+    if (!byName.has(item.name)) {
+      byName.set(item.name, item);
+    }
+  }
+  return byName;
+}
+
 export function createSessionController(options: SessionControllerOptions): SessionController {
   const redact = options.redact ?? ((text: string) => text);
   // A reply's message is shown like a published entry, so it is redacted too.
@@ -881,21 +893,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
     templates: readonly PromptTemplate[],
   ): readonly string[] {
     skills = activeSkills;
-    // First-wins matches `buildSlashCommandRegistry` (ADR 0015 §4.3).
-    skillsByName = new Map();
-    for (const skill of activeSkills) {
-      if (!skillsByName.has(skill.name)) {
-        skillsByName.set(skill.name, skill);
-      }
-    }
+    // First-wins matches `buildSlashCommandRegistry` (ADR 0014 §4.5, ADR 0015 §4.3).
+    skillsByName = indexFirstByName(activeSkills);
     promptTemplates = templates;
-    // First-wins matches `buildSlashCommandRegistry` (ADR 0014 §4.5).
-    promptTemplatesByName = new Map();
-    for (const template of templates) {
-      if (!promptTemplatesByName.has(template.name)) {
-        promptTemplatesByName.set(template.name, template);
-      }
-    }
+    promptTemplatesByName = indexFirstByName(templates);
     const built = buildSlashCommandRegistry({
       extensionCommands,
       skills: activeSkills.map((skill) => ({

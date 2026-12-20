@@ -1,7 +1,7 @@
 // The SlashCommandRegistry (ADR 0014 §1): one immutable snapshot of every Slash Command a Session
 // can dispatch, built on startup and on each Extension Reload.
 
-import type { SkillSource } from "./skills.ts";
+import { isValidHardName, type SkillSource } from "./skills.ts";
 
 export type PromptTemplateOrigin = "cli" | "user" | "repo";
 
@@ -38,8 +38,6 @@ export type BuiltinSlashCommandName =
 // A base command name: lowercase ASCII, 1 to 64 characters; `:` is kept for namespaces and the
 // cross-extension suffixes (ADR 0014 §1.1).
 const COMMAND_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-// Hard validation boundary for Skill names (ADR 0015 §1.3, §4.3): non-empty, no whitespace, `:`, `/`.
-const HARD_INVALID_SKILL_NAME = /[\s:/]/;
 const SKILL_COMMAND_PREFIX = "skill:";
 const SKILL_ARGUMENT_HINT = "[args]";
 
@@ -225,7 +223,7 @@ export function buildSlashCommandRegistry(inputs: SlashCommandRegistryInputs): {
     entries.push(entryOf(name, { kind: "extension", extensionId: command.extensionId }, command));
   }
   for (const skill of inputs.skills ?? []) {
-    if (skill.name.length === 0 || HARD_INVALID_SKILL_NAME.test(skill.name)) {
+    if (!isValidHardName(skill.name)) {
       notices.push({
         code: "invalid_name",
         name: skill.name,

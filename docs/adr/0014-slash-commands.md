@@ -702,8 +702,9 @@ On 2026-12-16, [CDA-437](https://datn-fit-hcmus.atlassian.net/browse/CDA-437)
   `/skill:<missing>` and bare `/skill:` are refused with `unknown_skill` instead of falling
   through. `SlashCommandSource` and unexported `TuiSlashCommandSource` add the `kind: "skill"`
   variant (see ADR 0015 §4.4).
-- **`/reload` built-in description** (§1.2): updated to `"Reload Extensions, Skills, and Prompt
-  Templates"`, reflecting the unified reload pipeline (ADR 0015 §6.4).
+- **`/reload` built-in description** (§1.2): updated to `"Reload Extensions, Skills, Prompt
+  Templates, and the Keybindings File"`, reflecting the unified reload pipeline (ADR 0015 §6.4,
+  preserving the Keybindings File reload from CDA-419).
 
 On 2026-12-17, [CDA-448](https://datn-fit-hcmus.atlassian.net/browse/CDA-448)
 ([ADR 0016](./0016-settings-manager.md) §2.4, §4.1) amended this record:

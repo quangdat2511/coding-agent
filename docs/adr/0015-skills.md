@@ -480,8 +480,9 @@ Aligned with ADR 0011 §2.5 and ADR 0014 §4.7:
 - **`ExtensionCommandContext.sendUserMessage`**: stays strictly non-re-entrant (ADR 0014 §3.4) —
   never expands `/skill:<name>`.
 - **`/reload` (`extensions.reload`)**: updates `/reload`'s built-in description to `"Reload
-  Extensions, Skills, and Prompt Templates"` and preserves `ExtensionReloadSummary`'s existing
-  `{ loaded, failed, skipped }` JSON shape (full pipeline in §6.4).
+  Extensions, Skills, Prompt Templates, and the Keybindings File"` and preserves
+  `ExtensionReloadSummary`'s existing `{ loaded, failed, skipped }` JSON shape (full pipeline in
+  §6.4).
 - **`@coding-agent/tui` boundary**: additive updates to unexported `TuiSlashCommandSource`,
   `sameSlashCommandSource`, `formatCommandSource`, `TuiActions["session.submit"]` (`unknown_skill`),
   and `describeSubmitRefusal` — zero new public exports and zero new sibling dependencies
@@ -900,8 +901,8 @@ Five earlier records are amended with dated notes on 2026-12-16 by
   `resources_discover` → `read_skill` / `SlashCommandRegistry` / `systemPrompt`).
 - **[ADR 0014](./0014-slash-commands.md) §1.1, §1.2, §1.3, §2.3, §5.6**: slot 3 (`source: "skill"`,
   `/skill:<name>`) is populated; `/reload`'s built-in description updates to `"Reload Extensions,
-  Skills, and Prompt Templates"`; `SlashCommandSource` / `TuiSlashCommandSource` adds the `"skill"`
-  variant.
+  Skills, Prompt Templates, and the Keybindings File"`; `SlashCommandSource` /
+  `TuiSlashCommandSource` adds the `"skill"` variant.
 
 Confirmed **zero changes** to:
 
