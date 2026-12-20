@@ -1,6 +1,7 @@
 // A child process for the cross-process Settings File tests (ADR 0016 §2.2). It opens a Settings
 // Manager over the static catalog, waits for one line on standard input so that every child of a
-// test writes at the same moment, and then makes each change in order, each one awaited.
+// test writes at the same moment, and then makes each change in order, each one awaited. The tests
+// run it with Bun and also compile it with `bun build --compile`.
 //
 // Usage: write-settings.ts <home> <repoRoot> <changes as JSON>
 // where the changes are an array of [key, value, scope]. It prints one line of JSON: the outcome

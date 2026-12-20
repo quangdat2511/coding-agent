@@ -1,19 +1,51 @@
 import { describe, expect, test } from "bun:test";
 import { mkdir, readdir, readFile, utimes, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { nodeHostProbes } from "../../src/session-lock.ts";
 import { SETTINGS_LOCK_WAIT_MS } from "../../src/settings/lock.ts";
 import { SettingsManager } from "../../src/settings/manager.ts";
-import { bunLikeShebang } from "../support/process.ts";
+import { onWindows } from "../support/platform.ts";
+import { bunLikeShebang, runProcess } from "../support/process.ts";
 import { type SettingsLayout, withSettingsLayout } from "./support.ts";
 
 // ADR 0016 §2.2 and its unrun assumptions: the `wx` lock of a Settings File with real Bun
-// processes and real files. CI runs them on Linux and Windows for each pull request, and on macOS
-// after each push to main. On Windows the writes also go through the real rename, with its retries
-// on EPERM, EBUSY and EACCES.
+// processes, both run by Bun and compiled with `bun build --compile`, and real files. CI runs them
+// on Linux and Windows for each pull request, and on macOS after each push to main. On Windows the
+// writes also go through the real rename, with its retries on EPERM, EBUSY and EACCES.
 
 const writer = join(import.meta.dir, "..", "support", "write-settings.ts");
 const PROCESS_TEST_MS = 30_000;
+// `bun build --compile` takes several seconds, most on Windows.
+const COMPILED_TEST_MS = 90_000;
+
+// The flags of the shipped executable (see `packages/coding-agent/README.md`), so the compiled
+// writer runs as the Coding Agent does.
+async function compileWriter(directory: string): Promise<readonly string[]> {
+  const outfile = join(directory, onWindows ? "write-settings.exe" : "write-settings");
+  const build = await runProcess([
+    process.execPath,
+    "build",
+    writer,
+    "--compile",
+    "--no-compile-autoload-dotenv",
+    "--no-compile-autoload-bunfig",
+    "--compile-autoload-package-json",
+    "--outfile",
+    outfile,
+  ]);
+  if (build.exitCode !== 0) throw new Error(`bun build --compile failed:\n${build.stderr}`);
+  return [outfile];
+}
+
+// How a writer child starts. Each gets the temporary folder of its test, beside the layout.
+const writerLaunches = [
+  {
+    name: "run by Bun",
+    command: async (): Promise<readonly string[]> => [...bunLikeShebang, writer],
+    timeout: PROCESS_TEST_MS,
+  },
+  { name: "compiled into an executable", command: compileWriter, timeout: COMPILED_TEST_MS },
+];
 
 type Change = readonly [key: string, value: unknown, scope: "global" | "repo"];
 
@@ -40,8 +72,12 @@ function lines(stream: ReadableStream<Uint8Array>) {
   };
 }
 
-function startWriter({ home, repoRoot }: SettingsLayout, changes: readonly Change[]) {
-  const child = Bun.spawn([...bunLikeShebang, writer, home, repoRoot, JSON.stringify(changes)], {
+function startWriter(
+  command: readonly string[],
+  { home, repoRoot }: SettingsLayout,
+  changes: readonly Change[],
+) {
+  const child = Bun.spawn([...command, home, repoRoot, JSON.stringify(changes)], {
     env: { PATH: process.env.PATH ?? "" },
     stdin: "pipe",
     stdout: "pipe",
@@ -117,77 +153,92 @@ async function withLayout(body: (layout: SettingsLayout) => Promise<void>): Prom
 }
 
 describe("Settings Files written by several processes at once", () => {
-  test(
-    "keep every change of every process, and every key that none of them knows",
-    async () => {
-      await withLayout(async (layout) => {
-        const { home, globalFile, repoFolder, repoFile } = layout;
-        await writeFile(
-          globalFile,
-          JSON.stringify({
+  for (const launch of writerLaunches) {
+    test(
+      `keep every change of every process, and every key that none of them knows, when the writers are ${launch.name}`,
+      async () => {
+        await withLayout(async (layout) => {
+          const { home, globalFile, repoFolder, repoFile } = layout;
+          await writeFile(
+            globalFile,
+            JSON.stringify({
+              $schema: "./schema.json",
+              compaction: { enabled: true, futureKey: "keep" },
+              retry: { baseDelayMs: 500 },
+              futureGroup: { nested: { list: [1, 2, 3] } },
+            }),
+          );
+          await writeFile(
+            repoFile,
+            JSON.stringify({ $schema: "./repo.json", notices: { futureNotice: "keep" } }),
+          );
+          // Distinct keys, and distinct children of one parent, so each write must keep the
+          // others'. Four processes write the Global Settings File and two the Repository one.
+          const plans: readonly (readonly Change[])[] = [
+            [100_001, 100_002, 100_003].map((value) => [
+              "compaction.contextWindow",
+              value,
+              "global",
+            ]),
+            [8_001, 8_002, 8_003].map((value) => ["compaction.outputReserve", value, "global"]),
+            [3, 4, 5].map((value) => ["retry.maxRetries", value, "global"]),
+            [
+              ["retry.enabled", false, "global"],
+              ["steeringMode", "all", "global"],
+              ["cacheWarming", "streaming", "global"],
+            ],
+            [
+              ["notices.cacheWarming", true, "repo"],
+              ["followUpMode", "all", "repo"],
+              ["defaultThinkingLevel", "high", "repo"],
+            ],
+            [
+              ["steeringMode", "one-at-a-time", "repo"],
+              ["defaultModel", "anthropic/model-a", "repo"],
+              ["defaultModel", "anthropic/model-b", "repo"],
+            ],
+          ];
+          const command = await launch.command(dirname(home));
+          const writers = plans.map((plan) => startWriter(command, layout, plan));
+          expect(await Promise.all(writers.map(({ ready }) => ready))).toEqual(
+            plans.map(() => "ready"),
+          );
+
+          for (const { go } of writers) go();
+          const results = await Promise.all(writers.map(({ result }) => result()));
+
+          expect(results).toEqual(
+            plans.map((plan) => ({ persisted: plan.map(() => true), errors: [] })),
+          );
+          expect(await json(globalFile)).toEqual({
             $schema: "./schema.json",
-            compaction: { enabled: true, futureKey: "keep" },
-            retry: { baseDelayMs: 500 },
+            compaction: {
+              enabled: true,
+              futureKey: "keep",
+              contextWindow: 100_003,
+              outputReserve: 8_003,
+            },
+            retry: { baseDelayMs: 500, maxRetries: 5, enabled: false },
             futureGroup: { nested: { list: [1, 2, 3] } },
-          }),
-        );
-        await writeFile(
-          repoFile,
-          JSON.stringify({ $schema: "./repo.json", notices: { futureNotice: "keep" } }),
-        );
-        // Distinct keys, and distinct children of one parent, so each write must keep the others'.
-        const plans: readonly (readonly Change[])[] = [
-          [100_001, 100_002, 100_003].map((value) => ["compaction.contextWindow", value, "global"]),
-          [8_001, 8_002, 8_003].map((value) => ["compaction.outputReserve", value, "global"]),
-          [3, 4, 5].map((value) => ["retry.maxRetries", value, "global"]),
-          [
-            ["retry.enabled", false, "global"],
-            ["steeringMode", "all", "global"],
-            ["cacheWarming", "streaming", "global"],
-          ],
-          [
-            ["notices.cacheWarming", true, "repo"],
-            ["followUpMode", "all", "repo"],
-            ["steeringMode", "one-at-a-time", "repo"],
-          ],
-        ];
-        const writers = plans.map((plan) => startWriter(layout, plan));
-        expect(await Promise.all(writers.map(({ ready }) => ready))).toEqual(
-          plans.map(() => "ready"),
-        );
-
-        for (const { go } of writers) go();
-        const results = await Promise.all(writers.map(({ result }) => result()));
-
-        expect(results).toEqual(
-          plans.map((plan) => ({ persisted: plan.map(() => true), errors: [] })),
-        );
-        expect(await json(globalFile)).toEqual({
-          $schema: "./schema.json",
-          compaction: {
-            enabled: true,
-            futureKey: "keep",
-            contextWindow: 100_003,
-            outputReserve: 8_003,
-          },
-          retry: { baseDelayMs: 500, maxRetries: 5, enabled: false },
-          futureGroup: { nested: { list: [1, 2, 3] } },
-          steeringMode: "all",
-          cacheWarming: "streaming",
+            steeringMode: "all",
+            cacheWarming: "streaming",
+          });
+          expect(await json(repoFile)).toEqual({
+            $schema: "./repo.json",
+            notices: { futureNotice: "keep", cacheWarming: true },
+            followUpMode: "all",
+            defaultThinkingLevel: "high",
+            steeringMode: "one-at-a-time",
+            defaultModel: "anthropic/model-b",
+          });
+          // No lock, guard or temporary file is left beside either file.
+          expect(await readdir(home)).toEqual(["settings.json"]);
+          expect(await readdir(repoFolder)).toEqual(["settings.json"]);
         });
-        expect(await json(repoFile)).toEqual({
-          $schema: "./repo.json",
-          notices: { futureNotice: "keep", cacheWarming: true },
-          followUpMode: "all",
-          steeringMode: "one-at-a-time",
-        });
-        // No lock, guard or temporary file is left beside either file.
-        expect(await readdir(home)).toEqual(["settings.json"]);
-        expect(await readdir(repoFolder)).toEqual(["settings.json"]);
-      });
-    },
-    PROCESS_TEST_MS,
-  );
+      },
+      launch.timeout,
+    );
+  }
 });
 
 describe("a Settings File lock that another process left", () => {
