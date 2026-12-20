@@ -68,6 +68,7 @@ async function startInteractive(options: {
       CODING_AGENT_OFFLINE: "1",
       CODING_AGENT_CACHE_DIR: join(repoRoot, "cache"),
     },
+    userHome: agentHome,
     stdout: (text) => stdoutLines.push(text),
     stderr: (text) => stderrLines.push(text),
     signal: abort.signal,

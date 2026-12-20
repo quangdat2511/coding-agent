@@ -18,10 +18,13 @@ import {
   modelFlagProblem,
   NO_EXTENSIONS_FLAG,
   NO_PROMPT_TEMPLATES_FLAG,
+  NO_SKILLS_FLAG,
   PROMPT_TEMPLATE_FLAG,
   problem,
   promptTemplateFlagHelp,
   readFlags,
+  SKILL_FLAG,
+  skillFlagHelp,
   TRUST_REPO_EXTENSIONS_FLAG,
   TRUST_REPO_SETTINGS_FLAG,
   trustRepoSettingsFlagHelp,
@@ -57,6 +60,8 @@ export type InteractiveArgs = Pick<AgentRunFlags, "repoRoot"> & {
   readonly trustRepoSettings?: true;
   readonly promptTemplates?: readonly string[];
   readonly noPromptTemplates?: true;
+  readonly skills?: readonly string[];
+  readonly noSkills?: true;
 };
 
 export type ParseInteractiveArgsResult =
@@ -85,6 +90,8 @@ const fieldOf = new Map([
     trustRepoSettings: TRUST_REPO_SETTINGS_FLAG,
     promptTemplates: PROMPT_TEMPLATE_FLAG,
     noPromptTemplates: NO_PROMPT_TEMPLATES_FLAG,
+    skills: SKILL_FLAG,
+    noSkills: NO_SKILLS_FLAG,
   }),
   [CONTINUE_SHORT_FLAG, "continueLatest"] as const,
   [RESUME_SHORT_FLAG, "pickSession"] as const,
@@ -96,6 +103,7 @@ export const INTERACTIVE_USAGE = `usage: coding-agent [${agentRunFlagOf.provider
                     [${EXTENSION_FLAG} <path>]... [${NO_EXTENSIONS_FLAG}] [${TRUST_REPO_EXTENSIONS_FLAG}]
                     [${TRUST_REPO_SETTINGS_FLAG}]
                     [${PROMPT_TEMPLATE_FLAG} <path>]... [${NO_PROMPT_TEMPLATES_FLAG}]
+                    [${SKILL_FLAG} <path>]... [${NO_SKILLS_FLAG}]
 
 ${flagTable([
   agentRunFlagHelp.provider,
@@ -123,6 +131,8 @@ ${flagTable([
   trustRepoSettingsFlagHelp,
   promptTemplateFlagHelp.promptTemplate,
   promptTemplateFlagHelp.noPromptTemplates,
+  skillFlagHelp.skill,
+  skillFlagHelp.noSkills,
 ])}`;
 
 export function parseInteractiveArgs(
@@ -141,8 +151,9 @@ export function parseInteractiveArgs(
       TRUST_REPO_EXTENSIONS_FLAG,
       TRUST_REPO_SETTINGS_FLAG,
       NO_PROMPT_TEMPLATES_FLAG,
+      NO_SKILLS_FLAG,
     ]),
-    repeatable: new Set([EXTENSION_FLAG, PROMPT_TEMPLATE_FLAG]),
+    repeatable: new Set([EXTENSION_FLAG, PROMPT_TEMPLATE_FLAG, SKILL_FLAG]),
   });
   if ("problem" in read) return fail(read.problem);
   const { raw, repeated } = read;
@@ -217,6 +228,8 @@ export function parseInteractiveArgs(
     normalizeWindowsShellPath(path, platform),
   );
   const noPromptTemplates = raw.noPromptTemplates !== undefined;
+  const skills = repeated?.skills?.map((path) => normalizeWindowsShellPath(path, platform));
+  const noSkills = raw.noSkills !== undefined;
 
   return {
     ok: true,
@@ -234,6 +247,8 @@ export function parseInteractiveArgs(
       ...(trustRepoSettings ? { trustRepoSettings } : {}),
       ...(promptTemplates === undefined || promptTemplates.length === 0 ? {} : { promptTemplates }),
       ...(noPromptTemplates ? { noPromptTemplates } : {}),
+      ...(skills === undefined || skills.length === 0 ? {} : { skills }),
+      ...(noSkills ? { noSkills } : {}),
     },
   };
 }

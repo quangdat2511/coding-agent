@@ -5,13 +5,21 @@ import type { Redact } from "./diagnostics.ts";
 import type { ProviderDirectoryOwner } from "./provider-directory.ts";
 import { resumeSession } from "./resume-session.ts";
 import type { ModelId } from "./run-config.ts";
-import type { OpenedSession, SessionSwitch, SessionSwitcher } from "./session-controller.ts";
+import type {
+  OpenedSession,
+  SessionNoticeInput,
+  SessionSwitch,
+  SessionSwitcher,
+} from "./session-controller.ts";
 import { createSessionFile } from "./session-file.ts";
 import { listSessions } from "./session-list.ts";
 import { type HeldLock, type SessionLocks, unsavedSessionsNotice } from "./session-lock.ts";
 import { checkModel } from "./session-model.ts";
 import { sessionNamer } from "./session-name.ts";
-import type { SkippedProjectInstructions } from "./system-prompt.ts";
+import type {
+  SkillCatalogTruncationDiagnostic,
+  SkippedProjectInstructions,
+} from "./system-prompt.ts";
 
 // The SessionSwitcher of the interactive path (ADR 0009 §5.5, §7.3, §9.5): it lists the Repository
 // Root's Sessions, and opens a new Session or resumes a saved one with its lock taken first. The
@@ -50,6 +58,12 @@ export const skippedInstructionsNotices = (
 ): string[] =>
   skipped.map(({ path, reason }) => `Project Instructions candidate ${path} skipped: ${reason}`);
 
+export const skillCatalogNotice = (
+  diagnostic: SkillCatalogTruncationDiagnostic | undefined,
+  redact: Redact,
+): readonly SessionNoticeInput[] =>
+  diagnostic === undefined ? [] : [{ text: redact(diagnostic.message), tone: "warning" }];
+
 // The Session notice when Ctrl+R keeps the current model (ADR 0009 §7.2). `reason` is the
 // refusal §9.5 exits with, or undefined when the resumed Session has no model.
 export function keptModelNotice(kept: ModelId, reason: string | undefined): string {
@@ -75,7 +89,10 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
         toolNames: built.toolNames ?? prepared.toolNames,
         codingAgent: BUILD_INFO,
       },
-      notices: skippedInstructionsNotices(built.skipped),
+      notices: [
+        ...skippedInstructionsNotices(built.skipped),
+        ...skillCatalogNotice(built.skillCatalogDiagnostic, redact),
+      ],
     };
   }
 
@@ -129,6 +146,7 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
         opened: switchOf(lock, current, () => ({
           id: sessionId,
           systemPrompt: built.builtNow.systemPrompt,
+          toolNames: built.builtNow.toolNames,
           file:
             lock === undefined
               ? undefined

@@ -128,6 +128,9 @@ export interface SessionFileSystem {
 export interface SessionFile {
   // `submissionId` names the Coding Task of a `run_started`.
   save(event: RunEvent, submissionId?: string): void;
+  // Updates the held pre-first-run `system_prompt` record, or appends a new `system_prompt` record
+  // once the file exists on disk (ADR 0009 §4.7, ADR 0015 §6.4).
+  saveSystemPrompt(prompt: BuiltSystemPrompt, occurredAt: string): void;
   // Appends a `name` record. Only after the first run_started, so the file exists.
   saveName(naming: SessionNaming, occurredAt: string): void;
   // Appends an `extension_entry` record, or buffers it until the first accepted Coding Task creates
@@ -349,22 +352,30 @@ export function createSessionFile(options: SessionFileOptions): SessionFile {
   const write = retryingWrites(options);
   const line = serializer(options.redact);
   const linesOf = eventLines(line, options.redact);
-  let held: string | undefined =
-    line({ record: "header", sessionId, createdAt, repoRoot }) +
-    line(systemPromptRecord(options, createdAt));
+  let held:
+    | {
+        readonly header: string;
+        systemPrompt: string;
+        trailing: string;
+      }
+    | undefined = {
+    header: line({ record: "header", sessionId, createdAt, repoRoot }),
+    systemPrompt: line(systemPromptRecord(options, createdAt)),
+    trailing: "",
+  };
 
   function appendOrHold(text: string): void {
     if (held === undefined) {
       write(() => files.append(path, text));
       return;
     }
-    held += text;
+    held.trailing += text;
   }
 
   // Creates the file with everything held since the Session was created.
   function createIfHeld(): void {
     if (held === undefined) return;
-    const first = held;
+    const first = held.header + held.systemPrompt + held.trailing;
     write(() => files.create(path, first));
     held = undefined;
   }
@@ -375,6 +386,14 @@ export function createSessionFile(options: SessionFileOptions): SessionFile {
       if (text === "") return;
       appendOrHold(text);
       if (event.type === "run_started") createIfHeld();
+    },
+    saveSystemPrompt(prompt, occurredAt) {
+      const text = line(systemPromptRecord(prompt, occurredAt));
+      if (held !== undefined) {
+        held.systemPrompt = text;
+        return;
+      }
+      write(() => files.append(path, text));
     },
     // The naming request starts only after the first run_started is saved, so the file exists.
     saveName(naming, occurredAt) {
@@ -407,7 +426,6 @@ export interface ReopenSessionFileOptions extends SessionFileAccess {
 
 export interface ReopenedSessionFile extends SessionFile {
   saveInterrupted(run: InterruptedRun, occurredAt: string): void;
-  saveSystemPrompt(prompt: BuiltSystemPrompt, occurredAt: string): void;
 }
 
 export function reopenSessionFile(options: ReopenSessionFileOptions): ReopenedSessionFile {

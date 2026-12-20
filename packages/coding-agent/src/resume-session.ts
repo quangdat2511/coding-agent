@@ -4,7 +4,12 @@ import { messageOf, type Redact } from "./diagnostics.ts";
 import { interruptedEntryOf, interruptedRunOf } from "./interrupted-run.ts";
 import type { ModelId } from "./run-config.ts";
 import { isSavedIn, readSavedSession, runEventsOf, savedSelectionOf } from "./saved-session.ts";
-import type { OpenedSession, Reply, ResumeRefusal } from "./session-controller.ts";
+import type {
+  OpenedSession,
+  Reply,
+  ResumeRefusal,
+  SessionNoticeInput,
+} from "./session-controller.ts";
 import {
   type BuiltSystemPrompt,
   noLongerSavedNotice,
@@ -21,7 +26,7 @@ export interface ResumeSessionOptions {
   readonly sessionId: string;
   readonly builtNow: BuiltSystemPrompt;
   // Shown only when the Session goes on with `builtNow`.
-  readonly builtNowNotices: readonly string[];
+  readonly builtNowNotices: readonly SessionNoticeInput[];
   readonly redact: Redact;
   readonly files?: SessionFileSystem;
 }
@@ -140,6 +145,7 @@ function readSaved(
   const reason = rebuildReason(saved.systemPrompt, builtNow);
   const kept = reason === undefined ? saved.systemPrompt : undefined;
   const systemPrompt = kept?.text ?? builtNow.systemPrompt;
+  const toolNames = kept?.tools ?? builtNow.toolNames;
   const notices = [
     ...(lastRunWasCutOff(log) ? [LAST_RUN_CUT_OFF_NOTICE] : []),
     ...(kept === undefined ? [`System prompt rebuilt: ${reason}.`, ...builtNowNotices] : []),
@@ -153,10 +159,11 @@ function readSaved(
       return {
         ...session,
         systemPrompt,
+        toolNames,
         notices: [...notices, noLongerSavedNotice(messageOf(error))],
       };
     }
-    return { ...session, systemPrompt, file, notices };
+    return { ...session, systemPrompt, toolNames, file, notices };
   };
   const selected = savedSelectionOf(saved);
   const model = selected && { provider: selected.provider, id: selected.id };

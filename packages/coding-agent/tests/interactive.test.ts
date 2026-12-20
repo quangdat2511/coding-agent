@@ -195,8 +195,9 @@ function start(setup: Setup = {}) {
         : { trustRepoSettings: setup.trustRepoSettings }),
     },
     cwd: setup.cwd ?? repoRoot,
-    // The Session lock goes to a temporary CODING_AGENT_HOME, never the developer's.
+    // The Session lock and `~/.agents/skills/` stay in a temporary home, never the developer's.
     env: { CODING_AGENT_HOME: agentHome, ...(setup.env ?? offlineEnv()) },
+    userHome: agentHome,
     stdout: (text) => stdout.push(text),
     stderr: (text) => stderr.push(text),
     signal: setup.signal ?? controller.signal,

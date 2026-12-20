@@ -544,6 +544,124 @@ describe("extension_message records", () => {
   });
 });
 
+describe("updating system_prompt on /reload", () => {
+  it("updates the held initial system_prompt record in place before the first run without creating the file", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const file = createSessionFile(
+        sessionFileOptions(folder, {
+          systemPrompt: "Initial prompt",
+          toolNames: ["read", "bash"],
+        }),
+      );
+      file.saveExtensionEntry({
+        occurredAt: "2026-12-02T10:44:00.100Z",
+        extension: "my-ext",
+        customType: "state",
+        data: { step: 1 },
+      });
+
+      file.saveSystemPrompt(
+        {
+          systemPrompt: "Reloaded prompt with <skills>",
+          toolNames: ["read_skill", "read", "bash"],
+          codingAgent: { version: "0.1.0", commit: "abc1234" },
+        },
+        "2026-12-02T10:44:00.500Z",
+      );
+
+      // Updating the held buffer must not create the Session file prematurely.
+      expect(await sessionFileNames(folder)).toEqual([]);
+
+      file.save(runStarted);
+      const lines = await savedLines(folder);
+      const systemPrompts = lines.filter(({ record }) => record === "system_prompt");
+      expect(systemPrompts).toEqual([
+        {
+          schemaVersion: 1,
+          record: "system_prompt",
+          occurredAt: "2026-12-02T10:44:00.500Z",
+          text: "Reloaded prompt with <skills>",
+          codingAgent: { version: "0.1.0", commit: "abc1234" },
+          tools: ["bash", "read", "read_skill"],
+        },
+      ]);
+      // Buffered entries before the first run remain preserved after the header and system_prompt.
+      expect(lines.map(({ record }) => record)).toEqual([
+        "header",
+        "system_prompt",
+        "extension_entry",
+        "event",
+      ]);
+    });
+  });
+
+  it("appends a new schemaVersion 1 system_prompt record once the Session file is on disk", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const file = createSessionFile(
+        sessionFileOptions(folder, {
+          systemPrompt: "Initial prompt",
+          toolNames: ["read"],
+        }),
+      );
+      file.save(runStarted);
+
+      file.saveSystemPrompt(
+        {
+          systemPrompt: "Reloaded prompt",
+          toolNames: ["read_skill", "read"],
+          codingAgent: { version: "0.1.0", commit: "abc1234" },
+        },
+        "2026-12-02T10:45:00.000Z",
+      );
+
+      const lines = await savedLines(folder);
+      const systemPrompts = lines.filter(({ record }) => record === "system_prompt");
+      expect(systemPrompts).toHaveLength(2);
+      expect(systemPrompts[1]).toEqual({
+        schemaVersion: 1,
+        record: "system_prompt",
+        occurredAt: "2026-12-02T10:45:00.000Z",
+        text: "Reloaded prompt",
+        codingAgent: { version: "0.1.0", commit: "abc1234" },
+        tools: ["read", "read_skill"],
+      });
+
+      const [name = ""] = await sessionFileNames(folder);
+      const parsed = parseSavedSession(
+        Buffer.from(await Bun.file(join(folder, name)).arrayBuffer()),
+      );
+      expect(parsed?.condition).toBe("readable");
+      expect(parsed?.systemPrompt?.text).toBe("Reloaded prompt");
+      expect(parsed?.systemPrompt?.tools).toEqual(["read", "read_skill"]);
+    });
+  });
+
+  it("propagates disk I/O errors when appending system_prompt", () => {
+    const file = createSessionFile(
+      sessionFileOptions("/sessions", {
+        files: {
+          create: () => undefined,
+          append: () => {
+            throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+          },
+        },
+      }),
+    );
+    file.save(runStarted);
+
+    expect(() =>
+      file.saveSystemPrompt(
+        {
+          systemPrompt: "Reloaded prompt",
+          toolNames: ["read"],
+          codingAgent: { version: "0.1.0", commit: "abc1234" },
+        },
+        "2026-12-02T10:45:00.000Z",
+      ),
+    ).toThrow("ENOSPC: no space left on device");
+  });
+});
+
 describe("a write that fails", () => {
   function failing(
     operation: keyof SessionFileSystem,

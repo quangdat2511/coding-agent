@@ -12,6 +12,7 @@ import {
 } from "@coding-agent/agent-core";
 import type { CacheRetention, Message } from "@coding-agent/ai";
 import type { OpenAgentRun, RunModelSelection } from "./agent-run-factory.ts";
+import { BUILD_INFO } from "./build-info.ts";
 import { CacheWarmer, type CacheWarmingOptions, type CacheWarmingStatus } from "./cache-warmer.ts";
 import { randomIds } from "./clock-and-ids.ts";
 import { AUTOMATIC_COMPACTION_STOPPED_NOTICE } from "./compaction/compactor.ts";
@@ -430,10 +431,14 @@ export interface SessionController {
   readonly commandActions: ExtensionCommandActionsPort;
 }
 
+export type SessionNoticeInput = string | { readonly text: string; readonly tone?: ExtensionTone };
+
 export interface OpenedSession {
   readonly id: string;
   // Built once, when the Session is created, and reused by every Agent Run (ADR 0003 §5).
   readonly systemPrompt: string;
+  // Tool names active for this Session's `system_prompt` record, used to detect changes on `/reload`.
+  readonly toolNames?: readonly string[];
   // Left out, the Session is not saved.
   readonly file?: SessionFile;
   readonly name?: string;
@@ -443,7 +448,7 @@ export interface OpenedSession {
   // The selection its Session file records: absent in a new Session and in one saved before
   // schema version 3 (ADR 0009 §4.11).
   readonly savedSelection?: ModelSelection;
-  readonly notices?: readonly (string | { readonly text: string; readonly tone?: ExtensionTone })[];
+  readonly notices?: readonly SessionNoticeInput[];
   // Sends the naming request (ADR 0009 §4.10), once, right after the Session's first run_started.
   // Only a Session created in this process has it: a resumed one never asks again. Left out, the
   // first line stays the name.
@@ -494,9 +499,18 @@ export interface SessionSwitcher {
 export type SessionExtensionsReloadResult =
   | ({ readonly ok: true } & ExtensionReloadSummary & {
         readonly systemPrompt: string;
-        readonly notices?: readonly string[];
+        readonly toolNames?: readonly string[];
+        readonly skills?: readonly Skill[];
+        readonly notices?: readonly SessionNoticeInput[];
       })
-  | { readonly ok: false; readonly message: string };
+  | {
+      readonly ok: false;
+      readonly message: string;
+      // Populated when Extensions and Skills already reloaded before systemPrompt assembly failed,
+      // so SlashCommandRegistry stays synced with `read_skill` and the live ExtensionRunner.
+      readonly skills?: readonly Skill[];
+      readonly notices?: readonly SessionNoticeInput[];
+    };
 
 export interface ExtensionCommandInvocation {
   readonly extensionId: string;
@@ -817,6 +831,14 @@ function indexFirstByName<T extends { readonly name: string }>(
   return byName;
 }
 
+const sameSortedTools = (
+  previous: readonly string[] | undefined,
+  next: readonly string[],
+): boolean =>
+  previous !== undefined &&
+  previous.length === next.length &&
+  previous.every((name, index) => name === next[index]);
+
 export function createSessionController(options: SessionControllerOptions): SessionController {
   const redact = options.redact ?? ((text: string) => text);
   // A reply's message is shown like a published entry, so it is redacted too.
@@ -830,6 +852,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     thinkingLevel: options.thinkingLevel,
     cacheHitRate: undefined as number | undefined,
     systemPrompt: opened.systemPrompt,
+    toolNames: opened.toolNames?.toSorted() as readonly string[] | undefined,
     name: redact(opened.name ?? ""),
     transcript: opened.transcript ?? [],
     usage: undefined as SessionUsage | undefined,
@@ -1899,6 +1922,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     session.model = { ...next.model };
     session.thinkingLevel = next.thinkingLevel;
     session.systemPrompt = opened.systemPrompt;
+    session.toolNames = opened.toolNames?.toSorted();
     session.transcript = opened.transcript ?? [];
     log = (opened.log ?? []).map((entry) => redactSessionLogEntry(entry, redact));
     restoreUsage();
@@ -2046,7 +2070,25 @@ export function createSessionController(options: SessionControllerOptions): Sess
       if (stopping) return refused("stopping");
       const result = await reload(session.id);
       if (stopping) return refused("stopping");
-      if (!result.ok) return failed(result.message);
+      if (!result.ok) {
+        if (result.skills !== undefined) {
+          reloadGeneration += 1;
+          const registryNotices = rebuildSlashCommands(
+            options.extensions?.listCommands?.() ?? [],
+            result.skills,
+            promptTemplates,
+          );
+          for (const item of result.notices ?? []) {
+            if (typeof item === "string") {
+              notify(item);
+            } else {
+              notify(item.text, item.tone);
+            }
+          }
+          for (const text of registryNotices) notify(text, "warning");
+        }
+        return failed(result.message);
+      }
       let nextTemplates = promptTemplates;
       const templateNotices: string[] = [];
       if (options.reloadPromptTemplates !== undefined) {
@@ -2064,14 +2106,39 @@ export function createSessionController(options: SessionControllerOptions): Sess
       const reloadedKeys = await options.reloadKeybindings?.();
       if (stopping) return refused("stopping");
       reloadGeneration += 1;
+      const previousSystemPrompt = session.systemPrompt;
+      const previousTools = session.toolNames;
+      const nextTools = result.toolNames?.toSorted();
+      const promptChanged = result.systemPrompt !== previousSystemPrompt;
+      const toolsChanged = nextTools !== undefined && !sameSortedTools(previousTools, nextTools);
       session.systemPrompt = result.systemPrompt;
+      if (nextTools !== undefined) session.toolNames = nextTools;
+      if (promptChanged || toolsChanged) {
+        const persistedTools = nextTools ?? previousTools ?? [];
+        trySave((file) =>
+          file.saveSystemPrompt(
+            {
+              systemPrompt: result.systemPrompt,
+              toolNames: persistedTools,
+              codingAgent: BUILD_INFO,
+            },
+            now(),
+          ),
+        );
+      }
       measureContext();
       const registryNotices = rebuildSlashCommands(
         options.extensions?.listCommands?.() ?? [],
-        skills,
+        result.skills ?? skills,
         nextTemplates,
       );
-      for (const text of result.notices ?? []) notify(text);
+      for (const item of result.notices ?? []) {
+        if (typeof item === "string") {
+          notify(item);
+        } else {
+          notify(item.text, item.tone);
+        }
+      }
       for (const text of templateNotices) notify(text, "warning");
       for (const text of registryNotices) notify(text, "warning");
       if (reloadedKeys !== undefined) {

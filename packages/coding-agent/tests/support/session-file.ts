@@ -201,6 +201,7 @@ export async function writeLockOf(
 
 // The writers of the selection and the Coding Tasks, for a SessionFile that saves nothing.
 export const noSubmissionRecords = {
+  saveSystemPrompt: () => {},
   saveSelection: () => {},
   saveSubmitted: () => {},
   saveNotStarted: () => {},
