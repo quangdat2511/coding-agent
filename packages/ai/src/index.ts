@@ -12,6 +12,7 @@ export {
   type ThinkingLevel,
 } from "./model-validation.ts";
 export * from "./models.ts";
+export * from "./provider-login.ts";
 export * from "./providers/anthropic.ts";
 export * from "./providers/custom.ts";
 export * from "./providers/google.ts";

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import * as surface from "../src/index.ts";
-import { parseRunArgs, type RunArgs, USAGE } from "../src/run-args.ts";
+import { parseRunArgs, USAGE } from "../src/run-args.ts";
 
 const cwd = "/workspace";
 
@@ -189,16 +189,10 @@ describe("refusing a bad invocation", () => {
       message: '--profile must be one of default, terminalbench, not "fast"',
     },
     {
-      name: "an approval policy of ask",
-      argv: [...without("--approval-policy"), "--approval-policy", "ask"],
-      flag: "--approval-policy",
-      message: '--approval-policy must be "auto-approve", not "ask"',
-    },
-    {
       name: "an approval policy that is merely misspelt",
       argv: [...without("--approval-policy"), "--approval-policy", "auto_approve"],
       flag: "--approval-policy",
-      message: '--approval-policy must be "auto-approve", not "auto_approve"',
+      message: '--approval-policy must be one of ask, auto-approve, not "auto_approve"',
     },
     {
       name: "a flag left without a value at the end",
@@ -319,12 +313,10 @@ describe("refusing a bad invocation", () => {
 });
 
 describe("the ADR 0005 §3 contract", () => {
-  it("accepts exactly one approval policy (compile-time)", () => {
-    const allowed: RunArgs["approvalPolicy"] = "auto-approve";
-    // @ts-expect-error ADR 0005 §3 accepts only "auto-approve" on the headless path.
-    const refused: RunArgs["approvalPolicy"] = "ask";
-    expect(allowed).toBe("auto-approve");
-    expect(String(refused)).toBe("ask");
+  it("accepts ask when explicitly requested", () => {
+    expect(
+      parseRunArgs([...without("--approval-policy"), "--approval-policy", "ask"], cwd),
+    ).toMatchObject({ ok: true, args: { approvalPolicy: "ask" } });
   });
 
   it("documents every flag it accepts, so the usage text cannot drift", () => {

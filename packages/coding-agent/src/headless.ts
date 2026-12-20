@@ -1,4 +1,4 @@
-import type { AgentResult, UsageTotals } from "@coding-agent/agent-core";
+import type { AgentResult, AgentRun, UsageTotals } from "@coding-agent/agent-core";
 import { resolveCacheRetention } from "@coding-agent/ai";
 import type { ChildProcessLauncher } from "@coding-agent/tools";
 import { formatCost, formatTokens } from "@coding-agent/tui/format";
@@ -77,6 +77,18 @@ function refuse({ message }: Refusal, stderr: (text: string) => void): HeadlessR
   return { exitCode: 2 };
 }
 
+const HEADLESS_APPROVAL_CANCELLATION = "Headless mode cannot receive an Approval";
+
+// Headless mode cannot receive an Approval. Cancel instead of waiting indefinitely or
+// fabricating a person's decision. This observer is needed only under "ask".
+async function cancelOnApproval(run: AgentRun): Promise<void> {
+  for await (const event of run.events()) {
+    if (event.type !== "approval_requested") continue;
+    await run.dispatch({ type: "cancel", reason: HEADLESS_APPROVAL_CANCELLATION });
+    return;
+  }
+}
+
 function finalText({ finalMessage }: AgentResult): string {
   return (finalMessage?.content ?? [])
     .flatMap((block) => (block.type === "text" ? [block.text] : []))
@@ -86,8 +98,16 @@ function finalText({ finalMessage }: AgentResult): string {
 function describeOutcome(result: AgentResult): string {
   const changed = result.workspaceChanged ? "yes" : "no";
   const outcome = diagnostic(`${result.outcome}; workspace changed: ${changed}`);
-  if (result.outcome !== "failed") return outcome;
-  return outcome + diagnostic(`${result.failure.code}: ${result.failure.message}`);
+  if (result.outcome === "failed") {
+    return outcome + diagnostic(`${result.failure.code}: ${result.failure.message}`);
+  }
+  if (
+    result.outcome === "cancelled" &&
+    result.cancellation.reason === HEADLESS_APPROVAL_CANCELLATION
+  ) {
+    return outcome + diagnostic(result.cancellation.reason);
+  }
+  return outcome;
 }
 
 // The tokens of the Agent Result, compactions included, and their cost. R and W appear only
@@ -171,12 +191,14 @@ export async function runHeadlessWithDirectory(
   const providerDirectory = effectiveStartup.owner;
   const stdout = printer(options.stdout, redact);
   const stderr = printer(options.stderr, redact);
-  const stopNoticeListening = effectiveStartup.addNoticeListener((message) => {
-    stderr(diagnostic(message));
-  });
-
   if (modelsFile?.status === "file_error") {
     return refuse({ code: "INVALID_CONFIGURATION", message: modelsFile.refusal }, stderr);
+  }
+  if (effectiveStartup.credentialsFileRefusal !== undefined) {
+    return refuse(
+      { code: "INVALID_CONFIGURATION", message: effectiveStartup.credentialsFileRefusal },
+      stderr,
+    );
   }
   if (modelsFile?.status === "declaration_error") {
     for (const line of modelsFile.refusals) {
@@ -244,6 +266,9 @@ export async function runHeadlessWithDirectory(
   let files: RunFiles | undefined;
   let stopListening = (): void => undefined;
   let extensionRuntime: StartupExtensionRuntime | undefined;
+  const stopNoticeListening = effectiveStartup.addNoticeListener((message) => {
+    stderr(diagnostic(message));
+  });
   let activeCancel: () => Promise<boolean> = async () => false;
   try {
     const sessionId = crypto.randomUUID();
@@ -278,6 +303,7 @@ export async function runHeadlessWithDirectory(
     const opened = await (options.openRun ?? openRun)(
       {
         ...config,
+        redact,
         getSettings: () => settings,
         onThrashGuard: () => stderr(diagnostic(AUTOMATIC_COMPACTION_STOPPED_NOTICE)),
         cacheRetention: resolveCacheRetention(undefined, safeEnv),
@@ -335,7 +361,9 @@ export async function runHeadlessWithDirectory(
       throw new Error(`the Agent Run refused its first command: ${dispatched.message}`);
     running = true;
 
+    const approval = config.approvalPolicy === "ask" ? cancelOnApproval(agentRun) : undefined;
     const result = await agentRun.result();
+    await approval;
     const finishedAt = systemClock.now();
     await extensionRuntime?.waitForObservers();
     const costUsd = await runCost;

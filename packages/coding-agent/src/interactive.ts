@@ -462,7 +462,7 @@ export async function runInteractiveWithDirectory(
     // Run in it, as is the system prompt of a new one. A failure exits 2 before the TUI draws
     // (ADR 0009 §7.7).
     const prepared = await prepareAgentRuns(
-      { ...settings, approvalPolicy: options.args.approvalPolicy, getSettings },
+      { ...settings, redact, approvalPolicy: options.args.approvalPolicy, getSettings },
       options.launcher,
       safeEnv,
       options.cwd,

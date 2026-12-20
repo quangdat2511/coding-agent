@@ -1,7 +1,6 @@
-// Strict JSONC parser for the Models File (CDA-254, CDA-256).
-// Supports `//` line comments, `/* ... */` block comments, and trailing commas before `}` or `]`,
-// all strictly outside strings. Tracks 1-based line and column positions for every node and object
-// key, and rejects duplicate keys in any object at the second key's position.
+// Parses Models File JSONC (CDA-254, CDA-256) and plain Credentials File JSON (CDA-374).
+// The default JSONC mode accepts comments and trailing commas outside strings. Both modes track
+// 1-based line and column positions and reject duplicate keys at the second key's position.
 
 export interface Position {
   readonly line: number;
@@ -46,9 +45,9 @@ class ParseFailure extends Error {
   }
 }
 
-export function parseJsonc(input: string): JsoncParseResult {
+export function parseJsonc(input: string, { strict = false } = {}): JsoncParseResult {
   // Strip a single leading UTF-8 BOM (U+FEFF); a second BOM is invalid JSONC.
-  const text = input.startsWith("\uFEFF") ? input.slice(1) : input;
+  const text = !strict && input.startsWith("\uFEFF") ? input.slice(1) : input;
   const length = text.length;
   let index = 0;
   let line = 1;
@@ -88,7 +87,7 @@ export function parseJsonc(input: string): JsoncParseResult {
         advance();
         continue;
       }
-      if (ch === "/" && index + 1 < length) {
+      if (!strict && ch === "/" && index + 1 < length) {
         const next = text[index + 1];
         if (next === "/") {
           advance();
@@ -284,7 +283,7 @@ export function parseJsonc(input: string): JsoncParseResult {
       if (next === ",") {
         advance();
         skipTrivia();
-        if (peek() === "}") {
+        if (!strict && peek() === "}") {
           advance();
           depth--;
           return { type: "object", position: start, properties };
@@ -320,7 +319,7 @@ export function parseJsonc(input: string): JsoncParseResult {
       if (next === ",") {
         advance();
         skipTrivia();
-        if (peek() === "]") {
+        if (!strict && peek() === "]") {
           advance();
           depth--;
           return { type: "array", position: start, items };
