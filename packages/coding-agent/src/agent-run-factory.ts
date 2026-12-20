@@ -244,6 +244,7 @@ export type AgentRunFactoryResult =
       readonly systemPrompt: string;
       readonly toolNames: readonly string[];
       readonly skippedInstructions: readonly SkippedProjectInstructions[];
+      readonly skillCatalogDiagnostic?: SkillCatalogTruncationDiagnostic;
       // The Context Window bound into the run's TranscriptCompactor, also when the switch is off.
       readonly contextWindow: number;
     })
@@ -607,10 +608,11 @@ export async function openRun(
   cwd: string,
   extensions?: AgentRunExtensionsBinding,
   signal?: AbortSignal,
+  skills?: AgentRunSkillsBinding,
 ): Promise<AgentRunFactoryResult> {
-  const prepared = await prepareAgentRuns(config, launcher, env, cwd, extensions);
+  const prepared = await prepareAgentRuns(config, launcher, env, cwd, extensions, skills);
   if (!prepared.ok) return prepared;
-  const { systemPrompt, toolNames, skippedInstructions } = prepared;
+  const { systemPrompt, toolNames, skippedInstructions, skillCatalogDiagnostic } = prepared;
   const runs = prepared.withModel(config);
   const opened = runs.open({
     systemPrompt,
@@ -626,6 +628,7 @@ export async function openRun(
     systemPrompt,
     toolNames,
     skippedInstructions,
+    ...(skillCatalogDiagnostic === undefined ? {} : { skillCatalogDiagnostic }),
     contextWindow: runs.contextWindow(),
   };
 }

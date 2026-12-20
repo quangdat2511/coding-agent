@@ -652,6 +652,13 @@ async function repoAncestorAgentSkillDirs(
   return dirs;
 }
 
+export function formatSkillDiagnostic(diag: SkillDiagnostic): string {
+  const body = diag.message.includes(diag.path) ? diag.message : `${diag.path}: ${diag.message}`;
+  return diag.extensionId !== undefined && !body.startsWith(`[${diag.extensionId}] `)
+    ? `[${diag.extensionId}] ${body}`
+    : body;
+}
+
 export async function discoverSkills(
   options: DiscoverSkillsOptions,
 ): Promise<SkillDiscoveryResult> {

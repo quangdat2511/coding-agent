@@ -15,6 +15,8 @@ const flags = [
   "--extension",
   "--no-extensions",
   "--no-prompt-templates",
+  "--skill",
+  "--no-skills",
 ] as const;
 
 const baseFlags = [
@@ -141,6 +143,42 @@ describe("parsing a documented invocation", () => {
     ).toMatchObject({
       ok: true,
       args: { profile: "terminalbench", noPromptTemplates: true },
+    });
+  });
+
+  it("accepts repeatable --skill and --no-skills under --profile default", () => {
+    expect(
+      parseRunArgs([...valid, "--skill", "./a.md", "--skill=./dir", "--no-skills"], cwd),
+    ).toMatchObject({
+      ok: true,
+      args: {
+        skills: ["./a.md", "./dir"],
+        noSkills: true,
+      },
+    });
+  });
+
+  it("normalizes Windows shell paths on --skill when platform is win32", () => {
+    expect(
+      parseRunArgs(
+        [...valid, "--skill", "/c/skills/a.md", "--skill=/cygdrive/d/skills/b"],
+        "C:\\work",
+        "win32",
+      ),
+    ).toMatchObject({
+      ok: true,
+      args: {
+        skills: ["C:\\skills\\a.md", "D:\\skills\\b"],
+      },
+    });
+  });
+
+  it("accepts --no-skills as a no-op under --profile terminalbench", () => {
+    expect(
+      parseRunArgs([...valid, "--profile", "terminalbench", "--no-skills"], cwd),
+    ).toMatchObject({
+      ok: true,
+      args: { profile: "terminalbench", noSkills: true },
     });
   });
 });
@@ -283,6 +321,24 @@ describe("refusing a bad invocation", () => {
       argv: [...valid, "--no-prompt-templates", "--no-prompt-templates"],
       flag: "--no-prompt-templates",
       message: "--no-prompt-templates was given more than once",
+    },
+    {
+      name: "--skill combined with --profile terminalbench",
+      argv: [...valid, "--profile", "terminalbench", "--skill", "./skill.md"],
+      flag: "--skill",
+      message: "--skill cannot be used with --profile terminalbench",
+    },
+    {
+      name: "a value for --no-skills",
+      argv: [...valid, "--no-skills=yes"],
+      flag: "--no-skills",
+      message: "--no-skills takes no value",
+    },
+    {
+      name: "a repeated --no-skills",
+      argv: [...valid, "--no-skills", "--no-skills"],
+      flag: "--no-skills",
+      message: "--no-skills was given more than once",
     },
   ] satisfies { name: string; argv: string[]; flag?: string; message: string }[])(
     "exits with a usage error on $name",

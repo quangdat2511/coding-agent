@@ -79,6 +79,7 @@ import { reloadSettingsNotices } from "./settings/reload.ts";
 import { createPreProjectSettingsTrustGate } from "./settings/trust.ts";
 import {
   discoverSkills,
+  formatSkillDiagnostic,
   mergeExtensionSkills,
   type Skill,
   type SkillDiagnostic,
@@ -175,14 +176,10 @@ const isInteractiveReadableSkill = (skill: Skill): boolean =>
 const formatSkillNotice = (
   diag: SkillDiagnostic,
   redact: Redact,
-): { readonly text: string; readonly tone: "warning" } => {
-  const body = diag.message.includes(diag.path) ? diag.message : `${diag.path}: ${diag.message}`;
-  const prefixed =
-    diag.extensionId !== undefined && !body.startsWith(`[${diag.extensionId}] `)
-      ? `[${diag.extensionId}] ${body}`
-      : body;
-  return { text: redact(prefixed), tone: "warning" };
-};
+): { readonly text: string; readonly tone: "warning" } => ({
+  text: redact(formatSkillDiagnostic(diag)),
+  tone: "warning",
+});
 
 async function mergeDiscoveredSkills(
   runtimeForDiscover: StartupExtensionRuntime,
