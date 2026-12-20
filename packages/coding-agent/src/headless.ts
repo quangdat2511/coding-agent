@@ -34,7 +34,7 @@ import { SettingsManager } from "./settings/manager.ts";
 import {
   discoverSkills,
   formatSkillDiagnostic,
-  mergeExtensionSkills,
+  mergeDiscoveredSkills,
   type Skill,
   type SkillDiscoveryResult,
 } from "./skills.ts";
@@ -359,14 +359,10 @@ export async function runHeadlessWithDirectory(
           ? {}
           : {
               finalizeStartupSkills: async () => {
-                const contributions = await runtimeForStartup.dispatchResourcesDiscover("startup");
-                finalizedSkills = await mergeExtensionSkills(
+                finalizedSkills = await mergeDiscoveredSkills(
+                  runtimeForStartup,
                   staticSkills,
-                  contributions.map((entry) => ({
-                    extensionId: entry.extensionId,
-                    paths: entry.skillPaths,
-                    confinedToRepoRoot: entry.source === "repo",
-                  })),
+                  "startup",
                 );
                 return finalizedSkills.skills;
               },
@@ -415,7 +411,12 @@ export async function runHeadlessWithDirectory(
       }
     }
     if (skillCatalogDiagnostic !== undefined) {
-      stderr(diagnostic(skillCatalogDiagnostic.message));
+      const { omittedCount, totalVisibleCount } = skillCatalogDiagnostic;
+      stderr(
+        diagnostic(
+          `Skill Catalog truncated: ${omittedCount} of ${totalVisibleCount} model-visible ${totalVisibleCount === 1 ? "Skill" : "Skills"} omitted from the system prompt; all remain readable via read_skill.`,
+        ),
+      );
     }
 
     files = await openRunFiles(config.outputDir, runRecord(config, settings, opened), redact);

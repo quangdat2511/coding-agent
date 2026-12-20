@@ -201,39 +201,53 @@ describe("Headless Skills (CDA-446)", () => {
     },
   );
 
-  it("skips auto-discovery and read_skill on the zero-skill / zero-extension fast path", async () => {
-    await runScenario(
-      replayInOrder(readOnlyRun),
-      {
-        prepare: async ({ repoRoot, agentHome, directory }) => {
-          await writeSkillFile(
-            join(agentHome, "skills", "user-skill", "SKILL.md"),
-            "name: user-skill\ndescription: User skill that must stay off in headless",
-            "User instructions",
-          );
-          await writeSkillFile(
-            join(directory, "fake-home", ".agents", "skills", "home-skill", "SKILL.md"),
-            "name: home-skill\ndescription: Home agents skill that must stay off",
-            "Home instructions",
-          );
-          await writeSkillFile(
-            join(repoRoot, ".coding-agent", "skills", "repo-skill", "SKILL.md"),
-            "name: repo-skill\ndescription: Repo skill that must stay off",
-            "Repo instructions",
-          );
+  it.each(["default", "terminalbench"] as const)(
+    "skips auto-discovery and read_skill on the zero-skill / zero-extension fast path under --profile %s",
+    async (profile) => {
+      let receivedExtensions: unknown = "unset";
+      let receivedSkills: unknown = "unset";
+      await runScenario(
+        replayInOrder(readOnlyRun),
+        {
+          profile,
+          openRun: async (config, runLauncher, env, cwd, extensions, signal, skills) => {
+            receivedExtensions = extensions;
+            receivedSkills = skills;
+            const { openRun } = await import("../src/agent-run-factory.ts");
+            return openRun(config, runLauncher, env, cwd, extensions, signal, skills);
+          },
+          prepare: async ({ repoRoot, agentHome, directory }) => {
+            await writeSkillFile(
+              join(agentHome, "skills", "user-skill", "SKILL.md"),
+              "name: user-skill\ndescription: User skill that must stay off in headless",
+              "User instructions",
+            );
+            await writeSkillFile(
+              join(directory, "fake-home", ".agents", "skills", "home-skill", "SKILL.md"),
+              "name: home-skill\ndescription: Home agents skill that must stay off",
+              "Home instructions",
+            );
+            await writeSkillFile(
+              join(repoRoot, ".coding-agent", "skills", "repo-skill", "SKILL.md"),
+              "name: repo-skill\ndescription: Repo skill that must stay off",
+              "Repo instructions",
+            );
+          },
         },
-      },
-      async ({ result, outputDir }) => {
-        expect(result.exitCode).toBe(0);
-        const record = JSON.parse(await readFile(join(outputDir, "run.json"), "utf8"));
-        expect(record.tools).not.toContain("read_skill");
-        expect(record.systemPrompt).not.toContain("<skills>");
-        expect(record.systemPrompt).not.toContain("user-skill");
-        expect(record.systemPrompt).not.toContain("home-skill");
-        expect(record.systemPrompt).not.toContain("repo-skill");
-      },
-    );
-  });
+        async ({ result, outputDir }) => {
+          expect(result.exitCode).toBe(0);
+          expect(receivedExtensions).toBeUndefined();
+          expect(receivedSkills).toBeUndefined();
+          const record = JSON.parse(await readFile(join(outputDir, "run.json"), "utf8"));
+          expect(record.tools).not.toContain("read_skill");
+          expect(record.systemPrompt).not.toContain("<skills>");
+          expect(record.systemPrompt).not.toContain("user-skill");
+          expect(record.systemPrompt).not.toContain("home-skill");
+          expect(record.systemPrompt).not.toContain("repo-skill");
+        },
+      );
+    },
+  );
 
   it("loads --skill under --profile default, registers read_skill, emits Skill Catalog, and keeps RunRecord schema v2 unchanged", async () => {
     let skillPath = "";
@@ -592,7 +606,9 @@ export default function (api) {
       async ({ result, stderr, outputDir }) => {
         expect(result.exitCode).toBe(0);
         expect(stderr).toContain("coding-agent:");
-        expect(stderr).toContain("omitted");
+        expect(stderr).toContain("5 of 105 model-visible Skills omitted");
+        expect(stderr).toContain("read_skill");
+        expect(stderr).not.toContain("/skill:");
 
         const record = JSON.parse(await readFile(join(outputDir, "run.json"), "utf8"));
         expect(record.tools).toContain("read_skill");

@@ -80,7 +80,7 @@ import { createPreProjectSettingsTrustGate } from "./settings/trust.ts";
 import {
   discoverSkills,
   formatSkillDiagnostic,
-  mergeExtensionSkills,
+  mergeDiscoveredSkills,
   type Skill,
   type SkillDiagnostic,
   type SkillDiscoveryResult,
@@ -180,22 +180,6 @@ const formatSkillNotice = (
   text: redact(formatSkillDiagnostic(diag)),
   tone: "warning",
 });
-
-async function mergeDiscoveredSkills(
-  runtimeForDiscover: StartupExtensionRuntime,
-  base: SkillDiscoveryResult,
-  reason: "startup" | "reload",
-): Promise<SkillDiscoveryResult> {
-  const contributions = await runtimeForDiscover.dispatchResourcesDiscover(reason);
-  return await mergeExtensionSkills(
-    base,
-    contributions.map((entry) => ({
-      extensionId: entry.extensionId,
-      paths: entry.skillPaths,
-      confinedToRepoRoot: entry.source === "repo",
-    })),
-  );
-}
 
 export function runInteractive(options: InteractiveOptions): Promise<ExitCode> {
   return runInteractiveWithDirectory(options);
