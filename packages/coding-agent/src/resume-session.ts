@@ -1,4 +1,3 @@
-import type { ThinkingLevel } from "@coding-agent/ai";
 import type { BuildInfo } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import { messageOf, type Redact } from "./diagnostics.ts";
@@ -26,6 +25,7 @@ import {
 import { type HeldLock, holderFrom, type SessionLocks, shownPid } from "./session-lock.ts";
 import type { SavedLogEntry } from "./session-log.ts";
 import { carriedTranscriptOf, transcriptOf } from "./session-transcript.ts";
+import type { LastModelTurnThinking } from "./thinking-level.ts";
 
 export interface ResumeSessionOptions {
   readonly locks: SessionLocks;
@@ -42,8 +42,8 @@ export interface ReadSession {
   readonly id: string;
   readonly name: string;
   readonly model?: SavedModelIdentity;
-  // Absent when no Model Turn exists, null when the last turn used the provider default.
-  readonly lastTurnThinkingLevel?: ThinkingLevel | null;
+  // Present when a Model Turn exists; an absent thinkingLevel means the provider default.
+  readonly lastTurn?: LastModelTurnThinking;
   open(): OpenedSession;
 }
 
@@ -184,7 +184,12 @@ function readSaved(
       ...(model === undefined ? {} : { model }),
       ...(lastTurn === undefined
         ? {}
-        : { lastTurnThinkingLevel: lastTurn.data.thinkingLevel ?? null }),
+        : {
+            lastTurn:
+              lastTurn.data.thinkingLevel === undefined
+                ? {}
+                : { thinkingLevel: lastTurn.data.thinkingLevel },
+          }),
       open,
     },
   };

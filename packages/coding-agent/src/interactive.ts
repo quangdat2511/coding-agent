@@ -238,6 +238,12 @@ export async function runInteractiveWithDirectory(
     return 2;
   }
   if (signal.aborted) return 130;
+  const refuseUnsupportedThinking = (model: Model): ExitCode | undefined => {
+    const { thinking } = options.args;
+    if (thinking === undefined || thinking === "default") return undefined;
+    const reason = unsupportedThinkingLevel(model, thinking);
+    return reason === undefined ? undefined : refuse(`--thinking: ${reason}`);
+  };
   // Check references that Extension setup cannot change before taking a lock or opening a Worktree.
   const given = options.args.model;
   const skipExtensions =
@@ -261,11 +267,8 @@ export async function runInteractiveWithDirectory(
         credentials,
       );
       if (!checked.ok) return refuse(checked.message);
-      const thinking = options.args.thinking;
-      if (thinking !== undefined && thinking !== "default") {
-        const reason = unsupportedThinkingLevel(checked.value.model, thinking);
-        if (reason !== undefined) return refuse(`--thinking: ${reason}`);
-      }
+      const refused = refuseUnsupportedThinking(checked.value.model);
+      if (refused !== undefined) return refused;
     }
   }
 
@@ -583,13 +586,15 @@ export async function runInteractiveWithDirectory(
     const { thinking } = options.args;
     let thinkingLevel: ThinkingLevel | undefined;
     if (thinking !== undefined && thinking !== "default") {
-      const reason = unsupportedThinkingLevel(chosen.value.model, thinking);
-      if (reason !== undefined) return refuse(`--thinking: ${reason}`);
+      if (givenModel === undefined) {
+        const refused = refuseUnsupportedThinking(chosen.value.model);
+        if (refused !== undefined) return refused;
+      }
       thinkingLevel = thinking;
     } else if (thinking === undefined) {
       const carried = openingThinkingLevel(
         chosen.value.model,
-        resumed?.lastTurnThinkingLevel,
+        resumed?.lastTurn,
         configuredThinkingLevelFor,
       );
       thinkingLevel = carried.thinkingLevel;

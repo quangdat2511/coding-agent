@@ -16,10 +16,12 @@ export function isThinkingLevel(value: unknown): value is ThinkingLevel {
   return typeof value === "string" && Object.hasOwn(THINKING_LEVELS, value);
 }
 
+function supportedThinkingLevels(model: Model): readonly ThinkingLevel[] {
+  return orderedThinkingLevels.filter((item) => model.thinkingLevels?.[item] !== undefined);
+}
+
 export function unsupportedThinkingLevel(model: Model, level: ThinkingLevel): string | undefined {
-  const supported = orderedThinkingLevels.filter(
-    (item) => model.thinkingLevels?.[item] !== undefined,
-  );
+  const supported = supportedThinkingLevels(model);
   if (supported.includes(level)) return undefined;
   return (
     `Model "${model.provider}/${model.id}" does not support Thinking Level "${level}". ` +
@@ -34,9 +36,7 @@ export function carryThinkingLevel(
   if (level === undefined) return {};
   if (model.thinkingLevels?.[level] !== undefined) return { thinkingLevel: level };
 
-  const supported = orderedThinkingLevels.filter(
-    (item) => model.thinkingLevels?.[item] !== undefined,
-  );
+  const supported = supportedThinkingLevels(model);
   const rank = orderedThinkingLevels.indexOf(level);
   const adjusted =
     level === "off"
@@ -51,13 +51,17 @@ export function carryThinkingLevel(
   };
 }
 
+export interface LastModelTurnThinking {
+  readonly thinkingLevel?: ThinkingLevel;
+}
+
 export function openingThinkingLevel(
   model: Model,
-  lastTurn: ThinkingLevel | null | undefined,
+  lastTurn: LastModelTurnThinking | undefined,
   configuredThinkingLevelFor: (model: Model) => ThinkingLevel | undefined,
 ) {
   return carryThinkingLevel(
     model,
-    lastTurn === undefined ? configuredThinkingLevelFor(model) : (lastTurn ?? undefined),
+    lastTurn === undefined ? configuredThinkingLevelFor(model) : lastTurn.thinkingLevel,
   );
 }

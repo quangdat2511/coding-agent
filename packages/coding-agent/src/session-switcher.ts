@@ -26,7 +26,7 @@ import type {
   SkillCatalogTruncationDiagnostic,
   SkippedProjectInstructions,
 } from "./system-prompt.ts";
-import { openingThinkingLevel } from "./thinking-level.ts";
+import { type LastModelTurnThinking, openingThinkingLevel } from "./thinking-level.ts";
 
 // The SessionSwitcher of the interactive path (ADR 0009 §5.5, §7.3, §9.5): it lists the Repository
 // Root's Sessions, and opens a new Session or resumes a saved one with its lock taken first. The
@@ -100,14 +100,14 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
     };
   }
 
-  function modelFor(
+  function prepareOpeningModel(
     config: SessionModelConfig | undefined,
-    lastTurnThinkingLevel?: ThinkingLevel | null,
+    lastTurn?: LastModelTurnThinking,
   ) {
     if (config === undefined) return undefined;
     const { thinkingLevel, notice } = openingThinkingLevel(
       config.model,
-      lastTurnThinkingLevel,
+      lastTurn,
       options.configuredThinkingLevelFor,
     );
     const next = sessionRunModelOf(
@@ -117,6 +117,11 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
       }),
     );
     return { next, notice };
+  }
+
+  function prepareCurrentModel(current: SessionRunModel, lastTurn?: LastModelTurnThinking) {
+    const checked = options.check(current.model);
+    return prepareOpeningModel(checked.ok ? checked.value : current.modelConfig, lastTurn);
   }
 
   function switchOf(
@@ -145,8 +150,7 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
     async openNew(current) {
       const built = await builtNow("new");
       if (!built.ok) return failed(built.message);
-      const checked = options.check(current.model);
-      const chosen = modelFor(checked.ok ? checked.value : current.modelConfig);
+      const chosen = prepareCurrentModel(current);
       const sessionId = options.newSessionId();
       const createdAt = systemClock.now();
       const taken = await locks.acquire(sessionId);
@@ -196,8 +200,8 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
         redact,
       });
       if (!read.ok) return read;
-      const { model, name, lastTurnThinkingLevel } = read.read;
-      let chosen: ReturnType<typeof modelFor> | undefined;
+      const { model, name, lastTurn } = read.read;
+      let chosen: ReturnType<typeof prepareOpeningModel> | undefined;
       const currentModel = current.model;
       let kept: string | undefined;
       try {
@@ -210,18 +214,12 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
             redact,
           );
           if (checked.ok) {
-            chosen = modelFor(checked.value, lastTurnThinkingLevel);
+            chosen = prepareOpeningModel(checked.value, lastTurn);
           } else {
             kept = keptModelNotice(currentModel, checked.message);
           }
         }
-        if (chosen === undefined) {
-          const checked = options.check(currentModel);
-          chosen = modelFor(
-            checked.ok ? checked.value : current.modelConfig,
-            lastTurnThinkingLevel,
-          );
-        }
+        chosen ??= prepareCurrentModel(current, lastTurn);
       } catch (error) {
         // The lock is not the controller's yet, so nothing else would release it.
         read.lock.release();
