@@ -15,11 +15,14 @@ import {
   modelFlagProblem,
   NO_EXTENSIONS_FLAG,
   NO_PROMPT_TEMPLATES_FLAG,
+  NO_SKILLS_FLAG,
   problem,
   promptTemplateFlagHelp,
   readFlags,
   requireOneOf,
   requireValue,
+  SKILL_FLAG,
+  skillFlagHelp,
   type UsageError,
 } from "./flags.ts";
 
@@ -33,6 +36,8 @@ export interface RunArgs extends AgentRunFlags {
   readonly extensions?: readonly string[];
   readonly noExtensions?: boolean;
   readonly noPromptTemplates?: boolean;
+  readonly skills?: readonly string[];
+  readonly noSkills?: boolean;
 }
 
 export type ParseRunArgsResult = { readonly ok: true; readonly args: RunArgs } | UsageError;
@@ -53,6 +58,8 @@ export const flagOf = {
   extensions: EXTENSION_FLAG,
   noExtensions: NO_EXTENSIONS_FLAG,
   noPromptTemplates: NO_PROMPT_TEMPLATES_FLAG,
+  skills: SKILL_FLAG,
+  noSkills: NO_SKILLS_FLAG,
 } as const satisfies Record<keyof RunArgs, `--${string}`>;
 
 const fieldOf = fieldsOf(flagOf);
@@ -63,6 +70,7 @@ export const USAGE = `usage: coding-agent ${command} ${flagOf.taskFile} <path> $
                     [${flagOf.provider} <provider>] ${flagOf.approvalPolicy} <policy>
                     ${flagOf.outputDir} <dir> [${flagOf.profile} <name>] [${flagOf.repoRoot} <dir>]
                     [${EXTENSION_FLAG} <path>]... [${NO_EXTENSIONS_FLAG}] [${NO_PROMPT_TEMPLATES_FLAG}]
+                    [${SKILL_FLAG} <path>]... [${NO_SKILLS_FLAG}]
        coding-agent --version
 
 ${flagTable([
@@ -76,6 +84,8 @@ ${flagTable([
   extensionFlagHelp.extension,
   extensionFlagHelp.noExtensions,
   promptTemplateFlagHelp.noPromptTemplatesHeadless,
+  skillFlagHelp.skill,
+  skillFlagHelp.noSkills,
 ])}`;
 
 export function parseRunArgs(
@@ -89,8 +99,8 @@ export function parseRunArgs(
   if (given !== command) return fail(problem(undefined, `unknown command "${given}"`));
 
   const read = readFlags(tokens, fieldOf, {
-    valueless: new Set([NO_EXTENSIONS_FLAG, NO_PROMPT_TEMPLATES_FLAG]),
-    repeatable: new Set([EXTENSION_FLAG]),
+    valueless: new Set([NO_EXTENSIONS_FLAG, NO_PROMPT_TEMPLATES_FLAG, NO_SKILLS_FLAG]),
+    repeatable: new Set([EXTENSION_FLAG, SKILL_FLAG]),
   });
   if ("problem" in read) return fail(read.problem);
   const { raw, repeated } = read;
@@ -121,6 +131,13 @@ export function parseRunArgs(
   }
   const noExtensions = raw.noExtensions !== undefined;
   const noPromptTemplates = raw.noPromptTemplates !== undefined;
+  const skills = repeated?.skills?.map((path) => normalizeWindowsShellPath(path, platform));
+  if (profile === "terminalbench" && skills !== undefined && skills.length > 0) {
+    return fail(
+      problem(SKILL_FLAG, `${SKILL_FLAG} cannot be used with ${flagOf.profile} terminalbench`),
+    );
+  }
+  const noSkills = raw.noSkills !== undefined;
 
   return {
     ok: true,
@@ -135,6 +152,8 @@ export function parseRunArgs(
       ...(extensions === undefined ? {} : { extensions }),
       ...(noExtensions ? { noExtensions } : {}),
       ...(noPromptTemplates ? { noPromptTemplates } : {}),
+      ...(skills === undefined ? {} : { skills }),
+      ...(noSkills ? { noSkills } : {}),
     },
   };
 }

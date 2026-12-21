@@ -79,7 +79,8 @@ import { reloadSettingsNotices } from "./settings/reload.ts";
 import { createPreProjectSettingsTrustGate } from "./settings/trust.ts";
 import {
   discoverSkills,
-  mergeExtensionSkills,
+  formatSkillDiagnostic,
+  mergeDiscoveredSkills,
   type Skill,
   type SkillDiagnostic,
   type SkillDiscoveryResult,
@@ -175,30 +176,10 @@ const isInteractiveReadableSkill = (skill: Skill): boolean =>
 const formatSkillNotice = (
   diag: SkillDiagnostic,
   redact: Redact,
-): { readonly text: string; readonly tone: "warning" } => {
-  const body = diag.message.includes(diag.path) ? diag.message : `${diag.path}: ${diag.message}`;
-  const prefixed =
-    diag.extensionId !== undefined && !body.startsWith(`[${diag.extensionId}] `)
-      ? `[${diag.extensionId}] ${body}`
-      : body;
-  return { text: redact(prefixed), tone: "warning" };
-};
-
-async function mergeDiscoveredSkills(
-  runtimeForDiscover: StartupExtensionRuntime,
-  base: SkillDiscoveryResult,
-  reason: "startup" | "reload",
-): Promise<SkillDiscoveryResult> {
-  const contributions = await runtimeForDiscover.dispatchResourcesDiscover(reason);
-  return await mergeExtensionSkills(
-    base,
-    contributions.map((entry) => ({
-      extensionId: entry.extensionId,
-      paths: entry.skillPaths,
-      confinedToRepoRoot: entry.source === "repo",
-    })),
-  );
-}
+): { readonly text: string; readonly tone: "warning" } => ({
+  text: redact(formatSkillDiagnostic(diag)),
+  tone: "warning",
+});
 
 export function runInteractive(options: InteractiveOptions): Promise<ExitCode> {
   return runInteractiveWithDirectory(options);

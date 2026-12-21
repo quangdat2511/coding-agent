@@ -71,8 +71,8 @@ precedence over a bare id. For a literal id such as `google/gemma-4-31b-it:free`
 `--provider` alone exits 2 with "--provider needs --model". `coding-agent run` requires
 `--model` and accepts its
 [ADR 0005 §3](../../docs/adr/0005-terminalbench-evaluation-protocol.md) flags plus repeatable
-`--extension <path>` (rejected under `--profile terminalbench`) and `--no-extensions` (no-op in
-Headless mode).
+`--extension <path>` and `--skill <path>` (both rejected under `--profile terminalbench`),
+`--no-extensions`, `--no-skills`, and `--no-prompt-templates` (no-ops in Headless mode).
 
 - **No `--approval-policy`.** The interactive path always runs under `ask`, because ADR 0004 §6
   selects `auto-approve` only on the headless path. The ancestor check of ADR 0001 §8 applies to
@@ -1236,9 +1236,10 @@ provider.
 
 ## Configuring a run
 
-`coding-agent run` takes the flags ADR 0005 §3 lists (plus repeatable `--extension <path>` outside
-`--profile terminalbench` and `--no-extensions` as a Headless no-op per ADR 0011 §2.4–§2.5), and
-other settings come from the environment and user-level files such as the
+`coding-agent run` takes the flags ADR 0005 §3 lists (plus repeatable `--extension <path>` and
+`--skill <path>` outside `--profile terminalbench`, and `--no-extensions`, `--no-skills`, and
+`--no-prompt-templates` as Headless no-ops per ADR 0011 §2.4–§2.5, ADR 0014 §4.6, and ADR 0015
+§7.3), and other settings come from the environment and user-level files such as the
 [Global Settings File](#settings-files) and [Credentials File](#credentials-file). No file in the
 repository or the working directory can configure the agent: the executable does not autoload
 `.env` or `bunfig.toml`.

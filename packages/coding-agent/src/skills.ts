@@ -5,6 +5,8 @@ import { type PlatformPath, posix, win32 } from "node:path";
 import { normalizeWindowsShellPath } from "@coding-agent/tools";
 import { errorMessage } from "./extensions/errors.ts";
 import { canonicalPathKey, isPathWithin } from "./extensions/path-key.ts";
+import type { ResourcesDiscoverReason } from "./extensions/public.ts";
+import type { ResourcesDiscoverContribution } from "./extensions/runner.ts";
 import { type ParsedFrontmatter, parseFrontmatter } from "./frontmatter.ts";
 
 // Skills (ADR 0015 §§1–2): discoverable Markdown instruction units (either `<dir>/SKILL.md` with
@@ -68,6 +70,12 @@ export interface ExtensionSkillContribution {
   readonly extensionId: string;
   readonly paths: readonly string[];
   readonly confinedToRepoRoot: boolean;
+}
+
+export interface ResourcesDiscoverRuntime {
+  dispatchResourcesDiscover(
+    reason: ResourcesDiscoverReason,
+  ): Promise<readonly ResourcesDiscoverContribution[]>;
 }
 
 export interface SkillDiscoveryResult {
@@ -652,6 +660,13 @@ async function repoAncestorAgentSkillDirs(
   return dirs;
 }
 
+export function formatSkillDiagnostic(diag: SkillDiagnostic): string {
+  const body = diag.message.includes(diag.path) ? diag.message : `${diag.path}: ${diag.message}`;
+  return diag.extensionId !== undefined && !body.startsWith(`[${diag.extensionId}] `)
+    ? `[${diag.extensionId}] ${body}`
+    : body;
+}
+
 export async function discoverSkills(
   options: DiscoverSkillsOptions,
 ): Promise<SkillDiscoveryResult> {
@@ -771,4 +786,20 @@ export async function mergeExtensionSkills(
   }
 
   return finalizeResult(state);
+}
+
+export async function mergeDiscoveredSkills(
+  runtime: ResourcesDiscoverRuntime,
+  base: SkillDiscoveryResult,
+  reason: ResourcesDiscoverReason,
+): Promise<SkillDiscoveryResult> {
+  const contributions = await runtime.dispatchResourcesDiscover(reason);
+  return await mergeExtensionSkills(
+    base,
+    contributions.map((entry) => ({
+      extensionId: entry.extensionId,
+      paths: entry.skillPaths,
+      confinedToRepoRoot: entry.source === "repo",
+    })),
+  );
 }

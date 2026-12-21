@@ -2,7 +2,11 @@ import type { AgentResult, AgentRun, UsageTotals } from "@coding-agent/agent-cor
 import { resolveCacheRetention } from "@coding-agent/ai";
 import type { ChildProcessLauncher } from "@coding-agent/tools";
 import { formatCost, formatTokens } from "@coding-agent/tui/format";
-import { type AgentRunFactoryResult, openRun } from "./agent-run-factory.ts";
+import {
+  type AgentRunFactoryResult,
+  type AgentRunSkillsBinding,
+  openRun,
+} from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import { AUTOMATIC_COMPACTION_STOPPED_NOTICE } from "./compaction/compactor.ts";
@@ -27,6 +31,13 @@ import { openRunFiles, type RunFiles, type RunRecord } from "./run-files.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
 import { type EffectiveSettings, effectiveSettingsOf } from "./settings/catalog.ts";
 import { SettingsManager } from "./settings/manager.ts";
+import {
+  discoverSkills,
+  formatSkillDiagnostic,
+  mergeDiscoveredSkills,
+  type Skill,
+  type SkillDiscoveryResult,
+} from "./skills.ts";
 import { collectRunCost } from "./turn-cost.ts";
 
 export interface HeadlessOptions {
@@ -168,6 +179,8 @@ function runRecord(
   };
 }
 
+const isHeadlessReadableSkill = (skill: Skill): boolean => !skill.disableModelInvocation;
+
 export function runHeadless(options: HeadlessOptions): Promise<HeadlessResult> {
   return runHeadlessWithDirectory(options);
 }
@@ -239,6 +252,19 @@ export async function runHeadlessWithDirectory(
       stderr,
     );
   }
+  if (
+    options.args.profile === "terminalbench" &&
+    options.args.skills !== undefined &&
+    options.args.skills.length > 0
+  ) {
+    return refuse(
+      {
+        code: "INVALID_CONFIGURATION",
+        message: "--skill cannot be used with --profile terminalbench",
+      },
+      stderr,
+    );
+  }
 
   const home = codingAgentHome(safeEnv, options.cwd);
   // The Global Settings File is read before any Agent Run, and a problem in it ends the run with
@@ -273,31 +299,75 @@ export async function runHeadlessWithDirectory(
   try {
     const sessionId = crypto.randomUUID();
     const cliExtensions = options.args.extensions ?? [];
-    // Zero-extension fast path (ADR 0005 §5, ADR 0011 §2.3): Headless auto-discovery stays off
-    // by default, and skips runner/tool/plugin setup altogether when no `--extension` is passed.
-    if (cliExtensions.length > 0) {
-      extensionRuntime = await createStartupExtensionRuntime({
-        mode: "headless",
-        sessionId,
+    const cliSkills = options.args.skills ?? [];
+    let finalizedSkills: SkillDiscoveryResult | undefined;
+    let skillsBinding: AgentRunSkillsBinding | undefined;
+    // Zero-skill / zero-extension fast path (ADR 0005 §5, ADR 0011 §2.3, ADR 0015 §7.3):
+    // Headless auto-discovery stays off by default, and skips both Skill discovery and Extension
+    // startup completely when neither `--skill` nor `--extension` is passed.
+    if (cliSkills.length > 0 || cliExtensions.length > 0) {
+      // Phase-1 static CLI `--skill` discovery runs before Extension startup so fatal errors clean
+      // up `createdDirectories` and exit 2 before Extension `setup()`, `run.json`, or `Agent Run`.
+      const staticSkills = await discoverSkills({
         codingAgentHome: home,
         repoRoot: config.repoRoot,
         cwd: options.cwd,
-        noExtensions: true,
-        cliExtensions,
-        redact,
-        cancelRun: () => activeCancel(),
-        onDiagnostic: (diag) => stderr(diagnostic(diag.message)),
-        onToolDiagnostic: (diag) => stderr(diagnostic(`${diag.extensionId}: ${diag.message}`)),
-        onUiNotify: (extId, text) => stderr(diagnostic(`${extId}: ${text}`)),
-        getSettings: () => headlessExtensionSettings(settings),
+        mode: "startup",
+        cliPaths: cliSkills,
+        disableAutoDiscovery: true,
       });
-      if (extensionRuntime.fatalError !== undefined) {
+      const fatalSkill = staticSkills.diagnostics.find((diag) => diag.fatal);
+      if (fatalSkill !== undefined) {
         await removeCreated(createdDirectories);
         return refuse(
-          { code: "INVALID_CONFIGURATION", message: extensionRuntime.fatalError },
+          { code: "INVALID_CONFIGURATION", message: formatSkillDiagnostic(fatalSkill) },
           stderr,
         );
       }
+      finalizedSkills = staticSkills;
+
+      if (cliExtensions.length > 0) {
+        extensionRuntime = await createStartupExtensionRuntime({
+          mode: "headless",
+          sessionId,
+          codingAgentHome: home,
+          repoRoot: config.repoRoot,
+          cwd: options.cwd,
+          noExtensions: true,
+          cliExtensions,
+          redact,
+          cancelRun: () => activeCancel(),
+          onDiagnostic: (diag) => stderr(diagnostic(diag.message)),
+          onToolDiagnostic: (diag) => stderr(diagnostic(`${diag.extensionId}: ${diag.message}`)),
+          onUiNotify: (extId, text) => stderr(diagnostic(`${extId}: ${text}`)),
+          getSettings: () => headlessExtensionSettings(settings),
+        });
+        if (extensionRuntime.fatalError !== undefined) {
+          await removeCreated(createdDirectories);
+          return refuse(
+            { code: "INVALID_CONFIGURATION", message: extensionRuntime.fatalError },
+            stderr,
+          );
+        }
+      }
+
+      const runtimeForStartup = extensionRuntime;
+      skillsBinding = {
+        initialSkills: staticSkills.skills,
+        hasReadableSkill: (list) => list.some(isHeadlessReadableSkill),
+        ...(runtimeForStartup === undefined
+          ? {}
+          : {
+              finalizeStartupSkills: async () => {
+                finalizedSkills = await mergeDiscoveredSkills(
+                  runtimeForStartup,
+                  staticSkills,
+                  "startup",
+                );
+                return finalizedSkills.skills;
+              },
+            }),
+      };
     }
 
     const opened = await (options.openRun ?? openRun)(
@@ -314,6 +384,7 @@ export async function runHeadlessWithDirectory(
       options.cwd,
       extensionRuntime?.binding,
       options.signal,
+      skillsBinding,
     );
     if (!opened.ok) {
       await removeCreated(createdDirectories);
@@ -321,9 +392,31 @@ export async function runHeadlessWithDirectory(
     }
     await extensionRuntime?.dispatchSessionStart("startup");
 
-    const { run: agentRun, skippedInstructions } = opened;
+    const { run: agentRun, skippedInstructions, skillCatalogDiagnostic } = opened;
     for (const { path, reason } of skippedInstructions) {
       stderr(diagnostic(`Project Instructions candidate ${path} skipped: ${reason}`));
+    }
+    if (finalizedSkills !== undefined) {
+      for (const diag of finalizedSkills.diagnostics) {
+        stderr(diagnostic(formatSkillDiagnostic(diag)));
+      }
+      for (const skill of finalizedSkills.skills) {
+        if (skill.disableModelInvocation) {
+          stderr(
+            diagnostic(
+              `Skill "${skill.name}" (${skill.filePath}) has disable-model-invocation: true and cannot be invoked in headless mode`,
+            ),
+          );
+        }
+      }
+    }
+    if (skillCatalogDiagnostic !== undefined) {
+      const { omittedCount, totalVisibleCount } = skillCatalogDiagnostic;
+      stderr(
+        diagnostic(
+          `Skill Catalog truncated: ${omittedCount} of ${totalVisibleCount} model-visible ${totalVisibleCount === 1 ? "Skill" : "Skills"} omitted from the system prompt; all remain readable via read_skill.`,
+        ),
+      );
     }
 
     files = await openRunFiles(config.outputDir, runRecord(config, settings, opened), redact);
