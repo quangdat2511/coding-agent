@@ -42,7 +42,6 @@ import {
   type CustomProviderDeclaration,
   type DeclaredCredential,
   formatBlockedProviderRefusal,
-  isCustomProviderId,
   type ModelsFileResult,
   mergeHeadersCaseInsensitively,
   readModelsFile,
@@ -856,7 +855,11 @@ function resolveFileOrEnvironmentAuth(
     );
   }
 
-  // Keyless Custom Provider (local runner)
+  return keylessProviderAuth(providerId, providerName);
+}
+
+function keylessProviderAuth(providerId: string, providerName: string): ResolvedProviderAuth {
+  // Keyless Custom Provider (local runner or Extension provider without apiKeyEnv)
   return {
     providerId,
     apiKeySource: {
@@ -1110,7 +1113,6 @@ function createExtensionProviderDirectory(
   };
   return {
     isReserved: (id) => reserved.has(id),
-    isValidId: isCustomProviderId,
     validate: (declaration) => validateExtensionProvider(declaration, reserved, credentialNames),
     ownerOf: (id) => registrations.get(id)?.owner,
     publish(extensionId, changes) {
@@ -1123,15 +1125,7 @@ function createExtensionProviderDirectory(
         const { provider, apiKeyEnv }: ValidatedExtensionProvider = change;
         const auth: ResolvedProviderAuth =
           apiKeyEnv === undefined
-            ? resolveFileOrEnvironmentAuth(
-                id,
-                provider.name,
-                undefined,
-                undefined,
-                credentials,
-                [],
-                undefined,
-              )
+            ? keylessProviderAuth(id, provider.name)
             : {
                 ...resolveEnvCredentialAuth(
                   id,

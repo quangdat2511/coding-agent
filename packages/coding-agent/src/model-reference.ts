@@ -99,6 +99,18 @@ export function suggestModelsWithinProvider(
     .map(({ id: modelId }) => modelId);
 }
 
+// Splits an explicit or `<provider>/<model-id>` provider prefix against a known provider list.
+export function providerOfModelReference(
+  text: string,
+  knownProviders: readonly string[],
+  explicitProvider?: string,
+): string | undefined {
+  if (explicitProvider !== undefined) return explicitProvider;
+  const slash = text.indexOf("/");
+  const prefix = slash < 0 ? undefined : text.slice(0, slash);
+  return prefix !== undefined && knownProviders.includes(prefix) ? prefix : undefined;
+}
+
 // The inventory includes every known model. Callers check credentials only after resolution.
 export function resolveModelReference<Model extends InventoryModel>(
   inventory: ModelInventory<Model>,
@@ -115,12 +127,9 @@ export function resolveModelReference<Model extends InventoryModel>(
     };
   }
 
-  const slash = text.indexOf("/");
-  const prefix = slash < 0 ? undefined : text.slice(0, slash);
-  const prefixed =
-    explicitProvider === undefined && prefix !== undefined && providers.includes(prefix);
-  const provider = explicitProvider ?? (prefixed ? prefix : undefined);
-  const id = prefixed ? text.slice(slash + 1) : text;
+  const provider = providerOfModelReference(text, providers, explicitProvider);
+  const prefixed = explicitProvider === undefined && provider !== undefined;
+  const id = prefixed ? text.slice(provider.length + 1) : text;
   const matches = models.filter(
     (model) => model.id === id && (provider === undefined || model.provider === provider),
   );

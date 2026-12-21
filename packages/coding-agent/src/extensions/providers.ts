@@ -8,13 +8,19 @@ export interface ValidatedExtensionProvider {
 
 export interface ExtensionProviderDirectory {
   validate(declaration: unknown): ExtensionProviderValidation;
-  isValidId(id: string): boolean;
   ownerOf(id: string): string | undefined;
   publish(
     owner: string,
     changes: ReadonlyMap<string, ValidatedExtensionProvider | undefined>,
   ): void;
   removeOwnedBy(owners: ReadonlySet<string>): void;
+}
+
+const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9_-]*$/;
+const MAX_PROVIDER_ID_LENGTH = 64;
+
+function isValidProviderId(id: string): boolean {
+  return id.length <= MAX_PROVIDER_ID_LENGTH && PROVIDER_ID_RE.test(id);
 }
 
 export type ExtensionProviderValidation =
@@ -39,6 +45,7 @@ export function beginExtensionProviderTransaction(
   let rejection: string | undefined;
   const registeredDuringSetup = new Set<string>();
   const staged = new Map<string, ValidatedExtensionProvider>();
+  const stagedConflicts: string[] = [];
 
   const assertActive = () => {
     if (phase === "stale") throw new Error(`Extension "${id}" API handle is stale`);
@@ -49,13 +56,20 @@ export function beginExtensionProviderTransaction(
     }
     return { status: "rejected", problems: [problem] };
   };
-  const conflict = (providerId: string): ExtensionProviderUpdate => {
+  const emitConflict = (providerId: string): void => {
     try {
       onConflict(
         `Extension "${id}" skipped provider "${providerId}": already registered by another Extension.`,
       );
     } catch {
       // A diagnostic listener cannot veto another Extension's registration.
+    }
+  };
+  const conflict = (providerId: string): ExtensionProviderUpdate => {
+    if (phase === "setup") {
+      stagedConflicts.push(providerId);
+    } else {
+      emitConflict(providerId);
     }
     return { status: "skipped", reason: "provider_conflict" };
   };
@@ -93,7 +107,7 @@ export function beginExtensionProviderTransaction(
       },
       unregisterProvider(providerId) {
         assertActive();
-        if (typeof providerId !== "string" || directory?.isValidId(providerId) === false)
+        if (typeof providerId !== "string" || !isValidProviderId(providerId))
           return reject({
             code: "invalid_declaration",
             path: "id",
@@ -118,7 +132,8 @@ export function beginExtensionProviderTransaction(
     },
     commit() {
       phase = "committed";
-      const conflicts: string[] = [];
+      const conflicts = [...stagedConflicts];
+      stagedConflicts.length = 0;
       for (const providerId of staged.keys()) {
         const owner = directory?.ownerOf(providerId);
         if (owner !== undefined && owner !== id) {
@@ -130,11 +145,12 @@ export function beginExtensionProviderTransaction(
       staged.clear();
       registeredDuringSetup.clear();
       if (changes.size > 0) directory?.publish(id, changes);
-      for (const providerId of conflicts) conflict(providerId);
+      for (const providerId of conflicts) emitConflict(providerId);
     },
     invalidate() {
       phase = "stale";
       staged.clear();
+      stagedConflicts.length = 0;
       registeredDuringSetup.clear();
     },
   };

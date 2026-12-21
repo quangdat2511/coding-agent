@@ -27,10 +27,15 @@ import {
 import { watchGitBranch } from "./git-branch-watcher.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { type ReadKeybindingsText, readKeybindingsFile } from "./keybindings-file.ts";
+import { providerOfModelReference } from "./model-reference.ts";
 import { liveModelSettings } from "./model-settings.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
 import { discoverPromptTemplates } from "./prompt-templates.ts";
-import { type ProviderDirectoryStartup, prepareDirectoryStartup } from "./provider-directory.ts";
+import {
+  modelInventoryOf,
+  type ProviderDirectoryStartup,
+  prepareDirectoryStartup,
+} from "./provider-directory.ts";
 import { type PickedSession, type ReadSession, resumeSession } from "./resume-session.ts";
 import {
   type CredentialSnapshot,
@@ -237,13 +242,11 @@ export async function runInteractiveWithDirectory(
     (options.args.extensions?.length ?? 0) === 0 &&
     (options.builtins?.length ?? 0) === 0;
   if (given !== undefined) {
-    const slash = given.id.indexOf("/");
-    const prefix = slash < 0 ? undefined : given.id.slice(0, slash);
-    const fixedProvider =
-      given.provider ??
-      (providerDirectory.reader.snapshot().providers.some(({ id }) => id === prefix)
-        ? prefix
-        : undefined);
+    const fixedProvider = providerOfModelReference(
+      given.id,
+      modelInventoryOf(providerDirectory.reader.snapshot()).providers,
+      given.provider,
+    );
     if (
       skipExtensions ||
       (fixedProvider !== undefined && effectiveStartup.extensionProviders.isReserved(fixedProvider))

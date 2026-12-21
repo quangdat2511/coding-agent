@@ -308,7 +308,9 @@ export async function runHeadlessWithDirectory(
       cacheRetention: resolveCacheRetention(undefined, safeEnv),
       sessionId,
     };
-    const prepareStartup = async (workspace: WorkspaceSettings): Promise<Refusal | undefined> => {
+    const prepareStartup = async (
+      workspace: WorkspaceSettings,
+    ): Promise<(Refusal & { readonly field?: string }) | undefined> => {
       // Validate the CLI Skills before running any Extension setup.
       const staticSkills = await discoverSkills({
         codingAgentHome: home,
@@ -320,7 +322,11 @@ export async function runHeadlessWithDirectory(
       });
       const fatalSkill = staticSkills.diagnostics.find((diag) => diag.fatal);
       if (fatalSkill !== undefined) {
-        return { code: "INVALID_CONFIGURATION", message: formatSkillDiagnostic(fatalSkill) };
+        return {
+          code: "INVALID_CONFIGURATION",
+          field: "--skill",
+          message: formatSkillDiagnostic(fatalSkill),
+        };
       }
       finalizedSkills = staticSkills;
 
@@ -343,7 +349,11 @@ export async function runHeadlessWithDirectory(
           getSettings: () => headlessExtensionSettings(settings),
         });
         if (extensionRuntime.fatalError !== undefined) {
-          return { code: "INVALID_CONFIGURATION", message: extensionRuntime.fatalError };
+          return {
+            code: "INVALID_CONFIGURATION",
+            field: "--extension",
+            message: extensionRuntime.fatalError,
+          };
         }
       }
 
@@ -368,7 +378,7 @@ export async function runHeadlessWithDirectory(
       const result = await prepareAgentRuns(
         {
           ...runSettings,
-          givenRepoRoot: workspace.repoRoot,
+          givenRepoRoot: workspace.givenRepoRoot,
           verification: workspace.verification,
           approvalPolicy: options.args.approvalPolicy,
         },

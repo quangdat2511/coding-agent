@@ -726,11 +726,11 @@ export async function resolveAgentRunSettings(
 export async function resolveRunConfig(
   args: RunArgs,
   context: ResolveRunConfigContext,
-  prepareExtensions?: (
+  prepareStartup?: (
     workspace: WorkspaceSettings,
-  ) => Promise<{ readonly message: string } | undefined>,
+  ) => Promise<{ readonly field?: string; readonly message: string } | undefined>,
 ): Promise<ResolveRunConfigResult> {
-  const earlyModel = prepareExtensions === undefined ? resolveRunModel(args, context) : undefined;
+  const earlyModel = prepareStartup === undefined ? resolveRunModel(args, context) : undefined;
   if (earlyModel?.ok === false) return earlyModel;
   const workspace = await resolveWorkspaceSettings(args, context);
   if (!workspace.ok) return workspace;
@@ -740,8 +740,10 @@ export async function resolveRunConfig(
   if (!outputDir.ok) return outputDir;
   let accepted = false;
   try {
-    const extensionFailure = await prepareExtensions?.(workspace.value);
-    if (extensionFailure !== undefined) return refuse("--extension", extensionFailure.message);
+    const startupFailure = await prepareStartup?.(workspace.value);
+    if (startupFailure !== undefined) {
+      return refuse(startupFailure.field ?? "--extension", startupFailure.message);
+    }
     const model = earlyModel ?? resolveRunModel(args, context);
     if (!model.ok) return model;
     accepted = true;

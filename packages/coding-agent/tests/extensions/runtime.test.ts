@@ -21,6 +21,7 @@ import {
   createStartupExtensionRuntime,
   type StartupExtensionsOptions,
 } from "../../src/extensions/runtime.ts";
+import { createStagingTransaction } from "../../src/extensions/staging.ts";
 import { readModelsFile } from "../../src/models-file.ts";
 import {
   createProviderDirectoryStartup,
@@ -1278,6 +1279,16 @@ describe("Extension Model Provider registration", () => {
         },
       },
       {
+        id: "builtin:rolled-back-after-conflict",
+        setup(api) {
+          expect(api.registerProvider(declaration("shared"))).toEqual({
+            status: "skipped",
+            reason: "provider_conflict",
+          });
+          throw new Error("boom after conflict");
+        },
+      },
+      {
         id: "builtin:later",
         setup(api) {
           later = api;
@@ -1398,7 +1409,7 @@ describe("Extension Model Provider registration", () => {
     },
   );
 
-  it("rejects unsupported declaration fields without returning their values", async () => {
+  it("rejects unsupported declaration fields with safe paths and without returning their values", async () => {
     let api!: ExtensionAPI;
     const { runtime, owner } = await loadProviders([
       {
@@ -1411,25 +1422,101 @@ describe("Extension Model Provider registration", () => {
     const base = declaration("company");
     const snapshot = owner.reader.snapshot();
     const privateValue = "synthetic-value-not-for-diagnostics";
-    for (const input of [
-      { ...base, apiKey: privateValue },
-      { ...base, apiKeyCommand: [privateValue] },
-      { ...base, stream: () => privateValue },
-      { ...base, baseUrl: `file:///${privateValue}` },
-      { ...base, headers: { Authorization: `foo\r\n${privateValue}` } },
-      { ...base, models: [{ id: "model", provider: privateValue }] },
-      { ...base, models: [{ id: "duplicate" }, { id: "duplicate" }] },
-      { ...base, models: [{ id: "model", thinkingLevels: { high: "high" } }] },
-      { ...base, models: [{ id: "model", contextWindow: Number.MAX_SAFE_INTEGER + 1 }] },
-    ]) {
-      const result = api.registerProvider(input);
+    const cases: readonly { input: unknown; expectedPath?: string }[] = [
+      { input: { ...base, apiKey: privateValue } },
+      { input: { ...base, [privateValue]: "extra" } },
+      { input: { ...base, apiKeyCommand: [privateValue] } },
+      { input: { ...base, stream: () => privateValue } },
+      { input: { ...base, variant: privateValue }, expectedPath: "variant" },
+      { input: { ...base, apiKeyEnv: "123-bad" }, expectedPath: "apiKeyEnv" },
+      { input: { ...base, baseUrl: `file:///${privateValue}` }, expectedPath: "baseUrl" },
+      {
+        input: { ...base, headers: { Authorization: `foo\r\n${privateValue}` } },
+        expectedPath: "headers",
+      },
+      { input: { ...base, headers: { [privateValue]: 123 } }, expectedPath: "headers" },
+      { input: { ...base, models: [] }, expectedPath: "models" },
+      {
+        input: { ...base, models: [{ id: "model", provider: privateValue }] },
+        expectedPath: "models[0]",
+      },
+      {
+        input: { ...base, models: [{ id: "duplicate" }, { id: "duplicate" }] },
+        expectedPath: "models[1].id",
+      },
+      {
+        input: { ...base, models: [{ id: "model", thinkingLevels: { high: "high" } }] },
+        expectedPath: "models[0].thinkingLevels.max",
+      },
+      {
+        input: {
+          ...base,
+          models: [{ id: "model", thinkingLevels: { max: "high", [privateValue]: "low" } }],
+        },
+        expectedPath: "models[0].thinkingLevels",
+      },
+      {
+        input: {
+          ...base,
+          models: [{ id: "model", cost: { input: -1, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+        },
+        expectedPath: "models[0].cost.input",
+      },
+      {
+        input: { ...base, models: [{ id: "model", contextWindow: Number.MAX_SAFE_INTEGER + 1 }] },
+        expectedPath: "models[0].contextWindow",
+      },
+    ];
+    for (const { input, expectedPath } of cases) {
+      const result = api.registerProvider(input as never);
       expect(result).toMatchObject({
         status: "rejected",
-        problems: [{ code: "invalid_declaration" }],
+        problems: [
+          {
+            code: "invalid_declaration",
+            ...(expectedPath === undefined ? {} : { path: expectedPath }),
+          },
+        ],
       });
       expect(JSON.stringify(result)).not.toContain(privateValue);
     }
+    expect(api.unregisterProvider("BAD ID")).toMatchObject({
+      status: "rejected",
+      problems: [{ code: "invalid_declaration", path: "id" }],
+    });
+    const standaloneTx = createStagingTransaction("standalone");
+    expect(standaloneTx.api.unregisterProvider("BAD ID")).toMatchObject({
+      status: "rejected",
+      problems: [{ code: "invalid_declaration", path: "id" }],
+    });
+    expect(() => standaloneTx.commit()).toThrow(/invalid_declaration/);
     expect(owner.reader.snapshot()).toBe(snapshot);
+    await runtime.shutdown("quit");
+  });
+
+  it("keeps literal headers unexpanded and never marks Custom Providers as subscription-backed", async () => {
+    const bracedLiteral = `\${OPENAI_API_KEY}`;
+    const { runtime, owner } = await loadProviders([
+      {
+        id: "builtin:literal",
+        setup(api) {
+          expect(
+            api.registerProvider({
+              ...declaration("literal"),
+              headers: { "x-raw": "$OPENAI_API_KEY", "x-braced": bracedLiteral },
+              apiKeyEnv: "OPENAI_API_KEY",
+            }),
+          ).toEqual({ status: "staged" });
+        },
+      },
+    ]);
+    const provider = owner.reader.snapshot().providers.find(({ id }) => id === "literal");
+    expect(provider?.credentialLabel).toBe("OPENAI_API_KEY (extension: builtin:literal)");
+    expect(provider?.credentialLabel).not.toContain("subscription");
+    expect(owner.execution.bind("literal", "model-v1")?.headers).toEqual({
+      "x-raw": "$OPENAI_API_KEY",
+      "x-braced": bracedLiteral,
+    });
     await runtime.shutdown("quit");
   });
 });

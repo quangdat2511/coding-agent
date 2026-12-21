@@ -1021,7 +1021,12 @@ describe("Extension Model Providers", () => {
           variant === "messages"
             ? await Bun.file(join(import.meta.dir, "fixtures/anthropic/text-turn.txt")).text()
             : chatFixture;
-        const requests: { path: string; key: string | null; model: string }[] = [];
+        const requests: {
+          path: string;
+          key: string | null;
+          literal: string | null;
+          model: string;
+        }[] = [];
         const server = Bun.serve({
           hostname: "127.0.0.1",
           port: 0,
@@ -1033,6 +1038,7 @@ describe("Extension Model Providers", () => {
                 variant === "messages"
                   ? request.headers.get("x-api-key")
                   : request.headers.get("authorization"),
+              literal: request.headers.get("x-literal"),
               model: body.model,
             });
             return new Response(fixture, { headers: { "content-type": "text/event-stream" } });
@@ -1044,6 +1050,7 @@ describe("Extension Model Providers", () => {
             id: "company",
             variant,
             baseUrl: `${server.url.origin}///`,
+            headers: { "x-literal": `\${${credentialName}}` },
             apiKeyEnv: credentialName,
             models: [{ id: "company-model" }],
           };
@@ -1072,9 +1079,16 @@ describe("Extension Model Providers", () => {
             {
               path,
               key: variant === "messages" ? secret : `Bearer ${secret}`,
+              literal: `\${${credentialName}}`,
               model: "company-model",
             },
           ]);
+          const events = await loggedEvents(join(directory, "out"));
+          const completed = events.filter((event) => event.type === "model_turn_completed");
+          expect(completed.length).toBeGreaterThan(0);
+          for (const event of completed) {
+            expect(event.data.subscriptionBacked).not.toBe(true);
+          }
         } finally {
           await server.stop(true);
         }
@@ -1173,6 +1187,89 @@ describe("Extension Model Providers", () => {
         expect(result.stderr).toContain("credential_not_snapshotted");
         expect(result.stderr).not.toContain("synthetic-injected-credential");
         expect(existsSync(join(directory, "out"))).toBe(false);
+      });
+    },
+  );
+
+  it.skipIf(!cleanChain)(
+    "selects a keyless Extension model via provider/id reference and refuses a missing credential",
+    async () => {
+      await withTemporaryDirectory(async (directory) => {
+        const requests: string[] = [];
+        const server = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          async fetch(request) {
+            const body = (await request.json()) as { model: string };
+            requests.push(body.model);
+            return new Response(chatFixture, { headers: { "content-type": "text/event-stream" } });
+          },
+        });
+        try {
+          await Bun.write(join(directory, "task.md"), "Say hello.");
+          await Bun.write(
+            join(directory, "provider.ts"),
+            `
+          export default (api) => {
+            api.registerProvider({
+              id: "local-gw",
+              variant: "chat_completions",
+              baseUrl: ${JSON.stringify(server.url.origin)},
+              models: [{ id: "keyless-model" }],
+            });
+            api.registerProvider({
+              id: "missing-gw",
+              variant: "chat_completions",
+              baseUrl: ${JSON.stringify(server.url.origin)},
+              apiKeyEnv: "OPENAI_API_KEY",
+              models: [{ id: "needs-key" }],
+            });
+          };
+        `,
+          );
+          const ok = await run(
+            [
+              "run",
+              "--task-file",
+              "task.md",
+              "--model",
+              "local-gw/keyless-model",
+              "--approval-policy",
+              "ask",
+              "--output-dir",
+              "out-ok",
+              "--extension",
+              "provider.ts",
+            ],
+            directory,
+            { CODING_AGENT_HOME: join(directory, "home") },
+          );
+          expect(ok.exitCode).toBe(0);
+          expect(requests).toEqual(["keyless-model"]);
+
+          const missing = await run(
+            [
+              "run",
+              "--task-file",
+              "task.md",
+              "--model",
+              "missing-gw/needs-key",
+              "--approval-policy",
+              "ask",
+              "--output-dir",
+              "out-missing",
+              "--extension",
+              "provider.ts",
+            ],
+            directory,
+            { CODING_AGENT_HOME: join(directory, "home") },
+          );
+          expect(missing.exitCode).toBe(2);
+          expect(missing.stderr).toContain("OPENAI_API_KEY");
+          expect(existsSync(join(directory, "out-missing"))).toBe(false);
+        } finally {
+          await server.stop(true);
+        }
       });
     },
   );

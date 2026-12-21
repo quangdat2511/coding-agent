@@ -2,13 +2,13 @@ import {
   CustomProviderConfigSchema,
   checkComposedModel,
   createCustomProvider,
+  type ThinkingLevel,
 } from "@coding-agent/ai";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { ExtensionProviderValidation } from "./extensions/providers.ts";
 import type { ExtensionProviderProblem } from "./extensions/public.ts";
 import {
-  ENV_VAR_NAME_RE,
   HTTP_HEADER_NAME_RE,
   isCustomProviderId,
   isHttpHeaderValue,
@@ -22,6 +22,48 @@ const declarationSchema = Type.Object(
   { ...declarationFields, baseUrl: Type.String() },
   { additionalProperties: false },
 );
+const THINKING_LEVEL_SET = new Set<string>([
+  "off",
+  "low",
+  "medium",
+  "high",
+  "max",
+] satisfies readonly ThinkingLevel[]);
+
+function formatPointerPath(pointer: string): string | undefined {
+  if (pointer === "" || pointer === "/") return undefined;
+  const segments = pointer.slice(1).split("/");
+  if (segments[0] === "headers") return "headers";
+  // Never echo arbitrary keys inside thinkingLevels when propertyNames validation fails.
+  if (
+    segments[0] === "models" &&
+    segments[2] === "thinkingLevels" &&
+    segments.length > 3 &&
+    (segments[3] === undefined || !THINKING_LEVEL_SET.has(segments[3]))
+  ) {
+    return `models[${segments[1]}].thinkingLevels`;
+  }
+  let path = "";
+  for (const segment of segments) {
+    if (/^\d+$/.test(segment)) {
+      path += `[${segment}]`;
+    } else {
+      path = path === "" ? segment : `${path}.${segment}`;
+    }
+  }
+  return path || undefined;
+}
+
+function schemaErrorPath(data: unknown): string | undefined {
+  for (const error of Value.Errors(declarationSchema, data)) {
+    // Skip TypeBox's per-unknown-key child error so unknown property names are never echoed.
+    if (error.keyword === "boolean" && error.schemaPath.endsWith("/additionalProperties")) {
+      continue;
+    }
+    return formatPointerPath(error.instancePath);
+  }
+  return undefined;
+}
 
 // Copy data without invoking declaration getters or silently dropping extra fields.
 function copyDeclaration(value: unknown, parents = new Set<object>()): unknown {
@@ -72,7 +114,10 @@ export function validateExtensionProvider(
   }
   if (!Value.Check(declarationSchema, data)) {
     return {
-      problem: invalid("Provider declaration does not match the supported fields and types."),
+      problem: invalid(
+        "Provider declaration does not match the supported fields and types.",
+        schemaErrorPath(data),
+      ),
     };
   }
   const { id, baseUrl, apiKeyEnv, headers, models, ...metadata } = data;
@@ -114,10 +159,7 @@ export function validateExtensionProvider(
       ),
     };
   }
-  if (
-    apiKeyEnv !== undefined &&
-    (!ENV_VAR_NAME_RE.test(apiKeyEnv) || !credentialNames.has(apiKeyEnv))
-  ) {
+  if (apiKeyEnv !== undefined && !credentialNames.has(apiKeyEnv)) {
     return {
       problem: {
         code: "credential_not_snapshotted",
@@ -153,7 +195,7 @@ export function validateExtensionProvider(
       return {
         problem: invalid(
           "Model metadata has inconsistent limits or thinking levels.",
-          problem === undefined ? path : `${path}.${problem.field[0]}`,
+          problem === undefined ? path : `${path}.${problem.field.join(".")}`,
         ),
       };
     }

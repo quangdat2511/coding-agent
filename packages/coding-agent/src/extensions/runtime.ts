@@ -368,6 +368,8 @@ function createCompositeExtensionTransaction(params: {
       // Commit tools first: wrapTool factory errors and mutation-downgrade violations reject cleanly
       // before mutating runner hooks or sections.
       try {
+        // Check provider committability before tools commit and again after synchronous `wrapTool`
+        // factories run, so a rejected provider call inside a wrapper rolls back cleanly.
         providers.assertCommittable();
         toolTx.commit(providers.assertCommittable);
         runnerTx.commit();

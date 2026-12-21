@@ -53,10 +53,11 @@ export function formatCredentialLabel(
     subscriptionLogin,
   }: CredentialLabelInputs,
 ): string {
+  const extensionVar = variable ?? requiredEnvVars?.[0];
   const extensionLabel =
-    extensionId === undefined
+    extensionId === undefined || extensionVar === undefined
       ? undefined
-      : `${variable ?? requiredEnvVars?.[0]} (extension: ${extensionId})`;
+      : `${extensionVar} (extension: ${extensionId})`;
   if (status.state === "failing") {
     switch (status.failure.kind) {
       case "key_command_failed":

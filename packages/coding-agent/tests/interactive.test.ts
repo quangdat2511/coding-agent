@@ -5961,3 +5961,107 @@ describe("the Keybindings File", () => {
     await finish(run);
   });
 });
+
+describe("Extension Model Providers in interactive Sessions", () => {
+  const chatFixture =
+    'data: {"id":"turn","object":"chat.completion.chunk","created":1,"model":"company-model","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+
+  it("selects an Extension provider from CLI flags and Session Controller Actions, and runs it over HTTP", async () => {
+    const requests: { auth: string | null; literal: string | null; model: string }[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const body = (await request.json()) as { model: string };
+        requests.push({
+          auth: request.headers.get("authorization"),
+          literal: request.headers.get("x-literal"),
+          model: body.model,
+        });
+        return new Response(chatFixture, { headers: { "content-type": "text/event-stream" } });
+      },
+    });
+    const extensionPath = join(repoRoot, "company-provider.ts");
+    await writeFile(
+      extensionPath,
+      `
+        export default (api) => {
+          api.registerProvider({
+            id: "company",
+            variant: "chat_completions",
+            baseUrl: ${JSON.stringify(server.url.origin)},
+            headers: { "x-literal": "$OPENAI_API_KEY" },
+            apiKeyEnv: "OPENAI_API_KEY",
+            models: [{ id: "company-model" }],
+          });
+          api.registerProvider({
+            id: "unconfigured",
+            variant: "chat_completions",
+            baseUrl: ${JSON.stringify(server.url.origin)},
+            apiKeyEnv: "ANTHROPIC_API_KEY",
+            models: [{ id: "missing-model" }],
+          });
+        };
+      `,
+    );
+    const run = start({
+      provider: "company",
+      model: "company-model",
+      extensions: [extensionPath],
+      prepare: undefined,
+      launcher: realLauncher(),
+      env: offlineEnv({ OPENAI_API_KEY: secret }),
+    });
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      expect(run.tui.latest().session.model).toMatchObject({
+        provider: "company",
+        id: "company-model",
+      });
+      // Unconfigured snapshotted credential cannot be selected via model.select.
+      expect(
+        await run.tui.act("model.select", { provider: "unconfigured", id: "missing-model" }),
+      ).toMatchObject({ ok: false });
+      // Switching to a built-in model and back to the Extension provider via model.select succeeds.
+      expect(
+        await run.tui.act("model.select", { provider: "google", id: READ_ONLY_RUN.model }),
+      ).toEqual({ ok: true });
+      expect(
+        await run.tui.act("model.select", { provider: "company", id: "company-model" }),
+      ).toEqual({ ok: true });
+      expect(run.tui.latest().session.model).toMatchObject({
+        provider: "company",
+        id: "company-model",
+      });
+
+      // Run a Coding Task against the Extension-registered provider and verify HTTP delivery.
+      await run.tui.act("session.submit", { text: "Say ok.", kind: "steer" });
+      await waitFor(() => outcomes(run.tui.latest()).length === 1, "the Extension provider run");
+      await awaitIdle(run.tui);
+      expect(outcomes(run.tui.latest())).toEqual(["succeeded"]);
+      expect(requests.length).toBeGreaterThanOrEqual(1);
+      for (const req of requests) {
+        expect(req).toEqual({
+          auth: `Bearer ${secret}`,
+          literal: "$OPENAI_API_KEY",
+          model: "company-model",
+        });
+      }
+      const folder = sessionsFolder(agentHome, repoRoot);
+      const turns = (await savedLines(folder, SESSION_ID)).filter(
+        ({ type }) => type === "model_turn_completed",
+      );
+      expect(turns.length).toBeGreaterThan(0);
+      for (const turn of turns) {
+        expect((turn.data as Record<string, unknown> | undefined)?.subscriptionBacked).not.toBe(
+          true,
+        );
+      }
+      expect(JSON.stringify(run.tui.latest())).not.toContain(secret);
+    } finally {
+      await run.tui.act("app.quit", { discard: 0 });
+      await run.exited;
+      await server.stop(true);
+    }
+  });
+});
