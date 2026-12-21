@@ -323,6 +323,21 @@ describe("the coding-agent executable", () => {
       args: ["run", ...required, "--profile", "fast"],
       expected: '--profile must be one of default, terminalbench, not "fast"',
     },
+    {
+      name: "an invalid --thinking value",
+      args: ["run", ...required, "--thinking", "xhigh"],
+      expected: '--thinking must be one of off, low, medium, high, max, default, not "xhigh"',
+    },
+    {
+      name: "a repeated --thinking flag",
+      args: ["run", ...required, "--thinking", "low", "--thinking", "high"],
+      expected: "--thinking was given more than once",
+    },
+    {
+      name: "a missing --thinking value",
+      args: ["run", ...required, "--thinking"],
+      expected: "--thinking requires a value",
+    },
   ] satisfies { name: string; args: string[]; expected: string }[])(
     "exits 2 and writes a usage message to standard error on $name",
     async ({ args, expected }) => {

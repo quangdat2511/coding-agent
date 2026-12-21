@@ -126,6 +126,21 @@ describe("the coding-agent executable on the interactive path", () => {
       args: ["serve"],
       expected: 'unknown command "serve"',
     },
+    {
+      name: "an invalid --thinking value",
+      args: [...provider, "--thinking", "xhigh"],
+      expected: '--thinking must be one of off, low, medium, high, max, default, not "xhigh"',
+    },
+    {
+      name: "a repeated --thinking flag",
+      args: [...provider, "--thinking", "low", "--thinking", "high"],
+      expected: "--thinking was given more than once",
+    },
+    {
+      name: "a missing --thinking value",
+      args: [...provider, "--thinking"],
+      expected: "--thinking requires a value",
+    },
   ])("exits 2 and writes a usage message on $name", async ({ args, expected }) => {
     const { exitCode, stdout, stderr } = await run(args, { GOOGLE_API_KEY: secret });
 

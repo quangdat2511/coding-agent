@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
-import { chmod, cp, mkdir, readdir, realpath, symlink } from "node:fs/promises";
+import { chmod, cp, mkdir, readdir, realpath, symlink, writeFile } from "node:fs/promises";
 import { basename, delimiter, dirname, join } from "node:path";
 import { createCustomProvider } from "@coding-agent/ai";
 import type { ChildProcessLauncher } from "@coding-agent/tools";
@@ -164,32 +164,109 @@ it("uses the startup credential and leaves Thinking Level to Google by default",
 
 it.each([
   {
-    provider: "anthropic",
-    variant: "messages",
+    name: "Anthropic messages (max)",
+    provider: "anthropic" as const,
     apiKeyEnv: "ANTHROPIC_API_KEY",
     model: "claude-opus-4-6",
-    request: { thinking: { type: "adaptive" }, output_config: { effort: "high" } },
+    thinkingLevels: { off: "disabled", high: "high", max: "high" },
+    thinking: "max" as const,
+    expectedBody: { thinking: { type: "adaptive" }, output_config: { effort: "high" } },
+    absentKeys: [] as readonly string[],
   },
   {
-    provider: "openai",
-    variant: "chat_completions",
-    apiKeyEnv: "OPENAI_API_KEY",
-    model: "gpt-4o-mini",
-    request: { reasoning_effort: "high" },
+    name: "Anthropic messages (off)",
+    provider: "anthropic" as const,
+    apiKeyEnv: "ANTHROPIC_API_KEY",
+    model: "claude-opus-4-6",
+    thinkingLevels: { off: "disabled", high: "high", max: "high" },
+    thinking: "off" as const,
+    expectedBody: { thinking: { type: "disabled" } },
+    absentKeys: ["output_config"] as readonly string[],
   },
-] as const)("binds a headless Thinking Level through the $variant adapter", async (sample) => {
-  const { provider: id, model, variant, apiKeyEnv } = sample;
+  {
+    name: "Anthropic messages (default omission)",
+    provider: "anthropic" as const,
+    apiKeyEnv: "ANTHROPIC_API_KEY",
+    model: "claude-opus-4-6",
+    thinkingLevels: { off: "disabled", high: "high", max: "high" },
+    thinking: "default" as const,
+    expectedBody: {},
+    absentKeys: ["thinking", "output_config"] as readonly string[],
+  },
+  {
+    name: "OpenAI chat_completions (max)",
+    provider: "openai" as const,
+    apiKeyEnv: "OPENAI_API_KEY",
+    model: "gpt-4.1",
+    thinkingLevels: { off: "none", high: "high", max: "high" },
+    thinking: "max" as const,
+    expectedBody: { reasoning_effort: "high" },
+    absentKeys: [] as readonly string[],
+  },
+  {
+    name: "OpenAI chat_completions (default omission)",
+    provider: "openai" as const,
+    apiKeyEnv: "OPENAI_API_KEY",
+    model: "gpt-4.1",
+    thinkingLevels: { off: "none", high: "high", max: "high" },
+    thinking: "default" as const,
+    expectedBody: {},
+    absentKeys: ["reasoning_effort"] as readonly string[],
+  },
+  {
+    name: "OpenRouter reasoning.effort (max)",
+    provider: "openrouter" as const,
+    apiKeyEnv: "OPENROUTER_API_KEY",
+    model: "aion-labs/aion-2.0",
+    thinkingLevels: { off: "none", high: "high", max: "high" },
+    thinking: "max" as const,
+    expectedBody: { reasoning: { effort: "high" } },
+    absentKeys: [] as readonly string[],
+  },
+  {
+    name: "OpenRouter reasoning.effort (default omission)",
+    provider: "openrouter" as const,
+    apiKeyEnv: "OPENROUTER_API_KEY",
+    model: "aion-labs/aion-2.0",
+    thinkingLevels: { off: "none", high: "high", max: "high" },
+    thinking: "default" as const,
+    expectedBody: {},
+    absentKeys: ["reasoning"] as readonly string[],
+  },
+  {
+    name: "xAI reasoning_effort (max)",
+    provider: "xai" as const,
+    apiKeyEnv: "XAI_API_KEY",
+    model: "grok-4.3",
+    thinkingLevels: { off: "none", high: "high", max: "high" },
+    thinking: "max" as const,
+    expectedBody: { reasoning_effort: "high" },
+    absentKeys: [] as readonly string[],
+  },
+  {
+    name: "Google generateContent (max)",
+    provider: "google" as const,
+    apiKeyEnv: "GOOGLE_API_KEY",
+    model: "gemini-3.5-flash-lite",
+    thinkingLevels: undefined,
+    thinking: "max" as const,
+    expectedBody: { generationConfig: { thinkingConfig: { thinkingLevel: "HIGH" } } },
+    absentKeys: [] as readonly string[],
+  },
+  {
+    name: "Google generateContent (default omission)",
+    provider: "google" as const,
+    apiKeyEnv: "GOOGLE_API_KEY",
+    model: "gemini-3.5-flash-lite",
+    thinkingLevels: undefined,
+    thinking: "default" as const,
+    expectedBody: {},
+    absentKeys: [] as readonly string[],
+  },
+])("binds a headless Thinking Level through $name", async (sample) => {
+  const { provider, model, apiKeyEnv, thinkingLevels, thinking } = sample;
   const env = { [apiKeyEnv]: secret };
-  const provider = createCustomProvider({
-    id,
-    variant,
-    apiKey: secret,
-    models: [{ id: model, thinkingLevels: { max: "high" }, contextWindow: 100_000 }],
-  });
-  const startup = createProviderDirectoryStartup(captureCredentialSnapshot(env), {
-    catalogProviders: [provider],
-  });
-  // A fake HTTP rejection gives both adapters a terminal response after sending their request.
+  // A fake HTTP rejection gives every adapter a terminal response after sending its request.
   await runNamedTask(
     () =>
       Response.json(
@@ -199,16 +276,99 @@ it.each([
     async ({ result, sent, outputDir }) => {
       expect(result.exitCode).toBe(1);
       expect(sent).toHaveLength(1);
-      expect(sent[0]?.body).toMatchObject(sample.request);
+      const body = sent[0]?.body;
+      expect(body).toMatchObject(sample.expectedBody);
+      for (const key of sample.absentKeys) {
+        expect(body).not.toHaveProperty(key);
+      }
+      if (provider === "google" && thinking === "default") {
+        expect(body?.generationConfig).not.toHaveProperty("thinkingConfig");
+      }
+      const expectedLevel = thinking === "default" ? null : thinking;
+      expect(await Bun.file(join(outputDir, "run.json")).json()).toMatchObject({
+        thinkingLevel: expectedLevel,
+      });
       const events = await loggedEvents(outputDir);
-      expect(events.find(({ type }) => type === "model_turn_started")?.data.thinkingLevel).toBe(
-        "max",
-      );
+      const started = events.find(({ type }) => type === "model_turn_started")?.data;
+      if (expectedLevel === null) expect(started).not.toHaveProperty("thinkingLevel");
+      else expect(started?.thinkingLevel).toBe(expectedLevel);
       expect(
         events.find(({ type }) => type === "model_turn_completed")?.data.subscriptionBacked,
       ).toBe(false);
     },
-    { startup, target: { provider: id, model }, env, thinking: "max" },
+    {
+      target: { provider, model },
+      env,
+      thinking,
+      ...(thinkingLevels === undefined
+        ? {}
+        : {
+            prepare: async (_repoRoot, _outputDir, directory) => {
+              const home = join(directory, "agent-home");
+              await mkdir(home, { recursive: true });
+              await writeFile(
+                join(home, "models.json"),
+                JSON.stringify({
+                  providers: {
+                    [provider]: { modelOverrides: { [model]: { thinkingLevels } } },
+                  },
+                }),
+              );
+            },
+          }),
+    },
+  );
+});
+
+it("refuses explicit Thinking Levels on OpenCode Go before a run and ignores interactive settings in headless run", async () => {
+  const env = { OPENCODE_API_KEY: secret, GOOGLE_API_KEY: secret };
+  const writeSettings = async (_repoRoot: string, _outputDir: string, directory: string) => {
+    const home = join(directory, "agent-home");
+    await mkdir(home, { recursive: true });
+    await writeFile(
+      join(home, "settings.json"),
+      JSON.stringify({
+        defaultThinkingLevel: "high",
+        scopedModels: [{ model: `google/${READ_ONLY_RUN.model}`, thinkingLevel: "low" }],
+      }),
+    );
+  };
+
+  await runNamedTask(
+    () => {
+      throw new Error("expected refusal before opening an Agent Run");
+    },
+    ({ result, stderr, sent }) => {
+      expect(result.exitCode).toBe(2);
+      expect(sent).toHaveLength(0);
+      expect(stderr).toContain(
+        'Model "opencode/deepseek-v4.1-flash" does not support Thinking Level "high". Supported choices: default.',
+      );
+    },
+    {
+      target: { provider: "opencode", model: "deepseek-v4.1-flash" },
+      env,
+      thinking: "high",
+      prepare: writeSettings,
+    },
+  );
+
+  await runNamedTask(
+    replayInOrder(readOnlyRun),
+    async ({ result, sent, outputDir }) => {
+      expect(result.exitCode).toBe(0);
+      for (const { body } of sent) {
+        expect(body.generationConfig).not.toHaveProperty("thinkingConfig");
+      }
+      expect(await Bun.file(join(outputDir, "run.json")).json()).toMatchObject({
+        thinkingLevel: null,
+      });
+      const events = await loggedEvents(outputDir);
+      for (const started of events.filter(({ type }) => type === "model_turn_started")) {
+        expect(started.data).not.toHaveProperty("thinkingLevel");
+      }
+    },
+    { env, prepare: writeSettings },
   );
 });
 

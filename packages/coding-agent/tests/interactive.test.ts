@@ -128,6 +128,7 @@ interface Setup {
   readonly env?: Record<string, string>;
   readonly provider?: string;
   readonly model?: string;
+  readonly thinking?: InteractiveOptions["args"]["thinking"];
   // Leaves out --provider and --model, so that the model follows the Session.
   readonly withoutModel?: true;
   readonly signal?: AbortSignal;
@@ -181,6 +182,7 @@ function start(setup: Setup = {}) {
           }),
       repoRoot: setup.repoRoot ?? repoRoot,
       approvalPolicy: "ask",
+      ...(setup.thinking === undefined ? {} : { thinking: setup.thinking }),
       ...(setup.worktree === undefined ? {} : { worktree: setup.worktree }),
       ...(setup.continueLatest === undefined ? {} : { continueLatest: setup.continueLatest }),
       ...(setup.pickSession === undefined ? {} : { pickSession: setup.pickSession }),
@@ -2888,6 +2890,187 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
       expect(run.tui.latest().session.thinkingLevel).toBeUndefined();
     } finally {
       await quit(run);
+    }
+  });
+
+  it("drops a resumed Session's level with --thinking default and does not pin --thinking across Ctrl+N or Ctrl+R", async () => {
+    const HIGH_ID = "8f7e6d5c-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+    const linesWithLevel = [
+      headerLine(HIGH_ID, repoRoot),
+      promptLine(),
+      ...runLines("run-1", "previous task", "11:00", { model: lite }).map((line) => {
+        const parsed = JSON.parse(line) as Record<string, unknown>;
+        return parsed.type === "model_turn_started"
+          ? JSON.stringify({
+              ...parsed,
+              data: { ...(parsed.data as object), thinkingLevel: "high" },
+            })
+          : line;
+      }),
+    ];
+    await writeSessionLines(folder(), HIGH_ID, linesWithLevel);
+    await writeFile(
+      join(agentHome, "settings.json"),
+      JSON.stringify({ defaultThinkingLevel: "low" }),
+    );
+
+    const dropped = start({
+      withoutModel: true,
+      session: { id: HIGH_ID, anyRoot: false },
+      thinking: "default",
+      sessionIds: [SESSION_ID, NEW_ID],
+    });
+    try {
+      await waitFor(() => dropped.tui.mounted(), "the resumed TUI with --thinking default");
+      expect(dropped.tui.latest().session.thinkingLevel).toBeUndefined();
+      // Ctrl+N takes the new-session defaultThinkingLevel rather than pinning --thinking default.
+      expect(await dropped.tui.act("session.new", { discard: 0 })).toMatchObject({
+        ok: true,
+        sessionId: NEW_ID,
+      });
+      expect(dropped.tui.latest().session.thinkingLevel).toBe("low");
+      // Ctrl+R takes the resumed Session's last turn level rather than pinning --thinking default.
+      expect(await dropped.tui.act("session.resume", { sessionId: HIGH_ID, discard: 0 })).toEqual({
+        ok: true,
+      });
+      expect(dropped.tui.latest().session.thinkingLevel).toBe("high");
+    } finally {
+      await quit(dropped);
+    }
+  });
+
+  it("refuses unsupported --thinking on a resumed Session without modifying it and releases the lock", async () => {
+    const path = await save(SAVED_ID, "saved task", lite);
+    const before = await Bun.file(path).text();
+
+    const refused = start({
+      withoutModel: true,
+      session: { id: SAVED_ID, anyRoot: false },
+      thinking: "off",
+    });
+    expect(await refused.exited).toBe(2);
+    expect(refused.stderr.join("")).toContain(
+      `--thinking: Model "google/${lite.id}" does not support Thinking Level "off". Supported choices: default, low, medium, high, max.`,
+    );
+    expect(await Bun.file(path).text()).toBe(before);
+
+    // Lock was released, so another open succeeds immediately.
+    const reopened = start({ withoutModel: true, session: { id: SAVED_ID, anyRoot: false } });
+    try {
+      await waitFor(() => reopened.tui.mounted(), "the reopened TUI");
+      expect(reopened.tui.latest().session.id).toBe(SAVED_ID);
+    } finally {
+      await quit(reopened);
+    }
+  });
+
+  it("carries and adjusts current Thinking Level across model.select switches", async () => {
+    await writeFile(
+      join(agentHome, "models.json"),
+      JSON.stringify({
+        providers: {
+          google: {
+            modelOverrides: {
+              [flash.id]: { thinkingLevels: { off: "NONE", low: "LOW", max: "HIGH" } },
+              "gemini-3.5-flash": { thinkingLevels: { high: "HIGH", max: "HIGH" } },
+            },
+          },
+        },
+      }),
+    );
+    const run = start();
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      // Medium on lite -> flash ({off, low, max}) adjusts lower-first to low.
+      expect(await run.tui.act("thinking.set", { level: "medium" })).toEqual({ ok: true });
+      expect(await run.tui.act("model.select", shown(flash))).toEqual({ ok: true });
+      expect(run.tui.latest().session.thinkingLevel).toBe("low");
+      expect(notices(run.tui.latest()).at(-1)).toContain("from medium to low");
+
+      // Low on flash -> gemini-3.5-flash ({high, max}) adjusts higher to high (never off).
+      expect(
+        await run.tui.act("model.select", { provider: "google", id: "gemini-3.5-flash" }),
+      ).toEqual({ ok: true });
+      expect(run.tui.latest().session.thinkingLevel).toBe("high");
+      expect(notices(run.tui.latest()).at(-1)).toContain("from low to high");
+
+      // Off on flash -> gemini-3.5-flash ({high, max}) adjusts unsupported off to lowest supported (high).
+      expect(await run.tui.act("model.select", shown(flash))).toEqual({ ok: true });
+      expect(await run.tui.act("thinking.set", { level: "off" })).toEqual({ ok: true });
+      expect(
+        await run.tui.act("model.select", { provider: "google", id: "gemini-3.5-flash" }),
+      ).toEqual({ ok: true });
+      expect(run.tui.latest().session.thinkingLevel).toBe("high");
+      expect(notices(run.tui.latest()).at(-1)).toContain("from off to high");
+
+      // thinking.set rechecks against the newly selected model.
+      expect(await run.tui.act("thinking.set", { level: "low" })).toMatchObject({
+        ok: false,
+        reason: {
+          code: "unsupported",
+          message: expect.stringContaining("Supported choices: default, high, max."),
+        },
+      });
+    } finally {
+      await quit(run);
+    }
+  });
+
+  it("refuses thinking.set when the current model is unavailable, while stopping, or while compacting", async () => {
+    const env = offlineEnv();
+    const startup = createProviderDirectoryStartup(captureCredentialSnapshot(env));
+    const compactGate = Promise.withResolvers<void>();
+    const compactingStarted = Promise.withResolvers<void>();
+    const scripted = scriptedAgent();
+    const prepare: Prepare = async (config) => {
+      const prepared = await scripted.prepare(config);
+      if (!prepared.ok) return prepared;
+      return {
+        ...prepared,
+        withModel: (modelConfig) => {
+          const runs = prepared.withModel(modelConfig);
+          return {
+            ...runs,
+            compact: () => ({
+              started: true,
+              outcome: (async () => {
+                compactingStarted.resolve();
+                await compactGate.promise;
+                return { outcome: "cancelled" as const };
+              })(),
+            }),
+          };
+        },
+      };
+    };
+    const run = start({ env, startup, prepare });
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      await runCodingTask(run.tui, "seed transcript");
+      const compacting = run.tui.act("session.compact", {});
+      await compactingStarted.promise;
+      expect(await run.tui.act("thinking.set", { level: "high" })).toEqual({
+        ok: false,
+        reason: { code: "compacting" },
+      });
+      compactGate.resolve();
+      await compacting;
+      await waitFor(() => run.tui.latest().compaction === undefined, "compaction to settle");
+
+      expect(startup.owner.updates.publish({ providers: [], problems: [] })).toEqual({ ok: true });
+      expect(await run.tui.act("thinking.set", { level: "high" })).toMatchObject({
+        ok: false,
+        reason: { code: "failed" },
+      });
+
+      await quit(run);
+      expect(await run.tui.act("thinking.set", { level: null })).toEqual({
+        ok: false,
+        reason: { code: "stopping" },
+      });
+    } finally {
+      compactGate.resolve();
+      await finish(run);
     }
   });
 

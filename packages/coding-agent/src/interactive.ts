@@ -261,6 +261,11 @@ export async function runInteractiveWithDirectory(
         credentials,
       );
       if (!checked.ok) return refuse(checked.message);
+      const thinking = options.args.thinking;
+      if (thinking !== undefined && thinking !== "default") {
+        const reason = unsupportedThinkingLevel(checked.value.model, thinking);
+        if (reason !== undefined) return refuse(`--thinking: ${reason}`);
+      }
     }
   }
 

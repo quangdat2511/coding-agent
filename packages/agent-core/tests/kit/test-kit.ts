@@ -79,6 +79,10 @@ export function createTestKit(options: TestKitOptions = {}): TestKit {
       model: {
         identity: model.identity,
         capabilities: model.capabilities,
+        ...(model.thinkingLevel === undefined ? {} : { thinkingLevel: model.thinkingLevel }),
+        ...(model.subscriptionBacked === undefined
+          ? {}
+          : { subscriptionBacked: model.subscriptionBacked }),
         stream: (context, request) =>
           record("model.stream()", () => model.stream(context, request)),
       },

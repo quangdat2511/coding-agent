@@ -1316,7 +1316,7 @@ set. Each binding is named by an Action id or by a TUI command id: `prompt.submi
 ```text
 coding-agent [--repo-root <dir>] [--worktree [name]]
              [-c | --continue | -r | --resume | --session <id>]
-             [--model <model-reference>] [--provider <provider>]
+             [--model <model-reference>] [--provider <provider>] [--thinking <level>]
              [--extension <path>]... [--no-extensions] [--trust-repo-extensions]
 coding-agent sessions [--repo-root <dir>] [--worktree <name>] [--json]
 ```
@@ -1335,6 +1335,10 @@ coding-agent sessions [--repo-root <dir>] [--worktree <name>] [--json]
 - **Amendment (CDA-375).** Model flags apply at the initial opening only. In a saved Session,
   a successful CLI override is a deliberate selection and is saved immediately. In a new Session,
   the selection stays in memory until the first Coding Task is accepted for starting.
+- **Amendment (CDA-378).** `--thinking` is optional and accepts `off`, `low`, `medium`, `high`,
+  `max`, or `default` at the initial opening only. `default` omits the level and drops a resumed
+  Session's level. An unsupported explicit level exits 2 with the supported choices before opening
+  the TUI and releases any Session lock.
 - Model Reference lookup is exact and case-sensitive. A bare id must match exactly one known model,
   regardless of Credential Status. Ambiguity lists every matching full reference. An unknown model
   can suggest at most three full references, ranked by the entire text as another provider's id,

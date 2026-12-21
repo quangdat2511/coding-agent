@@ -388,4 +388,36 @@ describe("running a Model Turn", () => {
     expect(result.usage.cost?.total).toBeCloseTo(0.00106, 8);
     expect(result.usage.cost?.totalFromProvider).toBeCloseTo(0.0007, 8);
   });
+
+  it("records thinkingLevel on model_turn_started and subscriptionBacked on model_turn_completed when supplied", async () => {
+    const { run } = openTestRun({
+      model: {
+        turns: [textTurn("Fixed it.")],
+        thinkingLevel: "high",
+        subscriptionBacked: true,
+      },
+    });
+
+    await run.dispatch({ type: "start", task });
+    await run.result();
+    const events = await collect(run.events());
+
+    const started = events.find((event) => event.type === "model_turn_started");
+    const completed = events.find((event) => event.type === "model_turn_completed");
+    expect(started?.data.thinkingLevel).toBe("high");
+    expect(completed?.data.subscriptionBacked).toBe(true);
+  });
+
+  it("omits thinkingLevel and subscriptionBacked when the ModelPort supplies neither", async () => {
+    const { run } = openTestRun({ model: { turns: [textTurn("Fixed it.")] } });
+
+    await run.dispatch({ type: "start", task });
+    await run.result();
+    const events = await collect(run.events());
+
+    const started = events.find((event) => event.type === "model_turn_started");
+    const completed = events.find((event) => event.type === "model_turn_completed");
+    expect(started?.data).not.toHaveProperty("thinkingLevel");
+    expect(completed?.data).not.toHaveProperty("subscriptionBacked");
+  });
 });
