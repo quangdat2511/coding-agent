@@ -1,14 +1,16 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { fileURLToPath } from "node:url";
 import stringWidth from "string-width";
-import { type SessionViewRow, sessionViewRows } from "../src/rows.ts";
+import { DEFAULT_VIEW, type DisplayView, sessionViewRows } from "../src/rows.ts";
 import type { EditDiffRow, SessionViewEntry } from "../src/types.ts";
 import { createTestTerminal, type TestTerminal } from "./support/terminal.ts";
 import {
+  expand,
   FOOTER_HEIGHT,
   FRAME_COLUMNS,
   HEADER_HEIGHT,
   mountOn,
+  plainText,
   unmountTui,
   viewport,
 } from "./support/tui.ts";
@@ -17,6 +19,8 @@ type ToolCall = Extract<SessionViewEntry, { kind: "tool_call" }>;
 type Result = NonNullable<ToolCall["result"]>;
 
 const HEADER = "edit src/app.ts [succeeded]";
+// The diff is the output of a Tool Call, which starts collapsed.
+const EXPANDED: DisplayView = { ...DEFAULT_VIEW, details: "expanded" };
 
 // A successful edit. Without `rows` its result has no details.
 function edit(rows?: readonly EditDiffRow[], result: Partial<Result> = {}): ToolCall {
@@ -53,11 +57,9 @@ const context = (lineNumber: number, text: string): EditDiffRow => ({
 const GAP: EditDiffRow = { kind: "gap" };
 const TRUNCATED: EditDiffRow = { kind: "truncated" };
 
-const plainText = (row: SessionViewRow) => row.spans.map((span) => span.text).join("");
-
 // The text of the rows of one entry laid out at `columns`.
 function layout(entry: SessionViewEntry, columns: number): string[] {
-  return sessionViewRows([entry], columns).map(plainText);
+  return sessionViewRows([entry], columns, EXPANDED).map(plainText);
 }
 
 // The rows under the header, which wraps itself at a narrow width.
@@ -87,7 +89,7 @@ describe("the rows of an edit diff", () => {
   });
 
   it("splits a row into a muted gutter and a body in the tone of its kind", () => {
-    expect(sessionViewRows([edit(rows)], 60).map((row) => row.spans)).toEqual([
+    expect(sessionViewRows([edit(rows)], 60, EXPANDED).map((row) => row.spans)).toEqual([
       [{ text: HEADER }],
       [{ text: "  10 ", tone: "meta" }, { text: "  const a = 1;" }],
       [
@@ -112,7 +114,7 @@ describe("the rows of an edit diff", () => {
 
   it("keeps an empty line as a row with its marker", () => {
     expect(
-      sessionViewRows([edit([addition(3, ""), context(4, "")])], 60)
+      sessionViewRows([edit([addition(3, ""), context(4, "")])], 60, EXPANDED)
         .map((row) => row.spans)
         .slice(1),
     ).toEqual([
@@ -133,7 +135,7 @@ describe("the rows of an edit diff", () => {
       "    Diff truncated",
     ]);
     expect(
-      sessionViewRows([edit([GAP, TRUNCATED])], 60)
+      sessionViewRows([edit([GAP, TRUNCATED])], 60, EXPANDED)
         .map((row) => row.spans)
         .slice(1),
     ).toEqual([
@@ -178,7 +180,11 @@ describe("the rows of an edit diff", () => {
       "    ↪ 23456789",
     ]);
     // A continuation keeps the tone of its row.
-    const row = sessionViewRows([edit([removal(7, "abcdefghijklmnopqrstuvwxyz")])], 20).at(-1);
+    const row = sessionViewRows(
+      [edit([removal(7, "abcdefghijklmnopqrstuvwxyz")])],
+      20,
+      EXPANDED,
+    ).at(-1);
     expect(row?.spans).toEqual([
       { text: "    ", tone: "meta" },
       { text: "↪ opqrstuvwxyz", tone: "removed" },
@@ -330,6 +336,7 @@ describe("an edit diff in the Session view", () => {
       { ...edit(undefined, { content: "Edited src/other.ts" }), id: "edit-2" },
     ]);
     await tui.flush();
+    await expand(tui, terminal);
     expect(viewport(terminal).slice(0, 8)).toEqual([
       HEADER,
       "  1   keep",
@@ -345,6 +352,7 @@ describe("an edit diff in the Session view", () => {
   it("follows the end of a tall diff, scrolls through it and follows again", async () => {
     const { tui, terminal } = mount([edit(additions(30))]);
     await tui.flush();
+    await expand(tui, terminal);
     expect(viewport(terminal)).toEqual([21, 22, 23, 24, 25, 26, 27, 28, 29, 30].map(shown));
 
     tui.scrollBy(-5);
@@ -362,6 +370,7 @@ describe("an edit diff in the Session view", () => {
   it("keeps the frame within the screen and anchored to the diff while the width changes", async () => {
     const { tui, terminal } = mount([edit(additions(30))]);
     await tui.flush();
+    await expand(tui, terminal);
     tui.scrollBy(-12);
     await tui.flush();
     expect(viewport(terminal)[0]).toBe(shown(9));

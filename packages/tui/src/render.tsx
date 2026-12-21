@@ -45,6 +45,7 @@ import {
 import {
   detectHintStyle,
   detectKeySet,
+  firstKeyLabel,
   type HintStyle,
   type KeyBindingProblem,
   type KeySet,
@@ -91,7 +92,13 @@ import {
   STEER_GOES_FIRST,
   unresumable,
 } from "./replies.ts";
-import { hasCompactionNotes, type NotesView, sessionViewRows, TASK_MARKER } from "./rows.ts";
+import {
+  type DisplayView,
+  hasDetails,
+  type SessionViewRow,
+  sessionViewRows,
+  TASK_MARKER,
+} from "./rows.ts";
 import { type SettingsLayout, settingsField, settingsLayout } from "./settings-layout.ts";
 import {
   labelledFeedback,
@@ -113,7 +120,14 @@ import type {
   TuiHandlers,
   TuiModel,
 } from "./types.ts";
-import { FOLLOWING, pageRows, positionAt, type ScrollPosition, topRow } from "./viewport.ts";
+import {
+  FOLLOWING,
+  keepPlace,
+  pageRows,
+  positionAt,
+  type ScrollPosition,
+  topRow,
+} from "./viewport.ts";
 
 // The terminal the TUI draws on: the process's own streams in renderTui, streams backed by
 // @xterm/headless in tests. Node's stream types keep Ink out of this signature.
@@ -197,6 +211,9 @@ const UNGATED_DIALOG_ACTIONS: ReadonlySet<KeyAction["kind"]> = new Set([
   "scroll",
 ]);
 
+// The toggles of what the Session view collapses: `details.toggle` and `thinking.toggle`.
+type DisplayToggle = "details" | "thinking";
+
 // `keySet` defaults to the Windows set on Windows and under WSL, and `hints` to symbols on macOS and
 // words elsewhere (ADR 0009 §8.1).
 export function renderTui(props: {
@@ -265,9 +282,20 @@ export function mountTui(
   let reportedProblems = "[]";
   let reportedRevision = model.keyTableRevision;
   let position: ScrollPosition = FOLLOWING;
-  // How every compaction row shows its notes. It starts collapsed and lasts until unmount, across
+  // What `details.toggle` and `thinking.toggle` switch: the Tool Call outputs and the Compaction
+  // notes start collapsed, and the model's reasoning starts shown. Both last until unmount, across
   // Session switches.
-  let notes: NotesView = "collapsed";
+  let detailsExpanded = false;
+  let showThinking = true;
+  // Where the reader was before the last toggle moved the view, and the row it left on top. The
+  // same toggle goes back there while that row is still on top.
+  let toggled:
+    | {
+        readonly toggle: DisplayToggle;
+        readonly from: ScrollPosition;
+        readonly top: SessionViewRow | undefined;
+      }
+    | undefined;
   // The blocks `/hotkeys` added to the Session view, each under the entry that was last when it ran.
   // Only the TUI holds them, so nothing can save them, and a Session switch drops them.
   let hotkeys: readonly { readonly after?: string; readonly entry: SessionViewEntry }[] = [];
@@ -592,7 +620,7 @@ export function mountTui(
     } = measure();
     const laidOutAutocomplete = autocomplete.layoutRows(completion, frame.autocomplete, inner);
     const viewportHeight = frame.sessionViewHeight;
-    const rows = sessionViewRows(shownSessionView(), inner, notes, runningCompaction());
+    const rows = sessionViewRows(shownSessionView(), inner, displayView(), runningCompaction());
     // With no Session view row in view there is nothing to scroll. Moving would anchor the viewport
     // out of sight, and once the terminal grew it would not follow new rows.
     if (viewportHeight > 0) {
@@ -694,7 +722,7 @@ export function mountTui(
             bindings,
             hints,
             model.queue.items.length > 0,
-            model.sessionView.some(hasCompactionNotes) ? notes : undefined,
+            model.sessionView.some(hasDetails) ? displayView().details : undefined,
             model.compaction !== undefined,
           )}
           // A notice takes the whole bottom border, so a confirmation is never cut for the counts
@@ -723,6 +751,50 @@ export function mountTui(
         />
       </StylingProvider>,
     );
+  }
+
+  // The display toggles, with the key labels that the collapsed rows name. The labels come from the
+  // key table as it is now, so a key rebound by `/reload` shows in every collapsed row at the next
+  // draw, and a key that is unbound is no longer named.
+  function displayView(): DisplayView {
+    const detailsKey = firstKeyLabel(bindings, "prompt", "details.toggle", hints);
+    const thinkingKey = firstKeyLabel(bindings, "prompt", "thinking.toggle", hints);
+    return {
+      details: detailsExpanded ? "expanded" : "collapsed",
+      thinking: showThinking ? "shown" : "collapsed",
+      ...(detailsKey === undefined ? {} : { detailsKey }),
+      ...(thinkingKey === undefined ? {} : { thinkingKey }),
+    };
+  }
+
+  // Switches one display toggle without losing the reader's place (ADR 0009 §8.7).
+  function toggleView(toggle: DisplayToggle) {
+    const { inner, frame } = measure();
+    const height = frame.sessionViewHeight;
+    const layOut = () =>
+      sessionViewRows(shownSessionView(), inner, displayView(), runningCompaction());
+    const before = layOut();
+    const top = before[topRow(before, height, position)];
+    const back =
+      toggled?.toggle === toggle &&
+      toggled.top?.entryId === top?.entryId &&
+      toggled.top?.offset === top?.offset
+        ? toggled.from
+        : undefined;
+    if (toggle === "details") {
+      detailsExpanded = !detailsExpanded;
+    } else {
+      showThinking = !showThinking;
+    }
+    // A view out of sight keeps its position, as it does in draw.
+    if (height === 0) {
+      return;
+    }
+    const after = layOut();
+    const next = back ?? keepPlace(before, after, position);
+    const nextTop = topRow(after, height, next);
+    toggled = back === undefined ? { toggle, from: position, top: after[nextTop] } : undefined;
+    position = positionAt(after, height, nextTop);
   }
 
   // Whether the keys rest because the selected item left by itself less than QUIET_MS ago. While
@@ -859,9 +931,14 @@ export function mountTui(
             openPicker();
           }
           break;
-        case "toggleNotes":
-          if (mode === "prompt" && model.sessionView.some(hasCompactionNotes)) {
-            notes = notes === "collapsed" ? "expanded" : "collapsed";
+        case "toggleDetails":
+          if (mode === "prompt" && model.sessionView.some(hasDetails)) {
+            toggleView("details");
+          }
+          break;
+        case "toggleThinking":
+          if (mode === "prompt") {
+            toggleView("thinking");
           }
           break;
         case "resume":
@@ -1499,6 +1576,7 @@ export function mountTui(
     // Another Session is shown from its newest row, with nothing of the last one's queue selected.
     if (next.session.id !== previous.session.id) {
       position = FOLLOWING;
+      toggled = undefined;
       hotkeys = [];
       input = { ...input, selected: undefined, edit: undefined };
       return;

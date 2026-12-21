@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { hasCompactionNotes, type SessionViewRow, sessionViewRows } from "../src/rows.ts";
+import {
+  DEFAULT_VIEW,
+  type DisplayView,
+  hasCompactionNotes,
+  sessionViewRows,
+} from "../src/rows.ts";
 import type { SessionViewEntry } from "../src/types.ts";
 import { createTestTerminal } from "./support/terminal.ts";
 import {
@@ -8,6 +13,7 @@ import {
   FRAME_COLUMNS,
   HEADER_HEIGHT,
   mountOn,
+  plainText,
   unmountTui,
   viewport,
 } from "./support/tui.ts";
@@ -17,6 +23,8 @@ type Compaction = Extract<SessionViewEntry, { kind: "compaction" }>;
 const AUTOMATIC_OFF =
   "Automatic compaction is off for the rest of this Coding Task; Overflow Recovery still runs.";
 const COLLAPSED = "▸ 3 lines of notes, 2 files read, 1 modified · Ctrl+O shows them";
+// The view with the default keys named, as the TUI draws it.
+const VIEW: DisplayView = { ...DEFAULT_VIEW, detailsKey: "Ctrl+O", thinkingKey: "Alt+T" };
 const NOTES = "## Goal\nAdd retry to the client.\n\n## Next steps\n- Fix the fake clock.";
 
 function compaction(fields: Partial<Compaction> = {}): Compaction {
@@ -35,10 +43,12 @@ const completed = (fields: Partial<Compaction> = {}): Compaction =>
     ...fields,
   });
 
-const plainText = (row: SessionViewRow) => row.spans.map((span) => span.text).join("");
-
-function layout(entry: SessionViewEntry, columns = 80, notes?: "collapsed" | "expanded"): string[] {
-  return sessionViewRows([entry], columns, notes).map(plainText);
+function layout(
+  entry: SessionViewEntry,
+  columns = 80,
+  details: DisplayView["details"] = "collapsed",
+): string[] {
+  return sessionViewRows([entry], columns, { ...VIEW, details }).map(plainText);
 }
 
 afterEach(unmountTui);
@@ -111,7 +121,7 @@ describe("a compaction row", () => {
   });
 
   it("collapses the notes of a completed row into one meta line", () => {
-    const rows = sessionViewRows([completed()], 80);
+    const rows = sessionViewRows([completed()], 80, VIEW);
     expect(rows.map((row) => row.spans)).toEqual([
       [{ text: "compaction [completed, automatic] 171k → 22k tokens · $0.041" }],
       [{ text: `  ${COLLAPSED}`, tone: "meta" }],
@@ -141,7 +151,7 @@ describe("a compaction row", () => {
       readFiles: ["src/payment/client.ts", "src/payment/retry.ts", "tests/client.test.ts"],
       modifiedFiles: ["src/payment/client.ts"],
     });
-    const rows = sessionViewRows([entry], 40, "expanded");
+    const rows = sessionViewRows([entry], 40, { ...VIEW, details: "expanded" });
     expect(rows.map(plainText)).toEqual([
       "compaction [completed, automatic] 171k →",
       " 22k tokens · $0.041",
@@ -200,7 +210,7 @@ describe("Ctrl+O", () => {
     ]);
     await tui.flush();
     expect(hints(terminal)).toBe(
-      "Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit · Ctrl+O notes",
+      "Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit · Ctrl+O details",
     );
 
     await terminal.press(ctrlO);
@@ -217,13 +227,13 @@ describe("Ctrl+O", () => {
       "  modified: src/client.ts",
     ]);
     expect(hints(terminal)).toBe(
-      "Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit · Ctrl+O hide notes",
+      "Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit · Ctrl+O hide details",
     );
 
     await terminal.press(ctrlO);
     await tui.flush();
     expect(viewport(terminal).filter((row) => row.includes("▸"))).toHaveLength(2);
-    expect(hints(terminal)).toEndWith("Ctrl+O notes");
+    expect(hints(terminal)).toEndWith("Ctrl+O details");
   });
 
   it("keeps the viewport on the same entry", async () => {
@@ -257,7 +267,7 @@ describe("Ctrl+O", () => {
     tui.update({ sessionView: [completed({ id: "c-9", notes: "other notes" })] });
     await tui.flush();
     expect(viewport(terminal)).toContain("  other notes");
-    expect(hints(terminal)).toEndWith("Ctrl+O hide notes");
+    expect(hints(terminal)).toEndWith("Ctrl+O hide details");
   });
 
   it("shows no hint and does nothing without a compaction row with notes", async () => {
@@ -268,7 +278,7 @@ describe("Ctrl+O", () => {
     await terminal.press(ctrlO);
     tui.update({ sessionView: [completed()] });
     await tui.flush();
-    expect(hints(terminal)).toEndWith("Ctrl+O notes");
+    expect(hints(terminal)).toEndWith("Ctrl+O details");
     expect(viewport(terminal)).toContain(`  ${COLLAPSED}`);
   });
 
@@ -278,7 +288,7 @@ describe("Ctrl+O", () => {
     tui.update({ sessionView: [completed()], run });
     await tui.flush();
     expect(hints(terminal)).toBe(
-      "Enter steer · Alt+Enter follow-up · Esc cancel · Shift+Enter new line · Ctrl+O notes",
+      "Enter steer · Alt+Enter follow-up · Esc cancel · Shift+Enter new line · Ctrl+O details",
     );
 
     terminal.resize(80 + FRAME_COLUMNS, ROWS);

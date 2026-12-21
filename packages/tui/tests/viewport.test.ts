@@ -201,7 +201,7 @@ describe("Session view viewport", () => {
       ...lines(34, 40),
       "",
       "bash bun test [succeeded]",
-      "  2 pass",
+      "  ▸ 1 line of output · Ctrl+O shows them",
     ]);
   });
 

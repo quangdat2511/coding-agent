@@ -211,8 +211,10 @@ export type KeyAction =
   | { readonly kind: "openPicker" }
   // Enter in the Session picker: resumes the selected Session.
   | { readonly kind: "resume" }
-  // Ctrl+O: shows or hides the notes of every compaction row.
-  | { readonly kind: "toggleNotes" }
+  // Ctrl+O: shows or hides the Tool Call outputs and the Compaction notes together.
+  | { readonly kind: "toggleDetails" }
+  // Alt+T: shows the model's reasoning or collapses it to one line.
+  | { readonly kind: "toggleThinking" }
   | SettingsCommand;
 
 // The keys that decide the pending Approval, as the overlay and the key hints name them.
@@ -367,8 +369,10 @@ function routePromptKey(input: string, key: KeyPress, bindings: KeyBindings): re
       return [{ kind: "newSession" }];
     case "picker.open":
       return [{ kind: "openPicker" }];
-    case "notes.toggle":
-      return [{ kind: "toggleNotes" }];
+    case "details.toggle":
+      return [{ kind: "toggleDetails" }];
+    case "thinking.toggle":
+      return [{ kind: "toggleThinking" }];
     case undefined:
       break;
     default: {

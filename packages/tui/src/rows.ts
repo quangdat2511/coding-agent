@@ -3,8 +3,8 @@ import wrapAnsi from "wrap-ansi";
 import type { Tone } from "./colors.ts";
 import { diffLines } from "./diff-rows.ts";
 import { formatCost, formatTokens } from "./format.ts";
-import { oneRow } from "./text.ts";
-import type { ExtensionStyledLine, SessionViewEntry } from "./types.ts";
+import { oneRow, truncate } from "./text.ts";
+import type { EditDiffRow, ExtensionStyledLine, SessionViewEntry } from "./types.ts";
 
 // A run of text in one tone. Without a tone the text keeps the terminal's default foreground.
 export interface RowSpan {
@@ -37,8 +37,36 @@ export const PROGRESS_ROWS = 5;
 export const TASK_MARKER = "› ";
 export const TASK_CONTINUATION = " ".repeat(TASK_MARKER.length);
 
-// Whether the compaction rows show their notes, which Ctrl+O toggles for every row at once.
-export type NotesView = "collapsed" | "expanded";
+// Whether the Tool Calls and the compaction rows show their output and notes, which `details.toggle`
+// switches for every row at once.
+export type DetailsView = "collapsed" | "expanded";
+
+// What the Session view shows of the rows that can be collapsed (ADR 0017 §2). The Tool Call
+// outputs and the Compaction notes start collapsed, and the model's reasoning starts shown. A key
+// is the label of the binding that switches the row, as the hints name it, and is absent while that
+// binding is unbound, so the collapsed row then names no key.
+export interface DisplayView {
+  readonly details: DetailsView;
+  readonly thinking: "shown" | "collapsed";
+  readonly detailsKey?: string | undefined;
+  readonly thinkingKey?: string | undefined;
+}
+
+export const DEFAULT_VIEW: DisplayView = { details: "collapsed", thinking: "shown" };
+
+function sameView(a: DisplayView, b: DisplayView): boolean {
+  return (
+    a.details === b.details &&
+    a.thinking === b.thinking &&
+    a.detailsKey === b.detailsKey &&
+    a.thinkingKey === b.thinkingKey
+  );
+}
+
+// The end of a collapsed row's summary: the key that shows the rest, left out while it is unbound.
+function shows(key: string | undefined): string {
+  return key === undefined ? "" : ` · ${key} shows them`;
+}
 
 const COMPACTION_REASON: Readonly<Record<Entry<"compaction">["reason"], string>> = {
   threshold: "automatic",
@@ -49,11 +77,11 @@ const COMPACTION_REASON: Readonly<Record<Entry<"compaction">["reason"], string>>
 const AUTOMATIC_OFF =
   "Automatic compaction is off for the rest of this Coding Task; Overflow Recovery still runs.";
 
-// TuiModel entries are readonly, so an entry object keeps its rows until the width or the notes
+// TuiModel entries are readonly, so an entry object keeps its rows until the width or the display
 // view changes and an update only wraps the entries it replaced.
 const cache = new WeakMap<
   SessionViewEntry,
-  { columns: number; notes: NotesView; lines: readonly Line[] }
+  { columns: number; view: DisplayView; lines: readonly Line[] }
 >();
 
 export interface RunningCompaction {
@@ -68,12 +96,12 @@ export interface RunningCompaction {
 export function sessionViewRows(
   sessionView: readonly SessionViewEntry[],
   columns: number,
-  notes: NotesView = "collapsed",
+  view: DisplayView = DEFAULT_VIEW,
   running?: RunningCompaction,
 ): SessionViewRow[] {
   const blocks = sessionView.map((entry) => ({
     id: entry.id,
-    lines: entryLines(entry, columns, notes),
+    lines: entryLines(entry, columns, view),
   }));
   if (running !== undefined && !sessionView.some((entry) => entry.id === running.id)) {
     blocks.push({ id: running.id, lines: runningLines(running, columns) });
@@ -103,13 +131,13 @@ function compactionStatus(
 
 const NO_SPANS: Line = [];
 
-function entryLines(entry: SessionViewEntry, columns: number, notes: NotesView): readonly Line[] {
+function entryLines(entry: SessionViewEntry, columns: number, view: DisplayView): readonly Line[] {
   const cached = cache.get(entry);
-  if (cached?.columns === columns && cached.notes === notes) {
+  if (cached?.columns === columns && sameView(cached.view, view)) {
     return cached.lines;
   }
-  const lines = layoutEntry(entry, columns, notes);
-  cache.set(entry, { columns, notes, lines });
+  const lines = layoutEntry(entry, columns, view);
+  cache.set(entry, { columns, view, lines });
   return lines;
 }
 
@@ -118,21 +146,21 @@ function plain(lines: readonly string[]): Line[] {
   return lines.map((text) => (text === "" ? NO_SPANS : [{ text }]));
 }
 
-function layoutEntry(entry: SessionViewEntry, columns: number, notes: NotesView): Line[] {
+function layoutEntry(entry: SessionViewEntry, columns: number, view: DisplayView): Line[] {
   switch (entry.kind) {
     case "user":
       return plain(userLines(entry, columns));
     case "assistant":
-      return plain(assistantLines(entry, columns));
+      return assistantLines(entry, columns, view);
     case "tool_call":
-      return toolCallLines(entry, columns);
+      return toolCallLines(entry, columns, view);
     case "verification":
       return plain([
         ...wrap(`verification [${entry.status}]`, columns),
         ...(entry.evidence ?? []).flatMap((line) => indented(line, columns)),
       ]);
     case "compaction":
-      return compactionLines(entry, columns, notes);
+      return compactionLines(entry, columns, view);
     case "notice":
       return wrap(entry.text, columns).map((text) => [{ text, tone: entry.tone ?? "warning" }]);
     case "extension_message": {
@@ -155,11 +183,11 @@ function userLines(entry: Entry<"user">, columns: number): string[] {
   );
 }
 
-function toolCallLines(entry: Entry<"tool_call">, columns: number): Line[] {
+function toolCallLines(entry: Entry<"tool_call">, columns: number, view: DisplayView): Line[] {
   const { result } = entry;
   // Status, error code, skip reason and truncation are spelled out because colors depend on the
   // terminal.
-  const details = [
+  const statusText = [
     entry.status,
     result?.errorCode,
     entry.skipReason,
@@ -167,19 +195,71 @@ function toolCallLines(entry: Entry<"tool_call">, columns: number): Line[] {
   ]
     .filter(Boolean)
     .join(", ");
-  const header = [entry.toolName, entry.summary, `[${details}]`].filter(Boolean).join(" ");
+  const header = plain(
+    wrap([entry.toolName, entry.summary, `[${statusText}]`].filter(Boolean).join(" "), columns),
+  );
+  // An executing call keeps its Tool Progress rows whatever the view, so a long command does not
+  // look stalled.
+  if (result === undefined) {
+    return [...header, ...plain(progressLines(entry.progress, columns))];
+  }
+  const output = toolOutput(result);
+  if (view.details === "expanded") {
+    return [...header, ...outputLines(output, columns)];
+  }
+  const count = outputLineCount(output);
+  if (count === 0) {
+    return header;
+  }
+  const noun = output.kind === "diff" ? "diff" : "output";
+  const summary = `▸ ${counted(count, "line")} of ${noun}${shows(view.detailsKey)}`;
+  return [...header, ...summaryRow(summary, columns)];
+}
+
+// What a completed Tool Call has to show. An expanded row lays it out and a collapsed row counts
+// it, so both read the same classification of the Tool Result.
+type ToolOutput =
+  | { readonly kind: "diff"; readonly rows: readonly EditDiffRow[] }
+  | { readonly kind: "styled"; readonly lines: readonly ExtensionStyledLine[] }
+  | { readonly kind: "text"; readonly content: string };
+
+function toolOutput(result: NonNullable<Entry<"tool_call">["result"]>): ToolOutput {
+  const resultDetails = result.details;
   // The header covers the whole diff. A diff that has no row shows the content as any other
   // result does.
-  const detailsView = result?.details;
-  const output: Line[] =
-    result === undefined
-      ? plain(progressLines(entry.progress, columns))
-      : detailsView?.kind === "edit_diff" && detailsView.rows.length > 0
-        ? diffLines(detailsView.rows, columns)
-        : detailsView?.kind === "extension_lines"
-          ? extensionResultLines(detailsView.lines, columns)
-          : plain(indented(result.content, columns));
-  return [...plain(wrap(header, columns)), ...output];
+  if (resultDetails?.kind === "edit_diff" && resultDetails.rows.length > 0) {
+    return { kind: "diff", rows: resultDetails.rows };
+  }
+  if (resultDetails?.kind === "extension_lines") {
+    return { kind: "styled", lines: resultDetails.lines };
+  }
+  return { kind: "text", content: result.content };
+}
+
+function outputLines(output: ToolOutput, columns: number): Line[] {
+  switch (output.kind) {
+    case "diff":
+      return diffLines(output.rows, columns);
+    case "styled":
+      return extensionResultLines(output.lines, columns);
+    case "text":
+      return plain(indented(output.content, columns));
+  }
+}
+
+// The rows of a diff, the lines of an Extension Tool's styled result, or the lines of the content
+// as the expanded row breaks them, before any wrapping.
+function outputLineCount(output: ToolOutput): number {
+  switch (output.kind) {
+    case "diff":
+      return output.rows.length;
+    case "styled":
+      return output.lines.length;
+    case "text": {
+      const content = toDisplayText(output.content).replace(/\s+$/, "");
+      return content === "" ? 0 : content.split("\n").length;
+    }
+  }
 }
 
 // Lays out styled lines from an Extension Tool's `renderResult` (ADR 0011 §5.3): indented under
@@ -231,12 +311,16 @@ function extensionResultLines(lines: readonly ExtensionStyledLine[], columns: nu
 }
 
 // Reasoning comes before the text, indented under the header, so it reads as the model thinking
-// rather than as its answer.
-function assistantLines(entry: Entry<"assistant">, columns: number): string[] {
+// rather than as its answer. Collapsed, it is one summary row that names the key that shows it.
+function assistantLines(entry: Entry<"assistant">, columns: number, view: DisplayView): Line[] {
+  const reasoning = entry.reasoning ?? "";
+  const collapsed = view.thinking === "collapsed" && reasoning.trim() !== "";
+  const summary =
+    view.thinkingKey === undefined ? "▸ thinking" : `▸ thinking (${view.thinkingKey} shows)`;
   return [
-    ...wrap(`assistant [${entry.status}]`, columns),
-    ...indented(entry.reasoning ?? "", columns),
-    ...wrap(entry.text, columns),
+    ...plain(wrap(`assistant [${entry.status}]`, columns)),
+    ...(collapsed ? summaryRow(summary, columns) : plain(indented(reasoning, columns))),
+    ...plain(wrap(entry.text, columns)),
   ];
 }
 
@@ -267,16 +351,21 @@ function outcomeLines(entry: Entry<"outcome">, columns: number): string[] {
   ];
 }
 
-// Whether a compaction row has notes for Ctrl+O to show.
+// Whether a compaction row has notes for `details.toggle` to show.
 export function hasCompactionNotes(entry: SessionViewEntry): boolean {
   return entry.kind === "compaction" && entry.status === "completed" && noteLines(entry) > 0;
+}
+
+// Whether a row is one `details.toggle` collapses: a Tool Call, or a compaction row with notes.
+export function hasDetails(entry: SessionViewEntry): boolean {
+  return entry.kind === "tool_call" || hasCompactionNotes(entry);
 }
 
 function noteLines(entry: Entry<"compaction">): number {
   return (entry.notes ?? "").split("\n").filter((line) => line.trim() !== "").length;
 }
 
-function compactionLines(entry: Entry<"compaction">, columns: number, notes: NotesView): Line[] {
+function compactionLines(entry: Entry<"compaction">, columns: number, view: DisplayView): Line[] {
   const { contextTokensBefore: before, contextTokensAfter: after } = entry;
   const tokens =
     entry.status === "completed" && before !== undefined && after !== undefined
@@ -295,10 +384,10 @@ function compactionLines(entry: Entry<"compaction">, columns: number, notes: Not
   if (!hasCompactionNotes(entry)) {
     return lines;
   }
-  if (notes === "collapsed") {
+  if (view.details === "collapsed") {
     const read = entry.readFiles?.length ?? 0;
     const modified = entry.modifiedFiles?.length ?? 0;
-    const summary = `▸ ${counted(noteLines(entry), "line")} of notes, ${counted(read, "file")} read, ${modified} modified · Ctrl+O shows them`;
+    const summary = `▸ ${counted(noteLines(entry), "line")} of notes, ${counted(read, "file")} read, ${modified} modified${shows(view.detailsKey)}`;
     return [...lines, ...toned(indented(summary, columns), "meta")];
   }
   const fileList = (label: string, paths: readonly string[] | undefined) =>
@@ -325,6 +414,11 @@ function counted(count: number, noun: string): string {
 // Lines in one tone. A blank line has no span, as in plain.
 function toned(lines: readonly string[], tone: Tone): Line[] {
   return lines.map((text) => (text.trim() === "" ? NO_SPANS : [{ text, tone }]));
+}
+
+// The one row that stands for what is collapsed, cut rather than wrapped on a narrow terminal.
+function summaryRow(summary: string, columns: number): Line[] {
+  return toned([INDENT + truncate(summary, columns - INDENT.length)], "meta");
 }
 
 function indented(text: string, columns: number): string[] {

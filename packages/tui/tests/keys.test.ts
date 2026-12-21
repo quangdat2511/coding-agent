@@ -21,7 +21,8 @@ describe("the key table", () => {
         "session.new": ["ctrl+n"],
         "picker.open": ["ctrl+r"],
         "run.cancel": ["escape", "ctrl+c"],
-        "notes.toggle": ["ctrl+o"],
+        "details.toggle": ["ctrl+o"],
+        "thinking.toggle": ["alt+t"],
       },
       // Enter resumes, Esc only closes the picker, and Ctrl+C still cancels the run or quits.
       picker: {
@@ -81,8 +82,14 @@ describe("the key table", () => {
     expect(bindingOf(bindings, "prompt", "\r", { return: true, ctrl: true })).toBeUndefined();
     expect(bindingOf(bindings, "prompt", "q", { ctrl: true })).toBeUndefined();
     expect(bindingOf(bindings, "prompt", "c", {})).toBeUndefined();
-    expect(bindingOf(bindings, "prompt", "o", { ctrl: true })).toBe("notes.toggle");
-    expect(bindingOf(keyBindings("windows"), "prompt", "o", { ctrl: true })).toBe("notes.toggle");
+    expect(bindingOf(bindings, "prompt", "o", { ctrl: true })).toBe("details.toggle");
+    expect(bindingOf(keyBindings("windows"), "prompt", "o", { ctrl: true })).toBe("details.toggle");
+    // Alt+T reaches Ink as `t` with meta, and Ctrl+T is left to the Thinking Level mode.
+    expect(bindingOf(bindings, "prompt", "t", { meta: true })).toBe("thinking.toggle");
+    expect(bindingOf(keyBindings("windows"), "prompt", "t", { meta: true })).toBe(
+      "thinking.toggle",
+    );
+    expect(bindingOf(bindings, "prompt", "t", { ctrl: true })).toBeUndefined();
   });
 
   it("takes Ctrl+Q and Alt+Enter for a Follow-up in the Windows key set", () => {
@@ -150,15 +157,15 @@ describe("keyLabel", () => {
 describe("keyHints", () => {
   const bindings = keyBindings("standard");
 
-  it("ends the Prompt's hints with the notes key while a compaction row has notes", () => {
+  it("ends the Prompt's hints with the details key while a Tool Call or compaction notes exist", () => {
     expect(keyHints("idle", bindings, "words", false, "collapsed")).toBe(
-      "Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit · Ctrl+O notes",
+      "Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit · Ctrl+O details",
     );
     expect(keyHints("prompt", bindings, "words", true, "expanded")).toBe(
-      "Enter steer · Alt+Enter follow-up · Shift+Up queue · Esc cancel · Shift+Enter new line · Ctrl+O hide notes",
+      "Enter steer · Alt+Enter follow-up · Shift+Up queue · Esc cancel · Shift+Enter new line · Ctrl+O hide details",
     );
-    expect(keyHints("idle", bindings, "symbols", false, "collapsed")).toEndWith("⌃O notes");
-    expect(keyHints("queueIdle", bindings, "words", false, "collapsed")).not.toContain("notes");
+    expect(keyHints("idle", bindings, "symbols", false, "collapsed")).toEndWith("⌃O details");
+    expect(keyHints("queueIdle", bindings, "words", false, "collapsed")).not.toContain("details");
   });
 
   it("lists the Prompt's hints during a run in §8.8's order, first keys only", () => {
