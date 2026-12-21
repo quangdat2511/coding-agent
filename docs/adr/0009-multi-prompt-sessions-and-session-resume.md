@@ -1903,6 +1903,22 @@ On 2026-12-18, [CDA-452](https://datn-fit-hcmus.atlassian.net/browse/CDA-452)
   notice reads "The next <n> Follow-ups could not start: <message>. They are back at the head of
   the queue."
 
+On 2026-12-21, [Wayfinder: Stage 5 Group 1, Session export and Project trust](https://datn-fit-hcmus.atlassian.net/browse/CDA-465) ([ADR 0019](./0019-session-export.md), [ADR 0020](./0020-project-trust.md)) amended this record:
+
+- **Action `session.export`** (§7.3): `session.export { path?: string }` writes the Session
+  Export of the current Session file and replies `{ ok: true, path }`. It refuses with
+  `nothing_to_export`, `invalid_path`, `write_failed` or `stopping`, and it runs during an Agent Run
+  and during a Manual Compaction. See ADR 0019 §4.1.
+- **Command `coding-agent export`** (§9.6): `coding-agent export <session-id> [--output <file>]
+  [--repo-root <dir>] [--worktree <name>]` finds the Session as `coding-agent sessions` does, takes
+  no Session lock, and exits 0, 1 or 2. See ADR 0019 §4.2.
+- **Action `trust.decide`** (§7.3): `trust.decide { choice }` saves the Project Trust decision and
+  runs the `/reload` pipeline. It refuses with `run_active`, `compacting`, `stopping` or
+  `write_failed`. See ADR 0020 §7.1.
+- **Flags `--trust-project` and `--no-trust-project`** (§9.1): interactive only, for this process,
+  never saved, and a usage error together. `--trust-repo-extensions` and `--trust-repo-settings`
+  stay as one-resource overrides. See ADR 0020 §2.
+
 ## Considered options
 
 - **A `steer` command that pushes Steers into the Agent Run**, as the proposal named it. A pushed

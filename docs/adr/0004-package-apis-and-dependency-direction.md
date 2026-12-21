@@ -1590,6 +1590,18 @@ On 2026-12-17, [CDA-448](https://datn-fit-hcmus.atlassian.net/browse/CDA-448)
   names, MIT attribution (`earendil-works/pi` `main` @ `b6c1a096`,
   `@earendil-works/pi-coding-agent` `1.10.0`), and intentional divergences.
 
+On 2026-12-21, [Wayfinder: Stage 5 Group 1, Session export and Project trust](https://datn-fit-hcmus.atlassian.net/browse/CDA-465) ([ADR 0019](./0019-session-export.md), [ADR 0020](./0020-project-trust.md)) amended this record:
+
+- **Session export subpath** (§5, §9): `tui` publishes `"./session-html": "./src/session-html.ts"`
+  beside `"./format"`. It exports `renderSessionViewHtml(page: SessionHtmlPage): string` and the
+  type `SessionHtmlPage`, and it imports neither Ink nor React. The main entry gains no export.
+  Coding Agent's export command imports `tui` only through `./format` and `./session-html`, and the
+  Biome override allows both. `check:runtime-imports` bundles `./session-html` and fails when its
+  output imports `ink`, `react` or a subpath of either.
+- **Project Trust in the TUI contract** (§5): `TuiModel` gains `projectTrust?: TuiProjectTrust`,
+  `TuiActions` gains the JSON-only Actions `session.export` and `trust.decide`, and unexported
+  `TuiClientAction` gains `{ type: "open_trust" }`. `tui` keeps zero sibling imports.
+
 ## Consequences
 
 - `ai` tests against recorded provider fixtures with no other package present. Agent Core tests use

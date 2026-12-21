@@ -913,6 +913,14 @@ Confirmed **zero changes** to:
 - **[ADR 0013](./0013-context-compaction.md) §5** (`Settings File`).
 - Packages `@coding-agent/ai`, `@coding-agent/agent-core`, and `@coding-agent/tools`.
 
+### 10. Amendments
+
+On 2026-12-21, [Wayfinder: Stage 5 Group 1, Session export and Project trust](https://datn-fit-hcmus.atlassian.net/browse/CDA-465) ([ADR 0020](./0020-project-trust.md)) amended this record:
+
+- **Project Trust boundary** (§2.4): Project Trust (item 16) keeps repository Skills ungated, as
+  this record decided. ADR 0020 §5 offers a registration seam. If the owners of this record later
+  gate repository Skills, they register a Gated Resource there.
+
 ## Evidence behind this record
 
 - **Observed in primary sources** (captured in `docs/research/skills-pi-reference.md` on throwaway
