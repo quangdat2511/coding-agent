@@ -1082,6 +1082,16 @@ On 2026-12-21, [Wayfinder: Stage 5 Group 1, Session export and Project trust](ht
 - **`ExtensionContext.isProjectTrusted()`** (§4, §8): read-only, true only when the Project Trust
   state is `trusted`. Pi's `project_trust` hook is not added. See ADR 0020 §6.
 
+On 2026-12-21, [Wayfinder: Stage 5 Group 3, PowerShell tool](https://datn-fit-hcmus.atlassian.net/browse/CDA-460) ([ADR 0018](./0018-powershell-tool-and-tool-selection.md) §7) amended this record:
+
+- **8 Built-in Tools, mutation-level floor, and silent `wrapTool` skip** (§3): the Built-in Tool
+  set expands to 8 (`powershell` opt-in on Windows). When an Extension registers an Extension Tool
+  under the name of an unselected Built-in Tool, that Built-in Tool's mutation level remains the
+  floor so Approval Policy cannot be bypassed. `wrapTool` targeting an unselected or
+  platform-unavailable Built-in Tool skips silently, while unknown names keep their existing error
+  diagnostic. `tool_call` hooks cover `powershell` unchanged, and Extension Reload stops reusing
+  startup `baseTools` so `defaultTools` additions and removals both take effect.
+
 ## Considered options
 
 - **Creating a sixth workspace package (`@coding-agent/extensions`)**: rejected because Extensions

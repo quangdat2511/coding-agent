@@ -480,6 +480,21 @@ On 2026-12-02, [CDA-230](https://datn-fit-hcmus.atlassian.net/browse/CDA-230) ([
 amended §8 to define the in-process Extension trust boundary, startup credential snapshot,
 `process.env` scrubbing, and multi-credential redaction.
 
+On 2026-12-21, [Wayfinder: Stage 5 Group 3, PowerShell tool](https://datn-fit-hcmus.atlassian.net/browse/CDA-460) ([ADR 0018](./0018-powershell-tool-and-tool-selection.md)) amended this record:
+
+- **Optional Windows `powershell` tool** (§1, §3, §4, §5): adds a Windows-only, opt-in
+  `powershell` Built-in Tool sharing `bash`'s parameter shape (`command`, `timeoutMs` 30s default /
+  120s max, `cwd` within Path Jail), `mutation: "mutating"`, Approval summary, 40 KiB Output
+  Budget, Tool Progress window, non-atomicity, and error codes (`SCHEMA_VIOLATION`,
+  `PATH_OUTSIDE_REPO`, `TOOL_INTERNAL_ERROR`, `NON_ZERO_EXIT`, `TIMEOUT`, `SIGNAL`). On
+  non-`win32` hosts, `prepare()` fails early with `TOOL_INTERNAL_ERROR` before Approval or Path
+  Jail. Windows tree termination resolves `%SystemRoot%\System32\taskkill.exe` for both `bash` and
+  `powershell`.
+- **Credential-safe `defaultEnv` seam** (§8): `ChildLaunchOptions` adds optional `defaultEnv`
+  (used by `powershell` for `POWERSHELL_TELEMETRY_OPTOUT=1`), populated only when unset in the
+  parent environment and strictly before setting `CI=1` / `TERM=dumb` and before Credential
+  Isolation stripping, so non-inheritance remains unbypassable.
+
 ### 8. Credential Isolation for Tool and Verification Processes
 
 Coding Agent authenticates to Model Providers with credentials that can come from built-in environment variables, environment variables declared in the Models File, or other configured credential sources. `bash` (§3), `grep`, `find`, managed-binary extraction and version probes ([ADR 0010](./0010-managed-binary-acquisition-for-grep-and-find.md)), and the Verification Runner ([ADR 0003](./0003-mvp-context-planning-verification-and-session-memory.md) §3) start child processes on the model's behalf. Under the `"auto-approve"` policy (§4) with network access these children run unattended, so one that obtains a credential can send it anywhere; even under `"ask"`, a credential copied into a Tool Result enters the transcript, the Run Event log, and any exported trajectory. The credential reaches Coding Agent only because a launching process placed it in the environment Coding Agent inherits, so how the launcher holds it is part of the problem and cannot be fully solved inside Coding Agent. What this section can require therefore depends on the Approval Policy, and the guarantee is stated per policy below rather than as one absolute.

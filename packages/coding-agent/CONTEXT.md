@@ -275,6 +275,13 @@ A Compaction that Coding Agent starts inside an Agent Run: before a Model Turn w
 pass the Compaction Threshold, or as part of Overflow Recovery.
 _Avoid_: Auto-compact, proactive compaction, background compaction
 
+### Tools
+
+**Built-in Tool**:
+A tool that Coding Agent ships from its Tools package and that the person can select with
+`defaultTools` or `--tools`. `read_skill` and Extension Tools are not Built-in Tools.
+_Avoid_: Core tool, default tool (only some Built-in Tools are on by default), native tool
+
 ### Extensions
 
 **Extension**:

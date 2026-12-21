@@ -690,6 +690,12 @@ On 2026-12-17, [CDA-448](https://datn-fit-hcmus.atlassian.net/browse/CDA-448)
   (`SettingsManager.createReadOnly`) and extends its exit-code-2 validation order with `retry.*`
   immediately after global file-level errors and `compaction.*` / `CODING_AGENT_COMPACTION`.
 
+On 2026-12-21, [Wayfinder: Stage 5 Group 3, PowerShell tool](https://datn-fit-hcmus.atlassian.net/browse/CDA-460) ([ADR 0018](./0018-powershell-tool-and-tool-selection.md) §8) amended this record:
+
+- **`powershell` file-list behavior** (§10): `powershell` behaves like `bash` for `<read_files>`
+  and `<modified_files>` extraction — it contributes nothing to either list and its commands are
+  never parsed for paths.
+
 ## Considered options
 
 - **Compaction logic in Agent Core**: rejected. Agent Core stays I/O-free (ADR 0004 §3), and the

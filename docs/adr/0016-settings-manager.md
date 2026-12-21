@@ -831,6 +831,19 @@ On 2026-12-21, [Wayfinder: Stage 5 Group 1, Session export and Project trust](ht
 - **`isProjectTrusted()`** (§5.2): `ExtensionContext.isProjectTrusted()` is added. The
   `project_trust` hook is not added. See ADR 0020 §6.
 
+On 2026-12-21, [Wayfinder: Stage 5 Group 3, PowerShell tool](https://datn-fit-hcmus.atlassian.net/browse/CDA-460) ([ADR 0018](./0018-powershell-tool-and-tool-selection.md) §§5–7) amended this record:
+
+- **Optional per-descriptor combine hook** (§2.1): `SettingKeyDescriptor` gains an optional
+  combine hook (used only by `defaultTools`) so delta tiers compose across defaults -> Global
+  Settings File -> trusted Repository Settings File; all other keys keep single-tier replacement.
+- **New `Tools` section and `defaultTools` key** (§2.5, §3.1, §5.1): registers `defaultTools` in
+  a new `Tools` section (`globalOnly: false` gated by `SettingsTrustGate`, `headlessRelevant: false`
+  so `coding-agent run` ignores it, `applies: "next_run"`). `/settings` shows it as `readonly` with
+  per-tier raw values and the composed effective list (source is `repo` whenever the Repository
+  Settings File contributes; description notes `--tools`).
+- **`ExtensionAPI.getSettings().defaultTools`** (§5.2): `ExtensionSettingsSnapshot` adds
+  `defaultTools: readonly string[]` (composed from settings; headless returns the 7 defaults).
+
 ## Evidence behind this record
 
 - **Observed in primary source** (captured in `docs/research/pi-settings-manager.md` on throwaway
