@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fix the failing date test · Coding Agent Session</title>
+<style>
+:root { color-scheme: light dark; --bg: #fafafa; --fg: #1f2328; --card: #fff; --line: #d0d7de;
+  --meta: #6e7781; --added: #1a7f37; --removed: #cf222e; --warning: #9a6700; --accent: #0969da;
+  --error: #d1242f; }
+@media (prefers-color-scheme: dark) { :root { --bg: #0d1117; --fg: #e6edf3; --card: #161b22;
+  --line: #30363d; --meta: #8b949e; --added: #3fb950; --removed: #f85149; --warning: #d29922;
+  --accent: #58a6ff; --error: #ff7b72; } }
+body { margin: 0; background: var(--bg); color: var(--fg);
+  font: 14px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+header, main { max-width: 110ch; margin: 0 auto; padding: 16px; }
+header h1 { font-size: 16px; margin: 0 0 8px; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 16px; margin: 0; color: var(--meta); }
+dd { margin: 0; color: var(--fg); }
+pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.entry { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; margin: 0 0 8px; }
+.entry.user { border-left: 3px solid var(--accent); }
+details > summary { cursor: pointer; color: var(--meta); list-style: none; }
+details > summary::before { content: "▸ "; } details[open] > summary::before { content: "▾ "; }
+.t-meta { color: var(--meta); } .t-added { color: var(--added); } .t-removed { color: var(--removed); }
+.t-warning { color: var(--warning); } .t-accent { color: var(--accent); } .t-error { color: var(--error); }
+footer { color: var(--meta); text-align: center; padding: 16px; }
+</style></head><body>
+<header><h1>Fix the failing date test</h1><dl>
+<dt>Session</dt><dd>0193f2c4-7a1e-7c3b-9d2e-5f6a7b8c9d0e</dd>
+<dt>Repository</dt><dd>coding-agent</dd>
+<dt>Model</dt><dd>opencode/deepseek-v4.1-flash</dd>
+<dt>Created</dt><dd>2026-12-21 08:02 UTC</dd>
+<dt>Exported</dt><dd>2026-12-21 09:15 UTC</dd>
+<dt>Usage</dt><dd>412k in · 18k out · $0.087</dd>
+</dl></header>
+<main><pre>› Fix the failing date test in src/dates.ts and run the tests.
+
+assistant [completed]
+I will read the test first. &#60;script&#62;alert(&#39;x&#39;)&#60;/script&#62; &#38; &#34;quotes&#34; stay text.
+
+read src/dates.ts [succeeded]
+  export function parse(s: string) {
+      return new Date(s);
+  }
+
+edit src/dates.ts [succeeded]
+<span class="t-meta">  1 </span>  export function parse(s: string) {
+<span class="t-meta">  2 </span><span class="t-removed">-   return new Date(s);</span>
+<span class="t-meta">  2 </span><span class="t-added">+   return new Date(`${s}T00:00:00Z`);</span>
+<span class="t-meta">    </span><span class="t-meta">…</span>
+<span class="t-meta">  9 </span>  }
+
+bash bun test src/dates.test.ts [failed, TOOL_EXIT_NONZERO]
+  error: expect(received).toBe(expected)
+  Expected: 2026-12-21
+  Received: 2026-12-20
+  a very long line a very long line a very long line a very long line a very long line a very long 
+  line a very long line a very long line a very long line a very long line a very long line a very 
+  long line a very long line a very long line a very long line a very long line a very long line a 
+  very long line a very long line a very long line 
+
+lint_report {&#34;path&#34;:&#34;src&#34;} [succeeded]
+  <span class="t-warning">warning </span>src/dates.ts:3 unused import
+  <span class="t-added">ok </span>src/index.ts
+
+compaction [completed, automatic] 182k → 21k tokens · $0.012
+<span class="t-meta">  ## Goal</span>
+<span class="t-meta">  Fix the date parsing test.</span>
+<span class="t-meta">  ## Progress</span>
+<span class="t-meta">  - Read src/dates.ts</span>
+<span class="t-meta">  - Edited parse()</span>
+<span class="t-meta">  ## Next steps</span>
+<span class="t-meta">  - Run the tests again</span>
+<span class="t-meta">  read: src/dates.ts, src/dates.test.ts</span>
+<span class="t-meta">  modified: src/dates.ts</span>
+
+compaction [failed, automatic]
+  The summary request failed: MODEL_FAILURE
+<span class="t-warning">  Automatic compaction is off for the rest of this Coding Task; Overflow Recovery still runs.</span>
+
+verification [succeeded]
+  bun test: 12 passed
+
+run [succeeded]
+  workspace changed
+
+› /compact keep only the test notes
+
+compaction [completed, manual] 40k → 6.2k tokens
+<span class="t-meta">  ## Goal</span>
+<span class="t-meta">  Keep the test notes.</span>
+
+<span class="t-warning">Run cancelled by the person.</span>
+
+[todo] 3 items left
+
+run [failed, MODEL_FAILURE]
+  The provider refused the request (HTTP 400).
+  workspace unchanged, partial changes possible</pre></main>
+<footer>Exported by Coding Agent 0.5.0 (f2d17ff)</footer></body></html>
