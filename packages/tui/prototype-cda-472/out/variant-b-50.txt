@@ -1,0 +1,17 @@
+╭────────────────────────────────────────────────╮
+│ Trust this folder?                             │
+│   D:/work/acme-shop                            │
+│ It holds files that run code or change settin… │
+│   Extensions                                   │
+│     .coding-agent/extensions/deploy.ts         │
+│     .coding-agent/extensions/lint.ts           │
+│   Repository Settings File                     │
+│     .coding-agent/settings.json                │
+│   MCP servers (Group 2)                        │
+│     .coding-agent/mcp.json                     │
+│ Skills, Prompt Templates and AGENTS.md load e… │
+│                                                │
+│ › Trust                                        │
+│   Trust this session only                      │
+│   Do not trust                                 │
+╰─ ↑↓ choose · Enter pick · Esc decide later ────╯

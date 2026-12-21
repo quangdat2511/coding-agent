@@ -1,0 +1,18 @@
+╭─ /repo ───────────────────────────────────────────────────────────────────────────────────────────────────── ● idle ─╮
+│ Repository Extension skipped: this repository is not trusted (run /trust or pass --trust-project)                    │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│ ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮ │
+│ │ Trust D:/work/acme-shop? It has Extensions, Repository Settings File, MCP servers (Group 2)                      │ │
+│ │ ▸ Trust — load them now and remember for this folder                                                             │ │
+│ │   Trust this session only — load them now, ask again next time                                                   │ │
+│ │   Do not trust — keep them off and remember                                                                      │ │
+│ ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │
+├──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ ›                                                                                                                    │
+│ ↑0 ↓0                                                                                             google/gemini-test │
+╰─ Up/Down move · Enter choose · Esc dismiss ──────────────────────────────────────────────────────────────────────────╯
