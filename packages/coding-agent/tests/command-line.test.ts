@@ -96,6 +96,8 @@ describe("choosing between the two entry points", () => {
     "--session",
     "--trust-repo-extensions",
     "--trust-repo-settings",
+    "--trust-project",
+    "--no-trust-project",
   ])("refuses %s on a run line", (flag) => {
     expect(parseCommandLine([...run, flag], cwd)).toMatchObject({
       ok: false,

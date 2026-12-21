@@ -4,7 +4,8 @@
 // Coding Task) and no --output-dir or --profile (it saves only the Session file, under
 // CODING_AGENT_HOME, and runs the default Run Limits), so ADR 0005 §3's command line for `run` is
 // untouched. `--worktree [name]`, `--continue`, `--resume` and `--session` are the interactive
-// path's own (ADR 0009 §6.4, §9.1), so they stay unknown flags of `coding-agent run`.
+// path's own (ADR 0009 §6.4, §9.1), and so are the trust flags (ADR 0020 §4), so they stay unknown
+// flags of `coding-agent run`.
 import { normalizeWindowsShellPath } from "@coding-agent/tools";
 import {
   type AgentRunFlags,
@@ -19,13 +20,16 @@ import {
   NO_EXTENSIONS_FLAG,
   NO_PROMPT_TEMPLATES_FLAG,
   NO_SKILLS_FLAG,
+  NO_TRUST_PROJECT_FLAG,
   PROMPT_TEMPLATE_FLAG,
   problem,
+  projectTrustFlagHelp,
   promptTemplateFlagHelp,
   readFlags,
   readThinkingFlag,
   SKILL_FLAG,
   skillFlagHelp,
+  TRUST_PROJECT_FLAG,
   TRUST_REPO_EXTENSIONS_FLAG,
   TRUST_REPO_SETTINGS_FLAG,
   trustRepoSettingsFlagHelp,
@@ -57,6 +61,10 @@ export type InteractiveArgs = Pick<AgentRunFlags, "repoRoot" | "thinking"> & {
   readonly session?: SessionRequest;
   readonly extensions?: readonly string[];
   readonly noExtensions?: true;
+  // Project Trust for this process (ADR 0020 §2). At most one of the two.
+  readonly trustProject?: true;
+  readonly noTrustProject?: true;
+  // Each trusts only its own Gated Resource for this process.
   readonly trustRepoExtensions?: true;
   readonly trustRepoSettings?: true;
   readonly promptTemplates?: readonly string[];
@@ -87,6 +95,8 @@ const fieldOf = new Map([
     session: SESSION_FLAG,
     extensions: EXTENSION_FLAG,
     noExtensions: NO_EXTENSIONS_FLAG,
+    trustProject: TRUST_PROJECT_FLAG,
+    noTrustProject: NO_TRUST_PROJECT_FLAG,
     trustRepoExtensions: TRUST_REPO_EXTENSIONS_FLAG,
     trustRepoSettings: TRUST_REPO_SETTINGS_FLAG,
     promptTemplates: PROMPT_TEMPLATE_FLAG,
@@ -101,8 +111,9 @@ const fieldOf = new Map([
 export const INTERACTIVE_USAGE = `usage: coding-agent [${agentRunFlagOf.provider} <provider>] [${agentRunFlagOf.model} <model-reference>] [${agentRunFlagOf.thinking} <level>]
                     [${agentRunFlagOf.repoRoot} <dir>] [${WORKTREE_FLAG} [name]]
                     [${CONTINUE_SHORT_FLAG} | ${CONTINUE_FLAG} | ${RESUME_SHORT_FLAG} | ${RESUME_FLAG} | ${SESSION_FLAG} <id>]
-                    [${EXTENSION_FLAG} <path>]... [${NO_EXTENSIONS_FLAG}] [${TRUST_REPO_EXTENSIONS_FLAG}]
-                    [${TRUST_REPO_SETTINGS_FLAG}]
+                    [${EXTENSION_FLAG} <path>]... [${NO_EXTENSIONS_FLAG}]
+                    [${TRUST_PROJECT_FLAG} | ${NO_TRUST_PROJECT_FLAG}]
+                    [${TRUST_REPO_EXTENSIONS_FLAG}] [${TRUST_REPO_SETTINGS_FLAG}]
                     [${PROMPT_TEMPLATE_FLAG} <path>]... [${NO_PROMPT_TEMPLATES_FLAG}]
                     [${SKILL_FLAG} <path>]... [${NO_SKILLS_FLAG}]
 
@@ -129,6 +140,8 @@ ${flagTable([
   [`${SESSION_FLAG} <id>`, "optional  reopen a Session by its id, or the start of it"],
   extensionFlagHelp.extension,
   extensionFlagHelp.noExtensions,
+  projectTrustFlagHelp.trustProject,
+  projectTrustFlagHelp.noTrustProject,
   extensionFlagHelp.trustRepoExtensions,
   trustRepoSettingsFlagHelp,
   promptTemplateFlagHelp.promptTemplate,
@@ -150,6 +163,8 @@ export function parseInteractiveArgs(
       RESUME_FLAG,
       RESUME_SHORT_FLAG,
       NO_EXTENSIONS_FLAG,
+      TRUST_PROJECT_FLAG,
+      NO_TRUST_PROJECT_FLAG,
       TRUST_REPO_EXTENSIONS_FLAG,
       TRUST_REPO_SETTINGS_FLAG,
       NO_PROMPT_TEMPLATES_FLAG,
@@ -224,6 +239,17 @@ export function parseInteractiveArgs(
     );
   }
 
+  const trustProject = raw.trustProject !== undefined;
+  const noTrustProject = raw.noTrustProject !== undefined;
+  if (trustProject && noTrustProject) {
+    return fail(
+      problem(
+        NO_TRUST_PROJECT_FLAG,
+        `${TRUST_PROJECT_FLAG} and ${NO_TRUST_PROJECT_FLAG} cannot be combined`,
+      ),
+    );
+  }
+
   const extensions = repeated?.extensions?.map((path) => normalizeWindowsShellPath(path, platform));
   const noExtensions = raw.noExtensions !== undefined;
   const trustRepoExtensions = raw.trustRepoExtensions !== undefined;
@@ -248,6 +274,8 @@ export function parseInteractiveArgs(
       ...(session === undefined ? {} : { session }),
       ...(extensions === undefined || extensions.length === 0 ? {} : { extensions }),
       ...(noExtensions ? { noExtensions } : {}),
+      ...(trustProject ? { trustProject } : {}),
+      ...(noTrustProject ? { noTrustProject } : {}),
       ...(trustRepoExtensions ? { trustRepoExtensions } : {}),
       ...(trustRepoSettings ? { trustRepoSettings } : {}),
       ...(promptTemplates === undefined || promptTemplates.length === 0 ? {} : { promptTemplates }),

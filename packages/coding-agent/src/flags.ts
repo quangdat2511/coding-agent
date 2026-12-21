@@ -41,6 +41,8 @@ export const EXTENSION_FLAG = "--extension";
 export const NO_EXTENSIONS_FLAG = "--no-extensions";
 export const TRUST_REPO_EXTENSIONS_FLAG = "--trust-repo-extensions";
 export const TRUST_REPO_SETTINGS_FLAG = "--trust-repo-settings";
+export const TRUST_PROJECT_FLAG = "--trust-project";
+export const NO_TRUST_PROJECT_FLAG = "--no-trust-project";
 export const PROMPT_TEMPLATE_FLAG = "--prompt-template";
 export const NO_PROMPT_TEMPLATES_FLAG = "--no-prompt-templates";
 export const SKILL_FLAG = "--skill";
@@ -57,14 +59,26 @@ export const extensionFlagHelp = {
   ],
   trustRepoExtensions: [
     TRUST_REPO_EXTENSIONS_FLAG,
-    "optional  allow repository-local extensions in .coding-agent/extensions/",
+    "optional  trust only the repository extensions in .coding-agent/extensions/, for this process",
   ],
 } as const;
 
 export const trustRepoSettingsFlagHelp = [
   TRUST_REPO_SETTINGS_FLAG,
-  "optional  load the Repository Settings File, .coding-agent/settings.json",
+  "optional  trust only the Repository Settings File, .coding-agent/settings.json, for this process",
 ] as const;
+
+// Project Trust for one process (ADR 0020 §2). Neither flag saves a decision.
+export const projectTrustFlagHelp = {
+  trustProject: [
+    TRUST_PROJECT_FLAG,
+    "optional  trust this repository for this process; nothing is saved",
+  ],
+  noTrustProject: [
+    NO_TRUST_PROJECT_FLAG,
+    "optional  do not trust this repository for this process, whatever was saved",
+  ],
+} as const;
 
 export const promptTemplateFlagHelp = {
   promptTemplate: [
