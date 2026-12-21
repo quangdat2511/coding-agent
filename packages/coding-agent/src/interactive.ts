@@ -230,19 +230,32 @@ export async function runInteractiveWithDirectory(
     return 2;
   }
   if (signal.aborted) return 130;
-  // An explicitly named reserved provider cannot gain models through Extension setup.
+  // Check references that Extension setup cannot change before taking a lock or opening a Worktree.
   const given = options.args.model;
-  if (
-    given?.provider !== undefined &&
-    effectiveStartup.extensionProviders.isReserved(given.provider)
-  ) {
-    const checked = resolveGivenModelSettings(
-      given.id,
-      given.provider,
-      providerDirectory,
-      credentials,
-    );
-    if (!checked.ok) return refuse(checked.message);
+  const skipExtensions =
+    options.args.noExtensions === true &&
+    (options.args.extensions?.length ?? 0) === 0 &&
+    (options.builtins?.length ?? 0) === 0;
+  if (given !== undefined) {
+    const slash = given.id.indexOf("/");
+    const prefix = slash < 0 ? undefined : given.id.slice(0, slash);
+    const fixedProvider =
+      given.provider ??
+      (providerDirectory.reader.snapshot().providers.some(({ id }) => id === prefix)
+        ? prefix
+        : undefined);
+    if (
+      skipExtensions ||
+      (fixedProvider !== undefined && effectiveStartup.extensionProviders.isReserved(fixedProvider))
+    ) {
+      const checked = resolveGivenModelSettings(
+        given.id,
+        given.provider,
+        providerDirectory,
+        credentials,
+      );
+      if (!checked.ok) return refuse(checked.message);
+    }
   }
 
   // A new Session takes its lock as it is created, before its file exists (ADR 0009 §5.1). The lock
@@ -537,7 +550,15 @@ export async function runInteractiveWithDirectory(
         owner: providerDirectory,
         redact,
       }));
-    if (!chosen.ok) return refuse(chosen.message);
+    if (!chosen.ok) {
+      const exitCode = refuse(chosen.message);
+      if (given !== undefined && worktree?.outcome === "created" && !signal.aborted) {
+        // Setup needed the actual Worktree to discover its Extensions. Guard cleanup against
+        // concurrent Sessions and preserve changes written during setup.
+        stderr(diagnostic(redact(await cleanUpAtQuit(worktree, home, sessionId, safeOptions))));
+      }
+      return exitCode;
+    }
     const cacheRetention = resolveCacheRetention(undefined, safeEnv);
     const runs = prepared.withModel(chosen.value);
     const check = (identity: ModelId): CheckedModel => {

@@ -1358,6 +1358,46 @@ describe("Extension Model Provider registration", () => {
     await runtime.shutdown("quit");
   });
 
+  it.each([
+    {
+      label: "accepted",
+      text: JSON.stringify({
+        providers: {
+          local: {
+            variant: "chat_completions",
+            baseUrl: "http://localhost:1234",
+            models: [{ id: "from-file" }],
+          },
+        },
+      }),
+      expected: "rejected",
+    },
+    { label: "unparsed", text: '{"providers":{"local":', expected: "applied" },
+  ])(
+    "reserves only valid provider ids obtained from an $label Models File",
+    async ({ text, expected }) => {
+      await Bun.write(join(homeDir, "models.json"), text);
+      let api!: ExtensionAPI;
+      const { runtime, owner } = await loadProviders([
+        {
+          id: "builtin:models-file-probe",
+          setup(handle) {
+            api = handle;
+          },
+        },
+      ]);
+      expect(api.registerProvider(declaration("local"))).toMatchObject({ status: expected });
+      expect(
+        owner.execution.bind("local", expected === "applied" ? "model-v1" : "from-file"),
+      ).toBeDefined();
+      expect(api.registerProvider(declaration("openai"))).toMatchObject({
+        status: "rejected",
+        problems: [{ code: "reserved_provider_id" }],
+      });
+      await runtime.shutdown("quit");
+    },
+  );
+
   it("rejects unsupported declaration fields without returning their values", async () => {
     let api!: ExtensionAPI;
     const { runtime, owner } = await loadProviders([

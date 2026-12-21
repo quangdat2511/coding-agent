@@ -3669,6 +3669,16 @@ describe("a Session started with --worktree", () => {
       expected: 'coding-agent: --model "no-such-model" is not a known google model\n',
     },
     {
+      name: "an unknown provider when Extensions are disabled",
+      setup: { provider: "not-a-provider", noExtensions: true },
+      expected: 'coding-agent: --provider "not-a-provider" is not a known provider\n',
+    },
+    {
+      name: "an unknown provider after Extension setup",
+      setup: { provider: "not-a-provider" },
+      expected: 'coding-agent: --provider "not-a-provider" is not a known provider\n',
+    },
+    {
       name: "a model whose credential is missing",
       setup: { env: {} },
       expected: `coding-agent: no credential for google/${READ_ONLY_RUN.model}`,

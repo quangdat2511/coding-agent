@@ -697,50 +697,70 @@ export async function resolveWorkspaceSettings(
   });
 }
 
-// The checks that need no file written, cheapest first, and the first problem wins. Both entry
-// points call it, so a refusal reads the same on either, and it creates nothing to remove.
-export async function resolveAgentRunSettings(
-  flags: AgentRunFlags,
+function resolveRunModel(
+  flags: Pick<AgentRunFlags, "model" | "provider">,
   context: ResolveRunConfigContext,
-): Promise<Checked<AgentRunSettings>> {
+): Checked<ModelSettings> {
   const credentials = context.credentials ?? context.env;
   const owner =
     context.providerDirectory ??
     createProviderDirectoryOwner(
       isCredentialSnapshot(credentials) ? credentials : captureCredentialSnapshot(credentials),
     );
-  const model = resolveGivenModelSettings(flags.model, flags.provider, owner, credentials);
+  return resolveGivenModelSettings(flags.model, flags.provider, owner, credentials);
+}
+
+export async function resolveAgentRunSettings(
+  flags: AgentRunFlags,
+  context: ResolveRunConfigContext,
+): Promise<Checked<AgentRunSettings>> {
+  const model = resolveRunModel(flags, context);
   if (!model.ok) return model;
   const workspace = await resolveWorkspaceSettings(flags, context);
   if (!workspace.ok) return workspace;
   return pass({ ...model.value, ...workspace.value });
 }
 
-// The Agent Run settings first, then the task, and the output directory last because it is the only
-// check that writes: it is created only once every other check has passed, and removed again if it
-// is refused.
+// Validate the task and pin the Repository Root before Extension setup. With explicit Extensions,
+// model selection waits for their registrations to commit.
 export async function resolveRunConfig(
   args: RunArgs,
   context: ResolveRunConfigContext,
+  prepareExtensions?: (
+    workspace: WorkspaceSettings,
+  ) => Promise<{ readonly message: string } | undefined>,
 ): Promise<ResolveRunConfigResult> {
-  const settings = await resolveAgentRunSettings(args, context);
-  if (!settings.ok) return settings;
+  const earlyModel = prepareExtensions === undefined ? resolveRunModel(args, context) : undefined;
+  if (earlyModel?.ok === false) return earlyModel;
+  const workspace = await resolveWorkspaceSettings(args, context);
+  if (!workspace.ok) return workspace;
   const task = await readObjective(context.cwd, args.taskFile);
   if (!task.ok) return task;
   const outputDir = await prepareOutputDir(context.cwd, args.outputDir);
   if (!outputDir.ok) return outputDir;
+  let accepted = false;
+  try {
+    const extensionFailure = await prepareExtensions?.(workspace.value);
+    if (extensionFailure !== undefined) return refuse("--extension", extensionFailure.message);
+    const model = earlyModel ?? resolveRunModel(args, context);
+    if (!model.ok) return model;
+    accepted = true;
 
-  return {
-    ok: true,
-    createdDirectories: outputDir.value.created,
-    config: {
-      ...settings.value,
-      objective: task.value.objective,
-      taskFile: task.value.path,
-      approvalPolicy: args.approvalPolicy,
-      outputDir: outputDir.value.path,
-      profile: args.profile,
-      limits: RUN_LIMITS_BY_PROFILE[args.profile],
-    },
-  };
+    return {
+      ok: true,
+      createdDirectories: outputDir.value.created,
+      config: {
+        ...workspace.value,
+        ...model.value,
+        objective: task.value.objective,
+        taskFile: task.value.path,
+        approvalPolicy: args.approvalPolicy,
+        outputDir: outputDir.value.path,
+        profile: args.profile,
+        limits: RUN_LIMITS_BY_PROFILE[args.profile],
+      },
+    };
+  } finally {
+    if (!accepted) await removeCreated(outputDir.value.created);
+  }
 }

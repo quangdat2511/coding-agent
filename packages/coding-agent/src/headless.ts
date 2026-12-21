@@ -28,7 +28,7 @@ import {
   type RunConfig,
   removeCreated,
   resolveRunConfig,
-  resolveWorkspaceSettings,
+  type WorkspaceSettings,
 } from "./run-config.ts";
 import { openRunFiles, type RunFiles, type RunRecord } from "./run-files.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
@@ -284,11 +284,7 @@ export async function runHeadlessWithDirectory(
 
   const cliExtensions = options.args.extensions ?? [];
   const configContext = { cwd: options.cwd, env: safeEnv, credentials, providerDirectory };
-  // Preserve the ordinary startup checks when no Extension can contribute the chosen model.
-  const earlyConfig =
-    cliExtensions.length === 0 ? await resolveRunConfig(options.args, configContext) : undefined;
-  if (earlyConfig?.ok === false) return refuse(earlyConfig, stderr);
-  let createdDirectories = earlyConfig?.createdDirectories ?? [];
+  let createdDirectories: readonly string[] = [];
 
   let running = false;
   let files: RunFiles | undefined;
@@ -305,18 +301,15 @@ export async function runHeadlessWithDirectory(
     let skillsBinding: AgentRunSkillsBinding | undefined;
     let prepared: Extract<PreparedAgentRuns, { ok: true }> | undefined;
 
-    const checkedWorkspace =
-      earlyConfig === undefined
-        ? await resolveWorkspaceSettings(options.args, configContext)
-        : { ok: true as const, value: earlyConfig.config };
-    if (!checkedWorkspace.ok) return refuse(checkedWorkspace, stderr);
-    const workspace = checkedWorkspace.value;
-    // Zero-skill / zero-extension fast path (ADR 0005 §5, ADR 0011 §2.3, ADR 0015 §7.3):
-    // Headless auto-discovery stays off by default, and skips both Skill discovery and Extension
-    // startup completely when neither `--skill` nor `--extension` is passed.
-    if (cliSkills.length > 0 || cliExtensions.length > 0) {
-      // Phase-1 static CLI `--skill` discovery runs before Extension startup so fatal errors clean
-      // up `createdDirectories` and exit 2 before Extension `setup()`, `run.json`, or `Agent Run`.
+    const runSettings = {
+      redact,
+      getSettings: () => settings,
+      onThrashGuard: () => stderr(diagnostic(AUTOMATIC_COMPACTION_STOPPED_NOTICE)),
+      cacheRetention: resolveCacheRetention(undefined, safeEnv),
+      sessionId,
+    };
+    const prepareStartup = async (workspace: WorkspaceSettings): Promise<Refusal | undefined> => {
+      // Validate the CLI Skills before running any Extension setup.
       const staticSkills = await discoverSkills({
         codingAgentHome: home,
         repoRoot: workspace.repoRoot,
@@ -327,11 +320,7 @@ export async function runHeadlessWithDirectory(
       });
       const fatalSkill = staticSkills.diagnostics.find((diag) => diag.fatal);
       if (fatalSkill !== undefined) {
-        await removeCreated(createdDirectories);
-        return refuse(
-          { code: "INVALID_CONFIGURATION", message: formatSkillDiagnostic(fatalSkill) },
-          stderr,
-        );
+        return { code: "INVALID_CONFIGURATION", message: formatSkillDiagnostic(fatalSkill) };
       }
       finalizedSkills = staticSkills;
 
@@ -354,11 +343,7 @@ export async function runHeadlessWithDirectory(
           getSettings: () => headlessExtensionSettings(settings),
         });
         if (extensionRuntime.fatalError !== undefined) {
-          await removeCreated(createdDirectories);
-          return refuse(
-            { code: "INVALID_CONFIGURATION", message: extensionRuntime.fatalError },
-            stderr,
-          );
+          return { code: "INVALID_CONFIGURATION", message: extensionRuntime.fatalError };
         }
       }
 
@@ -379,32 +364,40 @@ export async function runHeadlessWithDirectory(
               },
             }),
       };
-    }
-
-    const runSettings = {
-      redact,
-      getSettings: () => settings,
-      onThrashGuard: () => stderr(diagnostic(AUTOMATIC_COMPACTION_STOPPED_NOTICE)),
-      cacheRetention: resolveCacheRetention(undefined, safeEnv),
-      sessionId,
-    };
-    if (extensionRuntime !== undefined) {
+      if (runtimeForStartup === undefined) return undefined;
       const result = await prepareAgentRuns(
-        { ...workspace, ...runSettings, approvalPolicy: options.args.approvalPolicy },
+        {
+          ...runSettings,
+          givenRepoRoot: workspace.repoRoot,
+          verification: workspace.verification,
+          approvalPolicy: options.args.approvalPolicy,
+        },
         options.launcher,
         safeEnv,
         options.cwd,
-        extensionRuntime.binding,
+        runtimeForStartup.binding,
         skillsBinding,
       );
-      if (!result.ok) return refuse(result, stderr);
+      if (!result.ok) return result;
       prepared = result;
-    }
+      return undefined;
+    };
 
-    const resolved = earlyConfig ?? (await resolveRunConfig(options.args, configContext));
+    const resolved = await resolveRunConfig(
+      options.args,
+      configContext,
+      cliExtensions.length === 0 ? undefined : prepareStartup,
+    );
     if (!resolved.ok) return refuse(resolved, stderr);
     const { config } = resolved;
     createdDirectories = resolved.createdDirectories;
+    if (cliExtensions.length === 0 && cliSkills.length > 0) {
+      const failure = await prepareStartup(config);
+      if (failure !== undefined) {
+        await removeCreated(createdDirectories);
+        return refuse(failure, stderr);
+      }
+    }
 
     const opened = await (options.openRun ?? openRun)(
       { ...config, ...runSettings },

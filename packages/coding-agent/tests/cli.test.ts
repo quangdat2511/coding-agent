@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { existsSync, statSync } from "node:fs";
-import { cp, mkdir, readdir, rename } from "node:fs/promises";
+import { cp, mkdir, readdir, rename, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { runnerChainIsClean } from "./support/ancestor-chain.ts";
 import { loggedEvents } from "./support/event-log.ts";
@@ -11,7 +11,7 @@ import {
   READ_ONLY_RUN_USAGE_LINE,
   ZERO_USAGE_PRICED_LINE,
 } from "./support/named-task.ts";
-import { noModeBits, noSignalHandlers, onWindows } from "./support/platform.ts";
+import { noModeBits, noSignalHandlers, onWindows, symlinksDisallowed } from "./support/platform.ts";
 import {
   bunLikeShebang,
   firstLine,
@@ -25,6 +25,7 @@ import { HANG_QUIESCE_MS_ENV_VAR, REPLAY_FIXTURES_ENV_VAR } from "./support/reco
 
 // A run that gets past argument parsing meets the ancestor check first.
 const cleanChain = await runnerChainIsClean();
+const noSymlinks = await symlinksDisallowed();
 
 // What a run prints on standard error: its outcome, then the usage line. A run cancelled in its
 // first Model Turn uses no tokens and has a known $0 Turn Cost.
@@ -1074,6 +1075,67 @@ describe("Extension Model Providers", () => {
               model: "company-model",
             },
           ]);
+        } finally {
+          await server.stop(true);
+        }
+      });
+    },
+  );
+
+  it.skipIf(!cleanChain || noSymlinks)(
+    "keeps the resolved Repository Root and task when setup changes their input paths",
+    async () => {
+      await withTemporaryDirectory(async (directory) => {
+        const initialRepo = join(directory, "initial");
+        const link = join(directory, "repo");
+        await mkdir(initialRepo);
+        await mkdir(join(directory, "other"));
+        await symlink(initialRepo, link, "dir");
+        await Bun.write(join(initialRepo, "AGENTS.md"), "Instructions from the initial root.");
+        await Bun.write(join(directory, "task.md"), "Original task.");
+        const server = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          fetch: () =>
+            new Response(chatFixture, { headers: { "content-type": "text/event-stream" } }),
+        });
+        try {
+          const declaration = {
+            id: "company",
+            variant: "chat_completions",
+            baseUrl: server.url.origin,
+            models: [{ id: "company-model" }],
+          };
+          await Bun.write(
+            join(directory, "provider.ts"),
+            `
+            import { symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+            export default (api) => {
+              unlinkSync("repo");
+              symlinkSync(${JSON.stringify(join(directory, "other"))}, "repo", "dir");
+              writeFileSync("task.md", "Changed task.");
+              api.registerProvider(${JSON.stringify(declaration)});
+            };
+          `,
+          );
+          const result = await run(
+            [
+              ...validRun({ "--provider": "company", "--model": "company-model" }),
+              "--repo-root",
+              "repo",
+              "--extension",
+              "provider.ts",
+            ],
+            directory,
+            { CODING_AGENT_HOME: join(directory, "home") },
+          );
+          expect(result.exitCode).toBe(0);
+          const record = await Bun.file(join(directory, "out", "run.json")).json();
+          expect(record.repoRoot).toBe(initialRepo);
+          expect(record.systemPrompt).toContain("Instructions from the initial root.");
+          const events = await Bun.file(join(directory, "out", "events.jsonl")).text();
+          expect(events).toContain("Original task.");
+          expect(events).not.toContain("Changed task.");
         } finally {
           await server.stop(true);
         }
