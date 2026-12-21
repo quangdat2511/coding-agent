@@ -1586,7 +1586,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
         const ctx = getHookContextWithoutDialogs(extensionId, "resources_discover");
         for (const handler of handlers) {
           if (isShortCircuited()) {
-            break;
+            return [];
           }
           try {
             const outcome = await runWithTimeout(
@@ -1594,8 +1594,14 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
               resourcesDiscoverTimeoutMs,
               `Extension "${extensionId}" resources_discover hook`,
             );
+            if (isShortCircuited()) {
+              return [];
+            }
             collectResourcesDiscoverSkillPaths(extensionId, outcome, skillPaths, emitIssue);
           } catch (error) {
+            if (isShortCircuited()) {
+              return [];
+            }
             emitIssue(
               extensionId,
               "resources_discover",
@@ -1609,12 +1615,15 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       const contributions: ResourcesDiscoverContribution[] = [];
       for (const { extensionId, source, handlers } of snapshot) {
         if (isShortCircuited()) {
-          break;
+          return [];
         }
         if (handlers.length === 0) {
           continue;
         }
         const skillPaths = await runExtensionHandlers(extensionId, handlers);
+        if (isShortCircuited()) {
+          return [];
+        }
         if (skillPaths.length > 0) {
           contributions.push({ extensionId, source, skillPaths });
         }

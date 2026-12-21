@@ -2391,4 +2391,49 @@ describe("ExtensionRunner — resources_discover hook (ADR 0015 §5)", () => {
     await runner.shutdown({ reason: "quit" });
     expect(await runner.dispatchResourcesDiscover({ cwd: "/repo", reason: "reload" })).toEqual([]);
   });
+
+  it("discards in-flight contributions and skips remaining handlers when shutdown races with resources_discover", async () => {
+    const diagnostics: ExtensionDiagnostic[] = [];
+    const runner = createExtensionRunner({
+      sessionId: "sess-race",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+      onDiagnostic: (diag) => diagnostics.push(diag),
+      resourcesDiscoverTimeoutMs: 5_000,
+    });
+
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let secondCalled = false;
+
+    const tx = runner.beginExtensionLoad("ext-race", "user");
+    tx.api.on("resources_discover", async () => {
+      started.resolve();
+      await release.promise;
+      return { skillPaths: ["/stale/skills"] };
+    });
+    tx.api.on("resources_discover", () => {
+      secondCalled = true;
+      return { skillPaths: ["/never/skills"] };
+    });
+    tx.commit();
+
+    const discoverPromise = runner.dispatchResourcesDiscover({
+      cwd: "/repo",
+      reason: "startup",
+    });
+    await started.promise;
+
+    const shutdownPromise = runner.shutdown({ reason: "reload" });
+    release.resolve();
+
+    const contributions = await discoverPromise;
+    await shutdownPromise;
+
+    expect(contributions).toEqual([]);
+    expect(secondCalled).toBe(false);
+    expect(diagnostics).toEqual([]);
+  });
 });
