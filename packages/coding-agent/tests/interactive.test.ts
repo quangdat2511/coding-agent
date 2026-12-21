@@ -1296,7 +1296,12 @@ describe("a Coding Task", () => {
     const reply = await submit(run.tui, "Make the tests pass");
     await awaitApproval(run.tui);
     expect(reply).toEqual({ ok: true, runId: runId(run.tui) });
-    expect(run.tui.latest().run).toEqual({ id: runId(run.tui), modelTurn: 1, maxModelTurns: 30 });
+    expect(run.tui.latest().run).toEqual({
+      id: runId(run.tui),
+      modelTurn: 1,
+      maxModelTurns: 30,
+      selection: { model: run.tui.latest().session.model },
+    });
     expect(run.tui.latest().session.name).toBe("Make the tests pass");
     expect(run.tui.latest().pendingApproval?.summary).toBe("Run bun test");
     await decide(run.tui, "allow");
@@ -2564,6 +2569,66 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
   const selections = async (id: string) =>
     (await savedLines(folder(), id)).filter(({ record }) => record === "session_model_selected");
 
+  it("pulls safe model metadata and uses the same selection through /model", async () => {
+    await writeFile(
+      join(agentHome, "settings.json"),
+      JSON.stringify({ defaultModel: `google/${flash.id}`, scopedModels: [false] }),
+    );
+    const models: SessionModelConfig[] = [];
+    const run = start({ prepare: scriptedAgent({ models }).prepare });
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      const listed = await run.tui.act("model.list", {});
+      if (!listed.ok) throw new Error(JSON.stringify(listed));
+      const gemini = listed.models.find(
+        ({ provider, id }) => provider === "google" && id === flash.id,
+      );
+      expect(gemini).toMatchObject({
+        kind: "physical",
+        available: true,
+        current: false,
+        isDefault: true,
+        refusal: null,
+      });
+      expect(gemini?.contextWindow).toBeNull();
+      expect(
+        listed.models.find(({ provider, current }) => provider === "google" && current)?.id,
+      ).toBe(lite.id);
+      expect(listed.providers).toContainEqual({
+        provider: "google",
+        state: "ready",
+        label: "GOOGLE_API_KEY",
+      });
+      const refused = listed.models.find(
+        ({ provider, available }) => provider === "anthropic" && !available,
+      );
+      if (refused === undefined) throw new Error("Expected a model without credentials");
+      expect(listed.problems.join(" ")).toContain("Scoped models: ignored");
+      expect(JSON.stringify(listed)).not.toContain(secret);
+      expect(JSON.parse(JSON.stringify(listed))).toEqual(listed);
+      expect(models.map(({ model }) => shown(model))).toEqual([shown(lite)]);
+      expect(await run.tui.act("model.select", shown(refused))).toMatchObject({
+        ok: false,
+        reason: { code: "no_credential" },
+      });
+      expect(await submit(run.tui, `/model ${refused.provider}/${refused.id}`)).toEqual({
+        ok: true,
+        handled: true,
+        clientAction: { type: "open_model_selector", query: `${refused.provider}/${refused.id}` },
+      });
+      expect(await submit(run.tui, "/model FAST flash")).toEqual({
+        ok: true,
+        handled: true,
+        clientAction: { type: "open_model_selector", query: "FAST flash" },
+      });
+      expect(await submit(run.tui, `/model ${flash.id}`)).toEqual({ ok: true, handled: true });
+      expect(run.tui.latest().session.model).toMatchObject(shown(flash));
+      expect(await sessionFileNames(folder())).toEqual([]);
+    } finally {
+      await quit(run);
+    }
+  });
+
   it("validates exact selection, carries it through Ctrl+N and creates no empty Session", async () => {
     const run = start({ sessionIds: [SESSION_ID, NEW_ID] });
     try {
@@ -2600,6 +2665,8 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
         shown(flash),
       ]);
       expect(run.tui.latest().session.model).toMatchObject(shown(flash));
+      expect(run.tui.latest().run?.selection?.model).toMatchObject(shown(lite));
+      expect(notices(run.tui.latest()).at(-1)).toContain(`This run keeps google/${lite.id}`);
       await decide(run.tui, "allow");
       await awaitIdle(run.tui);
       await runCodingTask(run.tui, "next task");
@@ -4405,6 +4472,7 @@ describe("with the real Agent Run factory and a recorded provider", () => {
           await submit(switched.tui, "Second task.");
           await awaitOutcomes(switched.tui, 2);
           await awaitIdle(switched.tui);
+          expect(switched.tui.latest().session.subscriptionCost).toBe("part sub");
           expect(sent[1]?.url).toStartWith("https://opencode.ai/inference/go/");
           expect(sent[1]?.body.messages).toContainEqual({
             role: "assistant",
@@ -4429,6 +4497,7 @@ describe("with the real Agent Run factory and a recorded provider", () => {
         });
         try {
           await waitFor(() => resumed.tui.mounted(), "the resumed TUI");
+          expect(resumed.tui.latest().session.subscriptionCost).toBe("part sub");
           await submit(resumed.tui, "Third task.");
           await awaitOutcomes(resumed.tui, 3);
           await awaitIdle(resumed.tui);

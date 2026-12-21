@@ -560,6 +560,7 @@ describe("interactive Built-in Slash Commands", () => {
         "resume",
         "compact",
         "reload",
+        "model",
         "settings",
         "hotkeys",
         "help",

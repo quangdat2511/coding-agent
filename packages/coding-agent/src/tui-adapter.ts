@@ -130,6 +130,7 @@ const CONTEXT_NAMES = {
   queue: "the queue selection mode",
   edit: "an edit",
   picker: "the Session picker",
+  modelSelector: "the Model selector",
 } as const;
 
 // An action as a warning names it, or "an entry" when it is too odd to name.

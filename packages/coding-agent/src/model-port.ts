@@ -125,6 +125,7 @@ export function createModelPort({
     identity,
     capabilities,
     turnOutputCap: defaultOutputOptions.maxTokens ?? null,
+    ...(binding.subscriptionBacked === true ? { subscriptionBacked: true } : {}),
     ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
     stream: (context, request) =>
       binding.stream(model, context, {

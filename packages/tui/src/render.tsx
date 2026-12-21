@@ -54,6 +54,14 @@ import {
   unmatchedShortcutOverrides,
   withExtensionShortcuts,
 } from "./keys.ts";
+import {
+  modelRef,
+  modelRowsOf,
+  modelSearchLayout,
+  modelSelectorLayout,
+  sameModel,
+  sortModelList,
+} from "./model-selector.ts";
 import { canAllow, overlayGeometry } from "./overlay.tsx";
 import { initialSelection, type PickerRow, pickerRows } from "./picker.ts";
 import {
@@ -321,6 +329,10 @@ export function mountTui(
   let pickerOpenings = 0;
   // The first Session row of the picker in view, kept from frame to frame.
   let pickerTop = 0;
+  let modelSelectorOpenings = 0;
+  let modelSelectorTop = 0;
+  let modelPageSize = 1;
+  let selectingModel = false;
   let settingsOpenings = 0;
   let settingsListTop = 0;
   // The order in which the Approval and the Extension Dialogs first showed in the model. They share
@@ -459,7 +471,11 @@ export function mountTui(
     // Extension Dialog, like the Approval overlay, gets the rows the strip and the Extension Widgets
     // would take.
     const stripHidden =
-      approvalOpen || mode === "dialog" || mode === "picker" || isSettingsMode(mode);
+      approvalOpen ||
+      mode === "dialog" ||
+      mode === "picker" ||
+      mode === "modelSelector" ||
+      isSettingsMode(mode);
     const widgets = stripHidden ? [] : widgetRows(model.widgets, inner);
     const statuses = extensionStatusSpans(model.statuses, inner);
     // The selected item expands, and an edit grows, to as many rows as the Prompt does.
@@ -476,6 +492,22 @@ export function mountTui(
       maxItemRows,
     });
     const completion = autocomplete.currentView();
+    const selectedModel = model.session;
+    const activeModel = model.run?.selection;
+    const describeModel = (selection: Pick<TuiModel["session"], "model" | "thinkingLevel">) =>
+      `${modelRef(selection.model)} · thinking ${selection.thinkingLevel ?? "default"}`;
+    const modelLines =
+      model.run === undefined
+        ? [`Selected: ${describeModel(selectedModel)}`]
+        : activeModel === undefined
+          ? []
+          : [
+              `Now: ${describeModel(activeModel)}`,
+              ...(!sameModel(activeModel.model, selectedModel.model) ||
+              activeModel.thinkingLevel !== selectedModel.thinkingLevel
+                ? [`Next: ${describeModel(selectedModel)}`]
+                : []),
+            ];
     const layoutFor = (view: QueueStripView, hasStatus = statuses.length > 0) =>
       frameLayout(
         screenRows,
@@ -484,6 +516,7 @@ export function mountTui(
         widgets.length,
         wantedAutocompleteRows(completion),
         hasStatus,
+        modelLines.length,
       );
     let edited = editLayout(maxItemRows);
     let strip = stripView(edited);
@@ -517,6 +550,7 @@ export function mountTui(
     const dialogBox = dialogGeometry(inner, frame.sessionViewHeight);
     return {
       completion,
+      modelLines,
       statuses,
       widgets,
       dialogBox,
@@ -567,6 +601,8 @@ export function mountTui(
         return "edit";
       case "picker":
         return "picker";
+      case "modelSelector":
+        return input.modelSelector?.all ? "modelSelectorAll" : "modelSelector";
       case "settings":
       case "settingsFilter":
       case "settingsEdit":
@@ -607,6 +643,7 @@ export function mountTui(
     turnSpinner();
     const {
       completion,
+      modelLines,
       columns,
       inner,
       prompt,
@@ -661,6 +698,24 @@ export function mountTui(
       picker = laidOut.rows;
       pickerTop = laidOut.top;
     }
+    const selector =
+      mode === "modelSelector" && input.modelSelector !== undefined
+        ? modelSelectorLayout(
+            input.modelSelector,
+            model.session.model,
+            inner,
+            viewportHeight,
+            modelSelectorTop,
+            {
+              toggle: firstKeyLabel(bindings, "modelSelector", "model.toggleAll", hints),
+              close: firstKeyLabel(bindings, "modelSelector", "mode.leave", hints),
+            },
+          )
+        : undefined;
+    if (selector !== undefined) {
+      modelSelectorTop = selector.top;
+      modelPageSize = selector.pageSize;
+    }
     let settings: SettingsLayout | undefined;
     if (isSettingsMode(mode) && input.settings !== undefined) {
       const size = { columns: inner, height: viewportHeight };
@@ -693,6 +748,8 @@ export function mountTui(
         border + 1 + dialogProps.view.cursor.column,
         boxTop + border + dialogProps.view.cursor.row,
       );
+    } else if (selector?.cursor !== undefined) {
+      cursor = sessionViewCell(frame, selector.cursor.x, selector.cursor.y);
     } else if (settings?.cursor !== undefined) {
       cursor = sessionViewCell(frame, settings.cursor.x, settings.cursor.y);
     } else if (reason !== undefined && overlay.height > 0) {
@@ -711,6 +768,8 @@ export function mountTui(
           title={sessionTitle(model.session, home)}
           state={runState(model, columns, now())}
           picker={picker}
+          modelSelector={selector?.rows}
+          modelLines={modelLines}
           settings={settings?.rows}
           widgets={frame.widgets > 0 ? widgets : []}
           queue={queueRows}
@@ -823,7 +882,8 @@ export function mountTui(
     input = { ...input, notice: undefined, quitPending: undefined, switchPending: undefined };
     let scroll = 0;
     for (const action of actions) {
-      const { promptLayout, frame, overlay, reasonLayout, editLayout, dialogBox } = measure();
+      const { promptLayout, frame, overlay, reasonLayout, editLayout, dialogBox, inner } =
+        measure();
       const top = topOverlay();
       const approval = top?.kind === "approval" ? top.approval : undefined;
       const dialog = top?.kind === "dialog" ? top.dialog : undefined;
@@ -862,6 +922,15 @@ export function mountTui(
             }
           } else if (mode === "prompt") {
             input = { ...input, prompt: edit(input.prompt, action, promptLayout) };
+          } else if (mode === "modelSelector" && input.modelSelector !== undefined) {
+            const selector = input.modelSelector;
+            const query = edit(selector.query, action, modelSearchLayout(inner));
+            const changed = query.text !== selector.query.text;
+            input = {
+              ...input,
+              modelSelector: { ...selector, query, selected: changed ? 0 : selector.selected },
+            };
+            if (changed) modelSelectorTop = 0;
           } else if (isSettingsMode(mode)) {
             stepSettings(action);
           }
@@ -931,6 +1000,31 @@ export function mountTui(
             openPicker();
           }
           break;
+        case "openModelSelector":
+          if (mode === "prompt") openModelSelector("");
+          break;
+        case "selectModel":
+          if (mode === "modelSelector" && frame.sessionViewHeight >= 3) confirmModel();
+          break;
+        case "moveModel":
+          if (mode === "modelSelector" && input.modelSelector !== undefined) {
+            const selector = input.modelSelector;
+            const step = action.direction * (action.page ? modelPageSize : 1);
+            const last = modelRowsOf(selector).length - 1;
+            const selected = Math.max(0, Math.min(last, selector.selected + step));
+            input = { ...input, modelSelector: { ...selector, selected } };
+          }
+          break;
+        case "toggleAllModels":
+          if (mode === "modelSelector" && input.modelSelector !== undefined) {
+            const selector = input.modelSelector;
+            const row = modelRowsOf(selector)[selector.selected];
+            const toggled = { ...selector, all: !selector.all };
+            const selected = row === undefined ? 0 : modelRowsOf(toggled).indexOf(row);
+            input = { ...input, modelSelector: { ...toggled, selected: Math.max(0, selected) } };
+            modelSelectorTop = 0;
+          }
+          break;
         case "toggleDetails":
           if (mode === "prompt" && model.sessionView.some(hasDetails)) {
             toggleView("details");
@@ -970,6 +1064,8 @@ export function mountTui(
             input = { ...input, selected: undefined };
           } else if (mode === "picker") {
             input = { ...input, picker: undefined };
+          } else if (mode === "modelSelector") {
+            input = { ...input, modelSelector: undefined };
           } else if (isSettingsMode(mode)) {
             stepSettings(action);
           }
@@ -1170,6 +1266,10 @@ export function mountTui(
     switch (action.type) {
       case "open_picker":
         openPicker();
+        draw();
+        break;
+      case "open_model_selector":
+        openModelSelector(action.query);
         draw();
         break;
       case "open_settings":
@@ -1399,7 +1499,12 @@ export function mountTui(
     }
     const opening = ++pickerOpenings;
     pickerTop = 0;
-    input = { ...input, settings: undefined, picker: { taken: new Map() } };
+    input = {
+      ...input,
+      settings: undefined,
+      modelSelector: undefined,
+      picker: { taken: new Map() },
+    };
     handlers.onAction("session.list", {}).then(
       (reply) => {
         const picker = input.picker;
@@ -1433,10 +1538,100 @@ export function mountTui(
     );
   }
 
+  function openModelSelector(text: string) {
+    const opening = ++modelSelectorOpenings;
+    modelSelectorTop = 0;
+    selectingModel = false;
+    autocomplete.reset();
+    input = {
+      ...input,
+      picker: undefined,
+      settings: undefined,
+      modelSelector: {
+        opening,
+        query: { text, cursor: text.length, start: 0 },
+        all: false,
+        selected: 0,
+      },
+    };
+    void (async () => {
+      try {
+        const answer = await handlers.onAction("model.list", {});
+        const selector = input.modelSelector;
+        if (unmounted !== undefined || selector?.opening !== opening) return;
+        if (!answer.ok) {
+          const error =
+            answer.reason.code === "failed" ? answer.reason.message : "Coding Agent is stopping.";
+          input = { ...input, modelSelector: { ...selector, error } };
+        } else {
+          const loaded = { ...selector, listed: sortModelList(answer) };
+          const selected =
+            selector.query.text !== ""
+              ? 0
+              : Math.max(
+                  0,
+                  modelRowsOf(loaded).findIndex(({ current }) => current),
+                );
+          input = { ...input, modelSelector: { ...loaded, selected } };
+        }
+        draw();
+      } catch (error) {
+        const selector = input.modelSelector;
+        if (unmounted !== undefined || selector?.opening !== opening) return;
+        input = { ...input, modelSelector: { ...selector, error: messageOf(error) } };
+        draw();
+      }
+    })();
+  }
+
+  function confirmModel() {
+    const selector = input.modelSelector;
+    if (selector === undefined || selectingModel) return;
+    const row = modelRowsOf(selector)[selector.selected];
+    if (row === undefined) return;
+    if ((row.available || row.current) && sameModel(model.session.model, row)) {
+      input = { ...input, modelSelector: undefined };
+      return;
+    }
+    if (row.refusal !== null) {
+      showNotice(row.refusal);
+      return;
+    }
+    selectingModel = true;
+    const opening = selector.opening;
+    void (async () => {
+      try {
+        const answer = await handlers.onAction("model.select", {
+          provider: row.provider,
+          id: row.id,
+        });
+        if (unmounted !== undefined || input.modelSelector?.opening !== opening) return;
+        selectingModel = false;
+        if (answer.ok) {
+          input = { ...input, modelSelector: undefined };
+          draw();
+        } else {
+          const { reason } = answer;
+          showNotice(
+            "message" in reason
+              ? reason.message
+              : reason.code === "compacting"
+                ? "A Manual Compaction is in progress."
+                : "Coding Agent is stopping.",
+          );
+        }
+      } catch (error) {
+        if (unmounted !== undefined || input.modelSelector?.opening !== opening) return;
+        selectingModel = false;
+        showNotice(`Could not select model: ${messageOf(error)}`);
+      }
+    })();
+  }
+
   function openSettings() {
     const opening = ++settingsOpenings;
     settingsListTop = 0;
-    input = { ...input, picker: undefined, settings: OPENED_SETTINGS };
+    input = { ...input, picker: undefined, modelSelector: undefined, settings: OPENED_SETTINGS };
     const close = (notice: string) => {
       input = { ...input, settings: undefined };
       showNotice(notice);
@@ -1578,7 +1773,7 @@ export function mountTui(
       position = FOLLOWING;
       toggled = undefined;
       hotkeys = [];
-      input = { ...input, selected: undefined, edit: undefined };
+      input = { ...input, selected: undefined, edit: undefined, modelSelector: undefined };
       return;
     }
     const { items } = next.queue;

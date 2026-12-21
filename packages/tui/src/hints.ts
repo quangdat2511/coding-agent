@@ -37,6 +37,8 @@ export type HintMode =
   | "queueIdle"
   | "edit"
   | "picker"
+  | "modelSelector"
+  | "modelSelectorAll"
   | SettingsMode
   | "approval"
   | "denyOnly"
@@ -110,6 +112,7 @@ export function keyHints(
         binding("prompt.submit", "run"),
         queue,
         binding("picker.open", "resume"),
+        binding("model.open", "model"),
         binding("session.new", "new"),
         quit("prompt"),
         detailsHint,
@@ -144,6 +147,19 @@ export function keyHints(
         move,
         bound("picker", "mode.leave", "close"),
         cancelCompaction("picker"),
+      ];
+      break;
+    case "modelSelector":
+    case "modelSelectorAll":
+      hints = [
+        bound("modelSelector", "model.select", "select"),
+        move,
+        bound(
+          "modelSelector",
+          "model.toggleAll",
+          mode === "modelSelectorAll" ? "available only" : "all models",
+        ),
+        bound("modelSelector", "mode.leave", "close"),
       ];
       break;
     case "settings":

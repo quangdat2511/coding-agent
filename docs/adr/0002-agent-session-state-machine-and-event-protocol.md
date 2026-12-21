@@ -436,13 +436,17 @@ Payloads contain the minimum immutable semantic data:
 | `tool_execution_progress` | Tool Call ID and bounded progress update |
 | `tool_call_completed` | Tool Call ID, `succeeded \| failed \| denied \| cancelled \| skipped`, and the full Tool Result when one exists |
 | `candidate_completion_detected` | Model Turn and Assistant Message IDs |
-| `model_turn_completed` | Model Turn ID, `completed \| failed \| cancelled`, usage, optional failure |
+| `model_turn_completed` | Model Turn ID, `completed \| failed \| cancelled`, usage, optional failure, optional `subscriptionBacked: true` (**Amendment (CDA-379)**) |
 | `verification_started` | Verification ID and Candidate Completion reference |
 | `verification_progress` | Verification ID and bounded evidence/progress update |
 | `verification_completed` | Verification ID, `succeeded \| continue \| failed \| cancelled`, evidence, optional feedback |
 | `cancellation_requested` | reason and state from which cancellation was requested |
 | `runtime_limit_reached` | limit kind, configured limit, and observed value |
 | `run_settled` | Agent Result |
+
+**Amendment (CDA-379).** A Model Turn completion carries `subscriptionBacked: true` when its
+pinned ModelPort is subscription-backed. The field is optional on both live and stored events.
+Session Usage uses the flags recorded on turns with known Usage Cost (ADR 0009 §8.2).
 
 The existing `tool_call_completed` event carries validated `details` as part of the full Tool
 Result when a successful Tool Call provides them. Agent Core validates the payload as specified in

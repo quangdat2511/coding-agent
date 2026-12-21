@@ -178,18 +178,24 @@ export function unframe(row: string): string {
   return row.slice(2, -2).trimEnd();
 }
 
-// The text of each Prompt row, from the row after the separator to the Footer.
+// Prompt rows are followed by the model rows and Footer when they fit.
 export function promptRows(terminal: TestTerminal): string[] {
   const screen = terminal.screen();
   const separator = screen.findLastIndex((row) => row.startsWith("├"));
-  return screen.slice(separator + 1, -2).map(unframe);
+  const rows = screen
+    .slice(separator + 1)
+    .filter((row) => row.startsWith("│"))
+    .map(unframe);
+  const end = rows.findIndex((row) => /^(?:Selected:|Now:|Next:|↑)/u.test(row));
+  const above = rows.slice(0, end === -1 ? undefined : end);
+  const marked = above.findLastIndex((row) => row === "›" || row.startsWith("› "));
+  if (marked >= 0) return above.slice(marked);
+  // A wrapped draft can scroll its first row and its marker out of the Prompt.
+  return separator >= 0 ? above : [];
 }
 
-// The Prompt's row while the Prompt has one row and both the Footer and bottom border
-// show.
 export function prompt(terminal: TestTerminal): string | undefined {
-  const row = terminal.screen().at(-3);
-  return row === undefined ? undefined : unframe(row);
+  return promptRows(terminal)[0];
 }
 
 // The Footer when no Extension Status row is shown.

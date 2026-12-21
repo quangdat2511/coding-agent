@@ -221,7 +221,7 @@ describe("resolveKeyBindings", () => {
     const { bindings, problems } = resolve({ "run.cancel": ["escape", "ctrl+x"] });
     expect(problems).toEqual([]);
     expect(bindings.prompt["run.cancel"]).toEqual(["escape", "ctrl+x"]);
-    for (const context of ["queue", "edit", "picker"] as const) {
+    for (const context of ["queue", "edit", "picker", "modelSelector"] as const) {
       expect(bindings[context]["mode.leave"]).toEqual(["escape"]);
       expect(bindings[context]["run.cancel"]).toEqual(["ctrl+x"]);
     }
@@ -233,7 +233,7 @@ describe("resolveKeyBindings", () => {
     // A key the person gave to mode.leave takes the default of run.cancel with a warning, as it
     // would from any other action.
     expect(moved.problems).toEqual(
-      (["queue", "edit", "picker"] as const).map((context) => ({
+      (["queue", "edit", "picker", "modelSelector"] as const).map((context) => ({
         kind: "conflict",
         context,
         key: "ctrl+c",
@@ -359,7 +359,7 @@ describe("resolveKeyBindings", () => {
           kind: "fixedKey",
           action: "mode.leave",
           key: parseKeyId(key).ok ? (parseKeyId(key) as { id: string }).id : "",
-          contexts: ["queue", "edit", "picker"],
+          contexts: ["queue", "edit", "picker", "modelSelector"],
         });
         expect(problems).toContainEqual(
           expect.objectContaining({ action: "session.new", contexts: ["prompt"] }),
@@ -389,7 +389,7 @@ describe("resolveKeyBindings", () => {
       expect(bindings.picker["mode.leave"]).toEqual(["q"]);
       expect(bindings.edit["mode.leave"]).toEqual(["escape"]);
       expect(problems).toEqual([
-        { kind: "fixedKey", action: "mode.leave", key: "q", contexts: ["edit"] },
+        { kind: "fixedKey", action: "mode.leave", key: "q", contexts: ["edit", "modelSelector"] },
       ]);
     });
   });
@@ -869,10 +869,12 @@ describe("the TUI with a Keybindings File", () => {
   it("shows the key of the file in the hints and drops the hint of an unbound action", async () => {
     const { terminal, tui } = mountKeys({ "session.new": ["ctrl+t"], "picker.open": [] });
     await tui.flush();
-    expect(hint(terminal)).toBe("Enter run · Ctrl+T new · Esc Esc quit");
+    expect(hint(terminal)).toBe("Enter run · Ctrl+L model · Ctrl+T new · Esc Esc quit");
     tui.update({ sessionView: [], keybindings: { "session.new": ["alt+shift+n"] } });
     await tui.flush();
-    expect(hint(terminal)).toBe("Enter run · Ctrl+R resume · Alt+Shift+N new · Esc Esc quit");
+    expect(hint(terminal)).toBe(
+      "Enter run · Ctrl+R resume · Ctrl+L model · Alt+Shift+N new · Esc Esc quit",
+    );
   });
 
   it("shows the first key of an action with several, and unlists an action with none", () => {
@@ -881,7 +883,7 @@ describe("the TUI with a Keybindings File", () => {
       "Ctrl+Enter steer · Alt+Enter follow-up · Esc cancel · Shift+Enter new line",
     );
     expect(keyHints("idle", resolve({ "run.cancel": [] }).bindings, "words")).toBe(
-      "Enter run · Ctrl+R resume · Ctrl+N new",
+      "Enter run · Ctrl+R resume · Ctrl+L model · Ctrl+N new",
     );
   });
 

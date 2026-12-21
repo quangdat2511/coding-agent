@@ -1,6 +1,7 @@
 import type { EditAction, Editor } from "./editor.ts";
 import type { DialogState } from "./extension-ui.ts";
 import { bindingOf, isExtensionCommand, type KeyBindings, matchesKey } from "./keys.ts";
+import type { ModelSelectorState } from "./model-selector.ts";
 import {
   type SettingsCommand,
   type SettingsMode,
@@ -33,6 +34,7 @@ export type InputMode =
   | "queue"
   | "edit"
   | "picker"
+  | "modelSelector"
   | SettingsMode
   | "approval"
   | "reason"
@@ -78,6 +80,7 @@ export interface InputState {
   // confirmation gave: the next key, if it is a cancel key too, quits and discards that many.
   readonly quitPending?: number;
   readonly picker?: PickerState;
+  readonly modelSelector?: ModelSelectorState;
   readonly settings?: SettingsState;
   // The Extension Dialog on top: its text, selection and whether a key has been accepted for it.
   // It starts again for each dialog.
@@ -110,6 +113,7 @@ export function inputMode(
     if (state.picker !== undefined) {
       return "picker";
     }
+    if (state.modelSelector !== undefined) return "modelSelector";
     if (state.settings !== undefined) {
       return settingsMode(state.settings);
     }
@@ -207,6 +211,10 @@ export type KeyAction =
   | { readonly kind: "leave" }
   // Ctrl+N: switches to a new Session.
   | { readonly kind: "newSession" }
+  | { readonly kind: "openModelSelector" }
+  | { readonly kind: "selectModel" }
+  | { readonly kind: "toggleAllModels" }
+  | { readonly kind: "moveModel"; readonly direction: -1 | 1; readonly page: boolean }
   // Ctrl+R: opens the Session picker.
   | { readonly kind: "openPicker" }
   // Enter in the Session picker: resumes the selected Session.
@@ -308,6 +316,7 @@ const MODES: Record<InputMode, ModePolicy> = {
   queue: { key: routeQueueKey, paste: () => [] },
   edit: { key: routeEditKey, paste: (text) => insert(text, LINES) },
   picker: { key: routePickerKey, paste: () => [] },
+  modelSelector: { key: routeModelSelectorKey, paste: (text) => insert(text, ONE_ROW) },
   settings: { key: routeSettingsKey, paste: () => [] },
   settingsFilter: { key: routeSettingsFilterKey, paste: (text) => insert(text, ONE_ROW) },
   settingsEdit: { key: routeSettingsText, paste: (text) => insert(text, ONE_ROW) },
@@ -367,6 +376,8 @@ function routePromptKey(input: string, key: KeyPress, bindings: KeyBindings): re
       return [{ kind: "dequeue" }];
     case "session.new":
       return [{ kind: "newSession" }];
+    case "model.open":
+      return [{ kind: "openModelSelector" }];
     case "picker.open":
       return [{ kind: "openPicker" }];
     case "details.toggle":
@@ -470,6 +481,38 @@ function settingsAction(
   const pressed = (keyString: string) =>
     matchesKey(keyString, input, keyString.length === 1 ? withoutShift : key);
   return actions.find(([keys]) => keys.some(pressed))?.[1];
+}
+
+function routeModelSelectorKey(
+  input: string,
+  key: KeyPress,
+  bindings: KeyBindings,
+): readonly KeyAction[] {
+  const binding = bindingOf(bindings, "modelSelector", input, key);
+  switch (binding) {
+    case "model.select":
+      return [{ kind: "selectModel" }];
+    case "model.toggleAll":
+      return [{ kind: "toggleAllModels" }];
+    case "mode.leave":
+      return [LEAVE];
+    case "run.cancel":
+      return [CANCEL];
+    case undefined:
+      break;
+    default: {
+      const unhandled: never = binding;
+      throw new Error(`Unhandled Model selector binding: ${String(unhandled)}`);
+    }
+  }
+  if (!key.ctrl && !key.meta && !key.shift) {
+    if (key.upArrow || key.pageUp)
+      return [{ kind: "moveModel", direction: -1, page: !!key.pageUp }];
+    if (key.downArrow || key.pageDown)
+      return [{ kind: "moveModel", direction: 1, page: !!key.pageDown }];
+  }
+  if (key.return || key.tab || key.pageUp || key.pageDown) return [];
+  return routeTextKey(input, key, ONE_ROW, []);
 }
 
 function routeSettingsKey(input: string, key: KeyPress): readonly KeyAction[] {

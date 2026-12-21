@@ -90,6 +90,7 @@ Stage 3 Group 2 ships **exactly six** Built-in Slash Commands, with no aliases (
 | `/resume` | None | Refused (`run_active` / `compacting`), restores `Prompt` | Returns `Client Action` `open_picker` so the `Client` opens the `Session picker`. |
 | `/compact [focus]` | Optional trimmed text (multi-line allowed) | Refused (`run_active` / `compacting`), restores `Prompt` | Delegates to `session.compact` (ADR 0013 §11); empty/whitespace means no focus. |
 | `/reload` | None | Refused (`run_active` / `compacting`), restores `Prompt` | Delegates to `extensions.reload` (ADR 0011 §2.7), which also reloads `Prompt Template`s and rebuilds `SlashCommandRegistry`. |
+| `/model [reference]` (**Amendment (CDA-379)**) | Optional trimmed Model Reference or search text | Executes immediately, applying a selection to the next Agent Run | Delegates exact Available Model selection to `model.select`, or returns `open_model_selector` (ADR 0009 §8.5a). |
 | `/help` | None | **Executes immediately** during an `Agent Run` (read-only); refused with `compacting` during `Manual Compaction` (ADR 0009 §12) | Emits an ephemeral `Session notice` in `Session view` (not persisted to `Session file`) listing available commands grouped by source. |
 | `/quit` | None | Refused (`run_active` / `compacting`), restores `Prompt` | Quits immediately (`app.quit({ discard: 0 })`) when `followUps === 0` (no double-confirmation prompt); returns `Client Action` `confirm_quit` when `followUps > 0`. |
 
@@ -128,7 +129,7 @@ export interface SlashCommandEntry {
 
 Future seams:
 
-- Future Built-in Slash Commands (`/model` for `#6`, `/settings` for `#9`, `/export` for `#13`)
+- Future Built-in Slash Commands (such as `/export` for `#13`)
   register in the built-in table and route to their `Session Controller` Action or a new
   `ClientAction` variant.
 - `#11 Skills` plugs a skill-expansion provider into the reserved slot between Extension Commands
@@ -188,6 +189,8 @@ hooks run before slash-command dispatch).
   - **State-mutating built-ins** (`/new`, `/resume`, `/compact`, `/reload`, `/quit`): intercepted
     **before** `Prompt Queue` (never queued as a `Steer` or `Follow-up`), refused with `run_active`,
     restoring the submitted text to the `Prompt`.
+  - **Amendment (CDA-379).** `/model` applies to the next Agent Run and may open the Model selector
+    during an active Agent Run.
   - **Read-only built-in** (`/help`): executes immediately.
   - **Prompt Templates**: expand at submit time and enqueue into `Prompt Queue` as a `Steer` or
     `Follow-up` matching `kind`.
@@ -203,6 +206,7 @@ Commands requiring a `Client`-local UI effect return a typed `clientAction` on `
 ```typescript
 export type ClientAction =
   | { readonly type: "open_picker" }
+  | { readonly type: "open_model_selector"; readonly query: string } // Amendment (CDA-379)
   | { readonly type: "confirm_new"; readonly count: number }
   | { readonly type: "confirm_quit"; readonly count: number };
 ```

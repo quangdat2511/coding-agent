@@ -16,6 +16,7 @@ export interface ModelPort {
   readonly identity: Model;
   readonly capabilities: ModelCapabilities;
   readonly thinkingLevel?: ThinkingLevel;
+  readonly subscriptionBacked?: true;
   stream(
     context: Context,
     request: { readonly signal: AbortSignal; readonly parallelToolCalls: false },

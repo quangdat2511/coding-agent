@@ -18,7 +18,7 @@ import {
 } from "./support/tui.ts";
 
 // The width inside the frame, and the width and height of the terminal.
-const COLUMNS = 80;
+const COLUMNS = 100;
 const WIDTH = COLUMNS + FRAME_COLUMNS;
 const ROWS = 24;
 
@@ -26,7 +26,7 @@ const TASK = "Sửa test đang lỗi trong src/math.ts";
 
 // The key hints of the idle Prompt. With a Tool Call in the Session view the bottom border also
 // names `details.toggle`, which starts collapsed.
-const IDLE_HINTS = "Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit";
+const IDLE_HINTS = "Enter run · Ctrl+R resume · Ctrl+L model · Ctrl+N new · Esc Esc quit";
 const COLLAPSED_HINTS = `${IDLE_HINTS} · Ctrl+O details`;
 const EXPANDED_HINTS = `${IDLE_HINTS} · Ctrl+O hide details`;
 
@@ -50,12 +50,6 @@ function framed(text: string): string {
   return `│ ${text}${" ".repeat(COLUMNS - stringWidth(text))} │`;
 }
 
-function footerText(left: string, right: string, columns = COLUMNS): string {
-  return right === ""
-    ? left
-    : left + " ".repeat(columns - stringWidth(left) - stringWidth(right)) + right;
-}
-
 // The whole visible screen while the TUI runs with no run shown: the top border, the given Session
 // view rows and empty rows down to the separator, then the empty Prompt, Footer and the
 // bottom border with the key hints.
@@ -70,14 +64,15 @@ function screenOfRows(screenRows: number, ...rows: string[]): string[] {
 function screenWithHints(hints: string, screenRows: number, ...rows: string[]): string[] {
   const sessionView = shellScreenRows(screenRows, ...rows).slice(
     0,
-    screenRows - HEADER_HEIGHT - FOOTER_HEIGHT,
+    screenRows - HEADER_HEIGHT - FOOTER_HEIGHT - 1,
   );
   return [
     border("╭╮", "/repo", "● idle"),
     ...sessionView.map(framed),
     `├${"─".repeat(WIDTH - 2)}┤`,
     framed("›"),
-    framed(footerText("↑0 ↓0", "google/gemini-test")),
+    framed("Selected: google/gemini-test · thinking default"),
+    framed("↑0 ↓0"),
     border("╰╯", hints),
   ];
 }
@@ -137,7 +132,7 @@ describe("renderTui", () => {
   });
 
   it("shows every status, Tool Result, error code and truncation as text", async () => {
-    const terminal = createTestTerminal(WIDTH, ROWS + 1);
+    const terminal = createTestTerminal(WIDTH, ROWS + 2);
     const { tui } = mount(
       [
         { kind: "assistant", id: "a-1", text: "Reading", status: "streaming" },
@@ -195,7 +190,7 @@ describe("renderTui", () => {
     expect(terminal.screen()).toEqual(
       screenWithHints(
         EXPANDED_HINTS,
-        ROWS + 1,
+        ROWS + 2,
         "assistant [streaming]",
         "Reading",
         "",
@@ -507,7 +502,7 @@ describe("renderTui", () => {
     expect(terminal.terminal.modes.mouseTrackingMode).toBe("vt200");
     expect(await terminal.isDecModeSet(1006)).toBe(true);
     // While the TUI draws, the cursor sits in the empty Prompt, after its marker.
-    expect(await terminal.cursorAt()).toEqual([ROWS - 3, 4]);
+    expect(await terminal.cursorAt()).toEqual([ROWS - 4, 4]);
 
     await tui.unmount();
 
@@ -662,7 +657,7 @@ describe("renderTui", () => {
       costUsd: 0.012,
     };
 
-    it("renders cache hits, estimated context and Thinking Level in one row below the Prompt", async () => {
+    it("renders cache hits, estimated context in the Footer and Thinking Level in Selected", async () => {
       const terminal = createTestTerminal(120, ROWS);
       const tui = mountOn(terminal, {
         sessionView: [],
@@ -679,9 +674,9 @@ describe("renderTui", () => {
       await tui.flush();
       expect(prompt(terminal)).toBe("›");
       expect(footerRow(terminal)).toMatch(
-        /^↑12k ↓4\.6k R98k W2\.1k CH81\.3% \$0\.012 · ~92%\/200k \(auto\) {2,}google\/gemini-test • high$/,
+        /^↑12k ↓4\.6k R98k W2\.1k CH81\.3% \$0\.012 · ~92%\/200k \(auto\)$/,
       );
-      expect(terminal.screen().at(-2)).toEndWith("google/gemini-test • high │");
+      expect(terminal.screen().at(-3)).toContain("Selected: google/gemini-test · thinking high");
     });
 
     it("shows ↑0 ↓0 in the empty state and updates live when session.usage changes in a 24-row frame", async () => {
@@ -696,17 +691,15 @@ describe("renderTui", () => {
 
       const screen = terminal.screen();
       expect(screen).toHaveLength(24);
-      // 24 rows = top(1) + sessionView(19) + separator(1) + prompt(1) + usage(1) + bottom(1).
-      expect(viewport(terminal)).toHaveLength(19);
-      expect(viewport(terminal)[0]).toBe("line 2");
-      expect(footerRow(terminal)).toBe(footerText("↑0 ↓0", "google/gemini-test"));
-      expect(screen[22]).toBe(framed(footerText("↑0 ↓0", "google/gemini-test")));
+      // 24 rows = top(1) + sessionView(18) + separator(1) + prompt(1) + model(1) + usage(1) + bottom(1).
+      expect(viewport(terminal)).toHaveLength(18);
+      expect(viewport(terminal)[0]).toBe("line 3");
+      expect(footerRow(terminal)).toBe("↑0 ↓0");
+      expect(screen[22]).toBe(framed("↑0 ↓0"));
 
       tui.update({ sessionView: [], session: { ...SESSION, usage: FULL_USAGE } });
       await tui.flush();
-      expect(footerRow(terminal)).toBe(
-        footerText("↑12k ↓4.6k R98k W2.1k $0.012", "google/gemini-test"),
-      );
+      expect(footerRow(terminal)).toBe("↑12k ↓4.6k R98k W2.1k $0.012");
     });
 
     it("hides R and W when 0 and hides $ when costUsd is absent", async () => {
@@ -725,10 +718,10 @@ describe("renderTui", () => {
         },
       });
       await tui.flush();
-      expect(footerRow(terminal)).toBe(footerText("↑999 ↓50", "google/gemini-test", 76));
+      expect(footerRow(terminal)).toBe("↑999 ↓50");
     });
 
-    it("narrows context and usage in order before truncating and dropping model", async () => {
+    it("narrows context and usage before dropping context", async () => {
       const terminal = createTestTerminal(120, ROWS);
       const tui = mountOn(terminal, {
         sessionView: [],
@@ -743,30 +736,25 @@ describe("renderTui", () => {
         },
       });
       const full = "↑12k ↓4.6k R98k W2.1k CH81.3% $0.012";
-      const model = "gemini-test-long-preview • high";
       const widths = [
-        [120, `${full} · ~92%/200k (auto)`, `google/${model}`],
-        [92, `${full} · ~92%/200k (auto)`, model],
-        [85, `${full} · ~92%/200k`, model],
-        [80, `${full} · ~92%`, model],
-        [72, "↑12k ↓4.6k R98k W2.1k $0.012 · ~92%", model],
-        [66, "↑12k ↓4.6k R98k $0.012 · ~92%", model],
-        [61, "↑12k ↓4.6k $0.012 · ~92%", model],
-        [50, "↑12k ↓4.6k $0.012 · ~92%", "gemini-test-long-pr…"],
-        [31, "↑12k ↓4.6k $0.012 · ~92%", "…"],
-        [30, "↑12k ↓4.6k $0.012 · ~92%", ""],
-        [26, "↑12k ↓4.6k $0.012", ""],
-        [18, "$0.012", ""],
-        [9, "$0.0…", ""],
+        [120, `${full} · ~92%/200k (auto)`],
+        [53, `${full} · ~92%/200k`],
+        [47, `${full} · ~92%`],
+        [39, "↑12k ↓4.6k R98k W2.1k $0.012 · ~92%"],
+        [33, "↑12k ↓4.6k R98k $0.012 · ~92%"],
+        [30, "↑12k ↓4.6k $0.012 · ~92%"],
+        [26, "↑12k ↓4.6k $0.012"],
+        [18, "$0.012"],
+        [9, "$0.0…"],
       ] as const;
-      for (const [width, left, right] of widths) {
+      for (const [width, usage] of widths) {
         terminal.resize(width, ROWS);
         await tui.flush();
-        expect(footerRow(terminal)).toBe(footerText(left, right, width - FRAME_COLUMNS));
+        expect(footerRow(terminal)).toBe(usage);
       }
     });
 
-    it("shows cache writes alone, unknown Context Window estimates, and Thinking Level only on reasoning models", async () => {
+    it("shows cache writes alone, unknown Context Window estimates, with Automatic Compaction", async () => {
       const terminal = createTestTerminal(80, ROWS);
       const session = {
         ...SESSION,
@@ -778,21 +766,17 @@ describe("renderTui", () => {
       } as const;
       const tui = mountOn(terminal, { sessionView: [], session });
       await tui.flush();
-      expect(footerRow(terminal)).toBe(
-        footerText("↑12k ↓4.6k W2.1k CH0.0% · ~20k (auto)", "google/gemini-test", 76),
-      );
+      expect(footerRow(terminal)).toBe("↑12k ↓4.6k W2.1k CH0.0% · ~20k (auto)");
       terminal.resize(50, ROWS);
       await tui.flush();
-      expect(footerRow(terminal)).toBe(
-        footerText("↑12k ↓4.6k W2.1k CH0.0% · ~20k", "gemini-test", 46),
-      );
+      expect(footerRow(terminal)).toBe("↑12k ↓4.6k W2.1k CH0.0% · ~20k (auto)");
 
       terminal.resize(12, ROWS);
       await tui.flush();
       expect(footerRow(terminal)).toBe("↑12k ↓4…");
     });
 
-    it("shows $0.00 when costUsd is known zero and stays directly under a multi-line Prompt", async () => {
+    it("shows $0.00 when costUsd is known zero and stays under the model row with a multi-line Prompt", async () => {
       const terminal = createTestTerminal(40, ROWS);
       const tui = mountOn(terminal, {
         sessionView: [],
@@ -805,12 +789,12 @@ describe("renderTui", () => {
       await tui.flush();
 
       const screen = terminal.screen();
-      expect(screen.at(-4)).toBe(`│ › line 1${" ".repeat(28)} │`);
-      expect(screen.at(-3)).toBe(`│   line 2${" ".repeat(28)} │`);
-      expect(footerRow(terminal)).toBe(footerText("↑200 ↓50 $0.00", "google/gemini-test", 36));
+      expect(screen.at(-5)).toBe(`│ › line 1${" ".repeat(28)} │`);
+      expect(screen.at(-4)).toBe(`│   line 2${" ".repeat(28)} │`);
+      expect(footerRow(terminal)).toBe("↑200 ↓50 $0.00");
     });
 
-    it("keeps Footer directly under Prompt in a 24-row frame with a Queue strip", async () => {
+    it("keeps Session Usage under Selected in a 24-row frame with a Queue strip", async () => {
       const terminal = createTestTerminal(WIDTH, ROWS);
       const tui = mountOn(terminal, {
         sessionView: [{ kind: "user", id: "task", text: TASK }],
@@ -821,13 +805,11 @@ describe("renderTui", () => {
 
       const screen = terminal.screen();
       expect(screen).toHaveLength(ROWS);
-      expect(viewport(terminal)).toHaveLength(17);
-      expect(screen.at(-5)).toContain("STEER queued steer");
-      expect(screen.at(-4)).toBe(`├${"─".repeat(WIDTH - 2)}┤`);
+      expect(viewport(terminal)).toHaveLength(16);
+      expect(screen.at(-6)).toContain("STEER queued steer");
+      expect(screen.at(-5)).toBe(`├${"─".repeat(WIDTH - 2)}┤`);
       expect(prompt(terminal)).toBe("›");
-      expect(footerRow(terminal)).toBe(
-        footerText("↑12k ↓4.6k R98k W2.1k $0.012", "google/gemini-test"),
-      );
+      expect(footerRow(terminal)).toBe("↑12k ↓4.6k R98k W2.1k $0.012");
       expect(screen.at(-1)).toContain("1 steer");
     });
   });

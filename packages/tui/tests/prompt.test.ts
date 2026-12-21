@@ -301,7 +301,7 @@ describe("Prompt", () => {
     const screen = terminal.screen();
     expect(screen[0]?.startsWith("╭─ /repo ")).toBe(true);
     expect(screen.slice(1, 3).map(unframe)).toEqual(["› Sửa test", "› abc"]);
-    expect(unframe(screen[3] ?? "")).toMatch(/^↑0 ↓0 +google\/gemini-test$/);
+    expect(unframe(screen[3] ?? "")).toBe("↑0 ↓0");
     expect(hint(terminal)).toStartWith("Enter steer · Alt+Enter");
   });
 
@@ -311,7 +311,7 @@ describe("Prompt", () => {
     await tui.flush();
     expect(terminal.screen()[0]?.startsWith("╭─ /repo ")).toBe(true);
     expect(prompt(terminal)).toBe("› abc");
-    expect(unframe(terminal.screen()[2] ?? "")).toMatch(/^↑0 ↓0 +google\/gemini-test$/);
+    expect(unframe(terminal.screen()[2] ?? "")).toBe("↑0 ↓0");
 
     terminal.resize(COLUMNS + FRAME_COLUMNS, 3);
     await tui.flush();

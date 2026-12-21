@@ -944,7 +944,7 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 #### 7.3 Actions and replies
 
 - Every Action returns a reply, `{ ok: true, ... }` or `{ ok: false, reason }`: synchronously for
-  `queue.*` and `app.quit`, and through a Promise for `session.*`, `run.*` and `model.select`.
+  `queue.*` and `app.quit`, and through a Promise for `session.*`, `run.*` and `model.*`.
   State changes still
   arrive as updates; a reply only answers its Action.
 - A reason is a code, with data where needed, and the client words it.
@@ -953,7 +953,8 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 
 | Action | Args | Reply | `ok` carries | Refusals |
 | --- | --- | --- | --- | --- |
-| `model.select` (**Amendment (CDA-375)**) | `provider`, exact model `id` | Promise | nothing | `compacting`, `failed {message}` |
+| `model.list` (**Amendment (CDA-379)**) | none | Promise | `models`, `providers`, `problems` | `failed {message}` |
+| `model.select` (**Amendment (CDA-375)**, **Amendment (CDA-379)**) | `provider`, exact model `id` | Promise | nothing | `no_credential {message}`, `not_found {message}`, `blocked {message}`, `compacting`, `failed {message}` |
 | `session.submit` | `text`, `kind` | Promise | `runId`, `itemId`, or `handled: true` | `empty_text`, `compacting`, `failed {message}` |
 | `session.new` | `discard` | Promise | `sessionId` | `run_active`, `compacting`, `follow_ups_waiting {count}`, `failed {message}` |
 | `session.list` | none | Promise | `root`, `sessions` | `failed {message}` |
@@ -1056,7 +1057,10 @@ export interface TuiModel {
     usage?: SessionUsage;
     context?: { tokens: number; window?: number; estimated: boolean }; // §7.2
   };
-  run?: { id: string; modelTurn: number; maxModelTurns: number };
+  run?: {
+    id: string; modelTurn: number; maxModelTurns: number;
+    selection?: Pick<TuiModel["session"], "model" | "thinkingLevel">; // Amendment (CDA-379)
+  };
   compaction?: { id: string; startedAt: number }; // §7.2
   queue: {
     items: readonly QueuedItem[];
@@ -1083,6 +1087,18 @@ export interface TuiModel {
 - `keySet` and `hints` default to what `tui` detects: the Windows set on `win32` or under WSL
   (`WSL_DISTRO_NAME` or `WSL_INTEROP` set), symbols on macOS and words elsewhere. Tests pass them.
 
+- **Amendment (CDA-379).** `TuiActions` mirrors `model.list {}` and
+  `model.select {provider, id}`. The selector pulls the local Provider Directory snapshot each
+  time it opens. The JSON projection carries physical model identity, name, availability, blocked
+  state and refusal text, Context Window, Output Limit, declared Thinking Levels, Model Cost,
+  current and configured default markers, provider Credential Status labels, and startup problems.
+  Unknown metadata is `null`. Coding Agent words the labels and reasons and redacts the projection.
+  Listing performs no network request or Key Command. Selecting rechecks the exact identity and
+  availability in the Session Controller. Ready, keyless, and failing providers are selectable
+  when their configuration is usable. A deliberate selection keeps CDA-375's persistence rules
+  and may succeed during an Agent Run. A refusal keeps the selection. The list has no pushed slot
+  on `TuiModel`.
+
 #### 8.2 Frame
 
 - A Frame surrounds the whole screen. The top border shows the Repository Root, live Git branch
@@ -1092,7 +1108,8 @@ export interface TuiModel {
   `! waiting` while Follow-ups wait (§3.3), and a green `● idle` otherwise.
 - Inside, top to bottom: the Session view (or Session picker, §8.5), Session separator, any
   Extension Widgets, Queue strip, Prompt separator (while the Queue strip or widgets show),
-  Prompt, Footer and conditional Extension Status row. On short terminals the widgets drop
+  Prompt, the model rows, conditional Extension Status row, and Footer
+  (**Amendment (CDA-379)**). On short terminals the widgets drop
   before the Extension Status row. The status row normally needs at least one Session view row.
   The Footer drops only after the Session view has no rows and before the Prompt separator or Queue
   strip gives up space. An Approval takes the Extension Status row when it needs that row to show
@@ -1101,12 +1118,17 @@ export interface TuiModel {
   the status is dropped (ADR 0014 §5.5).
 - Decision D5 of CDA-413 places the Stage 2 scope row (CDA-387) between the Prompt and Footer.
   The scope row gives up its space before the Extension Status row.
-- The **Footer** sits below the Prompt and any visible scope row. The left side shows
-  `↑ ↓ R W CH% $` and Context Tokens. The right aligns `provider/model` and appends an available Thinking Level for a
-  reasoning model. Keep at least two columns between the sides. In order, try the full content,
-  drop the provider, narrow context, drop cache hit rate, drop cache writes then reads, truncate
-  then drop the model side, and finally drop context and retain cost alone if usage still
-  cannot fit. Truncate the remaining text with `…` if needed.
+- **Amendment (CDA-379).** Layout B places the physical model below the Prompt. `Selected:`
+  shows the Session's selection while idle. `Now:` shows the active Agent Run's physical model
+  and effective Thinking Level from its own immutable selection, captured at open. `Next:` shows
+  what would be used by the next Agent Run when its model or level differs. A model change writes
+  a Session notice naming the Selected model or, during a run, both the next and current models.
+  The top border keeps the Repository Root, branch, Session name and run state.
+- **Amendment (CDA-379).** The Footer's main row shows Session Usage and occupies the last
+  interior row. It shows `↑ ↓ R W CH% $` and Context Tokens. A known cost carries `(sub)` when
+  all Model Turns with a recorded cost are subscription-backed or `(part sub)` when only some are.
+  Narrow context, drop cache hit rate, then cache writes and reads. If needed, drop context and
+  retain cost alone when usage still cannot fit. Truncate remaining text with `…`.
 - Context usage shows `<pct>%/<window> (auto)` when Automatic Compaction is enabled. First
   omit `(auto)`, then try percentage with `(auto)`, then percentage alone. Without a Context
   Window use the token count with optional `(auto)`. Keep `~` on estimates and use dim,
@@ -1154,6 +1176,34 @@ export interface TuiModel {
 - Enter on a row marked current, open elsewhere, damaged or newer is refused by the TUI itself, and
   the picker stays open.
 
+#### 8.5a Model selector
+
+**Amendment (CDA-379).** The Model selector fills the Frame in place of the Session view and
+Queue strip. The Prompt draft and Session Usage stay in place. Approvals and Extension Dialogs
+retain priority in the overlay slot. The selector shows a heading with counts, a search field,
+startup problems, a hint for providers missing credentials, column headers, provider sections and
+one detail row for the selection. Providers and their model IDs sort in ascending order. Each
+section shows one Credential Status label, including the warning for a failing provider. The model
+columns are MODEL, NAME, CONTEXT, MAX OUT and THINKING, with current and configured default
+markers. Narrow layouts drop THINKING, then MAX OUT, then cut NAME. The detail row shows the full
+reference, price per million input and output tokens or unknown cost, and the exact declared levels.
+
+The list starts on the current model if it is shown. Tab switches between Available Models and all
+models, keeping the selected row if possible. Search matches every space-separated token as a
+case-insensitive substring of the full reference or name and preserves the order. Changing the
+query selects the first result. Up, Down, Page Up and Page Down move without wrapping. Loading,
+failure, no matches and no Available Model have distinct text.
+
+Enter on the current model closes the selector. An unavailable row gives its reason locally.
+Other rows invoke `model.select`. A refusal keeps the mode open and replaces the bottom-border
+hints until the next key. Esc leaves the draft and selection as they were. Ctrl+C cancels the
+active run or is a Quit press as in the Session picker.
+
+The Built-in Slash Command `/model [reference]` uses the SlashCommandRegistry and Client Action
+of ADR 0014. With an exact Available Model reference, it uses the same selection Action. With
+no reference or one that cannot be selected, it opens the selector with the supplied text as its
+search query. It never writes the Settings File.
+
 #### 8.6 Cancel, Quit and confirmations
 
 - In the queue selection mode, an edit and the Session picker, Esc only leaves the mode, while
@@ -1191,6 +1241,10 @@ set. Each binding is named by an Action id or by a TUI command id: `prompt.submi
 | Prompt | `queue.dequeue` | alt+up | alt+q |
 | Prompt | `session.new` | ctrl+n | ctrl+n |
 | Prompt | `picker.open` | ctrl+r | ctrl+r |
+| Prompt (**Amendment (CDA-379)**) | `model.open` | ctrl+l | ctrl+l |
+| Model selector (**Amendment (CDA-379)**) | `model.select` | enter | enter |
+| Model selector (**Amendment (CDA-379)**) | `model.toggleAll` | tab | tab |
+| Model selector (**Amendment (CDA-379)**) | `mode.leave`, `run.cancel` | escape, ctrl+c | escape, ctrl+c |
 | Prompt | `run.cancel` | escape, ctrl+c | escape, ctrl+c |
 | Prompt | `notes.toggle` | ctrl+o | ctrl+o |
 | Queue selection | `queue.sendNow` | enter | enter |
@@ -1222,6 +1276,8 @@ set. Each binding is named by an Action id or by a TUI command id: `prompt.submi
   for Option+Return and Option+Up, so Alt+Enter and Alt+Up may not arrive there; and whether the
   kitty keyboard protocol reaches a native Windows process behind ConPTY, which decides whether
   Shift+Enter works there.
+- **Amendment (CDA-379).** Delivery of Ctrl+L is unmeasured in Windows Terminal and the VS Code
+  integrated terminal. Ctrl+L acts only in the Prompt context.
 
 #### 8.8 Hints
 
@@ -1235,6 +1291,8 @@ set. Each binding is named by an Action id or by a TUI command id: `prompt.submi
   - the queue selection mode: send now, edit, delete, move, back, cancel run;
   - an edit: save, new line, keep old text;
   - the Session picker: open, move, close.
+- **Amendment (CDA-379).** The idle Prompt adds `Ctrl+L model` after resume. The selector shows
+  select, move, all models (or available only), and close, using the keys in effect.
 
 ### 9. Command line
 
@@ -1888,12 +1946,12 @@ On 2026-12-17, [CDA-448](https://datn-fit-hcmus.atlassian.net/browse/CDA-448)
 On 2026-12-17, [CDA-413](https://datn-fit-hcmus.atlassian.net/browse/CDA-413) amended this record:
 
 - **Footer** (§8.2): replaces the Session Usage row and moves model information off the top
-  border. The Controller mirrors the Model Turn's cache read share of input plus cache reads
+  border. See the CDA-379 layout B amendment in §8.2. The Controller mirrors the Model Turn's cache read share of input plus cache reads
   and writes (zero when all three are zero), model reasoning support, Thinking Level and
   Automatic Compaction setting onto `TuiModel.session`. The share is restored from the latest
   saved Model Turn, while Session Usage continues to include other requests. The TUI shows the
   share to one decimal place once the Session has nonzero cache reads or writes.
-- **Extension Status row** (§8.2): shows statuses below the Footer, with the existing Extension
+- **Extension Status row** (§8.2): shows statuses with the existing Extension
   ordering and styling rules. See [ADR 0011 §5.2](./0011-extensions-api.md#52-extension-dialogs-notifications-statuses-and-widgets).
 
 On 2026-12-18, [CDA-452](https://datn-fit-hcmus.atlassian.net/browse/CDA-452)

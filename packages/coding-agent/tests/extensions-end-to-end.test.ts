@@ -116,6 +116,7 @@ function startInteractive(options: {
   const exited = runInteractive({
     args,
     cwd: options.cwd,
+    userHome: options.agentHome,
     env: {
       GOOGLE_API_KEY: SECRET,
       CODING_AGENT_HOME: options.agentHome,

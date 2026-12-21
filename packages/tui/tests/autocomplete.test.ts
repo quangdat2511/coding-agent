@@ -99,9 +99,9 @@ function autocompleteLines(
   terminal: ReturnType<typeof createTestTerminal>,
   count: number,
 ): string[] {
-  // Slash-command autocomplete sits directly above Prompt (-3), Footer (-2), Bottom border (-1).
   const screen = terminal.screen();
-  return screen.slice(-3 - count, -3).map(unframe);
+  const promptRow = screen.findLastIndex((row) => row.startsWith("│ ›"));
+  return screen.slice(promptRow - count, promptRow).map(unframe);
 }
 
 function deferred<T>() {
@@ -479,7 +479,7 @@ describe("slash-command autocomplete in the Full-screen TUI", () => {
     await tui.flush();
     const closed = terminal.screen();
     expect(closed[1]).toContain("previous turn");
-    expect(closed.at(-2)).toContain("git: main");
+    expect(closed.at(-3)).toContain("git: main");
 
     await terminal.press("/");
     await tui.flush();
@@ -487,7 +487,7 @@ describe("slash-command autocomplete in the Full-screen TUI", () => {
     expect(opened[1]).toContain("previous turn");
     expect(opened[2]).toContain("▸ /new");
     expect(opened[3]).toContain("› /");
-    expect(opened[4]).toContain("↑0 ↓0");
+    expect(opened.at(-2)).toContain("↑0 ↓0");
     if (height === 6) {
       expect(opened.join("\n")).not.toContain("git: main");
     } else {

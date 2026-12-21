@@ -34,7 +34,7 @@ function mount(
 ) {
   const terminal = createTestTerminal(
     columns + FRAME_COLUMNS,
-    viewportRows + HEADER_HEIGHT + FOOTER_HEIGHT,
+    viewportRows + HEADER_HEIGHT + FOOTER_HEIGHT + Number(viewportRows > 0),
   );
   // No key these tests press reaches a handler.
   const tui = mountOn(terminal, { sessionView });
@@ -42,7 +42,10 @@ function mount(
 }
 
 function resize(terminal: TestTerminal, columns: number, viewportRows: number) {
-  terminal.resize(columns + FRAME_COLUMNS, viewportRows + HEADER_HEIGHT + FOOTER_HEIGHT);
+  terminal.resize(
+    columns + FRAME_COLUMNS,
+    viewportRows + HEADER_HEIGHT + FOOTER_HEIGHT + Number(viewportRows > 0),
+  );
 }
 
 afterEach(unmountTui);

@@ -10,7 +10,7 @@ function status(extensionId: string, key: string, text: string): ExtensionStatus
 }
 
 describe("Extension Status row", () => {
-  it("shows ordered, sanitized statuses below the Footer and keeps queue counts on the bottom border", async () => {
+  it("shows ordered, sanitized statuses above the Footer and keeps queue counts on the bottom border", async () => {
     const terminal = createTestTerminal(80, 12);
     const tui = mountOn(terminal, {
       sessionView: [],
@@ -33,8 +33,8 @@ describe("Extension Status row", () => {
     await tui.flush();
     const rows = terminal.screen();
     expect(rows.at(-4)).toStartWith("│ ›");
-    expect(rows.at(-3)).toStartWith("│ ↑0 ↓0");
-    expect(rows.at(-2)).toStartWith("│ main · working tree · ci: passing now");
+    expect(rows.at(-2)).toStartWith("│ ↑0 ↓0");
+    expect(rows.at(-3)).toStartWith("│ main · working tree · ci: passing now");
     expect(borderText(rows.at(-1)).right).toBe("2 steer · 2 next");
   });
 
@@ -46,7 +46,7 @@ describe("Extension Status row", () => {
 
     tui.update({ sessionView: [], statuses: [status("git", "branch", "main")] });
     await tui.flush();
-    expect(terminal.screen().at(-2)).toStartWith("│ main");
+    expect(terminal.screen().at(-3)).toStartWith("│ main");
     expect(terminal.screen().at(-1)).toBe(empty.at(-1));
 
     tui.update({ sessionView: [], statuses: [status("blank", "key", "\t\n\u200b")] });
@@ -65,7 +65,7 @@ describe("Extension Status row", () => {
     const hints = terminal.screen().at(-1);
     await terminal.press(KEYS.escape);
     await tui.flush();
-    expect(terminal.screen().at(-2)).toStartWith("│ main");
+    expect(terminal.screen().at(-3)).toStartWith("│ main");
     expect(terminal.screen().at(-1)).not.toBe(hints);
     expect(borderText(terminal.screen().at(-1)).right).toBe("");
   });
@@ -77,8 +77,8 @@ describe("Extension Status row", () => {
       statuses: [status("git", "branch", "a".repeat(41)), status("ci", "build", "界界界")],
     });
     await tui.flush();
-    expect(unframe(terminal.screen().at(-2) ?? "")).toBe(`${"a".repeat(41)} · …`);
-    expect(terminal.screen().at(-3)).toContain("google/gemini-test");
+    expect(unframe(terminal.screen().at(-3) ?? "")).toBe(`${"a".repeat(41)} · …`);
+    expect(terminal.screen().at(-4)).toContain("Selected: google/gemini-test");
   });
 
   it("measures and truncates a grapheme spanning two styled spans as a whole", async () => {
@@ -97,22 +97,22 @@ describe("Extension Status row", () => {
       ],
     });
     await tui.flush();
-    expect(terminal.screen().at(-2)).toContain("abc👩‍💻defgh");
+    expect(terminal.screen().at(-3)).toContain("abc👩‍💻defgh");
 
     terminal.resize(10, 10);
     await tui.flush();
-    expect(terminal.screen().at(-2)).toContain("abc👩‍💻…");
+    expect(terminal.screen().at(-3)).toContain("abc👩‍💻…");
   });
 
   it("drops widgets, Extension Status, the last Session view row and Footer in that order", async () => {
-    const terminal = createTestTerminal(80, 9);
+    const terminal = createTestTerminal(80, 10);
     const tui = mountOn(terminal, {
       sessionView: [{ kind: "notice", id: "session", text: "Session message" }],
       statuses: [status("git", "branch", "main")],
       widgets: [{ extensionId: "git", key: "widget", lines: [[{ text: "Widget message" }]] }],
     });
     const heights = [
-      [9, true, true, true, true],
+      [10, true, true, true, true],
       [7, false, true, true, true],
       [6, false, true, true, true],
       [5, false, false, true, true],

@@ -16,7 +16,7 @@ export type HintStyle = "symbols" | "words";
 // edit of a queued item and the Session picker. The Approval overlay and its deny reason keep
 // fixed keys, outside the table, and so do the arrows that move in the queue selection mode and in
 // the Session picker.
-export type KeyContext = "prompt" | "queue" | "edit" | "picker";
+export type KeyContext = "prompt" | "queue" | "edit" | "picker" | "modelSelector";
 
 // A TUI command id or an Action id, by the context that binds it. `prompt.submit` runs a Coding
 // Task with no run active and sends a Steer during one; `prompt.followUp` queues a Follow-up, or
@@ -39,6 +39,7 @@ export interface ContextBindings {
     | "queue.dequeue"
     | "session.new"
     | "picker.open"
+    | "model.open"
     | "run.cancel"
     | "details.toggle"
     | "thinking.toggle"
@@ -46,6 +47,7 @@ export interface ContextBindings {
   readonly queue: "queue.sendNow" | "queue.edit" | "queue.delete" | "mode.leave" | "run.cancel";
   readonly edit: "queue.editEnd" | "prompt.newLine" | "mode.leave" | "run.cancel";
   readonly picker: "session.resume" | "mode.leave" | "run.cancel";
+  readonly modelSelector: "model.select" | "model.toggleAll" | "mode.leave" | "run.cancel";
 }
 
 // The keys of each binding in a context, first key first. The hints show only the first.
@@ -79,6 +81,13 @@ const PICKER_KEYS = {
   "run.cancel": ["ctrl+c"],
 } as const;
 
+const MODEL_SELECTOR_KEYS = {
+  "model.select": ["enter"],
+  "model.toggleAll": ["tab"],
+  "mode.leave": ["escape"],
+  "run.cancel": ["ctrl+c"],
+} as const;
+
 const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
   standard: {
     prompt: {
@@ -89,6 +98,7 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
       "queue.dequeue": ["alt+up"],
       "session.new": ["ctrl+n"],
       "picker.open": ["ctrl+r"],
+      "model.open": ["ctrl+l"],
       "run.cancel": ["escape", "ctrl+c"],
       "details.toggle": ["ctrl+o"],
       // Ctrl+T stays with the Thinking Level mode (CDA-383). Ink reads Alt+T as `t` with `meta`
@@ -99,6 +109,7 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
     queue: QUEUE_KEYS,
     edit: EDIT_KEYS,
     picker: PICKER_KEYS,
+    modelSelector: MODEL_SELECTOR_KEYS,
   },
   windows: {
     prompt: {
@@ -112,6 +123,7 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
       "queue.dequeue": ["alt+q"],
       "session.new": ["ctrl+n"],
       "picker.open": ["ctrl+r"],
+      "model.open": ["ctrl+l"],
       "run.cancel": ["escape", "ctrl+c"],
       "details.toggle": ["ctrl+o"],
       // Ctrl+T stays with the Thinking Level mode (CDA-383). Ink reads Alt+T as `t` with `meta`
@@ -122,6 +134,7 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
     queue: QUEUE_KEYS,
     edit: EDIT_KEYS,
     picker: PICKER_KEYS,
+    modelSelector: MODEL_SELECTOR_KEYS,
   },
 };
 
@@ -470,9 +483,14 @@ export interface KeyBindingResolution {
   readonly shortcutKeys: Readonly<Record<string, readonly string[]>>;
 }
 
-const CONTEXTS: readonly KeyContext[] = ["prompt", "queue", "edit", "picker"];
+const CONTEXTS: readonly KeyContext[] = ["prompt", "queue", "edit", "picker", "modelSelector"];
 // The contexts in which `mode.leave` has precedence: its keys never cancel the run as well.
-const MODAL_CONTEXTS: ReadonlySet<KeyContext> = new Set(["queue", "edit", "picker"]);
+const MODAL_CONTEXTS: ReadonlySet<KeyContext> = new Set([
+  "queue",
+  "edit",
+  "picker",
+  "modelSelector",
+]);
 // The ids of the table (`prompt.submit`, `mode.leave`) are words joined by dots, and an Extension
 // Shortcut's command is `ext.` and its id and name. Only text of that shape is named in a problem:
 // any other text could be something the person pasted by mistake, such as a token (the Coding Agent

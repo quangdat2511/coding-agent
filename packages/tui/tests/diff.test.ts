@@ -320,13 +320,13 @@ const VIEWPORT_ROWS = 10;
 function mount(sessionView: readonly SessionViewEntry[]) {
   const terminal = createTestTerminal(
     COLUMNS + FRAME_COLUMNS,
-    VIEWPORT_ROWS + HEADER_HEIGHT + FOOTER_HEIGHT,
+    VIEWPORT_ROWS + HEADER_HEIGHT + FOOTER_HEIGHT + 1,
   );
   return { tui: mountOn(terminal, { sessionView }), terminal };
 }
 
 function resize(terminal: TestTerminal, columns: number) {
-  terminal.resize(columns + FRAME_COLUMNS, VIEWPORT_ROWS + HEADER_HEIGHT + FOOTER_HEIGHT);
+  terminal.resize(columns + FRAME_COLUMNS, VIEWPORT_ROWS + HEADER_HEIGHT + FOOTER_HEIGHT + 1);
 }
 
 describe("an edit diff in the Session view", () => {
@@ -385,7 +385,7 @@ describe("an edit diff in the Session view", () => {
       narrow.every((row) => row.includes("row") || row.includes("↪") || row.includes("x")),
     ).toBe(true);
     expect(narrow.some((row) => row.includes("↪"))).toBe(true);
-    expect(terminal.screen()).toHaveLength(VIEWPORT_ROWS + HEADER_HEIGHT + FOOTER_HEIGHT);
+    expect(terminal.screen()).toHaveLength(VIEWPORT_ROWS + HEADER_HEIGHT + FOOTER_HEIGHT + 1);
 
     // Scrolled to the end it follows the last line, and a wide screen shows the diff as before.
     tui.scrollBy(1000);

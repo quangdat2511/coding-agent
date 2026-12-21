@@ -30,6 +30,7 @@ export type BuiltinSlashCommandName =
   | "resume"
   | "compact"
   | "reload"
+  | "model"
   | "settings"
   | "hotkeys"
   | "help"
@@ -55,6 +56,7 @@ const BUILTINS: readonly SlashCommandEntry[] = Object.freeze(
       description:
         "Reload Settings, Extensions, Skills, Prompt Templates, and the Keybindings File",
     },
+    { name: "model", description: "Select a model", argumentHint: "[reference]" },
     { name: "settings", description: "View and edit Coding Agent settings" },
     { name: "hotkeys", description: "List the keys in effect" },
     { name: "help", description: "List the available Slash Commands" },
@@ -84,7 +86,12 @@ export interface SlashCommandNotice {
 // normal prompt text: an unknown `/...` such as `/etc/hosts` is never an error (ADR 0014 §1.1).
 export type SlashCommandLookup =
   | { readonly kind: "fallthrough" }
-  | { readonly kind: "builtin"; readonly name: BuiltinSlashCommandName; readonly focus?: string }
+  | {
+      readonly kind: "builtin";
+      readonly name: BuiltinSlashCommandName;
+      readonly focus?: string;
+      readonly reference?: string;
+    }
   | { readonly kind: "invalid_args"; readonly command: string; readonly message: string }
   | {
       readonly kind: "extension";
@@ -377,6 +384,7 @@ function lookup(targets: ReadonlyMap<string, Target>, text: string): SlashComman
   }
   const name = target.name;
   const args = parsed.args.trim();
+  if (name === "model") return { kind: "builtin", name, reference: args };
   if (name === "compact")
     return args === "" ? { kind: "builtin", name } : { kind: "builtin", name, focus: args };
   if (args !== "") {

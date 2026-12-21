@@ -232,9 +232,10 @@ describe("inside the frame", () => {
     await tui.flush();
     const screen = terminal.screen();
     expect(screen[1]).toBe(`│ › Sửa test${" ".repeat(70)} │`);
-    expect(screen[ROWS - 4]).toBe(`├${"─".repeat(COLUMNS - 2)}┤`);
-    expect(screen[ROWS - 3]).toBe(`│ › abc${" ".repeat(75)} │`);
-    expect(screen[ROWS - 2]).toBe(`│ ↑0 ↓0${" ".repeat(57)}google/gemini-test │`);
+    expect(screen[ROWS - 5]).toBe(`├${"─".repeat(COLUMNS - 2)}┤`);
+    expect(screen[ROWS - 4]).toBe(`│ › abc${" ".repeat(75)} │`);
+    expect(screen[ROWS - 3]).toContain("Selected: google/gemini-test");
+    expect(screen[ROWS - 2]).toBe(`│ ↑0 ↓0${" ".repeat(75)} │`);
   });
 
   it("draws Session notices as amber rows of the Session view", async () => {
@@ -254,7 +255,9 @@ describe("the bottom border", () => {
   it("holds the hints of the Prompt, with or without a run", async () => {
     const { tui, terminal } = mount({ sessionView: [] });
     await tui.flush();
-    expect(hint(terminal)).toBe("Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit");
+    expect(hint(terminal)).toBe(
+      "Enter run · Ctrl+R resume · Ctrl+L model · Ctrl+N new · Esc Esc quit",
+    );
     tui.update({ sessionView: [], run: RUN });
     await tui.flush();
     expect(hint(terminal)).toBe(
@@ -292,7 +295,9 @@ describe("the bottom border", () => {
 
     await terminal.press("x");
     await tui.flush();
-    expect(hint(terminal)).toBe("Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit");
+    expect(hint(terminal)).toBe(
+      "Enter run · Ctrl+R resume · Ctrl+L model · Ctrl+N new · Esc Esc quit",
+    );
     expect(prompt(terminal)).toBe("› x");
   });
 });

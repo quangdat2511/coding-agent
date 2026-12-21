@@ -324,16 +324,16 @@ describe("Extension Shortcuts in the TUI", () => {
         commands.push(command);
       },
     );
-    tui.update({ sessionView: [], shortcuts: [{ command: "ext.lint.run", key: "ctrl+l" }] });
+    tui.update({ sessionView: [], shortcuts: [{ command: "ext.lint.run", key: "ctrl+b" }] });
     await tui.flush();
     await terminal.press(CTRL_K);
-    await terminal.press("\u000c");
+    await terminal.press("\u0002");
     await tui.flush();
     expect(commands).toEqual(["ext.lint.run"]);
     // Dropped from the list, the last shortcut stops too.
     tui.update({ sessionView: [] });
     await tui.flush();
-    await terminal.press("\u000c");
+    await terminal.press("\u0002");
     await tui.flush();
     expect(commands).toEqual(["ext.lint.run"]);
   });
