@@ -16,6 +16,7 @@ export interface ModelSelectorState {
 
 export interface ModelSelectorRow {
   readonly text: string;
+  readonly dimSuffix?: string;
   readonly selected?: boolean;
   readonly dimmed?: boolean;
   readonly warning?: boolean;
@@ -25,6 +26,12 @@ export const modelRef = ({ provider, id }: TuiSession["model"]): string => `${pr
 
 export function sameModel(a: TuiSession["model"], b: TuiSession["model"]): boolean {
   return a.provider === b.provider && a.id === b.id;
+}
+
+// A redacted provider/id can match another redacted placeholder; require availability or the
+// controller's own current marker before treating a row as the Session's current model.
+export function isCurrentModel(model: TuiSelectableModel, current: TuiSession["model"]): boolean {
+  return sameModel(model, current) && (model.available || model.current);
 }
 
 export function modelRowsOf(state: ModelSelectorState): readonly TuiSelectableModel[] {
@@ -40,13 +47,15 @@ export function sortModelList(list: TuiModelList): TuiModelList {
   const order = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
   return {
     ...list,
+    providers: list.providers.toSorted((a, b) => order(a.provider, b.provider)),
     models: list.models.toSorted((a, b) => order(a.provider, b.provider) || order(a.id, b.id)),
   };
 }
 
 const SEARCH = "Search ";
 const MARK_COLUMNS = 4;
-const DEFAULT_COLUMNS = 9;
+const COL_GAP = "  ";
+const TAG_RESERVE = 7;
 
 export function modelSearchLayout(columns: number): EditorLayout {
   return { kind: "row", columns: Math.max(1, columns - SEARCH.length) };
@@ -58,15 +67,11 @@ const LEVELS = ["off", "low", "medium", "high", "max"];
 
 function compactLevels(levels: TuiSelectableModel["thinkingLevels"]): string {
   if (!levels?.length) return "—";
-  const first = levels[0];
-  const last = levels.at(-1);
-  if (
-    first !== undefined &&
-    last !== undefined &&
-    levels.length > 1 &&
-    LEVELS.indexOf(last) - LEVELS.indexOf(first) + 1 === levels.length
-  ) {
-    return `${first}–${last}`;
+  if (levels.length > 1) {
+    const start = LEVELS.indexOf(levels[0] ?? "");
+    const contiguous =
+      start >= 0 && levels.every((level, offset) => LEVELS.indexOf(level) === start + offset);
+    if (contiguous) return `${levels[0]}–${levels.at(-1)}`;
   }
   return levels.join(",");
 }
@@ -76,21 +81,24 @@ function selectorColumns(columns: number) {
   const showOutput = columns >= 76;
   const showContext = columns >= 45;
   const showName = columns >= 32;
-  const modelWidth = showName
-    ? Math.min(30, Math.floor(columns * 0.36))
-    : Math.max(1, columns - MARK_COLUMNS);
+  const gapWidth = COL_GAP.length;
   const thinkingWidth = 12;
-  const outputWidth = 9;
-  const contextWidth = 9;
+  const outputWidth = 7;
+  const contextWidth = 7;
+  const tagSpace = columns >= 20 ? gapWidth + TAG_RESERVE : 0;
+  const modelWidth = showName
+    ? Math.min(28, Math.floor(columns * 0.32))
+    : Math.max(1, columns - MARK_COLUMNS - tagSpace);
   const nameWidth = Math.max(
     0,
     columns -
       MARK_COLUMNS -
       modelWidth -
-      DEFAULT_COLUMNS -
-      (showThinking ? thinkingWidth : 0) -
-      (showOutput ? outputWidth : 0) -
-      (showContext ? contextWidth : 0),
+      tagSpace -
+      (showName ? gapWidth : 0) -
+      (showContext ? gapWidth + contextWidth : 0) -
+      (showOutput ? gapWidth + outputWidth : 0) -
+      (showThinking ? gapWidth + thinkingWidth : 0),
   );
   return (fields: {
     readonly mark: string;
@@ -100,16 +108,15 @@ function selectorColumns(columns: number) {
     readonly output: string;
     readonly thinking: string;
     readonly tag: string;
-  }) =>
-    (
-      fields.mark +
-      fit(fields.model, modelWidth) +
-      (showName ? fit(fields.name, nameWidth) : "") +
-      (showContext ? fit(fields.context, contextWidth) : "") +
-      (showOutput ? fit(fields.output, outputWidth) : "") +
-      (showThinking ? fit(fields.thinking, thinkingWidth) : "") +
-      fields.tag
-    ).trimEnd();
+  }) => {
+    const cells = [fit(fields.model, modelWidth)];
+    if (showName) cells.push(fit(fields.name, nameWidth));
+    if (showContext) cells.push(fit(fields.context, contextWidth));
+    if (showOutput) cells.push(fit(fields.output, outputWidth));
+    if (showThinking) cells.push(fit(fields.thinking, thinkingWidth));
+    if (fields.tag !== "") cells.push(fields.tag);
+    return (fields.mark + cells.join(COL_GAP)).trimEnd();
+  };
 }
 
 function detail(model: TuiSelectableModel): string {
@@ -148,11 +155,9 @@ export function modelSelectorLayout(
             ? `Select a model · ${listed?.models.length} models · ${count} available`
             : `Select a model · ${count} available`,
     },
-    {
-      text:
-        SEARCH +
-        (query.text === "" ? "  type to filter provider/id or name" : (search.rows[0] ?? "")),
-    },
+    query.text === ""
+      ? { text: SEARCH, dimSuffix: "type to filter provider/id or name" }
+      : { text: SEARCH + (search.rows[0] ?? "") },
   ];
   const cursor =
     height >= 2 && columns > SEARCH.length
@@ -172,7 +177,7 @@ export function modelSelectorLayout(
         text:
           keys.close === undefined
             ? "The current model is kept."
-            : `${keys.close} closes, keeping the current model.`,
+            : `${keys.close} closes; the current model is kept.`,
       },
     ]);
   }
@@ -257,7 +262,10 @@ export function modelSelectorLayout(
     }
     const highlighted = model === selected;
     if (highlighted) selectedRow = body.length;
-    const currentMark = sameModel(model, current) && (model.available || model.current) ? "✓" : " ";
+    const currentMark = isCurrentModel(model, current) ? "✓" : " ";
+    const tag = [model.isDefault ? "default" : "", model.blocked ? "blocked" : ""]
+      .filter(Boolean)
+      .join(" · ");
     body.push({
       text: row({
         mark: `${highlighted ? "›" : " "} ${currentMark} `,
@@ -266,7 +274,7 @@ export function modelSelectorLayout(
         context: tokenCount(model.contextWindow),
         output: tokenCount(model.maxOutputTokens),
         thinking: compactLevels(model.thinkingLevels),
-        tag: model.isDefault ? "default" : "",
+        tag,
       }),
       selected: highlighted,
       dimmed: !model.available,

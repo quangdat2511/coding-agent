@@ -693,6 +693,7 @@ export async function runInteractiveWithDirectory(
       },
     });
     const runtime = extensionRuntime;
+    let extensionProblems = runtime.notices.map(redact);
     let completionGeneration = 0;
     const invalidateCompletions = (): void => {
       completionGeneration += 1;
@@ -721,11 +722,7 @@ export async function runInteractiveWithDirectory(
           );
           return {
             ...list,
-            problems: [
-              ...list.problems,
-              ...scopedModelProblems,
-              ...(runtime?.notices ?? []).map(redact),
-            ],
+            problems: [...list.problems, ...scopedModelProblems, ...extensionProblems],
           };
         },
         resolveReference: (reference) => {
@@ -789,6 +786,7 @@ export async function runInteractiveWithDirectory(
             deferSessionStart: true,
           });
           invalidateCompletions();
+          extensionProblems = reloaded.notices.map(redact);
           if (staticReloadedSkills === undefined) {
             throw new Error("Static Skill discovery did not run during reload");
           }

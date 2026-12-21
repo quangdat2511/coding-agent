@@ -148,6 +148,7 @@ it("shows loading, no matches, no Available Model and list errors", async () => 
   await terminal.press(KEYS.escape, CTRL_L);
   await tui.flush();
   expect(viewport(terminal)).toContain("Could not list models: snapshot unavailable");
+  expect(viewport(terminal)).toContain("Esc closes; the current model is kept.");
 });
 
 it("clamps navigation, rechecks a failing model, and leaves the selector open after a refusal", async () => {
@@ -228,4 +229,113 @@ it("retains the reference, exact levels and missing credential text at 72 column
   expect(rows.join("\n")).toContain("no credential: set LONG_API_KEY");
   expect(rows.join("")).toContain(`${provider}/long-model-id`);
   expect(rows.join(" ").replace(/\s+/gu, " ")).toContain("off, low, medium, high, max");
+});
+
+it("sorts missing providers, keeps column gutters, tags blocked rows, and dims search placeholder", async () => {
+  const terminal = createTestTerminal(100, 24);
+  const crowded: TuiSelectableModel = {
+    ...next,
+    provider: "openai",
+    id: "gpt-5-super-long-model-identifier-name",
+    name: "OpenAI Super Long Display Name Value",
+    thinkingLevels: ["low", "high", "max"],
+    isDefault: true,
+    available: true,
+    blocked: false,
+    refusal: null,
+  };
+  const blocked: TuiSelectableModel = {
+    ...missing,
+    provider: "broken",
+    id: "bad-model",
+    name: "Blocked Model",
+    available: false,
+    blocked: true,
+    refusal: "broken/bad-model is blocked (configuration): run coding-agent models --all",
+  };
+  const { handlers } = recordingHandlers({
+    "model.list": async () => ({
+      ok: true,
+      models: [crowded, blocked, current],
+      providers: [
+        { provider: "zeta-missing", state: "missing", label: "no credential: set ZETA_KEY" },
+        { provider: "alpha-missing", state: "missing", label: "no credential: set ALPHA_KEY" },
+        { provider: "openai", state: "ready", label: "OPENAI_API_KEY" },
+        { provider: "google", state: "keyless", label: "no key needed" },
+        {
+          provider: "broken",
+          state: "ready",
+          label: "blocked (configuration) · BROKEN_API_KEY",
+        },
+      ],
+      problems: [],
+    }),
+  });
+  const tui = mountOn(terminal, { sessionView: [] }, handlers);
+  await terminal.press(CTRL_L);
+  await tui.flush();
+  const rows = viewport(terminal);
+  // Placeholder is shown directly after "Search " when the query is empty.
+  expect(rows[1]).toBe("Search type to filter provider/id or name");
+  // Missing providers are sorted ascending regardless of snapshot order.
+  expect(rows.join("\n")).toContain(
+    "2 providers need a credential (alpha-missing, zeta-missing) · Tab shows them",
+  );
+  // Full-width columns keep a two-space gutter and never collide with adjacent values or tags.
+  const crowdedRow = rows.find((row) => row.includes("gpt-5-super-long"));
+  expect(crowdedRow).toMatch(
+    /… {2}OpenAI Super Long.*… {2}400k {5}128k {5}low,high,max {2}default/,
+  );
+  // All-models view shows blocked tag and exact local refusal on Enter.
+  await terminal.press("\t", KEYS.up, KEYS.enter);
+  await tui.flush();
+  const allRows = viewport(terminal);
+  expect(allRows.find((row) => row.includes("bad-model"))).toContain("blocked");
+  expect(hint(terminal)).toBe(
+    "broken/bad-model is blocked (configuration): run coding-agent models --all",
+  );
+});
+
+it("ignores Ctrl+L outside Prompt and yields the overlay slot to Approvals", async () => {
+  const terminal = createTestTerminal(100, 24);
+  const { handlers, calls } = recordingHandlers({
+    "model.list": async () => ({ ok: true, ...listed }),
+  });
+  const pendingApproval = {
+    approvalId: "app-1",
+    toolName: "bash",
+    summary: "Run git status",
+    details: { command: "git status" },
+  };
+  const tui = mountOn(
+    terminal,
+    {
+      sessionView: [],
+      pendingApproval,
+    },
+    handlers,
+  );
+  await tui.flush();
+  // Ctrl+L does nothing while an Approval overlay is active.
+  await terminal.press(CTRL_L);
+  await tui.flush();
+  expect(calls).toEqual([]);
+  expect(viewport(terminal).join("\n")).not.toContain("Select a model");
+
+  // Clear the Approval, open the Model selector, then verify a new Approval takes priority over it.
+  tui.update({ sessionView: [] });
+  await tui.flush();
+  await terminal.press(CTRL_L);
+  await tui.flush();
+  expect(viewport(terminal)[0]).toBe("Select a model · 2 available");
+
+  tui.update({ sessionView: [], pendingApproval });
+  await tui.flush();
+  expect(viewport(terminal).join("\n")).toContain("Run git status");
+  expect(viewport(terminal).join("\n")).not.toContain("Select a model");
+
+  // Once the Approval clears, the Model selector reappears with its state intact.
+  tui.update({ sessionView: [] });
+  await tui.flush();
+  expect(viewport(terminal)[0]).toBe("Select a model · 2 available");
 });

@@ -2055,14 +2055,15 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (onDisk) trySave((file) => saveSelection(file, now()));
     measureContext();
     publishState();
-    const ref = (selection: RunModelSelection) => {
+    const describe = (selection: RunModelSelection, withLabel: boolean) => {
       const { provider, id } = selection.model;
-      return `${provider}/${id} · thinking ${selection.thinkingLevel ?? "default"}`;
+      const level = selection.thinkingLevel ?? "default";
+      return `${provider}/${id} · ${withLabel ? "thinking " : ""}${level}`;
     };
     notify(
       active === undefined
-        ? `Model: ${ref(session)}`
-        : `Next Agent Run uses ${ref(session)}. This run keeps ${ref(active.selection)}.`,
+        ? `Model: ${describe(session, true)}`
+        : `Next Agent Run uses ${describe(session, true)}. This run keeps ${describe(active.selection, false)}.`,
     );
     return ok;
   }

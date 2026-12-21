@@ -812,5 +812,22 @@ describe("renderTui", () => {
       expect(footerRow(terminal)).toBe("↑12k ↓4.6k R98k W2.1k $0.012");
       expect(screen.at(-1)).toContain("1 steer");
     });
+
+    it("renders (sub) and (part sub) suffixes on known Session Usage cost", async () => {
+      const terminal = createTestTerminal(80, ROWS);
+      const tui = mountOn(terminal, {
+        sessionView: [],
+        session: { ...SESSION, usage: FULL_USAGE, subscriptionCost: "sub" },
+      });
+      await tui.flush();
+      expect(footerRow(terminal)).toBe("↑12k ↓4.6k R98k W2.1k $0.012 (sub)");
+
+      tui.update({
+        sessionView: [],
+        session: { ...SESSION, usage: FULL_USAGE, subscriptionCost: "part sub" },
+      });
+      await tui.flush();
+      expect(footerRow(terminal)).toBe("↑12k ↓4.6k R98k W2.1k $0.012 (part sub)");
+    });
   });
 });

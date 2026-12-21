@@ -104,7 +104,7 @@ _Avoid_: Trust prompt, security popup
 
 **Extension Status**:
 A short, keyed text an Extension contributes to the Footer. All visible Extension Statuses
-share one left-aligned row below the main row.
+share one left-aligned row above the Session Usage row.
 _Avoid_: Status bar
 
 **Extension Widget**:

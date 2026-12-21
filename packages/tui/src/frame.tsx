@@ -328,18 +328,36 @@ export function Frame({
             <PickerView rows={picker} height={layout.sessionViewHeight} />
           ) : modelSelector !== undefined ? (
             <Box flexDirection="column" height={layout.sessionViewHeight}>
-              {modelSelector.map((row, index) => (
-                <Text
-                  // biome-ignore lint/suspicious/noArrayIndexKey: rows are laid out again each frame
-                  key={index}
-                  inverse={row.selected}
-                  dimColor={row.dimmed}
-                  color={row.warning ? warningColor : undefined}
-                  wrap="truncate-end"
-                >
-                  {fit(oneRow(row.text), inner)}
-                </Text>
-              ))}
+              {modelSelector.map((row, index) => {
+                const lead = oneRow(row.text);
+                if (row.dimSuffix !== undefined) {
+                  const prefix = truncate(lead, inner);
+                  const remaining = Math.max(0, inner - stringWidth(prefix));
+                  const suffix = remaining === 0 ? "" : fit(oneRow(row.dimSuffix), remaining);
+                  return (
+                    <Text
+                      // biome-ignore lint/suspicious/noArrayIndexKey: rows are laid out again each frame
+                      key={index}
+                      wrap="truncate-end"
+                    >
+                      {prefix}
+                      {suffix === "" ? null : <Text dimColor>{suffix}</Text>}
+                    </Text>
+                  );
+                }
+                return (
+                  <Text
+                    // biome-ignore lint/suspicious/noArrayIndexKey: rows are laid out again each frame
+                    key={index}
+                    inverse={row.selected}
+                    dimColor={row.dimmed}
+                    color={row.warning ? warningColor : undefined}
+                    wrap="truncate-end"
+                  >
+                    {fit(lead, inner)}
+                  </Text>
+                );
+              })}
             </Box>
           ) : settings !== undefined ? (
             <SettingsView rows={settings} height={layout.sessionViewHeight} />
@@ -397,8 +415,9 @@ export function Frame({
       </Sides>
       {layout.modelRows > 0 ? (
         <Sides height={layout.modelRows} inner={inner}>
-          {modelLines.slice(0, layout.modelRows).map((line) => (
-            <Text key={line} wrap="truncate-end">
+          {modelLines.slice(0, layout.modelRows).map((line, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: at most two rows, laid out each frame
+            <Text key={index} wrap="truncate-end">
               {truncate(oneLine(line), inner)}
             </Text>
           ))}

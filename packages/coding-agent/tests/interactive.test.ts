@@ -2629,6 +2629,51 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
     }
   });
 
+  it("reports blocked providers from models.json in model.list and refuses them in model.select", async () => {
+    await writeFile(
+      join(agentHome, "models.json"),
+      JSON.stringify({
+        providers: {
+          openai: {
+            baseUrl: "https://proxy.example/v1",
+          },
+          "bad-custom": {
+            api: "openai-responses",
+            baseUrl: "not-a-url",
+            apiKeyEnv: "BAD_CUSTOM_KEY",
+            models: [{ id: "bad-model", name: "Bad Model" }],
+          },
+        },
+      }),
+    );
+    const run = start({ env: { GOOGLE_API_KEY: secret, OPENAI_API_KEY: "sk-openai-blocked" } });
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      const listed = await run.tui.act("model.list", {});
+      if (!listed.ok) throw new Error(JSON.stringify(listed));
+      expect(listed.problems.length).toBeGreaterThan(0);
+      expect(listed.providers).toContainEqual(
+        expect.objectContaining({
+          provider: "openai",
+          label: expect.stringContaining("blocked (configuration)"),
+        }),
+      );
+      const blockedModel = listed.models.find(({ provider }) => provider === "openai");
+      if (blockedModel === undefined) throw new Error("Expected a blocked openai model");
+      expect(blockedModel).toMatchObject({
+        available: false,
+        blocked: true,
+        refusal: `openai/${blockedModel.id} is blocked (configuration): run coding-agent models --all`,
+      });
+      expect(await run.tui.act("model.select", shown(blockedModel))).toMatchObject({
+        ok: false,
+        reason: { code: "blocked" },
+      });
+    } finally {
+      await quit(run);
+    }
+  });
+
   it("validates exact selection, carries it through Ctrl+N and creates no empty Session", async () => {
     const run = start({ sessionIds: [SESSION_ID, NEW_ID] });
     try {
@@ -2666,7 +2711,14 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
       ]);
       expect(run.tui.latest().session.model).toMatchObject(shown(flash));
       expect(run.tui.latest().run?.selection?.model).toMatchObject(shown(lite));
-      expect(notices(run.tui.latest()).at(-1)).toContain(`This run keeps google/${lite.id}`);
+      expect(notices(run.tui.latest()).at(-1)).toBe(
+        `Next Agent Run uses google/${flash.id} · thinking default. This run keeps google/${lite.id} · default.`,
+      );
+      expect(await submit(run.tui, "/model flash")).toEqual({
+        ok: true,
+        handled: true,
+        clientAction: { type: "open_model_selector", query: "flash" },
+      });
       await decide(run.tui, "allow");
       await awaitIdle(run.tui);
       await runCodingTask(run.tui, "next task");

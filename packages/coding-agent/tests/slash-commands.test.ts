@@ -76,6 +76,15 @@ describe("SlashCommandRegistry.lookup for Built-in Slash Commands", () => {
       focus: "keep the API notes\n  and the test plan",
     });
   });
+
+  it("resolves /model with empty or trimmed reference text", () => {
+    expect(registry.lookup("/model")).toEqual({ kind: "builtin", name: "model", reference: "" });
+    expect(registry.lookup("/model   google/gemini-2.5-flash  ")).toEqual({
+      kind: "builtin",
+      name: "model",
+      reference: "google/gemini-2.5-flash",
+    });
+  });
 });
 
 describe("SlashCommandRegistry.lookup fallthrough", () => {

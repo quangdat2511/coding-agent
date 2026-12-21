@@ -55,6 +55,7 @@ import {
   withExtensionShortcuts,
 } from "./keys.ts";
 import {
+  isCurrentModel,
   modelRef,
   modelRowsOf,
   modelSearchLayout,
@@ -1589,7 +1590,7 @@ export function mountTui(
     if (selector === undefined || selectingModel) return;
     const row = modelRowsOf(selector)[selector.selected];
     if (row === undefined) return;
-    if ((row.available || row.current) && sameModel(model.session.model, row)) {
+    if (isCurrentModel(row, model.session.model)) {
       input = { ...input, modelSelector: undefined };
       return;
     }
