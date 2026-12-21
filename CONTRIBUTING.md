@@ -193,7 +193,7 @@ Quy ước của nhóm: nếu conflict nằm ở phần code của người khá
 
 | Mục | Nội dung |
 |-----|----------|
-| Tóm tắt | Trước, sau, vì sao, phần chưa làm, mã ticket (ví dụ `CDA-12`, GitHub tự chuyển thành link Jira). Mỗi dòng tối đa 2 câu. Chưa làm là chỗ duy nhất ghi việc để lại cho sau. Dòng Ticket ghi thêm ticket mà PR dựa trên và mở đường cho, nếu PR nằm trong một chuỗi ticket. Nếu acceptance criteria (AC) của ticket đã sửa trong lúc làm thì ghi AC nào đổi. |
+| Tóm tắt | Trước, sau, vì sao, phần chưa làm, mã ticket (ví dụ `CDA-12`, GitHub tự chuyển thành link Jira). Xem quy tắc riêng bên dưới bảng. |
 | Ví dụ | Hành vi mới qua một ví dụ cụ thể: output TUI/CLI, Tool Result, chuỗi Run Event, ... Nếu sửa hành vi có sẵn thì để cả trước và sau. PR không có hành vi mới thì ghi `Không có: <lý do>` |
 | Thay đổi | Bản đồ diff, thứ tự nên đọc, thay đổi interface giữa các package. Nếu docs, ADR hay CONTEXT.md bị ảnh hưởng mà không sửa thì ghi lý do. |
 | Flow | Sơ đồ Mermaid, bắt buộc khi PR thêm hoặc đổi luồng chạy qua từ 2 thành phần trở lên, thêm hoặc đổi trạng thái của Agent Run, hoặc có vấn đề về thứ tự xử lý, chạy đồng thời |
@@ -202,7 +202,20 @@ Quy ước của nhóm: nếu conflict nằm ở phần code của người khá
 | Rủi ro | Rủi ro đã biết của phần được merge. Không chép lại việc để lại cho sau (đã ở Chưa làm) hay phần chưa kiểm thử (đã ở Kiểm thử). |
 | Checklist | 5 ô chủ PR tự đánh giá, là những việc CI không kiểm được. |
 
-**Tóm tắt** luôn phải có. **Ví dụ** luôn giữ tiêu đề mục. Các mục khác không áp dụng thì xóa. Mỗi ý chỉ ghi ở một mục, mục khác cần nhắc tới thì trỏ sang thay vì chép lại. Không cần ghi lại loại thay đổi (đã có trong tiêu đề PR) hay liệt kê lại các lệnh mà CI đã chạy.
+Quy tắc riêng cho mục **Tóm tắt**:
+
+- Mỗi dòng tối đa 2 câu.
+- Chưa làm là chỗ duy nhất ghi việc để lại cho sau.
+- Nếu PR nằm trong một chuỗi ticket, dòng Ticket ghi thêm ticket mà PR dựa trên và ticket mà PR mở đường cho.
+- Nếu acceptance criteria (AC) của ticket đã sửa trong lúc làm thì ghi AC nào đổi.
+
+Quy tắc chung cho các mục:
+
+- **Tóm tắt** luôn phải có.
+- **Ví dụ** luôn giữ tiêu đề mục.
+- Các mục khác không áp dụng thì xóa.
+- Mỗi ý chỉ ghi ở một mục. Mục khác cần nhắc tới thì trỏ sang thay vì chép lại.
+- Không cần ghi lại loại thay đổi (đã có trong tiêu đề PR) hay liệt kê lại các lệnh mà CI đã chạy.
 
 PR tham khảo cách viết: [#76](https://github.com/quangdat2511/coding-agent/pull/76) cho mục Ví dụ và bảng Quyết định thiết kế. [#71](https://github.com/quangdat2511/coding-agent/pull/71) cho mục Flow, sơ đồ chỉ đúng chỗ Gemini từng trả lỗi 400. Hai PR này viết theo bản template trước, khi mục cuối còn tên là Rủi ro và ngoài phạm vi.
 
@@ -228,9 +241,31 @@ Trong lúc chưa tự review xong, để PR ở trạng thái **Draft** để tr
 
 **Chỉ chủ PR** mới được chuyển qua lại giữa **Draft** và **Ready for review**. Người khác (kể cả reviewer) không tự ý chuyển trạng thái PR của người khác theo cả hai chiều, vì chỉ chủ PR mới biết PR đã thực sự sẵn sàng hay chưa.
 
-Khi PR được mở ở trạng thái **Ready for review**, hoặc chuyển từ **Draft** sang **Ready for review**, GitHub Actions tự tạo một post trong kênh `#ticket-forum` trên Discord, tag chủ PR và các reviewer đã được request. Reviewer được request sau, review mới (tag chủ PR; comment liên tiếp của cùng một reviewer được gộp thành một tin, gửi sau khi reviewer ngừng comment 2 phút), PR chuyển về Draft, mở lại, merge hoặc đóng đều được báo vào cùng post đó. Khi PR được merge hoặc đóng, post tự được đóng (archive) sau tin báo. Nếu PR mở lại thì post cũng tự mở lại. Bot không báo khi chủ PR push commit mới. Sửa xong thì chủ PR request review lại, và tin báo request review sẽ tag reviewer. Mỗi lần `main` có commit mới, bot gộp thử từng PR đang Ready với `main`: nếu PR vừa bị conflict thì bot tag chủ PR. PR chỉ bị cũ so với `main` mà không conflict thì bot không báo, vì PR vẫn merge được. Khi PR còn conflict, GitHub không chạy CI và không báo review vào Discord. Review trong lúc đó được bot báo bù ở lần push kế tiếp của chủ PR. Reviewer nào quá 24 giờ kể từ khi được request mà chưa review thì bot tag người đó trong giờ đầu tiên sau mốc 24 giờ, rồi cứ mỗi 24 giờ nhắc lại cho tới khi họ review. **Không tạo post cho PR bằng tay**, để tránh mỗi PR có hai post. Cấu hình xem [scripts/README.md](scripts/README.md#discord-pr-posts).
-
 Ngay khi PR được mở (kể cả Draft), ticket tự chuyển sang `In Review` ([Bước 1](#bước-1-nhận-ticket-trên-jira)).
+
+### Thông báo PR trên Discord
+
+GitHub Actions báo trạng thái của PR vào kênh `#ticket-forum` trên Discord. Mỗi PR có đúng một post. **Không tạo post cho PR bằng tay**, để tránh mỗi PR có hai post. Cấu hình xem [scripts/README.md](scripts/README.md#discord-pr-posts).
+
+Bot tạo post khi PR được mở ở trạng thái **Ready for review**, hoặc khi PR chuyển từ **Draft** sang **Ready for review**. Post tag chủ PR và các reviewer đã được request.
+
+Sau đó, bot báo các sự kiện sau vào cùng post:
+
+| Sự kiện | Bot tag ai | Ghi chú |
+|---------|------------|---------|
+| Request thêm reviewer, hoặc request review lại | Reviewer | Sửa xong thì chủ PR request review lại để bot tag reviewer |
+| Review mới | Chủ PR | Comment liên tiếp của cùng một reviewer được gộp thành một tin. Bot gửi tin sau khi reviewer ngừng comment 2 phút |
+| PR chuyển về Draft | | |
+| PR mở lại | | Post tự mở lại |
+| PR được merge hoặc đóng | | Post tự đóng (archive) sau tin báo |
+| PR vừa bị conflict với `main` | Chủ PR | Mỗi lần `main` có commit mới, bot gộp thử từng PR đang Ready với `main` |
+| Reviewer quá 24 giờ chưa review | Reviewer đó | Bot tag trong giờ đầu tiên sau mốc 24 giờ, rồi nhắc lại mỗi 24 giờ cho tới khi người đó review |
+
+Bot không báo trong các trường hợp sau:
+
+- Chủ PR push commit mới.
+- PR chỉ cũ so với `main` mà không conflict, vì PR vẫn merge được.
+- Có review trong lúc PR còn conflict, vì khi đó GitHub không chạy CI và không báo review vào Discord. Bot báo bù các review này ở lần push kế tiếp của chủ PR.
 
 ---
 
@@ -251,13 +286,14 @@ Nếu trong lúc chờ review mà PR bị conflict với `main` hoặc CI chuy�
 - **Chọn reviewer hợp lý**. Lưu ý mọi reviewer đều phải approve thì PR mới được merge ([Bước 8](#bước-8-merge)).
 - Chủ động **request reviewer** ngay khi PR chuyển sang **Ready for review**, không chờ người khác tự vào xem.
 - Sửa theo góp ý thì push commit mới lên cùng branch (không cần tạo PR mới).
+- Nếu reviewer comment rằng mô tả PR còn thiếu hoặc chưa rõ, trả lời bằng cách sửa mô tả, không chỉ trả lời trong comment.
 - Nếu đã quá thời hạn review (24 giờ) mà chưa nhận được phản hồi, bot tự tag reviewer trong post Discord của PR. Chủ PR vẫn nên chủ động **nhắc lại reviewer** để tránh PR bị treo quá lâu.
 
 ### Với reviewer
 
 - **Bắt buộc review** PR khi được request. Nếu thấy việc mình được request review là không hợp lý, **nêu ý kiến** với chủ PR, không im lặng và bỏ qua không review.
 - Chủ động **sắp xếp thời gian review sớm nhất có thể** ngay khi được request, để branch không bị giữ lâu, đúng tinh thần short-lived branch và giúp PR được merge sớm. Phải review xong **trong vòng 24 giờ** kể từ khi được request (hoặc từ khi PR chuyển sang **Ready for review** hay được mở lại, nếu việc đó xảy ra sau).
-- Đọc **Tóm tắt** và **Ví dụ** trong mô tả PR trước. Nếu chỉ đọc hai mục này mà chưa trả lời được PR thay đổi hành vi gì, vì sao, và chưa làm gì, comment chỉ ra phần còn thiếu hoặc chưa rõ (Trước, Sau, Vì sao, Chưa làm hoặc Ví dụ), kèm câu hỏi cụ thể mà mình chưa trả lời được, để chủ PR sửa mô tả trước, chưa review code. Chủ PR trả lời bằng cách sửa mô tả, không chỉ trả lời trong comment.
+- Đọc **Tóm tắt** và **Ví dụ** trong mô tả PR trước khi đọc code. Nếu chỉ đọc hai mục này mà chưa trả lời được PR thay đổi hành vi gì, vì sao, và chưa làm gì, thì chưa review code. Thay vào đó, comment chỉ ra phần còn thiếu hoặc chưa rõ (Trước, Sau, Vì sao, Chưa làm hoặc Ví dụ), kèm câu hỏi cụ thể mà mình chưa trả lời được.
 - Để lại comment cụ thể, gắn với dòng code cần góp ý.
 - Chỉ approve khi đã hiểu rõ chủ PR đang làm gì và đồng ý với thay đổi cũng như hướng triển khai đó.
 - Có thể dùng AI hỗ trợ quá trình review và gợi ý nội dung comment, nhưng phải **tự đánh giá gợi ý đó có hợp lý không trước khi đăng comment** - không copy-paste nguyên văn suggestion của AI khi chưa hiểu rõ.
