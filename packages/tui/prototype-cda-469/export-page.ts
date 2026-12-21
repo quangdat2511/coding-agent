@@ -27,7 +27,10 @@ const view: SessionViewEntry[] = [
     toolName: "read",
     summary: "src/dates.ts",
     status: "succeeded",
-    result: { content: "export function parse(s: string) {\n\treturn new Date(s);\n}", isError: false },
+    result: {
+      content: "export function parse(s: string) {\n\treturn new Date(s);\n}",
+      isError: false,
+    },
   },
   {
     kind: "tool_call",
@@ -134,11 +137,11 @@ const view: SessionViewEntry[] = [
   },
 ];
 
-const escape = (text: string): string =>
+const escapeHtml = (text: string): string =>
   text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 const span = ({ text, tone }: { text: string; tone?: Tone }): string =>
-  tone === undefined ? escape(text) : `<span class="t-${tone}">${escape(text)}</span>`;
+  tone === undefined ? escapeHtml(text) : `<span class="t-${tone}">${escapeHtml(text)}</span>`;
 
 const CSS = `
 :root { color-scheme: light dark; --bg: #fafafa; --fg: #1f2328; --card: #fff; --line: #d0d7de;
@@ -168,9 +171,9 @@ function page(body: string): string {
 <html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escape("Fix the failing date test")} · Coding Agent Session</title>
+<title>${escapeHtml("Fix the failing date test")} · Coding Agent Session</title>
 <style>${CSS}</style></head><body>
-<header><h1>${escape("Fix the failing date test")}</h1><dl>
+<header><h1>${escapeHtml("Fix the failing date test")}</h1><dl>
 <dt>Session</dt><dd>0193f2c4-7a1e-7c3b-9d2e-5f6a7b8c9d0e</dd>
 <dt>Repository</dt><dd>coding-agent</dd>
 <dt>Model</dt><dd>opencode/deepseek-v4.1-flash</dd>
@@ -185,9 +188,7 @@ function page(body: string): string {
 
 // Variant A: the whole view as the terminal would draw it at 100 columns.
 const rowsA = sessionViewRows(view, 100, "expanded");
-const variantA = page(
-  `<pre>${rowsA.map((row) => row.spans.map(span).join("")).join("\n")}</pre>`,
-);
+const variantA = page(`<pre>${rowsA.map((row) => row.spans.map(span).join("")).join("\n")}</pre>`);
 
 // Variant B: one block per entry, unwrapped, notes in <details>.
 const WIDE = 10_000;
@@ -199,7 +200,11 @@ const blocks = view.map((entry) => {
     const collapsed = lines("collapsed");
     const expanded = lines("expanded");
     const head = collapsed.slice(0, -1);
-    const summary = collapsed.at(-1)?.replace(/ · Ctrl\+O shows them/, "").replace("▸ ", "") ?? "";
+    const summary =
+      collapsed
+        .at(-1)
+        ?.replace(/ · Ctrl\+O shows them/, "")
+        .replace("▸ ", "") ?? "";
     const body = expanded.slice(head.length);
     return `<section class="entry ${kind}"><pre>${head.join("\n")}</pre><details><summary>${summary.trim()}</summary><pre>${body.join("\n")}</pre></details></section>`;
   }
