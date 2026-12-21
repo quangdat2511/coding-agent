@@ -517,6 +517,11 @@ An automated test enforces the `"auto-approve"` path: on each backend an evaluat
 
 **In-process Extensions ([CDA-230](https://datn-fit-hcmus.atlassian.net/browse/CDA-230)).** User Extensions execute in-process on Bun without VM, heap, or OS-sandbox isolation, so explicit opt-in and trust gating (`ExtensionTrustGate`, fail-closed for repository-local extensions, [ADR 0011](./0011-extensions-api.md) §2.6) are the primary security boundary rather than process isolation. As defense-in-depth, immediately at startup Coding Agent snapshots every present variable in the combined startup credential-name set into an internal closure-held map (never exposed to Extensions, used by `resolveAgentRunSettings` and `ADR 0009 §9.5` session-switch checks such as `Ctrl+R`) and deletes every variable in that set from `process.env` (case-insensitively on Windows) **before loading any User Extension**, preventing accidental `process.env` reads or inheritance by extension-spawned child processes. **Amendment (CDA-374).** The snapshot also includes Provider Logins from the Credentials File before User Extensions load. All Extension diagnostics, Session notices, and error messages pass through the composed multi-credential redactor `redactorOfAll(snapshot)` (implemented in `CDA-235`, since `redactorOf` in `packages/coding-agent/src/diagnostics.ts` accepts only a single credential). The add-only redactor retains both old and new access and refresh values when a flow refreshes a Provider Login. `TerminalBench Evaluation` loads zero User Extensions (`ADR 0005 §5`), leaving the `"auto-approve"` evaluation guarantee above unaffected.
 
+**Amendment (CDA-380).** Extension provider registration does not expand the startup credential
+snapshot or scrub set. An Extension may explicitly reference any name already captured before User
+Extensions load, but no Extension API exposes its resolved value. This is trusted in-process use
+at the declared endpoint, governed by the Extension Trust Gate, without sandbox isolation.
+
 ## Consequences
 
 - **TypeBox adoption**: Packages declaring or validating tools will standardize on `typebox` (TypeBox 1.x).

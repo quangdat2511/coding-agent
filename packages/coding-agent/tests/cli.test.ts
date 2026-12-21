@@ -1004,3 +1004,114 @@ describe("extension CLI startup", () => {
     60_000,
   );
 });
+
+describe("Extension Model Providers", () => {
+  const chatFixture =
+    'data: {"id":"turn","object":"chat.completion.chunk","created":1,"model":"company-model","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+
+  it.skipIf(!cleanChain).each([
+    { variant: "messages", credentialName: "ANTHROPIC_API_KEY", path: "/v1/messages" },
+    { variant: "chat_completions", credentialName: "OPENAI_API_KEY", path: "/chat/completions" },
+  ])(
+    "runs a declared $variant model through its adapter",
+    async ({ variant, credentialName, path }) => {
+      await withTemporaryDirectory(async (directory) => {
+        const fixture =
+          variant === "messages"
+            ? await Bun.file(join(import.meta.dir, "fixtures/anthropic/text-turn.txt")).text()
+            : chatFixture;
+        const requests: { path: string; key: string | null; model: string }[] = [];
+        const server = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          async fetch(request) {
+            const body = (await request.json()) as { model: string };
+            requests.push({
+              path: new URL(request.url).pathname,
+              key:
+                variant === "messages"
+                  ? request.headers.get("x-api-key")
+                  : request.headers.get("authorization"),
+              model: body.model,
+            });
+            return new Response(fixture, { headers: { "content-type": "text/event-stream" } });
+          },
+        });
+        try {
+          await Bun.write(join(directory, "task.md"), "Say hello.");
+          const declaration = {
+            id: "company",
+            variant,
+            baseUrl: `${server.url.origin}///`,
+            apiKeyEnv: credentialName,
+            models: [{ id: "company-model" }],
+          };
+          await Bun.write(
+            join(directory, "provider.ts"),
+            `
+          export default (api) => {
+            if (process.env[${JSON.stringify(credentialName)}] !== undefined) throw new Error("Credential was not scrubbed");
+            const result = api.registerProvider(${JSON.stringify(declaration)});
+            if (result.status !== "staged") throw new Error("Expected provisional registration");
+          };
+        `,
+          );
+          const result = await run(
+            [
+              ...validRun({ "--provider": "company", "--model": "company-model" }),
+              "--extension",
+              "provider.ts",
+            ],
+            directory,
+            { [credentialName]: secret, CODING_AGENT_HOME: join(directory, "home") },
+          );
+          expect(result.stderr).not.toContain(secret);
+          expect(result.exitCode).toBe(0);
+          expect(requests).toEqual([
+            {
+              path,
+              key: variant === "messages" ? secret : `Bearer ${secret}`,
+              model: "company-model",
+            },
+          ]);
+        } finally {
+          await server.stop(true);
+        }
+      });
+    },
+  );
+
+  it.skipIf(!cleanChain)(
+    "fails explicit setup when an Extension ignores a provider rejection",
+    async () => {
+      await withTemporaryDirectory(async (directory) => {
+        await Bun.write(join(directory, "task.md"), "Say hello.");
+        await Bun.write(
+          join(directory, "provider.ts"),
+          `
+        export default (api) => {
+          process.env.LATE_COMPANY_KEY = "synthetic-injected-credential";
+          api.registerProvider({
+            id: "company", variant: "messages", baseUrl: "http://127.0.0.1:1",
+            apiKeyEnv: "LATE_COMPANY_KEY", models: [{ id: "company-model" }],
+          });
+        };
+      `,
+        );
+        const result = await run(
+          [
+            ...validRun({ "--provider": "company", "--model": "company-model" }),
+            "--extension",
+            "provider.ts",
+          ],
+          directory,
+          { CODING_AGENT_HOME: join(directory, "home") },
+        );
+        expect(result.exitCode).toBe(2);
+        expect(result.stderr).toContain("credential_not_snapshotted");
+        expect(result.stderr).not.toContain("synthetic-injected-credential");
+        expect(existsSync(join(directory, "out"))).toBe(false);
+      });
+    },
+  );
+});

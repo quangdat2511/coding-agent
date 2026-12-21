@@ -1,4 +1,5 @@
 import type { TObject } from "typebox";
+import { beginExtensionProviderTransaction } from "./providers.ts";
 import type {
   ExtensionAPI,
   ExtensionCommandOptions,
@@ -168,6 +169,7 @@ export function createStagingTransaction(
 ): ExtensionTransaction {
   const validateCommands = options?.validateCommands ?? true;
   const readSettings = options?.getSettings;
+  const providers = beginExtensionProviderTransaction(extensionId, undefined, () => undefined);
   let stale = false;
   let committed = false;
   const hooks: ExtensionHookRegistration[] = [];
@@ -187,6 +189,7 @@ export function createStagingTransaction(
   }
 
   const api: ExtensionAPI = {
+    ...providers.api,
     on(event: ExtensionHookEventName, handler: (...args: never[]) => unknown) {
       assertActive();
       hooks.push({ event, handler });
@@ -237,6 +240,8 @@ export function createStagingTransaction(
   return {
     api,
     commit(): ExtensionRegistrations {
+      providers.assertCommittable();
+      providers.commit();
       committed = true;
       return {
         hooks: [...hooks],
@@ -250,6 +255,7 @@ export function createStagingTransaction(
       };
     },
     rollback(): void {
+      providers.invalidate();
       stale = true;
       hooks.length = 0;
       tools.length = 0;
@@ -262,6 +268,7 @@ export function createStagingTransaction(
       entries.length = 0;
     },
     invalidate(): void {
+      providers.invalidate();
       stale = true;
     },
   };

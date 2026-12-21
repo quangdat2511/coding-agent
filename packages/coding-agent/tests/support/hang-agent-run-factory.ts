@@ -8,6 +8,7 @@ plugin({
   setup(build) {
     build.onLoad({ filter: /[/\\]agent-run-factory\.ts$/ }, () => ({
       contents:
+        'export const prepareAgentRuns = () => { throw new Error("Unexpected Extension setup"); };\n' +
         "export const openRun = () => {\n" +
         "  setInterval(() => undefined, 1_000);\n" +
         "  return new Promise(() => undefined);\n" +

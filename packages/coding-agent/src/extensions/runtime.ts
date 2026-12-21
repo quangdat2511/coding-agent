@@ -26,6 +26,7 @@ import {
   unloadedExtensionEntriesNotice,
 } from "./entries.ts";
 import { type BuiltinExtensionDescriptor, type LoadedExtension, loadExtensions } from "./loader.ts";
+import { beginExtensionProviderTransaction, type ExtensionProviderDirectory } from "./providers.ts";
 import type {
   CacheWarmingDecisionEvent,
   ExtensionAPI,
@@ -152,6 +153,8 @@ export interface StartupExtensionsOptions {
    * `api.getSettings()` throws.
    */
   readonly getSettings?: () => ExtensionSettingsSnapshot;
+  readonly providerDirectory?: ExtensionProviderDirectory;
+  readonly onProviderConflict?: (message: string) => void;
 }
 
 export interface ExtensionRuntimeReloadLoadedEntry {
@@ -268,12 +271,19 @@ function createCompositeExtensionTransaction(params: {
   readonly toolManager: ExtensionToolManager;
   readonly entryStore: ExtensionEntryStore;
   readonly getSettings: (() => ExtensionSettingsSnapshot) | undefined;
+  readonly providerDirectory: ExtensionProviderDirectory | undefined;
+  readonly onProviderConflict: (message: string) => void;
 }): ExtensionTransaction {
   // `runnerTx` owns command validation/duplicate checks so composite loads validate once.
   const staging = createStagingTransaction(params.id, {
     validateCommands: false,
     getSettings: params.getSettings,
   });
+  const providers = beginExtensionProviderTransaction(
+    params.id,
+    params.providerDirectory,
+    params.onProviderConflict,
+  );
   const runnerTx = params.runner.beginExtensionLoad(params.id, params.source);
   const toolTx = params.toolManager.beginExtensionLoad({
     extensionId: params.id,
@@ -295,6 +305,7 @@ function createCompositeExtensionTransaction(params: {
   };
 
   const api: ExtensionAPI = {
+    ...providers.api,
     on(event: ExtensionHookEventName, handler: (...args: never[]) => unknown): void {
       registerHook(runnerTx.api, event, handler);
       registerHook(staging.api, event, handler);
@@ -345,6 +356,7 @@ function createCompositeExtensionTransaction(params: {
 
   const rollback = (): void => {
     phase = "rolled_back";
+    providers.invalidate();
     staging.rollback();
     toolTx.rollback();
     runnerTx.rollback();
@@ -356,18 +368,22 @@ function createCompositeExtensionTransaction(params: {
       // Commit tools first: wrapTool factory errors and mutation-downgrade violations reject cleanly
       // before mutating runner hooks or sections.
       try {
-        toolTx.commit();
+        providers.assertCommittable();
+        toolTx.commit(providers.assertCommittable);
         runnerTx.commit();
       } catch (error) {
         rollback();
         throw error;
       }
       phase = "committed";
-      return staging.commit();
+      const registrations = staging.commit();
+      providers.commit();
+      return registrations;
     },
     rollback,
     invalidate(): void {
       invalidated = true;
+      providers.invalidate();
       staging.invalidate();
     },
   };
@@ -578,6 +594,7 @@ export async function createStartupExtensionRuntime(
       handle.invalidate();
     }
     toolManager?.invalidate();
+    options.providerDirectory?.removeOwnedBy(new Set(loadedHandles.map(({ id }) => id)));
   };
 
   const instantiateAndLoad = async (params: {
@@ -641,6 +658,8 @@ export async function createStartupExtensionRuntime(
           toolManager: createdToolManager,
           entryStore,
           getSettings: options.getSettings,
+          providerDirectory: options.providerDirectory,
+          onProviderConflict: (message) => options.onProviderConflict?.(options.redact(message)),
         }),
     });
     loadedHandles = loadedResult.loaded;

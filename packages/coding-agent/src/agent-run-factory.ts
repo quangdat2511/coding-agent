@@ -609,8 +609,10 @@ export async function openRun(
   extensions?: AgentRunExtensionsBinding,
   signal?: AbortSignal,
   skills?: AgentRunSkillsBinding,
+  preparedWorkspace?: Extract<PreparedAgentRuns, { ok: true }>,
 ): Promise<AgentRunFactoryResult> {
-  const prepared = await prepareAgentRuns(config, launcher, env, cwd, extensions, skills);
+  const prepared =
+    preparedWorkspace ?? (await prepareAgentRuns(config, launcher, env, cwd, extensions, skills));
   if (!prepared.ok) return prepared;
   const { systemPrompt, toolNames, skippedInstructions, skillCatalogDiagnostic } = prepared;
   const runs = prepared.withModel(config);

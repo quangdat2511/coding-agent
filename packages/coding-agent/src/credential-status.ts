@@ -38,6 +38,7 @@ interface CredentialLabelInputs {
   readonly variable?: string;
   readonly requiredEnvVars?: readonly string[];
   readonly modelsFileEnv?: boolean;
+  readonly extensionId?: string;
   readonly subscriptionLogin?: boolean;
 }
 
@@ -48,9 +49,14 @@ export function formatCredentialLabel(
     variable,
     requiredEnvVars,
     modelsFileEnv,
+    extensionId,
     subscriptionLogin,
   }: CredentialLabelInputs,
 ): string {
+  const extensionLabel =
+    extensionId === undefined
+      ? undefined
+      : `${variable ?? requiredEnvVars?.[0]} (extension: ${extensionId})`;
   if (status.state === "failing") {
     switch (status.failure.kind) {
       case "key_command_failed":
@@ -58,7 +64,7 @@ export function formatCredentialLabel(
       case "login_expired":
         return `⚠ sign-in expired: run /login ${providerId}`;
       case "request_rejected":
-        return `⚠ last request rejected (${status.failure.httpStatus})`;
+        return `⚠ last request rejected (${status.failure.httpStatus})${extensionLabel === undefined ? "" : ` — ${extensionLabel}`}`;
     }
   }
 
@@ -70,10 +76,12 @@ export function formatCredentialLabel(
     case "models_file_env":
       return variable === undefined ? "models.json" : `${variable} (models.json)`;
     case "extension_env":
+      return extensionLabel ?? variable ?? "environment";
     case "environment":
       return variable ?? "environment";
     case "none":
       if (status.state === "keyless") return "no key needed";
+      if (extensionLabel !== undefined) return `no credential: ${extensionLabel} is not set`;
       if (!requiredEnvVars?.length) return "no credential";
       return modelsFileEnv
         ? `no credential: ${requiredEnvVars[0]} is not set`

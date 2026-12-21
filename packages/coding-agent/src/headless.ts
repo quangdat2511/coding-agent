@@ -6,6 +6,8 @@ import {
   type AgentRunFactoryResult,
   type AgentRunSkillsBinding,
   openRun,
+  type PreparedAgentRuns,
+  prepareAgentRuns,
 } from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
@@ -26,6 +28,7 @@ import {
   type RunConfig,
   removeCreated,
   resolveRunConfig,
+  resolveWorkspaceSettings,
 } from "./run-config.ts";
 import { openRunFiles, type RunFiles, type RunRecord } from "./run-files.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
@@ -279,14 +282,13 @@ export async function runHeadlessWithDirectory(
   }
   const settings = settingsManager.getSettings();
 
-  const resolved = await resolveRunConfig(options.args, {
-    cwd: options.cwd,
-    env: safeEnv,
-    credentials,
-    providerDirectory,
-  });
-  if (!resolved.ok) return refuse(resolved, stderr);
-  const { config, createdDirectories } = resolved;
+  const cliExtensions = options.args.extensions ?? [];
+  const configContext = { cwd: options.cwd, env: safeEnv, credentials, providerDirectory };
+  // Preserve the ordinary startup checks when no Extension can contribute the chosen model.
+  const earlyConfig =
+    cliExtensions.length === 0 ? await resolveRunConfig(options.args, configContext) : undefined;
+  if (earlyConfig?.ok === false) return refuse(earlyConfig, stderr);
+  let createdDirectories = earlyConfig?.createdDirectories ?? [];
 
   let running = false;
   let files: RunFiles | undefined;
@@ -298,10 +300,17 @@ export async function runHeadlessWithDirectory(
   let activeCancel: () => Promise<boolean> = async () => false;
   try {
     const sessionId = crypto.randomUUID();
-    const cliExtensions = options.args.extensions ?? [];
     const cliSkills = options.args.skills ?? [];
     let finalizedSkills: SkillDiscoveryResult | undefined;
     let skillsBinding: AgentRunSkillsBinding | undefined;
+    let prepared: Extract<PreparedAgentRuns, { ok: true }> | undefined;
+
+    const checkedWorkspace =
+      earlyConfig === undefined
+        ? await resolveWorkspaceSettings(options.args, configContext)
+        : { ok: true as const, value: earlyConfig.config };
+    if (!checkedWorkspace.ok) return refuse(checkedWorkspace, stderr);
+    const workspace = checkedWorkspace.value;
     // Zero-skill / zero-extension fast path (ADR 0005 §5, ADR 0011 §2.3, ADR 0015 §7.3):
     // Headless auto-discovery stays off by default, and skips both Skill discovery and Extension
     // startup completely when neither `--skill` nor `--extension` is passed.
@@ -310,7 +319,7 @@ export async function runHeadlessWithDirectory(
       // up `createdDirectories` and exit 2 before Extension `setup()`, `run.json`, or `Agent Run`.
       const staticSkills = await discoverSkills({
         codingAgentHome: home,
-        repoRoot: config.repoRoot,
+        repoRoot: workspace.repoRoot,
         cwd: options.cwd,
         mode: "startup",
         cliPaths: cliSkills,
@@ -331,11 +340,13 @@ export async function runHeadlessWithDirectory(
           mode: "headless",
           sessionId,
           codingAgentHome: home,
-          repoRoot: config.repoRoot,
+          repoRoot: workspace.repoRoot,
           cwd: options.cwd,
           noExtensions: true,
           cliExtensions,
           redact,
+          providerDirectory: effectiveStartup.extensionProviders,
+          onProviderConflict: (message) => stderr(diagnostic(message)),
           cancelRun: () => activeCancel(),
           onDiagnostic: (diag) => stderr(diagnostic(diag.message)),
           onToolDiagnostic: (diag) => stderr(diagnostic(`${diag.extensionId}: ${diag.message}`)),
@@ -370,21 +381,40 @@ export async function runHeadlessWithDirectory(
       };
     }
 
+    const runSettings = {
+      redact,
+      getSettings: () => settings,
+      onThrashGuard: () => stderr(diagnostic(AUTOMATIC_COMPACTION_STOPPED_NOTICE)),
+      cacheRetention: resolveCacheRetention(undefined, safeEnv),
+      sessionId,
+    };
+    if (extensionRuntime !== undefined) {
+      const result = await prepareAgentRuns(
+        { ...workspace, ...runSettings, approvalPolicy: options.args.approvalPolicy },
+        options.launcher,
+        safeEnv,
+        options.cwd,
+        extensionRuntime.binding,
+        skillsBinding,
+      );
+      if (!result.ok) return refuse(result, stderr);
+      prepared = result;
+    }
+
+    const resolved = earlyConfig ?? (await resolveRunConfig(options.args, configContext));
+    if (!resolved.ok) return refuse(resolved, stderr);
+    const { config } = resolved;
+    createdDirectories = resolved.createdDirectories;
+
     const opened = await (options.openRun ?? openRun)(
-      {
-        ...config,
-        redact,
-        getSettings: () => settings,
-        onThrashGuard: () => stderr(diagnostic(AUTOMATIC_COMPACTION_STOPPED_NOTICE)),
-        cacheRetention: resolveCacheRetention(undefined, safeEnv),
-        sessionId,
-      },
+      { ...config, ...runSettings },
       options.launcher,
       safeEnv,
       options.cwd,
       extensionRuntime?.binding,
       options.signal,
       skillsBinding,
+      prepared,
     );
     if (!opened.ok) {
       await removeCreated(createdDirectories);

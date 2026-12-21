@@ -230,13 +230,20 @@ export async function runInteractiveWithDirectory(
     return 2;
   }
   if (signal.aborted) return 130;
-  // Given flags depend on no Session file, so a typo is refused before a lock or a Worktree.
+  // An explicitly named reserved provider cannot gain models through Extension setup.
   const given = options.args.model;
-  const givenModel =
-    given === undefined
-      ? undefined
-      : resolveGivenModelSettings(given.id, given.provider, providerDirectory, credentials);
-  if (givenModel?.ok === false) return refuse(givenModel.message);
+  if (
+    given?.provider !== undefined &&
+    effectiveStartup.extensionProviders.isReserved(given.provider)
+  ) {
+    const checked = resolveGivenModelSettings(
+      given.id,
+      given.provider,
+      providerDirectory,
+      credentials,
+    );
+    if (!checked.ok) return refuse(checked.message);
+  }
 
   // A new Session takes its lock as it is created, before its file exists (ADR 0009 §5.1). The lock
   // is released only once the Agent Run has settled and the TUI is gone, and in a synchronous
@@ -370,6 +377,8 @@ export async function runInteractiveWithDirectory(
       ...(options.args.extensions !== undefined ? { cliExtensions: options.args.extensions } : {}),
       ...(options.builtins !== undefined ? { builtins: options.builtins } : {}),
       redact,
+      providerDirectory: effectiveStartup.extensionProviders,
+      onProviderConflict: (message) => emitExtensionNotice(message, "warning"),
       commandActions: {
         waitForIdle: (signal) => commandPort().waitForIdle(signal),
         newSession: (opts) => commandPort().newSession(opts),
@@ -511,6 +520,10 @@ export async function runInteractiveWithDirectory(
     if (signal.aborted) return 130;
 
     // Resolve the chosen source under the lock, before writing to the Session file (§9.5).
+    const givenModel =
+      given === undefined
+        ? undefined
+        : resolveGivenModelSettings(given.id, given.provider, providerDirectory, credentials);
     const defaultModel = defaultModelOf(settingsManager);
     const chosen =
       givenModel ??

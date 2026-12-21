@@ -9,7 +9,12 @@ import type {
   ToolOutcome,
   WorkspaceResolver,
 } from "@coding-agent/agent-core";
-import type { CacheWarmingAction, CacheWarmingMode, ThinkingLevel } from "@coding-agent/ai";
+import type {
+  CacheWarmingAction,
+  CacheWarmingMode,
+  CustomModelConfig,
+  ThinkingLevel,
+} from "@coding-agent/ai";
 import type { Static, TObject, TSchema } from "typebox";
 
 export type {
@@ -350,6 +355,41 @@ export interface ExtensionSettingsSnapshot {
   readonly scopedModels: readonly ExtensionScopedModel[];
 }
 
+// --- Extension Model Providers ---
+
+export interface ExtensionProviderDeclaration {
+  readonly id: string;
+  readonly name?: string;
+  readonly variant: "messages" | "chat_completions";
+  readonly baseUrl: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly apiKeyEnv?: string;
+  readonly models: readonly CustomModelConfig[];
+}
+
+export interface ExtensionProviderProblem {
+  readonly code:
+    | "invalid_declaration"
+    | "reserved_provider_id"
+    | "duplicate_registration"
+    | "credential_not_snapshotted"
+    | "not_owner";
+  readonly path?: string;
+  readonly message: string;
+}
+
+export type ExtensionProviderUpdate =
+  | { readonly status: "staged" }
+  | {
+      readonly status: "applied";
+      readonly change: "registered" | "replaced" | "removed";
+    }
+  | {
+      readonly status: "skipped";
+      readonly reason: "provider_conflict" | "not_registered";
+    }
+  | { readonly status: "rejected"; readonly problems: readonly ExtensionProviderProblem[] };
+
 // --- ExtensionAPI ---
 
 export interface ExtensionAPI {
@@ -401,6 +441,8 @@ export interface ExtensionAPI {
   registerTool<S extends TObject>(definition: ExtensionToolDefinition<S>): void;
   wrapTool(name: string, wrapper: (base: WrappedToolBase) => ExtensionToolWrapper): void;
   unregisterTool(name: string): void;
+  registerProvider(declaration: ExtensionProviderDeclaration): ExtensionProviderUpdate;
+  unregisterProvider(providerId: string): ExtensionProviderUpdate;
   registerSystemPromptSection(section: ExtensionSystemPromptSection): void;
   registerShortcut(name: string, options: ExtensionShortcutOptions): void;
   registerCommand(name: string, options: ExtensionCommandOptions): void;

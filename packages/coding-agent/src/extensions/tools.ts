@@ -112,7 +112,7 @@ export interface ExtensionToolLoadTransaction {
    * (for example, an invalid wrapper or mutation downgrade), the transaction automatically
    * rolls back and transitions to the rolled-back state without mutating the registry.
    */
-  commit(): void;
+  commit(validate?: () => void): void;
   rollback(): void;
 }
 
@@ -960,7 +960,7 @@ export function createExtensionToolManager(
 
       return {
         api,
-        commit(): void {
+        commit(validate): void {
           ensureNotInvalidated(owner.extensionId);
           if (phase !== "loading") return;
 
@@ -987,6 +987,7 @@ export function createExtensionToolManager(
                 applyWrap(commitCtx, stagedOp.name, stagedOp.wrapper);
               }
             }
+            validate?.();
           } catch (error) {
             rollback();
             throw error;

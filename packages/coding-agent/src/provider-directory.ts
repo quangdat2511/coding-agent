@@ -31,18 +31,25 @@ import {
   SHORT_CREDENTIAL_THRESHOLD,
   shortCredentialNotice,
 } from "./diagnostics.ts";
+import { validateExtensionProvider } from "./extension-provider-declaration.ts";
+import type {
+  ExtensionProviderDirectory,
+  ValidatedExtensionProvider,
+} from "./extensions/providers.ts";
 import { createKeyCommandSource, type KeyCommandSource } from "./key-command.ts";
 import {
   type BuiltInProviderDeclaration,
   type CustomProviderDeclaration,
   type DeclaredCredential,
   formatBlockedProviderRefusal,
+  isCustomProviderId,
   type ModelsFileResult,
   mergeHeadersCaseInsensitively,
   readModelsFile,
 } from "./models-file.ts";
 import {
   type CredentialSnapshot,
+  credentialVariablesWith,
   isProviderId,
   prepareProcessCredentials,
   type ResolvedCredential,
@@ -174,6 +181,7 @@ interface ProviderAuthMetadata {
   readonly credential?: ResolvedCredential;
   readonly requiredEnvVars?: readonly [string, ...string[]];
   readonly modelsFileEnv?: boolean;
+  readonly extensionId?: string;
 }
 
 type ComposedProvider = {
@@ -278,6 +286,7 @@ export interface ProviderDirectoryOwner {
 export interface ProviderDirectoryStartup {
   readonly credentials: CredentialSnapshot;
   readonly owner: ProviderDirectoryOwner;
+  readonly extensionProviders: ExtensionProviderDirectory & { isReserved(id: string): boolean };
   readonly modelsFile?: ModelsFileResult;
   readonly scrubEnvVars: readonly string[];
   readonly redactor: AddOnlyRedactor;
@@ -347,6 +356,12 @@ export function createProviderDirectoryStartup(
   return {
     credentials,
     owner,
+    extensionProviders: createExtensionProviderDirectory(
+      owner,
+      state,
+      credentials,
+      options.modelsFile,
+    ),
     ...(options.modelsFile === undefined ? {} : { modelsFile: options.modelsFile }),
     scrubEnvVars: options.modelsFile?.scrubEnvVars ?? [],
     redactor,
@@ -511,6 +526,7 @@ function compose(
       credential,
       requiredEnvVars: providerEnvVars,
       modelsFileEnv,
+      extensionId,
     } = entry.auth === undefined ? entry : entry.auth;
     const { id, name } = provider;
     if (!id || !name || directory.getProvider(id) !== undefined) return invalid("invalid_provider");
@@ -610,6 +626,7 @@ function compose(
           variable: credential?.variable,
           requiredEnvVars: providerEnvVars,
           modelsFileEnv,
+          extensionId,
           subscriptionLogin,
         }),
       }),
@@ -712,13 +729,13 @@ function resolveEnvCredentialAuth(
   providerId: string,
   providerName: string,
   envVars: readonly [string, ...string[]],
-  source: "models_file_env" | "environment",
+  source: "models_file_env" | "extension_env" | "environment",
   credentials: CredentialSnapshot,
-  notices: string[],
+  notices?: string[],
 ): ResolvedProviderAuth {
   const credential = credentials.resolve(envVars);
   if (credential !== undefined && credential.reveal().length < SHORT_CREDENTIAL_THRESHOLD) {
-    notices.push(shortCredentialNotice(providerId));
+    notices?.push(shortCredentialNotice(providerId));
   }
   const apiKeySource: ApiKeySource = {
     name: `${providerName} API key`,
@@ -1064,6 +1081,88 @@ function composeCustomProvider(
   };
 }
 
+function createExtensionProviderDirectory(
+  owner: ProviderDirectoryOwner,
+  startup: DirectoryState,
+  credentials: CredentialSnapshot,
+  modelsFile: ModelsFileResult | undefined,
+): ProviderDirectoryStartup["extensionProviders"] {
+  const reserved = new Set([
+    ...Object.keys(PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER),
+    ...startup.providers.map(({ provider }) => provider.id),
+    ...(modelsFile?.status === "declaration_error" ? modelsFile.reservedProviderIds : []),
+  ]);
+  const credentialNames = new Set(credentialVariablesWith(credentials.scrubVariables?.()));
+  let registrations = new Map<string, { owner: string; entry: ComposedProvider }>();
+
+  const publish = (next: typeof registrations) => {
+    const previous = registrations;
+    // Directory listeners run synchronously, so ownership must already reflect this publication.
+    registrations = next;
+    const result = owner.updates.publish({
+      ...startup,
+      providers: [...startup.providers, ...Array.from(next.values(), ({ entry }) => entry)],
+    });
+    if (!result.ok) {
+      registrations = previous;
+      throw new Error(result.problem.message);
+    }
+  };
+  return {
+    isReserved: (id) => reserved.has(id),
+    isValidId: isCustomProviderId,
+    validate: (declaration) => validateExtensionProvider(declaration, reserved, credentialNames),
+    ownerOf: (id) => registrations.get(id)?.owner,
+    publish(extensionId, changes) {
+      const next = new Map(registrations);
+      for (const [id, change] of changes) {
+        if (change === undefined) {
+          next.delete(id);
+          continue;
+        }
+        const { provider, apiKeyEnv }: ValidatedExtensionProvider = change;
+        const auth: ResolvedProviderAuth =
+          apiKeyEnv === undefined
+            ? resolveFileOrEnvironmentAuth(
+                id,
+                provider.name,
+                undefined,
+                undefined,
+                credentials,
+                [],
+                undefined,
+              )
+            : {
+                ...resolveEnvCredentialAuth(
+                  id,
+                  provider.name,
+                  [apiKeyEnv],
+                  "extension_env",
+                  credentials,
+                ),
+                extensionId,
+              };
+        next.set(id, {
+          owner: extensionId,
+          entry: {
+            provider: { ...provider, auth: { apiKey: auth.apiKeySource } },
+            auth,
+            configuration: { usable: true, blockingProblemIds: [] },
+          },
+        });
+      }
+      publish(next);
+    },
+    removeOwnedBy(owners) {
+      const next = new Map(registrations);
+      for (const [id, { owner }] of registrations) {
+        if (owners.has(owner)) next.delete(id);
+      }
+      if (next.size !== registrations.size) publish(next);
+    },
+  };
+}
+
 function composeStartupState(
   credentials: CredentialSnapshot,
   modelsFile: ModelsFileResult | undefined,
@@ -1239,6 +1338,9 @@ export function createProviderDirectoryOwner(
     const credentialLabel = formatCredentialLabel(next, {
       providerId,
       variable: auth.credential?.variable,
+      requiredEnvVars: auth.requiredEnvVars,
+      modelsFileEnv: auth.modelsFileEnv,
+      extensionId: auth.extensionId,
       subscriptionLogin: auth.subscriptionLogin,
     });
     const updated = Object.freeze({

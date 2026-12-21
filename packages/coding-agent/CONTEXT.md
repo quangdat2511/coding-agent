@@ -277,10 +277,12 @@ _Avoid_: Auto-compact, proactive compaction, background compaction
 
 ### Extensions
 
+<!-- Amendment (CDA-380) -->
+
 **Extension**:
 A loadable TypeScript or JavaScript module (or in-repo Built-in Extension) that registers tools,
-lifecycle hooks, UI contributions, and persistent entries with Coding Agent through the Extension
-API.
+lifecycle hooks, UI contributions, persistent entries, and Model Providers with Coding Agent
+through the Extension API.
 _Avoid_: Plugin, addon, mod, script, middleware
 
 **User Extension**:
@@ -298,10 +300,12 @@ The unique identifier of a loaded Extension, used to scope its Extension Entries
 Shortcuts, and notices (with the `builtin:` prefix reserved for Built-in Extensions).
 _Avoid_: Plugin id, module name, slug
 
+<!-- Amendment (CDA-380) -->
+
 **Extension API**:
 The registration surface passed to an Extension's factory function when it loads, through which the
 Extension reads Effective Settings and registers Extension Tools, Extension Hooks, UI
-contributions, and reserved downstream seams.
+contributions, Model Providers, and reserved downstream seams.
 _Avoid_: Plugin SDK, host API
 
 **Extension Runner**:
