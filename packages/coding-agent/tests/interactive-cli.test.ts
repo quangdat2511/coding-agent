@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { realpath } from "node:fs/promises";
+import { readdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { Terminal } from "@xterm/headless";
 import { sessionsFolder } from "../src/sessions-folder.ts";
@@ -19,6 +19,7 @@ import {
   promptLine,
   runLines,
   SAVED_SESSION_ID,
+  savedLines,
   writeSessionLines,
 } from "./support/session-file.ts";
 
@@ -269,6 +270,143 @@ describe("the coding-agent executable on the interactive path", () => {
       });
     },
     30_000,
+  );
+
+  it.skipIf(noPseudoTerminal)(
+    "uses the saved selection before the default; flags replace it on disk",
+    async () => {
+      await withTemporaryDirectory(async (directory) => {
+        const root = await realpath(directory);
+        const home = agentHome(root).CODING_AGENT_HOME;
+        const folder = sessionsFolder(home, root);
+        await Bun.write(
+          join(home, "settings.json"),
+          JSON.stringify({ defaultModel: "google/gemini-2.5-flash" }),
+        );
+        await writeSessionLines(folder, SAVED_SESSION_ID, [
+          headerLine(SAVED_SESSION_ID, root),
+          promptLine(),
+          ...runLines("run-1", "fix login redirect", "11:00", {
+            model: { provider: "google", id: READ_ONLY_RUN.model, name: "Flash-Lite" },
+          }),
+        ]);
+        const env = { GOOGLE_API_KEY: secret };
+        await expectStartupModel(["--continue"], root, env, `google/${READ_ONLY_RUN.model}`);
+        await expectStartupModel(
+          ["--continue", "--model", "google/gemini-2.5-flash"],
+          root,
+          env,
+          "google/gemini-2.5-flash",
+        );
+        expect(
+          (await savedLines(folder)).filter(({ record }) => record === "session_model_selected"),
+        ).toEqual([
+          expect.objectContaining({
+            model: { provider: "google", id: "gemini-2.5-flash" },
+            kind: "physical",
+          }),
+        ]);
+        await expectStartupModel(["--continue"], root, env, "google/gemini-2.5-flash");
+      });
+    },
+    30_000,
+  );
+
+  it.skipIf(noPseudoTerminal).each([
+    {
+      defaultModel: "claude-haiku-4-5",
+      configureDuplicate: false,
+      diagnostic: (file: string) =>
+        `anthropic/claude-haiku-4-5 from defaultModel in ${file} has no credential: set ANTHROPIC_API_KEY`,
+    },
+    {
+      defaultModel: "gemini-2.5-flash",
+      configureDuplicate: true,
+      diagnostic: (file: string) => `defaultModel in ${file} names more than one model`,
+    },
+  ])(
+    "refuses the unusable default $defaultModel ahead of history and releases its lock",
+    async ({ defaultModel, configureDuplicate, diagnostic }) => {
+      await withTemporaryDirectory(async (directory) => {
+        const root = await realpath(directory);
+        const home = agentHome(root).CODING_AGENT_HOME;
+        const folder = sessionsFolder(home, root);
+        const settingsFile = join(home, "settings.json");
+        await Bun.write(settingsFile, JSON.stringify({ defaultModel }));
+        if (configureDuplicate) {
+          await Bun.write(
+            join(home, "models.json"),
+            JSON.stringify({
+              providers: {
+                duplicate: {
+                  variant: "chat_completions",
+                  baseUrl: "https://example.invalid/v1",
+                  apiKeyEnv: "GOOGLE_API_KEY",
+                  models: [{ id: defaultModel, name: "Duplicate" }],
+                },
+              },
+            }),
+          );
+        }
+        await writeSessionLines(folder, SAVED_SESSION_ID, [
+          headerLine(SAVED_SESSION_ID, root),
+          promptLine(),
+          ...runLines("run-1", "fix login redirect", "11:00", {
+            model: { provider: "google", id: READ_ONLY_RUN.model, name: "Flash-Lite" },
+          }),
+        ]);
+        const { child, output } = startCliOnTerminal([], root, { GOOGLE_API_KEY: secret });
+        expect(await child.exited).toBe(2);
+        expect(output()).toContain(diagnostic(settingsFile));
+        expect(await readdir(folder)).toEqual([expect.stringMatching(/\.jsonl$/)]);
+      });
+    },
+    15_000,
+  );
+
+  it.skipIf(noPseudoTerminal)(
+    "reports an unknown default without echoing its value",
+    async () => {
+      await withTemporaryDirectory(async (root) => {
+        const settingsFile = join(agentHome(root).CODING_AGENT_HOME, "settings.json");
+        const privateReference = "private-value-in-settings";
+        await Bun.write(settingsFile, JSON.stringify({ defaultModel: privateReference }));
+        const { child, output } = startCliOnTerminal([], root, { GOOGLE_API_KEY: secret });
+        expect(await child.exited).toBe(2);
+        expect(output()).toContain(`defaultModel in ${settingsFile} is not a known model`);
+        expect(output()).not.toContain(privateReference);
+      });
+    },
+    15_000,
+  );
+
+  it.skipIf(noPseudoTerminal)(
+    "reports a configuration-blocked model from the Settings File",
+    async () => {
+      await withTemporaryDirectory(async (root) => {
+        const home = agentHome(root).CODING_AGENT_HOME;
+        const settingsFile = join(home, "settings.json");
+        await Bun.write(settingsFile, JSON.stringify({ defaultModel: "google/gemini-2.5-flash" }));
+        await Bun.write(
+          join(home, "models.json"),
+          JSON.stringify({
+            providers: {
+              google: { apiKeyEnv: "WORK_GOOGLE_KEY" },
+              broken: { variant: "chat_completions" },
+            },
+          }),
+        );
+        const { child, output } = startCliOnTerminal([], root, {
+          GOOGLE_API_KEY: secret,
+          WORK_GOOGLE_KEY: "synthetic-work-google-key",
+        });
+        expect(await child.exited).toBe(2);
+        expect(output().trim()).toBe(
+          `coding-agent: defaultModel in ${settingsFile} has an unusable provider configuration`,
+        );
+      });
+    },
+    15_000,
   );
 
   it("exits 2 and points to coding-agent run when its output is not a terminal", async () => {

@@ -130,6 +130,26 @@ describe("the CacheWarmer lifecycle", () => {
     expect(warmer.status.decision?.action).toBe("warm");
   });
 
+  it("skips replay when the captured physical model is no longer available", async () => {
+    let available = true;
+    const { warmer, clock } = warmerWith({ canReplay: () => available });
+    const { request, replays } = warmableRequest();
+    warmer.start(request);
+    warmer.observeModelTurn(promptUsage);
+
+    available = false;
+    clock.advanceBy(DELAY_SHORT);
+    clock.fireDue();
+    await flush();
+
+    expect(replays).toEqual([]);
+    expect(warmer.status).toMatchObject({
+      state: "inactive",
+      reason: "the last physical model is unavailable",
+    });
+    expect(clock.pending).toBe(0);
+  });
+
   it("warms at the timer, replays the exact options with a one-token cap, and re-arms", async () => {
     const { warmer, clock, warmed } = warmerWith();
     const { request, replays } = warmableRequest();

@@ -460,9 +460,9 @@ Note.
 
 - Until the model names it, a Session's name is the first non-empty line of its first Coding Task
   with whitespace collapsed, cut to the row width where it is shown.
-- Once, right after the first `run_started` and in parallel with that run, Coding Agent sends §2's
-  naming request to the Session's model through the same `ModelPort`, with no tools and a 30 s
-  timeout. **Amendment (CDA-368).** Naming requests Thinking Level `off` where the model supports
+- **Amendment (CDA-375).** When the first physical Model Turn starts, Coding Agent sends §2's
+  optional naming request to that physical model if available (§9.5). It runs beside the Agent Run
+  with no tools and a 30 s timeout. **Amendment (CDA-368).** Naming requests Thinking Level `off` where the model supports
   it and omits the level otherwise. Coding Agent requests an output cap of 1,024 tokens for
   `anthropic` before applying the model's known Output Limit
   ([ADR 0004 §2](./0004-package-apis-and-dependency-direction.md)). The other providers keep their
@@ -492,6 +492,9 @@ Note.
   picked Session has none or an unusable one, that Session's saved selection stays until a Coding
   Task is accepted. Coding Agent's own requests use the model of the last Model Turn, not the
   selection.
+- **Amendment (CDA-375).** A deliberate selection also saves the effective model immediately for a
+  saved Session, including when confirming the model temporarily retained after Ctrl+R. A CLI
+  override also writes an explicit selection when it matches a legacy Session's last Model Turn.
 - The Google adapter sends a Provider Signature only when the Assistant Message's model equals the
   request's (ADR 0004 §10). Gemini 3 validates signatures only in the current turn, and a resumed
   run starts with a new Coding Task, so the signatures it drops sit in earlier turns. Google's
@@ -502,9 +505,12 @@ Note.
 #### 4.12 Listing
 
 - A Repository Root's Sessions are the `*.jsonl` files in its folder whose header `repoRoot`
-  matches, each read in full. An entry gives the Session name, the last activity (the time of the
-  last line), the number of Coding Tasks (`run_started` lines, so Steers do not count), the
-  Session's model, and a status (§7.6).
+  matches, each read in full. An entry gives the Session name, the last activity, the number of
+  Coding Tasks (`run_started` lines, so Steers do not count), the Session's model, and a status
+  (§7.6).
+- **Amendment (CDA-375).** Last activity is the timestamp of the last activity record. System
+  prompt rebuilds, interrupted-run repairs and Extension state entries do not change the order
+  of Sessions in history.
 - Entries are ordered by newest activity, and `--continue` uses the same order, not file mtime. Only
   a newer file, whose lines this build cannot read, is placed by its mtime (CDA-193).
 - Damaged and newer files are listed and marked. One listing function serves `session.list` and
@@ -938,7 +944,8 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 #### 7.3 Actions and replies
 
 - Every Action returns a reply, `{ ok: true, ... }` or `{ ok: false, reason }`: synchronously for
-  `queue.*` and `app.quit`, and through a Promise for `session.*` and `run.*`. State changes still
+  `queue.*` and `app.quit`, and through a Promise for `session.*`, `run.*` and `model.select`.
+  State changes still
   arrive as updates; a reply only answers its Action.
 - A reason is a code, with data where needed, and the client words it.
 - After `app.quit` or a signal, every Action is refused with `stopping`. `not_queued` is an id that
@@ -946,6 +953,7 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 
 | Action | Args | Reply | `ok` carries | Refusals |
 | --- | --- | --- | --- | --- |
+| `model.select` (**Amendment (CDA-375)**) | `provider`, exact model `id` | Promise | nothing | `compacting`, `failed {message}` |
 | `session.submit` | `text`, `kind` | Promise | `runId`, `itemId`, or `handled: true` | `empty_text`, `compacting`, `failed {message}` |
 | `session.new` | `discard` | Promise | `sessionId` | `run_active`, `compacting`, `follow_ups_waiting {count}`, `failed {message}` |
 | `session.list` | none | Promise | `root`, `sessions` | `failed {message}` |
@@ -1251,6 +1259,9 @@ coding-agent sessions [--repo-root <dir>] [--worktree <name>] [--json]
   first `/` selects that provider, with no fallback. Otherwise the whole text is a bare model id.
   Model ids may contain `/` and `:`. Empty text, leading or trailing whitespace, and a leading or
   trailing `/` are usage errors.
+- **Amendment (CDA-375).** Model flags apply at the initial opening only. In a saved Session,
+  a successful CLI override is a deliberate selection and is saved immediately. In a new Session,
+  the selection stays in memory until the first Coding Task is accepted for starting.
 - Model Reference lookup is exact and case-sensitive. A bare id must match exactly one known model,
   regardless of Credential Status. Ambiguity lists every matching full reference. An unknown model
   can suggest at most three full references, ranked by the entire text as another provider's id,
@@ -1313,30 +1324,40 @@ coding-agent sessions [--repo-root <dir>] [--worktree <name>] [--json]
 
 #### 9.5 The model follows the Session
 
-- Given `--model` always wins. When it is omitted:
-  - a resume (`--continue`, `--session`) uses that Session's model (§4.11);
-  - a new Session, `--resume`'s included, or a resumed Session with no Model Turn, uses the model of
-    the newest Session with a Model Turn in the Repository Root, newest by last activity;
-  - in a Worktree whose root has none, the starting checkout's Repository Root is searched next;
-  - otherwise Coding Agent exits 2 with "No model: pass --model". A default model from a
-    later configuration file slots in before this step.
+**Amendment (CDA-375).** Choose one source in this order:
+
+1. Initial `--model` and optional `--provider`.
+2. The saved selection of the Session opened by `--continue` or `--session`, if present.
+3. `defaultModel` from the Effective Settings (ADR 0016 §3.3).
+4. The saved selection of the most recently active Session with a selection in the Repository Root.
+5. The equivalent history of the starting checkout, only when started with `--worktree`.
+6. Exit 2 with `No model: pass --model`.
+
+A legacy Session's last physical Model Turn supplies its selection when there is no
+`session_model_selected` record. A deliberate selection counts as activity. Opening a Session
+for inspection does not advance its activity (§4.12).
+
 - **Amendment (CDA-371).** A model read from a Session is looked up by its saved provider and id.
   A selected model row also supplies an exact identity. Only typed Model References use the grammar
   in §9.1.
-- Wherever it came from, the model passes today's checks: it is known to the Provider Directory
-  (Group 3's registry once it exists) and its credential is set (checked against Coding Agent's
-  startup credential snapshot per [ADR 0001 §8](./0001-tool-contracts-and-safety-policy.md#8-credential-isolation-for-tool-and-verification-processes)).
-  A failure exits 2 and says where the model came from: "anthropic/claude-x, the model of Session
-  "fix login redirect", is not a known model".
-- Order: pick the root, take the lock, read the file, then resolve and check the model. A failed
-  check releases the lock before exit 2.
 - **Amendment (CDA-372).** A resumed Session's model is its saved selection (§4.11), looked up by its
   saved provider and id. A Coding Task that opened no Agent Run is shown and never sent again.
-- An empty command line therefore starts the interactive path when a model is found.
-- In the TUI, Ctrl+N keeps the current Session's model. Ctrl+R takes the picked Session's model, and
-  keeps the current one with a Session notice when the picked Session has none or its model fails
-  the checks.
-- No notice says where the model came from; the frame's top line shows it.
+- **Amendment (CDA-375).** After choosing the source, check whether its candidate is an Available
+  Model. A physical model needs usable provider configuration and Credential Status `ready`,
+  `keyless` or `failing`. The offline check makes no network request and runs no Key Command.
+  A saved Virtual Model needs its exact Extension registration. A failed check identifies the
+  source and reason, exits 2 without trying a lower-priority source, and releases the Session lock.
+  A saved selection is checked after reading its file under the lock and before writing to it.
+- **Amendment (CDA-375).** Ctrl+N keeps the current selection. Ctrl+R checks the target Session's
+  selection, and retains the current selection with a notice when the target has none or its
+  selection is unusable. The retained selection stays in memory until the person makes a
+  deliberate selection or a Coding Task is accepted for starting. The Controller's `model.select`
+  Action checks an exact identity and persists a deliberate change immediately for a saved Session.
+  The change takes effect at the next Agent Run. An active Agent Run keeps its execution binding.
+- **Amendment (CDA-375).** Coding Agent requests use the last physical Model Turn. Session naming
+  starts beside the first physical turn (§4.10), and Cache Warming replays the captured Model Turn.
+  An unusable physical model skips optional requests. Required operations such as Manual
+  Compaction report the reason they cannot proceed.
 
 #### 9.6 `coding-agent sessions`
 
@@ -1698,6 +1719,7 @@ These sections changed in place: §2, §4.2, §7.2, §7.3, §8.1 and §8.7.
   - `compacting` refuses `session.submit`, `queue.sendNow`, `session.new`, `session.resume`,
     `extensions.reload`, `app.quit` and a second `session.compact`. `session.submit` checks it
     before and after the Extension `input` hooks, as it checks a Session switch.
+  - **Amendment (CDA-375).** `model.select` is refused with `compacting` during Manual Compaction.
   - Allowed during a Manual Compaction: `queue.edit`, `queue.editEnd`, `queue.delete`,
     `queue.dequeue`, `session.list` and `dialog.resolve`. Extension Shortcuts still run.
   - `ControllerActions` and `TuiActions` gain both Actions. `extensions.reload` gets `compacting`
@@ -1859,11 +1881,9 @@ On 2026-12-17, [CDA-448](https://datn-fit-hcmus.atlassian.net/browse/CDA-448)
   during an active `Agent Run`, refused `compacting` during `Manual Compaction`), and `Session
   Controller` adds JSON-only Actions `settings.get` and `settings.update({ key, scope, value |
   null })` (see ADR 0016 §4.2).
-- **Startup `defaultModel` fallback slot** (§9.5): interactive startup inserts
-  `Effective Settings.defaultModel` between the newest `Session` in the `Repository Root` (and
-  starting checkout under `--worktree`) and exiting `2` with `"No model: pass --model"`, failing
-  with a value-free/redacted exit-2 diagnostic if `defaultModel` cannot resolve. In-TUI `Ctrl+N` /
-  `/new` and `Ctrl+R` model rules remain unchanged.
+- **Startup `defaultModel` slot** (§9.5, **Amendment (CDA-375)**): the Effective Settings'
+  `defaultModel` is checked after the resumed Session's selection and before history. A configured
+  reference that cannot resolve exits 2 with a value-free or redacted diagnostic.
 
 On 2026-12-17, [CDA-413](https://datn-fit-hcmus.atlassian.net/browse/CDA-413) amended this record:
 

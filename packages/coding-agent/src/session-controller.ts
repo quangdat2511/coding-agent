@@ -11,7 +11,13 @@ import {
   type UsageTotals,
 } from "@coding-agent/agent-core";
 import type { CacheRetention, Message } from "@coding-agent/ai";
-import type { OpenAgentRun, RunModelSelection } from "./agent-run-factory.ts";
+import {
+  type ModelAgentRuns,
+  type OpenAgentRun,
+  type RunModelSelection,
+  type SessionRunModel,
+  sessionRunModelOf,
+} from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import { CacheWarmer, type CacheWarmingOptions, type CacheWarmingStatus } from "./cache-warmer.ts";
 import { randomIds } from "./clock-and-ids.ts";
@@ -57,17 +63,20 @@ import {
   type PromptTemplate,
   parseTemplateArgs,
 } from "./prompt-templates.ts";
+import type { ModelId } from "./run-config.ts";
 import { type SessionContextTokens, sessionContextTokensOf } from "./session-context-tokens.ts";
 import { noLongerSavedNotice, SCHEMA_VERSION, type SessionFile } from "./session-file.ts";
 import type { SessionListEntry } from "./session-list.ts";
 import type { SessionHolder } from "./session-lock.ts";
-import type {
-  CacheWarmUsageEntry,
-  ModelSelection,
-  SessionExtensionMessage,
-  SessionLogEntry,
-  StoredCompaction,
+import {
+  type CacheWarmUsageEntry,
+  lastPhysicalModelOf,
+  type ModelSelection,
+  type SessionExtensionMessage,
+  type SessionLogEntry,
+  type StoredCompaction,
 } from "./session-log.ts";
+import type { CheckedModel } from "./session-model.ts";
 import { type NameSession, provisionalSessionName } from "./session-name.ts";
 import { type LatestCompaction, transcriptOf } from "./session-transcript.ts";
 import type { SettingsSnapshot } from "./settings/snapshot.ts";
@@ -101,8 +110,7 @@ import { accumulateSessionUsage, type SessionUsage, stripRawUsage } from "./turn
 // (ADR 0009 §3): it is every run's SteerSource, and the controller opens each Follow-up's run from
 // it. The queue.* Actions send a Follow-up now, edit an item under the edit lock, delete an item
 // and put the whole queue back in the client's Prompt, and reply synchronously (§3.6, §3.7, §7.5).
-// Right after the first run_started, it sends the naming request beside that run (ADR 0009
-// §4.10).
+// The first physical Model Turn supplies the model for the optional naming request (ADR 0009 §4.10).
 
 export interface ControllerState {
   readonly session: RunModelSelection & {
@@ -228,6 +236,10 @@ type Gone =
 // The Actions this controller carries out, with their args and replies (ADR 0009 §7.3). The TUI's
 // TuiActions mirrors them, and a type-level test checks that these are assignable to it.
 export interface ControllerActions {
+  readonly "model.select": {
+    readonly args: ModelId;
+    readonly reply: Promise<Reply<object, Compacting | Failed | Stopping>>;
+  };
   readonly "session.new": {
     // Switches to a new Session with the current Session's model. `discard` is the number of
     // waiting Follow-ups the person agreed to discard, 0 when nothing waits (ADR 0009 §7.4). The
@@ -439,8 +451,10 @@ export interface OpenedSession {
   readonly systemPrompt: string;
   // Tool names active for this Session's `system_prompt` record, used to detect changes on `/reload`.
   readonly toolNames?: readonly string[];
-  // Left out, the Session is not saved.
+  // The writer, left out when the Session cannot be saved in this process.
   readonly file?: SessionFile;
+  // A resumed Session already has a file, including legacy files without a Coding Task.
+  readonly saved?: true;
   readonly name?: string;
   readonly transcript?: readonly Message[];
   readonly log?: readonly SessionLogEntry[];
@@ -449,11 +463,17 @@ export interface OpenedSession {
   // schema version 3 (ADR 0009 §4.11).
   readonly savedSelection?: ModelSelection;
   readonly notices?: readonly SessionNoticeInput[];
-  // Sends the naming request (ADR 0009 §4.10), once, right after the Session's first run_started.
+  // Sends the naming request (ADR 0009 §4.10), once, when the first Model Turn starts.
   // Only a Session created in this process has it: a resumed one never asks again. Left out, the
   // first line stays the name.
-  readonly nameSession?: NameSession;
+  readonly nameSession?: NamePhysicalSession;
 }
+
+export type NamePhysicalSession = (
+  objective: string,
+  signal: AbortSignal,
+  model: ModelId,
+) => ReturnType<NameSession>;
 
 export type ResumeRefusal =
   | ({ readonly code: "held" } & SessionHolder)
@@ -464,12 +484,7 @@ export type ResumeRefusal =
 
 // A Session the controller can switch to. Its lock is taken and its file read, but nothing is
 // written to it yet. Either `open` and then `commit` are called, or `abandon` alone.
-export interface SessionSwitch extends RunModelSelection {
-  // The current Context Window of `model`, left out when none is known.
-  readonly contextWindow?: () => number;
-  readonly openRun: OpenAgentRun;
-  // Runs a Manual Compaction on `model`. Left out, `session.compact` is refused with `failed`.
-  readonly compact?: CompactSession;
+export interface SessionSwitch extends SessionRunModel {
   // Opens the Session, which writes a resumed Session's crash patch (ADR 0009 §4.8, §5.5).
   open(): OpenedSession;
   // Called once the controller has switched: releases the previous Session's lock, after its last
@@ -490,10 +505,10 @@ type Switched<Refusal extends { readonly code: string }> = Reply<
 export interface SessionSwitcher {
   list(): Promise<readonly SessionListEntry[]>;
   // A new Session, which keeps the current Session's model (ADR 0009 §9.5).
-  openNew(): Promise<Switched<Failed>>;
+  openNew(current: SessionRunModel): Promise<Switched<Failed>>;
   // Takes the Session's lock, then reads its file. The resumed Session takes its own model, or
   // keeps the current one with a Session notice when it has none or its model fails the checks.
-  resume(sessionId: string): Promise<Switched<ResumeRefusal>>;
+  resume(sessionId: string, current: SessionRunModel): Promise<Switched<ResumeRefusal>>;
 }
 
 export type SessionExtensionsReloadResult =
@@ -548,6 +563,10 @@ export interface SessionControllerOptions extends RunModelSelection {
   // notices of the problems it found. A file that cannot be read keeps its last loaded values, so
   // the reload goes on. Left out, the reload reads no Settings File.
   readonly reloadSettings?: () => Promise<readonly string[]>;
+  readonly models?: {
+    readonly check: (model: ModelId) => CheckedModel;
+    readonly prepare: (model: Extract<CheckedModel, { ok: true }>["value"]) => ModelAgentRuns;
+  };
   // Applied to each Agent Run; nothing limits a whole Session.
   readonly limits: RunLimits;
   readonly openRun: OpenAgentRun;
@@ -753,6 +772,7 @@ interface ActiveRun {
   readonly run: AgentRun;
   readonly maxModelTurns: number;
   modelTurn: number;
+  namingObjective?: string;
   // Whether the Session takes the run's Transcript once it settles, and the run's outcome decides
   // whether Follow-ups start. A run whose start was refused ran no Coding Task, so it does neither.
   adopt: boolean;
@@ -876,6 +896,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     takeAll: () => queue.takeAll(readMode(options.getSteeringMode)).map(remember),
   };
   let log = (opened.log ?? []).map((entry) => redactSessionLogEntry(entry, redact));
+  let lastPhysicalModel = lastPhysicalModelOf(opened.log);
   restoreUsage();
   session.latestCompaction = latestCompactionOf(log);
   measureContext();
@@ -889,7 +910,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   let persistedSelection = opened.savedSelection;
   const newSubmissionId = options.newSubmissionId ?? (() => `submission-${crypto.randomUUID()}`);
   // Whether the Session has a Session file: it is created with the first Coding Task accepted.
-  let onDisk = hasCodingTask(log);
+  let onDisk = opened.saved === true || hasCodingTask(log);
   let openRun = options.openRun;
   let compact = options.compact;
   const ids = options.ids ?? randomIds;
@@ -968,8 +989,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
       sessionId: session.id,
       sessionGeneration,
       reloadGeneration,
-      model: { ...session.model },
+      model: lastPhysicalModel ?? session.model,
     }),
+    ...(options.models === undefined
+      ? {}
+      : { canReplay: (model) => options.models?.check(model).ok === true }),
     ...(warming?.clock === undefined ? {} : { clock: warming.clock }),
     ...(warming?.decide === undefined ? {} : { decide: warming.decide }),
     onWarmed: (warmed) => {
@@ -1124,19 +1148,22 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
   }
 
+  function saveSelection(file: SessionFile, occurredAt: string): void {
+    const { provider, id } = session.model;
+    const saved = persistedSelection;
+    if (saved?.provider === provider && saved.id === id && saved.kind === "physical") return;
+    file.saveSelection({ occurredAt, provider, id, kind: "physical" });
+    persistedSelection = { provider, id, kind: "physical" };
+  }
+
   // A Coding Task accepted for starting. The first one creates the Session file, with the model in
   // use as the selection when the file records another, then the prompt, before any routing or
   // Agent Run (ADR 0009 §4.5, §4.11).
   function acceptTask(text: string): string {
     const submissionId = newSubmissionId();
     const occurredAt = now();
-    const { provider, id } = session.model;
     trySave((file) => {
-      const saved = persistedSelection;
-      if (saved?.provider !== provider || saved.id !== id || saved.kind !== "physical") {
-        file.saveSelection({ occurredAt, provider, id, kind: "physical" });
-        persistedSelection = { provider, id, kind: "physical" };
-      }
+      saveSelection(file, occurredAt);
       file.saveSubmitted({ occurredAt, submissionId, text });
       onDisk = true;
     });
@@ -1208,15 +1235,17 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // Sends the naming request beside the run, not inside it, so it counts against no Run Limit and
   // emits no Run Event. A failure, the timeout, an empty answer or a Quit first adds nothing, and
   // the first line stays the name without a notice (ADR 0009 §4.10).
-  function askName(objective: string): void {
+  function askName(model: ModelId, current: ActiveRun): void {
     const ask = nameSession;
     if (ask === undefined) return;
+    const objective = current.namingObjective;
+    if (objective === undefined) return;
     nameSession = undefined;
     // A switch aborts it, so an answer never names or writes to the Session that came after.
     const { signal } = naming;
     // Started in the chain, so that a request that throws at once is ignored like any failure.
     void Promise.resolve()
-      .then(() => ask(objective, signal))
+      .then(() => ask(objective, signal, model))
       .then((named) => {
         if (named === undefined || stopping || signal.aborted) return;
         const name = redact(named.name);
@@ -1260,6 +1289,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   function receive(current: ActiveRun, event: RunEvent): void {
     if (event.type === "model_turn_started") {
+      lastPhysicalModel = event.data.model;
       current.modelTurn = event.data.index + 1;
       current.warmable?.onTurnStarted();
     }
@@ -1300,8 +1330,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (turnExtensionMessage !== undefined) saveExtensionMessage(turnExtensionMessage);
     save(event, current);
     followExtensionUi(event);
-    // After the save, so the first run_started is on disk before the naming request starts.
-    if (event.type === "run_started") askName(event.data.task.objective);
+    if (event.type === "run_started" && nameSession !== undefined) {
+      current.namingObjective = event.data.task.objective;
+    }
+    // Start naming only after the physical Model Turn is known and recorded.
+    if (event.type === "model_turn_started") askName(event.data.model, current);
     // A taken Steer has left the queue (ADR 0009 §3.2), and a completed Model Turn updates the
     // Session Usage.
     if (
@@ -1404,6 +1437,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
         : createWarmableTurnHandoff((captured) => cacheWarmer.start(captured));
     let currentRef: ActiveRun | undefined;
     try {
+      const checked = options.models?.check(session.model);
+      if (checked?.ok === false) return { ok: false, message: checked.message };
       opened = openRun({
         systemPrompt: session.systemPrompt,
         transcript: session.transcript,
@@ -1413,7 +1448,14 @@ export function createSessionController(options: SessionControllerOptions): Sess
         ...(session.latestCompaction === undefined
           ? {}
           : { latestCompaction: session.latestCompaction }),
-        compaction: { onThrashGuard: () => notify(AUTOMATIC_COMPACTION_STOPPED_NOTICE) },
+        compaction: {
+          onThrashGuard: () => notify(AUTOMATIC_COMPACTION_STOPPED_NOTICE),
+          ...(options.models === undefined
+            ? {}
+            : {
+                lastPhysical: { beforeRun: lastPhysicalModel, check: options.models.check },
+              }),
+        },
         ...(options.cacheRetention === undefined ? {} : { cacheRetention: options.cacheRetention }),
         // Only a Session that warms captures its real turns; a headless run never reaches here.
         ...(warmable === undefined
@@ -1903,6 +1945,49 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return undefined;
   }
 
+  function currentRunModel(): SessionRunModel {
+    return {
+      model: session.model,
+      ...(session.thinkingLevel === undefined ? {} : { thinkingLevel: session.thinkingLevel }),
+      contextWindow: session.contextWindow,
+      openRun,
+      compact,
+    };
+  }
+
+  function useRunModel(next: SessionRunModel): void {
+    session.model = { ...next.model };
+    session.thinkingLevel = next.thinkingLevel;
+    session.contextWindow = next.contextWindow;
+    openRun = next.openRun;
+    compact = next.compact;
+  }
+
+  async function selectModel(model: ModelId): ControllerActions["model.select"]["reply"] {
+    if (stopping) return refused("stopping");
+    if (compaction !== undefined) return refused("compacting");
+    if (switching || transitioning) return failed(SWITCH_UNDER_WAY);
+    if (reloading) return failed(RELOAD_UNDER_WAY);
+    const models = options.models;
+    if (models === undefined) return failed("Model selection is unavailable");
+    try {
+      const checked = models.check(model);
+      if (!checked.ok) {
+        notify(checked.message, "warning");
+        return failed(redact(checked.message));
+      }
+      useRunModel(sessionRunModelOf(models.prepare(checked.value)));
+    } catch (error) {
+      const message = redact(messageOf(error));
+      notify(message, "warning");
+      return failed(message);
+    }
+    if (onDisk) trySave((file) => saveSelection(file, now()));
+    measureContext();
+    publishState();
+    return ok;
+  }
+
   // Makes `next` the current Session: the Prompt Queue is discarded, the previous Session's naming
   // request is aborted, and every subscriber gets another `opened` (ADR 0009 §7.2). Only then is
   // the previous Session's lock released, after its last line (§5.5).
@@ -1919,18 +2004,17 @@ export function createSessionController(options: SessionControllerOptions): Sess
     const opened = next.open();
     session.id = opened.id;
     session.name = redact(opened.name ?? "");
-    session.model = { ...next.model };
-    session.thinkingLevel = next.thinkingLevel;
+    useRunModel(next);
     session.systemPrompt = opened.systemPrompt;
     session.toolNames = opened.toolNames?.toSorted();
     session.transcript = opened.transcript ?? [];
     log = (opened.log ?? []).map((entry) => redactSessionLogEntry(entry, redact));
+    lastPhysicalModel = lastPhysicalModelOf(opened.log);
     restoreUsage();
     session.latestCompaction = latestCompactionOf(log);
-    session.contextWindow = next.contextWindow;
     measureContext();
     seedPromptTokens(log);
-    onDisk = hasCodingTask(log);
+    onDisk = opened.saved === true || hasCodingTask(log);
     for (const item of opened.notices ?? []) {
       const entry =
         typeof item === "string" ? noticeEntry(item) : noticeEntry(item.text, item.tone);
@@ -1946,8 +2030,6 @@ export function createSessionController(options: SessionControllerOptions): Sess
       }) ?? [];
     for (const text of unloadedNotices) log.push(redactSessionLogEntry(noticeEntry(text), redact));
     nameSession = opened.nameSession;
-    openRun = next.openRun;
-    compact = next.compact;
     publish({ type: "opened", log: [...log], state: state() });
     next.commit();
   }
@@ -2001,7 +2083,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
     discard,
   }: ControllerActions["session.new"]["args"]): ControllerActions["session.new"]["reply"] {
     const previousSaved = onDisk;
-    const switched = await switchTo(discard, "new", (sessions) => sessions.openNew());
+    const switched = await switchTo(discard, "new", (sessions) =>
+      sessions.openNew(currentRunModel()),
+    );
     if (!switched.ok) return redactValue(switched, redact);
     return { ok: true, sessionId: session.id, previousSaved };
   }
@@ -2034,7 +2118,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (!stopping && active === undefined && compaction === undefined && sessionId === session.id) {
       return refused("current");
     }
-    const switched = await switchTo(discard, "resume", (sessions) => sessions.resume(sessionId));
+    const switched = await switchTo(discard, "resume", (sessions) =>
+      sessions.resume(sessionId, currentRunModel()),
+    );
     if (!switched.ok) return redactValue(switched, redact);
     return ok;
   }
@@ -2184,7 +2270,6 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (stopping) return refused("stopping");
     if (switching || transitioning) return failed(SWITCH_UNDER_WAY);
     if (reloading) return failed(RELOAD_UNDER_WAY);
-    if (compact === undefined) return failed(NO_COMPACTION);
     if (active !== undefined) return refused("run_active");
     if (compaction !== undefined) return refused("compacting");
     const trimmed = focus?.trim() ?? "";
@@ -2194,7 +2279,15 @@ export function createSessionController(options: SessionControllerOptions): Sess
     const abort = new AbortController();
     let begun: ManualCompactionStart;
     try {
-      begun = compact(
+      let compactLast = compact;
+      if (options.models !== undefined) {
+        if (lastPhysicalModel === undefined) return refused("nothing_to_compact");
+        const checked = options.models.check(lastPhysicalModel);
+        if (!checked.ok) return failed(redact(checked.message));
+        compactLast = options.models.prepare(checked.value).compact;
+      }
+      if (compactLast === undefined) return failed(NO_COMPACTION);
+      begun = compactLast(
         {
           systemPrompt: session.systemPrompt,
           transcript: session.transcript,
@@ -2337,6 +2430,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   const actions: {
     [K in ActionId]: (args: ControllerActions[K]["args"]) => ControllerActions[K]["reply"];
   } = {
+    "model.select": selectModel,
     "session.new": newSession,
     "session.list": listSessions,
     "session.resume": resume,

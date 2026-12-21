@@ -336,16 +336,20 @@ Coding Agent uses a single `Model Reference` key (`defaultModel`) rather than Pi
 `defaultProvider` + `defaultModel`, preventing cross-tier provider/model mismatch between Global and
 Repository `Settings File`s and aligning with `CONTEXT.md`'s **Model Reference** and `scopedModels`.
 
-Interactive startup model precedence preserves ADR 0009 §9.5's fallback order:
+**Amendment (CDA-375).** Interactive startup considers these sources in order (ADR 0009 §9.5):
 
 1. Explicit `--model` (with optional `--provider`).
-2. Resumed `Session`'s saved model (`--continue`, `--session`).
-3. Newest `Session` with a `Model Turn` in the `Repository Root` (and the starting checkout under
-   `--worktree`).
-4. `Effective Settings.defaultModel`.
-5. Exit code `2` with `"No model: pass --model"`.
+2. Resumed Session's saved selection (`--continue`, `--session`).
+3. `defaultModel`.
+4. Repository Root history, then starting-checkout history when opened with `--worktree`.
+5. Exit code 2 with `No model: pass --model`.
 
-When startup reaches step 4 and a syntactically valid `defaultModel` fails resolution against
+The value comes from the Effective Settings, so a trusted Repository Settings File can set it. This
+order follows [CDA-261](https://datn-fit-hcmus.atlassian.net/browse/CDA-261) and supersedes the one
+in [CDA-431](https://datn-fit-hcmus.atlassian.net/browse/CDA-431), which CDA-455 built and which
+read `defaultModel` only after history.
+
+When startup reaches step 3 and a syntactically valid `defaultModel` fails resolution against
 `ProviderDirectory`, exit with code `2` and a credential-safe message naming the setting and file —
 never echoing unknown raw text:
 
@@ -355,9 +359,9 @@ never echoing unknown raw text:
 - Resolved model missing credentials: `<provider>/<id> from defaultModel in <file> has no credential:
   set <ENV_VARS>` (only after the model resolves cleanly in `ProviderDirectory`).
 
-In-TUI `Session` switching stays unchanged from ADR 0009 §9.5: `Ctrl+N` / `/new` retains the current
-`Session`'s model, and `Ctrl+R` adopts the resumed `Session`'s model. `defaultModel` is a startup
-fallback only.
+`Ctrl+N` and `/new` keep the current selection. `Ctrl+R` adopts the resumed Session's selection
+when usable and otherwise temporarily keeps the current selection with a notice. `defaultModel`
+applies at startup only.
 
 #### 3.4 Prompt Queue delivery modes (`steeringMode`, `followUpMode` — amends ADR 0009 §3)
 
@@ -770,8 +774,8 @@ Six earlier records are amended with dated notes on 2026-12-17 by
     on open/start refusal (§3.4 of this record).
   - `session.submit` `ClientAction` adds `{ type: "open_settings" }` for `/settings`; `Session
     Controller` adds JSON-only Actions `settings.get` and `settings.update` (§4.2).
-  - Startup model resolution (§9.5) inserts `Effective Settings.defaultModel` between newest
-    `Session` in `Repository Root`/starting checkout and `"No model: pass --model"` (§3.3).
+  - Startup model resolution (§9.5, **Amendment (CDA-375)**) considers `defaultModel` between
+    the resumed Session's selection and Repository Root history (§3.3).
 - **[ADR 0011](./0011-extensions-api.md) §9** (§1.2, §2.7, §8.1):
   - Adds read-only `ExtensionAPI.getSettings(): ExtensionSettingsSnapshot` (validated known keys
     only, deep-cloned/frozen, callable in `setup()`, throws when stale, headless defaults for

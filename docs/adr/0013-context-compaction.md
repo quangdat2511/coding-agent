@@ -297,6 +297,12 @@ later resolution. An invalid `defaultThinkingLevel` is ignored with its own star
 The notices keep Settings File values out of the TUI. `Ctrl+N` and `Ctrl+R` keep the startup values.
 The TUI never writes the Settings File. `coding-agent run` ignores both keys and their levels.
 
+**Amendment (CDA-375).** Interactive startup reads `defaultModel` from the Effective Settings
+(ADR 0016 §3.3). It takes one Model Reference without globs, with colons treated literally. A
+malformed value is ignored with one startup notice that omits the value. A valid reference is
+resolved only when startup reaches that source (ADR 0009 §9.5). Selecting a model saves the Session's selection.
+`coding-agent run` requires `--model` and ignores `defaultModel`.
+
 ### 6. The thrash guard and a failed threshold compaction
 
 - A compaction can leave Context Tokens above the threshold. An example is a large batch of Tool
@@ -375,7 +381,11 @@ ends in a Context Overflow. ADR 0002 gives its order inside an Agent Run.
 
 ### 9. The summary request
 
-One summary request on the Session's model turns the replaced messages into notes.
+**Amendment (CDA-375).** An interactive Session sends the summary request to the physical model
+of its last Model Turn. Before the next Agent Run sends its first Model Turn, Automatic
+Compaction uses the previous physical model. It skips a threshold check that cannot use that model.
+Manual Compaction and required Overflow Recovery report a model availability failure. In a
+headless run, the summary uses the run's model.
 
 - The request holds a system prompt and one user message. It sends no tools, and it does not send
   the Transcript as messages. A request that sends the Transcript as it is cannot work after a
@@ -392,8 +402,7 @@ One summary request on the Session's model turns the replaced messages into note
   does not cut arguments. Text from the person and from the model is not cut.
 - The previous Compaction Summary is not serialized. Its notes go in `<previous_summary>`, with the
   update instructions (§10).
-- The request uses the Session's model through `SessionModelPort`, the port of the Session naming
-  request. In a headless run it uses the run's model.
+- The summary and naming requests both use `SessionModelPort`.
 - Output cap, as [CDA-192](https://datn-fit-hcmus.atlassian.net/browse/CDA-192) decided for the
   naming request: `anthropic` gets `maxOutputTokens: 8192`, and the other providers get no cap.
   One cap for every provider fails on OpenAI reasoning models, which reject `max_tokens`, and on
@@ -554,7 +563,11 @@ mapping for Gemini's `CONTINUATION`.
   Agent Run. Overflow Recovery fails the same way, and the Agent Run settles `MODEL_FAILURE`. A
   Manual Compaction fails too. The person switches back to the larger model or starts a new
   Session. Cutting the oldest serialized messages until the request fits was rejected, because it
-  reopens §9 for a case that needs CDA-255 first.
+  reopens §9 for a case that needs CDA-255 first. **Amendment (CDA-375).** In an interactive
+  Session, the check before the first Model Turn and a Manual Compaction send the summary request to
+  the previous physical model (§9), so this example compacts. When that model is no longer usable,
+  the check is skipped, a Manual Compaction is refused, and Overflow Recovery uses the new model, so
+  it can still fail as described.
 - The overflow text of OpenCode Go is unknown. Until a real sample is captured, the classifier can
   miss it, and then Overflow Recovery does not start for the recorded TerminalBench provider. With a
   1,000,000-token window, the recorded tasks do not come near one.
