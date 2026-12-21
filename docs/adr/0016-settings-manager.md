@@ -415,8 +415,11 @@ applies at startup only.
     - `notices.cacheWarming`: live getter for `projection.ts` / notice rendering.
     - `steeringMode`: observed on the next `take()` / `takeAll()` boundary.
     - `followUpMode`: observed on the next `startFollowUp()` after a `succeeded` `Agent Run`.
-    - `scopedModels` and `defaultThinkingLevel`: live in `SessionController.modelSettings` for
-      Group 3 `#17`.
+    - **Amendment (CDA-378).** A Session opening without a prior Model Turn or explicit
+      `--thinking` takes its level from the selected Scoped Model, then `defaultThinkingLevel`,
+      then the Model Provider's default. A Settings File update affects the next such opening.
+      Model selection uses the current Scoped Models. The active Session's level changes through
+      the Session Controller Action or when selecting a model (ADR 0009 §4.11).
   - **`next_run`** (applies on the next `Agent Run`, next `Manual Compaction`, or next naming
     request; never mutates an in-flight `Agent Run`):
     - `compaction.enabled`, `compaction.outputReserve`, `compaction.keptMessagesBudget`,

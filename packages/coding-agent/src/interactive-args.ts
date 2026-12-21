@@ -23,6 +23,7 @@ import {
   problem,
   promptTemplateFlagHelp,
   readFlags,
+  readThinkingFlag,
   SKILL_FLAG,
   skillFlagHelp,
   TRUST_REPO_EXTENSIONS_FLAG,
@@ -45,7 +46,7 @@ export interface SessionRequest {
   readonly anyRoot: boolean;
 }
 
-export type InteractiveArgs = Pick<AgentRunFlags, "repoRoot"> & {
+export type InteractiveArgs = Pick<AgentRunFlags, "repoRoot" | "thinking"> & {
   // The id carries unparsed --model text here. Left out, the model follows the Session.
   readonly model?: { readonly provider?: string; readonly id: string };
   readonly approvalPolicy: "ask";
@@ -97,7 +98,7 @@ const fieldOf = new Map([
   [RESUME_SHORT_FLAG, "pickSession"] as const,
 ]);
 
-export const INTERACTIVE_USAGE = `usage: coding-agent [${agentRunFlagOf.provider} <provider>] [${agentRunFlagOf.model} <model-reference>]
+export const INTERACTIVE_USAGE = `usage: coding-agent [${agentRunFlagOf.provider} <provider>] [${agentRunFlagOf.model} <model-reference>] [${agentRunFlagOf.thinking} <level>]
                     [${agentRunFlagOf.repoRoot} <dir>] [${WORKTREE_FLAG} [name]]
                     [${CONTINUE_SHORT_FLAG} | ${CONTINUE_FLAG} | ${RESUME_SHORT_FLAG} | ${RESUME_FLAG} | ${SESSION_FLAG} <id>]
                     [${EXTENSION_FLAG} <path>]... [${NO_EXTENSIONS_FLAG}] [${TRUST_REPO_EXTENSIONS_FLAG}]
@@ -106,6 +107,7 @@ export const INTERACTIVE_USAGE = `usage: coding-agent [${agentRunFlagOf.provider
                     [${SKILL_FLAG} <path>]... [${NO_SKILLS_FLAG}]
 
 ${flagTable([
+  agentRunFlagHelp.thinking,
   agentRunFlagHelp.provider,
   [
     agentRunFlagHelp.model[0],
@@ -158,6 +160,8 @@ export function parseInteractiveArgs(
   if ("problem" in read) return fail(read.problem);
   const { raw, repeated } = read;
 
+  const thinking = readThinkingFlag(raw.thinking);
+  if (typeof thinking === "object") return fail(thinking);
   const invalidModel = modelFlagProblem(raw.model, raw.provider);
   if (invalidModel !== undefined) return fail(invalidModel);
   const model =
@@ -234,6 +238,7 @@ export function parseInteractiveArgs(
   return {
     ok: true,
     args: {
+      ...(thinking === undefined ? {} : { thinking }),
       ...(model === undefined ? {} : { model }),
       repoRoot: raw.repoRoot ?? cwd,
       approvalPolicy: "ask",

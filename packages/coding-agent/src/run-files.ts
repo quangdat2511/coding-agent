@@ -1,7 +1,7 @@
 import { open, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentResult, ApprovalPolicy, RunEvent, RunLimits } from "@coding-agent/agent-core";
-import type { ModelCost } from "@coding-agent/ai";
+import type { ModelCost, ThinkingLevel } from "@coding-agent/ai";
 import type { BuildInfo } from "./build-info.ts";
 import type { Redact } from "./diagnostics.ts";
 import type { Profile } from "./run-args.ts";
@@ -14,6 +14,7 @@ export interface RunRecord {
   readonly codingAgent: BuildInfo;
   readonly provider: string;
   readonly model: string;
+  readonly thinkingLevel: ThinkingLevel | null;
   readonly sampling: SamplingSettings;
   readonly transportRetryBound: number;
   readonly repoRoot: string;

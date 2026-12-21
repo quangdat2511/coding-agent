@@ -6,6 +6,7 @@ import {
   type Model,
   PROVIDER_CREDENTIAL_ENV_VARS,
   PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER,
+  type ThinkingLevel,
 } from "@coding-agent/ai";
 import { errnoOf, normalizeWindowsShellPath } from "@coding-agent/tools";
 import {
@@ -25,6 +26,7 @@ import {
   resolveDirectoryModel,
 } from "./provider-directory.ts";
 import type { Profile, RunArgs } from "./run-args.ts";
+import { unsupportedThinkingLevel } from "./thinking-level.ts";
 
 // The ADR 0003 §4 defaults. CDA-59 chose cancellationGraceMs: long enough for a tool or
 // Verification child to go from SIGTERM to SIGKILL, and short enough that a cancelled run still
@@ -266,6 +268,7 @@ export interface VerificationConfig {
 // the repository. `coding-agent run` adds a task and an output directory to it; the interactive
 // path adds neither, because the person types the Coding Task and nothing is written to files.
 export interface AgentRunSettings {
+  readonly thinkingLevel?: ThinkingLevel;
   readonly model: Model;
   readonly credential?: ResolvedCredential;
   readonly bindModel: () => ModelBinding | undefined;
@@ -727,9 +730,18 @@ export async function resolveAgentRunSettings(
 ): Promise<Checked<AgentRunSettings>> {
   const model = resolveRunModel(flags, context);
   if (!model.ok) return model;
+  const thinkingLevel = flags.thinking === "default" ? undefined : flags.thinking;
+  if (thinkingLevel !== undefined) {
+    const reason = unsupportedThinkingLevel(model.value.model, thinkingLevel);
+    if (reason !== undefined) return refuse("--thinking", reason);
+  }
   const workspace = await resolveWorkspaceSettings(flags, context);
   if (!workspace.ok) return workspace;
-  return pass({ ...model.value, ...workspace.value });
+  return pass({
+    ...model.value,
+    ...workspace.value,
+    ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+  });
 }
 
 // Validate the task and pin the Repository Root before Extension setup. With explicit Extensions,

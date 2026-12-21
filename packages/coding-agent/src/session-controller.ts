@@ -10,7 +10,7 @@ import {
   type SteerSource,
   type UsageTotals,
 } from "@coding-agent/agent-core";
-import type { CacheRetention, Message } from "@coding-agent/ai";
+import type { CacheRetention, Message, ThinkingLevel } from "@coding-agent/ai";
 import {
   type ModelAgentRuns,
   type OpenAgentRun,
@@ -23,7 +23,7 @@ import { CacheWarmer, type CacheWarmingOptions, type CacheWarmingStatus } from "
 import { randomIds } from "./clock-and-ids.ts";
 import { AUTOMATIC_COMPACTION_STOPPED_NOTICE } from "./compaction/compactor.ts";
 import { keepFromOf } from "./compaction/cut-point.ts";
-import type { CompactSession, ManualCompactionStart } from "./compaction/manual-compaction.ts";
+import type { ManualCompactionStart } from "./compaction/manual-compaction.ts";
 import { messageOf, redactValue } from "./diagnostics.ts";
 import type {
   ExtensionShortcutEntry,
@@ -47,7 +47,7 @@ import type {
 import type { ExtensionCommandActionsPort, InputDispatchOutcome } from "./extensions/runner.ts";
 import type { ExtensionReloadSummary } from "./extensions/runtime.ts";
 import type { KeybindingsFile } from "./keybindings-file.ts";
-import type { WarmableModelRequest } from "./model-port.ts";
+import type { SessionModelConfig, WarmableModelRequest } from "./model-port.ts";
 import type { ModelSettings } from "./model-settings.ts";
 import {
   createPromptQueue,
@@ -103,6 +103,7 @@ import {
   type SlashCommandRegistry,
 } from "./slash-commands.ts";
 import { redactSessionLogEntry } from "./stored-events.ts";
+import { carryThinkingLevel, unsupportedThinkingLevel } from "./thinking-level.ts";
 import { accumulateSessionUsage, type SessionUsage, stripRawUsage } from "./turn-cost.ts";
 
 // The Session Controller (ADR 0009 §7): it owns the current Session and its active Agent Run, and
@@ -251,6 +252,19 @@ export interface ControllerActions {
   readonly "model.select": {
     readonly args: ModelId;
     readonly reply: Promise<Reply<object, Compacting | ModelSelectionRefusal | Failed | Stopping>>;
+  };
+  readonly "thinking.set": {
+    readonly args: { readonly level: ThinkingLevel | null };
+    readonly reply: Promise<
+      Reply<
+        object,
+        | Compacting
+        | Failed
+        | Stopping
+        | { code: "stale" }
+        | { code: "unsupported"; message: string }
+      >
+    >;
   };
   readonly "session.new": {
     // Switches to a new Session with the current Session's model. `discard` is the number of
@@ -562,7 +576,7 @@ export interface SessionExtensions {
   reload?(sessionId: string): Promise<SessionExtensionsReloadResult>;
 }
 
-export interface SessionControllerOptions extends RunModelSelection {
+export interface SessionControllerOptions extends SessionRunModel {
   readonly session: OpenedSession;
   // The canonical Repository Root.
   readonly root: string;
@@ -579,11 +593,13 @@ export interface SessionControllerOptions extends RunModelSelection {
     readonly check: (model: ModelId) => CheckedModel;
     readonly list?: (current: ModelId) => SessionModelList;
     readonly resolveReference?: (reference: string) => ModelId | undefined;
-    readonly prepare: (model: Extract<CheckedModel, { ok: true }>["value"]) => ModelAgentRuns;
+    readonly prepare: (model: SessionModelConfig) => ModelAgentRuns;
+    readonly scopedThinkingLevel?: (
+      model: SessionModelConfig["model"],
+    ) => ThinkingLevel | undefined;
   };
   // Applied to each Agent Run; nothing limits a whole Session.
   readonly limits: RunLimits;
-  readonly openRun: OpenAgentRun;
   // The time a `name` record is written at. Defaults to the system clock.
   readonly now?: () => string;
   // Replaces a credential in everything the controller publishes.
@@ -610,17 +626,11 @@ export interface SessionControllerOptions extends RunModelSelection {
   readonly promptTemplates?: readonly PromptTemplate[];
   // Re-discovers Prompt Templates on `/reload` / `extensions.reload` (ADR 0014 §4.1, §4.7).
   readonly reloadPromptTemplates?: () => Promise<DiscoverPromptTemplatesResult>;
-  // Runs a Manual Compaction on `model`. Left out, `session.compact` is refused with `failed`. A
-  // Session switch takes the one of its SessionSwitch.
-  readonly compact?: CompactSession;
   // Issues the id of each Manual Compaction. Defaults to `compaction-<uuid>`.
   readonly ids?: IdSource;
   readonly cacheRetention?: CacheRetention;
   // Left out, Cache Warming stays off. The interactive path passes the Session's setting.
   readonly cacheWarming?: CacheWarmingOptions;
-  // The current Context Window of `model`, left out when none is known. A Session switch takes the
-  // one of its SessionSwitch.
-  readonly contextWindow?: () => number;
   // The estimate of the system prompt and the Tool Declarations that every model request sends.
   // Left out, the state carries no Context Tokens.
   readonly systemPromptAndToolsTokens?: (systemPrompt: string) => number;
@@ -928,6 +938,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   const newSubmissionId = options.newSubmissionId ?? (() => `submission-${crypto.randomUUID()}`);
   // Whether the Session has a Session file: it is created with the first Coding Task accepted.
   let onDisk = opened.saved === true || hasCodingTask(log);
+  let modelConfig = options.modelConfig;
   let openRun = options.openRun;
   let compact = options.compact;
   const ids = options.ids ?? randomIds;
@@ -2008,6 +2019,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   function currentRunModel(): SessionRunModel {
     return {
+      ...(modelConfig === undefined ? {} : { modelConfig }),
       model: session.model,
       ...(session.thinkingLevel === undefined ? {} : { thinkingLevel: session.thinkingLevel }),
       contextWindow: session.contextWindow,
@@ -2020,6 +2032,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     session.model = { ...next.model };
     session.thinkingLevel = next.thinkingLevel;
     session.contextWindow = next.contextWindow;
+    modelConfig = next.modelConfig;
     openRun = next.openRun;
     compact = next.compact;
   }
@@ -2042,6 +2055,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (reloading) return failed(RELOAD_UNDER_WAY);
     const models = options.models;
     if (models === undefined) return failed("Model selection is unavailable");
+    let adjustment: string | undefined;
     try {
       const checked = models.check(model);
       if (!checked.ok) {
@@ -2049,7 +2063,19 @@ export function createSessionController(options: SessionControllerOptions): Sess
           ? failed(checked.message)
           : { ok: false, reason: { code: checked.code, message: redact(checked.message) } };
       }
-      useRunModel(sessionRunModelOf(models.prepare(checked.value)));
+      const { thinkingLevel, notice } = carryThinkingLevel(
+        checked.value.model,
+        models.scopedThinkingLevel?.(checked.value.model) ?? session.thinkingLevel,
+      );
+      useRunModel(
+        sessionRunModelOf(
+          models.prepare({
+            ...checked.value,
+            ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+          }),
+        ),
+      );
+      adjustment = notice;
     } catch (error) {
       const message = redact(messageOf(error));
       notify(message, "warning");
@@ -2057,6 +2083,39 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
     if (onDisk) trySave((file) => saveSelection(file, now()));
     measureContext();
+    if (adjustment !== undefined) notify(adjustment, "warning");
+    publishState();
+    return ok;
+  }
+
+  async function setThinkingLevel({
+    level,
+  }: ControllerActions["thinking.set"]["args"]): ControllerActions["thinking.set"]["reply"] {
+    if (stopping) return refused("stopping");
+    if (compaction !== undefined) return refused("compacting");
+    if (switching || transitioning || reloading) return refused("stale");
+    const models = options.models;
+    if (models === undefined) return failed("Thinking Level selection is unavailable");
+    try {
+      const checked = models.check(session.model);
+      if (!checked.ok) return failed(checked.message);
+      if (level !== null) {
+        const reason = unsupportedThinkingLevel(checked.value.model, level);
+        if (reason !== undefined) {
+          return { ok: false, reason: { code: "unsupported", message: redact(reason) } };
+        }
+      }
+      useRunModel(
+        sessionRunModelOf(
+          models.prepare({
+            ...checked.value,
+            ...(level === null ? {} : { thinkingLevel: level }),
+          }),
+        ),
+      );
+    } catch (error) {
+      return failed(messageOf(error));
+    }
     publishState();
     const describe = (selection: RunModelSelection, withLabel: boolean) => {
       const { provider, id } = selection.model;
@@ -2515,6 +2574,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   } = {
     "model.list": listModels,
     "model.select": selectModel,
+    "thinking.set": setThinkingLevel,
     "session.new": newSession,
     "session.list": listSessions,
     "session.resume": resume,

@@ -482,6 +482,7 @@ the headless entry point implemented by `runHeadless`:
 coding-agent run
   --task-file <path>              required  UTF-8 file whose entire content is the Coding Task objective
   --model <model-reference>       required  <provider>/<model-id> or <model-id>
+  --thinking <level>              optional  off | low | medium | high | max | default
   --provider <provider>           optional  anthropic | openrouter | openai | google | xai | opencode
   --approval-policy <policy>      required  ask | auto-approve (Amendment CDA-374)
   --output-dir <dir>              required  created when missing
@@ -498,6 +499,11 @@ default. `--provider` is optional and interprets `--model` as a literal id withi
 `--provider` alone is a usage error, "`--provider needs --model`". Both entry points use the Model
 Reference grammar in [ADR 0009 §9.1](./0009-multi-prompt-sessions-and-session-resume.md#91-flags).
 `run.json` records the resolved provider and model id.
+
+**Amendment (CDA-378).** `--thinking` accepts `off`, `low`, `medium`, `high`, `max`, or
+`default`. An omitted flag or `default` leaves the Thinking Level out of the request. An explicit
+unsupported level exits 2 with the supported choices before opening an Agent Run. Headless runs
+ignore `scopedModels` and `defaultThinkingLevel`.
 
 TerminalBench invokes `coding-agent run` with the explicit `--approval-policy auto-approve`.
 ADR 0004 §6 selects `"auto-approve"` only on the headless path and ADR 0001 §4 reserves it for
@@ -551,6 +557,8 @@ at which ADR 0002 §7 requires a schema version.
   retry bound (ADR 0004 §2), the resolved `repoRoot`, the profile name and its resolved
   `RunLimits`, the Approval Policy, the Verification configuration, the registered tool names,
   the assembled system prompt, and optional catalog `pricing` (`ModelCost`) when priced. It never contains a credential value.
+  **Amendment (CDA-378).** `thinkingLevel` records the requested Thinking Level, or `null` when
+  the request uses the Model Provider's default.
 - **`events.jsonl`** holds one Run Event per line, in ADR 0002's envelope, appended as the
   writer receives them. `assistant_content_delta`, `tool_execution_progress`, and
   `verification_progress` are omitted because deltas would dominate the file. The completion

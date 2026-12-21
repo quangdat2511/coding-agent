@@ -1,3 +1,4 @@
+import type { ThinkingLevel } from "@coding-agent/ai";
 import type { BuildInfo } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import { messageOf, type Redact } from "./diagnostics.ts";
@@ -41,6 +42,8 @@ export interface ReadSession {
   readonly id: string;
   readonly name: string;
   readonly model?: SavedModelIdentity;
+  // Absent when no Model Turn exists, null when the last turn used the provider default.
+  readonly lastTurnThinkingLevel?: ThinkingLevel | null;
   open(): OpenedSession;
 }
 
@@ -172,9 +175,18 @@ function readSaved(
     return { ...session, systemPrompt, toolNames, file, notices };
   };
   const model = savedModelOf(saved);
+  const lastTurn = saved.events.findLast((event) => event.type === "model_turn_started");
   return {
     ok: true,
-    read: { id: sessionId, name: saved.name, ...(model === undefined ? {} : { model }), open },
+    read: {
+      id: sessionId,
+      name: saved.name,
+      ...(model === undefined ? {} : { model }),
+      ...(lastTurn === undefined
+        ? {}
+        : { lastTurnThinkingLevel: lastTurn.data.thinkingLevel ?? null }),
+      open,
+    },
   };
 }
 

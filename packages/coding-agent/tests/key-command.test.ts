@@ -576,6 +576,7 @@ process.stdout.write(readFileSync(${JSON.stringify(keyFile)}));
           codingAgent: BUILD_INFO,
           provider: "openai",
           model: "gpt-4o",
+          thinkingLevel: null,
           sampling: { maxOutputTokens: null, temperature: null },
           transportRetryBound: 0,
           approvalPolicy: "ask",

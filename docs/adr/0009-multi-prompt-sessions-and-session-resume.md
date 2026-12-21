@@ -495,6 +495,18 @@ Note.
 - **Amendment (CDA-375).** A deliberate selection also saves the effective model immediately for a
   saved Session, including when confirming the model temporarily retained after Ctrl+R. A CLI
   override also writes an explicit selection when it matches a legacy Session's last Model Turn.
+- **Amendment (CDA-378).** A Session takes its Thinking Level from the latest
+  `model_turn_started`, including omission for the Model Provider's default. At initial opening,
+  `--thinking` takes precedence. A Session with no Model Turn takes the selected Scoped Model's
+  level, then Effective Settings' `defaultThinkingLevel`, then the provider default. Ctrl+N keeps
+  the selected model and applies the new Session's level precedence. Ctrl+R uses the target
+  Session's last turn or the same no-turn precedence. A model change takes the target Scoped
+  Model's level or carries the current level. An unsupported carried level moves to the nearest
+  lower non-`off` level, then to the nearest higher level. Unsupported `off` takes the lowest
+  supported level. A model with no declaration uses the provider default. An adjustment adds a
+  Session notice. An unexecuted level choice stays in memory. Agent Runs keep the model and level
+  chosen when they opened. Legacy Model Turn completions without `subscriptionBacked` retain
+  unknown subscription attribution and their original Usage.
 - The Google adapter sends a Provider Signature only when the Assistant Message's model equals the
   request's (ADR 0004 §10). Gemini 3 validates signatures only in the current turn, and a resumed
   run starts with a new Coding Task, so the signatures it drops sit in earlier turns. Google's
@@ -944,7 +956,8 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 #### 7.3 Actions and replies
 
 - Every Action returns a reply, `{ ok: true, ... }` or `{ ok: false, reason }`: synchronously for
-  `queue.*` and `app.quit`, and through a Promise for `session.*`, `run.*` and `model.*`.
+  `queue.*` and `app.quit`, and through a Promise for `session.*`, `run.*`, `model.*`, and `thinking.set`
+  (**Amendment (CDA-378)**).
   State changes still
   arrive as updates; a reply only answers its Action.
 - A reason is a code, with data where needed, and the client words it.
@@ -955,6 +968,7 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 | --- | --- | --- | --- | --- |
 | `model.list` (**Amendment (CDA-379)**) | none | Promise | `models`, `providers`, `problems` | `failed {message}` |
 | `model.select` (**Amendment (CDA-375)**, **Amendment (CDA-379)**) | `provider`, exact model `id` | Promise | nothing | `no_credential {message}`, `not_found {message}`, `blocked {message}`, `compacting`, `failed {message}` |
+| `thinking.set` (**Amendment (CDA-378)**) | `level` (a Thinking Level or `null` for provider default), checked against the current model | Promise | nothing | `unsupported {message}`, `compacting`, `stale`, `stopping`, `failed {message}` |
 | `session.submit` | `text`, `kind` | Promise | `runId`, `itemId`, or `handled: true` | `empty_text`, `compacting`, `failed {message}` |
 | `session.new` | `discard` | Promise | `sessionId` | `run_active`, `compacting`, `follow_ups_waiting {count}`, `failed {message}` |
 | `session.list` | none | Promise | `root`, `sessions` | `failed {message}` |

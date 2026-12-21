@@ -73,6 +73,7 @@ interface Scenario {
   readonly signal?: AbortSignal;
   readonly onRequest?: (outputDir: string, sent: readonly SentRequest[]) => void | Promise<void>;
   readonly launcher?: ChildProcessLauncher;
+  readonly thinking?: HeadlessOptions["args"]["thinking"];
   readonly profile?: "default" | "terminalbench";
   readonly extensions?: readonly string[];
   readonly noExtensions?: boolean;
@@ -108,6 +109,7 @@ async function runNamedTask(
           taskFile: NAMED_TASK_FILE,
           provider: target.provider,
           model: target.model,
+          ...(scenario.thinking === undefined ? {} : { thinking: scenario.thinking }),
           approvalPolicy: "auto-approve",
           outputDir,
           profile: scenario.profile ?? "default",
@@ -157,6 +159,84 @@ it("uses the startup credential and leaves Thinking Level to Google by default",
       expect(JSON.stringify(directory.reader.snapshot())).not.toContain("captured-synthetic-key");
     },
     { env, startup },
+  );
+});
+
+it.each([
+  {
+    provider: "anthropic",
+    variant: "messages",
+    apiKeyEnv: "ANTHROPIC_API_KEY",
+    model: "claude-opus-4-6",
+    request: { thinking: { type: "adaptive" }, output_config: { effort: "high" } },
+  },
+  {
+    provider: "openai",
+    variant: "chat_completions",
+    apiKeyEnv: "OPENAI_API_KEY",
+    model: "gpt-4o-mini",
+    request: { reasoning_effort: "high" },
+  },
+] as const)("binds a headless Thinking Level through the $variant adapter", async (sample) => {
+  const { provider: id, model, variant, apiKeyEnv } = sample;
+  const env = { [apiKeyEnv]: secret };
+  const provider = createCustomProvider({
+    id,
+    variant,
+    apiKey: secret,
+    models: [{ id: model, thinkingLevels: { max: "high" }, contextWindow: 100_000 }],
+  });
+  const startup = createProviderDirectoryStartup(captureCredentialSnapshot(env), {
+    catalogProviders: [provider],
+  });
+  // A fake HTTP rejection gives both adapters a terminal response after sending their request.
+  await runNamedTask(
+    () =>
+      Response.json(
+        { error: { message: "fixture refused", type: "invalid_request_error" } },
+        { status: 400 },
+      ),
+    async ({ result, sent, outputDir }) => {
+      expect(result.exitCode).toBe(1);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]?.body).toMatchObject(sample.request);
+      const events = await loggedEvents(outputDir);
+      expect(events.find(({ type }) => type === "model_turn_started")?.data.thinkingLevel).toBe(
+        "max",
+      );
+      expect(
+        events.find(({ type }) => type === "model_turn_completed")?.data.subscriptionBacked,
+      ).toBe(false);
+    },
+    { startup, target: { provider: id, model }, env, thinking: "max" },
+  );
+});
+
+it("records the subscription classification from the bound login", async () => {
+  const token = "synthetic-subscription-access";
+  const startup = createProviderDirectoryStartup(captureCredentialSnapshot({}), {
+    loginPort: {
+      resolve: (id) =>
+        id === "google"
+          ? {
+              source: { name: "Synthetic login", resolve: async () => token },
+              status: { state: "ready", source: "login" },
+              subscriptionBacked: true,
+            }
+          : undefined,
+    },
+  });
+  await runNamedTask(
+    replayInOrder(readOnlyRun),
+    async ({ result, outputDir, sent }) => {
+      expect(result.exitCode).toBe(0);
+      expect(sent[0]?.headers.get("x-goog-api-key")).toBe(token);
+      const completed = (await loggedEvents(outputDir)).filter(
+        ({ type }) => type === "model_turn_completed",
+      );
+      expect(completed.map(({ data }) => data.subscriptionBacked)).toEqual([true, true, true]);
+    },
+    { startup },
   );
 });
 
@@ -307,10 +387,14 @@ describe("a headless run of the named task on OpenCode Go", () => {
   it("settles succeeded, sends to the Go gateway, and keeps one session header for both turns", async () => {
     await runNamedTask(
       replayInOrder(turns),
-      ({ result, sent }) => {
+      async ({ result, sent, outputDir }) => {
         expect(result.exitCode).toBe(0);
         expect(result.result?.outcome).toBe("succeeded");
 
+        const completed = (await loggedEvents(outputDir)).filter(
+          ({ type }) => type === "model_turn_completed",
+        );
+        expect(completed.map(({ data }) => data.subscriptionBacked)).toEqual([true, true]);
         expect(sent).toHaveLength(2);
         for (const request of sent) {
           expect(request.url).toBe("https://opencode.ai/inference/go/openai/v1/chat/completions");
@@ -935,6 +1019,7 @@ describe("a headless run of the named task on Google", () => {
           codingAgent: { version: "0.0.1", commit: null },
           provider: "google",
           model: "gemini-3.5-flash-lite",
+          thinkingLevel: null,
           pricing: { input: 0.3, output: 2.5, cacheRead: 0.03, cacheWrite: 0 },
           sampling: { maxOutputTokens: null, temperature: null },
           transportRetryBound: 2,

@@ -197,6 +197,12 @@ describe("the coding-agent executable on the interactive path", () => {
       expected: 'coding-agent: --model "no-such-model" is not a known google model',
     },
     {
+      name: "an unsupported explicit Thinking Level",
+      args: [...provider, "--thinking", "off"],
+      env: { GOOGLE_API_KEY: secret },
+      expected: `coding-agent: --thinking: Model "google/${READ_ONLY_RUN.model}" does not support Thinking Level "off". Supported choices: default, low, medium, high, max.`,
+    },
+    {
       name: "a model whose credential is missing",
       args: provider,
       env: {},

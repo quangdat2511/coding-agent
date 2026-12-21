@@ -19,6 +19,7 @@ import {
   problem,
   promptTemplateFlagHelp,
   readFlags,
+  readThinkingFlag,
   requireOneOf,
   requireValue,
   SKILL_FLAG,
@@ -67,7 +68,7 @@ const fieldOf = fieldsOf(flagOf);
 const command = "run";
 
 export const USAGE = `usage: coding-agent ${command} ${flagOf.taskFile} <path> ${flagOf.model} <model-reference>
-                    [${flagOf.provider} <provider>] ${flagOf.approvalPolicy} <policy>
+                    [${flagOf.provider} <provider>] [${flagOf.thinking} <level>] ${flagOf.approvalPolicy} <policy>
                     ${flagOf.outputDir} <dir> [${flagOf.profile} <name>] [${flagOf.repoRoot} <dir>]
                     [${EXTENSION_FLAG} <path>]... [${NO_EXTENSIONS_FLAG}] [${NO_PROMPT_TEMPLATES_FLAG}]
                     [${SKILL_FLAG} <path>]... [${NO_SKILLS_FLAG}]
@@ -76,6 +77,7 @@ export const USAGE = `usage: coding-agent ${command} ${flagOf.taskFile} <path> $
 ${flagTable([
   [`${flagOf.taskFile} <path>`, "required  file whose entire content is the Coding Task objective"],
   agentRunFlagHelp.provider,
+  agentRunFlagHelp.thinking,
   [agentRunFlagHelp.model[0], `required  ${agentRunFlagHelp.model[1]}`],
   [`${flagOf.approvalPolicy} <policy>`, "required  ask | auto-approve"],
   [`${flagOf.outputDir} <dir>`, "required  directory the run writes its files into"],
@@ -105,6 +107,8 @@ export function parseRunArgs(
   if ("problem" in read) return fail(read.problem);
   const { raw, repeated } = read;
 
+  const thinking = readThinkingFlag(raw.thinking);
+  if (typeof thinking === "object") return fail(thinking);
   const invalidModel = modelFlagProblem(raw.model, raw.provider);
   if (invalidModel !== undefined) return fail(invalidModel);
 
@@ -144,6 +148,7 @@ export function parseRunArgs(
     args: {
       taskFile,
       ...(raw.provider === undefined ? {} : { provider: raw.provider }),
+      ...(thinking === undefined ? {} : { thinking }),
       model,
       approvalPolicy,
       outputDir,

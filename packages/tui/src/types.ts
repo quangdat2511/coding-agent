@@ -599,6 +599,20 @@ export interface TuiActions {
       TuiReply<object, Compacting | ModelSelectionRefusal | Failed | Stopping>
     >;
   };
+  // Sets the Thinking Level for the next Agent Run. Null uses the provider default.
+  readonly "thinking.set": {
+    readonly args: { readonly level: NonNullable<TuiSession["thinkingLevel"]> | null };
+    readonly reply: Promise<
+      TuiReply<
+        object,
+        | Compacting
+        | Failed
+        | Stopping
+        | { code: "stale" }
+        | { code: "unsupported"; message: string }
+      >
+    >;
+  };
   // Switches to a saved Session. `discard` is as for session.new.
   readonly "session.resume": {
     readonly args: { readonly sessionId: string; readonly discard: number };

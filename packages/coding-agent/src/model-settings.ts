@@ -5,6 +5,7 @@ import type {
   SettingsSectionDescriptor,
   SettingValidation,
 } from "./settings/descriptors.ts";
+import { isThinkingLevel, orderedThinkingLevels } from "./thinking-level.ts";
 
 export interface ScopedModel {
   readonly model: string;
@@ -27,18 +28,7 @@ export function liveModelSettings(getSettings: () => ModelSettings): ModelSettin
   };
 }
 
-const thinkingLevels = {
-  off: true,
-  low: true,
-  medium: true,
-  high: true,
-  max: true,
-} satisfies Record<ThinkingLevel, true>;
 const levelChoices = "off, low, medium, high or max";
-
-function isThinkingLevel(value: unknown): value is ThinkingLevel {
-  return typeof value === "string" && Object.hasOwn(thinkingLevels, value);
-}
 
 function isSettingsModelReference(value: unknown): value is string {
   return (
@@ -87,10 +77,8 @@ function ignoredEntriesNotice(invalidEntries: readonly number[], file: string): 
 // The Models section of the Settings Manager (ADR 0016 §3.1, §3.2). These keys choose what a
 // Session uses and cost nothing by themselves, so a trusted Repository Settings File may set them.
 // Headless runs never read them: `coding-agent run` requires `--model`. Model References stay
-// verbatim and unresolved here. Startup resolves `defaultModel` only when it falls back to it, and
-// the Session Controller resolves `scopedModels` when it cycles models.
+// verbatim here. Session model policy resolves a reference when it needs the model or its level.
 
-const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "low", "medium", "high", "max"];
 const THINKING_LEVEL_RULE = `must be ${levelChoices}`;
 
 export const DEFAULT_MODEL_SETTING: SettingKeyDescriptor<string> = {
@@ -126,7 +114,7 @@ export const DEFAULT_THINKING_LEVEL_SETTING: SettingKeyDescriptor<ThinkingLevel>
     label: "Default thinking level",
     description: "The Thinking Level of a new Session, unless its Scoped Model sets one.",
     kind: "enum",
-    options: THINKING_LEVELS,
+    options: orderedThinkingLevels,
     clearable: true,
   },
 };

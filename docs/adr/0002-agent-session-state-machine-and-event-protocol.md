@@ -425,7 +425,7 @@ Payloads contain the minimum immutable semantic data:
 | Event | Required payload |
 | --- | --- |
 | `run_started` | Coding Task |
-| `model_turn_started` | Model Turn ID/index and model identity |
+| `model_turn_started` | Model Turn ID/index, model identity, and **Amendment (CDA-378)** optional `thinkingLevel` sent with the Model Turn |
 | `assistant_message_started` | Model Turn and Assistant Message IDs |
 | `assistant_content_delta` | Message/block IDs, displayable content kind, and delta |
 | `assistant_message_completed` | Message ID, `completed \| failed \| cancelled`, final or partial message, optional failure |

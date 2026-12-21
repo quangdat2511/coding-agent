@@ -217,6 +217,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
   const settled = Promise.withResolvers<AgentResult>();
   const abortEffects = new AbortController();
   const model = structuredClone(config.model.identity);
+  const { thinkingLevel } = config.model;
   const tools: readonly ToolDeclaration[] = config.tools
     .list()
     .map(({ name, description, parameters }) => ({ name, description, parameters }));
@@ -1110,7 +1111,10 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
 
     commit(
       { ...streaming(modelTurn, draft), counters: incremented("modelTurns") },
-      { type: "model_turn_started", data: { ...modelTurn, model } },
+      {
+        type: "model_turn_started",
+        data: { ...modelTurn, model, ...(thinkingLevel === undefined ? {} : { thinkingLevel }) },
+      },
     );
     commit(streaming(modelTurn, draft), {
       type: "assistant_message_started",

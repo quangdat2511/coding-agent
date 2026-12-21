@@ -331,7 +331,11 @@ Sampling settings such as maximum output tokens are bound into the port by the c
 
 **Amendment (CDA-366).** `ModelPort` exposes optional `readonly thinkingLevel?: ThinkingLevel` —
 the Thinking Level the port actually sends — so Agent Core can record it on `model_turn_started`
-once Spec B1 adds event recording. Omission leaves `thinkingLevel` undefined and sends no control.
+as defined in [ADR 0002 §6](./0002-agent-session-state-machine-and-event-protocol.md#6-run-event-protocol).
+Omission leaves `thinkingLevel` undefined and sends no control.
+
+**Amendment (CDA-378).** `ModelPort.subscriptionBacked` carries the classification from the
+execution binding. Agent Core records it on `model_turn_completed` when supplied.
 
 Cancellation has one path, `dispatch({ type: "cancel" })`, so every cancellation passes through ADR
 0002's serialized command queue and emits `cancellation_requested`. The composition root maps

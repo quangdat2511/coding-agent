@@ -352,6 +352,13 @@ describe("the coding-agent executable", () => {
       expected: '--model "no-such-model" is not a known opencode model',
     },
     {
+      name: "an unsupported explicit Thinking Level",
+      flags: { "--provider": "google", "--model": "gemini-3.5-flash-lite", "--thinking": "off" },
+      env: { GOOGLE_API_KEY: secret },
+      expected:
+        'Model "google/gemini-3.5-flash-lite" does not support Thinking Level "off". Supported choices: default, low, medium, high, max.',
+    },
+    {
       name: "a missing credential",
       env: {},
       expected: "no credential for anthropic/claude-haiku-4-5: set ANTHROPIC_API_KEY",
@@ -471,9 +478,13 @@ describe("the coding-agent executable", () => {
     });
   });
 
-  it.skipIf(!cleanChain).each([READ_ONLY_RUN.model, `google/${READ_ONLY_RUN.model}`])(
-    "runs the named task with --model %s against recorded Google responses",
-    async (reference) => {
+  it.skipIf(!cleanChain).each([
+    [READ_ONLY_RUN.model, undefined],
+    [`google/${READ_ONLY_RUN.model}`, "default"],
+    [`google/${READ_ONLY_RUN.model}`, "high"],
+  ] as const)(
+    "runs the named task with --model %s and Thinking Level %s",
+    async (reference, thinking) => {
       await withTemporaryDirectory(async (directory) => {
         await cp(NAMED_TASK_REPO, join(directory, "repo"), { recursive: true });
         const args = [
@@ -482,6 +493,7 @@ describe("the coding-agent executable", () => {
           NAMED_TASK_FILE,
           "--model",
           reference,
+          ...(thinking === undefined ? [] : ["--thinking", thinking]),
           "--repo-root",
           "repo",
           "--approval-policy",
@@ -491,10 +503,20 @@ describe("the coding-agent executable", () => {
         ];
         const { exitCode, stdout, stderr } = await runProcess(
           [...bunLikeShebang, "--preload", replayProvider, bin, ...args],
-          { cwd: directory, env: replayEnv(READ_ONLY_RUN.fixtures) },
+          {
+            cwd: directory,
+            env: {
+              ...replayEnv(READ_ONLY_RUN.fixtures),
+              ...(thinking === "high" ? { GOOGLE_API_KEY: "high" } : {}),
+            },
+          },
         );
 
-        expect(stderr).toBe(succeededReadOnly);
+        const credentialNotice =
+          thinking === "high"
+            ? 'coding-agent: A credential for "google" is shorter than 8 characters; text that contains it will also be redacted.\n'
+            : "";
+        expect(stderr).toBe(credentialNotice + succeededReadOnly);
         expect(exitCode).toBe(0);
         expect(stdout).toStartWith("I have read `src/slugify.ts`.");
         expect(stdout).not.toContain(secret);
@@ -508,9 +530,19 @@ describe("the coding-agent executable", () => {
           profile: "default",
           provider: "google",
           model: READ_ONLY_RUN.model,
+          thinkingLevel: thinking === "high" ? "high" : null,
           tools: ["read", "grep", "find", "ls", "write", "edit", "bash"],
         });
-        expect(await lastEventType(outputDir)).toBe("run_settled");
+        const events = await loggedEvents(outputDir);
+        const starts = events.filter(({ type }) => type === "model_turn_started");
+        expect(starts).toHaveLength(3);
+        for (const { data } of starts) {
+          if (thinking === "high") expect(data.thinkingLevel).toBe("high");
+          else expect(data).not.toHaveProperty("thinkingLevel");
+        }
+        const completed = events.filter(({ type }) => type === "model_turn_completed");
+        expect(completed.map(({ data }) => data.subscriptionBacked)).toEqual([false, false, false]);
+        expect(events.at(-1)?.type).toBe("run_settled");
         expect(await Bun.file(join(outputDir, "result.json")).json()).toMatchObject({
           schemaVersion: 2,
           exitCode: 0,

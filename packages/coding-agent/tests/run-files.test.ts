@@ -12,6 +12,7 @@ const run: RunRecord = {
   codingAgent: { version: "0.0.1", commit: null },
   provider: "google",
   model: "gemini-3.5-flash-lite",
+  thinkingLevel: null,
   sampling: { maxOutputTokens: null, temperature: null },
   transportRetryBound: 2,
   repoRoot: "/repo",

@@ -1,4 +1,6 @@
+import type { ThinkingLevel } from "@coding-agent/ai";
 import { hasModelReferenceSyntax } from "./model-reference.ts";
+import { THINKING_LEVELS } from "./thinking-level.ts";
 
 // Shared command-line flag reading. Keep this module and its imports free of I/O so usage errors are
 // decided before any I/O. Values stay verbatim for each command to interpret after parsing.
@@ -10,12 +12,14 @@ export type ProviderId =
 export interface AgentRunFlags {
   readonly provider?: string;
   readonly model: string;
+  readonly thinking?: ThinkingLevel | "default";
   readonly repoRoot: string;
 }
 
 export const agentRunFlagOf = {
   provider: "--provider",
   model: "--model",
+  thinking: "--thinking",
   repoRoot: "--repo-root",
 } as const satisfies Record<keyof AgentRunFlags, `--${string}`>;
 
@@ -26,6 +30,7 @@ export const agentRunFlagHelp = {
     "optional  interpret --model as a literal id within this provider",
   ],
   model: [`${agentRunFlagOf.model} <model-reference>`, "<provider>/<model-id> or <model-id>"],
+  thinking: ["--thinking <level>", "optional  off, low, medium, high, max or default"],
   repoRoot: [`${agentRunFlagOf.repoRoot} <dir>`, "optional  defaults to the working directory"],
 } as const satisfies Record<keyof AgentRunFlags, readonly [string, string]>;
 
@@ -127,6 +132,12 @@ const oneOf = (options: object): string => {
   const names = Object.keys(options);
   return names.length === 1 ? `"${names[0]}"` : `one of ${names.join(", ")}`;
 };
+
+export function readThinkingFlag(raw: string | undefined) {
+  return raw === undefined
+    ? undefined
+    : requireOneOf(agentRunFlagOf.thinking, raw, { ...THINKING_LEVELS, default: true });
+}
 
 export function requireValue(flag: string, raw: string | undefined): string | UsageProblem {
   return raw === undefined ? problem(flag, `${flag} is required`) : raw;

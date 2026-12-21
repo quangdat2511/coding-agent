@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { resolveCacheRetention } from "@coding-agent/ai";
+import { type Model, resolveCacheRetention, type ThinkingLevel } from "@coding-agent/ai";
 import type { ChildProcessLauncher, ToolAcquirer } from "@coding-agent/tools";
 import { renderTui } from "@coding-agent/tui";
 import {
@@ -70,6 +70,7 @@ import {
   type DefaultModel,
   modelProblemMessage,
   resolveSessionModel,
+  scopedThinkingLevelOf,
 } from "./session-model.ts";
 import { projectSessionModelList } from "./session-model-list.ts";
 import { sessionNamer } from "./session-name.ts";
@@ -91,6 +92,7 @@ import {
   type SkillDiagnostic,
   type SkillDiscoveryResult,
 } from "./skills.ts";
+import { openingThinkingLevel, unsupportedThinkingLevel } from "./thinking-level.ts";
 import { type AttachOptions, attachTui, type RenderTui } from "./tui-adapter.ts";
 import { gitThrough, type OpenedWorktree, openWorktree } from "./worktree.ts";
 import {
@@ -568,7 +570,30 @@ export async function runInteractiveWithDirectory(
       return exitCode;
     }
     const cacheRetention = resolveCacheRetention(undefined, safeEnv);
-    const runs = prepared.withModel(chosen.value);
+    const modelSettings = liveModelSettings(getSettings);
+    const scopedThinkingLevel = (model: Model) =>
+      scopedThinkingLevelOf(model, modelSettings.scopedModels, providerDirectory);
+    const configuredThinkingLevelFor = (model: Model) =>
+      scopedThinkingLevel(model) ?? modelSettings.defaultThinkingLevel;
+    const { thinking } = options.args;
+    let thinkingLevel: ThinkingLevel | undefined;
+    if (thinking !== undefined && thinking !== "default") {
+      const reason = unsupportedThinkingLevel(chosen.value.model, thinking);
+      if (reason !== undefined) return refuse(`--thinking: ${reason}`);
+      thinkingLevel = thinking;
+    } else if (thinking === undefined) {
+      const carried = openingThinkingLevel(
+        chosen.value.model,
+        resumed?.lastTurnThinkingLevel,
+        configuredThinkingLevelFor,
+      );
+      thinkingLevel = carried.thinkingLevel;
+      if (carried.notice !== undefined) startupNotices.push(carried.notice);
+    }
+    const runs = prepared.withModel({
+      ...chosen.value,
+      ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+    });
     const check = (identity: ModelId): CheckedModel => {
       const checked = resolveModelSettings(identity, providerDirectory);
       if (checked.ok) return checked;
@@ -678,6 +703,8 @@ export async function runInteractiveWithDirectory(
     switcher = createSessionSwitcher({
       locks: rootLocks,
       prepared,
+      check,
+      configuredThinkingLevelFor,
       nameSession,
       providerDirectory,
       redact,
@@ -705,7 +732,7 @@ export async function runInteractiveWithDirectory(
       getSteeringMode: () => getSettings().steeringMode,
       getFollowUpMode: () => getSettings().followUpMode,
       limits: RUN_LIMITS_BY_PROFILE.default,
-      modelSettings: liveModelSettings(getSettings),
+      modelSettings,
       settings: settingsManager,
       // Fail-open: a Settings File that cannot be read keeps its last loaded values.
       reloadSettings: () =>
@@ -717,6 +744,7 @@ export async function runInteractiveWithDirectory(
       models: {
         check,
         prepare: prepared.withModel,
+        scopedThinkingLevel,
         list: (current) => {
           const list = projectSessionModelList(
             providerDirectory.reader.snapshot(),
