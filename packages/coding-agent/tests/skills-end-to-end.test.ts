@@ -1,6 +1,5 @@
 import { describe, expect, it } from "bun:test";
 import {
-  chmod,
   cp,
   lstat,
   mkdir,
@@ -19,6 +18,7 @@ import type {
   RepoPath,
   WorkspaceResolver,
 } from "@coding-agent/agent-core";
+import { READ_OPEN_FLAGS } from "@coding-agent/tools";
 import type { TuiModel } from "@coding-agent/tui";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import type { BuiltinExtensionDescriptor } from "../src/extensions/loader.ts";
@@ -41,12 +41,7 @@ import { discoverSkills, mergeExtensionSkills, type Skill } from "../src/skills.
 import { MAX_SKILL_CATALOG_BYTES, MAX_SKILL_CATALOG_ENTRIES } from "../src/system-prompt.ts";
 import { type FakeTui, fakeTui, waitFor } from "./support/fake-tui.ts";
 import { NAMED_TASK_FILE, NAMED_TASK_REPO, READ_ONLY_RUN } from "./support/named-task.ts";
-import {
-  noModeBits,
-  onWindows,
-  permissionsIgnored,
-  symlinksDisallowed,
-} from "./support/platform.ts";
+import { onWindows, symlinksDisallowed } from "./support/platform.ts";
 import { bunLikeShebang, runProcess, withTemporaryDirectory } from "./support/process.ts";
 import {
   inOrder,
@@ -167,12 +162,14 @@ async function hasSessionFile(folder: string, sessionId: string): Promise<boolea
   return entries.some((name) => name.endsWith(`_${sessionId}.jsonl`));
 }
 
-function formatSkillMarkdown(options: {
+interface SkillFixtureOptions {
   readonly name?: string;
   readonly description: string;
   readonly body: string;
   readonly disableModelInvocation?: boolean;
-}): string {
+}
+
+function formatSkillMarkdown(options: SkillFixtureOptions): string {
   const frontmatter = [
     ...(options.name === undefined ? [] : [`name: ${JSON.stringify(options.name)}`]),
     `description: ${JSON.stringify(options.description)}`,
@@ -184,11 +181,7 @@ function formatSkillMarkdown(options: {
 async function writeDirSkill(
   rootDir: string,
   dirName: string,
-  options: {
-    readonly name?: string;
-    readonly description: string;
-    readonly body: string;
-    readonly disableModelInvocation?: boolean;
+  options: SkillFixtureOptions & {
     readonly files?: Readonly<Record<string, string>>;
   },
 ): Promise<string> {
@@ -207,17 +200,42 @@ async function writeDirSkill(
 async function writeFlatSkill(
   rootDir: string,
   fileName: string,
-  options: {
-    readonly name?: string;
-    readonly description: string;
-    readonly body: string;
-    readonly disableModelInvocation?: boolean;
-  },
+  options: SkillFixtureOptions,
 ): Promise<string> {
   await mkdir(rootDir, { recursive: true });
   const skillFile = join(rootDir, fileName);
   await writeFile(skillFile, formatSkillMarkdown(options));
   return skillFile;
+}
+
+async function setupLinkEscapeFixture(rawDir: string) {
+  const directory = await realpath(rawDir);
+  const repoRoot = join(directory, "repo");
+  const outsideDir = join(directory, "outside");
+  await mkdir(repoRoot, { recursive: true });
+  await mkdir(outsideDir, { recursive: true });
+  const secretFile = join(outsideDir, "secret.txt");
+  await writeFile(secretFile, "TOP_SECRET_DATA\n");
+  const repoSkillFile = await writeDirSkill(join(repoRoot, ".coding-agent", "skills"), "repo-s", {
+    name: "repo-s",
+    description: "Repo skill",
+    body: "Repo skill body.",
+    files: { "references/safe.md": "Safe content\n" },
+  });
+  const discovered = await discoverSkills({
+    cwd: repoRoot,
+    repoRoot,
+    codingAgentHome: join(directory, "empty-home"),
+    userHome: join(directory, "empty-user"),
+    mode: "startup",
+  });
+  return {
+    repoRoot,
+    outsideDir,
+    secretFile,
+    repoSkillDir: join(repoSkillFile, ".."),
+    skills: discovered.skills,
+  };
 }
 
 function createPassthroughFs(overrides: Partial<ReadSkillFs>): ReadSkillFs {
@@ -703,6 +721,68 @@ describe("Skills end-to-end integration (CDA-447 / ADR 0015)", () => {
         expect(toctouExec).toMatchObject({ isError: true, error: { code: "PATH_OUTSIDE_REPO" } });
       }
 
+      // 1b. Injected-fs TOCTOU after lstat/realpath: open(..., READ_OPEN_FLAGS) fails with ELOOP
+      let seenOpenFlags: number | undefined;
+      const eloopFs = createPassthroughFs({
+        async open(p, flags) {
+          seenOpenFlags = flags;
+          if (p === toctouTarget) {
+            const err = new Error("ELOOP") as NodeJS.ErrnoException;
+            err.code = "ELOOP";
+            throw err;
+          }
+          return open(p, flags);
+        },
+      });
+      const eloopTool = createReadSkillToolWith({ getSkills: () => merged.skills }, eloopFs);
+      const eloopPrep = await eloopTool.prepare(
+        { name: "repo-s", path: "references/safe.md" },
+        repoCtx.prep,
+      );
+      expect(eloopPrep.ok).toBe(true);
+      if (eloopPrep.ok) {
+        const eloopExec = await eloopTool.execute(eloopPrep.prepared, repoCtx.exec);
+        expect(seenOpenFlags).toBe(READ_OPEN_FLAGS);
+        expect(eloopExec).toMatchObject({ isError: true, error: { code: "PATH_OUTSIDE_REPO" } });
+      }
+
+      // 1c. Injected-fs TOCTOU after open(): fstat().isFile() returns false (e.g. swapped to FIFO)
+      let nonFileClosed = false;
+      const nonRegularFs = createPassthroughFs({
+        async open(p, flags) {
+          const handle = await open(p, flags);
+          if (p !== toctouTarget) return handle;
+          return {
+            async stat() {
+              const s = await handle.stat();
+              return { ...s, isDirectory: () => false, isFile: () => false };
+            },
+            readFile: (opts) => handle.readFile(opts),
+            async close() {
+              nonFileClosed = true;
+              await handle.close();
+            },
+          };
+        },
+      });
+      const nonRegularTool = createReadSkillToolWith(
+        { getSkills: () => merged.skills },
+        nonRegularFs,
+      );
+      const nonRegularPrep = await nonRegularTool.prepare(
+        { name: "repo-s", path: "references/safe.md" },
+        repoCtx.prep,
+      );
+      expect(nonRegularPrep.ok).toBe(true);
+      if (nonRegularPrep.ok) {
+        const nonRegularExec = await nonRegularTool.execute(nonRegularPrep.prepared, repoCtx.exec);
+        expect(nonRegularExec).toMatchObject({
+          isError: true,
+          error: { code: "PERMISSION_DENIED" },
+        });
+        expect(nonFileClosed).toBe(true);
+      }
+
       // 2. confinedToRepoRoot enforcement for BOTH repo Skill and repo-local Extension Skill
       // Simulate canonicalRepoRoot mismatch (e.g. target resolves outside repoRoot at read time)
       const unrelatedRoot = join(directory, "other-repo");
@@ -778,38 +858,12 @@ describe("Skills end-to-end integration (CDA-447 / ADR 0015)", () => {
     "rejects real-filesystem symlinks below Skill Root and real TOCTOU symlink swaps between prepare and execute",
     async () => {
       await withTemporaryDirectory(async (rawDir) => {
-        const directory = await realpath(rawDir);
-        const repoRoot = join(directory, "repo");
-        const outsideDir = join(directory, "outside");
-        await mkdir(repoRoot, { recursive: true });
-        await mkdir(outsideDir, { recursive: true });
-
-        const secretFile = join(outsideDir, "secret.txt");
-        await writeFile(secretFile, "TOP_SECRET_DATA\n");
-
-        const repoSkillFile = await writeDirSkill(
-          join(repoRoot, ".coding-agent", "skills"),
-          "repo-s",
-          {
-            name: "repo-s",
-            description: "Repo skill",
-            body: "Repo skill body.",
-            files: { "references/safe.md": "Safe content\n" },
-          },
-        );
-        const discovered = await discoverSkills({
-          cwd: repoRoot,
-          repoRoot,
-          codingAgentHome: join(directory, "empty-home"),
-          userHome: join(directory, "empty-user"),
-          mode: "startup",
-        });
+        const { repoRoot, secretFile, repoSkillDir, skills } = await setupLinkEscapeFixture(rawDir);
 
         const workspace = { repoRoot } as WorkspaceResolver;
         const signal = new AbortController().signal;
-        const tool = createReadSkillTool({ getSkills: () => discovered.skills });
+        const tool = createReadSkillTool({ getSkills: () => skills });
 
-        const repoSkillDir = join(repoSkillFile, "..");
         await symlink(secretFile, join(repoSkillDir, "references", "escape-link.md"));
         const prep = await tool.prepare(
           { name: "repo-s", path: "references/escape-link.md" },
@@ -843,37 +897,12 @@ describe("Skills end-to-end integration (CDA-447 / ADR 0015)", () => {
   // Directory junctions are Windows-only and do not require elevated symlink privileges.
   it.skipIf(!onWindows)("rejects Windows directory junctions below Skill Root", async () => {
     await withTemporaryDirectory(async (rawDir) => {
-      const directory = await realpath(rawDir);
-      const repoRoot = join(directory, "repo");
-      const outsideDir = join(directory, "outside");
-      await mkdir(repoRoot, { recursive: true });
-      await mkdir(outsideDir, { recursive: true });
-      await writeFile(join(outsideDir, "secret.txt"), "TOP_SECRET_DATA\n");
-
-      const repoSkillFile = await writeDirSkill(
-        join(repoRoot, ".coding-agent", "skills"),
-        "repo-s",
-        {
-          name: "repo-s",
-          description: "Repo skill",
-          body: "Repo skill body.",
-          files: { "references/safe.md": "Safe content\n" },
-        },
-      );
-      const discovered = await discoverSkills({
-        cwd: repoRoot,
-        repoRoot,
-        codingAgentHome: join(directory, "empty-home"),
-        userHome: join(directory, "empty-user"),
-        mode: "startup",
-      });
-
-      const repoSkillDir = join(repoSkillFile, "..");
+      const { repoRoot, outsideDir, repoSkillDir, skills } = await setupLinkEscapeFixture(rawDir);
       await symlink(outsideDir, join(repoSkillDir, "references", "junction-escape"), "junction");
 
       const workspace = { repoRoot } as WorkspaceResolver;
       const signal = new AbortController().signal;
-      const tool = createReadSkillTool({ getSkills: () => discovered.skills });
+      const tool = createReadSkillTool({ getSkills: () => skills });
       const prep = await tool.prepare(
         { name: "repo-s", path: "references/junction-escape/secret.txt" },
         { workspace, signal },
@@ -1088,47 +1117,30 @@ describe("Skills end-to-end integration (CDA-447 / ADR 0015)", () => {
       expect(diagnostics.some((d) => d.message.includes("timed out"))).toBe(true);
       expect(diagnostics.some((d) => d.message.includes("boom in resources_discover"))).toBe(true);
 
-      // Now race an in-flight reload resources_discover against session_shutdown
-      const reloadRunner = createExtensionRunner({
-        sessionId: "sess-race-shutdown",
-        repoRoot: repoRoot as RepoPath,
-        hasUI: true,
-        ui: createStubUI(),
-        cancelRun: async () => false,
-        resourcesDiscoverTimeoutMs: 5_000,
-      });
-      const entered = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      const txHang = reloadRunner.beginExtensionLoad("ext-hang", "user");
-      txHang.api.on("resources_discover", async () => {
-        entered.resolve();
-        await release.promise;
-        return { skillPaths: [goodSkillsDir] };
-      });
-      txHang.commit();
-
-      const inFlight = reloadRunner.dispatchResourcesDiscover({
-        cwd: repoRoot,
-        reason: "reload",
-      });
-      await entered.promise;
-      const shuttingDown = reloadRunner.shutdown({ reason: "quit" });
-      release.resolve();
-      expect(await inFlight).toEqual([]);
-      await shuttingDown;
-
-      // 2. Interactive /reload fail-open: throwing extension does not block sibling extension skills
+      // 2. Interactive /reload fail-open + racing in-flight resources_discover against app.quit() and session_shutdown
       let reloadCount = 0;
+      const reloadDiscoverEntered = Promise.withResolvers<void>();
+      const releaseReloadDiscover = Promise.withResolvers<void>();
+      let holdSecondReload = false;
+      const shutdownReasons: string[] = [];
       const builtins: readonly BuiltinExtensionDescriptor[] = [
         {
           id: "builtin:flaky-discover",
           setup(api) {
-            api.on("resources_discover", (ev) => {
+            api.on("resources_discover", async (ev) => {
               if (ev.reason === "reload") {
                 reloadCount += 1;
+                if (holdSecondReload) {
+                  reloadDiscoverEntered.resolve();
+                  await releaseReloadDiscover.promise;
+                  return { skillPaths: [goodSkillsDir] };
+                }
                 throw new Error("reload discover failed");
               }
               return undefined;
+            });
+            api.on("session_shutdown", (ev) => {
+              shutdownReasons.push(ev.reason);
             });
           },
         },
@@ -1154,6 +1166,8 @@ describe("Skills end-to-end integration (CDA-447 / ADR 0015)", () => {
           expect((tui.latest().slashCommands ?? []).map((c) => c.name)).toContain(
             "skill:surviving-skill",
           );
+
+          // First /reload: throwing handler fails open while sibling extension Skills stay active
           expect(await tui.act("session.submit", { text: "/reload", kind: "steer" })).toMatchObject(
             { ok: true },
           );
@@ -1164,9 +1178,28 @@ describe("Skills end-to-end integration (CDA-447 / ADR 0015)", () => {
           expect(noticesOf(tui.latest()).some((n) => n.includes("reload discover failed"))).toBe(
             true,
           );
-        } finally {
+
+          // Second /reload: hold resources_discover in flight, then trigger app.quit()
+          // (session_shutdown) while resources_discover is still pending.
+          holdSecondReload = true;
+          const reloadPromise = tui.act("session.submit", { text: "/reload", kind: "steer" });
+          await reloadDiscoverEntered.promise;
+
+          // Concurrent /reload while resources_discover is pending is refused with reloading
+          expect(await tui.act("session.submit", { text: "/reload", kind: "steer" })).toEqual({
+            ok: false,
+            reason: { code: "reloading" },
+          });
+
+          // app.quit() initiates session_shutdown while resources_discover is still in flight
           expect(await tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+          releaseReloadDiscover.resolve();
+          await reloadPromise;
           expect(await exited).toBe(0);
+          expect(shutdownReasons).toContain("quit");
+        } finally {
+          releaseReloadDiscover.resolve();
+          await exited;
         }
       });
     });
@@ -1297,81 +1330,148 @@ describe("Skills end-to-end integration (CDA-447 / ADR 0015)", () => {
         },
       );
 
+      const runResumedTurn = async (options: {
+        readonly label: string;
+        readonly task: string;
+        readonly reply: string;
+        readonly expectedOutcomes: number;
+        readonly noSkills?: true;
+      }): Promise<SentRequest | undefined> => {
+        let firstRequest: SentRequest | undefined;
+        await withProvider(inOrder([() => googleTextResponse(options.reply)]), async (sent) => {
+          const { tui, exited } = startInteractive({
+            cwd: repoRoot,
+            repoRoot,
+            agentHome,
+            userHome,
+            args: {
+              session: { id: session1Id, anyRoot: false },
+              ...(options.noSkills ? { noSkills: true } : {}),
+            },
+          });
+          try {
+            await waitFor(() => tui.mounted(), `${options.label} mount`);
+            expect(
+              await tui.act("session.submit", { text: options.task, kind: "steer" }),
+            ).toMatchObject({ ok: true });
+            await awaitOutcomes(tui, options.expectedOutcomes);
+            await awaitIdle(tui);
+            firstRequest = sent[0];
+          } finally {
+            expect(await tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+            expect(await exited).toBe(0);
+          }
+        });
+        return firstRequest;
+      };
+
       // Resume Case A: read_skill remains in sorted tools -> system_prompt stays frozen despite disk edits
       await writeDirSkill(repoSkillsDir, "beta", {
         name: "beta",
         description: "Beta edited out-of-band",
         body: "Edited.",
       });
-      await withProvider(inOrder([() => googleTextResponse("Resumed frozen.")]), async (sent) => {
-        const { tui, exited } = startInteractive({
-          cwd: repoRoot,
-          repoRoot,
-          agentHome,
-          userHome,
-          args: { session: { id: session1Id, anyRoot: false } },
-        });
-        try {
-          await waitFor(() => tui.mounted(), "resume frozen mount");
-          expect(
-            await tui.act("session.submit", { text: "Continue frozen", kind: "steer" }),
-          ).toMatchObject({ ok: true });
-          await awaitOutcomes(tui, 3);
-          await awaitIdle(tui);
-          const resumedPrompt = systemTextOf(sent[0]?.body);
-          expect(resumedPrompt).toContain("Beta post-run");
-          expect(resumedPrompt).not.toContain("Beta edited out-of-band");
-        } finally {
-          expect(await tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
-          expect(await exited).toBe(0);
-        }
+      const frozenReq = await runResumedTurn({
+        label: "resume frozen",
+        task: "Continue frozen",
+        reply: "Resumed frozen.",
+        expectedOutcomes: 3,
       });
+      const resumedPrompt = systemTextOf(frozenReq?.body);
+      expect(resumedPrompt).toContain("Beta post-run");
+      expect(resumedPrompt).not.toContain("Beta edited out-of-band");
 
       // Resume Case B: read_skill disappears from sorted tools (--no-skills) -> system_prompt rebuilds!
-      await withProvider(inOrder([() => googleTextResponse("Resumed rebuilt.")]), async (sent) => {
-        const { tui, exited } = startInteractive({
-          cwd: repoRoot,
-          repoRoot,
-          agentHome,
-          userHome,
-          args: { session: { id: session1Id, anyRoot: false }, noSkills: true },
-        });
-        try {
-          await waitFor(() => tui.mounted(), "resume rebuilt mount");
-          expect(
-            await tui.act("session.submit", { text: "Continue without skills", kind: "steer" }),
-          ).toMatchObject({ ok: true });
-          await awaitOutcomes(tui, 4);
-          await awaitIdle(tui);
-          expect(toolNamesOf(sent[0]?.body)).not.toContain("read_skill");
-          expect(systemTextOf(sent[0]?.body)).not.toContain("<skills>");
-        } finally {
-          expect(await tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
-          expect(await exited).toBe(0);
-        }
+      const withoutSkillsReq = await runResumedTurn({
+        label: "resume rebuilt",
+        task: "Continue without skills",
+        reply: "Resumed rebuilt.",
+        expectedOutcomes: 4,
+        noSkills: true,
       });
+      expect(toolNamesOf(withoutSkillsReq?.body)).not.toContain("read_skill");
+      expect(systemTextOf(withoutSkillsReq?.body)).not.toContain("<skills>");
 
       // Resume Case C: read_skill appears in sorted tools (0 -> >= 1 Skills) -> system_prompt rebuilds!
+      const restoredSkillsReq = await runResumedTurn({
+        label: "resume skills-appeared",
+        task: "Continue with skills back",
+        reply: "Resumed with skills restored.",
+        expectedOutcomes: 5,
+      });
+      expect(toolNamesOf(restoredSkillsReq?.body)).toContain("read_skill");
+      expect(systemTextOf(restoredSkillsReq?.body)).toContain("<skills>");
+      expect(systemTextOf(restoredSkillsReq?.body)).toContain("Beta edited out-of-band");
+    });
+  }, 30_000);
+
+  it("falls back to stopSaving() when Session file system_prompt append fails on /reload while keeping reload active in memory", async () => {
+    await withTemporaryDirectory(async (rawDir) => {
+      const directory = await realpath(rawDir);
+      const repoRoot = join(directory, "repo");
+      const agentHome = join(directory, "agent-home");
+      const userHome = join(directory, "user-home");
+      await cp(NAMED_TASK_REPO, repoRoot, { recursive: true });
+      const repoSkillsDir = join(repoRoot, ".coding-agent", "skills");
+      await writeDirSkill(repoSkillsDir, "alpha", {
+        name: "alpha",
+        description: "Alpha initial",
+        body: "Alpha body.",
+      });
+
+      const ioSessionId = "55555555-6666-4777-8888-999999999999";
       await withProvider(
-        inOrder([() => googleTextResponse("Resumed with skills restored.")]),
+        inOrder([
+          () => googleTextResponse("Initial run before I/O fault."),
+          () => googleTextResponse("Post-reload run after stopSaving."),
+        ]),
         async (sent) => {
           const { tui, exited } = startInteractive({
             cwd: repoRoot,
             repoRoot,
             agentHome,
             userHome,
-            args: { session: { id: session1Id, anyRoot: false } },
+            newSessionId: () => ioSessionId,
           });
           try {
-            await waitFor(() => tui.mounted(), "resume skills-appeared mount");
+            await waitFor(() => tui.mounted(), "stopSaving mount");
             expect(
-              await tui.act("session.submit", { text: "Continue with skills back", kind: "steer" }),
+              await tui.act("session.submit", { text: "Create session file", kind: "steer" }),
             ).toMatchObject({ ok: true });
-            await awaitOutcomes(tui, 5);
+            await awaitOutcomes(tui, 1);
             await awaitIdle(tui);
-            expect(toolNamesOf(sent[0]?.body)).toContain("read_skill");
-            expect(systemTextOf(sent[0]?.body)).toContain("<skills>");
-            expect(systemTextOf(sent[0]?.body)).toContain("Beta edited out-of-band");
+
+            // Replace the Session file with a directory of the same name so append fails with
+            // EISDIR across Linux, macOS, and Windows (no POSIX chmod dependency).
+            const ioSessionPath = await findSessionFile(
+              sessionsFolder(agentHome, repoRoot),
+              ioSessionId,
+            );
+            await rm(ioSessionPath);
+            await mkdir(ioSessionPath);
+            await writeDirSkill(repoSkillsDir, "delta-io", {
+              name: "delta-io",
+              description: "Delta after I/O fault",
+              body: "Delta body.",
+            });
+
+            expect(
+              await tui.act("session.submit", { text: "/reload", kind: "steer" }),
+            ).toMatchObject({ ok: true });
+            expect(
+              noticesOf(tui.latest()).some((n) => n.includes("This Session is no longer saved:")),
+            ).toBe(true);
+            expect((tui.latest().slashCommands ?? []).map((c) => c.name)).toContain(
+              "skill:delta-io",
+            );
+
+            // Reload still succeeded in memory for subsequent runs
+            expect(
+              await tui.act("session.submit", { text: "Run after stopSaving", kind: "steer" }),
+            ).toMatchObject({ ok: true });
+            await awaitOutcomes(tui, 2);
+            await awaitIdle(tui);
+            expect(systemTextOf(sent[1]?.body)).toContain("Delta after I/O fault");
           } finally {
             expect(await tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
             expect(await exited).toBe(0);
@@ -1379,90 +1479,7 @@ describe("Skills end-to-end integration (CDA-447 / ADR 0015)", () => {
         },
       );
     });
-  }, 30_000);
-
-  // Windows lacks POSIX mode bits and root ignores chmod 0o444 read-only permissions.
-  it.skipIf(permissionsIgnored || noModeBits)(
-    "falls back to stopSaving() when Session file system_prompt append fails on /reload while keeping reload active in memory",
-    async () => {
-      await withTemporaryDirectory(async (rawDir) => {
-        const directory = await realpath(rawDir);
-        const repoRoot = join(directory, "repo");
-        const agentHome = join(directory, "agent-home");
-        const userHome = join(directory, "user-home");
-        await cp(NAMED_TASK_REPO, repoRoot, { recursive: true });
-        const repoSkillsDir = join(repoRoot, ".coding-agent", "skills");
-        await writeDirSkill(repoSkillsDir, "alpha", {
-          name: "alpha",
-          description: "Alpha initial",
-          body: "Alpha body.",
-        });
-
-        const ioSessionId = "55555555-6666-4777-8888-999999999999";
-        let ioSessionPath: string | undefined;
-        await withProvider(
-          inOrder([
-            () => googleTextResponse("Initial run before chmod."),
-            () => googleTextResponse("Post-reload run after stopSaving."),
-          ]),
-          async (sent) => {
-            const { tui, exited } = startInteractive({
-              cwd: repoRoot,
-              repoRoot,
-              agentHome,
-              userHome,
-              newSessionId: () => ioSessionId,
-            });
-            try {
-              await waitFor(() => tui.mounted(), "stopSaving mount");
-              expect(
-                await tui.act("session.submit", { text: "Create session file", kind: "steer" }),
-              ).toMatchObject({ ok: true });
-              await awaitOutcomes(tui, 1);
-              await awaitIdle(tui);
-
-              // Make Session file read-only so /reload system_prompt append fails with EACCES
-              ioSessionPath = await findSessionFile(
-                sessionsFolder(agentHome, repoRoot),
-                ioSessionId,
-              );
-              await chmod(ioSessionPath, 0o444);
-              await writeDirSkill(repoSkillsDir, "delta-io", {
-                name: "delta-io",
-                description: "Delta after chmod",
-                body: "Delta body.",
-              });
-
-              expect(
-                await tui.act("session.submit", { text: "/reload", kind: "steer" }),
-              ).toMatchObject({ ok: true });
-              expect(
-                noticesOf(tui.latest()).some((n) => n.includes("This Session is no longer saved:")),
-              ).toBe(true);
-              expect((tui.latest().slashCommands ?? []).map((c) => c.name)).toContain(
-                "skill:delta-io",
-              );
-
-              // Reload still succeeded in memory for subsequent runs
-              expect(
-                await tui.act("session.submit", { text: "Run after stopSaving", kind: "steer" }),
-              ).toMatchObject({ ok: true });
-              await awaitOutcomes(tui, 2);
-              await awaitIdle(tui);
-              expect(systemTextOf(sent[1]?.body)).toContain("Delta after chmod");
-            } finally {
-              if (ioSessionPath !== undefined) {
-                await chmod(ioSessionPath, 0o644).catch(() => undefined);
-              }
-              expect(await tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
-              expect(await exited).toBe(0);
-            }
-          },
-        );
-      });
-    },
-    20_000,
-  );
+  }, 20_000);
 
   it("verifies Headless --profile default (--skill + resources_discover + verbatim /skill:<name> + manual warning) and --profile terminalbench rejection & zero-diff fast path", async () => {
     await withTemporaryDirectory(async (rawDir) => {

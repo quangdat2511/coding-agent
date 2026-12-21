@@ -1586,7 +1586,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
         const ctx = getHookContextWithoutDialogs(extensionId, "resources_discover");
         for (const handler of handlers) {
           if (isShortCircuited()) {
-            break;
+            return [];
           }
           try {
             const outcome = await runWithTimeout(
@@ -1629,7 +1629,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
         }
       }
 
-      return isShortCircuited() ? [] : contributions;
+      return contributions;
     },
     decorateTool<S extends TSchema>(tool: ExecutableTool<S>): ExecutableTool<S> {
       return {
