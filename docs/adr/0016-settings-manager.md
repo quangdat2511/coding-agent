@@ -815,6 +815,22 @@ Confirmed **zero changes** to:
   keys).
 - Packages `@coding-agent/ai` and `@coding-agent/tools`.
 
+### 8. Amendments
+
+On 2026-12-21, [Wayfinder: Stage 5 Group 1, Session export and Project trust](https://datn-fit-hcmus.atlassian.net/browse/CDA-465) ([ADR 0020](./0020-project-trust.md)) amended this record:
+
+- **Project Trust gate implementation** (§1.2): `createProjectSettingsTrustGate(projectTrust)`
+  replaces `createPreProjectSettingsTrustGate` and allows the Repository Settings File when
+  `projectTrust.isTrusted("settings")`. The `SettingsTrustGate` interface, its evaluation at startup
+  and on every `/reload`, and the skip code `untrusted_repo_settings` do not change. The skip reason,
+  the notice, the `/settings` refusal and the settings view text now name `/trust` and
+  `--trust-project`. `--trust-repo-settings` still allows the file for one process.
+- **Global-only key `defaultProjectTrust`** (§1.4, §3): `"ask"` (default), `"always"` or `"never"`,
+  read from the Global Settings File only. A Repository Settings File that sets it gets the
+  global-only notice. It is step 5 of the decision order in ADR 0020 §2.
+- **`isProjectTrusted()`** (§5.2): `ExtensionContext.isProjectTrusted()` is added. The
+  `project_trust` hook is not added. See ADR 0020 §6.
+
 ## Evidence behind this record
 
 - **Observed in primary source** (captured in `docs/research/pi-settings-manager.md` on throwaway

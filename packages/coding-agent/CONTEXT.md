@@ -41,14 +41,27 @@ The user's global JSON file of Full-screen TUI key overrides, including Extensio
 Each entry replaces an action's default keys or unbinds it.
 _Avoid_: Key table, keymap, repository settings
 
-<!-- Amendment (CDA-254, CDA-257, CDA-272) -->
+<!-- Amendment (CDA-254, CDA-257, CDA-272, CDA-465) -->
 
 **Project Trust**:
-The person's decision to let Coding Agent load a repository's own configuration that can run code,
-alter settings, or change where model requests go. Pre-`#16`, it is enforced separately by the
-Extension Trust Gate (`--trust-repo-extensions`) and the Settings Trust Gate
-(`--trust-repo-settings`); the Models File never comes from a repository, so it needs none.
+The person's decision to let Coding Agent load a repository's Gated Resources, made once for each
+Repository Root and saved in the Trust Store, or given for one process by a flag. The Extension
+Trust Gate and the Settings Trust Gate read it. An untrusted or undecided root loads none of its
+Gated Resources. The Models File never comes from a repository, so it needs none.
 _Avoid_: Workspace trust, folder trust, repository allowlist
+
+**Gated Resource**:
+Something in a repository that can run code or change settings and that loads only when its
+Repository Root is trusted: repository Extensions, the Repository Settings File, and what another
+feature registers with Project Trust. Skills, Prompt Templates and `AGENTS.md` are not Gated
+Resources.
+_Avoid_: Trusted file, protected resource
+
+**Trust Store**:
+The person's saved Project Trust decisions, one for each Repository Root, in
+`<CODING_AGENT_HOME>/trust.json`. A Worktree uses the decision of the checkout that created it. A
+decision for a folder does not cover the folders inside it.
+_Avoid_: Allowlist, trusted folders file
 
 **Environment Credential**:
 Provider Credentials read once at startup from an environment variable named by the application, by the Models File, or by an Extension's provider declaration.
@@ -112,6 +125,11 @@ The append-only record of one Session, kept outside the repository, from which t
 listed, resumed and redrawn. It holds the Session's Run Events and a few records of Coding Agent's
 own.
 _Avoid_: Transcript file, history, session log (`events.jsonl` is the headless run's file)
+
+**Session Export**:
+An HTML page of a Session's Session view, redrawn from its Session file, that the person writes with
+`/export` or `coding-agent export` and can open in any browser.
+_Avoid_: Transcript dump, share, HTML log
 
 **Resume**:
 Opening a saved Session so that the person's next Coding Task runs as a new Agent Run over its

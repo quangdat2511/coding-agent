@@ -735,6 +735,18 @@ On 2026-12-18, [CDA-419](https://datn-fit-hcmus.atlassian.net/browse/CDA-419)
   `keyTableRevision` counted up so that remaining conflicts are reported again. The built-in
   description names the Keybindings File too.
 
+On 2026-12-21, [Wayfinder: Stage 5 Group 1, Session export and Project trust](https://datn-fit-hcmus.atlassian.net/browse/CDA-465) ([ADR 0019](./0019-session-export.md), [ADR 0020](./0020-project-trust.md)) amended this record:
+
+- **Built-in Slash Command `/export`** (§1.2, §2.2): `"Export the Session as an HTML page"`,
+  `argumentHint: "[path]"`. It calls `session.export` and runs during an Agent Run and during a
+  Manual Compaction. See ADR 0019 §4.1.
+- **Built-in Slash Command `/trust`** (§1.2, §2.2, §2.3): `"Show or change whether this repository
+  is trusted"`, no arguments. It returns `ClientAction` `{ type: "open_trust" }`. The choice in the
+  Trust dialog calls `trust.decide`, which is refused with `run_active` during an Agent Run and with
+  `compacting` during a Manual Compaction. See ADR 0020 §7.
+- **Repository-local Prompt Templates** (§4.2): they stay ungated by Project Trust. ADR 0020 §1
+  confirms this record's choice. A later change belongs to the owners of this record.
+
 ## Evidence behind this record
 
 - **Observed in Pi source** (`earendil-works/pi` `main` commit

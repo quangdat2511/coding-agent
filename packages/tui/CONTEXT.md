@@ -87,6 +87,12 @@ timeout, aborted signal, cancellation of the run, Extension Reload, `session_shu
 Session switch.
 _Avoid_: Popup, modal, custom component
 
+**Trust dialog**:
+The box in the overlay that asks whether to trust the Repository Root, or shows and changes the
+decision after `/trust`. It lists the Gated Resources found and comes before Approvals and Extension
+Dialogs. Its cursor starts on "Do not trust", and Esc leaves the decision for the next start.
+_Avoid_: Trust prompt, security popup
+
 **Extension Status**:
 A short, keyed text an Extension contributes to the Footer. All visible Extension Statuses
 share one left-aligned row below the main row.

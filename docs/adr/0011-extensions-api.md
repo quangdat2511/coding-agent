@@ -1071,6 +1071,17 @@ On 2026-12-17, [CDA-448](https://datn-fit-hcmus.atlassian.net/browse/CDA-448)
   so reloaded Extensions observe fresh `Effective Settings`, draining any settings errors as reload
   notices without changing the `extensions.reload` reply shape.
 
+On 2026-12-21, [Wayfinder: Stage 5 Group 1, Session export and Project trust](https://datn-fit-hcmus.atlassian.net/browse/CDA-465) ([ADR 0020](./0020-project-trust.md)) amended this record:
+
+- **Project Trust gate implementation** (§2.6): `createProjectExtensionTrustGate(projectTrust)`
+  replaces `createPreProjectTrustGate` and allows a repository Extension when
+  `projectTrust.isTrusted("extensions")`. The `ExtensionTrustGate` interface, discovery, module
+  loading, Extension Reload and the skip code `untrusted_repo_extension` do not change. The skip
+  reason now names `/trust` and `--trust-project`. `--trust-repo-extensions` still allows repository
+  Extensions for one process.
+- **`ExtensionContext.isProjectTrusted()`** (§4, §8): read-only, true only when the Project Trust
+  state is `trusted`. Pi's `project_trust` hook is not added. See ADR 0020 §6.
+
 ## Considered options
 
 - **Creating a sixth workspace package (`@coding-agent/extensions`)**: rejected because Extensions
