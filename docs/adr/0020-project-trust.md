@@ -124,7 +124,7 @@ interface ProjectTrust {
   isTrusted(resource: GatedResourceId): boolean;
   registerResource(resource: GatedResource): void;
   subscribe(listener: () => void): () => void;
-  decide(choice: "trust" | "trust_session" | "distrust"): Promise<ProjectTrustDecideResult>;
+  decide(choice: "trust" | "trust_session" | "distrust" | "later"): Promise<ProjectTrustDecideResult>;
 }
 ```
 
@@ -170,8 +170,11 @@ interface ProjectTrust {
 - A new Built-in Slash Command `/trust`, `"Show or change whether this repository is trusted"`, no
   arguments. It returns the `TuiClientAction` `{ type: "open_trust" }`, which opens the Trust dialog
   with the current state, also when nothing needs a decision.
-- A new JSON-only Action `trust.decide { choice }`. It saves through the Trust Store, then runs the
-  `/reload` pipeline. Its reply carries the reload result.
+- A new JSON-only Action `trust.decide { choice }`, with `choice` one of `"trust"`,
+  `"trust_session"`, `"distrust"` or `"later"`. The first three save (or, for `"trust_session"`,
+  hold in memory) and then run the `/reload` pipeline. Its reply carries the reload result.
+  `"later"` is the Esc answer: it saves nothing, runs no reload, and stops the question for this
+  process.
 - Refusals: `run_active` during an Agent Run, `compacting` during a Manual Compaction, `stopping`,
   and `write_failed` when the Trust Store cannot be written. A refused choice changes nothing.
 
