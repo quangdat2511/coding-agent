@@ -165,6 +165,7 @@ describe("running a Model Turn", () => {
         data: {
           modelTurnId: "model_turn-1",
           outcome: "completed",
+          subscriptionBacked: false,
           usage: { inputTokens: 10, outputTokens: 5 },
         },
       },

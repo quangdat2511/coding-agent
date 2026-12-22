@@ -88,7 +88,12 @@ describe("executing auto-approved Tool Calls", () => {
       {
         sequence: 8,
         type: "model_turn_completed",
-        data: { modelTurnId: "model_turn-1", outcome: "completed", usage },
+        data: {
+          modelTurnId: "model_turn-1",
+          outcome: "completed",
+          subscriptionBacked: false,
+          usage,
+        },
       },
       {
         sequence: 9,
@@ -122,7 +127,12 @@ describe("executing auto-approved Tool Calls", () => {
       {
         sequence: 14,
         type: "model_turn_completed",
-        data: { modelTurnId: "model_turn-2", outcome: "completed", usage },
+        data: {
+          modelTurnId: "model_turn-2",
+          outcome: "completed",
+          subscriptionBacked: false,
+          usage,
+        },
       },
       {
         sequence: 15,
