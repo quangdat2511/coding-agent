@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ApprovalPolicy } from "@coding-agent/agent-core";
 import {
   type ApiKeySource,
@@ -167,8 +168,6 @@ interface ProviderRegistration {
   readonly registrationId: number;
   readonly bindingId: number;
   readonly usable: boolean;
-  readonly name: string;
-  readonly modelSignature: string;
   readonly endpoint?: string;
   readonly variant: Provider["variant"];
   readonly headers?: Provider["headers"];
@@ -571,14 +570,9 @@ function compose(
         ? Object.freeze({ ...provider.headers })
         : provider.headers;
     const previousRegistration = previous?.registrations.get(id);
-    const modelSignature = JSON.stringify(models);
-    // A same-id declaration replacement starts a new identity even when its wire binding is
-    // unchanged; authentication outcomes from work on the prior declaration must be ignored.
     const sameRegistration =
       previousRegistration?.usable === true &&
       configuration.usable &&
-      previousRegistration.name === name &&
-      previousRegistration.modelSignature === modelSignature &&
       previousRegistration.endpoint === provider.baseUrl &&
       previousRegistration.variant === provider.variant &&
       previousRegistration.stream === provider.stream &&
@@ -598,8 +592,6 @@ function compose(
       registrationId,
       bindingId,
       usable: configuration.usable,
-      name,
-      modelSignature,
       endpoint: provider.baseUrl,
       variant: provider.variant,
       headers,
@@ -1110,7 +1102,10 @@ function createExtensionProviderDirectory(
     ...(modelsFile?.status === "declaration_error" ? modelsFile.reservedProviderIds : []),
   ]);
   const credentialNames = new Set(credentialVariablesWith(credentials.scrubVariables?.()));
-  let registrations = new Map<string, { owner: string; entry: ComposedProvider }>();
+  let registrations = new Map<
+    string,
+    { owner: string; entry: ComposedProvider; apiKeyEnv?: string }
+  >();
 
   const publish = (next: typeof registrations) => {
     const previous = registrations;
@@ -1137,6 +1132,20 @@ function createExtensionProviderDirectory(
           continue;
         }
         const { provider, apiKeyEnv }: ValidatedExtensionProvider = change;
+        const existing = next.get(id);
+        const previous = existing?.entry.provider;
+        if (
+          existing?.owner === extensionId &&
+          existing.apiKeyEnv === apiKeyEnv &&
+          previous !== undefined &&
+          previous.name === provider.name &&
+          previous.variant === provider.variant &&
+          previous.baseUrl === provider.baseUrl &&
+          sameHeaders(previous.headers, provider.headers) &&
+          isDeepStrictEqual(previous.getModels(), provider.getModels())
+        ) {
+          continue;
+        }
         const auth: ResolvedProviderAuth =
           apiKeyEnv === undefined
             ? keylessProviderAuth(id, provider.name)
@@ -1152,6 +1161,7 @@ function createExtensionProviderDirectory(
               };
         next.set(id, {
           owner: extensionId,
+          apiKeyEnv,
           entry: {
             provider: { ...provider, auth: { apiKey: auth.apiKeySource } },
             auth,
@@ -1159,7 +1169,7 @@ function createExtensionProviderDirectory(
           },
         });
       }
-      publish(next);
+      if ([...changes.keys()].some((id) => next.get(id) !== registrations.get(id))) publish(next);
     },
     removeOwnedBy(owners) {
       const next = new Map(registrations);

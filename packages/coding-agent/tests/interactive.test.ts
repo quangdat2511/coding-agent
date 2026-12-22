@@ -6613,7 +6613,7 @@ describe("Extension Model Providers in interactive Sessions", () => {
     });
     try {
       await waitFor(() => run.tui.mounted(), "the TUI");
-      await writeFile(extensionPath, declaration(false));
+      await writeFile(extensionPath, declaration(true).replace("chat_completions", "invalid"));
       expect(await run.tui.reloadExtensions()).toMatchObject({ ok: true });
       expect(run.tui.latest().session.model).toMatchObject({
         provider: "company",
@@ -6624,7 +6624,10 @@ describe("Extension Model Providers in interactive Sessions", () => {
         text: "must not use another provider",
         kind: "steer",
       });
-      expect(missing).toMatchObject({ ok: false });
+      expect(missing).toEqual({
+        ok: false,
+        reason: { code: "failed", message: "company/company-model is not a known model" },
+      });
       expect(requestCount).toBe(0);
       expect(run.tui.latest().session.model).toMatchObject({
         provider: "company",
