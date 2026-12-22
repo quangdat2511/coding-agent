@@ -79,14 +79,39 @@ export function processShellHost(): ShellHost {
   return {
     platform: process.platform,
     env: process.env,
-    isExecutable: (path) => {
+    isExecutable: (path) =>
+      isExecutablePath(
+        path,
+        process.platform,
+        () => statSync(path).isFile(),
+        (mode) => accessSync(path, mode),
+      ),
+  };
+}
+
+export function isExecutablePath(
+  _path: string,
+  platform: NodeJS.Platform,
+  isFile: () => boolean,
+  access: (mode: number) => void,
+): boolean {
+  if (platform === "win32") {
+    try {
+      return isFile();
+    } catch {
       try {
-        if (!statSync(path).isFile()) return false;
-        if (process.platform !== "win32") accessSync(path, constants.X_OK);
+        access(constants.F_OK);
         return true;
       } catch {
         return false;
       }
-    },
-  };
+    }
+  }
+  try {
+    if (!isFile()) return false;
+    access(constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
 }

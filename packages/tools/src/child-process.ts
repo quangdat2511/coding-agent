@@ -3,8 +3,29 @@ import { createChildEnvironmentBuilder, environmentKeyOf } from "./child-environ
 
 export interface ChildLaunchOptions {
   readonly cwd?: string;
+  /** Credential-safe defaults applied before fixed execution settings and credential stripping. */
+  readonly defaultEnv?: Readonly<Record<string, string>>;
   /** Request a separate process group/session on POSIX; does not unref or terminate the child. */
   readonly detached?: boolean;
+}
+
+export function withDefaultEnvironment(
+  parent: Readonly<Record<string, string | undefined>>,
+  defaults: Readonly<Record<string, string>> | undefined,
+  platform: NodeJS.Platform,
+): Record<string, string | undefined> {
+  const result = { ...parent };
+  for (const [name, value] of Object.entries(defaults ?? {})) {
+    const key = environmentKeyOf(name, platform);
+    const isSet = Object.entries(result).some(
+      ([existing, existingValue]) =>
+        existingValue !== undefined && environmentKeyOf(existing, platform) === key,
+    );
+    if (!isSet) {
+      result[name] = value;
+    }
+  }
+  return result;
 }
 
 export type ChildProcess = Bun.Subprocess<"ignore", "pipe", "pipe">;
@@ -35,10 +56,11 @@ export function createChildProcessLauncher(
           const name = environmentKeyOf(key, process.platform);
           if (name === "CI" || name === "TERM") delete parent[key];
         }
+        const withDefaults = withDefaultEnvironment(parent, options?.defaultEnv, process.platform);
         return Bun.spawn([...command], {
           cwd: options?.cwd,
           detached: options?.detached,
-          env: configured.build({ ...parent, CI: "1", TERM: "dumb" }),
+          env: configured.build({ ...withDefaults, CI: "1", TERM: "dumb" }),
           stdin: "ignore",
           stdout: "pipe",
           stderr: "pipe",

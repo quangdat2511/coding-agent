@@ -1,5 +1,50 @@
 import { describe, expect, it } from "bun:test";
-import { findShell, type ShellHost } from "../src/shell.ts";
+import { findShell, isExecutablePath, type ShellHost } from "../src/shell.ts";
+
+describe("checking executable paths", () => {
+  it("rejects a Windows directory when stat succeeds", () => {
+    expect(
+      isExecutablePath(
+        "C:\\tool.exe",
+        "win32",
+        () => false,
+        () => {
+          throw new Error("access must not be used when stat succeeds");
+        },
+      ),
+    ).toBe(false);
+  });
+
+  it("accepts an MSIX alias when stat fails but existence access succeeds", () => {
+    const modes: number[] = [];
+    expect(
+      isExecutablePath(
+        "C:\\WindowsApps\\pwsh.exe",
+        "win32",
+        () => {
+          throw new Error("unsupported reparse point");
+        },
+        (mode) => modes.push(mode),
+      ),
+    ).toBe(true);
+    expect(modes).toEqual([0]);
+  });
+
+  it("rejects an MSIX alias when the fallback access check fails", () => {
+    expect(
+      isExecutablePath(
+        "C:\\WindowsApps\\pwsh.exe",
+        "win32",
+        () => {
+          throw new Error("unsupported reparse point");
+        },
+        () => {
+          throw new Error("missing");
+        },
+      ),
+    ).toBe(false);
+  });
+});
 
 function host(
   platform: NodeJS.Platform,
