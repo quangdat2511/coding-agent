@@ -334,9 +334,6 @@ the Thinking Level the port actually sends — so Agent Core can record it on `m
 as defined in [ADR 0002 §6](./0002-agent-session-state-machine-and-event-protocol.md#6-run-event-protocol).
 Omission leaves `thinkingLevel` undefined and sends no control.
 
-**Amendment (CDA-378).** `ModelPort.subscriptionBacked` carries the classification from the
-execution binding. Agent Core records it on `model_turn_completed` when supplied.
-
 Cancellation has one path, `dispatch({ type: "cancel" })`, so every cancellation passes through ADR
 0002's serialized command queue and emits `cancellation_requested`. The composition root maps
 process signals to that command. `RunLimits` has no separate Verification-attempt limit,

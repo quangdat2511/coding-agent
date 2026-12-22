@@ -576,13 +576,16 @@ export async function runInteractiveWithDirectory(
         owner: providerDirectory,
         redact,
       }));
-    if (!chosen.ok) {
-      const exitCode = refuse(chosen.message);
+    const cleanUpRefusedWorktree = async () => {
       if (given !== undefined && worktree?.outcome === "created" && !signal.aborted) {
         // Setup needed the actual Worktree to discover its Extensions. Guard cleanup against
         // concurrent Sessions and preserve changes written during setup.
         stderr(diagnostic(redact(await cleanUpAtQuit(worktree, home, sessionId, safeOptions))));
       }
+    };
+    if (!chosen.ok) {
+      const exitCode = refuse(chosen.message);
+      await cleanUpRefusedWorktree();
       return exitCode;
     }
     const cacheRetention = resolveCacheRetention(undefined, safeEnv);
@@ -594,9 +597,10 @@ export async function runInteractiveWithDirectory(
     const { thinking } = options.args;
     let thinkingLevel: ThinkingLevel | undefined;
     if (thinking !== undefined && thinking !== "default") {
-      if (givenModel === undefined) {
-        const refused = refuseUnsupportedThinking(chosen.value.model, chosen.value.variant);
-        if (refused !== undefined) return refused;
+      const refused = refuseUnsupportedThinking(chosen.value.model, chosen.value.variant);
+      if (refused !== undefined) {
+        await cleanUpRefusedWorktree();
+        return refused;
       }
       thinkingLevel = thinking;
     } else if (thinking === undefined) {

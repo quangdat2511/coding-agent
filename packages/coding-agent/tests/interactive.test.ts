@@ -2985,14 +2985,14 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
       expect(await run.tui.act("thinking.set", { level: "medium" })).toEqual({ ok: true });
       expect(await run.tui.act("model.select", shown(flash))).toEqual({ ok: true });
       expect(run.tui.latest().session.thinkingLevel).toBe("low");
-      expect(notices(run.tui.latest()).at(-1)).toContain("from medium to low");
+      expect(notices(run.tui.latest()).at(-2)).toContain("from medium to low");
 
       // Low on flash -> gemini-3.5-flash ({high, max}) adjusts higher to high (never off).
       expect(
         await run.tui.act("model.select", { provider: "google", id: "gemini-3.5-flash" }),
       ).toEqual({ ok: true });
       expect(run.tui.latest().session.thinkingLevel).toBe("high");
-      expect(notices(run.tui.latest()).at(-1)).toContain("from low to high");
+      expect(notices(run.tui.latest()).at(-2)).toContain("from low to high");
 
       // Off on flash -> gemini-3.5-flash ({high, max}) adjusts unsupported off to lowest supported (high).
       expect(await run.tui.act("model.select", shown(flash))).toEqual({ ok: true });
@@ -3001,7 +3001,7 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
         await run.tui.act("model.select", { provider: "google", id: "gemini-3.5-flash" }),
       ).toEqual({ ok: true });
       expect(run.tui.latest().session.thinkingLevel).toBe("high");
-      expect(notices(run.tui.latest()).at(-1)).toContain("from off to high");
+      expect(notices(run.tui.latest()).at(-2)).toContain("from off to high");
 
       // thinking.set rechecks against the newly selected model.
       expect(await run.tui.act("thinking.set", { level: "low" })).toMatchObject({

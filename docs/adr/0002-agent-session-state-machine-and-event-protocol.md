@@ -436,7 +436,7 @@ Payloads contain the minimum immutable semantic data:
 | `tool_execution_progress` | Tool Call ID and bounded progress update |
 | `tool_call_completed` | Tool Call ID, `succeeded \| failed \| denied \| cancelled \| skipped`, and the full Tool Result when one exists |
 | `candidate_completion_detected` | Model Turn and Assistant Message IDs |
-| `model_turn_completed` | Model Turn ID, `completed \| failed \| cancelled`, usage, optional failure, optional `subscriptionBacked: boolean` (**Amendment (CDA-379)**) |
+| `model_turn_completed` | Model Turn ID, `completed \| failed \| cancelled`, usage, optional failure, `subscriptionBacked: boolean` for new events (older events may omit it, **Amendment (CDA-379)**) |
 | `verification_started` | Verification ID and Candidate Completion reference |
 | `verification_progress` | Verification ID and bounded evidence/progress update |
 | `verification_completed` | Verification ID, `succeeded \| continue \| failed \| cancelled`, evidence, optional feedback |
