@@ -44,6 +44,7 @@ record merges second renumbers to the next free slot.
   execution (`-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command`, closed `stdin`, `CI=1`,
   `TERM=dumb`, UTF-8 output, 30s default / 120s max `timeoutMs`, combined stdout/stderr within the
   40 KiB Output Budget plus `[exit code: N]`, partial-changes and background-process notes).
+  The status reports the PowerShell process exit code (§3).
   PowerShell syntax guidance lives in the system prompt (§8).
 - **Non-Windows fail-early in `prepare()`**: `prepare()` checks in order:
   1. `checkInput` -> `SCHEMA_VIOLATION`
@@ -80,10 +81,12 @@ record merges second renumbers to the next free slot.
 
 - **Argv**: `[shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", wrappedCommand]`.
 - **Two-way UTF-8 prefix**: prepended to every command so both console output and piping into
-  native executables on Windows PowerShell 5.1 use UTF-8:
+  native executables on Windows PowerShell 5.1 use UTF-8. Join the prefix and the user command with
+  a literal LF (`\n`). Set both `[Console]::InputEncoding` and `$OutputEncoding` to UTF-8 without
+  a BOM so a native command receives only the pipeline payload and its line ending:
 
   ```powershell
-  try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}; $OutputEncoding=[System.Text.Encoding]::UTF8
+  try { [Console]::InputEncoding=New-Object System.Text.UTF8Encoding $false } catch {}; try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}; $OutputEncoding=New-Object System.Text.UTF8Encoding $false
   ```
 
 - **Windows PowerShell 5.1 `NativeCommandError*` exit-code suffix**: appended only when
@@ -99,7 +102,9 @@ record merges second renumbers to the next free slot.
 
   This matches Pi's `exit 1` semantics (preventing stale `$LASTEXITCODE` false attribution),
   avoids breaking commands that end with a line-continuation backtick (including `` `\r``), and
-  preserves parse errors.
+  preserves parse errors. With `-Command`, an implicit native failure such as `cmd /c exit 3`
+  reports PowerShell's exit code `1` on Windows PowerShell 5.1. To propagate a native command's
+  exact code when it is the last operation, end the user command with `exit $LASTEXITCODE`.
 - **Credential-safe `defaultEnv` seam**: `ChildLaunchOptions` adds optional
   `readonly defaultEnv?: Readonly<Record<string, string>>` (forwarded through `SupervisedRun`).
   In `createChildProcessLauncher`, each `defaultEnv` entry is populated only when unset in `parent`
@@ -114,8 +119,10 @@ record merges second renumbers to the next free slot.
   status line. Do not use `exec 2>&1` or PowerShell `*>&1` (which breaks PS 5.1 `$?` and
   `NativeCommandError*`).
 - **Windows `taskkill.exe` hardening**: update `process-run.ts` from bare `"taskkill"` to
-  `win32.join(env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe")` (keeping `child.kill()`
-  fallback on spawn failure), hardening both `bash` and `powershell`.
+  an absolute `System32\taskkill.exe` path for both `bash` and `powershell`. Use the first
+  non-empty, fully qualified Windows directory from case-insensitive `SystemRoot` and `windir`,
+  then fall back to `C:\Windows`. Join the directory with `System32` and `taskkill.exe` using
+  `win32.join`. Keep the direct `child.kill()` fallback on spawn failure.
 - **Shared internal core (`packages/tools/src/shell-tool.ts`)**: extract parameter validation,
   `cwd` Path Jail resolution and revalidation, Approval summary, `runSupervised`,
   `OutputCollector`, `PROGRESS_WINDOW_CHARS`, `statusOf`, and `outcomeOf`, parameterized by a
@@ -157,9 +164,13 @@ record merges second renumbers to the next free slot.
   - `/settings` displays `defaultTools` as `readonly`, showing each tier as written plus the
     composed effective list. Source is `repo` whenever the Repository Settings File contributes;
     description notes that `--tools` can override it (no `cli` source is added).
-  - `/reload` applies both additions and removals, stops reusing startup `baseTools` in the
-    Extension runtime, and rebuilds the system prompt. Resume relies on the existing tool-list
-    comparison to rebuild the system prompt.
+  - `/reload` recomposes the Built-in Tool selection and rebuilds the registry currently created
+    once by `createDefaultTools` in `agent-run-factory.ts`. Pass the new base tools through the
+    Extension runtime’s existing `prepareBaseTools` callback and rebuild the system prompt. Resume
+    relies on the existing tool-list comparison to rebuild the system prompt.
+- **Managed binary prefetch**: interactive startup continues to prefetch both `rg` and `fd` per
+  ADR 0010 §6 regardless of the selected Built-in Tools. Selection-aware prefetch is outside
+  this decision.
 
 ### 6. CLI `--tools`, headless rules, and platform filtering
 
@@ -246,6 +257,7 @@ default, and the Verification Runner always uses Bash).
     `defaultEnv` precedence + Credential Isolation, Approval summary, and outcome/truncation
     mapping.
   - Pure `taskkill.exe` path helper in `process-run.ts` (including `C:\Windows\System32\taskkill.exe`
+    fallback for missing, empty, and relative environment values, plus case-insensitive `windir`
     fallback) and `child.kill()` fallback on spawn failure.
   - `@coding-agent/coding-agent`: `defaultTools` syntax/composition, `Tools` section &
     `SettingsTrustGate`, `--tools` CLI & `terminalbench` rejection, post-composition platform
@@ -261,6 +273,10 @@ default, and the Verification Runner always uses Bash).
     `NativeCommandError*` exit-0 vs non-zero failure + trailing-backtick command, `timeoutMs` and
     `AbortSignal` descendant-PID tree termination via `taskkill.exe`, real `cwd` Path Jail, and an
     in-process headless E2E test (`runHeadless` with `--profile default --tools=+powershell`).
+  - On both shells, pipe a Vietnamese string to a native program and compare the received bytes
+    to the expected UTF-8 bytes plus CRLF. Compare the full sequence so any BOM fails the test.
+  - On Windows PowerShell 5.1, verify that `cmd /c exit 3` reports exit code `1` and that adding
+    `exit $LASTEXITCODE` reports `3`.
 - **Platform guards, timeouts, and CI**:
   - Add `notWindows = !onWindows` and `noPwsh` guards to test `platform.ts` helpers.
   - On `win32`, `powershell.exe` tests are unconditional; `pwsh.exe` skips locally via `noPwsh`

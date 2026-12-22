@@ -205,8 +205,8 @@ responsibilities or spawning Git on the ordinary path.
 ### 6. Login storage integration
 
 Reserve the `! <provider>/<model-id>` position on the right of the Footer for the authentication
-failure indicator. The Login storage ADR (planned as ADR 0018 in
-[CDA-421](https://datn-fit-hcmus.atlassian.net/browse/CDA-421)) owns the retained
+failure indicator. The Login storage ADR tracked in
+[CDA-421](https://datn-fit-hcmus.atlassian.net/browse/CDA-421) owns the retained
 [CDA-409](https://datn-fit-hcmus.atlassian.net/browse/CDA-409) projection. See
 [CDA-425](https://datn-fit-hcmus.atlassian.net/browse/CDA-425) for when to display the indicator,
 Credentials File problem notices, and the Credentials File recheck on `/reload`.
