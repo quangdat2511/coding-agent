@@ -136,7 +136,7 @@ when the action is unbound.
 | Top border, right | `● idle`, `⠋ running · turn N/M`, `⠋ compacting`, or `! waiting`. A working message may replace `running` while preserving the turn counter. |
 | Scope row | After the Prompt, when CDA-387 displays it. |
 | Model rows (**Amendment (CDA-379)**) | Selected, or Now and a distinct Next, below the Prompt (ADR 0009 §8.2). |
-| Footer, main row (**Amendment (CDA-379)**) | The last interior row. Shows Session Usage and Context Tokens, as specified in ADR 0009 §8.2. |
+| Footer, main row (**Amendment (CDA-379)**) | The last interior row. Shows Session Usage and Context Tokens on the left, as specified in ADR 0009 §8.2. |
 | Footer, Extension Status row (**Amendment (CDA-379)**) | Optional, above the main row. Left-align non-empty statuses ordered by Extension load order then key, joined by ` · `. Replace carriage returns, newlines, and tabs with spaces and truncate with `…` at the inner Frame width. Allocate zero rows when empty. |
 | Bottom border | Left: current mode's key hints or an amber notice until the next key. Right: queue counts only, such as `2 steer · 2 next`. |
 
@@ -194,9 +194,10 @@ responsibilities or spawning Git on the ordinary path.
 
 ### 6. Login storage integration
 
-Reserve the `! <provider>/<model-id>` position on the right of the Footer for the authentication
-failure indicator. The Login storage ADR tracked in
-[CDA-421](https://datn-fit-hcmus.atlassian.net/browse/CDA-421) owns the retained
+The authentication failure indicator belongs beside model identity in the model rows below the
+Prompt, on the right. The Footer's last interior row is reserved for Session Usage and Context
+Tokens. The Login storage ADR (planned as ADR 0018 in
+[CDA-421](https://datn-fit-hcmus.atlassian.net/browse/CDA-421)) owns the retained
 [CDA-409](https://datn-fit-hcmus.atlassian.net/browse/CDA-409) projection. See
 [CDA-425](https://datn-fit-hcmus.atlassian.net/browse/CDA-425) for when to display the indicator,
 Credentials File problem notices, and the Credentials File recheck on `/reload`.

@@ -351,7 +351,7 @@ export async function runInteractiveWithDirectory(
     });
     const settingsProblems = settingsManager.drainErrors();
     startupNotices.push(...settingsProblems.map(({ message }) => redact(message)));
-    const scopedModelProblems = settingsProblems
+    let scopedModelProblems = settingsProblems
       .filter(({ key }) => key === "scopedModels")
       .map(({ message }) => redact(message));
     const getSettings = () => settingsManager.getSettings();
@@ -709,7 +709,12 @@ export async function runInteractiveWithDirectory(
       modelSettings: liveModelSettings(getSettings),
       settings: settingsManager,
       // Fail-open: a Settings File that cannot be read keeps its last loaded values.
-      reloadSettings: () => reloadSettingsNotices(settingsManager, redact),
+      reloadSettings: () =>
+        reloadSettingsNotices(settingsManager, redact, (errors) => {
+          scopedModelProblems = errors
+            .filter(({ key }) => key === "scopedModels")
+            .map(({ message }) => redact(message));
+        }),
       models: {
         check,
         prepare: prepared.withModel,

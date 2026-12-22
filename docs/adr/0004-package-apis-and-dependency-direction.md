@@ -287,7 +287,7 @@ export interface ModelPort {
   readonly identity: Model; // model identity for model_turn_started
   readonly capabilities: ModelCapabilities;
   readonly thinkingLevel?: ThinkingLevel; // Thinking Level sent, if any (Amendment CDA-366)
-  readonly subscriptionBacked?: true; // Amendment (CDA-379)
+  readonly subscriptionBacked?: boolean; // Amendment (CDA-379)
   stream(context: Context, request: { signal: AbortSignal; parallelToolCalls: false }): ModelStream;
 }
 
@@ -319,8 +319,9 @@ export interface RunLimits {
 ```
 
 **Amendment (CDA-379).** Coding Agent pins `ModelPort.subscriptionBacked` when it binds the
-physical model. It comes from the provider's subscription marker or its Subscription Login.
-Agent Core copies it to `model_turn_completed` for Session Usage (ADR 0002 §6).
+physical model. It comes from the provider's subscription marker or its Subscription Login, and
+new bindings record either boolean value. Agent Core copies it to `model_turn_completed` for
+Session Usage (ADR 0002 §6). Older events may omit the field, which means unknown.
 
 `model` is a port object rather than a bare function because Agent Core needs the model identity
 for `model_turn_started` and the capabilities above. It is injected, so `ai` is never imported at

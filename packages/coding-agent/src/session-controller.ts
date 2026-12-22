@@ -887,6 +887,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     thinkingLevel: options.thinkingLevel,
     cacheHitRate: undefined as number | undefined,
     subscriptionCosts: new Set<boolean>(),
+    hasUnknownSubscriptionCost: false,
     systemPrompt: opened.systemPrompt,
     toolNames: opened.toolNames?.toSorted() as readonly string[] | undefined,
     name: redact(opened.name ?? ""),
@@ -1044,12 +1045,14 @@ export function createSessionController(options: SessionControllerOptions): Sess
   function recordSubscriptionCost(entry: SessionLogEntry): void {
     if (entry.type !== "model_turn_completed" || entry.data.usage.cost === undefined) return;
     const data = entry.data;
-    session.subscriptionCosts.add(data.subscriptionBacked === true);
+    if (data.subscriptionBacked === undefined) session.hasUnknownSubscriptionCost = true;
+    else session.subscriptionCosts.add(data.subscriptionBacked);
   }
 
   function restoreUsage(): void {
     session.usage = usageOf(log);
     session.subscriptionCosts.clear();
+    session.hasUnknownSubscriptionCost = false;
     for (const entry of log) recordSubscriptionCost(entry);
     const lastTurn = log.findLast((entry) => entry.type === "model_turn_completed");
     session.cacheHitRate =
@@ -1081,7 +1084,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
           ? {}
           : { autoCompactEnabled: options.getAutoCompactEnabled() }),
         ...(session.cacheHitRate === undefined ? {} : { cacheHitRate: session.cacheHitRate }),
-        ...(session.subscriptionCosts.has(true)
+        ...(!session.hasUnknownSubscriptionCost && session.subscriptionCosts.has(true)
           ? { subscriptionCost: session.subscriptionCosts.has(false) ? "part sub" : "sub" }
           : {}),
         ...(session.usage === undefined ? {} : { usage: { ...session.usage } }),

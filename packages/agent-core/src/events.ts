@@ -93,7 +93,7 @@ export type ModelTurnCompletedEvent = RunEventEnvelope<
     outcome: ModelTurnOutcome;
     usage: UsageTotals;
     failure?: AgentFailure;
-    subscriptionBacked?: true;
+    subscriptionBacked?: boolean;
   }
 >;
 

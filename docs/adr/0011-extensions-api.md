@@ -503,7 +503,7 @@ internal `RowSpan` (`ADR 0004 §5`).
   Shortcuts and Commands invoked at idle can prepare a message for the next Agent Run.
   [ADR 0017 §4](./0017-keybindings-and-status.md#4-frame-and-footer) defines the layout.
 - **Extension Status**: `ctx.ui.setStatus(key, spans | undefined)`. Displayed in one left-aligned
-  row below the Footer when at least one status has visible text
+  row above the Session Usage Footer row when at least one status has visible text
   ([CDA-413](https://datn-fit-hcmus.atlassian.net/browse/CDA-413)). Statuses retain their span tones,
   ordered by Extension load order then `key` and separated by ` · `. Replace carriage returns,
   newlines and tabs with spaces, and truncate the joined row with `…` at the inner Frame width.

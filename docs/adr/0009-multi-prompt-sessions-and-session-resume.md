@@ -1112,9 +1112,9 @@ export interface TuiModel {
   (**Amendment (CDA-379)**). On short terminals the widgets drop
   before the Extension Status row. The status row normally needs at least one Session view row.
   The Footer drops only after the Session view has no rows and before the Prompt separator or Queue
-  strip gives up space. An Approval takes the Extension Status row when it needs that row to show
-  the summary and Allow. When autocomplete opens with a visible Extension Status row, the status
-  gives way before the last Session view row, and the Prompt and Footer move down one row if
+  strip gives up space. An Approval takes model rows first, then the Extension Status row, when it
+  needs those rows to show the summary and Allow. When autocomplete opens with a visible Extension
+  Status row, the status gives way before the last Session view row, and the Prompt and Footer move down one row if
   the status is dropped (ADR 0014 §5.5).
 - Decision D5 of CDA-413 places the Stage 2 scope row (CDA-387) between the Prompt and Footer.
   The scope row gives up its space before the Extension Status row.
@@ -1126,7 +1126,8 @@ export interface TuiModel {
   The top border keeps the Repository Root, branch, Session name and run state.
 - **Amendment (CDA-379).** The Footer's main row shows Session Usage and occupies the last
   interior row. It shows `↑ ↓ R W CH% $` and Context Tokens. A known cost carries `(sub)` when
-  all Model Turns with a recorded cost are subscription-backed or `(part sub)` when only some are.
+  every Model Turn with a recorded cost is known to be subscription-backed or `(part sub)` when
+  only some are. If any costed turn's subscription status is unknown, show no suffix.
   Narrow context, drop cache hit rate, then cache writes and reads. If needed, drop context and
   retain cost alone when usage still cannot fit. Truncate remaining text with `…`.
 - Context usage shows `<pct>%/<window> (auto)` when Automatic Compaction is enabled. First

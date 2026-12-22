@@ -785,6 +785,25 @@ describe("the Settings File", () => {
     expect(await Bun.file(settingsPath()).text()).toBe(edited);
   });
 
+  it("refreshes Scoped Model problems in the selector after /reload", async () => {
+    await writeFile(settingsPath(), '{"scopedModels": "invalid"}');
+    const run = start();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    const before = await run.tui.act("model.list", {});
+    expect(before.ok && before.problems).toContain(
+      "Ignored scopedModels in settings.json: it must be an array.",
+    );
+
+    await writeFile(settingsPath(), '{"scopedModels": []}');
+    expect(await run.tui.reloadExtensions()).toMatchObject({ ok: true });
+    const after = await run.tui.act("model.list", {});
+    expect(after.ok && after.problems).not.toContain(
+      "Ignored scopedModels in settings.json: it must be an array.",
+    );
+    await quit(run);
+  });
+
   it("emits startup notices for invalid cacheWarming settings without echoing values", async () => {
     const secretFile = "SECRET_FILE_VAL";
     const secretEnv = "SECRET_ENV_VAL";
@@ -4513,6 +4532,24 @@ describe("with the real Agent Run factory and a recorded provider", () => {
           await finish(first);
         }
 
+        const legacySessionFile = join(
+          folderOf(repoRoot),
+          (await sessionFileNames(folderOf(repoRoot)))[0] ?? "",
+        );
+        const legacyLines = await savedLines(folderOf(repoRoot));
+        await writeFile(
+          legacySessionFile,
+          `${legacyLines
+            .map((line) => {
+              if (line.record !== "event" || line.type !== "model_turn_completed") return line;
+              const data = { ...(line.data as Record<string, unknown>) };
+              delete data.subscriptionBacked;
+              return { ...line, data };
+            })
+            .map((line) => JSON.stringify(line))
+            .join("\n")}\n`,
+        );
+
         const switched = start({
           ...settings,
           provider: "opencode",
@@ -4524,7 +4561,7 @@ describe("with the real Agent Run factory and a recorded provider", () => {
           await submit(switched.tui, "Second task.");
           await awaitOutcomes(switched.tui, 2);
           await awaitIdle(switched.tui);
-          expect(switched.tui.latest().session.subscriptionCost).toBe("part sub");
+          expect(switched.tui.latest().session.subscriptionCost).toBeUndefined();
           expect(sent[1]?.url).toStartWith("https://opencode.ai/inference/go/");
           expect(sent[1]?.body.messages).toContainEqual({
             role: "assistant",
@@ -4534,6 +4571,11 @@ describe("with the real Agent Run factory and a recorded provider", () => {
         } finally {
           await finish(switched);
         }
+        expect(
+          (await savedLines(folderOf(repoRoot)))
+            .filter((line) => line.record === "event" && line.type === "model_turn_completed")
+            .map((line) => (line.data as { subscriptionBacked?: boolean }).subscriptionBacked),
+        ).toEqual([undefined, true]);
 
         const resumed = start({
           ...settings,
@@ -4549,7 +4591,7 @@ describe("with the real Agent Run factory and a recorded provider", () => {
         });
         try {
           await waitFor(() => resumed.tui.mounted(), "the resumed TUI");
-          expect(resumed.tui.latest().session.subscriptionCost).toBe("part sub");
+          expect(resumed.tui.latest().session.subscriptionCost).toBeUndefined();
           await submit(resumed.tui, "Third task.");
           await awaitOutcomes(resumed.tui, 3);
           await awaitIdle(resumed.tui);

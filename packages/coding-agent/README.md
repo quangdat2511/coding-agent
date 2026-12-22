@@ -476,6 +476,7 @@ selecting already copies the text. Other terminals may use a different selection
 | `Esc` or `Ctrl+C` | cancels the Agent Run shown | the first press asks to press again and gives the number of waiting Follow-ups that Quit discards; a second press, as the next key, quits |
 | `Ctrl+N` | refused with a notice | starts a new Session; with Follow-ups waiting, the first press asks first |
 | `Ctrl+R` | refused with a notice | opens the Session picker |
+| `Ctrl+L` | opens the physical Model selector | opens the physical Model selector |
 | `Ctrl+O` | shows or hides the output of every Tool Call and the notes of every compaction row | shows or hides the output of every Tool Call and the notes of every compaction row |
 | `Alt+T` | shows the model's reasoning or collapses it to one line | shows the model's reasoning or collapses it to one line |
 | `Enter`, `Up`, `Down` and `Esc` in the Session picker | the picker does not open during a run | resumes the selected Session, moves, closes the picker |
@@ -486,7 +487,9 @@ selecting already copies the text. Other terminals may use a different selection
 The table lists the default keys. The hints on the bottom border show the first key of each action
 as you have bound it, and leave out an action you unbound. `/hotkeys` lists every key in effect in
 the Session view, also during an Agent Run. See [Keybindings File](#keybindings-file) to change the
-keys.
+keys. The Session view places the selected model below the Prompt, labeled `Selected:` while idle
+or `Now:` and `Next:` during a run. `/model [reference]` selects an exact Available Model or opens
+the selector with the reference as its search query.
 
 Tool Call outputs and compaction notes start collapsed to one summary row, and the model's reasoning
 starts shown. A collapsed row names the key that shows it, as you have bound it, and names none when
@@ -771,7 +774,8 @@ The file holds one flat JSON object from an action id to a key or a list of keys
   the action keeps its defaults. The defaults are the standard set, or the Windows set on
   Windows and under WSL.
 - The action ids are the ones of the key table: `prompt.submit`, `prompt.followUp`,
-  `prompt.newLine`, `queue.select`, `queue.dequeue`, `session.new`, `picker.open`, `run.cancel`,
+  `prompt.newLine`, `queue.select`, `queue.dequeue`, `session.new`, `picker.open`, `model.open`,
+  `model.select`, `model.toggleAll`, `run.cancel`,
   `details.toggle`, `thinking.toggle`, `queue.sendNow`, `queue.edit`, `queue.delete`,
   `queue.editEnd`, `session.resume` and `mode.leave`. `prompt.newLine` applies to the Prompt and to
   an edit of a queued item.
@@ -915,7 +919,7 @@ Hooks and tools get a `ctx.ui`:
 - `setWorkingMessage(text)` supplies a single-line label in the Frame's running indicator. The
   latest write wins. Pass `undefined` to clear it, or let Agent Run completion or Extension Reload
   clear it automatically.
-- `setStatus` puts a short text in the Extension Status row below the Footer.
+- `setStatus` puts a short text in the Extension Status row above the Session Usage Footer row.
 - `setWidget` keeps a block of up to 10 lines above the Prompt.
 
 A tool can also draw its own call and result with `renderCall` and `renderResult`. UI is plain data,

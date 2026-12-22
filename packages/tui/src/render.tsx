@@ -509,7 +509,11 @@ export function mountTui(
                 ? [`Next: ${describeModel(selectedModel)}`]
                 : []),
             ];
-    const layoutFor = (view: QueueStripView, hasStatus = statuses.length > 0) =>
+    const layoutFor = (
+      view: QueueStripView,
+      hasStatus = statuses.length > 0,
+      wantedModelRows = modelLines.length,
+    ) =>
       frameLayout(
         screenRows,
         prompt.rows.length,
@@ -517,7 +521,7 @@ export function mountTui(
         widgets.length,
         wantedAutocompleteRows(completion),
         hasStatus,
-        modelLines.length,
+        wantedModelRows,
       );
     let edited = editLayout(maxItemRows);
     let strip = stripView(edited);
@@ -538,13 +542,20 @@ export function mountTui(
       }
     }
     let overlay = overlayGeometry(inner, frame.sessionViewHeight);
-    // Give the status row to the Approval only when that restores a visible summary and Allow.
-    if (approvalOpen && frame.extensionStatus && !canAllow(overlay)) {
-      const withoutStatus = layoutFor(strip, false);
-      const withSummary = overlayGeometry(inner, withoutStatus.sessionViewHeight);
-      if (canAllow(withSummary)) {
-        frame = withoutStatus;
-        overlay = withSummary;
+    // Model rows and Extension Status give way to Approval if needed to show its summary and Allow.
+    if (approvalOpen && !canAllow(overlay)) {
+      const withoutModels = layoutFor(strip, statuses.length > 0, 0);
+      const modelFreeOverlay = overlayGeometry(inner, withoutModels.sessionViewHeight);
+      if (canAllow(modelFreeOverlay)) {
+        frame = withoutModels;
+        overlay = modelFreeOverlay;
+      } else if (withoutModels.extensionStatus) {
+        const withoutStatus = layoutFor(strip, false, 0);
+        const withSummary = overlayGeometry(inner, withoutStatus.sessionViewHeight);
+        if (canAllow(withSummary)) {
+          frame = withoutStatus;
+          overlay = withSummary;
+        }
       }
     }
     const reasonLayout: EditorLayout = { kind: "row", columns: overlay.reasonColumns };
