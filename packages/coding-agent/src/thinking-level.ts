@@ -29,11 +29,11 @@ export function isThinkingLevel(value: unknown): value is ThinkingLevel {
 function supportedThinkingLevels(model: Model): readonly ThinkingLevel[] {
   return orderedThinkingLevels.filter((item) => {
     if (model.thinkingLevels?.[item] === undefined) return false;
-    if (model.provider === "opencode" && !hasVerifiedOpencodeThinkingLevel(model, item)) {
-      return false;
-    }
     const adapter = adapterFor(model);
     if (adapter === undefined) return true;
+    if (adapter === "deepseek-chat-completions" && !hasVerifiedOpencodeThinkingLevel(model, item)) {
+      return false;
+    }
     try {
       resolveAdapterThinkingLevelValue(model, item, adapter);
       return true;
@@ -65,9 +65,8 @@ export function carryThinkingLevel(
   level: ThinkingLevel | undefined,
 ): { readonly thinkingLevel?: ThinkingLevel; readonly notice?: string } {
   if (level === undefined) return {};
-  if (model.thinkingLevels?.[level] !== undefined) return { thinkingLevel: level };
-
   const supported = supportedThinkingLevels(model);
+  if (supported.includes(level)) return { thinkingLevel: level };
   const rank = orderedThinkingLevels.indexOf(level);
   const adjusted =
     level === "off"
