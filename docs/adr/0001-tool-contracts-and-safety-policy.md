@@ -515,6 +515,17 @@ error at startup (exit code 2), because a same-uid tool child could read it. Und
 file is a residual on the same terms as the launching shell. The redactor is add-only: every token
 read or returned by a refresh is added for the life of the process.
 
+**Amendment (CDA-377) — Signing in and out.** Only `/login` creates the Credentials File, with
+mode `0600`, and a folder that it creates gets mode `0700`; Windows keeps the folder's inherited access rules. A write
+holds `credentials.json.lock`, which is created exclusively and is stale after 30 seconds, reads the
+file again under it, and replaces it atomically. A file that cannot be read is never overwritten.
+`/logout` removes the entry, deletes the file with its last entry, and revokes nothing at the
+provider. A new token joins the redactor before it is saved. No token, code or response body enters
+the login dialog, a Session notice, the Session file or an error message. The sign-in listens on
+`127.0.0.1` with a free port, checks a random `state`, and has no option to bind another address.
+The browser gets the sign-in URL as one argument, without a shell and without credentials in its
+environment.
+
 **Verification parity.** Verification Runner commands follow every rule in this section identically to `bash`.
 
 **Under `"auto-approve"` (isolated execution harness).** The guarantee is that a Tool Call or Verification child running as the same user, without `CAP_SYS_PTRACE` (which Coding Agent removes from itself under this policy, §7), cannot obtain a provider credential. Items 1 and 2 are necessary but not sufficient, because the process that launched Coding Agent may itself hold the credential. Two further requirements close that gap:

@@ -1413,6 +1413,19 @@ A file error gives interactive mode one startup notice and ignores the file. Hea
 exits 2 on a file error. A saved login for a disabled flow is skipped with a notice, and other
 configured credential sources can still be used.
 
+Only the Full-screen TUI signs in and out, while no Agent Run is active:
+
+- `/login [provider]` signs in to a Model Provider. OpenRouter is the only one so far; for another
+  one the refusal names the environment variable to set instead. It opens the browser and shows the
+  URL. The browser returns to `127.0.0.1`, or, from another computer such as over SSH, paste the code
+  or the whole redirect URL into the dialog. Esc cancels.
+- `/logout [provider]` removes a stored sign-in and deletes the file with the last one. It does not
+  revoke the key: delete it at <https://openrouter.ai/settings/keys>.
+
+A stored sign-in is used before the provider's environment variable, from the next Agent Run on.
+Interactive mode needs one usable credential to start, so a first sign-in needs a key from another
+source. A file that cannot be read is never overwritten: fix or delete it first.
+
 `coding-agent run --approval-policy auto-approve` checks for the file's presence and exits 2 before
 opening an Agent Run if the path exists. This applies to every provider and profile, including a
 dangling symbolic link at that path.

@@ -751,6 +751,17 @@ On 2026-12-21, [Wayfinder: Stage 5 Group 1, Session export and Project trust](ht
 - **Repository-local Prompt Templates** (§4.2): they stay ungated by Project Trust. ADR 0020 §1
   confirms this record's choice. A later change belongs to the owners of this record.
 
+**Amendment (CDA-377).** Built-in Slash Commands `/login [provider]` and `/logout [provider]` (§1.2,
+§2.2):
+
+- They stand between `/settings` and `/hotkeys`, have no aliases and take at most one Model Provider
+  id. More words, an unknown provider and one that cannot sign in are refused with `invalid_args`
+  and the reason. `/login` lists only the providers whose sign-in is enabled, and `/logout` only the
+  stored sign-ins.
+- They are refused with `run_active` during an Agent Run and with `compacting` during a Manual
+  Compaction, and are never queued. Every submission is refused with `signing_in` until they end
+  (ADR 0009 §7.3).
+
 ## Evidence behind this record
 
 - **Observed in Pi source** (`earendil-works/pi` `main` commit
