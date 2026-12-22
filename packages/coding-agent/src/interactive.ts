@@ -27,8 +27,7 @@ import {
 import { watchGitBranch } from "./git-branch-watcher.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { type ReadKeybindingsText, readKeybindingsFile } from "./keybindings-file.ts";
-import { providerOfModelReference } from "./model-reference.ts";
-import { resolveModelReference } from "./model-reference.ts";
+import { providerOfModelReference, resolveModelReference } from "./model-reference.ts";
 import { liveModelSettings } from "./model-settings.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
 import { discoverPromptTemplates } from "./prompt-templates.ts";
