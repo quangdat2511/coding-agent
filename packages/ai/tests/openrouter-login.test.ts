@@ -283,7 +283,7 @@ describe("OpenRouter sign-in", () => {
     const run = await start();
     const denied = await fetch(run.redirect({ error: "access_denied" }));
     expect(denied.status).toBe(400);
-    expect(await denied.text()).toContain("OpenRouter sent no code.");
+    expect(await denied.text()).toContain("open the URL again or press Esc to cancel");
     expect(run.exchanges).toEqual([]);
     run.paste("code");
     expect((await run.login).access).toBe(KEY);

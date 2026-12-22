@@ -158,7 +158,10 @@ export async function loginOpenRouter(
     // OpenRouter sends no state either when the person denies access.
     const code = searchParams.get("code");
     if (code === null || !PRINTABLE.test(code)) {
-      return page(400, "OpenRouter sent no code. Go back to Coding Agent to try again or cancel.");
+      return page(
+        400,
+        "OpenRouter sent no code. In Coding Agent, open the URL again or press Esc to cancel.",
+      );
     }
     // Any page in the browser can call this address, so a request without the state changes nothing.
     if (searchParams.get("state") !== state) {
