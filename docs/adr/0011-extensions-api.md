@@ -1089,8 +1089,8 @@ On 2026-12-21, [Wayfinder: Stage 5 Group 3, PowerShell tool](https://datn-fit-hc
   under the name of an unselected Built-in Tool, that Built-in Tool's mutation level remains the
   floor so Approval Policy cannot be bypassed. `wrapTool` targeting an unselected or
   platform-unavailable Built-in Tool skips silently, while unknown names keep their existing error
-  diagnostic. `tool_call` hooks cover `powershell` unchanged, and Extension Reload stops reusing
-  startup `baseTools` so `defaultTools` additions and removals both take effect.
+  diagnostic. `tool_call` hooks cover `powershell` unchanged. On `/reload`,
+  `prepareBaseTools` supplies the recomposed registry (ADR 0018 §5).
 
 ## Considered options
 

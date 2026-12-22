@@ -30,8 +30,9 @@ and spec [CDA-487](https://datn-fit-hcmus.atlassian.net/browse/CDA-487):
 - [CDA-485](https://datn-fit-hcmus.atlassian.net/browse/CDA-485) settled the cross-platform unit
   testing and Windows CI verification strategy (§11).
 
-Note on ADR numbering: `0018` is also planned by Login storage (`CDA-400` / `CDA-421`); whichever
-record merges second renumbers to the next free slot.
+CDA-487 permits using the reserved number `0018` or the next free number at merge. Login storage
+(`CDA-400` / `CDA-421`) also plans to use `0018`, so whichever record merges second takes the next
+free number.
 
 ## Decision
 
@@ -83,7 +84,8 @@ record merges second renumbers to the next free slot.
 - **Two-way UTF-8 prefix**: prepended to every command so both console output and piping into
   native executables on Windows PowerShell 5.1 use UTF-8. Join the prefix and the user command with
   a literal LF (`\n`). Set both `[Console]::InputEncoding` and `$OutputEncoding` to UTF-8 without
-  a BOM so a native command receives only the pipeline payload and its line ending:
+  a BOM so a native command receives only the pipeline payload and its line ending. This prefix
+  supersedes the earlier encoding snippet in CDA-462:
 
   ```powershell
   try { [Console]::InputEncoding=New-Object System.Text.UTF8Encoding $false } catch {}; try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}; $OutputEncoding=New-Object System.Text.UTF8Encoding $false
@@ -122,7 +124,8 @@ record merges second renumbers to the next free slot.
   an absolute `System32\taskkill.exe` path for both `bash` and `powershell`. Use the first
   non-empty, fully qualified Windows directory from case-insensitive `SystemRoot` and `windir`,
   then fall back to `C:\Windows`. Join the directory with `System32` and `taskkill.exe` using
-  `win32.join`. Keep the direct `child.kill()` fallback on spawn failure.
+  `win32.join`. Fall back to direct `child.kill()` if launching or waiting for `taskkill.exe`
+  fails, or if it exits with a non-zero code.
 - **Shared internal core (`packages/tools/src/shell-tool.ts`)**: extract parameter validation,
   `cwd` Path Jail resolution and revalidation, Approval summary, `runSupervised`,
   `OutputCollector`, `PROGRESS_WINDOW_CHARS`, `statusOf`, and `outcomeOf`, parameterized by a
@@ -257,11 +260,15 @@ default, and the Verification Runner always uses Bash).
     `defaultEnv` precedence + Credential Isolation, Approval summary, and outcome/truncation
     mapping.
   - Pure `taskkill.exe` path helper in `process-run.ts` (including `C:\Windows\System32\taskkill.exe`
-    fallback for missing, empty, and relative environment values, plus case-insensitive `windir`
-    fallback) and `child.kill()` fallback on spawn failure.
-  - `@coding-agent/coding-agent`: `defaultTools` syntax/composition, `Tools` section &
-    `SettingsTrustGate`, `--tools` CLI & `terminalbench` rejection, post-composition platform
-    filter via injected `platform` (covering both `"win32"` and non-`"win32"` on every OS),
+    fallback for missing, empty, or relative roots and case-insensitive `windir` lookup) and
+    `child.kill()` fallback on spawn failure, wait failure, or a non-zero exit.
+  - `@coding-agent/coding-agent`: `defaultTools` syntax and composition, whole-tier rejection
+    with value-free diagnostics, `SettingsTrustGate`, and the read-only `/settings` projection of
+    each tier and the composed list. Verify headless ignores Settings Files for tool selection,
+    `--profile terminalbench` rejects `--tools`, and the interactive CLI override persists across
+    `/reload`, `/new`, and `/resume`. Verify `/reload` adds and removes tools and rebuilds the
+    system prompt, and `/resume` rebuilds it when the tool list changes. Test the post-composition
+    platform filter via injected `platform` (covering both `"win32"` and non-`"win32"` on every OS),
     Extension mutation floor / silent `wrapTool` skip / `ExtensionAPI.getSettings().defaultTools`,
     system prompt guidelines, `powershell <command>` projection, and Compaction no-op.
 - **Live Windows integration tests (`win32` only)**:
