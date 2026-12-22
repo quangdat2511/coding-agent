@@ -562,6 +562,8 @@ describe("interactive Built-in Slash Commands", () => {
         "reload",
         "model",
         "settings",
+        "login",
+        "logout",
         "hotkeys",
         "help",
         "quit",
@@ -604,7 +606,7 @@ describe("interactive Built-in Slash Commands", () => {
     await submit(run.tui, "first task");
     await awaitApproval(run.tui);
 
-    for (const text of ["/new", "/resume", "/compact", "/reload", "/quit"]) {
+    for (const text of ["/new", "/resume", "/compact", "/reload", "/login", "/logout", "/quit"]) {
       expect(await submit(run.tui, text)).toEqual({ ok: false, reason: { code: "run_active" } });
     }
     expect(await submit(run.tui, "/help")).toEqual({ ok: true, handled: true });
