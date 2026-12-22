@@ -79,13 +79,23 @@ const disabledFlowNotice =
   "Ignored stored sign-ins for xai because their flows are disabled. " +
   "Other configured credential sources can still be used.";
 
-function inspectModelsLogins(cwd: string, home = cwd) {
-  const probe = join(import.meta.dir, "support", "inspect-models-logins.ts");
-  return runProcess([...bunLikeShebang, "--preload", probe, bin, "models"], {
-    cwd,
-    env: { CODING_AGENT_HOME: home },
-  });
+// What `coding-agent models` says of OpenRouter's Provider Login, without any other credential.
+async function listOpenrouter(cwd: string, home = cwd) {
+  const { exitCode, stdout, stderr } = await runProcess(
+    [...bunLikeShebang, bin, "models", "--provider", "openrouter", "--all", "--json"],
+    { cwd, env: { CODING_AGENT_HOME: home } },
+  );
+  expect(stdout + stderr).not.toContain(access);
+  const { models, problems } = JSON.parse(stdout);
+  const { available, statusLabel, credentialStatus } = models[0];
+  return { exitCode, stderr, problems, openrouter: { available, statusLabel, credentialStatus } };
 }
+
+const signedIn = {
+  available: true,
+  statusLabel: "signed in",
+  credentialStatus: { state: "ready", source: "login", note: null, failure: null },
+};
 
 it.each([
   { name: "JSONC comments", content: `// comment\n${credentials}`, error: "is not valid JSON" },
@@ -178,13 +188,11 @@ it.skipIf(noSymlinks)("follows a Credentials File symlink for ask and models", a
     expect(ask.stderr).toContain("task.md");
     expect(ask.stderr).not.toContain("no credential");
 
-    const listed = await inspectModelsLogins(cwd, home);
-    expect(listed).toMatchObject({ exitCode: 0, stderr: "" });
-    expect(JSON.parse(listed.stdout)).toEqual({
-      ignored: false,
-      providers: {
-        openrouter: { status: { state: "ready", source: "login" }, subscriptionBacked: false },
-      },
+    expect(await listOpenrouter(cwd, home)).toEqual({
+      exitCode: 0,
+      stderr: "",
+      problems: [],
+      openrouter: signedIn,
     });
 
     if (!noModeBits) {
@@ -351,29 +359,37 @@ it("uses the stored login on the wire, redacts login tokens, and never retries w
   });
 });
 
-it("hands models an offline status projection even when a credentials lock exists", async () => {
+it("lists a Provider Login offline even when a credentials lock exists", async () => {
   await withTemporaryDirectory(async (cwd) => {
     const path = join(cwd, "credentials.json");
     const lock = join(cwd, "credentials.json.lock");
     await writeFile(path, credentials, { mode: 0o600 });
     await writeFile(lock, "lock owned by another process");
-    const listed = await inspectModelsLogins(cwd);
-    expect(listed).toMatchObject({ exitCode: 0, stderr: `${disabledFlowNotice}\n` });
-    expect(JSON.parse(listed.stdout)).toEqual({
-      ignored: false,
-      providers: {
-        openrouter: { status: { state: "ready", source: "login" }, subscriptionBacked: false },
-      },
+    const loginProblem = { severity: "warning", source: "credentials_file", blocking: false };
+    expect(await listOpenrouter(cwd)).toMatchObject({
+      exitCode: 0,
+      stderr: `coding-agent: ${disabledFlowNotice}\n`,
+      problems: [{ ...loginProblem, code: "provider_login_ignored", message: disabledFlowNotice }],
+      openrouter: signedIn,
     });
 
     await writeFile(path, "{damaged");
-    const degraded = await inspectModelsLogins(cwd);
-    expect(degraded).toMatchObject({
+    const damagedNotice =
+      "Ignored credentials.json: it is not valid JSON (line 1, column 2). Sign-ins are not used; environment keys still are.";
+    expect(await listOpenrouter(cwd)).toMatchObject({
       exitCode: 0,
-      stderr:
-        "Ignored credentials.json: it is not valid JSON (line 1, column 2). Sign-ins are not used; environment keys still are.\n",
+      stderr: `coding-agent: ${damagedNotice}\n`,
+      problems: [{ ...loginProblem, code: "credentials_file_ignored", message: damagedNotice }],
+      openrouter: {
+        available: false,
+        credentialStatus: {
+          state: "missing",
+          source: "none",
+          note: "login_ignored",
+          failure: null,
+        },
+      },
     });
-    expect(JSON.parse(degraded.stdout)).toEqual({ ignored: true, providers: {} });
     expect(await readFile(lock, "utf8")).toBe("lock owned by another process");
     expect(await readFile(path, "utf8")).toBe("{damaged");
     expect((await readdir(cwd)).sort()).toEqual(["credentials.json", "credentials.json.lock"]);

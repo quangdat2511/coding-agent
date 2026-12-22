@@ -150,15 +150,6 @@ async function main(
     );
     return 70;
   }
-  if (parsed.command === "models") {
-    return await printModels({
-      args: parsed.args,
-      cwd,
-      readLoginStatuses: () => readProviderLoginStatuses(home),
-      stdout: stdout.write,
-      stderr: stderr.write,
-    });
-  }
   const credentialsFile =
     parsed.command === "run" || parsed.command === "interactive"
       ? await readStartupCredentials(
@@ -210,6 +201,20 @@ async function main(
       stderr: stderr.write,
       columns: process.stdout.isTTY ? process.stdout.columns : undefined,
       git: gitThrough(children.launcher),
+    });
+  }
+  if (parsed.command === "models") {
+    return await printModels({
+      args: parsed.args,
+      cwd,
+      env,
+      home,
+      credentials,
+      ...(modelsFile === undefined ? {} : { modelsFile }),
+      readLoginStatuses: () => readProviderLoginStatuses(home),
+      launcher: children.launcher,
+      stdout: stdout.write,
+      stderr: stderr.write,
     });
   }
   const cancellation = listenForCancellation(

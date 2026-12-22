@@ -129,18 +129,3 @@ it.each([
   expect(firstLine(result.stderr)).toBe(`coding-agent: ${expected}`);
   expect(result.stderr).toContain(usage);
 });
-
-it("reports that listing is unavailable before the composed handler is added", async () => {
-  await withTemporaryDirectory(async (cwd) => {
-    const result = await runProcess([...bunLikeShebang, bin, "models"], {
-      cwd,
-      env: { CODING_AGENT_HOME: join(cwd, "home") },
-    });
-    expect(result).toMatchObject({
-      exitCode: 2,
-      stdout: "",
-      stderr: "coding-agent: model listing is not available in this build\n",
-    });
-    expect(await readdir(cwd)).toEqual([]);
-  });
-});
