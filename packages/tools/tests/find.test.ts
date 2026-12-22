@@ -972,7 +972,7 @@ describe("fd errors, partial failures, binary availability, and abort", () => {
     let resolveExited: ((code: number) => void) | undefined;
     const launcher: ChildProcessLauncher = {
       launch(command): ChildProcess {
-        if (command[0] === "taskkill") {
+        if (command[0]?.toLowerCase().endsWith("\\taskkill.exe")) {
           killed = true;
           resolveExited?.(1);
           return {

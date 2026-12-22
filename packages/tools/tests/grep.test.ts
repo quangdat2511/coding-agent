@@ -258,7 +258,7 @@ function createFakeLauncher(spec: FakeProcessSpec): {
       // On Windows, runSupervised stops the process tree by launching `taskkill /T /F /PID <pid>`
       // through the same launcher. Handle it here so fake stayOpenUntilKilled children terminate
       // cleanly on win32 instead of spawning another hanging fake child.
-      if (command[0] === "taskkill") {
+      if (command[0]?.toLowerCase().endsWith("\\taskkill.exe")) {
         const pidFlagIndex = command.indexOf("/PID");
         const targetPid = pidFlagIndex >= 0 ? Number(command[pidFlagIndex + 1]) : Number.NaN;
         childrenByPid.get(targetPid)?.kill("SIGTERM");
