@@ -2086,7 +2086,21 @@ export function createSessionController(options: SessionControllerOptions): Sess
     measureContext();
     if (adjustment !== undefined) notify(adjustment, "warning");
     publishState();
+    notifySelectionChange();
     return ok;
+  }
+
+  function notifySelectionChange(): void {
+    const describe = (selection: RunModelSelection, withLabel: boolean) => {
+      const { provider, id } = selection.model;
+      const level = selection.thinkingLevel ?? "default";
+      return `${provider}/${id} · ${withLabel ? "thinking " : ""}${level}`;
+    };
+    notify(
+      active === undefined
+        ? `Model: ${describe(session, true)}`
+        : `Next Agent Run uses ${describe(session, true)}. This run keeps ${describe(active.selection, false)}.`,
+    );
   }
 
   async function setThinkingLevel({
@@ -2118,16 +2132,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       return failed(messageOf(error));
     }
     publishState();
-    const describe = (selection: RunModelSelection, withLabel: boolean) => {
-      const { provider, id } = selection.model;
-      const level = selection.thinkingLevel ?? "default";
-      return `${provider}/${id} · ${withLabel ? "thinking " : ""}${level}`;
-    };
-    notify(
-      active === undefined
-        ? `Model: ${describe(session, true)}`
-        : `Next Agent Run uses ${describe(session, true)}. This run keeps ${describe(active.selection, false)}.`,
-    );
+    notifySelectionChange();
     return ok;
   }
 

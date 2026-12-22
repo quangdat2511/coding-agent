@@ -408,7 +408,7 @@ describe("running a Model Turn", () => {
     expect(completed?.data.subscriptionBacked).toBe(true);
   });
 
-  it("omits thinkingLevel and subscriptionBacked when the ModelPort supplies neither", async () => {
+  it("omits thinkingLevel when the ModelPort supplies none", async () => {
     const { run } = openTestRun({ model: { turns: [textTurn("Fixed it.")] } });
 
     await run.dispatch({ type: "start", task });
@@ -418,6 +418,6 @@ describe("running a Model Turn", () => {
     const started = events.find((event) => event.type === "model_turn_started");
     const completed = events.find((event) => event.type === "model_turn_completed");
     expect(started?.data).not.toHaveProperty("thinkingLevel");
-    expect(completed?.data).not.toHaveProperty("subscriptionBacked");
+    expect(completed?.data.subscriptionBacked).toBe(false);
   });
 });
