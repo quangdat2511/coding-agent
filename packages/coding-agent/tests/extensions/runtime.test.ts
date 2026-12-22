@@ -1369,6 +1369,25 @@ describe("Extension Model Provider registration", () => {
     await runtime.shutdown("quit");
   });
 
+  it("rolls back provider registration when a wrapTool factory attempts a reserved id", async () => {
+    const { runtime, owner } = await loadProviders([
+      {
+        id: "builtin:wrapper-registers-reserved-provider",
+        setup(api) {
+          api.registerProvider(declaration("company"));
+          api.wrapTool("bash", () => {
+            api.registerProvider(declaration("anthropic"));
+            return {};
+          });
+        },
+      },
+    ]);
+
+    expect(owner.reader.snapshot().providers.find(({ id }) => id === "company")).toBeUndefined();
+    expect(runtime.notices.join("\n")).toContain("reserved_provider_id");
+    await runtime.shutdown("quit");
+  });
+
   it.each([
     {
       label: "accepted",

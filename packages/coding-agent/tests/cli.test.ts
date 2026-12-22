@@ -1192,6 +1192,33 @@ describe("Extension Model Providers", () => {
   );
 
   it.skipIf(!cleanChain)(
+    "checks a reserved provider model before running Extension setup",
+    async () => {
+      await withTemporaryDirectory(async (directory) => {
+        await Bun.write(join(directory, "task.md"), "Say hello.");
+        const marker = join(directory, "extension-ran");
+        await Bun.write(
+          join(directory, "provider.ts"),
+          `import { writeFileSync } from "node:fs";
+          export default () => writeFileSync(${JSON.stringify(marker)}, "ran");`,
+        );
+        const result = await run(
+          [
+            ...validRun({ "--provider": "google", "--model": "no-such-model" }),
+            "--extension",
+            "provider.ts",
+          ],
+          directory,
+          { CODING_AGENT_HOME: join(directory, "home") },
+        );
+        expect(result.exitCode).toBe(2);
+        expect(result.stderr).toContain("no-such-model");
+        expect(existsSync(marker)).toBe(false);
+      });
+    },
+  );
+
+  it.skipIf(!cleanChain)(
     "selects a keyless Extension model via provider/id reference and refuses a missing credential",
     async () => {
       await withTemporaryDirectory(async (directory) => {

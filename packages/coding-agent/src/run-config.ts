@@ -16,7 +16,7 @@ import {
 } from "./diagnostics.ts";
 import { readAtMost } from "./files.ts";
 import type { AgentRunFlags, ProviderId } from "./flags.ts";
-import { resolveModelReference } from "./model-reference.ts";
+import { providerOfModelReference, resolveModelReference } from "./model-reference.ts";
 import {
   createProviderDirectoryOwner,
   type ModelBinding,
@@ -307,6 +307,7 @@ export interface ResolveRunConfigContext {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly credentials?: CredentialSnapshot;
   readonly providerDirectory?: ProviderDirectoryOwner;
+  readonly isReservedProvider?: (providerId: string) => boolean;
 }
 
 type Refusal = Extract<ResolveRunConfigResult, { code: "INVALID_CONFIGURATION" }>;
@@ -702,12 +703,22 @@ function resolveRunModel(
   context: ResolveRunConfigContext,
 ): Checked<ModelSettings> {
   const credentials = context.credentials ?? context.env;
-  const owner =
+  return resolveGivenModelSettings(
+    flags.model,
+    flags.provider,
+    providerDirectoryOf(context),
+    credentials,
+  );
+}
+
+function providerDirectoryOf(context: ResolveRunConfigContext): ProviderDirectoryOwner {
+  const credentials = context.credentials ?? context.env;
+  return (
     context.providerDirectory ??
     createProviderDirectoryOwner(
       isCredentialSnapshot(credentials) ? credentials : captureCredentialSnapshot(credentials),
-    );
-  return resolveGivenModelSettings(flags.model, flags.provider, owner, credentials);
+    )
+  );
 }
 
 export async function resolveAgentRunSettings(
@@ -730,7 +741,16 @@ export async function resolveRunConfig(
     workspace: WorkspaceSettings,
   ) => Promise<{ readonly field?: string; readonly message: string } | undefined>,
 ): Promise<ResolveRunConfigResult> {
-  const earlyModel = prepareStartup === undefined ? resolveRunModel(args, context) : undefined;
+  const givenProvider = providerOfModelReference(
+    args.model,
+    modelInventoryOf(providerDirectoryOf(context).reader.snapshot()).providers,
+    args.provider,
+  );
+  const earlyModel =
+    prepareStartup === undefined ||
+    (givenProvider !== undefined && context.isReservedProvider?.(givenProvider) === true)
+      ? resolveRunModel(args, context)
+      : undefined;
   if (earlyModel?.ok === false) return earlyModel;
   const workspace = await resolveWorkspaceSettings(args, context);
   if (!workspace.ok) return workspace;

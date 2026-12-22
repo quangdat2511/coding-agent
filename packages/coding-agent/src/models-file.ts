@@ -45,7 +45,7 @@ export function isCustomProviderId(id: string): boolean {
   return id.length <= MAX_PROVIDER_ID_LENGTH && CUSTOM_PROVIDER_ID_RE.test(id);
 }
 
-export const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export const TRIMMED_NON_EMPTY_RE = /^\S(?:[^\r\n\t\u2028\u2029]*\S)?$/;
 export const HTTP_HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 

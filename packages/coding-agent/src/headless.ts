@@ -283,7 +283,13 @@ export async function runHeadlessWithDirectory(
   const settings = settingsManager.getSettings();
 
   const cliExtensions = options.args.extensions ?? [];
-  const configContext = { cwd: options.cwd, env: safeEnv, credentials, providerDirectory };
+  const configContext = {
+    cwd: options.cwd,
+    env: safeEnv,
+    credentials,
+    providerDirectory,
+    isReservedProvider: effectiveStartup.extensionProviders.isReserved,
+  };
   let createdDirectories: readonly string[] = [];
 
   let running = false;
