@@ -6576,4 +6576,78 @@ describe("Extension Model Providers in interactive Sessions", () => {
       await server.stop(true);
     }
   });
+
+  it("retains a missing Extension provider selection through Reload and recovers without fallback", async () => {
+    let requestCount = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        requestCount += 1;
+        return new Response(chatFixture, { headers: { "content-type": "text/event-stream" } });
+      },
+    });
+    const extensionPath = join(repoRoot, "company-provider-reload.ts");
+    const declaration = (includeProvider: boolean) => `
+      export default (api) => {
+          ${
+            includeProvider
+              ? `api.registerProvider({
+          id: "company",
+          variant: "chat_completions",
+          baseUrl: ${JSON.stringify(server.url.origin)},
+          apiKeyEnv: "OPENAI_API_KEY",
+          models: [{ id: "company-model" }],
+          });`
+              : ""
+          }
+      };
+    `;
+    await writeFile(extensionPath, declaration(true));
+    const run = start({
+      provider: "company",
+      model: "company-model",
+      extensions: [extensionPath],
+      prepare: undefined,
+      env: offlineEnv({ OPENAI_API_KEY: secret }),
+    });
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      await writeFile(extensionPath, declaration(false));
+      expect(await run.tui.reloadExtensions()).toMatchObject({ ok: true });
+      expect(run.tui.latest().session.model).toMatchObject({
+        provider: "company",
+        id: "company-model",
+      });
+
+      const missing = await run.tui.act("session.submit", {
+        text: "must not use another provider",
+        kind: "steer",
+      });
+      expect(missing).toMatchObject({ ok: false });
+      expect(requestCount).toBe(0);
+      expect(run.tui.latest().session.model).toMatchObject({
+        provider: "company",
+        id: "company-model",
+      });
+
+      await writeFile(extensionPath, declaration(true));
+      expect(await run.tui.reloadExtensions()).toMatchObject({
+        ok: true,
+        loaded: [{ id: expect.any(String) }],
+      });
+      await run.tui.act("session.submit", { text: "provider restored", kind: "steer" });
+      await waitFor(
+        () => outcomes(run.tui.latest()).length === 1,
+        "the restored Extension provider run",
+      );
+      await awaitIdle(run.tui);
+      expect(outcomes(run.tui.latest())).toEqual(["succeeded"]);
+      expect(requestCount).toBeGreaterThan(0);
+    } finally {
+      await run.tui.act("app.quit", { discard: 0 });
+      await run.exited;
+      await server.stop(true);
+    }
+  });
 });

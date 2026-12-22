@@ -809,7 +809,7 @@ it("ignores stale authentication outcomes after same-id unregister/re-register, 
   }
 });
 
-it.each(["variant", "stream", "endpoint"] as const)(
+it.each(["variant", "stream", "endpoint", "model"] as const)(
   "ignores a deferred 401 after changing only the provider %s",
   async (change) => {
     const arrived = Promise.withResolvers<void>();
@@ -831,10 +831,16 @@ it.each(["variant", "stream", "endpoint"] as const)(
       const owner = createProviderDirectoryOwner(captureCredentialSnapshot({}), state);
       const result = sendTurn(openPort(owner, provider.id));
       await arrived.promise;
+      const currentModel = provider.getModels()[0];
+      if (currentModel === undefined) throw new Error("Expected the registered model");
       const replacement = {
         variant: customProvider({ ...options, variant: "messages" }),
         stream: { ...provider, stream: customProvider(options).stream },
         endpoint: { ...provider, baseUrl: `${options.baseUrl}replacement` },
+        model: {
+          ...provider,
+          getModels: () => [{ ...currentModel, name: "Replacement model" }],
+        },
       }[change];
       owner.updates.publish(authenticatedState(replacement, apiKey));
       const afterReplacement = owner.reader.snapshot();

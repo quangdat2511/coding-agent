@@ -167,6 +167,8 @@ interface ProviderRegistration {
   readonly registrationId: number;
   readonly bindingId: number;
   readonly usable: boolean;
+  readonly name: string;
+  readonly modelSignature: string;
   readonly endpoint?: string;
   readonly variant: Provider["variant"];
   readonly headers?: Provider["headers"];
@@ -569,9 +571,14 @@ function compose(
         ? Object.freeze({ ...provider.headers })
         : provider.headers;
     const previousRegistration = previous?.registrations.get(id);
+    const modelSignature = JSON.stringify(models);
+    // A same-id declaration replacement starts a new identity even when its wire binding is
+    // unchanged; authentication outcomes from work on the prior declaration must be ignored.
     const sameRegistration =
       previousRegistration?.usable === true &&
       configuration.usable &&
+      previousRegistration.name === name &&
+      previousRegistration.modelSignature === modelSignature &&
       previousRegistration.endpoint === provider.baseUrl &&
       previousRegistration.variant === provider.variant &&
       previousRegistration.stream === provider.stream &&
@@ -591,6 +598,8 @@ function compose(
       registrationId,
       bindingId,
       usable: configuration.usable,
+      name,
+      modelSignature,
       endpoint: provider.baseUrl,
       variant: provider.variant,
       headers,

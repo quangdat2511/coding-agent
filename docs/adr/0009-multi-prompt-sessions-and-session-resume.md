@@ -1435,6 +1435,10 @@ for inspection does not advance its activity (§4.12).
   starts beside the first physical turn (§4.10), and Cache Warming replays the captured Model Turn.
   An unusable physical model skips optional requests. Required operations such as Manual
   Compaction report the reason they cannot proceed.
+- **Amendment (CDA-384).** Extension Reload preserves the Session's selected provider and model id.
+  If that exact identity is no longer Available, the next Agent Run refuses to start and does not
+  select a replacement. When a later reload restores the registration, the retained selection can
+  run again. An already active Agent Run keeps its captured physical Model and credential binding.
 
 #### 9.6 `coding-agent sessions`
 
