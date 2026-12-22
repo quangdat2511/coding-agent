@@ -884,6 +884,8 @@ only, with a Session notice.
 | `registerTool` | adds a tool, or overrides a built-in one by name. `mutation` is required, and a `mutating` built-in cannot become `read_only` |
 | `wrapTool` | wraps a registered tool, keeping its internals |
 | `unregisterTool` | removes a tool of this Extension |
+| `registerProvider` | registers or replaces this Extension's declarative physical Model Provider through an existing adapter |
+| `unregisterProvider` | removes a physical Model Provider registered by this Extension |
 | `on("tool_call")` | runs before the Approval, and `{ block: true, reason }` refuses the call. A handler that throws blocks it too |
 | `on("input")` | interactive only: passes on, rewrites or consumes what the person submits |
 | `on("session_start")`, `on("session_shutdown")` | follow the Session's life |

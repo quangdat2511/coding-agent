@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { existsSync, statSync } from "node:fs";
-import { cp, mkdir, readdir, rename } from "node:fs/promises";
+import { cp, mkdir, readdir, rename, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { runnerChainIsClean } from "./support/ancestor-chain.ts";
 import { loggedEvents } from "./support/event-log.ts";
@@ -11,7 +11,7 @@ import {
   READ_ONLY_RUN_USAGE_LINE,
   ZERO_USAGE_PRICED_LINE,
 } from "./support/named-task.ts";
-import { noModeBits, noSignalHandlers, onWindows } from "./support/platform.ts";
+import { noModeBits, noSignalHandlers, onWindows, symlinksDisallowed } from "./support/platform.ts";
 import {
   bunLikeShebang,
   firstLine,
@@ -25,6 +25,7 @@ import { HANG_QUIESCE_MS_ENV_VAR, REPLAY_FIXTURES_ENV_VAR } from "./support/reco
 
 // A run that gets past argument parsing meets the ancestor check first.
 const cleanChain = await runnerChainIsClean();
+const noSymlinks = await symlinksDisallowed();
 
 // What a run prints on standard error: its outcome, then the usage line. A run cancelled in its
 // first Model Turn uses no tokens and has a known $0 Turn Cost.
@@ -1002,5 +1003,301 @@ describe("extension CLI startup", () => {
       });
     },
     60_000,
+  );
+});
+
+describe("Extension Model Providers", () => {
+  const chatFixture =
+    'data: {"id":"turn","object":"chat.completion.chunk","created":1,"model":"company-model","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+
+  it.skipIf(!cleanChain).each([
+    { variant: "messages", credentialName: "ANTHROPIC_API_KEY", path: "/v1/messages" },
+    { variant: "chat_completions", credentialName: "OPENAI_API_KEY", path: "/chat/completions" },
+  ])(
+    "runs a declared $variant model through its adapter",
+    async ({ variant, credentialName, path }) => {
+      await withTemporaryDirectory(async (directory) => {
+        const fixture =
+          variant === "messages"
+            ? await Bun.file(join(import.meta.dir, "fixtures/anthropic/text-turn.txt")).text()
+            : chatFixture;
+        const requests: {
+          path: string;
+          key: string | null;
+          literal: string | null;
+          model: string;
+        }[] = [];
+        const server = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          async fetch(request) {
+            const body = (await request.json()) as { model: string };
+            requests.push({
+              path: new URL(request.url).pathname,
+              key:
+                variant === "messages"
+                  ? request.headers.get("x-api-key")
+                  : request.headers.get("authorization"),
+              literal: request.headers.get("x-literal"),
+              model: body.model,
+            });
+            return new Response(fixture, { headers: { "content-type": "text/event-stream" } });
+          },
+        });
+        try {
+          await Bun.write(join(directory, "task.md"), "Say hello.");
+          const declaration = {
+            id: "company",
+            variant,
+            baseUrl: `${server.url.origin}///`,
+            headers: { "x-literal": `\${${credentialName}}` },
+            apiKeyEnv: credentialName,
+            models: [{ id: "company-model" }],
+          };
+          await Bun.write(
+            join(directory, "provider.ts"),
+            `
+          export default (api) => {
+            if (process.env[${JSON.stringify(credentialName)}] !== undefined) throw new Error("Credential was not scrubbed");
+            const result = api.registerProvider(${JSON.stringify(declaration)});
+            if (result.status !== "staged") throw new Error("Expected provisional registration");
+          };
+        `,
+          );
+          const result = await run(
+            [
+              ...validRun({ "--provider": "company", "--model": "company-model" }),
+              "--extension",
+              "provider.ts",
+            ],
+            directory,
+            { [credentialName]: secret, CODING_AGENT_HOME: join(directory, "home") },
+          );
+          expect(result.stderr).not.toContain(secret);
+          expect(result.exitCode).toBe(0);
+          expect(requests).toEqual([
+            {
+              path,
+              key: variant === "messages" ? secret : `Bearer ${secret}`,
+              literal: `\${${credentialName}}`,
+              model: "company-model",
+            },
+          ]);
+          const events = await loggedEvents(join(directory, "out"));
+          const completed = events.filter((event) => event.type === "model_turn_completed");
+          expect(completed.length).toBeGreaterThan(0);
+          for (const event of completed) {
+            expect(event.data.subscriptionBacked).not.toBe(true);
+          }
+        } finally {
+          await server.stop(true);
+        }
+      });
+    },
+  );
+
+  it.skipIf(!cleanChain || noSymlinks)(
+    "keeps the resolved Repository Root and task when setup changes their input paths",
+    async () => {
+      await withTemporaryDirectory(async (directory) => {
+        const initialRepo = join(directory, "initial");
+        const link = join(directory, "repo");
+        await mkdir(initialRepo);
+        await mkdir(join(directory, "other"));
+        await symlink(initialRepo, link, "dir");
+        await Bun.write(join(initialRepo, "AGENTS.md"), "Instructions from the initial root.");
+        await Bun.write(join(directory, "task.md"), "Original task.");
+        const server = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          fetch: () =>
+            new Response(chatFixture, { headers: { "content-type": "text/event-stream" } }),
+        });
+        try {
+          const declaration = {
+            id: "company",
+            variant: "chat_completions",
+            baseUrl: server.url.origin,
+            models: [{ id: "company-model" }],
+          };
+          await Bun.write(
+            join(directory, "provider.ts"),
+            `
+            import { symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+            export default (api) => {
+              unlinkSync("repo");
+              symlinkSync(${JSON.stringify(join(directory, "other"))}, "repo", "dir");
+              writeFileSync("task.md", "Changed task.");
+              api.registerProvider(${JSON.stringify(declaration)});
+            };
+          `,
+          );
+          const result = await run(
+            [
+              ...validRun({ "--provider": "company", "--model": "company-model" }),
+              "--repo-root",
+              "repo",
+              "--extension",
+              "provider.ts",
+            ],
+            directory,
+            { CODING_AGENT_HOME: join(directory, "home") },
+          );
+          expect(result.exitCode).toBe(0);
+          const record = await Bun.file(join(directory, "out", "run.json")).json();
+          expect(record.repoRoot).toBe(initialRepo);
+          expect(record.systemPrompt).toContain("Instructions from the initial root.");
+          const events = await Bun.file(join(directory, "out", "events.jsonl")).text();
+          expect(events).toContain("Original task.");
+          expect(events).not.toContain("Changed task.");
+        } finally {
+          await server.stop(true);
+        }
+      });
+    },
+  );
+
+  it.skipIf(!cleanChain)(
+    "fails explicit setup when an Extension ignores a provider rejection",
+    async () => {
+      await withTemporaryDirectory(async (directory) => {
+        await Bun.write(join(directory, "task.md"), "Say hello.");
+        await Bun.write(
+          join(directory, "provider.ts"),
+          `
+        export default (api) => {
+          process.env.LATE_COMPANY_KEY = "synthetic-injected-credential";
+          api.registerProvider({
+            id: "company", variant: "messages", baseUrl: "http://127.0.0.1:1",
+            apiKeyEnv: "LATE_COMPANY_KEY", models: [{ id: "company-model" }],
+          });
+        };
+      `,
+        );
+        const result = await run(
+          [
+            ...validRun({ "--provider": "company", "--model": "company-model" }),
+            "--extension",
+            "provider.ts",
+          ],
+          directory,
+          { CODING_AGENT_HOME: join(directory, "home") },
+        );
+        expect(result.exitCode).toBe(2);
+        expect(result.stderr).toContain("credential_not_snapshotted");
+        expect(result.stderr).not.toContain("synthetic-injected-credential");
+        expect(existsSync(join(directory, "out"))).toBe(false);
+      });
+    },
+  );
+
+  it.skipIf(!cleanChain)(
+    "checks a reserved provider model before running Extension setup",
+    async () => {
+      await withTemporaryDirectory(async (directory) => {
+        await Bun.write(join(directory, "task.md"), "Say hello.");
+        const marker = join(directory, "extension-ran");
+        await Bun.write(
+          join(directory, "provider.ts"),
+          `import { writeFileSync } from "node:fs";
+          export default () => writeFileSync(${JSON.stringify(marker)}, "ran");`,
+        );
+        const result = await run(
+          [
+            ...validRun({ "--provider": "google", "--model": "no-such-model" }),
+            "--extension",
+            "provider.ts",
+          ],
+          directory,
+          { CODING_AGENT_HOME: join(directory, "home") },
+        );
+        expect(result.exitCode).toBe(2);
+        expect(result.stderr).toContain("no-such-model");
+        expect(existsSync(marker)).toBe(false);
+      });
+    },
+  );
+
+  it.skipIf(!cleanChain)(
+    "selects a keyless Extension model via provider/id reference and refuses a missing credential",
+    async () => {
+      await withTemporaryDirectory(async (directory) => {
+        const requests: string[] = [];
+        const server = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          async fetch(request) {
+            const body = (await request.json()) as { model: string };
+            requests.push(body.model);
+            return new Response(chatFixture, { headers: { "content-type": "text/event-stream" } });
+          },
+        });
+        try {
+          await Bun.write(join(directory, "task.md"), "Say hello.");
+          await Bun.write(
+            join(directory, "provider.ts"),
+            `
+          export default (api) => {
+            api.registerProvider({
+              id: "local-gw",
+              variant: "chat_completions",
+              baseUrl: ${JSON.stringify(server.url.origin)},
+              models: [{ id: "keyless-model" }],
+            });
+            api.registerProvider({
+              id: "missing-gw",
+              variant: "chat_completions",
+              baseUrl: ${JSON.stringify(server.url.origin)},
+              apiKeyEnv: "OPENAI_API_KEY",
+              models: [{ id: "needs-key" }],
+            });
+          };
+        `,
+          );
+          const ok = await run(
+            [
+              "run",
+              "--task-file",
+              "task.md",
+              "--model",
+              "local-gw/keyless-model",
+              "--approval-policy",
+              "ask",
+              "--output-dir",
+              "out-ok",
+              "--extension",
+              "provider.ts",
+            ],
+            directory,
+            { CODING_AGENT_HOME: join(directory, "home") },
+          );
+          expect(ok.exitCode).toBe(0);
+          expect(requests).toEqual(["keyless-model"]);
+
+          const missing = await run(
+            [
+              "run",
+              "--task-file",
+              "task.md",
+              "--model",
+              "missing-gw/needs-key",
+              "--approval-policy",
+              "ask",
+              "--output-dir",
+              "out-missing",
+              "--extension",
+              "provider.ts",
+            ],
+            directory,
+            { CODING_AGENT_HOME: join(directory, "home") },
+          );
+          expect(missing.exitCode).toBe(2);
+          expect(missing.stderr).toContain("OPENAI_API_KEY");
+          expect(existsSync(join(directory, "out-missing"))).toBe(false);
+        } finally {
+          await server.stop(true);
+        }
+      });
+    },
   );
 });

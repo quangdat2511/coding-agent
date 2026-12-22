@@ -108,11 +108,12 @@ export type ExtensionToolAPI = Pick<ExtensionAPI, "registerTool" | "wrapTool" | 
 export interface ExtensionToolLoadTransaction {
   readonly api: ExtensionToolAPI;
   /**
-   * Commits staged registrations and wrappers atomically. If any staged operation throws
-   * (for example, an invalid wrapper or mutation downgrade), the transaction automatically
-   * rolls back and transitions to the rolled-back state without mutating the registry.
+   * Commits staged registrations and wrappers atomically. `assertAfterWrappers`, if provided, runs
+   * after synchronous `wrapTool` factories execute and before tool state mutates. If any staged
+   * operation throws (for example, an invalid wrapper or mutation downgrade), the transaction
+   * automatically rolls back and transitions to the rolled-back state without mutating the registry.
    */
-  commit(): void;
+  commit(assertAfterWrappers?: () => void): void;
   rollback(): void;
 }
 
@@ -960,7 +961,7 @@ export function createExtensionToolManager(
 
       return {
         api,
-        commit(): void {
+        commit(assertAfterWrappers): void {
           ensureNotInvalidated(owner.extensionId);
           if (phase !== "loading") return;
 
@@ -987,6 +988,7 @@ export function createExtensionToolManager(
                 applyWrap(commitCtx, stagedOp.name, stagedOp.wrapper);
               }
             }
+            assertAfterWrappers?.();
           } catch (error) {
             rollback();
             throw error;

@@ -21,6 +21,13 @@ import {
   createStartupExtensionRuntime,
   type StartupExtensionsOptions,
 } from "../../src/extensions/runtime.ts";
+import { createStagingTransaction } from "../../src/extensions/staging.ts";
+import { readModelsFile } from "../../src/models-file.ts";
+import {
+  createProviderDirectoryStartup,
+  listAvailableModels,
+} from "../../src/provider-directory.ts";
+import { captureCredentialSnapshot } from "../../src/run-config.ts";
 import { effectiveSettingsOf } from "../../src/settings/catalog.ts";
 
 let sandbox: string;
@@ -1137,6 +1144,398 @@ describe("api.getSettings", () => {
     expect(runtime.listLoadedExtensionIds()).not.toContain("builtin:broken");
     expect(rolledBack).toBeDefined();
     expect(() => rolledBack?.getSettings()).toThrow(/stale/i);
+    await runtime.shutdown("quit");
+  });
+});
+
+describe("Extension Model Provider registration", () => {
+  const declaration = (id: string) => ({
+    id,
+    variant: "chat_completions" as const,
+    baseUrl: "http://localhost:1234/v1/",
+    models: [{ id: "model-v1", cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 } }],
+  });
+
+  async function loadProviders(builtins: readonly BuiltinExtensionDescriptor[]) {
+    const modelsFile = await readModelsFile(homeDir);
+    const credentials = captureCredentialSnapshot(
+      { OPENAI_API_KEY: "synthetic-openai-credential" },
+      process.platform,
+      modelsFile.scrubEnvVars,
+    );
+    const startup = createProviderDirectoryStartup(credentials, { modelsFile });
+    const conflicts: string[] = [];
+    const runtime = await createStartupExtensionRuntime({
+      mode: "interactive",
+      sessionId: "provider-test",
+      codingAgentHome: homeDir,
+      repoRoot: repoDir,
+      cwd: repoDir,
+      builtins,
+      noExtensions: true,
+      redact: startup.redactor.redact,
+      cancelRun: async () => false,
+      providerDirectory: startup.extensionProviders,
+      onProviderConflict: (message) => conflicts.push(message),
+    });
+    const workspace = await createWorkspaceResolver(repoDir);
+    if (!workspace.ok || runtime.binding === undefined)
+      throw new Error("Expected Extension workspace");
+    const prepared = await runtime.binding.prepare({
+      workspace: workspace.workspace,
+      baseTools: createBaseTools(),
+    });
+    if (!prepared.ok) throw new Error(prepared.message);
+    return { runtime, owner: startup.owner, conflicts, extensions: prepared.active };
+  }
+
+  it("publishes copied metadata, reports credential provenance and replaces the whole owned declaration", async () => {
+    const original = declaration("company");
+    const headers = { "x-client": "first" };
+    let api!: ExtensionAPI;
+    const { runtime, owner } = await loadProviders([
+      {
+        id: "builtin:company",
+        setup(handle) {
+          api = handle;
+          expect(
+            api.registerProvider({ ...original, headers, apiKeyEnv: "OPENAI_API_KEY" }),
+          ).toEqual({
+            status: "staged",
+          });
+          const model = original.models[0];
+          if (model === undefined) throw new Error("Expected a model declaration");
+          model.id = "mutated";
+          model.cost.input = 999;
+          headers["x-client"] = "mutated";
+        },
+      },
+    ]);
+
+    const first = owner.reader.snapshot();
+    const model = listAvailableModels(first).find(({ provider }) => provider === "company");
+    expect(model).toMatchObject({ id: "model-v1", cost: { input: 1 } });
+    expect(first.providers.find(({ id }) => id === "company")).toMatchObject({
+      name: "company",
+      credentialStatus: { state: "ready", source: "extension_env" },
+      credentialLabel: "OPENAI_API_KEY (extension: builtin:company)",
+    });
+    expect(JSON.stringify(first)).not.toContain("synthetic-openai-credential");
+    const firstBinding = owner.execution.bind("company", "model-v1");
+    expect(firstBinding?.headers).toEqual({ "x-client": "first" });
+    expect(firstBinding?.endpoint).toBe("http://localhost:1234/v1");
+    const replacement = { ...declaration("company"), models: [{ id: "model-v2" }] };
+    expect(
+      api.registerProvider({
+        ...replacement,
+        models: [{ id: "bad", contextWindow: 64, maxOutputTokens: 65 }],
+      }),
+    ).toMatchObject({ status: "rejected", problems: [{ code: "invalid_declaration" }] });
+    expect(owner.reader.snapshot()).toBe(first);
+
+    expect(api.registerProvider(replacement)).toEqual({ status: "applied", change: "replaced" });
+    expect(owner.execution.bind("company", "model-v1")).toBeUndefined();
+    expect(owner.execution.bind("company", "model-v2")?.headers).toBeUndefined();
+    expect(owner.reader.snapshot().providers.find(({ id }) => id === "company")).toMatchObject({
+      credentialStatus: { state: "keyless", source: "none" },
+    });
+    expect(firstBinding?.model.id).toBe("model-v1");
+
+    expect(api.unregisterProvider("company")).toEqual({ status: "applied", change: "removed" });
+    const removed = owner.reader.snapshot();
+    expect(api.unregisterProvider("company")).toEqual({
+      status: "skipped",
+      reason: "not_registered",
+    });
+    expect(owner.reader.snapshot()).toBe(removed);
+    await runtime.shutdown("quit");
+    expect(() => api.registerProvider(replacement)).toThrow(/stale/);
+    expect(() => api.unregisterProvider("company")).toThrow(/stale/);
+  });
+
+  it("skips cross-Extension conflicts, rolls back rejected setup and never promotes the skipped owner", async () => {
+    let winner!: ExtensionAPI;
+    let later!: ExtensionAPI;
+    let rejected!: ExtensionAPI;
+    const { runtime, owner, extensions, conflicts } = await loadProviders([
+      {
+        id: "builtin:failed",
+        setup(api) {
+          rejected = api;
+          api.registerProvider(declaration("shared"));
+          api.registerProvider(declaration("discarded"));
+          api.registerSystemPromptSection({ id: "discarded", render: () => "discarded" });
+          expect(api.registerProvider(declaration("shared"))).toMatchObject({
+            status: "rejected",
+            problems: [{ code: "duplicate_registration" }],
+          });
+        },
+      },
+      {
+        id: "builtin:winner",
+        setup(api) {
+          winner = api;
+          expect(api.registerProvider(declaration("shared"))).toEqual({ status: "staged" });
+        },
+      },
+      {
+        id: "builtin:rolled-back-after-conflict",
+        setup(api) {
+          expect(api.registerProvider(declaration("shared"))).toEqual({
+            status: "skipped",
+            reason: "provider_conflict",
+          });
+          throw new Error("boom after conflict");
+        },
+      },
+      {
+        id: "builtin:later",
+        setup(api) {
+          later = api;
+          expect(api.registerProvider(declaration("shared"))).toEqual({
+            status: "skipped",
+            reason: "provider_conflict",
+          });
+          expect(api.registerProvider(declaration("other"))).toEqual({ status: "staged" });
+          api.registerSystemPromptSection({ id: "kept", render: () => "kept" });
+        },
+      },
+    ]);
+    expect(runtime.notices.join("\n")).toContain("duplicate_registration");
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0]).toContain('skipped provider "shared"');
+    const sections = await extensions.renderSystemPromptSections("startup");
+    expect(sections.map(({ id }) => id)).toEqual(["kept"]);
+    expect(owner.execution.bind("discarded", "model-v1")).toBeUndefined();
+    expect(owner.execution.bind("shared", "model-v1")).toBeDefined();
+    expect(owner.execution.bind("other", "model-v1")).toBeDefined();
+    expect(() => rejected.unregisterProvider("discarded")).toThrow(/stale/);
+    expect(later.unregisterProvider("shared")).toMatchObject({
+      status: "rejected",
+      problems: [{ code: "not_owner" }],
+    });
+    winner.unregisterProvider("shared");
+    expect(owner.execution.bind("shared", "model-v1")).toBeUndefined();
+    expect(later.registerProvider(declaration("shared"))).toEqual({
+      status: "applied",
+      change: "registered",
+    });
+    await runtime.shutdown("quit");
+    expect(owner.execution.bind("shared", "model-v1")).toBeUndefined();
+    expect(owner.execution.bind("other", "model-v1")).toBeUndefined();
+  });
+
+  it("reserves parsed Models File ids and accepts a snapshotted name with no credential", async () => {
+    await Bun.write(
+      join(homeDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          reserved: { apiKeyEnv: "MISSING_COMPANY_KEY", variant: "invalid" },
+          "also-reserved": null,
+        },
+      }),
+    );
+    let api!: ExtensionAPI;
+    const { runtime, owner } = await loadProviders([
+      {
+        id: "builtin:company",
+        setup(handle) {
+          api = handle;
+          api.registerProvider({ ...declaration("company"), apiKeyEnv: "MISSING_COMPANY_KEY" });
+        },
+      },
+    ]);
+    const snapshot = owner.reader.snapshot();
+    expect(snapshot.providers.find(({ id }) => id === "company")).toMatchObject({
+      credentialStatus: { state: "missing", source: "none" },
+      credentialLabel: "no credential: MISSING_COMPANY_KEY (extension: builtin:company) is not set",
+    });
+    expect(listAvailableModels(snapshot)).not.toContainEqual(
+      expect.objectContaining({ provider: "company" }),
+    );
+    for (const id of ["reserved", "also-reserved", "anthropic"]) {
+      expect(api.registerProvider(declaration(id))).toMatchObject({
+        status: "rejected",
+        problems: [{ code: "reserved_provider_id" }],
+      });
+    }
+    expect(
+      api.registerProvider({ ...declaration("company"), apiKeyEnv: "UNSNAPSHOTTED_KEY" }),
+    ).toMatchObject({
+      status: "rejected",
+      problems: [{ code: "credential_not_snapshotted", path: "apiKeyEnv" }],
+    });
+    expect(owner.reader.snapshot()).toBe(snapshot);
+    await runtime.shutdown("quit");
+  });
+
+  it("rolls back provider registration when a wrapTool factory attempts a reserved id", async () => {
+    const { runtime, owner } = await loadProviders([
+      {
+        id: "builtin:wrapper-registers-reserved-provider",
+        setup(api) {
+          api.registerProvider(declaration("company"));
+          api.wrapTool("bash", () => {
+            api.registerProvider(declaration("anthropic"));
+            return {};
+          });
+        },
+      },
+    ]);
+
+    expect(owner.reader.snapshot().providers.find(({ id }) => id === "company")).toBeUndefined();
+    expect(runtime.notices.join("\n")).toContain("reserved_provider_id");
+    await runtime.shutdown("quit");
+  });
+
+  it.each([
+    {
+      label: "accepted",
+      text: JSON.stringify({
+        providers: {
+          local: {
+            variant: "chat_completions",
+            baseUrl: "http://localhost:1234",
+            models: [{ id: "from-file" }],
+          },
+        },
+      }),
+      expected: "rejected",
+    },
+    { label: "unparsed", text: '{"providers":{"local":', expected: "applied" },
+  ])(
+    "reserves only valid provider ids obtained from an $label Models File",
+    async ({ text, expected }) => {
+      await Bun.write(join(homeDir, "models.json"), text);
+      let api!: ExtensionAPI;
+      const { runtime, owner } = await loadProviders([
+        {
+          id: "builtin:models-file-probe",
+          setup(handle) {
+            api = handle;
+          },
+        },
+      ]);
+      expect(api.registerProvider(declaration("local"))).toMatchObject({ status: expected });
+      expect(
+        owner.execution.bind("local", expected === "applied" ? "model-v1" : "from-file"),
+      ).toBeDefined();
+      expect(api.registerProvider(declaration("openai"))).toMatchObject({
+        status: "rejected",
+        problems: [{ code: "reserved_provider_id" }],
+      });
+      await runtime.shutdown("quit");
+    },
+  );
+
+  it("rejects unsupported declaration fields with safe paths and without returning their values", async () => {
+    let api!: ExtensionAPI;
+    const { runtime, owner } = await loadProviders([
+      {
+        id: "builtin:company",
+        setup(handle) {
+          api = handle;
+        },
+      },
+    ]);
+    const base = declaration("company");
+    const snapshot = owner.reader.snapshot();
+    const privateValue = "synthetic-value-not-for-diagnostics";
+    const cases: readonly { input: unknown; expectedPath?: string }[] = [
+      { input: { ...base, apiKey: privateValue } },
+      { input: { ...base, [privateValue]: "extra" } },
+      { input: { ...base, apiKeyCommand: [privateValue] } },
+      { input: { ...base, stream: () => privateValue } },
+      { input: { ...base, variant: privateValue }, expectedPath: "variant" },
+      { input: { ...base, apiKeyEnv: "123-bad" }, expectedPath: "apiKeyEnv" },
+      { input: { ...base, baseUrl: `file:///${privateValue}` }, expectedPath: "baseUrl" },
+      {
+        input: { ...base, headers: { Authorization: `foo\r\n${privateValue}` } },
+        expectedPath: "headers",
+      },
+      { input: { ...base, headers: { [privateValue]: 123 } }, expectedPath: "headers" },
+      { input: { ...base, models: [] }, expectedPath: "models" },
+      {
+        input: { ...base, models: [{ id: "model", provider: privateValue }] },
+        expectedPath: "models[0]",
+      },
+      {
+        input: { ...base, models: [{ id: "duplicate" }, { id: "duplicate" }] },
+        expectedPath: "models[1].id",
+      },
+      {
+        input: { ...base, models: [{ id: "model", thinkingLevels: { high: "high" } }] },
+        expectedPath: "models[0].thinkingLevels.max",
+      },
+      {
+        input: {
+          ...base,
+          models: [{ id: "model", thinkingLevels: { max: "high", [privateValue]: "low" } }],
+        },
+        expectedPath: "models[0].thinkingLevels",
+      },
+      {
+        input: {
+          ...base,
+          models: [{ id: "model", cost: { input: -1, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+        },
+        expectedPath: "models[0].cost.input",
+      },
+      {
+        input: { ...base, models: [{ id: "model", contextWindow: Number.MAX_SAFE_INTEGER + 1 }] },
+        expectedPath: "models[0].contextWindow",
+      },
+    ];
+    for (const { input, expectedPath } of cases) {
+      const result = api.registerProvider(input as never);
+      expect(result).toMatchObject({
+        status: "rejected",
+        problems: [
+          {
+            code: "invalid_declaration",
+            ...(expectedPath === undefined ? {} : { path: expectedPath }),
+          },
+        ],
+      });
+      expect(JSON.stringify(result)).not.toContain(privateValue);
+    }
+    expect(api.unregisterProvider("BAD ID")).toMatchObject({
+      status: "rejected",
+      problems: [{ code: "invalid_declaration", path: "id" }],
+    });
+    const standaloneTx = createStagingTransaction("standalone");
+    expect(standaloneTx.api.unregisterProvider("BAD ID")).toMatchObject({
+      status: "rejected",
+      problems: [{ code: "invalid_declaration", path: "id" }],
+    });
+    expect(() => standaloneTx.commit()).toThrow(/invalid_declaration/);
+    expect(owner.reader.snapshot()).toBe(snapshot);
+    await runtime.shutdown("quit");
+  });
+
+  it("keeps literal headers unexpanded and never marks Custom Providers as subscription-backed", async () => {
+    const bracedLiteral = `\${OPENAI_API_KEY}`;
+    const { runtime, owner } = await loadProviders([
+      {
+        id: "builtin:literal",
+        setup(api) {
+          expect(
+            api.registerProvider({
+              ...declaration("literal"),
+              headers: { "x-raw": "$OPENAI_API_KEY", "x-braced": bracedLiteral },
+              apiKeyEnv: "OPENAI_API_KEY",
+            }),
+          ).toEqual({ status: "staged" });
+        },
+      },
+    ]);
+    const provider = owner.reader.snapshot().providers.find(({ id }) => id === "literal");
+    expect(provider?.credentialLabel).toBe("OPENAI_API_KEY (extension: builtin:literal)");
+    expect(provider?.credentialLabel).not.toContain("subscription");
+    expect(owner.execution.bind("literal", "model-v1")?.headers).toEqual({
+      "x-raw": "$OPENAI_API_KEY",
+      "x-braced": bracedLiteral,
+    });
     await runtime.shutdown("quit");
   });
 });

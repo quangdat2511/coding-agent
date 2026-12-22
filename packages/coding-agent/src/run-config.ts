@@ -16,7 +16,7 @@ import {
 } from "./diagnostics.ts";
 import { readAtMost } from "./files.ts";
 import type { AgentRunFlags, ProviderId } from "./flags.ts";
-import { resolveModelReference } from "./model-reference.ts";
+import { providerOfModelReference, resolveModelReference } from "./model-reference.ts";
 import {
   createProviderDirectoryOwner,
   type ModelBinding,
@@ -307,6 +307,7 @@ export interface ResolveRunConfigContext {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly credentials?: CredentialSnapshot;
   readonly providerDirectory?: ProviderDirectoryOwner;
+  readonly isReservedProvider?: (providerId: string) => boolean;
 }
 
 type Refusal = Extract<ResolveRunConfigResult, { code: "INVALID_CONFIGURATION" }>;
@@ -697,50 +698,91 @@ export async function resolveWorkspaceSettings(
   });
 }
 
-// The checks that need no file written, cheapest first, and the first problem wins. Both entry
-// points call it, so a refusal reads the same on either, and it creates nothing to remove.
+function resolveRunModel(
+  flags: Pick<AgentRunFlags, "model" | "provider">,
+  context: ResolveRunConfigContext,
+): Checked<ModelSettings> {
+  const credentials = context.credentials ?? context.env;
+  return resolveGivenModelSettings(
+    flags.model,
+    flags.provider,
+    providerDirectoryOf(context),
+    credentials,
+  );
+}
+
+function providerDirectoryOf(context: ResolveRunConfigContext): ProviderDirectoryOwner {
+  const credentials = context.credentials ?? context.env;
+  return (
+    context.providerDirectory ??
+    createProviderDirectoryOwner(
+      isCredentialSnapshot(credentials) ? credentials : captureCredentialSnapshot(credentials),
+    )
+  );
+}
+
 export async function resolveAgentRunSettings(
   flags: AgentRunFlags,
   context: ResolveRunConfigContext,
 ): Promise<Checked<AgentRunSettings>> {
-  const credentials = context.credentials ?? context.env;
-  const owner =
-    context.providerDirectory ??
-    createProviderDirectoryOwner(
-      isCredentialSnapshot(credentials) ? credentials : captureCredentialSnapshot(credentials),
-    );
-  const model = resolveGivenModelSettings(flags.model, flags.provider, owner, credentials);
+  const model = resolveRunModel(flags, context);
   if (!model.ok) return model;
   const workspace = await resolveWorkspaceSettings(flags, context);
   if (!workspace.ok) return workspace;
   return pass({ ...model.value, ...workspace.value });
 }
 
-// The Agent Run settings first, then the task, and the output directory last because it is the only
-// check that writes: it is created only once every other check has passed, and removed again if it
-// is refused.
+// Validate the task and pin the Repository Root before Extension setup. With explicit Extensions,
+// model selection waits for their registrations to commit.
 export async function resolveRunConfig(
   args: RunArgs,
   context: ResolveRunConfigContext,
+  prepareStartup?: (
+    workspace: WorkspaceSettings,
+  ) => Promise<{ readonly field?: string; readonly message: string } | undefined>,
 ): Promise<ResolveRunConfigResult> {
-  const settings = await resolveAgentRunSettings(args, context);
-  if (!settings.ok) return settings;
+  const givenProvider = providerOfModelReference(
+    args.model,
+    modelInventoryOf(providerDirectoryOf(context).reader.snapshot()).providers,
+    args.provider,
+  );
+  const earlyModel =
+    prepareStartup === undefined ||
+    (givenProvider !== undefined && context.isReservedProvider?.(givenProvider) === true)
+      ? resolveRunModel(args, context)
+      : undefined;
+  if (earlyModel?.ok === false) return earlyModel;
+  const workspace = await resolveWorkspaceSettings(args, context);
+  if (!workspace.ok) return workspace;
   const task = await readObjective(context.cwd, args.taskFile);
   if (!task.ok) return task;
   const outputDir = await prepareOutputDir(context.cwd, args.outputDir);
   if (!outputDir.ok) return outputDir;
+  let accepted = false;
+  try {
+    const startupFailure = await prepareStartup?.(workspace.value);
+    if (startupFailure !== undefined) {
+      return refuse(startupFailure.field ?? "--extension", startupFailure.message);
+    }
+    const model = earlyModel ?? resolveRunModel(args, context);
+    if (!model.ok) return model;
+    accepted = true;
 
-  return {
-    ok: true,
-    createdDirectories: outputDir.value.created,
-    config: {
-      ...settings.value,
-      objective: task.value.objective,
-      taskFile: task.value.path,
-      approvalPolicy: args.approvalPolicy,
-      outputDir: outputDir.value.path,
-      profile: args.profile,
-      limits: RUN_LIMITS_BY_PROFILE[args.profile],
-    },
-  };
+    return {
+      ok: true,
+      createdDirectories: outputDir.value.created,
+      config: {
+        ...workspace.value,
+        ...model.value,
+        objective: task.value.objective,
+        taskFile: task.value.path,
+        approvalPolicy: args.approvalPolicy,
+        outputDir: outputDir.value.path,
+        profile: args.profile,
+        limits: RUN_LIMITS_BY_PROFILE[args.profile],
+      },
+    };
+  } finally {
+    if (!accepted) await removeCreated(outputDir.value.created);
+  }
 }

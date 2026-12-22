@@ -40,9 +40,14 @@ const BUILT_IN_PROVIDER_SET = new Set<string>(BUILT_IN_PROVIDER_IDS);
 
 const CUSTOM_PROVIDER_ID_RE = /^[a-z0-9][a-z0-9_-]*$/;
 const MAX_PROVIDER_ID_LENGTH = 64;
+
+export function isCustomProviderId(id: string): boolean {
+  return id.length <= MAX_PROVIDER_ID_LENGTH && CUSTOM_PROVIDER_ID_RE.test(id);
+}
+
 const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const TRIMMED_NON_EMPTY_RE = /^\S(?:[^\r\n\t\u2028\u2029]*\S)?$/;
-const HTTP_HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+export const TRIMMED_NON_EMPTY_RE = /^\S(?:[^\r\n\t\u2028\u2029]*\S)?$/;
+export const HTTP_HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
 const ALWAYS_RESERVED_ENV_VARS = new Set([
   "PATH",
@@ -210,6 +215,7 @@ export type ModelsFileResult =
       readonly status: "declaration_error";
       readonly path: string;
       readonly problems: readonly ModelsFileProblem[];
+      readonly reservedProviderIds: readonly string[];
       readonly blockedBuiltInProviders: readonly ProviderId[];
       readonly scrubEnvVars: readonly string[];
       readonly notice: string;
@@ -381,7 +387,7 @@ function isNonNegativeNumber(node: JsoncNode): node is Extract<JsoncNode, { type
   return node.type === "number" && Number.isFinite(node.value) && node.value >= 0;
 }
 
-function parseHttpUrl(raw: string): string | undefined {
+export function parseHttpUrl(raw: string): string | undefined {
   if (!TRIMMED_NON_EMPTY_RE.test(raw)) return undefined;
   try {
     const parsed = new URL(raw);
@@ -618,7 +624,7 @@ export function validateModelsFileAst(
     const isBuiltIn = BUILT_IN_PROVIDER_SET.has(providerId);
 
     if (!isBuiltIn) {
-      if (providerId.length > MAX_PROVIDER_ID_LENGTH || !CUSTOM_PROVIDER_ID_RE.test(providerId)) {
+      if (!isCustomProviderId(providerId)) {
         addProblem(
           "invalid_value",
           providerPath,
@@ -692,6 +698,9 @@ export function validateModelsFileAst(
       status: "declaration_error",
       path,
       problems,
+      reservedProviderIds: providersNode.properties
+        .map(({ key }) => key)
+        .filter(isCustomProviderId),
       blockedBuiltInProviders: sensitiveBuiltIns,
       scrubEnvVars,
       notice: formatDeclarationNotice(problems, sensitiveBuiltIns),
@@ -1228,7 +1237,7 @@ function validateBaseUrl(
   return normalized;
 }
 
-function isHttpHeaderValue(value: string): boolean {
+export function isHttpHeaderValue(value: string): boolean {
   // Fetch may trim surrounding whitespace before checking the value.
   if (/[\r\n]/.test(value)) return false;
   try {

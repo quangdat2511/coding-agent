@@ -17,6 +17,9 @@ import type {
   ExtensionFactory,
   ExtensionMessageInput,
   ExtensionNotifyLevel,
+  ExtensionProviderDeclaration,
+  ExtensionProviderProblem,
+  ExtensionProviderUpdate,
   ExtensionSelectOption,
   ExtensionSendMessageOptions,
   ExtensionSessionStore,
@@ -285,6 +288,45 @@ describe("Extensions public SDK (ADR 0011 §8)", () => {
     expect(event.cwd).toBe("/repo");
     expect(result.skillPaths).toEqual(["./skills", "/opt/shared/skills"]);
     expect(emptyResult.skillPaths).toBeUndefined();
+    expect(typeof factory).toBe("function");
+    expect(Object.keys(sdk).sort()).toEqual(["Type", "defineExtension"]);
+  });
+
+  it("supports declaring Extension Model Providers with the exported types and zero new runtime exports", () => {
+    const declaration: ExtensionProviderDeclaration = {
+      id: "company",
+      name: "Company Gateway",
+      variant: "chat_completions",
+      baseUrl: "https://gateway.example.test/v1",
+      headers: { "x-client": "coding-agent" },
+      apiKeyEnv: "OPENAI_API_KEY",
+      models: [{ id: "company-model", contextWindow: 128_000, maxOutputTokens: 8_192 }],
+    };
+    const problem: ExtensionProviderProblem = {
+      code: "credential_not_snapshotted",
+      path: "apiKeyEnv",
+      message: "Credential name was not captured in the startup snapshot.",
+    };
+    const updates: readonly ExtensionProviderUpdate[] = [
+      { status: "staged" },
+      { status: "applied", change: "registered" },
+      { status: "skipped", reason: "provider_conflict" },
+      { status: "rejected", problems: [problem] },
+    ];
+
+    const factory: ExtensionFactory = (api: ExtensionAPI) => {
+      const registerResult: ExtensionProviderUpdate = api.registerProvider(declaration);
+      const unregisterResult: ExtensionProviderUpdate = api.unregisterProvider(declaration.id);
+      void [registerResult, unregisterResult];
+    };
+
+    expect(declaration.variant).toBe("chat_completions");
+    expect(updates.map(({ status }) => status)).toEqual([
+      "staged",
+      "applied",
+      "skipped",
+      "rejected",
+    ]);
     expect(typeof factory).toBe("function");
     expect(Object.keys(sdk).sort()).toEqual(["Type", "defineExtension"]);
   });

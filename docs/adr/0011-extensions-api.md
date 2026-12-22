@@ -198,6 +198,9 @@ Candidates are deduplicated by canonical `realpath`; the first occurrence wins.
     created `outputDir` in Headless per `ADR 0005 §3`).
   - Any error on an auto-discovered Extension discards only that Extension (full transactional
     rollback of its registrations) and emits a Session notice; healthy Extensions remain active.
+  - **Amendment (CDA-380).** Provider registration rejection during setup participates in the
+    existing transactional startup failure policy. A skipped cross-Extension conflict does not
+    fail the transaction (§7.1).
 - **Headless (`coding-agent run`)**: auto-discovery is **disabled by default**; only explicit
   `--extension <path>` entries load.
 - **TerminalBench Evaluation (`--profile terminalbench`)**: rejects `--extension` with a usage
@@ -226,6 +229,10 @@ and trust gating are therefore the primary security boundary:
   (startup closure snapshot of `PROVIDER_CREDENTIAL_ENV_VARS`, deletion from `process.env` before
   loading any User Extension, and multi-credential redaction via `redactorOfAll(snapshot)` in
   `CDA-235`).
+
+**Amendment (CDA-380).** Extension provider declarations may reference only pre-load snapshotted
+credential names. Registration neither exposes resolved values nor expands credential acquisition
+(§7.1).
 
 #### 2.7 Extension Reload lifecycle
 
@@ -713,6 +720,48 @@ Stage 2 locks the following seams for Stage 3–6 without designing those featur
   cross-extension `api.events` pub/sub bus, `resources_discover`, and automatic disabling of
   failing extensions.
 
+#### 7.1 Extension provider registration
+
+**Amendment (CDA-380).** Stage 2 supports declarative Model Provider registration through
+`ExtensionAPI.registerProvider` and `ExtensionAPI.unregisterProvider`, with the types in §8.1.
+These Custom Providers use the existing `messages` or `chat_completions` adapter. The declaration
+accepts data only. The Extension API has no overload for a complete `Provider`, streaming or
+credential-resolution callbacks, or Provider Logins for these Custom Providers.
+
+A declaration has a provider id, variant, HTTP(S) base URL and a non-empty list of models. The
+name defaults to the id. Literal headers and `apiKeyEnv` are optional. Provider ids follow the
+Models File rules. Model fields use the shared schemas and composed-model checks, including
+Output Limit, Context Window, Thinking Levels, Model Cost, Model Capabilities and prompt-cache
+declarations. Unknown fields are rejected. Coding Agent copies declaration data before publication.
+
+Built-in Model Provider ids and valid provider ids from a successfully parsed Models File are
+reserved for the process, including when declaration errors cause the file to be ignored. A
+file-level parse failure supplies no ids. Built-in and User Extensions use the same rules.
+
+An Extension owns its registrations by Extension id. During setup these operations join the
+Extension's complete registration transaction. A rejected operation, including registering the
+same id twice in one setup, fails that transaction even if the caller ignores the result. The
+first successfully committed registration wins across Extensions. Later contenders are skipped
+with a diagnostic and their unrelated contributions can commit. A skipped registration is never
+promoted automatically.
+
+After setup an owner can submit an entire replacement declaration. Validation precedes
+publication and rejection preserves the previous declaration. Only the owner can unregister a
+registration. Unregistering an absent registration is a no-op. The synchronous results are
+`staged` (provisional until setup commits), `applied`, `skipped` and `rejected`. Stale handles
+throw synchronously. Problems and diagnostics use controlled explanations, identifiers and field
+paths without resolved credentials or raw configuration values.
+
+The Provider Directory and Available Models reflect committed registrations. A declaration with
+no `apiKeyEnv` is keyless. A snapshotted name without a value is missing with no fallback.
+`extension_env` identifies a configured Environment Credential's provenance by variable and
+Extension id. Coding Agent supplies the credential directly to the adapter. Extensions may
+request use of these snapshotted credentials at their declared endpoints under the Extension Trust
+Gate. Literal headers do not undergo credential expansion.
+
+The model list is declaration data. An Extension changes it through whole-declaration replacement.
+Headless discovery defaults and TerminalBench's prohibition of User Extensions still apply.
+
 ### 8. Public TypeScript SDK contract and Pi 1.7.0 export-name and MIT audit
 
 #### 8.1 Complete public contract (`packages/coding-agent/src/extensions/public.ts`, declaration view)
@@ -723,6 +772,8 @@ public declaration view; the implementation file imports the referenced types lo
 the `defineExtension` function body.
 
 ```ts
+import type { CustomModelConfig } from "@coding-agent/ai"; // Amendment (CDA-380)
+
 export { Type, type Static, type TObject, type TSchema } from "typebox";
 
 export type {
@@ -939,6 +990,42 @@ export interface ToolCallEventResult {
   readonly reason: string;
 }
 
+// Amendment (CDA-380)
+// --- Extension Model Providers ---
+
+export interface ExtensionProviderDeclaration {
+  readonly id: string;
+  readonly name?: string;
+  readonly variant: "messages" | "chat_completions";
+  readonly baseUrl: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly apiKeyEnv?: string;
+  readonly models: readonly CustomModelConfig[];
+}
+
+export interface ExtensionProviderProblem {
+  readonly code:
+    | "invalid_declaration"
+    | "reserved_provider_id"
+    | "duplicate_registration"
+    | "credential_not_snapshotted"
+    | "not_owner";
+  readonly path?: string;
+  readonly message: string;
+}
+
+export type ExtensionProviderUpdate =
+  | { readonly status: "staged" }
+  | {
+      readonly status: "applied";
+      readonly change: "registered" | "replaced" | "removed";
+    }
+  | {
+      readonly status: "skipped";
+      readonly reason: "provider_conflict" | "not_registered";
+    }
+  | { readonly status: "rejected"; readonly problems: readonly ExtensionProviderProblem[] };
+
 // --- ExtensionAPI ---
 
 export interface ExtensionAPI {
@@ -969,6 +1056,9 @@ export interface ExtensionAPI {
   registerTool<S extends TObject>(definition: ExtensionToolDefinition<S>): void;
   wrapTool(name: string, wrapper: (base: WrappedToolBase) => ExtensionToolWrapper): void;
   unregisterTool(name: string): void;
+  // Amendment (CDA-380)
+  registerProvider(declaration: ExtensionProviderDeclaration): ExtensionProviderUpdate;
+  unregisterProvider(providerId: string): ExtensionProviderUpdate;
   registerSystemPromptSection(section: ExtensionSystemPromptSection): void;
   registerShortcut(name: string, options: ExtensionShortcutOptions): void;
   appendEntry(customType: string, data: JsonValue): void;
@@ -985,6 +1075,11 @@ audit table and MIT attribution record (`Copyright (c) 2026 Earendil Inc.`) live
 single source of truth: 0 runtime value collisions (`defineExtension`, `Type`), 22 distinct/renamed
 types, and intentionally kept Pi-matching domain/hook/UI names over structurally divergent shapes.
 Zero Pi code is copied; any future file adapting Pi code must carry the MIT notice recorded there.
+
+**Amendment (CDA-380).** The SDK adds three type exports, `ExtensionProviderDeclaration`,
+`ExtensionProviderProblem` and `ExtensionProviderUpdate`, and two Extension API methods,
+`registerProvider` and `unregisterProvider`. The runtime still exports `defineExtension` and `Type`.
+The physical registration name audit is in [ADR 0004 §8](./0004-package-apis-and-dependency-direction.md#8-relationship-to-pi).
 
 ### 9. Amendments
 

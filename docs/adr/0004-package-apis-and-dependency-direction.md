@@ -963,6 +963,16 @@ term rather than Pi's `SimpleStreamOptions.reasoning`.
 **Amendment (CDA-374).** The additional AI export `providerLoginFlows` supplies flow metadata
 to Coding Agent. Pi `9841914c71a74d81abe07f751aefd271fd924e63` has no matching public export.
 
+**Amendment (CDA-380).** The four package manifests and public entry points, Extension API
+declarations and AI provider sources were checked at Pi
+[`9841914c71a74d81abe07f751aefd271fd924e63`](https://github.com/earendil-works/pi/tree/9841914c71a74d81abe07f751aefd271fd924e63).
+The three type names do not occur in those packages' source.
+
+| Name | Decision |
+| --- | --- |
+| `api.registerProvider`, `api.unregisterProvider` | Keep the Extension API method names following `registerTool` / `unregisterTool`. Our contract is declarative, owner-scoped and reserves built-in and Models File ids. Pi exposes `registerProvider(Provider)` and `registerProvider(name, config)`. |
+| `ExtensionProviderDeclaration`, `ExtensionProviderUpdate`, `ExtensionProviderProblem` | No collision. These are type-only SDK exports. |
+
 Names for the Model Registry work follow the [CDA-253 naming decision](https://datn-fit-hcmus.atlassian.net/browse/CDA-253?focusedCommentId=10486), with the Model Type outcome from CDA-265.
 
 | Pi export (package, commit) | Decision |

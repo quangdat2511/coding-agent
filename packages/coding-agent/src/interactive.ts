@@ -27,10 +27,15 @@ import {
 import { watchGitBranch } from "./git-branch-watcher.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { type ReadKeybindingsText, readKeybindingsFile } from "./keybindings-file.ts";
+import { providerOfModelReference } from "./model-reference.ts";
 import { liveModelSettings } from "./model-settings.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
 import { discoverPromptTemplates } from "./prompt-templates.ts";
-import { type ProviderDirectoryStartup, prepareDirectoryStartup } from "./provider-directory.ts";
+import {
+  modelInventoryOf,
+  type ProviderDirectoryStartup,
+  prepareDirectoryStartup,
+} from "./provider-directory.ts";
 import { type PickedSession, type ReadSession, resumeSession } from "./resume-session.ts";
 import {
   type CredentialSnapshot,
@@ -230,13 +235,31 @@ export async function runInteractiveWithDirectory(
     return 2;
   }
   if (signal.aborted) return 130;
-  // Given flags depend on no Session file, so a typo is refused before a lock or a Worktree.
+  // Check references that Extension setup cannot change before taking a lock or opening a Worktree.
   const given = options.args.model;
-  const givenModel =
-    given === undefined
-      ? undefined
-      : resolveGivenModelSettings(given.id, given.provider, providerDirectory, credentials);
-  if (givenModel?.ok === false) return refuse(givenModel.message);
+  const skipExtensions =
+    options.args.noExtensions === true &&
+    (options.args.extensions?.length ?? 0) === 0 &&
+    (options.builtins?.length ?? 0) === 0;
+  if (given !== undefined) {
+    const fixedProvider = providerOfModelReference(
+      given.id,
+      modelInventoryOf(providerDirectory.reader.snapshot()).providers,
+      given.provider,
+    );
+    if (
+      skipExtensions ||
+      (fixedProvider !== undefined && effectiveStartup.extensionProviders.isReserved(fixedProvider))
+    ) {
+      const checked = resolveGivenModelSettings(
+        given.id,
+        given.provider,
+        providerDirectory,
+        credentials,
+      );
+      if (!checked.ok) return refuse(checked.message);
+    }
+  }
 
   // A new Session takes its lock as it is created, before its file exists (ADR 0009 §5.1). The lock
   // is released only once the Agent Run has settled and the TUI is gone, and in a synchronous
@@ -370,6 +393,8 @@ export async function runInteractiveWithDirectory(
       ...(options.args.extensions !== undefined ? { cliExtensions: options.args.extensions } : {}),
       ...(options.builtins !== undefined ? { builtins: options.builtins } : {}),
       redact,
+      providerDirectory: effectiveStartup.extensionProviders,
+      onProviderConflict: (message) => emitExtensionNotice(message, "warning"),
       commandActions: {
         waitForIdle: (signal) => commandPort().waitForIdle(signal),
         newSession: (opts) => commandPort().newSession(opts),
@@ -511,6 +536,10 @@ export async function runInteractiveWithDirectory(
     if (signal.aborted) return 130;
 
     // Resolve the chosen source under the lock, before writing to the Session file (§9.5).
+    const givenModel =
+      given === undefined
+        ? undefined
+        : resolveGivenModelSettings(given.id, given.provider, providerDirectory, credentials);
     const defaultModel = defaultModelOf(settingsManager);
     const chosen =
       givenModel ??
@@ -524,7 +553,15 @@ export async function runInteractiveWithDirectory(
         owner: providerDirectory,
         redact,
       }));
-    if (!chosen.ok) return refuse(chosen.message);
+    if (!chosen.ok) {
+      const exitCode = refuse(chosen.message);
+      if (given !== undefined && worktree?.outcome === "created" && !signal.aborted) {
+        // Setup needed the actual Worktree to discover its Extensions. Guard cleanup against
+        // concurrent Sessions and preserve changes written during setup.
+        stderr(diagnostic(redact(await cleanUpAtQuit(worktree, home, sessionId, safeOptions))));
+      }
+      return exitCode;
+    }
     const cacheRetention = resolveCacheRetention(undefined, safeEnv);
     const runs = prepared.withModel(chosen.value);
     const check = (identity: ModelId): CheckedModel => {

@@ -1974,6 +1974,15 @@ On 2026-12-21, [Wayfinder: Stage 5 Group 1, Session export and Project trust](ht
 - **A new Session when `--continue` finds nothing**, as Pi does, and **Pi's picker before any
   Session exists**, which needs a picker that runs without a Session Controller.
 
+**Amendment (CDA-380).** With Extensions enabled, a given model reference whose provider ID is
+reserved by a built-in provider or the Models File is still checked before taking a lock or opening
+a Worktree: Extension setup cannot change that provider's models. When Extensions are disabled,
+given references are also checked at this point. A reference naming an unreserved provider, or a
+bare model ID that an Extension could provide, is checked after Extension setup commits; an unknown
+provider can therefore still fail after a Worktree has opened. If that setup writes to the Worktree,
+the Worktree and branch remain, because successful setup work is not automatically undone when
+model selection later fails.
+
 ## Consequences
 
 - **Amended records**, each with a dated note:
