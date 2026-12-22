@@ -49,18 +49,17 @@ export function createChildProcessLauncher(
     ok: true,
     launcher: {
       launch: (command, options) => {
-        const parent = { ...process.env };
+        const parent = withDefaultEnvironment(process.env, options?.defaultEnv, process.platform);
         // A Windows object can contain differently cased keys for the same variable. Remove
-        // execution-mode aliases before setting the canonical names, so their precedence is clear.
+        // execution-mode aliases after applying defaults, so defaults cannot override them.
         for (const key of Object.keys(parent)) {
           const name = environmentKeyOf(key, process.platform);
           if (name === "CI" || name === "TERM") delete parent[key];
         }
-        const withDefaults = withDefaultEnvironment(parent, options?.defaultEnv, process.platform);
         return Bun.spawn([...command], {
           cwd: options?.cwd,
           detached: options?.detached,
-          env: configured.build({ ...withDefaults, CI: "1", TERM: "dumb" }),
+          env: configured.build({ ...parent, CI: "1", TERM: "dumb" }),
           stdin: "ignore",
           stdout: "pipe",
           stderr: "pipe",

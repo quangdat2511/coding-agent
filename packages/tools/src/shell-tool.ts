@@ -15,14 +15,13 @@ import { displayPath, quote } from "./messages.ts";
 import { createOutputCollector, type OutputCollector } from "./output-budget.ts";
 import { revalidatePreparedPath } from "./prepared-path.ts";
 import {
-  combinedOutputArgv,
   DEFAULT_TIMEOUT_MS,
   MAX_TIMEOUT_MS,
   runSupervised,
   type SupervisedExit,
   timeoutProblem,
 } from "./process-run.ts";
-import { processShellHost, type ShellHost } from "./shell.ts";
+import { processShellHost, type ShellHost, type ShellLookup } from "./shell.ts";
 import { prepareFailure, toolError } from "./tool-outcome.ts";
 
 export const PROGRESS_WINDOW_CHARS = 8_192;
@@ -55,11 +54,8 @@ export interface ShellToolSpec {
   readonly params: TSchema;
   readonly defaultTimeoutMs: number;
   readonly defaultEnv?: Readonly<Record<string, string>>;
-  readonly find: (
-    host: ShellHost,
-  ) =>
-    | { readonly ok: true; readonly shell: string }
-    | { readonly ok: false; readonly message: string };
+  readonly find: (host: ShellHost) => ShellLookup;
+  readonly argv: (shell: string, command: string) => readonly string[];
 }
 
 export function createShellTool<TParams extends TSchema>(
@@ -101,7 +97,7 @@ export function createShellTool<TParams extends TSchema>(
       const collector = createOutputCollector();
       let recent = "";
       const exit = await runSupervised(launcher, {
-        argv: combinedOutputArgv(found.shell, shellInput.command),
+        argv: spec.argv(found.shell, shellInput.command),
         cwd: cwd.path,
         timeoutMs,
         signal,

@@ -1,6 +1,7 @@
 import type { ExecutableTool } from "@coding-agent/agent-core";
 import type { Static } from "typebox";
 import type { ChildProcessLauncher } from "./child-process.ts";
+import { combinedOutputArgv } from "./process-run.ts";
 import { findShell, processShellHost, type ShellHost } from "./shell.ts";
 import { createShellParams, createShellTool } from "./shell-tool.ts";
 
@@ -28,6 +29,7 @@ export function bashTool(
       params: BashParams,
       defaultTimeoutMs: DEFAULT_BASH_TIMEOUT_MS,
       find: findShell,
+      argv: combinedOutputArgv,
     },
     launcher,
     host,

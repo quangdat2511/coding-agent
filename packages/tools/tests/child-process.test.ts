@@ -94,6 +94,28 @@ describe("launching a child process", () => {
     });
   });
 
+  it.skipIf(process.platform !== "win32")(
+    "enforces CI and TERM after case-insensitive Windows defaults",
+    async () => {
+      delete process.env.CI;
+      delete process.env.TERM;
+      const configured = createChildProcessLauncher(["CDA68_PROVIDER_KEY"]);
+      if (!configured.ok) throw new Error(configured.message);
+      const result = await readChild(
+        configured.launcher.launch(
+          [
+            process.execPath,
+            "--no-env-file",
+            "-e",
+            `console.log(JSON.stringify({ ci: process.env.CI, term: process.env.TERM }));`,
+          ],
+          { defaultEnv: { ci: "0", Term: "xterm" } },
+        ),
+      );
+      expect(JSON.parse(result.stdout)).toEqual({ ci: "1", term: "dumb" });
+    },
+  );
+
   it("runs the child in the requested working directory", async () => {
     const directory = await mkdtemp(join(tmpdir(), "child-launcher-cwd-"));
     try {
