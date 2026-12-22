@@ -2,7 +2,6 @@ import OpenAI from "openai";
 import { calculateCost } from "../cost.ts";
 import type { ThinkingLevel } from "../model-validation.ts";
 import {
-  isThinkingLevelSupported,
   rejectUnsupportedThinkingLevel,
   resolveThinkingLevelValue,
   unsupportedThinkingLevelError,
@@ -240,11 +239,13 @@ function thinkingLevelRequestFields(
   }
   const providerValue = resolveThinkingLevelValue(model, thinkingLevel);
   if (mapping === "deepseek_thinking") {
-    if (!isThinkingLevelSupported(model, thinkingLevel, "chat_completions")) {
+    // OpenCode's provider boundary has already verified this value against its own catalog.
+    // Keep the protocol-specific off mapping valid only for DeepSeek's disabled value.
+    if (thinkingLevel === "off" && providerValue !== "disabled") {
       throw unsupportedThinkingLevelError(
         model,
         thinkingLevel,
-        "value is not verified by OpenCode Go",
+        "OpenCode Go requires the disabled value for off",
       );
     }
     if (thinkingLevel !== "off") {
