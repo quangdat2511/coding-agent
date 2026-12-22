@@ -1602,6 +1602,15 @@ On 2026-12-21, [Wayfinder: Stage 5 Group 1, Session export and Project trust](ht
   `TuiActions` gains the JSON-only Actions `session.export` and `trust.decide`, and unexported
   `TuiClientAction` gains `{ type: "open_trust" }`. `tui` keeps zero sibling imports.
 
+On 2026-12-21, [Wayfinder: Stage 5 Group 3, PowerShell tool](https://datn-fit-hcmus.atlassian.net/browse/CDA-460) ([ADR 0018](./0018-powershell-tool-and-tool-selection.md) §4) amended this record:
+
+- **Tools package exports and optional parameters** (§4): `@coding-agent/tools` exports
+  `PowerShellParams`, `powershellTool(launcher, host?)`, `type ShellHost`, `BUILT_IN_TOOL_NAMES`
+  (8 Built-in Tools), and `DEFAULT_TOOL_NAMES` (7 defaults); `bashTool(launcher, host?)` accepts
+  optional `host?: ShellHost`; `createDefaultTools` accepts an optional selected-names list
+  (unchanged when omitted); and `ChildLaunchOptions` adds optional `defaultEnv`. `@coding-agent/ai`,
+  `@coding-agent/agent-core`, and `@coding-agent/tui` have zero contract changes.
+
 ## Consequences
 
 - `ai` tests against recorded provider fixtures with no other package present. Agent Core tests use

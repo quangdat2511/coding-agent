@@ -921,6 +921,11 @@ On 2026-12-21, [Wayfinder: Stage 5 Group 1, Session export and Project trust](ht
   this record decided. ADR 0020 §5 offers a registration seam. If the owners of this record later
   gate repository Skills, they register a Gated Resource there.
 
+On 2026-12-21, [Wayfinder: Stage 5 Group 3, PowerShell tool](https://datn-fit-hcmus.atlassian.net/browse/CDA-460) ([ADR 0018](./0018-powershell-tool-and-tool-selection.md) §7) amended this record:
+
+- **`read_skill` is not a Built-in Tool** (§6.1): `read_skill` is not selectable or removable via
+  `defaultTools` or `--tools`; its registration depends solely on readable Skills and `--no-skills`.
+
 ## Evidence behind this record
 
 - **Observed in primary sources** (captured in `docs/research/skills-pi-reference.md` on throwaway

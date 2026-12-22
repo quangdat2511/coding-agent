@@ -935,6 +935,16 @@ TerminalBench evaluation is complete as an MVP capability when:
 
 No reward value is a criterion.
 
+### 10. Amendments
+
+On 2026-12-21, [Wayfinder: Stage 5 Group 3, PowerShell tool](https://datn-fit-hcmus.atlassian.net/browse/CDA-460) ([ADR 0018](./0018-powershell-tool-and-tool-selection.md) §6) amended this record:
+
+- **`--tools` and `defaultTools` rules per profile** (§3, §5): `coding-agent run` ignores
+  `defaultTools` from Settings Files under every profile. `--tools <list>` is accepted under
+  `--profile default` (with deltas applied to the seven default tools) and rejected with exit code
+  `2` under `--profile terminalbench` (matching `--extension`), keeping TerminalBench Evaluation
+  runs strictly invariant.
+
 ## Dependencies
 
 This protocol relies on two behaviors that belong to other decisions. It states what it needs from

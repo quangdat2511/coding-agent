@@ -342,6 +342,16 @@ On 2026-12-08, [CDA-290](https://datn-fit-hcmus.atlassian.net/browse/CDA-290) an
 - **Consequences**: compaction is no longer a follow-up. ADR 0013 decides it. Vector stores and AST
   indexing remain follow-ups.
 
+On 2026-12-21, [Wayfinder: Stage 5 Group 3, PowerShell tool](https://datn-fit-hcmus.atlassian.net/browse/CDA-460) ([ADR 0018](./0018-powershell-tool-and-tool-selection.md) §8) amended this record:
+
+- **Tool guidelines, conditional Scratchpad, and empty tool list** (§1, §2): when built-in
+  `powershell` is registered, `# Tools` appends a PowerShell 5.1/7 compatibility guideline (plus a
+  dual-shell guideline when `bash` is also registered). The Scratchpad paragraph is omitted when
+  `write` is not registered. When zero tools are registered, `No tools are registered in this
+  Session.` replaces the empty tool list and tool-definition sentence. Under the seven default
+  tools (`powershell` off), the system prompt stays byte-for-byte identical. The Verification Runner
+  (§3) remains on Bash.
+
 ## Consequences
 
 - **Architectural Simplicity**: Keeps `Agent Core` deep and minimal, relying on model prompt capabilities for planning and file conventions for scratchpad notes.
