@@ -7,6 +7,7 @@ import type { EditorView } from "./editor.ts";
 import type { DialogGeometry, DialogView } from "./extension-ui.ts";
 import { Footer } from "./footer.tsx";
 import type { KeyPress } from "./input.ts";
+import type { ModelSelectorRow } from "./model-selector.ts";
 import { ApprovalOverlay, ExtensionDialogOverlay, type OverlayGeometry } from "./overlay.tsx";
 import type { PickerMark, PickerRow } from "./picker.ts";
 import { BADGE_COLUMNS, EDIT_MARKER, type QueueStripRow, textColumn } from "./queue-strip.ts";
@@ -15,7 +16,7 @@ import { SessionView, ToneText } from "./session-view.tsx";
 import type { SettingsRow } from "./settings-layout.ts";
 import { SettingsView } from "./settings-view.tsx";
 import { useTerminalInput, type WheelDirection } from "./terminal-input.ts";
-import { oneLine, truncate } from "./text.ts";
+import { fit, oneLine, oneRow, truncate } from "./text.ts";
 import type { ExtensionStyledSpan, PendingApproval, TuiModel, TuiSession } from "./types.ts";
 
 // The stage 1 frame (ADR 0009 §8.2): a border around the whole screen. The top border shows the
@@ -43,6 +44,7 @@ export interface FrameLayout {
   readonly separator: boolean;
   readonly queueSeparator: boolean;
   readonly footer: boolean;
+  readonly modelRows: number;
   readonly extensionStatus: boolean;
   readonly bottom: boolean;
   // The rows the Session view gets.
@@ -87,6 +89,7 @@ export function frameLayout(
   widgetRows = 0,
   autocompleteRows = 0,
   hasExtensionStatus = false,
+  wantedModelRows = 0,
 ): FrameLayout {
   const prompt = Math.max(1, Math.min(promptRows, screenRows));
   const spare = Math.max(0, screenRows - prompt);
@@ -110,7 +113,9 @@ export function frameLayout(
   const afterQueue = inside - queue - Number(stripSeparator);
   const footer = afterQueue >= 1;
   const extensionStatus = hasExtensionStatus && afterQueue > footerAndSessionRows;
-  const viewAndSeparator = afterQueue - Number(footer) - Number(extensionStatus);
+  const afterFooter = afterQueue - Number(footer) - Number(extensionStatus);
+  const modelRows = Math.min(wantedModelRows, Math.max(0, afterFooter - 2));
+  const viewAndSeparator = afterFooter - modelRows;
   // The widgets need the separator above the Prompt, which the strip may already have.
   const widgetSeparator = stripSeparator ? 0 : 1;
   const wanted = Math.max(0, widgetRows);
@@ -130,6 +135,7 @@ export function frameLayout(
     separator,
     queueSeparator,
     footer,
+    modelRows,
     extensionStatus,
     bottom,
     sessionViewHeight,
@@ -142,7 +148,8 @@ export function frameLayout(
     queueTop,
     autocompleteTop,
     promptTop,
-    height: promptTop + prompt + Number(footer) + Number(extensionStatus) + Number(bottom),
+    height:
+      promptTop + prompt + modelRows + Number(footer) + Number(extensionStatus) + Number(bottom),
   };
 }
 
@@ -233,6 +240,8 @@ export function Frame({
   title,
   state,
   picker,
+  modelSelector,
+  modelLines,
   settings,
   widgets,
   queue,
@@ -260,6 +269,8 @@ export function Frame({
   state: { readonly text: string; readonly color: string };
   // The rows of the Session picker while it is open, drawn in place of the Session view.
   picker: readonly PickerRow[] | undefined;
+  modelSelector: readonly ModelSelectorRow[] | undefined;
+  modelLines: readonly string[];
   settings: readonly SettingsRow[] | undefined;
   // The rows of the Extension Widgets, as many as the layout gives them: all or none.
   widgets: readonly (readonly RowSpan[])[];
@@ -300,6 +311,7 @@ export function Frame({
   setCursorPosition(cursor === undefined ? undefined : inkCursorPosition(cursor));
 
   const inner = innerColumns(columns);
+  const warningColor = useColor(AMBER);
   return (
     <Box flexDirection="column" height={layout.height} width={columns}>
       {layout.top ? (
@@ -314,6 +326,39 @@ export function Frame({
         <Sides height={layout.sessionViewHeight} inner={inner}>
           {picker !== undefined ? (
             <PickerView rows={picker} height={layout.sessionViewHeight} />
+          ) : modelSelector !== undefined ? (
+            <Box flexDirection="column" height={layout.sessionViewHeight}>
+              {modelSelector.map((row, index) => {
+                const lead = oneRow(row.text);
+                if (row.dimSuffix !== undefined) {
+                  const prefix = truncate(lead, inner);
+                  const remaining = Math.max(0, inner - stringWidth(prefix));
+                  const suffix = remaining === 0 ? "" : fit(oneRow(row.dimSuffix), remaining);
+                  return (
+                    <Text
+                      // biome-ignore lint/suspicious/noArrayIndexKey: rows are laid out again each frame
+                      key={index}
+                      wrap="truncate-end"
+                    >
+                      {prefix}
+                      {suffix === "" ? null : <Text dimColor>{suffix}</Text>}
+                    </Text>
+                  );
+                }
+                return (
+                  <Text
+                    // biome-ignore lint/suspicious/noArrayIndexKey: rows are laid out again each frame
+                    key={index}
+                    inverse={row.selected}
+                    dimColor={row.dimmed}
+                    color={row.warning ? warningColor : undefined}
+                    wrap="truncate-end"
+                  >
+                    {fit(lead, inner)}
+                  </Text>
+                );
+              })}
+            </Box>
           ) : settings !== undefined ? (
             <SettingsView rows={settings} height={layout.sessionViewHeight} />
           ) : (
@@ -368,14 +413,24 @@ export function Frame({
           </Text>
         ))}
       </Sides>
-      {layout.footer ? (
-        <Sides height={1} inner={inner}>
-          <Footer session={session} columns={inner} />
+      {layout.modelRows > 0 ? (
+        <Sides height={layout.modelRows} inner={inner}>
+          {modelLines.slice(0, layout.modelRows).map((line, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: at most two rows, laid out each frame
+            <Text key={index} wrap="truncate-end">
+              {truncate(oneLine(line), inner)}
+            </Text>
+          ))}
         </Sides>
       ) : null}
       {layout.extensionStatus ? (
         <Sides height={1} inner={inner}>
           <ExtensionStyledRow spans={statuses} />
+        </Sides>
+      ) : null}
+      {layout.footer ? (
+        <Sides height={1} inner={inner}>
+          <Footer session={session} columns={inner} />
         </Sides>
       ) : null}
       {layout.bottom ? (

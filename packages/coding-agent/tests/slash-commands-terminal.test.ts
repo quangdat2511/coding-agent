@@ -101,6 +101,36 @@ async function onTerminal(drive: (driver: TerminalDriver) => Promise<void>): Pro
 }
 
 describe.skipIf(noPseudoTerminal)("Slash Commands typed into the Full-screen TUI", () => {
+  it("selects an exact model and opens the selector for a search without sending a request", async () => {
+    await onTerminal(async ({ press, see, sent }) => {
+      press("/model flash");
+      await see((screen) => screen.includes("› /model flash"), "the typed model search");
+      press(ENTER);
+      await see(
+        (screen) => screen.includes("Select a model") && screen.includes("Search flash"),
+        "the Model selector",
+      );
+      press(TAB);
+      await see((screen) => screen.includes("Tab available only"), "the All Models view");
+      press("\u001b");
+      await see(
+        (screen) => screen.includes("Ctrl+L model") && !screen.includes("Select a model"),
+        "the restored Prompt",
+      );
+      press("/model google/gemini-2.5-flash");
+      await see(
+        (screen) => screen.includes("› /model google/gemini-2.5-flash"),
+        "the typed exact reference",
+      );
+      press(ENTER);
+      await see(
+        (screen) => screen.includes("Selected: google/gemini-2.5-flash ·"),
+        "the selected model",
+      );
+      expect(await sent()).toEqual([]);
+    });
+  }, 60_000);
+
   it("completes a Prompt Template from the list and sends the model its expanded text", async () => {
     await onTerminal(async ({ press, see, sent }) => {
       press("/rev");

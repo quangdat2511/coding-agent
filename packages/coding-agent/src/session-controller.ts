@@ -77,6 +77,11 @@ import {
   type StoredCompaction,
 } from "./session-log.ts";
 import type { CheckedModel } from "./session-model.ts";
+import {
+  type ModelSelectionRefusal,
+  redactModel,
+  type SessionModelList,
+} from "./session-model-list.ts";
 import { type NameSession, provisionalSessionName } from "./session-name.ts";
 import { type LatestCompaction, transcriptOf } from "./session-transcript.ts";
 import type { SettingsSnapshot } from "./settings/snapshot.ts";
@@ -123,6 +128,7 @@ export interface ControllerState {
     readonly autoCompactEnabled?: boolean;
     // The latest Model Turn's cache hit percentage, independent of cumulative Session Usage.
     readonly cacheHitRate?: number;
+    readonly subscriptionCost?: "sub" | "part sub";
     // Cumulative tokens and cost across completed Model Turns of this Session. Absent until the
     // first Model Turn completes (ADR 0009 §7.2 and §12).
     readonly usage?: SessionUsage;
@@ -140,6 +146,7 @@ export interface ControllerState {
     readonly modelTurn: number;
     // From the Run Limits the run was opened with, since run_started carries only the task.
     readonly maxModelTurns: number;
+    readonly selection: RunModelSelection;
   };
   readonly queue: {
     // Steers, then Follow-ups, each first in, first out.
@@ -223,6 +230,7 @@ type NothingToCompact = { readonly code: "nothing_to_compact" };
 export type ClientAction =
   | { readonly type: "open_picker" }
   | { readonly type: "open_settings" }
+  | { readonly type: "open_model_selector"; readonly query: string }
   | { readonly type: "show_hotkeys" }
   | { readonly type: "confirm_new"; readonly count: number }
   | { readonly type: "confirm_quit"; readonly count: number };
@@ -236,9 +244,13 @@ type Gone =
 // The Actions this controller carries out, with their args and replies (ADR 0009 §7.3). The TUI's
 // TuiActions mirrors them, and a type-level test checks that these are assignable to it.
 export interface ControllerActions {
+  readonly "model.list": {
+    readonly args: Readonly<Record<string, never>>;
+    readonly reply: Promise<Reply<SessionModelList, Failed | Stopping>>;
+  };
   readonly "model.select": {
     readonly args: ModelId;
-    readonly reply: Promise<Reply<object, Compacting | Failed | Stopping>>;
+    readonly reply: Promise<Reply<object, Compacting | ModelSelectionRefusal | Failed | Stopping>>;
   };
   readonly "session.new": {
     // Switches to a new Session with the current Session's model. `discard` is the number of
@@ -565,6 +577,8 @@ export interface SessionControllerOptions extends RunModelSelection {
   readonly reloadSettings?: () => Promise<readonly string[]>;
   readonly models?: {
     readonly check: (model: ModelId) => CheckedModel;
+    readonly list?: (current: ModelId) => SessionModelList;
+    readonly resolveReference?: (reference: string) => ModelId | undefined;
     readonly prepare: (model: Extract<CheckedModel, { ok: true }>["value"]) => ModelAgentRuns;
   };
   // Applied to each Agent Run; nothing limits a whole Session.
@@ -772,6 +786,7 @@ interface ActiveRun {
   readonly run: AgentRun;
   readonly maxModelTurns: number;
   modelTurn: number;
+  readonly selection: RunModelSelection;
   namingObjective?: string;
   // Whether the Session takes the run's Transcript once it settles, and the run's outcome decides
   // whether Follow-ups start. A run whose start was refused ran no Coding Task, so it does neither.
@@ -871,6 +886,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     model: { ...options.model },
     thinkingLevel: options.thinkingLevel,
     cacheHitRate: undefined as number | undefined,
+    subscriptionCosts: new Set<boolean>(),
+    hasUnknownSubscriptionCost: false,
     systemPrompt: opened.systemPrompt,
     toolNames: opened.toolNames?.toSorted() as readonly string[] | undefined,
     name: redact(opened.name ?? ""),
@@ -1025,8 +1042,18 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (usage !== undefined) cacheWarmer.observeModelTurn(usage);
   }
 
+  function recordSubscriptionCost(entry: SessionLogEntry): void {
+    if (entry.type !== "model_turn_completed" || entry.data.usage.cost === undefined) return;
+    const data = entry.data;
+    if (data.subscriptionBacked === undefined) session.hasUnknownSubscriptionCost = true;
+    else session.subscriptionCosts.add(data.subscriptionBacked);
+  }
+
   function restoreUsage(): void {
     session.usage = usageOf(log);
+    session.subscriptionCosts.clear();
+    session.hasUnknownSubscriptionCost = false;
+    for (const entry of log) recordSubscriptionCost(entry);
     const lastTurn = log.findLast((entry) => entry.type === "model_turn_completed");
     session.cacheHitRate =
       lastTurn === undefined ? undefined : turnCacheHitRate(lastTurn.data.usage);
@@ -1051,12 +1078,15 @@ export function createSessionController(options: SessionControllerOptions): Sess
         name: session.name,
         root: session.root,
         gitBranch,
-        model: { ...session.model },
+        model: redactModel(session.model, redact),
         ...(session.thinkingLevel === undefined ? {} : { thinkingLevel: session.thinkingLevel }),
         ...(options.getAutoCompactEnabled === undefined
           ? {}
           : { autoCompactEnabled: options.getAutoCompactEnabled() }),
         ...(session.cacheHitRate === undefined ? {} : { cacheHitRate: session.cacheHitRate }),
+        ...(!session.hasUnknownSubscriptionCost && session.subscriptionCosts.has(true)
+          ? { subscriptionCost: session.subscriptionCosts.has(false) ? "part sub" : "sub" }
+          : {}),
         ...(session.usage === undefined ? {} : { usage: { ...session.usage } }),
         ...(session.context === undefined ? {} : { context: { ...session.context } }),
       },
@@ -1070,6 +1100,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
               id: active.id,
               modelTurn: active.modelTurn,
               maxModelTurns: active.maxModelTurns,
+              selection: {
+                ...active.selection,
+                model: redactModel(active.selection.model, redact),
+              },
             },
           }),
       queue: {
@@ -1321,6 +1355,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       current.warmable?.onTurnCompleted();
       cacheWarmer.observeModelTurn(event.data.usage);
       session.cacheHitRate = turnCacheHitRate(event.data.usage);
+      recordSubscriptionCost(event);
     }
     const added = usageIn(event);
     if (added !== undefined) session.usage = accumulateSessionUsage(session.usage, added);
@@ -1476,6 +1511,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
       run: opened.run,
       maxModelTurns: options.limits.maxModelTurns,
       modelTurn: 0,
+      selection: {
+        model: { ...session.model },
+        ...(session.thinkingLevel === undefined ? {} : { thinkingLevel: session.thinkingLevel }),
+      },
       adopt: true,
       settled: false,
       started: false,
@@ -1581,7 +1620,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   const isAllowedDuringRun = (command: string): boolean =>
-    command === "help" || command === "hotkeys" || command === "settings";
+    command === "help" || command === "hotkeys" || command === "settings" || command === "model";
 
   // Runs a discard-confirming built-in (`/new` or `/quit`): executes immediately when no Follow-ups
   // wait, or returns the matching `ClientAction` with the waiting count (ADR 0014 §1.2, §2.3).
@@ -1609,7 +1648,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   async function dispatchBuiltin(
     name: BuiltinSlashCommandName,
-    focus?: string,
+    argument?: string,
   ): ControllerActions["session.submit"]["reply"] {
     if (!isAllowedDuringRun(name) && active !== undefined) return refused("run_active");
     switch (name) {
@@ -1618,12 +1657,34 @@ export function createSessionController(options: SessionControllerOptions): Sess
       case "resume":
         return { ok: true, handled: true, clientAction: { type: "open_picker" } };
       case "compact": {
-        const reply = await compactSession(focus === undefined ? {} : { focus });
+        const reply = await compactSession(argument === undefined ? {} : { focus: argument });
         return reply.ok ? { ok: true, handled: true } : { ok: false, reason: reply.reason };
       }
       case "reload": {
         const reply = await reloadExtensions();
         return reply.ok ? { ok: true, handled: true } : { ok: false, reason: reply.reason };
+      }
+      case "model": {
+        const query = argument ?? "";
+        const model = options.models?.resolveReference?.(query);
+        if (model !== undefined) {
+          const answer = await selectModel(model);
+          if (answer.ok) return { ok: true, handled: true };
+          if (
+            answer.reason.code === "failed" ||
+            answer.reason.code === "compacting" ||
+            answer.reason.code === "stopping"
+          )
+            return { ok: false, reason: answer.reason };
+        }
+        return {
+          ok: true,
+          handled: true,
+          clientAction: {
+            type: "open_model_selector",
+            query: redact(query),
+          },
+        };
       }
       case "settings":
         return { ok: true, handled: true, clientAction: { type: "open_settings" } };
@@ -1680,7 +1741,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       };
     }
     if (lookedUp.kind === "builtin") {
-      return dispatchBuiltin(lookedUp.name, lookedUp.focus);
+      return dispatchBuiltin(lookedUp.name, lookedUp.focus ?? lookedUp.reference);
     }
     if (lookedUp.kind === "ambiguous_command") {
       return {
@@ -1963,6 +2024,17 @@ export function createSessionController(options: SessionControllerOptions): Sess
     compact = next.compact;
   }
 
+  async function listModels(): ControllerActions["model.list"]["reply"] {
+    if (stopping) return refused("stopping");
+    const list = options.models?.list;
+    if (list === undefined) return failed("Model listing is unavailable");
+    try {
+      return { ok: true, ...list(session.model) };
+    } catch (error) {
+      return failed(messageOf(error));
+    }
+  }
+
   async function selectModel(model: ModelId): ControllerActions["model.select"]["reply"] {
     if (stopping) return refused("stopping");
     if (compaction !== undefined) return refused("compacting");
@@ -1973,8 +2045,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
     try {
       const checked = models.check(model);
       if (!checked.ok) {
-        notify(checked.message, "warning");
-        return failed(redact(checked.message));
+        return checked.code === undefined
+          ? failed(checked.message)
+          : { ok: false, reason: { code: checked.code, message: redact(checked.message) } };
       }
       useRunModel(sessionRunModelOf(models.prepare(checked.value)));
     } catch (error) {
@@ -1985,6 +2058,16 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (onDisk) trySave((file) => saveSelection(file, now()));
     measureContext();
     publishState();
+    const describe = (selection: RunModelSelection, withLabel: boolean) => {
+      const { provider, id } = selection.model;
+      const level = selection.thinkingLevel ?? "default";
+      return `${provider}/${id} · ${withLabel ? "thinking " : ""}${level}`;
+    };
+    notify(
+      active === undefined
+        ? `Model: ${describe(session, true)}`
+        : `Next Agent Run uses ${describe(session, true)}. This run keeps ${describe(active.selection, false)}.`,
+    );
     return ok;
   }
 
@@ -2430,6 +2513,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   const actions: {
     [K in ActionId]: (args: ControllerActions[K]["args"]) => ControllerActions[K]["reply"];
   } = {
+    "model.list": listModels,
     "model.select": selectModel,
     "session.new": newSession,
     "session.list": listSessions,

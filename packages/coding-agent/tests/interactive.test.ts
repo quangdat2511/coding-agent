@@ -785,6 +785,25 @@ describe("the Settings File", () => {
     expect(await Bun.file(settingsPath()).text()).toBe(edited);
   });
 
+  it("refreshes Scoped Model problems in the selector after /reload", async () => {
+    await writeFile(settingsPath(), '{"scopedModels": "invalid"}');
+    const run = start();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    const before = await run.tui.act("model.list", {});
+    expect(before.ok && before.problems).toContain(
+      "Ignored scopedModels in settings.json: it must be an array.",
+    );
+
+    await writeFile(settingsPath(), '{"scopedModels": []}');
+    expect(await run.tui.reloadExtensions()).toMatchObject({ ok: true });
+    const after = await run.tui.act("model.list", {});
+    expect(after.ok && after.problems).not.toContain(
+      "Ignored scopedModels in settings.json: it must be an array.",
+    );
+    await quit(run);
+  });
+
   it("emits startup notices for invalid cacheWarming settings without echoing values", async () => {
     const secretFile = "SECRET_FILE_VAL";
     const secretEnv = "SECRET_ENV_VAL";
@@ -1296,7 +1315,12 @@ describe("a Coding Task", () => {
     const reply = await submit(run.tui, "Make the tests pass");
     await awaitApproval(run.tui);
     expect(reply).toEqual({ ok: true, runId: runId(run.tui) });
-    expect(run.tui.latest().run).toEqual({ id: runId(run.tui), modelTurn: 1, maxModelTurns: 30 });
+    expect(run.tui.latest().run).toEqual({
+      id: runId(run.tui),
+      modelTurn: 1,
+      maxModelTurns: 30,
+      selection: { model: run.tui.latest().session.model },
+    });
     expect(run.tui.latest().session.name).toBe("Make the tests pass");
     expect(run.tui.latest().pendingApproval?.summary).toBe("Run bun test");
     await decide(run.tui, "allow");
@@ -2564,6 +2588,111 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
   const selections = async (id: string) =>
     (await savedLines(folder(), id)).filter(({ record }) => record === "session_model_selected");
 
+  it("pulls safe model metadata and uses the same selection through /model", async () => {
+    await writeFile(
+      join(agentHome, "settings.json"),
+      JSON.stringify({ defaultModel: `google/${flash.id}`, scopedModels: [false] }),
+    );
+    const models: SessionModelConfig[] = [];
+    const run = start({ prepare: scriptedAgent({ models }).prepare });
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      const listed = await run.tui.act("model.list", {});
+      if (!listed.ok) throw new Error(JSON.stringify(listed));
+      const gemini = listed.models.find(
+        ({ provider, id }) => provider === "google" && id === flash.id,
+      );
+      expect(gemini).toMatchObject({
+        kind: "physical",
+        available: true,
+        current: false,
+        isDefault: true,
+        refusal: null,
+      });
+      expect(gemini?.contextWindow).toBeNull();
+      expect(
+        listed.models.find(({ provider, current }) => provider === "google" && current)?.id,
+      ).toBe(lite.id);
+      expect(listed.providers).toContainEqual({
+        provider: "google",
+        state: "ready",
+        label: "GOOGLE_API_KEY",
+      });
+      const refused = listed.models.find(
+        ({ provider, available }) => provider === "anthropic" && !available,
+      );
+      if (refused === undefined) throw new Error("Expected a model without credentials");
+      expect(listed.problems.join(" ")).toContain("Scoped models: ignored");
+      expect(JSON.stringify(listed)).not.toContain(secret);
+      expect(JSON.parse(JSON.stringify(listed))).toEqual(listed);
+      expect(models.map(({ model }) => shown(model))).toEqual([shown(lite)]);
+      expect(await run.tui.act("model.select", shown(refused))).toMatchObject({
+        ok: false,
+        reason: { code: "no_credential" },
+      });
+      expect(await submit(run.tui, `/model ${refused.provider}/${refused.id}`)).toEqual({
+        ok: true,
+        handled: true,
+        clientAction: { type: "open_model_selector", query: `${refused.provider}/${refused.id}` },
+      });
+      expect(await submit(run.tui, "/model FAST flash")).toEqual({
+        ok: true,
+        handled: true,
+        clientAction: { type: "open_model_selector", query: "FAST flash" },
+      });
+      expect(await submit(run.tui, `/model ${flash.id}`)).toEqual({ ok: true, handled: true });
+      expect(run.tui.latest().session.model).toMatchObject(shown(flash));
+      expect(await sessionFileNames(folder())).toEqual([]);
+    } finally {
+      await quit(run);
+    }
+  });
+
+  it("reports blocked providers from models.json in model.list and refuses them in model.select", async () => {
+    await writeFile(
+      join(agentHome, "models.json"),
+      JSON.stringify({
+        providers: {
+          openai: {
+            baseUrl: "https://proxy.example/v1",
+          },
+          "bad-custom": {
+            api: "openai-responses",
+            baseUrl: "not-a-url",
+            apiKeyEnv: "BAD_CUSTOM_KEY",
+            models: [{ id: "bad-model", name: "Bad Model" }],
+          },
+        },
+      }),
+    );
+    const run = start({ env: { GOOGLE_API_KEY: secret, OPENAI_API_KEY: "sk-openai-blocked" } });
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      const listed = await run.tui.act("model.list", {});
+      if (!listed.ok) throw new Error(JSON.stringify(listed));
+      expect(listed.problems.length).toBeGreaterThan(0);
+      expect(listed.providers).toContainEqual(
+        expect.objectContaining({
+          provider: "openai",
+          label: expect.stringContaining("blocked (configuration)"),
+        }),
+      );
+      const blockedModel = listed.models.find(({ provider }) => provider === "openai");
+      if (blockedModel === undefined) throw new Error("Expected a blocked openai model");
+      expect(blockedModel).toMatchObject({
+        available: false,
+        blocked: true,
+        refusal: `openai/${blockedModel.id} is blocked (configuration): run coding-agent models --all`,
+      });
+      expect(await run.tui.act("model.select", shown(blockedModel))).toMatchObject({
+        ok: false,
+        reason: { code: "blocked" },
+      });
+    } finally {
+      await quit(run);
+    }
+  });
+
   it("validates exact selection, carries it through Ctrl+N and creates no empty Session", async () => {
     const run = start({ sessionIds: [SESSION_ID, NEW_ID] });
     try {
@@ -2600,6 +2729,15 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
         shown(flash),
       ]);
       expect(run.tui.latest().session.model).toMatchObject(shown(flash));
+      expect(run.tui.latest().run?.selection?.model).toMatchObject(shown(lite));
+      expect(notices(run.tui.latest()).at(-1)).toBe(
+        `Next Agent Run uses google/${flash.id} · thinking default. This run keeps google/${lite.id} · default.`,
+      );
+      expect(await submit(run.tui, "/model flash")).toEqual({
+        ok: true,
+        handled: true,
+        clientAction: { type: "open_model_selector", query: "flash" },
+      });
       await decide(run.tui, "allow");
       await awaitIdle(run.tui);
       await runCodingTask(run.tui, "next task");
@@ -4394,6 +4532,24 @@ describe("with the real Agent Run factory and a recorded provider", () => {
           await finish(first);
         }
 
+        const legacySessionFile = join(
+          folderOf(repoRoot),
+          (await sessionFileNames(folderOf(repoRoot)))[0] ?? "",
+        );
+        const legacyLines = await savedLines(folderOf(repoRoot));
+        await writeFile(
+          legacySessionFile,
+          `${legacyLines
+            .map((line) => {
+              if (line.record !== "event" || line.type !== "model_turn_completed") return line;
+              const data = { ...(line.data as Record<string, unknown>) };
+              delete data.subscriptionBacked;
+              return { ...line, data };
+            })
+            .map((line) => JSON.stringify(line))
+            .join("\n")}\n`,
+        );
+
         const switched = start({
           ...settings,
           provider: "opencode",
@@ -4405,6 +4561,7 @@ describe("with the real Agent Run factory and a recorded provider", () => {
           await submit(switched.tui, "Second task.");
           await awaitOutcomes(switched.tui, 2);
           await awaitIdle(switched.tui);
+          expect(switched.tui.latest().session.subscriptionCost).toBeUndefined();
           expect(sent[1]?.url).toStartWith("https://opencode.ai/inference/go/");
           expect(sent[1]?.body.messages).toContainEqual({
             role: "assistant",
@@ -4414,6 +4571,11 @@ describe("with the real Agent Run factory and a recorded provider", () => {
         } finally {
           await finish(switched);
         }
+        expect(
+          (await savedLines(folderOf(repoRoot)))
+            .filter((line) => line.record === "event" && line.type === "model_turn_completed")
+            .map((line) => (line.data as { subscriptionBacked?: boolean }).subscriptionBacked),
+        ).toEqual([undefined, true]);
 
         const resumed = start({
           ...settings,
@@ -4429,6 +4591,7 @@ describe("with the real Agent Run factory and a recorded provider", () => {
         });
         try {
           await waitFor(() => resumed.tui.mounted(), "the resumed TUI");
+          expect(resumed.tui.latest().session.subscriptionCost).toBeUndefined();
           await submit(resumed.tui, "Third task.");
           await awaitOutcomes(resumed.tui, 3);
           await awaitIdle(resumed.tui);

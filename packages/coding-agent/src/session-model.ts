@@ -6,6 +6,7 @@ import { type ModelProblem, type ModelSettings, resolveModelSettings } from "./r
 import type { SavedModelIdentity } from "./saved-session.ts";
 import { listSessions, type SessionListEntry } from "./session-list.ts";
 import { type SessionLocks, shownPath } from "./session-lock.ts";
+import type { ModelSelectionRefusal } from "./session-model-list.ts";
 import { shownSessionName } from "./session-name.ts";
 
 type ModelSource = { readonly id: string; readonly name?: string };
@@ -47,7 +48,7 @@ export function chooseModel({
 
 export type CheckedModel =
   | { readonly ok: true; readonly value: ModelSettings }
-  | { readonly ok: false; readonly message: string };
+  | { readonly ok: false; readonly message: string; readonly code?: ModelSelectionRefusal["code"] };
 
 export function checkModel(
   chosen: ChosenModel,

@@ -26,6 +26,9 @@ const DESCRIPTIONS: Readonly<Record<BuiltinBinding, string>> = {
   "queue.dequeue": "put the queue back in the Prompt",
   "session.new": "start a new Session",
   "picker.open": "open the Session picker",
+  "model.open": "open the Model selector",
+  "model.select": "select the model",
+  "model.toggleAll": "toggle Available Models and all models",
   "run.cancel": "cancel the run, or quit when pressed twice",
   "details.toggle": "show or hide Tool Call outputs and Compaction notes",
   "thinking.toggle": "show or collapse the reasoning",
@@ -43,6 +46,7 @@ const CONTEXT_TITLES: Readonly<Record<KeyContext, string>> = {
   queue: "Queue selection mode",
   edit: "Edit of a queued item",
   picker: "Session picker",
+  modelSelector: "Model selector",
 };
 
 interface HotkeyRow {

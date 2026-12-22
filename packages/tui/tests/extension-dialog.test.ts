@@ -87,7 +87,10 @@ function mount(
   } = {},
 ) {
   const viewRows = options.viewRows ?? VIEW_ROWS;
-  const terminal = createTestTerminal(COLUMNS + FRAME_COLUMNS, viewRows + FRAME_ROWS);
+  const terminal = createTestTerminal(
+    COLUMNS + FRAME_COLUMNS,
+    viewRows + FRAME_ROWS + Number(viewRows >= 2),
+  );
   const { handlers, calls } = recordingHandlers(options.replies);
   const clock = manualClock();
   const tui = mountOn(

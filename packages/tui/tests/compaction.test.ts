@@ -187,9 +187,9 @@ describe("a compaction row", () => {
 });
 
 describe("Ctrl+O", () => {
-  const COLUMNS = 80;
-  const ROWS = 20;
-  const HEIGHT = ROWS - HEADER_HEIGHT - FOOTER_HEIGHT;
+  const COLUMNS = 100;
+  const ROWS = 21;
+  const HEIGHT = ROWS - HEADER_HEIGHT - FOOTER_HEIGHT - 1;
 
   function mount(sessionView: readonly SessionViewEntry[], columns = COLUMNS) {
     const terminal = createTestTerminal(columns + FRAME_COLUMNS, ROWS);
@@ -210,7 +210,7 @@ describe("Ctrl+O", () => {
     ]);
     await tui.flush();
     expect(hints(terminal)).toBe(
-      "Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit · Ctrl+O details",
+      "Enter run · Ctrl+R resume · Ctrl+L model · Ctrl+N new · Esc Esc quit · Ctrl+O details",
     );
 
     await terminal.press(ctrlO);
@@ -227,7 +227,7 @@ describe("Ctrl+O", () => {
       "  modified: src/client.ts",
     ]);
     expect(hints(terminal)).toBe(
-      "Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit · Ctrl+O hide details",
+      "Enter run · Ctrl+R resume · Ctrl+L model · Ctrl+N new · Esc Esc quit · Ctrl+O hide details",
     );
 
     await terminal.press(ctrlO);
@@ -273,7 +273,9 @@ describe("Ctrl+O", () => {
   it("shows no hint and does nothing without a compaction row with notes", async () => {
     const { tui, terminal } = mount([compaction({ status: "completed" })]);
     await tui.flush();
-    expect(hints(terminal)).toBe("Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit");
+    expect(hints(terminal)).toBe(
+      "Enter run · Ctrl+R resume · Ctrl+L model · Ctrl+N new · Esc Esc quit",
+    );
 
     await terminal.press(ctrlO);
     tui.update({ sessionView: [completed()] });

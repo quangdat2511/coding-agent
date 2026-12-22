@@ -24,9 +24,9 @@ const CTRL_K = "\u000b";
 const ALT_T = "\u001bt";
 const ALT_D = "\u001bd";
 
-const COLUMNS = 80;
-const ROWS = 20;
-const IDLE_HINTS = "Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit";
+const COLUMNS = 100;
+const ROWS = 21;
+const IDLE_HINTS = "Enter run · Ctrl+R resume · Ctrl+L model · Ctrl+N new · Esc Esc quit";
 const VIEW: DisplayView = { ...DEFAULT_VIEW, detailsKey: "Ctrl+O", thinkingKey: "Alt+T" };
 
 const toolCall = (fields: Partial<ToolCall> = {}): ToolCall => ({

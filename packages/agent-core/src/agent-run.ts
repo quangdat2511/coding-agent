@@ -297,6 +297,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
           modelTurnId,
           outcome,
           usage,
+          subscriptionBacked: config.model.subscriptionBacked === true,
           ...(failure !== undefined ? { failure } : {}),
         },
       },

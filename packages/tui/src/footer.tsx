@@ -2,10 +2,9 @@ import { Text } from "ink";
 import stringWidth from "string-width";
 import { TONE_COLOR, useColor } from "./colors.ts";
 import { formatCost, formatTokens } from "./format.ts";
-import { oneLine, truncate } from "./text.ts";
+import { truncate } from "./text.ts";
 import type { TuiSession } from "./types.ts";
 
-const MIN_GAP = 2;
 const CONTEXT_SEPARATOR = " · ";
 
 function contextDisplay({ context, autoCompactEnabled }: TuiSession) {
@@ -28,7 +27,7 @@ function leftWidth(usage: string, context: string): number {
 }
 
 function footerLine(session: TuiSession, columns: number) {
-  const { usage, cacheHitRate, model, thinkingLevel } = session;
+  const { usage, cacheHitRate, subscriptionCost } = session;
   const tokens = `↑${formatTokens(usage?.inputTokens ?? 0)} ↓${formatTokens(usage?.outputTokens ?? 0)}`;
   const read = usage?.cacheReadTokens ?? 0;
   const write = usage?.cacheWriteTokens ?? 0;
@@ -36,54 +35,31 @@ function footerLine(session: TuiSession, columns: number) {
   const cacheWrite = write > 0 ? `W${formatTokens(write)}` : "";
   const hitRate =
     (read > 0 || write > 0) && cacheHitRate !== undefined ? `CH${cacheHitRate.toFixed(1)}%` : "";
-  const cost = usage?.costUsd === undefined ? "" : formatCost(usage.costUsd);
+  const cost =
+    usage?.costUsd === undefined
+      ? ""
+      : formatCost(usage.costUsd) +
+        (subscriptionCost === undefined ? "" : ` (${subscriptionCost})`);
   const context = contextDisplay(session);
   const compactContext = context.variants.at(-1) ?? "";
-  const thinking = model.reasoning && thinkingLevel !== undefined ? ` • ${thinkingLevel}` : "";
-  // CDA-425's `!` auth-failure marker belongs in both model variants so it participates in fitting.
-  const fullModel = oneLine(`${model.provider}/${model.id}${thinking}`);
-  const shortModel = oneLine(model.id + thinking);
   const usageText = (...cache: string[]) => [tokens, ...cache, cost].filter(Boolean).join(" ");
   const fullUsage = usageText(cacheRead, cacheWrite, hitRate);
   const essentialUsage = usageText();
 
-  // Try full content, then remove provider, narrow context, and drop CH, W and R in order.
+  // Narrow context first, then drop CH, W and R in order.
   const candidates = [
-    { usage: fullUsage, context: context.variants[0], model: fullModel },
-    ...context.variants.map((variant) => ({
-      usage: fullUsage,
-      context: variant,
-      model: shortModel,
-    })),
-    { usage: usageText(cacheRead, cacheWrite), context: compactContext, model: shortModel },
-    { usage: usageText(cacheRead), context: compactContext, model: shortModel },
-    { usage: essentialUsage, context: compactContext, model: shortModel },
+    ...context.variants.map((variant) => ({ usage: fullUsage, context: variant })),
+    { usage: usageText(cacheRead, cacheWrite), context: compactContext },
+    { usage: usageText(cacheRead), context: compactContext },
+    { usage: essentialUsage, context: compactContext },
   ];
   for (const candidate of candidates) {
-    const gap =
-      columns - leftWidth(candidate.usage, candidate.context) - stringWidth(candidate.model);
-    if (gap >= MIN_GAP) {
-      return { ...candidate, gap, tone: context.tone };
+    if (leftWidth(candidate.usage, candidate.context) <= columns) {
+      return { ...candidate, tone: context.tone };
     }
   }
-
-  // Keep the compact context while the left fits, then give the right any remaining columns.
-  const width = leftWidth(essentialUsage, compactContext);
-  if (width <= columns) {
-    const remaining = columns - width;
-    const cut = truncate(shortModel, remaining - MIN_GAP);
-    return {
-      usage: essentialUsage,
-      context: compactContext,
-      gap: cut === "" ? 0 : remaining - stringWidth(cut),
-      model: cut,
-      tone: context.tone,
-    };
-  }
-
-  // The context is gone. If tokens and cost still do not fit, retain cost alone when known.
   const left = stringWidth(essentialUsage) <= columns ? essentialUsage : cost || tokens;
-  return { usage: truncate(left, columns), context: "", gap: 0, model: "", tone: undefined };
+  return { usage: truncate(left, columns), context: "", tone: undefined };
 }
 
 export function Footer({ session, columns }: { session: TuiSession; columns: number }) {
@@ -97,10 +73,6 @@ export function Footer({ session, columns }: { session: TuiSession; columns: num
       </Text>
       <Text color={color} dimColor={line.tone === undefined}>
         {line.context}
-      </Text>
-      <Text dimColor>
-        {" ".repeat(line.gap)}
-        {line.model}
       </Text>
     </Text>
   );

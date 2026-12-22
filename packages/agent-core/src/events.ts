@@ -88,7 +88,13 @@ export type AssistantMessageCompletedEvent = RunEventEnvelope<
 
 export type ModelTurnCompletedEvent = RunEventEnvelope<
   "model_turn_completed",
-  { modelTurnId: string; outcome: ModelTurnOutcome; usage: UsageTotals; failure?: AgentFailure }
+  {
+    modelTurnId: string;
+    outcome: ModelTurnOutcome;
+    usage: UsageTotals;
+    failure?: AgentFailure;
+    subscriptionBacked?: boolean;
+  }
 >;
 
 export type CandidateCompletionDetectedEvent = RunEventEnvelope<

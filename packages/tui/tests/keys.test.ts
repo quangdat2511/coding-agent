@@ -20,6 +20,7 @@ describe("the key table", () => {
         "queue.dequeue": [dequeue],
         "session.new": ["ctrl+n"],
         "picker.open": ["ctrl+r"],
+        "model.open": ["ctrl+l"],
         "run.cancel": ["escape", "ctrl+c"],
         "details.toggle": ["ctrl+o"],
         "thinking.toggle": ["alt+t"],
@@ -27,6 +28,12 @@ describe("the key table", () => {
       // Enter resumes, Esc only closes the picker, and Ctrl+C still cancels the run or quits.
       picker: {
         "session.resume": ["enter"],
+        "mode.leave": ["escape"],
+        "run.cancel": ["ctrl+c"],
+      },
+      modelSelector: {
+        "model.select": ["enter"],
+        "model.toggleAll": ["tab"],
         "mode.leave": ["escape"],
         "run.cancel": ["ctrl+c"],
       },
@@ -159,7 +166,7 @@ describe("keyHints", () => {
 
   it("ends the Prompt's hints with the details key while a Tool Call or compaction notes exist", () => {
     expect(keyHints("idle", bindings, "words", false, "collapsed")).toBe(
-      "Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit · Ctrl+O details",
+      "Enter run · Ctrl+R resume · Ctrl+L model · Ctrl+N new · Esc Esc quit · Ctrl+O details",
     );
     expect(keyHints("prompt", bindings, "words", true, "expanded")).toBe(
       "Enter steer · Alt+Enter follow-up · Shift+Up queue · Esc cancel · Shift+Enter new line · Ctrl+O hide details",
@@ -179,9 +186,11 @@ describe("keyHints", () => {
 
   it("lists run and quit at the Prompt with no run", () => {
     expect(keyHints("idle", bindings, "words")).toBe(
-      "Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit",
+      "Enter run · Ctrl+R resume · Ctrl+L model · Ctrl+N new · Esc Esc quit",
     );
-    expect(keyHints("idle", bindings, "symbols")).toBe("⏎ run · ⌃R resume · ⌃N new · esc esc quit");
+    expect(keyHints("idle", bindings, "symbols")).toBe(
+      "⏎ run · ⌃R resume · ⌃L model · ⌃N new · esc esc quit",
+    );
   });
 
   it("names the queue key at the Prompt only while something is queued", () => {
@@ -189,7 +198,7 @@ describe("keyHints", () => {
       "Enter steer · Alt+Enter follow-up · Shift+Up queue · Esc cancel · Shift+Enter new line",
     );
     expect(keyHints("idle", bindings, "symbols", true)).toBe(
-      "⏎ run · ⇧↑ queue · ⌃R resume · ⌃N new · esc esc quit",
+      "⏎ run · ⇧↑ queue · ⌃R resume · ⌃L model · ⌃N new · esc esc quit",
     );
   });
 
@@ -229,7 +238,7 @@ describe("keyHints", () => {
       "Enter steer · Ctrl+Q follow-up · Esc cancel · Shift+Enter new line",
     );
     expect(keyHints("idle", keyBindings("windows"), "words")).toBe(
-      "Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit",
+      "Enter run · Ctrl+R resume · Ctrl+L model · Ctrl+N new · Esc Esc quit",
     );
   });
 });

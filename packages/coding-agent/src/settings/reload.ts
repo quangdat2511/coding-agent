@@ -7,10 +7,10 @@ import type { SettingsManager } from "./manager.ts";
 export async function reloadSettingsNotices(
   manager: Pick<SettingsManager, "reload" | "drainErrors">,
   redact: (text: string) => string,
+  onErrors?: (errors: ReturnType<SettingsManager["drainErrors"]>) => void,
 ): Promise<readonly string[]> {
   await manager.reload();
-  return manager
-    .drainErrors()
-    .filter(({ kind }) => kind !== "write")
-    .map(({ message }) => redact(message));
+  const errors = manager.drainErrors();
+  onErrors?.(errors);
+  return errors.filter(({ kind }) => kind !== "write").map(({ message }) => redact(message));
 }

@@ -8,6 +8,7 @@ import {
   manualClock,
   mountOn,
   prompt,
+  SESSION,
   type TestModel,
   unexpectedHandlerCall,
   unmountTui,
@@ -92,6 +93,25 @@ function mount(model: TestModel, columns = COLUMNS, screenRows = SCREEN_ROWS) {
 afterEach(unmountTui);
 
 describe("Approval overlay", () => {
+  it.each([7, 8])("keeps Approval's Allow choice on a %i-row terminal", async (rows) => {
+    const { tui, terminal } = mount(
+      {
+        sessionView: [],
+        session: { ...SESSION, model: { provider: "zeta", id: "next-model" } },
+        run: {
+          ...RUN,
+          selection: { model: { provider: "google", id: "gemini-test" } },
+        },
+        pendingApproval: WRITE_APPROVAL,
+      },
+      COLUMNS,
+      rows - FRAME_ROWS,
+    );
+    await tui.flush();
+    expect(terminal.screen().join("\n")).toContain("write src/app.ts (12 lines)");
+    expect(terminal.screen().join("\n")).toContain("y allow · n deny");
+  });
+
   it("shows the tool and its mutation summary over the bottom of the Session view", async () => {
     const { tui, terminal } = mount({ sessionView: SESSION_VIEW, pendingApproval: WRITE_APPROVAL });
     await tui.flush();

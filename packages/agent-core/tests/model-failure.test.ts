@@ -353,6 +353,7 @@ describe("settling a failed Model Turn", () => {
         data: {
           modelTurnId: "model_turn-1",
           outcome: "failed",
+          subscriptionBacked: false,
           usage: { inputTokens: 0, outputTokens: 0 },
           failure,
         },

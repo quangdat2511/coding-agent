@@ -25,7 +25,7 @@ import {
 
 // Wide enough for the longest notice in the bottom border, and tall enough for every row.
 const COLUMNS = 120;
-const SCREEN_ROWS = 14;
+const SCREEN_ROWS = 15;
 const HOUR_MS = 3_600_000;
 const CTRL_N = "\u000e";
 const CTRL_R = "\u0012";
@@ -336,7 +336,7 @@ describe("the Session picker", () => {
     await terminal.press(KEYS.escape);
     await tui.flush();
     expect(viewport(terminal)[0]).not.toBe(HEADING);
-    expect(hint()).toBe("Enter run · Ctrl+R resume · Ctrl+N new · Esc Esc quit");
+    expect(hint()).toBe("Enter run · Ctrl+R resume · Ctrl+L model · Ctrl+N new · Esc Esc quit");
   });
 
   it("closes with a notice when the Sessions cannot be listed", async () => {

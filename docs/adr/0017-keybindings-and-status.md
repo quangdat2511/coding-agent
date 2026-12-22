@@ -135,30 +135,20 @@ when the action is unbound.
 | Top border, left | `~/root (branch) · session.name`. Omit the branch outside Git and omit the separator when the Session has no name. |
 | Top border, right | `● idle`, `⠋ running · turn N/M`, `⠋ compacting`, or `! waiting`. A working message may replace `running` while preserving the turn counter. |
 | Scope row | After the Prompt, when CDA-387 displays it. |
-| Footer, main row | After the scope row when visible, otherwise below the Prompt. Left: `↑<in> ↓<out> [R<cacheRead>] [W<cacheWrite>] [CH<pct.1>%] [$<cost>] · <context>`. Right: `[! ]<provider>/<model-id>[ • <thinking>]` (§6). |
-| Footer, Extension Status row | Optional, directly below the main row. Left-align non-empty statuses ordered by Extension load order then key, joined by ` · `. Replace carriage returns, newlines, and tabs with spaces and truncate with `…` at the inner Frame width. Allocate zero rows when empty. |
+| Model rows (**Amendment (CDA-379)**) | Selected, or Now and a distinct Next, below the Prompt (ADR 0009 §8.2). |
+| Footer, main row (**Amendment (CDA-379)**) | The last interior row. Shows Session Usage and Context Tokens on the left, as specified in ADR 0009 §8.2. |
+| Footer, Extension Status row (**Amendment (CDA-379)**) | Optional, above the main row. Left-align non-empty statuses ordered by Extension load order then key, joined by ` · `. Replace carriage returns, newlines, and tabs with spaces and truncate with `…` at the inner Frame width. Allocate zero rows when empty. |
 | Bottom border | Left: current mode's key hints or an amber notice until the next key. Right: queue counts only, such as `2 steer · 2 next`. |
 
-Show `• <level>` or `• off` only for models that support reasoning. Cache hit rate uses the latest
+Cache hit rate uses the latest
 Model Turn's `cacheRead / (input + cacheRead + cacheWrite) × 100` and is shown to one decimal place
 when Session cache reads or writes are nonzero. Context Tokens preserve `~` for estimates and show
 `(auto)` when Automatic Compaction is enabled and space permits. Context Tokens first appear
 once the Session holds a Model Turn or Compaction. The percentage may exceed 100% and is dim by
 default, amber (`warning`) above 70%, and red (`error`) above 90%.
 
-Keep at least two spaces between the main row's sides when both are visible. Try these layouts in
-order until one fits:
-
-1. Show both sides in full.
-2. Drop `provider/` while retaining the auth failure prefix and Thinking Level when present.
-3. Narrow context from `<pct>%/<window> [(auto)]` to `<pct>%/<window>`, then `<pct>% [(auto)]`,
-   then `<pct>%`. Without a Context Window, use `<tokens> [(auto)]` then `<tokens>`.
-4. Drop `CH%`.
-5. Drop `W`, then `R`.
-6. Truncate the right side with `…` to the space left after the left side and the two-space gap.
-   A visible failing model label keeps its `!` prefix through truncation. Drop the right side
-   when no room remains.
-7. Drop context, then reduce to the cost alone when present, and finally truncate with `…`.
+**Amendment (CDA-379).** Narrow Session Usage and Context Tokens in the order specified by
+ADR 0009 §8.2. Layout B keeps model identity in its own rows.
 
 Per [CDA-413 D5](https://datn-fit-hcmus.atlassian.net/browse/CDA-413?focusedCommentId=10559), on
 short terminals the scope row drops before the Extension Status row. Drop the Extension Status
@@ -204,9 +194,10 @@ responsibilities or spawning Git on the ordinary path.
 
 ### 6. Login storage integration
 
-Reserve the `! <provider>/<model-id>` position on the right of the Footer for the authentication
-failure indicator. The Login storage ADR tracked in
-[CDA-421](https://datn-fit-hcmus.atlassian.net/browse/CDA-421) owns the retained
+The authentication failure indicator belongs beside model identity in the model rows below the
+Prompt, on the right. The Footer's last interior row is reserved for Session Usage and Context
+Tokens. The Login storage ADR (planned as ADR 0018 in
+[CDA-421](https://datn-fit-hcmus.atlassian.net/browse/CDA-421)) owns the retained
 [CDA-409](https://datn-fit-hcmus.atlassian.net/browse/CDA-409) projection. See
 [CDA-425](https://datn-fit-hcmus.atlassian.net/browse/CDA-425) for when to display the indicator,
 Credentials File problem notices, and the Credentials File recheck on `/reload`.

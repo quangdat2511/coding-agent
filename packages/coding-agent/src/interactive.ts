@@ -27,7 +27,7 @@ import {
 import { watchGitBranch } from "./git-branch-watcher.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { type ReadKeybindingsText, readKeybindingsFile } from "./keybindings-file.ts";
-import { providerOfModelReference } from "./model-reference.ts";
+import { providerOfModelReference, resolveModelReference } from "./model-reference.ts";
 import { liveModelSettings } from "./model-settings.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
 import { discoverPromptTemplates } from "./prompt-templates.ts";
@@ -71,6 +71,7 @@ import {
   modelProblemMessage,
   resolveSessionModel,
 } from "./session-model.ts";
+import { projectSessionModelList } from "./session-model-list.ts";
 import { sessionNamer } from "./session-name.ts";
 import {
   createSessionSwitcher,
@@ -347,7 +348,11 @@ export async function runInteractiveWithDirectory(
         trustRepoSettings: options.args.trustRepoSettings === true,
       }),
     });
-    startupNotices.push(...settingsManager.drainErrors().map(({ message }) => redact(message)));
+    const settingsProblems = settingsManager.drainErrors();
+    startupNotices.push(...settingsProblems.map(({ message }) => redact(message)));
+    let scopedModelProblems = settingsProblems
+      .filter(({ key }) => key === "scopedModels")
+      .map(({ message }) => redact(message));
     const getSettings = () => settingsManager.getSettings();
 
     const notifyTone = (level: ExtensionNotifyLevel): ExtensionTone =>
@@ -566,12 +571,16 @@ export async function runInteractiveWithDirectory(
     const runs = prepared.withModel(chosen.value);
     const check = (identity: ModelId): CheckedModel => {
       const checked = resolveModelSettings(identity, providerDirectory);
-      return checked.ok
-        ? checked
-        : {
-            ok: false,
-            message: modelProblemMessage(`${identity.provider}/${identity.id}`, checked.problem),
-          };
+      if (checked.ok) return checked;
+      const ref = `${identity.provider}/${identity.id}`;
+      if (checked.problem.code === "unknown_model") {
+        return { ok: false, code: "not_found", message: modelProblemMessage(ref, checked.problem) };
+      }
+      return {
+        ok: false,
+        code: checked.problem.code === "unusable_provider" ? "blocked" : "no_credential",
+        message: modelProblemMessage(ref, checked.problem),
+      };
     };
     const nameSession: NamePhysicalSession = async (objective, nameSignal, identity) => {
       if (nameSignal.aborted) return undefined;
@@ -683,6 +692,7 @@ export async function runInteractiveWithDirectory(
       },
     });
     const runtime = extensionRuntime;
+    let extensionProblems = runtime.notices.map(redact);
     let completionGeneration = 0;
     const invalidateCompletions = (): void => {
       completionGeneration += 1;
@@ -698,8 +708,35 @@ export async function runInteractiveWithDirectory(
       modelSettings: liveModelSettings(getSettings),
       settings: settingsManager,
       // Fail-open: a Settings File that cannot be read keeps its last loaded values.
-      reloadSettings: () => reloadSettingsNotices(settingsManager, redact),
-      models: { check, prepare: prepared.withModel },
+      reloadSettings: () =>
+        reloadSettingsNotices(settingsManager, redact, (errors) => {
+          scopedModelProblems = errors
+            .filter(({ key }) => key === "scopedModels")
+            .map(({ message }) => redact(message));
+        }),
+      models: {
+        check,
+        prepare: prepared.withModel,
+        list: (current) => {
+          const list = projectSessionModelList(
+            providerDirectory.reader.snapshot(),
+            current,
+            defaultModelOf(settingsManager)?.reference,
+            redact,
+          );
+          return {
+            ...list,
+            problems: [...list.problems, ...scopedModelProblems, ...extensionProblems],
+          };
+        },
+        resolveReference: (reference) => {
+          const found = resolveModelReference(
+            modelInventoryOf(providerDirectory.reader.snapshot()),
+            reference,
+          );
+          return found.ok ? found.model : undefined;
+        },
+      },
       redact,
       sessions: switcher,
       extensionUi,
@@ -753,6 +790,7 @@ export async function runInteractiveWithDirectory(
             deferSessionStart: true,
           });
           invalidateCompletions();
+          extensionProblems = reloaded.notices.map(redact);
           if (staticReloadedSkills === undefined) {
             throw new Error("Static Skill discovery did not run during reload");
           }

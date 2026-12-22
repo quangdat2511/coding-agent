@@ -41,11 +41,14 @@ while keeping the Prompt and Footer in place when the Frame has room.
 _Avoid_: Command palette, dropdown, suggestion popup
 
 **Footer**:
-The area below the Prompt and any visible scope row. Its compact main row shows cumulative
-Session Usage, the latest Model Turn's cache hit rate, and Context Tokens on the left. The active
-model's status, including its Thinking Level when available, appears on the right. A second row
-appears underneath when Extensions report non-empty Extension Statuses.
-_Avoid_: Session Usage row, usage line, status bar
+The area below the Prompt and the model rows of layout B. It holds the Session Usage row and
+a conditional row for non-empty Extension Statuses.
+_Avoid_: status bar
+
+**Session Usage row**:
+The last row inside the Frame, under the Prompt and the model rows of layout B. It shows cumulative
+Session Usage, the latest Model Turn's cache hit rate, and Context Tokens.
+_Avoid_: usage line, status bar
 
 **Queue strip**:
 The rows above the Prompt showing each waiting Steer and Follow-up with its badge, and why
@@ -72,6 +75,12 @@ The full-height list of the Repository Root's Sessions from which the person res
 The default key to open it is Ctrl+R.
 _Avoid_: Resume list, session browser
 
+**Model selector**:
+The full-height list, opened with Ctrl+L, from which the person selects the model for the next Agent Run.
+It groups models by Model Provider, with each provider's Credential Status, and lists only Available
+Models until Tab shows them all.
+_Avoid_: Model picker, model menu, model dialog
+
 **Approval overlay**:
 The box drawn over the bottom of the Session view while an Approval is pending. It shows the tool
 and its mutation summary; the person allows with `y`, or denies with `n` and then types an optional
@@ -95,7 +104,7 @@ _Avoid_: Trust prompt, security popup
 
 **Extension Status**:
 A short, keyed text an Extension contributes to the Footer. All visible Extension Statuses
-share one left-aligned row below the main row.
+share one left-aligned row above the Session Usage row.
 _Avoid_: Status bar
 
 **Extension Widget**:

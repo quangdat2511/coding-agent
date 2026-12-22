@@ -211,6 +211,7 @@ interface CommittedState {
 
 export type ModelBinding = {
   readonly model: Model;
+  readonly subscriptionBacked?: boolean;
   readonly endpoint?: string;
   readonly headers?: Readonly<Record<string, string>>;
   readonly stream: Provider["stream"];
@@ -1385,6 +1386,8 @@ export function createProviderDirectoryOwner(
         const identity = { registrationId, bindingId };
         return {
           model,
+          subscriptionBacked:
+            provider.subscriptionBacked === true || auth?.subscriptionLogin === true,
           ...(provider.baseUrl === undefined ? {} : { endpoint: provider.baseUrl }),
           ...(headers === undefined ? {} : { headers }),
           stream:

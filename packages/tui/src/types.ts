@@ -80,6 +80,7 @@ export interface TuiArgumentCompletionItem {
 export type TuiClientAction =
   | { readonly type: "open_picker" }
   | { readonly type: "open_settings" }
+  | { readonly type: "open_model_selector"; readonly query: string }
   | { readonly type: "show_hotkeys" }
   | { readonly type: "confirm_new"; readonly count: number }
   | { readonly type: "confirm_quit"; readonly count: number };
@@ -202,6 +203,7 @@ export interface TuiSession {
   readonly autoCompactEnabled?: boolean;
   // The latest Model Turn's cache hit percentage, independent of cumulative Session Usage.
   readonly cacheHitRate?: number;
+  readonly subscriptionCost?: "sub" | "part sub";
   // Cumulative tokens and cost across completed Model Turns of this Session. Absent until the
   // first Model Turn completes (ADR 0009 §8.1 and §12).
   readonly usage?: SessionUsage;
@@ -233,6 +235,7 @@ export interface TuiRun {
   // The Model Turn under way, counted from 1; 0 before the first one starts.
   readonly modelTurn: number;
   readonly maxModelTurns: number;
+  readonly selection?: Pick<TuiSession, "model" | "thinkingLevel">;
 }
 
 // Not exported from index.ts, like SessionViewEntry. Consumers derive this type with
@@ -522,6 +525,42 @@ export type SettingsUpdateReply = TuiReply<
   | Stopping
 >;
 
+export interface TuiSelectableModel {
+  readonly provider: string;
+  readonly id: string;
+  readonly kind: "physical";
+  readonly name: string;
+  readonly available: boolean;
+  readonly blocked: boolean;
+  readonly refusal: string | null;
+  readonly current: boolean;
+  readonly isDefault: boolean;
+  readonly contextWindow: number | null;
+  readonly maxOutputTokens: number | null;
+  readonly thinkingLevels: readonly NonNullable<TuiSession["thinkingLevel"]>[] | null;
+  readonly cost: {
+    readonly input: number;
+    readonly output: number;
+    readonly cacheRead: number;
+    readonly cacheWrite: number;
+  } | null;
+}
+
+export interface TuiModelList {
+  readonly models: readonly TuiSelectableModel[];
+  readonly providers: readonly {
+    readonly provider: string;
+    readonly state: "ready" | "keyless" | "missing" | "failing";
+    readonly label: string;
+  }[];
+  readonly problems: readonly string[];
+}
+
+type ModelSelectionRefusal = {
+  readonly code: "not_found" | "no_credential" | "blocked";
+  readonly message: string;
+};
+
 // tui's own mirror of the Session Controller's Actions (ADR 0009 §7.3 and §8.1): their ids, args and
 // replies. tui imports nothing, so a type-level test in coding-agent checks that the controller's
 // Actions are assignable to these.
@@ -548,10 +587,17 @@ export interface TuiActions {
       >
     >;
   };
+  // Pulls safe metadata from the current Provider Directory snapshot.
+  readonly "model.list": {
+    readonly args: Readonly<Record<string, never>>;
+    readonly reply: Promise<TuiReply<TuiModelList, Failed | Stopping>>;
+  };
   // Selects an exact model for the next Agent Run.
   readonly "model.select": {
     readonly args: { readonly provider: string; readonly id: string };
-    readonly reply: Promise<TuiReply<object, Compacting | Failed | Stopping>>;
+    readonly reply: Promise<
+      TuiReply<object, Compacting | ModelSelectionRefusal | Failed | Stopping>
+    >;
   };
   // Switches to a saved Session. `discard` is as for session.new.
   readonly "session.resume": {

@@ -325,6 +325,7 @@ describe("each Coding Task", () => {
       id: runIdOf(reply),
       modelTurn: 1,
       maxModelTurns: 7,
+      selection: { model: { provider: "google", id: "gemini-test" } },
     });
     await started.controller.act("run.cancel", { runId: runIdOf(reply) });
     await started.controller.idle();

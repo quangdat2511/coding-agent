@@ -4,7 +4,7 @@ import { buildSlashCommandRegistry, formatHelpGroups } from "../src/slash-comman
 const BUILTIN = { kind: "builtin" } as const;
 
 describe("buildSlashCommandRegistry", () => {
-  it("lists exactly the eight Built-in Slash Commands, with no aliases", () => {
+  it("lists exactly the nine Built-in Slash Commands, with no aliases", () => {
     const { registry, notices } = buildSlashCommandRegistry({});
     expect(registry.entries.map((entry) => [entry.name, entry.source, entry.argumentHint])).toEqual(
       [
@@ -12,6 +12,7 @@ describe("buildSlashCommandRegistry", () => {
         ["resume", BUILTIN, undefined],
         ["compact", BUILTIN, "[focus]"],
         ["reload", BUILTIN, undefined],
+        ["model", BUILTIN, "[reference]"],
         ["settings", BUILTIN, undefined],
         ["hotkeys", BUILTIN, undefined],
         ["help", BUILTIN, undefined],
@@ -73,6 +74,15 @@ describe("SlashCommandRegistry.lookup for Built-in Slash Commands", () => {
       kind: "builtin",
       name: "compact",
       focus: "keep the API notes\n  and the test plan",
+    });
+  });
+
+  it("resolves /model with empty or trimmed reference text", () => {
+    expect(registry.lookup("/model")).toEqual({ kind: "builtin", name: "model", reference: "" });
+    expect(registry.lookup("/model   google/gemini-2.5-flash  ")).toEqual({
+      kind: "builtin",
+      name: "model",
+      reference: "google/gemini-2.5-flash",
     });
   });
 });
@@ -307,7 +317,7 @@ describe("command name validation", () => {
       extensionCommands: bad.map((name) => ({ extensionId: "ops", name, description: "Bad" })),
       promptTemplates: [{ name: "My", description: "Bad", origin: "repo" }],
     });
-    expect(registry.entries.map((entry) => entry.source.kind)).toEqual(Array(8).fill("builtin"));
+    expect(registry.entries.map((entry) => entry.source.kind)).toEqual(Array(9).fill("builtin"));
     expect(registry.lookup("/Deploy")).toEqual({ kind: "fallthrough" });
     expect(registry.lookup("/deploy:1")).toEqual({ kind: "fallthrough" });
     expect(notices.map((notice) => notice.code)).toEqual(Array(8).fill("invalid_name"));
@@ -357,6 +367,7 @@ describe("Skills (slot 3)", () => {
     });
     expect(notices).toEqual([]);
     expect(registry.entries.map((entry) => entry.source.kind)).toEqual([
+      "builtin",
       "builtin",
       "builtin",
       "builtin",

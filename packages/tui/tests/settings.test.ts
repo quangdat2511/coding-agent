@@ -49,7 +49,7 @@ interface OpenOptions {
 }
 
 function mount({ columns = 100, rows = 26, settings, model, replies }: OpenOptions = {}) {
-  const terminal = createTestTerminal(columns, rows);
+  const terminal = createTestTerminal(columns, rows + 1);
   const { handlers, calls } = recordingHandlers({ ...fakeSettings(settings), ...replies });
   const clock = manualClock();
   const tui = mountOn(
@@ -156,8 +156,8 @@ describe("the two panes of /settings", () => {
     const { terminal } = await open();
 
     expect(prompt(terminal)).toBe("›");
-    expect(footerRow(terminal)).toContain("gemini-test");
-    expect(terminal.screen()).toHaveLength(26);
+    expect(footerRow(terminal)).toBe("↑0 ↓0");
+    expect(terminal.screen()).toHaveLength(27);
     expect(terminal.screen()[0]).toStartWith("╭─ /repo ");
     expect(await terminal.isCursorVisible()).toBe(false);
   });
@@ -1098,7 +1098,7 @@ describe("/settings on a small terminal", () => {
       details,
       "Global: (unset) · Repo: global-only · Appli…",
     ]);
-    terminal.resize(48, 10);
+    terminal.resize(48, 11);
     await tui.flush();
     expect(viewport(terminal).slice(1)).toEqual([
       "Runtime & Notices",
@@ -1106,7 +1106,7 @@ describe("/settings on a small terminal", () => {
       item(" ·", "Cache warming notices", "false", 44),
       details,
     ]);
-    terminal.resize(48, 7);
+    terminal.resize(48, 8);
     await tui.flush();
     expect(viewport(terminal)).toEqual([item("▸·", "Cache warming", "idle", 44), details]);
   });
@@ -1206,14 +1206,14 @@ describe("/settings on a small terminal", () => {
     const { terminal, tui, press, updates } = await open();
 
     await press("/", "output reserve", KEYS.enter, "g", "0");
-    terminal.resize(60, 20);
+    terminal.resize(60, 21);
     await tui.flush();
     expect(viewport(terminal).at(-2)).toBe("Edit Global: 163840");
     await press("0");
-    terminal.resize(12, 6);
+    terminal.resize(12, 7);
     await tui.flush();
     expect(await terminal.isCursorVisible()).toBe(false);
-    terminal.resize(100, 26);
+    terminal.resize(100, 27);
     await tui.flush();
     expect(inspector(terminal)).toContain("Edit Global: 1638400");
     await press(KEYS.enter);
@@ -1293,7 +1293,7 @@ describe("the inspector of /settings on 80x24", () => {
       "",
       "",
     ]);
-    terminal.resize(80, 16);
+    terminal.resize(80, 17);
     await tui.flush();
     expect(inspector(terminal)).toEqual([
       "Cache warming notices · notices.cacheW…",

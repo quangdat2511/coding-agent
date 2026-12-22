@@ -5,6 +5,8 @@ import type { AgentState } from "../src/index.ts";
 import {
   collect,
   continueWith,
+  createTestKit,
+  openRunWith,
   openTestRun,
   streamOf,
   textMessage,
@@ -17,6 +19,22 @@ import {
 const task = { objective: "Fix the failing test" };
 
 describe("running a Model Turn", () => {
+  it("records a false subscription status when a ModelPort has no subscription marker", async () => {
+    const kit = createTestKit({ model: { turns: [textTurn("Fixed it.")] } });
+    const run = openRunWith(kit.config);
+
+    await run.dispatch({ type: "start", task });
+    await run.result();
+
+    const completed = (await collect(run.events())).find(
+      (event) => event.type === "model_turn_completed",
+    );
+    expect(completed).toMatchObject({
+      type: "model_turn_completed",
+      data: { subscriptionBacked: false },
+    });
+  });
+
   it("settles succeeded when Verification accepts a text response", async () => {
     const { run } = openTestRun({ model: { turns: [textTurn("Fixed it.")] } });
 
@@ -147,6 +165,7 @@ describe("running a Model Turn", () => {
         data: {
           modelTurnId: "model_turn-1",
           outcome: "completed",
+          subscriptionBacked: false,
           usage: { inputTokens: 10, outputTokens: 5 },
         },
       },

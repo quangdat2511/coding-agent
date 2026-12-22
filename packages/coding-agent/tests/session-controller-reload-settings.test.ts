@@ -82,6 +82,29 @@ async function diskManager(): Promise<SettingsManager> {
 }
 
 describe("Session Controller extensions.reload and the Settings Files", () => {
+  it("returns the latest Scoped Models errors to the caller after each reload", async () => {
+    const manager = await diskManager();
+    let scopedProblems: readonly string[] = [];
+    const reload = () =>
+      reloadSettingsNotices(
+        manager,
+        (text) => text,
+        (errors) => {
+          scopedProblems = errors
+            .filter(({ key }) => key === "scopedModels")
+            .map(({ message }) => message);
+        },
+      );
+
+    await writeSettings('{"scopedModels": "invalid"}');
+    await reload();
+    expect(scopedProblems).toEqual(["Ignored scopedModels in settings.json: it must be an array."]);
+
+    await writeSettings('{"scopedModels": []}');
+    await reload();
+    expect(scopedProblems).toEqual([]);
+  });
+
   it("reads the Settings Files again before it reloads the Extensions, and keeps its reply", async () => {
     const order: string[] = [];
     const { controller, notices } = start({
