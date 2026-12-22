@@ -47,6 +47,7 @@ export type HintMode =
   | "dialogSelect"
   | "dialogInput"
   | "dialogEditor"
+  | "dialogSignIn"
   | "dialogHidden";
 
 // The bottom-border hints shown while Slash-command autocomplete is open (ADR 0014 §5.2).
@@ -212,6 +213,9 @@ export function keyHints(
         fixed(DIALOG_NEW_LINE_KEYS[0], "new line"),
         fixed(DIALOG_DISMISS_KEY, "dismiss"),
       ];
+      break;
+    case "dialogSignIn":
+      hints = [fixed(DIALOG_SUBMIT_KEY, "send code"), fixed(DIALOG_DISMISS_KEY, "cancel")];
       break;
     case "dialogHidden":
       hints = ["enlarge to answer", fixed(DIALOG_DISMISS_KEY, "dismiss")];

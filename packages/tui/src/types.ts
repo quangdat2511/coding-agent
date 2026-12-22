@@ -24,6 +24,9 @@ export interface TuiModel {
   // pendingDialogs (ADR 0011 §5.5). The overlay shows one at a time, in the slot it shares with the
   // Approval overlay, and the answer goes to dialog.resolve with this dialogId.
   readonly pendingDialogs?: readonly PendingExtensionDialog[];
+  // What a running `/login` or `/logout` asks, from the controller's loginDialog. It has the slot and
+  // the keys of an Extension Dialog, and the answer goes to login.resolve with this loginId.
+  readonly loginDialog?: LoginDialog;
   // The Extension Statuses, from the controller's statuses: Extension load order, then key
   // (ADR 0011 §5.2, §5.5).
   readonly statuses?: readonly ExtensionStatusEntry[];
@@ -137,6 +140,25 @@ export type PendingExtensionDialog =
       readonly title: string;
       readonly prefill?: string;
       readonly deadlineMs?: number;
+    };
+
+// Not exported from index.ts. Consumers derive it with NonNullable<TuiModel["loginDialog"]>. A mirror
+// of the Coding Agent's LoginDialog. It is no Extension Dialog, so no Extension can pose as it.
+export type LoginDialog =
+  | {
+      readonly kind: "provider";
+      readonly loginId: string;
+      readonly command: "login" | "logout";
+      readonly providers: readonly { readonly id: string; readonly name: string }[];
+    }
+  | {
+      readonly kind: "signIn";
+      readonly loginId: string;
+      readonly providerName: string;
+      readonly url: string;
+      // A code is being exchanged, so Enter sends nothing.
+      readonly exchanging: boolean;
+      readonly problem?: string;
     };
 
 // Not exported from index.ts. Consumers derive it with NonNullable<TuiModel["statuses"]>[number].
@@ -398,6 +420,7 @@ type Settled = { readonly code: "settled" };
 type RunActive = { readonly code: "run_active" };
 type Compacting = { readonly code: "compacting" };
 type Reloading = { readonly code: "reloading" };
+type SigningIn = { readonly code: "signing_in" };
 type EmptyText = { readonly code: "empty_text" };
 type InvalidArgs = {
   readonly code: "invalid_args";
@@ -640,6 +663,7 @@ export interface TuiActions {
         | RunActive
         | Compacting
         | Reloading
+        | SigningIn
         | InvalidArgs
         | AmbiguousCommand
         | UnknownSkill
@@ -655,7 +679,7 @@ export interface TuiActions {
     readonly args: { readonly itemId: string };
     readonly reply: TuiReply<
       object,
-      Gone | { readonly code: "not_follow_up" } | Editing | Compacting | Stopping
+      Gone | { readonly code: "not_follow_up" } | Editing | Compacting | SigningIn | Stopping
     >;
   };
   // Locks an item for an edit.
@@ -697,6 +721,11 @@ export interface TuiActions {
   readonly "dialog.resolve": {
     readonly args: { readonly dialogId: string; readonly value: string | boolean | null };
     readonly reply: Promise<TuiReply<object, Settled | Failed | Stopping>>;
+  };
+  // Answers `loginDialog`: a provider id, a pasted code or redirect URL, or null to cancel.
+  readonly "login.resolve": {
+    readonly args: { readonly loginId: string; readonly value: string | null };
+    readonly reply: Promise<TuiReply<object, Settled | Stopping>>;
   };
   // `discard` is the number of waiting Follow-ups the person agreed to discard. A different count
   // is refused with the count that waits.

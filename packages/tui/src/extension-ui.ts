@@ -8,6 +8,7 @@ import type {
   ExtensionStyledLine,
   ExtensionStyledSpan,
   ExtensionWidgetEntry,
+  LoginDialog,
   PendingExtensionDialog,
 } from "./types.ts";
 import { windowTop } from "./viewport.ts";
@@ -154,6 +155,47 @@ export const FIELD_MARKER = "› ";
 const SELECTED_MARKER = "▸ ";
 const UNSELECTED_MARKER = "  ";
 
+type ExtensionDialogContent = PendingExtensionDialog extends infer Dialog
+  ? Dialog extends PendingExtensionDialog
+    ? Omit<Dialog, "extensionId">
+    : never
+  : never;
+
+// What the overlay slot asks. `loginId` is set for a dialog of `/login` or `/logout` and absent for an
+// Extension Dialog.
+export type OverlayDialog = (
+  | ExtensionDialogContent
+  | (Pick<Extract<LoginDialog, { kind: "signIn" }>, "url" | "exchanging" | "problem"> & {
+      readonly kind: "signIn";
+      readonly dialogId: string;
+      readonly title: string;
+    })
+) & { readonly loginId?: string };
+
+export function loginOverlay(login: LoginDialog): OverlayDialog {
+  const { loginId } = login;
+  const dialogId = `login/${loginId}`;
+  if (login.kind === "provider") {
+    return {
+      kind: "select",
+      dialogId,
+      loginId,
+      title: login.command === "login" ? "Sign in to" : "Sign out of",
+      options: login.providers.map(({ id, name }) => ({ label: name, value: id })),
+    };
+  }
+  const { url, exchanging, problem } = login;
+  return {
+    kind: "signIn",
+    dialogId,
+    loginId,
+    title: `Sign in to ${login.providerName}`,
+    url,
+    exchanging,
+    ...(problem === undefined ? {} : { problem }),
+  };
+}
+
 // Where an Extension Dialog is drawn, over a Session view `height` rows tall on a terminal `columns`
 // wide: the same box as the Approval overlay.
 export interface DialogGeometry extends BoxGeometry {
@@ -180,7 +222,7 @@ export interface DialogState {
   readonly top: number;
 }
 
-export function initialDialogState(dialog: PendingExtensionDialog): DialogState {
+export function initialDialogState(dialog: OverlayDialog): DialogState {
   const text = dialog.kind === "editor" ? (dialog.prefill ?? "") : "";
   return {
     dialogId: dialog.dialogId,
@@ -192,7 +234,9 @@ export function initialDialogState(dialog: PendingExtensionDialog): DialogState 
 }
 
 export type DialogRow =
-  | { readonly kind: "title" | "message" | "field"; readonly text: string }
+  | { readonly kind: "title" | "message" | "problem" | "field"; readonly text: string }
+  // A part of the sign-in URL. Terminals that know links open the whole URL from it.
+  | { readonly kind: "link"; readonly text: string; readonly url: string }
   | { readonly kind: "placeholder"; readonly text: string }
   | { readonly kind: "option"; readonly text: string; readonly selected: boolean };
 
@@ -222,7 +266,11 @@ function clip(rows: readonly DialogRow[], limit: number, columns: number): Dialo
   return kept;
 }
 
-function textRows(kind: "title" | "message", text: string, columns: number): DialogRow[] {
+function textRows(
+  kind: "title" | "message" | "problem",
+  text: string,
+  columns: number,
+): DialogRow[] {
   return wrap(text, columns).map((line) => ({ kind, text: line }));
 }
 
@@ -231,16 +279,22 @@ function editorTitleRows(rows: number): number {
   return rows <= 1 ? 0 : Math.min(rows - 1, Math.ceil(rows / 3));
 }
 
+const fieldRow = (textColumns: number): EditorLayout => ({
+  kind: "row",
+  columns: Math.max(1, textColumns - FIELD_MARKER.length),
+});
+
 // How the text of an input or an editor is laid out in the dialog, which the keys that edit it
 // and the rows that show it agree on.
 export function dialogFieldLayout(
-  dialog: PendingExtensionDialog,
+  dialog: OverlayDialog,
   geometry: DialogGeometry,
 ): EditorLayout | undefined {
   const { rows, textColumns } = geometry;
   switch (dialog.kind) {
     case "input":
-      return { kind: "row", columns: Math.max(1, textColumns - FIELD_MARKER.length) };
+    case "signIn":
+      return fieldRow(textColumns);
     case "editor": {
       const title = Math.min(wrap(dialog.title, textColumns).length, editorTitleRows(rows));
       return { kind: "wrapped", columns: textColumns, rows: Math.max(1, rows - title) };
@@ -255,12 +309,64 @@ export function dialogFieldLayout(
   }
 }
 
+const OPEN_URL = "If your browser did not open, open this URL:";
+const PASTE_CODE = "From another computer, paste the code or the final URL:";
+const CODE_PLACEHOLDER = "code or URL";
+const URL_HIDDEN = "Enlarge the terminal to see the sign-in URL.";
+
+// The field comes first, then the whole URL or a row that says it does not fit, because a part of a
+// URL is useless. The title, the problem and the instructions take the rows left, in that order.
+function signInView(
+  dialog: Extract<OverlayDialog, { kind: "signIn" }>,
+  state: DialogState,
+  { rows: available, textColumns }: DialogGeometry,
+): DialogView {
+  const view = editorView(state.editor, fieldRow(textColumns));
+  const empty = state.editor.text === "";
+  const field: DialogRow = {
+    kind: empty ? "placeholder" : "field",
+    text: truncate(
+      `${FIELD_MARKER}${empty ? CODE_PLACEHOLDER : (view.rows[0] ?? "")}`,
+      textColumns,
+    ),
+  };
+  let left = available - 1;
+  const take = (rows: readonly DialogRow[]): readonly DialogRow[] => {
+    if (rows.length > left) return [];
+    left -= rows.length;
+    return rows;
+  };
+  const link: DialogRow[] = [];
+  for (let start = 0; start < dialog.url.length; start += textColumns) {
+    const text = dialog.url.slice(start, start + textColumns);
+    link.push({ kind: "link", text, url: dialog.url });
+  }
+  const fits = link.length <= left;
+  const shownLink = fits
+    ? take(link)
+    : take([{ kind: "problem", text: truncate(URL_HIDDEN, textColumns) }]);
+  const title = take(textRows("title", dialog.title, textColumns));
+  const status = dialog.exchanging ? "Checking the code…" : dialog.problem;
+  const problem =
+    status === undefined
+      ? []
+      : take(textRows(dialog.exchanging ? "message" : "problem", status, textColumns));
+  const open = fits ? take(textRows("message", OPEN_URL, textColumns)) : [];
+  const paste = take(textRows("message", PASTE_CODE, textColumns));
+  const above = [...title, ...open, ...shownLink, ...paste, ...problem];
+  return {
+    rows: [...above, field],
+    top: state.top,
+    cursor: { row: above.length, column: FIELD_MARKER.length + view.cursor.column },
+  };
+}
+
 // The dialog's rows on the terminal. When rows are short, the selected option comes first, then a
 // row of the title, so a select on a terminal of three rows is still a question with an answer in
 // view; a title or a message is cut with an ellipsis, and a select with more options than rows
 // shows a window of them with the place of the selected one after the title.
 export function dialogView(
-  dialog: PendingExtensionDialog,
+  dialog: OverlayDialog,
   state: DialogState,
   geometry: DialogGeometry,
 ): DialogView {
@@ -321,6 +427,8 @@ export function dialogView(
         cursor: { row: title.length, column: FIELD_MARKER.length + view.cursor.column },
       };
     }
+    case "signIn":
+      return signInView(dialog, state, geometry);
     case "editor": {
       const layout = dialogFieldLayout(dialog, geometry);
       const view = editorView(state.editor, layout ?? { kind: "row", columns: 1 });

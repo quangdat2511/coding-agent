@@ -29,6 +29,7 @@ export function quitConfirmation(followUps: number): string {
 }
 
 const STOPPING = "Coding Agent is stopping.";
+const SIGNING_IN = "A sign-in is open; finish or cancel it first.";
 const NOTHING_TO_COMPACT = "There is nothing to compact yet.";
 const focusTooLong = (limit: number): string =>
   `The focus text is longer than ${limit.toLocaleString("en-US")} characters.`;
@@ -43,6 +44,8 @@ export function describeSubmitRefusal(reason: Refusal<"session.submit">): string
       return "A compaction is running; send this again once it ends.";
     case "reloading":
       return "Extensions are reloading; try again once reload completes.";
+    case "signing_in":
+      return SIGNING_IN;
     case "invalid_args":
       return reason.message !== ""
         ? reason.message
@@ -121,6 +124,19 @@ export function describeDialogRefusal(reason: Refusal<"dialog.resolve">): string
   }
 }
 
+export function describeLoginRefusal(reason: Refusal<"login.resolve">): string {
+  switch (reason.code) {
+    case "settled":
+      return "That sign-in had already ended.";
+    case "stopping":
+      return STOPPING;
+    default: {
+      const unhandled: never = reason;
+      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
 export const STEER_GOES_FIRST = "That Steer already goes before the next Model Turn.";
 export const SELECTED_STEER_TAKEN = "The run took the selected Steer.";
 export const SELECTED_FOLLOW_UP_STARTED = "The selected Follow-up started.";
@@ -156,6 +172,8 @@ export function describeSendNowRefusal(reason: Refusal<"queue.sendNow">): string
       return EDITING;
     case "compacting":
       return "A compaction is running; this Follow-up can start once it ends.";
+    case "signing_in":
+      return SIGNING_IN;
     case "stopping":
       return STOPPING;
     default: {
