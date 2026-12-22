@@ -30,7 +30,10 @@ export const agentRunFlagHelp = {
     "optional  interpret --model as a literal id within this provider",
   ],
   model: [`${agentRunFlagOf.model} <model-reference>`, "<provider>/<model-id> or <model-id>"],
-  thinking: ["--thinking <level>", "optional  off, low, medium, high, max or default"],
+  thinking: [
+    `${agentRunFlagOf.thinking} <level>`,
+    "optional  off, low, medium, high, max or default",
+  ],
   repoRoot: [`${agentRunFlagOf.repoRoot} <dir>`, "optional  defaults to the working directory"],
 } as const satisfies Record<keyof AgentRunFlags, readonly [string, string]>;
 

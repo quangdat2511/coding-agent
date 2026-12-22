@@ -372,6 +372,68 @@ it("refuses explicit Thinking Levels on OpenCode Go before a run and ignores int
   );
 });
 
+it("refuses levels declared with values their adapter cannot send before opening a run", async () => {
+  const cases: readonly {
+    provider: ProviderId;
+    model: string;
+    env: Record<string, string>;
+    thinking: "off" | "high";
+    thinkingLevels: Record<string, string>;
+    supported: string;
+  }[] = [
+    {
+      provider: "opencode",
+      model: "deepseek-v4.1-flash",
+      env: { OPENCODE_API_KEY: secret },
+      thinking: "high",
+      thinkingLevels: { high: "high", max: "max" },
+      supported: "default",
+    },
+    {
+      provider: "anthropic",
+      model: "claude-opus-4-5",
+      env: { ANTHROPIC_API_KEY: secret },
+      thinking: "off",
+      thinkingLevels: { off: "none", high: "high", max: "max" },
+      supported: "default, high, max",
+    },
+  ];
+
+  for (const sample of cases) {
+    await runNamedTask(
+      () => {
+        throw new Error("expected refusal before opening an Agent Run");
+      },
+      ({ result, stderr, sent }) => {
+        expect(result.exitCode).toBe(2);
+        expect(sent).toHaveLength(0);
+        expect(stderr).toContain(
+          `Model "${sample.provider}/${sample.model}" does not support Thinking Level "${sample.thinking}". Supported choices: ${sample.supported}.`,
+        );
+      },
+      {
+        target: { provider: sample.provider, model: sample.model },
+        env: sample.env,
+        thinking: sample.thinking,
+        prepare: async (_repoRoot, _outputDir, directory) => {
+          const home = join(directory, "agent-home");
+          await mkdir(home, { recursive: true });
+          await writeFile(
+            join(home, "models.json"),
+            JSON.stringify({
+              providers: {
+                [sample.provider]: {
+                  modelOverrides: { [sample.model]: { thinkingLevels: sample.thinkingLevels } },
+                },
+              },
+            }),
+          );
+        },
+      },
+    );
+  }
+});
+
 it("records the subscription classification from the bound login", async () => {
   const token = "synthetic-subscription-access";
   const startup = createProviderDirectoryStartup(captureCredentialSnapshot({}), {

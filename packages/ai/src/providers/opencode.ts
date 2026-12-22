@@ -13,6 +13,16 @@ const OPENCODE_VARIANT_CAPABILITIES: Record<OpencodeVariant, ModelCapabilities> 
   chat_completions: OPENCODE_GO_CHAT_COMPLETIONS_CAPABILITIES,
 };
 
+/** Whether a model declaration still matches a Thinking Level verified for the Go gateway. */
+export function hasVerifiedOpencodeThinkingLevel(
+  model: Model,
+  level: keyof NonNullable<Model["thinkingLevels"]>,
+): boolean {
+  const verified = (OPENCODE_MODELS as readonly Model[]).find(({ id }) => id === model.id)
+    ?.thinkingLevels?.[level];
+  return verified !== undefined && model.thinkingLevels?.[level] === verified;
+}
+
 export interface OpencodeProviderOptions extends BaseProviderOptions<OpencodeVariant> {}
 
 /**

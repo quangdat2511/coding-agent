@@ -1,4 +1,9 @@
-import type { Model, ThinkingLevel } from "@coding-agent/ai";
+import {
+  hasVerifiedOpencodeThinkingLevel,
+  type Model,
+  resolveAdapterThinkingLevelValue,
+  type ThinkingLevel,
+} from "@coding-agent/ai";
 
 export const THINKING_LEVELS = {
   off: true,
@@ -12,17 +17,43 @@ export const orderedThinkingLevels: readonly ThinkingLevel[] = Object.keys(
   THINKING_LEVELS,
 ) as ThinkingLevel[];
 
+function adapterFor(model: Model): "anthropic-messages" | "deepseek-chat-completions" | undefined {
+  if (model.provider === "anthropic") return "anthropic-messages";
+  if (model.provider === "opencode") return "deepseek-chat-completions";
+}
+
 export function isThinkingLevel(value: unknown): value is ThinkingLevel {
   return typeof value === "string" && Object.hasOwn(THINKING_LEVELS, value);
 }
 
 function supportedThinkingLevels(model: Model): readonly ThinkingLevel[] {
-  return orderedThinkingLevels.filter((item) => model.thinkingLevels?.[item] !== undefined);
+  return orderedThinkingLevels.filter((item) => {
+    if (model.thinkingLevels?.[item] === undefined) return false;
+    if (model.provider === "opencode" && !hasVerifiedOpencodeThinkingLevel(model, item)) {
+      return false;
+    }
+    const adapter = adapterFor(model);
+    if (adapter === undefined) return true;
+    try {
+      resolveAdapterThinkingLevelValue(model, item, adapter);
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
 export function unsupportedThinkingLevel(model: Model, level: ThinkingLevel): string | undefined {
   const supported = supportedThinkingLevels(model);
   if (supported.includes(level)) return undefined;
+  return unsupportedThinkingLevelMessage(model, level, supported);
+}
+
+function unsupportedThinkingLevelMessage(
+  model: Model,
+  level: ThinkingLevel,
+  supported = supportedThinkingLevels(model),
+): string {
   return (
     `Model "${model.provider}/${model.id}" does not support Thinking Level "${level}". ` +
     `Supported choices: ${["default", ...supported].join(", ")}.`

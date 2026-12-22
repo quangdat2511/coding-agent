@@ -56,3 +56,26 @@ export function resolveThinkingLevelValue(model: Model, thinkingLevel: ThinkingL
     supported.length > 0 ? `supported: ${supported.join(", ")}` : "no Thinking Levels declared";
   throw unsupportedThinkingLevelError(model, thinkingLevel, supportedText);
 }
+
+/** Resolves a declared level and checks the adapter's additional value constraints. */
+export function resolveAdapterThinkingLevelValue(
+  model: Model,
+  thinkingLevel: ThinkingLevel,
+  adapter: "anthropic-messages" | "deepseek-chat-completions",
+): string {
+  const value = resolveThinkingLevelValue(model, thinkingLevel);
+  if (thinkingLevel === "off") {
+    const accepted =
+      adapter === "anthropic-messages"
+        ? value === "disabled" || value === "between_tools"
+        : value === "disabled";
+    if (!accepted) {
+      const detail =
+        adapter === "anthropic-messages"
+          ? 'expected "disabled" or "between_tools"'
+          : 'off must map to "disabled"';
+      throw unsupportedThinkingLevelError(model, thinkingLevel, detail);
+    }
+  }
+  return value;
+}

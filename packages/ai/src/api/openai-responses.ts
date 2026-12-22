@@ -3,8 +3,8 @@ import { calculateCost } from "../cost.ts";
 import type { ThinkingLevel } from "../model-validation.ts";
 import {
   rejectUnsupportedThinkingLevel,
+  resolveAdapterThinkingLevelValue,
   resolveThinkingLevelValue,
-  unsupportedThinkingLevelError,
 } from "../thinking-level.ts";
 import type {
   AssistantContentBlock,
@@ -237,15 +237,15 @@ function thinkingLevelRequestFields(
   if (mapping === "unsupported") {
     rejectUnsupportedThinkingLevel(model, thinkingLevel);
   }
-  const providerValue = resolveThinkingLevelValue(model, thinkingLevel);
+  const providerValue =
+    mapping === "deepseek_thinking"
+      ? resolveAdapterThinkingLevelValue(model, thinkingLevel, "deepseek-chat-completions")
+      : resolveThinkingLevelValue(model, thinkingLevel);
   if (mapping === "deepseek_thinking") {
     if (thinkingLevel !== "off") {
       return { reasoning_effort: providerValue, thinking: { type: "enabled" } };
     }
-    if (providerValue !== "disabled") {
-      throw unsupportedThinkingLevelError(model, thinkingLevel, 'off must map to "disabled"');
-    }
-    return { thinking: { type: providerValue } };
+    return { thinking: { type: providerValue as "disabled" } };
   }
   return mapping === "reasoning.effort"
     ? { reasoning: { effort: providerValue } }

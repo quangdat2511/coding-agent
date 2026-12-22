@@ -19,10 +19,12 @@ export * from "./providers/google.ts";
 export * from "./providers/openai.ts";
 export {
   createOpencodeProvider,
+  hasVerifiedOpencodeThinkingLevel,
   type OpencodeProviderOptions,
   type OpencodeVariant,
 } from "./providers/opencode.ts";
 export * from "./providers/openrouter.ts";
 export * from "./providers/registry.ts";
 export * from "./providers/xai.ts";
+export { resolveAdapterThinkingLevelValue } from "./thinking-level.ts";
 export * from "./types.ts";

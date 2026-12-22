@@ -627,10 +627,10 @@ Settings File, the Global Settings File and its default. The result is the Effec
 | [`compaction.*`](#compaction-settings) | | | `CODING_AGENT_COMPACTION`, for `enabled` only | no | in the next Agent Run |
 | [`retry.*`](#transport-retry-settings) | | | | no | in the next Agent Run |
 | `defaultModel` | a Model Reference | none | | yes | at the next start |
-| `defaultThinkingLevel` | `off`, `low`, `medium`, `high`, `max` | none | | yes | at once |
+| `defaultThinkingLevel` | `off`, `low`, `medium`, `high`, `max` | none | | yes | at the next Session opening without a Model Turn |
 | `scopedModels` | Model References, or objects with `model` and `thinkingLevel` | `[]` | | yes | at once |
 
-`defaultThinkingLevel` and `scopedModels` are read and checked, but nothing uses them yet.
+`defaultThinkingLevel` and `scopedModels` help choose [the Session's Thinking Level](#the-sessions-thinking-level). `coding-agent run` ignores both.
 
 A repository cannot set a key marked "no", because such a key could cost you money. Coding Agent
 ignores it there with a notice. It ignores a key that it does not know, so a file written for a

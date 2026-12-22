@@ -361,7 +361,7 @@ three compaction lines that the last bullet below names:
 #### 4.4 Credentials and file modes
 
 **Amendment (CDA-360).** Session records and projected Session entries keep schema field names,
-discriminators, timestamps, and agent generated IDs when they match a credential. Model
+discriminators, timestamps, agent generated IDs, and Thinking Levels when they match a credential. Model
 references, tool names, provider Tool Call IDs, and free text (including Approval and cancellation
 reasons), unknown field names, and keys and values in open maps such as tool details and raw provider
 usage are still masked. The Session file format is unchanged.
