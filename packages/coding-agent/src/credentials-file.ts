@@ -186,6 +186,20 @@ export async function readCredentialsFile(home: string): Promise<CredentialsFile
   return parseCredentials(path, bytes);
 }
 
+// For `/login` and `/logout`, which could not write through a link whose target is missing. Startup
+// under "ask" takes such a link for no file.
+export async function readCredentialsFileToChange(home: string): Promise<CredentialsFileResult> {
+  const found = await readCredentialsFile(home);
+  if (found.status !== "missing") return found;
+  const path = join(home, FILE_NAME);
+  try {
+    if ((await fileEntry(path, lstat)) === undefined) return found;
+  } catch {
+    return fileError(path, "cannot be read");
+  }
+  return fileError(path, "is a link to a missing file");
+}
+
 export type CredentialsFileUpdate =
   | {
       readonly ok: true;
@@ -213,6 +227,7 @@ async function updateCredentialsFile(
   const path = join(home, FILE_NAME);
   // Follow a link, so the lock, the temporary file and the rename land beside its target.
   const isLink = (await fileEntry(path, lstat))?.isSymbolicLink() === true;
+  if (isLink && (await fileEntry(path, stat)) === undefined) throw new CredentialsFileUnreadable();
   const target = isLink ? await realpath(path) : join(await realpath(home), FILE_NAME);
   return withSettingsLock(
     target,
@@ -273,7 +288,7 @@ export function removeProviderLogin(
   providerId: string,
 ): Promise<CredentialsFileUpdate> {
   return settledUpdate(async () => {
-    if ((await readCredentialsFile(home)).status === "missing") {
+    if ((await readCredentialsFileToChange(home)).status === "missing") {
       return { ok: true, file: { status: "missing" }, changed: false };
     }
     return updateCredentialsFile(home, (logins) => logins.delete(providerId));

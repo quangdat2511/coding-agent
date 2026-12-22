@@ -7,7 +7,7 @@ import {
 } from "@coding-agent/ai";
 import {
   type CredentialsFileUpdate,
-  readCredentialsFile,
+  readCredentialsFileToChange,
   removeProviderLogin,
   saveProviderLogin,
 } from "./credentials-file.ts";
@@ -171,7 +171,7 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
   async function signIn(current: Running, given: string | undefined): Promise<void> {
     const { host, abort } = current;
     // Checked first, so no key is made that could not be saved.
-    if ((await readCredentialsFile(home)).status === "file_error") {
+    if ((await readCredentialsFileToChange(home)).status === "file_error") {
       host.notice(unreadable("login"), "warning");
       return;
     }
@@ -220,7 +220,7 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
     });
     // Before anything that could fail with the key in its message.
     startup.redactor.add({ reveal: () => login.access });
-    show(current, undefined);
+    // The dialog stays until the login is in use, so whatever the person opens next sees it.
     const problem = commit(current, "login", await saveProviderLogin(home, providerId, login));
     if (problem !== undefined) {
       const remove = page === undefined ? "" : ` Delete the new key at ${page}.`;
@@ -238,7 +238,7 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
 
   async function signOut(current: Running, given: string | undefined): Promise<void> {
     const { host } = current;
-    const file = await readCredentialsFile(home);
+    const file = await readCredentialsFileToChange(home);
     if (file.status === "file_error") {
       host.notice(unreadable("logout"), "warning");
       return;

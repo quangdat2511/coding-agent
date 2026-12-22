@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { lstat, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProviderLogin, ProviderLoginInteraction } from "@coding-agent/ai";
 import { readCredentialsFile, saveProviderLogin } from "../src/credentials-file.ts";
@@ -159,6 +159,29 @@ describe("/login", () => {
         },
       ]);
       expect(await readFile(join(home, "credentials.json"), "utf8")).toBe("{ broken");
+    });
+  });
+
+  it.each(["login", "logout"] as const)("refuses /%s on a link to a missing file", async (name) => {
+    await withTemporaryDirectory(async (home) => {
+      const path = join(home, "credentials.json");
+      // Windows needs no privilege for a junction.
+      await symlink(join(home, "missing"), path, "junction");
+      const run = await setup(home);
+      for (const provider of ["openrouter", undefined]) {
+        run.start(name, provider);
+        await run.logins.idle();
+        expect(run.notices.at(-1)?.text).toStartWith(
+          `credentials.json cannot be read, so /${name}`,
+        );
+      }
+      expect(run.flows()).toBe(0);
+      expect(await saveProviderLogin(home, "openrouter", loginOf())).toEqual({
+        ok: false,
+        code: "unreadable",
+      });
+      expect((await lstat(path)).isSymbolicLink()).toBe(true);
+      expect(await readdir(home)).toEqual(["credentials.json"]);
     });
   });
 

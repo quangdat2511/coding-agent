@@ -1424,7 +1424,8 @@ Only the Full-screen TUI signs in and out, while no Agent Run is active:
 
 A stored sign-in is used before the provider's environment variable, from the next Agent Run on.
 Interactive mode needs one usable credential to start, so a first sign-in needs a key from another
-source. A file that cannot be read is never overwritten: fix or delete it first.
+source. A file that cannot be read, or a link to a missing file, is never overwritten: fix or
+delete it first.
 
 `coding-agent run --approval-policy auto-approve` checks for the file's presence and exits 2 before
 opening an Agent Run if the path exists. This applies to every provider and profile, including a

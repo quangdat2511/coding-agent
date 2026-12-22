@@ -194,3 +194,78 @@ it("refuses the next run after a sign-out that leaves no credential", async () =
     });
   });
 }, 30_000);
+
+it("offers the provider's models as soon as the person has signed in", async () => {
+  await withTemporaryDirectory(async (directory) => {
+    const repoRoot = join(directory, "repo");
+    await mkdir(repoRoot);
+    const launcher = createConfiguredChildLauncher();
+    if (!launcher.ok) throw new Error(launcher.message);
+    const tui = fakeTui();
+    const ready = Promise.withResolvers<void>();
+    await withProvider(answerDone, async (sent) => {
+      const exit = runInteractive({
+        args: {
+          model: { provider: "google", id: "gemini-2.5-flash" },
+          repoRoot,
+          approvalPolicy: "ask",
+        },
+        cwd: repoRoot,
+        env: {
+          CODING_AGENT_HOME: join(directory, "home"),
+          GOOGLE_API_KEY: "synthetic-google-key",
+          CODING_AGENT_OFFLINE: "1",
+          CODING_AGENT_CACHE_DIR: join(directory, "cache"),
+        },
+        userHome: directory,
+        stdout: () => undefined,
+        stderr: () => undefined,
+        signal: new AbortController().signal,
+        isTerminal: true,
+        launcher: launcher.launcher,
+        render: tui.render,
+        onReady: () => ready.resolve(),
+        openBrowser: () => undefined,
+        loginRunners: {
+          "openrouter-pkce": createOpenRouterLoginFlow({
+            fetch: async () => Response.json({ key: KEY }),
+          }),
+        },
+      });
+      await ready.promise;
+      const identity = { provider: "openrouter", id: "openai/gpt-4o-mini" };
+      const listed = async () => {
+        const reply = await tui.act("model.list", {});
+        if (!reply.ok) throw new Error(JSON.stringify(reply));
+        return {
+          available: reply.models.find(
+            ({ provider, id }) => provider === identity.provider && id === identity.id,
+          )?.available,
+          label: reply.providers.find(({ provider }) => provider === identity.provider)?.label,
+        };
+      };
+      expect((await listed()).available).toBe(false);
+      expect(await tui.act("model.select", identity)).toMatchObject({
+        ok: false,
+        reason: { code: "no_credential" },
+      });
+
+      expect((await submit(tui, "/login openrouter")).ok).toBe(true);
+      await waitFor(() => tui.latest().loginDialog !== undefined, "the sign-in dialog");
+      expect((await tui.act("model.select", identity)).ok).toBe(false);
+      const loginId = tui.latest().loginDialog?.loginId ?? "";
+      await tui.act("login.resolve", { loginId, value: "code" });
+      await waitFor(() => tui.latest().loginDialog === undefined, "the closed dialog");
+
+      expect(await listed()).toEqual({ available: true, label: "signed in" });
+      expect(await submit(tui, "/model openrouter/openai/gpt-4o-mini")).toEqual({
+        ok: true,
+        handled: true,
+      });
+      await runTask(tui, "a task");
+      expect(sent.map(({ headers }) => headers.get("authorization"))).toEqual([`Bearer ${KEY}`]);
+      expect((await tui.act("app.quit", { discard: 0 })).ok).toBe(true);
+      expect(await exit).toBe(0);
+    });
+  });
+}, 30_000);
