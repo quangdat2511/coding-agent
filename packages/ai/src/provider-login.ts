@@ -47,3 +47,45 @@ export const providerLoginFlows: readonly ProviderLoginFlow[] = Object.freeze(
     ] satisfies ProviderLoginFlow[]
   ).map((flow) => Object.freeze(flow)),
 );
+
+/** What the person sees while a sign-in waits. */
+export interface ProviderLoginProgress {
+  readonly url: string;
+  // A code is being exchanged, so another one cannot be sent yet.
+  readonly exchanging: boolean;
+  // Why the last code was not accepted. The sign-in goes on. It never contains a code or a token.
+  readonly problem?: string;
+}
+
+/** How a sign-in flow reaches the person. The application supplies it, so `ai` opens no browser. */
+export interface ProviderLoginInteraction {
+  // Aborting it cancels the sign-in, which then rejects.
+  readonly signal: AbortSignal;
+  // Called first with the URL to open, and again on each change.
+  show(progress: ProviderLoginProgress): void;
+  // Resolves with the next code or redirect URL the person pastes. `signal` aborts when the browser
+  // callback finished first.
+  readCode(signal: AbortSignal): Promise<string>;
+}
+
+export interface OpenRouterLoginFlowOptions {
+  readonly fetch?: (url: string, init: RequestInit) => Promise<Response>;
+  readonly now?: () => number;
+  readonly exchangeTimeoutMs?: number;
+}
+
+export interface ProviderLoginRunner {
+  login(interaction: ProviderLoginInteraction): Promise<ProviderLogin>;
+}
+
+// The callback server and PKCE code load only when a sign-in starts.
+export function createOpenRouterLoginFlow(
+  options: OpenRouterLoginFlowOptions = {},
+): ProviderLoginRunner {
+  return {
+    async login(interaction) {
+      const { loginOpenRouter } = await import("./auth/openrouter-login.ts");
+      return loginOpenRouter(interaction, options);
+    },
+  };
+}
