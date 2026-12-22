@@ -5,7 +5,6 @@ describe("checking executable paths", () => {
   it("rejects a Windows directory when stat succeeds", () => {
     expect(
       isExecutablePath(
-        "C:\\tool.exe",
         "win32",
         () => false,
         () => {
@@ -19,7 +18,6 @@ describe("checking executable paths", () => {
     const modes: number[] = [];
     expect(
       isExecutablePath(
-        "C:\\WindowsApps\\pwsh.exe",
         "win32",
         () => {
           throw new Error("unsupported reparse point");
@@ -33,7 +31,6 @@ describe("checking executable paths", () => {
   it("rejects an MSIX alias when the fallback access check fails", () => {
     expect(
       isExecutablePath(
-        "C:\\WindowsApps\\pwsh.exe",
         "win32",
         () => {
           throw new Error("unsupported reparse point");

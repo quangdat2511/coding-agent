@@ -81,7 +81,6 @@ export function processShellHost(): ShellHost {
     env: process.env,
     isExecutable: (path) =>
       isExecutablePath(
-        path,
         process.platform,
         () => statSync(path).isFile(),
         (mode) => accessSync(path, mode),
@@ -90,7 +89,6 @@ export function processShellHost(): ShellHost {
 }
 
 export function isExecutablePath(
-  _path: string,
   platform: NodeJS.Platform,
   isFile: () => boolean,
   access: (mode: number) => void,
