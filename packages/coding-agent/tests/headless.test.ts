@@ -66,7 +66,7 @@ interface Run {
 
 interface Scenario {
   // The provider and model the run is asked for; Google's recorded named task by default.
-  readonly target?: { readonly provider: ProviderId; readonly model: string };
+  readonly target?: { readonly provider: string; readonly model: string };
   readonly env?: Record<string, string>;
   readonly prepare?: (repoRoot: string, outputDir: string, directory: string) => Promise<unknown>;
   readonly stdout?: (text: string) => void;
@@ -405,6 +405,7 @@ it("refuses levels declared with values their adapter cannot send before opening
         throw new Error("expected refusal before opening an Agent Run");
       },
       ({ result, stderr, sent }) => {
+        if (result.exitCode !== 2) throw new Error(`${sample.provider}: ${stderr}`);
         expect(result.exitCode).toBe(2);
         expect(sent).toHaveLength(0);
         expect(stderr).toContain(
@@ -432,6 +433,47 @@ it("refuses levels declared with values their adapter cannot send before opening
       },
     );
   }
+
+  await runNamedTask(
+    () => {
+      throw new Error("expected refusal before opening an Agent Run");
+    },
+    ({ result, stderr, sent }) => {
+      if (result.exitCode !== 2) throw new Error(stderr);
+      expect(result.exitCode).toBe(2);
+      expect(sent).toHaveLength(0);
+      expect(stderr).toContain(
+        'Model "acme/acme-1" does not support Thinking Level "off". Supported choices: default, high, max.',
+      );
+    },
+    {
+      target: { provider: "acme", model: "acme-1" },
+      env: { ACME_API_KEY: secret },
+      thinking: "off",
+      prepare: async (_repoRoot, _outputDir, directory) => {
+        const home = join(directory, "agent-home");
+        await mkdir(home, { recursive: true });
+        await writeFile(
+          join(home, "models.json"),
+          JSON.stringify({
+            providers: {
+              acme: {
+                variant: "messages",
+                baseUrl: "https://custom.example/v1",
+                apiKeyEnv: "ACME_API_KEY",
+                models: [
+                  {
+                    id: "acme-1",
+                    thinkingLevels: { off: "none", high: "high", max: "high" },
+                  },
+                ],
+              },
+            },
+          }),
+        );
+      },
+    },
+  );
 });
 
 it("records the subscription classification from the bound login", async () => {

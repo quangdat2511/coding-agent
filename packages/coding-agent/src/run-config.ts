@@ -6,6 +6,7 @@ import {
   type Model,
   PROVIDER_CREDENTIAL_ENV_VARS,
   PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER,
+  type Provider,
   type ThinkingLevel,
 } from "@coding-agent/ai";
 import { errnoOf, normalizeWindowsShellPath } from "@coding-agent/tools";
@@ -270,6 +271,7 @@ export interface VerificationConfig {
 export interface AgentRunSettings {
   readonly thinkingLevel?: ThinkingLevel;
   readonly model: Model;
+  readonly variant?: Provider["variant"];
   readonly credential?: ResolvedCredential;
   readonly bindModel: () => ModelBinding | undefined;
   readonly sampling: SamplingSettings;
@@ -556,7 +558,7 @@ export interface ModelId {
 
 export type ModelSettings = Pick<
   AgentRunSettings,
-  "model" | "credential" | "bindModel" | "sampling"
+  "model" | "variant" | "credential" | "bindModel" | "sampling"
 >;
 
 // Each entry point words it for where the model came from.
@@ -612,6 +614,7 @@ export function resolveModelSettings(
     ok: true,
     value: {
       model: resolved.model,
+      variant: resolved.variant,
       ...(resolved.credential === undefined ? {} : { credential: resolved.credential }),
       bindModel: resolved.bindModel,
       sampling: isProviderId(provider) ? SAMPLING_BY_PROVIDER[provider] : DEFAULT_CUSTOM_SAMPLING,
@@ -702,16 +705,27 @@ export async function resolveWorkspaceSettings(
 }
 
 function resolveRunModel(
-  flags: Pick<AgentRunFlags, "model" | "provider">,
+  flags: Pick<AgentRunFlags, "model" | "provider" | "thinking">,
   context: ResolveRunConfigContext,
 ): Checked<ModelSettings> {
   const credentials = context.credentials ?? context.env;
-  return resolveGivenModelSettings(
+  const resolved = resolveGivenModelSettings(
     flags.model,
     flags.provider,
     providerDirectoryOf(context),
     credentials,
   );
+  if (!resolved.ok) return resolved;
+  const thinkingLevel = flags.thinking === "default" ? undefined : flags.thinking;
+  if (thinkingLevel !== undefined) {
+    const reason = unsupportedThinkingLevel(
+      resolved.value.model,
+      thinkingLevel,
+      resolved.value.variant,
+    );
+    if (reason !== undefined) return refuse("--thinking", reason);
+  }
+  return resolved;
 }
 
 function providerDirectoryOf(context: ResolveRunConfigContext): ProviderDirectoryOwner {
@@ -731,10 +745,6 @@ export async function resolveAgentRunSettings(
   const model = resolveRunModel(flags, context);
   if (!model.ok) return model;
   const thinkingLevel = flags.thinking === "default" ? undefined : flags.thinking;
-  if (thinkingLevel !== undefined) {
-    const reason = unsupportedThinkingLevel(model.value.model, thinkingLevel);
-    if (reason !== undefined) return refuse("--thinking", reason);
-  }
   const workspace = await resolveWorkspaceSettings(flags, context);
   if (!workspace.ok) return workspace;
   return pass({
@@ -778,6 +788,7 @@ export async function resolveRunConfig(
     }
     const model = earlyModel ?? resolveRunModel(args, context);
     if (!model.ok) return model;
+    const thinkingLevel = args.thinking === "default" ? undefined : args.thinking;
     accepted = true;
 
     return {
@@ -786,6 +797,7 @@ export async function resolveRunConfig(
       config: {
         ...workspace.value,
         ...model.value,
+        ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
         objective: task.value.objective,
         taskFile: task.value.path,
         approvalPolicy: args.approvalPolicy,

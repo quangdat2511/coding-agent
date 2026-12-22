@@ -1,7 +1,7 @@
 import {
-  hasVerifiedOpencodeThinkingLevel,
+  type ApiVariant,
+  isThinkingLevelSupported,
   type Model,
-  resolveAdapterThinkingLevelValue,
   type ThinkingLevel,
 } from "@coding-agent/ai";
 
@@ -17,34 +17,20 @@ export const orderedThinkingLevels: readonly ThinkingLevel[] = Object.keys(
   THINKING_LEVELS,
 ) as ThinkingLevel[];
 
-function adapterFor(model: Model): "anthropic-messages" | "deepseek-chat-completions" | undefined {
-  if (model.provider === "anthropic") return "anthropic-messages";
-  if (model.provider === "opencode") return "deepseek-chat-completions";
-}
-
 export function isThinkingLevel(value: unknown): value is ThinkingLevel {
   return typeof value === "string" && Object.hasOwn(THINKING_LEVELS, value);
 }
 
-function supportedThinkingLevels(model: Model): readonly ThinkingLevel[] {
-  return orderedThinkingLevels.filter((item) => {
-    if (model.thinkingLevels?.[item] === undefined) return false;
-    const adapter = adapterFor(model);
-    if (adapter === undefined) return true;
-    if (adapter === "deepseek-chat-completions" && !hasVerifiedOpencodeThinkingLevel(model, item)) {
-      return false;
-    }
-    try {
-      resolveAdapterThinkingLevelValue(model, item, adapter);
-      return true;
-    } catch {
-      return false;
-    }
-  });
+function supportedThinkingLevels(model: Model, variant?: ApiVariant): readonly ThinkingLevel[] {
+  return orderedThinkingLevels.filter((item) => isThinkingLevelSupported(model, item, variant));
 }
 
-export function unsupportedThinkingLevel(model: Model, level: ThinkingLevel): string | undefined {
-  const supported = supportedThinkingLevels(model);
+export function unsupportedThinkingLevel(
+  model: Model,
+  level: ThinkingLevel,
+  variant?: ApiVariant,
+): string | undefined {
+  const supported = supportedThinkingLevels(model, variant);
   if (supported.includes(level)) return undefined;
   return unsupportedThinkingLevelMessage(model, level, supported);
 }
@@ -63,9 +49,10 @@ function unsupportedThinkingLevelMessage(
 export function carryThinkingLevel(
   model: Model,
   level: ThinkingLevel | undefined,
+  variant?: ApiVariant,
 ): { readonly thinkingLevel?: ThinkingLevel; readonly notice?: string } {
   if (level === undefined) return {};
-  const supported = supportedThinkingLevels(model);
+  const supported = supportedThinkingLevels(model, variant);
   if (supported.includes(level)) return { thinkingLevel: level };
   const rank = orderedThinkingLevels.indexOf(level);
   const adjusted =
@@ -89,9 +76,11 @@ export function openingThinkingLevel(
   model: Model,
   lastTurn: LastModelTurnThinking | undefined,
   configuredThinkingLevelFor: (model: Model) => ThinkingLevel | undefined,
+  variant?: ApiVariant,
 ) {
   return carryThinkingLevel(
     model,
     lastTurn === undefined ? configuredThinkingLevelFor(model) : lastTurn.thinkingLevel,
+    variant,
   );
 }

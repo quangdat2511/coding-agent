@@ -2066,6 +2066,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       const { thinkingLevel, notice } = carryThinkingLevel(
         checked.value.model,
         models.scopedThinkingLevel?.(checked.value.model) ?? session.thinkingLevel,
+        checked.value.variant,
       );
       useRunModel(
         sessionRunModelOf(
@@ -2100,7 +2101,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       const checked = models.check(session.model);
       if (!checked.ok) return failed(checked.message);
       if (level !== null) {
-        const reason = unsupportedThinkingLevel(checked.value.model, level);
+        const reason = unsupportedThinkingLevel(checked.value.model, level, checked.value.variant);
         if (reason !== undefined) {
           return { ok: false, reason: { code: "unsupported", message: redact(reason) } };
         }

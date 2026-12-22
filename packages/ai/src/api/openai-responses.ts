@@ -2,9 +2,10 @@ import OpenAI from "openai";
 import { calculateCost } from "../cost.ts";
 import type { ThinkingLevel } from "../model-validation.ts";
 import {
+  isThinkingLevelSupported,
   rejectUnsupportedThinkingLevel,
-  resolveAdapterThinkingLevelValue,
   resolveThinkingLevelValue,
+  unsupportedThinkingLevelError,
 } from "../thinking-level.ts";
 import type {
   AssistantContentBlock,
@@ -237,11 +238,15 @@ function thinkingLevelRequestFields(
   if (mapping === "unsupported") {
     rejectUnsupportedThinkingLevel(model, thinkingLevel);
   }
-  const providerValue =
-    mapping === "deepseek_thinking"
-      ? resolveAdapterThinkingLevelValue(model, thinkingLevel, "deepseek-chat-completions")
-      : resolveThinkingLevelValue(model, thinkingLevel);
+  const providerValue = resolveThinkingLevelValue(model, thinkingLevel);
   if (mapping === "deepseek_thinking") {
+    if (!isThinkingLevelSupported(model, thinkingLevel, "chat_completions")) {
+      throw unsupportedThinkingLevelError(
+        model,
+        thinkingLevel,
+        "value is not verified by OpenCode Go",
+      );
+    }
     if (thinkingLevel !== "off") {
       return { reasoning_effort: providerValue, thinking: { type: "enabled" } };
     }

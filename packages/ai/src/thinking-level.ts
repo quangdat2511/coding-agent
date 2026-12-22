@@ -1,5 +1,6 @@
 import { THINKING_LEVELS, type ThinkingLevel } from "./model-validation.ts";
-import type { Model } from "./types.ts";
+import OPENCODE_MODELS from "./providers/opencode.models.json";
+import type { ApiVariant, Model } from "./types.ts";
 
 function isThinkingLevel(value: unknown): value is ThinkingLevel {
   return typeof value === "string" && (THINKING_LEVELS as readonly string[]).includes(value);
@@ -57,25 +58,33 @@ export function resolveThinkingLevelValue(model: Model, thinkingLevel: ThinkingL
   throw unsupportedThinkingLevelError(model, thinkingLevel, supportedText);
 }
 
-/** Resolves a declared level and checks the adapter's additional value constraints. */
-export function resolveAdapterThinkingLevelValue(
+/** Whether this model and request adapter can send the declared provider value for a level. */
+export function isThinkingLevelSupported(
   model: Model,
   thinkingLevel: ThinkingLevel,
-  adapter: "anthropic-messages" | "deepseek-chat-completions",
-): string {
-  const value = resolveThinkingLevelValue(model, thinkingLevel);
-  if (thinkingLevel === "off") {
-    const accepted =
-      adapter === "anthropic-messages"
-        ? value === "disabled" || value === "between_tools"
-        : value === "disabled";
-    if (!accepted) {
-      const detail =
-        adapter === "anthropic-messages"
-          ? 'expected "disabled" or "between_tools"'
-          : 'off must map to "disabled"';
-      throw unsupportedThinkingLevelError(model, thinkingLevel, detail);
-    }
+  variant?: ApiVariant,
+): boolean {
+  let value: string;
+  try {
+    value = resolveThinkingLevelValue(model, thinkingLevel);
+  } catch {
+    return false;
   }
-  return value;
+
+  const requestVariant =
+    variant ??
+    (model.provider === "anthropic"
+      ? "messages"
+      : model.provider === "opencode"
+        ? "chat_completions"
+        : undefined);
+  if (requestVariant === "messages" && thinkingLevel === "off") {
+    return value === "disabled" || value === "between_tools";
+  }
+  if (model.provider === "opencode") {
+    const catalog = (OPENCODE_MODELS as readonly Model[]).find(({ id }) => id === model.id);
+    if (catalog?.thinkingLevels?.[thinkingLevel] !== value) return false;
+    if (thinkingLevel === "off" && value !== "disabled") return false;
+  }
+  return true;
 }

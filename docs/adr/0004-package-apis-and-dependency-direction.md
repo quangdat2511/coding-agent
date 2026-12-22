@@ -970,6 +970,11 @@ top-level public exports are added beyond `ThinkingLevel` (already audited above
 `StreamOptions.thinkingLevel` and `ModelPort.thinkingLevel` use the accepted Thinking Level glossary
 term rather than Pi's `SimpleStreamOptions.reasoning`.
 
+**Amendment (CDA-378).** `ai` exports `isThinkingLevelSupported(model, level, variant?)` as the
+single check for whether a declared Thinking Level can be sent by the selected adapter. The optional
+API variant lets Custom Providers use the same adapter constraints as built-ins. Coding Agent uses
+this check before a run and when carrying a level across model selections.
+
 **Amendment (CDA-374).** The additional AI export `providerLoginFlows` supplies flow metadata
 to Coding Agent. Pi `9841914c71a74d81abe07f751aefd271fd924e63` has no matching public export.
 

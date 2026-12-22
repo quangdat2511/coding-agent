@@ -109,6 +109,7 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
       config.model,
       lastTurn,
       options.configuredThinkingLevelFor,
+      config.variant,
     );
     const next = sessionRunModelOf(
       prepared.withModel({

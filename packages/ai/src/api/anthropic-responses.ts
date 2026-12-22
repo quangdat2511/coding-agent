@@ -1,7 +1,11 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { calculateCost } from "../cost.ts";
 import type { ThinkingLevel } from "../model-validation.ts";
-import { resolveAdapterThinkingLevelValue } from "../thinking-level.ts";
+import {
+  isThinkingLevelSupported,
+  resolveThinkingLevelValue,
+  unsupportedThinkingLevelError,
+} from "../thinking-level.ts";
 import type {
   AssistantMessage,
   CacheRetention,
@@ -278,7 +282,10 @@ function thinkingRequestFields(
   level: ThinkingLevel | undefined,
 ): ThinkingRequestFields {
   if (level === undefined) return {};
-  const value = resolveAdapterThinkingLevelValue(model, level, "anthropic-messages");
+  const value = resolveThinkingLevelValue(model, level);
+  if (!isThinkingLevelSupported(model, level, "messages")) {
+    throw unsupportedThinkingLevelError(model, level, 'expected "disabled" or "between_tools"');
+  }
   if (level !== "off") return { thinking: { type: "adaptive" }, output_config: { effort: value } };
   return { thinking: { type: value as ThinkingOffMode } };
 }

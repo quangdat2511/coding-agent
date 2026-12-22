@@ -1,5 +1,10 @@
 import { homedir } from "node:os";
-import { type Model, resolveCacheRetention, type ThinkingLevel } from "@coding-agent/ai";
+import {
+  type Model,
+  type Provider,
+  resolveCacheRetention,
+  type ThinkingLevel,
+} from "@coding-agent/ai";
 import type { ChildProcessLauncher, ToolAcquirer } from "@coding-agent/tools";
 import { renderTui } from "@coding-agent/tui";
 import {
@@ -238,10 +243,13 @@ export async function runInteractiveWithDirectory(
     return 2;
   }
   if (signal.aborted) return 130;
-  const refuseUnsupportedThinking = (model: Model): ExitCode | undefined => {
+  const refuseUnsupportedThinking = (
+    model: Model,
+    variant?: Provider["variant"],
+  ): ExitCode | undefined => {
     const { thinking } = options.args;
     if (thinking === undefined || thinking === "default") return undefined;
-    const reason = unsupportedThinkingLevel(model, thinking);
+    const reason = unsupportedThinkingLevel(model, thinking, variant);
     return reason === undefined ? undefined : refuse(`--thinking: ${reason}`);
   };
   // Check references that Extension setup cannot change before taking a lock or opening a Worktree.
@@ -267,7 +275,7 @@ export async function runInteractiveWithDirectory(
         credentials,
       );
       if (!checked.ok) return refuse(checked.message);
-      const refused = refuseUnsupportedThinking(checked.value.model);
+      const refused = refuseUnsupportedThinking(checked.value.model, checked.value.variant);
       if (refused !== undefined) return refused;
     }
   }
@@ -587,7 +595,7 @@ export async function runInteractiveWithDirectory(
     let thinkingLevel: ThinkingLevel | undefined;
     if (thinking !== undefined && thinking !== "default") {
       if (givenModel === undefined) {
-        const refused = refuseUnsupportedThinking(chosen.value.model);
+        const refused = refuseUnsupportedThinking(chosen.value.model, chosen.value.variant);
         if (refused !== undefined) return refused;
       }
       thinkingLevel = thinking;
@@ -596,6 +604,7 @@ export async function runInteractiveWithDirectory(
         chosen.value.model,
         resumed?.lastTurn,
         configuredThinkingLevelFor,
+        chosen.value.variant,
       );
       thinkingLevel = carried.thinkingLevel;
       if (carried.notice !== undefined) startupNotices.push(carried.notice);
