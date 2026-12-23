@@ -19,6 +19,8 @@ describe("formatHotkeys", () => {
       "  Ctrl+N                start a new Session (session.new)",
       "  Ctrl+R                open the Session picker (picker.open)",
       "  Ctrl+L                open the Model selector (model.open)",
+      "  Ctrl+T                open the Thinking Level mode (thinking.open)",
+      "  Shift+Tab             step to the next Thinking Level (thinking.step)",
       "  Esc / Ctrl+C          cancel the run, or quit when pressed twice (run.cancel)",
       "  Ctrl+O                show or hide Tool Call outputs and Compaction notes (details.toggle)",
       "  Alt+T                 show or collapse the reasoning (thinking.toggle)",
@@ -40,6 +42,10 @@ describe("formatHotkeys", () => {
       "Model selector:",
       "  Enter                 select the model (model.select)",
       "  Tab                   toggle Available Models and all models (model.toggleAll)",
+      "  Esc                   go back (mode.leave)",
+      "  Ctrl+C                cancel the run, or quit when pressed twice (run.cancel)",
+      "Thinking Level mode:",
+      "  Enter                 select the Thinking Level (thinking.set)",
       "  Esc                   go back (mode.leave)",
       "  Ctrl+C                cancel the run, or quit when pressed twice (run.cancel)",
     ]);
@@ -105,7 +111,7 @@ describe("/hotkeys in the Session view", () => {
         clientAction: { type: "show_hotkeys" },
       }),
     });
-    const terminal = createTestTerminal(100, 70);
+    const terminal = createTestTerminal(100, 84);
     const tui = mountOn(terminal, { sessionView: [FIRST], ...model }, handlers);
     await tui.flush();
     const showHotkeys = async () => {

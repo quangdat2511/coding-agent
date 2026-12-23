@@ -81,6 +81,11 @@ It groups models by Model Provider, with each provider's Credential Status, and 
 Models until Tab shows them all.
 _Avoid_: Model picker, model menu, model dialog
 
+**Thinking Level mode**:
+The full-height list, opened with `Ctrl+T`, from which the person sets the Thinking Level for the
+next Agent Run: default, then the levels the selected model declares.
+_Avoid_: Effort picker, reasoning menu
+
 **Approval overlay**:
 The box drawn over the bottom of the Session view while an Approval is pending. It shows the tool
 and its mutation summary; the person allows with `y`, or denies with `n` and then types an optional

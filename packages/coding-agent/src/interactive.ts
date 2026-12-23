@@ -40,6 +40,7 @@ import { openBrowser } from "./open-browser.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
 import { discoverPromptTemplates } from "./prompt-templates.ts";
 import {
+  findModel,
   modelInventoryOf,
   type ProviderDirectoryStartup,
   prepareDirectoryStartup,
@@ -101,7 +102,11 @@ import {
   type SkillDiagnostic,
   type SkillDiscoveryResult,
 } from "./skills.ts";
-import { openingThinkingLevel, unsupportedThinkingLevel } from "./thinking-level.ts";
+import {
+  openingThinkingLevel,
+  supportedThinkingLevels,
+  unsupportedThinkingLevel,
+} from "./thinking-level.ts";
 import { startInteractiveProjectTrust } from "./trust/interactive.ts";
 import { type AttachOptions, attachTui, type RenderTui } from "./tui-adapter.ts";
 import { gitThrough, type OpenedWorktree, openWorktree } from "./worktree.ts";
@@ -804,6 +809,12 @@ export async function runInteractiveWithDirectory(
         }),
       models: {
         check,
+        thinkingLevels: ({ provider, id }) => {
+          const model = findModel(providerDirectory.reader.snapshot(), provider, id);
+          return model === undefined
+            ? []
+            : supportedThinkingLevels(model, providerDirectory.execution.variant(provider));
+        },
         prepare: prepared.withModel,
         scopedThinkingLevel,
         list: (current) => {

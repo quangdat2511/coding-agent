@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { render } from "ink";
+import stringWidth from "string-width";
 import { wantedAutocompleteRows } from "./autocomplete.ts";
 import { createAutocompleteController } from "./autocomplete-controller.ts";
 import { StylingProvider, stylingAllowed } from "./colors.ts";
@@ -91,6 +92,7 @@ import {
   describeSendNowRefusal,
   describeSettingsGetRefusal,
   describeSubmitRefusal,
+  describeThinkingLevelRefusal,
   NEW_SESSION_DURING_RUN,
   newSessionConfirmation,
   newSessionStarted,
@@ -122,9 +124,16 @@ import {
   settingReplied,
   settingsStep,
 } from "./settings-state.ts";
+import {
+  nextThinkingLevel,
+  openThinkingLevelMode,
+  type ThinkingLevelState,
+  thinkingLevelRows,
+} from "./thinking-level-mode.ts";
 import type {
   PendingApproval,
   SessionViewEntry,
+  TuiActions,
   TuiArgumentCompletionItem,
   TuiClientAction,
   TuiHandle,
@@ -270,6 +279,8 @@ export function renderTui(props: {
   return { update, unmount };
 }
 
+const NO_THINKING_LEVELS = "This model declares no Thinking Levels. Using default.";
+
 export function mountTui(
   props: TuiProps,
   streams: TuiStreams,
@@ -337,6 +348,8 @@ export function mountTui(
   let modelSelectorTop = 0;
   let modelPageSize = 1;
   let selectingModel = false;
+  let thinkingLevelOpenings = 0;
+  let thinkingLevelTop = 0;
   let settingsOpenings = 0;
   let settingsListTop = 0;
   // The order in which the Approval and the Extension Dialogs first showed in the model. They share
@@ -488,6 +501,7 @@ export function mountTui(
       mode === "dialog" ||
       mode === "picker" ||
       mode === "modelSelector" ||
+      mode === "thinkingLevel" ||
       isSettingsMode(mode);
     const widgets = stripHidden ? [] : widgetRows(model.widgets, inner);
     const statuses = extensionStatusSpans(model.statuses, inner);
@@ -509,15 +523,21 @@ export function mountTui(
     const activeModel = model.run?.selection;
     const describeModel = (selection: Pick<TuiModel["session"], "model" | "thinkingLevel">) =>
       `${modelRef(selection.model)} · thinking ${selection.thinkingLevel ?? "default"}`;
+    const levelKey =
+      mode === "prompt" ? firstKeyLabel(bindings, "prompt", "thinking.open", hints) : undefined;
+    const withLevelHint = (line: string) => {
+      const labelled = `${line} · ${levelKey} level`;
+      return levelKey !== undefined && stringWidth(labelled) <= inner ? labelled : line;
+    };
     const modelLines =
       model.run === undefined
-        ? [`Selected: ${describeModel(selectedModel)}`]
+        ? [withLevelHint(`Selected: ${describeModel(selectedModel)}`)]
         : activeModel === undefined
           ? []
           : [
-              `Now: ${describeModel(activeModel)}`,
+              withLevelHint(`Now: ${describeModel(activeModel)}`),
               ...(!sameModel(activeModel.model, selectedModel.model) ||
-              activeModel.thinkingLevel !== selectedModel.thinkingLevel
+              (activeModel.thinkingLevel ?? null) !== (selectedModel.thinkingLevel ?? null)
                 ? [`Next: ${describeModel(selectedModel)}`]
                 : []),
             ];
@@ -630,6 +650,7 @@ export function mountTui(
       case "settings":
       case "settingsFilter":
       case "settingsEdit":
+      case "thinkingLevel":
         return mode;
       case "approval":
         return summaryRows === 0 ? "denyOnly" : "approval";
@@ -740,6 +761,11 @@ export function mountTui(
       modelSelectorTop = selector.top;
       modelPageSize = selector.pageSize;
     }
+    const thinking =
+      mode === "thinkingLevel" && input.thinkingLevel !== undefined
+        ? thinkingLevelRows(input.thinkingLevel, viewportHeight, thinkingLevelTop)
+        : undefined;
+    if (thinking !== undefined) thinkingLevelTop = thinking.top;
     let settings: SettingsLayout | undefined;
     if (isSettingsMode(mode) && input.settings !== undefined) {
       const size = { columns: inner, height: viewportHeight };
@@ -792,7 +818,7 @@ export function mountTui(
           title={sessionTitle(model.session, home)}
           state={runState(model, columns, now())}
           picker={picker}
-          modelSelector={selector?.rows}
+          modelControlRows={selector?.rows ?? thinking?.rows}
           modelLines={modelLines}
           settings={settings?.rows}
           widgets={frame.widgets > 0 ? widgets : []}
@@ -992,6 +1018,13 @@ export function mountTui(
             moveSelection(action.direction);
           } else if (mode === "picker") {
             movePicker(action.direction);
+          } else if (mode === "thinkingLevel" && input.thinkingLevel !== undefined) {
+            const state = input.thinkingLevel;
+            const selected = Math.max(
+              0,
+              Math.min(state.levels.length - 1, state.selected + action.direction),
+            );
+            input = { ...input, thinkingLevel: { ...state, selected } };
           } else if (isSettingsMode(mode)) {
             stepSettings(action);
           } else if (mode === "dialog" && dialog?.kind === "select") {
@@ -1028,6 +1061,21 @@ export function mountTui(
           break;
         case "openModelSelector":
           if (mode === "prompt") openModelSelector("");
+          break;
+        case "openThinkingLevel":
+          if (mode === "prompt") openThinkingLevel();
+          break;
+        case "stepThinkingLevel":
+          if (mode === "prompt") stepThinkingLevel();
+          break;
+        case "confirmThinkingLevel":
+          if (mode === "thinkingLevel" && input.thinkingLevel !== undefined) {
+            const state = input.thinkingLevel;
+            if (!state.pending && frame.sessionViewHeight > 0) {
+              input = { ...input, thinkingLevel: { ...state, pending: true } };
+              void changeThinkingLevel(state.levels[state.selected] ?? null, state);
+            }
+          }
           break;
         case "selectModel":
           if (mode === "modelSelector" && frame.sessionViewHeight >= 3) confirmModel();
@@ -1092,6 +1140,8 @@ export function mountTui(
             input = { ...input, picker: undefined };
           } else if (mode === "modelSelector") {
             input = { ...input, modelSelector: undefined };
+          } else if (mode === "thinkingLevel") {
+            input = { ...input, thinkingLevel: undefined };
           } else if (isSettingsMode(mode)) {
             stepSettings(action);
           }
@@ -1316,6 +1366,12 @@ export function mountTui(
       case "open_model_selector":
         openModelSelector(action.query);
         draw();
+        break;
+      case "open_thinking_level":
+        if (modeNow() === "prompt") {
+          openThinkingLevel();
+          draw();
+        }
         break;
       case "open_settings":
         openSettings();
@@ -1548,6 +1604,7 @@ export function mountTui(
       ...input,
       settings: undefined,
       modelSelector: undefined,
+      thinkingLevel: undefined,
       picker: { taken: new Map() },
     };
     handlers.onAction("session.list", {}).then(
@@ -1592,6 +1649,7 @@ export function mountTui(
       ...input,
       picker: undefined,
       settings: undefined,
+      thinkingLevel: undefined,
       modelSelector: {
         opening,
         query: { text, cursor: text.length, start: 0 },
@@ -1673,10 +1731,67 @@ export function mountTui(
     })();
   }
 
+  function openThinkingLevel() {
+    thinkingLevelTop = 0;
+    autocomplete.reset();
+    input = {
+      ...input,
+      thinkingLevel: openThinkingLevelMode(model.session, ++thinkingLevelOpenings),
+    };
+  }
+
+  function stepThinkingLevel() {
+    const { session } = model;
+    if (!session.thinkingLevels?.length && session.thinkingLevel == null) {
+      showNotice(NO_THINKING_LEVELS);
+      return;
+    }
+    void changeThinkingLevel(nextThinkingLevel(session));
+  }
+
+  async function changeThinkingLevel(
+    level: TuiActions["thinking.set"]["args"]["level"],
+    opened?: ThinkingLevelState,
+  ) {
+    const { id: sessionId, modelSelectionRevision } = model.session;
+    const expectedSelectionRevision =
+      opened === undefined ? modelSelectionRevision : opened.modelSelectionRevision;
+    let refusal: string | undefined;
+    try {
+      const answer = await handlers.onAction("thinking.set", {
+        level,
+        ...(expectedSelectionRevision === undefined ? {} : { expectedSelectionRevision }),
+      });
+      if (!answer.ok) refusal = describeThinkingLevelRefusal(answer.reason);
+    } catch (error) {
+      refusal = `Could not set Thinking Level: ${messageOf(error)}`;
+    }
+    if (unmounted !== undefined || model.session.id !== sessionId) return;
+    if (opened !== undefined) {
+      const current = input.thinkingLevel;
+      if (current?.opening !== opened.opening) return;
+      input = {
+        ...input,
+        thinkingLevel: refusal === undefined ? undefined : { ...current, pending: false },
+      };
+    }
+    if (refusal !== undefined) showNotice(refusal);
+    else if (opened !== undefined) draw();
+    else if (level === null && !model.session.thinkingLevels?.length) {
+      showNotice(NO_THINKING_LEVELS);
+    }
+  }
+
   function openSettings() {
     const opening = ++settingsOpenings;
     settingsListTop = 0;
-    input = { ...input, picker: undefined, modelSelector: undefined, settings: OPENED_SETTINGS };
+    input = {
+      ...input,
+      picker: undefined,
+      modelSelector: undefined,
+      thinkingLevel: undefined,
+      settings: OPENED_SETTINGS,
+    };
     const close = (notice: string) => {
       input = { ...input, settings: undefined };
       showNotice(notice);
@@ -1818,7 +1933,13 @@ export function mountTui(
       position = FOLLOWING;
       toggled = undefined;
       hotkeys = [];
-      input = { ...input, selected: undefined, edit: undefined, modelSelector: undefined };
+      input = {
+        ...input,
+        selected: undefined,
+        edit: undefined,
+        modelSelector: undefined,
+        thinkingLevel: undefined,
+      };
       return;
     }
     const { items } = next.queue;

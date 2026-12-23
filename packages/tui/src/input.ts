@@ -8,6 +8,7 @@ import {
   type SettingsState,
   settingsMode,
 } from "./settings-state.ts";
+import type { ThinkingLevelState } from "./thinking-level-mode.ts";
 import type { PendingApproval, TuiSessionHolder, TuiSessionListEntry } from "./types.ts";
 
 // The input policy: which mode has the keyboard and what each key press or paste means in it. It
@@ -30,6 +31,7 @@ export type InputMode =
   | "edit"
   | "picker"
   | "modelSelector"
+  | "thinkingLevel"
   | SettingsMode
   | "approval"
   | "reason"
@@ -76,6 +78,7 @@ export interface InputState {
   readonly quitPending?: number;
   readonly picker?: PickerState;
   readonly modelSelector?: ModelSelectorState;
+  readonly thinkingLevel?: ThinkingLevelState;
   readonly settings?: SettingsState;
   // The Extension Dialog on top: its text, selection and whether a key has been accepted for it.
   // It starts again for each dialog.
@@ -109,6 +112,7 @@ export function inputMode(
       return "picker";
     }
     if (state.modelSelector !== undefined) return "modelSelector";
+    if (state.thinkingLevel !== undefined) return "thinkingLevel";
     if (state.settings !== undefined) {
       return settingsMode(state.settings);
     }
@@ -208,6 +212,9 @@ export type KeyAction =
   | { readonly kind: "newSession" }
   | { readonly kind: "openModelSelector" }
   | { readonly kind: "selectModel" }
+  | { readonly kind: "openThinkingLevel" }
+  | { readonly kind: "confirmThinkingLevel" }
+  | { readonly kind: "stepThinkingLevel" }
   | { readonly kind: "toggleAllModels" }
   | { readonly kind: "moveModel"; readonly direction: -1 | 1; readonly page: boolean }
   // Ctrl+R: opens the Session picker.
@@ -312,6 +319,7 @@ const MODES: Record<InputMode, ModePolicy> = {
   edit: { key: routeEditKey, paste: (text) => insert(text, LINES) },
   picker: { key: routePickerKey, paste: () => [] },
   modelSelector: { key: routeModelSelectorKey, paste: (text) => insert(text, ONE_ROW) },
+  thinkingLevel: { key: routeThinkingLevelKey, paste: () => [] },
   settings: { key: routeSettingsKey, paste: () => [] },
   settingsFilter: { key: routeSettingsFilterKey, paste: (text) => insert(text, ONE_ROW) },
   settingsEdit: { key: routeSettingsText, paste: (text) => insert(text, ONE_ROW) },
@@ -373,6 +381,10 @@ function routePromptKey(input: string, key: KeyPress, bindings: KeyBindings): re
       return [{ kind: "newSession" }];
     case "model.open":
       return [{ kind: "openModelSelector" }];
+    case "thinking.open":
+      return [{ kind: "openThinkingLevel" }];
+    case "thinking.step":
+      return [{ kind: "stepThinkingLevel" }];
     case "picker.open":
       return [{ kind: "openPicker" }];
     case "details.toggle":
@@ -476,6 +488,33 @@ function settingsAction(
   const pressed = (keyString: string) =>
     matchesKey(keyString, input, keyString.length === 1 ? withoutShift : key);
   return actions.find(([keys]) => keys.some(pressed))?.[1];
+}
+
+function routeThinkingLevelKey(
+  input: string,
+  key: KeyPress,
+  bindings: KeyBindings,
+): readonly KeyAction[] {
+  const binding = bindingOf(bindings, "thinkingLevel", input, key);
+  switch (binding) {
+    case "thinking.set":
+      return [{ kind: "confirmThinkingLevel" }];
+    case "mode.leave":
+      return [LEAVE];
+    case "run.cancel":
+      return [CANCEL];
+    case undefined:
+      break;
+    default: {
+      const unhandled: never = binding;
+      throw new Error(`Unhandled Thinking Level mode binding: ${String(unhandled)}`);
+    }
+  }
+  if (!key.ctrl && !key.shift && !key.meta) {
+    if (key.upArrow) return [{ kind: "select", direction: -1 }];
+    if (key.downArrow) return [{ kind: "select", direction: 1 }];
+  }
+  return [];
 }
 
 function routeModelSelectorKey(

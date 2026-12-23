@@ -132,6 +132,36 @@ describe.skipIf(noPseudoTerminal)("Slash Commands typed into the Full-screen TUI
     });
   }, 60_000);
 
+  it("opens /thinking, steps levels with terminal keys, and sets default without sending a request", async () => {
+    await onTerminal(async ({ press, see, sent }) => {
+      press("/thinking");
+      await see((screen) => screen.includes("› /thinking"), "the typed Thinking Level command");
+      press(ENTER);
+      await see(
+        (screen) => screen.includes("default · send no value; Model Provider decides"),
+        "the Thinking Level mode",
+      );
+      press("\u001b");
+      await see(
+        (screen) => screen.includes("thinking default · Ctrl+T level"),
+        "the unchanged selected Thinking Level",
+      );
+      press("\u001b[Z");
+      await see(
+        (screen) => screen.includes("thinking low · Ctrl+T level"),
+        "the next declared Thinking Level",
+      );
+      press("/thinking default");
+      await see((screen) => screen.includes("› /thinking default"), "the explicit default command");
+      press(ENTER);
+      await see(
+        (screen) => screen.includes("thinking default · Ctrl+T level"),
+        "the requested provider default",
+      );
+      expect(await sent()).toEqual([]);
+    });
+  }, 60_000);
+
   it("completes a Prompt Template from the list and sends the model its expanded text", async () => {
     await onTerminal(async ({ press, see, sent }) => {
       press("/rev");

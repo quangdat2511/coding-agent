@@ -71,7 +71,7 @@ function screenWithHints(hints: string, screenRows: number, ...rows: string[]): 
     ...sessionView.map(framed),
     `├${"─".repeat(WIDTH - 2)}┤`,
     framed("›"),
-    framed("Selected: google/gemini-test · thinking default"),
+    framed("Selected: google/gemini-test · thinking default · Ctrl+T level"),
     framed("↑0 ↓0"),
     border("╰╯", hints),
   ];

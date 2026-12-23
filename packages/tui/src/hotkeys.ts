@@ -27,6 +27,9 @@ const DESCRIPTIONS: Readonly<Record<BuiltinBinding, string>> = {
   "session.new": "start a new Session",
   "picker.open": "open the Session picker",
   "model.open": "open the Model selector",
+  "thinking.open": "open the Thinking Level mode",
+  "thinking.step": "step to the next Thinking Level",
+  "thinking.set": "select the Thinking Level",
   "model.select": "select the model",
   "model.toggleAll": "toggle Available Models and all models",
   "run.cancel": "cancel the run, or quit when pressed twice",
@@ -47,6 +50,7 @@ const CONTEXT_TITLES: Readonly<Record<KeyContext, string>> = {
   edit: "Edit of a queued item",
   picker: "Session picker",
   modelSelector: "Model selector",
+  thinkingLevel: "Thinking Level mode",
 };
 
 interface HotkeyRow {

@@ -7,7 +7,6 @@ import type { EditorView } from "./editor.ts";
 import type { DialogGeometry, DialogView } from "./extension-ui.ts";
 import { Footer } from "./footer.tsx";
 import type { KeyPress } from "./input.ts";
-import type { ModelSelectorRow } from "./model-selector.ts";
 import { ApprovalOverlay, ExtensionDialogOverlay, type OverlayGeometry } from "./overlay.tsx";
 import type { PickerMark, PickerRow } from "./picker.ts";
 import { BADGE_COLUMNS, EDIT_MARKER, type QueueStripRow, textColumn } from "./queue-strip.ts";
@@ -17,7 +16,13 @@ import type { SettingsRow } from "./settings-layout.ts";
 import { SettingsView } from "./settings-view.tsx";
 import { useTerminalInput, type WheelDirection } from "./terminal-input.ts";
 import { fit, oneLine, oneRow, truncate } from "./text.ts";
-import type { ExtensionStyledSpan, PendingApproval, TuiModel, TuiSession } from "./types.ts";
+import type {
+  ExtensionStyledSpan,
+  ModelControlRow,
+  PendingApproval,
+  TuiModel,
+  TuiSession,
+} from "./types.ts";
 
 // The stage 1 frame (ADR 0009 §8.2): a border around the whole screen. The top border shows the
 // Repository Root, branch, and Session name, with the run state on the right. Inside, top to
@@ -240,7 +245,7 @@ export function Frame({
   title,
   state,
   picker,
-  modelSelector,
+  modelControlRows,
   modelLines,
   settings,
   widgets,
@@ -269,7 +274,7 @@ export function Frame({
   state: { readonly text: string; readonly color: string };
   // The rows of the Session picker while it is open, drawn in place of the Session view.
   picker: readonly PickerRow[] | undefined;
-  modelSelector: readonly ModelSelectorRow[] | undefined;
+  modelControlRows: readonly ModelControlRow[] | undefined;
   modelLines: readonly string[];
   settings: readonly SettingsRow[] | undefined;
   // The rows of the Extension Widgets, as many as the layout gives them: all or none.
@@ -326,9 +331,9 @@ export function Frame({
         <Sides height={layout.sessionViewHeight} inner={inner}>
           {picker !== undefined ? (
             <PickerView rows={picker} height={layout.sessionViewHeight} />
-          ) : modelSelector !== undefined ? (
+          ) : modelControlRows !== undefined ? (
             <Box flexDirection="column" height={layout.sessionViewHeight}>
-              {modelSelector.map((row, index) => {
+              {modelControlRows.map((row, index) => {
                 const lead = oneRow(row.text);
                 if (row.dimSuffix !== undefined) {
                   const prefix = truncate(lead, inner);

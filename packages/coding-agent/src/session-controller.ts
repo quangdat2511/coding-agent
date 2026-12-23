@@ -101,11 +101,11 @@ import {
 import { expandSkillInvocation } from "./skill-expansion.ts";
 import type { Skill } from "./skills.ts";
 import {
-  type BuiltinSlashCommandName,
   buildSlashCommandRegistry,
   type ExtensionCommandRegistration,
   formatHelpGroups,
   type SlashCommandEntry,
+  type SlashCommandLookup,
   type SlashCommandRegistry,
 } from "./slash-commands.ts";
 import { redactSessionLogEntry } from "./stored-events.ts";
@@ -125,7 +125,10 @@ import { accumulateSessionUsage, type SessionUsage, stripRawUsage } from "./turn
 // The first physical Model Turn supplies the model for the optional naming request (ADR 0009 §4.10).
 
 export interface ControllerState {
-  readonly session: RunModelSelection & {
+  readonly session: Pick<RunModelSelection, "model"> & {
+    readonly modelSelectionRevision?: number;
+    readonly thinkingLevel?: ThinkingLevel | null;
+    readonly thinkingLevels?: readonly ThinkingLevel[];
     readonly id: string;
     // Empty until the first Coding Task, then its first line until the model names the Session.
     readonly name: string;
@@ -207,6 +210,9 @@ export type Reply<Ok extends object, Refusal extends { readonly code: string }> 
 
 type Stopping = { readonly code: "stopping" };
 type Failed = { readonly code: "failed"; readonly message: string };
+type ThinkingLevelRefusal =
+  | { readonly code: "stale" }
+  | { readonly code: "unsupported"; readonly message: string };
 type Settled = { readonly code: "settled" };
 type RunActive = { readonly code: "run_active" };
 type FollowUpsWaiting = { readonly code: "follow_ups_waiting"; readonly count: number };
@@ -242,6 +248,7 @@ export type ClientAction =
   | { readonly type: "open_picker" }
   | { readonly type: "open_settings" }
   | { readonly type: "open_model_selector"; readonly query: string }
+  | { readonly type: "open_thinking_level" }
   | { readonly type: "show_hotkeys" }
   | { readonly type: "confirm_new"; readonly count: number }
   | { readonly type: "confirm_quit"; readonly count: number };
@@ -264,17 +271,11 @@ export interface ControllerActions {
     readonly reply: Promise<Reply<object, Compacting | ModelSelectionRefusal | Failed | Stopping>>;
   };
   readonly "thinking.set": {
-    readonly args: { readonly level: ThinkingLevel | null };
-    readonly reply: Promise<
-      Reply<
-        object,
-        | Compacting
-        | Failed
-        | Stopping
-        | { code: "stale" }
-        | { code: "unsupported"; message: string }
-      >
-    >;
+    readonly args: {
+      readonly level: ThinkingLevel | null;
+      readonly expectedSelectionRevision?: number;
+    };
+    readonly reply: Promise<Reply<object, Compacting | Failed | Stopping | ThinkingLevelRefusal>>;
   };
   readonly "session.new": {
     // Switches to a new Session with the current Session's model. `discard` is the number of
@@ -324,6 +325,7 @@ export interface ControllerActions {
         | Reloading
         | SigningIn
         | InvalidArgs
+        | ThinkingLevelRefusal
         | AmbiguousCommand
         | UnknownSkill
         | FocusTooLong
@@ -626,6 +628,7 @@ export interface SessionControllerOptions extends SessionRunModel {
   readonly models?: {
     readonly check: (model: ModelId) => CheckedModel;
     readonly list?: (current: ModelId) => SessionModelList;
+    readonly thinkingLevels?: (current: ModelId) => readonly ThinkingLevel[];
     readonly resolveReference?: (reference: string) => ModelId | undefined;
     readonly prepare: (model: SessionModelConfig) => ModelAgentRuns;
     readonly scopedThinkingLevel?: (
@@ -1018,6 +1021,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   let reloading = false;
   // Incremented on Session switch (`adopt`) and `extensions.reload` to reject stale async `submit`s.
   let sessionGeneration = 0;
+  let modelSelectionRevision = 0;
   let reloadGeneration = 0;
   // Revision-locked systemPrompt synchronization against dynamic tool registry updates (CDA-508).
   let toolRegistryRevision = 0;
@@ -1154,6 +1158,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     const ui = options.extensionUi?.state();
     const loginDialog = options.logins?.dialog();
     const shortcuts = heldShortcuts ?? ui?.shortcuts ?? [];
+    const thinkingLevels = options.models?.thinkingLevels?.(session.model);
     return {
       session: {
         id: session.id,
@@ -1161,7 +1166,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
         root: session.root,
         gitBranch,
         model: redactModel(session.model, redact),
-        ...(session.thinkingLevel === undefined ? {} : { thinkingLevel: session.thinkingLevel }),
+        modelSelectionRevision,
+        thinkingLevel: session.thinkingLevel ?? null,
+        ...(thinkingLevels === undefined ? {} : { thinkingLevels }),
         ...(options.getAutoCompactEnabled === undefined
           ? {}
           : { autoCompactEnabled: options.getAutoCompactEnabled() }),
@@ -1811,7 +1818,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   const isAllowedDuringRun = (command: string): boolean =>
-    command === "help" || command === "hotkeys" || command === "settings" || command === "model";
+    command === "help" ||
+    command === "hotkeys" ||
+    command === "settings" ||
+    command === "model" ||
+    command === "thinking";
 
   // Runs a discard-confirming built-in (`/new` or `/quit`): executes immediately when no Follow-ups
   // wait, or returns the matching `ClientAction` with the waiting count (ADR 0014 §1.2, §2.3).
@@ -1856,14 +1867,16 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return { ok: false, reason } as const;
   }
 
-  async function dispatchBuiltin(
-    name: BuiltinSlashCommandName,
-    {
-      focus,
-      reference,
-      provider,
-    }: { readonly focus?: string; readonly reference?: string; readonly provider?: string },
-  ): ControllerActions["session.submit"]["reply"] {
+  async function dispatchBuiltin({
+    name,
+    focus,
+    reference,
+    provider,
+    thinkingLevel,
+  }: Extract<
+    SlashCommandLookup,
+    { kind: "builtin" }
+  >): ControllerActions["session.submit"]["reply"] {
     if (!isAllowedDuringRun(name) && active !== undefined) return refused("run_active");
     switch (name) {
       case "new":
@@ -1899,6 +1912,13 @@ export function createSessionController(options: SessionControllerOptions): Sess
             query: redact(query),
           },
         };
+      }
+      case "thinking": {
+        if (thinkingLevel === undefined) {
+          return { ok: true, handled: true, clientAction: { type: "open_thinking_level" } };
+        }
+        const reply = await setThinkingLevel({ level: thinkingLevel });
+        return reply.ok ? { ok: true, handled: true } : { ok: false, reason: reply.reason };
       }
       case "settings":
         return { ok: true, handled: true, clientAction: { type: "open_settings" } };
@@ -1958,7 +1978,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       };
     }
     if (lookedUp.kind === "builtin") {
-      return dispatchBuiltin(lookedUp.name, lookedUp);
+      return dispatchBuiltin(lookedUp);
     }
     if (lookedUp.kind === "ambiguous_command") {
       return {
@@ -2288,9 +2308,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
           ? failed(checked.message)
           : { ok: false, reason: { code: checked.code, message: redact(checked.message) } };
       }
-      const { thinkingLevel, notice } = carryThinkingLevel(
+      const requested = models.scopedThinkingLevel?.(checked.value.model) ?? session.thinkingLevel;
+      const { thinkingLevel } = carryThinkingLevel(
         checked.value.model,
-        models.scopedThinkingLevel?.(checked.value.model) ?? session.thinkingLevel,
+        requested,
         checked.value.variant,
       );
       useRunModel(
@@ -2301,40 +2322,49 @@ export function createSessionController(options: SessionControllerOptions): Sess
           }),
         ),
       );
-      adjustment = notice;
+      if (requested !== thinkingLevel) {
+        adjustment = `Adjusted ${requested} → ${thinkingLevel ?? "default"}.`;
+      }
     } catch (error) {
       const message = redact(messageOf(error));
       notify(message, "warning");
       return failed(message);
     }
+    modelSelectionRevision += 1;
     if (onDisk) trySave((file) => saveSelection(file, now()));
     measureContext();
-    if (adjustment !== undefined) notify(adjustment, "warning");
     publishState();
-    notifySelectionChange();
+    notifySelectionChange(adjustment);
     return ok;
   }
 
-  function notifySelectionChange(): void {
+  function notifySelectionChange(adjustment?: string): void {
     const describe = (selection: RunModelSelection, withLabel: boolean) => {
       const { provider, id } = selection.model;
       const level = selection.thinkingLevel ?? "default";
       return `${provider}/${id} · ${withLabel ? "thinking " : ""}${level}`;
     };
-    notify(
+    const message =
       active === undefined
         ? `Model: ${describe(session, true)}`
-        : `Next Agent Run uses ${describe(session, true)}. This run keeps ${describe(active.selection, false)}.`,
-    );
+        : `Next Agent Run uses ${describe(session, true)}. This run keeps ${describe(active.selection, false)}.`;
+    notify(adjustment === undefined ? message : `${message} ${adjustment}`);
   }
 
   async function setThinkingLevel({
     level,
+    expectedSelectionRevision,
   }: ControllerActions["thinking.set"]["args"]): ControllerActions["thinking.set"]["reply"] {
     if (stopping) return refused("stopping");
     if (compaction !== undefined) return refused("compacting");
     if (switching || transitioning || reloading) return refused("stale");
     if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
+    if (
+      expectedSelectionRevision !== undefined &&
+      expectedSelectionRevision !== modelSelectionRevision
+    ) {
+      return refused("stale");
+    }
     const models = options.models;
     if (models === undefined) return failed("Thinking Level selection is unavailable");
     try {
@@ -2376,6 +2406,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     waiting = undefined;
     sessionGeneration += 1;
     const opened = next.open();
+    modelSelectionRevision += 1;
     session.id = opened.id;
     session.name = redact(opened.name ?? "");
     useRunModel(next);
@@ -2603,20 +2634,16 @@ export function createSessionController(options: SessionControllerOptions): Sess
         for (const text of reloadedKeys.notices) notify(text, "warning");
       }
       const { loaded, failed: failedEntries, skipped } = result;
-      // The shortcuts and Slash Commands the reloaded Extensions and Prompt Templates registered
-      // and the keys of the Keybindings File are in the state now.
-      heldShortcuts = undefined;
-      publishState();
       return redactValue({ ok: true, loaded, failed: failedEntries, skipped }, redact);
     } catch (error) {
       return failed(messageOf(error));
     } finally {
       reloading = false;
-      // The reload ended early, but the Extensions may have been loaded again.
-      if (heldShortcuts !== undefined) {
-        heldShortcuts = undefined;
-        if (!stopping) publishState();
-      }
+      heldShortcuts = undefined;
+      // A failed reload can still replace providers. Publish the new revision with the resulting
+      // choices once the reload has settled so a client can reopen the mode and retry.
+      modelSelectionRevision += 1;
+      if (!stopping) publishState();
     }
   }
 

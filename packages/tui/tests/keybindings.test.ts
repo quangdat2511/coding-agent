@@ -178,11 +178,11 @@ describe("resolveKeyBindings", () => {
   it("replaces the default keys of an action with the file's, in every set", () => {
     for (const set of ["standard", "windows"] as const) {
       const { bindings, problems } = resolve(
-        { "session.new": ["ctrl+t"], "prompt.followUp": ["ctrl+shift+f", "alt+f"] },
+        { "session.new": ["ctrl+y"], "prompt.followUp": ["ctrl+shift+f", "alt+f"] },
         set,
       );
       expect(problems).toEqual([]);
-      expect(bindings.prompt["session.new"]).toEqual(["ctrl+t"]);
+      expect(bindings.prompt["session.new"]).toEqual(["ctrl+y"]);
       expect(bindings.prompt["prompt.followUp"]).toEqual(["ctrl+shift+f", "alt+f"]);
       // The rest is as it was.
       expect(bindings.prompt["picker.open"]).toEqual(["ctrl+r"]);
@@ -192,9 +192,9 @@ describe("resolveKeyBindings", () => {
 
   it("starts from the Windows defaults and leaves the standard ones alone", () => {
     expect(
-      resolve({ "session.new": ["ctrl+t"] }, "windows").bindings.prompt["prompt.followUp"],
+      resolve({ "session.new": ["ctrl+y"] }, "windows").bindings.prompt["prompt.followUp"],
     ).toEqual(["ctrl+q", "alt+enter"]);
-    expect(resolve({ "session.new": ["ctrl+t"] }).bindings.prompt["prompt.followUp"]).toEqual([
+    expect(resolve({ "session.new": ["ctrl+y"] }).bindings.prompt["prompt.followUp"]).toEqual([
       "alt+enter",
     ]);
   });
@@ -221,7 +221,7 @@ describe("resolveKeyBindings", () => {
     const { bindings, problems } = resolve({ "run.cancel": ["escape", "ctrl+x"] });
     expect(problems).toEqual([]);
     expect(bindings.prompt["run.cancel"]).toEqual(["escape", "ctrl+x"]);
-    for (const context of ["queue", "edit", "picker", "modelSelector"] as const) {
+    for (const context of ["queue", "edit", "picker", "modelSelector", "thinkingLevel"] as const) {
       expect(bindings[context]["mode.leave"]).toEqual(["escape"]);
       expect(bindings[context]["run.cancel"]).toEqual(["ctrl+x"]);
     }
@@ -233,7 +233,7 @@ describe("resolveKeyBindings", () => {
     // A key the person gave to mode.leave takes the default of run.cancel with a warning, as it
     // would from any other action.
     expect(moved.problems).toEqual(
-      (["queue", "edit", "picker", "modelSelector"] as const).map((context) => ({
+      (["queue", "edit", "picker", "modelSelector", "thinkingLevel"] as const).map((context) => ({
         kind: "conflict",
         context,
         key: "ctrl+c",
@@ -246,23 +246,23 @@ describe("resolveKeyBindings", () => {
 
   it("ignores an unknown action and names it only when it looks like an id", () => {
     const { bindings, problems } = resolve({
-      "no.such": ["ctrl+t"],
+      "no.such": ["ctrl+y"],
       [`key ${SECRET}!`]: ["ctrl+u"],
-      "session.new": ["ctrl+t"],
+      "session.new": ["ctrl+y"],
     });
     expect(problems).toEqual([
       { kind: "unknownAction", action: "no.such" },
       { kind: "unknownAction" },
     ]);
-    expect(bindings.prompt["session.new"]).toEqual(["ctrl+t"]);
+    expect(bindings.prompt["session.new"]).toEqual(["ctrl+y"]);
     expect(JSON.stringify(problems)).not.toContain(SECRET);
   });
 
   it("ignores an invalid key of an action and applies the valid ones next to it", () => {
     const { bindings, problems } = resolve({
-      "session.new": ["ctrl+t", "super+n", SECRET, "f5", "ctrl+t"],
+      "session.new": ["ctrl+y", "super+n", SECRET, "f5", "ctrl+y"],
     });
-    expect(bindings.prompt["session.new"]).toEqual(["ctrl+t"]);
+    expect(bindings.prompt["session.new"]).toEqual(["ctrl+y"]);
     expect(problems).toEqual([
       {
         kind: "invalidKey",
@@ -359,7 +359,7 @@ describe("resolveKeyBindings", () => {
           kind: "fixedKey",
           action: "mode.leave",
           key: parseKeyId(key).ok ? (parseKeyId(key) as { id: string }).id : "",
-          contexts: ["queue", "edit", "picker", "modelSelector"],
+          contexts: ["queue", "edit", "picker", "modelSelector", "thinkingLevel"],
         });
         expect(problems).toContainEqual(
           expect.objectContaining({ action: "session.new", contexts: ["prompt"] }),
@@ -421,17 +421,17 @@ describe("resolveKeyBindings", () => {
 
     it("keeps the earlier action of the table when two of the file share a key", () => {
       const { bindings, problems } = resolve({
-        "picker.open": ["ctrl+t"],
-        "session.new": ["ctrl+t"],
+        "picker.open": ["ctrl+y"],
+        "session.new": ["ctrl+y"],
       });
       // session.new comes before picker.open in the table.
-      expect(bindings.prompt["session.new"]).toEqual(["ctrl+t"]);
+      expect(bindings.prompt["session.new"]).toEqual(["ctrl+y"]);
       expect(bindings.prompt["picker.open"]).toEqual([]);
       expect(problems).toEqual([
         {
           kind: "conflict",
           context: "prompt",
-          key: "ctrl+t",
+          key: "ctrl+y",
           winner: "session.new",
           loser: "picker.open",
           loserFrom: "user",
@@ -440,8 +440,8 @@ describe("resolveKeyBindings", () => {
     });
 
     it("resolves the same two actions the same way whatever the order of the file", () => {
-      const forward = resolve({ "picker.open": ["ctrl+t"], "session.new": ["ctrl+t"] });
-      const backward = resolve({ "session.new": ["ctrl+t"], "picker.open": ["ctrl+t"] });
+      const forward = resolve({ "picker.open": ["ctrl+y"], "session.new": ["ctrl+y"] });
+      const backward = resolve({ "session.new": ["ctrl+y"], "picker.open": ["ctrl+y"] });
       expect(forward.bindings).toEqual(backward.bindings);
       expect(forward.problems).toEqual(backward.problems);
     });
@@ -490,7 +490,7 @@ describe("resolveKeyBindings", () => {
   });
 
   it("keeps a name like __proto__ as data", () => {
-    const overrides = JSON.parse('{"__proto__": ["ctrl+t"], "session.new": ["ctrl+u"]}');
+    const overrides = JSON.parse('{"__proto__": ["ctrl+y"], "session.new": ["ctrl+u"]}');
     const { bindings, problems } = resolve(overrides);
     // It is no id, so no problem names it.
     expect(problems).toEqual([{ kind: "unknownAction" }]);
@@ -536,12 +536,12 @@ describe("Extension Shortcuts rebound by the file", () => {
 
   it("lets a built-in key the file moved free its old key for a shortcut", () => {
     const { bindings, conflicts } = register({
-      "session.new": ["ctrl+t"],
+      "session.new": ["ctrl+y"],
       "ext.git.status": ["ctrl+n"],
     });
     expect(conflicts).toEqual([]);
     expect(bindings.prompt["ext.git.status"]).toEqual(["ctrl+n"]);
-    expect(bindings.prompt["session.new"]).toEqual(["ctrl+t"]);
+    expect(bindings.prompt["session.new"]).toEqual(["ctrl+y"]);
   });
 
   it("gives the key of a built-in binding the file moved onto it to the built-in", () => {
@@ -698,9 +698,9 @@ describe("a chunk of typed-ahead text and the line feed follow the key table", (
   });
 
   it("submits a chunk on the key the Prompt's submit moved to, not on Enter", () => {
-    const { bindings } = resolve({ "prompt.submit": ["ctrl+t"] });
+    const { bindings } = resolve({ "prompt.submit": ["ctrl+y"] });
     expect(routeKey("prompt", "hello\r", {}, bindings)).toEqual([typed("hello")]);
-    expect(routeKey("prompt", "t", { ctrl: true }, bindings)).toEqual([submit]);
+    expect(routeKey("prompt", "y", { ctrl: true }, bindings)).toEqual([submit]);
   });
 
   it("takes the action Enter was given instead, such as a Follow-up", () => {
@@ -712,9 +712,9 @@ describe("a chunk of typed-ahead text and the line feed follow the key table", (
   });
 
   it("does the same for the save key of an edit", () => {
-    const { bindings } = resolve({ "queue.editEnd": ["ctrl+t"] });
+    const { bindings } = resolve({ "queue.editEnd": ["ctrl+y"] });
     expect(routeKey("edit", "hello\r", {}, bindings)).toEqual([typed("hello")]);
-    expect(routeKey("edit", "t", { ctrl: true }, bindings)).toEqual([submit]);
+    expect(routeKey("edit", "y", { ctrl: true }, bindings)).toEqual([submit]);
   });
 
   it("keeps the fixed Enter of the Approval's deny reason and of an Extension Dialog", () => {
@@ -832,7 +832,7 @@ describe("Extension Shortcut rebinding by command", () => {
 });
 
 describe("the TUI with a Keybindings File", () => {
-  const CTRL_T = "\u0014";
+  const CTRL_Y = "\u0019";
   const CTRL_N = "\u000e";
   const CTRL_R = "\u0012";
 
@@ -856,20 +856,20 @@ describe("the TUI with a Keybindings File", () => {
 
   it("runs an action on the key the file gave it, and no longer on its default", async () => {
     const { handlers, calls } = recordingHandlers();
-    const { terminal, tui } = mountKeys({ "session.new": ["ctrl+t"] }, [], handlers);
+    const { terminal, tui } = mountKeys({ "session.new": ["ctrl+y"] }, [], handlers);
     await tui.flush();
     await terminal.press(CTRL_N);
     await tui.flush();
     expect(calls).toEqual([]);
-    await terminal.press(CTRL_T);
+    await terminal.press(CTRL_Y);
     await tui.flush();
     expect(calls.map((call) => call.id)).toEqual(["session.new"]);
   });
 
   it("shows the key of the file in the hints and drops the hint of an unbound action", async () => {
-    const { terminal, tui } = mountKeys({ "session.new": ["ctrl+t"], "picker.open": [] });
+    const { terminal, tui } = mountKeys({ "session.new": ["ctrl+y"], "picker.open": [] });
     await tui.flush();
-    expect(hint(terminal)).toBe("Enter run · Ctrl+L model · Ctrl+T new · Esc Esc quit");
+    expect(hint(terminal)).toBe("Enter run · Ctrl+L model · Ctrl+Y new · Esc Esc quit");
     tui.update({ sessionView: [], keybindings: { "session.new": ["alt+shift+n"] } });
     await tui.flush();
     expect(hint(terminal)).toBe(
@@ -889,11 +889,11 @@ describe("the TUI with a Keybindings File", () => {
 
   it("applies the table again when the file's keys change, as after /reload", async () => {
     const { handlers, calls } = recordingHandlers();
-    const { terminal, tui } = mountKeys({ "session.new": ["ctrl+t"] }, [], handlers);
+    const { terminal, tui } = mountKeys({ "session.new": ["ctrl+y"] }, [], handlers);
     await tui.flush();
     tui.update({ sessionView: [] });
     await tui.flush();
-    await terminal.press(CTRL_T);
+    await terminal.press(CTRL_Y);
     await terminal.press(CTRL_N);
     await tui.flush();
     expect(calls.map((call) => call.id)).toEqual(["session.new"]);
@@ -910,7 +910,7 @@ describe("the TUI with a Keybindings File", () => {
 
   it("tells the host once about what it did not apply, and again when that changes", async () => {
     const reported: KeyBindingProblem[][] = [];
-    const { tui } = mountKeys({ "session.new": ["super+n"], "no.such": ["ctrl+t"] }, reported);
+    const { tui } = mountKeys({ "session.new": ["super+n"], "no.such": ["ctrl+y"] }, reported);
     await tui.flush();
     expect(reported).toEqual([
       [
@@ -926,11 +926,11 @@ describe("the TUI with a Keybindings File", () => {
     ]);
     tui.update({
       sessionView: [],
-      keybindings: { "session.new": ["super+n"], "no.such": ["ctrl+t"] },
+      keybindings: { "session.new": ["super+n"], "no.such": ["ctrl+y"] },
     });
     await tui.flush();
     expect(reported).toHaveLength(1);
-    tui.update({ sessionView: [], keybindings: { "session.new": ["ctrl+t"] } });
+    tui.update({ sessionView: [], keybindings: { "session.new": ["ctrl+y"] } });
     await tui.flush();
     expect(reported).toHaveLength(1);
     tui.update({ sessionView: [], keybindings: { "session.new": ["f2"] } });
@@ -1004,7 +1004,7 @@ describe("the TUI with a Keybindings File", () => {
 
   it("does not report a table with nothing to report", async () => {
     const reported: KeyBindingProblem[][] = [];
-    const { tui } = mountKeys({ "session.new": ["ctrl+t"] }, reported);
+    const { tui } = mountKeys({ "session.new": ["ctrl+y"] }, reported);
     await tui.flush();
     expect(reported).toEqual([]);
   });
