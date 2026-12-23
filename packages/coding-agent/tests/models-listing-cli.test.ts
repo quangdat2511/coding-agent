@@ -441,19 +441,140 @@ it("loads explicit Extensions only, and never those of the home or the repositor
 
 it("keeps stdout to the JSON document when an Extension prints to the console", async () => {
   const noisy = `
+    import { log } from "node:console";
+    import { info } from "console";
     console.log("synthetic import noise");
     export default () => {
       console.log("synthetic setup noise");
       console.table([{ noise: 1 }]);
+      console.write("synthetic written noise\\n");
+      log("synthetic named noise");
+      info("synthetic bare noise");
+      console.error("key: " + "synthetic-" + "openai-key");
     };
   `;
-  const result = await listModels(["--json", "--extension", "noisy.ts"], {
+  const result = await listModels(["--json", "--provider", "local", "--extension", "noisy.ts"], {
     files: { ...modelsFile({ local }), "./noisy.ts": noisy },
+    env: { OPENAI_API_KEY: "synthetic-openai-key" },
   });
   expect(result.exitCode).toBe(0);
   expect(referencesOf(listingOf(result))).toEqual(["local/team/alpha:free", "local/zeta"]);
-  expect(result.stderr).toContain("synthetic import noise");
-  expect(result.stderr).toContain("synthetic setup noise");
+  for (const noise of ["import", "setup", "written", "named", "bare"]) {
+    expect(result.stderr).toContain(`synthetic ${noise} noise\n`);
+  }
+  expect(result.stderr).toContain("key: [redacted]");
+});
+
+it.each([
+  { code: "ENOSPC", exitCode: 2 },
+  { code: "EPIPE", exitCode: 0 },
+])("exits $exitCode when what an Extension prints meets $code", async ({ code, exitCode }) => {
+  const result = await listModels(["--json", "--extension", "noisy.ts"], {
+    files: {
+      ...modelsFile({ local }),
+      "./noisy.ts": 'export default () => console.log("synthetic noise");',
+    },
+    preload: controlledOutput,
+    env: {
+      CLI_TEST_OUTPUT_STREAM: "stderr",
+      CLI_TEST_OUTPUT_MODE: "callback",
+      CLI_TEST_OUTPUT_CODE: code,
+    },
+  });
+  expect(result).toMatchObject({ exitCode, stderr: "" });
+  expect(listingOf(result).models).toHaveLength(2);
+});
+
+it("keeps the warnings of a loaded Extension in the problems, under any filter, and exits 0", async () => {
+  const result = await listModels(
+    ["--json", "--search", "no such model", "--extension", "warned.ts"],
+    {
+      files: {
+        "./warned.ts": `export default (api) => {
+          api.unregisterTool("read");
+          api.wrapTool("no_such_tool", () => ({}));
+        };`,
+      },
+    },
+  );
+  expect(result.exitCode).toBe(0);
+  expect(result.stderr).toEndWith(NO_MATCHES);
+  const { models, problems } = listingOf(result);
+  expect(models).toEqual([]);
+  for (const { message } of problems) expect(result.stderr).toContain(message);
+  const common = { code: "tool_registration", source: "extension", severity: "warning" };
+  expect(problems).toMatchObject([
+    { ...common, blocking: false, message: expect.stringContaining('unregister tool "read"') },
+    { ...common, blocking: false, message: expect.stringContaining('"no_such_tool"') },
+  ]);
+});
+
+const registering = (name: string, apiKeyEnv?: string) => `
+  export default (api) => {
+    api.registerProvider({
+      id: "company",
+      name: ${JSON.stringify(name)},
+      variant: "chat_completions",
+      baseUrl: "http://127.0.0.1:9/synthetic-endpoint",
+      ${apiKeyEnv === undefined ? "" : `apiKeyEnv: ${JSON.stringify(apiKeyEnv)},`}
+      models: [{ id: "tiny", name: ${JSON.stringify(name)} }],
+    });
+  };
+`;
+
+it("lists the models that an explicit Extension registers", async () => {
+  const files = {
+    "./keyless.ts": registering("Keyless"),
+    "./keyed.ts": registering("Keyed", "OPENAI_API_KEY"),
+  };
+  const flags = ["--json", "--provider", "company", "--extension"];
+  const [keyless, missing, keyed] = await Promise.all([
+    listModels([...flags, "keyless.ts"], { files }),
+    listModels([...flags, "keyed.ts", "--all"], { files }),
+    listModels([...flags, "keyed.ts"], { files, env: { OPENAI_API_KEY: "synthetic-openai-key" } }),
+  ]);
+  for (const result of [keyless, missing, keyed]) {
+    expect(result).toMatchObject({ exitCode: 0, stderr: "" });
+    expect(referencesOf(listingOf(result))).toEqual(["company/tiny"]);
+    expect(result.stdout).not.toContain("synthetic-");
+  }
+  expect(listingOf(keyless).models[0]).toMatchObject({
+    available: true,
+    credentialStatus: { state: "keyless" },
+  });
+  expect(listingOf(missing).models[0]).toMatchObject({
+    available: false,
+    credentialStatus: { state: "missing" },
+  });
+  expect(listingOf(keyed).models[0]).toMatchObject({
+    available: true,
+    credentialStatus: { state: "ready", source: "extension_env" },
+  });
+});
+
+it("keeps the first registration of a provider and warns of the second", async () => {
+  const result = await listModels(
+    ["--json", "--extension", "first.ts", "--extension", "second.ts"],
+    { files: { "./first.ts": registering("First"), "./second.ts": registering("Second") } },
+  );
+  expect(result.exitCode).toBe(0);
+  const { models, problems } = listingOf(result);
+  expect(models.map(({ name }) => name)).toEqual(["First"]);
+  expect(problems).toMatchObject([
+    { code: "provider_conflict", source: "extension", severity: "warning", blocking: false },
+  ]);
+});
+
+it("lists no model of an Extension that registers a provider and then fails", async () => {
+  const files = {
+    "./broken.ts": `${registering("Broken").replace("export default", "const register =")}
+      export default (api) => { register(api); throw new Error("synthetic setup failure"); };`,
+  };
+  const result = await listModels(["--json", "--all", "--extension", "broken.ts"], { files });
+  expect(result.exitCode).toBe(2);
+  const { models, problems } = listingOf(result);
+  expect(models.some(({ provider }) => provider === "company")).toBe(false);
+  expect(problems).toMatchObject([{ code: "setup_failed", severity: "error" }]);
 });
 
 it("reports an invalid Global Settings File only when an Extension could read it", async () => {
@@ -462,8 +583,11 @@ it("reports an invalid Global Settings File only when an Extension could read it
     "settings.json": "{ broken",
     "./quiet.ts": "export default () => {};",
   };
-  expect(await listModels(["--json"], { files })).toMatchObject({ exitCode: 0, stderr: "" });
-  const result = await listModels(["--json", "--extension", "quiet.ts"], { files });
+  const [unread, result] = await Promise.all([
+    listModels(["--json"], { files }),
+    listModels(["--json", "--extension", "quiet.ts"], { files }),
+  ]);
+  expect(unread).toMatchObject({ exitCode: 0, stderr: "" });
   expect(result.exitCode).toBe(2);
   expect(result.stderr).toContain("settings.json");
   const listing = listingOf(result);

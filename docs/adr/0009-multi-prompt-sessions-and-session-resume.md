@@ -1466,8 +1466,11 @@ coding-agent models [--provider <id>] [--search <text>] [--all] [--json]
 - Each problem has `id`, `code`, `severity`, `source`, `provider`, `field`, `message` and
   `blocking`. A model's `configuration.blockingProblemIds` names problems of the same document. The
   filters never hide a problem.
+- A diagnostic of an Extension that loaded, such as a skipped provider or a tool that it cannot
+  unregister, is a problem with severity `warning`. It does not change the exit code.
 - Standard output holds only the listing. Notices go to standard error, as does what an Extension
-  prints with `console`.
+  prints with `console` or `node:console`. That text is redacted, and a failed write of it counts
+  as any other output write failure.
 
 | Case | Exit code |
 | --- | --- |

@@ -1,4 +1,4 @@
-import { Console } from "node:console";
+import { Writable } from "node:stream";
 import {
   type ChildProcessLauncher,
   createDefaultTools,
@@ -22,6 +22,7 @@ import {
 import {
   createProviderDirectoryStartup,
   type DirectoryProblem,
+  type ProviderDirectoryStartup,
   type ProviderLoginPort,
 } from "./provider-directory.ts";
 import { type CredentialSnapshot, canonicalRepoRoot } from "./run-config.ts";
@@ -79,6 +80,30 @@ const applicationProblem = (
   problem: Pick<ListingProblem, "id" | "code" | "severity" | "source" | "message">,
 ): ListingProblem => ({ ...problem, provider: null, field: null, blocking: false });
 
+// Standard output is the listing's alone, so what an Extension prints goes to standard error. It
+// goes through `print`, so a failed write counts for the exit code. This changes the one console
+// object, because `node:console` exports that object too. Bun copies the named exports of
+// `node:console` when it is first imported, so this must run before that import: nothing that the
+// command loads may import `node:console`.
+function redirectConsole(print: (text: string) => void): void {
+  const stream = new Writable({
+    write(chunk, _encoding, done) {
+      print(String(chunk));
+      done();
+    },
+  });
+  const write: typeof console.write = (...data) => {
+    const text = data
+      .map((part) =>
+        typeof part === "string" ? part : new TextDecoder().decode(part as Uint8Array),
+      )
+      .join("");
+    print(text);
+    return Buffer.byteLength(text);
+  };
+  Object.assign(console, new console.Console(stream), { write });
+}
+
 type ExtensionLoad =
   | { readonly ok: true; readonly problems: readonly ListingProblem[] }
   | { readonly ok: false; readonly message: string };
@@ -86,25 +111,33 @@ type ExtensionLoad =
 // Loads the explicit Extensions as `run` does, except that a failed one is reported and the others
 // stay. No Session starts, so no lifecycle hook runs.
 async function loadExtensions(
-  { args, cwd, env, home, launcher }: PrintModelsOptions,
+  { args, cwd, env, home, launcher, stderr }: PrintModelsOptions,
   root: { readonly given: string; readonly canonical: string },
+  providerDirectory: ProviderDirectoryStartup["extensionProviders"],
   redact: Redact,
   notify: (message: string) => void,
 ): Promise<ExtensionLoad> {
   if (args.extensions.length === 0) return { ok: true, problems: [] };
-  // Standard output is the listing's alone, so what an Extension prints goes to standard error.
-  globalThis.console = new Console(process.stderr, process.stderr) as typeof console;
+  redirectConsole((text) => stderr(redact(text)));
 
   const problems: ListingProblem[] = [];
-  const report = (source: string, code: string, message: string): void => {
+  const report = (
+    source: string,
+    code: string,
+    message: string,
+    severity: ListingProblem["severity"] = "error",
+  ): void => {
     const id = `${source}:${problems.length}`;
-    problems.push(applicationProblem({ id, code, severity: "error", source, message }));
+    problems.push(applicationProblem({ id, code, severity, source, message: redact(message) }));
     notify(message);
   };
+  // The Extension loaded, so its diagnostic is a warning whatever its level. `run` goes on too.
+  const warn = (code: string, message: string): void =>
+    report("extension", code, message, "warning");
   const settingsManager = await SettingsManager.createReadOnly({ home, env });
   const settingsRefusal = settingsManager.getHeadlessRefusal();
   if (settingsRefusal !== undefined) {
-    report("settings_file", "invalid_settings", redact(settingsRefusal));
+    report("settings_file", "invalid_settings", settingsRefusal);
   }
   const workspace = await createWorkspaceResolver(root.given);
   if (!workspace.ok) return workspace;
@@ -120,7 +153,10 @@ async function loadExtensions(
     redact,
     cancelRun: async () => false,
     onDiagnostic: ({ message }) => notify(message),
-    onToolDiagnostic: ({ extensionId, message }) => notify(`${extensionId}: ${message}`),
+    onToolDiagnostic: ({ extensionId, message }) =>
+      warn("tool_registration", `${extensionId}: ${message}`),
+    providerDirectory,
+    onProviderConflict: (message) => warn("provider_conflict", message),
     onLoadFailure: ({ code, path, message }) =>
       report("extension", code, `Extension ${path} failed to load: ${message}`),
     getSettings: () => headlessExtensionSettings(settingsManager.getSettings()),
@@ -134,10 +170,13 @@ async function loadExtensions(
 export async function printModels(options: PrintModelsOptions): Promise<ExitCode> {
   const { args, cwd, credentials, modelsFile } = options;
   const logins = await options.readLoginStatuses();
-  const { owner, redactor, notices } = createProviderDirectoryStartup(credentials, {
-    ...(modelsFile === undefined ? {} : { modelsFile }),
-    loginPort: statusOnlyLogins(logins),
-  });
+  const { owner, extensionProviders, redactor, notices } = createProviderDirectoryStartup(
+    credentials,
+    {
+      ...(modelsFile === undefined ? {} : { modelsFile }),
+      loginPort: statusOnlyLogins(logins),
+    },
+  );
   const { redact } = redactor;
   const notify = (message: string): void => {
     const lines = redact(message).split("\n").map(escapeControls);
@@ -167,7 +206,7 @@ export async function printModels(options: PrintModelsOptions): Promise<ExitCode
     const code = logins.ignored ? "credentials_file_ignored" : "provider_login_ignored";
     warn("credentials_file", code, logins.notice);
   }
-  const extensions = await loadExtensions(options, root.value, redact, notify);
+  const extensions = await loadExtensions(options, root.value, extensionProviders, redact, notify);
   if (!extensions.ok) {
     notify(extensions.message);
     return 2;

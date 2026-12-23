@@ -208,9 +208,10 @@ Candidates are deduplicated by canonical `realpath`; the first occurrence wins.
   `--extension <path>` entries load.
 - **Amendment (CDA-376) — Listing (`coding-agent models`)**: auto-discovery is off, as in Headless.
   To list the models of an Extension that Interactive mode discovers, name it with `--extension`.
-  An error on an explicit Extension discards that Extension's registrations and keeps the others.
-  The command prints what is left with the problem, and then exits `2`. No Session starts, so no
-  `session_start` or `session_shutdown` hook runs.
+  The listing includes the providers that these Extensions register (§7.1). An error on an explicit
+  Extension discards that Extension's registrations and keeps the others. The command prints
+  what is left with the problem, and then exits `2`. No Session starts, so no `session_start` or
+  `session_shutdown` hook runs.
 - **TerminalBench Evaluation (`--profile terminalbench`)**: rejects `--extension` with a usage
   error (exit code `2`) and loads zero User Extensions, guaranteeing zero behavior change
   (`ADR 0005 §5`).

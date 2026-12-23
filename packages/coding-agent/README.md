@@ -1087,8 +1087,9 @@ opencode/deepseek-v4.1-flash   DeepSeek V4 Flash  OPENCODE_API_KEY
   `models.json` set the provider's credential or endpoint. A listed model can still fail: the
   command never checks a credential with the provider and never runs a Key Command.
 - With no model to list, standard output is empty and standard error says what to try.
-- Only the Extensions named by `--extension` load, as in `coding-agent run`. Interactive mode also
-  loads the ones it discovers, so name those here to load them.
+- Only the Extensions named by `--extension` load, as in `coding-agent run`, and the models of the
+  providers that they register are listed. Interactive mode also loads the ones it discovers, so
+  name those here to load them.
 
 `--json` prints one document. `null` means that the value is unknown, while a rate of `0` is known
 to be free. Rates are in USD for one million tokens.
@@ -1125,12 +1126,13 @@ to be free. Rates are in USD for one million tokens.
 }
 ```
 
-`problems` holds every current problem, whatever the filters. The command exits 0 when it lists
-models, when there is none to list, and when only the Credentials File has a problem. An invalid
-`models.json`, an Extension that fails to load, or, with `--extension`, a Global Settings File that
-`coding-agent run` would refuse exits 2 after printing what is left. A usage error, an unknown
-provider and a `--repo-root` that is no directory exit 2 and print nothing on standard output. An
-internal error exits 70.
+`problems` holds every current problem, whatever the filters. A warning, such as one about a
+provider that two Extensions register, does not change the exit code. What an Extension prints with
+`console` goes to standard error. The command exits 0 when it lists models, when there is none to
+list, and when only the Credentials File has a problem. An invalid `models.json`, an Extension that
+fails to load, or, with `--extension`, a Global Settings File that `coding-agent run` would refuse
+exits 2 after printing what is left. A usage error, an unknown provider and a `--repo-root` that is
+no directory exit 2 and print nothing on standard output. An internal error exits 70.
 
 ## Version
 
