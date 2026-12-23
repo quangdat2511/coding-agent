@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { withDefaultEnvironment } from "../src/child-process.ts";
 import { type ChildProcess, createChildProcessLauncher } from "../src/index.ts";
 
 const keys = ["CDA68_PROVIDER_KEY", "GH_TOKEN", "CI", "TERM"] as const;
@@ -45,6 +46,76 @@ async function readChild(child: ChildProcess) {
 }
 
 describe("launching a child process", () => {
+  it("applies defaults only to unset names and treats Windows names case-insensitively", () => {
+    expect(
+      withDefaultEnvironment(
+        { Path: "user-path", EXISTING: "kept" },
+        { PATH: "fallback-path", EXISTING: "fallback", NEW_VALUE: "added" },
+        "win32",
+      ),
+    ).toEqual({ Path: "user-path", EXISTING: "kept", NEW_VALUE: "added" });
+    expect(withDefaultEnvironment({ EXISTING: "kept" }, { NEW_VALUE: "added" }, "linux")).toEqual({
+      EXISTING: "kept",
+      NEW_VALUE: "added",
+    });
+    expect(
+      withDefaultEnvironment({ NEW_VALUE: undefined }, { NEW_VALUE: "added" }, "linux"),
+    ).toEqual({
+      NEW_VALUE: "added",
+    });
+  });
+
+  it("lets fixed execution settings and credential isolation override defaults", async () => {
+    const configured = createChildProcessLauncher(["CDA68_PROVIDER_KEY"]);
+    if (!configured.ok) throw new Error(configured.message);
+    const result = await readChild(
+      configured.launcher.launch(
+        [
+          process.execPath,
+          "--no-env-file",
+          "-e",
+          `console.log(JSON.stringify({ ci: process.env.CI, term: process.env.TERM, credential: process.env.CDA68_PROVIDER_KEY ?? null, telemetry: process.env.POWERSHELL_TELEMETRY_OPTOUT }));`,
+        ],
+        {
+          defaultEnv: {
+            CI: "0",
+            TERM: "xterm",
+            CDA68_PROVIDER_KEY: "leaked",
+            POWERSHELL_TELEMETRY_OPTOUT: "1",
+          },
+        },
+      ),
+    );
+    expect(JSON.parse(result.stdout)).toEqual({
+      ci: "1",
+      term: "dumb",
+      credential: null,
+      telemetry: "1",
+    });
+  });
+
+  it.skipIf(process.platform !== "win32")(
+    "enforces CI and TERM after case-insensitive Windows defaults",
+    async () => {
+      delete process.env.CI;
+      delete process.env.TERM;
+      const configured = createChildProcessLauncher(["CDA68_PROVIDER_KEY"]);
+      if (!configured.ok) throw new Error(configured.message);
+      const result = await readChild(
+        configured.launcher.launch(
+          [
+            process.execPath,
+            "--no-env-file",
+            "-e",
+            `console.log(JSON.stringify({ ci: process.env.CI, term: process.env.TERM }));`,
+          ],
+          { defaultEnv: { ci: "0", Term: "xterm" } },
+        ),
+      );
+      expect(JSON.parse(result.stdout)).toEqual({ ci: "1", term: "dumb" });
+    },
+  );
+
   it("runs the child in the requested working directory", async () => {
     const directory = await mkdtemp(join(tmpdir(), "child-launcher-cwd-"));
     try {

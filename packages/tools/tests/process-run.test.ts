@@ -12,6 +12,8 @@ import {
   combinedOutputArgv,
   runSupervised,
   type SupervisedExit,
+  taskkillExecutable,
+  terminateWindowsTree,
   timeoutProblem,
 } from "../src/process-run.ts";
 import { findShell, processShellHost } from "../src/shell.ts";
@@ -258,4 +260,42 @@ describe("the shared timeout bounds", () => {
       );
     }
   });
+});
+
+describe("Windows process-tree termination path", () => {
+  it("uses SystemRoot before windir and builds an absolute System32 path", () => {
+    expect(taskkillExecutable({ SystemRoot: "D:\\Windows", windir: "C:\\Windows" })).toBe(
+      "D:\\Windows\\System32\\taskkill.exe",
+    );
+    expect(taskkillExecutable({ SystemRoot: "relative", WINDIR: "E:\\Win" })).toBe(
+      "E:\\Win\\System32\\taskkill.exe",
+    );
+  });
+
+  it("falls back to the standard Windows directory when no absolute root exists", () => {
+    expect(taskkillExecutable({ SystemRoot: "", windir: "relative" })).toBe(
+      "C:\\Windows\\System32\\taskkill.exe",
+    );
+  });
+
+  it.each(["launch failure", "non-zero exit"])(
+    "falls back to direct child termination on %s",
+    async (failure) => {
+      let directKills = 0;
+      const child = {
+        pid: 42,
+        kill: () => {
+          directKills++;
+        },
+      } as unknown as import("../src/child-process.ts").ChildProcess;
+      const failingLauncher: ChildProcessLauncher = {
+        launch: () => {
+          if (failure === "launch failure") throw new Error("cannot start taskkill");
+          return { exited: Promise.resolve(1) } as import("../src/child-process.ts").ChildProcess;
+        },
+      };
+      await terminateWindowsTree(failingLauncher, child, { SystemRoot: "C:\\Windows" });
+      expect(directKills).toBe(1);
+    },
+  );
 });

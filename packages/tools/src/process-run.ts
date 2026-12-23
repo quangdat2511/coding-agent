@@ -1,3 +1,4 @@
+import { win32 } from "node:path";
 import type { RepoPath } from "@coding-agent/agent-core";
 import type { ChildProcess, ChildProcessLauncher } from "./child-process.ts";
 
@@ -44,6 +45,7 @@ export interface SupervisedRun {
    * returning, so callers cleaning up temporary directories cannot race with lingering children.
    */
   readonly waitForTreeExit?: boolean;
+  readonly defaultEnv?: Readonly<Record<string, string>>;
   /** Injectable process-group signaler (defaults to process.kill) so tests never signal real PIDs. */
   readonly killProcess?: ProcessKillFn;
 }
@@ -76,6 +78,7 @@ export async function runSupervised(
   const posix = process.platform !== "win32";
   const child = launcher.launch(run.argv, {
     cwd: run.cwd,
+    defaultEnv: run.defaultEnv,
     // On POSIX the command gets its own process group, so a timeout stops what it started too.
     // On Windows, taskkill /T stops the tree instead, and a detached child would open consoles.
     detached: posix,
@@ -156,6 +159,16 @@ export async function runSupervised(
   };
 }
 
+export function taskkillExecutable(env: Readonly<Record<string, string | undefined>>): string {
+  const getEnvValue = (name: string) =>
+    Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1];
+  const systemRoot =
+    [getEnvValue("SYSTEMROOT"), getEnvValue("WINDIR")].find(
+      (value) => value !== undefined && value !== "" && win32.isAbsolute(value),
+    ) ?? "C:\\Windows";
+  return win32.join(systemRoot, "System32", "taskkill.exe");
+}
+
 const TREE_POLL_MS = 25;
 const SIGKILL_WAIT_MS = 500;
 
@@ -228,21 +241,7 @@ async function signalTree(
   killProcess: ProcessKillFn,
 ): Promise<void> {
   if (process.platform === "win32") {
-    let taskkillSucceeded = false;
-    try {
-      const killer = launcher.launch(["taskkill", "/T", "/F", "/PID", String(child.pid)]);
-      const code = await killer.exited;
-      taskkillSucceeded = code === 0;
-    } catch {
-      // taskkill failed to launch or wait; fall back to ending the direct child handle below.
-    }
-    if (!taskkillSucceeded) {
-      try {
-        child.kill();
-      } catch {
-        // Already exited.
-      }
-    }
+    await terminateWindowsTree(launcher, child, process.env);
     return;
   }
   try {
@@ -255,5 +254,29 @@ async function signalTree(
     } catch {
       // Already exited.
     }
+  }
+}
+
+export async function terminateWindowsTree(
+  launcher: ChildProcessLauncher,
+  child: ChildProcess,
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<void> {
+  try {
+    const killer = launcher.launch([
+      taskkillExecutable(env),
+      "/T",
+      "/F",
+      "/PID",
+      String(child.pid),
+    ]);
+    if ((await killer.exited) === 0) return;
+  } catch {
+    // taskkill failed to launch or wait; end the direct child handle below.
+  }
+  try {
+    child.kill();
+  } catch {
+    /* Already exited. */
   }
 }
