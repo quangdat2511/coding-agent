@@ -54,6 +54,7 @@ export function powershellTool(
       params: PowerShellParams,
       defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
       defaultEnv: { POWERSHELL_TELEMETRY_OPTOUT: "1" },
+      separateOutputPipes: true,
       checkHost: ({ platform }) =>
         platform === "win32" ? undefined : "PowerShell tool is only available on Windows",
       find: findPowerShell,

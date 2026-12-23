@@ -152,6 +152,15 @@ describe("finding Git Bash on Windows", () => {
     expect(found).toEqual({ ok: true, shell: portable });
   });
 
+  it("preserves the existing Bash PATH spelling precedence", () => {
+    const shell = "D:\\Tools\\bash.exe";
+    const win = host("win32", ["C:\\Other\\bash.exe", shell], {
+      path: "C:\\Other",
+      Path: "D:\\Tools",
+    });
+    expect(findShell(win)).toEqual({ ok: true, shell });
+  });
+
   it("never uses WSL's bash.exe", () => {
     const appAlias = "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe";
     const found = findShell(
@@ -210,6 +219,16 @@ describe("finding PowerShell on Windows", () => {
   ])("finds a usable system install with environment %j", (env, root) => {
     const shell = root + systemPath;
     expect(findPowerShell(host("win32", [shell], env))).toEqual({ ok: true, shell });
+  });
+
+  it("does not select a shell whose path would depend on the command cwd", () => {
+    const shell = `E:\\Windows${systemPath}`;
+    const win = host(
+      "win32",
+      ["portable\\pwsh.exe", "C:tools\\PowerShell\\7\\pwsh.exe", `\\Windows${systemPath}`, shell],
+      { PATH: "portable", ProgramFiles: "C:tools", SystemRoot: "\\Windows", windir: "E:\\Windows" },
+    );
+    expect(findPowerShell(win)).toEqual({ ok: true, shell });
   });
 
   it("skips a directory called pwsh.exe and accepts a WindowsApps alias", () => {

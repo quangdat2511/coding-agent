@@ -58,10 +58,12 @@ export function findShell(host: ShellHost): ShellLookup {
 
 // Prefer PowerShell 7 before looking anywhere for Windows PowerShell 5.1 (ADR 0018 §2).
 export function findPowerShell(host: ShellHost): ShellLookup {
+  const path = envValue(host, "PATH") ?? "";
   const programFiles = envValue(host, "ProgramFiles");
-  const systemRoot = envValue(host, "SystemRoot") || envValue(host, "windir") || "C:\\Windows";
-  const isExecutable = (path: string) => host.isExecutable(path);
-  const powerShell7Install = programFiles
+  const systemRoot =
+    [envValue(host, "SystemRoot"), envValue(host, "windir")].find(isFullyQualifiedWindowsPath) ??
+    "C:\\Windows";
+  const powerShell7Install = isFullyQualifiedWindowsPath(programFiles)
     ? [win32.join(programFiles, "PowerShell", "7", "pwsh.exe")]
     : [];
   const windowsPowerShellInstall = win32.join(
@@ -72,17 +74,23 @@ export function findPowerShell(host: ShellHost): ShellLookup {
     "powershell.exe",
   );
   const shell = [
-    ...pathCandidates(host, "pwsh.exe"),
+    ...pathCandidates(host, "pwsh.exe", path),
     ...powerShell7Install,
-    ...pathCandidates(host, "powershell.exe"),
+    ...pathCandidates(host, "powershell.exe", path),
     windowsPowerShellInstall,
-  ].find(isExecutable);
+  ].find((candidate) => isFullyQualifiedWindowsPath(candidate) && host.isExecutable(candidate));
   return shell === undefined
     ? {
         ok: false,
         message: "no PowerShell found: neither pwsh.exe nor powershell.exe is available",
       }
     : { ok: true, shell };
+}
+
+// Discovery and launch use different working directories. A drive-relative path or a root
+// without a drive/share could name a different executable once the launcher applies cwd.
+function isFullyQualifiedWindowsPath(path: string | undefined): path is string {
+  return path !== undefined && win32.isAbsolute(path) && win32.parse(path).root.length > 1;
 }
 
 function envValue(host: ShellHost, name: string): string | undefined {
@@ -99,9 +107,12 @@ function onPath(host: ShellHost, command: string): string[] {
   return pathCandidates(host, command).filter((candidate) => host.isExecutable(candidate));
 }
 
-function pathCandidates(host: ShellHost, command: string): string[] {
+function pathCandidates(
+  host: ShellHost,
+  command: string,
+  path = host.env.PATH ?? host.env.Path ?? "",
+): string[] {
   const { delimiter, join } = host.platform === "win32" ? win32 : posix;
-  const path = envValue(host, "PATH") ?? host.env.Path ?? "";
   return path
     .split(delimiter)
     .filter((directory) => directory !== "")

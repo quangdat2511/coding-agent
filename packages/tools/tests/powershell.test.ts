@@ -42,11 +42,15 @@ afterEach(async () => {
   await rm(sandbox, { recursive: true, force: true });
 });
 
-function stream(...chunks: string[]): ReadableStream<Uint8Array<ArrayBuffer>> {
+function stream(
+  ...chunks: (string | Uint8Array<ArrayBuffer>)[]
+): ReadableStream<Uint8Array<ArrayBuffer>> {
   const encoder = new TextEncoder();
   return new ReadableStream({
     start(controller) {
-      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+      for (const chunk of chunks) {
+        controller.enqueue(typeof chunk === "string" ? encoder.encode(chunk) : chunk);
+      }
       controller.close();
     },
   });
@@ -266,6 +270,16 @@ describe("PowerShell Tool Results", () => {
       isError: true,
       error: { code: "SIGNAL" },
     });
+  });
+
+  it("keeps UTF-8 intact when stderr arrives between bytes of a stdout character", async () => {
+    const { launcher, child } = fakeLauncher();
+    child.stdout = stream(Uint8Array.of(0xc3), Uint8Array.of(0xa9));
+    child.stderr = stream("!");
+
+    const outcome = await execute(powershellTool(launcher, windowsHost), "Get-Location");
+
+    expect(outcome.content).toBe("!é\n[exit code: 0]");
   });
 
   it("collects both pipes in arrival order and bounds the result to 40 KiB", async () => {
