@@ -25,6 +25,7 @@ import {
 import { type HeldLock, holderFrom, type SessionLocks, shownPid } from "./session-lock.ts";
 import type { SavedLogEntry } from "./session-log.ts";
 import { carriedTranscriptOf, transcriptOf } from "./session-transcript.ts";
+import type { LastModelTurnThinking } from "./thinking-level.ts";
 
 export interface ResumeSessionOptions {
   readonly locks: SessionLocks;
@@ -41,6 +42,8 @@ export interface ReadSession {
   readonly id: string;
   readonly name: string;
   readonly model?: SavedModelIdentity;
+  // Present when a Model Turn exists; an absent thinkingLevel means the provider default.
+  readonly lastTurn?: LastModelTurnThinking;
   open(): OpenedSession;
 }
 
@@ -172,9 +175,23 @@ function readSaved(
     return { ...session, systemPrompt, toolNames, file, notices };
   };
   const model = savedModelOf(saved);
+  const lastTurn = saved.events.findLast((event) => event.type === "model_turn_started");
   return {
     ok: true,
-    read: { id: sessionId, name: saved.name, ...(model === undefined ? {} : { model }), open },
+    read: {
+      id: sessionId,
+      name: saved.name,
+      ...(model === undefined ? {} : { model }),
+      ...(lastTurn === undefined
+        ? {}
+        : {
+            lastTurn:
+              lastTurn.data.thinkingLevel === undefined
+                ? {}
+                : { thinkingLevel: lastTurn.data.thinkingLevel },
+          }),
+      open,
+    },
   };
 }
 

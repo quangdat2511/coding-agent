@@ -4895,3 +4895,44 @@ describe("the Context Tokens in the state", () => {
     expect(started.controller.state().session).not.toHaveProperty("context");
   });
 });
+
+describe("thinking.set", () => {
+  it("refuses with stale while switching Sessions or reloading Extensions", async () => {
+    const switchGate = Promise.withResolvers<void>();
+    const reloadGate = Promise.withResolvers<void>();
+    const switcher = fakeSwitcher({ gate: switchGate.promise });
+    const started = start({
+      sessions: switcher.sessions,
+      extensions: {
+        dispatchInput: async ({ text }) => ({ action: "continue", text, transformed: false }),
+        reload: async () => {
+          await reloadGate.promise;
+          return {
+            ok: true,
+            systemPrompt: SYSTEM_PROMPT,
+            loaded: [],
+            failed: [],
+            skipped: [],
+            notices: [],
+          };
+        },
+      },
+    });
+
+    const switching = started.controller.act("session.new", { discard: 0 });
+    expect(await started.controller.act("thinking.set", { level: "high" })).toEqual({
+      ok: false,
+      reason: { code: "stale" },
+    });
+    switchGate.resolve();
+    expect(await switching).toMatchObject({ ok: true });
+
+    const reloading = started.controller.act("extensions.reload", {});
+    expect(await started.controller.act("thinking.set", { level: null })).toEqual({
+      ok: false,
+      reason: { code: "stale" },
+    });
+    reloadGate.resolve();
+    expect(await reloading).toMatchObject({ ok: true });
+  });
+});

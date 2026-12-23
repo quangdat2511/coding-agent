@@ -161,6 +161,8 @@ export interface RunModelSelection {
 }
 
 export interface SessionRunModel extends RunModelSelection {
+  // Retained to choose a new Session's level even while its selected model is unavailable.
+  readonly modelConfig?: SessionModelConfig;
   readonly openRun: OpenAgentRun;
   // The current Context Window of `model`, left out when none is known.
   readonly contextWindow?: () => number;
@@ -169,6 +171,7 @@ export interface SessionRunModel extends RunModelSelection {
 }
 
 export interface ModelAgentRuns {
+  readonly modelConfig?: SessionModelConfig;
   readonly selection: RunModelSelection;
   readonly open: (
     request: AgentRunRequest,
@@ -196,6 +199,7 @@ export interface AgentRunSkillsBinding {
 export function sessionRunModelOf(runs: ModelAgentRuns): SessionRunModel {
   return {
     ...runs.selection,
+    ...(runs.modelConfig === undefined ? {} : { modelConfig: runs.modelConfig }),
     contextWindow: runs.contextWindow,
     openRun: runs.open,
     compact: runs.compact,
@@ -391,9 +395,12 @@ export async function prepareAgentRuns(
         });
       const contextWindowWith = ({ compaction }: Pick<EffectiveSettings, "compaction">) =>
         contextWindowFor(modelConfig.model, compaction);
-      const { identity, thinkingLevel } = portWith(config.getSettings());
-      const { provider, id, thinkingLevels } = identity;
+      const {
+        model: { provider, id, thinkingLevels },
+        thinkingLevel,
+      } = modelConfig;
       return {
+        modelConfig,
         selection: {
           model: { provider, id, ...(thinkingLevels === undefined ? {} : { reasoning: true }) },
           ...(thinkingLevel === undefined ? {} : { thinkingLevel }),

@@ -9,8 +9,9 @@ import type {
 } from "@coding-agent/ai";
 import { BUILD_INFO } from "./build-info.ts";
 import type { RunConfig } from "./run-config.ts";
+import { unsupportedThinkingLevel } from "./thinking-level.ts";
 
-export type SessionModelConfig = Pick<RunConfig, "model" | "bindModel" | "sampling"> & {
+export type SessionModelConfig = Pick<RunConfig, "model" | "variant" | "bindModel" | "sampling"> & {
   readonly thinkingLevel?: ThinkingLevel;
 };
 
@@ -76,13 +77,9 @@ export function createModelPort({
   if (capabilities === undefined) {
     throw new Error(`${model.provider} model "${model.id}" declares no Model Capabilities`);
   }
-  if (
-    thinkingLevel !== undefined &&
-    (model.thinkingLevels === undefined || !Object.hasOwn(model.thinkingLevels, thinkingLevel))
-  ) {
-    throw new Error(
-      `Model "${model.provider}/${model.id}" does not support Thinking Level "${thinkingLevel}"`,
-    );
+  if (thinkingLevel !== undefined) {
+    const reason = unsupportedThinkingLevel(model, thinkingLevel, binding.variant);
+    if (reason !== undefined) throw new Error(reason);
   }
   const defaultOutputOptions = outputCapOptions(model, sampling.maxOutputTokens ?? undefined);
   const settings: StreamOptions = {

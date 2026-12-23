@@ -5,6 +5,7 @@ import type {
   ModelCapabilities,
   ModelStream,
   ModelStreamEvent,
+  ThinkingLevel,
   ToolCallBlock,
   UserMessage,
 } from "@coding-agent/ai";
@@ -26,6 +27,8 @@ export interface FakeModelOptions {
   readonly turns?: readonly ScriptedTurn[];
   readonly identity?: Model;
   readonly capabilities?: Partial<ModelCapabilities>;
+  readonly thinkingLevel?: ThinkingLevel;
+  readonly subscriptionBacked?: boolean;
 }
 
 const defaultIdentity: Model = { id: "fake-model", name: "Fake Model", provider: "fake" };
@@ -44,6 +47,8 @@ export function fakeModel({
   turns = [],
   identity = defaultIdentity,
   capabilities,
+  thinkingLevel,
+  subscriptionBacked,
 }: FakeModelOptions = {}): FakeModel {
   const remaining = [...turns];
   const requests: ModelRequest[] = [];
@@ -51,6 +56,8 @@ export function fakeModel({
   return {
     identity,
     capabilities: { ...defaultCapabilities, ...capabilities },
+    ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+    ...(subscriptionBacked === undefined ? {} : { subscriptionBacked }),
     requests,
     stream(context, { signal, parallelToolCalls }) {
       requests.push({ context, signal, parallelToolCalls });

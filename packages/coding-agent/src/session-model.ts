@@ -1,6 +1,8 @@
 import { homedir } from "node:os";
+import type { Model, ThinkingLevel } from "@coding-agent/ai";
 import { messageOf, type Redact } from "./diagnostics.ts";
 import { resolveModelReference } from "./model-reference.ts";
+import type { ScopedModel } from "./model-settings.ts";
 import { modelInventoryOf, type ProviderDirectoryOwner } from "./provider-directory.ts";
 import { type ModelProblem, type ModelSettings, resolveModelSettings } from "./run-config.ts";
 import type { SavedModelIdentity } from "./saved-session.ts";
@@ -8,6 +10,33 @@ import { listSessions, type SessionListEntry } from "./session-list.ts";
 import { type SessionLocks, shownPath } from "./session-lock.ts";
 import type { ModelSelectionRefusal } from "./session-model-list.ts";
 import { shownSessionName } from "./session-name.ts";
+
+export function scopedThinkingLevelOf(
+  model: Model,
+  entries: readonly ScopedModel[],
+  owner: ProviderDirectoryOwner,
+): ThinkingLevel | undefined {
+  const known = modelInventoryOf(owner.reader.snapshot());
+  // A temporarily retained selection can outlive its registration. Its last known metadata
+  // still identifies it in Scoped Models when choosing the opening level for another Session.
+  const inventory = known.models.some(
+    ({ provider, id }) => provider === model.provider && id === model.id,
+  )
+    ? known
+    : {
+        providers: known.providers.includes(model.provider)
+          ? known.providers
+          : [...known.providers, model.provider],
+        models: [...known.models, model],
+      };
+  for (const entry of entries) {
+    const found = resolveModelReference(inventory, entry.model);
+    if (found.ok && found.model.provider === model.provider && found.model.id === model.id) {
+      return entry.thinkingLevel;
+    }
+  }
+  return undefined;
+}
 
 type ModelSource = { readonly id: string; readonly name?: string };
 

@@ -126,6 +126,21 @@ describe("the coding-agent executable on the interactive path", () => {
       args: ["serve"],
       expected: 'unknown command "serve"',
     },
+    {
+      name: "an invalid --thinking value",
+      args: [...provider, "--thinking", "xhigh"],
+      expected: '--thinking must be one of off, low, medium, high, max, default, not "xhigh"',
+    },
+    {
+      name: "a repeated --thinking flag",
+      args: [...provider, "--thinking", "low", "--thinking", "high"],
+      expected: "--thinking was given more than once",
+    },
+    {
+      name: "a missing --thinking value",
+      args: [...provider, "--thinking"],
+      expected: "--thinking requires a value",
+    },
   ])("exits 2 and writes a usage message on $name", async ({ args, expected }) => {
     const { exitCode, stdout, stderr } = await run(args, { GOOGLE_API_KEY: secret });
 
@@ -197,6 +212,18 @@ describe("the coding-agent executable on the interactive path", () => {
       expected: 'coding-agent: --model "no-such-model" is not a known google model',
     },
     {
+      name: "an unsupported explicit Thinking Level",
+      args: [...provider, "--thinking", "off"],
+      env: { GOOGLE_API_KEY: secret },
+      expected: `coding-agent: --thinking: Model "google/${READ_ONLY_RUN.model}" does not support Thinking Level "off". Supported choices: default, low, medium, high, max.`,
+    },
+    {
+      name: "an unsupported explicit Thinking Level with a bare model ID",
+      args: ["--model", READ_ONLY_RUN.model, "--thinking", "off"],
+      env: { GOOGLE_API_KEY: secret },
+      expected: `coding-agent: --thinking: Model "google/${READ_ONLY_RUN.model}" does not support Thinking Level "off". Supported choices: default, low, medium, high, max.`,
+    },
+    {
       name: "a model whose credential is missing",
       args: provider,
       env: {},
@@ -219,6 +246,25 @@ describe("the coding-agent executable on the interactive path", () => {
       });
     },
     30_000,
+  );
+
+  it.skipIf(noPseudoTerminal)(
+    "removes a new Worktree when its Thinking Level is refused",
+    async () => {
+      await withTemporaryDirectory(async (cwd) => {
+        await initRepository(cwd);
+        const before = await git(cwd, "worktree", "list", "--porcelain");
+        const { child, output } = startCliOnTerminal(
+          ["--worktree", "refused", "--model", READ_ONLY_RUN.model, "--thinking", "off"],
+          cwd,
+          { GOOGLE_API_KEY: secret },
+        );
+        expect(await child.exited).toBe(2);
+        expect(output()).toContain('does not support Thinking Level "off"');
+        expect(await git(cwd, "worktree", "list", "--porcelain")).toBe(before);
+        expect(await git(cwd, "branch", "--list", "coding-agent/refused")).toBe("");
+      });
+    },
   );
 
   it.skipIf(noPseudoTerminal).each([

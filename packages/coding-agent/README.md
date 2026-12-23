@@ -16,6 +16,10 @@ the task file, and waits for the Agent Result. `runHeadless` in `src/headless.ts
 | `failed` | 1 |
 | `cancelled` | 130 |
 
+Pass `--thinking off|low|medium|high|max|default` to choose a Thinking Level for this run.
+Omission or `default` uses the Model Provider's default. Explicit unsupported levels exit 2 and
+list the supported choices. Headless runs use only this flag to choose a level.
+
 A run that opens no Agent Run exits 2 on a usage or configuration error. An internal error
 outside the Agent Run exits 70. A run that exits 0, 1 or 130 has written the three files of
 [Files written](#files-written).
@@ -42,7 +46,7 @@ in the Prompt, watches the Agent Run stream, decides each Approval in the Approv
 cancels with one key. `runInteractive` in `src/interactive.ts` implements this.
 
 ```text
-coding-agent [--model <model-reference>] [--provider <provider>] [--repo-root <dir>] [--worktree [name]]
+coding-agent [--model <model-reference>] [--provider <provider>] [--thinking <level>] [--repo-root <dir>] [--worktree [name]]
              [-c | --continue | -r | --resume | --session <id>]
              [--extension <path>]... [--no-extensions] [--trust-repo-extensions]
              [--trust-repo-settings]
@@ -52,6 +56,7 @@ coding-agent [--model <model-reference>] [--provider <provider>] [--repo-root <d
 | --- | --- | --- |
 | `--provider <provider>` | optional | treat `--model` as a literal id within this provider |
 | `--model <model-reference>` | optional | `<provider>/<model-id>` or a unique bare id. Defaults to [the Session's model](#the-sessions-model) |
+| `--thinking <level>` | optional | `off`, `low`, `medium`, `high`, `max`, or `default` for the initial Session opening |
 | `--repo-root <dir>` | optional | the Repository Root; defaults to the working directory |
 | `--worktree [name]` | optional | work in a git worktree of its own, created or reopened by name |
 | `-c`, `--continue` | optional | reopen the newest Session of the Repository Root, or of the Worktree that `--worktree <name>` names |
@@ -145,6 +150,18 @@ Model flags are checked after the terminal check and before taking a lock or cre
 A saved selection is checked under its Session lock. Startup releases the lock on refusal. A
 successful CLI override is saved immediately when opening an existing Session. In a new Session,
 the first accepted Coding Task saves its selection. `coding-agent run` always requires `--model`.
+
+### The Session's Thinking Level
+
+At initial opening, `--thinking` takes precedence. A resumed Session otherwise uses the last
+Model Turn's level, including the provider default. A Session without a Model Turn uses the
+selected Scoped Model's level, then `defaultThinkingLevel`, then the provider default. Selecting
+a model uses its Scoped Model's level when present and otherwise carries the current level.
+Coding Agent explains any adjustment to match the selected model's supported levels.
+
+A level change applies to the next Agent Run. The Session records a level when its Model Turn
+starts. `default` omits the level, and `off` explicitly requests that reasoning be turned off
+on a model that supports it.
 
 ### Continuing a Session
 
@@ -610,10 +627,10 @@ Settings File, the Global Settings File and its default. The result is the Effec
 | [`compaction.*`](#compaction-settings) | | | `CODING_AGENT_COMPACTION`, for `enabled` only | no | in the next Agent Run |
 | [`retry.*`](#transport-retry-settings) | | | | no | in the next Agent Run |
 | `defaultModel` | a Model Reference | none | | yes | at the next start |
-| `defaultThinkingLevel` | `off`, `low`, `medium`, `high`, `max` | none | | yes | at once |
+| `defaultThinkingLevel` | `off`, `low`, `medium`, `high`, `max` | none | | yes | at the next Session opening without a Model Turn |
 | `scopedModels` | Model References, or objects with `model` and `thinkingLevel` | `[]` | | yes | at once |
 
-`defaultThinkingLevel` and `scopedModels` are read and checked, but nothing uses them yet.
+`defaultThinkingLevel` and `scopedModels` help choose [the Session's Thinking Level](#the-sessions-thinking-level). `coding-agent run` ignores both.
 
 A repository cannot set a key marked "no", because such a key could cost you money. Coding Agent
 ignores it there with a notice. It ignores a key that it does not know, so a file written for a
@@ -1092,6 +1109,7 @@ carries `"schemaVersion": 2`.
 | --- | --- |
 | `codingAgent` | `version` and `commit`. The commit is `null` in a run from source. The artifact build (`bun run build:artifact`) sets it with `bun build --define CODING_AGENT_COMMIT='"<commit>"'` |
 | `provider`, `model` | the resolved provider and exact model id |
+| `thinkingLevel` | the requested Thinking Level, or `null` for the provider default |
 | `sampling` | `maxOutputTokens` and `temperature`. `null` means the provider's default |
 | `transportRetryBound` | how often `@coding-agent/ai` re-issues a request before its stream opens |
 | `repoRoot` | the canonical Repository Root |

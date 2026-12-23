@@ -21,6 +21,7 @@ import {
 } from "./session-log.ts";
 import { provisionalSessionName } from "./session-name.ts";
 import { sameRepoRoot, sessionIdOf } from "./sessions-folder.ts";
+import { isThinkingLevel } from "./thinking-level.ts";
 import { stripRawUsage } from "./turn-cost.ts";
 
 const NEWLINE = 0x0a;
@@ -141,7 +142,14 @@ function isWellFormedEvent({ runId, sequence, occurredAt, type, data }: Fields):
   }
   if (type === "run_started") return isObject(data.task) && areStrings(data.task.objective);
   if (type === "model_turn_started") {
-    return isObject(data.model) && areStrings(data.model.provider, data.model.id);
+    return (
+      isObject(data.model) &&
+      areStrings(data.model.provider, data.model.id) &&
+      (data.thinkingLevel === undefined || isThinkingLevel(data.thinkingLevel))
+    );
+  }
+  if (type === "model_turn_completed") {
+    return data.subscriptionBacked === undefined || typeof data.subscriptionBacked === "boolean";
   }
   if (type === "compaction_completed") return isWellFormedCompaction(data);
   return true;

@@ -168,6 +168,7 @@ function runRecord(
     codingAgent: BUILD_INFO,
     provider: config.model.provider,
     model: config.model.id,
+    thinkingLevel: config.thinkingLevel ?? null,
     sampling: { ...config.sampling, maxOutputTokens: turnOutputCap },
     transportRetryBound: effectiveTransportRetryBound(retry),
     repoRoot: config.repoRoot,

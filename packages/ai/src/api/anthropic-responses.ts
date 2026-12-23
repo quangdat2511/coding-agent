@@ -1,7 +1,11 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { calculateCost } from "../cost.ts";
 import type { ThinkingLevel } from "../model-validation.ts";
-import { resolveThinkingLevelValue, unsupportedThinkingLevelError } from "../thinking-level.ts";
+import {
+  isThinkingLevelSupported,
+  resolveThinkingLevelValue,
+  unsupportedThinkingLevelError,
+} from "../thinking-level.ts";
 import type {
   AssistantMessage,
   CacheRetention,
@@ -279,9 +283,11 @@ function thinkingRequestFields(
 ): ThinkingRequestFields {
   if (level === undefined) return {};
   const value = resolveThinkingLevelValue(model, level);
+  if (!isThinkingLevelSupported(model, level, "messages")) {
+    throw unsupportedThinkingLevelError(model, level, 'expected "disabled" or "between_tools"');
+  }
   if (level !== "off") return { thinking: { type: "adaptive" }, output_config: { effort: value } };
-  if (value === "disabled" || value === "between_tools") return { thinking: { type: value } };
-  throw unsupportedThinkingLevelError(model, level, 'expected "disabled" or "between_tools"');
+  return { thinking: { type: value as ThinkingOffMode } };
 }
 
 export function stream(model: Model, context: Context, options?: StreamOptions): ModelStream {

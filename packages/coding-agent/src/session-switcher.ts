@@ -1,3 +1,4 @@
+import type { Model, ThinkingLevel } from "@coding-agent/ai";
 import {
   type PreparedAgentRuns,
   type SessionRunModel,
@@ -6,6 +7,7 @@ import {
 import { BUILD_INFO } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import type { Redact } from "./diagnostics.ts";
+import type { SessionModelConfig } from "./model-port.ts";
 import type { ProviderDirectoryOwner } from "./provider-directory.ts";
 import { resumeSession } from "./resume-session.ts";
 import type { ModelId } from "./run-config.ts";
@@ -19,11 +21,12 @@ import type {
 import { createSessionFile } from "./session-file.ts";
 import { listSessions } from "./session-list.ts";
 import { type HeldLock, type SessionLocks, unsavedSessionsNotice } from "./session-lock.ts";
-import { checkModel } from "./session-model.ts";
+import { type CheckedModel, checkModel } from "./session-model.ts";
 import type {
   SkillCatalogTruncationDiagnostic,
   SkippedProjectInstructions,
 } from "./system-prompt.ts";
+import { type LastModelTurnThinking, openingThinkingLevel } from "./thinking-level.ts";
 
 // The SessionSwitcher of the interactive path (ADR 0009 §5.5, §7.3, §9.5): it lists the Repository
 // Root's Sessions, and opens a new Session or resumes a saved one with its lock taken first. The
@@ -37,6 +40,8 @@ export type ReadyAgentRuns = Extract<PreparedAgentRuns, { readonly ok: true }>;
 export interface SessionSwitcherOptions {
   readonly locks: SessionLocks;
   readonly prepared: ReadyAgentRuns;
+  readonly check: (model: ModelId) => CheckedModel;
+  readonly configuredThinkingLevelFor: (model: Model) => ThinkingLevel | undefined;
   readonly nameSession: NamePhysicalSession;
   readonly providerDirectory: ProviderDirectoryOwner;
   readonly redact: Redact;
@@ -95,6 +100,31 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
     };
   }
 
+  function prepareOpeningModel(
+    config: SessionModelConfig | undefined,
+    lastTurn?: LastModelTurnThinking,
+  ) {
+    if (config === undefined) return undefined;
+    const { thinkingLevel, notice } = openingThinkingLevel(
+      config.model,
+      lastTurn,
+      options.configuredThinkingLevelFor,
+      config.variant,
+    );
+    const next = sessionRunModelOf(
+      prepared.withModel({
+        ...config,
+        thinkingLevel,
+      }),
+    );
+    return { next, notice };
+  }
+
+  function prepareCurrentModel(current: SessionRunModel, lastTurn?: LastModelTurnThinking) {
+    const checked = options.check(current.model);
+    return prepareOpeningModel(checked.ok ? checked.value : current.modelConfig, lastTurn);
+  }
+
   function switchOf(
     lock: HeldLock | undefined,
     next: SessionRunModel,
@@ -121,12 +151,14 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
     async openNew(current) {
       const built = await builtNow("new");
       if (!built.ok) return failed(built.message);
+      const chosen = prepareCurrentModel(current);
       const sessionId = options.newSessionId();
       const createdAt = systemClock.now();
       const taken = await locks.acquire(sessionId);
       // A lock that cannot be taken leaves the new Session unsaved, as at startup (§5.9). Its id
       // is fresh, so a held lock is as unexpected as a failed write.
       const notices = [...built.notices];
+      if (chosen?.notice !== undefined) notices.push(chosen.notice);
       if (!taken.ok) {
         notices.push(
           unsavedSessionsNotice(
@@ -137,7 +169,7 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
       const lock = taken.ok ? taken.lock : undefined;
       return {
         ok: true,
-        opened: switchOf(lock, current, () => ({
+        opened: switchOf(lock, chosen?.next ?? current, () => ({
           id: sessionId,
           systemPrompt: built.builtNow.systemPrompt,
           toolNames: built.builtNow.toolNames,
@@ -169,8 +201,8 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
         redact,
       });
       if (!read.ok) return read;
-      const { model, name } = read.read;
-      let next = current;
+      const { model, name, lastTurn } = read.read;
+      let chosen: ReturnType<typeof prepareOpeningModel> | undefined;
       const currentModel = current.model;
       let kept: string | undefined;
       try {
@@ -183,13 +215,12 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
             redact,
           );
           if (checked.ok) {
-            if (model.provider !== currentModel.provider || model.id !== currentModel.id) {
-              next = sessionRunModelOf(prepared.withModel(checked.value));
-            }
+            chosen = prepareOpeningModel(checked.value, lastTurn);
           } else {
             kept = keptModelNotice(currentModel, checked.message);
           }
         }
+        chosen ??= prepareCurrentModel(current, lastTurn);
       } catch (error) {
         // The lock is not the controller's yet, so nothing else would release it.
         read.lock.release();
@@ -197,11 +228,12 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
       }
       return {
         ok: true,
-        opened: switchOf(read.lock, next, () => {
+        opened: switchOf(read.lock, chosen?.next ?? current, () => {
           const opened = read.read.open();
-          return kept === undefined
-            ? opened
-            : { ...opened, notices: [...(opened.notices ?? []), kept] };
+          const notices = [...(opened.notices ?? [])];
+          if (kept !== undefined) notices.push(kept);
+          if (chosen?.notice !== undefined) notices.push(chosen.notice);
+          return { ...opened, notices };
         }),
       };
     },

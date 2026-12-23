@@ -742,4 +742,74 @@ describe("a Session Controller with a Session file on disk", () => {
       });
     });
   });
+
+  describe("Model Turn Thinking Level and subscription metadata", () => {
+    it("preserves valid thinkingLevel, boolean subscriptionBacked, and legacy unknown subscriptionBacked", () => {
+      const lines = [
+        headerLine(SAVED_SESSION_ID, root),
+        promptLine(),
+        ...runLines("run-1", "Legacy turn", "11:00"),
+      ];
+      const legacy = parseSavedSession(bytesOf(lines));
+      expect(legacy?.condition).toBe("readable");
+      const legacyStart = legacy?.events.find((event) => event.type === "model_turn_started");
+      const legacyEnd = legacy?.events.find((event) => event.type === "model_turn_completed");
+      expect(legacyStart?.data).not.toHaveProperty("thinkingLevel");
+      expect(legacyEnd?.data).not.toHaveProperty("subscriptionBacked");
+
+      const withMetadata = lines.map((line) => {
+        const parsed = JSON.parse(line) as Record<string, unknown>;
+        if (parsed.type === "model_turn_started") {
+          return JSON.stringify({
+            ...parsed,
+            data: { ...(parsed.data as object), thinkingLevel: "high" },
+          });
+        }
+        if (parsed.type === "model_turn_completed") {
+          return JSON.stringify({
+            ...parsed,
+            data: { ...(parsed.data as object), subscriptionBacked: true },
+          });
+        }
+        return line;
+      });
+      const annotated = parseSavedSession(bytesOf(withMetadata));
+      expect(annotated?.condition).toBe("readable");
+      expect(
+        annotated?.events.find((event) => event.type === "model_turn_started")?.data.thinkingLevel,
+      ).toBe("high");
+      expect(
+        annotated?.events.find((event) => event.type === "model_turn_completed")?.data
+          .subscriptionBacked,
+      ).toBe(true);
+    });
+
+    it("marks Sessions damaged when model_turn_started thinkingLevel or model_turn_completed subscriptionBacked is malformed", () => {
+      const base = [
+        headerLine(SAVED_SESSION_ID, root),
+        promptLine(),
+        ...runLines("run-1", "Bad metadata", "11:00"),
+      ];
+      const badLevel = base.map((line) => {
+        const parsed = JSON.parse(line) as Record<string, unknown>;
+        return parsed.type === "model_turn_started"
+          ? JSON.stringify({
+              ...parsed,
+              data: { ...(parsed.data as object), thinkingLevel: "xhigh" },
+            })
+          : line;
+      });
+      const badSubscription = base.map((line) => {
+        const parsed = JSON.parse(line) as Record<string, unknown>;
+        return parsed.type === "model_turn_completed"
+          ? JSON.stringify({
+              ...parsed,
+              data: { ...(parsed.data as object), subscriptionBacked: "yes" },
+            })
+          : line;
+      });
+      expect(parseSavedSession(bytesOf(badLevel))?.condition).toBe("damaged");
+      expect(parseSavedSession(bytesOf(badSubscription))?.condition).toBe("damaged");
+    });
+  });
 });

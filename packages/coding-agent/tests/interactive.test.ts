@@ -128,6 +128,7 @@ interface Setup {
   readonly env?: Record<string, string>;
   readonly provider?: string;
   readonly model?: string;
+  readonly thinking?: InteractiveOptions["args"]["thinking"];
   // Leaves out --provider and --model, so that the model follows the Session.
   readonly withoutModel?: true;
   readonly signal?: AbortSignal;
@@ -181,6 +182,7 @@ function start(setup: Setup = {}) {
           }),
       repoRoot: setup.repoRoot ?? repoRoot,
       approvalPolicy: "ask",
+      ...(setup.thinking === undefined ? {} : { thinking: setup.thinking }),
       ...(setup.worktree === undefined ? {} : { worktree: setup.worktree }),
       ...(setup.continueLatest === undefined ? {} : { continueLatest: setup.continueLatest }),
       ...(setup.pickSession === undefined ? {} : { pickSession: setup.pickSession }),
@@ -758,7 +760,10 @@ describe("the Settings File", () => {
     });
     await waitFor(() => run.tui.mounted(), "the TUI");
     const scopeNotice = "Ignored scopedModels in settings.json: it must be an array.";
-    expect(notices(run.tui.latest())).toEqual([scopeNotice]);
+    expect(notices(run.tui.latest())).toEqual([
+      scopeNotice,
+      "Adjusted Thinking Level from off to low for google/gemini-3.5-flash-lite.",
+    ]);
     await runCodingTask(run.tui, "first");
     const edited = JSON.stringify({
       scopedModels: ["future/model"],
@@ -768,6 +773,7 @@ describe("the Settings File", () => {
     await writeFile(settingsPath(), edited);
 
     expect(await run.tui.act("session.new", { discard: 0 })).toMatchObject({ ok: true });
+    expect(run.tui.latest().session.thinkingLevel).toBe("low");
     expect(await run.tui.act("session.resume", { sessionId: SAVED_ID, discard: 0 })).toEqual({
       ok: true,
     });
@@ -2714,6 +2720,357 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
       expect(await sessionFileNames(folder())).toEqual([]);
     } finally {
       await quit(run);
+    }
+  });
+
+  it("uses scoped startup and model switch levels in preference to the current level", async () => {
+    await writeFile(
+      join(agentHome, "settings.json"),
+      JSON.stringify({
+        defaultThinkingLevel: "low",
+        scopedModels: [
+          { model: lite.id, thinkingLevel: "high" },
+          { model: `google/${lite.id}`, thinkingLevel: "max" },
+        ],
+      }),
+    );
+    const run = start({ prepare: undefined, launcher: realLauncher() });
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      expect(run.tui.latest().session.thinkingLevel).toBe("high");
+      expect(await run.tui.act("model.select", shown(flash))).toEqual({ ok: true });
+      expect(run.tui.latest().session.thinkingLevel).toBeUndefined();
+      expect(notices(run.tui.latest()).join(" ")).toContain("from high to default");
+      expect(await run.tui.act("model.select", shown(lite))).toEqual({ ok: true });
+      expect(run.tui.latest().session.thinkingLevel).toBe("high");
+    } finally {
+      await quit(run);
+    }
+  });
+
+  it.each([
+    { requested: "medium", declared: { off: "none", low: "LOW", max: "HIGH" }, expected: "low" },
+    { requested: "medium", declared: { off: "none", high: "HIGH", max: "HIGH" }, expected: "high" },
+  ])(
+    "adjusts $requested to $expected using only declared non-off levels",
+    async ({ requested, declared, expected }) => {
+      await writeFile(
+        join(agentHome, "settings.json"),
+        JSON.stringify({ defaultThinkingLevel: requested }),
+      );
+      await writeFile(
+        join(agentHome, "models.json"),
+        JSON.stringify({
+          providers: { google: { modelOverrides: { [lite.id]: { thinkingLevels: declared } } } },
+        }),
+      );
+      const run = start();
+      try {
+        await waitFor(() => run.tui.mounted(), "the TUI");
+        expect(run.tui.latest().session.thinkingLevel).toBe(expected);
+        expect(notices(run.tui.latest()).join(" ")).toContain(`from ${requested} to ${expected}`);
+      } finally {
+        await quit(run);
+      }
+    },
+  );
+
+  it("pins the active run's level and restores the last sent level when resuming", async () => {
+    const firstRequest = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const requestLevels: unknown[] = [];
+    const toolCall = replay("google/named-task-read-only/turn-1.txt");
+    const respond = replay("google/named-task-read-only/turn-3.txt");
+    await withProvider(
+      async (request) => {
+        if (request.body.tools !== undefined) {
+          const config = request.body.generationConfig as { thinkingConfig?: unknown } | undefined;
+          requestLevels.push(config?.thinkingConfig);
+          if (requestLevels.length === 1) {
+            firstRequest.resolve();
+            await release.promise;
+            return toolCall(request);
+          }
+        }
+        return respond(request);
+      },
+      async () => {
+        const run = start({
+          env: offlineEnv({ GOOGLE_API_KEY: "low" }),
+          prepare: undefined,
+          launcher: realLauncher(),
+        });
+        try {
+          await waitFor(() => run.tui.mounted(), "the TUI");
+          expect(await run.tui.act("thinking.set", { level: "off" })).toMatchObject({
+            ok: false,
+            reason: {
+              code: "unsupported",
+              message: expect.stringContaining("default, [redacted], medium, high, max"),
+            },
+          });
+          expect(await run.tui.act("thinking.set", { level: "low" })).toEqual({ ok: true });
+          expect(await sessionFileNames(folder())).toEqual([]);
+          await submit(run.tui, "first task");
+          await firstRequest.promise;
+          expect(await run.tui.act("thinking.set", { level: "high" })).toEqual({ ok: true });
+          release.resolve();
+          await awaitOutcomes(run.tui, 1);
+          await awaitIdle(run.tui);
+          await submit(run.tui, "second task");
+          await awaitOutcomes(run.tui, 2);
+          await awaitIdle(run.tui);
+          expect(requestLevels).toEqual([
+            { thinkingLevel: "LOW" },
+            { thinkingLevel: "LOW" },
+            { thinkingLevel: "HIGH" },
+          ]);
+          const before = await savedLines(folder(), SESSION_ID);
+          expect(
+            before.filter(({ type }) => type === "model_turn_started").map(({ data }) => data),
+          ).toEqual([
+            expect.objectContaining({ thinkingLevel: "low" }),
+            expect.objectContaining({ thinkingLevel: "low" }),
+            expect.objectContaining({ thinkingLevel: "high" }),
+          ]);
+          expect(await run.tui.act("thinking.set", { level: null })).toEqual({ ok: true });
+          expect(await savedLines(folder(), SESSION_ID)).toEqual(before);
+        } finally {
+          release.resolve();
+          await finish(run);
+        }
+      },
+    );
+
+    const reopened = start({ withoutModel: true, session: { id: SESSION_ID, anyRoot: false } });
+    try {
+      await waitFor(() => reopened.tui.mounted(), "the resumed TUI");
+      expect(reopened.tui.latest().session.thinkingLevel).toBe("high");
+    } finally {
+      await quit(reopened);
+    }
+  });
+
+  it("resumes the provider default even when the Settings File supplies a level", async () => {
+    await save(SAVED_ID, "legacy turn", lite);
+    await writeFile(
+      join(agentHome, "settings.json"),
+      JSON.stringify({ defaultThinkingLevel: "high" }),
+    );
+    const run = start();
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      expect(run.tui.latest().session.thinkingLevel).toBe("high");
+      expect(await run.tui.act("session.resume", { sessionId: SAVED_ID, discard: 0 })).toEqual({
+        ok: true,
+      });
+      expect(run.tui.latest().session.thinkingLevel).toBeUndefined();
+      expect(
+        (await savedLines(folder(), SAVED_ID)).find(({ type }) => type === "model_turn_completed")
+          ?.data,
+      ).not.toHaveProperty("subscriptionBacked");
+    } finally {
+      await quit(run);
+    }
+  });
+
+  it("restores the target Session's provider default when temporarily retaining an unavailable model", async () => {
+    await save(SAVED_ID, "legacy turn", lite);
+    const env = offlineEnv();
+    const startup = createProviderDirectoryStartup(captureCredentialSnapshot(env));
+    const run = start({ env, startup, prepare: undefined, launcher: realLauncher() });
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      expect(await run.tui.act("thinking.set", { level: "high" })).toEqual({ ok: true });
+      expect(startup.owner.updates.publish({ providers: [], problems: [] })).toEqual({ ok: true });
+      expect(await run.tui.act("session.resume", { sessionId: SAVED_ID, discard: 0 })).toEqual({
+        ok: true,
+      });
+      expect(run.tui.latest().session.model).toMatchObject(shown(lite));
+      expect(run.tui.latest().session.thinkingLevel).toBeUndefined();
+    } finally {
+      await quit(run);
+    }
+  });
+
+  it("drops a resumed Session's level with --thinking default and does not pin --thinking across Ctrl+N or Ctrl+R", async () => {
+    const HIGH_ID = "8f7e6d5c-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+    const linesWithLevel = [
+      headerLine(HIGH_ID, repoRoot),
+      promptLine(),
+      ...runLines("run-1", "previous task", "11:00", { model: lite }).map((line) => {
+        const parsed = JSON.parse(line) as Record<string, unknown>;
+        return parsed.type === "model_turn_started"
+          ? JSON.stringify({
+              ...parsed,
+              data: { ...(parsed.data as object), thinkingLevel: "high" },
+            })
+          : line;
+      }),
+    ];
+    await writeSessionLines(folder(), HIGH_ID, linesWithLevel);
+    await writeFile(
+      join(agentHome, "settings.json"),
+      JSON.stringify({ defaultThinkingLevel: "low" }),
+    );
+
+    const dropped = start({
+      withoutModel: true,
+      session: { id: HIGH_ID, anyRoot: false },
+      thinking: "default",
+      sessionIds: [SESSION_ID, NEW_ID],
+    });
+    try {
+      await waitFor(() => dropped.tui.mounted(), "the resumed TUI with --thinking default");
+      expect(dropped.tui.latest().session.thinkingLevel).toBeUndefined();
+      // Ctrl+N takes the new-session defaultThinkingLevel rather than pinning --thinking default.
+      expect(await dropped.tui.act("session.new", { discard: 0 })).toMatchObject({
+        ok: true,
+        sessionId: NEW_ID,
+      });
+      expect(dropped.tui.latest().session.thinkingLevel).toBe("low");
+      // Ctrl+R takes the resumed Session's last turn level rather than pinning --thinking default.
+      expect(await dropped.tui.act("session.resume", { sessionId: HIGH_ID, discard: 0 })).toEqual({
+        ok: true,
+      });
+      expect(dropped.tui.latest().session.thinkingLevel).toBe("high");
+    } finally {
+      await quit(dropped);
+    }
+  });
+
+  it("refuses unsupported --thinking on a resumed Session without modifying it and releases the lock", async () => {
+    const path = await save(SAVED_ID, "saved task", lite);
+    const before = await Bun.file(path).text();
+
+    const refused = start({
+      withoutModel: true,
+      session: { id: SAVED_ID, anyRoot: false },
+      thinking: "off",
+    });
+    expect(await refused.exited).toBe(2);
+    expect(refused.stderr.join("")).toContain(
+      `--thinking: Model "google/${lite.id}" does not support Thinking Level "off". Supported choices: default, low, medium, high, max.`,
+    );
+    expect(await Bun.file(path).text()).toBe(before);
+
+    // Lock was released, so another open succeeds immediately.
+    const reopened = start({ withoutModel: true, session: { id: SAVED_ID, anyRoot: false } });
+    try {
+      await waitFor(() => reopened.tui.mounted(), "the reopened TUI");
+      expect(reopened.tui.latest().session.id).toBe(SAVED_ID);
+    } finally {
+      await quit(reopened);
+    }
+  });
+
+  it("carries and adjusts current Thinking Level across model.select switches", async () => {
+    await writeFile(
+      join(agentHome, "models.json"),
+      JSON.stringify({
+        providers: {
+          google: {
+            modelOverrides: {
+              [flash.id]: { thinkingLevels: { off: "NONE", low: "LOW", max: "HIGH" } },
+              "gemini-3.5-flash": { thinkingLevels: { high: "HIGH", max: "HIGH" } },
+            },
+          },
+        },
+      }),
+    );
+    const run = start();
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      // Medium on lite -> flash ({off, low, max}) adjusts lower-first to low.
+      expect(await run.tui.act("thinking.set", { level: "medium" })).toEqual({ ok: true });
+      expect(await run.tui.act("model.select", shown(flash))).toEqual({ ok: true });
+      expect(run.tui.latest().session.thinkingLevel).toBe("low");
+      expect(notices(run.tui.latest()).at(-2)).toContain("from medium to low");
+
+      // Low on flash -> gemini-3.5-flash ({high, max}) adjusts higher to high (never off).
+      expect(
+        await run.tui.act("model.select", { provider: "google", id: "gemini-3.5-flash" }),
+      ).toEqual({ ok: true });
+      expect(run.tui.latest().session.thinkingLevel).toBe("high");
+      expect(notices(run.tui.latest()).at(-2)).toContain("from low to high");
+
+      // Off on flash -> gemini-3.5-flash ({high, max}) adjusts unsupported off to lowest supported (high).
+      expect(await run.tui.act("model.select", shown(flash))).toEqual({ ok: true });
+      expect(await run.tui.act("thinking.set", { level: "off" })).toEqual({ ok: true });
+      expect(
+        await run.tui.act("model.select", { provider: "google", id: "gemini-3.5-flash" }),
+      ).toEqual({ ok: true });
+      expect(run.tui.latest().session.thinkingLevel).toBe("high");
+      expect(notices(run.tui.latest()).at(-2)).toContain("from off to high");
+
+      // thinking.set rechecks against the newly selected model.
+      expect(await run.tui.act("thinking.set", { level: "low" })).toMatchObject({
+        ok: false,
+        reason: {
+          code: "unsupported",
+          message: expect.stringContaining("Supported choices: default, high, max."),
+        },
+      });
+    } finally {
+      await quit(run);
+    }
+  });
+
+  it("refuses thinking.set when the current model is unavailable, while stopping, or while compacting", async () => {
+    const env = offlineEnv();
+    const startup = createProviderDirectoryStartup(captureCredentialSnapshot(env));
+    const compactGate = Promise.withResolvers<void>();
+    const compactingStarted = Promise.withResolvers<void>();
+    const scripted = scriptedAgent();
+    const prepare: Prepare = async (config) => {
+      const prepared = await scripted.prepare(config);
+      if (!prepared.ok) return prepared;
+      return {
+        ...prepared,
+        withModel: (modelConfig) => {
+          const runs = prepared.withModel(modelConfig);
+          return {
+            ...runs,
+            compact: () => ({
+              started: true,
+              outcome: (async () => {
+                compactingStarted.resolve();
+                await compactGate.promise;
+                return { outcome: "cancelled" as const };
+              })(),
+            }),
+          };
+        },
+      };
+    };
+    const run = start({ env, startup, prepare });
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      await runCodingTask(run.tui, "seed transcript");
+      const compacting = run.tui.act("session.compact", {});
+      await compactingStarted.promise;
+      expect(await run.tui.act("thinking.set", { level: "high" })).toEqual({
+        ok: false,
+        reason: { code: "compacting" },
+      });
+      compactGate.resolve();
+      await compacting;
+      await waitFor(() => run.tui.latest().compaction === undefined, "compaction to settle");
+
+      expect(startup.owner.updates.publish({ providers: [], problems: [] })).toEqual({ ok: true });
+      expect(await run.tui.act("thinking.set", { level: "high" })).toMatchObject({
+        ok: false,
+        reason: { code: "failed" },
+      });
+
+      await quit(run);
+      expect(await run.tui.act("thinking.set", { level: null })).toEqual({
+        ok: false,
+        reason: { code: "stopping" },
+      });
+    } finally {
+      compactGate.resolve();
+      await finish(run);
     }
   });
 
@@ -4801,36 +5158,28 @@ describe("with the real Agent Run factory and a recorded provider", () => {
     "applies Thinking Level policies to application requests when the model declares off: $supportsOff",
     async ({ supportsOff }) => {
       // Exercise the application contract with a synthetic declaration, pending live verification.
-      const prepare: Prepare = async (config, launcher, env, cwd) => {
-        const prepared = await prepareRealAgentRuns(config, launcher, env, cwd);
-        if (!prepared.ok) return prepared;
-        return {
-          ...prepared,
-          withModel: (config) =>
-            prepared.withModel({
-              ...config,
-              thinkingLevel: "high",
-              bindModel: () => {
-                const bound = config.bindModel();
-                if (!bound) return undefined;
-                return {
-                  ...bound,
-                  model: {
-                    ...bound.model,
-                    thinkingLevels: {
-                      ...(supportsOff ? { off: "disabled" } : {}),
-                      high: "high",
-                      max: "high",
-                    },
+      const model = "claude-haiku-4-5";
+      await writeFile(
+        join(agentHome, "models.json"),
+        JSON.stringify({
+          providers: {
+            anthropic: {
+              modelOverrides: {
+                [model]: {
+                  thinkingLevels: {
+                    ...(supportsOff ? { off: "disabled" } : {}),
+                    high: "high",
+                    max: "high",
                   },
-                };
+                },
               },
-            }),
-        };
-      };
+            },
+          },
+        }),
+      );
       await writeFile(
         join(agentHome, "settings.json"),
-        JSON.stringify({ compaction: { keptMessagesBudget: 10 } }),
+        JSON.stringify({ defaultThinkingLevel: "high", compaction: { keptMessagesBudget: 10 } }),
       );
       const clock = new FakeWarmingClock();
       const naming: SentRequest[] = [];
@@ -4844,9 +5193,9 @@ describe("with the real Agent Run factory and a recorded provider", () => {
         ]),
         async (sent) => {
           const run = start({
-            prepare,
+            prepare: undefined,
             provider: "anthropic",
-            model: "claude-haiku-4-5",
+            model,
             launcher: realLauncher(),
             cacheWarmingClock: clock,
             env: offlineEnv({

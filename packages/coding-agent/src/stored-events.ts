@@ -1,6 +1,7 @@
 import type { RunEvent, RunEventType } from "@coding-agent/agent-core";
 import { type Redact, redactValue } from "./diagnostics.ts";
 import type { SessionLogEntry } from "./session-log.ts";
+import { isThinkingLevel } from "./thinking-level.ts";
 
 const OMITTED_EVENTS: ReadonlySet<RunEventType> = new Set<RunEventType>([
   "assistant_content_delta",
@@ -134,6 +135,7 @@ const STRUCTURAL_KEYS: ReadonlySet<string> = new Set([
   "task",
   "temperature",
   "text",
+  "thinkingLevel",
   "thinkingLevels",
   "tokensAfter",
   "tokensBefore",
@@ -194,6 +196,10 @@ const SCHEMA_VALUE_KEYS: ReadonlySet<string> = new Set([
 // Subtrees whose own object keys are user/tool/provider-supplied and may carry a credential.
 const FREEFORM_SUBTREE_KEYS: ReadonlySet<string> = new Set(["arguments", "details", "raw"]);
 
+// Recognizes a top-level headless RunRecord (`run.json`) so its `thinkingLevel` enum is preserved.
+const isRunRecord = (value: object, parentKey: string | undefined): boolean =>
+  parentKey === undefined && "sampling" in value && "approvalPolicy" in value;
+
 function redactStoredValue<T>(value: T, redact: Redact, parentKey?: string, eventType?: string): T {
   if (typeof value === "string") {
     if (parentKey !== undefined && SCHEMA_VALUE_KEYS.has(parentKey)) return value;
@@ -229,8 +235,13 @@ function redactStoredValue<T>(value: T, redact: Redact, parentKey?: string, even
         (parentKey === "toolCall" || type === "session_notice" || type === "extension_message"));
     const isFailureEnum =
       (name === "code" && parentKey === "failure") || (name === "phase" && parentKey === "details");
+    const isThinkingLevelEnum =
+      name === "thinkingLevel" &&
+      isThinkingLevel(item) &&
+      ((parentKey === "data" && currentEventType === "model_turn_started") ||
+        isRunRecord(value, parentKey));
     let nextItem = item;
-    if (!isReasonEnum && !isLocalId && !isFailureEnum) {
+    if (!isReasonEnum && !isLocalId && !isFailureEnum && !isThinkingLevelEnum) {
       if (isFreeform) {
         nextItem = redactValue(item, redact);
       } else if (name === "customType" && typeof item === "string") {

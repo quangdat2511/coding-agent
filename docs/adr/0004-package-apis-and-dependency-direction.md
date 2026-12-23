@@ -331,7 +331,8 @@ Sampling settings such as maximum output tokens are bound into the port by the c
 
 **Amendment (CDA-366).** `ModelPort` exposes optional `readonly thinkingLevel?: ThinkingLevel` —
 the Thinking Level the port actually sends — so Agent Core can record it on `model_turn_started`
-once Spec B1 adds event recording. Omission leaves `thinkingLevel` undefined and sends no control.
+as defined in [ADR 0002 §6](./0002-agent-session-state-machine-and-event-protocol.md#6-run-event-protocol).
+Omission leaves `thinkingLevel` undefined and sends no control.
 
 Cancellation has one path, `dispatch({ type: "cancel" })`, so every cancellation passes through ADR
 0002's serialized command queue and emits `cancellation_requested`. The composition root maps
@@ -965,6 +966,11 @@ term. The packages have no matching names for `ModelMetadataSchema`, `checkCompo
 top-level public exports are added beyond `ThinkingLevel` (already audited above).
 `StreamOptions.thinkingLevel` and `ModelPort.thinkingLevel` use the accepted Thinking Level glossary
 term rather than Pi's `SimpleStreamOptions.reasoning`.
+
+**Amendment (CDA-378).** `ai` exports `isThinkingLevelSupported(model, level, variant?)` as the
+single check for whether a declared Thinking Level can be sent by the selected adapter. The optional
+API variant lets Custom Providers use the same adapter constraints as built-ins. Coding Agent uses
+this check before a run and when carrying a level across model selections.
 
 **Amendment (CDA-374).** The additional AI export `providerLoginFlows` supplies flow metadata
 to Coding Agent. Pi `9841914c71a74d81abe07f751aefd271fd924e63` has no matching public export.

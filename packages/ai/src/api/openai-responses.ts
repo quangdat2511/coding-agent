@@ -239,13 +239,19 @@ function thinkingLevelRequestFields(
   }
   const providerValue = resolveThinkingLevelValue(model, thinkingLevel);
   if (mapping === "deepseek_thinking") {
+    // OpenCode's provider boundary has already verified this value against its own catalog.
+    // Keep the protocol-specific off mapping valid only for DeepSeek's disabled value.
+    if (thinkingLevel === "off" && providerValue !== "disabled") {
+      throw unsupportedThinkingLevelError(
+        model,
+        thinkingLevel,
+        "OpenCode Go requires the disabled value for off",
+      );
+    }
     if (thinkingLevel !== "off") {
       return { reasoning_effort: providerValue, thinking: { type: "enabled" } };
     }
-    if (providerValue !== "disabled") {
-      throw unsupportedThinkingLevelError(model, thinkingLevel, 'off must map to "disabled"');
-    }
-    return { thinking: { type: providerValue } };
+    return { thinking: { type: providerValue as "disabled" } };
   }
   return mapping === "reasoning.effort"
     ? { reasoning: { effort: providerValue } }

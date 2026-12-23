@@ -361,7 +361,7 @@ three compaction lines that the last bullet below names:
 #### 4.4 Credentials and file modes
 
 **Amendment (CDA-360).** Session records and projected Session entries keep schema field names,
-discriminators, timestamps, and agent generated IDs when they match a credential. Model
+discriminators, timestamps, agent generated IDs, and Thinking Levels when they match a credential. Model
 references, tool names, provider Tool Call IDs, and free text (including Approval and cancellation
 reasons), unknown field names, and keys and values in open maps such as tool details and raw provider
 usage are still masked. The Session file format is unchanged.
@@ -495,6 +495,18 @@ Note.
 - **Amendment (CDA-375).** A deliberate selection also saves the effective model immediately for a
   saved Session, including when confirming the model temporarily retained after Ctrl+R. A CLI
   override also writes an explicit selection when it matches a legacy Session's last Model Turn.
+- **Amendment (CDA-378).** A Session takes its Thinking Level from the latest
+  `model_turn_started`, including omission for the Model Provider's default. At initial opening,
+  `--thinking` takes precedence. A Session with no Model Turn takes the selected Scoped Model's
+  level, then Effective Settings' `defaultThinkingLevel`, then the provider default. Ctrl+N keeps
+  the selected model and applies the new Session's level precedence. Ctrl+R uses the target
+  Session's last turn or the same no-turn precedence. A model change takes the target Scoped
+  Model's level or carries the current level. An unsupported carried level moves to the nearest
+  lower non-`off` level, then to the nearest higher level. Unsupported `off` takes the lowest
+  supported level. A model with no declaration uses the provider default. An adjustment adds a
+  Session notice. An unexecuted level choice stays in memory. Agent Runs keep the model and level
+  chosen when they opened. Legacy Model Turn completions without `subscriptionBacked` retain
+  unknown subscription attribution and their original Usage.
 - The Google adapter sends a Provider Signature only when the Assistant Message's model equals the
   request's (ADR 0004 §10). Gemini 3 validates signatures only in the current turn, and a resumed
   run starts with a new Coding Task, so the signatures it drops sit in earlier turns. Google's
@@ -944,7 +956,8 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 #### 7.3 Actions and replies
 
 - Every Action returns a reply, `{ ok: true, ... }` or `{ ok: false, reason }`: synchronously for
-  `queue.*` and `app.quit`, and through a Promise for `session.*`, `run.*` and `model.*`.
+  `queue.*` and `app.quit`, and through a Promise for `session.*`, `run.*`, `model.*`, and `thinking.set`
+  (**Amendment (CDA-378)**).
   State changes still
   arrive as updates; a reply only answers its Action.
 - A reason is a code, with data where needed, and the client words it.
@@ -955,6 +968,7 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 | --- | --- | --- | --- | --- |
 | `model.list` (**Amendment (CDA-379)**) | none | Promise | `models`, `providers`, `problems` | `failed {message}` |
 | `model.select` (**Amendment (CDA-375)**, **Amendment (CDA-379)**) | `provider`, exact model `id` | Promise | nothing | `no_credential {message}`, `not_found {message}`, `blocked {message}`, `compacting`, `failed {message}` |
+| `thinking.set` (**Amendment (CDA-378)**) | `level` (a Thinking Level or `null` for provider default), checked against the current model | Promise | nothing | `unsupported {message}`, `compacting`, `stale`, `stopping`, `failed {message}` |
 | `session.submit` | `text`, `kind` | Promise | `runId`, `itemId`, or `handled: true` | `empty_text`, `compacting`, `failed {message}` |
 | `session.new` | `discard` | Promise | `sessionId` | `run_active`, `compacting`, `follow_ups_waiting {count}`, `failed {message}` |
 | `session.list` | none | Promise | `root`, `sessions` | `failed {message}` |
@@ -1302,7 +1316,7 @@ set. Each binding is named by an Action id or by a TUI command id: `prompt.submi
 ```text
 coding-agent [--repo-root <dir>] [--worktree [name]]
              [-c | --continue | -r | --resume | --session <id>]
-             [--model <model-reference>] [--provider <provider>]
+             [--model <model-reference>] [--provider <provider>] [--thinking <level>]
              [--extension <path>]... [--no-extensions] [--trust-repo-extensions]
 coding-agent sessions [--repo-root <dir>] [--worktree <name>] [--json]
 ```
@@ -1321,6 +1335,10 @@ coding-agent sessions [--repo-root <dir>] [--worktree <name>] [--json]
 - **Amendment (CDA-375).** Model flags apply at the initial opening only. In a saved Session,
   a successful CLI override is a deliberate selection and is saved immediately. In a new Session,
   the selection stays in memory until the first Coding Task is accepted for starting.
+- **Amendment (CDA-378).** `--thinking` is optional and accepts `off`, `low`, `medium`, `high`,
+  `max`, or `default` at the initial opening only. `default` omits the level and drops a resumed
+  Session's level. An unsupported explicit level exits 2 with the supported choices before opening
+  the TUI and releases any Session lock.
 - Model Reference lookup is exact and case-sensitive. A bare id must match exactly one known model,
   regardless of Credential Status. Ambiguity lists every matching full reference. An unknown model
   can suggest at most three full references, ranked by the entire text as another provider's id,

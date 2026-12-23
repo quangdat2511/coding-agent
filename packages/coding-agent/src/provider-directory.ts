@@ -211,6 +211,7 @@ interface CommittedState {
 
 export type ModelBinding = {
   readonly model: Model;
+  readonly variant?: Provider["variant"];
   readonly subscriptionBacked?: boolean;
   readonly endpoint?: string;
   readonly headers?: Readonly<Record<string, string>>;
@@ -221,6 +222,7 @@ export type DirectoryModelResolution =
   | {
       readonly ok: true;
       readonly model: SnapshotModel;
+      readonly variant: Provider["variant"];
       readonly credential?: ResolvedCredential;
       readonly bindModel: () => ModelBinding | undefined;
     }
@@ -268,6 +270,7 @@ export function resolveDirectoryModel(
   return {
     ok: true,
     model,
+    variant: owner.execution.variant(providerId),
     ...(credential === undefined ? {} : { credential }),
     bindModel: () => owner.execution.bind(providerId, modelId),
   };
@@ -278,6 +281,7 @@ export interface ProviderDirectoryOwner {
   readonly execution: {
     credential(providerId: string): ResolvedCredential | undefined;
     requiredEnvVars(providerId: string): readonly [string, ...string[]] | undefined;
+    variant(providerId: string): Provider["variant"] | undefined;
     bind(providerId: string, modelId: string): ModelBinding | undefined;
   };
   readonly updates: { publish(state: DirectoryState): Publication };
@@ -1364,6 +1368,7 @@ export function createProviderDirectoryOwner(
     execution: {
       credential: (id) => current.credentials.get(id),
       requiredEnvVars: (id) => current.requiredEnvVars.get(id),
+      variant: (id) => current.registrations.get(id)?.variant,
       bind(providerId, modelId) {
         const providerState = current.snapshot.providers.find(({ id }) => id === providerId);
         if (providerState === undefined || !isAvailable(providerState)) return undefined;
@@ -1386,6 +1391,7 @@ export function createProviderDirectoryOwner(
         const identity = { registrationId, bindingId };
         return {
           model,
+          variant: registration.variant,
           subscriptionBacked:
             provider.subscriptionBacked === true || auth?.subscriptionLogin === true,
           ...(provider.baseUrl === undefined ? {} : { endpoint: provider.baseUrl }),
