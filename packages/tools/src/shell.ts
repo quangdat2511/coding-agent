@@ -1,5 +1,6 @@
 import { accessSync, constants, statSync } from "node:fs";
 import { posix, win32 } from "node:path";
+import { environmentKeyOf } from "./child-environment.ts";
 
 // What finding a shell needs from the host. processShellHost reads this process; tests pass their
 // own host so the Windows search runs on every platform.
@@ -55,16 +56,56 @@ export function findShell(host: ShellHost): ShellLookup {
     : { ok: true, shell };
 }
 
+// Prefer PowerShell 7 before looking anywhere for Windows PowerShell 5.1 (ADR 0018 §2).
+export function findPowerShell(host: ShellHost): ShellLookup {
+  const programFiles = envValue(host, "ProgramFiles");
+  const systemRoot = envValue(host, "SystemRoot") || envValue(host, "windir") || "C:\\Windows";
+  const isExecutable = (path: string) => host.isExecutable(path);
+  const powerShell7Install = programFiles
+    ? [win32.join(programFiles, "PowerShell", "7", "pwsh.exe")]
+    : [];
+  const windowsPowerShellInstall = win32.join(
+    systemRoot,
+    "System32",
+    "WindowsPowerShell",
+    "v1.0",
+    "powershell.exe",
+  );
+  const shell = [
+    ...pathCandidates(host, "pwsh.exe"),
+    ...powerShell7Install,
+    ...pathCandidates(host, "powershell.exe"),
+    windowsPowerShellInstall,
+  ].find(isExecutable);
+  return shell === undefined
+    ? {
+        ok: false,
+        message: "no PowerShell found: neither pwsh.exe nor powershell.exe is available",
+      }
+    : { ok: true, shell };
+}
+
+function envValue(host: ShellHost, name: string): string | undefined {
+  const exact = host.env[name];
+  if (exact !== undefined || host.platform !== "win32") return exact;
+  const key = environmentKeyOf(name, host.platform);
+  return Object.entries(host.env).find(
+    ([entry, value]) => value !== undefined && environmentKeyOf(entry, host.platform) === key,
+  )?.[1];
+}
+
 // Every executable named command on PATH, in PATH order.
 function onPath(host: ShellHost, command: string): string[] {
+  return pathCandidates(host, command).filter((candidate) => host.isExecutable(candidate));
+}
+
+function pathCandidates(host: ShellHost, command: string): string[] {
   const { delimiter, join } = host.platform === "win32" ? win32 : posix;
-  // Windows environment names are case-insensitive, and the variable is often spelled Path.
-  const path = host.env.PATH ?? host.env.Path ?? "";
+  const path = envValue(host, "PATH") ?? host.env.Path ?? "";
   return path
     .split(delimiter)
     .filter((directory) => directory !== "")
-    .map((directory) => join(directory, command))
-    .filter((candidate) => host.isExecutable(candidate));
+    .map((directory) => join(directory, command));
 }
 
 // WSL installs bash.exe in System32 and as an app execution alias under WindowsApps.

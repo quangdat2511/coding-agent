@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChildProcessLauncher } from "../src/child-process.ts";
 import {
-  createChildProcessLauncher,
+  BUILT_IN_TOOL_NAMES,
   createDefaultTools,
   createWorkspaceResolver,
+  DEFAULT_TOOL_NAMES,
 } from "../src/index.ts";
 import type { ToolAcquirer } from "../src/managed-tools.ts";
 
@@ -16,23 +17,40 @@ const unusedAcquirer: ToolAcquirer = {
   },
 };
 
-function realLauncher(): ChildProcessLauncher {
-  const configured = createChildProcessLauncher(["CDA71_PROVIDER_KEY"]);
-  if (!configured.ok) throw new Error(configured.message);
-  return configured.launcher;
-}
+const unusedLauncher: ChildProcessLauncher = {
+  launch: () => {
+    throw new Error("the registry must not launch a process when it is built");
+  },
+};
 
 describe("the default registry", () => {
   it("exposes the seven tools by name, in order", () => {
-    const registry = createDefaultTools(realLauncher(), unusedAcquirer);
-    const names = ["read", "grep", "find", "ls", "write", "edit", "bash"];
+    const registry = createDefaultTools(unusedLauncher, unusedAcquirer);
+    const names = ["read", "grep", "find", "ls", "write", "edit", "bash"] as const;
 
-    expect(registry.list().map((tool) => tool.name)).toEqual(names);
-    expect(names.map((name) => registry.get(name)?.name)).toEqual(names);
+    expect(DEFAULT_TOOL_NAMES).toEqual(names);
+    expect(BUILT_IN_TOOL_NAMES).toEqual([...names, "powershell"]);
+    expect(registry.list().map((tool) => tool.name)).toEqual([...names]);
+    expect(registry.get("powershell")).toBeUndefined();
+    expect(names.map((name) => registry.get(name)?.name)).toEqual([...names]);
+  });
+
+  it("registers selected Built-in Tools in registry order, once each", () => {
+    const registry = createDefaultTools(unusedLauncher, unusedAcquirer, [
+      "powershell",
+      "bash",
+      "read",
+      "bash",
+    ]);
+
+    expect(registry.list().map((tool) => tool.name)).toEqual(["read", "bash", "powershell"]);
+    expect(registry.get("find")).toBeUndefined();
+    expect(registry.get("powershell")?.mutation).toBe("mutating");
+    expect(createDefaultTools(unusedLauncher, unusedAcquirer, []).list()).toEqual([]);
   });
 
   it("marks only write, edit and bash as mutating", () => {
-    const registry = createDefaultTools(realLauncher(), unusedAcquirer);
+    const registry = createDefaultTools(unusedLauncher, unusedAcquirer);
 
     expect(registry.list().map(({ name, mutation }) => [name, mutation])).toEqual([
       ["read", "read_only"],

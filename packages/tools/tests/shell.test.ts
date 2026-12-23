@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { findShell, isExecutablePath, type ShellHost } from "../src/shell.ts";
+import { findPowerShell, findShell, isExecutablePath, type ShellHost } from "../src/shell.ts";
 
 describe("checking executable paths", () => {
   it("rejects a Windows directory when stat succeeds", () => {
@@ -171,5 +171,66 @@ describe("finding Git Bash on Windows", () => {
         "no shell found: install Git for Windows so Git Bash is available, " +
         "or put its bash.exe on PATH (WSL's bash.exe is not used)",
     });
+  });
+});
+
+describe("finding PowerShell on Windows", () => {
+  const systemPath = "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+
+  it("follows all four discovery steps and sees changes to executables on every call", () => {
+    const pathPwsh = "D:\\portable\\pwsh.exe";
+    const installedPwsh = "D:\\Program Files\\PowerShell\\7\\pwsh.exe";
+    const pathPowerShell = "C:\\legacy\\powershell.exe";
+    const systemPowerShell = `D:\\Windows${systemPath}`;
+    const ordered = [pathPwsh, installedPwsh, pathPowerShell, systemPowerShell];
+    const available = new Set(ordered);
+    const win: ShellHost = {
+      platform: "win32",
+      // Windows PowerShell is first on PATH, but both PowerShell 7 locations outrank it.
+      env: {
+        pAtH: "C:\\legacy;D:\\portable",
+        programFILES: "D:\\Program Files",
+        systemROOT: "D:\\Windows",
+        windir: "E:\\Windows",
+      },
+      isExecutable: (path) => available.has(path),
+    };
+
+    for (const shell of ordered) {
+      expect(findPowerShell(win)).toEqual({ ok: true, shell });
+      available.delete(shell);
+    }
+    expect(findPowerShell(win).ok).toBe(false);
+  });
+
+  it.each([
+    [{ wInDiR: "E:\\Windows" }, "E:\\Windows"],
+    [{ SystemRoot: "" }, "C:\\Windows"],
+    [{}, "C:\\Windows"],
+  ])("finds a usable system install with environment %j", (env, root) => {
+    const shell = root + systemPath;
+    expect(findPowerShell(host("win32", [shell], env))).toEqual({ ok: true, shell });
+  });
+
+  it("skips a directory called pwsh.exe and accepts a WindowsApps alias", () => {
+    const directory = "C:\\tools\\pwsh.exe";
+    const alias = "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WindowsApps\\pwsh.exe";
+    const win: ShellHost = {
+      platform: "win32",
+      env: { PATH: "C:\\tools;C:\\Users\\dev\\AppData\\Local\\Microsoft\\WindowsApps" },
+      isExecutable: (candidate) =>
+        isExecutablePath(
+          "win32",
+          () => {
+            if (candidate === directory) return false;
+            throw new Error("stat cannot follow this alias");
+          },
+          () => {
+            if (candidate !== alias) throw new Error("missing");
+          },
+        ),
+    };
+
+    expect(findPowerShell(win)).toEqual({ ok: true, shell: alias });
   });
 });
