@@ -279,6 +279,18 @@ credential names. Registration neither exposes resolved values nor expands crede
    system prompt baseline, and preserve `Session`, `Transcript`, `Session file`, `Session lock`,
    and `Prompt Queue` untouched.
 
+**Amendment (CDA-384).** Before the fresh `ExtensionRunner` loads, remove every Model Provider
+registration owned by the old runner and invalidate its handles. A failed or no-longer-discovered
+Extension therefore leaves no old registration behind. A committed owner replacement or removal
+updates execution for subsequent Agent Runs. The Provider Directory publishes a revision when
+its public snapshot changes. An equivalent declaration preserves the existing binding and
+Credential Status. Rejections leave the snapshot unchanged. An active Agent Run keeps the Model,
+endpoint, headers and credential binding it captured, and its authentication outcome cannot
+update a replacement registration. If the selected registration disappears, later Agent Run
+starts refuse that exact selection without fallback. Scoped Models can consume committed
+snapshots. Provider Directory publication itself does not parse `scopedModels` or reread the
+Models File or environment. Settings Files reload separately under ADR 0016 §2.4.
+
 ### 3. Extension Tools, Path Jail, Approval Policy, Output Budget, and conflict resolution
 
 #### 3.1 Registration surface and two-phase `prepare`/`execute` adapter

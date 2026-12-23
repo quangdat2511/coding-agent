@@ -1189,6 +1189,69 @@ describe("Extension Model Provider registration", () => {
     return { runtime, owner: startup.owner, conflicts, extensions: prepared.active };
   }
 
+  it.each(["equivalent", "replace", "remove and register"] as const)(
+    "handles authentication outcomes across Extension API updates: %s",
+    async (update) => {
+      const arrived = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<Response>();
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        async fetch(request) {
+          await request.arrayBuffer();
+          arrived.resolve();
+          return response.promise;
+        },
+      });
+      const original = {
+        ...declaration("company"),
+        baseUrl: server.url.origin,
+        apiKeyEnv: "OPENAI_API_KEY",
+      };
+      let api!: ExtensionAPI;
+      const { runtime, owner } = await loadProviders([
+        {
+          id: "builtin:company",
+          setup(handle) {
+            api = handle;
+            api.registerProvider(original);
+          },
+        },
+      ]);
+      try {
+        const binding = owner.execution.bind("company", "model-v1");
+        if (binding === undefined) throw new Error("Expected Extension binding");
+        const result = binding.stream(binding.model, { messages: [] }, { maxRetries: 0 }).result();
+        await arrived.promise;
+        if (update === "replace") {
+          expect(api.registerProvider({ ...original, name: "Replacement" })).toEqual({
+            status: "applied",
+            change: "replaced",
+          });
+        } else if (update === "remove and register") {
+          expect(api.unregisterProvider("company")).toMatchObject({ change: "removed" });
+          expect(api.registerProvider(original)).toMatchObject({ change: "registered" });
+        }
+        const beforeResponse = owner.reader.snapshot();
+        response.resolve(Response.json({ error: { message: "Unauthorized" } }, { status: 401 }));
+        await expect(result).rejects.toMatchObject({ httpStatus: 401 });
+        const afterResponse = owner.reader.snapshot();
+        const company = afterResponse.providers.find(({ id }) => id === "company");
+        if (update === "equivalent") {
+          expect(company?.credentialStatus.state).toBe("failing");
+          api.registerProvider(structuredClone(original));
+          expect(owner.reader.snapshot()).toBe(afterResponse);
+        } else {
+          expect(company?.credentialStatus.state).toBe("ready");
+          expect(afterResponse).toBe(beforeResponse);
+        }
+      } finally {
+        await runtime.shutdown("quit");
+        server.stop(true);
+      }
+    },
+  );
+
   it("publishes copied metadata, reports credential provenance and replaces the whole owned declaration", async () => {
     const original = declaration("company");
     const headers = { "x-client": "first" };
