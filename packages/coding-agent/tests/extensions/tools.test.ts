@@ -997,6 +997,7 @@ describe("PowerShell guidelines with Extensions", () => {
     { promptSnippet: "Run a PowerShell command" },
     { promptGuidelines: [customGuideline] },
     { promptGuidelines: [] },
+    { description: "Run a wrapped PowerShell command", promptGuidelines: [customGuideline] },
   ])("uses the wrapper's PowerShell guidelines when provided (%j)", (wrapper) => {
     const { manager, prompt } = setup();
     const tx = manager.beginExtensionLoad({ extensionId: "wrapper", kind: "user" });
@@ -1016,10 +1017,9 @@ describe("PowerShell guidelines with Extensions", () => {
         expect(wrapped).not.toContain("Tool guidelines:");
       }
     }
+    const snippet = wrapper.promptSnippet ?? wrapper.description;
     expect(wrapped).toContain(
-      wrapper.promptSnippet === undefined
-        ? "- powershell\n"
-        : `- powershell: ${wrapper.promptSnippet}\n`,
+      snippet === undefined ? "- powershell\n" : `- powershell: ${snippet}\n`,
     );
   });
 });

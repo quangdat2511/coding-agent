@@ -843,7 +843,9 @@ export function createExtensionToolManager(
             validatedWrapper.promptSnippet ??
               existing.promptMetadata?.promptSnippet ??
               // A guidelines-only wrapper keeps the Built-in PowerShell tool's bare list entry.
-              (name === "powershell" ? "" : wrappedTool.description),
+              (name === "powershell" && validatedWrapper.description === undefined
+                ? ""
+                : wrappedTool.description),
             validatedWrapper.promptGuidelines ?? existing.promptMetadata?.promptGuidelines,
           );
         }
