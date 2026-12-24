@@ -77,6 +77,13 @@ interface Running {
   answer?: PromiseWithResolvers<string>;
 }
 
+// Why a flow that exists is off (CDA-267).
+const GATED: Readonly<Record<string, string>> = {
+  xai: "Signing in to xAI is off until xAI is confirmed to accept sign-in tokens on its API and to let Coding Agent register its own client.",
+  openai:
+    "Signing in to OpenAI is off: it needs the Responses API, which Coding Agent does not support yet, and OpenAI limits it to participating apps.",
+};
+
 const unreadable = (command: LoginCommand): string =>
   command === "login"
     ? "credentials.json cannot be read, so /login will not overwrite it. Fix or delete it."
@@ -114,9 +121,7 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
     if (providerId === "anthropic") {
       return `Anthropic does not let other apps sign in with a Claude subscription. ${instead}`;
     }
-    return providerLoginFlows.some((flow) => flow.providerId === providerId)
-      ? `Signing in to ${name} is not available yet. ${instead}`
-      : `${name} has no sign-in. ${instead}`;
+    return `${GATED[providerId] ?? `${name} has no sign-in.`} ${instead}`;
   }
 
   function show(current: Running, dialog: LoginDialog | undefined): void {
@@ -208,8 +213,15 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
       },
       readCode: (signal) => ask(current, signal),
     });
-    const login = await flowRun.catch((error: unknown) => {
-      // The provider may have made the key although nobody waited for its answer.
+    const received = flowRun.then((login) => {
+      // Before anything that could fail with the key in its message.
+      startup.redactor.add({ reveal: () => login.access });
+      // The person can cancel until the save starts, also after the key arrived.
+      abort.signal.throwIfAborted();
+      return login;
+    });
+    const login = await received.catch((error: unknown) => {
+      // The provider may have made the key although it is not used here.
       if (abort.signal.aborted && codeSent && page !== undefined) {
         host.notice(
           `The sign-in to ${name} was cancelled while its code was checked. If a new key is listed at ${page}, delete it.`,
@@ -218,9 +230,8 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
       }
       throw error;
     });
-    // Before anything that could fail with the key in its message.
-    startup.redactor.add({ reveal: () => login.access });
-    // The dialog stays until the login is in use, so whatever the person opens next sees it.
+    // A save runs to its end, so there is nothing left to cancel. `active()` still holds back runs.
+    show(current, undefined);
     const problem = commit(current, "login", await saveProviderLogin(home, providerId, login));
     if (problem !== undefined) {
       const remove = page === undefined ? "" : ` Delete the new key at ${page}.`;

@@ -29,7 +29,7 @@ export function quitConfirmation(followUps: number): string {
 }
 
 const STOPPING = "Coding Agent is stopping.";
-const SIGNING_IN = "A sign-in is open; finish or cancel it first.";
+const SIGNING_IN = "A sign-in is under way; try again once it ends.";
 const NOTHING_TO_COMPACT = "There is nothing to compact yet.";
 const focusTooLong = (limit: number): string =>
   `The focus text is longer than ${limit.toLocaleString("en-US")} characters.`;

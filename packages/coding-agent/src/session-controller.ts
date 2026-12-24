@@ -674,7 +674,7 @@ export const NO_SETTINGS = "Settings are not available here";
 export const NO_LOGINS = "Sign-ins are not available here";
 
 // The message of a refusal while a `/login` or `/logout` is still running.
-export const SIGN_IN_UNDER_WAY = "a sign-in is open; finish or cancel it first";
+export const SIGN_IN_UNDER_WAY = "a sign-in is under way; try again once it ends";
 
 // The most Unicode code points of trimmed focus text that `session.compact` takes.
 const FOCUS_LIMIT = 2_000;

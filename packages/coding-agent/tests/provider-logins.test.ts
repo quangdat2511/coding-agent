@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { lstat, readdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { lstat, readdir, readFile, symlink, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProviderLogin, ProviderLoginInteraction } from "@coding-agent/ai";
 import { readCredentialsFile, saveProviderLogin } from "../src/credentials-file.ts";
@@ -129,8 +129,8 @@ describe("/login", () => {
 
   it.each([
     ["anthropic", /Claude subscription\. Set ANTHROPIC_API_KEY instead\./],
-    ["xai", /not available yet\. Set XAI_API_KEY instead\./],
-    ["openai", /not available yet\. Set OPENAI_API_KEY instead\./],
+    ["xai", /register its own client\. Set XAI_API_KEY instead\./],
+    ["openai", /Responses API.*participating apps\. Set OPENAI_API_KEY instead\./],
     ["google", /has no sign-in\. Set GOOGLE_API_KEY or GEMINI_API_KEY instead\./],
     ["nobody", /Unknown Model Provider "nobody"\. You can sign in to: openrouter\./],
   ])("says why %s cannot sign in, and starts nothing", async (provider, why) => {
@@ -251,6 +251,51 @@ describe("/login", () => {
     });
   });
 
+  it("saves nothing when the person cancels before the save, though the key arrived", async () => {
+    await withTemporaryDirectory(async (home) => {
+      const exchanged = Promise.withResolvers<void>();
+      const run = await setup(home, {
+        run: async (interaction) => {
+          interaction.show({ url: SIGN_IN_URL, exchanging: true });
+          // As the real flow does while the browser loads its last page.
+          await exchanged.promise;
+          return loginOf();
+        },
+      });
+      run.start("login", "openrouter");
+      expect(run.logins.resolve((await run.dialog()).loginId, null)).toBe(true);
+      exchanged.resolve();
+      await run.logins.idle();
+      expect(run.notices).toHaveLength(1);
+      expect(run.notices[0]?.text).toContain("was cancelled");
+      expect(run.notices[0]?.text).toContain("https://openrouter.ai/settings/keys");
+      expect(await readdir(home)).toEqual([]);
+      expect(run.openrouter()?.credentialStatus.state).toBe("missing");
+      expect(run.startup.redactor.redact(KEY)).toBe("[redacted]");
+    });
+  });
+
+  it("closes the dialog when the save starts, and stays active until it ends", async () => {
+    await withTemporaryDirectory(async (home) => {
+      const lock = join(home, "credentials.json.lock");
+      await writeFile(lock, "held");
+      const run = await setup(home);
+      run.start("login", "openrouter");
+      const { loginId } = await run.dialog();
+      run.logins.resolve(loginId, "code");
+      await Bun.sleep(50);
+      expect(run.logins.dialog()).toBeUndefined();
+      expect(run.logins.resolve(loginId, null)).toBe(false);
+      expect(run.logins.active()).toBe(true);
+      expect(run.notices).toEqual([]);
+      await unlink(lock);
+      await run.logins.idle();
+      expect(run.logins.active()).toBe(false);
+      expect(run.notices).toEqual([{ text: "Signed in to OpenRouter.", tone: "meta" }]);
+      expect(run.openrouter()?.credentialStatus.source).toBe("login");
+    });
+  });
+
   it("does not repeat an error's text", async () => {
     await withTemporaryDirectory(async (home) => {
       const run = await setup(home, {
@@ -345,6 +390,34 @@ it("keeps what was observed about the other providers", async () => {
     await run.logins.idle();
     expect(run.openrouter()?.credentialStatus.source).toBe("login");
     expect(xai()?.credentialStatus).toMatchObject(failing);
+  });
+});
+
+it("keeps a login's observed status until that login changes", async () => {
+  await withTemporaryDirectory(async (home) => {
+    await saveProviderLogin(home, "openrouter", loginOf("synthetic-first-key"));
+    const run = await setup(home);
+    const { owner } = run.startup;
+    const model = run.openrouter()?.models[0]?.id ?? "";
+    const refuse = () => Response.json({ error: { message: "no" } }, { status: 401 });
+    await withProvider(refuse, async () => {
+      const binding = owner.execution.bind("openrouter", model);
+      if (binding === undefined) throw new Error("OpenRouter is not bound");
+      const messages = [{ role: "user" as const, content: "hi" }];
+      await expect(
+        binding.stream(binding.model, { messages }, { maxRetries: 0 }).result(),
+      ).rejects.toThrow();
+    });
+    expect(run.openrouter()?.credentialStatus.state).toBe("failing");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      run.start("logout", "xai");
+      await run.logins.idle();
+      expect(run.openrouter()?.credentialStatus.state).toBe("failing");
+    }
+    run.start("login", "openrouter");
+    run.logins.resolve((await run.dialog()).loginId, "code");
+    await run.logins.idle();
+    expect(run.openrouter()?.credentialStatus.state).toBe("ready");
   });
 });
 

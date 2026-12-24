@@ -266,7 +266,11 @@ it("offers the provider's models as soon as the person has signed in", async () 
       expect((await tui.act("model.select", identity)).ok).toBe(false);
       const loginId = tui.latest().loginDialog?.loginId ?? "";
       await tui.act("login.resolve", { loginId, value: "code" });
-      await waitFor(() => tui.latest().loginDialog === undefined, "the closed dialog");
+      await waitFor(
+        () => noticesOf(tui.latest()).includes("Signed in to OpenRouter."),
+        "the sign-in notice",
+      );
+      expect(tui.latest().loginDialog).toBeUndefined();
 
       expect(await listed()).toEqual({ available: true, label: "signed in" });
       expect(await submit(tui, "/model openrouter/openai/gpt-4o-mini")).toEqual({
