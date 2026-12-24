@@ -67,9 +67,8 @@ MSYS, Cygwin, and WSL drive paths are normalized before resolution, junctions ar
 symbolic links, and the `bash` tool runs Git Bash, or the first `bash.exe` on `PATH` that is not
 WSL's, so WSL is not required. There is no PowerShell tool. Windows-specific path handling is
 unit-tested on every
-host. CI runs the test suite on Linux and Windows for each pull request. It runs on macOS only
-after each push to `main`, because macOS minutes cost ten times as much. For a platform-specific
-change, run the CI workflow by hand on the branch to add macOS. A test that cannot run on Windows
+host. CI runs the test suite on Linux, macOS and Windows for each pull request. A test that
+cannot run on Windows
 is skipped there with `skipIf` and a comment giving the reason, usually on its guard constant in
 the package's `platform.ts` (`packages/tools/tests/platform.ts`,
 `packages/coding-agent/tests/support/platform.ts`). The `coding-agent` bin
