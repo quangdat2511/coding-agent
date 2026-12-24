@@ -14,7 +14,7 @@ import {
 } from "../src/session-controller.ts";
 import { SettingsManager } from "../src/settings/manager.ts";
 import { reloadSettingsNotices } from "../src/settings/reload.ts";
-import { createPreProjectSettingsTrustGate } from "../src/settings/trust.ts";
+import { createProjectSettingsTrustGate } from "../src/settings/trust.ts";
 import { scriptedAgent } from "./support/scripted-agent.ts";
 import { SAVED_SESSION_ID } from "./support/session-file.ts";
 
@@ -77,7 +77,7 @@ async function diskManager(): Promise<SettingsManager> {
     home,
     repoRoot,
     env: {},
-    trustGate: createPreProjectSettingsTrustGate({ trustRepoSettings: false }),
+    trustGate: createProjectSettingsTrustGate({ isTrusted: () => false }),
   });
 }
 
@@ -86,15 +86,13 @@ describe("Session Controller extensions.reload and the Settings Files", () => {
     const manager = await diskManager();
     let scopedProblems: readonly string[] = [];
     const reload = () =>
-      reloadSettingsNotices(
-        manager,
-        (text) => text,
-        (errors) => {
+      reloadSettingsNotices(manager, (text) => text, {
+        onErrors: (errors) => {
           scopedProblems = errors
             .filter(({ key }) => key === "scopedModels")
             .map(({ message }) => message);
         },
-      );
+      });
 
     await writeSettings('{"scopedModels": "invalid"}');
     await reload();

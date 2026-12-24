@@ -149,6 +149,34 @@ describe("ExtensionRunner — ExtensionContext assembly, registration, and stale
     expect(DEFAULT_SYSTEM_PROMPT_SECTION_TIMEOUT_MS).toBe(5_000);
   });
 
+  it("reads ctx.isProjectTrusted() at each call, and is false without a port", () => {
+    let trusted = false;
+    const runner = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+      isProjectTrusted: () => trusted,
+    });
+    const ctx = runner.getExtensionContext("ext-a");
+    const toolCtx = runner.getToolContext("ext-a", new AbortController().signal);
+
+    expect(ctx.isProjectTrusted()).toBe(false);
+    trusted = true;
+    expect(ctx.isProjectTrusted()).toBe(true);
+    expect(toolCtx.isProjectTrusted()).toBe(true);
+
+    const withoutPort = createExtensionRunner({
+      sessionId: "sess-1",
+      repoRoot: REPO_ROOT,
+      hasUI: false,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+    expect(withoutPort.getExtensionContext("ext-a").isProjectTrusted()).toBe(false);
+  });
+
   it("throws synchronously on every ExtensionAPI and ExtensionContext call after shutdown()", async () => {
     const runner = createExtensionRunner({
       sessionId: "sess-1",
@@ -181,6 +209,7 @@ describe("ExtensionRunner — ExtensionContext assembly, registration, and stale
     expect(() => ctx.ui).toThrow(/stale/i);
     expect(() => ctx.session).toThrow(/stale/i);
     expect(() => ctx.cancelRun()).toThrow(/stale/i);
+    expect(() => ctx.isProjectTrusted()).toThrow(/stale/i);
     expect(() => uiHandle.notify("late")).toThrow(/stale/i);
     expect(() => uiHandle.select("pick", ["a"])).toThrow(/stale/i);
     expect(() => sessionHandle.getEntries()).toThrow(/stale/i);

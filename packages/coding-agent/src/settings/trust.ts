@@ -1,3 +1,5 @@
+import type { ProjectTrust } from "../trust/project-trust.ts";
+
 export type SettingsTrustSkipCode = "untrusted_repo_settings";
 
 export type SettingsTrustDecision =
@@ -15,20 +17,19 @@ export interface SettingsTrustGate {
   }): SettingsTrustDecision | Promise<SettingsTrustDecision>;
 }
 
-export interface PreProjectSettingsTrustGateOptions {
-  readonly trustRepoSettings?: boolean;
-}
-
 export const UNTRUSTED_REPO_SETTINGS_REASON =
-  "Repository Settings File skipped (pass --trust-repo-settings to load it)";
+  "Repository Settings File skipped: this repository is not trusted (run /trust or pass --trust-project)";
 
-export function createPreProjectSettingsTrustGate(
-  options: PreProjectSettingsTrustGateOptions = {},
+// The Settings Trust Gate of ADR 0020 §6: the Repository Settings File loads only when Project
+// Trust allows `"settings"`, which a saved or session-only trust, `--trust-project` or the
+// per-resource flag for the Repository Settings File does. The gate reads Project Trust at each
+// evaluation, so `/reload` sees a decision that changed since startup.
+export function createProjectSettingsTrustGate(
+  projectTrust: Pick<ProjectTrust, "isTrusted">,
 ): SettingsTrustGate {
-  const trustRepoSettings = options.trustRepoSettings ?? false;
   return {
     evaluate(): SettingsTrustDecision {
-      if (trustRepoSettings) return { allowed: true };
+      if (projectTrust.isTrusted("settings")) return { allowed: true };
       return {
         allowed: false,
         code: "untrusted_repo_settings",

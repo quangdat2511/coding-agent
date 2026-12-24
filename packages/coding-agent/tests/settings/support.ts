@@ -13,7 +13,7 @@ import {
   type SettingsRead,
   type SettingsStorage,
 } from "../../src/settings/storage.ts";
-import { createPreProjectSettingsTrustGate } from "../../src/settings/trust.ts";
+import { createProjectSettingsTrustGate } from "../../src/settings/trust.ts";
 import { withTemporaryDirectory } from "../support/process.ts";
 
 export class RecordingStorage implements SettingsStorage {
@@ -292,7 +292,7 @@ export class HeldWriteStorage extends InMemorySettingsStorage {
   }
 }
 
-export const TRUSTING_GATE = createPreProjectSettingsTrustGate({ trustRepoSettings: true });
+export const TRUSTING_GATE = createProjectSettingsTrustGate({ isTrusted: () => true });
 
 export interface SettingsLayout {
   readonly home: string;

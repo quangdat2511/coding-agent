@@ -29,6 +29,7 @@ import {
   createStartupExtensionRuntime,
   type StartupExtensionRuntime,
 } from "./extensions/runtime.ts";
+import { createProjectExtensionTrustGate } from "./extensions/trust.ts";
 import { watchGitBranch } from "./git-branch-watcher.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { type ReadKeybindingsText, readKeybindingsFile } from "./keybindings-file.ts";
@@ -90,7 +91,7 @@ import {
 import { codingAgentHome } from "./sessions-folder.ts";
 import { type DiskSettingsManagerOptions, SettingsManager } from "./settings/manager.ts";
 import { reloadSettingsNotices } from "./settings/reload.ts";
-import { createPreProjectSettingsTrustGate } from "./settings/trust.ts";
+import { createProjectSettingsTrustGate } from "./settings/trust.ts";
 import {
   discoverSkills,
   formatSkillDiagnostic,
@@ -100,6 +101,7 @@ import {
   type SkillDiscoveryResult,
 } from "./skills.ts";
 import { openingThinkingLevel, unsupportedThinkingLevel } from "./thinking-level.ts";
+import { startInteractiveProjectTrust } from "./trust/interactive.ts";
 import { type AttachOptions, attachTui, type RenderTui } from "./tui-adapter.ts";
 import { gitThrough, type OpenedWorktree, openWorktree } from "./worktree.ts";
 import {
@@ -362,14 +364,28 @@ export async function runInteractiveWithDirectory(
       }
     }
 
-    // Only now is the Repository Root final, after `--session` and `--worktree`.
+    // Only now is the Repository Root final, after `--session` and `--worktree`. Project Trust
+    // (ADR 0020 §5) comes before the Settings Manager, whose Settings Trust Gate reads it. Under
+    // `--worktree`, the decision is the one of the checkout that started the Session.
+    const trust = await startInteractiveProjectTrust({
+      home,
+      env: safeEnv,
+      repoRoot: start.settings.repoRoot,
+      sessionRoot: settings.repoRoot,
+      flags: {
+        trustProject: options.args.trustProject === true,
+        noTrustProject: options.args.noTrustProject === true,
+        trustRepoExtensions: options.args.trustRepoExtensions === true,
+        trustRepoSettings: options.args.trustRepoSettings === true,
+      },
+    });
+    const { projectTrust } = trust;
+    startupNotices.push(...trust.notices.map(redact));
     const settingsManager = await createSettingsManager({
       home,
       repoRoot: settings.repoRoot,
       env: safeEnv,
-      trustGate: createPreProjectSettingsTrustGate({
-        trustRepoSettings: options.args.trustRepoSettings === true,
-      }),
+      trustGate: createProjectSettingsTrustGate(projectTrust),
     });
     const settingsProblems = settingsManager.drainErrors();
     startupNotices.push(...settingsProblems.map(({ message }) => redact(message)));
@@ -417,7 +433,8 @@ export async function runInteractiveWithDirectory(
       repoRoot: settings.repoRoot,
       cwd: options.cwd,
       noExtensions: options.args.noExtensions === true,
-      trustRepoExtensions: options.args.trustRepoExtensions === true,
+      trustGate: createProjectExtensionTrustGate(projectTrust),
+      isProjectTrusted: () => projectTrust.state().decision === "trusted",
       ...(options.args.extensions !== undefined ? { cliExtensions: options.args.extensions } : {}),
       ...(options.builtins !== undefined ? { builtins: options.builtins } : {}),
       redact,
@@ -763,11 +780,16 @@ export async function runInteractiveWithDirectory(
       modelSettings,
       settings: settingsManager,
       // Fail-open: a Settings File that cannot be read keeps its last loaded values.
+      // Project Trust is read again first, so both gates see a decision that another process saved
+      // since startup (ADR 0020 §5).
       reloadSettings: () =>
-        reloadSettingsNotices(settingsManager, redact, (errors) => {
-          scopedModelProblems = errors
-            .filter(({ key }) => key === "scopedModels")
-            .map(({ message }) => redact(message));
+        reloadSettingsNotices(settingsManager, redact, {
+          refreshProjectTrust: () => trust.refresh(),
+          onErrors: (errors) => {
+            scopedModelProblems = errors
+              .filter(({ key }) => key === "scopedModels")
+              .map(({ message }) => redact(message));
+          },
         }),
       models: {
         check,

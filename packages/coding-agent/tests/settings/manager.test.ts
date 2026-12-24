@@ -50,7 +50,7 @@ describe("SettingsManager Settings Trust Gate", () => {
         kind: "untrusted",
         scope: "repo",
         message:
-          "Untrusted Repository Settings File skipped (.coding-agent/settings.json). Pass --trust-repo-settings to load it.",
+          "Repository Settings File skipped (.coding-agent/settings.json): this repository is not trusted (run /trust or pass --trust-project).",
       },
     ]);
   });
@@ -896,7 +896,7 @@ describe("SettingsManager reload", () => {
     await manager.reload();
 
     expect(atStartup).toEqual([
-      "Untrusted Repository Settings File skipped (.coding-agent/settings.json). Pass --trust-repo-settings to load it.",
+      "Repository Settings File skipped (.coding-agent/settings.json): this repository is not trusted (run /trust or pass --trust-project).",
       "Ignored theme in settings.json: it must be light or dark. Using light.",
     ]);
     expect(messagesOf(manager)).toEqual(atStartup);
@@ -925,7 +925,7 @@ describe("SettingsManager reload", () => {
     expect(manager.inspect("theme")).toMatchObject({ value: "light", source: "default" });
     expect(manager.getRepoRaw()).toEqual({});
     expect(messagesOf(manager)).toEqual([
-      "Untrusted Repository Settings File skipped (.coding-agent/settings.json). Pass --trust-repo-settings to load it.",
+      "Repository Settings File skipped (.coding-agent/settings.json): this repository is not trusted (run /trust or pass --trust-project).",
     ]);
   });
 });

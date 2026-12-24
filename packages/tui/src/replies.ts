@@ -492,7 +492,7 @@ export function describeSettingsUpdateRefusal(
     case "global_only":
       return "Only the Global Settings File can set this.";
     case "repo_untrusted":
-      return "The Repository Settings File is not trusted; start with --trust-repo-settings to edit it.";
+      return "The Repository Settings File is not trusted; run /trust or pass --trust-project to edit it.";
     case "invalid_value":
       return describeAcceptedValue(entry);
     case "write_failed":

@@ -51,6 +51,7 @@ import { sessionsFolder } from "../src/sessions-folder.ts";
 import { DiskSettingsStorage } from "../src/settings/disk-storage.ts";
 import { type DiskSettingsManagerOptions, SettingsManager } from "../src/settings/manager.ts";
 import { InMemorySettingsStorage, type SettingsStorage } from "../src/settings/storage.ts";
+import { DiskTrustStore } from "../src/trust/store.ts";
 import { worktreeFolderName } from "../src/worktree.ts";
 import { awaitApproval, awaitIdle, type FakeTui, fakeTui, waitFor } from "./support/fake-tui.ts";
 import { git, initRepository } from "./support/git.ts";
@@ -145,6 +146,8 @@ interface Setup {
   readonly cwd?: string;
   readonly extensions?: readonly string[];
   readonly noExtensions?: true;
+  readonly trustProject?: true;
+  readonly noTrustProject?: true;
   readonly trustRepoExtensions?: true;
   readonly trustRepoSettings?: true;
   readonly createSettingsManager?: InteractiveOptions["createSettingsManager"];
@@ -189,6 +192,8 @@ function start(setup: Setup = {}) {
       ...(setup.session === undefined ? {} : { session: setup.session }),
       ...(setup.extensions === undefined ? {} : { extensions: setup.extensions }),
       ...(setup.noExtensions === undefined ? {} : { noExtensions: setup.noExtensions }),
+      ...(setup.trustProject === undefined ? {} : { trustProject: setup.trustProject }),
+      ...(setup.noTrustProject === undefined ? {} : { noTrustProject: setup.noTrustProject }),
       ...(setup.trustRepoExtensions === undefined
         ? {}
         : { trustRepoExtensions: setup.trustRepoExtensions }),
@@ -577,7 +582,7 @@ describe("the Settings File", () => {
     await waitFor(() => run.tui.mounted(), "the TUI");
 
     expect(notices(run.tui.latest())).toEqual([
-      `Untrusted Repository Settings File skipped (${path}). Pass --trust-repo-settings to load it.`,
+      `Repository Settings File skipped (${path}): this repository is not trusted (run /trust or pass --trust-project).`,
     ]);
     await finish(run);
   });
@@ -627,7 +632,7 @@ describe("the Settings File", () => {
 
     const shown = notices(run.tui.latest());
     expect(shown).toHaveLength(1);
-    expect(shown[0]).toContain("--trust-repo-extensions");
+    expect(shown[0]).toContain("run /trust or pass --trust-project");
     await finish(run);
   });
 
@@ -5463,8 +5468,7 @@ describe("interactive extension discovery, trust gate, notices, and scrubbed res
       shownNotices.some(
         (n) =>
           n.includes("repo-[redacted].ts") &&
-          n.includes("--trust-repo-extensions") &&
-          n.includes("--extension") &&
+          n.includes("run /trust or pass --trust-project") &&
           !n.includes(secret),
       ),
     ).toBe(true);
@@ -6653,4 +6657,168 @@ describe("Extension Model Providers in interactive Sessions", () => {
       await server.stop(true);
     }
   });
+});
+
+// ADR 0020 §5, §6: one Project Trust decides for both Gated Resources at startup and on `/reload`.
+describe("Project Trust", () => {
+  const SKIP_HINT = "this repository is not trusted (run /trust or pass --trust-project)";
+  const settingsPath = () => join(agentHome, "settings.json");
+  const reload = (tui: FakeTui) =>
+    (tui.handlers().onAction as unknown as SessionController["act"])("extensions.reload", {});
+  // Another Coding Agent process that saves a decision for the root.
+  const saveTrust = async (root: string, decision: "trusted" | "untrusted") => {
+    const saved = await new DiskTrustStore({ home: agentHome }).save(root, decision);
+    if (!saved.ok) throw new Error(saved.message);
+  };
+  const skips = (tui: FakeTui) => notices(tui.latest()).filter((text) => text.includes("skipped"));
+  const reports = (tui: FakeTui) =>
+    notices(tui.latest()).filter((text) => text.startsWith("[reporter] trusted="));
+
+  // A Repository Extension that leaves a file behind when it loads, and a Repository Settings File.
+  async function gatedResources(root: string): Promise<string> {
+    const ran = join(root, "repository-extension-ran");
+    await mkdir(join(root, ".coding-agent", "extensions"), { recursive: true });
+    await writeFile(
+      join(root, ".coding-agent", "extensions", "repo.ts"),
+      [
+        'import { writeFileSync } from "node:fs";',
+        `export default function () { writeFileSync(${JSON.stringify(ran)}, ""); }`,
+      ].join("\n"),
+    );
+    await writeRepoSettings(root, { steeringMode: "all" });
+    return ran;
+  }
+
+  // A User Extension that shows `ctx.isProjectTrusted()` at each `session_start`.
+  async function trustReporter(): Promise<void> {
+    await mkdir(join(agentHome, "extensions"), { recursive: true });
+    await writeFile(
+      join(agentHome, "extensions", "reporter.ts"),
+      "export default { id: 'reporter', setup(api) { api.on('session_start', (_ev, ctx) => { ctx.ui.notify('trusted=' + ctx.isProjectTrusted(), 'info'); }); } };\n",
+    );
+  }
+
+  beforeEach(trustReporter);
+
+  // Extensions load through the real Agent Run factory, as in the other Extension tests.
+  const startReal = (setup: Setup = {}) =>
+    start({ prepare: undefined, launcher: realLauncher(), ...setup });
+
+  it("loads neither Gated Resource of an untrusted repository, and each skip names /trust and --trust-project", async () => {
+    const ran = await gatedResources(repoRoot);
+    const settings = heldSettings();
+    const run = startReal({ createSettingsManager: settings.create });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(existsSync(ran)).toBe(false);
+    expect(settings.manager().getSettings().steeringMode).toBe("one-at-a-time");
+    const skipped = skips(run.tui);
+    expect(skipped).toHaveLength(2);
+    expect(skipped.some((text) => text.startsWith("Repository Extensions skipped"))).toBe(true);
+    expect(skipped.some((text) => text.startsWith("Repository Settings File skipped"))).toBe(true);
+    for (const text of skipped) {
+      expect(text).toContain(SKIP_HINT);
+      expect(text).not.toContain("--trust-repo-");
+    }
+    expect(reports(run.tui)).toEqual(["[reporter] trusted=false"]);
+    await finish(run);
+  });
+
+  it("loads both with a saved trusted decision, and nothing is skipped", async () => {
+    const ran = await gatedResources(repoRoot);
+    await saveTrust(repoRoot, "trusted");
+    const settings = heldSettings();
+    const run = startReal({ createSettingsManager: settings.create });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(existsSync(ran)).toBe(true);
+    expect(settings.manager().getSettings().steeringMode).toBe("all");
+    expect(skips(run.tui)).toEqual([]);
+    expect(reports(run.tui)).toEqual(["[reporter] trusted=true"]);
+    await finish(run);
+  });
+
+  it("loads only the Extensions with --trust-repo-extensions, and ctx.isProjectTrusted() stays false", async () => {
+    const ran = await gatedResources(repoRoot);
+    const settings = heldSettings();
+    const run = startReal({ trustRepoExtensions: true, createSettingsManager: settings.create });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(existsSync(ran)).toBe(true);
+    expect(settings.manager().getSettings().steeringMode).toBe("one-at-a-time");
+    const skipped = skips(run.tui);
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0]).toStartWith("Repository Settings File skipped");
+    expect(reports(run.tui)).toEqual(["[reporter] trusted=false"]);
+    await finish(run);
+  });
+
+  it("trusts the repository with --trust-project, and --no-trust-project wins over a saved decision", async () => {
+    const ran = await gatedResources(repoRoot);
+    const trusted = startReal({ trustProject: true });
+    await waitFor(() => trusted.tui.mounted(), "the TUI");
+    expect(existsSync(ran)).toBe(true);
+    expect(reports(trusted.tui)).toEqual(["[reporter] trusted=true"]);
+    await finish(trusted);
+
+    await rm(ran);
+    await saveTrust(repoRoot, "trusted");
+    const untrusted = startReal({ noTrustProject: true });
+    await waitFor(() => untrusted.tui.mounted(), "the TUI");
+    expect(existsSync(ran)).toBe(false);
+    expect(skips(untrusted.tui)).toHaveLength(2);
+    expect(reports(untrusted.tui)).toEqual(["[reporter] trusted=false"]);
+    await finish(untrusted);
+  });
+
+  it("follows defaultProjectTrust in the Global Settings File when nothing is saved", async () => {
+    const ran = await gatedResources(repoRoot);
+    await writeFile(settingsPath(), JSON.stringify({ defaultProjectTrust: "always" }));
+    const run = startReal();
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(existsSync(ran)).toBe(true);
+    expect(reports(run.tui)).toEqual(["[reporter] trusted=true"]);
+    await finish(run);
+  });
+
+  it("picks up at /reload a decision that another process saved", async () => {
+    const ran = await gatedResources(repoRoot);
+    const settings = heldSettings();
+    const run = startReal({ createSettingsManager: settings.create });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    expect(existsSync(ran)).toBe(false);
+
+    await saveTrust(repoRoot, "trusted");
+    expect(await reload(run.tui)).toMatchObject({ ok: true });
+
+    expect(existsSync(ran)).toBe(true);
+    expect(settings.manager().getSettings().steeringMode).toBe("all");
+    expect(reports(run.tui)).toEqual(["[reporter] trusted=false", "[reporter] trusted=true"]);
+
+    await saveTrust(repoRoot, "untrusted");
+    expect(await reload(run.tui)).toMatchObject({ ok: true });
+    expect(settings.manager().getSettings().steeringMode).toBe("one-at-a-time");
+    expect(reports(run.tui).at(-1)).toBe("[reporter] trusted=false");
+    await finish(run);
+  });
+
+  it("uses the decision of the checkout that started a --worktree Session", async () => {
+    await gatedResources(repoRoot);
+    await initRepository(repoRoot);
+    await saveTrust(repoRoot, "trusted");
+    const settings = heldSettings();
+    const run = startReal({
+      worktree: { name: "trusted-tree" },
+      createSettingsManager: settings.create,
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+
+    expect(run.tui.latest().session.root).not.toBe(repoRoot);
+    expect(settings.manager().getSettings().steeringMode).toBe("all");
+    expect(skips(run.tui)).toEqual([]);
+    expect(reports(run.tui)).toEqual(["[reporter] trusted=true"]);
+    expect(run.tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+    await run.exited;
+  }, 30_000);
 });

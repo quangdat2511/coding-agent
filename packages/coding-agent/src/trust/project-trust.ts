@@ -1,4 +1,4 @@
-import type { DefaultProjectTrust } from "./settings.ts";
+import type { DefaultProjectTrust } from "../settings/default-project-trust.ts";
 import { type SavedTrust, type TrustStore, trustKeyOf } from "./store.ts";
 
 // The Project Trust seam of ADR 0020 §5: one service for each process that decides whether the
@@ -130,7 +130,7 @@ export function createProjectTrust(options: ProjectTrustOptions): ProjectTrustSe
       if (defaultTrust === "never") return { decision: "untrusted", source: "default" };
       return { decision: "undecided", source: "none" };
     })();
-    // A resource that its own `--trust-repo-*` flag already allows needs no question.
+    // A resource that its own per-resource flag already allows needs no question.
     const ask =
       base.decision === "undecided" &&
       !decideLater &&

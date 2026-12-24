@@ -14,7 +14,7 @@ import {
   loadExtensions,
   validateExtensionId,
 } from "../../src/extensions/loader.ts";
-import { createPreProjectTrustGate } from "../../src/extensions/trust.ts";
+import { createProjectExtensionTrustGate } from "../../src/extensions/trust.ts";
 import { withTemporaryDirectory } from "../support/process.ts";
 
 describe("validateExtensionId (ADR 0011 §6.2)", () => {
@@ -199,7 +199,7 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
       );
       const result = await loadExtensions({
         candidates: discovered.candidates,
-        trustGate: createPreProjectTrustGate({ trustRepoExtensions: true }),
+        trustGate: createProjectExtensionTrustGate({ isTrusted: () => true }),
       });
 
       expect(result.loaded.map((e) => ({ id: e.id, source: e.source }))).toEqual([
@@ -495,7 +495,7 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
       );
       const result = await loadExtensions({
         candidates: discovered.candidates,
-        trustGate: createPreProjectTrustGate({ trustRepoExtensions: true }),
+        trustGate: createProjectExtensionTrustGate({ isTrusted: () => true }),
         builtins: [
           {
             id: "builtin:mcp",
@@ -543,10 +543,10 @@ describe("loadExtensions (ADR 0011 §2, §6)", () => {
       expect(skippedResult.skipped[0]?.code).toBe("untrusted_repo_extension");
       expect(await Bun.file(markerFile).exists()).toBe(false);
 
-      // With trustRepoExtensions: true, module loads
+      // In a trusted repository, the module loads
       const allowedResult = await loadExtensions({
         candidates: discovered.candidates,
-        trustGate: createPreProjectTrustGate({ trustRepoExtensions: true }),
+        trustGate: createProjectExtensionTrustGate({ isTrusted: () => true }),
       });
       expect(allowedResult.loaded.map((e) => e.id)).toEqual(["repo-ext"]);
       expect(await Bun.file(markerFile).exists()).toBe(true);

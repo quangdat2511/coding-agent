@@ -22,6 +22,7 @@ import {
   type StartupExtensionsOptions,
 } from "../../src/extensions/runtime.ts";
 import { createStagingTransaction } from "../../src/extensions/staging.ts";
+import { createProjectExtensionTrustGate } from "../../src/extensions/trust.ts";
 import { readModelsFile } from "../../src/models-file.ts";
 import {
   createProviderDirectoryStartup,
@@ -92,7 +93,6 @@ describe("createStartupExtensionRuntime", () => {
       repoRoot: repoDir,
       cwd: repoDir,
       noExtensions: false,
-      trustRepoExtensions: false,
       redact: (text) => text.replaceAll("sk-test", "[redacted]"),
       cancelRun: async () => false,
     });
@@ -101,8 +101,7 @@ describe("createStartupExtensionRuntime", () => {
     expect(runtime.hasActiveExtensions).toBe(false);
     expect(runtime.notices).toHaveLength(1);
     expect(runtime.notices[0]).toContain("secret-[redacted]-tool.ts");
-    expect(runtime.notices[0]).toContain("--trust-repo-extensions");
-    expect(runtime.notices[0]).toContain("--extension");
+    expect(runtime.notices[0]).toContain("run /trust or pass --trust-project");
   });
 
   it("rolls back both runner hooks and tool registrations atomically and skips session_shutdown on fatal CLI failure", async () => {
@@ -412,7 +411,6 @@ describe("createStartupExtensionRuntime", () => {
       repoRoot: repoDir,
       cwd: repoDir,
       noExtensions: false,
-      trustRepoExtensions: false,
       cliExtensions: [cliExt],
       redact: (text) => text,
       cancelRun: async () => false,
@@ -508,7 +506,6 @@ describe("createStartupExtensionRuntime", () => {
       repoRoot: repoDir,
       cwd: repoDir,
       noExtensions: false,
-      trustRepoExtensions: false,
       redact: (text) => text,
       cancelRun: async () => false,
     });
@@ -875,7 +872,7 @@ describe("createStartupExtensionRuntime", () => {
       repoRoot: repoDir,
       cwd: cwdDir,
       cliExtensions: [cliExtPath],
-      trustRepoExtensions: true,
+      trustGate: createProjectExtensionTrustGate({ isTrusted: () => true }),
       builtins: [
         {
           id: "builtin:skills",

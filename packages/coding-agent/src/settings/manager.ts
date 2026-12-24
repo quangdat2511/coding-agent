@@ -38,7 +38,7 @@ import {
   SettingsStorageError,
 } from "./storage.ts";
 import {
-  createPreProjectSettingsTrustGate,
+  createProjectSettingsTrustGate,
   type SettingsTrustDecision,
   type SettingsTrustGate,
 } from "./trust.ts";
@@ -210,7 +210,9 @@ export class SettingsManager {
       this.#sections.flatMap((section) => section.keys.map((key) => [key.key, key] as const)),
     );
     this.#env = options.env ?? process.env;
-    this.#trustGate = options.trustGate ?? createPreProjectSettingsTrustGate();
+    // Without a gate, as in headless runs, the Repository Settings File never loads.
+    this.#trustGate =
+      options.trustGate ?? createProjectSettingsTrustGate({ isTrusted: () => false });
     this.#files = {
       global: { label: GLOBAL_SETTINGS_LABEL, path: storage.globalPath },
       repo: { label: REPO_SETTINGS_LABEL, path: storage.repo?.path ?? REPO_SETTINGS_LABEL },
@@ -628,7 +630,7 @@ export class SettingsManager {
         scope: "repo",
         message:
           decision.code === "untrusted_repo_settings"
-            ? `Untrusted Repository Settings File skipped (${repo.path}). Pass --trust-repo-settings to load it.`
+            ? `Repository Settings File skipped (${repo.path}): this repository is not trusted (run /trust or pass --trust-project).`
             : `Repository Settings File skipped (${repo.path}): ${decision.reason}.`,
       });
     }

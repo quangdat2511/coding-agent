@@ -475,7 +475,7 @@ function repoText(
   }
   return repoFile.trusted
     ? { value: valueText(entry.repoValue) }
-    : { value: "untrusted", why: "--trust-repo-settings" };
+    : { value: "untrusted", why: "/trust or --trust-project" };
 }
 
 function settingFacts(entry: SettingEntry, snapshot: SettingsSnapshot): readonly SettingFact[] {

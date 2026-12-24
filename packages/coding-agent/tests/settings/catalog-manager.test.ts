@@ -221,7 +221,8 @@ describe("Stage 4 SettingsSnapshot", () => {
       path: ".coding-agent/settings.json",
       exists: true,
       trusted: false,
-      trustReason: "Repository Settings File skipped (pass --trust-repo-settings to load it)",
+      trustReason:
+        "Repository Settings File skipped: this repository is not trusted (run /trust or pass --trust-project)",
     });
 
     const brokenRepo = await SettingsManager.fromStorage(

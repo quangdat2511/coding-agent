@@ -42,7 +42,7 @@ import {
   DEFAULT_PROJECT_TRUST_SETTING,
   type DefaultProjectTrust,
   PROJECT_TRUST_SECTION,
-} from "../trust/settings.ts";
+} from "./default-project-trust.ts";
 import type { SettingKeyDescriptor, SettingsSectionDescriptor } from "./descriptors.ts";
 import { freezeSettings, keySegments, readPath, type SettingsObject } from "./objects.ts";
 
