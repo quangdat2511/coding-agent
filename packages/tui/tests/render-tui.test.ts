@@ -66,7 +66,7 @@ function screenWithHints(hints: string, screenRows: number, ...rows: string[]): 
     0,
     screenRows - HEADER_HEIGHT - FOOTER_HEIGHT - 1,
   );
-  const model = "Model: google/gemini-test";
+  const model = "Selected: google/gemini-test";
   const thinking = "Thinking default   [Ctrl+T]";
   return [
     border("╭╮", "/repo", "● idle"),
@@ -707,7 +707,7 @@ describe("renderTui", () => {
       expect(footerRow(terminal)).toMatch(
         /^↑12k ↓4\.6k R98k W2\.1k CH81\.3% \$0\.012 · ~92%\/200k \(auto\)$/,
       );
-      expect(terminal.screen().at(-3)).toMatch(/Model: google\/gemini-test +Thinking high/u);
+      expect(terminal.screen().at(-3)).toMatch(/Selected: google\/gemini-test +Thinking high/u);
     });
 
     it("shows ↑0 ↓0 in the empty state and updates live when session.usage changes in a 24-row frame", async () => {

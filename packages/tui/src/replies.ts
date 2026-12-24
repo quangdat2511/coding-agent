@@ -78,7 +78,10 @@ export function describeSubmitRefusal(reason: Refusal<"session.submit">): string
   }
 }
 
-export function describeThinkingLevelRefusal(reason: Refusal<"thinking.set">): string {
+export function describeThinkingLevelRefusal(
+  reason: Refusal<"thinking.set">,
+  inPicker = false,
+): string {
   switch (reason.code) {
     case "failed":
     case "unsupported":
@@ -86,7 +89,9 @@ export function describeThinkingLevelRefusal(reason: Refusal<"thinking.set">): s
     case "compacting":
       return "A Manual Compaction is in progress.";
     case "stale":
-      return "The selection changed or is busy. Reopen Thinking Level mode.";
+      return inPicker
+        ? "The selection changed or is busy. Reopen Thinking Level mode."
+        : "The selection changed or is busy. Try again.";
     case "stopping":
       return STOPPING;
   }

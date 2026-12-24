@@ -1169,8 +1169,7 @@ export interface TuiModel {
   a Session notice naming the Selected model or, during a run, both the next and current models.
   The top border keeps the Repository Root, branch, Session name and run state.
 - **Amendment (CDA-383).** The same layout distinguishes level changes on a single model.
-  The idle row labels the model `Model:`. The rows align the Thinking Level on the right,
-  with `default` for omission. The idle notice reads
+  The rows align the Thinking Level on the right, with `default` for omission. The idle notice reads
   `Model: <ref> · thinking <level>`. During a run it reads
   `Next Agent Run uses <ref> · thinking <level>. This run keeps <ref> · <level>.`
   When a model switch adjusts a carried level, the notice adds `Adjusted <from> → <to>.`

@@ -201,7 +201,7 @@ it.each([72, 100])(
     expect(topBorder(terminal).left).not.toContain("zeta/beta");
     tui.update({ sessionView: [], session: { ...SESSION, model: next, thinkingLevel: "low" } });
     await tui.flush();
-    expect(terminal.screen().at(-3)).toMatch(/Model: zeta\/beta +Thinking low/u);
+    expect(terminal.screen().at(-3)).toMatch(/Selected: zeta\/beta +Thinking low/u);
   },
 );
 

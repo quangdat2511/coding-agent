@@ -186,7 +186,7 @@ export function promptRows(terminal: TestTerminal): string[] {
     .slice(separator + 1)
     .filter((row) => row.startsWith("│"))
     .map(unframe);
-  const end = rows.findIndex((row) => /^(?:Model:|Now:|Next:|↑)/u.test(row));
+  const end = rows.findIndex((row) => /^(?:Selected:|Now:|Next:|↑)/u.test(row));
   const above = rows.slice(0, end === -1 ? undefined : end);
   const marked = above.findLastIndex((row) => row === "›" || row.startsWith("› "));
   if (marked >= 0) return above.slice(marked);

@@ -91,6 +91,7 @@ Stage 3 Group 2 ships **exactly six** Built-in Slash Commands, with no aliases (
 | `/compact [focus]` | Optional trimmed text (multi-line allowed) | Refused (`run_active` / `compacting`), restores `Prompt` | Delegates to `session.compact` (ADR 0013 §11); empty/whitespace means no focus. |
 | `/reload` | None | Refused (`run_active` / `compacting`), restores `Prompt` | Delegates to `extensions.reload` (ADR 0011 §2.7), which also reloads `Prompt Template`s and rebuilds `SlashCommandRegistry`. |
 | `/model [reference]` (**Amendment (CDA-379)**) | Optional trimmed Model Reference or search text | Executes immediately, applying a selection to the next Agent Run; refused with `compacting` during `Manual Compaction` (ADR 0009 §12) | Delegates exact Available Model selection to `model.select`, or returns `open_model_selector` (ADR 0009 §8.5a). |
+| `/thinking [level\|default]` (**Amendment (CDA-383)**) | Optional level (`off`, `low`, `medium`, `high`, `max`) or `default` | Executes immediately for the next Agent Run, or refuses during Manual Compaction with `compacting` | Delegates an explicit choice to `thinking.set`, or returns `open_thinking_level` (ADR 0009 §8.5b). |
 | `/help` | None | **Executes immediately** during an `Agent Run` (read-only); refused with `compacting` during `Manual Compaction` (ADR 0009 §12) | Emits an ephemeral `Session notice` in `Session view` (not persisted to `Session file`) listing available commands grouped by source. |
 | `/quit` | None | Refused (`run_active` / `compacting`), restores `Prompt` | Quits immediately (`app.quit({ discard: 0 })`) when `followUps === 0` (no double-confirmation prompt); returns `Client Action` `confirm_quit` when `followUps > 0`. |
 
@@ -160,7 +161,7 @@ hooks run before slash-command dispatch).
 4. **Single-pass parse and dispatch**: only when `text.trimStart()` starts with `/`, extract the
    first whitespace-delimited token after `/` and look it up in `SlashCommandRegistry`:
    - **Built-in Slash Command**: check active-run guard (`run_active` for state-mutating built-ins;
-     `/help` runs immediately during an active `Agent Run`), validate arguments (`invalid_args`),
+     see §2.2 for the commands allowed during an active `Agent Run`), validate arguments (`invalid_args`),
      and execute the corresponding controller operation or return
      `{ ok: true, handled: true, clientAction }`.
    - **Extension Command**: start `handler(args, ctx)` asynchronously under `Extension Runner`
@@ -191,6 +192,9 @@ hooks run before slash-command dispatch).
     restoring the submitted text to the `Prompt`.
   - **Amendment (CDA-379).** `/model` applies to the next Agent Run and may open the Model selector
     during an active Agent Run.
+  - **Amendment (CDA-383).** `/thinking` may open Thinking Level mode during an active Agent Run.
+    An explicit choice applies to the next Agent Run. The active run keeps the level fixed when
+    it opened.
   - **Read-only built-in** (`/help`): executes immediately.
   - **Prompt Templates**: expand at submit time and enqueue into `Prompt Queue` as a `Steer` or
     `Follow-up` matching `kind`.
@@ -207,6 +211,7 @@ Commands requiring a `Client`-local UI effect return a typed `clientAction` on `
 export type ClientAction =
   | { readonly type: "open_picker" }
   | { readonly type: "open_model_selector"; readonly query: string } // Amendment (CDA-379)
+  | { readonly type: "open_thinking_level" } // Amendment (CDA-383)
   | { readonly type: "confirm_new"; readonly count: number }
   | { readonly type: "confirm_quit"; readonly count: number };
 ```
@@ -219,6 +224,9 @@ export type ClientAction =
   `{ readonly code: "ambiguous_command"; readonly command: string; readonly candidates: readonly string[]; readonly message: string }`
   (for bare names reserved by cross-extension `:1`/`:2` disambiguation; see §3.2) alongside
   existing `empty_text`, `compacting`, `reloading`, `failed`, and `stopping`.
+- **Amendment (CDA-383).** An explicit `/thinking` choice also propagates `thinking.set` refusals
+  `{ readonly code: "stale" }` and
+  `{ readonly code: "unsupported"; readonly message: string }`.
 
 ---
 
@@ -613,7 +621,8 @@ While the autocomplete list is open, four keys are handled **before** the `Key t
   labeled `[<extensionId>]`).
 - `TuiActions["session.submit"]` mirrors §2.3's `clientAction` and `run_active`, `invalid_args`,
   and `ambiguous_command` (carrying `candidates` so the bottom-border notice lists the
-  disambiguated commands) refusals.
+  disambiguated commands) refusals. **Amendment (CDA-383).** It also mirrors
+  `open_thinking_level` and the `stale` and `unsupported` refusals from §2.3.
 - `renderTui` accepts an optional
   `onRequestArgumentCompletions?: (command: string, argumentPrefix: string, signal: AbortSignal) => Promise<readonly TuiArgumentCompletionItem[] | null>`
   callback alongside `onExtensionShortcut` and `onShortcutConflicts`, keeping transient keystroke

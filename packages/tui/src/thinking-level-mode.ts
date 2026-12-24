@@ -9,7 +9,6 @@ export interface ThinkingLevelState {
   readonly modelSelectionRevision?: number;
   readonly levels: readonly Level[];
   readonly selected: number;
-  readonly current: Level;
   readonly pending?: boolean;
 }
 
@@ -20,13 +19,21 @@ export function openThinkingLevelMode(session: TuiSession, opening: number): Thi
     opening,
     modelSelectionRevision: session.modelSelectionRevision,
     levels,
-    current,
     selected: Math.max(0, levels.indexOf(current)),
   };
 }
 
-export function thinkingLevelLayout(state: ThinkingLevelState, height: number, top: number) {
-  const { levels, selected, current } = state;
+export function thinkingLevelLayout(
+  state: ThinkingLevelState,
+  session: TuiSession,
+  height: number,
+  top: number,
+) {
+  const { levels, selected } = state;
+  const current =
+    state.modelSelectionRevision === session.modelSelectionRevision
+      ? (session.thinkingLevel ?? null)
+      : undefined;
   const heading = height >= 2;
   const defaultOnly = levels.length === 1;
   const unavailable = defaultOnly && height >= 3;

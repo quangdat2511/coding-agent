@@ -3,7 +3,7 @@ import { type Editor, type EditorLayout, editorView } from "./editor.ts";
 import { formatTokens } from "./format.ts";
 import { wrap } from "./rows.ts";
 import { fit, oneLine, truncate } from "./text.ts";
-import type { ModelControlRow, TuiModelList, TuiSelectableModel, TuiSession } from "./types.ts";
+import type { TuiModelList, TuiSelectableModel, TuiSession } from "./types.ts";
 
 export interface ModelSelectorState {
   readonly opening: number;
@@ -12,6 +12,14 @@ export interface ModelSelectorState {
   readonly selected: number;
   readonly listed?: TuiModelList;
   readonly error?: string;
+}
+
+export interface ModelSelectorRow {
+  readonly text: string;
+  readonly dimSuffix?: string;
+  readonly selected?: boolean;
+  readonly dimmed?: boolean;
+  readonly warning?: boolean;
 }
 
 export const modelRef = ({ provider, id }: TuiSession["model"]): string => `${provider}/${id}`;
@@ -130,7 +138,7 @@ export function modelSelectorLayout(
   previousTop: number,
   keys: { readonly toggle?: string; readonly close?: string },
 ): {
-  readonly rows: readonly ModelControlRow[];
+  readonly rows: readonly ModelSelectorRow[];
   readonly top: number;
   readonly pageSize: number;
   readonly cursor?: { readonly x: number; readonly y: number };
@@ -138,7 +146,7 @@ export function modelSelectorLayout(
   const { listed, query, all } = state;
   const count = listed?.models.filter(({ available }) => available).length;
   const search = editorView(query, modelSearchLayout(columns));
-  const header: ModelControlRow[] = [
+  const header: ModelSelectorRow[] = [
     {
       text:
         count === undefined
@@ -155,7 +163,7 @@ export function modelSelectorLayout(
     height >= 2 && columns > SEARCH.length
       ? { x: SEARCH.length + search.cursor.column, y: 1 }
       : undefined;
-  const result = (rows: readonly ModelControlRow[], top = 0, pageSize = 1) => ({
+  const result = (rows: readonly ModelSelectorRow[], top = 0, pageSize = 1) => ({
     rows: rows.slice(0, height),
     top,
     pageSize,
@@ -230,10 +238,10 @@ export function modelSelectorLayout(
     });
   }
   const selected = models[state.selected] ?? models[0];
-  const body: ModelControlRow[] = [];
+  const body: ModelSelectorRow[] = [];
   let providerId: string | undefined;
   let selectedRow = 0;
-  const headings = new Map<string, ModelControlRow>();
+  const headings = new Map<string, ModelSelectorRow>();
   const groupAt: string[] = [];
   for (const model of models) {
     if (providerId !== model.provider) {

@@ -533,7 +533,7 @@ export function mountTui(
       mode === "prompt" ? firstKeyLabel(bindings, "prompt", "thinking.open", hints) : undefined;
     const modelRows =
       model.run === undefined
-        ? [statusRow("Model", selectedModel)]
+        ? [statusRow("Selected", selectedModel)]
         : activeModel === undefined
           ? []
           : [
@@ -767,7 +767,7 @@ export function mountTui(
     }
     const thinking =
       mode === "thinkingLevel" && input.thinkingLevel !== undefined
-        ? thinkingLevelLayout(input.thinkingLevel, viewportHeight, thinkingLevelTop)
+        ? thinkingLevelLayout(input.thinkingLevel, model.session, viewportHeight, thinkingLevelTop)
         : undefined;
     if (thinking !== undefined) thinkingLevelTop = thinking.top;
     let settings: SettingsLayout | undefined;
@@ -822,7 +822,7 @@ export function mountTui(
           title={sessionTitle(model.session, home)}
           state={runState(model, columns, now())}
           picker={picker}
-          modelControlRows={selector?.rows}
+          modelSelector={selector?.rows}
           thinkingLevel={thinking}
           modelRows={modelRows}
           levelKey={levelKey}
@@ -1374,7 +1374,8 @@ export function mountTui(
         draw();
         break;
       case "open_thinking_level":
-        if (modeNow() === "prompt") {
+        // A modal overlay may have arrived while the slash command was being handled.
+        if (inputMode(input, undefined) === "prompt") {
           openThinkingLevel();
           draw();
         }
@@ -1768,7 +1769,7 @@ export function mountTui(
         level,
         ...(expectedSelectionRevision === undefined ? {} : { expectedSelectionRevision }),
       });
-      if (!answer.ok) refusal = describeThinkingLevelRefusal(answer.reason);
+      if (!answer.ok) refusal = describeThinkingLevelRefusal(answer.reason, opened !== undefined);
     } catch (error) {
       refusal = `Could not set Thinking Level: ${messageOf(error)}`;
     }

@@ -25,6 +25,7 @@ export function supportedThinkingLevels(
   model: Model,
   variant?: ApiVariant,
 ): readonly ThinkingLevel[] {
+  // State projection calls this often. Skip undeclared levels before the adapter validation.
   const levels = model.thinkingLevels;
   if (levels === undefined) return [];
   return orderedThinkingLevels.filter(

@@ -101,7 +101,7 @@ describe("Session Usage after Resume", () => {
           const screen = await screenOf(resumed);
           expect(screen.at(-4)).toContain("›");
           const modelRow = screen.at(-3);
-          expect(modelRow).toContain(`Model: ${READ_ONLY_RUN.provider}/${READ_ONLY_RUN.model}`);
+          expect(modelRow).toContain(`Selected: ${READ_ONLY_RUN.provider}/${READ_ONLY_RUN.model}`);
           expect(modelRow).toContain("Thinking default");
           expect(screen.at(-2)).toContain("↑3.5k ↓1.3k");
           const next = await runCodingTask(b, "Now say what you read.");

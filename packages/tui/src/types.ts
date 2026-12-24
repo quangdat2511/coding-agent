@@ -556,14 +556,6 @@ export type SettingsUpdateReply = TuiReply<
   | Stopping
 >;
 
-export interface ModelControlRow {
-  readonly text: string;
-  readonly dimSuffix?: string;
-  readonly selected?: boolean;
-  readonly dimmed?: boolean;
-  readonly warning?: boolean;
-}
-
 export interface TuiSelectableModel {
   readonly provider: string;
   readonly id: string;

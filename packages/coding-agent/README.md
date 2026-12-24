@@ -509,6 +509,8 @@ selecting already copies the text. Other terminals may use a different selection
 | `Ctrl+N` | refused with a notice | starts a new Session; with Follow-ups waiting, the first press asks first |
 | `Ctrl+R` | refused with a notice | opens the Session picker |
 | `Ctrl+L` | opens the physical Model selector | opens the physical Model selector |
+| `Ctrl+T` | opens Thinking Level mode for the next Agent Run | opens Thinking Level mode |
+| `Shift+Tab` | steps the Thinking Level for the next Agent Run | steps the selected Thinking Level |
 | `Ctrl+O` | shows or hides the output of every Tool Call and the notes of every compaction row | shows or hides the output of every Tool Call and the notes of every compaction row |
 | `Alt+T` | shows the model's reasoning or collapses it to one line | shows the model's reasoning or collapses it to one line |
 | `Enter`, `Up`, `Down` and `Esc` in the Session picker | the picker does not open during a run | resumes the selected Session, moves, closes the picker |
@@ -522,6 +524,13 @@ the Session view, also during an Agent Run. See [Keybindings File](#keybindings-
 keys. The Session view places the selected model below the Prompt, labeled `Selected:` while idle
 or `Now:` and `Next:` during a run. `/model [reference]` selects an exact Available Model or opens
 the selector with the reference as its search query.
+
+`/thinking [level|default]` opens Thinking Level mode without an argument, or sets the named
+level for the next Agent Run. The mode shows the provider default and the levels declared for
+the selected model. Use Up and Down to move, Enter to apply, or Esc to close. Shift+Tab steps
+through `default` and the declared levels, skips `off`, and returns to `default` from `off`.
+Select `off` explicitly in the mode or with `/thinking off` when the model supports it. The
+active Agent Run keeps the level it started with.
 
 Tool Call outputs and compaction notes start collapsed to one summary row, and the model's reasoning
 starts shown. A collapsed row names the key that shows it, as you have bound it, and names none when
@@ -811,12 +820,12 @@ The file holds one flat JSON object from an action id to a key or a list of keys
   Windows and under WSL.
 - The action ids are the ones of the key table: `prompt.submit`, `prompt.followUp`,
   `prompt.newLine`, `queue.select`, `queue.dequeue`, `session.new`, `picker.open`, `model.open`,
-  `model.select`, `model.toggleAll`, `run.cancel`,
+  `model.select`, `model.toggleAll`, `thinking.open`, `thinking.step`, `thinking.set`, `run.cancel`,
   `details.toggle`, `thinking.toggle`, `queue.sendNow`, `queue.edit`, `queue.delete`,
   `queue.editEnd`, `session.resume` and `mode.leave`. `prompt.newLine` applies to the Prompt and to
   an edit of a queued item.
-  `run.cancel` applies to the Prompt and the three modes; in the queue selection mode, an edit and
-  the Session picker, the keys of `mode.leave` stay with `mode.leave`.
+  In the queue selection mode, an edit, the Session picker, the Model selector and Thinking
+  Level mode, keys shared by `mode.leave` and `run.cancel` leave the mode.
 - `ext.<extension>.<name>` rebinds the Extension Shortcut of that command, or unbinds it with `[]`.
   A built-in binding always wins over an Extension Shortcut, and an earlier Extension wins over a
   later one. To give a built-in's key to an Extension, rebind or unbind the built-in first.
@@ -835,7 +844,8 @@ an action is bound to `alt+escape`.
 
 Some keys stay with the TUI: the Prompt and an edit keep every printable character without `Ctrl`
 or `Alt` (so `space` too) and the plain `up`, `down`, `left`, `right`, `backspace`, `delete`,
-`home` and `end`. The queue selection mode and the Session picker keep the plain `up` and `down`.
+`home` and `end`. The queue selection mode, the Session picker, the Model selector and Thinking
+Level mode keep the plain `up` and `down`.
 `pageUp` and `pageDown` scroll the Session view in every context. The Approval overlay, an
 Extension Dialog and Slash-command autocomplete read fixed keys outside the table.
 

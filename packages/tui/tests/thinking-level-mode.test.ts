@@ -1,4 +1,5 @@
 import { afterEach, expect, it } from "bun:test";
+import type { TuiActions } from "../src/types.ts";
 import { createTestTerminal, KEYS, type TestTerminal } from "./support/terminal.ts";
 import {
   hint,
@@ -16,6 +17,23 @@ const SHIFT_TAB = "\x1b[Z";
 afterEach(unmountTui);
 
 const menuRows = (terminal: TestTerminal) => viewport(terminal).map((row) => row.trimStart());
+
+it("asks for a retry when Shift+Tab is refused in the Prompt", async () => {
+  const terminal = createTestTerminal(84, 18);
+  const { handlers } = recordingHandlers({
+    "thinking.set": async () => ({ ok: false, reason: { code: "stale" } }),
+  });
+  const tui = mountOn(
+    terminal,
+    { sessionView: [], session: { ...SESSION, thinkingLevels: ["low"] } },
+    handlers,
+  );
+
+  await terminal.press(SHIFT_TAB);
+  await tui.flush();
+  expect(hint(terminal)).toContain("The selection changed or is busy. Try again.");
+  expect(menuRows(terminal)).not.toContain("Thinking Level");
+});
 
 it("offers default and declared levels and keeps the draft and cursor on refusal", async () => {
   const terminal = createTestTerminal(72, 18);
@@ -51,7 +69,7 @@ it("offers default and declared levels and keeps the draft and cursor on refusal
   await tui.flush();
   expect(calls).toHaveLength(1);
   expect(calls[0]).toMatchObject({ id: "thinking.set", args: { level: "off" } });
-  expect(hint(terminal)).toContain("selection changed");
+  expect(hint(terminal)).toContain("Reopen Thinking Level mode.");
   expect(menuRows(terminal)).toContain("Thinking Level");
   await terminal.press(KEYS.enter, KEYS.escape);
   await tui.flush();
@@ -163,21 +181,45 @@ it("yields to an Approval and cancels the active Agent Run from the mode", async
   expect(prompt(terminal)).toContain("keep this draft");
 });
 
+it("reveals Thinking Level mode after an Approval arrives during /thinking", async () => {
+  const terminal = createTestTerminal(84, 18);
+  const submission = Promise.withResolvers<Awaited<TuiActions["session.submit"]["reply"]>>();
+  const { handlers, calls } = recordingHandlers({ "session.submit": () => submission.promise });
+  const view = {
+    sessionView: [],
+    session: { ...SESSION, thinkingLevels: ["low"] as const },
+    run: { id: "active", modelTurn: 1, maxModelTurns: 4 },
+  };
+  const tui = mountOn(terminal, view, handlers);
+
+  await terminal.press("/thinking", KEYS.enter);
+  expect(calls).toEqual([{ id: "session.submit", args: { text: "/thinking", kind: "steer" } }]);
+  tui.update({
+    ...view,
+    pendingApproval: { approvalId: "approval", toolName: "bash", summary: "Write a file" },
+  });
+  submission.resolve({ ok: true, handled: true, clientAction: { type: "open_thinking_level" } });
+  await tui.flush();
+  expect(menuRows(terminal)).not.toContain("Thinking Level");
+
+  tui.update(view);
+  await tui.flush();
+  expect(menuRows(terminal)).toContain("Thinking Level");
+});
+
 it("keeps the applied level separate from focus and scrolls the focused row on resize", async () => {
   const terminal = createTestTerminal(72, 18);
   const { handlers, calls } = recordingHandlers({
     "thinking.set": async () => ({ ok: true }),
   });
+  const session = {
+    ...SESSION,
+    modelSelectionRevision: 1,
+    thinkingLevels: ["off", "low", "medium", "high", "max"] as const,
+  };
   const tui = mountOn(
     terminal,
-    {
-      sessionView: [],
-      session: {
-        ...SESSION,
-        thinkingLevel: "low",
-        thinkingLevels: ["off", "low", "medium", "high", "max"],
-      },
-    },
+    { sessionView: [], session: { ...session, thinkingLevel: "low" } },
     handlers,
   );
   await terminal.press(CTRL_T, KEYS.down);
@@ -187,6 +229,13 @@ it("keeps the applied level separate from focus and scrolls the focused row on r
   expect(screen).toContain("›   medium");
   expect(screen).not.toContain("› ✓ medium");
   expect(calls).toEqual([]);
+
+  tui.update({ sessionView: [], session: { ...session, thinkingLevel: "high" } });
+  await tui.flush();
+  screen = terminal.screen().join("\n");
+  expect(screen).toContain("✓ high");
+  expect(screen).toContain("›   medium");
+  expect(screen).not.toContain("✓ low");
 
   terminal.resize(34, 8);
   await terminal.press(KEYS.down, KEYS.down, KEYS.down);

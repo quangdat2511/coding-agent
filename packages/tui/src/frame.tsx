@@ -7,6 +7,7 @@ import type { EditorView } from "./editor.ts";
 import type { DialogGeometry, DialogView } from "./extension-ui.ts";
 import { Footer } from "./footer.tsx";
 import type { KeyPress } from "./input.ts";
+import type { ModelSelectorRow } from "./model-selector.ts";
 import { ModelStatus, type ModelStatusRow } from "./model-status.tsx";
 import { ApprovalOverlay, ExtensionDialogOverlay, type OverlayGeometry } from "./overlay.tsx";
 import type { PickerMark, PickerRow } from "./picker.ts";
@@ -19,13 +20,7 @@ import { useTerminalInput, type WheelDirection } from "./terminal-input.ts";
 import { fit, oneLine, oneRow, truncate } from "./text.ts";
 import type { ThinkingLevelLayout } from "./thinking-level-mode.ts";
 import { ThinkingLevelView } from "./thinking-level-view.tsx";
-import type {
-  ExtensionStyledSpan,
-  ModelControlRow,
-  PendingApproval,
-  TuiModel,
-  TuiSession,
-} from "./types.ts";
+import type { ExtensionStyledSpan, PendingApproval, TuiModel, TuiSession } from "./types.ts";
 
 // The stage 1 frame (ADR 0009 §8.2): a border around the whole screen. The top border shows the
 // Repository Root, branch, and Session name, with the run state on the right. Inside, top to
@@ -248,7 +243,7 @@ export function Frame({
   title,
   state,
   picker,
-  modelControlRows,
+  modelSelector,
   thinkingLevel,
   modelRows,
   levelKey,
@@ -279,7 +274,7 @@ export function Frame({
   state: { readonly text: string; readonly color: string };
   // The rows of the Session picker while it is open, drawn in place of the Session view.
   picker: readonly PickerRow[] | undefined;
-  modelControlRows: readonly ModelControlRow[] | undefined;
+  modelSelector: readonly ModelSelectorRow[] | undefined;
   thinkingLevel: ThinkingLevelLayout | undefined;
   modelRows: readonly ModelStatusRow[];
   levelKey: string | undefined;
@@ -340,9 +335,9 @@ export function Frame({
             <PickerView rows={picker} height={layout.sessionViewHeight} />
           ) : thinkingLevel !== undefined ? (
             <ThinkingLevelView layout={thinkingLevel} columns={inner} />
-          ) : modelControlRows !== undefined ? (
+          ) : modelSelector !== undefined ? (
             <Box flexDirection="column" height={layout.sessionViewHeight}>
-              {modelControlRows.map((row, index) => {
+              {modelSelector.map((row, index) => {
                 const lead = oneRow(row.text);
                 if (row.dimSuffix !== undefined) {
                   const prefix = truncate(lead, inner);
