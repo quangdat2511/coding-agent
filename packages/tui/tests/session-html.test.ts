@@ -290,6 +290,19 @@ describe("text on the page", () => {
     expect(html).not.toMatch(/(?!\n)\p{Cc}/u);
   });
 
+  it("keeps the text behind a link or window title that ends with BEL", () => {
+    const html = render([
+      toolCall({
+        content:
+          "before \u001b]8;;https://a.dev\u0007label\u001b]8;;\u0007 after\n\u001b]0;title\u0007ready",
+        isError: false,
+      }),
+    ]);
+
+    expect(rows(html).slice(1)).toEqual(["  before label after", "  ready"]);
+    expect(html).not.toMatch(/(?!\n)\p{Cc}/u);
+  });
+
   it("has no bidirectional control, which a browser would reorder the text by", () => {
     const html = render(
       [

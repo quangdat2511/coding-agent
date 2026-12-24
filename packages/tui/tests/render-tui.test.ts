@@ -623,6 +623,35 @@ describe("renderTui", () => {
     );
   });
 
+  it("keeps the text behind a link or window title that ends with BEL", async () => {
+    const { tui, terminal } = mount([
+      {
+        kind: "tool_call",
+        id: "c-1",
+        toolName: "bash",
+        summary: "ls",
+        status: "succeeded",
+        result: {
+          content:
+            "before \u001b]8;;https://a.dev\u0007label\u001b]8;;\u0007 after\n\u001b]0;title\u0007ready",
+          isError: false,
+        },
+      },
+    ]);
+    await tui.flush();
+    await expand(tui, terminal);
+
+    expect(terminal.screen()).toEqual(
+      screenWithHints(
+        EXPANDED_HINTS,
+        ROWS,
+        "bash ls [succeeded]",
+        "  before label after",
+        "  ready",
+      ),
+    );
+  });
+
   it("ignores updates after unmount and unmounts once", async () => {
     const { tui, terminal } = mount([{ kind: "user", id: "task", text: TASK }]);
     await tui.flush();

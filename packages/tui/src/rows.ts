@@ -27,6 +27,8 @@ type Entry<Kind extends SessionViewEntry["kind"]> = Extract<SessionViewEntry, { 
 
 const TAB = "    ";
 const ESC = "\u001b";
+const BEL = "\u0007";
+const BEL_ENDED_SEQUENCE = new RegExp(`(${ESC}\\]\\P{Cc}*)${BEL}`, "gu");
 const INDENT = "  ";
 // How many rows of Tool Progress an executing call shows.
 export const PROGRESS_ROWS = 5;
@@ -452,5 +454,6 @@ function toDisplayText(text: string): string {
   return text
     .replace(/\r\n?/g, "\n")
     .replace(/\t/g, TAB)
+    .replace(BEL_ENDED_SEQUENCE, `$1${ESC}\\`)
     .replace(/\p{Cc}/gu, (char) => (char === "\n" || char === ESC || char >= "\u0080" ? char : ""));
 }
