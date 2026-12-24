@@ -255,6 +255,15 @@ describe("inside the frame", () => {
     expect(status()).toMatch(/^Model: google\/gem… +default$/u);
   });
 
+  it("preserves a long model reference by dropping the Thinking label on a narrow frame", async () => {
+    const terminal = createTestTerminal(54, ROWS);
+    const session = { ...SHOP, model: { provider: "google", id: "gemini-3.5-flash-lite-001" } };
+    const tui = mountOn(terminal, { sessionView: [], session });
+    await tui.flush();
+    const row = unframe(terminal.screen()[ROWS - 3] ?? "");
+    expect(row).toMatch(/^Model: google\/gemini-3\.5-flash-lite-001 +default$/u);
+  });
+
   it("draws Session notices as amber rows of the Session view", async () => {
     const text = "Sessions are not saved: EACCES";
     const { tui, terminal } = mount({

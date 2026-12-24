@@ -199,3 +199,19 @@ it("keeps the applied level separate from focus and scrolls the focused row on r
   await tui.flush();
   expect(calls[0]).toMatchObject({ id: "thinking.set", args: { level: "max" } });
 });
+
+it("preserves the default and off descriptions when a narrow terminal grows", async () => {
+  const terminal = createTestTerminal(23, 18);
+  const tui = mountOn(terminal, {
+    sessionView: [],
+    session: { ...SESSION, thinkingLevels: ["off", "max"] },
+  });
+  await terminal.press(CTRL_T);
+  for (const columns of [23, 27, 28, 29, 30]) {
+    if (columns !== 23) terminal.resize(columns, 18);
+    await tui.flush();
+    const rows = menuRows(terminal).join("\n");
+    expect(rows).toContain("No value");
+    expect(rows).toContain("Send off");
+  }
+});

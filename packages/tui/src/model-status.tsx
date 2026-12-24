@@ -12,7 +12,6 @@ export interface ModelStatusRow {
 
 const GAP = "   ";
 const LEVEL_LABEL = "Thinking ";
-const MODEL_ROOM = 24;
 
 export function ModelStatus({
   rows,
@@ -29,8 +28,7 @@ export function ModelStatus({
   const modelWidth =
     prefixWidth + Math.max(0, ...models.map(({ reference }) => stringWidth(reference)));
   const levelWidth = Math.max(0, ...rows.map(({ level }) => level.length));
-  const showLevelLabel =
-    Math.min(modelWidth, MODEL_ROOM) + GAP.length + LEVEL_LABEL.length + levelWidth <= columns;
+  const showLevelLabel = modelWidth + GAP.length + LEVEL_LABEL.length + levelWidth <= columns;
   const thinkingLabel = showLevelLabel ? LEVEL_LABEL : "";
   const thinkingWidth = Math.min(columns, thinkingLabel.length + levelWidth);
   const hint = levelKey === undefined ? "" : `${GAP}[${oneLine(levelKey)}]`;
