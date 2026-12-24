@@ -169,6 +169,8 @@ export interface StartupExtensionsOptions {
   readonly onUiNotify?: (extensionId: string, text: string, level: ExtensionNotifyLevel) => void;
   /** Optional per-extension UI provider (ADR 0011 §5.2, §5.5); defaults to headless no-op UI. */
   readonly getUI?: (extensionId: string) => ExtensionUIContext;
+  /** Optional callback invoked when the active Extension Tool Registry changes dynamically. */
+  readonly onRegistryChanged?: () => void;
   /** Optional callback invoked when the active Extension Shortcuts list changes (load / reload). */
   readonly onShortcutsChanged?: (shortcuts: readonly ExtensionShortcutBinding[]) => void;
   /** Optional callback invoked when the active Extension Commands list changes (load / reload). */
@@ -681,6 +683,9 @@ export async function createStartupExtensionRuntime(
       getToolContext: createdRunner.getToolContext,
       redact: options.redact,
       ...(options.onToolDiagnostic !== undefined ? { onDiagnostic: options.onToolDiagnostic } : {}),
+      ...(options.onRegistryChanged !== undefined
+        ? { onRegistryChanged: options.onRegistryChanged }
+        : {}),
     });
 
     runner = createdRunner;

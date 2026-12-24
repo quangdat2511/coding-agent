@@ -1405,4 +1405,171 @@ describe("Extension Tool Manager — prompt metadata, dynamic updates, and stale
       [{ text: "res-a" }],
     ]);
   });
+
+  it("publishes a single frozen immutable snapshot reference until the next commit", () => {
+    const manager = createExtensionToolManager({
+      baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
+      getToolContext: () => createStubExtensionContext(),
+      redact: identityRedact,
+    });
+
+    const snap1 = manager.snapshot();
+    const snap2 = manager.snapshot();
+    expect(snap1).toBe(snap2);
+    expect(Object.isFrozen(snap1)).toBe(true);
+    expect(Object.isFrozen(snap1.registry)).toBe(true);
+    expect(Object.isFrozen(snap1.promptMetadata)).toBe(true);
+    expect(Object.isFrozen(snap1.registry.list())).toBe(true);
+
+    const tx = manager.beginExtensionLoad({
+      extensionId: "builtin:mcp",
+      kind: "builtin",
+      replaceable: true,
+    });
+    tx.api.registerTool(makeToolDef({ name: "mcp_echo", description: "Echo tool" }));
+    tx.commit();
+
+    const snap3 = manager.snapshot();
+    expect(snap3).not.toBe(snap1);
+    expect(snap3.revision).toBe(snap1.revision + 1);
+    expect(manager.snapshot()).toBe(snap3);
+    expect(snap1.registry.get("mcp_echo")).toBeUndefined();
+    expect(snap3.registry.get("mcp_echo")?.description).toBe("Echo tool");
+  });
+
+  it("applies atomic batch updates with single revision bump and rejects invalid or conflicting batches", () => {
+    const diagnostics: ExtensionToolDiagnostic[] = [];
+    let changeCalls = 0;
+    const manager = createExtensionToolManager({
+      baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
+      getToolContext: () => createStubExtensionContext(),
+      redact: identityRedact,
+      onDiagnostic: (d) => diagnostics.push(d),
+      onRegistryChanged: () => {
+        changeCalls += 1;
+      },
+    });
+
+    const mcpOwner = { extensionId: "builtin:mcp", kind: "builtin" as const, replaceable: true };
+    const otherTx = manager.beginExtensionLoad({ extensionId: "ext-other", kind: "user" });
+    otherTx.api.registerTool(makeToolDef({ name: "other_tool", description: "Other tool" }));
+    otherTx.commit();
+
+    const beforeFirstBatch = manager.snapshot();
+    manager.applyBatchUpdate({
+      owner: mcpOwner,
+      register: [
+        makeToolDef({ name: "mcp_one", description: "MCP one" }),
+        makeToolDef({ name: "mcp_two", description: "MCP two" }),
+      ],
+    });
+    const afterFirstBatch = manager.snapshot();
+    expect(afterFirstBatch.revision).toBe(beforeFirstBatch.revision + 1);
+    expect(changeCalls).toBe(1);
+    expect(afterFirstBatch.registry.list().map((t) => t.name)).toEqual([
+      "read",
+      "other_tool",
+      "mcp_one",
+      "mcp_two",
+    ]);
+    // Earlier snapshot remains completely untouched
+    expect(beforeFirstBatch.registry.get("mcp_one")).toBeUndefined();
+
+    // Atomic replacement: unregister mcp_one, update mcp_two, register mcp_three in one commit
+    manager.applyBatchUpdate({
+      owner: mcpOwner,
+      unregister: ["mcp_one"],
+      register: [
+        makeToolDef({ name: "mcp_two", description: "MCP two v2" }),
+        makeToolDef({ name: "mcp_three", description: "MCP three" }),
+      ],
+    });
+    const afterSecondBatch = manager.snapshot();
+    expect(afterSecondBatch.revision).toBe(afterFirstBatch.revision + 1);
+    expect(changeCalls).toBe(2);
+    expect(afterSecondBatch.registry.get("mcp_one")).toBeUndefined();
+    expect(afterSecondBatch.registry.get("mcp_two")?.description).toBe("MCP two v2");
+    expect(afterSecondBatch.registry.get("mcp_three")?.description).toBe("MCP three");
+
+    // Failed validation in a batch leaves entries, currentSnapshot, and revision untouched
+    expect(() =>
+      manager.applyBatchUpdate({
+        owner: mcpOwner,
+        unregister: ["mcp_two"],
+        register: [
+          makeToolDef({ name: "mcp_good", description: "Good tool" }),
+          makeToolDef({ name: "invalid name!", description: "Bad name" }),
+        ],
+      }),
+    ).toThrow(/Invalid extension tool name/i);
+    expect(manager.snapshot()).toBe(afterSecondBatch);
+    expect(manager.snapshot().revision).toBe(afterSecondBatch.revision);
+    expect(changeCalls).toBe(2);
+
+    // Duplicate tool name inside the same batch fails atomically
+    expect(() =>
+      manager.applyBatchUpdate({
+        owner: mcpOwner,
+        register: [
+          makeToolDef({ name: "mcp_dup", description: "First" }),
+          makeToolDef({ name: "mcp_dup", description: "Second" }),
+        ],
+      }),
+    ).toThrow(/duplicate/i);
+    expect(manager.snapshot()).toBe(afterSecondBatch);
+    expect(changeCalls).toBe(2);
+
+    // Cannot overwrite core tool or another extension's tool
+    expect(() =>
+      manager.applyBatchUpdate({
+        owner: mcpOwner,
+        register: [
+          makeToolDef({ name: "mcp_ok", description: "OK" }),
+          makeToolDef({ name: "read", description: "Hijacked core" }),
+        ],
+      }),
+    ).toThrow(/cannot overwrite/i);
+    expect(manager.snapshot()).toBe(afterSecondBatch);
+    expect(manager.snapshot().registry.get("read")?.description).toBe("Built-in read");
+    expect(manager.snapshot().registry.get("mcp_ok")).toBeUndefined();
+    expect(changeCalls).toBe(2);
+
+    expect(() =>
+      manager.applyBatchUpdate({
+        owner: mcpOwner,
+        register: [makeToolDef({ name: "other_tool", description: "Hijacked other" })],
+      }),
+    ).toThrow(/cannot overwrite/i);
+    expect(manager.snapshot()).toBe(afterSecondBatch);
+    expect(manager.snapshot().registry.get("other_tool")?.description).toBe("Other tool");
+    expect(changeCalls).toBe(2);
+    expect(diagnostics).toEqual([]);
+  });
+
+  it("isolates errors thrown by onRegistryChanged so committed snapshot is never rolled back", () => {
+    let calls = 0;
+    const manager = createExtensionToolManager({
+      baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
+      getToolContext: () => createStubExtensionContext(),
+      redact: identityRedact,
+      onRegistryChanged: () => {
+        calls += 1;
+        throw new Error("listener exploded");
+      },
+    });
+
+    const before = manager.snapshot();
+    expect(() =>
+      manager.applyBatchUpdate({
+        owner: { extensionId: "builtin:mcp", kind: "builtin", replaceable: true },
+        register: [makeToolDef({ name: "mcp_safe", description: "Safe tool" })],
+      }),
+    ).not.toThrow();
+
+    expect(calls).toBe(1);
+    const after = manager.snapshot();
+    expect(after).not.toBe(before);
+    expect(after.revision).toBe(before.revision + 1);
+    expect(after.registry.get("mcp_safe")?.description).toBe("Safe tool");
+  });
 });

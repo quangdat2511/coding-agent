@@ -943,6 +943,57 @@ describe("createStartupExtensionRuntime", () => {
 
     await runtime.shutdown("quit");
   });
+
+  it("forwards onRegistryChanged from ExtensionToolManager on dynamic tool updates", async () => {
+    let registryChangedCount = 0;
+    let savedApi: ExtensionAPI | undefined;
+    const runtime = await createStartupExtensionRuntime({
+      mode: "interactive",
+      sessionId: "sess-registry-changed",
+      codingAgentHome: homeDir,
+      repoRoot: repoDir,
+      cwd: repoDir,
+      noExtensions: true,
+      builtins: [
+        {
+          id: "builtin:dyn-tools",
+          setup(api) {
+            savedApi = api;
+          },
+        },
+      ],
+      onRegistryChanged: () => {
+        registryChangedCount += 1;
+      },
+      redact: (text) => text,
+      cancelRun: async () => false,
+    });
+    const workspace = await createWorkspaceResolver(repoDir);
+    if (!workspace.ok) throw new Error(workspace.message);
+    if (runtime.binding === undefined) throw new Error("expected binding");
+    const prepared = await runtime.binding.prepare({
+      workspace: workspace.workspace,
+      baseTools: createBaseTools(),
+    });
+    if (!prepared.ok || savedApi === undefined) throw new Error("expected a loaded Extension");
+    expect(registryChangedCount).toBe(0);
+
+    savedApi.registerTool({
+      name: "dyn_echo",
+      description: "Dynamic echo",
+      parameters: Type.Object({}),
+      mutation: "read_only",
+      async execute() {
+        return { isError: false, content: "ok" };
+      },
+    });
+    expect(registryChangedCount).toBe(1);
+
+    savedApi.unregisterTool("dyn_echo");
+    expect(registryChangedCount).toBe(2);
+
+    await runtime.shutdown("quit");
+  });
 });
 
 describe("api.getSettings", () => {

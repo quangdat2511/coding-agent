@@ -467,6 +467,9 @@ export async function runInteractiveWithDirectory(
         emitExtensionNotice(`[${diag.extensionId}] tool "${diag.toolName}": ${diag.message}`);
       },
       getUI: (extensionId) => extensionUi.contextFor(extensionId),
+      onRegistryChanged: () => {
+        activeController?.toolRegistryChanged();
+      },
       onShortcutsChanged: (shortcuts) => extensionUi.setShortcuts(shortcuts),
       onClearUi: () => extensionUi.clear(),
       // Read at each call, so an Extension sees a `/settings` edit or a `/reload` at once.
@@ -854,6 +857,17 @@ export async function runInteractiveWithDirectory(
         onSessionStart: runtime.onSessionStart,
         bindSession: runtime.bindSession,
         setEntrySink: runtime.setEntrySink,
+        rebuildSystemPrompt: async () => {
+          const rebuilt = await prepared.rebuildSystemPrompt("reload");
+          if (!rebuilt.ok) {
+            return { ok: false, message: rebuilt.message };
+          }
+          return {
+            ok: true,
+            systemPrompt: rebuilt.systemPrompt,
+            ...(rebuilt.toolNames === undefined ? {} : { toolNames: rebuilt.toolNames }),
+          };
+        },
         async reload(currentSessionId) {
           const preflight = await prepared.checkProjectInstructions?.();
           if (preflight !== undefined && !preflight.ok) {
