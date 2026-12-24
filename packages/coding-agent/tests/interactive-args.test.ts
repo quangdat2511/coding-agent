@@ -212,6 +212,22 @@ describe("parsing the interactive options", () => {
     );
   });
 
+  it("takes --trust-project or --no-trust-project, alone or with a per-resource flag", () => {
+    const base = { repoRoot: cwd, approvalPolicy: "ask" } as const;
+    expect(parseInteractiveArgs(["--trust-project"], cwd)).toEqual({
+      ok: true,
+      args: { ...base, trustProject: true },
+    });
+    expect(parseInteractiveArgs(["--no-trust-project"], cwd)).toEqual({
+      ok: true,
+      args: { ...base, noTrustProject: true },
+    });
+    expect(parseInteractiveArgs(["--no-trust-project", "--trust-repo-settings"], cwd)).toEqual({
+      ok: true,
+      args: { ...base, noTrustProject: true, trustRepoSettings: true },
+    });
+  });
+
   it("normalizes Windows shell paths on --extension when platform is win32", () => {
     expect(
       parseInteractiveArgs(
@@ -517,6 +533,30 @@ describe("refusing a bad interactive invocation", () => {
       message: "--no-extensions was given more than once",
     },
     {
+      name: "--trust-project with --no-trust-project",
+      argv: [...valid, "--trust-project", "--no-trust-project"],
+      flag: "--no-trust-project",
+      message: "--trust-project and --no-trust-project cannot be combined",
+    },
+    {
+      name: "--no-trust-project before --trust-project",
+      argv: [...valid, "--no-trust-project", "--trust-project"],
+      flag: "--no-trust-project",
+      message: "--trust-project and --no-trust-project cannot be combined",
+    },
+    {
+      name: "a value for --trust-project",
+      argv: [...valid, "--trust-project=yes"],
+      flag: "--trust-project",
+      message: "--trust-project takes no value",
+    },
+    {
+      name: "a repeated --no-trust-project",
+      argv: [...valid, "--no-trust-project", "--no-trust-project"],
+      flag: "--no-trust-project",
+      message: "--no-trust-project was given more than once",
+    },
+    {
       name: "a value for --trust-repo-extensions",
       argv: [...valid, "--trust-repo-extensions=yes"],
       flag: "--trust-repo-extensions",
@@ -614,6 +654,8 @@ describe("the interactive usage text", () => {
       "--session <id>",
       "--extension <path>",
       "--no-extensions",
+      "--trust-project",
+      "--no-trust-project",
       "--trust-repo-extensions",
       "--trust-repo-settings",
       "--prompt-template <path>",
@@ -626,5 +668,14 @@ describe("the interactive usage text", () => {
     for (const flag of ["--task-file", "--output-dir", "--profile", "--approval-policy"]) {
       expect(INTERACTIVE_USAGE).not.toContain(flag);
     }
+  });
+
+  it("describes each --trust-repo-* flag as trusting only its own resource", () => {
+    const lineOf = (flag: string) =>
+      INTERACTIVE_USAGE.split("\n").find((line) => line.trimStart().startsWith(`${flag} `));
+    expect(lineOf("--trust-repo-extensions")).toContain("trust only the repository extensions");
+    expect(lineOf("--trust-repo-settings")).toContain("trust only the Repository Settings File");
+    expect(lineOf("--trust-project")).toContain("nothing is saved");
+    expect(lineOf("--no-trust-project")).toContain("do not trust this repository");
   });
 });

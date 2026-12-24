@@ -23,7 +23,7 @@ const messagesOf = (manager: SettingsManager): string[] => {
 };
 
 describe("Stage 4 settings catalog", () => {
-  it("lists the five sections in /settings order", () => {
+  it("lists the six sections in /settings order", () => {
     expect(
       SETTINGS_CATALOG.map(({ id, title, parentObjectKey }) => ({ id, title, parentObjectKey })),
     ).toEqual([
@@ -32,10 +32,11 @@ describe("Stage 4 settings catalog", () => {
       { id: "compaction", title: "Compaction", parentObjectKey: "compaction" },
       { id: "transport-retry", title: "Transport Retry", parentObjectKey: "retry" },
       { id: "models", title: "Models", parentObjectKey: undefined },
+      { id: "project-trust", title: "Project Trust", parentObjectKey: undefined },
     ]);
   });
 
-  it("matches the 13-key schema of ADR 0016 §3.1", () => {
+  it("matches the 13-key schema of ADR 0016 §3.1, and defaultProjectTrust of ADR 0020 §2", () => {
     const rows = keysOf().map((descriptor) => ({
       key: descriptor.key,
       defaultValue: descriptor.defaultValue,
@@ -163,6 +164,15 @@ describe("Stage 4 settings catalog", () => {
         applies: "immediate",
         kind: "readonly",
       },
+      {
+        key: "defaultProjectTrust",
+        defaultValue: "ask",
+        globalOnly: true,
+        headlessRelevant: false,
+        envVar: undefined,
+        applies: "next_startup",
+        kind: "enum",
+      },
     ]);
   });
 
@@ -176,6 +186,7 @@ describe("Stage 4 settings catalog", () => {
     expect(ui("steeringMode").options).toEqual(["one-at-a-time", "all"]);
     expect(ui("followUpMode").options).toEqual(["one-at-a-time", "all"]);
     expect(ui("defaultThinkingLevel").options).toEqual(["off", "low", "medium", "high", "max"]);
+    expect(ui("defaultProjectTrust").options).toEqual(["ask", "always", "never"]);
     expect(ui("defaultThinkingLevel").clearable).toBe(true);
     expect(ui("defaultModel").clearable).toBe(true);
     for (const key of [
@@ -224,6 +235,9 @@ describe("Stage 4 key validation", () => {
     ["defaultThinkingLevel", "high"],
     ["defaultThinkingLevel", "max"],
     ["scopedModels", ["a/b", { model: "c/d", thinkingLevel: "low" }]],
+    ["defaultProjectTrust", "ask"],
+    ["defaultProjectTrust", "always"],
+    ["defaultProjectTrust", "never"],
   ];
   for (const [key, value] of accepts) {
     it(`accepts ${key} = ${JSON.stringify(value)}`, () => {
@@ -254,6 +268,8 @@ describe("Stage 4 key validation", () => {
     ["defaultModel", 42],
     ["defaultThinkingLevel", "xhigh"],
     ["scopedModels", "a/b"],
+    ["defaultProjectTrust", "trusted"],
+    ["defaultProjectTrust", true],
   ];
   for (const [key, value] of rejects) {
     it(`rejects ${key} = ${JSON.stringify(value)}`, () => {
@@ -293,6 +309,7 @@ describe("Stage 4 key validation", () => {
         defaultModel: `${SECRET}*`,
         defaultThinkingLevel: SECRET,
         scopedModels: [`${SECRET}*`, { model: SECRET, extra: SECRET }],
+        defaultProjectTrust: SECRET,
       },
       {
         CODING_AGENT_CACHE_WARMING: SECRET,
@@ -301,7 +318,7 @@ describe("Stage 4 key validation", () => {
       },
     );
     const errors = manager.drainErrors();
-    expect(errors).toHaveLength(16);
+    expect(errors).toHaveLength(17);
     expectNoSecret(errors);
     for (const error of errors) {
       expect(error.refusal ?? "").not.toContain(SECRET);
@@ -518,6 +535,7 @@ describe("Stage 4 typed Effective Settings", () => {
       defaultModel: undefined,
       defaultThinkingLevel: undefined,
       scopedModels: [],
+      defaultProjectTrust: "ask",
     });
     expect(Object.isFrozen(manager.getSettings().compaction)).toBe(true);
   });
@@ -551,6 +569,7 @@ describe("Stage 4 typed Effective Settings", () => {
       defaultModel: "a/b",
       defaultThinkingLevel: "high",
       scopedModels: ["c/d"],
+      defaultProjectTrust: "never",
     });
     const settings = manager.getSettings() as unknown as Readonly<Record<string, unknown>>;
     for (const { key } of keysOf()) {

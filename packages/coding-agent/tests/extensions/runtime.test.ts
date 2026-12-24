@@ -949,7 +949,8 @@ describe("createStartupExtensionRuntime", () => {
 });
 
 describe("api.getSettings", () => {
-  const defaults: ExtensionSettingsSnapshot = effectiveSettingsOf({});
+  // `defaultProjectTrust` is not part of the Extension API, so the copy leaves it out.
+  const { defaultProjectTrust: _defaultProjectTrust, ...defaults } = effectiveSettingsOf({});
   const settingsWith = (contextWindow: number): ExtensionSettingsSnapshot => ({
     ...defaults,
     compaction: { ...defaults.compaction, contextWindow },

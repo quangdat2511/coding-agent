@@ -48,8 +48,9 @@ cancels with one key. `runInteractive` in `src/interactive.ts` implements this.
 ```text
 coding-agent [--model <model-reference>] [--provider <provider>] [--thinking <level>] [--repo-root <dir>] [--worktree [name]]
              [-c | --continue | -r | --resume | --session <id>]
-             [--extension <path>]... [--no-extensions] [--trust-repo-extensions]
-             [--trust-repo-settings]
+             [--extension <path>]... [--no-extensions]
+             [--trust-project | --no-trust-project]
+             [--trust-repo-extensions] [--trust-repo-settings]
 ```
 
 | Option | | |
@@ -64,13 +65,18 @@ coding-agent [--model <model-reference>] [--provider <provider>] [--thinking <le
 | `--session <id>` | optional | reopen a Session by its id, or the start of it, from any folder |
 | `--extension <path>` | optional | repeatable; load an extension file or directory |
 | `--no-extensions` | optional | disable auto-discovery while keeping explicit `--extension <path>` entries |
-| `--trust-repo-extensions` | optional | opt in to loading repository-local extensions under `.coding-agent/extensions/` |
-| `--trust-repo-settings` | optional | load the [Repository Settings File](#settings-files), `.coding-agent/settings.json` |
+| `--trust-project` | optional | trust the repository for this process, so that its Gated Resources load. Nothing is saved |
+| `--no-trust-project` | optional | do not trust the repository for this process, whatever decision is saved |
+| `--trust-repo-extensions` | optional | trust only the repository-local extensions under `.coding-agent/extensions/`, for this process |
+| `--trust-repo-settings` | optional | trust only the [Repository Settings File](#settings-files), `.coding-agent/settings.json`, for this process |
 
 Interactive mode uses the same [provider credential precedence](#provider-credential) as
 `coding-agent run --approval-policy ask`. The options are the base flags shared with `run`, plus
-`--worktree`, `--continue`, `--resume`, `--session`, `--trust-repo-extensions` and
-`--trust-repo-settings`. Neither trust flag implies the other. A Model Reference is case-sensitive. A known provider prefix takes
+`--worktree`, `--continue`, `--resume`, `--session`, `--trust-project`, `--no-trust-project`,
+`--trust-repo-extensions` and `--trust-repo-settings`. `--trust-project` and `--no-trust-project`
+together exit 2. Each `--trust-repo-*` flag trusts only its own resource, and neither implies the
+other. The Project Trust core (`src/trust/`, ADR 0020) reads these flags, but startup does not use
+it yet, so today only the two `--trust-repo-*` flags change what loads. A Model Reference is case-sensitive. A known provider prefix takes
 precedence over a bare id. For a literal id such as `google/gemma-4-31b-it:free`, use
 `--model openrouter/google/gemma-4-31b-it:free` or pass `--provider openrouter` with the literal id.
 `--provider` alone exits 2 with "--provider needs --model". `coding-agent run` requires
@@ -629,11 +635,13 @@ Settings File, the Global Settings File and its default. The result is the Effec
 | `defaultModel` | a Model Reference | none | | yes | at the next start |
 | `defaultThinkingLevel` | `off`, `low`, `medium`, `high`, `max` | none | | yes | at the next Session opening without a Model Turn |
 | `scopedModels` | Model References, or objects with `model` and `thinkingLevel` | `[]` | | yes | at once |
+| `defaultProjectTrust` | `ask`, `always`, `never` | `ask` | | no | at the next start |
 
 `defaultThinkingLevel` and `scopedModels` help choose [the Session's Thinking Level](#the-sessions-thinking-level). `coding-agent run` ignores both.
+Coding Agent reads and checks `defaultProjectTrust`, but startup does not use it yet.
 
-A repository cannot set a key marked "no", because such a key could cost you money. Coding Agent
-ignores it there with a notice. It ignores a key that it does not know, so a file written for a
+A repository cannot set a key marked "no", because such a key could cost you money or, for
+`defaultProjectTrust`, let a repository trust itself. Coding Agent ignores it there with a notice. It ignores a key that it does not know, so a file written for a
 newer build still works.
 
 One Settings Manager (`src/settings/manager.ts`) holds the Effective Settings while the interactive

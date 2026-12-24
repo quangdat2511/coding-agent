@@ -57,6 +57,28 @@ describe("Stage 4 precedence and provenance", () => {
     ]);
   });
 
+  it("ignores defaultProjectTrust in a trusted repository with the global-only notice", async () => {
+    // A repository must not trust itself (ADR 0020 §2, step 5).
+    const manager = await SettingsManager.inMemory({
+      ...TRUSTED,
+      global: { defaultProjectTrust: "never" },
+      repo: { defaultProjectTrust: "always" },
+    });
+    expect(manager.getSettings().defaultProjectTrust).toBe("never");
+    expect(manager.inspect("defaultProjectTrust")).toMatchObject({
+      source: "global",
+      value: "never",
+    });
+    expect(manager.drainErrors().map((error) => error.message)).toEqual([
+      "Ignored defaultProjectTrust in .coding-agent/settings.json: it can only be set in the Global Settings File.",
+    ]);
+
+    expect(() => manager.set("defaultProjectTrust", "always", "repo")).toThrow(
+      "defaultProjectTrust can only be set in the Global Settings File",
+    );
+    expect(manager.getSettings().defaultProjectTrust).toBe("never");
+  });
+
   it("persists a write while a valid env variable pins Effective Settings", async () => {
     const storage = new InMemorySettingsStorage({ global: "{}", repo: "{}" });
     const manager = await SettingsManager.fromStorage(storage, {
@@ -111,7 +133,7 @@ describe("Stage 4 precedence and provenance", () => {
 });
 
 describe("Stage 4 SettingsSnapshot", () => {
-  it("lists all 13 keys with every tier, the env variable and the files", async () => {
+  it("lists all 14 keys with every tier, the env variable and the files", async () => {
     const manager = await SettingsManager.inMemory({
       ...TRUSTED,
       global: {
@@ -143,6 +165,7 @@ describe("Stage 4 SettingsSnapshot", () => {
       ["Models", "defaultModel"],
       ["Models", "defaultThinkingLevel"],
       ["Models", "scopedModels"],
+      ["Project Trust", "defaultProjectTrust"],
     ]);
     const entry = (key: string) => snapshot.entries.find((candidate) => candidate.key === key);
     expect(entry("compaction.enabled")).toMatchObject({

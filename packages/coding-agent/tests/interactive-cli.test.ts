@@ -117,6 +117,16 @@ describe("the coding-agent executable on the interactive path", () => {
       expected: "--continue and --session cannot be combined",
     },
     {
+      name: "--trust-project with --no-trust-project",
+      args: [...provider, "--trust-project", "--no-trust-project"],
+      expected: "--trust-project and --no-trust-project cannot be combined",
+    },
+    {
+      name: "--trust-project on coding-agent run",
+      args: ["run", "--trust-project"],
+      expected: 'unknown flag "--trust-project"',
+    },
+    {
       name: "a path given as a Session id",
       args: [...provider, "--session", "./0b8f7a2e.jsonl"],
       expected: '--session "./0b8f7a2e.jsonl" must be a Session id or its start: hex digits and -',

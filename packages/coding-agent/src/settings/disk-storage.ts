@@ -1,11 +1,10 @@
-import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { lstat, mkdir, open, readFile, realpath, rename, stat, unlink } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { errnoOf } from "@coding-agent/tools";
 import { canonicalPathKey, isPathWithin } from "../extensions/path-key.ts";
 import type { SettingScope } from "./descriptors.ts";
 import { withSettingsLock } from "./lock.ts";
+import { existingRealFile, unlessMissing } from "./real-file.ts";
+import { type ReplaceFileOptions, replaceFile } from "./replace-file.ts";
 import {
   type RepoSettingsFile,
   type RepoSettingsStatus,
@@ -30,34 +29,9 @@ interface SettingsFilePolicy {
   readonly newFileMode?: number;
 }
 
-// O_NOFOLLOW is undefined on Windows.
-const TEMPORARY_FLAGS =
-  constants.O_WRONLY |
-  constants.O_CREAT |
-  constants.O_EXCL |
-  ((constants.O_NOFOLLOW as number | undefined) ?? 0);
-const UMASK_FILE_MODE = 0o666;
 const UMASK_FOLDER_MODE = 0o777;
 const NEW_GLOBAL_FILE_MODE = 0o600;
 const NEW_GLOBAL_FOLDER_MODE = 0o700;
-// Windows refuses a rename for a moment while a scanner or the search indexer holds the target.
-const RENAME_ATTEMPTS = 4;
-const RENAME_RETRY_MS = 20;
-const RETRYABLE_RENAME = new Set(["EACCES", "EBUSY", "EPERM"]);
-
-const isMissing = (error: unknown): boolean => {
-  const code = errnoOf(error);
-  return code === "ENOENT" || code === "ENOTDIR";
-};
-
-async function unlessMissing<T>(action: Promise<T>): Promise<T | undefined> {
-  try {
-    return await action;
-  } catch (error) {
-    if (isMissing(error)) return undefined;
-    throw error;
-  }
-}
 
 async function isPresent(path: string): Promise<boolean> {
   try {
@@ -82,8 +56,7 @@ export class DiskSettingsStorage implements SettingsStorage {
   readonly globalPath: string;
   readonly repo?: RepoSettingsFile;
   readonly #platform: NodeJS.Platform;
-  readonly #sleep: (ms: number) => Promise<void>;
-  readonly #rename: (from: string, to: string) => Promise<void>;
+  readonly #replaceOptions: ReplaceFileOptions;
 
   constructor(options: DiskSettingsStorageOptions) {
     this.globalPath = join(options.home, "settings.json");
@@ -94,8 +67,11 @@ export class DiskSettingsStorage implements SettingsStorage {
       };
     }
     this.#platform = options.platform ?? process.platform;
-    this.#sleep = options.sleep ?? ((ms: number) => Bun.sleep(ms));
-    this.#rename = options.rename ?? rename;
+    this.#replaceOptions = {
+      platform: this.#platform,
+      ...(options.sleep === undefined ? {} : { sleep: options.sleep }),
+      ...(options.rename === undefined ? {} : { rename: options.rename }),
+    };
   }
 
   async repoStatus(): Promise<RepoSettingsStatus> {
@@ -140,12 +116,8 @@ export class DiskSettingsStorage implements SettingsStorage {
   }
 
   async #existingFile(policy: SettingsFilePolicy): Promise<string | undefined> {
-    const file = await unlessMissing(realpath(policy.path));
-    if (file !== undefined) return await this.#contained(policy, file);
-    if ((await unlessMissing(lstat(policy.path)))?.isSymbolicLink()) {
-      throw new SettingsStorageError("is a symbolic link to a missing file");
-    }
-    return undefined;
+    const file = await existingRealFile(policy.path);
+    return file === undefined ? undefined : await this.#contained(policy, file);
   }
 
   async #fileToRead(policy: SettingsFilePolicy): Promise<string | undefined> {
@@ -176,37 +148,6 @@ export class DiskSettingsStorage implements SettingsStorage {
   async #replace(target: string, text: string, newFileMode: number | undefined): Promise<void> {
     const existingMode = (await unlessMissing(stat(target)))?.mode;
     const mode = existingMode === undefined ? newFileMode : existingMode & 0o777;
-    const temporary = join(dirname(target), `.${basename(target)}.${randomUUID()}.tmp`);
-    const handle = await open(temporary, TEMPORARY_FLAGS, mode ?? UMASK_FILE_MODE);
-    let renamed = false;
-    try {
-      try {
-        await handle.writeFile(text, "utf8");
-        if (mode !== undefined) await handle.chmod(mode);
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-      await this.#renameRetrying(temporary, target);
-      renamed = true;
-    } finally {
-      if (!renamed) await unlink(temporary).catch(() => undefined);
-    }
-  }
-
-  async #renameRetrying(from: string, to: string): Promise<void> {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        await this.#rename(from, to);
-        return;
-      } catch (error) {
-        const retry =
-          this.#platform === "win32" &&
-          RETRYABLE_RENAME.has(errnoOf(error) ?? "") &&
-          attempt < RENAME_ATTEMPTS;
-        if (!retry) throw error;
-        await this.#sleep(RENAME_RETRY_MS * attempt);
-      }
-    }
+    await replaceFile(target, text, mode, this.#replaceOptions);
   }
 }
