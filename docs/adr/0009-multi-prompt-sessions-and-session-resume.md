@@ -996,11 +996,11 @@ Only the crash and rebuild notices come back after a resume (§4.9).
   0002's `resolve_approval`.
 - **Amendment (CDA-377).** `/login` and `/logout` reply `handled: true` as soon as the provider is
   checked. What they ask is `loginDialog` in the state, answered by `login.resolve`, and a Session
-  notice says how they ended unless the person cancelled
-  before a code was sent. Until then `session.submit` and `queue.sendNow` are refused with
-  `signing_in`, and `session.new`, `session.resume`, `extensions.reload`, `session.compact`,
-  `model.select` and the Extension Actions that start or change something with `failed`. A waiting
-  Follow-up starts afterwards. `app.quit` and a signal cancel the sign-in.
+  notice says how they ended unless the person cancelled before a code was sent. Until then
+  `session.submit` and `queue.sendNow` are refused with `signing_in`, and `session.new`,
+  `session.resume`, `extensions.reload`, `session.compact`, `model.select`, `thinking.set` and the
+  Extension Actions that start or change something with `failed`. A waiting Follow-up starts
+  afterwards. `app.quit` and a signal cancel the sign-in.
 
 #### 7.4 Discarding waiting Follow-ups
 

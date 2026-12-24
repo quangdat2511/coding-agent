@@ -138,6 +138,7 @@ describe("SessionController /login and /logout", () => {
     expect(await controller.act("model.select", { provider: "google", id: "other" })).toEqual(
       signInOpen,
     );
+    expect(await controller.act("thinking.set", { level: "high" })).toEqual(signInOpen);
     const failed = { ok: false, code: "failed", message: SIGN_IN_UNDER_WAY } as const;
     expect(await controller.commandActions.newSession()).toEqual(failed);
     expect(await controller.commandActions.reload()).toEqual(failed);

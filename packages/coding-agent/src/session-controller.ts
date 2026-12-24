@@ -2165,6 +2165,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (stopping) return refused("stopping");
     if (compaction !== undefined) return refused("compacting");
     if (switching || transitioning || reloading) return refused("stale");
+    if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
     const models = options.models;
     if (models === undefined) return failed("Thinking Level selection is unavailable");
     try {
