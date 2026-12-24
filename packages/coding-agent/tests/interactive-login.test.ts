@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { mkdir, readdir, readFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createOpenRouterLoginFlow } from "@coding-agent/ai";
 import type { TuiModel } from "@coding-agent/tui";
@@ -48,6 +48,19 @@ async function runTask(tui: FakeTui, text: string): Promise<void> {
   await awaitIdle(tui);
 }
 
+// A startup that is refused fails the test at once. Left waiting, the test would time out inside
+// withProvider and leave its fetch to every test file that runs later.
+async function started(
+  ready: Promise<void>,
+  exit: Promise<number>,
+  printed: readonly string[],
+): Promise<void> {
+  const exited = exit.then((code) => {
+    throw new Error(`exited with ${code}: ${printed.join("")}`);
+  });
+  await Promise.race([ready, exited]);
+}
+
 // The whole path from the command to the request, with a fake OpenRouter and real files: each Agent
 // Run takes the credential that is in effect when it opens.
 it("signs in, uses the new key for the next run, and goes back after signing out", async () => {
@@ -91,12 +104,7 @@ it("signs in, uses the new key for the next run, and goes back after signing out
           }),
         },
       });
-      await Promise.race([
-        ready.promise,
-        exit.then((code) => {
-          throw new Error(`exited with ${code}: ${printed.join("")}`);
-        }),
-      ]);
+      await started(ready.promise, exit, printed);
 
       await runTask(tui, "first");
       expect(await submit(tui, "/login openrouter")).toEqual({ ok: true, handled: true });
@@ -148,7 +156,8 @@ it("refuses the next run after a sign-out that leaves no credential", async () =
     await mkdir(repoRoot);
     await mkdir(home);
     const login = { flow: "openrouter-pkce", kind: "permanent", access: KEY, obtainedAt: 1 };
-    await Bun.write(
+    // Not Bun.write, which ignores the mode on Linux.
+    await writeFile(
       join(home, "credentials.json"),
       JSON.stringify({ version: 1, logins: { openrouter: login } }),
       { mode: 0o600 },
@@ -156,6 +165,7 @@ it("refuses the next run after a sign-out that leaves no credential", async () =
     const launcher = createConfiguredChildLauncher();
     if (!launcher.ok) throw new Error(launcher.message);
     const tui = fakeTui();
+    const printed: string[] = [];
     const ready = Promise.withResolvers<void>();
     await withProvider(answerDone, async (sent) => {
       const exit = runInteractive({
@@ -171,15 +181,15 @@ it("refuses the next run after a sign-out that leaves no credential", async () =
           CODING_AGENT_CACHE_DIR: join(directory, "cache"),
         },
         userHome: directory,
-        stdout: () => undefined,
-        stderr: () => undefined,
+        stdout: (text) => printed.push(text),
+        stderr: (text) => printed.push(text),
         signal: new AbortController().signal,
         isTerminal: true,
         launcher: launcher.launcher,
         render: tui.render,
         onReady: () => ready.resolve(),
       });
-      await ready.promise;
+      await started(ready.promise, exit, printed);
       await submit(tui, "/logout openrouter");
       await waitFor(
         () => noticesOf(tui.latest()).some((text) => text.startsWith("Signed out of")),
@@ -202,6 +212,7 @@ it("offers the provider's models as soon as the person has signed in", async () 
     const launcher = createConfiguredChildLauncher();
     if (!launcher.ok) throw new Error(launcher.message);
     const tui = fakeTui();
+    const printed: string[] = [];
     const ready = Promise.withResolvers<void>();
     await withProvider(answerDone, async (sent) => {
       const exit = runInteractive({
@@ -218,8 +229,8 @@ it("offers the provider's models as soon as the person has signed in", async () 
           CODING_AGENT_CACHE_DIR: join(directory, "cache"),
         },
         userHome: directory,
-        stdout: () => undefined,
-        stderr: () => undefined,
+        stdout: (text) => printed.push(text),
+        stderr: (text) => printed.push(text),
         signal: new AbortController().signal,
         isTerminal: true,
         launcher: launcher.launcher,
@@ -232,7 +243,7 @@ it("offers the provider's models as soon as the person has signed in", async () 
           }),
         },
       });
-      await ready.promise;
+      await started(ready.promise, exit, printed);
       const identity = { provider: "openrouter", id: "openai/gpt-4o-mini" };
       const listed = async () => {
         const reply = await tui.act("model.list", {});
