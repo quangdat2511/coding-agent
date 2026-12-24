@@ -1,9 +1,10 @@
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, realpath } from "node:fs/promises";
 import { join, posix, win32 } from "node:path";
-import { errnoOf, normalizeWindowsShellPath } from "@coding-agent/tools";
+import { normalizeWindowsShellPath } from "@coding-agent/tools";
 import { canonicalPathKey } from "../extensions/path-key.ts";
 import { type JsoncNode, parseJsonc } from "../jsonc.ts";
 import { type SettingsLockOptions, withSettingsLock } from "../settings/lock.ts";
+import { existingRealFile, unlessMissing } from "../settings/real-file.ts";
 import { type ReplaceFileOptions, replaceFile } from "../settings/replace-file.ts";
 import { SettingsStorageError } from "../settings/storage.ts";
 
@@ -116,26 +117,35 @@ function parseTrustStore(text: string, platform: NodeJS.Platform): Parsed {
   for (const [key, node] of entries) {
     const entry = parseEntry(node);
     if (entry === undefined) return { ok: false, reason: "has an invalid Trust Store entry" };
-    roots.set(storedKeyOf(key, platform), entry);
+    // Two spellings of one root can hold opposite decisions, so neither one wins.
+    const rootKey = storedKeyOf(key, platform);
+    if (roots.has(rootKey)) return { ok: false, reason: "has a duplicate key" };
+    roots.set(rootKey, entry);
   }
   return { ok: true, roots };
 }
 
-const isMissing = (error: unknown): boolean => {
-  const code = errnoOf(error);
-  return code === "ENOENT" || code === "ENOTDIR";
-};
+// Refuses a byte that is not UTF-8. Reading it as U+FFFD would let a save write over the real bytes.
+const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 type FileText =
   | { readonly ok: true; readonly text: string | undefined }
   | { readonly ok: false; readonly reason: string };
 
 async function readText(path: string): Promise<FileText> {
+  let bytes: Uint8Array | undefined;
   try {
-    return { ok: true, text: await readFile(path, "utf8") };
+    const file = await existingRealFile(path);
+    bytes = file === undefined ? undefined : await unlessMissing(readFile(file));
   } catch (error) {
-    if (isMissing(error)) return { ok: true, text: undefined };
-    return { ok: false, reason: "cannot be read" };
+    const reason = error instanceof SettingsStorageError ? error.fault : "cannot be read";
+    return { ok: false, reason };
+  }
+  if (bytes === undefined) return { ok: true, text: undefined };
+  try {
+    return { ok: true, text: utf8.decode(bytes) };
+  } catch {
+    return { ok: false, reason: "is not valid UTF-8" };
   }
 }
 
@@ -177,10 +187,14 @@ export class DiskTrustStore implements TrustStore {
     const saved: SavedTrust = { decision, decidedAt: this.#now().toISOString() };
     try {
       await mkdir(this.#home, { recursive: true, mode: FOLDER_MODE });
+      // The real path, so the lock, the temporary file and the rename land beside a link's target.
+      const target =
+        (await existingRealFile(this.path)) ??
+        join(await realpath(this.#home), TRUST_STORE_FILE_NAME);
       const refusal = await withSettingsLock(
-        this.path,
+        target,
         async (): Promise<string | undefined> => {
-          const found = await readText(this.path);
+          const found = await readText(target);
           if (!found.ok) return found.reason;
           let roots = new Map<string, SavedTrust>();
           if (found.text !== undefined) {
@@ -189,7 +203,7 @@ export class DiskTrustStore implements TrustStore {
             roots = new Map(parsed.roots);
           }
           roots.set(trustKeyOf(repoRoot, this.#platform), saved);
-          await replaceFile(this.path, serialize(roots), FILE_MODE, this.#replace);
+          await replaceFile(target, serialize(roots), FILE_MODE, this.#replace);
           return undefined;
         },
         { platform: this.#platform, ...this.#lock },

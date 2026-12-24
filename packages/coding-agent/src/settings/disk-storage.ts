@@ -1,9 +1,9 @@
 import { lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { errnoOf } from "@coding-agent/tools";
 import { canonicalPathKey, isPathWithin } from "../extensions/path-key.ts";
 import type { SettingScope } from "./descriptors.ts";
 import { withSettingsLock } from "./lock.ts";
+import { existingRealFile, unlessMissing } from "./real-file.ts";
 import { type ReplaceFileOptions, replaceFile } from "./replace-file.ts";
 import {
   type RepoSettingsFile,
@@ -32,20 +32,6 @@ interface SettingsFilePolicy {
 const UMASK_FOLDER_MODE = 0o777;
 const NEW_GLOBAL_FILE_MODE = 0o600;
 const NEW_GLOBAL_FOLDER_MODE = 0o700;
-
-const isMissing = (error: unknown): boolean => {
-  const code = errnoOf(error);
-  return code === "ENOENT" || code === "ENOTDIR";
-};
-
-async function unlessMissing<T>(action: Promise<T>): Promise<T | undefined> {
-  try {
-    return await action;
-  } catch (error) {
-    if (isMissing(error)) return undefined;
-    throw error;
-  }
-}
 
 async function isPresent(path: string): Promise<boolean> {
   try {
@@ -130,12 +116,8 @@ export class DiskSettingsStorage implements SettingsStorage {
   }
 
   async #existingFile(policy: SettingsFilePolicy): Promise<string | undefined> {
-    const file = await unlessMissing(realpath(policy.path));
-    if (file !== undefined) return await this.#contained(policy, file);
-    if ((await unlessMissing(lstat(policy.path)))?.isSymbolicLink()) {
-      throw new SettingsStorageError("is a symbolic link to a missing file");
-    }
-    return undefined;
+    const file = await existingRealFile(policy.path);
+    return file === undefined ? undefined : await this.#contained(policy, file);
   }
 
   async #fileToRead(policy: SettingsFilePolicy): Promise<string | undefined> {

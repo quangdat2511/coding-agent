@@ -21,6 +21,8 @@ export const DEFAULT_PROJECT_TRUST_SETTING: SettingKeyDescriptor<DefaultProjectT
   globalOnly: true,
   headlessRelevant: false,
   defaultValue: DEFAULT_PROJECT_TRUST,
+  // CDA-480 makes `/reload` read this key again (ADR 0020 §2). No `SettingApplies` value says that yet,
+  // so that ticket changes this value and the README together with the wiring.
   applies: "next_startup",
   validate: (value) =>
     isDefaultProjectTrust(value)

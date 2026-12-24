@@ -1,12 +1,23 @@
 import { describe, expect, it } from "bun:test";
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import {
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { DiskTrustStore, TRUST_STORE_FILE_NAME, trustKeyOf } from "../../src/trust/store.ts";
-import { noModeBits } from "../support/platform.ts";
+import { noModeBits, symlinksDisallowed } from "../support/platform.ts";
 import { withTemporaryDirectory } from "../support/process.ts";
 
 const SECRET = "secret-text-that-must-never-show";
 const NOW = new Date("2026-12-21T07:40:00.000Z");
+const noSymlinks = await symlinksDisallowed();
 
 const storeIn = (home: string) => new DiskTrustStore({ home, now: () => NOW });
 
@@ -114,7 +125,79 @@ describe("the disk Trust Store", () => {
     });
   });
 
-  const damaged: readonly { name: string; text: string; reason: string }[] = [
+  it("reads a file with a UTF-8 byte order mark", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const store = storeIn(directory);
+      await writeFile(store.path, '\uFEFF{ "version": 1, "roots": {} }');
+      expect(await store.read()).toEqual({ kind: "loaded", roots: new Map() });
+      expect(await store.save(join(directory, "repo"), "trusted")).toMatchObject({ ok: true });
+    });
+  });
+
+  it.skipIf(noSymlinks)(
+    "writes through a linked file, with the lock and the temporary file beside its target",
+    async () => {
+      await withTemporaryDirectory(async (directory) => {
+        const home = join(directory, "home");
+        const dotfiles = join(directory, "dotfiles");
+        await mkdir(home);
+        await mkdir(dotfiles);
+        const target = join(await realpath(dotfiles), TRUST_STORE_FILE_NAME);
+        await writeFile(target, '{ "version": 1, "roots": {} }');
+        const renames: { from: string; to: string; beside: string[]; inHome: string[] }[] = [];
+        const store = new DiskTrustStore({
+          home,
+          now: () => NOW,
+          replace: {
+            rename: async (from, to) => {
+              const beside = await readdir(dotfiles);
+              renames.push({ from: dirname(from), to, beside, inHome: await readdir(home) });
+              await rename(from, to);
+            },
+          },
+        });
+        await symlink(target, store.path);
+
+        const repoRoot = join(directory, "repo");
+        expect(await store.save(repoRoot, "trusted")).toMatchObject({ ok: true });
+
+        expect(renames).toMatchObject([
+          { from: dirname(target), to: target, inHome: [TRUST_STORE_FILE_NAME] },
+        ]);
+        expect(renames[0]?.beside).toContain(`${TRUST_STORE_FILE_NAME}.lock`);
+        expect((await lstat(store.path)).isSymbolicLink()).toBe(true);
+        expect(Object.keys(JSON.parse(await readFile(target, "utf8")).roots)).toEqual([
+          trustKeyOf(repoRoot),
+        ]);
+        expect(await readdir(dotfiles)).toEqual([TRUST_STORE_FILE_NAME]);
+        expect(await readdir(home)).toEqual([TRUST_STORE_FILE_NAME]);
+      });
+    },
+  );
+
+  it.skipIf(noSymlinks)("refuses to read or replace a link to a missing file", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const home = join(directory, "home");
+      const dotfiles = join(directory, "dotfiles");
+      await mkdir(home);
+      await mkdir(dotfiles);
+      const store = storeIn(home);
+      await symlink(join(dotfiles, TRUST_STORE_FILE_NAME), store.path);
+
+      const reason = "it is a symbolic link to a missing file";
+      const read = await store.read();
+      expect(read.kind === "unusable" && read.problem).toContain(reason);
+      expect(await store.save(join(directory, "repo"), "trusted")).toEqual({
+        ok: false,
+        code: "write_failed",
+        message: `Could not save the Project Trust decision to ${store.path}: ${reason}.`,
+      });
+      expect((await lstat(store.path)).isSymbolicLink()).toBe(true);
+      expect(await readdir(dotfiles)).toEqual([]);
+    });
+  });
+
+  const damaged: readonly { name: string; text: string | Buffer; reason: string }[] = [
     {
       name: "text that is not JSON",
       text: `{ "version": 1, ${SECRET}`,
@@ -124,6 +207,22 @@ describe("the disk Trust Store", () => {
       name: "a duplicate key",
       text: `{ "version": 1, "version": 1, "roots": { "${SECRET}": {} } }`,
       reason: "has a duplicate key",
+    },
+    {
+      name: "two spellings of one root",
+      text: `{ "version": 1, "roots": {
+        "/${SECRET}": { "decision": "untrusted", "decidedAt": "2026-12-21T07:40:00.000Z" },
+        "/${SECRET}/": { "decision": "trusted", "decidedAt": "2026-12-21T07:40:00.000Z" } } }`,
+      reason: "has a duplicate key",
+    },
+    {
+      // Whole JSON, so only the byte 0xff in the key is wrong.
+      name: "a byte that is not UTF-8",
+      text: Buffer.from(
+        `{ "version": 1, "roots": { "/${SECRET}\u00ff": { "decision": "trusted", "decidedAt": "2026-12-21T07:40:00.000Z" } } }`,
+        "latin1",
+      ),
+      reason: "is not valid UTF-8",
     },
     {
       name: "a newer version",
