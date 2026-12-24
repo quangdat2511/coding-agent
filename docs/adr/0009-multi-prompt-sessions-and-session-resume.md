@@ -1169,7 +1169,8 @@ export interface TuiModel {
   a Session notice naming the Selected model or, during a run, both the next and current models.
   The top border keeps the Repository Root, branch, Session name and run state.
 - **Amendment (CDA-383).** The same layout distinguishes level changes on a single model.
-  Omission is shown as `thinking default`. The idle notice reads
+  The idle row labels the model `Model:`. The rows align the Thinking Level on the right,
+  with `default` for omission. The idle notice reads
   `Model: <ref> · thinking <level>`. During a run it reads
   `Next Agent Run uses <ref> · thinking <level>. This run keeps <ref> · <level>.`
   When a model switch adjusts a carried level, the notice adds `Adjusted <from> → <to>.`
@@ -1377,8 +1378,9 @@ set. Each binding is named by an Action id or by a TUI command id: `prompt.submi
 - **Amendment (CDA-379).** The idle Prompt adds `Ctrl+L model` after resume. The selector shows
   select, move, all models (or available only), and close, using the keys in effect.
 - **Amendment (CDA-383).** The Thinking Level mode shows select, move, and close. In the Prompt
-  context, show the current binding for `Ctrl+T level` on the `Selected:` or `Now:` row when it
-  fits. Drop the hint before truncating the row text. The Prompt's bottom-border hints stay as
+  context, show the current binding in brackets beside the Thinking Level on the first model row
+  when it fits. On narrow terminals, drop the hint before shortening the model reference, and
+  retain the level value when the label no longer fits. The Prompt's bottom-border hints stay as
   above.
 
 ### 9. Command line

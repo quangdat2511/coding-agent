@@ -7,6 +7,7 @@ import type { EditorView } from "./editor.ts";
 import type { DialogGeometry, DialogView } from "./extension-ui.ts";
 import { Footer } from "./footer.tsx";
 import type { KeyPress } from "./input.ts";
+import { ModelStatus, type ModelStatusRow } from "./model-status.tsx";
 import { ApprovalOverlay, ExtensionDialogOverlay, type OverlayGeometry } from "./overlay.tsx";
 import type { PickerMark, PickerRow } from "./picker.ts";
 import { BADGE_COLUMNS, EDIT_MARKER, type QueueStripRow, textColumn } from "./queue-strip.ts";
@@ -249,7 +250,8 @@ export function Frame({
   picker,
   modelControlRows,
   thinkingLevel,
-  modelLines,
+  modelRows,
+  levelKey,
   settings,
   widgets,
   queue,
@@ -279,7 +281,8 @@ export function Frame({
   picker: readonly PickerRow[] | undefined;
   modelControlRows: readonly ModelControlRow[] | undefined;
   thinkingLevel: ThinkingLevelLayout | undefined;
-  modelLines: readonly string[];
+  modelRows: readonly ModelStatusRow[];
+  levelKey: string | undefined;
   settings: readonly SettingsRow[] | undefined;
   // The rows of the Extension Widgets, as many as the layout gives them: all or none.
   widgets: readonly (readonly RowSpan[])[];
@@ -426,12 +429,11 @@ export function Frame({
       </Sides>
       {layout.modelRows > 0 ? (
         <Sides height={layout.modelRows} inner={inner}>
-          {modelLines.slice(0, layout.modelRows).map((line, index) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: at most two rows, laid out each frame
-            <Text key={index} wrap="truncate-end">
-              {truncate(oneLine(line), inner)}
-            </Text>
-          ))}
+          <ModelStatus
+            rows={modelRows.slice(0, layout.modelRows)}
+            columns={inner}
+            levelKey={levelKey}
+          />
         </Sides>
       ) : null}
       {layout.extensionStatus ? (

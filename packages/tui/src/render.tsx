@@ -1,6 +1,5 @@
 import { homedir } from "node:os";
 import { render } from "ink";
-import stringWidth from "string-width";
 import { wantedAutocompleteRows } from "./autocomplete.ts";
 import { createAutocompleteController } from "./autocomplete-controller.ts";
 import { StylingProvider, stylingAllowed } from "./colors.ts";
@@ -66,6 +65,7 @@ import {
   sameModel,
   sortModelList,
 } from "./model-selector.ts";
+import type { ModelStatusRow } from "./model-status.tsx";
 import { canAllow, overlayGeometry } from "./overlay.tsx";
 import { initialSelection, type PickerRow, pickerRows } from "./picker.ts";
 import {
@@ -521,30 +521,32 @@ export function mountTui(
     const completion = autocomplete.currentView();
     const selectedModel = model.session;
     const activeModel = model.run?.selection;
-    const describeModel = (selection: Pick<TuiModel["session"], "model" | "thinkingLevel">) =>
-      `${modelRef(selection.model)} · thinking ${selection.thinkingLevel ?? "default"}`;
+    const statusRow = (
+      label: ModelStatusRow["label"],
+      selection: Pick<TuiModel["session"], "model" | "thinkingLevel">,
+    ): ModelStatusRow => ({
+      label,
+      reference: modelRef(selection.model),
+      level: selection.thinkingLevel ?? "default",
+    });
     const levelKey =
       mode === "prompt" ? firstKeyLabel(bindings, "prompt", "thinking.open", hints) : undefined;
-    const withLevelHint = (line: string) => {
-      const labelled = `${line} · ${levelKey} level`;
-      return levelKey !== undefined && stringWidth(labelled) <= inner ? labelled : line;
-    };
-    const modelLines =
+    const modelRows =
       model.run === undefined
-        ? [withLevelHint(`Selected: ${describeModel(selectedModel)}`)]
+        ? [statusRow("Model", selectedModel)]
         : activeModel === undefined
           ? []
           : [
-              withLevelHint(`Now: ${describeModel(activeModel)}`),
+              statusRow("Now", activeModel),
               ...(!sameModel(activeModel.model, selectedModel.model) ||
               (activeModel.thinkingLevel ?? null) !== (selectedModel.thinkingLevel ?? null)
-                ? [`Next: ${describeModel(selectedModel)}`]
+                ? [statusRow("Next", selectedModel)]
                 : []),
             ];
     const layoutFor = (
       view: QueueStripView,
       hasStatus = statuses.length > 0,
-      wantedModelRows = modelLines.length,
+      wantedModelRows = modelRows.length,
     ) =>
       frameLayout(
         screenRows,
@@ -594,7 +596,8 @@ export function mountTui(
     const dialogBox = dialogGeometry(inner, frame.sessionViewHeight);
     return {
       completion,
-      modelLines,
+      modelRows,
+      levelKey,
       statuses,
       widgets,
       dialogBox,
@@ -688,7 +691,8 @@ export function mountTui(
     turnSpinner();
     const {
       completion,
-      modelLines,
+      modelRows,
+      levelKey,
       columns,
       inner,
       prompt,
@@ -820,7 +824,8 @@ export function mountTui(
           picker={picker}
           modelControlRows={selector?.rows}
           thinkingLevel={thinking}
-          modelLines={modelLines}
+          modelRows={modelRows}
+          levelKey={levelKey}
           settings={settings?.rows}
           widgets={frame.widgets > 0 ? widgets : []}
           queue={queueRows}

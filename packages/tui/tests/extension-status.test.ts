@@ -78,7 +78,7 @@ describe("Extension Status row", () => {
     });
     await tui.flush();
     expect(unframe(terminal.screen().at(-3) ?? "")).toBe(`${"a".repeat(41)} · …`);
-    expect(terminal.screen().at(-4)).toContain("Selected: google/gemini-test");
+    expect(terminal.screen().at(-4)).toContain("Model: google/gemini-test");
   });
 
   it("measures and truncates a grapheme spanning two styled spans as a whole", async () => {

@@ -66,12 +66,14 @@ function screenWithHints(hints: string, screenRows: number, ...rows: string[]): 
     0,
     screenRows - HEADER_HEIGHT - FOOTER_HEIGHT - 1,
   );
+  const model = "Model: google/gemini-test";
+  const thinking = "Thinking default   [Ctrl+T]";
   return [
     border("╭╮", "/repo", "● idle"),
     ...sessionView.map(framed),
     `├${"─".repeat(WIDTH - 2)}┤`,
     framed("›"),
-    framed("Selected: google/gemini-test · thinking default · Ctrl+T level"),
+    framed(`${model}${" ".repeat(COLUMNS - model.length - thinking.length)}${thinking}`),
     framed("↑0 ↓0"),
     border("╰╯", hints),
   ];
@@ -705,7 +707,7 @@ describe("renderTui", () => {
       expect(footerRow(terminal)).toMatch(
         /^↑12k ↓4\.6k R98k W2\.1k CH81\.3% \$0\.012 · ~92%\/200k \(auto\)$/,
       );
-      expect(terminal.screen().at(-3)).toContain("Selected: google/gemini-test · thinking high");
+      expect(terminal.screen().at(-3)).toMatch(/Model: google\/gemini-test +Thinking high/u);
     });
 
     it("shows ↑0 ↓0 in the empty state and updates live when session.usage changes in a 24-row frame", async () => {
@@ -823,7 +825,7 @@ describe("renderTui", () => {
       expect(footerRow(terminal)).toBe("↑200 ↓50 $0.00");
     });
 
-    it("keeps Session Usage under Selected in a 24-row frame with a Queue strip", async () => {
+    it("keeps Session Usage under the model row in a 24-row frame with a Queue strip", async () => {
       const terminal = createTestTerminal(WIDTH, ROWS);
       const tui = mountOn(terminal, {
         sessionView: [{ kind: "user", id: "task", text: TASK }],

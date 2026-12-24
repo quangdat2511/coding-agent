@@ -125,7 +125,7 @@ describe.skipIf(noPseudoTerminal)("Slash Commands typed into the Full-screen TUI
       );
       press(ENTER);
       await see(
-        (screen) => screen.includes("Selected: google/gemini-2.5-flash ·"),
+        (screen) => screen.includes("Model: google/gemini-2.5-flash"),
         "the selected model",
       );
       expect(await sent()).toEqual([]);
@@ -143,19 +143,19 @@ describe.skipIf(noPseudoTerminal)("Slash Commands typed into the Full-screen TUI
       );
       press("\u001b");
       await see(
-        (screen) => screen.includes("thinking default · Ctrl+T level"),
+        (screen) => screen.includes("Thinking default   [Ctrl+T]"),
         "the unchanged selected Thinking Level",
       );
       press("\u001b[Z");
       await see(
-        (screen) => screen.includes("thinking low · Ctrl+T level"),
+        (screen) => screen.includes("Thinking low   [Ctrl+T]"),
         "the next declared Thinking Level",
       );
       press("/thinking default");
       await see((screen) => screen.includes("› /thinking default"), "the explicit default command");
       press(ENTER);
       await see(
-        (screen) => screen.includes("thinking default · Ctrl+T level"),
+        (screen) => screen.includes("Thinking default   [Ctrl+T]"),
         "the requested provider default",
       );
       expect(await sent()).toEqual([]);

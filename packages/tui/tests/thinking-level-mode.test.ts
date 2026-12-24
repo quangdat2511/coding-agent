@@ -97,8 +97,8 @@ it.each(["standard", "windows"] as const)(
     expect(terminal.screen().join("\n")).not.toContain("Next:");
     await terminal.press(SHIFT_TAB);
     await tui.flush();
-    expect(terminal.screen().join("\n")).toContain("Now: google/gemini-test · thinking off");
-    expect(terminal.screen().join("\n")).toContain("Next: google/gemini-test · thinking default");
+    expect(terminal.screen().join("\n")).toMatch(/Now: +google\/gemini-test +Thinking off/u);
+    expect(terminal.screen().join("\n")).toMatch(/Next: google\/gemini-test +Thinking default/u);
 
     await terminal.press(SHIFT_TAB, SHIFT_TAB, SHIFT_TAB);
     await tui.flush();
@@ -106,12 +106,12 @@ it.each(["standard", "windows"] as const)(
       [null, "low", "max", null].map((level) => expect.objectContaining({ level })),
     );
     expect(prompt(terminal)).toContain("keep this draft");
-    expect(terminal.screen().join("\n")).toContain("Ctrl+T level");
+    expect(terminal.screen().join("\n")).toContain("[Ctrl+T]");
     await terminal.press(CTRL_T, SHIFT_TAB, CTRL_T);
     await tui.flush();
     expect(calls).toHaveLength(4);
     expect(menuRows(terminal)).toContain("Thinking Level");
-    expect(terminal.screen().join("\n")).not.toContain("Ctrl+T level");
+    expect(terminal.screen().join("\n")).not.toContain("[Ctrl+T]");
   },
 );
 

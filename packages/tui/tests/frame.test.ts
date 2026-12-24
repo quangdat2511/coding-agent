@@ -19,6 +19,7 @@ import {
   type TestKeys,
   type TestModel,
   topBorder,
+  unframe,
   unmountTui,
   viewport,
 } from "./support/tui.ts";
@@ -234,8 +235,24 @@ describe("inside the frame", () => {
     expect(screen[1]).toBe(`│ › Sửa test${" ".repeat(70)} │`);
     expect(screen[ROWS - 5]).toBe(`├${"─".repeat(COLUMNS - 2)}┤`);
     expect(screen[ROWS - 4]).toBe(`│ › abc${" ".repeat(75)} │`);
-    expect(screen[ROWS - 3]).toContain("Selected: google/gemini-test");
+    expect(screen[ROWS - 3]).toContain("Model: google/gemini-test");
     expect(screen[ROWS - 2]).toBe(`│ ↑0 ↓0${" ".repeat(75)} │`);
+  });
+
+  it("keeps Thinking on the right and drops the shortcut before clipping the model", async () => {
+    const terminal = createTestTerminal(72, ROWS);
+    const tui = mountOn(terminal, { sessionView: [], session: SHOP });
+    const status = () => unframe(terminal.screen()[ROWS - 3] ?? "");
+    await tui.flush();
+    expect(status()).toMatch(/^Model: google\/gemini-test +Thinking default {3}\[Ctrl\+T\]$/u);
+
+    terminal.resize(49, ROWS);
+    await tui.flush();
+    expect(status()).toMatch(/^Model: google\/gemini-test +Thinking default$/u);
+
+    terminal.resize(32, ROWS);
+    await tui.flush();
+    expect(status()).toMatch(/^Model: google\/gem… +default$/u);
   });
 
   it("draws Session notices as amber rows of the Session view", async () => {
