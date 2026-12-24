@@ -14,19 +14,14 @@ import {
 import type { SessionViewEntry } from "./types.ts";
 
 export interface SessionHtmlPage {
-  // The Session name, or "Untitled Session".
   readonly title: string;
   readonly facts: readonly { readonly label: string; readonly value: string }[];
   readonly sessionView: readonly SessionViewEntry[];
-  // The Coding Agent version and commit.
   readonly footer: string;
-  // One line, for example "Extension results show as plain text."
   readonly note?: string;
 }
 
-// Wide enough that no row wraps, so the browser wraps rows to the reader's screen.
 const UNWRAPPED = Number.MAX_SAFE_INTEGER;
-// The page has no keys, so what they expand in the Session view is shown.
 const PAGE_VIEW: DisplayView = { ...DEFAULT_VIEW, details: "expanded" };
 
 const POLICY = "default-src 'none'; style-src 'unsafe-inline'";
@@ -39,8 +34,12 @@ const ENTITIES: Readonly<Record<string, string>> = {
   "'": "&#39;",
 };
 
-// error is not the red of a removed line, as in the terminal.
-const TONE_COLORS: Readonly<Record<Tone, { readonly light: string; readonly dark: string }>> = {
+interface PageColor {
+  readonly light: string;
+  readonly dark: string;
+}
+
+const PAGE_TONE_COLORS: Readonly<Record<Tone, PageColor>> = {
   added: { light: "#1a7f37", dark: "#3fb950" },
   removed: { light: "#cf222e", dark: "#f85149" },
   meta: { light: "#59636e", dark: "#9198a1" },
@@ -49,13 +48,12 @@ const TONE_COLORS: Readonly<Record<Tone, { readonly light: string; readonly dark
   error: { light: "#a40e26", dark: "#ff9492" },
 };
 
-const toneRules = (rule: (tone: string, color: { light: string; dark: string }) => string) =>
-  Object.entries(TONE_COLORS)
+const toneRules = (rule: (tone: string, color: PageColor) => string) =>
+  Object.entries(PAGE_TONE_COLORS)
     .map(([tone, color]) => rule(tone, color))
     .join("\n");
 
-// A row keeps its leading spaces and hangs by as many, up to a share of the screen so that a deeply
-// indented row leaves its text room on a phone.
+// A lead in the flow would let the browser break between it and a long word, leaving a blank line.
 const STYLE = `
 :root {
 color-scheme: light dark;
@@ -80,8 +78,8 @@ main { margin: 16px 0; }
 .entry { margin: 0 0 8px; padding: 8px 12px; background: var(--card); border: 1px solid var(--line);
 border-radius: 6px; }
 .entry.user { border-left: 3px solid var(--accent); }
-.row { --hang: min(var(--indent, 0ch), 30vw); padding-left: var(--hang);
-text-indent: calc(-1 * var(--hang)); white-space: pre-wrap; }
+.row { position: relative; padding-left: min(var(--lead, 0ch), 50vw); white-space: pre-wrap; }
+.lead { position: absolute; left: 0; max-width: 50vw; overflow: hidden; white-space: pre; }
 summary { padding-left: 2ch; cursor: pointer; list-style: none; }
 summary::-webkit-details-marker { display: none; }
 summary::before { content: "▸ "; }
@@ -150,15 +148,26 @@ function rowsHtml(lines: readonly (readonly RowSpan[])[]): string {
 }
 
 function rowHtml(spans: readonly RowSpan[]): string {
-  const text = spans.map((span) => printable(span.text)).join("");
-  if (text === "") {
-    return '<div class="row"><br></div>';
-  }
-  const indent = text.startsWith(TASK_MARKER)
-    ? TASK_MARKER.length
-    : (text.match(/^ */)?.[0].length ?? 0);
-  const style = indent === 0 ? "" : ` style="--indent: ${indent}ch"`;
-  return `<div class="row"${style}>${spans.map(spanHtml).join("")}</div>`;
+  const shown = spans.map((span) => ({ ...span, text: printable(span.text) }));
+  const lead = leadOf(shown.map(({ text }) => text).join(""));
+  const body = withoutLead(shown, lead.length).map(spanHtml).join("") || "<br>";
+  return lead === ""
+    ? `<div class="row">${body}</div>`
+    : `<div class="row" style="--lead: ${lead.length}ch"><span class="lead">${lead}</span>${body}</div>`;
+}
+
+function leadOf(text: string): string {
+  const marker = text.startsWith(TASK_MARKER) ? TASK_MARKER : "";
+  return marker + (text.slice(marker.length).match(/^ */)?.[0] ?? "");
+}
+
+function withoutLead(spans: readonly RowSpan[], length: number): RowSpan[] {
+  let left = length;
+  return spans.flatMap((span) => {
+    const text = span.text.slice(left);
+    left = Math.max(0, left - span.text.length);
+    return text === "" ? [] : [{ ...span, text }];
+  });
 }
 
 function spanHtml({ text, tone }: RowSpan): string {
@@ -169,7 +178,7 @@ function spanHtml({ text, tone }: RowSpan): string {
 
 // Rows keep escape sequences for Ink to draw or drop, and a browser would show them as characters.
 function printable(text: string): string {
-  return stripVTControlCharacters(text).replace(/(?!\n)\p{Cc}/gu, "");
+  return stripVTControlCharacters(text).replace(/(?![\n\t])\p{Cc}/gu, "");
 }
 
 function htmlText(text: string): string {

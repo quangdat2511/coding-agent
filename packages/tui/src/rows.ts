@@ -377,7 +377,6 @@ function compactionLines(entry: Entry<"compaction">, columns: number, view: Disp
   return [...lines, ...compactionNotesLines(entry, columns)];
 }
 
-// The rows of a compaction above its notes, whether or not they are collapsed.
 export function compactionStatusLines(entry: Entry<"compaction">, columns: number): Line[] {
   const { contextTokensBefore: before, contextTokensAfter: after } = entry;
   const tokens =
@@ -397,14 +396,12 @@ export function compactionStatusLines(entry: Entry<"compaction">, columns: numbe
   return lines;
 }
 
-// What stands for the collapsed notes, in the Session view and on the exported page.
 export function compactionNotesSummary(entry: Entry<"compaction">): string {
   const read = entry.readFiles?.length ?? 0;
   const modified = entry.modifiedFiles?.length ?? 0;
   return `${counted(noteLines(entry), "line")} of notes, ${counted(read, "file")} read, ${modified} modified`;
 }
 
-// The expanded notes of a compaction, then the files it read and modified.
 export function compactionNotesLines(entry: Entry<"compaction">, columns: number): Line[] {
   const fileList = (label: string, paths: readonly string[] | undefined) =>
     paths === undefined || paths.length === 0

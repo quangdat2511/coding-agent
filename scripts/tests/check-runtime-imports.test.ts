@@ -78,7 +78,7 @@ describe("the headless path", () => {
   });
 });
 
-describe("the Session page entry", () => {
+describe("the Session Export entry", () => {
   const sessionHtml = entryNamed("@coding-agent/tui/session-html");
 
   it.each([

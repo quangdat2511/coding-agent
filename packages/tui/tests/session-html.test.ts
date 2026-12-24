@@ -28,7 +28,6 @@ const ENTITIES: Readonly<Record<string, string>> = {
   "&#39;": "'",
 };
 
-// What a person reads in a piece of the page.
 function shownText(html: string): string {
   return html
     .replace(/<[^>]*>/g, "")
@@ -97,6 +96,12 @@ describe("the page", () => {
 
     expect(render([], { note })).toContain(`</dl><p class="note">${note}</p></header>`);
     expect(render([])).toContain("</dl></header>");
+  });
+
+  it("reads a tab or a line break in the header as a space", () => {
+    const html = render([], { title: "Fix\tthe\ntest" });
+
+    expect(html).toMatch(/<h1>Fix\sthe\stest<\/h1>/);
   });
 
   it("has no entry for an empty Session view", () => {
@@ -322,7 +327,7 @@ describe("tones", () => {
       "  2 +   new",
       "    …",
     ]);
-    expect(html).toContain('<span class="tone-meta">  1 </span>  a {</div>');
+    expect(html).toContain('<span class="tone-meta">1 </span>  a {</div>');
     expect(html).toContain('<span class="tone-removed">-   old</span>');
     expect(html).toContain('<span class="tone-added">+   new</span>');
     expect(html).toContain('<span class="tone-meta">…</span>');
@@ -377,15 +382,23 @@ describe("a row", () => {
     const html = render([toolCall({ content: "top\n    nested", isError: false })]);
 
     expect(html).toContain('<div class="row">edit src/dates.ts [succeeded]</div>');
-    expect(html).toContain('<div class="row" style="--indent: 2ch">  top</div>');
-    expect(html).toContain('<div class="row" style="--indent: 6ch">      nested</div>');
+    expect(html).toContain(
+      '<div class="row" style="--lead: 2ch"><span class="lead">  </span>top</div>',
+    );
+    expect(html).toContain(
+      '<div class="row" style="--lead: 6ch"><span class="lead">      </span>nested</div>',
+    );
   });
 
   it("hangs under a Coding Task's text rather than under its marker", () => {
     const html = render([{ kind: "user", id: "u", text: "Fix it.\nRun it." }]);
 
-    expect(html).toContain('<div class="row" style="--indent: 2ch">› Fix it.</div>');
-    expect(html).toContain('<div class="row" style="--indent: 2ch">  Run it.</div>');
+    expect(html).toContain(
+      '<div class="row" style="--lead: 2ch"><span class="lead">› </span>Fix it.</div>',
+    );
+    expect(html).toContain(
+      '<div class="row" style="--lead: 2ch"><span class="lead">  </span>Run it.</div>',
+    );
   });
 
   it("counts the indentation behind an escape sequence and a tone", () => {
@@ -398,14 +411,44 @@ describe("a row", () => {
       }),
     ]);
 
-    expect(html).toContain('<div class="row" style="--indent: 4ch">    2 pass</div>');
-    expect(html).toContain('<div class="row" style="--indent: 2ch"><span class="tone-meta">  7 ');
+    expect(html).toContain(
+      '<div class="row" style="--lead: 4ch"><span class="lead">    </span>2 pass</div>',
+    );
+    expect(html).toContain(
+      '<div class="row" style="--lead: 2ch"><span class="lead">  </span><span class="tone-meta">7 ',
+    );
+  });
+
+  it("hangs under the indentation that several styled spans make up", () => {
+    const html = render([
+      toolCall({
+        content: "",
+        isError: false,
+        details: {
+          kind: "extension_lines",
+          lines: [
+            [
+              { text: " ", tone: "meta" },
+              { text: " ok", tone: "added" },
+            ],
+          ],
+        },
+      }),
+    ]);
+
+    expect(html).toContain(
+      '<div class="row" style="--lead: 4ch"><span class="lead">    </span>' +
+        '<span class="tone-added">ok</span></div>',
+    );
   });
 
   it("keeps its height when it is blank", () => {
     const html = render([{ kind: "assistant", id: "a", status: "completed", text: "one\n\ntwo" }]);
 
     expect(html).toContain('<div class="row">one</div><div class="row"><br></div>');
+    expect(render([toolCall({ content: "a\n\nb", isError: false })])).toContain(
+      '<span class="lead">  </span><br></div>',
+    );
   });
 });
 
@@ -437,7 +480,7 @@ describe("a compaction", () => {
       "  read: src/client.ts, src/retry.ts",
       "  modified: src/client.ts",
     ]);
-    expect(notes).toContain('<span class="tone-meta">  ## Goal</span>');
+    expect(notes).toContain('<span class="tone-meta">## Goal</span>');
   });
 
   it.each<[Partial<typeof completed>, string[]]>([
