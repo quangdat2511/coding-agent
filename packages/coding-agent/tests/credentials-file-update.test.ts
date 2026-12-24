@@ -7,6 +7,7 @@ import {
   readFile,
   stat,
   symlink,
+  unlink,
   utimes,
   writeFile,
 } from "node:fs/promises";
@@ -158,6 +159,36 @@ describe("saveProviderLogin", () => {
       expect(await readdir(elsewhere)).toEqual([]);
     });
   });
+
+  it.skipIf(noSymlinks).each(["removed", "pointed elsewhere"] as const)(
+    "saves where the file is read when its link is %s during the wait for the lock",
+    async (change) => {
+      await withTemporaryDirectory(async (directory) => {
+        const home = join(directory, "home");
+        await mkdir(home);
+        const [first, second] = [join(directory, "first.json"), join(directory, "second.json")];
+        await writeFile(first, fileText({ openrouter: openrouter("synthetic-old-key") }), {
+          mode: 0o600,
+        });
+        await writeFile(second, fileText({ xai }), { mode: 0o600 });
+        await symlink(first, join(home, NAME));
+        await writeFile(`${first}.lock`, "held");
+
+        const saving = saveProviderLogin(home, "openrouter", openrouter());
+        await Bun.sleep(100);
+        await unlink(first);
+        await unlink(join(home, NAME));
+        if (change === "pointed elsewhere") await symlink(second, join(home, NAME));
+        await unlink(`${first}.lock`);
+
+        expect(await saving).toMatchObject({ ok: true, changed: true });
+        expect(await loginsIn(home)).toEqual(
+          change === "removed" ? { openrouter: openrouter() } : { openrouter: openrouter(), xai },
+        );
+        expect((await readdir(directory)).sort()).toEqual(["home", "second.json"]);
+      });
+    },
+  );
 });
 
 describe("removeProviderLogin", () => {

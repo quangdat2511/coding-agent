@@ -13,6 +13,7 @@ import { replaceFile } from "./settings/replace-file.ts";
 import { SettingsStorageError } from "./settings/storage.ts";
 
 const FILE_NAME = "credentials.json";
+const LOCATE_ATTEMPTS = 3;
 const VERSION = 1;
 const MAX_BYTES = 1024 * 1024;
 const FILE_MODE = 0o600;
@@ -220,18 +221,39 @@ function updateFailure(error: unknown): string {
   return `${FILE_NAME} could not be changed${code === undefined ? "" : ` (${code})`}`;
 }
 
+// Follows a link, so the lock, the temporary file and the rename land beside its target.
+async function locateCredentialsFile(home: string): Promise<{ target: string; isLink: boolean }> {
+  const path = join(home, FILE_NAME);
+  const isLink = (await fileEntry(path, lstat))?.isSymbolicLink() === true;
+  if (isLink && (await fileEntry(path, stat)) === undefined) throw new CredentialsFileUnreadable();
+  const target = isLink ? await realpath(path) : join(await realpath(home), FILE_NAME);
+  return { target, isLink };
+}
+
 async function updateCredentialsFile(
   home: string,
   change: (logins: Map<string, ProviderLogin>) => boolean,
 ): Promise<CredentialsFileUpdate> {
+  // Tried again here, not by the person: a sign-in has already made its key.
+  for (let attempt = 0; attempt < LOCATE_ATTEMPTS; attempt++) {
+    const updated = await updateLocatedFile(home, await locateCredentialsFile(home), change);
+    if (updated !== undefined) return updated;
+  }
+  throw new SettingsStorageError("keeps moving");
+}
+
+// Undefined when the file moved while this waited for the lock, which then guards the wrong file.
+async function updateLocatedFile(
+  home: string,
+  { target, isLink }: { readonly target: string; readonly isLink: boolean },
+  change: (logins: Map<string, ProviderLogin>) => boolean,
+): Promise<CredentialsFileUpdate | undefined> {
   const path = join(home, FILE_NAME);
-  // Follow a link, so the lock, the temporary file and the rename land beside its target.
-  const isLink = (await fileEntry(path, lstat))?.isSymbolicLink() === true;
-  if (isLink && (await fileEntry(path, stat)) === undefined) throw new CredentialsFileUnreadable();
-  const target = isLink ? await realpath(path) : join(await realpath(home), FILE_NAME);
-  return withSettingsLock(
+  return withSettingsLock<CredentialsFileUpdate | undefined>(
     target,
     async () => {
+      const now = await locateCredentialsFile(home);
+      if (now.target !== target || now.isLink !== isLink) return undefined;
       const current = await readCredentialsFile(home);
       if (current.status === "file_error") throw new CredentialsFileUnreadable();
       const logins = new Map(
