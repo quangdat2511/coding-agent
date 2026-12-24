@@ -32,10 +32,6 @@ Context Window to record.
 
 ## Recording the responses again
 
-Gemini refuses `additionalProperties` in a tool declaration, which `grep`, `find`, `ls` and `edit`
-declare. Until `ai` sends a schema that Gemini accepts, each command below also needs a second
-`--preload` that renames each declaration's `parameters` to `parametersJsonSchema`.
-
 Recording takes live runs with your own Google key. On Linux or macOS, from the repository root:
 
 ```sh
