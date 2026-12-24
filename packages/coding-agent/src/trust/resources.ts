@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { createDirectoryDiscoverySource } from "../extensions/discovery.ts";
+import { createMcpGatedResource } from "../mcp/trust.ts";
 import type { DefaultProjectTrust } from "../settings/default-project-trust.ts";
 import { DiskSettingsStorage } from "../settings/disk-storage.ts";
 import {
@@ -10,7 +11,7 @@ import {
 } from "./project-trust.ts";
 import { DiskTrustStore } from "./store.ts";
 
-// The two Gated Resources that Coding Agent registers itself (ADR 0020 §1, §5).
+// The Gated Resources that Coding Agent registers itself (ADR 0020 §1, §5; ADR 0021 §2.4).
 
 // Repository Extensions: the candidates that discovery finds in `<root>/.coding-agent/extensions/`,
 // before any trust decision, so the Trust dialog can list what trusting would load.
@@ -62,7 +63,8 @@ export interface CodingAgentProjectTrustOptions {
 }
 
 // The ProjectTrust of an interactive process, over the Trust Store in CODING_AGENT_HOME, with
-// `"extensions"` and `"settings"` registered. Other features register theirs before `refresh()`.
+// `"extensions"`, `"settings"`, and `"mcp"` registered. Other features register theirs before
+// `refresh()`.
 export function createCodingAgentProjectTrust(
   options: CodingAgentProjectTrustOptions,
 ): ProjectTrustService {
@@ -78,6 +80,9 @@ export function createCodingAgentProjectTrust(
   projectTrust.registerResource(repositoryExtensionsResource(platform));
   projectTrust.registerResource(
     repositorySettingsResource({ home, ...(platform === undefined ? {} : { platform }) }),
+  );
+  projectTrust.registerResource(
+    createMcpGatedResource({ home, ...(platform === undefined ? {} : { platform }) }),
   );
   return projectTrust;
 }
