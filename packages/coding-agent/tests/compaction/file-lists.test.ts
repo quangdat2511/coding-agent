@@ -88,6 +88,18 @@ describe("collectFileLists", () => {
     expect(collectFileLists(replaced, root)).toEqual({ readFiles: [], modifiedFiles: [] });
   });
 
+  it.each([
+    ["bash", "cat a.ts > b.ts"],
+    ["powershell", "Get-Content a.ts | Set-Content b.ts"],
+  ])("adds no read or modified paths from a successful %s call", (name, command) => {
+    const replaced = [
+      calls({ id: "1", name, args: { command, path: "extra.ts" } }),
+      results({ id: "1", content: "" }),
+    ];
+    const previous = { readFiles: ["read.ts"], modifiedFiles: ["modified.ts"] };
+    expect(collectFileLists(replaced, root, previous)).toEqual(previous);
+  });
+
   it("keeps a path in both lists in the modified list only", () => {
     const replaced: Message[] = [
       calls({ id: "1", name: "edit", args: { path: "a.ts" } }),

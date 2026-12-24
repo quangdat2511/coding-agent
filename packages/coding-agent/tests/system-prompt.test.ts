@@ -734,6 +734,90 @@ describe("building the system prompt", () => {
   });
 });
 
+describe("optional Built-in Tools in the system prompt", () => {
+  const baseEnvironment = {
+    workingDirectory: "/work/repo",
+    platform: "win32",
+  };
+  const powershell = { name: "powershell", mutation: "mutating" } as const;
+
+  it("keeps the system prompt for the seven default Built-in Tools byte-for-byte", () => {
+    expect(
+      buildSystemPrompt({ ...baseEnvironment, tools: defaultTools().list() }, null),
+    ).toMatchInlineSnapshot(`
+      "You are Coding Agent, an AI coding agent. You work in one code repository, and the tools listed below are your only way to inspect or change it. The person gives you Coding Tasks one at a time; earlier Coding Tasks and your work on them stay above the current one.
+
+      Before invoking any mutating tool (\`write\`, \`edit\`, \`bash\`), you must analyze the objective, state your assumptions, and outline a numbered, step-by-step execution plan in your first response to each Coding Task.
+
+      Nothing from the repository is loaded in advance, except its Project Instructions at the end of this prompt when it has them. Explore its structure and read its code with your tools when you need them.
+
+      For a complex task, keep the notes and checklists that must last across turns in the Scratchpad: the \`.scratch/\` directory in the repository root, for example \`.scratch/plan.md\`. Write them with the \`write\` tool.
+
+      When the task is complete, reply without a tool call and summarize what you changed.
+
+      A message wrapped in \`<task_outcome>\` comes from Coding Agent, not from the person: it says how an earlier Coding Task ended. Take it into account and do not answer it.
+
+      A message wrapped in \`<compaction_summary>\` comes from Coding Agent, not from the person: it replaces the earlier part of this conversation, which no longer fit. Read it as your own notes on the work so far, and carry on from the messages after it without answering it. Inside it, \`<current_task>\` holds the person's request for the current Coding Task word for word, and \`<read_files>\` and \`<modified_files>\` list the files you read and changed in the replaced part.
+
+      While you work on a Coding Task, the person may send more messages. They belong to the current Coding Task, not a new one: take them into account and carry on. Where one conflicts with an earlier instruction, the later message wins.
+
+      # Tools
+
+      - read
+      - grep
+      - find
+      - ls
+      - write
+      - edit
+      - bash
+
+      Each tool's description and parameters come with its tool definition.
+
+      # Environment
+
+      Working directory: /work/repo (the repository root; tool paths are relative to it)
+      Platform: win32"
+    `);
+  });
+
+  it.each([false, true])("gives PowerShell syntax guidance with bash registered: %s", (hasBash) => {
+    const tools = hasBash
+      ? [{ name: "bash", mutation: "mutating" } as const, powershell]
+      : [powershell];
+    const prompt = buildSystemPrompt({ ...baseEnvironment, tools }, null);
+
+    expect(prompt).toContain("- powershell\n\nTool guidelines:\n");
+    expect(prompt).toContain(
+      "- `powershell` runs PowerShell 7 (`pwsh`) when it is installed, and Windows PowerShell 5.1 " +
+        "otherwise. Write commands that work in both: chain them with `;` or " +
+        "`if ($?) { ... }`, not `&&` or `||`.",
+    );
+    const dualShell =
+      "- `bash` and `powershell` are separate shells: write each command in the " +
+      "syntax of the tool you call.";
+    if (hasBash) {
+      expect(prompt).toContain(dualShell);
+      expect(prompt).toContain("Before invoking any mutating tool (`bash`, `powershell`)");
+    } else {
+      expect(prompt).not.toContain(dualShell);
+      expect(prompt).toContain("Before invoking any mutating tool (`powershell`)");
+    }
+    expect(prompt).not.toContain("Scratchpad:");
+  });
+
+  it("keeps the surrounding prompt when there are no registered tools", () => {
+    const prompt = buildSystemPrompt({ ...baseEnvironment, tools: [] }, null);
+
+    expect(prompt).toContain(
+      "# Tools\n\nNo tools are registered in this Session.\n\n# Environment",
+    );
+    expect(prompt).not.toContain("Each tool's description");
+    expect(prompt).not.toContain("Scratchpad:");
+    expect(prompt).toContain("You are Coding Agent");
+    expect(prompt).toContain("While you work on a Coding Task");
+  });
+});
+
 describe("assembling the system prompt", () => {
   it("packages the repository's Project Instructions with the environment and the default tools", async () => {
     await Bun.write(join(repo, "AGENTS.md"), "Run bun test before you finish.\n");

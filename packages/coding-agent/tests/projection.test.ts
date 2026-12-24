@@ -645,6 +645,11 @@ describe("projectSessionLogEntry", () => {
     it.each([
       ["read", { path: "src/math.ts", offset: 10 }, "src/math.ts"],
       ["bash", { command: "bun   test\n  --watch" }, "bun test --watch"],
+      [
+        "powershell",
+        { command: "Get-Content   src/math.ts\n  Get-Location", cwd: "src", timeoutMs: 1000 },
+        "Get-Content src/math.ts Get-Location",
+      ],
       ["grep", { pattern: "add", path: "src", limit: 3 }, "add"],
       ["find", { pattern: "**/*.ts", path: "src" }, "**/*.ts"],
       ["ls", { path: "src", limit: 3 }, "src"],
@@ -659,7 +664,11 @@ describe("projectSessionLogEntry", () => {
         }),
       ]);
 
-      expect(model.sessionView.at(-1)).toMatchObject({ summary });
+      expect(model.sessionView.at(-1)).toMatchObject({
+        kind: "tool_call",
+        toolName: name,
+        summary,
+      });
     });
 
     it("show malformed arguments as they came, cut to one short line", () => {
