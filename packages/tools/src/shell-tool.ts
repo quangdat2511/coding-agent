@@ -54,6 +54,8 @@ export interface ShellToolSpec {
   readonly params: TSchema;
   readonly defaultTimeoutMs: number;
   readonly defaultEnv?: Readonly<Record<string, string>>;
+  readonly separateOutputPipes?: boolean;
+  readonly checkHost?: (host: ShellHost) => string | undefined;
   readonly find: (host: ShellHost) => ShellLookup;
   readonly argv: (shell: string, command: string) => readonly string[];
 }
@@ -73,6 +75,9 @@ export function createShellTool<TParams extends TSchema>(
       const invalid = checkInput(shellInput);
       if (invalid !== undefined)
         return prepareFailure({ code: "SCHEMA_VIOLATION", message: invalid });
+      const hostProblem = spec.checkHost?.(host);
+      if (hostProblem !== undefined)
+        return prepareFailure({ code: "TOOL_INTERNAL_ERROR", message: hostProblem });
       const cwd = await resolveDirectory(workspace, shellInput.cwd ?? workspace.repoRoot);
       if (!cwd.ok) return prepareFailure({ code: cwd.code, message: cwd.message });
       return {
@@ -103,7 +108,8 @@ export function createShellTool<TParams extends TSchema>(
         signal,
         defaultEnv: spec.defaultEnv,
         onOutput: (chunk, text) => {
-          collector.push(chunk);
+          // Decode before merging separate pipes so stderr cannot split a stdout UTF-8 character.
+          collector.push(spec.separateOutputPipes ? Buffer.from(text, "utf8") : chunk);
           recent = (recent + text).slice(-PROGRESS_WINDOW_CHARS);
           try {
             onProgress({ output: recent });
