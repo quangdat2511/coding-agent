@@ -325,6 +325,14 @@ export class SettingsManager {
     return freezeSettings(cloneSettings(repo ?? {}));
   }
 
+  // The value of the file that gives a key's effective value, as written, before its check. Like the
+  // effective value, it stays when a reload cannot read the file.
+  getSourceRaw(key: string): unknown {
+    const { source } = this.inspect(key);
+    if (source !== "global" && source !== "repo") return undefined;
+    return structuredClone(readPath(this.#tiers[source] ?? {}, keySegments(key)));
+  }
+
   set(key: string, value: unknown, scope: SettingScope): Promise<SettingsWriteOutcome> {
     const descriptor = this.#writable(key, scope);
     const validation = descriptor.validate(value);

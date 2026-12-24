@@ -65,6 +65,7 @@ import {
 } from "./prompt-templates.ts";
 import type { LoginCommand, LoginDialog, ProviderLogins } from "./provider-logins.ts";
 import type { ModelId } from "./run-config.ts";
+import { type CycleDirection, nextScopedModel, type ScopedEntry } from "./scoped-models.ts";
 import { type SessionContextTokens, sessionContextTokensOf } from "./session-context-tokens.ts";
 import {
   type BuiltSystemPrompt,
@@ -289,6 +290,20 @@ export interface ControllerActions {
   readonly "model.select": {
     readonly args: ModelId;
     readonly reply: Promise<Reply<object, Compacting | ModelSelectionRefusal | Failed | Stopping>>;
+  };
+  // Selects the next or previous usable Scoped Model, as `model.select` does.
+  readonly "model.cycle": {
+    readonly args: { readonly direction: CycleDirection };
+    readonly reply: Promise<
+      Reply<
+        object,
+        | { readonly code: "no_scoped_models" | "no_other_scoped_model" }
+        | Compacting
+        | ModelSelectionRefusal
+        | Failed
+        | Stopping
+      >
+    >;
   };
   readonly "thinking.set": {
     readonly args: {
@@ -677,6 +692,8 @@ export interface SessionControllerOptions extends SessionRunModel {
     readonly thinkingLevels?: (current: ModelId) => readonly ThinkingLevel[];
     readonly resolveReference?: (reference: string) => ModelId | undefined;
     readonly prepare: (model: SessionModelConfig) => ModelAgentRuns;
+    // The Scoped Models as they resolve now, in file order.
+    readonly scopedEntries?: () => readonly ScopedEntry[];
     readonly scopedThinkingLevel?: (
       model: SessionModelConfig["model"],
     ) => ThinkingLevel | undefined;
@@ -2361,12 +2378,28 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
   }
 
-  async function selectModel(model: ModelId): ControllerActions["model.select"]["reply"] {
+  function modelChangeRefusal() {
     if (stopping) return refused("stopping");
     if (compaction !== undefined) return refused("compacting");
     if (switching || transitioning) return failed(SWITCH_UNDER_WAY);
     if (reloading) return failed(RELOAD_UNDER_WAY);
     if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
+    return undefined;
+  }
+
+  async function cycleModel({
+    direction,
+  }: ControllerActions["model.cycle"]["args"]): ControllerActions["model.cycle"]["reply"] {
+    const refusal = modelChangeRefusal();
+    if (refusal !== undefined) return refusal;
+    const entries = options.models?.scopedEntries?.() ?? [];
+    const next = nextScopedModel(entries, session.model, direction);
+    return next.ok ? await selectModel(next.model) : refused(next.code);
+  }
+
+  async function selectModel(model: ModelId): ControllerActions["model.select"]["reply"] {
+    const refusal = modelChangeRefusal();
+    if (refusal !== undefined) return refusal;
     const models = options.models;
     if (models === undefined) return failed("Model selection is unavailable");
     let adjustment: string | undefined;
@@ -3022,6 +3055,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   } = {
     "model.list": listModels,
     "model.select": selectModel,
+    "model.cycle": cycleModel,
     "thinking.set": setThinkingLevel,
     "session.new": newSession,
     "session.list": listSessions,

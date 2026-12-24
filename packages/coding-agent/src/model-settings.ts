@@ -48,6 +48,12 @@ function readScopedModel(value: unknown): ScopedModel | undefined {
   return undefined;
 }
 
+// The 1-based positions, in a Settings File's `scopedModels`, of the entries that are kept.
+export function keptScopedModelPositions(value: unknown): readonly number[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry, index) => (readScopedModel(entry) === undefined ? [] : [index + 1]));
+}
+
 interface ScopedModelsRead {
   readonly kept: readonly ScopedModel[];
   // 1-based positions of the entries that are not valid, in file order.

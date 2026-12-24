@@ -35,7 +35,7 @@ import type { InteractiveArgs } from "./interactive-args.ts";
 import { type ReadKeybindingsText, readKeybindingsFile } from "./keybindings-file.ts";
 import { createMcpGatedResource } from "./mcp/trust.ts";
 import { providerOfModelReference, resolveModelReference } from "./model-reference.ts";
-import { liveModelSettings } from "./model-settings.ts";
+import { keptScopedModelPositions, liveModelSettings } from "./model-settings.ts";
 import { openBrowser } from "./open-browser.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
 import { discoverPromptTemplates } from "./prompt-templates.ts";
@@ -57,6 +57,7 @@ import {
   type WorkspaceSettings,
 } from "./run-config.ts";
 import { savedSessionName } from "./saved-session.ts";
+import { resolveScopedModels, scopedModelsNotice } from "./scoped-models.ts";
 import { pickSessionById, resumeLine } from "./session-by-id.ts";
 import {
   createSessionController,
@@ -92,7 +93,12 @@ import {
   skippedInstructionsNotices,
 } from "./session-switcher.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
-import { type DiskSettingsManagerOptions, SettingsManager } from "./settings/manager.ts";
+import {
+  type DiskSettingsManagerOptions,
+  GLOBAL_SETTINGS_LABEL,
+  REPO_SETTINGS_LABEL,
+  SettingsManager,
+} from "./settings/manager.ts";
 import { reloadSettingsNotices } from "./settings/reload.ts";
 import { createProjectSettingsTrustGate } from "./settings/trust.ts";
 import {
@@ -396,11 +402,30 @@ export async function runInteractiveWithDirectory(
       trustGate: createProjectSettingsTrustGate(projectTrust),
     });
     const settingsProblems = settingsManager.drainErrors();
-    startupNotices.push(...settingsProblems.map(({ message }) => redact(message)));
+    // The Scoped Models problems wait for the Extensions, whose providers an entry can name.
+    startupNotices.push(
+      ...settingsProblems
+        .filter(({ key }) => key !== "scopedModels")
+        .map(({ message }) => redact(message)),
+    );
     let scopedModelProblems = settingsProblems
       .filter(({ key }) => key === "scopedModels")
       .map(({ message }) => redact(message));
     const getSettings = () => settingsManager.getSettings();
+    // Resolved at each call, so an Extension Reload or a sign-in needs no other step.
+    const scopedEntries = () =>
+      resolveScopedModels(
+        getSettings().scopedModels,
+        keptScopedModelPositions(settingsManager.getSourceRaw("scopedModels")),
+        providerDirectory.reader.snapshot(),
+        redact,
+      );
+    const scopedModelNotices = (): readonly string[] => {
+      const { source } = settingsManager.inspect("scopedModels");
+      const file = source === "repo" ? REPO_SETTINGS_LABEL : GLOBAL_SETTINGS_LABEL;
+      const notice = scopedModelsNotice(scopedModelProblems, scopedEntries(), file);
+      return notice === undefined ? [] : [notice];
+    };
 
     const notifyTone = (level: ExtensionNotifyLevel): ExtensionTone =>
       level === "error" ? "error" : level === "warning" ? "warning" : "accent";
@@ -753,6 +778,8 @@ export async function runInteractiveWithDirectory(
         checkUnloaded: resumed !== undefined,
       }) ?? [];
     await extensionRuntime?.dispatchSessionStart(resumed !== undefined ? "resume" : "startup");
+    // An Extension can still register a Model Provider at `session_start`.
+    startupNotices.push(...scopedModelNotices());
     session = {
       ...session,
       file: startupFile,
@@ -820,6 +847,7 @@ export async function runInteractiveWithDirectory(
             : supportedThinkingLevels(model, providerDirectory.execution.variant(provider));
         },
         prepare: prepared.withModel,
+        scopedEntries,
         scopedThinkingLevel,
         list: (current) => {
           const list = projectSessionModelList(
@@ -830,7 +858,7 @@ export async function runInteractiveWithDirectory(
           );
           return {
             ...list,
-            problems: [...list.problems, ...scopedModelProblems, ...extensionProblems],
+            problems: [...list.problems, ...scopedModelNotices(), ...extensionProblems],
           };
         },
         resolveReference: (reference) => {

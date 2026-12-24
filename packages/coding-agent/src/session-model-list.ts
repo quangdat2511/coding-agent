@@ -43,7 +43,7 @@ export type ModelSelectionRefusal = {
   readonly message: string;
 };
 
-function modelUnavailable(ref: string, blocked: boolean, label: string): string {
+export function modelUnavailable(ref: string, blocked: boolean, label: string): string {
   if (blocked) return `${ref} is blocked (configuration): run coding-agent models --all`;
   return label.replace(/^no credential/u, () => `no credential for ${ref}`);
 }

@@ -1,0 +1,174 @@
+import { describe, expect, it } from "bun:test";
+import type { ProviderDirectorySnapshot } from "../src/provider-directory.ts";
+import { nextScopedModel, resolveScopedModels, scopedModelsNotice } from "../src/scoped-models.ts";
+
+const secret = "sk-test-credential-value";
+const redact = (text: string) => text.replaceAll(secret, "[redacted]");
+
+const model = (provider: string, id: string) => ({ provider, id, name: id });
+const provider = (id: string, models: readonly string[], state = "ready", usable = true) => ({
+  id,
+  name: id,
+  models: models.map((name) => model(id, name)),
+  credentialStatus: { state },
+  credentialLabel: state === "missing" ? "no credential: set BETA_KEY" : "KEY",
+  configuration: { usable, blockingProblemIds: [] },
+});
+
+const snapshot = {
+  revision: 1,
+  providers: [
+    provider("alpha", ["one", "two", "shared"]),
+    provider("beta", ["lost", "shared"], "missing"),
+    provider("gamma", ["held"], "ready", false),
+    provider("delta", ["weak"], "failing"),
+  ],
+  problems: [],
+} as unknown as ProviderDirectorySnapshot;
+
+const resolve = (...models: readonly string[]) =>
+  resolveScopedModels(
+    models.map((model) => ({ model })),
+    models.map((_, index) => index + 1),
+    snapshot,
+    redact,
+  );
+
+describe("resolving Scoped Models", () => {
+  it("keeps every entry in file order with its identity, participation and reason", () => {
+    expect(
+      resolve(
+        "two",
+        "alpha/one",
+        "nope",
+        "shared",
+        "beta/lost",
+        "gamma/held",
+        "alpha/two",
+        "delta/weak",
+      ),
+    ).toEqual([
+      { reference: "two", position: 1, cycles: true, model: { provider: "alpha", id: "two" } },
+      {
+        reference: "alpha/one",
+        position: 2,
+        cycles: true,
+        model: { provider: "alpha", id: "one" },
+      },
+      {
+        reference: "nope",
+        position: 3,
+        cycles: false,
+        reason: { code: "unknown", message: "not a known model" },
+      },
+      {
+        reference: "shared",
+        position: 4,
+        cycles: false,
+        reason: { code: "ambiguous", message: "names more than one model" },
+      },
+      {
+        reference: "beta/lost",
+        position: 5,
+        cycles: false,
+        model: { provider: "beta", id: "lost" },
+        reason: { code: "missing", message: "no credential for beta/lost: set BETA_KEY" },
+      },
+      {
+        reference: "gamma/held",
+        position: 6,
+        cycles: false,
+        model: { provider: "gamma", id: "held" },
+        reason: {
+          code: "blocked",
+          message: "gamma/held is blocked (configuration): run coding-agent models --all",
+        },
+      },
+      {
+        reference: "alpha/two",
+        position: 7,
+        cycles: false,
+        model: { provider: "alpha", id: "two" },
+        reason: { code: "duplicate", message: "repeats entry 1" },
+      },
+      {
+        reference: "delta/weak",
+        position: 8,
+        cycles: true,
+        model: { provider: "delta", id: "weak" },
+      },
+    ]);
+  });
+
+  it("keeps the first duplicate's level, and redacts a credential in the original text", () => {
+    const entries = resolveScopedModels(
+      [
+        { model: "one" },
+        { model: "alpha/one", thinkingLevel: "high" },
+        { model: `alpha/${secret}`, thinkingLevel: "low" },
+      ],
+      [2, 4, 5],
+      snapshot,
+      redact,
+    );
+    expect(entries.map(({ thinkingLevel }) => thinkingLevel)).toEqual([undefined, "high", "low"]);
+    expect(entries.map(({ cycles }) => cycles)).toEqual([true, false, false]);
+    expect(entries[1]).toMatchObject({ reason: { message: "repeats entry 2" } });
+    expect(entries[2]?.reference).toBe("alpha/[redacted]");
+  });
+});
+
+describe("the next Scoped Model", () => {
+  const two = { provider: "alpha", id: "two" };
+  const one = { provider: "alpha", id: "one" };
+  const weak = { provider: "delta", id: "weak" };
+  const entries = resolve("two", "nope", "alpha/one", "beta/lost", "alpha/two", "delta/weak");
+
+  it.each([
+    ["next", two, one],
+    ["next", one, weak],
+    ["next", weak, two],
+    ["previous", two, weak],
+    ["previous", weak, one],
+    ["next", { provider: "alpha", id: "shared" }, two],
+    ["previous", { provider: "alpha", id: "shared" }, weak],
+    // Known, listed and skipped: it is outside the cycle set.
+    ["next", { provider: "beta", id: "lost" }, two],
+  ] as const)("goes %s from %o to %o", (direction, current, model) => {
+    expect(nextScopedModel(entries, current, direction)).toEqual({ ok: true, model });
+  });
+
+  it("refuses an empty cycle set, and one that holds only the current model", () => {
+    expect(nextScopedModel([], one, "next")).toEqual({ ok: false, code: "no_scoped_models" });
+    expect(nextScopedModel(resolve("nope", "beta/lost"), one, "previous")).toEqual({
+      ok: false,
+      code: "no_scoped_models",
+    });
+    expect(nextScopedModel(resolve("one", "alpha/one"), one, "next")).toEqual({
+      ok: false,
+      code: "no_other_scoped_model",
+    });
+    expect(nextScopedModel(resolve("one"), two, "previous")).toEqual({ ok: true, model: one });
+  });
+});
+
+describe("the Scoped Models notice", () => {
+  const fileProblem = "Scoped models: ignored entry 2 in settings.json. Globs are unsupported.";
+
+  it("names skipped entries by position and leaves out missing and blocked providers", () => {
+    const entries = resolve("one", "nope", "shared", "beta/lost", "gamma/held", "alpha/one");
+    const skipped =
+      "entry 2 (not a known model), entry 3 (names more than one model), entry 6 (repeats entry 1) in settings.json.";
+    expect(scopedModelsNotice([], entries, "settings.json")).toBe(
+      `Scoped models: skipped ${skipped}`,
+    );
+    expect(scopedModelsNotice([fileProblem], entries, "settings.json")).toBe(
+      `${fileProblem} Skipped ${skipped}`,
+    );
+  });
+
+  it("is absent with nothing to report, and only the file problems with nothing skipped", () => {
+    expect(scopedModelsNotice([], resolve("one", "beta/lost"), "settings.json")).toBeUndefined();
+    expect(scopedModelsNotice([fileProblem], [], "settings.json")).toBe(fileProblem);
+  });
+});

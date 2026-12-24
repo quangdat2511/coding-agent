@@ -570,7 +570,7 @@ describe("the Settings File", () => {
 
     expect(notices(run.tui.latest())).toEqual([
       "Ignored defaultThinkingLevel in settings.json: it must be off, low, medium, high or max.",
-      "Scoped models: ignored entries 4, 6, 7, 8, 9, 10, 11, 12 in settings.json. Use a Model Reference or an object with model and optional thinkingLevel (off, low, medium, high or max). Globs are unsupported.",
+      "Scoped models: ignored entries 4, 6, 7, 8, 9, 10, 11, 12 in settings.json. Use a Model Reference or an object with model and optional thinkingLevel (off, low, medium, high or max). Globs are unsupported. Skipped entry 1 (not a known model), entry 2 (not a known model), entry 3 (not a known model), entry 5 (not a known model) in settings.json.",
     ]);
     expect(run.stderr).toEqual([]);
     await finish(run);
@@ -767,8 +767,8 @@ describe("the Settings File", () => {
     await waitFor(() => run.tui.mounted(), "the TUI");
     const scopeNotice = "Ignored scopedModels in settings.json: it must be an array.";
     expect(notices(run.tui.latest())).toEqual([
-      scopeNotice,
       "Adjusted Thinking Level from off to low for google/gemini-3.5-flash-lite.",
+      scopeNotice,
     ]);
     await runCodingTask(run.tui, "first");
     const edited = JSON.stringify({
@@ -3185,6 +3185,261 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
     } finally {
       await finish(run);
     }
+  });
+
+  describe("model.cycle", () => {
+    const PRO = { provider: "google", id: "gemini-3.5-flash" };
+    const saveScopedModels = (...scopedModels: readonly unknown[]) =>
+      writeFile(join(agentHome, "settings.json"), JSON.stringify({ scopedModels }));
+    const current = (tui: FakeTui) => {
+      const { provider, id } = tui.latest().session.model;
+      return { provider, id };
+    };
+
+    it("walks the usable entries in file order, wraps, and takes each entry's level", async () => {
+      await writeFile(
+        join(agentHome, "models.json"),
+        JSON.stringify({
+          providers: {
+            google: {
+              modelOverrides: {
+                [flash.id]: { thinkingLevels: { low: "LOW", max: "HIGH" } },
+                [PRO.id]: { thinkingLevels: { high: "HIGH", max: "HIGH" } },
+              },
+            },
+          },
+        }),
+      );
+      await saveScopedModels(
+        lite.id,
+        "future/model",
+        { model: flash.id, thinkingLevel: "low" },
+        "anthropic/claude-sonnet-5",
+        { model: `google/${lite.id}`, thinkingLevel: "max" },
+        `google/${PRO.id}`,
+      );
+      const run = start();
+      try {
+        await waitFor(() => run.tui.mounted(), "the TUI");
+        // The provider without a credential gets no notice.
+        expect(notices(run.tui.latest())).toEqual([
+          "Scoped models: skipped entry 2 (not a known model), entry 5 (repeats entry 1) in settings.json.",
+        ]);
+        expect(await run.tui.cycleModel("next")).toEqual({ ok: true });
+        expect(current(run.tui)).toEqual(shown(flash));
+        expect(run.tui.latest().session.thinkingLevel).toBe("low");
+        // An entry without a level carries the current one, adjusted with a notice.
+        expect(await run.tui.cycleModel("next")).toEqual({ ok: true });
+        expect(current(run.tui)).toEqual(PRO);
+        expect(run.tui.latest().session.thinkingLevel).toBe("high");
+        expect(notices(run.tui.latest()).at(-2)).toContain("from low to high");
+        // The first duplicate wins, so its missing level does not become the second one's.
+        expect(await run.tui.cycleModel("next")).toEqual({ ok: true });
+        expect(current(run.tui)).toEqual(shown(lite));
+        expect(run.tui.latest().session.thinkingLevel).toBe("high");
+        expect(await run.tui.cycleModel("previous")).toEqual({ ok: true });
+        expect(current(run.tui)).toEqual(PRO);
+        // A Session without a Coding Task has no file to save to.
+        expect(await sessionFileNames(folder())).toEqual([]);
+      } finally {
+        await quit(run);
+      }
+    });
+
+    it("starts with the given model and enters the Scoped Models at the first or last entry", async () => {
+      await saveScopedModels(flash.id, PRO.id);
+      const run = start();
+      try {
+        await waitFor(() => run.tui.mounted(), "the TUI");
+        expect(current(run.tui)).toEqual(shown(lite));
+        expect(await run.tui.cycleModel("previous")).toEqual({ ok: true });
+        expect(current(run.tui)).toEqual(PRO);
+        expect(await run.tui.act("model.select", shown(lite))).toEqual({ ok: true });
+        expect(await run.tui.cycleModel("next")).toEqual({ ok: true });
+        expect(current(run.tui)).toEqual(shown(flash));
+      } finally {
+        await quit(run);
+      }
+    });
+
+    it("names skipped entries by their position in a trusted Repository Settings File", async () => {
+      await saveScopedModels(flash.id);
+      const path = await writeRepoSettings(repoRoot, {
+        scopedModels: ["google/*", "future/model", lite.id],
+      });
+      const run = start({ trustRepoSettings: true });
+      try {
+        await waitFor(() => run.tui.mounted(), "the TUI");
+        const [notice, ...others] = notices(run.tui.latest());
+        expect(others).toEqual([]);
+        expect(notice).toStartWith("Scoped models: ignored entry 1 in ");
+        const skipped = "kipped entry 2 (not a known model) in .coding-agent/settings.json.";
+        expect(notice).toEndWith(` S${skipped}`);
+        expect(await run.tui.cycleModel("next")).toMatchObject({
+          reason: { code: "no_other_scoped_model" },
+        });
+
+        // A file that cannot be read keeps its entries, at the positions they had in it.
+        await writeFile(path, "not json");
+        expect(await run.tui.reloadExtensions()).toMatchObject({ ok: true });
+        const listed = await run.tui.act("model.list", {});
+        expect(listed.ok && listed.problems.join(" ")).toContain(skipped);
+      } finally {
+        await quit(run);
+      }
+    });
+
+    it("keeps an entry whose Model Provider an Extension registers at session_start", async () => {
+      const path = join(repoRoot, "late.ts");
+      await writeFile(
+        path,
+        `export default (api) => { api.on("session_start", () => {
+          api.registerProvider({ id: "late", variant: "chat_completions",
+            baseUrl: "http://127.0.0.1:9", apiKeyEnv: "OPENAI_API_KEY",
+            models: [{ id: "late-model" }] });
+        }); };`,
+      );
+      await saveScopedModels("late/late-model");
+      const run = start({
+        extensions: [path],
+        env: offlineEnv({ OPENAI_API_KEY: secret }),
+        prepare: undefined,
+        launcher: realLauncher(),
+      });
+      try {
+        await waitFor(() => run.tui.mounted(), "the TUI");
+        expect(notices(run.tui.latest()).join(" ")).not.toContain("Scoped models");
+        expect(await run.tui.cycleModel("next")).toEqual({ ok: true });
+        expect(current(run.tui)).toEqual({ provider: "late", id: "late-model" });
+      } finally {
+        await quit(run);
+      }
+    });
+
+    it("does not let the Scoped Models choose the startup model", async () => {
+      await saveScopedModels(flash.id);
+      const run = start({ withoutModel: true });
+      expect(await run.exited).toBe(2);
+      expect(run.stderr.join("")).toContain("No model: pass --model");
+    });
+
+    it.each([
+      { name: "no Scoped Models", entries: [], code: "no_scoped_models" },
+      {
+        name: "no usable entry",
+        entries: ["future/model", "anthropic/claude-sonnet-5"],
+        code: "no_scoped_models",
+      },
+      { name: "only the current model", entries: [lite.id], code: "no_other_scoped_model" },
+    ])("refuses with $name and keeps the selection", async ({ entries, code }) => {
+      await saveScopedModels(...entries);
+      const run = start();
+      try {
+        await waitFor(() => run.tui.mounted(), "the TUI");
+        const before = run.tui.latest().session;
+        expect(await run.tui.cycleModel("next")).toMatchObject({ ok: false, reason: { code } });
+        expect(await run.tui.cycleModel("previous")).toMatchObject({ ok: false, reason: { code } });
+        expect(run.tui.latest().session).toEqual(before);
+      } finally {
+        await quit(run);
+      }
+      expect(await run.tui.cycleModel("next")).toEqual({ ok: false, reason: { code: "stopping" } });
+    });
+
+    it("saves a cycle during a run at once and keeps the active Agent Run's model", async () => {
+      await saveScopedModels(lite.id, flash.id);
+      const run = start();
+      try {
+        await waitFor(() => run.tui.mounted(), "the TUI");
+        await submit(run.tui, "first task");
+        await awaitApproval(run.tui);
+        expect(await run.tui.cycleModel("next")).toEqual({ ok: true });
+        expect((await selections(SESSION_ID)).map(({ model }) => model)).toEqual([
+          shown(lite),
+          shown(flash),
+        ]);
+        expect(current(run.tui)).toEqual(shown(flash));
+        expect(run.tui.latest().run?.selection?.model).toMatchObject(shown(lite));
+        await decide(run.tui, "allow");
+        await awaitIdle(run.tui);
+        await runCodingTask(run.tui, "next task");
+        const turns = (await savedLines(folder(), SESSION_ID)).filter(
+          ({ type }) => type === "model_turn_started",
+        );
+        const turnOf = (model: SavedModel) =>
+          expect.objectContaining({ model: expect.objectContaining(shown(model)) });
+        expect(turns.map(({ data }) => data)).toEqual([
+          turnOf(lite),
+          turnOf(lite),
+          turnOf(flash),
+          turnOf(flash),
+        ]);
+      } finally {
+        await finish(run);
+      }
+      const reopened = start({ withoutModel: true });
+      try {
+        await waitFor(() => reopened.tui.mounted(), "the reopened TUI");
+        expect(current(reopened.tui)).toEqual(shown(flash));
+      } finally {
+        await quit(reopened);
+      }
+    });
+
+    it("resolves the entries again on Reload when an Extension's provider goes and returns", async () => {
+      const company = { provider: "company", id: "company-model" };
+      const path = join(repoRoot, "company.ts");
+      const extension = (registers: boolean) =>
+        writeFile(
+          path,
+          `export default (api) => {${
+            registers
+              ? `api.registerProvider({ id: "company", variant: "chat_completions",
+                  baseUrl: "http://127.0.0.1:9", apiKeyEnv: "OPENAI_API_KEY",
+                  models: [{ id: "company-model" }] });`
+              : ""
+          }};`,
+        );
+      await extension(true);
+      await saveScopedModels(lite.id, "company/company-model");
+      const run = start({
+        extensions: [path],
+        env: offlineEnv({ OPENAI_API_KEY: secret }),
+        prepare: undefined,
+        launcher: realLauncher(),
+      });
+      const skipped = "Scoped models: skipped entry 2 (not a known model) in settings.json.";
+      const problems = async () => {
+        const listed = await run.tui.act("model.list", {});
+        if (!listed.ok) throw new Error(JSON.stringify(listed));
+        return listed.problems;
+      };
+      try {
+        await waitFor(() => run.tui.mounted(), "the TUI");
+        expect(notices(run.tui.latest())).not.toContain(skipped);
+        expect(await run.tui.cycleModel("next")).toEqual({ ok: true });
+        expect(current(run.tui)).toEqual(company);
+
+        await extension(false);
+        expect(await run.tui.reloadExtensions()).toMatchObject({ ok: true });
+        // The selection stays, outside the cycle set now.
+        expect(current(run.tui)).toEqual(company);
+        expect(await problems()).toContain(skipped);
+        expect(await run.tui.cycleModel("next")).toEqual({ ok: true });
+        expect(current(run.tui)).toEqual(shown(lite));
+        expect(await run.tui.cycleModel("next")).toMatchObject({
+          reason: { code: "no_other_scoped_model" },
+        });
+
+        await extension(true);
+        expect(await run.tui.reloadExtensions()).toMatchObject({ ok: true });
+        expect(await problems()).not.toContain(skipped);
+        expect(await run.tui.cycleModel("next")).toEqual({ ok: true });
+        expect(current(run.tui)).toEqual(company);
+      } finally {
+        await quit(run);
+      }
+    });
   });
 
   it.each(["absent", "unusable"])(
