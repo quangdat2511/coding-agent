@@ -23,6 +23,8 @@ export const replayModelFlags: readonly string[] = [
 export const replayEnv = (root: string, sentDir: string): Record<string, string> => ({
   GOOGLE_API_KEY: "sk-test-credential-value",
   CODING_AGENT_HOME: join(root, "agent-home"),
+  // Keeps the developer's own ~/.agents/skills/ out of the child.
+  HOME: join(root, "home"),
   [REPLAY_FIXTURES_ENV_VAR]: "google/named-task-read-only/turn-3.txt",
   [SENT_REQUESTS_ENV_VAR]: sentDir,
 });
