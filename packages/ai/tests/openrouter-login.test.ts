@@ -290,15 +290,21 @@ describe("OpenRouter sign-in", () => {
   });
 
   it.each(["paste", "callback"] as const)(
-    "closes idle connections after a %s",
+    "closes waiting connections after a %s",
     async (winner) => {
       const run = await start();
       const closed = Promise.withResolvers<void>();
       await Bun.connect({
         hostname: run.callback.hostname,
         port: Number(run.callback.port),
-        socket: { data() {}, close: () => closed.resolve() },
+        socket: {
+          // Half a request. Linux hands the server no connection that has sent nothing.
+          open: (socket) => void socket.write("GET /callback HTTP/1.1\r\n"),
+          data() {},
+          close: () => closed.resolve(),
+        },
       });
+      await Bun.sleep(50);
       if (winner === "paste") run.paste("code");
       else {
         const response = await fetch(run.redirect({ code: "code", state: run.state }));
