@@ -32,6 +32,8 @@ export type BuiltinSlashCommandName =
   | "reload"
   | "model"
   | "settings"
+  | "login"
+  | "logout"
   | "hotkeys"
   | "help"
   | "quit";
@@ -58,6 +60,12 @@ const BUILTINS: readonly SlashCommandEntry[] = Object.freeze(
     },
     { name: "model", description: "Select a model", argumentHint: "[reference]" },
     { name: "settings", description: "View and edit Coding Agent settings" },
+    { name: "login", description: "Sign in to a Model Provider", argumentHint: "[provider]" },
+    {
+      name: "logout",
+      description: "Remove a stored sign-in from this computer",
+      argumentHint: "[provider]",
+    },
     { name: "hotkeys", description: "List the keys in effect" },
     { name: "help", description: "List the available Slash Commands" },
     { name: "quit", description: "Quit Coding Agent" },
@@ -89,8 +97,11 @@ export type SlashCommandLookup =
   | {
       readonly kind: "builtin";
       readonly name: BuiltinSlashCommandName;
+      // Only `/compact` has a focus, only `/model` a reference, and only `/login` and `/logout` a
+      // provider id.
       readonly focus?: string;
       readonly reference?: string;
+      readonly provider?: string;
     }
   | { readonly kind: "invalid_args"; readonly command: string; readonly message: string }
   | {
@@ -387,6 +398,17 @@ function lookup(targets: ReadonlyMap<string, Target>, text: string): SlashComman
   if (name === "model") return { kind: "builtin", name, reference: args };
   if (name === "compact")
     return args === "" ? { kind: "builtin", name } : { kind: "builtin", name, focus: args };
+  if (name === "login" || name === "logout") {
+    if (args === "") return { kind: "builtin", name };
+    if (/\s/.test(args)) {
+      return {
+        kind: "invalid_args",
+        command: name,
+        message: `/${name} takes one Model Provider id.`,
+      };
+    }
+    return { kind: "builtin", name, provider: args };
+  }
   if (args !== "") {
     return { kind: "invalid_args", command: name, message: `/${name} takes no arguments.` };
   }

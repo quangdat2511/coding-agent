@@ -34,6 +34,7 @@ import type { InteractiveArgs } from "./interactive-args.ts";
 import { type ReadKeybindingsText, readKeybindingsFile } from "./keybindings-file.ts";
 import { providerOfModelReference, resolveModelReference } from "./model-reference.ts";
 import { liveModelSettings } from "./model-settings.ts";
+import { openBrowser } from "./open-browser.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
 import { discoverPromptTemplates } from "./prompt-templates.ts";
 import {
@@ -41,6 +42,7 @@ import {
   type ProviderDirectoryStartup,
   prepareDirectoryStartup,
 } from "./provider-directory.ts";
+import { createProviderLogins, type ProviderLoginsOptions } from "./provider-logins.ts";
 import { type PickedSession, type ReadSession, resumeSession } from "./resume-session.ts";
 import {
   type CredentialSnapshot,
@@ -167,6 +169,9 @@ export interface InteractiveOptions {
   readonly userHome?: string;
   // Schedules Cache Warming refreshes. Defaults to the monotonic system clock.
   readonly cacheWarmingClock?: WarmingClock;
+  // Replace the browser and the sign-in flows of `/login`, for tests.
+  readonly openBrowser?: ProviderLoginsOptions["openBrowser"];
+  readonly loginRunners?: ProviderLoginsOptions["runners"];
 }
 
 // Resolves the home directory for `~/.agents/skills/` (ADR 0015 §2.1), matching `os.homedir()`'s
@@ -788,6 +793,12 @@ export async function runInteractiveWithDirectory(
           return found.ok ? found.model : undefined;
         },
       },
+      logins: createProviderLogins({
+        home,
+        startup: effectiveStartup,
+        openBrowser: options.openBrowser ?? ((url: string) => openBrowser(options.launcher, url)),
+        ...(options.loginRunners === undefined ? {} : { runners: options.loginRunners }),
+      }),
       redact,
       sessions: switcher,
       extensionUi,

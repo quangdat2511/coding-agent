@@ -984,6 +984,7 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 | `queue.dequeue` | none | sync | `texts`, Steers then Follow-ups | `editing` |
 | `extensions.reload` | none | Promise | `loaded`, `failed`, `skipped` ([ADR 0011](./0011-extensions-api.md) §2.7) | `run_active`, `compacting`, `stopping`, `failed {message}` |
 | `dialog.resolve` | `dialogId`, `value` (`confirm`: `boolean \| null`; `select`/`input`/`editor`: `string \| null`) | Promise | nothing ([ADR 0011](./0011-extensions-api.md) §5.5) | `settled`, `stopping`, `failed {message}` (includes type mismatch for `kind`) |
+| `login.resolve` (**Amendment (CDA-377)**) | `loginId`, `value` (a provider id, a pasted code or redirect URL, or `null` to cancel) | Promise | nothing | `settled`, `stopping` |
 | `app.quit` | `discard` | sync | nothing | `run_active`, `compacting`, `follow_ups_waiting {count}` |
 
 - `session.submit`'s `kind`, `"steer"` or `"followUp"`, says what the text becomes during a run.
@@ -993,6 +994,14 @@ Only the crash and rebuild notices come back after a resume (§4.9).
   be dispatched or the Agent Run refuses it for a reason other than having settled. The reply is
   the only report, and no Session notice repeats it (CDA-184). `run.resolveApproval` mirrors ADR
   0002's `resolve_approval`.
+- **Amendment (CDA-377).** `/login` and `/logout` reply `handled: true` as soon as the provider is
+  checked. What they ask is `loginDialog` in the state, answered by `login.resolve`, and a Session
+  notice says how they ended unless the person cancelled before a code was sent. The dialog closes
+  when a save starts, because a save cannot be cancelled. Until the command ends
+  `session.submit` and `queue.sendNow` are refused with `signing_in`, and `session.new`,
+  `session.resume`, `extensions.reload`, `session.compact`, `model.select`, `thinking.set` and the
+  Extension Actions that start or change something with `failed`. A waiting Follow-up starts
+  afterwards. `app.quit` and a signal cancel the sign-in.
 
 #### 7.4 Discarding waiting Follow-ups
 
@@ -1151,6 +1160,10 @@ export interface TuiModel {
 - **Extension Dialogs** share the overlay slot over the bottom of the Session view with the
   Approval overlay, rendered one at a time from a single FIFO queue ordered by arrival
   ([ADR 0011](./0011-extensions-api.md) §5.2).
+- **Amendment (CDA-377).** The login dialog shares that slot and queue. It lists the providers, or
+  shows the sign-in URL and a field for a pasted code. The URL is a terminal link and is shown
+  whole; a terminal too small for it says so instead of cutting it. Esc and Ctrl+C cancel. It takes
+  keys at once, because the person has just asked for it.
 - The bottom border holds the key hints for the current mode or a notice in amber in their
   place. Queue counts such as `2 steer · 2 next` appear on the right when the notice does not
   need the border.

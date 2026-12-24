@@ -4,7 +4,7 @@ import { buildSlashCommandRegistry, formatHelpGroups } from "../src/slash-comman
 const BUILTIN = { kind: "builtin" } as const;
 
 describe("buildSlashCommandRegistry", () => {
-  it("lists exactly the nine Built-in Slash Commands, with no aliases", () => {
+  it("lists exactly the eleven Built-in Slash Commands, with no aliases", () => {
     const { registry, notices } = buildSlashCommandRegistry({});
     expect(registry.entries.map((entry) => [entry.name, entry.source, entry.argumentHint])).toEqual(
       [
@@ -14,6 +14,8 @@ describe("buildSlashCommandRegistry", () => {
         ["reload", BUILTIN, undefined],
         ["model", BUILTIN, "[reference]"],
         ["settings", BUILTIN, undefined],
+        ["login", BUILTIN, "[provider]"],
+        ["logout", BUILTIN, "[provider]"],
         ["hotkeys", BUILTIN, undefined],
         ["help", BUILTIN, undefined],
         ["quit", BUILTIN, undefined],
@@ -46,6 +48,21 @@ describe("buildSlashCommandRegistry", () => {
 
 describe("SlashCommandRegistry.lookup for Built-in Slash Commands", () => {
   const { registry } = buildSlashCommandRegistry({});
+
+  it.each(["login", "logout"] as const)("takes one optional provider for /%s", (name) => {
+    const { registry } = buildSlashCommandRegistry({});
+    expect(registry.lookup(`/${name}`)).toEqual({ kind: "builtin", name });
+    expect(registry.lookup(`  /${name}  openrouter \n`)).toEqual({
+      kind: "builtin",
+      name,
+      provider: "openrouter",
+    });
+    expect(registry.lookup(`/${name} openrouter xai`)).toEqual({
+      kind: "invalid_args",
+      command: name,
+      message: `/${name} takes one Model Provider id.`,
+    });
+  });
 
   it.each(["new", "resume", "reload", "settings", "hotkeys", "help", "quit"])(
     "resolves /%s with no arguments",
@@ -317,7 +334,7 @@ describe("command name validation", () => {
       extensionCommands: bad.map((name) => ({ extensionId: "ops", name, description: "Bad" })),
       promptTemplates: [{ name: "My", description: "Bad", origin: "repo" }],
     });
-    expect(registry.entries.map((entry) => entry.source.kind)).toEqual(Array(9).fill("builtin"));
+    expect(registry.entries.map((entry) => entry.source.kind)).toEqual(Array(11).fill("builtin"));
     expect(registry.lookup("/Deploy")).toEqual({ kind: "fallthrough" });
     expect(registry.lookup("/deploy:1")).toEqual({ kind: "fallthrough" });
     expect(notices.map((notice) => notice.code)).toEqual(Array(8).fill("invalid_name"));
@@ -367,6 +384,8 @@ describe("Skills (slot 3)", () => {
     });
     expect(notices).toEqual([]);
     expect(registry.entries.map((entry) => entry.source.kind)).toEqual([
+      "builtin",
+      "builtin",
       "builtin",
       "builtin",
       "builtin",

@@ -1,6 +1,7 @@
 import { constants, type Stats } from "node:fs";
-import { lstat, open, stat } from "node:fs/promises";
+import { lstat, mkdir, open, realpath, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { ApprovalPolicy } from "@coding-agent/agent-core";
 import { type ProviderLogin, type ProviderLoginFlow, providerLoginFlows } from "@coding-agent/ai";
 import { errnoOf } from "@coding-agent/tools";
@@ -8,14 +9,21 @@ import type { AddOnlyRedactor } from "./diagnostics.ts";
 import { hasNonDirectoryAncestor, readAtMost } from "./files.ts";
 import { type JsoncNode, parseJsonc } from "./jsonc.ts";
 import type { ProviderLoginBinding, ProviderLoginPort } from "./provider-directory.ts";
+import { withSettingsLock } from "./settings/lock.ts";
+import { replaceFile } from "./settings/replace-file.ts";
+import { SettingsStorageError } from "./settings/storage.ts";
 
 const FILE_NAME = "credentials.json";
+const LOCATE_ATTEMPTS = 3;
 const VERSION = 1;
 const MAX_BYTES = 1024 * 1024;
+const FILE_MODE = 0o600;
+const FOLDER_MODE = 0o700;
+export const CREDENTIALS_LOCK_MAX_AGE_MS = 30_000;
 const OPEN_FLAGS = constants.O_RDONLY | ((constants.O_NONBLOCK as number | undefined) ?? 0);
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
-interface StoredLogin {
+export interface StoredLogin {
   readonly flow: ProviderLoginFlow;
   readonly login: ProviderLogin;
 }
@@ -158,7 +166,7 @@ function parseCredentials(path: string, bytes: Uint8Array): CredentialsFileResul
 }
 
 // Read the same handle we validate, and cap reads even if the file grows after fstat.
-async function readCredentialsFile(home: string): Promise<CredentialsFileResult> {
+export async function readCredentialsFile(home: string): Promise<CredentialsFileResult> {
   const path = join(home, FILE_NAME);
   let bytes: Uint8Array;
   try {
@@ -178,6 +186,136 @@ async function readCredentialsFile(home: string): Promise<CredentialsFileResult>
     return fileError(path, "cannot be read");
   }
   return parseCredentials(path, bytes);
+}
+
+// For `/login` and `/logout`, which could not write through a link whose target is missing. Startup
+// under "ask" takes such a link for no file.
+export async function readCredentialsFileToChange(home: string): Promise<CredentialsFileResult> {
+  const found = await readCredentialsFile(home);
+  if (found.status !== "missing") return found;
+  const path = join(home, FILE_NAME);
+  try {
+    if ((await fileEntry(path, lstat)) === undefined) return found;
+  } catch {
+    return fileError(path, "cannot be read");
+  }
+  return fileError(path, "is a link to a missing file");
+}
+
+export type CredentialsFileUpdate =
+  | {
+      readonly ok: true;
+      // The file as committed.
+      readonly file: Exclude<CredentialsFileResult, { status: "file_error" }>;
+      // Whether the change found something to do.
+      readonly changed: boolean;
+    }
+  | { readonly ok: false; readonly code: "unreadable" }
+  | { readonly ok: false; readonly code: "failed"; readonly message: string };
+
+class CredentialsFileUnreadable extends Error {}
+
+// Neither a path nor the file's text: only what kept the change from being made.
+function updateFailure(error: unknown): string {
+  if (error instanceof SettingsStorageError) return `${FILE_NAME} ${error.fault}`;
+  const code = errnoOf(error);
+  return `${FILE_NAME} could not be changed${code === undefined ? "" : ` (${code})`}`;
+}
+
+// Follows a link, so the lock, the temporary file and the rename land beside its target.
+async function locateCredentialsFile(home: string): Promise<{ target: string; isLink: boolean }> {
+  const path = join(home, FILE_NAME);
+  const isLink = (await fileEntry(path, lstat))?.isSymbolicLink() === true;
+  if (isLink && (await fileEntry(path, stat)) === undefined) throw new CredentialsFileUnreadable();
+  const target = isLink ? await realpath(path) : join(await realpath(home), FILE_NAME);
+  return { target, isLink };
+}
+
+async function updateCredentialsFile(
+  home: string,
+  change: (logins: Map<string, ProviderLogin>) => boolean,
+): Promise<CredentialsFileUpdate> {
+  // Tried again here, not by the person: a sign-in has already made its key.
+  for (let attempt = 0; attempt < LOCATE_ATTEMPTS; attempt++) {
+    const updated = await updateLocatedFile(home, await locateCredentialsFile(home), change);
+    if (updated !== undefined) return updated;
+  }
+  throw new SettingsStorageError("keeps moving");
+}
+
+// Undefined when the file moved while this waited for the lock, which then guards the wrong file.
+async function updateLocatedFile(
+  home: string,
+  { target, isLink }: { readonly target: string; readonly isLink: boolean },
+  change: (logins: Map<string, ProviderLogin>) => boolean,
+): Promise<CredentialsFileUpdate | undefined> {
+  const path = join(home, FILE_NAME);
+  return withSettingsLock<CredentialsFileUpdate | undefined>(
+    target,
+    async () => {
+      const now = await locateCredentialsFile(home);
+      if (now.target !== target || now.isLink !== isLink) return undefined;
+      const current = await readCredentialsFile(home);
+      if (current.status === "file_error") throw new CredentialsFileUnreadable();
+      const logins = new Map(
+        current.status === "missing"
+          ? []
+          : current.logins.map(({ flow, login }) => [flow.providerId, login] as const),
+      );
+      if (!change(logins)) return { ok: true, file: current, changed: false };
+      if (logins.size === 0) {
+        await unlink(target);
+        if (isLink) await unlink(path);
+        return { ok: true, file: { status: "missing" }, changed: true };
+      }
+      const text = `${JSON.stringify({ version: VERSION, logins: Object.fromEntries(logins) }, null, 2)}\n`;
+      const next = parseCredentials(path, new TextEncoder().encode(text));
+      if (next.status !== "loaded") throw new Error("The new Credentials File is not valid");
+      await replaceFile(target, text, FILE_MODE);
+      return { ok: true, file: next, changed: true };
+    },
+    { maxAgeMs: CREDENTIALS_LOCK_MAX_AGE_MS },
+  );
+}
+
+async function settledUpdate(
+  update: () => Promise<CredentialsFileUpdate>,
+): Promise<CredentialsFileUpdate> {
+  try {
+    return await update();
+  } catch (error) {
+    if (error instanceof CredentialsFileUnreadable) return { ok: false, code: "unreadable" };
+    return { ok: false, code: "failed", message: updateFailure(error) };
+  }
+}
+
+// Only a sign-in creates the file. Every other stored login is kept, also one that another process
+// saved since this one started.
+export function saveProviderLogin(
+  home: string,
+  providerId: string,
+  login: ProviderLogin,
+): Promise<CredentialsFileUpdate> {
+  return settledUpdate(async () => {
+    await mkdir(home, { recursive: true, mode: FOLDER_MODE });
+    return updateCredentialsFile(home, (logins) => {
+      logins.set(providerId, login);
+      return true;
+    });
+  });
+}
+
+// Deletes the file with its last login. Nothing is created when no file exists.
+export function removeProviderLogin(
+  home: string,
+  providerId: string,
+): Promise<CredentialsFileUpdate> {
+  return settledUpdate(async () => {
+    if ((await readCredentialsFileToChange(home)).status === "missing") {
+      return { ok: true, file: { status: "missing" }, changed: false };
+    }
+    return updateCredentialsFile(home, (logins) => logins.delete(providerId));
+  });
 }
 
 export async function readStartupCredentials(
@@ -233,11 +371,18 @@ export async function readProviderLoginStatuses(home: string): Promise<{
   };
 }
 
+export interface StoredLoginPort extends ProviderLoginPort {
+  loginOf(providerId: string): ProviderLogin | undefined;
+}
+
+// A login that is the same as in `previous` keeps its binding, and so its observed status.
 export function bindStoredLogins(
   result: StartupCredentialsResult,
   redactor: AddOnlyRedactor,
-): ProviderLoginPort {
+  previous?: StoredLoginPort,
+): StoredLoginPort {
   const bindings = new Map<string, ProviderLoginBinding>();
+  const bound = new Map<string, ProviderLogin>();
   if (result.status === "loaded") {
     for (const { flow, login } of result.logins) {
       const { access } = login;
@@ -248,6 +393,14 @@ export function bindStoredLogins(
       }
       const status = loginStatus(flow);
       if (status === undefined) continue;
+      bound.set(flow.providerId, login);
+      const kept = isDeepStrictEqual(previous?.loginOf(flow.providerId), login)
+        ? previous?.resolve(flow.providerId)
+        : undefined;
+      if (kept !== undefined) {
+        bindings.set(flow.providerId, kept);
+        continue;
+      }
       bindings.set(flow.providerId, {
         ...status,
         source: {
@@ -261,5 +414,6 @@ export function bindStoredLogins(
   return {
     ignored: result.status === "file_error",
     resolve: (providerId) => bindings.get(providerId),
+    loginOf: (providerId) => bound.get(providerId),
   };
 }

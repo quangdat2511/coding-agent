@@ -1,5 +1,5 @@
 import type { EditAction, Editor } from "./editor.ts";
-import type { DialogState } from "./extension-ui.ts";
+import type { DialogState, OverlayDialog } from "./extension-ui.ts";
 import { bindingOf, isExtensionCommand, type KeyBindings, matchesKey } from "./keys.ts";
 import type { ModelSelectorState } from "./model-selector.ts";
 import {
@@ -8,12 +8,7 @@ import {
   type SettingsState,
   settingsMode,
 } from "./settings-state.ts";
-import type {
-  PendingApproval,
-  PendingExtensionDialog,
-  TuiSessionHolder,
-  TuiSessionListEntry,
-} from "./types.ts";
+import type { PendingApproval, TuiSessionHolder, TuiSessionListEntry } from "./types.ts";
 
 // The input policy: which mode has the keyboard and what each key press or paste means in it. It
 // decides which actions a key stands for, and mountTui carries them out, so a new mode adds an
@@ -40,8 +35,8 @@ export type InputMode =
   | "reason"
   | "dialog";
 
-// What an Extension Dialog asks for, which decides its keys.
-export type DialogKind = PendingExtensionDialog["kind"];
+// What the dialog on top asks for, which decides its keys.
+export type DialogKind = OverlayDialog["kind"];
 
 // The Session picker while it is open (ADR 0009 §8.5). It fills the frame in place of the Session
 // view and the Queue strip, and the Prompt keeps its draft meanwhile.
@@ -101,7 +96,7 @@ export interface InputState {
 export function inputMode(
   state: InputState,
   approval: PendingApproval | undefined,
-  dialog?: PendingExtensionDialog,
+  dialog?: OverlayDialog,
 ): InputMode {
   if (approval === undefined || approval.approvalId === state.decided) {
     if (dialog !== undefined) {
@@ -612,6 +607,7 @@ function routeDialogKey(
       }
       return [];
     case "input":
+    case "signIn":
     case "editor": {
       if (matchesKey(DIALOG_SUBMIT_KEY, input, key)) {
         return [SUBMIT];
@@ -636,7 +632,7 @@ function routeDialogKey(
 }
 
 function pasteInDialog(text: string, kind: DialogKind | undefined): readonly KeyAction[] {
-  if (kind === "input") {
+  if (kind === "input" || kind === "signIn") {
     return insert(text, ONE_ROW);
   }
   return kind === "editor" ? insert(text, LINES) : [];

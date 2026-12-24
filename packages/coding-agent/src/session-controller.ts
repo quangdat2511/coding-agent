@@ -63,6 +63,7 @@ import {
   type PromptTemplate,
   parseTemplateArgs,
 } from "./prompt-templates.ts";
+import type { LoginCommand, LoginDialog, ProviderLogins } from "./provider-logins.ts";
 import type { ModelId } from "./run-config.ts";
 import { type SessionContextTokens, sessionContextTokensOf } from "./session-context-tokens.ts";
 import { noLongerSavedNotice, SCHEMA_VERSION, type SessionFile } from "./session-file.ts";
@@ -166,6 +167,8 @@ export interface ControllerState {
   // The Extension Dialogs waiting for an answer, in arrival order. The Approval of a run shares
   // their queue, and the client shows whichever came first.
   readonly pendingDialogs?: readonly PendingExtensionDialog[];
+  // What a running `/login` or `/logout` asks, left out while it asks nothing. It never holds a token.
+  readonly loginDialog?: LoginDialog;
   // Extension load order, then key.
   readonly statuses?: readonly ExtensionStatusEntry[];
   readonly workingMessage?: string;
@@ -206,6 +209,8 @@ type Current = { readonly code: "current" };
 type EmptyText = { readonly code: "empty_text" };
 type Compacting = { readonly code: "compacting" };
 type Reloading = { readonly code: "reloading" };
+// A `/login` or `/logout` is still running.
+type SigningIn = { readonly code: "signing_in" };
 type InvalidArgs = {
   readonly code: "invalid_args";
   readonly command: string;
@@ -312,6 +317,7 @@ export interface ControllerActions {
         | RunActive
         | Compacting
         | Reloading
+        | SigningIn
         | InvalidArgs
         | AmbiguousCommand
         | UnknownSkill
@@ -330,7 +336,7 @@ export interface ControllerActions {
     readonly args: { readonly itemId: string };
     readonly reply: Reply<
       object,
-      Gone | { readonly code: "not_follow_up" } | Editing | Compacting | Stopping
+      Gone | { readonly code: "not_follow_up" } | Editing | Compacting | SigningIn | Stopping
     >;
   };
   readonly "queue.edit": {
@@ -373,6 +379,12 @@ export interface ControllerActions {
     readonly reply: Promise<
       Reply<ExtensionReloadSummary, RunActive | Compacting | Stopping | Failed>
     >;
+  };
+  readonly "login.resolve": {
+    // Answers the `loginDialog` of the state: a provider id, a pasted code or redirect URL, or null
+    // to cancel the command. `settled` is a dialog that has closed.
+    readonly args: { readonly loginId: string; readonly value: string | null };
+    readonly reply: Promise<Reply<object, Settled | Stopping>>;
   };
   readonly "dialog.resolve": {
     // Answers the Extension Dialog `dialogId` (ADR 0011 §5.5). `confirm` takes a boolean and the
@@ -589,6 +601,8 @@ export interface SessionControllerOptions extends SessionRunModel {
   // notices of the problems it found. A file that cannot be read keeps its last loaded values, so
   // the reload goes on. Left out, the reload reads no Settings File.
   readonly reloadSettings?: () => Promise<readonly string[]>;
+  // Runs `/login` and `/logout`. Left out, both are refused with `failed`.
+  readonly logins?: ProviderLogins;
   readonly models?: {
     readonly check: (model: ModelId) => CheckedModel;
     readonly list?: (current: ModelId) => SessionModelList;
@@ -656,6 +670,11 @@ export const UNREQUESTED_CANCELLATION =
   "the compaction reported a cancellation that was not requested";
 
 export const NO_SETTINGS = "Settings are not available here";
+
+export const NO_LOGINS = "Sign-ins are not available here";
+
+// The message of a refusal while a `/login` or `/logout` is still running.
+export const SIGN_IN_UNDER_WAY = "a sign-in is under way; try again once it ends";
 
 // The most Unicode code points of trimmed focus text that `session.compact` takes.
 const FOCUS_LIMIT = 2_000;
@@ -1082,6 +1101,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     const shownWaiting = active === undefined && queue.followUps() > 0 ? waiting : undefined;
     const editing = queue.editing();
     const ui = options.extensionUi?.state();
+    const loginDialog = options.logins?.dialog();
     const shortcuts = heldShortcuts ?? ui?.shortcuts ?? [];
     return {
       session: {
@@ -1125,6 +1145,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
       ...(ui === undefined || ui.pendingDialogs.length === 0
         ? {}
         : { pendingDialogs: redactValue(ui.pendingDialogs, redact) }),
+      // Not redacted: its texts are Coding Agent's own, and a changed URL would not open.
+      ...(loginDialog === undefined ? {} : { loginDialog }),
       ...(ui === undefined || ui.statuses.length === 0
         ? {}
         : { statuses: redactValue(ui.statuses, redact) }),
@@ -1575,12 +1597,16 @@ export function createSessionController(options: SessionControllerOptions): Sess
     runFollowUps(items);
   }
 
+  const signingIn = (): boolean => options.logins?.active() === true;
+
   // The edit of the head Follow-up has ended, by queue.editEnd or by queue.delete of that item: if
   // the last run succeeded and no run is active, the head Follow-up opens its run at once, as after
-  // run_settled (ADR 0009 §3.6). Only that edit can hold the queue in this state: after a success
-  // with no edit the head Follow-up has already started, and after any other outcome Follow-ups
-  // wait with a reason. During a Manual Compaction it waits for the compaction's end.
+  // run_settled (ADR 0009 §3.6). The end of a `/login` or `/logout` does the same. Only these can
+  // hold the queue in this state: after a success with neither, the head Follow-up has already
+  // started, and after any other outcome Follow-ups wait with a reason. During a Manual Compaction
+  // it waits for the compaction's end.
   function moveOn(): void {
+    if (signingIn()) return;
     if (active === undefined && compaction === undefined && waiting === undefined) startFollowUp();
   }
 
@@ -1627,6 +1653,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (transitioning) return failed(SWITCH_UNDER_WAY);
     if (reloading) return refused("reloading");
     if (compaction !== undefined) return refused("compacting");
+    if (signingIn()) return refused("signing_in");
     return undefined;
   }
 
@@ -1657,9 +1684,32 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return { ok: false, reason: reply.reason };
   }
 
+  // Replies as soon as the provider is checked. The rest goes on in the background: `loginDialog`
+  // asks what it needs and a Session notice says how it ended.
+  function startLogin(command: LoginCommand, provider?: string) {
+    if (options.logins === undefined) return failed(NO_LOGINS);
+    if (switching) return failed(SWITCH_UNDER_WAY);
+    const started = options.logins.start(command, provider, {
+      changed() {
+        moveOn();
+        publishState();
+      },
+      notice: notify,
+      // A Cache Warming refresh would replay a request with the old credential.
+      credentialsChanged: () => cacheWarmer.cancel(),
+    });
+    if (started.ok) return { ok: true, handled: true } as const;
+    const reason = { code: "invalid_args", command, message: started.message } as const;
+    return { ok: false, reason } as const;
+  }
+
   async function dispatchBuiltin(
     name: BuiltinSlashCommandName,
-    argument?: string,
+    {
+      focus,
+      reference,
+      provider,
+    }: { readonly focus?: string; readonly reference?: string; readonly provider?: string },
   ): ControllerActions["session.submit"]["reply"] {
     if (!isAllowedDuringRun(name) && active !== undefined) return refused("run_active");
     switch (name) {
@@ -1668,7 +1718,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       case "resume":
         return { ok: true, handled: true, clientAction: { type: "open_picker" } };
       case "compact": {
-        const reply = await compactSession(argument === undefined ? {} : { focus: argument });
+        const reply = await compactSession(focus === undefined ? {} : { focus });
         return reply.ok ? { ok: true, handled: true } : { ok: false, reason: reply.reason };
       }
       case "reload": {
@@ -1676,7 +1726,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         return reply.ok ? { ok: true, handled: true } : { ok: false, reason: reply.reason };
       }
       case "model": {
-        const query = argument ?? "";
+        const query = reference ?? "";
         const model = options.models?.resolveReference?.(query);
         if (model !== undefined) {
           const answer = await selectModel(model);
@@ -1699,6 +1749,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
       }
       case "settings":
         return { ok: true, handled: true, clientAction: { type: "open_settings" } };
+      case "login":
+      case "logout":
+        return startLogin(name, provider);
       // Only the TUI knows the keys in effect, so it adds the block itself (ADR 0017 §3).
       case "hotkeys":
         return { ok: true, handled: true, clientAction: { type: "show_hotkeys" } };
@@ -1752,7 +1805,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       };
     }
     if (lookedUp.kind === "builtin") {
-      return dispatchBuiltin(lookedUp.name, lookedUp.focus ?? lookedUp.reference);
+      return dispatchBuiltin(lookedUp.name, lookedUp);
     }
     if (lookedUp.kind === "ambiguous_command") {
       return {
@@ -1905,6 +1958,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     stopping = true;
     // A normal Quit ends the Session without `stop()`; warming must not outlive the lock.
     cacheWarmer.dispose();
+    options.logins?.cancel();
     queue.discard();
     takenSteers.clear();
     deferredExtensionMessages.length = 0;
@@ -1933,6 +1987,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (kind !== "followUp") return refused("not_follow_up");
     if (queue.editing() !== undefined) return refused("editing");
     if (compaction !== undefined) return refused("compacting");
+    if (signingIn()) return refused("signing_in");
     if (active !== undefined) {
       queue.promote(itemId);
       publishState();
@@ -2053,6 +2108,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (compaction !== undefined) return refused("compacting");
     if (switching || transitioning) return failed(SWITCH_UNDER_WAY);
     if (reloading) return failed(RELOAD_UNDER_WAY);
+    if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
     const models = options.models;
     if (models === undefined) return failed("Model selection is unavailable");
     let adjustment: string | undefined;
@@ -2109,6 +2165,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (stopping) return refused("stopping");
     if (compaction !== undefined) return refused("compacting");
     if (switching || transitioning || reloading) return refused("stale");
+    if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
     const models = options.models;
     if (models === undefined) return failed("Thinking Level selection is unavailable");
     try {
@@ -2193,6 +2250,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (before !== undefined) return { ok: false, reason: before };
     if (options.sessions === undefined) return failed(NO_SESSION_SWITCH);
     if (switching || transitioning || reloading) return failed(SWITCH_UNDER_WAY);
+    if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
     switching = true;
     let switched: Switched<Refusal>;
     try {
@@ -2289,6 +2347,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (active !== undefined) return refused("run_active");
     if (compaction !== undefined) return refused("compacting");
     if (switching || transitioning || reloading) return failed(RELOAD_UNDER_WAY);
+    if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
     const reload = options.extensions?.reload;
     if (reload === undefined) return failed(NO_EXTENSION_RELOAD);
 
@@ -2410,6 +2469,14 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return answered.code === "settled" ? refused("settled") : failed(answered.message);
   }
 
+  async function resolveLogin({
+    loginId,
+    value,
+  }: ControllerActions["login.resolve"]["args"]): ControllerActions["login.resolve"]["reply"] {
+    if (stopping) return refused("stopping");
+    return options.logins?.resolve(loginId, value) === true ? ok : refused("settled");
+  }
+
   // A Manual Compaction runs between Agent Runs and outside any of them. A refusal calls no model
   // and writes nothing.
   async function compactSession({
@@ -2418,6 +2485,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (stopping) return refused("stopping");
     if (switching || transitioning) return failed(SWITCH_UNDER_WAY);
     if (reloading) return failed(RELOAD_UNDER_WAY);
+    if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
     if (active !== undefined) return refused("run_active");
     if (compaction !== undefined) return refused("compacting");
     const trimmed = focus?.trim() ?? "";
@@ -2594,6 +2662,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     "queue.dequeue": dequeue,
     "extensions.reload": reloadExtensions,
     "dialog.resolve": resolveDialog,
+    "login.resolve": resolveLogin,
     "app.quit": quitApp,
     "session.compact": compactSession,
     "compaction.cancel": cancelCompaction,
@@ -2616,6 +2685,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       return { ok: false, code: "transitioning", message: SWITCH_UNDER_WAY };
     }
     if (compaction !== undefined) return { ok: false, code: "compacting" };
+    if (signingIn()) return { ok: false, code: "failed", message: SIGN_IN_UNDER_WAY };
     return undefined;
   }
 
@@ -2787,6 +2857,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     stop(reason) {
       stopping = true;
       cacheWarmer.dispose();
+      options.logins?.cancel();
       queue.discard();
       deferredExtensionMessages.length = 0;
       naming.abort();
@@ -2802,7 +2873,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
     },
     notice: notify,
     quitRequested: quit.promise,
-    idle: () => idle?.promise ?? Promise.resolve(),
+    // A sign-in that already has its key still saves it.
+    idle: async () => {
+      await options.logins?.idle();
+      await idle?.promise;
+    },
     runShortcut,
     resolveExtensionCommand(command) {
       if (command === "" || /\s/.test(command)) return undefined;

@@ -22,6 +22,7 @@ import {
 } from "./credential-status.ts";
 import {
   bindStoredLogins,
+  type CredentialsFileResult,
   readStartupCredentials,
   type StartupCredentialsResult,
 } from "./credentials-file.ts";
@@ -187,10 +188,18 @@ interface ProviderAuthMetadata {
 type ComposedProvider = {
   readonly provider: Provider;
   readonly configuration: Configuration;
+  // Composes the provider again for other Provider Logins. It reuses the stream and the configured
+  // credential source, so a change of logins resets neither a Key Command nor an observed status.
+  readonly withLogins?: ComposeWithLogins;
 } & (
   | { readonly auth: ResolvedProviderAuth }
   | (ProviderAuthMetadata & { readonly auth?: undefined })
 );
+
+type ComposeWithLogins = (
+  loginPort: ProviderLoginPort | undefined,
+  notices: string[],
+) => ComposedProvider;
 
 interface DirectoryState {
   readonly providers: readonly ComposedProvider[];
@@ -298,6 +307,9 @@ export interface ProviderDirectoryStartup {
   readonly notices: readonly string[];
   readonly credentialsFileRefusal?: string;
   readonly addNoticeListener: (listener: (message: string) => void) => () => void;
+  // Uses the logins of a Credentials File that was just committed. Agent Runs already open keep the
+  // credential they were opened with.
+  readonly useCredentialsFile: (file: CredentialsFileResult) => void;
 }
 
 export interface CreateProviderDirectoryStartupOptions {
@@ -340,8 +352,9 @@ export function createProviderDirectoryStartup(
         }
       : undefined;
   const { credentialsFile } = options;
-  const loginPort =
-    credentialsFile === undefined ? options.loginPort : bindStoredLogins(credentialsFile, redactor);
+  let storedLogins =
+    credentialsFile === undefined ? undefined : bindStoredLogins(credentialsFile, redactor);
+  const loginPort = storedLogins ?? options.loginPort;
   const credentialsFileRefusal =
     credentialsFile?.status === "file_error" || credentialsFile?.status === "auto_approve_refusal"
       ? credentialsFile.refusal
@@ -358,15 +371,16 @@ export function createProviderDirectoryStartup(
     keyCommandContext,
   );
   const owner = createProviderDirectoryOwner(credentials, state);
+  const { extensionProviders, updateDeclared } = createExtensionProviderDirectory(
+    owner,
+    state,
+    credentials,
+    options.modelsFile,
+  );
   return {
     credentials,
     owner,
-    extensionProviders: createExtensionProviderDirectory(
-      owner,
-      state,
-      credentials,
-      options.modelsFile,
-    ),
+    extensionProviders,
     ...(options.modelsFile === undefined ? {} : { modelsFile: options.modelsFile }),
     scrubEnvVars: options.modelsFile?.scrubEnvVars ?? [],
     redactor,
@@ -377,6 +391,14 @@ export function createProviderDirectoryStartup(
       return () => {
         noticeListeners.delete(listener);
       };
+    },
+    useCredentialsFile(file) {
+      // Binding adds every token to the redactor before anything is published.
+      const logins = bindStoredLogins(file, redactor, storedLogins);
+      const loginNotices: string[] = [];
+      updateDeclared((entry) => entry.withLogins?.(logins, loginNotices) ?? entry);
+      storedLogins = logins;
+      for (const notice of loginNotices) emitNotice(notice);
     },
   };
 }
@@ -765,43 +787,66 @@ function findProviderLogin(
   return loginPort?.ignored ? undefined : loginPort?.resolve(providerId);
 }
 
-function resolveProviderAuth(
+type ResolveProviderAuth = (
+  loginPort: ProviderLoginPort | undefined,
+  notices: string[],
+) => ResolvedProviderAuth;
+
+function providerAuthResolver(
   providerId: string,
   providerName: string,
   declared: DeclaredCredential | undefined,
   defaultEnvVars: readonly [string, ...string[]] | undefined,
   credentials: CredentialSnapshot,
-  loginPort: ProviderLoginPort | undefined,
-  notices: string[],
   keyCommandContext: KeyCommandContext | undefined,
-): ResolvedProviderAuth {
-  const login = findProviderLogin(loginPort, providerId);
-  if (login !== undefined) {
-    return {
+): ResolveProviderAuth {
+  // Made once, so a Key Command keeps its cached value when the logins change.
+  let configured: ResolvedProviderAuth | undefined;
+  return (loginPort, notices) => {
+    const login = findProviderLogin(loginPort, providerId);
+    if (login !== undefined) {
+      return {
+        providerId,
+        apiKeySource: login.source,
+        credentialStatus: login.status,
+        subscriptionLogin: login.subscriptionBacked,
+      };
+    }
+    configured ??= resolveFileOrEnvironmentAuth(
       providerId,
-      apiKeySource: login.source,
-      credentialStatus: login.status,
-      subscriptionLogin: login.subscriptionBacked,
+      providerName,
+      declared,
+      defaultEnvVars,
+      credentials,
+      notices,
+      keyCommandContext,
+    );
+    if (!loginPort?.ignored) return configured;
+    return {
+      ...configured,
+      loginIgnored: true,
+      credentialStatus: {
+        ...configured.credentialStatus,
+        note: configured.credentialStatus.note ?? "login_ignored",
+      },
     };
-  }
-  const auth = resolveFileOrEnvironmentAuth(
-    providerId,
-    providerName,
-    declared,
-    defaultEnvVars,
-    credentials,
-    notices,
-    keyCommandContext,
-  );
-  if (!loginPort?.ignored) return auth;
-  return {
-    ...auth,
-    loginIgnored: true,
-    credentialStatus: {
-      ...auth.credentialStatus,
-      note: auth.credentialStatus.note ?? "login_ignored",
-    },
   };
+}
+
+function composeUsableProvider(
+  provider: Provider,
+  resolveAuth: ResolveProviderAuth,
+): ComposeWithLogins {
+  const withLogins: ComposeWithLogins = (loginPort, notices) => {
+    const auth = resolveAuth(loginPort, notices);
+    return {
+      provider: { ...provider, auth: { apiKey: auth.apiKeySource } },
+      configuration: { usable: true, blockingProblemIds: [] },
+      auth,
+      withLogins,
+    };
+  };
+  return withLogins;
 }
 
 function resolveFileOrEnvironmentAuth(
@@ -969,42 +1014,45 @@ function composeBuiltInProvider(
   if (!isProviderId(provider.id)) throw new Error("Unexpected built-in Model Provider");
   if (blocked && blockingProblemId !== undefined) {
     const refusal = formatBlockedProviderRefusal(provider.id);
-    const login = findProviderLogin(loginPort, provider.id);
     const blockedSource: ApiKeySource = {
       name: `${provider.name} API key`,
       resolve: async () => {
         throw new Error(refusal);
       },
     };
-    return {
-      provider: {
-        ...provider,
-        auth: { apiKey: blockedSource },
-        stream: () => {
-          throw new Error(refusal);
-        },
+    const blockedProvider: Provider = {
+      ...provider,
+      auth: { apiKey: blockedSource },
+      stream: () => {
+        throw new Error(refusal);
       },
-      configuration: { usable: false, blockingProblemIds: [blockingProblemId] },
-      // Credential Status describes credentials independently of configuration usability
-      // (CDA-259 §3), while configuration.usable=false still blocks selection and execution.
-      credentialStatus: login?.status ?? {
-        state: "missing",
-        source: "none",
-        ...(loginPort?.ignored ? { note: "login_ignored" } : {}),
-      },
-      subscriptionLogin: login?.subscriptionBacked,
     };
+    const withLogins: ComposeWithLogins = (logins) => {
+      const login = findProviderLogin(logins, provider.id);
+      return {
+        provider: blockedProvider,
+        configuration: { usable: false, blockingProblemIds: [blockingProblemId] },
+        // Credential Status describes credentials independently of configuration usability
+        // (CDA-259 §3), while configuration.usable=false still blocks selection and execution.
+        credentialStatus: login?.status ?? {
+          state: "missing",
+          source: "none",
+          ...(logins?.ignored ? { note: "login_ignored" } : {}),
+        },
+        subscriptionLogin: login?.subscriptionBacked,
+        withLogins,
+      };
+    };
+    return withLogins(loginPort, notices);
   }
 
   const defaultEnvVars = PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER[provider.id];
-  const auth = resolveProviderAuth(
+  const resolveAuth = providerAuthResolver(
     provider.id,
     provider.name,
     override?.credential,
     defaultEnvVars,
     credentials,
-    loginPort,
-    notices,
     keyCommandContext,
   );
 
@@ -1026,12 +1074,11 @@ function composeBuiltInProvider(
         : mergeHeadersCaseInsensitively(baseHeaders, overrideHeaders);
   const effectiveBaseUrl = override?.baseUrl ?? provider.baseUrl;
 
-  return {
-    provider: {
+  return composeUsableProvider(
+    {
       ...provider,
       ...(effectiveBaseUrl === undefined ? {} : { baseUrl: effectiveBaseUrl }),
       ...(mergedHeaders === undefined ? {} : { headers: mergedHeaders }),
-      auth: { apiKey: auth.apiKeySource },
       getModels: () => composedModels,
       stream: (model, context, options, pinned) =>
         provider.stream(
@@ -1050,9 +1097,8 @@ function composeBuiltInProvider(
           pinned,
         ),
     },
-    configuration: { usable: true, blockingProblemIds: [] },
-    auth,
-  };
+    resolveAuth,
+  )(loginPort, notices);
 }
 
 function composeCustomProvider(
@@ -1070,24 +1116,15 @@ function composeCustomProvider(
     ...(declaration.headers === undefined ? {} : { headers: { ...declaration.headers } }),
     models: declaration.models.map(({ provider: _provider, ...model }) => model),
   });
-  const auth = resolveProviderAuth(
+  const resolveAuth = providerAuthResolver(
     declaration.id,
     declaration.name,
     declaration.credential,
     undefined,
     credentials,
-    loginPort,
-    notices,
     keyCommandContext,
   );
-  return {
-    provider: {
-      ...baseProvider,
-      auth: { apiKey: auth.apiKeySource },
-    },
-    configuration: { usable: true, blockingProblemIds: [] },
-    auth,
-  };
+  return composeUsableProvider(baseProvider, resolveAuth)(loginPort, notices);
 }
 
 function createExtensionProviderDirectory(
@@ -1095,32 +1132,38 @@ function createExtensionProviderDirectory(
   startup: DirectoryState,
   credentials: CredentialSnapshot,
   modelsFile: ModelsFileResult | undefined,
-): ProviderDirectoryStartup["extensionProviders"] {
+): {
+  readonly extensionProviders: ProviderDirectoryStartup["extensionProviders"];
+  // Changes the providers that no Extension registered, and keeps the registered ones.
+  readonly updateDeclared: (change: (entry: ComposedProvider) => ComposedProvider) => void;
+} {
   const reserved = new Set([
     ...Object.keys(PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER),
     ...startup.providers.map(({ provider }) => provider.id),
     ...(modelsFile?.status === "declaration_error" ? modelsFile.reservedProviderIds : []),
   ]);
   const credentialNames = new Set(credentialVariablesWith(credentials.scrubVariables?.()));
+  let declared = startup.providers;
   let registrations = new Map<
     string,
     { owner: string; entry: ComposedProvider; apiKeyEnv?: string }
   >();
 
-  const publish = (next: typeof registrations) => {
+  const publish = (next: typeof registrations, nextDeclared = declared) => {
     const previous = registrations;
     // Directory listeners run synchronously, so ownership must already reflect this publication.
     registrations = next;
     const result = owner.updates.publish({
       ...startup,
-      providers: [...startup.providers, ...Array.from(next.values(), ({ entry }) => entry)],
+      providers: [...nextDeclared, ...Array.from(next.values(), ({ entry }) => entry)],
     });
     if (!result.ok) {
       registrations = previous;
       throw new Error(result.problem.message);
     }
+    declared = nextDeclared;
   };
-  return {
+  const extensionProviders: ProviderDirectoryStartup["extensionProviders"] = {
     isReserved: (id) => reserved.has(id),
     validate: (declaration) => validateExtensionProvider(declaration, reserved, credentialNames),
     ownerOf: (id) => registrations.get(id)?.owner,
@@ -1178,6 +1221,10 @@ function createExtensionProviderDirectory(
       }
       if (next.size !== registrations.size) publish(next);
     },
+  };
+  return {
+    extensionProviders,
+    updateDeclared: (change) => publish(registrations, declared.map(change)),
   };
 }
 

@@ -34,6 +34,8 @@ export interface SettingsLockOptions {
   readonly sleep?: (ms: number) => Promise<void>;
   readonly platform?: NodeJS.Platform;
   readonly files?: SettingsLockFiles;
+  // Defaults to SETTINGS_LOCK_MAX_AGE_MS.
+  readonly maxAgeMs?: number;
 }
 
 interface SettingsLockRecord {
@@ -116,6 +118,7 @@ export async function withSettingsLock<T>(
   const sleep = options.sleep ?? ((ms: number) => Bun.sleep(ms));
   const platform = options.platform ?? process.platform;
   const files = options.files ?? nodeSettingsLockFiles;
+  const maxAgeMs = options.maxAgeMs ?? SETTINGS_LOCK_MAX_AGE_MS;
   const lockPath = `${target}.lock`;
   const record: SettingsLockRecord = {
     schemaVersion: SCHEMA_VERSION,
@@ -129,7 +132,7 @@ export async function withSettingsLock<T>(
   const text = JSON.stringify(record);
 
   function isStale(found: FoundLockFile): boolean {
-    if (host.now() - found.mtimeMs >= SETTINGS_LOCK_MAX_AGE_MS) return true;
+    if (host.now() - found.mtimeMs >= maxAgeMs) return true;
     const owner = parseRecord(found.text);
     if (owner === undefined || owner.hostname !== host.hostname()) return false;
     if (Math.abs(owner.bootTime - host.bootTime()) > BOOT_TIME_TOLERANCE_MS) return true;

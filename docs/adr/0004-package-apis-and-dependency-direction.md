@@ -178,10 +178,24 @@ existing AI transport. The reader in §6 derives baseline Credential Status from
 capture without resolving API keys.
 **Amendment (CDA-374).** `ai` owns sign-in flows and refresh over HTTP. It exposes
 `ProviderLogin`, `ProviderLoginFlow` and `providerLoginFlows` for stored logins and flow
-metadata. `ProviderLoginInteraction` and `createOpenRouterLoginFlow` are reserved for CDA-377.
+metadata.
 `coding-agent` owns the Credentials File, credential binding, lock, and the `/login` and
 `/logout` commands. `tui` owns the login dialog views. The Credentials File reader and the
 read-only status port for `coding-agent models` stay inside `coding-agent`.
+
+**Amendment (CDA-377).** `ai` adds `createOpenRouterLoginFlow(options?)`, which returns a
+`ProviderLoginRunner`. Its `login(interaction)` signs in with PKCE (`S256`) and resolves with a
+permanent `ProviderLogin`; the callback server loads only then. The application injects a
+`ProviderLoginInteraction`: `signal` cancels, `show(progress)` gives the URL and any problem, and
+`readCode(signal)` returns what the person pastes. The browser callback and the pasted code race,
+and the first success ends the other. `ai` opens no browser and writes no file. `coding-agent` opens
+the browser, runs one `/login` or `/logout` at a time, writes the Credentials File, and swaps the
+logins in the Provider Directory without running a Key Command again or losing a provider that an
+Extension registered. An Agent Run keeps the
+credential it opened with; the next one takes the new one. The login dialog has its own field in the
+model and its own Action (ADR 0009 §7.3), so no Extension Dialog can pose as it. There is no
+`coding-agent login` command. Interactive mode still needs one usable credential to start, so a
+first sign-in needs a key from another source.
 
 **Amendment (CDA-354).** `Model` carries optional `contextWindow`, `maxOutputTokens`, and
 `thinkingLevels` metadata. AI exports shared structural schemas and the pure
@@ -995,6 +1009,12 @@ The three type names do not occur in those packages' source.
 | --- | --- |
 | `api.registerProvider`, `api.unregisterProvider` | Keep the Extension API method names following `registerTool` / `unregisterTool`. Our contract is declarative, owner-scoped and reserves built-in and Models File ids. Pi exposes `registerProvider(Provider)` and `registerProvider(name, config)`. |
 | `ExtensionProviderDeclaration`, `ExtensionProviderUpdate`, `ExtensionProviderProblem` | No collision. These are type-only SDK exports. |
+
+**Amendment (CDA-377).** Audited against Pi `936aff009`: its packages have no name matching the new
+AI exports `createOpenRouterLoginFlow`, `OpenRouterLoginFlowOptions`, `ProviderLoginInteraction`,
+`ProviderLoginProgress` or `ProviderLoginRunner`. Pi's `AuthInteraction` and `openRouterOAuth` are
+avoided. `TuiModel` gains `loginDialog?` and `TuiActions` gains `login.resolve`; `tui` exports no
+new name.
 
 Names for the Model Registry work follow the [CDA-253 naming decision](https://datn-fit-hcmus.atlassian.net/browse/CDA-253?focusedCommentId=10486), with the Model Type outcome from CDA-265.
 

@@ -11,6 +11,8 @@ import {
   dialogView,
   extensionStatusSpans,
   initialDialogState,
+  loginOverlay,
+  type OverlayDialog,
   widgetRows,
 } from "./extension-ui.ts";
 import {
@@ -82,6 +84,7 @@ import {
   describeEditEndRefusal,
   describeEditRefusal,
   describeListRefusal,
+  describeLoginRefusal,
   describeNewSessionRefusal,
   describeQuitRefusal,
   describeResumeRefusal,
@@ -121,7 +124,6 @@ import {
 } from "./settings-state.ts";
 import type {
   PendingApproval,
-  PendingExtensionDialog,
   SessionViewEntry,
   TuiArgumentCompletionItem,
   TuiClientAction,
@@ -210,6 +212,7 @@ const DIALOG_HINTS: { readonly [K in DialogKind]: HintMode } = {
   select: "dialogSelect",
   input: "dialogInput",
   editor: "dialogEditor",
+  signIn: "dialogSignIn",
 };
 
 // What an Extension Dialog does not hold back for a quiet keyboard: leaving it, cancelling the run
@@ -360,10 +363,18 @@ export function mountTui(
       : { onRequestArgumentCompletions: props.onRequestArgumentCompletions }),
   });
 
+  // The Extension Dialogs, and the dialog of a running `/login` or `/logout`.
+  function dialogs(): readonly OverlayDialog[] {
+    const extension = model.pendingDialogs ?? [];
+    return model.loginDialog === undefined
+      ? extension
+      : [...extension, loginOverlay(model.loginDialog)];
+  }
+
   // Notes what is pending in the model, and forgets what is not any more.
   function trackArrivals() {
     const present = new Set<string>();
-    for (const dialog of model.pendingDialogs ?? []) {
+    for (const dialog of dialogs()) {
       present.add(`dialog:${dialog.dialogId}`);
     }
     if (model.pendingApproval !== undefined) {
@@ -387,7 +398,7 @@ export function mountTui(
     if (settled === undefined) {
       return;
     }
-    const listed = new Set((model.pendingDialogs ?? []).map((dialog) => dialog.dialogId));
+    const listed = new Set(dialogs().map((dialog) => dialog.dialogId));
     const kept = [...settled].filter((id) => listed.has(id));
     input = { ...input, settledDialogs: kept.length === 0 ? undefined : new Set(kept) };
   }
@@ -396,14 +407,15 @@ export function mountTui(
   // that came first. The overlay of the other waits for it.
   type Overlay =
     | { readonly kind: "approval"; readonly approval: PendingApproval }
-    | { readonly kind: "dialog"; readonly dialog: PendingExtensionDialog };
+    | { readonly kind: "dialog"; readonly dialog: OverlayDialog };
   function topOverlay(): Overlay | undefined {
     const pending = model.pendingApproval;
     const approval =
       pending !== undefined && pending.approvalId !== input.decided ? pending : undefined;
-    const dialog = (model.pendingDialogs ?? []).find(
-      (queued) => !input.settledDialogs?.has(queued.dialogId),
-    );
+    const order = (queued: OverlayDialog) => arrivals.get(`dialog:${queued.dialogId}`) ?? 0;
+    const dialog = dialogs()
+      .filter((queued) => !input.settledDialogs?.has(queued.dialogId))
+      .sort((a, b) => order(a) - order(b))[0];
     if (approval !== undefined && dialog !== undefined) {
       const approvalFirst =
         (arrivals.get(`approval:${approval.approvalId}`) ?? 0) <
@@ -435,13 +447,13 @@ export function mountTui(
     );
   }
 
-  function dialogOnTop(): PendingExtensionDialog | undefined {
+  function dialogOnTop(): OverlayDialog | undefined {
     const top = topOverlay();
     return top?.kind === "dialog" ? top.dialog : undefined;
   }
 
   // What the person has done to the dialog on top, which starts again for each dialog.
-  function dialogStateOf(dialog: PendingExtensionDialog): DialogState {
+  function dialogStateOf(dialog: OverlayDialog): DialogState {
     const current = input.dialog;
     if (current?.dialogId === dialog.dialogId) {
       return current;
@@ -904,8 +916,10 @@ export function mountTui(
       // not meant for it. Once a key has been accepted every later one is.
       if (mode === "dialog" && dialog !== undefined && !UNGATED_DIALOG_ACTIONS.has(action.kind)) {
         const state = dialogStateOf(dialog);
+        // The person asked for a login dialog, so no key is held back from it.
+        const engaged = state.engaged || dialog.loginId !== undefined;
         // What the person cannot see, they do not answer.
-        if (dialogBox.rows === 0 || (!state.engaged && !quiet)) {
+        if (dialogBox.rows === 0 || (!engaged && !quiet)) {
           continue;
         }
         if (!state.engaged) {
@@ -1100,6 +1114,10 @@ export function mountTui(
           break;
         // The Prompt keeps its text, which may be the next task.
         case "cancel":
+          if (mode === "dialog" && dialog?.loginId !== undefined) {
+            resolveDialog(dialog, null);
+            break;
+          }
           cancelOrQuit(quitPending);
           break;
         case "allow":
@@ -1123,21 +1141,29 @@ export function mountTui(
     draw(scroll);
   }
 
-  // Answers the Extension Dialog with what the person chose or typed. The dialog closes at once and
+  // Answers an Extension Dialog or a login dialog with what the person chose or typed. The dialog closes at once and
   // stays closed, so a second key cannot answer it twice; a refusal is worded in the bottom border.
-  function resolveDialog(dialog: PendingExtensionDialog, value: string | boolean | null) {
+  function resolveDialog(dialog: OverlayDialog, value: string | boolean | null) {
     const settled = new Set(input.settledDialogs ?? []);
     settled.add(dialog.dialogId);
     input = { ...input, settledDialogs: settled, dialog: undefined };
+    if (dialog.loginId !== undefined) {
+      resolveLogin(dialog.loginId, typeof value === "string" ? value : null);
+      return;
+    }
     settle(
       handlers.onAction("dialog.resolve", { dialogId: dialog.dialogId, value }),
       describeDialogRefusal,
     );
   }
 
+  function resolveLogin(loginId: string, value: string | null) {
+    settle(handlers.onAction("login.resolve", { loginId, value }), describeLoginRefusal);
+  }
+
   // Enter: a select answers with the selected option's value, an input or an editor with its text,
   // composed as a submitted task is. A select with no option has nothing to answer with.
-  function answerDialog(dialog: PendingExtensionDialog) {
+  function answerDialog(dialog: OverlayDialog) {
     const state = dialogStateOf(dialog);
     switch (dialog.kind) {
       case "select": {
@@ -1150,6 +1176,13 @@ export function mountTui(
       case "input":
       case "editor":
         resolveDialog(dialog, state.editor.text.normalize("NFC"));
+        break;
+      // The dialog stays open until the code is accepted, so the person can try another one.
+      case "signIn":
+        if (dialog.loginId !== undefined && !dialog.exchanging && state.editor.text !== "") {
+          input = { ...input, dialog: { ...state, editor: EMPTY_EDITOR } };
+          resolveLogin(dialog.loginId, state.editor.text);
+        }
         break;
       case "confirm":
         break;

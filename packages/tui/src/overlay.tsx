@@ -1,6 +1,7 @@
-import { Box, Text } from "ink";
+import { Box, Text, Transform } from "ink";
 import stringWidth from "string-width";
 import { BORDER, type BoxGeometry, boxGeometry, MARGIN } from "./box.ts";
+import { AMBER, useColor } from "./colors.ts";
 import type { EditorView } from "./editor.ts";
 import type { DialogGeometry, DialogView } from "./extension-ui.ts";
 import { ALLOW_KEY, DENY_KEY } from "./input.ts";
@@ -111,6 +112,7 @@ export function ExtensionDialogOverlay({
   geometry: DialogGeometry;
   columns: number;
 }) {
+  const problemColor = useColor(AMBER);
   if (geometry.height <= 0 || view.rows.length === 0) {
     return null;
   }
@@ -123,21 +125,36 @@ export function ExtensionDialogOverlay({
       flexDirection="column"
       borderStyle={geometry.bordered ? "round" : undefined}
     >
-      {view.rows.map((row, index) => (
-        <Text
+      {view.rows.map((row, index) => {
+        const text = (
+          <Text
+            // biome-ignore lint/suspicious/noArrayIndexKey: the rows are laid out again each frame
+            key={index}
+            bold={row.kind === "title"}
+            dimColor={row.kind === "placeholder"}
+            color={row.kind === "problem" ? problemColor : undefined}
+            inverse={row.kind === "option" && row.selected}
+            wrap="truncate-end"
+          >
+            {fill(`${MARGIN}${row.text}`, geometry.inner)}
+          </Text>
+        );
+        return row.kind === "link" ? (
           // biome-ignore lint/suspicious/noArrayIndexKey: the rows are laid out again each frame
-          key={index}
-          bold={row.kind === "title"}
-          dimColor={row.kind === "placeholder"}
-          inverse={row.kind === "option" && row.selected}
-          wrap="truncate-end"
-        >
-          {fill(`${MARGIN}${row.text}`, geometry.inner)}
-        </Text>
-      ))}
+          <Transform key={index} transform={(line) => line.replace(row.text, linkTo(row.url))}>
+            {text}
+          </Transform>
+        ) : (
+          text
+        );
+      })}
     </Box>
   );
 }
+
+// An OSC 8 link, so a click on any row of the URL opens the whole of it. The text stays the same, and a
+// terminal without links shows it alone.
+const linkTo = (url: string) => (text: string) => `\u001b]8;;${url}\u0007${text}\u001b]8;;\u0007`;
 
 function fill(text: string, columns: number): string {
   return text + " ".repeat(Math.max(0, columns - stringWidth(text)));

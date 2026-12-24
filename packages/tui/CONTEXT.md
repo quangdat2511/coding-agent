@@ -96,6 +96,13 @@ timeout, aborted signal, cancellation of the run, Extension Reload, `session_shu
 Session switch.
 _Avoid_: Popup, modal, custom component
 
+**Login dialog**:
+The box through which `/login` and `/logout` ask the person, shown in the overlay over the bottom of
+the Session view and queued with Approvals and Extension Dialogs in arrival order. It lists the
+Model Providers to choose from, or shows the sign-in URL and a field for a pasted code. Esc or Ctrl+C
+cancels the command. An Extension cannot open one.
+_Avoid_: Login popup, sign-in modal, Extension Dialog
+
 **Trust dialog**:
 The box in the overlay that asks whether to trust the Repository Root, or shows and changes the
 decision after `/trust`. It lists the Gated Resources found and comes before Approvals and Extension
