@@ -2044,6 +2044,12 @@ On 2026-12-21, [Wayfinder: Stage 5 Group 1, Session export and Project trust](ht
   never saved, and a usage error together. `--trust-repo-extensions` and `--trust-repo-settings`
   stay as one-resource overrides. See ADR 0020 §2.
 
+On 2026-12-23, [Wayfinder: Stage 5 Group 2, MCP](https://datn-fit-hcmus.atlassian.net/browse/CDA-488) ([ADR 0021](./0021-mcp.md)) amended this record:
+
+- **Flag `--no-mcp`** (§9.1): interactive only, skips `builtin:mcp` before `setup()` without
+  affecting independent User Extensions. `--no-extensions` stays scoped to User Extensions. See
+  ADR 0021 §7.4.
+
 ## Considered options
 
 - **A `steer` command that pushes Steers into the Agent Run**, as the proposal named it. A pushed

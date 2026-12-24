@@ -364,6 +364,30 @@ A named command an Extension registers with a default key; the key table binds t
 built-in binding wins on a conflict.
 _Avoid_: Hotkey, keybinding
 
+### MCP
+
+<!-- Amendment (CDA-506) -->
+
+**MCP Configuration File**:
+A JSON file declaring MCP Servers at either the global tier (`<CODING_AGENT_HOME>/mcp.json`) or
+repository tier (`<repoRoot>/.coding-agent/mcp.json`, a Gated Resource under Project Trust).
+_Avoid_: `mcp.json`, MCP settings, server manifest
+
+**MCP Server**:
+An external server speaking the Model Context Protocol that `builtin:mcp` connects to over `stdio`
+or `Streamable HTTP` to provide tools and MCP Resources to a Session.
+_Avoid_: MCP plugin, MCP provider, external extension
+
+**MCP Auth Store**:
+The person's own store of OAuth tokens and client registrations for remote MCP Servers, kept
+outside any repository and separate from the Credentials File.
+_Avoid_: `mcp-auth.json`, MCP credentials, token cache
+
+**MCP Resource**:
+Read-only data addressed by URI and exposed on demand by an MCP Server through `builtin:mcp`'s
+resource meta-tools, distinct from repository files and Skills.
+_Avoid_: MCP file, attachment, context item
+
 ### Evaluation
 
 **TerminalBench Evaluation**:
