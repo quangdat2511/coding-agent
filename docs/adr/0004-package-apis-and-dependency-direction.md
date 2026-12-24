@@ -166,6 +166,10 @@ Tool Call argument accumulation.
 Agent. The AI package supplies model data through its model interfaces. The command's flags, filters
 and output formats stay out of the provider-facing API.
 
+**Amendment (CDA-376).** The JSON of `coding-agent models` is Coding Agent's own projection, with
+its own schema version. It copies named fields from the Provider Directory snapshot (§6) and never
+serializes an AI object. AI gains no listing API, and no package or dependency edge is added.
+
 **Amendment (CDA-358).** `ai` retains `ProviderDirectory`, `createProviderDirectory`,
 `ProviderCredentials`, `ApiKeySource`, and Model Provider transport. Coding Agent binds the
 built-in providers' `ApiKeySource.resolve()` to the Environment Credentials captured at startup.
@@ -774,6 +778,13 @@ for standard output and standard error writes before exiting. A closed downstrea
 yields exit 0. Any other output write failure yields exit 2 and takes precedence if both streams
 fail. These rules apply to the process exit code, overriding the command's result under ADR 0005
 §3. For `run`, `result.json` still records the Agent Result.
+
+**Amendment (CDA-376).** `coding-agent models` composes its Provider Directory with the same
+composition as interactive and headless execution, loads the explicit Extensions, and then reads one
+immutable snapshot. Its queries and formats stay inside `coding-agent`, apart from those of
+`sessions`. The Provider Logins it composes carry a status and a source that cannot be resolved, and
+no Key Command launcher is supplied, so a listing cannot resolve a credential. The output contract
+is [ADR 0009](./0009-multi-prompt-sessions-and-session-resume.md) §9.5.
 
 **Amendment (CDA-358).** The CLI composition root constructs one Provider Directory owner before
 dispatching interactive or headless execution and injects it through internal entry points. A

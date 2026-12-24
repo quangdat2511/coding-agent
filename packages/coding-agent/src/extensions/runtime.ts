@@ -14,6 +14,7 @@ import type { TObject } from "typebox";
 import { type ExtensionCacheEvictionPlan, evictExtensionCaches } from "./cache.ts";
 import {
   createDefaultDiscoverySources,
+  type DiscoveryDiagnosticCode,
   discoverExtensions,
   type ExtensionSource,
   type ResolvedExtensionCandidate,
@@ -25,7 +26,12 @@ import {
   type StoredExtensionEntry,
   unloadedExtensionEntriesNotice,
 } from "./entries.ts";
-import { type BuiltinExtensionDescriptor, type LoadedExtension, loadExtensions } from "./loader.ts";
+import {
+  type BuiltinExtensionDescriptor,
+  type FailedExtensionCode,
+  type LoadedExtension,
+  loadExtensions,
+} from "./loader.ts";
 import { beginExtensionProviderTransaction, type ExtensionProviderDirectory } from "./providers.ts";
 import type {
   CacheWarmingDecisionEvent,
@@ -121,6 +127,12 @@ export interface ExtensionShortcutBinding {
   readonly key: string;
 }
 
+export interface ExtensionLoadFailure {
+  readonly code: DiscoveryDiagnosticCode | FailedExtensionCode;
+  readonly path: string;
+  readonly message: string;
+}
+
 export interface StartupExtensionsOptions {
   readonly mode: "headless" | "interactive";
   readonly sessionId: string;
@@ -135,6 +147,11 @@ export interface StartupExtensionsOptions {
   readonly cancelRun: () => Promise<boolean>;
   readonly onDiagnostic?: (diagnostic: ExtensionDiagnostic) => void;
   readonly onToolDiagnostic?: (diagnostic: ExtensionToolDiagnostic) => void;
+  /**
+   * Takes each Extension that fails at startup, and keeps the others loaded. Left out, the first
+   * failure of an explicit `--extension` ends the startup (ADR 0011 §2.5).
+   */
+  readonly onLoadFailure?: (failure: ExtensionLoadFailure) => void;
   readonly onNotice?: (notice: ExtensionNotice) => void;
   readonly onUiNotify?: (extensionId: string, text: string, level: ExtensionNotifyLevel) => void;
   /** Optional per-extension UI provider (ADR 0011 §5.2, §5.5); defaults to headless no-op UI. */
@@ -407,6 +424,13 @@ interface EvaluatedDiscovery {
   readonly fatalError?: string;
 }
 
+function reportLoadFailure(
+  { onLoadFailure, redact }: StartupExtensionsOptions,
+  { code, path, message }: ExtensionLoadFailure,
+): void {
+  onLoadFailure?.({ code, path: redact(path), message: redact(message) });
+}
+
 function recordReloadSkip(
   skipped: ExtensionRuntimeReloadSkippedEntry[],
   notices: string[],
@@ -453,7 +477,9 @@ async function discoverAndEvaluateCandidates(
   let fatalError: string | undefined;
 
   for (const diag of discovery.diagnostics) {
-    if (!isReload && diag.fatal) {
+    if (!isReload && options.onLoadFailure !== undefined) {
+      reportLoadFailure(options, diag);
+    } else if (!isReload && diag.fatal) {
       fatalError ??= options.redact(diag.message);
     } else if (isReload) {
       recordReloadFailure(
@@ -668,7 +694,9 @@ export async function createStartupExtensionRuntime(
     lastEvictionPlan = loadedResult.evictionPlan;
     hasLoadedOnce = true;
 
-    if (!params.isReload) {
+    if (!params.isReload && options.onLoadFailure !== undefined) {
+      for (const failure of loadedResult.failed) reportLoadFailure(options, failure);
+    } else if (!params.isReload) {
       const firstFatal = loadedResult.failed.find((entry) => entry.fatal);
       if (firstFatal !== undefined) {
         // Startup failed before session_start: invalidate loaded handles without firing

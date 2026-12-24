@@ -171,6 +171,9 @@ Coding Agent adds three `--kebab-case` flags (`CDA-235` extends `packages/coding
 - `--trust-repo-extensions` (Interactive): opts in to loading repository-local extensions from
   `<repoRoot>/.coding-agent/extensions/` (§2.6).
 
+**Amendment (CDA-376).** `coding-agent models` accepts repeatable `--extension <path>`, and
+`--no-extensions` as a no-op, as `coding-agent run` does.
+
 **Deterministic load order and deduplication**:
 
 1. `Built-in Extension`s
@@ -203,6 +206,12 @@ Candidates are deduplicated by canonical `realpath`; the first occurrence wins.
     fail the transaction (§7.1).
 - **Headless (`coding-agent run`)**: auto-discovery is **disabled by default**; only explicit
   `--extension <path>` entries load.
+- **Amendment (CDA-376) — Listing (`coding-agent models`)**: auto-discovery is off, as in Headless.
+  To list the models of an Extension that Interactive mode discovers, name it with `--extension`.
+  The listing includes the providers that these Extensions register (§7.1). An error on an explicit
+  Extension discards that Extension's registrations and keeps the others. The command prints
+  what is left with the problem, and then exits `2`. No Session starts, so no `session_start` or
+  `session_shutdown` hook runs.
 - **TerminalBench Evaluation (`--profile terminalbench`)**: rejects `--extension` with a usage
   error (exit code `2`) and loads zero User Extensions, guaranteeing zero behavior change
   (`ADR 0005 §5`).
@@ -224,6 +233,8 @@ and trust gating are therefore the primary security boundary:
     Project Trust decision (`#16`) replaces the default `ExtensionTrustGate` implementation without
     changing discovery, loading, or reload. The Models File is never repository-local and is outside
     Project Trust.
+  - **Amendment (CDA-376):** `coding-agent models` never loads a repository-local Extension unless
+    `--extension <path>` names it, so it takes no `--trust-repo-extensions`.
 - **Defense-in-depth credential scrubbing and multi-credential redaction**: governed authoritatively
   by [ADR 0001 §8](./0001-tool-contracts-and-safety-policy.md#8-credential-isolation-for-tool-and-verification-processes)
   (startup closure snapshot of `PROVIDER_CREDENTIAL_ENV_VARS`, deletion from `process.env` before

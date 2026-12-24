@@ -1440,6 +1440,50 @@ for inspection does not advance its activity (§4.12).
   select a replacement. When a later reload restores the registration, the retained selection can
   run again. An already active Agent Run keeps its captured physical Model and credential binding.
 
+**Amendment (CDA-376) — `coding-agent models`.** This command lists the models that a person can
+select, or with `--all` every known model:
+
+```text
+coding-agent models [--provider <id>] [--search <text>] [--all] [--json]
+                    [--repo-root <dir>] [--extension <path>]... [--no-extensions]
+```
+
+- It is offline and read-only. It needs no Git repository and makes no Session, Session lock or
+  Worktree. It reads the Credentials File without a lock or a refresh, and it has no Approval
+  Policy. It runs no Key Command and sends no Model Interaction.
+- `--provider` matches a provider id exactly, with case. `--search` matches part of the full
+  reference or of the name, without case. The filters combine with AND. Only `--extension` may
+  repeat.
+- The default is the Available Models. The table has the columns MODEL, NAME and STATUS, sorted by
+  provider id and then model id. MODEL is the full reference and is never cut. STATUS is the shared
+  Credential Status label, or `blocked (configuration)`. The table shows control characters and
+  bidirectional controls as escapes, such as `\u001b`. With no model to list it prints no table.
+- `--json` prints `{ schemaVersion: 1, models, problems }`, with the same filters and order. An
+  unknown `contextWindow`, `maxOutputTokens` or `cost` is `null`, and a known zero rate is 0.
+  `thinkingLevels` lists the supported level names from `off` to `max`, and is empty when none is
+  declared. `credentialStatus` has `state`, `source`, `note` and `failure`. No credential, endpoint,
+  header or provider wire value is printed.
+- Each problem has `id`, `code`, `severity`, `source`, `provider`, `field`, `message` and
+  `blocking`. A model's `configuration.blockingProblemIds` names problems of the same document. The
+  filters never hide a problem.
+- A diagnostic of an Extension that loaded, such as a skipped provider or a tool that it cannot
+  unregister, is a problem with severity `warning`. It does not change the exit code.
+- Standard output holds only the listing. Notices go to standard error, as does what an Extension
+  prints with `console` or `node:console`. That text is redacted, and a failed write of it counts
+  as any other output write failure.
+
+| Case | Exit code |
+| --- | --- |
+| A listing, or no model to list, with one hint on standard error | 0 |
+| A Credentials File that cannot be read: a warning, and no Provider Login | 0 |
+| A usage error, an unknown `--provider` or an unusable `--repo-root`, with nothing on stdout | 2 |
+| An invalid Models File, a failed `--extension`, or a Global Settings File problem that `run` refuses, read only with `--extension`: the listing of what is left, and the problems | 2 |
+| An unexpected failure | 70 |
+
+A closed pipe exits 0 and any other write failure exits 2 (ADR 0004 §6). What is left after an
+invalid Models File follows its whole-file rule: none of its declarations is used, and a built-in
+provider whose entry set a credential or an endpoint stays blocked.
+
 #### 9.6 `coding-agent sessions`
 
 - A second command word beside `run`. `--worktree <name>` reads that Worktree's list without
