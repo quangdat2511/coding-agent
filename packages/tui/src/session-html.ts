@@ -1,0 +1,177 @@
+import { stripVTControlCharacters } from "node:util";
+import type { Tone } from "./colors.ts";
+import {
+  compactionNotesLines,
+  compactionNotesSummary,
+  compactionStatusLines,
+  DEFAULT_VIEW,
+  type DisplayView,
+  hasCompactionNotes,
+  type RowSpan,
+  sessionViewRows,
+  TASK_MARKER,
+} from "./rows.ts";
+import type { SessionViewEntry } from "./types.ts";
+
+export interface SessionHtmlPage {
+  // The Session name, or "Untitled Session".
+  readonly title: string;
+  readonly facts: readonly { readonly label: string; readonly value: string }[];
+  readonly sessionView: readonly SessionViewEntry[];
+  // The Coding Agent version and commit.
+  readonly footer: string;
+  // One line, for example "Extension results show as plain text."
+  readonly note?: string;
+}
+
+// Wide enough that no row wraps, so the browser wraps rows to the reader's screen.
+const UNWRAPPED = Number.MAX_SAFE_INTEGER;
+// The page has no keys, so what they expand in the Session view is shown.
+const PAGE_VIEW: DisplayView = { ...DEFAULT_VIEW, details: "expanded" };
+
+const POLICY = "default-src 'none'; style-src 'unsafe-inline'";
+
+const ENTITIES: Readonly<Record<string, string>> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+};
+
+// error is not the red of a removed line, as in the terminal.
+const TONE_COLORS: Readonly<Record<Tone, { readonly light: string; readonly dark: string }>> = {
+  added: { light: "#1a7f37", dark: "#3fb950" },
+  removed: { light: "#cf222e", dark: "#f85149" },
+  meta: { light: "#59636e", dark: "#9198a1" },
+  accent: { light: "#0969da", dark: "#58a6ff" },
+  warning: { light: "#9a6700", dark: "#d29922" },
+  error: { light: "#a40e26", dark: "#ff9492" },
+};
+
+const toneRules = (rule: (tone: string, color: { light: string; dark: string }) => string) =>
+  Object.entries(TONE_COLORS)
+    .map(([tone, color]) => rule(tone, color))
+    .join("\n");
+
+// A row keeps its leading spaces and hangs by as many, up to a share of the screen so that a deeply
+// indented row leaves its text room on a phone.
+const STYLE = `
+:root {
+color-scheme: light dark;
+--page: #f6f8fa; --card: #ffffff; --line: #d1d9e0; --text: #1f2328;
+${toneRules((tone, { light }) => `--${tone}: ${light};`)}
+}
+@media (prefers-color-scheme: dark) {
+:root {
+--page: #0d1117; --card: #161b22; --line: #30363d; --text: #e6edf3;
+${toneRules((tone, { dark }) => `--${tone}: ${dark};`)}
+}
+}
+* { box-sizing: border-box; }
+body { max-width: 110ch; margin: 0 auto; padding: 16px; background: var(--page); color: var(--text);
+font: 14px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+h1 { margin: 0 0 8px; font-size: 16px; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 2ch; margin: 0; }
+dt, .note, footer { color: var(--meta); }
+dd { margin: 0; }
+.note { margin: 8px 0 0; }
+main { margin: 16px 0; }
+.entry { margin: 0 0 8px; padding: 8px 12px; background: var(--card); border: 1px solid var(--line);
+border-radius: 6px; }
+.entry.user { border-left: 3px solid var(--accent); }
+.row { --hang: min(var(--indent, 0ch), 30vw); padding-left: var(--hang);
+text-indent: calc(-1 * var(--hang)); white-space: pre-wrap; }
+summary { padding-left: 2ch; cursor: pointer; list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary::before { content: "▸ "; }
+details[open] > summary::before { content: "▾ "; }
+${toneRules((tone) => `.tone-${tone} { color: var(--${tone}); }`)}
+`;
+
+export function renderSessionViewHtml(page: SessionHtmlPage): string {
+  const title = htmlText(page.title);
+  const facts = page.facts
+    .map(({ label, value }) => `<dt>${htmlText(label)}</dt><dd>${htmlText(value)}</dd>`)
+    .join("");
+  const note = page.note === undefined ? "" : `<p class="note">${htmlText(page.note)}</p>`;
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="${POLICY}">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title}</title>
+<style>${STYLE}</style>
+</head>
+<body>
+<header><h1>${title}</h1><dl>${facts}</dl>${note}</header>
+<main>${page.sessionView.map(entryHtml).join("\n")}</main>
+<footer>${htmlText(page.footer)}</footer>
+</body>
+</html>
+`;
+}
+
+function entryHtml(entry: SessionViewEntry): string {
+  return `<section class="entry ${entry.kind}">${entryBody(entry)}</section>`;
+}
+
+function entryBody(entry: SessionViewEntry): string {
+  switch (entry.kind) {
+    case "compaction":
+      return compactionBody(entry);
+    case "user":
+    case "assistant":
+    case "tool_call":
+    case "verification":
+    case "notice":
+    case "extension_message":
+    case "outcome":
+      return rowsHtml(sessionViewRows([entry], UNWRAPPED, PAGE_VIEW).map((row) => row.spans));
+    default: {
+      const unhandled: never = entry;
+      throw new Error(`Unhandled Session view entry: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+function compactionBody(entry: Extract<SessionViewEntry, { kind: "compaction" }>): string {
+  const status = rowsHtml(compactionStatusLines(entry, UNWRAPPED));
+  if (!hasCompactionNotes(entry)) {
+    return status;
+  }
+  const summary = `<summary class="tone-meta">${htmlText(compactionNotesSummary(entry))}</summary>`;
+  return `${status}<details>${summary}${rowsHtml(compactionNotesLines(entry, UNWRAPPED))}</details>`;
+}
+
+function rowsHtml(lines: readonly (readonly RowSpan[])[]): string {
+  return lines.map(rowHtml).join("");
+}
+
+function rowHtml(spans: readonly RowSpan[]): string {
+  const text = spans.map((span) => printable(span.text)).join("");
+  if (text === "") {
+    return '<div class="row"><br></div>';
+  }
+  const indent = text.startsWith(TASK_MARKER)
+    ? TASK_MARKER.length
+    : (text.match(/^ */)?.[0].length ?? 0);
+  const style = indent === 0 ? "" : ` style="--indent: ${indent}ch"`;
+  return `<div class="row"${style}>${spans.map(spanHtml).join("")}</div>`;
+}
+
+function spanHtml({ text, tone }: RowSpan): string {
+  return tone === undefined
+    ? htmlText(text)
+    : `<span class="tone-${tone}">${htmlText(text)}</span>`;
+}
+
+// Rows keep escape sequences for Ink to draw or drop, and a browser would show them as characters.
+function printable(text: string): string {
+  return stripVTControlCharacters(text).replace(/(?!\n)\p{Cc}/gu, "");
+}
+
+function htmlText(text: string): string {
+  return printable(text).replace(/[&<>"']/g, (char) => ENTITIES[char] ?? char);
+}

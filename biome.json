@@ -238,7 +238,7 @@
               "level": "error",
               "options": {
                 "paths": {
-                  "@coding-agent/tui": "ADR 0004 §10: the headless path never loads Ink. Import the formatters from @coding-agent/tui/format."
+                  "@coding-agent/tui": "ADR 0004 §10: the headless path never loads Ink. Import the formatters from @coding-agent/tui/format and the Session page from @coding-agent/tui/session-html."
                 }
               }
             }
