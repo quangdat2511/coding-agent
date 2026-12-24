@@ -352,8 +352,9 @@ export function createProviderDirectoryStartup(
         }
       : undefined;
   const { credentialsFile } = options;
-  const loginPort =
-    credentialsFile === undefined ? options.loginPort : bindStoredLogins(credentialsFile, redactor);
+  let storedLogins =
+    credentialsFile === undefined ? undefined : bindStoredLogins(credentialsFile, redactor);
+  const loginPort = storedLogins ?? options.loginPort;
   const credentialsFileRefusal =
     credentialsFile?.status === "file_error" || credentialsFile?.status === "auto_approve_refusal"
       ? credentialsFile.refusal
@@ -393,9 +394,10 @@ export function createProviderDirectoryStartup(
     },
     useCredentialsFile(file) {
       // Binding adds every token to the redactor before anything is published.
-      const logins = bindStoredLogins(file, redactor);
+      const logins = bindStoredLogins(file, redactor, storedLogins);
       const loginNotices: string[] = [];
       updateDeclared((entry) => entry.withLogins?.(logins, loginNotices) ?? entry);
+      storedLogins = logins;
       for (const notice of loginNotices) emitNotice(notice);
     },
   };

@@ -1,6 +1,7 @@
 import { constants, type Stats } from "node:fs";
 import { lstat, mkdir, open, realpath, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { ApprovalPolicy } from "@coding-agent/agent-core";
 import { type ProviderLogin, type ProviderLoginFlow, providerLoginFlows } from "@coding-agent/ai";
 import { errnoOf } from "@coding-agent/tools";
@@ -370,11 +371,18 @@ export async function readProviderLoginStatuses(home: string): Promise<{
   };
 }
 
+export interface StoredLoginPort extends ProviderLoginPort {
+  loginOf(providerId: string): ProviderLogin | undefined;
+}
+
+// A login that is the same as in `previous` keeps its binding, and so its observed status.
 export function bindStoredLogins(
   result: StartupCredentialsResult,
   redactor: AddOnlyRedactor,
-): ProviderLoginPort {
+  previous?: StoredLoginPort,
+): StoredLoginPort {
   const bindings = new Map<string, ProviderLoginBinding>();
+  const bound = new Map<string, ProviderLogin>();
   if (result.status === "loaded") {
     for (const { flow, login } of result.logins) {
       const { access } = login;
@@ -385,6 +393,14 @@ export function bindStoredLogins(
       }
       const status = loginStatus(flow);
       if (status === undefined) continue;
+      bound.set(flow.providerId, login);
+      const kept = isDeepStrictEqual(previous?.loginOf(flow.providerId), login)
+        ? previous?.resolve(flow.providerId)
+        : undefined;
+      if (kept !== undefined) {
+        bindings.set(flow.providerId, kept);
+        continue;
+      }
       bindings.set(flow.providerId, {
         ...status,
         source: {
@@ -398,5 +414,6 @@ export function bindStoredLogins(
   return {
     ignored: result.status === "file_error",
     resolve: (providerId) => bindings.get(providerId),
+    loginOf: (providerId) => bound.get(providerId),
   };
 }
