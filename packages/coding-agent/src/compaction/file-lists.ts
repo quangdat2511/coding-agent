@@ -58,10 +58,10 @@ function touch(list: string[], path: string): void {
 /**
  * The read and modified file lists of a compaction (ADR 0013 §10). They come from the Tool Calls
  * of the replaced messages whose Tool Result has `isError: false`: `read` adds its path to the read
- * list, and `write` and `edit` add theirs to the modified list. `bash`, `grep`, `find` and `ls` add
- * nothing. The lists of the previous Compaction Summary come first, as the older entries. A path in
- * both lists stays in the modified list only, and each list keeps its 100 newest paths, oldest
- * first.
+ * list, and `write` and `edit` add theirs to the modified list. Other tools add nothing, and shell
+ * commands are never parsed for paths. The lists of the previous Compaction Summary come first,
+ * as the older entries. A path in both lists stays in the modified list only, and each list keeps
+ * its 100 newest paths, oldest first.
  */
 export function collectFileLists(
   replaced: readonly Message[],

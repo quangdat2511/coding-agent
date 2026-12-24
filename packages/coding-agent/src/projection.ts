@@ -86,6 +86,7 @@ const SUMMARY_ARGUMENT: Readonly<Record<string, string>> = {
   write: "path",
   edit: "path",
   bash: "command",
+  powershell: "command",
   grep: "pattern",
   find: "pattern",
   ls: "path",

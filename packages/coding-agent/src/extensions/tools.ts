@@ -74,6 +74,8 @@ export interface ExtensionToolPromptMetadata {
   readonly name: string;
   readonly promptSnippet: string;
   readonly promptGuidelines?: readonly string[];
+  // Wrapping a Built-in Tool leaves its registration source unchanged.
+  readonly registeredByExtension?: boolean;
 }
 
 // The renderers an Extension gave its own tool (ADR 0011 §5.3), which Coding Agent's projection
@@ -629,7 +631,11 @@ export function createExtensionToolManager(
       list.push(entry.tool);
       byName.set(name, entry.tool);
       if (entry.promptMetadata !== undefined) {
-        promptMetadata.push(entry.promptMetadata);
+        promptMetadata.push(
+          entry.source === "core"
+            ? entry.promptMetadata
+            : { ...entry.promptMetadata, registeredByExtension: true },
+        );
       }
     }
 
@@ -836,7 +842,10 @@ export function createExtensionToolManager(
             name,
             validatedWrapper.promptSnippet ??
               existing.promptMetadata?.promptSnippet ??
-              wrappedTool.description,
+              // A guidelines-only wrapper keeps the Built-in PowerShell tool's bare list entry.
+              (name === "powershell" && validatedWrapper.description === undefined
+                ? ""
+                : wrappedTool.description),
             validatedWrapper.promptGuidelines ?? existing.promptMetadata?.promptGuidelines,
           );
         }

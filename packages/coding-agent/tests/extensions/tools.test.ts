@@ -16,6 +16,8 @@ import {
   type ExtensionToolDiagnostic,
 } from "../../src/extensions/tools.ts";
 
+import { buildSystemPrompt } from "../../src/system-prompt.ts";
+
 const REPO_ROOT = "/repo" as RepoPath;
 
 function createStubWorkspace(): WorkspaceResolver {
@@ -930,6 +932,98 @@ describe("Extension Tool Manager — adapted ExecutableTool (prepare, execute, b
   });
 });
 
+describe("PowerShell guidelines with Extensions", () => {
+  const customGuideline = "Use the extension's PowerShell conventions.";
+  const powerShellGuideline = "Write commands that work in both";
+  const dualShellGuideline = "`bash` and `powershell` are separate shells";
+
+  function setup() {
+    const manager = createExtensionToolManager({
+      baseTools: createBaseRegistry([
+        createBaseTool("bash", "mutating"),
+        createBaseTool("powershell", "mutating"),
+      ]),
+      getToolContext: () => createStubExtensionContext(),
+      redact: identityRedact,
+    });
+    return {
+      manager,
+      prompt() {
+        const { registry, promptMetadata } = manager.snapshot();
+        return buildSystemPrompt(
+          {
+            workingDirectory: REPO_ROOT,
+            platform: "win32",
+            tools: registry.list(),
+            toolPromptMetadata: promptMetadata,
+          },
+          null,
+        );
+      },
+    };
+  }
+
+  it.each([{ promptGuidelines: undefined }, { promptGuidelines: [customGuideline] }])(
+    "drops both Built-in Tool guidelines when an Extension replaces PowerShell (%j)",
+    ({ promptGuidelines }) => {
+      const { manager, prompt } = setup();
+      const tx = manager.beginExtensionLoad({ extensionId: "replacement", kind: "user" });
+      tx.api.registerTool(
+        makeToolDef({
+          name: "powershell",
+          mutation: "mutating",
+          ...(promptGuidelines === undefined ? {} : { promptGuidelines }),
+        }),
+      );
+      tx.commit();
+
+      const replaced = prompt();
+      expect(replaced).not.toContain(powerShellGuideline);
+      expect(replaced).not.toContain(dualShellGuideline);
+      if (promptGuidelines === undefined) {
+        expect(replaced).not.toContain("Tool guidelines:");
+      } else {
+        expect(replaced).toContain(`- ${customGuideline}`);
+      }
+
+      tx.api.unregisterTool("powershell");
+      expect(prompt()).toContain(powerShellGuideline);
+      expect(prompt()).toContain(dualShellGuideline);
+    },
+  );
+
+  it.each([
+    {},
+    { promptSnippet: "Run a PowerShell command" },
+    { promptGuidelines: [customGuideline] },
+    { promptGuidelines: [] },
+    { description: "Run a wrapped PowerShell command", promptGuidelines: [customGuideline] },
+  ])("uses the wrapper's PowerShell guidelines when provided (%j)", (wrapper) => {
+    const { manager, prompt } = setup();
+    const tx = manager.beginExtensionLoad({ extensionId: "wrapper", kind: "user" });
+    tx.api.wrapTool("powershell", () => wrapper);
+    tx.commit();
+
+    const wrapped = prompt();
+    if (wrapper.promptGuidelines === undefined) {
+      expect(wrapped).toContain(powerShellGuideline);
+      expect(wrapped).toContain(dualShellGuideline);
+    } else {
+      expect(wrapped).not.toContain(powerShellGuideline);
+      expect(wrapped).not.toContain(dualShellGuideline);
+      if (wrapper.promptGuidelines.length > 0) {
+        expect(wrapped).toContain(`- ${customGuideline}`);
+      } else {
+        expect(wrapped).not.toContain("Tool guidelines:");
+      }
+    }
+    const snippet = wrapper.promptSnippet ?? wrapper.description;
+    expect(wrapped).toContain(
+      snippet === undefined ? "- powershell\n" : `- powershell: ${snippet}\n`,
+    );
+  });
+});
+
 describe("Extension Tool Manager — prompt metadata, dynamic updates, and stale handles", () => {
   it("carries promptSnippet (falling back to description) and promptGuidelines, and is empty when no extensions are loaded", () => {
     const manager = createExtensionToolManager({
@@ -963,10 +1057,12 @@ describe("Extension Tool Manager — prompt metadata, dynamic updates, and stale
         name: "with_snippet",
         promptSnippet: "Short snippet",
         promptGuidelines: ["Guideline 1", "Guideline 2"],
+        registeredByExtension: true,
       },
       {
         name: "without_snippet",
         promptSnippet: "Fallback description",
+        registeredByExtension: true,
       },
     ]);
   });

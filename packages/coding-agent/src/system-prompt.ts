@@ -15,6 +15,7 @@ import type {
   WorkspaceResolver,
 } from "@coding-agent/agent-core";
 import { errnoOf, READ_OPEN_FLAGS } from "@coding-agent/tools";
+import type { ExtensionToolPromptMetadata } from "./extensions/tools.ts";
 import { type ReadableHandle, readAtMost } from "./files.ts";
 import type { Skill } from "./skills.ts";
 
@@ -357,12 +358,6 @@ function unreadable(name: ProjectInstructionsFile, reason: string): SystemPrompt
   };
 }
 
-export interface SystemPromptToolMetadata {
-  readonly name: string;
-  readonly promptSnippet: string;
-  readonly promptGuidelines?: readonly string[];
-}
-
 export interface SystemPromptExtensionSection {
   readonly extensionId: string;
   readonly id: string;
@@ -375,7 +370,7 @@ export interface SystemPromptEnvironment {
   readonly workingDirectory: string;
   readonly platform: string;
   readonly tools: readonly Pick<ExecutableTool, "name" | "mutation">[];
-  readonly toolPromptMetadata?: readonly SystemPromptToolMetadata[];
+  readonly toolPromptMetadata?: readonly ExtensionToolPromptMetadata[];
   readonly extensionSections?: readonly SystemPromptExtensionSection[];
   readonly skills?: readonly SkillCatalogEntry[];
 }
@@ -435,6 +430,15 @@ const MESSAGES_DURING_A_TASK =
 // Each tool's description and parameters reach the model with its tool definition on every
 // request, so the prompt names the tools without repeating them.
 const TOOLS_NOTE = "Each tool's description and parameters come with its tool definition.";
+
+// ADR 0018 §8 describes both supported versions without probing the host.
+const POWERSHELL_GUIDELINE =
+  "`powershell` runs PowerShell 7 (`pwsh`) when it is installed, and Windows PowerShell 5.1 " +
+  "otherwise. Write commands that work in both: chain them with `;` or `if ($?) { ... }`, not " +
+  "`&&` or `||`.";
+
+const DUAL_SHELL_GUIDELINE =
+  "`bash` and `powershell` are separate shells: write each command in the syntax of the tool you call.";
 
 const INSTRUCTIONS_INTRO =
   "The repository's Project Instructions follow. They describe its conventions: follow them.";
@@ -607,12 +611,14 @@ export function formatSkillCatalog(
 
 function formatToolsSection(
   tools: SystemPromptEnvironment["tools"],
-  toolPromptMetadata: readonly SystemPromptToolMetadata[] | undefined,
+  toolPromptMetadata: readonly ExtensionToolPromptMetadata[] | undefined,
 ): string {
-  if (toolPromptMetadata === undefined || toolPromptMetadata.length === 0) {
-    return ["# Tools", "", ...tools.map(({ name }) => `- ${name}`), "", TOOLS_NOTE].join("\n");
-  }
-  const metadataByName = new Map(toolPromptMetadata.map((item) => [item.name, item]));
+  if (tools.length === 0) return "# Tools\n\nNo tools are registered in this Session.";
+
+  const metadataByName = new Map(toolPromptMetadata?.map((item) => [item.name, item]));
+  const builtInPowerShellGuidelines = tools.some(({ name }) => name === "bash")
+    ? [POWERSHELL_GUIDELINE, DUAL_SHELL_GUIDELINE]
+    : [POWERSHELL_GUIDELINE];
   const toolLines = tools.map(({ name }) => {
     const rawSnippet = metadataByName.get(name)?.promptSnippet;
     const snippet = rawSnippet === undefined ? undefined : collapseWhitespace(rawSnippet);
@@ -621,7 +627,10 @@ function formatToolsSection(
   const guidelines: string[] = [];
   const seenGuidelines = new Set<string>();
   for (const { name } of tools) {
-    for (const raw of metadataByName.get(name)?.promptGuidelines ?? []) {
+    const metadata = metadataByName.get(name);
+    const defaults =
+      name === "powershell" && !metadata?.registeredByExtension ? builtInPowerShellGuidelines : [];
+    for (const raw of metadata?.promptGuidelines ?? defaults) {
       const line = collapseWhitespace(raw);
       if (line.length === 0 || seenGuidelines.has(line)) continue;
       seenGuidelines.add(line);
@@ -675,7 +684,7 @@ function buildSystemPromptWithDiagnostics(
     ROLE,
     planning(tools),
     DISCOVERY,
-    SCRATCHPAD,
+    ...(tools.some(({ name }) => name === "write") ? [SCRATCHPAD] : []),
     COMPLETION,
     OUTCOME_NOTES,
     COMPACTION_SUMMARIES,
@@ -722,7 +731,7 @@ export interface SystemPromptSources {
   readonly tools: ToolRegistry;
   // The host platform, such as process.platform.
   readonly platform: string;
-  readonly toolPromptMetadata?: readonly SystemPromptToolMetadata[];
+  readonly toolPromptMetadata?: readonly ExtensionToolPromptMetadata[];
   readonly extensionSections?: readonly SystemPromptExtensionSection[];
   readonly skills?: readonly SkillCatalogEntry[];
 }
