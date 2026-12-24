@@ -100,6 +100,7 @@ async function onTerminal(drive: (driver: TerminalDriver) => Promise<void>): Pro
   });
 }
 
+// macOS draws key hints as symbols (⇥, ⌃L), so the tests match only the text both styles share.
 describe.skipIf(noPseudoTerminal)("Slash Commands typed into the Full-screen TUI", () => {
   it("selects an exact model and opens the selector for a search without sending a request", async () => {
     await onTerminal(async ({ press, see, sent }) => {
@@ -111,10 +112,10 @@ describe.skipIf(noPseudoTerminal)("Slash Commands typed into the Full-screen TUI
         "the Model selector",
       );
       press(TAB);
-      await see((screen) => screen.includes("Tab available only"), "the All Models view");
+      await see((screen) => screen.includes("available only"), "the All Models view");
       press("\u001b");
       await see(
-        (screen) => screen.includes("Ctrl+L model") && !screen.includes("Select a model"),
+        (screen) => screen.includes("L model") && !screen.includes("Select a model"),
         "the restored Prompt",
       );
       press("/model google/gemini-2.5-flash");
