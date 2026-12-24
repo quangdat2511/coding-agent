@@ -289,6 +289,22 @@ describe("text on the page", () => {
     expect(rows(html)).toEqual(["bash bun test [succeeded]", "    2 pass", "  link end"]);
     expect(html).not.toMatch(/(?!\n)\p{Cc}/u);
   });
+
+  it("has no bidirectional control, which a browser would reorder the text by", () => {
+    const html = render(
+      [
+        toolCall({
+          content: "rm -rf /tmp/x\u202e\u2066evil\u2069\u202c\u001b[31m!\u001b[0m",
+          isError: false,
+        }),
+      ],
+      { title: "fix \u202etoh\u202c login" },
+    );
+
+    expect(rows(html)).toContain("  rm -rf /tmp/xevil!");
+    expect(html).toContain("<h1>fix toh login</h1>");
+    expect(html).not.toMatch(/[\u202A-\u202E\u2066-\u2069]/);
+  });
 });
 
 const toolCall = (

@@ -178,7 +178,10 @@ function spanHtml({ text, tone }: RowSpan): string {
 
 // Rows keep escape sequences for Ink to draw or drop, and a browser would show them as characters.
 function printable(text: string): string {
-  return stripVTControlCharacters(text).replace(/(?![\n\t])\p{Cc}/gu, "");
+  return stripVTControlCharacters(text).replace(
+    /(?![\n\t])[\p{Cc}\u202A-\u202E\u2066-\u2069]/gu,
+    "",
+  );
 }
 
 function htmlText(text: string): string {
