@@ -138,7 +138,7 @@ describe.skipIf(noPseudoTerminal)("Slash Commands typed into the Full-screen TUI
       await see((screen) => screen.includes("› /thinking"), "the typed Thinking Level command");
       press(ENTER);
       await see(
-        (screen) => screen.includes("default · send no value; Model Provider decides"),
+        (screen) => screen.includes("Omit level · provider decides"),
         "the Thinking Level mode",
       );
       press("\u001b");

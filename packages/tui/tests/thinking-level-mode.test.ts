@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "bun:test";
-import { createTestTerminal, KEYS } from "./support/terminal.ts";
+import { createTestTerminal, KEYS, type TestTerminal } from "./support/terminal.ts";
 import {
   hint,
   mountOn,
@@ -14,6 +14,8 @@ const CTRL_T = "\x14";
 const SHIFT_TAB = "\x1b[Z";
 
 afterEach(unmountTui);
+
+const menuRows = (terminal: TestTerminal) => viewport(terminal).map((row) => row.trimStart());
 
 it("offers default and declared levels and keeps the draft and cursor on refusal", async () => {
   const terminal = createTestTerminal(72, 18);
@@ -31,10 +33,16 @@ it("offers default and declared levels and keeps the draft and cursor on refusal
   );
   await terminal.press("keep this draft", CTRL_T);
   await tui.flush();
-  const rows = viewport(terminal);
-  expect(rows).toContain("Thinking Level");
-  expect(rows.join("\n")).toContain("default · send no value; Model Provider decides");
-  expect(rows.join("\n")).toContain("off · explicitly request reasoning off");
+  const rows = menuRows(terminal);
+  expect(rows.slice(0, 7)).toEqual([
+    "Thinking Level",
+    "✓ Set for the next Agent Run",
+    "",
+    "default  Omit level · provider decides",
+    "› ✓ off      Request reasoning off",
+    "low      Light reasoning",
+    "max      Highest declared level",
+  ]);
   expect(rows.join("\n")).not.toContain("medium");
   expect(rows.join("\n")).not.toContain("queued follow-up");
   expect(prompt(terminal)).toContain("keep this draft");
@@ -44,12 +52,12 @@ it("offers default and declared levels and keeps the draft and cursor on refusal
   expect(calls).toHaveLength(1);
   expect(calls[0]).toMatchObject({ id: "thinking.set", args: { level: "off" } });
   expect(hint(terminal)).toContain("selection changed");
-  expect(viewport(terminal)).toContain("Thinking Level");
+  expect(menuRows(terminal)).toContain("Thinking Level");
   await terminal.press(KEYS.enter, KEYS.escape);
   await tui.flush();
   expect(calls).toHaveLength(2);
   expect(calls[1]).toMatchObject({ id: "thinking.set", args: { level: "off" } });
-  expect(viewport(terminal)).not.toContain("Thinking Level");
+  expect(menuRows(terminal)).not.toContain("Thinking Level");
   expect(prompt(terminal)).toContain("keep this draft");
 });
 
@@ -102,7 +110,7 @@ it.each(["standard", "windows"] as const)(
     await terminal.press(CTRL_T, SHIFT_TAB, CTRL_T);
     await tui.flush();
     expect(calls).toHaveLength(4);
-    expect(viewport(terminal)).toContain("Thinking Level");
+    expect(menuRows(terminal)).toContain("Thinking Level");
     expect(terminal.screen().join("\n")).not.toContain("Ctrl+T level");
   },
 );
@@ -119,12 +127,12 @@ it("shows only default on a model without declared levels and explains why stepp
   expect(calls).toHaveLength(0);
   await terminal.press(CTRL_T);
   await tui.flush();
-  expect(viewport(terminal)).toContain("This model declares no Thinking Levels.");
+  expect(menuRows(terminal)).toContain("No levels declared for this model.");
   expect(viewport(terminal).join("\n")).not.toContain("reasoning off");
   await terminal.press(KEYS.down, KEYS.enter);
   await tui.flush();
   expect(calls[0]).toMatchObject({ id: "thinking.set", args: { level: null } });
-  expect(viewport(terminal)).not.toContain("Thinking Level");
+  expect(menuRows(terminal)).not.toContain("Thinking Level");
 });
 
 it("yields to an Approval and cancels the active Agent Run from the mode", async () => {
@@ -139,18 +147,55 @@ it("yields to an Approval and cancels the active Agent Run from the mode", async
   const tui = mountOn(terminal, view, handlers);
   await terminal.press("keep this draft", CTRL_T);
   await tui.flush();
-  expect(viewport(terminal)).toContain("Thinking Level");
+  expect(menuRows(terminal)).toContain("Thinking Level");
 
   tui.update({ ...view, pendingApproval });
   await terminal.press(CTRL_T, SHIFT_TAB);
   await tui.flush();
-  expect(viewport(terminal)).not.toContain("Thinking Level");
+  expect(menuRows(terminal)).not.toContain("Thinking Level");
   expect(calls).toEqual([]);
 
   tui.update(view);
   await terminal.press(KEYS.ctrlC);
   await tui.flush();
   expect(calls).toEqual([{ id: "run.cancel", args: { runId: "active" } }]);
-  expect(viewport(terminal)).toContain("Thinking Level");
+  expect(menuRows(terminal)).toContain("Thinking Level");
   expect(prompt(terminal)).toContain("keep this draft");
+});
+
+it("keeps the applied level separate from focus and scrolls the focused row on resize", async () => {
+  const terminal = createTestTerminal(72, 18);
+  const { handlers, calls } = recordingHandlers({
+    "thinking.set": async () => ({ ok: true }),
+  });
+  const tui = mountOn(
+    terminal,
+    {
+      sessionView: [],
+      session: {
+        ...SESSION,
+        thinkingLevel: "low",
+        thinkingLevels: ["off", "low", "medium", "high", "max"],
+      },
+    },
+    handlers,
+  );
+  await terminal.press(CTRL_T, KEYS.down);
+  await tui.flush();
+  let screen = terminal.screen().join("\n");
+  expect(screen).toContain("✓ low");
+  expect(screen).toContain("›   medium");
+  expect(screen).not.toContain("› ✓ medium");
+  expect(calls).toEqual([]);
+
+  terminal.resize(34, 8);
+  await terminal.press(KEYS.down, KEYS.down, KEYS.down);
+  await tui.flush();
+  screen = terminal.screen().join("\n");
+  expect(screen).toContain("›   max");
+  expect(terminal.screen()).toHaveLength(8);
+
+  await terminal.press(KEYS.enter);
+  await tui.flush();
+  expect(calls[0]).toMatchObject({ id: "thinking.set", args: { level: "max" } });
 });

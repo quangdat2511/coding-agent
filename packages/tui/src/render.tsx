@@ -128,7 +128,7 @@ import {
   nextThinkingLevel,
   openThinkingLevelMode,
   type ThinkingLevelState,
-  thinkingLevelRows,
+  thinkingLevelLayout,
 } from "./thinking-level-mode.ts";
 import type {
   PendingApproval,
@@ -763,7 +763,7 @@ export function mountTui(
     }
     const thinking =
       mode === "thinkingLevel" && input.thinkingLevel !== undefined
-        ? thinkingLevelRows(input.thinkingLevel, viewportHeight, thinkingLevelTop)
+        ? thinkingLevelLayout(input.thinkingLevel, viewportHeight, thinkingLevelTop)
         : undefined;
     if (thinking !== undefined) thinkingLevelTop = thinking.top;
     let settings: SettingsLayout | undefined;
@@ -818,7 +818,8 @@ export function mountTui(
           title={sessionTitle(model.session, home)}
           state={runState(model, columns, now())}
           picker={picker}
-          modelControlRows={selector?.rows ?? thinking?.rows}
+          modelControlRows={selector?.rows}
+          thinkingLevel={thinking}
           modelLines={modelLines}
           settings={settings?.rows}
           widgets={frame.widgets > 0 ? widgets : []}

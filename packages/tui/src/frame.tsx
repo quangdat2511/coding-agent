@@ -16,6 +16,8 @@ import type { SettingsRow } from "./settings-layout.ts";
 import { SettingsView } from "./settings-view.tsx";
 import { useTerminalInput, type WheelDirection } from "./terminal-input.ts";
 import { fit, oneLine, oneRow, truncate } from "./text.ts";
+import type { ThinkingLevelLayout } from "./thinking-level-mode.ts";
+import { ThinkingLevelView } from "./thinking-level-view.tsx";
 import type {
   ExtensionStyledSpan,
   ModelControlRow,
@@ -246,6 +248,7 @@ export function Frame({
   state,
   picker,
   modelControlRows,
+  thinkingLevel,
   modelLines,
   settings,
   widgets,
@@ -275,6 +278,7 @@ export function Frame({
   // The rows of the Session picker while it is open, drawn in place of the Session view.
   picker: readonly PickerRow[] | undefined;
   modelControlRows: readonly ModelControlRow[] | undefined;
+  thinkingLevel: ThinkingLevelLayout | undefined;
   modelLines: readonly string[];
   settings: readonly SettingsRow[] | undefined;
   // The rows of the Extension Widgets, as many as the layout gives them: all or none.
@@ -331,6 +335,8 @@ export function Frame({
         <Sides height={layout.sessionViewHeight} inner={inner}>
           {picker !== undefined ? (
             <PickerView rows={picker} height={layout.sessionViewHeight} />
+          ) : thinkingLevel !== undefined ? (
+            <ThinkingLevelView layout={thinkingLevel} columns={inner} />
           ) : modelControlRows !== undefined ? (
             <Box flexDirection="column" height={layout.sessionViewHeight}>
               {modelControlRows.map((row, index) => {

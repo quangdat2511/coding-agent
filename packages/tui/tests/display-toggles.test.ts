@@ -340,7 +340,7 @@ describe("thinking.toggle", () => {
     await tui.flush();
     await terminal.press(CTRL_T);
     await tui.flush();
-    expect(shown(terminal)).toContain("Thinking Level");
+    expect(shown(terminal).map((row) => row.trimStart())).toContain("Thinking Level");
     await terminal.press(KEYS.escape);
     await tui.flush();
     expect(shown(terminal)).toContain("  Check the retry first.");
