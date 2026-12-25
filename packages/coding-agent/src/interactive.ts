@@ -57,7 +57,7 @@ import {
   type WorkspaceSettings,
 } from "./run-config.ts";
 import { savedSessionName } from "./saved-session.ts";
-import { resolveScopedModels, scopedModelsNotice } from "./scoped-models.ts";
+import { createScopedModels, scopedModelsNotice } from "./scoped-models.ts";
 import { pickSessionById, resumeLine } from "./session-by-id.ts";
 import {
   createSessionController,
@@ -82,7 +82,6 @@ import {
   type DefaultModel,
   modelProblemMessage,
   resolveSessionModel,
-  scopedThinkingLevelOf,
 } from "./session-model.ts";
 import { projectSessionModelList } from "./session-model-list.ts";
 import { sessionNamer } from "./session-name.ts";
@@ -413,17 +412,18 @@ export async function runInteractiveWithDirectory(
       .map(({ message }) => redact(message));
     const getSettings = () => settingsManager.getSettings();
     // Resolved at each call, so an Extension Reload or a sign-in needs no other step.
-    const scopedEntries = () =>
-      resolveScopedModels(
-        getSettings().scopedModels,
-        keptScopedModelPositions(settingsManager.getSourceRaw("scopedModels")),
-        providerDirectory.reader.snapshot(),
-        redact,
-      );
+    const scopedModels = createScopedModels(
+      () => ({
+        scopedModels: getSettings().scopedModels,
+        positions: keptScopedModelPositions(settingsManager.getSourceRaw("scopedModels")),
+        snapshot: providerDirectory.reader.snapshot(),
+      }),
+      redact,
+    );
     const scopedModelNotices = (): readonly string[] => {
       const { source } = settingsManager.inspect("scopedModels");
       const file = source === "repo" ? REPO_SETTINGS_LABEL : GLOBAL_SETTINGS_LABEL;
-      const notice = scopedModelsNotice(scopedModelProblems, scopedEntries(), file);
+      const notice = scopedModelsNotice(scopedModelProblems, scopedModels.entries(), file);
       return notice === undefined ? [] : [notice];
     };
 
@@ -654,10 +654,8 @@ export async function runInteractiveWithDirectory(
     }
     const cacheRetention = resolveCacheRetention(undefined, safeEnv);
     const modelSettings = liveModelSettings(getSettings);
-    const scopedThinkingLevel = (model: Model) =>
-      scopedThinkingLevelOf(model, modelSettings.scopedModels, providerDirectory);
     const configuredThinkingLevelFor = (model: Model) =>
-      scopedThinkingLevel(model) ?? modelSettings.defaultThinkingLevel;
+      scopedModels.thinkingLevelOf(model) ?? modelSettings.defaultThinkingLevel;
     const { thinking } = options.args;
     let thinkingLevel: ThinkingLevel | undefined;
     if (thinking !== undefined && thinking !== "default") {
@@ -667,20 +665,7 @@ export async function runInteractiveWithDirectory(
         return refused;
       }
       thinkingLevel = thinking;
-    } else if (thinking === undefined) {
-      const carried = openingThinkingLevel(
-        chosen.value.model,
-        resumed?.lastTurn,
-        configuredThinkingLevelFor,
-        chosen.value.variant,
-      );
-      thinkingLevel = carried.thinkingLevel;
-      if (carried.notice !== undefined) startupNotices.push(carried.notice);
     }
-    const runs = prepared.withModel({
-      ...chosen.value,
-      ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
-    });
     const check = (identity: ModelId): CheckedModel => {
       const checked = resolveModelSettings(identity, providerDirectory);
       if (checked.ok) return checked;
@@ -778,8 +763,23 @@ export async function runInteractiveWithDirectory(
         checkUnloaded: resumed !== undefined,
       }) ?? [];
     await extensionRuntime?.dispatchSessionStart(resumed !== undefined ? "resume" : "startup");
-    // An Extension can still register a Model Provider at `session_start`.
+    // An Extension can still register a Model Provider at `session_start`, so the Scoped Models
+    // resolve only now, for their notice and for the Session's level alike.
     startupNotices.push(...scopedModelNotices());
+    if (thinking === undefined) {
+      const carried = openingThinkingLevel(
+        chosen.value.model,
+        resumed?.lastTurn,
+        configuredThinkingLevelFor,
+        chosen.value.variant,
+      );
+      thinkingLevel = carried.thinkingLevel;
+      if (carried.notice !== undefined) startupNotices.push(carried.notice);
+    }
+    const runs = prepared.withModel({
+      ...chosen.value,
+      ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+    });
     session = {
       ...session,
       file: startupFile,
@@ -829,15 +829,17 @@ export async function runInteractiveWithDirectory(
       // The Trust dialog's choice saves through Project Trust and then runs this same `/reload`
       // (ADR 0020 §7.1).
       projectTrust,
-      reloadSettings: () =>
-        reloadSettingsNotices(settingsManager, redact, {
+      reloadSettings: () => {
+        scopedModels.beginReload();
+        return reloadSettingsNotices(settingsManager, redact, {
           refreshProjectTrust: () => trust.refresh(),
           onErrors: (errors) => {
             scopedModelProblems = errors
               .filter(({ key }) => key === "scopedModels")
               .map(({ message }) => redact(message));
           },
-        }),
+        });
+      },
       models: {
         check,
         thinkingLevels: ({ provider, id }) => {
@@ -847,8 +849,8 @@ export async function runInteractiveWithDirectory(
             : supportedThinkingLevels(model, providerDirectory.execution.variant(provider));
         },
         prepare: prepared.withModel,
-        scopedEntries,
-        scopedThinkingLevel,
+        scopedEntries: scopedModels.entries,
+        scopedThinkingLevel: scopedModels.thinkingLevelOf,
         list: (current) => {
           const list = projectSessionModelList(
             providerDirectory.reader.snapshot(),
@@ -926,67 +928,71 @@ export async function runInteractiveWithDirectory(
           };
         },
         async reload(currentSessionId) {
-          const preflight = await prepared.checkProjectInstructions?.();
-          if (preflight !== undefined && !preflight.ok) {
-            return { ok: false, message: preflight.message };
-          }
-          // Invalidate completions started before or during reload so stale async results are dropped (ADR 0014 §3.3).
-          invalidateCompletions();
-          // Phase 1 (after teardown & cache eviction): static Skill discovery (`cli` -> `user` ->
-          // `repo`) and conditional `read_skill` in `baseTools` before Extension `setup()` runs
-          // (ADR 0015 §6.4).
-          let staticReloadedSkills: SkillDiscoveryResult | undefined;
-          const reloaded = await runtime.reload(currentSessionId, {
-            prepareBaseTools: async () => {
-              staticReloadedSkills = await discoverSkills({
-                ...skillDiscoveryOptions,
-                mode: "reload",
-              });
-              return prepared.prepareReloadBaseTools?.(staticReloadedSkills.skills);
-            },
-            deferSessionStart: true,
-          });
-          invalidateCompletions();
-          extensionProblems = reloaded.notices.map(redact);
-          if (staticReloadedSkills === undefined) {
-            throw new Error("Static Skill discovery did not run during reload");
-          }
-          // Phase 2: fire `resources_discover("reload")`, merge Extension Skills, update `read_skill`.
-          const finalReloadedSkills = await mergeDiscoveredSkills(
-            runtime,
-            staticReloadedSkills,
-            "reload",
-          );
-          prepared.finalizeReloadSkills?.(finalReloadedSkills.skills);
-          const rebuilt = await prepared.rebuildSystemPrompt("reload");
-          await runtime.dispatchSessionStart("reload");
-          const skillNotices = finalReloadedSkills.diagnostics.map((diag) =>
-            formatSkillNotice(diag, redact),
-          );
-          if (!rebuilt.ok) {
+          try {
+            const preflight = await prepared.checkProjectInstructions?.();
+            if (preflight !== undefined && !preflight.ok) {
+              return { ok: false, message: preflight.message };
+            }
+            // Invalidate completions started before or during reload so stale async results are dropped (ADR 0014 §3.3).
+            invalidateCompletions();
+            // Phase 1 (after teardown & cache eviction): static Skill discovery (`cli` -> `user` ->
+            // `repo`) and conditional `read_skill` in `baseTools` before Extension `setup()` runs
+            // (ADR 0015 §6.4).
+            let staticReloadedSkills: SkillDiscoveryResult | undefined;
+            const reloaded = await runtime.reload(currentSessionId, {
+              prepareBaseTools: async () => {
+                staticReloadedSkills = await discoverSkills({
+                  ...skillDiscoveryOptions,
+                  mode: "reload",
+                });
+                return prepared.prepareReloadBaseTools?.(staticReloadedSkills.skills);
+              },
+              deferSessionStart: true,
+            });
+            invalidateCompletions();
+            extensionProblems = reloaded.notices.map(redact);
+            if (staticReloadedSkills === undefined) {
+              throw new Error("Static Skill discovery did not run during reload");
+            }
+            // Phase 2: fire `resources_discover("reload")`, merge Extension Skills, update `read_skill`.
+            const finalReloadedSkills = await mergeDiscoveredSkills(
+              runtime,
+              staticReloadedSkills,
+              "reload",
+            );
+            prepared.finalizeReloadSkills?.(finalReloadedSkills.skills);
+            const rebuilt = await prepared.rebuildSystemPrompt("reload");
+            await runtime.dispatchSessionStart("reload");
+            const skillNotices = finalReloadedSkills.diagnostics.map((diag) =>
+              formatSkillNotice(diag, redact),
+            );
+            if (!rebuilt.ok) {
+              return {
+                ok: false,
+                message: rebuilt.message,
+                skills: finalReloadedSkills.skills,
+                notices: [...reloaded.notices, ...skillNotices],
+              };
+            }
+            const { loaded, failed, skipped, notices } = reloaded;
             return {
-              ok: false,
-              message: rebuilt.message,
+              ok: true,
+              loaded,
+              failed,
+              skipped,
+              systemPrompt: rebuilt.systemPrompt,
+              ...(rebuilt.toolNames === undefined ? {} : { toolNames: rebuilt.toolNames }),
               skills: finalReloadedSkills.skills,
-              notices: [...reloaded.notices, ...skillNotices],
+              notices: [
+                ...notices,
+                ...skippedInstructionsNotices(rebuilt.skipped),
+                ...skillNotices,
+                ...skillCatalogNotice(rebuilt.skillCatalogDiagnostic, redact),
+              ],
             };
+          } finally {
+            scopedModels.endReload();
           }
-          const { loaded, failed, skipped, notices } = reloaded;
-          return {
-            ok: true,
-            loaded,
-            failed,
-            skipped,
-            systemPrompt: rebuilt.systemPrompt,
-            ...(rebuilt.toolNames === undefined ? {} : { toolNames: rebuilt.toolNames }),
-            skills: finalReloadedSkills.skills,
-            notices: [
-              ...notices,
-              ...skippedInstructionsNotices(rebuilt.skipped),
-              ...skillNotices,
-              ...skillCatalogNotice(rebuilt.skillCatalogDiagnostic, redact),
-            ],
-          };
         },
       },
     });

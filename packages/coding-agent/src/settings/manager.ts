@@ -185,6 +185,8 @@ export class SettingsManager {
   };
   #sequence = 0;
   #resolutions = new Map<string, SettingResolution>();
+  // Kept with the resolutions, because a reload changes one tier before the other.
+  #sourceRaws = new Map<string, unknown>();
   // The problems of each key at the last resolution, kept after `drainErrors()` for the headless
   // check.
   #problems = new Map<string, readonly SettingsError[]>();
@@ -326,11 +328,9 @@ export class SettingsManager {
   }
 
   // The value of the file that gives a key's effective value, as written, before its check. Like the
-  // effective value, it stays when a reload cannot read the file.
+  // effective value, it stays while a reload still reads the files, and when it cannot read one.
   getSourceRaw(key: string): unknown {
-    const { source } = this.inspect(key);
-    if (source !== "global" && source !== "repo") return undefined;
-    return structuredClone(readPath(this.#tiers[source] ?? {}, keySegments(key)));
+    return this.#sourceRaws.get(key);
   }
 
   set(key: string, value: unknown, scope: SettingScope): Promise<SettingsWriteOutcome> {
@@ -560,6 +560,7 @@ export class SettingsManager {
       SettingsObject
     >;
     const resolutions: SettingResolution[] = [];
+    const sourceRaws = new Map<string, unknown>();
     const keyProblems = new Map<string, readonly SettingsError[]>();
     for (const descriptor of this.#keys.values()) {
       const resolved = resolveSetting(descriptor, tiers, this.#files);
@@ -568,6 +569,11 @@ export class SettingsManager {
       keyProblems.set(descriptor.key, resolved.problems);
       if (descriptor.headlessRelevant || !this.#readOnly) problems.push(...resolved.problems);
       const segments = keySegments(descriptor.key);
+      const { source } = resolution;
+      if (source === "global" || source === "repo") {
+        const raw = readPath(tiers[source] ?? {}, segments);
+        sourceRaws.set(descriptor.key, structuredClone(raw));
+      }
       const place = (tree: SettingsObject, value: unknown) => {
         if (value !== undefined) applyPatch(tree, segments, cloneSettings(value));
       };
@@ -586,6 +592,7 @@ export class SettingsManager {
     );
     this.#effective = effective;
     this.#problems = keyProblems;
+    this.#sourceRaws = sourceRaws;
     this.#resolutions = new Map(
       resolutions.map((resolution) => [
         resolution.key,

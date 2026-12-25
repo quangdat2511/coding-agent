@@ -767,8 +767,8 @@ describe("the Settings File", () => {
     await waitFor(() => run.tui.mounted(), "the TUI");
     const scopeNotice = "Ignored scopedModels in settings.json: it must be an array.";
     expect(notices(run.tui.latest())).toEqual([
-      "Adjusted Thinking Level from off to low for google/gemini-3.5-flash-lite.",
       scopeNotice,
+      "Adjusted Thinking Level from off to low for google/gemini-3.5-flash-lite.",
     ]);
     await runCodingTask(run.tui, "first");
     const edited = JSON.stringify({
@@ -3232,7 +3232,7 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
         expect(await run.tui.cycleModel("next")).toEqual({ ok: true });
         expect(current(run.tui)).toEqual(PRO);
         expect(run.tui.latest().session.thinkingLevel).toBe("high");
-        expect(notices(run.tui.latest()).at(-2)).toContain("from low to high");
+        expect(notices(run.tui.latest()).at(-1)).toEndWith("Adjusted low → high.");
         // The first duplicate wins, so its missing level does not become the second one's.
         expect(await run.tui.cycleModel("next")).toEqual({ ok: true });
         expect(current(run.tui)).toEqual(shown(lite));
@@ -3312,6 +3312,133 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
         expect(await run.tui.cycleModel("next")).toEqual({ ok: true });
         expect(current(run.tui)).toEqual({ provider: "late", id: "late-model" });
       } finally {
+        await quit(run);
+      }
+    });
+
+    // An Extension that registers one Model Provider for each id.
+    const providersExtension = (ids: readonly string[], model = "shared") =>
+      ids
+        .map(
+          (id) => `api.registerProvider({ id: "${id}", variant: "chat_completions",
+            baseUrl: "http://127.0.0.1:9", apiKeyEnv: "OPENAI_API_KEY",
+            models: [{ id: ${JSON.stringify(model)} }] });`,
+        )
+        .join("\n");
+
+    it.each([
+      { name: "a full reference", entry: "alpha/shared", otherId: "alpha/shared" },
+      { name: "a model id alone", entry: "shared", otherId: "shared" },
+    ])("never moves $name to another provider's model on Reload", async ({ entry, otherId }) => {
+      const path = join(repoRoot, "providers.ts");
+      const extension = (withAlpha: boolean) =>
+        writeFile(
+          path,
+          `export default (api) => {
+            ${withAlpha ? providersExtension(["alpha"]) : providersExtension(["beta"], otherId)}
+          };`,
+        );
+      await extension(true);
+      await saveScopedModels(lite.id, entry);
+      const run = start({
+        extensions: [path],
+        env: offlineEnv({ OPENAI_API_KEY: secret }),
+        prepare: undefined,
+        launcher: realLauncher(),
+      });
+      try {
+        await waitFor(() => run.tui.mounted(), "the TUI");
+        await extension(false);
+        expect(await run.tui.reloadExtensions()).toMatchObject({ ok: true });
+        expect(await run.tui.cycleModel("next")).toMatchObject({
+          reason: { code: "no_other_scoped_model" },
+        });
+        const listed = await run.tui.act("model.list", {});
+        expect(listed.ok && listed.problems).toContain(
+          "Scoped models: skipped entry 2 (not a known model) in settings.json.",
+        );
+
+        await extension(true);
+        expect(await run.tui.reloadExtensions()).toMatchObject({ ok: true });
+        expect(await run.tui.cycleModel("next")).toEqual({ ok: true });
+        expect(current(run.tui)).toEqual({ provider: "alpha", id: "shared" });
+      } finally {
+        await quit(run);
+      }
+    });
+
+    it("opens with the level of the entries as they resolve after session_start", async () => {
+      const path = join(repoRoot, "late-duplicate.ts");
+      await writeFile(
+        path,
+        `export default (api) => { api.on("session_start", () => {
+          ${providersExtension(["late"], lite.id)}
+        }); };`,
+      );
+      await writeFile(
+        join(agentHome, "settings.json"),
+        JSON.stringify({
+          defaultThinkingLevel: "low",
+          scopedModels: [{ model: lite.id, thinkingLevel: "max" }],
+        }),
+      );
+      const run = start({
+        extensions: [path],
+        env: offlineEnv({ OPENAI_API_KEY: secret }),
+        prepare: undefined,
+        launcher: realLauncher(),
+      });
+      try {
+        await waitFor(() => run.tui.mounted(), "the TUI");
+        expect(notices(run.tui.latest())).toContain(
+          "Scoped models: skipped entry 1 (names more than one model) in settings.json.",
+        );
+        expect(run.tui.latest().session.thinkingLevel).toBe("low");
+      } finally {
+        await quit(run);
+      }
+    });
+
+    it("keeps entries and positions together while a Reload still reads the Settings Files", async () => {
+      await saveScopedModels("glob*", "future/model");
+      const repoRead = Promise.withResolvers<void>();
+      const reached = Promise.withResolvers<void>();
+      let reloading = false;
+      const run = start({
+        createSettingsManager: (options) => {
+          const disk = new DiskSettingsStorage({ home: options.home, repoRoot: options.repoRoot });
+          const storage: SettingsStorage = {
+            globalPath: disk.globalPath,
+            ...(disk.repo === undefined ? {} : { repo: disk.repo }),
+            repoStatus: async () => {
+              if (reloading) {
+                reached.resolve();
+                await repoRead.promise;
+              }
+              return await disk.repoStatus();
+            },
+            read: (scope) => disk.read(scope),
+            update: (scope, change) => disk.update(scope, change),
+          };
+          return SettingsManager.fromStorage(storage, options);
+        },
+      });
+      const problems = async () => {
+        const listed = await run.tui.act("model.list", {});
+        return listed.ok ? listed.problems.join(" ") : "";
+      };
+      try {
+        await waitFor(() => run.tui.mounted(), "the TUI");
+        await saveScopedModels("future/model");
+        reloading = true;
+        const reload = run.tui.reloadExtensions();
+        await reached.promise;
+        expect(await problems()).toContain("Skipped entry 2 (not a known model)");
+        repoRead.resolve();
+        await reload;
+        expect(await problems()).toContain("skipped entry 1 (not a known model)");
+      } finally {
+        repoRead.resolve();
         await quit(run);
       }
     });

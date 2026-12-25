@@ -1,6 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import type { ProviderDirectorySnapshot } from "../src/provider-directory.ts";
-import { nextScopedModel, resolveScopedModels, scopedModelsNotice } from "../src/scoped-models.ts";
+import {
+  createScopedModels,
+  nextScopedModel,
+  resolveScopedModels,
+  scopedModelsNotice,
+} from "../src/scoped-models.ts";
 
 const secret = "sk-test-credential-value";
 const redact = (text: string) => text.replaceAll(secret, "[redacted]");
@@ -28,9 +33,11 @@ const snapshot = {
 
 const resolve = (...models: readonly string[]) =>
   resolveScopedModels(
-    models.map((model) => ({ model })),
-    models.map((_, index) => index + 1),
-    snapshot,
+    {
+      scopedModels: models.map((model) => ({ model })),
+      positions: models.map((_, index) => index + 1),
+      snapshot,
+    },
     redact,
   );
 
@@ -102,19 +109,66 @@ describe("resolving Scoped Models", () => {
 
   it("keeps the first duplicate's level, and redacts a credential in the original text", () => {
     const entries = resolveScopedModels(
-      [
-        { model: "one" },
-        { model: "alpha/one", thinkingLevel: "high" },
-        { model: `alpha/${secret}`, thinkingLevel: "low" },
-      ],
-      [2, 4, 5],
-      snapshot,
+      {
+        scopedModels: [
+          { model: "one" },
+          { model: "alpha/one", thinkingLevel: "high" },
+          { model: `alpha/${secret}`, thinkingLevel: "low" },
+        ],
+        positions: [2, 4, 5],
+        snapshot,
+      },
       redact,
     );
     expect(entries.map(({ thinkingLevel }) => thinkingLevel)).toEqual([undefined, "high", "low"]);
     expect(entries.map(({ cycles }) => cycles)).toEqual([true, false, false]);
     expect(entries[1]).toMatchObject({ reason: { message: "repeats entry 2" } });
     expect(entries[2]?.reference).toBe("alpha/[redacted]");
+  });
+});
+
+describe("the model that an entry names", () => {
+  const withProviders = (...providers: readonly unknown[]) =>
+    ({ revision: 1, providers, problems: [] }) as unknown as ProviderDirectorySnapshot;
+  const alpha = provider("alpha", ["shared"]);
+  const beta = provider("beta", ["shared", "alpha/shared"]);
+  const other = { provider: "beta", id: "shared" };
+
+  function scoped(...texts: readonly string[]) {
+    const source = {
+      scopedModels: texts.map((model) => ({ model, thinkingLevel: "high" as const })),
+      positions: texts.map((_, index) => index + 1),
+      snapshot: withProviders(alpha),
+    };
+    return { source, models: createScopedModels(() => source, redact) };
+  }
+
+  it("stays while its Model Provider is gone, and is not kept from the middle of a Reload", () => {
+    const { source, models } = scoped("shared", "late");
+    models.beginReload();
+    source.snapshot = withProviders(beta, provider("gone", ["late"]));
+    expect(models.entries()).toMatchObject([
+      { cycles: false, model: { provider: "alpha", id: "shared" }, reason: { code: "unknown" } },
+      { cycles: true, model: { provider: "gone", id: "late" } },
+    ]);
+    expect(models.thinkingLevelOf(other)).toBeUndefined();
+    source.snapshot = withProviders(alpha, beta, provider("final", ["late"]));
+    models.endReload();
+    expect(models.entries()).toMatchObject([
+      { cycles: true, model: { provider: "alpha", id: "shared" } },
+      { cycles: true, model: { provider: "final", id: "late" } },
+    ]);
+    expect(models.thinkingLevelOf({ provider: "alpha", id: "shared" })).toBe("high");
+  });
+
+  it("is chosen again once the person has removed the entry", () => {
+    const { source, models } = scoped("shared");
+    models.entries();
+    source.scopedModels = [];
+    models.entries();
+    source.scopedModels = [{ model: "shared", thinkingLevel: "high" }];
+    source.snapshot = withProviders(beta);
+    expect(models.entries()).toMatchObject([{ cycles: true, model: other }]);
   });
 });
 

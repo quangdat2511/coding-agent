@@ -510,7 +510,8 @@ Note.
 - **Amendment (CDA-382).** A Scoped Model's level applies when a Session with no Model Turn opens
   and at each model change, including a cycle. When several entries name one model, the first one
   gives the level, even if it has none. At a model change, an entry with no level carries the
-  current level.
+  current level. At startup the Scoped Models resolve after `session_start`, for the level and the
+  startup notice alike.
 - The Google adapter sends a Provider Signature only when the Assistant Message's model equals the
   request's (ADR 0004 §10). Gemini 3 validates signatures only in the current turn, and a resumed
   run starts with a new Coding Task, so the signatures it drops sit in earlier turns. Google's
@@ -1524,11 +1525,14 @@ for inspection does not advance its activity (§4.12).
   the next Agent Run that `model.select` has. With no usable entry it is refused with
   `no_scoped_models`, and with only the current model with `no_other_scoped_model`. It never moves
   through every Available Model instead.
-- **Amendment (CDA-382).** Every valid entry keeps its place. An unknown or ambiguous Model
-  Reference, a missing credential, a blocked configuration and a repeat of an earlier entry's model
-  each skip the entry with a reason. After the Extensions load, one startup notice joins the
-  Settings File's problems with the unknown, ambiguous and repeated entries. It names entries by
-  position and Settings File, never by their text. Missing credentials and blocked configurations add no notice.
+- **Amendment (CDA-382).** Every valid entry keeps its place. An entry that has named a model keeps
+  naming that `{ provider, id }` until the person changes the entry's text or Coding Agent exits.
+  While the model is gone the entry is skipped, and no other model takes its place. An unknown or
+  ambiguous Model Reference, a missing credential, a blocked configuration and a repeat of an
+  earlier entry's model each skip the entry with a reason. After the Extensions load, one startup
+  notice joins the Settings File's problems with the unknown, ambiguous and repeated entries. It
+  names entries by position and Settings File, never by their text. Missing credentials and blocked
+  configurations add no notice.
 
 **Amendment (CDA-376) — `coding-agent models`.** This command lists the models that a person can
 select, or with `--all` every known model:
