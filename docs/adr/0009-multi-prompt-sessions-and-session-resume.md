@@ -1261,9 +1261,9 @@ search query. It never writes the Settings File.
 #### 8.5b Thinking Level mode
 
 **Amendment (CDA-383).** The Thinking Level mode fills the Frame in place of the Session view and
-Queue strip. It keeps the Prompt draft and the Session Usage row. Approvals and Extension Dialogs
-keep priority in the overlay slot. The list starts with `default`, followed by the selected
-model's declared Thinking Levels in off-to-max order. Default sends no value and lets the Model
+Queue strip. It keeps the Prompt draft and the Session Usage row. Approvals, Extension Dialogs,
+and the login dialog keep priority in the overlay slot (§8.2). The list starts with `default`,
+followed by the selected model's declared Thinking Levels in off-to-max order. Default sends no value and lets the Model
 Provider decide. Off explicitly requests reasoning off. A model with no declared levels shows
 only default and says so. The list opens on the current level and Up and Down move without wrapping.
 
