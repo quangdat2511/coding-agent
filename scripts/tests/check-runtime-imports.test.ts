@@ -32,13 +32,14 @@ afterEach(async () => {
 });
 
 describe("RUNTIME_IMPORT_ENTRIES", () => {
-  it("checks the leaf packages, the Ink-free TUI format entry and the headless path", () => {
+  it("checks the leaf packages, the Ink-free TUI entries and the headless path", () => {
     expect(RUNTIME_IMPORT_ENTRIES.map(({ name, path }) => [name, path])).toEqual([
       ["@coding-agent/ai", "packages/ai/src/index.ts"],
       ["@coding-agent/agent-core", "packages/agent-core/src/index.ts"],
       ["@coding-agent/tools", "packages/tools/src/index.ts"],
       ["@coding-agent/tui", "packages/tui/src/index.ts"],
       ["@coding-agent/tui/format", "packages/tui/src/format.ts"],
+      ["@coding-agent/tui/session-html", "packages/tui/src/session-html.ts"],
       ["coding-agent headless path", "packages/coding-agent/src/headless.ts"],
     ]);
   });
@@ -74,6 +75,35 @@ describe("the headless path", () => {
     expect(violations).toHaveLength(1);
     expect(violations[0]).toStartWith("coding-agent headless path: forbidden runtime import: ");
     expect(violations[0]).toContain('"@coding-agent/tui"');
+  });
+});
+
+describe("the Session Export entry", () => {
+  const sessionHtml = entryNamed("@coding-agent/tui/session-html");
+
+  it.each([
+    ["Ink", 'import { Text } from "ink";\nexport const label = Text;\n', '"ink"'],
+    [
+      "a React subpath",
+      'import { jsx } from "react/jsx-runtime";\nexport const render = jsx;\n',
+      '"react/jsx-runtime"',
+    ],
+    [
+      "a sibling package",
+      'import { getModel } from "@coding-agent/ai";\nexport const model = getModel;\n',
+      '"@coding-agent/ai"',
+    ],
+  ])("rejects %s reached through the row layouts", async (_, rows, specifier) => {
+    const root = await repository({
+      "packages/tui/src/session-html.ts": 'export * from "./rows.ts";\n',
+      "packages/tui/src/rows.ts": rows,
+    });
+
+    const violations = await findRuntimeImportViolations(root, sessionHtml);
+
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toStartWith("@coding-agent/tui/session-html: forbidden runtime import: ");
+    expect(violations[0]).toContain(specifier);
   });
 });
 

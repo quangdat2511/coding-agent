@@ -27,6 +27,8 @@ type Entry<Kind extends SessionViewEntry["kind"]> = Extract<SessionViewEntry, { 
 
 const TAB = "    ";
 const ESC = "\u001b";
+const BEL = "\u0007";
+const BEL_ENDED_SEQUENCE = new RegExp(`(${ESC}\\]\\P{Cc}*)${BEL}`, "gu");
 const INDENT = "  ";
 // How many rows of Tool Progress an executing call shows.
 export const PROGRESS_ROWS = 5;
@@ -366,6 +368,18 @@ function noteLines(entry: Entry<"compaction">): number {
 }
 
 function compactionLines(entry: Entry<"compaction">, columns: number, view: DisplayView): Line[] {
+  const lines = compactionStatusLines(entry, columns);
+  if (!hasCompactionNotes(entry)) {
+    return lines;
+  }
+  if (view.details === "collapsed") {
+    const summary = `▸ ${compactionNotesSummary(entry)}${shows(view.detailsKey)}`;
+    return [...lines, ...toned(indented(summary, columns), "meta")];
+  }
+  return [...lines, ...compactionNotesLines(entry, columns)];
+}
+
+export function compactionStatusLines(entry: Entry<"compaction">, columns: number): Line[] {
   const { contextTokensBefore: before, contextTokensAfter: after } = entry;
   const tokens =
     entry.status === "completed" && before !== undefined && after !== undefined
@@ -381,30 +395,28 @@ function compactionLines(entry: Entry<"compaction">, columns: number, view: Disp
       lines.push(...toned(indented(AUTOMATIC_OFF, columns), "warning"));
     }
   }
-  if (!hasCompactionNotes(entry)) {
-    return lines;
-  }
-  if (view.details === "collapsed") {
-    const read = entry.readFiles?.length ?? 0;
-    const modified = entry.modifiedFiles?.length ?? 0;
-    const summary = `▸ ${counted(noteLines(entry), "line")} of notes, ${counted(read, "file")} read, ${modified} modified${shows(view.detailsKey)}`;
-    return [...lines, ...toned(indented(summary, columns), "meta")];
-  }
+  return lines;
+}
+
+export function compactionNotesSummary(entry: Entry<"compaction">): string {
+  const read = entry.readFiles?.length ?? 0;
+  const modified = entry.modifiedFiles?.length ?? 0;
+  return `${counted(noteLines(entry), "line")} of notes, ${counted(read, "file")} read, ${modified} modified`;
+}
+
+export function compactionNotesLines(entry: Entry<"compaction">, columns: number): Line[] {
   const fileList = (label: string, paths: readonly string[] | undefined) =>
     paths === undefined || paths.length === 0
       ? []
       : indented(`${label}: ${paths.join(", ")}`, columns);
-  return [
-    ...lines,
-    ...toned(
-      [
-        ...indented(entry.notes ?? "", columns),
-        ...fileList("read", entry.readFiles),
-        ...fileList("modified", entry.modifiedFiles),
-      ],
-      "meta",
-    ),
-  ];
+  return toned(
+    [
+      ...indented(entry.notes ?? "", columns),
+      ...fileList("read", entry.readFiles),
+      ...fileList("modified", entry.modifiedFiles),
+    ],
+    "meta",
+  );
 }
 
 function counted(count: number, noun: string): string {
@@ -442,5 +454,6 @@ function toDisplayText(text: string): string {
   return text
     .replace(/\r\n?/g, "\n")
     .replace(/\t/g, TAB)
+    .replace(BEL_ENDED_SEQUENCE, `$1${ESC}\\`)
     .replace(/\p{Cc}/gu, (char) => (char === "\n" || char === ESC || char >= "\u0080" ? char : ""));
 }

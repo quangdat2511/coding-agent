@@ -24,12 +24,17 @@ const leafPackage = (name: string): RuntimeImportEntry => ({
 });
 
 // ADR 0004 §9: a leaf package imports its siblings for types only. ADR 0004 §10 (CDA-206): the
-// TUI's format entry and the headless path never load Ink or React.
+// TUI's format and session-html entries and the headless path never load Ink or React.
 export const RUNTIME_IMPORT_ENTRIES: readonly RuntimeImportEntry[] = [
   ...["ai", "agent-core", "tools", "tui"].map(leafPackage),
   {
     name: "@coding-agent/tui/format",
     path: "packages/tui/src/format.ts",
+    forbidden: [SIBLING_PACKAGE, RENDERER],
+  },
+  {
+    name: "@coding-agent/tui/session-html",
+    path: "packages/tui/src/session-html.ts",
     forbidden: [SIBLING_PACKAGE, RENDERER],
   },
   {

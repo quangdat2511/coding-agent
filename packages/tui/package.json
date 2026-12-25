@@ -6,7 +6,8 @@
   "main": "src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./format": "./src/format.ts"
+    "./format": "./src/format.ts",
+    "./session-html": "./src/session-html.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"
