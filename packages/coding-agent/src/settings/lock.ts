@@ -38,6 +38,7 @@ export interface SettingsLockOptions {
   readonly sleep?: (ms: number) => Promise<void>;
   readonly platform?: NodeJS.Platform;
   readonly files?: SettingsLockFiles;
+  readonly signal?: AbortSignal;
   // Defaults to SETTINGS_LOCK_MAX_AGE_MS.
   readonly maxAgeMs?: number;
   // Defaults to SETTINGS_LOCK_WAIT_MS.
@@ -209,6 +210,7 @@ export async function withSettingsLock<T>(
   let holder: string | undefined;
   let delay = FIRST_RETRY_MS;
   for (;;) {
+    options.signal?.throwIfAborted();
     const found = await acquire(lockPath);
     if (found === true) break;
     // A lock with other text is a new holder, so the one before it let go.
@@ -225,6 +227,7 @@ export async function withSettingsLock<T>(
   }
   try {
     await removeLeftoverGuards();
+    options.signal?.throwIfAborted();
     return await body();
   } finally {
     try {

@@ -1013,6 +1013,7 @@ export async function runInteractiveWithDirectory(
     stopSettingsListening();
     await extensionRuntime?.waitForObservers().catch(() => undefined);
     await extensionRuntime?.shutdown("quit").catch(() => undefined);
+    await effectiveStartup.waitForLoginRefreshes();
     release();
     process.off("exit", release);
   }
