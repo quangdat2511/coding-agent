@@ -40,6 +40,8 @@ export interface SettingsLockOptions {
   readonly files?: SettingsLockFiles;
   // Defaults to SETTINGS_LOCK_MAX_AGE_MS.
   readonly maxAgeMs?: number;
+  // Defaults to SETTINGS_LOCK_WAIT_MS.
+  readonly waitMs?: number;
 }
 
 interface SettingsLockRecord {
@@ -123,6 +125,7 @@ export async function withSettingsLock<T>(
   const platform = options.platform ?? process.platform;
   const files = options.files ?? nodeSettingsLockFiles;
   const maxAgeMs = options.maxAgeMs ?? SETTINGS_LOCK_MAX_AGE_MS;
+  const waitMs = options.waitMs ?? SETTINGS_LOCK_WAIT_MS;
   const lockPath = `${target}.lock`;
   const record: SettingsLockRecord = {
     schemaVersion: SCHEMA_VERSION,
@@ -200,8 +203,9 @@ export async function withSettingsLock<T>(
   }
 
   const started = host.now();
-  const lastDeadline = started + SETTINGS_LOCK_TOTAL_WAIT_MS;
-  let deadline = started + SETTINGS_LOCK_WAIT_MS;
+  const totalWaitMs = Math.max(SETTINGS_LOCK_TOTAL_WAIT_MS, waitMs);
+  const lastDeadline = started + totalWaitMs;
+  let deadline = started + waitMs;
   let holder: string | undefined;
   let delay = FIRST_RETRY_MS;
   for (;;) {
@@ -210,7 +214,7 @@ export async function withSettingsLock<T>(
     // A lock with other text is a new holder, so the one before it let go.
     if (found !== undefined && found.text !== holder) {
       if (holder !== undefined) {
-        deadline = Math.min(host.now() + SETTINGS_LOCK_WAIT_MS, lastDeadline);
+        deadline = Math.min(host.now() + waitMs, lastDeadline);
       }
       holder = found.text;
     }
