@@ -202,7 +202,9 @@ a `Repository Settings File`, even when the repository is trusted:
   spin-wait. Reuse the cross-platform `wx` lockfile pattern from `packages/coding-agent/src/session-lock.ts`:
   - Lock path: short-lived sibling `<resolvedTargetPath>.lock`.
   - Acquisition: `open(..., "wx")` with `session-lock.ts`-style stale-lock recovery (liveness/age
-    check) and bounded async retry/backoff up to ~`1_000 ms` total (no event-loop busy-wait).
+    check) and bounded async retry/backoff (no event-loop busy-wait). A write waits up to
+    ~`1_000 ms` for one holder of the lock. Each new holder that takes the lock starts a new wait,
+    so a queue of live writers is not taken for a stuck one, up to `10_000 ms` in all.
   - Always clean up temporary files and unlock in `finally`.
 - **Formatting, BOM, and atomic rename**:
   - Strip leading UTF-8 BOM (`\uFEFF`) on read (preserving `settings-file.ts`).
