@@ -39,6 +39,7 @@ export type HintMode =
   | "picker"
   | "modelSelector"
   | "modelSelectorAll"
+  | "thinkingLevel"
   | SettingsMode
   | "approval"
   | "denyOnly"
@@ -161,6 +162,13 @@ export function keyHints(
           mode === "modelSelectorAll" ? "available only" : "all models",
         ),
         bound("modelSelector", "mode.leave", "close"),
+      ];
+      break;
+    case "thinkingLevel":
+      hints = [
+        bound("thinkingLevel", "thinking.set", "select"),
+        move,
+        bound("thinkingLevel", "mode.leave", "close"),
       ];
       break;
     case "settings":

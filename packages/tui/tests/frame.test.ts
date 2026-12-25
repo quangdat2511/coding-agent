@@ -19,6 +19,7 @@ import {
   type TestKeys,
   type TestModel,
   topBorder,
+  unframe,
   unmountTui,
   viewport,
 } from "./support/tui.ts";
@@ -236,6 +237,31 @@ describe("inside the frame", () => {
     expect(screen[ROWS - 4]).toBe(`│ › abc${" ".repeat(75)} │`);
     expect(screen[ROWS - 3]).toContain("Selected: google/gemini-test");
     expect(screen[ROWS - 2]).toBe(`│ ↑0 ↓0${" ".repeat(75)} │`);
+  });
+
+  it("keeps Thinking on the right and drops the shortcut before clipping the model", async () => {
+    const terminal = createTestTerminal(72, ROWS);
+    const tui = mountOn(terminal, { sessionView: [], session: SHOP });
+    const status = () => unframe(terminal.screen()[ROWS - 3] ?? "");
+    await tui.flush();
+    expect(status()).toMatch(/^Selected: google\/gemini-test +Thinking default {3}\[Ctrl\+T\]$/u);
+
+    terminal.resize(52, ROWS);
+    await tui.flush();
+    expect(status()).toMatch(/^Selected: google\/gemini-test +Thinking default$/u);
+
+    terminal.resize(32, ROWS);
+    await tui.flush();
+    expect(status()).toMatch(/^Selected: google\/… +default$/u);
+  });
+
+  it("preserves a long model reference by dropping the Thinking label on a narrow frame", async () => {
+    const terminal = createTestTerminal(57, ROWS);
+    const session = { ...SHOP, model: { provider: "google", id: "gemini-3.5-flash-lite-001" } };
+    const tui = mountOn(terminal, { sessionView: [], session });
+    await tui.flush();
+    const row = unframe(terminal.screen()[ROWS - 3] ?? "");
+    expect(row).toMatch(/^Selected: google\/gemini-3\.5-flash-lite-001 +default$/u);
   });
 
   it("draws Session notices as amber rows of the Session view", async () => {

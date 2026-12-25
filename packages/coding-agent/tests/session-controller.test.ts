@@ -206,6 +206,8 @@ describe("a new Session", () => {
     const { controller } = start();
     const { session, run } = controller.state();
     expect(session).toEqual({
+      modelSelectionRevision: 0,
+      thinkingLevel: null,
       id: SAVED_SESSION_ID,
       name: "",
       root: "/repo",
@@ -2949,6 +2951,8 @@ describe("the Session Actions", () => {
     expect(opened).toHaveLength(2);
     const last = opened.at(-1);
     expect(last?.type === "opened" && last.state.session).toEqual({
+      modelSelectionRevision: 1,
+      thinkingLevel: null,
       id: "new-1",
       name: "",
       root: "/repo",
@@ -3071,6 +3075,8 @@ describe("the Session Actions", () => {
     ]);
     const last = started.opened().at(-1);
     expect(last?.type === "opened" && last.state.session).toEqual({
+      modelSelectionRevision: 1,
+      thinkingLevel: null,
       id: RESUMED_ID,
       name: "saved task",
       root: "/repo",
@@ -4897,6 +4903,21 @@ describe("the Context Tokens in the state", () => {
 });
 
 describe("thinking.set", () => {
+  it("publishes the updated selection revision after a failed reload without Extension UI", async () => {
+    const started = start({
+      extensions: {
+        dispatchInput: async ({ text }) => ({ action: "continue", text, transformed: false }),
+        reload: async () => ({ ok: false, message: "reload failed" }),
+      },
+    });
+
+    expect(started.controller.state().session.modelSelectionRevision).toBe(0);
+    expect(await started.controller.act("extensions.reload", {})).toMatchObject({ ok: false });
+    expect(started.updates.at(-1)).toMatchObject({
+      state: { session: { modelSelectionRevision: 1 } },
+    });
+  });
+
   it("refuses with stale while switching Sessions or reloading Extensions", async () => {
     const switchGate = Promise.withResolvers<void>();
     const reloadGate = Promise.withResolvers<void>();

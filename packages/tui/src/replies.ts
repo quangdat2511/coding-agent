@@ -46,6 +46,9 @@ export function describeSubmitRefusal(reason: Refusal<"session.submit">): string
       return "Extensions are reloading; try again once reload completes.";
     case "signing_in":
       return SIGNING_IN;
+    case "unsupported":
+    case "stale":
+      return describeThinkingLevelRefusal(reason);
     case "invalid_args":
       return reason.message !== ""
         ? reason.message
@@ -72,6 +75,25 @@ export function describeSubmitRefusal(reason: Refusal<"session.submit">): string
       const unhandled: never = reason;
       throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
     }
+  }
+}
+
+export function describeThinkingLevelRefusal(
+  reason: Refusal<"thinking.set">,
+  inPicker = false,
+): string {
+  switch (reason.code) {
+    case "failed":
+    case "unsupported":
+      return reason.message;
+    case "compacting":
+      return "A Manual Compaction is in progress.";
+    case "stale":
+      return inPicker
+        ? "The selection changed or is busy. Reopen Thinking Level mode."
+        : "The selection changed or is busy. Try again.";
+    case "stopping":
+      return STOPPING;
   }
 }
 

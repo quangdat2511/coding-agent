@@ -1,7 +1,9 @@
 // The SlashCommandRegistry (ADR 0014 §1): one immutable snapshot of every Slash Command a Session
 // can dispatch, built on startup and on each Extension Reload.
 
+import type { ThinkingLevel } from "@coding-agent/ai";
 import { isValidHardName, type SkillSource } from "./skills.ts";
+import { isThinkingLevel, orderedThinkingLevels } from "./thinking-level.ts";
 
 export type PromptTemplateOrigin = "cli" | "user" | "repo";
 
@@ -31,6 +33,7 @@ export type BuiltinSlashCommandName =
   | "compact"
   | "reload"
   | "model"
+  | "thinking"
   | "settings"
   | "login"
   | "logout"
@@ -59,6 +62,7 @@ const BUILTINS: readonly SlashCommandEntry[] = Object.freeze(
         "Reload Settings, Extensions, Skills, Prompt Templates, and the Keybindings File",
     },
     { name: "model", description: "Select a model", argumentHint: "[reference]" },
+    { name: "thinking", description: "Set the Thinking Level", argumentHint: "[level|default]" },
     { name: "settings", description: "View and edit Coding Agent settings" },
     { name: "login", description: "Sign in to a Model Provider", argumentHint: "[provider]" },
     {
@@ -102,6 +106,7 @@ export type SlashCommandLookup =
       readonly focus?: string;
       readonly reference?: string;
       readonly provider?: string;
+      readonly thinkingLevel?: ThinkingLevel | null;
     }
   | { readonly kind: "invalid_args"; readonly command: string; readonly message: string }
   | {
@@ -396,6 +401,16 @@ function lookup(targets: ReadonlyMap<string, Target>, text: string): SlashComman
   const name = target.name;
   const args = parsed.args.trim();
   if (name === "model") return { kind: "builtin", name, reference: args };
+  if (name === "thinking") {
+    if (args === "") return { kind: "builtin", name };
+    if (args === "default") return { kind: "builtin", name, thinkingLevel: null };
+    if (isThinkingLevel(args)) return { kind: "builtin", name, thinkingLevel: args };
+    return {
+      kind: "invalid_args",
+      command: name,
+      message: `Choose a Thinking Level: ${[...orderedThinkingLevels, "default"].join(", ")}.`,
+    };
+  }
   if (name === "compact")
     return args === "" ? { kind: "builtin", name } : { kind: "builtin", name, focus: args };
   if (name === "login" || name === "logout") {

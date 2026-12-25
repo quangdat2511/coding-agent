@@ -186,7 +186,7 @@ it.each([72, 100])(
     };
     const tui = mountOn(terminal, { sessionView: [], run });
     await tui.flush();
-    expect(terminal.screen().join("\n")).toContain("Now: google/gemini-test · thinking medium");
+    expect(terminal.screen().join("\n")).toMatch(/Now: +google\/gemini-test +Thinking medium/u);
     tui.update({
       sessionView: [],
       run,
@@ -194,13 +194,14 @@ it.each([72, 100])(
     });
     await tui.flush();
     const screen = terminal.screen();
-    expect(screen.at(-4)).toContain("Now: google/gemini-test · thinking medium");
-    expect(screen.at(-3)).toContain("Next: zeta/beta · thinking low");
+    expect(screen.at(-4)).toMatch(/Now: +google\/gemini-test +Thinking medium/u);
+    expect(screen.at(-3)).toMatch(/Next: zeta\/beta +Thinking low/u);
+    expect(screen.at(-4)?.indexOf("Thinking")).toBe(screen.at(-3)?.indexOf("Thinking"));
     expect(screen.at(-2)).toContain("↑0 ↓0");
     expect(topBorder(terminal).left).not.toContain("zeta/beta");
     tui.update({ sessionView: [], session: { ...SESSION, model: next, thinkingLevel: "low" } });
     await tui.flush();
-    expect(terminal.screen().at(-3)).toContain("Selected: zeta/beta · thinking low");
+    expect(terminal.screen().at(-3)).toMatch(/Selected: zeta\/beta +Thinking low/u);
   },
 );
 

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { DEFAULT_VIEW, type DisplayView, sessionViewRows } from "../src/rows.ts";
 import type { SessionViewEntry } from "../src/types.ts";
-import { createTestTerminal, type TestTerminal } from "./support/terminal.ts";
+import { createTestTerminal, KEYS, type TestTerminal } from "./support/terminal.ts";
 import {
   expand,
   FRAME_COLUMNS,
@@ -335,10 +335,13 @@ describe("thinking.toggle", () => {
     expect(shown(terminal)).toContain("  Check the retry first.");
   });
 
-  it("leaves Ctrl+T alone, which belongs to the Thinking Level mode", async () => {
+  it("keeps reasoning displayed after leaving the Thinking Level mode", async () => {
     const { terminal, tui } = mount([assistant()]);
     await tui.flush();
     await terminal.press(CTRL_T);
+    await tui.flush();
+    expect(shown(terminal).map((row) => row.trimStart())).toContain("Thinking Level");
+    await terminal.press(KEYS.escape);
     await tui.flush();
     expect(shown(terminal)).toContain("  Check the retry first.");
   });

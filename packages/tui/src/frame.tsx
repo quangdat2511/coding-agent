@@ -8,6 +8,7 @@ import type { DialogGeometry, DialogView } from "./extension-ui.ts";
 import { Footer } from "./footer.tsx";
 import type { KeyPress } from "./input.ts";
 import type { ModelSelectorRow } from "./model-selector.ts";
+import { ModelStatus, type ModelStatusRow } from "./model-status.tsx";
 import { ApprovalOverlay, ExtensionDialogOverlay, type OverlayGeometry } from "./overlay.tsx";
 import type { PickerMark, PickerRow } from "./picker.ts";
 import { BADGE_COLUMNS, EDIT_MARKER, type QueueStripRow, textColumn } from "./queue-strip.ts";
@@ -17,6 +18,8 @@ import type { SettingsRow } from "./settings-layout.ts";
 import { SettingsView } from "./settings-view.tsx";
 import { useTerminalInput, type WheelDirection } from "./terminal-input.ts";
 import { fit, oneLine, oneRow, truncate } from "./text.ts";
+import type { ThinkingLevelLayout } from "./thinking-level-mode.ts";
+import { ThinkingLevelView } from "./thinking-level-view.tsx";
 import type { ExtensionStyledSpan, PendingApproval, TuiModel, TuiSession } from "./types.ts";
 
 // The stage 1 frame (ADR 0009 §8.2): a border around the whole screen. The top border shows the
@@ -241,7 +244,9 @@ export function Frame({
   state,
   picker,
   modelSelector,
-  modelLines,
+  thinkingLevel,
+  modelRows,
+  levelKey,
   settings,
   widgets,
   queue,
@@ -270,7 +275,9 @@ export function Frame({
   // The rows of the Session picker while it is open, drawn in place of the Session view.
   picker: readonly PickerRow[] | undefined;
   modelSelector: readonly ModelSelectorRow[] | undefined;
-  modelLines: readonly string[];
+  thinkingLevel: ThinkingLevelLayout | undefined;
+  modelRows: readonly ModelStatusRow[];
+  levelKey: string | undefined;
   settings: readonly SettingsRow[] | undefined;
   // The rows of the Extension Widgets, as many as the layout gives them: all or none.
   widgets: readonly (readonly RowSpan[])[];
@@ -326,6 +333,8 @@ export function Frame({
         <Sides height={layout.sessionViewHeight} inner={inner}>
           {picker !== undefined ? (
             <PickerView rows={picker} height={layout.sessionViewHeight} />
+          ) : thinkingLevel !== undefined ? (
+            <ThinkingLevelView layout={thinkingLevel} columns={inner} />
           ) : modelSelector !== undefined ? (
             <Box flexDirection="column" height={layout.sessionViewHeight}>
               {modelSelector.map((row, index) => {
@@ -415,12 +424,11 @@ export function Frame({
       </Sides>
       {layout.modelRows > 0 ? (
         <Sides height={layout.modelRows} inner={inner}>
-          {modelLines.slice(0, layout.modelRows).map((line, index) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: at most two rows, laid out each frame
-            <Text key={index} wrap="truncate-end">
-              {truncate(oneLine(line), inner)}
-            </Text>
-          ))}
+          <ModelStatus
+            rows={modelRows.slice(0, layout.modelRows)}
+            columns={inner}
+            levelKey={levelKey}
+          />
         </Sides>
       ) : null}
       {layout.extensionStatus ? (

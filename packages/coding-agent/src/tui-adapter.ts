@@ -133,6 +133,7 @@ const CONTEXT_NAMES = {
   edit: "an edit",
   picker: "the Session picker",
   modelSelector: "the Model selector",
+  thinkingLevel: "the Thinking Level mode",
 } as const;
 
 // An action as a warning names it, or "an entry" when it is too odd to name.

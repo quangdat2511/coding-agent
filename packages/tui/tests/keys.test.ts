@@ -21,6 +21,8 @@ describe("the key table", () => {
         "session.new": ["ctrl+n"],
         "picker.open": ["ctrl+r"],
         "model.open": ["ctrl+l"],
+        "thinking.open": ["ctrl+t"],
+        "thinking.step": ["shift+tab"],
         "run.cancel": ["escape", "ctrl+c"],
         "details.toggle": ["ctrl+o"],
         "thinking.toggle": ["alt+t"],
@@ -34,6 +36,11 @@ describe("the key table", () => {
       modelSelector: {
         "model.select": ["enter"],
         "model.toggleAll": ["tab"],
+        "mode.leave": ["escape"],
+        "run.cancel": ["ctrl+c"],
+      },
+      thinkingLevel: {
+        "thinking.set": ["enter"],
         "mode.leave": ["escape"],
         "run.cancel": ["ctrl+c"],
       },
@@ -96,7 +103,11 @@ describe("the key table", () => {
     expect(bindingOf(keyBindings("windows"), "prompt", "t", { meta: true })).toBe(
       "thinking.toggle",
     );
-    expect(bindingOf(bindings, "prompt", "t", { ctrl: true })).toBeUndefined();
+    expect(bindingOf(bindings, "prompt", "t", { ctrl: true })).toBe("thinking.open");
+    expect(bindingOf(bindings, "prompt", "", { tab: true, shift: true })).toBe("thinking.step");
+    expect(bindingOf(bindings, "prompt", "", { tab: true })).toBeUndefined();
+    expect(bindingOf(bindings, "modelSelector", "", { tab: true })).toBe("model.toggleAll");
+    expect(bindingOf(bindings, "modelSelector", "", { tab: true, shift: true })).toBeUndefined();
   });
 
   it("takes Ctrl+Q and Alt+Enter for a Follow-up in the Windows key set", () => {

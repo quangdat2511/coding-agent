@@ -21,8 +21,16 @@ export function isThinkingLevel(value: unknown): value is ThinkingLevel {
   return typeof value === "string" && Object.hasOwn(THINKING_LEVELS, value);
 }
 
-function supportedThinkingLevels(model: Model, variant?: ApiVariant): readonly ThinkingLevel[] {
-  return orderedThinkingLevels.filter((item) => isThinkingLevelSupported(model, item, variant));
+export function supportedThinkingLevels(
+  model: Model,
+  variant?: ApiVariant,
+): readonly ThinkingLevel[] {
+  // State projection calls this often. Skip undeclared levels before the adapter validation.
+  const levels = model.thinkingLevels;
+  if (levels === undefined) return [];
+  return orderedThinkingLevels.filter(
+    (level) => Object.hasOwn(levels, level) && isThinkingLevelSupported(model, level, variant),
+  );
 }
 
 export function unsupportedThinkingLevel(

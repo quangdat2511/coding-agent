@@ -561,6 +561,7 @@ describe("interactive Built-in Slash Commands", () => {
         "compact",
         "reload",
         "model",
+        "thinking",
         "settings",
         "login",
         "logout",

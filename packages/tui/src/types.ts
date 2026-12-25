@@ -84,6 +84,7 @@ export type TuiClientAction =
   | { readonly type: "open_picker" }
   | { readonly type: "open_settings" }
   | { readonly type: "open_model_selector"; readonly query: string }
+  | { readonly type: "open_thinking_level" }
   | { readonly type: "show_hotkeys" }
   | { readonly type: "confirm_new"; readonly count: number }
   | { readonly type: "confirm_quit"; readonly count: number };
@@ -210,6 +211,8 @@ export interface SessionUsage {
   readonly costUsd?: number;
 }
 
+type ThinkingLevel = "off" | "low" | "medium" | "high" | "max";
+
 // Not exported from index.ts. Consumers derive it with TuiModel["session"].
 export interface TuiSession {
   readonly id: string;
@@ -221,7 +224,11 @@ export interface TuiSession {
   readonly gitBranch: string | null;
   // The model the next Agent Run uses.
   readonly model: { readonly provider: string; readonly id: string; readonly reasoning?: boolean };
-  readonly thinkingLevel?: "off" | "low" | "medium" | "high" | "max";
+  // The controller-issued revision of the model selection behind the displayed reference.
+  readonly modelSelectionRevision?: number;
+  // The next Agent Run's requested level. Null sends no value to the Model Provider.
+  readonly thinkingLevel?: ThinkingLevel | null;
+  readonly thinkingLevels?: readonly ThinkingLevel[];
   readonly autoCompactEnabled?: boolean;
   // The latest Model Turn's cache hit percentage, independent of cumulative Session Usage.
   readonly cacheHitRate?: number;
@@ -257,7 +264,8 @@ export interface TuiRun {
   // The Model Turn under way, counted from 1; 0 before the first one starts.
   readonly modelTurn: number;
   readonly maxModelTurns: number;
-  readonly selection?: Pick<TuiSession, "model" | "thinkingLevel">;
+  // The effective model and Thinking Level fixed when this Agent Run opened.
+  readonly selection?: Pick<TuiSession, "model"> & { readonly thinkingLevel?: ThinkingLevel };
 }
 
 // Not exported from index.ts, like SessionViewEntry. Consumers derive this type with
@@ -560,7 +568,7 @@ export interface TuiSelectableModel {
   readonly isDefault: boolean;
   readonly contextWindow: number | null;
   readonly maxOutputTokens: number | null;
-  readonly thinkingLevels: readonly NonNullable<TuiSession["thinkingLevel"]>[] | null;
+  readonly thinkingLevels: readonly ThinkingLevel[] | null;
   readonly cost: {
     readonly input: number;
     readonly output: number;
@@ -578,6 +586,10 @@ export interface TuiModelList {
   }[];
   readonly problems: readonly string[];
 }
+
+type ThinkingLevelRefusal =
+  | { readonly code: "stale" }
+  | { readonly code: "unsupported"; readonly message: string };
 
 type ModelSelectionRefusal = {
   readonly code: "not_found" | "no_credential" | "blocked";
@@ -624,16 +636,12 @@ export interface TuiActions {
   };
   // Sets the Thinking Level for the next Agent Run. Null uses the provider default.
   readonly "thinking.set": {
-    readonly args: { readonly level: NonNullable<TuiSession["thinkingLevel"]> | null };
+    readonly args: {
+      readonly level: ThinkingLevel | null;
+      readonly expectedSelectionRevision?: number;
+    };
     readonly reply: Promise<
-      TuiReply<
-        object,
-        | Compacting
-        | Failed
-        | Stopping
-        | { code: "stale" }
-        | { code: "unsupported"; message: string }
-      >
+      TuiReply<object, Compacting | Failed | Stopping | ThinkingLevelRefusal>
     >;
   };
   // Switches to a saved Session. `discard` is as for session.new.
@@ -665,6 +673,7 @@ export interface TuiActions {
         | Reloading
         | SigningIn
         | InvalidArgs
+        | ThinkingLevelRefusal
         | AmbiguousCommand
         | UnknownSkill
         | FocusTooLong

@@ -16,7 +16,7 @@ export type HintStyle = "symbols" | "words";
 // edit of a queued item and the Session picker. The Approval overlay and its deny reason keep
 // fixed keys, outside the table, and so do the arrows that move in the queue selection mode and in
 // the Session picker.
-export type KeyContext = "prompt" | "queue" | "edit" | "picker" | "modelSelector";
+export type KeyContext = "prompt" | "queue" | "edit" | "picker" | "modelSelector" | "thinkingLevel";
 
 // A TUI command id or an Action id, by the context that binds it. `prompt.submit` runs a Coding
 // Task with no run active and sends a Steer during one; `prompt.followUp` queues a Follow-up, or
@@ -40,6 +40,8 @@ export interface ContextBindings {
     | "session.new"
     | "picker.open"
     | "model.open"
+    | "thinking.open"
+    | "thinking.step"
     | "run.cancel"
     | "details.toggle"
     | "thinking.toggle"
@@ -48,6 +50,7 @@ export interface ContextBindings {
   readonly edit: "queue.editEnd" | "prompt.newLine" | "mode.leave" | "run.cancel";
   readonly picker: "session.resume" | "mode.leave" | "run.cancel";
   readonly modelSelector: "model.select" | "model.toggleAll" | "mode.leave" | "run.cancel";
+  readonly thinkingLevel: "thinking.set" | "mode.leave" | "run.cancel";
 }
 
 // The keys of each binding in a context, first key first. The hints show only the first.
@@ -88,6 +91,12 @@ const MODEL_SELECTOR_KEYS = {
   "run.cancel": ["ctrl+c"],
 } as const;
 
+const THINKING_LEVEL_KEYS = {
+  "thinking.set": ["enter"],
+  "mode.leave": ["escape"],
+  "run.cancel": ["ctrl+c"],
+} as const;
+
 const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
   standard: {
     prompt: {
@@ -99,6 +108,8 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
       "session.new": ["ctrl+n"],
       "picker.open": ["ctrl+r"],
       "model.open": ["ctrl+l"],
+      "thinking.open": ["ctrl+t"],
+      "thinking.step": ["shift+tab"],
       "run.cancel": ["escape", "ctrl+c"],
       "details.toggle": ["ctrl+o"],
       // Ctrl+T stays with the Thinking Level mode (CDA-383). Ink reads Alt+T as `t` with `meta`
@@ -110,6 +121,7 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
     edit: EDIT_KEYS,
     picker: PICKER_KEYS,
     modelSelector: MODEL_SELECTOR_KEYS,
+    thinkingLevel: THINKING_LEVEL_KEYS,
   },
   windows: {
     prompt: {
@@ -124,6 +136,8 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
       "session.new": ["ctrl+n"],
       "picker.open": ["ctrl+r"],
       "model.open": ["ctrl+l"],
+      "thinking.open": ["ctrl+t"],
+      "thinking.step": ["shift+tab"],
       "run.cancel": ["escape", "ctrl+c"],
       "details.toggle": ["ctrl+o"],
       // Ctrl+T stays with the Thinking Level mode (CDA-383). Ink reads Alt+T as `t` with `meta`
@@ -135,6 +149,7 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
     edit: EDIT_KEYS,
     picker: PICKER_KEYS,
     modelSelector: MODEL_SELECTOR_KEYS,
+    thinkingLevel: THINKING_LEVEL_KEYS,
   },
 };
 
@@ -339,14 +354,14 @@ const NAVIGATION_KEYS: ReadonlySet<string> = new Set([
 // Whether a key is one the Keybindings File may not bind in a context, because the context types
 // or moves with it or scrolls by it. The Prompt and an edit type text, so they keep every printable
 // character without Ctrl or Alt (Space too) and every plain editing or navigation key. The queue
-// selection mode and the Session picker move by the plain Up and Down arrows. Page Up and Page
+// selection mode, Session picker and Thinking Level mode move by the plain Up and Down arrows. Page Up and Page
 // Down scroll the Session view in every context, with any modifier.
 function isFixedKey(context: KeyContext, key: ParsedKey): boolean {
   if (key.name === "pageup" || key.name === "pagedown") {
     return true;
   }
   const plain = !key.ctrl && !key.shift && !key.alt;
-  if (context === "queue" || context === "picker") {
+  if (context === "queue" || context === "picker" || context === "thinkingLevel") {
     return plain && (key.name === "up" || key.name === "down");
   }
   const printable = key.name === "space" || key.name === "plus" || PRINTABLE.test(key.name);
@@ -483,13 +498,21 @@ export interface KeyBindingResolution {
   readonly shortcutKeys: Readonly<Record<string, readonly string[]>>;
 }
 
-const CONTEXTS: readonly KeyContext[] = ["prompt", "queue", "edit", "picker", "modelSelector"];
+const CONTEXTS: readonly KeyContext[] = [
+  "prompt",
+  "queue",
+  "edit",
+  "picker",
+  "modelSelector",
+  "thinkingLevel",
+];
 // The contexts in which `mode.leave` has precedence: its keys never cancel the run as well.
 const MODAL_CONTEXTS: ReadonlySet<KeyContext> = new Set([
   "queue",
   "edit",
   "picker",
   "modelSelector",
+  "thinkingLevel",
 ]);
 // The ids of the table (`prompt.submit`, `mode.leave`) are words joined by dots, and an Extension
 // Shortcut's command is `ext.` and its id and name. Only text of that shape is named in a problem:

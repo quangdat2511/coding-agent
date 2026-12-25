@@ -13,6 +13,7 @@ describe("buildSlashCommandRegistry", () => {
         ["compact", BUILTIN, "[focus]"],
         ["reload", BUILTIN, undefined],
         ["model", BUILTIN, "[reference]"],
+        ["thinking", BUILTIN, "[level|default]"],
         ["settings", BUILTIN, undefined],
         ["login", BUILTIN, "[provider]"],
         ["logout", BUILTIN, "[provider]"],
@@ -334,7 +335,7 @@ describe("command name validation", () => {
       extensionCommands: bad.map((name) => ({ extensionId: "ops", name, description: "Bad" })),
       promptTemplates: [{ name: "My", description: "Bad", origin: "repo" }],
     });
-    expect(registry.entries.map((entry) => entry.source.kind)).toEqual(Array(11).fill("builtin"));
+    expect(registry.entries.map((entry) => entry.source.kind)).toEqual(Array(12).fill("builtin"));
     expect(registry.lookup("/Deploy")).toEqual({ kind: "fallthrough" });
     expect(registry.lookup("/deploy:1")).toEqual({ kind: "fallthrough" });
     expect(notices.map((notice) => notice.code)).toEqual(Array(8).fill("invalid_name"));
@@ -384,6 +385,7 @@ describe("Skills (slot 3)", () => {
     });
     expect(notices).toEqual([]);
     expect(registry.entries.map((entry) => entry.source.kind)).toEqual([
+      "builtin",
       "builtin",
       "builtin",
       "builtin",

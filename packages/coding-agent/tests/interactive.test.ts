@@ -2744,8 +2744,8 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
       await waitFor(() => run.tui.mounted(), "the TUI");
       expect(run.tui.latest().session.thinkingLevel).toBe("high");
       expect(await run.tui.act("model.select", shown(flash))).toEqual({ ok: true });
-      expect(run.tui.latest().session.thinkingLevel).toBeUndefined();
-      expect(notices(run.tui.latest()).join(" ")).toContain("from high to default");
+      expect(run.tui.latest().session.thinkingLevel).toBeNull();
+      expect(notices(run.tui.latest()).join(" ")).toContain("Adjusted high → default.");
       expect(await run.tui.act("model.select", shown(lite))).toEqual({ ok: true });
       expect(run.tui.latest().session.thinkingLevel).toBe("high");
     } finally {
@@ -2779,6 +2779,68 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
       }
     },
   );
+
+  it("routes /thinking through the controller without changing Settings or the active Agent Run", async () => {
+    const settings = join(agentHome, "settings.json");
+    const written = '{ "defaultThinkingLevel": "low" }\n';
+    await writeFile(settings, written);
+    const run = start();
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      expect(await submit(run.tui, "/thinking")).toEqual({
+        ok: true,
+        handled: true,
+        clientAction: { type: "open_thinking_level" },
+      });
+      expect(run.tui.latest().session.thinkingLevels).toEqual(["low", "medium", "high", "max"]);
+
+      await submit(run.tui, "first task");
+      await awaitApproval(run.tui);
+      expect(await submit(run.tui, "/thinking low high")).toMatchObject({
+        ok: false,
+        reason: { code: "invalid_args", command: "thinking" },
+      });
+      expect(await submit(run.tui, "/thinking off")).toMatchObject({
+        ok: false,
+        reason: { code: "unsupported" },
+      });
+      expect(await submit(run.tui, "/thinking high")).toEqual({ ok: true, handled: true });
+      expect(run.tui.latest().run?.selection?.thinkingLevel).toBe("low");
+      expect(run.tui.latest().session.thinkingLevel).toBe("high");
+      expect(notices(run.tui.latest()).at(-1)).toBe(
+        `Next Agent Run uses google/${lite.id} · thinking high. This run keeps google/${lite.id} · low.`,
+      );
+
+      const before = await savedLines(folder(), SESSION_ID);
+      expect(await submit(run.tui, "/thinking default")).toEqual({ ok: true, handled: true });
+      expect(run.tui.latest().session.thinkingLevel).toBeNull();
+      expect(run.tui.latest().run?.selection?.thinkingLevel).toBe("low");
+      expect(run.tui.latest().queue.items).toEqual([]);
+      expect(await savedLines(folder(), SESSION_ID)).toEqual(before);
+      expect(await Bun.file(settings).text()).toBe(written);
+    } finally {
+      await finish(run);
+    }
+  });
+
+  it("accepts the current Thinking Level selection revision when the model reference is redacted", async () => {
+    const run = start({ env: offlineEnv({ GOOGLE_API_KEY: "flash-lite" }) });
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      const session = run.tui.latest().session;
+      expect(session.model.id).toBe("gemini-3.5-[redacted]");
+      expect(session.modelSelectionRevision).toBeDefined();
+      expect(
+        await run.tui.act("thinking.set", {
+          level: "low",
+          expectedSelectionRevision: session.modelSelectionRevision,
+        }),
+      ).toEqual({ ok: true });
+      expect(run.tui.latest().session.thinkingLevel).toBe("low");
+    } finally {
+      await quit(run);
+    }
+  });
 
   it("pins the active run's level and restores the last sent level when resuming", async () => {
     const firstRequest = Promise.withResolvers<void>();
@@ -2869,7 +2931,7 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
       expect(await run.tui.act("session.resume", { sessionId: SAVED_ID, discard: 0 })).toEqual({
         ok: true,
       });
-      expect(run.tui.latest().session.thinkingLevel).toBeUndefined();
+      expect(run.tui.latest().session.thinkingLevel).toBeNull();
       expect(
         (await savedLines(folder(), SAVED_ID)).find(({ type }) => type === "model_turn_completed")
           ?.data,
@@ -2892,7 +2954,7 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
         ok: true,
       });
       expect(run.tui.latest().session.model).toMatchObject(shown(lite));
-      expect(run.tui.latest().session.thinkingLevel).toBeUndefined();
+      expect(run.tui.latest().session.thinkingLevel).toBeNull();
     } finally {
       await quit(run);
     }
@@ -2927,7 +2989,7 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
     });
     try {
       await waitFor(() => dropped.tui.mounted(), "the resumed TUI with --thinking default");
-      expect(dropped.tui.latest().session.thinkingLevel).toBeUndefined();
+      expect(dropped.tui.latest().session.thinkingLevel).toBeNull();
       // Ctrl+N takes the new-session defaultThinkingLevel rather than pinning --thinking default.
       expect(await dropped.tui.act("session.new", { discard: 0 })).toMatchObject({
         ok: true,
@@ -2988,16 +3050,23 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
       await waitFor(() => run.tui.mounted(), "the TUI");
       // Medium on lite -> flash ({off, low, max}) adjusts lower-first to low.
       expect(await run.tui.act("thinking.set", { level: "medium" })).toEqual({ ok: true });
+      const prior = run.tui.latest().session;
       expect(await run.tui.act("model.select", shown(flash))).toEqual({ ok: true });
+      expect(
+        await run.tui.act("thinking.set", {
+          level: "max",
+          expectedSelectionRevision: prior.modelSelectionRevision,
+        }),
+      ).toEqual({ ok: false, reason: { code: "stale" } });
       expect(run.tui.latest().session.thinkingLevel).toBe("low");
-      expect(notices(run.tui.latest()).at(-2)).toContain("from medium to low");
+      expect(notices(run.tui.latest()).at(-1)).toContain("Adjusted medium → low.");
 
       // Low on flash -> gemini-3.5-flash ({high, max}) adjusts higher to high (never off).
       expect(
         await run.tui.act("model.select", { provider: "google", id: "gemini-3.5-flash" }),
       ).toEqual({ ok: true });
       expect(run.tui.latest().session.thinkingLevel).toBe("high");
-      expect(notices(run.tui.latest()).at(-2)).toContain("from low to high");
+      expect(notices(run.tui.latest()).at(-1)).toContain("Adjusted low → high.");
 
       // Off on flash -> gemini-3.5-flash ({high, max}) adjusts unsupported off to lowest supported (high).
       expect(await run.tui.act("model.select", shown(flash))).toEqual({ ok: true });
@@ -3006,7 +3075,7 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
         await run.tui.act("model.select", { provider: "google", id: "gemini-3.5-flash" }),
       ).toEqual({ ok: true });
       expect(run.tui.latest().session.thinkingLevel).toBe("high");
-      expect(notices(run.tui.latest()).at(-2)).toContain("from off to high");
+      expect(notices(run.tui.latest()).at(-1)).toContain("Adjusted off → high.");
 
       // thinking.set rechecks against the newly selected model.
       expect(await run.tui.act("thinking.set", { level: "low" })).toMatchObject({

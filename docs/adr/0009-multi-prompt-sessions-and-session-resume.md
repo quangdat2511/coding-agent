@@ -889,14 +889,19 @@ interface ControllerState {
     root: string; // the absolute Repository Root
     gitBranch: string | null; // ADR 0017 §5
     model: { provider: string; id: string; reasoning?: boolean }; // §9.5
-    thinkingLevel?: ThinkingLevel;
+    modelSelectionRevision?: number; // Amendment (CDA-383)
+    thinkingLevel?: ThinkingLevel | null; // requested for the next Agent Run
+    thinkingLevels?: readonly ThinkingLevel[]; // Amendment (CDA-383): declared choices
     autoCompactEnabled?: boolean;
     cacheHitRate?: number; // percentage for the latest Model Turn
     usage?: SessionUsage;
     context?: { tokens: number; window?: number; estimated: boolean }; // §12
   };
   // From the run's start until it settles.
-  run?: { id: string; modelTurn: number; maxModelTurns: number };
+  run?: {
+    id: string; modelTurn: number; maxModelTurns: number;
+    selection: { model: ControllerState["session"]["model"]; thinkingLevel?: ThinkingLevel };
+  }; // Amendment (CDA-383): effective selection fixed at open
   // From the start of a Manual Compaction until its `compaction` entry is published (§12).
   compaction?: { id: string; startedAt: number }; // startedAt in epoch ms
   queue: {
@@ -968,7 +973,7 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 | --- | --- | --- | --- | --- |
 | `model.list` (**Amendment (CDA-379)**) | none | Promise | `models`, `providers`, `problems` | `failed {message}` |
 | `model.select` (**Amendment (CDA-375)**, **Amendment (CDA-379)**) | `provider`, exact model `id` | Promise | nothing | `no_credential {message}`, `not_found {message}`, `blocked {message}`, `compacting`, `failed {message}` |
-| `thinking.set` (**Amendment (CDA-378)**) | `level` (a Thinking Level or `null` for provider default), checked against the current model | Promise | nothing | `unsupported {message}`, `compacting`, `stale`, `stopping`, `failed {message}` |
+| `thinking.set` (**Amendment (CDA-378)**, **Amendment (CDA-383)**) | `level` (a Thinking Level or `null` for provider default), optional `expectedSelectionRevision` | Promise | nothing | `unsupported {message}`, `compacting`, `stale`, `stopping`, `failed {message}` |
 | `session.submit` | `text`, `kind` | Promise | `runId`, `itemId`, or `handled: true` | `empty_text`, `compacting`, `failed {message}` |
 | `session.new` | `discard` | Promise | `sessionId` | `run_active`, `compacting`, `follow_ups_waiting {count}`, `failed {message}` |
 | `session.list` | none | Promise | `root`, `sessions` | `failed {message}` |
@@ -987,6 +992,12 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 | `login.resolve` (**Amendment (CDA-377)**) | `loginId`, `value` (a provider id, a pasted code or redirect URL, or `null` to cancel) | Promise | nothing | `settled`, `stopping` |
 | `app.quit` | `discard` | sync | nothing | `run_active`, `compacting`, `follow_ups_waiting {count}` |
 
+- **Amendment (CDA-383).** `thinking.set` rechecks the current selection and the level it
+  supports. It refuses an obsolete model selection revision, a Session switch, or Extension Reload
+  with `stale`. The controller issues the revision independently of the redacted model reference
+  exposed to clients. The Action may succeed during an Agent Run and changes the request for the next
+  Agent Run. An active Agent Run keeps its effective Thinking Level. A successful change leaves the
+  Settings File alone and becomes part of Session history through subsequent Model Turns (§4.11).
 - `session.submit`'s `kind`, `"steer"` or `"followUp"`, says what the text becomes during a run.
   With no run active, either kind opens a run at once (§3.8). A failed open is refused with `failed`
   and adds no Session notice.
@@ -1074,7 +1085,9 @@ export interface TuiModel {
     root: string;
     gitBranch: string | null;
     model: { provider: string; id: string; reasoning?: boolean };
-    thinkingLevel?: "off" | "low" | "medium" | "high" | "max";
+    modelSelectionRevision?: number; // Amendment (CDA-383)
+    thinkingLevel?: "off" | "low" | "medium" | "high" | "max" | null; // Amendment (CDA-383)
+    thinkingLevels?: readonly ("off" | "low" | "medium" | "high" | "max")[]; // Amendment (CDA-383)
     autoCompactEnabled?: boolean;
     cacheHitRate?: number;
     usage?: SessionUsage;
@@ -1082,7 +1095,10 @@ export interface TuiModel {
   };
   run?: {
     id: string; modelTurn: number; maxModelTurns: number;
-    selection?: Pick<TuiModel["session"], "model" | "thinkingLevel">; // Amendment (CDA-379)
+    selection?: {
+      model: TuiModel["session"]["model"];
+      thinkingLevel?: "off" | "low" | "medium" | "high" | "max";
+    }; // Amendment (CDA-379), Amendment (CDA-383)
   };
   compaction?: { id: string; startedAt: number }; // §7.2
   queue: {
@@ -1121,6 +1137,11 @@ export interface TuiModel {
   when their configuration is usable. A deliberate selection keeps CDA-375's persistence rules
   and may succeed during an Agent Run. A refusal keeps the selection. The list has no pushed slot
   on `TuiModel`.
+- **Amendment (CDA-383).** `TuiActions` mirrors `thinking.set` (§7.3). The Session projection
+  carries the pending requested Thinking Level (`null` for default) and the selected model's
+  declared choices in order. The Agent Run projection keeps its own effective Thinking Level
+  in its selection from the moment it opens. The TUI uses that state without reading the
+  Settings File or rechecking model capabilities itself.
 
 #### 8.2 Frame
 
@@ -1147,6 +1168,11 @@ export interface TuiModel {
   what would be used by the next Agent Run when its model or level differs. A model change writes
   a Session notice naming the Selected model or, during a run, both the next and current models.
   The top border keeps the Repository Root, branch, Session name and run state.
+- **Amendment (CDA-383).** The same layout distinguishes level changes on a single model.
+  The rows align the Thinking Level on the right, with `default` for omission. The idle notice reads
+  `Model: <ref> · thinking <level>`. During a run it reads
+  `Next Agent Run uses <ref> · thinking <level>. This run keeps <ref> · <level>.`
+  When a model switch adjusts a carried level, the notice adds `Adjusted <from> → <to>.`
 - **Amendment (CDA-379).** The Footer's main row shows Session Usage and occupies the last
   interior row. It shows `↑ ↓ R W CH% $` and Context Tokens. A known cost carries `(sub)` when
   every Model Turn with a recorded cost is known to be subscription-backed or `(part sub)` when
@@ -1232,6 +1258,28 @@ of ADR 0014. With an exact Available Model reference, it uses the same selection
 no reference or one that cannot be selected, it opens the selector with the supplied text as its
 search query. It never writes the Settings File.
 
+#### 8.5b Thinking Level mode
+
+**Amendment (CDA-383).** The Thinking Level mode fills the Frame in place of the Session view and
+Queue strip. It keeps the Prompt draft and the Session Usage row. Approvals, Extension Dialogs,
+and the login dialog keep priority in the overlay slot (§8.2). The list starts with `default`,
+followed by the selected model's declared Thinking Levels in off-to-max order. Default sends no value and lets the Model
+Provider decide. Off explicitly requests reasoning off. A model with no declared levels shows
+only default and says so. The list opens on the current level and Up and Down move without wrapping.
+
+Enter uses `thinking.set`. It closes the mode on success. On refusal, the draft, mode and selected
+row stay, and the reason replaces the bottom-border hints until the next key. Esc closes without
+a change, and Ctrl+C follows the Session picker's cancellation and Quit behavior.
+
+Shift+Tab in the Prompt uses the same Action. It steps from default through the declared levels
+other than off, wraps to default and returns directly to default from off. With no declared levels
+and default already selected, it gives a notice.
+
+The Built-in Slash Command `/thinking [level|default]` uses the SlashCommandRegistry and Client
+Action of ADR 0014. With no argument it opens the mode. With a Thinking Level or `default` it calls
+the Action even while an Agent Run is active. The mode and command do not write the Settings File.
+Virtual Model choices and route explanations belong to CDA-389.
+
 #### 8.6 Cancel, Quit and confirmations
 
 - In the queue selection mode, an edit and the Session picker, Esc only leaves the mode, while
@@ -1273,6 +1321,10 @@ set. Each binding is named by an Action id or by a TUI command id: `prompt.submi
 | Model selector (**Amendment (CDA-379)**) | `model.select` | enter | enter |
 | Model selector (**Amendment (CDA-379)**) | `model.toggleAll` | tab | tab |
 | Model selector (**Amendment (CDA-379)**) | `mode.leave`, `run.cancel` | escape, ctrl+c | escape, ctrl+c |
+| Prompt (**Amendment (CDA-383)**) | `thinking.open` | ctrl+t | ctrl+t |
+| Prompt (**Amendment (CDA-383)**) | `thinking.step` | shift+tab | shift+tab |
+| Thinking Level mode (**Amendment (CDA-383)**) | `thinking.set` | enter | enter |
+| Thinking Level mode (**Amendment (CDA-383)**) | `mode.leave`, `run.cancel` | escape, ctrl+c | escape, ctrl+c |
 | Prompt | `run.cancel` | escape, ctrl+c | escape, ctrl+c |
 | Prompt | `notes.toggle` | ctrl+o | ctrl+o |
 | Queue selection | `queue.sendNow` | enter | enter |
@@ -1306,6 +1358,9 @@ set. Each binding is named by an Action id or by a TUI command id: `prompt.submi
   Shift+Enter works there.
 - **Amendment (CDA-379).** Delivery of Ctrl+L is unmeasured in Windows Terminal and the VS Code
   integrated terminal. Ctrl+L acts only in the Prompt context.
+- **Amendment (CDA-383).** Tab and Shift+Tab are distinguished by the Shift modifier on the
+  decoder's Tab key report. Ctrl+T and Shift+Tab act only in the Prompt context. Delivery of
+  both keys is unmeasured in Windows Terminal and the VS Code integrated terminal.
 
 #### 8.8 Hints
 
@@ -1321,6 +1376,11 @@ set. Each binding is named by an Action id or by a TUI command id: `prompt.submi
   - the Session picker: open, move, close.
 - **Amendment (CDA-379).** The idle Prompt adds `Ctrl+L model` after resume. The selector shows
   select, move, all models (or available only), and close, using the keys in effect.
+- **Amendment (CDA-383).** The Thinking Level mode shows select, move, and close. In the Prompt
+  context, show the current binding in brackets beside the Thinking Level on the first model row
+  when it fits. On narrow terminals, drop the hint before shortening the model reference, and
+  retain the level value when the label no longer fits. The Prompt's bottom-border hints stay as
+  above.
 
 ### 9. Command line
 
