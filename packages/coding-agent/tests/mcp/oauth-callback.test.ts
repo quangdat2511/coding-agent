@@ -176,6 +176,7 @@ describe("runMcpOAuthLogin flows", () => {
     const redactor = createAddOnlyRedactor();
     const launchedUrls: string[] = [];
     let observedAuthUrl = "";
+    let callbackFetch: Promise<Response> | undefined;
 
     const result = await runMcpOAuthLogin({
       home,
@@ -195,7 +196,9 @@ describe("runMcpOAuthLogin flows", () => {
         const parsed = new URL(authUrl);
         const redirectUri = parsed.searchParams.get("redirect_uri") ?? "";
         const state = parsed.searchParams.get("state") ?? "";
-        void fetch(`${redirectUri}?code=loopback-code-1&state=${encodeURIComponent(state)}`);
+        callbackFetch = fetch(
+          `${redirectUri}?code=loopback-code-1&state=${encodeURIComponent(state)}`,
+        );
       },
       promptForRedirectUrl: (_url, signal) =>
         new Promise((resolve) => {
@@ -203,6 +206,7 @@ describe("runMcpOAuthLogin flows", () => {
         }),
     });
 
+    await callbackFetch;
     expect(result.status).toBe("authenticated");
     if (result.status !== "authenticated") return;
     expect(result.tokens.accessToken).toBe("secret-loopback-tok");
@@ -331,6 +335,7 @@ describe("runMcpOAuthLogin flows", () => {
   test("ends login immediately on access_denied with valid state and ignores stray error with wrong state", async () => {
     const home = await makeTempHome();
     let capturedRedirectUri = "";
+    let callbackRequests: Promise<void> | undefined;
 
     const result = await runMcpOAuthLogin({
       home,
@@ -345,13 +350,15 @@ describe("runMcpOAuthLogin flows", () => {
         const parsed = new URL(authUrl);
         capturedRedirectUri = parsed.searchParams.get("redirect_uri") ?? "";
         const state = parsed.searchParams.get("state") ?? "";
-        void (async () => {
+        callbackRequests = (async () => {
           // Stray request with wrong state must NOT cancel login.
-          await fetch(`${capturedRedirectUri}?error=stray_error&state=wrong`);
+          const stray = await fetch(`${capturedRedirectUri}?error=stray_error&state=wrong`);
+          await stray.text();
           // Valid state with access_denied terminates login immediately.
-          await fetch(
+          const denied = await fetch(
             `${capturedRedirectUri}?error=access_denied&state=${encodeURIComponent(state)}`,
           );
+          await denied.text();
         })();
       },
       promptForRedirectUrl: (_url, signal) =>
@@ -360,6 +367,7 @@ describe("runMcpOAuthLogin flows", () => {
         }),
     });
 
+    await callbackRequests;
     expect(result.status).toBe("error");
     if (result.status === "error") {
       expect(result.message).toContain("access_denied");

@@ -120,14 +120,20 @@ function renderCallbackHtml(title: string, bodyText: string): string {
   );
 }
 
-function sendHtml(res: ServerResponse, statusCode: number, html: string): void {
+function sendHtml(
+  res: ServerResponse,
+  statusCode: number,
+  html: string,
+  onFlushed?: () => void,
+): void {
   res.writeHead(statusCode, {
     "content-type": "text/html; charset=utf-8",
     "cache-control": "no-store",
+    connection: "close",
     "x-content-type-options": "nosniff",
     "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'",
   });
-  res.end(html);
+  res.end(html, onFlushed);
 }
 
 export async function startLoopbackCallbackServer(options: {
@@ -150,7 +156,7 @@ export async function startLoopbackCallbackServer(options: {
     }
 
     if (parsedUrl.pathname !== CALLBACK_PATH) {
-      res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+      res.writeHead(404, { "content-type": "text/plain; charset=utf-8", connection: "close" });
       res.end("Not found");
       return;
     }
@@ -183,17 +189,19 @@ export async function startLoopbackCallbackServer(options: {
           "Authorization failed",
           `The authorization server returned an error: ${detail}`,
         ),
+        () => {
+          if (!settled) {
+            settled = true;
+            resolveCallback({
+              kind: "error",
+              error: oauthError,
+              ...(description !== null && description.length > 0
+                ? { errorDescription: description }
+                : {}),
+            });
+          }
+        },
       );
-      if (!settled) {
-        settled = true;
-        resolveCallback({
-          kind: "error",
-          error: oauthError,
-          ...(description !== null && description.length > 0
-            ? { errorDescription: description }
-            : {}),
-        });
-      }
       return;
     }
 
@@ -214,12 +222,13 @@ export async function startLoopbackCallbackServer(options: {
         "Authorization complete",
         "Authorization complete. You may close this window and return to Coding Agent.",
       ),
+      () => {
+        if (!settled) {
+          settled = true;
+          resolveCallback({ kind: "code", code, state });
+        }
+      },
     );
-
-    if (!settled) {
-      settled = true;
-      resolveCallback({ kind: "code", code, state });
-    }
   };
 
   const server: Server = createServer(handleRequest);
@@ -256,9 +265,15 @@ export async function startLoopbackCallbackServer(options: {
   const close = async (): Promise<void> => {
     if (closed) return;
     closed = true;
-    server.closeAllConnections?.();
+    server.closeIdleConnections?.();
     await new Promise<void>((resolve) => {
-      server.close(() => resolve());
+      const forceTimer = setTimeout(() => {
+        server.closeAllConnections?.();
+      }, 200);
+      server.close(() => {
+        clearTimeout(forceTimer);
+        resolve();
+      });
     });
   };
 
