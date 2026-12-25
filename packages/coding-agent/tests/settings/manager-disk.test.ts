@@ -92,7 +92,7 @@ describe("SettingsManager on disk", () => {
         {
           kind: "untrusted",
           scope: "repo",
-          message: `Untrusted Repository Settings File skipped (${repoFile}). Pass --trust-repo-settings to load it.`,
+          message: `Repository Settings File skipped (${repoFile}): this repository is not trusted (run /trust or pass --trust-project).`,
         },
       ]);
     });

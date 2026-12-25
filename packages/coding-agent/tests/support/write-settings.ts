@@ -7,7 +7,7 @@
 // where the changes are an array of [key, value, scope]. It prints one line of JSON: the outcome
 // of each change and the messages of the errors that the manager recorded.
 import { SettingsManager } from "../../src/settings/manager.ts";
-import { createPreProjectSettingsTrustGate } from "../../src/settings/trust.ts";
+import { createProjectSettingsTrustGate } from "../../src/settings/trust.ts";
 
 type Change = readonly [key: string, value: unknown, scope: "global" | "repo"];
 
@@ -21,7 +21,7 @@ const manager = await SettingsManager.create({
   home,
   repoRoot,
   env: {},
-  trustGate: createPreProjectSettingsTrustGate({ trustRepoSettings: true }),
+  trustGate: createProjectSettingsTrustGate({ isTrusted: () => true }),
 });
 const startup = manager.drainErrors().map(({ message }) => message);
 

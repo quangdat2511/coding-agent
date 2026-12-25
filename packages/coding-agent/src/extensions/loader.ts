@@ -24,7 +24,12 @@ import {
   type ExtensionTransaction,
 } from "./staging.ts";
 import { ExtensionTimeoutError, runWithTimeout } from "./timeout.ts";
-import { createPreProjectTrustGate, type ExtensionTrustGate, type TrustSkipCode } from "./trust.ts";
+import {
+  createProjectExtensionTrustGate,
+  type ExtensionTrustGate,
+  type TrustSkipCode,
+  UNTRUSTED_PROJECT,
+} from "./trust.ts";
 
 export { type ExtensionCacheEvictionPlan, evictExtensionCaches } from "./cache.ts";
 
@@ -456,7 +461,7 @@ export async function loadExtensions(
   const {
     candidates,
     builtins = [],
-    trustGate = createPreProjectTrustGate(),
+    trustGate = createProjectExtensionTrustGate(UNTRUSTED_PROJECT),
     initTimeoutMs = DEFAULT_EXTENSION_INIT_TIMEOUT_MS,
     createTransaction,
   } = options;

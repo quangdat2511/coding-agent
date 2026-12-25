@@ -326,7 +326,8 @@ _Avoid_: Plugin manager, host, loader
 **Extension Trust Gate**:
 The policy boundary that decides which discovered User Extensions are allowed to load in-process
 (trusted by default for user-global and explicit CLI extensions; fail-closed for repository-local
-extensions unless opted in). It applies Project Trust to User Extensions.
+extensions unless Project Trust allows them). It applies Project Trust to User Extensions, and reads
+it again at each Extension Reload.
 _Avoid_: Sandbox, permission prompt, allowlist
 
 **Extension Hook**:

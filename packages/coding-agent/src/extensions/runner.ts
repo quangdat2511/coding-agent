@@ -134,6 +134,8 @@ export interface CreateExtensionRunnerOptions {
    */
   getCurrentToolCallId?(toolName: string): string | undefined;
   cancelRun(): Promise<boolean>;
+  /** Backs `ctx.isProjectTrusted()` (ADR 0020 §6), read at each call. Left out, it is false. */
+  isProjectTrusted?(): boolean;
   redact?(text: string): string;
   onDiagnostic?(diagnostic: ExtensionDiagnostic): void;
   onNotice?(notice: ExtensionNotice): void;
@@ -883,6 +885,8 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       },
     });
 
+  const isProjectTrusted = (): boolean => options.isProjectTrusted?.() === true;
+
   const getExtensionContext = (extensionId: string): ExtensionContext => {
     const existing = contextCache.get(extensionId);
     if (existing !== undefined) return existing;
@@ -922,6 +926,10 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       cancelRun() {
         assertNotInvalidated(extensionId, "Context");
         return options.cancelRun();
+      },
+      isProjectTrusted() {
+        assertNotInvalidated(extensionId, "Context");
+        return isProjectTrusted();
       },
     });
 
@@ -1066,6 +1074,10 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       cancelRun() {
         assertCommandContextValid();
         return options.cancelRun();
+      },
+      isProjectTrusted() {
+        assertCommandContextValid();
+        return isProjectTrusted();
       },
       waitForIdle() {
         assertCommandContextValid();

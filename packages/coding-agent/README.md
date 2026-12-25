@@ -75,8 +75,17 @@ Interactive mode uses the same [provider credential precedence](#provider-creden
 `--worktree`, `--continue`, `--resume`, `--session`, `--trust-project`, `--no-trust-project`,
 `--trust-repo-extensions` and `--trust-repo-settings`. `--trust-project` and `--no-trust-project`
 together exit 2. Each `--trust-repo-*` flag trusts only its own resource, and neither implies the
-other. The Project Trust core (`src/trust/`, ADR 0020) reads these flags, but startup does not use
-it yet, so today only the two `--trust-repo-*` flags change what loads. A Model Reference is case-sensitive. A known provider prefix takes
+other.
+
+Project Trust ([ADR 0020](../../docs/adr/0020-project-trust.md), `src/trust/`) decides whether the
+repository's Gated Resources load: the repository Extensions and the Repository Settings File.
+The first rule that matches decides: `--no-trust-project`, `--trust-project`, a `--trust-repo-*` flag
+for its own resource, the decision saved in `<CODING_AGENT_HOME>/trust.json` for the Repository
+Root, and then `defaultProjectTrust` from the Global Settings File. Under `--worktree`, the decision
+of the checkout that started the Session applies. An untrusted or undecided repository loads
+neither resource, and each skip notice names `/trust` and `--trust-project`. Startup and each
+`/reload` read the Trust Store and `defaultProjectTrust` again, so a decision that another process
+saved applies at the next `/reload`. `coding-agent run` never reads the Trust Store. A Model Reference is case-sensitive. A known provider prefix takes
 precedence over a bare id. For a literal id such as `google/gemma-4-31b-it:free`, use
 `--model openrouter/google/gemma-4-31b-it:free` or pass `--provider openrouter` with the literal id.
 `--provider` alone exits 2 with "--provider needs --model". `coding-agent run` requires
@@ -618,8 +627,9 @@ Coding Agent reads up to two Settings Files, each holding one JSON object
 - The **Global Settings File** is your own: `~/.coding-agent/settings.json`, or `settings.json` in
   `CODING_AGENT_HOME` when that variable is set. Both entry points read it.
 - The **Repository Settings File** is `.coding-agent/settings.json` in the Repository Root, which
-  under `--worktree` is the Worktree. Only the interactive path reads it, and only with
-  `--trust-repo-settings`. Without the flag, the Session view says that the file was skipped.
+  under `--worktree` is the Worktree. Only the interactive path reads it, and only in a repository
+  that [Project Trust](#running-interactively) trusts, or with `--trust-repo-settings`. Otherwise the
+  Session view says that the file was skipped.
   `coding-agent run` never looks for it.
 
 Each setting takes the first valid value of its environment variable, the trusted Repository
@@ -635,10 +645,11 @@ Settings File, the Global Settings File and its default. The result is the Effec
 | `defaultModel` | a Model Reference | none | | yes | at the next start |
 | `defaultThinkingLevel` | `off`, `low`, `medium`, `high`, `max` | none | | yes | at the next Session opening without a Model Turn |
 | `scopedModels` | Model References, or objects with `model` and `thinkingLevel` | `[]` | | yes | at once |
-| `defaultProjectTrust` | `ask`, `always`, `never` | `ask` | | no | at the next start |
+| `defaultProjectTrust` | `ask`, `always`, `never` | `ask` | | no | at the next start or `/reload` |
 
 `defaultThinkingLevel` and `scopedModels` help choose [the Session's Thinking Level](#the-sessions-thinking-level). `coding-agent run` ignores both.
-Coding Agent reads and checks `defaultProjectTrust`, but startup does not use it yet.
+`defaultProjectTrust` decides for a repository that has no flag and no saved decision. With `ask`,
+the repository stays untrusted until the `/trust` question exists.
 
 A repository cannot set a key marked "no", because such a key could cost you money or, for
 `defaultProjectTrust`, let a repository trust itself. Coding Agent ignores it there with a notice. It ignores a key that it does not know, so a file written for a
@@ -892,7 +903,7 @@ resolve it, because Coding Agent never installs one.
 | Source | Location | Interactive | `coding-agent run` |
 | --- | --- | --- | --- |
 | user-global | `<CODING_AGENT_HOME>/extensions/` | loaded | not loaded |
-| repository | `<repoRoot>/.coding-agent/extensions/` | only with `--trust-repo-extensions` | not loaded |
+| repository | `<repoRoot>/.coding-agent/extensions/` | only in a trusted repository, or with `--trust-repo-extensions` | not loaded |
 | command line | `--extension <path>`, repeatable | loaded | loaded, except under `--profile terminalbench`, which refuses the flag |
 
 They load in that order, each folder alphabetically and the flags in the order given. A file
@@ -955,6 +966,10 @@ lines of text spans with a tone, and never an Ink or React component.
 A shortcut works at the Prompt only. A built-in key wins over it, as does an earlier shortcut. A key
 that would type a character without `Ctrl` or `Alt`, and an unmodified `Up` or `Down`, are refused.
 A refused key shows a notice.
+
+`ctx.isProjectTrusted()` is `true` only when the Repository Root is trusted: a saved or
+session-only trust, `--trust-project`, or `defaultProjectTrust: "always"`. A `--trust-repo-*` flag
+alone leaves it `false`, and so does `coding-agent run`. A handle from before a reload throws.
 
 In `coding-agent run`, `ctx.hasUI` is `false`: dialogs answer at once with nothing, so a guard that
 asks `confirm` blocks, `notify` goes to standard error, and working messages, statuses, widgets,

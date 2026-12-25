@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { createDirectoryDiscoverySource } from "../extensions/discovery.ts";
+import type { DefaultProjectTrust } from "../settings/default-project-trust.ts";
 import { DiskSettingsStorage } from "../settings/disk-storage.ts";
 import {
   createProjectTrust,
@@ -7,7 +8,6 @@ import {
   type ProjectTrustFlags,
   type ProjectTrustService,
 } from "./project-trust.ts";
-import type { DefaultProjectTrust } from "./settings.ts";
 import { DiskTrustStore } from "./store.ts";
 
 // The two Gated Resources that Coding Agent registers itself (ADR 0020 §1, §5).

@@ -40,6 +40,7 @@ function createStubExtensionContext(overrides?: Partial<ExtensionContext>): Exte
     runId: "run-1",
     signal: controller.signal,
     hasUI: false,
+    isProjectTrusted: () => false,
     ui: {
       async select() {
         return undefined;

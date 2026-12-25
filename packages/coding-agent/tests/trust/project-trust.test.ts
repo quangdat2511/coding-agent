@@ -1,11 +1,11 @@
 import { describe, expect, it } from "bun:test";
+import type { DefaultProjectTrust } from "../../src/settings/default-project-trust.ts";
 import {
   createProjectTrust,
   type GatedResource,
   type ProjectTrustFlags,
   type ProjectTrustOptions,
 } from "../../src/trust/project-trust.ts";
-import type { DefaultProjectTrust } from "../../src/trust/settings.ts";
 import { InMemoryTrustStore } from "../../src/trust/store.ts";
 
 const ROOT = "/work/acme";

@@ -13,7 +13,7 @@ import {
   type InMemorySettingsTexts,
   type SettingsStorage,
 } from "../src/settings/storage.ts";
-import { createPreProjectSettingsTrustGate } from "../src/settings/trust.ts";
+import { createProjectSettingsTrustGate } from "../src/settings/trust.ts";
 import { HeldWriteStorage, json, SECRET, UnwritableStorage } from "./settings/support.ts";
 import { heldCompactions } from "./support/held-compactions.ts";
 
@@ -33,7 +33,7 @@ interface SetupOptions extends Partial<SessionControllerOptions> {
 async function setup({ storage, trusted = true, env = {}, live, ...options }: SetupOptions = {}) {
   const manager = await SettingsManager.fromStorage(storage ?? storageOf(), {
     env,
-    trustGate: createPreProjectSettingsTrustGate({ trustRepoSettings: trusted }),
+    trustGate: createProjectSettingsTrustGate({ isTrusted: () => trusted }),
   });
   manager.drainErrors();
   const controller = createSessionController({

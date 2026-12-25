@@ -124,6 +124,12 @@ export interface ExtensionContext {
   readonly ui: ExtensionUIContext;
   readonly session: ExtensionSessionStore;
   cancelRun(): Promise<boolean>;
+  /**
+   * True only when the Repository Root is trusted (ADR 0020 §6), read again at each call. It stays
+   * false in `coding-agent run`, for an untrusted or undecided root, and when only a per-resource
+   * trust flag allows one resource.
+   */
+  isProjectTrusted(): boolean;
 }
 
 // --- Extension Tools & wrapping ---

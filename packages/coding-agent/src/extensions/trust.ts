@@ -1,7 +1,7 @@
 import type { ResolvedExtensionCandidate } from "./discovery.ts";
 
-// Kept closed in Stage 2 (pre-#16); future #16 Project trust widens this union additively,
-// matching ADR 0011 §7's convention for `ExtensionSource`.
+// Kept closed; a later skip code widens this union additively, matching ADR 0011 §7's convention
+// for `ExtensionSource`.
 export type TrustSkipCode = "untrusted_repo_extension";
 
 export type TrustDecision =
@@ -14,25 +14,29 @@ export type TrustDecision =
 
 /**
  * Policy boundary deciding which discovered User Extensions may execute in-process
- * (ADR 0011 §2.6). Future #16 Project trust replaces the default implementation without
- * changing discovery, module loading, or Extension Reload.
+ * (ADR 0011 §2.6). `createProjectExtensionTrustGate` implements it over Project Trust (ADR 0020
+ * §6) without changing discovery, module loading, or Extension Reload.
  */
 export interface ExtensionTrustGate {
   evaluate(candidate: ResolvedExtensionCandidate): TrustDecision | Promise<TrustDecision>;
 }
 
-export interface PreProjectTrustGateOptions {
-  readonly trustRepoExtensions?: boolean;
+// What the gate reads of Project Trust (ADR 0020 §5). `src/extensions/` imports nothing outside
+// itself (ADR 0011 §1.2), so the shape is spelled here, and `ProjectTrust` matches it.
+export interface ExtensionProjectTrust {
+  isTrusted(resource: "extensions"): boolean;
 }
 
 export const UNTRUSTED_REPO_EXTENSION_REASON =
-  "Repository-local extension skipped (pass --trust-repo-extensions or --extension <path> to load)";
+  "Repository Extension skipped: this repository is not trusted (run /trust or pass --trust-project)";
 
-export function createPreProjectTrustGate(
-  options: PreProjectTrustGateOptions = {},
+// The Extension Trust Gate of ADR 0020 §6. User-global and `--extension` entries always load. A
+// Repository Extension loads only when Project Trust allows `"extensions"`, which a saved or
+// session-only trust, `--trust-project` or the per-resource flag for Extensions does. The gate
+// reads Project Trust at each evaluation, so `/reload` sees a decision that changed since startup.
+export function createProjectExtensionTrustGate(
+  projectTrust: ExtensionProjectTrust,
 ): ExtensionTrustGate {
-  const trustRepoExtensions = options.trustRepoExtensions ?? false;
-
   return {
     evaluate(candidate: ResolvedExtensionCandidate): TrustDecision {
       switch (candidate.source) {
@@ -40,7 +44,7 @@ export function createPreProjectTrustGate(
         case "cli":
           return { allowed: true };
         case "repo":
-          if (trustRepoExtensions) {
+          if (projectTrust.isTrusted("extensions")) {
             return { allowed: true };
           }
           return {
@@ -52,3 +56,7 @@ export function createPreProjectTrustGate(
     },
   };
 }
+
+// For a process without Project Trust, such as `coding-agent run` and `coding-agent models`: no
+// Repository Extension loads.
+export const UNTRUSTED_PROJECT: ExtensionProjectTrust = { isTrusted: () => false };

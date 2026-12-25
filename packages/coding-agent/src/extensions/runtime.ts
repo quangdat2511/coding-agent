@@ -76,7 +76,11 @@ import {
   type ExtensionToolPromptMetadata,
   type ExtensionToolRenderers,
 } from "./tools.ts";
-import { createPreProjectTrustGate, type ExtensionTrustGate } from "./trust.ts";
+import {
+  createProjectExtensionTrustGate,
+  type ExtensionTrustGate,
+  UNTRUSTED_PROJECT,
+} from "./trust.ts";
 
 const ALREADY_TRUSTED_GATE: ExtensionTrustGate = { evaluate: () => ({ allowed: true }) };
 
@@ -142,7 +146,16 @@ export interface StartupExtensionsOptions {
   readonly cliExtensions?: readonly string[];
   readonly builtins?: readonly BuiltinExtensionDescriptor[];
   readonly noExtensions?: boolean;
-  readonly trustRepoExtensions?: boolean;
+  /**
+   * Decides which discovered Extensions may load, at startup and at each Extension Reload (ADR 0011
+   * §2.6). The interactive path passes the Extension Trust Gate over its Project Trust (ADR 0020
+   * §6). Left out, as in `coding-agent run`, no Repository Extension loads.
+   */
+  readonly trustGate?: ExtensionTrustGate;
+  /**
+   * Backs `ctx.isProjectTrusted()` (ADR 0020 §6). Read at each call. Left out, it is false.
+   */
+  readonly isProjectTrusted?: () => boolean;
   readonly redact: (text: string) => string;
   readonly cancelRun: () => Promise<boolean>;
   readonly onDiagnostic?: (diagnostic: ExtensionDiagnostic) => void;
@@ -411,8 +424,8 @@ function createCompositeExtensionTransaction(params: {
 function untrustedRepoNotice(paths: readonly string[], redact: (text: string) => string): string {
   const joined = paths.map((path) => redact(path)).join(", ");
   return (
-    `Untrusted repository extension(s) skipped (${joined}). ` +
-    "Pass --trust-repo-extensions or --extension <path> to enable them."
+    `Repository Extensions skipped (${joined}): this repository is not trusted ` +
+    "(run /trust or pass --trust-project)."
   );
 }
 
@@ -532,9 +545,7 @@ async function discoverAndEvaluateCandidates(
 export async function createStartupExtensionRuntime(
   options: StartupExtensionsOptions,
 ): Promise<StartupExtensionRuntime> {
-  const trustGate = createPreProjectTrustGate({
-    trustRepoExtensions: options.trustRepoExtensions === true,
-  });
+  const trustGate = options.trustGate ?? createProjectExtensionTrustGate(UNTRUSTED_PROJECT);
   const builtins = options.builtins ?? [];
   const initial = await discoverAndEvaluateCandidates(options, trustGate, false);
   const notices: string[] = [...initial.notices];
@@ -656,6 +667,9 @@ export async function createStartupExtensionRuntime(
       getSessionStore: (extensionId) => entryStore.forExtension(extensionId),
       getCurrentToolCallId: (toolName) => toolCallIdLookup?.(toolName),
       cancelRun: () => options.cancelRun(),
+      ...(options.isProjectTrusted !== undefined
+        ? { isProjectTrusted: options.isProjectTrusted }
+        : {}),
       redact: options.redact,
       ...(options.onDiagnostic !== undefined ? { onDiagnostic: options.onDiagnostic } : {}),
       ...(options.onNotice !== undefined ? { onNotice: options.onNotice } : {}),

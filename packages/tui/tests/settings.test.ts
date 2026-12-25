@@ -773,9 +773,9 @@ describe("what /settings does not edit", () => {
     expect(header(terminal)).toStartWith("Global: ok · Repo: untrusted ");
     await press("j", "r");
     const rows = inspector(terminal);
-    expect(rows).toContain("Repo:      untrusted (--trust-repo-settings)");
+    expect(rows).toContain("Repo:      untrusted (/trust or --trust-project)");
     expect(rows.join(" ")).toContain(
-      "The Repository Settings File is not trusted; start with --trust-repo-settings to edit it.",
+      "The Repository Settings File is not trusted; run /trust or pass --trust-project to edit it.",
     );
     expect(updates()).toEqual([]);
   });
@@ -919,7 +919,7 @@ describe("the answer to an edit in /settings", () => {
     ["global_only", "Only the Global Settings File can set this."],
     [
       "repo_untrusted",
-      "The Repository Settings File is not trusted; start with --trust-repo-settings to edit it.",
+      "The Repository Settings File is not trusted; run /trust or pass --trust-project to edit it.",
     ],
     ["invalid_value", "This setting does not take that value."],
     ["write_failed", "The Settings File could not be written; the change was not saved."],
@@ -1173,7 +1173,7 @@ describe("/settings on a small terminal", () => {
     await press("j", "r");
     expect(viewport(terminal).slice(-2)).toEqual([
       "The Repository Settings File is not trusted;",
-      "start with --trust-repo-settings to edit it.",
+      "run /trust or pass --trust-project to edit …",
     ]);
   });
 
@@ -1265,8 +1265,8 @@ describe("the inspector of /settings on 80x24", () => {
     expect(inspector(terminal)).toEqual([
       ...before.slice(0, 14),
       "The Repository Settings File is not",
-      "trusted; start with",
-      "--trust-repo-settings to edit it.",
+      "trusted; run /trust or pass",
+      "--trust-project to edit it.",
     ]);
   });
 
@@ -1284,8 +1284,8 @@ describe("the inspector of /settings on 80x24", () => {
       "Env var:   CODING_AGENT_CACHE_WARMING_N",
       "           OTICES (unset)",
       "Global:    (unset)",
-      "Repo:      untrusted",
-      "           (--trust-repo-settings)",
+      "Repo:      untrusted (/trust or",
+      "           --trust-project)",
       "Default:   false",
       "Applies:   immediate",
       "Shows a notice for each cache warming",
@@ -1301,7 +1301,7 @@ describe("the inspector of /settings on 80x24", () => {
       "Env var:   CODING_AGENT_CACHE_WARMING_N",
       "           OTICES (unset)",
       "Global:    (unset)",
-      "Repo:      untrusted (--trust-repo-set…",
+      "Repo:      untrusted (/trust or --trus…",
       "Default:   false",
       "Applies:   immediate",
       "Shows a notice for each cache warming …",
@@ -1322,8 +1322,8 @@ describe("the inspector of /settings on 80x24", () => {
     expect(inspector(terminal)).toEqual([
       ...before.slice(0, 10),
       "The Repository Settings File is not",
-      "trusted; start with",
-      "--trust-repo-settings to edit it.",
+      "trusted; run /trust or pass",
+      "--trust-project to edit it.",
     ]);
   });
 });
