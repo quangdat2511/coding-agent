@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { errnoOf } from "@coding-agent/tools";
 import type { AddOnlyRedactor } from "../diagnostics.ts";
+import { isPathWithin } from "../extensions/path-key.ts";
 import { type SettingsLockOptions, withSettingsLock } from "../settings/lock.ts";
 import { isPlainObject, isUnsafeKey } from "../settings/objects.ts";
 import { existingRealFile, unlessMissing } from "../settings/real-file.ts";
@@ -522,7 +523,11 @@ function parseStrictJsonRoot(
   text: string,
   scope: McpConfigScope,
 ):
-  | { readonly ok: true; readonly root: Record<string, unknown> }
+  | {
+      readonly ok: true;
+      readonly root: Record<string, unknown>;
+      readonly mcpServers: Readonly<Record<string, unknown>> | undefined;
+    }
   | { readonly ok: false; readonly message: string } {
   const label = scopeLabel(scope);
   // Strict JSON with single leading UTF-8 BOM stripping (no JSONC).
@@ -539,7 +544,11 @@ function parseStrictJsonRoot(
   if (parsed.mcpServers !== undefined && !isPlainObject(parsed.mcpServers)) {
     return { ok: false, message: `${label} 'mcpServers' must be a JSON object` };
   }
-  return { ok: true, root: { ...parsed } };
+  return {
+    ok: true,
+    root: { ...parsed },
+    mcpServers: parsed.mcpServers,
+  };
 }
 
 function parseConfigText(text: string, scope: McpConfigScope): ParsedFileResult {
@@ -558,14 +567,14 @@ function parseConfigText(text: string, scope: McpConfigScope): ParsedFileResult 
     diagnostics.push({ scope, message: `${label} '$schema' must be a string` });
   }
 
-  if (parsed.mcpServers === undefined || !isPlainObject(parsed.mcpServers)) {
+  if (rootResult.mcpServers === undefined) {
     return { entries, diagnostics };
   }
 
   const normalizedGroups = new Map<string, string[]>();
   const validNameEntries: Array<[string, unknown]> = [];
 
-  for (const [name, rawEntry] of Object.entries(parsed.mcpServers)) {
+  for (const [name, rawEntry] of Object.entries(rootResult.mcpServers)) {
     if (isUnsafeKey(name) || !SERVER_NAME_PATTERN.test(name)) {
       diagnostics.push({
         scope,
@@ -769,6 +778,9 @@ function finalizeServer(
       if (options.redactor !== undefined) {
         for (const secret of secretExpanded.expandedValues) {
           options.redactor.add({ reveal: () => secret });
+        }
+        if (secretExpanded.value.length > 0) {
+          options.redactor.add({ reveal: () => secretExpanded.value });
         }
       }
       expandedOAuth = { ...entry.oauth, clientSecret: secretExpanded.value };
@@ -986,6 +998,27 @@ async function assertContainedInRoot(
   }
 }
 
+async function assertNearestExistingAncestorWithinRoot(
+  root: string,
+  targetDir: string,
+  platform: NodeJS.Platform,
+): Promise<void> {
+  const canonicalRoot = await realpath(root);
+  let cursor = resolve(targetDir);
+  while (true) {
+    const existing = await existingRealFile(cursor);
+    if (existing !== undefined) {
+      if (!isPathWithin(canonicalRoot, existing, platform)) {
+        throw new SettingsStorageError("resolves outside the Repository Root");
+      }
+      return;
+    }
+    const parent = dirname(cursor);
+    if (parent === cursor) return;
+    cursor = parent;
+  }
+}
+
 async function resolveTargetFileForWrite(
   filePath: string,
   options: {
@@ -1000,6 +1033,14 @@ async function resolveTargetFileForWrite(
       await assertContainedInRoot(options.containedIn, existing, options.platform);
     }
     return existing;
+  }
+
+  if (options.containedIn !== undefined) {
+    await assertNearestExistingAncestorWithinRoot(
+      options.containedIn,
+      dirname(filePath),
+      options.platform,
+    );
   }
 
   await mkdir(dirname(filePath), { recursive: true, mode: options.newFolderMode });

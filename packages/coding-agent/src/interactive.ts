@@ -33,6 +33,7 @@ import { createProjectExtensionTrustGate } from "./extensions/trust.ts";
 import { watchGitBranch } from "./git-branch-watcher.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { type ReadKeybindingsText, readKeybindingsFile } from "./keybindings-file.ts";
+import { createMcpGatedResource } from "./mcp/trust.ts";
 import { providerOfModelReference, resolveModelReference } from "./model-reference.ts";
 import { liveModelSettings } from "./model-settings.ts";
 import { openBrowser } from "./open-browser.ts";
@@ -378,6 +379,7 @@ export async function runInteractiveWithDirectory(
         trustRepoExtensions: options.args.trustRepoExtensions === true,
         trustRepoSettings: options.args.trustRepoSettings === true,
       },
+      resources: [createMcpGatedResource({ home })],
     });
     const { projectTrust } = trust;
     startupNotices.push(...trust.notices.map(redact));

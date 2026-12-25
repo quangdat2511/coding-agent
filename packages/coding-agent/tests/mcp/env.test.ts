@@ -15,15 +15,16 @@ describe("expandEnvTemplate", () => {
     });
 
     // ${VAR:-default} falls back when unset OR empty (POSIX semantics).
+    // Fallback defaults are not added to expandedValues so non-secret defaults are not over-redacted.
     expect(expandEnvTemplate("${MISSING:-fallback}", env)).toEqual({
       ok: true,
       value: "fallback",
-      expandedValues: ["fallback"],
+      expandedValues: [],
     });
     expect(expandEnvTemplate("${EMPTY_VAR:-fallback}", env)).toEqual({
       ok: true,
       value: "fallback",
-      expandedValues: ["fallback"],
+      expandedValues: [],
     });
     expect(expandEnvTemplate("${API_TOKEN:-fallback}", env)).toEqual({
       ok: true,

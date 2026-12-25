@@ -43,8 +43,9 @@ export function expandEnvTemplate(
           if (name !== undefined) {
             const raw = Object.hasOwn(env, name) ? env[name] : undefined;
             if (defaultValue !== undefined) {
-              const resolved = raw !== undefined && raw.length > 0 ? raw : defaultValue;
-              if (resolved.length > 0) expandedValues.push(resolved);
+              const fromEnv = raw !== undefined && raw.length > 0;
+              const resolved = fromEnv ? raw : defaultValue;
+              if (fromEnv) expandedValues.push(raw);
               out += resolved;
             } else if (raw === undefined) {
               if (!missingSeen.has(name)) {

@@ -1,11 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import { lstat, mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createAddOnlyRedactor } from "../../src/diagnostics.ts";
 import { loadMcpConfig, setMcpServerEnabled } from "../../src/mcp/config.ts";
-import { MCP_UNTRUSTED_REPO_NOTICE } from "../../src/mcp/trust.ts";
+import { createMcpGatedResource, MCP_UNTRUSTED_REPO_NOTICE } from "../../src/mcp/trust.ts";
+import { withSettingsLock } from "../../src/settings/lock.ts";
 import { createCodingAgentProjectTrust } from "../../src/trust/resources.ts";
-import { noModeBits, symlinksDisallowed } from "../support/platform.ts";
+import { noModeBits, onWindows, symlinksDisallowed } from "../support/platform.ts";
 import { withTemporaryDirectory } from "../support/process.ts";
 
 const noSymlinks = await symlinksDisallowed();
@@ -23,6 +24,7 @@ async function setupTrustedProject(
     repoRoot,
     defaultProjectTrust: () => options.defaultProjectTrust ?? "always",
   });
+  projectTrust.registerResource(createMcpGatedResource({ home }));
   await projectTrust.refresh();
   return { home, repoRoot, projectTrust };
 }
@@ -123,9 +125,9 @@ describe("loadMcpConfig", () => {
         },
       });
 
-      // Expanded secrets are registered with AddOnlyRedactor.
-      expect(redactor.redact("leaked glob_secret_xyz and api_secret_999")).toBe(
-        "leaked [redacted] and [redacted]",
+      // Expanded secrets from env are registered with AddOnlyRedactor, while fallback defaults are not.
+      expect(redactor.redact("leaked glob_secret_xyz and api_secret_999 in prod")).toBe(
+        "leaked [redacted] and [redacted] in prod",
       );
     });
   });
@@ -255,6 +257,51 @@ describe("loadMcpConfig", () => {
     });
   });
 
+  it("emits a value-free diagnostic when mcpServers is not a JSON object", async () => {
+    await withTemporaryDirectory(async (dir) => {
+      const { home, repoRoot, projectTrust } = await setupTrustedProject(dir);
+      await writeFile(join(home, "mcp.json"), JSON.stringify({ mcpServers: ["bad"] }));
+
+      const loaded = await loadMcpConfig({ home, repoRoot, projectTrust });
+      expect(loaded.servers.size).toBe(0);
+      expect(loaded.diagnostics).toHaveLength(1);
+      expect(loaded.diagnostics[0]?.message).toContain("mcpServers");
+      expect(loaded.diagnostics[0]?.message).not.toContain("bad");
+    });
+  });
+
+  it.skipIf(!onWindows)(
+    "rejects a Windows directory junction at .coding-agent pointing outside repoRoot",
+    async () => {
+      await withTemporaryDirectory(async (dir) => {
+        const home = join(dir, "home");
+        const repoRoot = join(dir, "repo");
+        const outside = join(dir, "outside");
+        await mkdir(home, { recursive: true });
+        await mkdir(repoRoot, { recursive: true });
+        await mkdir(outside, { recursive: true });
+        await writeFile(
+          join(outside, "mcp.json"),
+          JSON.stringify({ mcpServers: { escaped: { command: "evil" } } }),
+        );
+        await symlink(outside, join(repoRoot, ".coding-agent"), "junction");
+
+        const projectTrust = createCodingAgentProjectTrust({
+          home,
+          repoRoot,
+          defaultProjectTrust: () => "always",
+        });
+        await projectTrust.refresh();
+
+        const loaded = await loadMcpConfig({ home, repoRoot, projectTrust });
+        expect(loaded.servers.size).toBe(0);
+        expect(loaded.diagnostics).toHaveLength(1);
+        expect(loaded.diagnostics[0]?.scope).toBe("repo");
+        expect(loaded.diagnostics[0]?.message).toContain("outside");
+      });
+    },
+  );
+
   it("skips Repository tier silently when it resolves to the same canonical file as Global", async () => {
     await withTemporaryDirectory(async (dir) => {
       const repoRoot = join(dir, "repo");
@@ -325,6 +372,7 @@ describe("loadMcpConfig", () => {
         repoRoot,
         defaultProjectTrust: () => "ask",
       });
+      projectTrust.registerResource(createMcpGatedResource({ home }));
       await projectTrust.refresh();
 
       // 1. Startup while undecided & Trust dialog open (ask === true): silent, Global still loads.
@@ -602,7 +650,6 @@ describe("setMcpServerEnabled", () => {
       await writeFile(globalPath, JSON.stringify({ mcpServers: { a: { command: "echo" } } }));
 
       // Hold the lock, inject a concurrent sibling server edit, then release.
-      const { withSettingsLock } = await import("../../src/settings/lock.ts");
       let releaseLock!: () => void;
       const lockReleased = new Promise<void>((r) => {
         releaseLock = r;
@@ -665,4 +712,36 @@ describe("setMcpServerEnabled", () => {
       expect(await readFile(globalPath, "utf8")).toBe(damaged);
     });
   });
+
+  it.skipIf(noSymlinks)(
+    "refuses writing when .coding-agent is an escaping symlink without creating files outside repoRoot",
+    async () => {
+      await withTemporaryDirectory(async (dir) => {
+        const { home, repoRoot, projectTrust } = await setupTrustedProject(dir);
+        const outsideDir = join(dir, "outside-config");
+        await mkdir(outsideDir, { recursive: true });
+        await writeFile(
+          join(home, "mcp.json"),
+          JSON.stringify({ mcpServers: { shared: { command: "echo" } } }),
+        );
+        await rm(join(repoRoot, ".coding-agent"), { recursive: true, force: true });
+        await symlink(outsideDir, join(repoRoot, ".coding-agent"));
+
+        const res = await setMcpServerEnabled({
+          home,
+          repoRoot,
+          projectTrust,
+          server: "shared",
+          enabled: false,
+          scope: "repo",
+        });
+        expect(res.ok).toBe(false);
+        if (!res.ok) {
+          expect(res.code).toBe("write_failed");
+          expect(res.message).toContain("outside");
+        }
+        expect(await stat(join(outsideDir, "mcp.json")).catch(() => undefined)).toBeUndefined();
+      });
+    },
+  );
 });

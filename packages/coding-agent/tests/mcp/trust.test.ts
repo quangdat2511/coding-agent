@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createMcpGatedResource, mcpGatedResource } from "../../src/mcp/trust.ts";
-import { createCodingAgentProjectTrust } from "../../src/trust/resources.ts";
+import { startInteractiveProjectTrust } from "../../src/trust/interactive.ts";
 import { symlinksDisallowed } from "../support/platform.ts";
 import { withTemporaryDirectory } from "../support/process.ts";
 
@@ -74,7 +74,7 @@ describe("mcpGatedResource", () => {
     });
   });
 
-  it("is registered in createCodingAgentProjectTrust before the first refresh", async () => {
+  it("registers through startInteractiveProjectTrust before the first refresh", async () => {
     await withTemporaryDirectory(async (dir) => {
       const home = join(dir, "home");
       const repoRoot = join(dir, "repo");
@@ -83,14 +83,16 @@ describe("mcpGatedResource", () => {
       const repoMcpPath = join(repoRoot, ".coding-agent", "mcp.json");
       await writeFile(repoMcpPath, JSON.stringify({ mcpServers: {} }));
 
-      const projectTrust = createCodingAgentProjectTrust({
+      const { projectTrust } = await startInteractiveProjectTrust({
         home,
+        env: {},
         repoRoot,
-        defaultProjectTrust: () => "ask",
+        sessionRoot: repoRoot,
+        flags: {},
+        resources: [createMcpGatedResource({ home })],
       });
 
-      const state = await projectTrust.refresh();
-      expect(state).toMatchObject({
+      expect(projectTrust.state()).toMatchObject({
         decision: "undecided",
         ask: true,
         resources: [{ id: "mcp", label: "MCP servers", paths: [repoMcpPath] }],
