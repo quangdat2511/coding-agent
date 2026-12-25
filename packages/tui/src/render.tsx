@@ -438,6 +438,10 @@ export function mountTui(
     return trust !== undefined && (openedByCommand || (trust.ask && !answered)) ? trust : undefined;
   }
 
+  function trustAsked(): boolean {
+    return model.projectTrust?.ask === true;
+  }
+
   function pruneTrust() {
     const trust = model.projectTrust;
     if (trust === undefined || !(trust.ask || trustState().openedByCommand)) {
@@ -731,6 +735,9 @@ export function mountTui(
         return DIALOG_HINTS[kind];
       }
       case "trust":
+        if (!trustAsked()) {
+          return trustAnswerable ? "trustIdle" : "trustIdleHidden";
+        }
         return trustAnswerable ? "trust" : "trustHidden";
       default: {
         const unhandled: never = mode;
@@ -1148,8 +1155,10 @@ export function mountTui(
         case "dismiss":
           if (mode === "dialog" && dialog !== undefined) {
             resolveDialog(dialog, null);
-          } else if (mode === "trust") {
+          } else if (mode === "trust" && trustAsked()) {
             decideTrust("later");
+          } else if (mode === "trust") {
+            input = { ...input, trust: undefined };
           }
           break;
         case "confirm":
@@ -1330,7 +1339,7 @@ export function mountTui(
   }
 
   function decideTrust(choice: TrustChoice) {
-    const answered = model.projectTrust?.ask === true;
+    const answered = trustAsked();
     const closed = { ...INITIAL_TRUST_DIALOG, answered };
     input = { ...input, trust: closed };
     settle(handlers.onAction("trust.decide", { choice }), describeTrustRefusal, (notice) => {

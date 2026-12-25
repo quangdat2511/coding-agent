@@ -192,7 +192,8 @@ interface ProjectTrust {
 - The cursor starts on "Do not trust", so a reflexive Enter never loads repository code. Keys typed
   within `QUIET_MS` of the dialog opening are ignored, as in Extension Dialogs.
 - Esc decides later: the root stays untrusted, and Coding Agent asks again at the next start, not on
-  `/reload` in this process.
+  `/reload` in this process. When `/trust` opened the dialog and `ask` is false, Esc only closes it
+  and sends no Action, and the hint ends in "Esc close".
 - The body wraps long lines and never cuts them. The hint reads
   "Up/Down move · Enter choose · Esc decide later".
 

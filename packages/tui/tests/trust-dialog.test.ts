@@ -16,6 +16,7 @@ import {
 } from "./support/tui.ts";
 
 const HINT = "Up/Down move · Enter choose · Esc decide later";
+const NOTHING_ASKED_HINT = "Up/Down move · Enter choose · Esc close";
 
 const UNDECIDED: TuiProjectTrust = {
   repoRoot: "/work/acme-shop",
@@ -433,11 +434,11 @@ describe("/trust", () => {
       { replies: { "session.submit": openTrust } },
     );
     await tui.flush();
-    expect(hint(terminal)).not.toBe(HINT);
+    expect(hint(terminal)).not.toBe(NOTHING_ASKED_HINT);
     pause();
     await terminal.press("/trust", KEYS.enter);
     await tui.flush();
-    expect(hint(terminal)).toBe(HINT);
+    expect(hint(terminal)).toBe(NOTHING_ASKED_HINT);
     expect(viewport(terminal).join("\n")).toContain("Trusted for this session only");
 
     await terminal.press(KEYS.enter);
@@ -446,7 +447,70 @@ describe("/trust", () => {
     await terminal.press(KEYS.up, KEYS.up, KEYS.enter);
     await tui.flush();
     expect(calls.slice(1)).toEqual([{ id: "trust.decide", args: { choice: "trust" } }]);
-    expect(hint(terminal)).not.toBe(HINT);
+    expect(hint(terminal)).not.toBe(NOTHING_ASKED_HINT);
+  });
+
+  it("only closes on Esc with nothing to ask, so a later question still comes", async () => {
+    const { tui, terminal, calls, pause } = mount(
+      { projectTrust: TRUSTED },
+      { replies: { "session.submit": openTrust } },
+    );
+    await terminal.press("/trust", KEYS.enter);
+    await tui.flush();
+    pause();
+    await terminal.press(KEYS.escape);
+    await tui.flush();
+    expect(calls.map(({ id }) => id)).toEqual(["session.submit"]);
+    expect(viewport(terminal).join("\n")).not.toContain("Trust this folder?");
+  });
+
+  it("answers later on Esc once the model asks, though /trust opened it", async () => {
+    const { tui, terminal, calls, pause } = mount(
+      { projectTrust: TRUSTED },
+      { replies: { "session.submit": openTrust } },
+    );
+    await terminal.press("/trust", KEYS.enter);
+    await tui.flush();
+    tui.update({ sessionView: [], projectTrust: UNDECIDED });
+    await tui.flush();
+    expect(hint(terminal)).toBe(HINT);
+    pause();
+    await terminal.press(KEYS.escape);
+    expect(calls.slice(1)).toEqual([{ id: "trust.decide", args: { choice: "later" } }]);
+  });
+
+  it("closes on Esc during a run without a refusal, and rests the keys of the Approval behind it", async () => {
+    const running = { sessionView: [], projectTrust: TRUSTED, run: RUN, pendingApproval: APPROVAL };
+    const { tui, terminal, calls, pause } = mount(
+      { projectTrust: TRUSTED },
+      {
+        replies: {
+          "session.submit": openTrust,
+          "trust.decide": async () => ({ ok: false, reason: { code: "run_active" } }),
+        },
+      },
+    );
+    await terminal.press("/trust", KEYS.enter);
+    await tui.flush();
+    tui.update(running);
+    pause();
+    await terminal.press(KEYS.escape, "y");
+    await tui.flush();
+    expect(hint(terminal)).not.toContain("open /trust once it ends");
+    expect(calls.map(({ id }) => id)).toEqual(["session.submit"]);
+    pause();
+    await terminal.press("y");
+    expect(calls.map(({ id }) => id)).toEqual(["session.submit", "run.resolveApproval"]);
+  });
+
+  it("offers to close on a terminal too short to choose, with nothing to ask", async () => {
+    const { tui, terminal } = mount(
+      { projectTrust: TRUSTED },
+      { rows: 9, replies: { "session.submit": openTrust } },
+    );
+    await terminal.press("/trust", KEYS.enter);
+    await tui.flush();
+    expect(hint(terminal)).toBe("enlarge to answer · Esc close");
   });
 
   it("still shows a question the model asks after it was closed", async () => {
@@ -459,7 +523,7 @@ describe("/trust", () => {
     pause();
     await terminal.press(KEYS.escape);
     await tui.flush();
-    expect(hint(terminal)).not.toBe(HINT);
+    expect(hint(terminal)).not.toBe(NOTHING_ASKED_HINT);
     tui.update({ sessionView: [], projectTrust: UNDECIDED });
     await tui.flush();
     expect(hint(terminal)).toBe(HINT);
@@ -472,11 +536,11 @@ describe("/trust", () => {
     );
     await terminal.press("/trust", KEYS.enter);
     await tui.flush();
-    expect(hint(terminal)).toBe(HINT);
+    expect(hint(terminal)).toBe(NOTHING_ASKED_HINT);
     tui.update({ sessionView: [] });
     tui.update({ sessionView: [], projectTrust: TRUSTED });
     await tui.flush();
-    expect(hint(terminal)).not.toBe(HINT);
+    expect(hint(terminal)).not.toBe(NOTHING_ASKED_HINT);
   });
 
   it("shows nothing when the model carries no Project Trust", async () => {
@@ -488,7 +552,7 @@ describe("/trust", () => {
     await tui.flush();
     tui.update({ sessionView: [], projectTrust: TRUSTED });
     await tui.flush();
-    expect(hint(terminal)).not.toBe(HINT);
+    expect(hint(terminal)).not.toBe(NOTHING_ASKED_HINT);
   });
 
   it("closes on a refusal, which it words in the bottom border", async () => {

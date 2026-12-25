@@ -111,7 +111,8 @@ _Avoid_: Login popup, sign-in modal, Extension Dialog
 **Trust dialog**:
 The box in the overlay that asks whether to trust the Repository Root, or shows and changes the
 decision after `/trust`. It lists the Gated Resources found and comes before Approvals and Extension
-Dialogs. Its cursor starts on "Do not trust", and Esc leaves the decision for the next start.
+Dialogs. Its cursor starts on "Do not trust". Esc leaves a question for the next start, and only
+closes the dialog when nothing is being asked.
 _Avoid_: Trust prompt, security popup
 
 **Extension Status**:

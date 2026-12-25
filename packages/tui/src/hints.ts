@@ -51,7 +51,9 @@ export type HintMode =
   | "dialogSignIn"
   | "dialogHidden"
   | "trust"
-  | "trustHidden";
+  | "trustHidden"
+  | "trustIdle"
+  | "trustIdleHidden";
 
 // The bottom-border hints shown while Slash-command autocomplete is open (ADR 0014 §5.2).
 export const AUTOCOMPLETE_HINTS = "↑↓ choose · Tab complete · Enter run · Esc close";
@@ -235,6 +237,12 @@ export function keyHints(
       break;
     case "trustHidden":
       hints = ["enlarge to answer", fixed(DIALOG_DISMISS_KEY, "decide later")];
+      break;
+    case "trustIdle":
+      hints = [move, fixed(DIALOG_SUBMIT_KEY, "choose"), fixed(DIALOG_DISMISS_KEY, "close")];
+      break;
+    case "trustIdleHidden":
+      hints = ["enlarge to answer", fixed(DIALOG_DISMISS_KEY, "close")];
       break;
     default: {
       const unhandled: never = mode;
