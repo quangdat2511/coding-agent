@@ -428,6 +428,8 @@ export async function runInteractiveWithDirectory(
       return activeController.commandActions;
     };
 
+    // Only when nothing has been invalidated; lets callers buffer early changes until activeController is ready.
+    let pendingRegistryChanges = 0;
     extensionRuntime = await createStartupExtensionRuntime({
       mode: "interactive",
       sessionId: picked?.id ?? sessionId,
@@ -468,7 +470,11 @@ export async function runInteractiveWithDirectory(
       },
       getUI: (extensionId) => extensionUi.contextFor(extensionId),
       onRegistryChanged: () => {
-        activeController?.toolRegistryChanged();
+        if (activeController !== undefined) {
+          activeController.toolRegistryChanged();
+        } else {
+          pendingRegistryChanges += 1;
+        }
       },
       onShortcutsChanged: (shortcuts) => extensionUi.setShortcuts(shortcuts),
       onClearUi: () => extensionUi.clear(),
@@ -934,6 +940,10 @@ export async function runInteractiveWithDirectory(
       },
     });
     activeController = controller;
+    if (pendingRegistryChanges > 0) {
+      pendingRegistryChanges = 0;
+      controller.toolRegistryChanged();
+    }
     stopSettingsListening = settingsManager.subscribe(controller.settingsChanged);
     const requestArgumentCompletions: AttachOptions["requestArgumentCompletions"] = async (
       command,

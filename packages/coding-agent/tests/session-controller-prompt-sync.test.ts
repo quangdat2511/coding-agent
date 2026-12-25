@@ -465,4 +465,99 @@ describe("SessionController revision-locked systemPrompt synchronization", () =>
     expect(notices().some((n) => n.includes("read-only fs"))).toBe(true);
     shouldFail = false;
   });
+
+  it("keeps idle pending during Follow-up sync and does not re-queue items if stopped mid-sync", async () => {
+    const syncStarted = Promise.withResolvers<void>();
+    const syncRelease = Promise.withResolvers<void>();
+    const { file } = createFakeSessionFile();
+    const { controller, agent, seenPrompts } = setupController({
+      file,
+      extensions: {
+        dispatchInput: async (event) => ({
+          action: "continue",
+          text: event.text,
+          transformed: false,
+        }),
+        rebuildSystemPrompt: async () => {
+          syncStarted.resolve();
+          await syncRelease.promise;
+          return {
+            ok: true,
+            systemPrompt: "prompt-followup",
+            toolNames: ["read", "mcp_tool"],
+          };
+        },
+      },
+    });
+
+    await controller.act("session.submit", { text: "task 1", kind: "followUp" });
+    await controller.act("session.submit", { text: "task 2", kind: "followUp" });
+    controller.toolRegistryChanged();
+
+    agent.last().succeed();
+    await syncStarted.promise;
+
+    let idleResolved = false;
+    const idlePromise = controller.idle().then(() => {
+      idleResolved = true;
+    });
+    await Promise.resolve();
+    expect(idleResolved).toBe(false);
+
+    controller.stop("quit");
+    syncRelease.resolve();
+    await idlePromise;
+
+    expect(idleResolved).toBe(true);
+    expect(seenPrompts).toEqual(["prompt-v0"]);
+    expect(controller.state().queue.items).toEqual([]);
+  });
+
+  it("preserves concurrent toolRegistryChanged() updates that arrive during reloadExtensions()", async () => {
+    let rebuildCalls = 0;
+    const { file, savedPrompts } = createFakeSessionFile();
+    const { controller, agent, seenPrompts } = setupController({
+      file,
+      extensions: {
+        dispatchInput: async (event) => ({
+          action: "continue",
+          text: event.text,
+          transformed: false,
+        }),
+        reload: async () => ({
+          ok: true,
+          loaded: [],
+          failed: [],
+          skipped: [],
+          systemPrompt: "prompt-reloaded",
+          toolNames: ["read"],
+        }),
+        rebuildSystemPrompt: async () => {
+          rebuildCalls += 1;
+          return {
+            ok: true,
+            systemPrompt: "prompt-after-reload-race",
+            toolNames: ["read", "mcp_late"],
+          };
+        },
+      },
+      reloadPromptTemplates: async () => {
+        // Registry changes after reload() built prompt-reloaded
+        controller.toolRegistryChanged();
+        return { templates: [], diagnostics: [] };
+      },
+    });
+
+    const reloadReply = await controller.act("extensions.reload", {});
+    expect(reloadReply.ok).toBe(true);
+
+    const submitReply = await controller.act("session.submit", { text: "run", kind: "followUp" });
+    expect(submitReply.ok).toBe(true);
+    expect(rebuildCalls).toBe(1);
+    expect(seenPrompts).toEqual(["prompt-after-reload-race"]);
+    expect(savedPrompts.at(-1)?.systemPrompt).toBe("prompt-after-reload-race");
+
+    agent.last().succeed();
+    await controller.idle();
+  });
 });

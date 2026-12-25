@@ -687,6 +687,48 @@ export function createExtensionToolManager(
     currentSnapshot = nextSnapshot;
   };
 
+  const pushNotOwnedWarning = (
+    targetDiagnostics: ExtensionToolDiagnostic[],
+    extensionId: string,
+    toolName: string,
+  ): void => {
+    targetDiagnostics.push({
+      level: "warning",
+      extensionId,
+      toolName,
+      message: `Cannot unregister tool "${toolName}": not owned by extension "${extensionId}"`,
+    });
+  };
+
+  const pushDroppedWrappersWarning = (
+    targetDiagnostics: ExtensionToolDiagnostic[],
+    extensionId: string,
+    toolName: string,
+    wrappedBy: readonly string[],
+    reason: string,
+  ): void => {
+    const externalWrappers = wrappedBy.filter((wrapperId) => wrapperId !== extensionId);
+    if (externalWrappers.length === 0) return;
+    targetDiagnostics.push({
+      level: "warning",
+      extensionId,
+      toolName,
+      message: `Tool "${toolName}" ${reason}; dropped wrappers from: ${externalWrappers.join(", ")}`,
+    });
+  };
+
+  const removeOwnedEntry = (
+    targetEntries: Map<string, RegisteredToolEntry>,
+    toolName: string,
+    existing: RegisteredToolEntry,
+  ): void => {
+    if (existing.previousCoreEntry !== undefined) {
+      targetEntries.set(toolName, existing.previousCoreEntry);
+    } else {
+      targetEntries.delete(toolName);
+    }
+  };
+
   const writeToolEntryForOwner = (
     owner: ExtensionToolOwner,
     runtime: AdapterRuntime,
@@ -751,12 +793,9 @@ export function createExtensionToolManager(
       };
 
       const emitNotOwned = (toolName: string): void => {
-        emitDiagnostic({
-          level: "warning",
-          extensionId: owner.extensionId,
-          toolName,
-          message: `Cannot unregister tool "${toolName}": not owned by extension "${owner.extensionId}"`,
-        });
+        const pending: ExtensionToolDiagnostic[] = [];
+        pushNotOwnedWarning(pending, owner.extensionId, toolName);
+        for (const diagnostic of pending) emitDiagnostic(diagnostic);
       };
 
       const emitDroppedWrappers = (
@@ -765,14 +804,13 @@ export function createExtensionToolManager(
         reason: string,
         targetDiagnostics: ExtensionToolDiagnostic[],
       ): void => {
-        const externalWrappers = wrappedBy.filter((wrapperId) => wrapperId !== owner.extensionId);
-        if (externalWrappers.length === 0) return;
-        targetDiagnostics.push({
-          level: "warning",
-          extensionId: owner.extensionId,
+        pushDroppedWrappersWarning(
+          targetDiagnostics,
+          owner.extensionId,
           toolName,
-          message: `Tool "${toolName}" ${reason}; dropped wrappers from: ${externalWrappers.join(", ")}`,
-        });
+          wrappedBy,
+          reason,
+        );
       };
 
       const pushDuplicateWarning = (
@@ -819,10 +857,11 @@ export function createExtensionToolManager(
       };
 
       const applyDynamicRegistration = (
+        targetEntries: Map<string, RegisteredToolEntry>,
         definition: ExtensionToolDefinition<TObject>,
         pendingDiagnostics: ExtensionToolDiagnostic[],
       ): boolean => {
-        const existing = entries.get(definition.name);
+        const existing = targetEntries.get(definition.name);
         if (existing !== undefined) {
           if (existing.ownerId !== owner.extensionId) {
             pushDuplicateWarning(pendingDiagnostics, definition.name);
@@ -846,7 +885,7 @@ export function createExtensionToolManager(
           );
         }
 
-        writeToolEntry(entries, definition, existing);
+        writeToolEntry(targetEntries, definition, existing);
         return true;
       };
 
@@ -944,10 +983,11 @@ export function createExtensionToolManager(
 
           // Post-load dynamic registerTool (restricted to new names or tools owned by this extension)
           const pendingDiagnostics: ExtensionToolDiagnostic[] = [];
-          const changed = applyDynamicRegistration(validated, pendingDiagnostics);
+          const nextEntries = new Map(entries);
+          const changed = applyDynamicRegistration(nextEntries, validated, pendingDiagnostics);
           for (const diagnostic of pendingDiagnostics) emitDiagnostic(diagnostic);
           if (changed) {
-            commitEntries(new Map(entries));
+            commitEntries(nextEntries);
             notifyRegistryChanged();
           }
         },
@@ -1004,12 +1044,9 @@ export function createExtensionToolManager(
           emitDroppedWrappers(name, existing.wrappedBy, "was unregistered", pendingDiagnostics);
           for (const diagnostic of pendingDiagnostics) emitDiagnostic(diagnostic);
 
-          if (existing.previousCoreEntry !== undefined) {
-            entries.set(name, existing.previousCoreEntry);
-          } else {
-            entries.delete(name);
-          }
-          commitEntries(new Map(entries));
+          const nextEntries = new Map(entries);
+          removeOwnedEntry(nextEntries, name, existing);
+          commitEntries(nextEntries);
           notifyRegistryChanged();
         },
       };
@@ -1077,30 +1114,17 @@ export function createExtensionToolManager(
         if (typeof name !== "string" || name.length === 0) continue;
         const existing = stagedEntries.get(name);
         if (existing === undefined || existing.ownerId !== owner.extensionId) {
-          pendingDiagnostics.push({
-            level: "warning",
-            extensionId: owner.extensionId,
-            toolName: name,
-            message: `Cannot unregister tool "${name}": not owned by extension "${owner.extensionId}"`,
-          });
+          pushNotOwnedWarning(pendingDiagnostics, owner.extensionId, name);
           continue;
         }
-        const externalWrappers = existing.wrappedBy.filter(
-          (wrapperId) => wrapperId !== owner.extensionId,
+        pushDroppedWrappersWarning(
+          pendingDiagnostics,
+          owner.extensionId,
+          name,
+          existing.wrappedBy,
+          "was unregistered",
         );
-        if (externalWrappers.length > 0) {
-          pendingDiagnostics.push({
-            level: "warning",
-            extensionId: owner.extensionId,
-            toolName: name,
-            message: `Tool "${name}" was unregistered; dropped wrappers from: ${externalWrappers.join(", ")}`,
-          });
-        }
-        if (existing.previousCoreEntry !== undefined) {
-          stagedEntries.set(name, existing.previousCoreEntry);
-        } else {
-          stagedEntries.delete(name);
-        }
+        removeOwnedEntry(stagedEntries, name, existing);
         changed = true;
       }
 
@@ -1128,17 +1152,13 @@ export function createExtensionToolManager(
           );
         }
         if (existing !== undefined) {
-          const externalWrappers = existing.wrappedBy.filter(
-            (wrapperId) => wrapperId !== owner.extensionId,
+          pushDroppedWrappersWarning(
+            pendingDiagnostics,
+            owner.extensionId,
+            validated.name,
+            existing.wrappedBy,
+            "was re-registered dynamically",
           );
-          if (externalWrappers.length > 0) {
-            pendingDiagnostics.push({
-              level: "warning",
-              extensionId: owner.extensionId,
-              toolName: validated.name,
-              message: `Tool "${validated.name}" was re-registered dynamically; dropped wrappers from: ${externalWrappers.join(", ")}`,
-            });
-          }
         }
         writeToolEntryForOwner(owner, runtime, stagedEntries, validated, existing);
         changed = true;

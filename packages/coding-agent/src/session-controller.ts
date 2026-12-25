@@ -66,7 +66,12 @@ import {
 import type { LoginCommand, LoginDialog, ProviderLogins } from "./provider-logins.ts";
 import type { ModelId } from "./run-config.ts";
 import { type SessionContextTokens, sessionContextTokensOf } from "./session-context-tokens.ts";
-import { noLongerSavedNotice, SCHEMA_VERSION, type SessionFile } from "./session-file.ts";
+import {
+  type BuiltSystemPrompt,
+  noLongerSavedNotice,
+  SCHEMA_VERSION,
+  type SessionFile,
+} from "./session-file.ts";
 import type { SessionListEntry } from "./session-list.ts";
 import type { SessionHolder } from "./session-lock.ts";
 import {
@@ -918,6 +923,32 @@ const sameSortedTools = (
   previous.length === next.length &&
   previous.every((name, index) => name === next[index]);
 
+function diffSystemPrompt(
+  currentSystemPrompt: string,
+  currentToolNames: readonly string[] | undefined,
+  nextSystemPrompt: string,
+  nextToolNames: readonly string[] | undefined,
+): {
+  readonly nextTools: readonly string[] | undefined;
+  readonly record: BuiltSystemPrompt | undefined;
+} {
+  const sortedNextTools = nextToolNames?.toSorted();
+  const promptChanged = nextSystemPrompt !== currentSystemPrompt;
+  const toolsChanged =
+    sortedNextTools !== undefined && !sameSortedTools(currentToolNames, sortedNextTools);
+  if (!promptChanged && !toolsChanged) {
+    return { nextTools: sortedNextTools, record: undefined };
+  }
+  return {
+    nextTools: sortedNextTools,
+    record: {
+      systemPrompt: nextSystemPrompt,
+      toolNames: sortedNextTools ?? currentToolNames ?? [],
+      codingAgent: BUILD_INFO,
+    },
+  };
+}
+
 export function createSessionController(options: SessionControllerOptions): SessionController {
   const redact = options.redact ?? ((text: string) => text);
   // A reply's message is shown like a published entry, so it is redacted too.
@@ -1472,8 +1503,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
       waiting = "failed";
     }
     // Before the update, whose subscriber can submit the next Coding Task at once. A Follow-up that
-    // opened its run keeps idle pending.
-    if (active === undefined) {
+    // opened its run or is syncing its system prompt keeps idle pending.
+    if (active === undefined && !syncingFollowUps) {
       idle?.resolve();
       idle = undefined;
     }
@@ -1660,33 +1691,24 @@ export function createSessionController(options: SessionControllerOptions): Sess
       if (!rebuilt.ok) return { ok: false, message: rebuilt.message };
       // Re-check toolRegistryRevision after await; loop if concurrent updates landed.
       if (toolRegistryRevision !== targetRevision) continue;
-      const previousSystemPrompt = session.systemPrompt;
-      const previousTools = session.toolNames;
-      const nextTools = rebuilt.toolNames?.toSorted();
-      const promptChanged = rebuilt.systemPrompt !== previousSystemPrompt;
-      const toolsChanged = nextTools !== undefined && !sameSortedTools(previousTools, nextTools);
-      if (promptChanged || toolsChanged) {
-        const persistedTools = nextTools ?? previousTools ?? [];
-        if (sessionFile !== undefined) {
-          try {
-            sessionFile.saveSystemPrompt(
-              {
-                systemPrompt: rebuilt.systemPrompt,
-                toolNames: persistedTools,
-                codingAgent: BUILD_INFO,
-              },
-              now(),
-            );
-          } catch (error) {
-            return {
-              ok: false,
-              message: `Failed to persist updated system prompt: ${messageOf(error)}`,
-            };
-          }
+      const diff = diffSystemPrompt(
+        session.systemPrompt,
+        session.toolNames,
+        rebuilt.systemPrompt,
+        rebuilt.toolNames,
+      );
+      if (diff.record !== undefined && sessionFile !== undefined) {
+        try {
+          sessionFile.saveSystemPrompt(diff.record, now());
+        } catch (error) {
+          return {
+            ok: false,
+            message: `Failed to persist updated system prompt: ${messageOf(error)}`,
+          };
         }
       }
       session.systemPrompt = rebuilt.systemPrompt;
-      if (nextTools !== undefined) session.toolNames = nextTools;
+      if (diff.nextTools !== undefined) session.toolNames = diff.nextTools;
       systemPromptRevision = targetRevision;
       measureContext();
     }
@@ -1735,10 +1757,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
       return;
     }
     syncingFollowUps = true;
+    idle ??= Promise.withResolvers<void>();
     const expectedSession = sessionGeneration;
     const expectedReload = reloadGeneration;
     void syncSystemPromptForRun()
       .then((synced) => {
+        if (stopping) return;
         if (!synced.ok) {
           restoreFollowUps(items);
           notify(followUpRefusedNotice(synced.message, items.length));
@@ -1746,9 +1770,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
           return;
         }
         if (
-          stopping ||
           active !== undefined ||
           compaction !== undefined ||
+          switching ||
+          transitioning ||
+          reloading ||
+          signingIn() ||
           expectedSession !== sessionGeneration ||
           expectedReload !== reloadGeneration
         ) {
@@ -1760,6 +1787,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
       })
       .finally(() => {
         syncingFollowUps = false;
+        if (active === undefined && compaction === undefined) {
+          idle?.resolve();
+          idle = undefined;
+        }
       });
   }
 
@@ -2344,7 +2375,6 @@ export function createSessionController(options: SessionControllerOptions): Sess
     deferredExtensionMessages.length = 0;
     waiting = undefined;
     sessionGeneration += 1;
-    systemPromptRevision = toolRegistryRevision;
     const opened = next.open();
     session.id = opened.id;
     session.name = redact(opened.name ?? "");
@@ -2500,6 +2530,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       // Settings come first, so the Extensions read the new Effective Settings in `setup()`.
       for (const text of await reloadSettings()) notify(text, "warning");
       if (stopping) return refused("stopping");
+      const revisionAtReload = toolRegistryRevision;
       const result = await reload(session.id);
       if (stopping) return refused("stopping");
       if (!result.ok) {
@@ -2538,26 +2569,18 @@ export function createSessionController(options: SessionControllerOptions): Sess
       const reloadedKeys = await options.reloadKeybindings?.();
       if (stopping) return refused("stopping");
       reloadGeneration += 1;
-      const previousSystemPrompt = session.systemPrompt;
-      const previousTools = session.toolNames;
-      const nextTools = result.toolNames?.toSorted();
-      const promptChanged = result.systemPrompt !== previousSystemPrompt;
-      const toolsChanged = nextTools !== undefined && !sameSortedTools(previousTools, nextTools);
+      const diff = diffSystemPrompt(
+        session.systemPrompt,
+        session.toolNames,
+        result.systemPrompt,
+        result.toolNames,
+      );
       session.systemPrompt = result.systemPrompt;
-      if (nextTools !== undefined) session.toolNames = nextTools;
-      systemPromptRevision = toolRegistryRevision;
-      if (promptChanged || toolsChanged) {
-        const persistedTools = nextTools ?? previousTools ?? [];
-        trySave((file) =>
-          file.saveSystemPrompt(
-            {
-              systemPrompt: result.systemPrompt,
-              toolNames: persistedTools,
-              codingAgent: BUILD_INFO,
-            },
-            now(),
-          ),
-        );
+      if (diff.nextTools !== undefined) session.toolNames = diff.nextTools;
+      systemPromptRevision = revisionAtReload;
+      if (diff.record !== undefined) {
+        const { record } = diff;
+        trySave((file) => file.saveSystemPrompt(record, now()));
       }
       measureContext();
       const registryNotices = rebuildSlashCommands(
