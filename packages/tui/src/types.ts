@@ -61,7 +61,6 @@ export interface TuiProjectTrust {
     readonly decidedAt?: string;
   };
   readonly resources: readonly { readonly label: string; readonly paths: readonly string[] }[];
-  // While true, the Trust dialog shows until the person answers it.
   readonly ask: boolean;
 }
 
@@ -689,7 +688,6 @@ export interface TuiActions {
         | {
             readonly handled: true;
             readonly clientAction?: TuiClientAction;
-            // The absolute path `/export` wrote, from session.export's reply.
             readonly exportedPath?: string;
           },
         | EmptyText
@@ -783,7 +781,6 @@ export interface TuiActions {
     readonly args: { readonly compactionId: string };
     readonly reply: Promise<TuiReply<object, Settled | Stopping>>;
   };
-  // Writes the Session as an HTML page. The reply carries the absolute path written.
   readonly "session.export": {
     readonly args: { readonly path?: string };
     readonly reply: Promise<TuiReply<{ readonly path: string }, ExportRefusal | Stopping>>;

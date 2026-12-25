@@ -70,51 +70,31 @@ const boxed = (columns: number, rows: readonly string[]) => {
 afterEach(unmountTui);
 
 describe("the Trust dialog", () => {
-  it("shows the root, the Gated Resources and the described options at 120 columns", async () => {
-    const { tui, terminal } = mount({}, { columns: 120 });
-    await tui.flush();
-    const expected = boxed(120, [
-      "Trust this folder?",
-      "  /work/acme-shop",
-      "  Extensions",
-      "    .coding-agent/extensions/deploy.ts",
-      "    .coding-agent/extensions/lint.ts",
-      "    .coding-agent/extensions/release.ts",
-      "    +2 more",
-      "  Repository Settings File",
-      "    .coding-agent/settings.json",
-      "Skills, Prompt Templates and AGENTS.md load either way.",
-      "",
-      "  Trust — load them now and remember for this folder",
-      "  Trust this session only — load them now, ask again next time",
-      "▸ Do not trust — keep them off and remember",
-    ]);
-    expect(viewport(terminal).slice(-expected.length)).toEqual(expected);
-    expect(hint(terminal)).toBe(HINT);
-  });
-
-  it("describes the options at 80 columns", async () => {
-    const { tui, terminal } = mount();
-    await tui.flush();
-    const expected = boxed(80, [
-      "Trust this folder?",
-      "  /work/acme-shop",
-      "  Extensions",
-      "    .coding-agent/extensions/deploy.ts",
-      "    .coding-agent/extensions/lint.ts",
-      "    .coding-agent/extensions/release.ts",
-      "    +2 more",
-      "  Repository Settings File",
-      "    .coding-agent/settings.json",
-      "Skills, Prompt Templates and AGENTS.md load either way.",
-      "",
-      "  Trust — load them now and remember for this folder",
-      "  Trust this session only — load them now, ask again next time",
-      "▸ Do not trust — keep them off and remember",
-    ]);
-    expect(viewport(terminal).slice(-expected.length)).toEqual(expected);
-    expect(hint(terminal)).toBe(HINT);
-  });
+  it.each([120, 80])(
+    "shows the root, the Gated Resources and the described options at %i columns",
+    async (columns) => {
+      const { tui, terminal } = mount({}, { columns });
+      await tui.flush();
+      const expected = boxed(columns, [
+        "Trust this folder?",
+        "  /work/acme-shop",
+        "  Extensions",
+        "    .coding-agent/extensions/deploy.ts",
+        "    .coding-agent/extensions/lint.ts",
+        "    .coding-agent/extensions/release.ts",
+        "    +2 more",
+        "  Repository Settings File",
+        "    .coding-agent/settings.json",
+        "Skills, Prompt Templates and AGENTS.md load either way.",
+        "",
+        "  Trust — load them now and remember for this folder",
+        "  Trust this session only — load them now, ask again next time",
+        "▸ Do not trust — keep them off and remember",
+      ]);
+      expect(viewport(terminal).slice(-expected.length)).toEqual(expected);
+      expect(hint(terminal)).toBe(HINT);
+    },
+  );
 
   it("drops the descriptions at 79 columns", async () => {
     const { tui, terminal } = mount({}, { columns: 79 });
@@ -196,6 +176,15 @@ describe("the Trust dialog", () => {
     expect(calls).toEqual([{ id: "trust.decide", args: { choice: "distrust" } }]);
   });
 
+  it("takes the keys that follow a scroll at once", async () => {
+    const { terminal, calls, pause } = mount({}, { rows: 12 });
+    await terminal.press(KEYS.pageDown, KEYS.enter);
+    expect(calls).toEqual([]);
+    pause();
+    await terminal.press(KEYS.pageDown, KEYS.up, KEYS.enter);
+    expect(calls).toEqual([{ id: "trust.decide", args: { choice: "trust_session" } }]);
+  });
+
   it("takes only Esc on a terminal too short to show what a choice covers", async () => {
     const { tui, terminal, calls, pause } = mount({}, { rows: 9 });
     await tui.flush();
@@ -204,6 +193,7 @@ describe("the Trust dialog", () => {
     pause();
     await terminal.press(KEYS.up, KEYS.enter);
     expect(calls).toEqual([]);
+    pause();
     await terminal.press(KEYS.escape);
     expect(calls).toEqual([{ id: "trust.decide", args: { choice: "later" } }]);
   });
@@ -326,6 +316,33 @@ describe("answering the Trust dialog", () => {
     await tui.flush();
     expect(hint(terminal)).toBe(HINT);
   });
+
+  it("starts over when the question comes back, whatever was selected before", async () => {
+    const { tui, terminal, calls, pause } = mount();
+    pause();
+    await terminal.press(KEYS.up, KEYS.up);
+    tui.update({ sessionView: [], projectTrust: { ...UNDECIDED, ask: false } });
+    pause();
+    tui.update({ sessionView: [], projectTrust: UNDECIDED });
+    await tui.flush();
+    expect(viewport(terminal).join("\n")).toContain("▸ Do not trust");
+    await terminal.press(KEYS.enter);
+    expect(calls).toEqual([]);
+  });
+
+  it("does not take a key pressed while it was hidden for the first one it accepts", async () => {
+    const { tui, terminal, calls, pause } = mount({}, { rows: 9 });
+    pause();
+    await terminal.press(KEYS.enter);
+    terminal.resize(80, 24);
+    await tui.flush();
+    expect(hint(terminal)).toBe(HINT);
+    await terminal.press(KEYS.enter);
+    expect(calls).toEqual([]);
+    pause();
+    await terminal.press(KEYS.enter);
+    expect(calls).toEqual([{ id: "trust.decide", args: { choice: "distrust" } }]);
+  });
 });
 
 const APPROVAL: PendingApproval = {
@@ -432,6 +449,36 @@ describe("/trust", () => {
     expect(hint(terminal)).not.toBe(HINT);
   });
 
+  it("still shows a question the model asks after it was closed", async () => {
+    const { tui, terminal, pause } = mount(
+      { projectTrust: TRUSTED },
+      { replies: { "session.submit": openTrust } },
+    );
+    await terminal.press("/trust", KEYS.enter);
+    await tui.flush();
+    pause();
+    await terminal.press(KEYS.escape);
+    await tui.flush();
+    expect(hint(terminal)).not.toBe(HINT);
+    tui.update({ sessionView: [], projectTrust: UNDECIDED });
+    await tui.flush();
+    expect(hint(terminal)).toBe(HINT);
+  });
+
+  it("does not come back by itself after the model dropped the Project Trust it showed", async () => {
+    const { tui, terminal } = mount(
+      { projectTrust: TRUSTED },
+      { replies: { "session.submit": openTrust } },
+    );
+    await terminal.press("/trust", KEYS.enter);
+    await tui.flush();
+    expect(hint(terminal)).toBe(HINT);
+    tui.update({ sessionView: [] });
+    tui.update({ sessionView: [], projectTrust: TRUSTED });
+    await tui.flush();
+    expect(hint(terminal)).not.toBe(HINT);
+  });
+
   it("shows nothing when the model carries no Project Trust", async () => {
     const { tui, terminal } = mount(
       { projectTrust: undefined },
@@ -459,7 +506,7 @@ describe("/trust", () => {
     pause();
     await terminal.press(KEYS.enter);
     await tui.flush();
-    expect(hint(terminal)).toBe("A Coding Task is running; change the trust once it ends.");
+    expect(hint(terminal)).toBe("A Coding Task is running; open /trust once it ends.");
     expect(viewport(terminal).join("")).toBe("");
   });
 });
@@ -497,12 +544,66 @@ describe("a refused trust.decide", () => {
     expect(viewport(terminal).join("")).toBe("");
   });
 
+  it("leaves a waiting Approval in view when the refusal comes during a run", async () => {
+    const reply = Promise.withResolvers<{ ok: false; reason: { code: "write_failed" } }>();
+    const { tui, terminal, pause } = mount(
+      {},
+      { replies: { "trust.decide": () => reply.promise } },
+    );
+    pause();
+    await terminal.press(KEYS.enter);
+    tui.update({ sessionView: [], projectTrust: UNDECIDED, run: RUN, pendingApproval: APPROVAL });
+    reply.resolve({ ok: false, reason: { code: "write_failed" } });
+    await tui.flush();
+    expect(hint(terminal)).toBe("The trust decision could not be saved; nothing changed.");
+    expect(viewport(terminal).join("\n")).toContain("write src/app.ts");
+    expect(viewport(terminal).join("\n")).not.toContain("Trust this folder?");
+  });
+
+  it("stays closed while a compaction would refuse the next choice too", async () => {
+    const { tui, terminal, pause } = mount(
+      { compaction: { id: "compaction-1", startedAt: 0 } },
+      { replies: { "trust.decide": async () => ({ ok: false, reason: { code: "compacting" } }) } },
+    );
+    pause();
+    await terminal.press(KEYS.enter);
+    await tui.flush();
+    expect(hint(terminal)).toBe("A compaction is running; open /trust once it ends.");
+    expect(viewport(terminal).join("\n")).not.toContain("Trust this folder?");
+  });
+
+  it("does not undo an Esc that came after the refused choice", async () => {
+    const reply = Promise.withResolvers<{ ok: false; reason: { code: "write_failed" } }>();
+    const { tui, terminal, calls, pause } = mount(
+      {},
+      {
+        replies: {
+          "session.submit": async () =>
+            ({ ok: true, handled: true, clientAction: { type: "open_trust" } }) as const,
+          "trust.decide": ({ choice }) =>
+            choice === "later" ? Promise.resolve({ ok: true }) : reply.promise,
+        },
+      },
+    );
+    pause();
+    await terminal.press(KEYS.enter);
+    await terminal.press("/trust", KEYS.enter);
+    await tui.flush();
+    expect(hint(terminal)).toBe(HINT);
+    pause();
+    await terminal.press(KEYS.escape);
+    reply.resolve({ ok: false, reason: { code: "write_failed" } });
+    await tui.flush();
+    expect(calls.at(-1)).toEqual({ id: "trust.decide", args: { choice: "later" } });
+    expect(viewport(terminal).join("")).toBe("");
+  });
+
   it("words every refusal code without the one-resource flags", () => {
     const refusals = ["run_active", "compacting", "write_failed", "stopping"] as const;
     const texts = refusals.map((code) => describeTrustRefusal({ code }));
     expect(texts).toEqual([
-      "A Coding Task is running; change the trust once it ends.",
-      "A compaction is running; change the trust once it ends.",
+      "A Coding Task is running; open /trust once it ends.",
+      "A compaction is running; open /trust once it ends.",
       "The trust decision could not be saved; nothing changed.",
       "Coding Agent is stopping.",
     ]);

@@ -491,9 +491,9 @@ export function describeExportRefusal(reason: Refusal<"session.export">): string
 export function describeTrustRefusal(reason: Refusal<"trust.decide">): string {
   switch (reason.code) {
     case "run_active":
-      return "A Coding Task is running; change the trust once it ends.";
+      return "A Coding Task is running; open /trust once it ends.";
     case "compacting":
-      return "A compaction is running; change the trust once it ends.";
+      return "A compaction is running; open /trust once it ends.";
     case "write_failed":
       return "The trust decision could not be saved; nothing changed.";
     case "stopping":

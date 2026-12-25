@@ -24,8 +24,8 @@ import type { PendingApproval, TuiSessionHolder, TuiSessionListEntry } from "./t
 // a Session to resume in the Session picker, "settings" picks a setting in /settings,
 // "settingsFilter" types the filter of its list and "settingsEdit" the new value of a setting,
 // "approval" decides the pending Approval, "reason" types why it is denied, "dialog" answers the
-// Extension Dialog on top and "trust" answers the Trust dialog. The Approval overlay and the dialogs
-// take the keys from any other mode, which comes back once they are decided.
+// Extension Dialog on top and "trust" the Trust dialog. The Approval overlay and the dialogs take
+// the keys from any other mode, which comes back once they are decided.
 export type InputMode =
   | "prompt"
   | "queue"
@@ -98,16 +98,12 @@ export interface InputState {
 }
 
 // `approval` and `dialog` are the ones on top: of a pending Approval and the pending Extension
-// Dialogs, whichever came first has the keys (ADR 0011 §5.2). The Trust dialog comes before both.
+// Dialogs, whichever came first has the keys (ADR 0011 §5.2).
 export function inputMode(
   state: InputState,
   approval: PendingApproval | undefined,
   dialog?: OverlayDialog,
-  trustShown = false,
 ): InputMode {
-  if (trustShown) {
-    return "trust";
-  }
   if (approval === undefined || approval.approvalId === state.decided) {
     if (dialog !== undefined) {
       return "dialog";

@@ -1,5 +1,5 @@
-// The box an overlay is drawn in over the Session view: the Approval overlay, an Extension Dialog and
-// the Trust dialog share it, so a change to the border or the margins reaches them all.
+// The box an overlay is drawn in over the Session view: the Approval overlay, an Extension Dialog
+// and the Trust dialog share it, so a change to the border or the margins reaches them all.
 export interface BoxGeometry {
   // The Session view rows the box is drawn over: none, when the terminal has no row for it.
   readonly height: number;
@@ -17,9 +17,9 @@ export const MARGIN = " ";
 export function boxGeometry(
   columns: number,
   height: number,
-  borderedHeight = 2 * BORDER + 2,
+  minBorderedHeight = 2 * BORDER + 2,
 ): BoxGeometry {
-  const bordered = height >= borderedHeight;
+  const bordered = height >= minBorderedHeight;
   const border = bordered ? BORDER : 0;
   const inner = Math.max(1, columns - 2 * border);
   return {

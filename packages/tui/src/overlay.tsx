@@ -98,11 +98,12 @@ export function ApprovalOverlay({
   );
 }
 
-// An Extension Dialog, a login dialog or the Trust dialog, drawn in the slot of the Approval overlay:
-// over the bottom of the Session view, in a box as tall as its rows, with the rows above it and the scroll position underneath
-// unchanged. Its keys are in the bottom border, as the Prompt's are. The selected option is in
-// inverse video and a placeholder is dimmed; every row is padded to the full width for the reason
-// the Approval overlay's are.
+// An Extension Dialog, a login dialog or the Trust dialog, drawn in the slot of the Approval
+// overlay: over the bottom of the Session view, in a box as tall as its rows, with the rows above
+// it and the scroll position underneath unchanged. Its keys are in the bottom border, as the
+// Prompt's are. The selected option is in inverse video, and a placeholder and the position in a
+// body that scrolls are dimmed; every row is padded to the full width for the reason the Approval
+// overlay's are.
 export function ExtensionDialogOverlay({
   view,
   geometry,
@@ -131,7 +132,7 @@ export function ExtensionDialogOverlay({
             // biome-ignore lint/suspicious/noArrayIndexKey: the rows are laid out again each frame
             key={index}
             bold={row.kind === "title"}
-            dimColor={row.kind === "placeholder"}
+            dimColor={row.kind === "placeholder" || row.kind === "position"}
             color={row.kind === "problem" ? problemColor : undefined}
             inverse={row.kind === "option" && row.selected}
             wrap="truncate-end"
