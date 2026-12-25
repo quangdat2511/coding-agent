@@ -452,7 +452,7 @@ describe("Models File declaration validation, composition, and reporting", () =>
 
     const overridden = findModel(snap, "openai", catalogModel.id);
     expect(overridden).toBeDefined();
-    if (overridden === undefined) return;
+    if (overridden?.kind !== "physical") throw new Error("expected a physical model");
     expect(overridden.name).toBe("Overridden Name");
     expect(overridden.contextWindow).toBe(128000);
     expect(overridden.maxOutputTokens).toBe(16000);
@@ -467,7 +467,7 @@ describe("Models File declaration validation, composition, and reporting", () =>
 
     const added = findModel(snap, "openai", "gpt-custom-added");
     expect(added).toBeDefined();
-    if (added === undefined) return;
+    if (added?.kind !== "physical") throw new Error("expected a physical model");
     expect(added.name).toBe("GPT Custom");
     expect(added.capabilities?.promptCacheKey).toBe(false);
     expect(added.capabilities?.usageTiming).toBe("final");

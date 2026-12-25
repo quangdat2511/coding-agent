@@ -73,18 +73,22 @@ function sumOptionalTokens(
 /**
  * Adds one Model Turn's Turn Usage (`UsageTotals`) into Session Usage (ADR 0009 §12).
  * Cache fields appear once reported; costUsd starts from $0 on the first turn
- * and becomes undefined forever once any turn with tokens lacks a cost.
+ * and becomes undefined forever once any turn with tokens lacks a cost, or a request is added
+ * whose accounting is incomplete.
  */
 export function accumulateSessionUsage(
   previous: SessionUsage | undefined,
   turnUsage: UsageTotals,
+  accountingComplete = true,
 ): SessionUsage {
   const cacheReadTokens = sumOptionalTokens(previous?.cacheReadTokens, turnUsage.cachedInputTokens);
   const cacheWriteTokens = sumOptionalTokens(
     previous?.cacheWriteTokens,
     turnUsage.cacheWriteTokens,
   );
-  const costUsd = accumulateTurnCost(previous === undefined ? 0 : previous.costUsd, turnUsage);
+  const costUsd = accountingComplete
+    ? accumulateTurnCost(previous === undefined ? 0 : previous.costUsd, turnUsage)
+    : undefined;
   return {
     inputTokens: (previous?.inputTokens ?? 0) + turnUsage.inputTokens,
     outputTokens: (previous?.outputTokens ?? 0) + turnUsage.outputTokens,
@@ -94,7 +98,7 @@ export function accumulateSessionUsage(
   };
 }
 
-export function usageIn(entry: SessionLogEntry): UsageTotals | undefined {
+function usageIn(entry: SessionLogEntry): UsageTotals | undefined {
   switch (entry.type) {
     case "model_turn_completed":
     case "compaction_completed":
@@ -103,18 +107,29 @@ export function usageIn(entry: SessionLogEntry): UsageTotals | undefined {
       return entry.usage;
     case "usage":
       return entry.kind === "cache_warm" ? entry.usage : undefined;
+    case "routing_call":
+      return stripRawUsage(entry.usage);
     default:
       return undefined;
   }
 }
 
+// The Session Usage once `entry` is in the log.
+export function usageWith(
+  previous: SessionUsage | undefined,
+  entry: SessionLogEntry,
+): SessionUsage | undefined {
+  const added = usageIn(entry);
+  if (added === undefined) return previous;
+  return accumulateSessionUsage(
+    previous,
+    added,
+    entry.type !== "routing_call" || entry.accountingComplete,
+  );
+}
+
 export function sessionUsageOf(log: readonly SessionLogEntry[]): SessionUsage | undefined {
-  let usage: SessionUsage | undefined;
-  for (const entry of log) {
-    const added = usageIn(entry);
-    if (added !== undefined) usage = accumulateSessionUsage(usage, added);
-  }
-  return usage;
+  return log.reduce<SessionUsage | undefined>(usageWith, undefined);
 }
 
 /**

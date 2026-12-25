@@ -81,6 +81,14 @@ _Avoid_: Auth status, login state, configured provider
 A model whose Model Provider's configuration is usable and whose Credential Status is ready, keyless or failing; a Virtual Model is available while its Extension's registration of it is in effect. Only Available Models can be selected.
 _Avoid_: Configured model, enabled model, authenticated model
 
+<!-- Amendment (CDA-385) -->
+
+**Virtual Model**:
+A model a person selects like any other, registered by an Extension under a provider id of its own.
+It names no Model Provider's model: when each Agent Run opens, the Extension picks the model the run
+uses. It has no Model Cost; Usage and Turn Cost belong to the model it picked.
+_Avoid_: Model alias, router model, auto model
+
 ### Settings
 
 **Settings File**:
@@ -145,9 +153,9 @@ and is unknown once any Turn Cost is unknown.
 _Avoid_: Charged cost, Usage Cost total
 
 **Session Usage**:
-The tokens and cost of every Model Turn, every Compaction and every Cache Warming refresh in a
-Session (excluding Session naming requests), summed across its Agent Runs and the pauses between
-them. Its cost is the sum of their Turn Costs, and is unknown, not zero, once any Turn Cost is
+The tokens and cost of every Model Turn, every Compaction, every Cache Warming refresh and every
+routing call a Virtual Model makes while picking a model in a Session (excluding Session naming
+requests), summed across its Agent Runs and the pauses between them. Its cost is the sum of their Turn Costs, and is unknown, not zero, once any Turn Cost is
 unknown.
 _Avoid_: Run Usage, Usage Totals (one Agent Run's)
 
@@ -289,8 +297,8 @@ _Avoid_: Core tool, default tool (only some Built-in Tools are on by default), n
 
 **Extension**:
 A loadable TypeScript or JavaScript module (or in-repo Built-in Extension) that registers tools,
-lifecycle hooks, UI contributions, persistent entries, and Model Providers with Coding Agent
-through the Extension API.
+lifecycle hooks, UI contributions, persistent entries, Model Providers and Virtual Models with
+Coding Agent through the Extension API.
 _Avoid_: Plugin, addon, mod, script, middleware
 
 **User Extension**:
@@ -313,7 +321,7 @@ _Avoid_: Plugin id, module name, slug
 **Extension API**:
 The registration surface passed to an Extension's factory function when it loads, through which the
 Extension reads Effective Settings and registers Extension Tools, Extension Hooks, UI
-contributions, Model Providers, and reserved downstream seams.
+contributions, Model Providers, Virtual Models, and reserved downstream seams.
 _Avoid_: Plugin SDK, host API
 
 <!-- Amendment (CDA-384) -->

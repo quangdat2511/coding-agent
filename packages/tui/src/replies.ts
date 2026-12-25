@@ -201,6 +201,8 @@ export function describeSendNowRefusal(reason: Refusal<"queue.sendNow">): string
       return "A compaction is running; this Follow-up can start once it ends.";
     case "signing_in":
       return SIGNING_IN;
+    case "failed":
+      return reason.message;
     case "stopping":
       return STOPPING;
     default: {

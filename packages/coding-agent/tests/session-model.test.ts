@@ -100,7 +100,7 @@ describe("checking the chosen model", () => {
     const checked = checkModel(ofSession(flash, "fix login redirect"), owner, (text) => text);
 
     expect(checked.ok).toBe(true);
-    if (!checked.ok) return;
+    if (!checked.ok || checked.value.virtual !== undefined) return;
     expect(checked.value.model).toMatchObject(flash);
     expect(checked.value.credential?.variable).toBe("GOOGLE_API_KEY");
     expect(checked.value.credential?.reveal()).toBe("sk-google");
@@ -161,7 +161,7 @@ describe("checking the chosen model", () => {
     );
 
     expect(checked.ok).toBe(true);
-    if (!checked.ok) return;
+    if (!checked.ok || checked.value.virtual !== undefined) return;
     expect(checked.value.credential?.variable).toBe("ANTHROPIC_API_KEY");
     expect(checked.value.credential?.reveal()).toBe("sk-ant-for-resume");
   });

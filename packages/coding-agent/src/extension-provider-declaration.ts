@@ -7,7 +7,6 @@ import {
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { ExtensionProviderValidation } from "./extensions/providers.ts";
-import type { ExtensionProviderProblem } from "./extensions/public.ts";
 import {
   HTTP_HEADER_NAME_RE,
   isCustomProviderId,
@@ -66,7 +65,7 @@ function schemaErrorPath(data: unknown): string | undefined {
 }
 
 // Copy data without invoking declaration getters or silently dropping extra fields.
-function copyDeclaration(value: unknown, parents = new Set<object>()): unknown {
+export function copyDeclaration(value: unknown, parents = new Set<object>()): unknown {
   if (value === null || typeof value !== "object") return value;
   const array = Array.isArray(value);
   const prototype = Object.getPrototypeOf(value);
@@ -95,11 +94,22 @@ function copyDeclaration(value: unknown, parents = new Set<object>()): unknown {
   return array ? copied.map(([, entry]) => entry) : Object.fromEntries(copied);
 }
 
-const invalid = (message: string, path?: string): ExtensionProviderProblem => ({
-  code: "invalid_declaration",
-  ...(path === undefined ? {} : { path }),
-  message,
-});
+export const invalidDeclaration = (message: string, path?: string) =>
+  ({
+    code: "invalid_declaration",
+    ...(path === undefined ? {} : { path }),
+    message,
+  }) as const;
+
+export const INVALID_PROVIDER_ID_MESSAGE =
+  "Provider id must contain 1–64 lowercase letters, digits, underscores or hyphens and start with a letter or digit.";
+
+export const reservedProviderId = (path: string) =>
+  ({
+    code: "reserved_provider_id",
+    path,
+    message: "Provider id is reserved by the built-in catalog or Models File.",
+  }) as const;
 
 export function validateExtensionProvider(
   input: unknown,
@@ -110,11 +120,11 @@ export function validateExtensionProvider(
   try {
     data = copyDeclaration(input);
   } catch {
-    return { problem: invalid("Provider declaration must contain plain data.") };
+    return { problem: invalidDeclaration("Provider declaration must contain plain data.") };
   }
   if (!Value.Check(declarationSchema, data)) {
     return {
-      problem: invalid(
+      problem: invalidDeclaration(
         "Provider declaration does not match the supported fields and types.",
         schemaErrorPath(data),
       ),
@@ -123,27 +133,18 @@ export function validateExtensionProvider(
   const { id, baseUrl, apiKeyEnv, headers, models, ...metadata } = data;
   if (!isCustomProviderId(id)) {
     return {
-      problem: invalid(
-        "Provider id must contain 1–64 lowercase letters, digits, underscores or hyphens and start with a letter or digit.",
-        "id",
-      ),
+      problem: invalidDeclaration(INVALID_PROVIDER_ID_MESSAGE, "id"),
     };
   }
   if (reserved.has(id)) {
-    return {
-      problem: {
-        code: "reserved_provider_id",
-        path: "id",
-        message: "Provider id is reserved by the built-in catalog or Models File.",
-      },
-    };
+    return { problem: reservedProviderId("id") };
   }
   const endpoint = parseHttpUrl(baseUrl);
   if (endpoint === undefined) {
-    return { problem: invalid("Base URL must be an HTTP(S) URL.", "baseUrl") };
+    return { problem: invalidDeclaration("Base URL must be an HTTP(S) URL.", "baseUrl") };
   }
   if (metadata.name?.trim() === "") {
-    return { problem: invalid("Provider name must be non-empty.", "name") };
+    return { problem: invalidDeclaration("Provider name must be non-empty.", "name") };
   }
   if (
     headers !== undefined &&
@@ -153,7 +154,7 @@ export function validateExtensionProvider(
     )
   ) {
     return {
-      problem: invalid(
+      problem: invalidDeclaration(
         "Headers must contain valid HTTP names and literal string values.",
         "headers",
       ),
@@ -173,17 +174,20 @@ export function validateExtensionProvider(
     const path = `models[${index}]`;
     if (!TRIMMED_NON_EMPTY_RE.test(model.id) || modelIds.has(model.id)) {
       return {
-        problem: invalid("Model id must be a unique non-empty trimmed string.", `${path}.id`),
+        problem: invalidDeclaration(
+          "Model id must be a unique non-empty trimmed string.",
+          `${path}.id`,
+        ),
       };
     }
     if (model.name?.trim() === "") {
-      return { problem: invalid("Model name must be non-empty.", `${path}.name`) };
+      return { problem: invalidDeclaration("Model name must be non-empty.", `${path}.name`) };
     }
     if (
       Object.values(model.thinkingLevels ?? {}).some((level) => !TRIMMED_NON_EMPTY_RE.test(level))
     ) {
       return {
-        problem: invalid(
+        problem: invalidDeclaration(
           "Thinking level values must be non-empty trimmed strings.",
           `${path}.thinkingLevels`,
         ),
@@ -193,7 +197,7 @@ export function validateExtensionProvider(
     if (!check.ok) {
       const problem = check.problems[0];
       return {
-        problem: invalid(
+        problem: invalidDeclaration(
           "Model metadata has inconsistent limits or thinking levels.",
           problem === undefined ? path : `${path}.${problem.field.join(".")}`,
         ),
@@ -210,5 +214,7 @@ export function validateExtensionProvider(
       ? {}
       : { headers: mergeHeadersCaseInsensitively(undefined, headers) }),
   });
-  return { value: { provider, ...(apiKeyEnv === undefined ? {} : { apiKeyEnv }) } };
+  return {
+    value: { kind: "physical", provider, ...(apiKeyEnv === undefined ? {} : { apiKeyEnv }) },
+  };
 }

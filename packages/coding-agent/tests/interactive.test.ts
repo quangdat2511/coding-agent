@@ -7062,3 +7062,92 @@ describe("Project Trust", () => {
     }, 30_000);
   });
 });
+
+describe("Virtual Models in interactive Sessions", () => {
+  const chatFixture =
+    'data: {"id":"turn","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: {"id":"turn","object":"chat.completion.chunk","created":1,"model":"m","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}\n\ndata: [DONE]\n\n';
+
+  it("routes a Coding Task, and Resume restores the selection, the state and the spending", async () => {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response(chatFixture, { headers: { "content-type": "text/event-stream" } }),
+    });
+    const extensionPath = join(repoRoot, "router.ts");
+    await writeFile(
+      extensionPath,
+      `
+        export default (api) => {
+          api.registerProvider({
+            id: "company",
+            variant: "chat_completions",
+            baseUrl: ${JSON.stringify(server.url.origin)},
+            models: [{ id: "small", cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }],
+          });
+          api.registerVirtualModels({
+            provider: "router",
+            models: [{ id: "auto", route: async ({ callModel, prompt, state }) => {
+              const model = { provider: "company", id: "small" };
+              if (state === null) await callModel({ model, prompt });
+              const turns = (state?.turns ?? 0) + 1;
+              api.appendEntry("seen.v1", { turns });
+              return { ...model, state: { turns } };
+            } }],
+          });
+        };
+      `,
+    );
+    const setup: Setup = {
+      extensions: [extensionPath],
+      prepare: undefined,
+      env: offlineEnv(),
+    };
+    const lines = () => savedLines(sessionsFolder(agentHome, repoRoot), SESSION_ID);
+    const states = async () =>
+      (await lines())
+        .filter(({ customType }) => customType === "virtual_model_state.v1")
+        .map(({ data }) => data);
+    try {
+      const run = start({ ...setup, provider: "router", model: "auto", thinking: "high" });
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      expect(run.tui.latest().session).toMatchObject({
+        model: { provider: "router", id: "auto" },
+        thinkingLevel: "high",
+        thinkingLevels: ["off", "low", "medium", "high", "max"],
+      });
+      await submit(run.tui, "Say ok.");
+      await awaitOutcomes(run.tui, 1);
+      await awaitIdle(run.tui);
+      expect(outcomes(run.tui.latest())).toEqual(["succeeded"]);
+      const usage = run.tui.latest().session.usage;
+      // One routing call and one Model Turn.
+      expect(usage).toMatchObject({ inputTokens: 20, outputTokens: 4 });
+      expect(await states()).toEqual([{ provider: "router", id: "auto", state: { turns: 1 } }]);
+      await quit(run);
+
+      const resumed = start({ ...setup, withoutModel: true, continueLatest: true });
+      await waitFor(() => resumed.tui.mounted(), "the resumed TUI");
+      expect(resumed.tui.latest().session).toMatchObject({
+        model: { provider: "router", id: "auto" },
+        usage,
+      });
+      await submit(resumed.tui, "Again.");
+      await awaitOutcomes(resumed.tui, 2);
+      await awaitIdle(resumed.tui);
+      expect(await states()).toEqual([
+        { provider: "router", id: "auto", state: { turns: 1 } },
+        { provider: "router", id: "auto", state: { turns: 2 } },
+      ]);
+      // The restored state needed no second routing call.
+      expect(
+        (await lines()).filter(({ record }) => record === "routing_call_completed"),
+      ).toHaveLength(1);
+      expect(
+        (await lines()).filter(({ record }) => record === "session_model_selected"),
+      ).toHaveLength(1);
+      await quit(resumed);
+    } finally {
+      await server.stop(true);
+    }
+  });
+});

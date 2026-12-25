@@ -2787,3 +2787,86 @@ describe("headless extension defaults and --extension wiring", () => {
     });
   });
 });
+
+describe("a headless run on a Virtual Model", () => {
+  const routerExtension = (body: string) => ({
+    target: { provider: "router", model: "auto" },
+    extensions: ["router.ts"],
+    prepare: (_repoRoot: string, _outputDir: string, directory: string) =>
+      Bun.write(
+        join(directory, "router.ts"),
+        `
+        export default (api) => {
+          let started = false;
+          api.on("session_start", () => { started = true; });
+          api.registerVirtualModels({
+            provider: "router",
+            models: [{ id: "auto", route: async ({ callModel, prompt }) => {
+              if (!started) throw new Error("the Session did not start");
+              const model = { provider: "google", id: ${JSON.stringify(READ_ONLY_RUN.model)} };
+              ${body}
+            } }],
+          });
+        };
+        `,
+      ),
+  });
+
+  it("runs on the picked model and adds the routing call to the cost", async () => {
+    await runNamedTask(
+      inOrder([
+        googleTurn({ text: "flash" }, { input: 1_000, output: 10 }),
+        googleTurn({ text: "done" }, { input: 2_000, output: 20 }),
+      ]),
+      async ({ result, stdout, stderr, sent, outputDir }) => {
+        expect(result.exitCode).toBe(0);
+        expect(stdout).toBe("done\n");
+        expect(sent).toHaveLength(2);
+        const record = await Bun.file(join(outputDir, "run.json")).json();
+        expect(record).toMatchObject({
+          provider: "google",
+          model: READ_ONLY_RUN.model,
+          virtualModel: { provider: "router", id: "auto" },
+        });
+        const { costUsd, result: saved } = await Bun.file(join(outputDir, "result.json")).json();
+        // The Agent Result holds the run's own tokens; the cost covers the routing call too.
+        expect(saved.usage).toMatchObject({ inputTokens: 2_000, outputTokens: 20 });
+        const { input, output } = record.pricing;
+        expect(costUsd).toBeCloseTo((3_000 * input + 30 * output) / 1_000_000, 10);
+        expect(stderr).toContain("routing usage: ↑1.0k ↓10 ");
+        expect(stderr).toContain("coding-agent: usage: ↑2.0k ↓20 ");
+      },
+      routerExtension(`await callModel({ model, prompt }); return model;`),
+    );
+  });
+
+  it("exits 2 without output when no model is picked, and still says what routing used", async () => {
+    await runNamedTask(
+      inOrder([googleTurn({ text: "flash" }, { input: 1_000, output: 10 })]),
+      ({ result, stderr, outputDir }) => {
+        expect(result).toEqual({ exitCode: 2 });
+        expect(stderr).toContain("routing usage: ↑1.0k ↓10");
+        expect(stderr).toContain("Kept router/auto: it failed to pick a model: no idea");
+        expect(existsSync(outputDir)).toBe(false);
+      },
+      routerExtension(`await callModel({ model, prompt }); throw new Error("no idea");`),
+    );
+  });
+
+  it("exits 130 when it is cancelled while the model is being picked", async () => {
+    const abort = new AbortController();
+    await runNamedTask(
+      hang,
+      ({ result, sent, outputDir }) => {
+        expect(result).toEqual({ exitCode: 130 });
+        expect(sent).toHaveLength(1);
+        expect(existsSync(outputDir)).toBe(false);
+      },
+      {
+        ...routerExtension(`await callModel({ model, prompt }); return model;`),
+        signal: abort.signal,
+        onRequest: () => abort.abort("SIGTERM"),
+      },
+    );
+  });
+});

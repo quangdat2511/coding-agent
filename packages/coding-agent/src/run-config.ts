@@ -24,6 +24,7 @@ import {
   type ModelBinding,
   modelInventoryOf,
   type ProviderDirectoryOwner,
+  type ProviderDirectoryView,
   resolveDirectoryModel,
 } from "./provider-directory.ts";
 import type { Profile, RunArgs } from "./run-args.ts";
@@ -293,13 +294,21 @@ export interface RunConfig extends AgentRunSettings {
   readonly limits: RunLimits;
 }
 
+// The configuration of a run whose Virtual Model has not picked a model yet.
+export type UnroutedRunConfig = Omit<
+  RunConfig,
+  "model" | "variant" | "credential" | "bindModel" | "sampling"
+>;
+
 export type ResolveRunConfigResult =
-  | {
+  | ((
+      | { readonly config: RunConfig; readonly virtualModel?: undefined }
+      | { readonly config: UnroutedRunConfig; readonly virtualModel: ModelId }
+    ) & {
       readonly ok: true;
-      readonly config: RunConfig;
       // The output directories this run created, for removeCreated when no Agent Run opens.
       readonly createdDirectories: readonly string[];
-    }
+    })
   | {
       readonly ok: false;
       readonly code: "INVALID_CONFIGURATION";
@@ -571,6 +580,12 @@ export type ResolvedModel =
   | { readonly ok: true; readonly value: ModelSettings }
   | { readonly ok: false; readonly problem: ModelProblem };
 
+// What a model reference selects. A Virtual Model has no settings of its own: it picks a physical
+// model before each Agent Run.
+export type SelectedModel =
+  | (ModelSettings & { readonly virtual?: undefined })
+  | { readonly virtual: ModelId };
+
 const snapshotOf = (source: CredentialSource): CredentialSnapshot =>
   isCredentialSnapshot(source) ? source : captureCredentialSnapshot(source);
 
@@ -584,7 +599,7 @@ const DEFAULT_CUSTOM_SAMPLING: SamplingSettings = Object.freeze({
 
 export function resolveModelSettings(
   { provider, id }: ModelId,
-  owner: ProviderDirectoryOwner,
+  owner: ProviderDirectoryView,
 ): ResolvedModel {
   const resolved = resolveDirectoryModel(owner, provider, id);
   if (!resolved.ok) {
@@ -647,12 +662,12 @@ export function givenModelRefusal(given: ModelId, problem: ModelProblem): Refusa
   }
 }
 
-export function resolveGivenModelSettings(
+export function resolveGivenModel(
   text: string,
   provider: string | undefined,
   owner: ProviderDirectoryOwner,
   credentials?: CredentialSource,
-): Checked<ModelSettings> {
+): Checked<SelectedModel> {
   const reference = resolveModelReference(
     modelInventoryOf(owner.reader.snapshot()),
     text,
@@ -664,6 +679,9 @@ export function resolveGivenModelSettings(
   }
 
   const resolvedProvider = reference.model.provider;
+  if (reference.model.kind === "virtual") {
+    return pass({ virtual: { provider: resolvedProvider, id: reference.model.id } });
+  }
   const model = resolveModelSettings({ provider: resolvedProvider, id: reference.model.id }, owner);
   if (model.ok) return model;
   if (model.problem.code === "no_credential") {
@@ -707,15 +725,15 @@ export async function resolveWorkspaceSettings(
 function resolveRunModel(
   flags: Pick<AgentRunFlags, "model" | "provider" | "thinking">,
   context: ResolveRunConfigContext,
-): Checked<ModelSettings> {
+): Checked<SelectedModel> {
   const credentials = context.credentials ?? context.env;
-  const resolved = resolveGivenModelSettings(
+  const resolved = resolveGivenModel(
     flags.model,
     flags.provider,
     providerDirectoryOf(context),
     credentials,
   );
-  if (!resolved.ok) return resolved;
+  if (!resolved.ok || resolved.value.virtual !== undefined) return resolved;
   const thinkingLevel = flags.thinking === "default" ? undefined : flags.thinking;
   if (thinkingLevel !== undefined) {
     const reason = unsupportedThinkingLevel(
@@ -744,6 +762,9 @@ export async function resolveAgentRunSettings(
 ): Promise<Checked<AgentRunSettings>> {
   const model = resolveRunModel(flags, context);
   if (!model.ok) return model;
+  if (model.value.virtual !== undefined) {
+    return refuse("--model", `--model "${flags.model}" is a Virtual Model`);
+  }
   const thinkingLevel = flags.thinking === "default" ? undefined : flags.thinking;
   const workspace = await resolveWorkspaceSettings(flags, context);
   if (!workspace.ok) return workspace;
@@ -791,21 +812,21 @@ export async function resolveRunConfig(
     const thinkingLevel = args.thinking === "default" ? undefined : args.thinking;
     accepted = true;
 
-    return {
-      ok: true,
-      createdDirectories: outputDir.value.created,
-      config: {
-        ...workspace.value,
-        ...model.value,
-        ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
-        objective: task.value.objective,
-        taskFile: task.value.path,
-        approvalPolicy: args.approvalPolicy,
-        outputDir: outputDir.value.path,
-        profile: args.profile,
-        limits: RUN_LIMITS_BY_PROFILE[args.profile],
-      },
+    const createdDirectories = outputDir.value.created;
+    const config: UnroutedRunConfig = {
+      ...workspace.value,
+      ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+      objective: task.value.objective,
+      taskFile: task.value.path,
+      approvalPolicy: args.approvalPolicy,
+      outputDir: outputDir.value.path,
+      profile: args.profile,
+      limits: RUN_LIMITS_BY_PROFILE[args.profile],
     };
+    if (model.value.virtual !== undefined) {
+      return { ok: true, createdDirectories, config, virtualModel: model.value.virtual };
+    }
+    return { ok: true, createdDirectories, config: { ...config, ...model.value } };
   } finally {
     if (!accepted) await removeCreated(outputDir.value.created);
   }

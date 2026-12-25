@@ -1,10 +1,16 @@
 import { homedir } from "node:os";
-import type { Model, ThinkingLevel } from "@coding-agent/ai";
+import type { ThinkingLevel } from "@coding-agent/ai";
 import { messageOf, type Redact } from "./diagnostics.ts";
 import { resolveModelReference } from "./model-reference.ts";
 import type { ScopedModel } from "./model-settings.ts";
-import { modelInventoryOf, type ProviderDirectoryOwner } from "./provider-directory.ts";
-import { type ModelProblem, type ModelSettings, resolveModelSettings } from "./run-config.ts";
+import { findModel, modelInventoryOf, type ProviderDirectoryOwner } from "./provider-directory.ts";
+import {
+  type ModelId,
+  type ModelProblem,
+  type ModelSettings,
+  resolveModelSettings,
+  type SelectedModel,
+} from "./run-config.ts";
 import type { SavedModelIdentity } from "./saved-session.ts";
 import { listSessions, type SessionListEntry } from "./session-list.ts";
 import { type SessionLocks, shownPath } from "./session-lock.ts";
@@ -12,7 +18,7 @@ import type { ModelSelectionRefusal } from "./session-model-list.ts";
 import { shownSessionName } from "./session-name.ts";
 
 export function scopedThinkingLevelOf(
-  model: Model,
+  model: ModelId & { readonly name?: string },
   entries: readonly ScopedModel[],
   owner: ProviderDirectoryOwner,
 ): ThinkingLevel | undefined {
@@ -27,7 +33,7 @@ export function scopedThinkingLevelOf(
         providers: known.providers.includes(model.provider)
           ? known.providers
           : [...known.providers, model.provider],
-        models: [...known.models, model],
+        models: [...known.models, { ...model, name: model.name ?? model.id }],
       };
   for (const entry of entries) {
     const found = resolveModelReference(inventory, entry.model);
@@ -79,11 +85,21 @@ export type CheckedModel =
   | { readonly ok: true; readonly value: ModelSettings }
   | { readonly ok: false; readonly message: string; readonly code?: ModelSelectionRefusal["code"] };
 
+export type CheckedSelection =
+  | { readonly ok: true; readonly value: SelectedModel }
+  | Extract<CheckedModel, { readonly ok: false }>;
+
+export const isVirtualModel = (owner: ProviderDirectoryOwner, { provider, id }: ModelId): boolean =>
+  findModel(owner.reader.snapshot(), provider, id)?.kind === "virtual";
+
 export function checkModel(
   chosen: ChosenModel,
   owner: ProviderDirectoryOwner,
   redact: Redact,
-): CheckedModel {
+): CheckedSelection {
+  if (chosen.kind === "virtual" && isVirtualModel(owner, chosen)) {
+    return { ok: true, value: { virtual: { provider: chosen.provider, id: chosen.id } } };
+  }
   const resolved = chosen.kind === "virtual" ? undefined : resolveModelSettings(chosen, owner);
   if (resolved?.ok) return resolved;
   const { from } = chosen;
@@ -133,7 +149,7 @@ export interface DefaultModel {
 function checkDefaultModel(
   { reference, file }: DefaultModel,
   owner: ProviderDirectoryOwner,
-): CheckedModel {
+): CheckedSelection {
   const subject = `defaultModel in ${file}`;
   const found = resolveModelReference(modelInventoryOf(owner.reader.snapshot()), reference);
   if (!found.ok) {
@@ -141,7 +157,8 @@ function checkDefaultModel(
       found.code === "ambiguous" ? "names more than one model" : "is not a known model";
     return { ok: false, message: `${subject} ${problem}` };
   }
-  const { provider, id } = found.model;
+  const { provider, id, kind } = found.model;
+  if (kind === "virtual") return { ok: true, value: { virtual: { provider, id } } };
   const checked = resolveModelSettings({ provider, id }, owner);
   if (checked.ok) return checked;
   switch (checked.problem.code) {
@@ -177,7 +194,7 @@ export async function resolveSessionModel({
   defaultModel,
   owner,
   redact,
-}: SessionModelSources): Promise<CheckedModel> {
+}: SessionModelSources): Promise<CheckedSelection> {
   if (opened.model === undefined && defaultModel !== undefined) {
     return checkDefaultModel(defaultModel, owner);
   }

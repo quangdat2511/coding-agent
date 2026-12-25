@@ -26,7 +26,11 @@ import { createProjectExtensionTrustGate } from "../../src/extensions/trust.ts";
 import { readModelsFile } from "../../src/models-file.ts";
 import {
   createProviderDirectoryStartup,
+  findModel,
+  type ListedModel,
   listAvailableModels,
+  listModels,
+  modelInventoryOf,
 } from "../../src/provider-directory.ts";
 import { captureCredentialSnapshot } from "../../src/run-config.ts";
 import { effectiveSettingsOf } from "../../src/settings/catalog.ts";
@@ -1648,6 +1652,177 @@ describe("Extension Model Provider registration", () => {
       "x-raw": "$OPENAI_API_KEY",
       "x-braced": bracedLiteral,
     });
+    await runtime.shutdown("quit");
+  });
+
+  const route = () => ({ provider: "company", id: "model-v1" });
+  const virtualModels = (provider: string, ids: readonly string[] = ["auto"]) => ({
+    provider,
+    models: ids.map((id) => ({ id, route })),
+  });
+
+  it("publishes Virtual Models beside physical ones in one revision, without their callbacks", async () => {
+    let api!: ExtensionAPI;
+    const { runtime, owner } = await loadProviders([
+      {
+        id: "builtin:router",
+        setup(handle) {
+          api = handle;
+          expect(api.registerProvider(declaration("company"))).toEqual({ status: "staged" });
+          expect(
+            api.registerVirtualModels({
+              provider: "router",
+              models: [
+                { id: "auto", name: "Auto", route },
+                { id: "team/fast:v1", route },
+              ],
+            }),
+          ).toEqual({ status: "staged" });
+        },
+      },
+    ]);
+    const first = owner.reader.snapshot();
+    const auto = { kind: "virtual", provider: "router", id: "auto", name: "Auto" } as const;
+    expect(first.virtualModels).toEqual([
+      auto,
+      { kind: "virtual", provider: "router", id: "team/fast:v1", name: "team/fast:v1" },
+    ]);
+    expect(first.providers.some(({ id }) => id === "router")).toBe(false);
+    expect(listModels(first)).toContain(findModel(first, "router", "auto") as ListedModel);
+    expect(listAvailableModels(first).filter(({ kind }) => kind === "virtual")).toHaveLength(2);
+    expect(findModel(first, "company", "model-v1")?.kind).toBe("physical");
+    expect(findModel(first, "router", "Auto")).toBeUndefined();
+    // Only `ai` runs a model, so it never learns of a Virtual Model or of the application's kind.
+    expect(owner.execution.bind("router", "auto")).toBeUndefined();
+    expect(owner.execution.bind("company", "model-v1")?.model).not.toHaveProperty("kind");
+
+    expect(api.registerVirtualModels(virtualModels("router", ["other"]))).toEqual({
+      status: "applied",
+      change: "replaced",
+    });
+    const second = owner.reader.snapshot();
+    expect(second.revision).toBe(first.revision + 1);
+    expect(second.virtualModels.map(({ id }) => id)).toEqual(["other"]);
+    expect(api.registerVirtualModels({ provider: "router", models: [] })).toMatchObject({
+      status: "rejected",
+      problems: [{ code: "invalid_declaration", path: "models" }],
+    });
+    expect(owner.reader.snapshot()).toBe(second);
+
+    expect(api.unregisterVirtualModels("router")).toEqual({ status: "applied", change: "removed" });
+    const removed = owner.reader.snapshot();
+    expect(removed.virtualModels).toEqual([]);
+    expect(api.unregisterVirtualModels("router")).toEqual({
+      status: "skipped",
+      reason: "not_registered",
+    });
+    expect(owner.reader.snapshot()).toBe(removed);
+    await runtime.shutdown("quit");
+    expect(() => api.registerVirtualModels(virtualModels("router"))).toThrow(/stale/);
+    expect(() => api.unregisterVirtualModels("router")).toThrow(/stale/);
+  });
+
+  it("shares ids and owners between Model Providers and Virtual Models, and never converts one", async () => {
+    let winner!: ExtensionAPI;
+    let later!: ExtensionAPI;
+    const { runtime, owner, conflicts } = await loadProviders([
+      {
+        id: "builtin:mixed",
+        setup(api) {
+          api.registerProvider(declaration("discarded"));
+          expect(api.registerVirtualModels(virtualModels("discarded"))).toMatchObject({
+            status: "rejected",
+            problems: [{ code: "invalid_declaration", path: "provider" }],
+          });
+        },
+      },
+      {
+        id: "builtin:twice",
+        setup(api) {
+          api.registerVirtualModels(virtualModels("discarded"));
+          expect(api.registerVirtualModels(virtualModels("discarded"))).toMatchObject({
+            problems: [{ code: "duplicate_registration", path: "provider" }],
+          });
+        },
+      },
+      {
+        id: "builtin:winner",
+        setup(api) {
+          winner = api;
+          api.registerVirtualModels(virtualModels("shared"));
+        },
+      },
+      {
+        id: "builtin:later",
+        setup(api) {
+          later = api;
+          expect(api.registerProvider(declaration("shared"))).toEqual({
+            status: "skipped",
+            reason: "provider_conflict",
+          });
+        },
+      },
+    ]);
+    expect(conflicts).toEqual([expect.stringContaining('skipped provider "shared"')]);
+    const snapshot = owner.reader.snapshot();
+    expect(modelInventoryOf(snapshot).providers).not.toContain("discarded");
+    expect(later.unregisterVirtualModels("shared")).toMatchObject({
+      problems: [{ code: "not_owner" }],
+    });
+    for (const refused of [
+      winner.registerProvider(declaration("shared")),
+      winner.unregisterProvider("shared"),
+    ]) {
+      expect(refused).toMatchObject({
+        status: "rejected",
+        problems: [{ code: "invalid_declaration", path: "id" }],
+      });
+    }
+    expect(winner.registerVirtualModels(virtualModels("openai"))).toMatchObject({
+      problems: [{ code: "reserved_provider_id", path: "provider" }],
+    });
+    expect(owner.reader.snapshot()).toBe(snapshot);
+    await runtime.shutdown("quit");
+    expect(owner.reader.snapshot().virtualModels).toEqual([]);
+  });
+
+  it("refuses an invalid Virtual Models declaration without repeating its values", async () => {
+    let api!: ExtensionAPI;
+    const { runtime, owner } = await loadProviders([
+      {
+        id: "builtin:invalid",
+        setup(handle) {
+          api = handle;
+        },
+      },
+    ]);
+    const snapshot = owner.reader.snapshot();
+    const privateValue = "synthetic-value-not-for-diagnostics";
+    const cases: readonly { input: unknown; path?: string }[] = [
+      { input: null },
+      { input: { ...virtualModels("router"), apiKeyEnv: privateValue } },
+      { input: { ...virtualModels("router"), provider: `BAD ${privateValue}` }, path: "provider" },
+      { input: virtualModels("router", ["same", "same"]), path: "models[1].id" },
+      { input: virtualModels("router", [" padded "]), path: "models[0].id" },
+      { input: { provider: "router", models: [{ id: "auto" }] }, path: "models[0].route" },
+      {
+        input: { provider: "router", models: [{ id: "auto", name: " ", route }] },
+        path: "models[0].name",
+      },
+      {
+        input: { provider: "router", models: [{ id: "auto", route, contextWindow: privateValue }] },
+        path: "models[0]",
+      },
+    ];
+    for (const { input, path } of cases) {
+      const result = api.registerVirtualModels(input as never);
+      expect(result).toMatchObject({
+        status: "rejected",
+        problems: [{ code: "invalid_declaration", ...(path === undefined ? {} : { path }) }],
+      });
+      expect(JSON.stringify(result)).not.toContain(privateValue);
+    }
+    expect(owner.reader.snapshot()).toBe(snapshot);
     await runtime.shutdown("quit");
   });
 });

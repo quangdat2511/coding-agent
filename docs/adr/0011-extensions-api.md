@@ -204,6 +204,8 @@ Candidates are deduplicated by canonical `realpath`; the first occurrence wins.
   - **Amendment (CDA-380).** Provider registration rejection during setup participates in the
     existing transactional startup failure policy. A skipped cross-Extension conflict does not
     fail the transaction (§7.1).
+  - **Amendment (CDA-385).** Virtual Model registration takes part in the same transaction and
+    follows the same failure policy (§7.2).
 - **Headless (`coding-agent run`)**: auto-discovery is **disabled by default**; only explicit
   `--extension <path>` entries load.
 - **Amendment (CDA-376) — Listing (`coding-agent models`)**: auto-discovery is off, as in Headless.
@@ -430,6 +432,9 @@ Explicit exclusions in Stage 2:
   caching is preserved.
 - **No transforming `tool_result` hook**: per-tool transformation uses `wrapTool` (§3.1); results
   are observed via `run_event` (`tool_call_completed`).
+  **Amendment (CDA-385).** The `route` function of a Virtual Model (§7.2) is not a hook. It runs once
+  before an Agent Run opens and chooses only the model and Thinking Level. It cannot change the
+  Transcript or the system prompt.
 - **Verification and settlement are observe-only**: no Extension can decide or alter a Verification
   outcome or `Agent Result` (`ADR 0003`).
 - **No `session_before_*` cancellation**: Extensions cannot veto `session.new`, `session.resume`,
@@ -704,6 +709,11 @@ already skip unknown `record` values):
   - every line passes through `ADR 0009 §4.4`'s credential redactor.
   Any violation throws synchronously to the caller and writes nothing. There is no per-Session
   entry count cap in Stage 2 (`ADR 0009 §4.13`).
+- **Amendment (CDA-385) — Virtual Model state**: Coding Agent writes the accepted state of a Virtual
+  Model (§7.2) as an Extension Entry of the Extension that registered it, with `customType`
+  `virtual_model_state.v1` and `data` `{ provider, id, state }`. The bounds and redaction above
+  apply, and the redacted form is also the one kept in memory. `appendEntry` refuses this
+  `customType`. The Extension can read the entries with `getEntries`.
 - **Data versioning**: owned by the Extension (inside `data` or in `customType`); Coding Agent adds
   no entry-level version field. Malformed `extension_entry` lines follow `ADR 0009 §4.2`.
 - **Manual rebuild on `session_start`**: there is no automatic replay engine. On `session_start`
@@ -785,6 +795,62 @@ Gate. Literal headers do not undergo credential expansion.
 The model list is declaration data. An Extension changes it through whole-declaration replacement.
 Headless discovery defaults and TerminalBench's prohibition of User Extensions still apply.
 
+#### 7.2 Virtual Models
+
+**Amendment (CDA-385).** An Extension registers a group of Virtual Models under a provider id of its
+own with `ExtensionAPI.registerVirtualModels`, and removes it with `unregisterVirtualModels`. The
+types are in §8.1. The contract was decided in
+[CDA-261](https://datn-fit-hcmus.atlassian.net/browse/CDA-261) and
+[CDA-264](https://datn-fit-hcmus.atlassian.net/browse/CDA-264).
+
+**Registration.** A group has at least one model with a unique id. Each model needs a `route`
+function, and its name defaults to its id. Unknown fields are rejected. The rules of §7.1 on
+reserved ids, ownership, setup transactions, conflicts, whole-group replacement and stale handles
+apply. Model Providers and Virtual Models share one set of provider ids, and both kinds of one setup
+commit in one publication. An operation of the other kind on an id the Extension owns is rejected as
+`invalid_declaration` and never converts or removes the registration.
+
+**Directory.** The snapshot of the Provider Directory lists Virtual Models in `virtualModels`, with
+provider, id and name only. Every registered Virtual Model is an Available Model. The `route`
+functions stay private to the application, and `@coding-agent/ai` never receives a Virtual Model.
+
+**Routing.** Each accepted Coding Task on a Virtual Model calls `route` once, before its Agent Run
+opens:
+
+1. The selection and the Coding Task are saved (ADR 0009 §4.5).
+2. Registrations and credential bindings are captured. `route` receives a frozen input: the prompt,
+   the model of the last Model Turn, the requested Thinking Level, the last accepted state, the
+   physical Available Models with their Credential Status, a signal and `callModel`.
+3. The result must name a model that can be picked from the captured set, by exact provider and id.
+   A returned Thinking Level replaces the requested one. The model's supported levels then adjust it
+   as for any selection, with a Session notice.
+4. If the tools changed meanwhile, the system prompt is rebuilt, and a failure there ends the task as
+   below. The returned state is then saved (§6.3). Leaving `state` out keeps the previous state, and `null` or
+   any other JSON value replaces it whole.
+5. The Agent Run opens with the captured binding. The selection stays on the Virtual Model.
+
+There is no fallback. When `route` throws, picks a model that cannot be used or returns while one of
+its calls is still running, no Agent Run opens, the state is not saved, and
+`coding_task_not_started` holds the redacted reason. The person gets the prompt back. Routing has
+no timeout. A Quit or a signal aborts it, and that is final whatever `route` returns afterwards.
+
+**`callModel`.** It sends one user prompt with an optional system prompt and no tools to a physical
+model of the captured set. Options and an unsupported explicit Thinking Level are refused before a
+request is sent, and `maxTokens` is capped by the model's Output Limit. The result leaves out the raw
+Usage, Provider Signatures and opaque reasoning. An answer with a Tool Call is
+`unsupported_response`. Once `route` has ended, `callModel` rejects with `routing_closed`.
+Each call writes `routing_call_started` before its request and one `routing_call_completed` after
+it (ADR 0009 §4.2), and counts in Session Usage. After a cancellation Coding Agent waits for the
+Cancellation Grace Period at most, then records the call with `accountingComplete: false`.
+
+A model call that an Extension makes on its own, outside `callModel`, is not counted.
+
+**Not included yet.** While a Virtual Model is picking a model, Actions that would change the Session
+are refused with `failed`. A `routing_active` refusal, a cancel key and starting a new Session during
+routing belong to [CDA-388](https://datn-fit-hcmus.atlassian.net/browse/CDA-388). Showing Virtual
+Models in the Model selector, the Footer and `coding-agent models` belongs to
+[CDA-389](https://datn-fit-hcmus.atlassian.net/browse/CDA-389).
+
 ### 8. Public TypeScript SDK contract and Pi 1.7.0 export-name and MIT audit
 
 #### 8.1 Complete public contract (`packages/coding-agent/src/extensions/public.ts`, declaration view)
@@ -796,6 +862,7 @@ the `defineExtension` function body.
 
 ```ts
 import type { CustomModelConfig } from "@coding-agent/ai"; // Amendment (CDA-380)
+import type { AssistantMessage, Model, ThinkingLevel } from "@coding-agent/ai"; // Amendment (CDA-385)
 
 export { Type, type Static, type TObject, type TSchema } from "typebox";
 
@@ -1049,6 +1116,115 @@ export type ExtensionProviderUpdate =
     }
   | { readonly status: "rejected"; readonly problems: readonly ExtensionProviderProblem[] };
 
+// --- Extension Virtual Models (Amendment CDA-385, §7.2) ---
+
+export interface ExtensionVirtualModelsDeclaration {
+  readonly provider: string;
+  readonly models: readonly ExtensionVirtualModelDeclaration[];
+}
+
+export interface ExtensionVirtualModelDeclaration {
+  readonly id: string;
+  readonly name?: string;
+  // Called once for each accepted Coding Task, before its Agent Run opens. It must await every
+  // `callModel` it starts before it returns.
+  route(
+    input: ExtensionVirtualModelRoutingInput,
+  ): ExtensionVirtualModelRoutingResult | Promise<ExtensionVirtualModelRoutingResult>;
+}
+
+export interface ExtensionVirtualModelsProblem {
+  readonly code:
+    | "invalid_declaration"
+    | "reserved_provider_id"
+    | "duplicate_registration"
+    | "not_owner";
+  readonly path?: string;
+  readonly message: string;
+}
+
+export type ExtensionVirtualModelsUpdate =
+  | { readonly status: "staged" }
+  | {
+      readonly status: "applied";
+      readonly change: "registered" | "replaced" | "removed";
+    }
+  | {
+      readonly status: "skipped";
+      readonly reason: "provider_conflict" | "not_registered";
+    }
+  | {
+      readonly status: "rejected";
+      readonly problems: readonly ExtensionVirtualModelsProblem[];
+    };
+
+export interface ExtensionVirtualModelRoutingInput {
+  readonly prompt: string;
+  // The model of the Session's last Model Turn. A routing call is not a Model Turn.
+  readonly lastPhysicalModel?: {
+    readonly provider: string;
+    readonly id: string;
+  };
+  readonly requestedThinkingLevel?: ThinkingLevel;
+  // What the last accepted routing of this Virtual Model returned in this Session, or null.
+  readonly state: JsonValue;
+  // The physical Available Models when routing began.
+  readonly models: readonly ExtensionRoutingModel[];
+  readonly signal: AbortSignal;
+  // Rejects with an ExtensionRoutingCallError. Only calls made here count in Session Usage.
+  callModel(request: ExtensionRoutingCallRequest): Promise<AssistantMessage>;
+}
+
+export interface ExtensionVirtualModelRoutingResult {
+  readonly provider: string;
+  readonly id: string;
+  readonly thinkingLevel?: ThinkingLevel;
+  // Left out, the previous state is kept. Any JSON value, null included, replaces it whole.
+  readonly state?: JsonValue;
+}
+
+export interface ExtensionRoutingModel {
+  readonly model: Readonly<Model>;
+  readonly credentialStatus: {
+    readonly state: "ready" | "keyless" | "failing";
+    readonly source:
+      | "login"
+      | "key_command"
+      | "models_file_env"
+      | "extension_env"
+      | "environment"
+      | "none";
+    readonly note?: "key_command_not_run" | "login_expired_refreshable" | "login_ignored";
+    readonly failure?: {
+      readonly code: "key_command_failed" | "login_unusable" | "http_401" | "http_403";
+      readonly message: string;
+    };
+  };
+}
+
+export interface ExtensionRoutingCallRequest {
+  readonly model: {
+    readonly provider: string;
+    readonly id: string;
+  };
+  readonly prompt: string;
+  readonly systemPrompt?: string;
+  readonly thinkingLevel?: ThinkingLevel;
+  readonly maxTokens?: number;
+  readonly temperature?: number;
+}
+
+export interface ExtensionRoutingCallError {
+  readonly code:
+    | "invalid_request"
+    | "model_not_pickable"
+    | "request_failed"
+    | "unsupported_response"
+    | "aborted"
+    | "routing_closed";
+  readonly message: string;
+}
+
 // --- ExtensionAPI ---
 
 export interface ExtensionAPI {
@@ -1082,6 +1258,11 @@ export interface ExtensionAPI {
   // Amendment (CDA-380)
   registerProvider(declaration: ExtensionProviderDeclaration): ExtensionProviderUpdate;
   unregisterProvider(providerId: string): ExtensionProviderUpdate;
+  // Amendment (CDA-385)
+  registerVirtualModels(
+    declaration: ExtensionVirtualModelsDeclaration,
+  ): ExtensionVirtualModelsUpdate;
+  unregisterVirtualModels(providerId: string): ExtensionVirtualModelsUpdate;
   registerSystemPromptSection(section: ExtensionSystemPromptSection): void;
   registerShortcut(name: string, options: ExtensionShortcutOptions): void;
   appendEntry(customType: string, data: JsonValue): void;
@@ -1103,6 +1284,11 @@ Zero Pi code is copied; any future file adapting Pi code must carry the MIT noti
 `ExtensionProviderProblem` and `ExtensionProviderUpdate`, and two Extension API methods,
 `registerProvider` and `unregisterProvider`. The runtime still exports `defineExtension` and `Type`.
 The physical registration name audit is in [ADR 0004 §8](./0004-package-apis-and-dependency-direction.md#8-relationship-to-pi).
+
+**Amendment (CDA-385).** The SDK adds nine type exports for Virtual Models (§7.2) and two Extension
+API methods, `registerVirtualModels` and `unregisterVirtualModels`. The runtime still exports
+`defineExtension` and `Type`. The name audit is in
+[ADR 0004 §8](./0004-package-apis-and-dependency-direction.md#8-relationship-to-pi).
 
 ### 9. Amendments
 

@@ -17,6 +17,7 @@ import {
   type RunModelSelection,
   type SessionRunModel,
   sessionRunModelOf,
+  virtualRunModelOf,
 } from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import { CacheWarmer, type CacheWarmingOptions, type CacheWarmingStatus } from "./cache-warmer.ts";
@@ -81,6 +82,7 @@ import {
   type SessionExtensionMessage,
   type SessionLogEntry,
   type StoredCompaction,
+  type StoredRoutingCallCompleted,
 } from "./session-log.ts";
 import type { CheckedModel } from "./session-model.ts";
 import {
@@ -116,8 +118,9 @@ import {
   type SessionUsage,
   sessionUsageOf,
   stripRawUsage,
-  usageIn,
+  usageWith,
 } from "./turn-cost.ts";
+import { ROUTING_CANCELLED, type VirtualModelRouter } from "./virtual-model-routing.ts";
 
 // The Session Controller (ADR 0009 §7): it owns the current Session and its active Agent Run, and
 // carries out the Actions with every condition on them, so a client only asks and words the
@@ -368,7 +371,13 @@ export interface ControllerActions {
     readonly args: { readonly itemId: string };
     readonly reply: Reply<
       object,
-      Gone | { readonly code: "not_follow_up" } | Editing | Compacting | SigningIn | Stopping
+      | Gone
+      | { readonly code: "not_follow_up" }
+      | Editing
+      | Compacting
+      | SigningIn
+      | Failed
+      | Stopping
     >;
   };
   readonly "queue.edit": {
@@ -678,8 +687,10 @@ export interface SessionControllerOptions extends SessionRunModel {
     readonly resolveReference?: (reference: string) => ModelId | undefined;
     readonly prepare: (model: SessionModelConfig) => ModelAgentRuns;
     readonly scopedThinkingLevel?: (
-      model: SessionModelConfig["model"],
+      model: ModelId & { readonly name?: string },
     ) => ThinkingLevel | undefined;
+    // Left out, no Virtual Model can be selected.
+    readonly virtual?: VirtualModelRouter;
   };
   // Applied to each Agent Run; nothing limits a whole Session.
   readonly limits: RunLimits;
@@ -764,6 +775,9 @@ export function reloadAfterTrustNotice(reason: RunActive | Compacting | Failed):
 
 // The message of a refusal while a `/login` or `/logout` is still running.
 export const SIGN_IN_UNDER_WAY = "a sign-in is under way; try again once it ends";
+
+// The message of a refusal while a Virtual Model picks the model of a Coding Task.
+export const ROUTING_UNDER_WAY = "a Virtual Model is still picking a model; try again once it ends";
 
 // The most Unicode code points of trimmed focus text that `session.compact` takes.
 const FOCUS_LIMIT = 2_000;
@@ -888,7 +902,7 @@ interface ActiveRun {
   adopt: boolean;
   settled: boolean;
   // The Coding Task this run was opened for (ADR 0009 §4.2).
-  readonly submissionId?: string;
+  readonly submissionId: string;
   // Whether its `run_started` came: a run that never started leaves nothing in the file.
   started: boolean;
   // The Follow-ups this run was opened for, in queue order: one, or more under
@@ -901,6 +915,18 @@ interface ActiveRun {
 }
 
 type Started = { readonly ok: true } | { readonly ok: false; readonly message: string };
+
+type Opening =
+  | { readonly ok: true; readonly current: ActiveRun }
+  | { readonly ok: false; readonly message: string };
+
+// A Coding Task accepted for starting, and what its Agent Run is opened for.
+interface AcceptedTask {
+  readonly text: string;
+  readonly submissionId: string;
+  readonly followUps?: readonly QueuedItem[];
+  readonly extensionMessage?: StoredExtensionMessage;
+}
 
 interface RunningCompaction {
   readonly id: string;
@@ -1005,6 +1031,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     id: opened.id,
     root: options.root,
     model: { ...options.model },
+    // Whether `model` is a Virtual Model.
+    virtual: options.virtual === true,
     thinkingLevel: options.thinkingLevel,
     cacheHitRate: undefined as number | undefined,
     subscriptionCosts: new Set<boolean>(),
@@ -1056,6 +1084,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
   let active: ActiveRun | undefined;
   // The Manual Compaction under way. No Agent Run opens and the Session does not change meanwhile.
   let compaction: RunningCompaction | undefined;
+  // Aborts the routing under way: a Virtual Model picks the model of an accepted Coding Task. No
+  // Agent Run is active yet, none opens and the Session does not change meanwhile.
+  let routing: AbortController | undefined;
   // Set while a Session Action waits for the new Session's lock and file.
   let switching = false;
   // Set while extension lifecycle hooks run around a committed Session transition.
@@ -1177,10 +1208,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   function recordSubscriptionCost(entry: SessionLogEntry): void {
-    if (entry.type !== "model_turn_completed" || entry.data.usage.cost === undefined) return;
-    const data = entry.data;
-    if (data.subscriptionBacked === undefined) session.hasUnknownSubscriptionCost = true;
-    else session.subscriptionCosts.add(data.subscriptionBacked);
+    if (entry.type !== "model_turn_completed" && entry.type !== "routing_call") return;
+    const { usage, subscriptionBacked } = entry.type === "routing_call" ? entry : entry.data;
+    if (usage?.cost === undefined) return;
+    if (subscriptionBacked === undefined) session.hasUnknownSubscriptionCost = true;
+    else session.subscriptionCosts.add(subscriptionBacked);
   }
 
   function restoreUsage(): void {
@@ -1198,11 +1230,20 @@ export function createSessionController(options: SessionControllerOptions): Sess
     session.context =
       fixedTokens === undefined
         ? undefined
-        : sessionContextTokensOf(log, session.contextWindow?.(), fixedTokens(session.systemPrompt));
+        : sessionContextTokensOf(log, contextWindow(), fixedTokens(session.systemPrompt));
+  }
+
+  // A Virtual Model has no Context Window, so the last model it picked gives it.
+  function contextWindow(): number | undefined {
+    if (!session.virtual) return session.contextWindow?.();
+    if (lastPhysicalModel === undefined || options.models === undefined) return undefined;
+    const checked = options.models.check(lastPhysicalModel);
+    return checked.ok ? options.models.prepare(checked.value).contextWindow() : undefined;
   }
 
   function state(): ControllerState {
-    const shownWaiting = active === undefined && queue.followUps() > 0 ? waiting : undefined;
+    const shownWaiting =
+      active === undefined && routing === undefined && queue.followUps() > 0 ? waiting : undefined;
     const editing = queue.editing();
     const ui = options.extensionUi?.state();
     const loginDialog = options.logins?.dialog();
@@ -1324,10 +1365,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   function saveSelection(file: SessionFile, occurredAt: string): void {
     const { provider, id } = session.model;
+    const kind = session.virtual ? "virtual" : "physical";
     const saved = persistedSelection;
-    if (saved?.provider === provider && saved.id === id && saved.kind === "physical") return;
-    file.saveSelection({ occurredAt, provider, id, kind: "physical" });
-    persistedSelection = { provider, id, kind: "physical" };
+    if (saved?.provider === provider && saved.id === id && saved.kind === kind) return;
+    file.saveSelection({ occurredAt, provider, id, kind });
+    persistedSelection = { provider, id, kind };
   }
 
   // A Coding Task accepted for starting. The first one creates the Session file, with the model in
@@ -1497,8 +1539,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       session.cacheHitRate = turnCacheHitRate(event.data.usage);
       recordSubscriptionCost(event);
     }
-    const added = usageIn(event);
-    if (added !== undefined) session.usage = accumulateSessionUsage(session.usage, added);
+    session.usage = usageWith(session.usage, event);
     if (event.type === "model_turn_completed" || event.type === "compaction_completed") {
       measureContext();
     }
@@ -1521,6 +1562,13 @@ export function createSessionController(options: SessionControllerOptions): Sess
       publishState();
     }
     if (event.type === "run_settled") finish(current, event.data.result);
+  }
+
+  function settleIdle(): void {
+    if (active !== undefined || routing !== undefined || compaction !== undefined) return;
+    if (syncingFollowUps) return;
+    idle?.resolve();
+    idle = undefined;
   }
 
   // The run has settled: the Session takes its Transcript, Outcome Note included, its leftover
@@ -1560,10 +1608,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
     // Before the update, whose subscriber can submit the next Coding Task at once. A Follow-up that
     // opened its run or is syncing its system prompt keeps idle pending.
-    if (active === undefined && !syncingFollowUps) {
-      idle?.resolve();
-      idle = undefined;
-    }
+    settleIdle();
     publishState();
   }
 
@@ -1596,15 +1641,93 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
   }
 
-  // Opens an Agent Run over the Session's Transcript and makes it the active one, synchronously, so
-  // nothing else can open a run in between. `followUps` are the Follow-ups the run is opened for.
+  function recordRoutingCall(call: StoredRoutingCallCompleted): void {
+    const entry = { type: "routing_call", ...call } as const;
+    append(entry);
+    session.usage = usageWith(session.usage, entry);
+    recordSubscriptionCost(entry);
+    trySave((file) => file.saveRoutingCallCompleted(call));
+    publishState();
+  }
+
+  // Opens the Agent Run of an accepted Coding Task: at once with a physical model, and after a
+  // Virtual Model picked one.
+  function openTask(task: AcceptedTask): Opening | Promise<Opening> {
+    if (session.virtual) return routeTask(task);
+    try {
+      const checked = options.models?.check(session.model);
+      if (checked?.ok === false) return { ok: false, message: checked.message };
+    } catch (error) {
+      return { ok: false, message: messageOf(error) };
+    }
+    return open(task, currentRunModel());
+  }
+
+  async function routeTask(task: AcceptedTask): Promise<Opening> {
+    const { models } = options;
+    if (models?.virtual === undefined) {
+      return { ok: false, message: "Virtual Models are not available here" };
+    }
+    const started = new AbortController();
+    routing = started;
+    idle ??= Promise.withResolvers<void>();
+    publishState();
+    try {
+      const routed = await models.virtual.route({
+        virtualModel: { provider: session.model.provider, id: session.model.id },
+        submissionId: task.submissionId,
+        prompt: task.text,
+        ...(lastPhysicalModel === undefined
+          ? {}
+          : {
+              lastPhysicalModel: { provider: lastPhysicalModel.provider, id: lastPhysicalModel.id },
+            }),
+        ...(session.thinkingLevel === undefined ? {} : { thinkingLevel: session.thinkingLevel }),
+        signal: started.signal,
+        calls: {
+          started: (call) => trySave((file) => file.saveRoutingCallStarted(call)),
+          completed: recordRoutingCall,
+        },
+      });
+      if (stopping) return { ok: false, message: ROUTING_CANCELLED };
+      if (!routed.ok) return { ok: false, message: routed.message };
+      // The tools can change while the Virtual Model picks a model.
+      const synced = await syncSystemPromptForRun();
+      if (stopping) return { ok: false, message: ROUTING_CANCELLED };
+      if (!synced.ok) return synced;
+      const picked = sessionRunModelOf(models.prepare(routed.model));
+      if (routed.notice !== undefined) notify(routed.notice, "warning");
+      routed.acceptState();
+      return open(task, picked);
+    } catch (error) {
+      return { ok: false, message: messageOf(error) };
+    } finally {
+      routing = undefined;
+    }
+  }
+
+  // An accepted Coding Task opened no Agent Run.
+  function refuseTask({ submissionId, followUps }: AcceptedTask, message: string): void {
+    rejectTask(submissionId, message);
+    if (stopping) {
+      // The Prompt Queue was discarded, so the Follow-ups do not go back.
+    } else if (followUps !== undefined) {
+      restoreFollowUps(followUps);
+      notify(followUpRefusedNotice(message, followUps.length));
+    } else if (session.virtual && queue.editing() === undefined && queue.followUps() > 0) {
+      // An edit that ended while the Virtual Model was picking a model moved nothing on.
+      waiting ??= "failed";
+    }
+    settleIdle();
+    publishState();
+  }
+
+  // Opens an Agent Run on `runModel` over the Session's Transcript and makes it the active one,
+  // synchronously, so nothing else can open a run in between.
   function open(
-    followUps?: readonly QueuedItem[],
-    extensionMessage?: StoredExtensionMessage,
-    submissionId?: string,
-  ):
-    | { readonly ok: true; readonly current: ActiveRun }
-    | { readonly ok: false; readonly message: string } {
+    { submissionId, followUps, extensionMessage }: AcceptedTask,
+    runModel: SessionRunModel,
+  ): Opening {
     let opened: ReturnType<OpenAgentRun>;
     const warmable =
       options.cacheWarming === undefined
@@ -1612,9 +1735,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         : createWarmableTurnHandoff((captured) => cacheWarmer.start(captured));
     let currentRef: ActiveRun | undefined;
     try {
-      const checked = options.models?.check(session.model);
-      if (checked?.ok === false) return { ok: false, message: checked.message };
-      opened = openRun({
+      opened = runModel.openRun({
         systemPrompt: session.systemPrompt,
         transcript: session.transcript,
         limits: options.limits,
@@ -1652,13 +1773,13 @@ export function createSessionController(options: SessionControllerOptions): Sess
       maxModelTurns: options.limits.maxModelTurns,
       modelTurn: 0,
       selection: {
-        model: { ...session.model },
-        ...(session.thinkingLevel === undefined ? {} : { thinkingLevel: session.thinkingLevel }),
+        model: { ...runModel.model },
+        ...(runModel.thinkingLevel === undefined ? {} : { thinkingLevel: runModel.thinkingLevel }),
       },
       adopt: true,
       settled: false,
       started: false,
-      ...(submissionId === undefined ? {} : { submissionId }),
+      submissionId,
       ...(followUps === undefined ? {} : { followUps }),
       ...(extensionMessage === undefined ? {} : { extensionMessage }),
       ...(warmable === undefined ? {} : { warmable }),
@@ -1681,7 +1802,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       started = { accepted: false, code: "INVALID_STATE", message: messageOf(error) };
     }
     if (!started.accepted) {
-      if (current.submissionId !== undefined) rejectTask(current.submissionId, started.message);
+      rejectTask(current.submissionId, started.message);
       current.adopt = false;
       await current.run.dispatch({ type: "cancel" }).catch(() => undefined);
       return { ok: false, message: started.message };
@@ -1714,7 +1835,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // it waits for the compaction's end.
   function moveOn(): void {
     if (signingIn()) return;
-    if (active === undefined && compaction === undefined && waiting === undefined) startFollowUp();
+    if (active !== undefined || routing !== undefined || compaction !== undefined) return;
+    if (waiting === undefined) startFollowUp();
   }
 
   async function syncSystemPromptForRun(): Promise<Started> {
@@ -1774,16 +1896,24 @@ export function createSessionController(options: SessionControllerOptions): Sess
   function openAndStartFollowUps(items: readonly QueuedItem[]): void {
     const text = items.map((item) => item.text).join("\n\n");
     const extensionMessage = items.length === 1 ? items[0]?.extensionMessage : undefined;
-    const submissionId = acceptTask(text);
-    const opened = open(items, extensionMessage, submissionId);
+    const task: AcceptedTask = {
+      text,
+      submissionId: acceptTask(text),
+      followUps: items,
+      ...(extensionMessage === undefined ? {} : { extensionMessage }),
+    };
+    const opening = openTask(task);
+    if (opening instanceof Promise) void opening.then((opened) => startFollowUps(task, opened));
+    else startFollowUps(task, opening);
+  }
+
+  function startFollowUps(task: AcceptedTask, opened: Opening): void {
     if (!opened.ok) {
-      rejectTask(submissionId, opened.message);
-      restoreFollowUps(items);
-      notify(followUpRefusedNotice(opened.message, items.length));
-      publishState();
+      refuseTask(task, opened.message);
       return;
     }
-    const current = opened.current;
+    const { current } = opened;
+    const { text, followUps: items = [] } = task;
     void start(current, text).then((started) => {
       if (started.ok) return;
       // The refused run is active until it settles, and Steers typed meanwhile wait for it, so
@@ -1827,6 +1957,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         }
         if (
           active !== undefined ||
+          routing !== undefined ||
           compaction !== undefined ||
           switching ||
           transitioning ||
@@ -1843,10 +1974,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       })
       .finally(() => {
         syncingFollowUps = false;
-        if (active === undefined && compaction === undefined) {
-          idle?.resolve();
-          idle = undefined;
-        }
+        settleIdle();
       });
   }
 
@@ -1871,6 +1999,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       return refused("compacting");
     }
     if (signingIn()) return refused("signing_in");
+    if (routing !== undefined) return failed(ROUTING_UNDER_WAY);
     return undefined;
   }
 
@@ -2145,15 +2274,24 @@ export function createSessionController(options: SessionControllerOptions): Sess
         return { ok: true, itemId };
       }
     }
-    const submissionId = acceptTask(effectiveText);
-    const opened = open(undefined, undefined, submissionId);
+    const started = await startTask({
+      text: effectiveText,
+      submissionId: acceptTask(effectiveText),
+    });
+    return started.ok ? started : failed(started.message);
+  }
+
+  async function startTask(
+    task: AcceptedTask,
+  ): Promise<Extract<Started, { ok: false }> | { readonly ok: true; readonly runId: string }> {
+    const opening = openTask(task);
+    const opened = opening instanceof Promise ? await opening : opening;
     if (!opened.ok) {
-      rejectTask(submissionId, opened.message);
-      return failed(opened.message);
+      refuseTask(task, opened.message);
+      return opened;
     }
-    const started = await start(opened.current, effectiveText);
-    if (!started.ok) return failed(started.message);
-    return { ok: true, runId: opened.current.id };
+    const started = await start(opened.current, task.text);
+    return started.ok ? { ok: true, runId: opened.current.id } : started;
   }
 
   // The run the Action names, or a `settled` refusal when it is not the one active.
@@ -2214,6 +2352,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       return { ok: false, reason: { code: "follow_ups_waiting", count } };
     }
     stopping = true;
+    routing?.abort();
     // A normal Quit ends the Session without `stop()`; warming must not outlive the lock.
     cacheWarmer.dispose();
     options.logins?.cancel();
@@ -2246,6 +2385,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (queue.editing() !== undefined) return refused("editing");
     if (compaction !== undefined) return refused("compacting");
     if (signingIn()) return refused("signing_in");
+    if (routing !== undefined) return failed(ROUTING_UNDER_WAY);
     if (active !== undefined) {
       queue.promote(itemId);
       publishState();
@@ -2320,8 +2460,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // §3.10, §7.4).
   function switchRefusal(
     discard: number,
-  ): RunActive | Compacting | FollowUpsWaiting | Stopping | undefined {
+  ): RunActive | Compacting | FollowUpsWaiting | Failed | Stopping | undefined {
     if (stopping) return { code: "stopping" };
+    if (routing !== undefined) return { code: "failed", message: ROUTING_UNDER_WAY };
     if (active !== undefined) return { code: "run_active" };
     if (compaction !== undefined) return { code: "compacting" };
     // With no run active, the Prompt Queue holds only Follow-ups (ADR 0009 §3.4).
@@ -2333,6 +2474,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   function currentRunModel(): SessionRunModel {
     return {
       ...(modelConfig === undefined ? {} : { modelConfig }),
+      ...(session.virtual ? { virtual: true } : {}),
       model: session.model,
       ...(session.thinkingLevel === undefined ? {} : { thinkingLevel: session.thinkingLevel }),
       contextWindow: session.contextWindow,
@@ -2343,6 +2485,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   function useRunModel(next: SessionRunModel): void {
     session.model = { ...next.model };
+    session.virtual = next.virtual === true;
     session.thinkingLevel = next.thinkingLevel;
     session.contextWindow = next.contextWindow;
     modelConfig = next.modelConfig;
@@ -2367,32 +2510,39 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (switching || transitioning) return failed(SWITCH_UNDER_WAY);
     if (reloading) return failed(RELOAD_UNDER_WAY);
     if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
+    if (routing !== undefined) return failed(ROUTING_UNDER_WAY);
     const models = options.models;
     if (models === undefined) return failed("Model selection is unavailable");
     let adjustment: string | undefined;
     try {
-      const checked = models.check(model);
-      if (!checked.ok) {
-        return checked.code === undefined
-          ? failed(checked.message)
-          : { ok: false, reason: { code: checked.code, message: redact(checked.message) } };
-      }
-      const requested = models.scopedThinkingLevel?.(checked.value.model) ?? session.thinkingLevel;
-      const { thinkingLevel } = carryThinkingLevel(
-        checked.value.model,
-        requested,
-        checked.value.variant,
-      );
-      useRunModel(
-        sessionRunModelOf(
-          models.prepare({
-            ...checked.value,
-            ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
-          }),
-        ),
-      );
-      if (requested !== thinkingLevel) {
-        adjustment = `Adjusted ${requested} → ${thinkingLevel ?? "default"}.`;
+      if (models.virtual?.has(model) === true) {
+        const level = models.scopedThinkingLevel?.(model) ?? session.thinkingLevel;
+        useRunModel(virtualRunModelOf(model, level));
+      } else {
+        const checked = models.check(model);
+        if (!checked.ok) {
+          return checked.code === undefined
+            ? failed(checked.message)
+            : { ok: false, reason: { code: checked.code, message: redact(checked.message) } };
+        }
+        const requested =
+          models.scopedThinkingLevel?.(checked.value.model) ?? session.thinkingLevel;
+        const { thinkingLevel } = carryThinkingLevel(
+          checked.value.model,
+          requested,
+          checked.value.variant,
+        );
+        useRunModel(
+          sessionRunModelOf(
+            models.prepare({
+              ...checked.value,
+              ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+            }),
+          ),
+        );
+        if (requested !== thinkingLevel) {
+          adjustment = `Adjusted ${requested} → ${thinkingLevel ?? "default"}.`;
+        }
       }
     } catch (error) {
       const message = redact(messageOf(error));
@@ -2428,11 +2578,19 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (compaction !== undefined) return refused("compacting");
     if (switching || transitioning || reloading) return refused("stale");
     if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
+    if (routing !== undefined) return failed(ROUTING_UNDER_WAY);
     if (
       expectedSelectionRevision !== undefined &&
       expectedSelectionRevision !== modelSelectionRevision
     ) {
       return refused("stale");
+    }
+    if (session.virtual) {
+      // The model it picks adjusts the level when an Agent Run opens.
+      session.thinkingLevel = level ?? undefined;
+      publishState();
+      notifySelectionChange();
+      return ok;
     }
     const models = options.models;
     if (models === undefined) return failed("Thinking Level selection is unavailable");
@@ -2619,6 +2777,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (compaction !== undefined) return refused("compacting");
     if (switching || transitioning || reloading) return failed(RELOAD_UNDER_WAY);
     if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
+    if (routing !== undefined) return failed(ROUTING_UNDER_WAY);
     const reload = options.extensions?.reload;
     if (reload === undefined) return failed(NO_EXTENSION_RELOAD);
 
@@ -2850,6 +3009,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (switching || transitioning) return failed(SWITCH_UNDER_WAY);
     if (reloading) return failed(RELOAD_UNDER_WAY);
     if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
+    if (routing !== undefined) return failed(ROUTING_UNDER_WAY);
     if (active !== undefined) return refused("run_active");
     if (compaction !== undefined) return refused("compacting");
     const trimmed = focus?.trim() ?? "";
@@ -2956,10 +3116,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     measureContext();
     compaction = undefined;
     moveOn();
-    if (active === undefined) {
-      idle?.resolve();
-      idle = undefined;
-    }
+    settleIdle();
     publishState();
   }
 
@@ -3048,7 +3205,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   async function commandWaitForIdle(signal: AbortSignal): Promise<void> {
     if (signal.aborted) throw new Error(COMMAND_ABORTED_MESSAGE);
-    while (active !== undefined || compaction !== undefined) {
+    while (active !== undefined || routing !== undefined || compaction !== undefined) {
       await raceWithAbort(idle?.promise ?? Promise.resolve(), signal);
     }
     if (signal.aborted) throw new Error(COMMAND_ABORTED_MESSAGE);
@@ -3062,6 +3219,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
     if (compaction !== undefined) return { ok: false, code: "compacting" };
     if (signingIn()) return { ok: false, code: "failed", message: SIGN_IN_UNDER_WAY };
+    if (routing !== undefined) return { ok: false, code: "failed", message: ROUTING_UNDER_WAY };
     return undefined;
   }
 
@@ -3130,13 +3288,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
       publishState();
       return { ok: true };
     }
-    const submissionId = acceptTask(text);
-    const opened = open(undefined, extensionMessage, submissionId);
-    if (!opened.ok) {
-      rejectTask(submissionId, opened.message);
-      return { ok: false, code: "failed", message: redact(opened.message) };
-    }
-    const started = await start(opened.current, text);
+    const started = await startTask({
+      text,
+      submissionId: acceptTask(text),
+      ...(extensionMessage === undefined ? {} : { extensionMessage }),
+    });
     if (!started.ok) return { ok: false, code: "failed", message: redact(started.message) };
     return { ok: true };
   }
@@ -3250,6 +3406,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
       deferredExtensionMessages.length = 0;
       naming.abort();
       options.extensionUi?.closeDialogs();
+      // The accepted Coding Task is still recorded as not started, which idle() waits for.
+      routing?.abort();
       // The compaction still writes its `cancelled` record, which idle() waits for.
       compaction?.abort.abort();
       publishState();
