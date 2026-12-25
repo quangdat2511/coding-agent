@@ -251,6 +251,7 @@ type ChangeLogins = (logins: Map<string, ProviderLogin>) => boolean | Promise<bo
 
 interface CredentialsTransactionOptions {
   readonly signal?: AbortSignal;
+  readonly waitMs?: number;
   readonly observeLockedLogins?: (logins: ReadonlyMap<string, ProviderLogin>) => void;
 }
 
@@ -311,7 +312,7 @@ async function updateLocatedFile(
     },
     {
       maxAgeMs: CREDENTIALS_LOCK_MAX_AGE_MS,
-      waitMs: CREDENTIALS_LOCK_MAX_AGE_MS,
+      ...(options?.waitMs === undefined ? {} : { waitMs: options.waitMs }),
       ...(options?.signal === undefined ? {} : { signal: options.signal }),
     },
   );
@@ -493,6 +494,8 @@ export function createStoredLoginRefresh(
         },
         {
           ...(signal === undefined ? {} : { signal }),
+          // A peer can hold the lock for the duration of its token exchange.
+          waitMs: CREDENTIALS_LOCK_MAX_AGE_MS,
           observeLockedLogins(logins) {
             const current = logins.get(providerId);
             if (sameExpiringLogin(login, current)) {
