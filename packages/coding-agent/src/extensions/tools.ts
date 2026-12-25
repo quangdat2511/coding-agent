@@ -127,8 +127,22 @@ export interface CreateExtensionToolManagerOptions {
   onRegistryChanged?(): void;
 }
 
+export interface ExtensionToolBatchUpdate {
+  readonly owner: ExtensionToolOwner;
+  readonly unregister?: readonly string[];
+  readonly register?: readonly ExtensionToolDefinition<TObject>[];
+}
+
 export interface ExtensionToolManager {
   beginExtensionLoad(owner: ExtensionToolOwner): ExtensionToolLoadTransaction;
+  /**
+   * Internal atomic batch update for Built-in Extensions such as `builtin:mcp`. Not exposed on
+   * public `ExtensionAPI`. Stages all unregistrations and registrations on a cloned map, validates
+   * every entry first, and only on full success atomically swaps `entries`, publishes the new
+   * `currentSnapshot`, and increments `revision` once. Never overwrites tools owned by core or
+   * another Extension.
+   */
+  applyBatchUpdate(update: ExtensionToolBatchUpdate): void;
   /**
    * Registers a core tool in the base layer after Extension `setup()` (for example, `read_skill`
    * when readable Skills cross `0 -> >= 1` during `resources_discover`, ADR 0015 §6.4).
@@ -601,7 +615,7 @@ export function createExtensionToolManager(
     options.onDiagnostic?.(diagnostic);
   };
 
-  const entries = new Map<string, RegisteredToolEntry>();
+  let entries = new Map<string, RegisteredToolEntry>();
 
   for (const tool of options.baseTools.list()) {
     entries.set(tool.name, {
@@ -622,12 +636,25 @@ export function createExtensionToolManager(
     }
   };
 
-  const buildSnapshot = (): ExtensionToolSnapshot => {
+  const notifyRegistryChanged = (): void => {
+    const callback = options.onRegistryChanged;
+    if (callback === undefined) return;
+    try {
+      callback();
+    } catch {
+      // Isolate callback errors so a throwing listener never corrupts or rolls back the committed snapshot.
+    }
+  };
+
+  const buildSnapshotFrom = (
+    sourceEntries: ReadonlyMap<string, RegisteredToolEntry>,
+    snapshotRevision: number,
+  ): ExtensionToolSnapshot => {
     const list: ExecutableTool[] = [];
     const byName = new Map<string, ExecutableTool>();
     const promptMetadata: ExtensionToolPromptMetadata[] = [];
 
-    for (const [name, entry] of entries) {
+    for (const [name, entry] of sourceEntries) {
       list.push(entry.tool);
       byName.set(name, entry.tool);
       if (entry.promptMetadata !== undefined) {
@@ -640,14 +667,101 @@ export function createExtensionToolManager(
     }
 
     const frozenList = Object.freeze(list);
-    return {
-      registry: {
-        get: (name) => byName.get(name),
+    return Object.freeze({
+      registry: Object.freeze({
+        get: (name: string) => byName.get(name),
         list: () => frozenList,
-      },
+      }),
       promptMetadata: Object.freeze(promptMetadata),
-      revision,
-    };
+      revision: snapshotRevision,
+    });
+  };
+
+  let currentSnapshot = buildSnapshotFrom(entries, revision);
+
+  const commitEntries = (nextEntries: Map<string, RegisteredToolEntry>): void => {
+    const nextRevision = revision + 1;
+    const nextSnapshot = buildSnapshotFrom(nextEntries, nextRevision);
+    entries = nextEntries;
+    revision = nextRevision;
+    currentSnapshot = nextSnapshot;
+  };
+
+  const pushNotOwnedWarning = (
+    targetDiagnostics: ExtensionToolDiagnostic[],
+    extensionId: string,
+    toolName: string,
+  ): void => {
+    targetDiagnostics.push({
+      level: "warning",
+      extensionId,
+      toolName,
+      message: `Cannot unregister tool "${toolName}": not owned by extension "${extensionId}"`,
+    });
+  };
+
+  const pushDroppedWrappersWarning = (
+    targetDiagnostics: ExtensionToolDiagnostic[],
+    extensionId: string,
+    toolName: string,
+    wrappedBy: readonly string[],
+    reason: string,
+  ): void => {
+    const externalWrappers = wrappedBy.filter((wrapperId) => wrapperId !== extensionId);
+    if (externalWrappers.length === 0) return;
+    targetDiagnostics.push({
+      level: "warning",
+      extensionId,
+      toolName,
+      message: `Tool "${toolName}" ${reason}; dropped wrappers from: ${externalWrappers.join(", ")}`,
+    });
+  };
+
+  const removeOwnedEntry = (
+    targetEntries: Map<string, RegisteredToolEntry>,
+    toolName: string,
+    existing: RegisteredToolEntry,
+  ): void => {
+    if (existing.previousCoreEntry !== undefined) {
+      targetEntries.set(toolName, existing.previousCoreEntry);
+    } else {
+      targetEntries.delete(toolName);
+    }
+  };
+
+  const writeToolEntryForOwner = (
+    owner: ExtensionToolOwner,
+    runtime: AdapterRuntime,
+    targetEntries: Map<string, RegisteredToolEntry>,
+    definition: ExtensionToolDefinition<TObject>,
+    existing: RegisteredToolEntry | undefined,
+  ): void => {
+    const adapted = adaptExtensionTool(definition, runtime);
+    const promptMetadata = buildPromptMetadata(
+      definition.name,
+      definition.promptSnippet ?? definition.description,
+      definition.promptGuidelines,
+    );
+    const previousCoreEntry = existing?.source === "core" ? existing : existing?.previousCoreEntry;
+    const inheritedMutationFloor =
+      existing?.inheritedMutationFloor ??
+      (existing !== undefined &&
+      (existing.source === "core" || (existing.source === "builtin" && existing.replaceable))
+        ? existing.tool.mutation
+        : undefined);
+
+    const renderers = renderersOfRegistration(owner.extensionId, definition);
+    targetEntries.set(definition.name, {
+      tool: adapted,
+      source: owner.kind,
+      ownerId: owner.extensionId,
+      replaceable: owner.kind === "builtin" ? Boolean(owner.replaceable) : false,
+      ...(previousCoreEntry !== undefined ? { previousCoreEntry } : {}),
+      ...(inheritedMutationFloor !== undefined ? { inheritedMutationFloor } : {}),
+      wrappedBy: [],
+      promptMetadata,
+      ...(renderers !== undefined ? { renderers } : {}),
+    });
   };
 
   return {
@@ -679,12 +793,9 @@ export function createExtensionToolManager(
       };
 
       const emitNotOwned = (toolName: string): void => {
-        emitDiagnostic({
-          level: "warning",
-          extensionId: owner.extensionId,
-          toolName,
-          message: `Cannot unregister tool "${toolName}": not owned by extension "${owner.extensionId}"`,
-        });
+        const pending: ExtensionToolDiagnostic[] = [];
+        pushNotOwnedWarning(pending, owner.extensionId, toolName);
+        for (const diagnostic of pending) emitDiagnostic(diagnostic);
       };
 
       const emitDroppedWrappers = (
@@ -693,14 +804,13 @@ export function createExtensionToolManager(
         reason: string,
         targetDiagnostics: ExtensionToolDiagnostic[],
       ): void => {
-        const externalWrappers = wrappedBy.filter((wrapperId) => wrapperId !== owner.extensionId);
-        if (externalWrappers.length === 0) return;
-        targetDiagnostics.push({
-          level: "warning",
-          extensionId: owner.extensionId,
+        pushDroppedWrappersWarning(
+          targetDiagnostics,
+          owner.extensionId,
           toolName,
-          message: `Tool "${toolName}" ${reason}; dropped wrappers from: ${externalWrappers.join(", ")}`,
-        });
+          wrappedBy,
+          reason,
+        );
       };
 
       const pushDuplicateWarning = (
@@ -720,33 +830,7 @@ export function createExtensionToolManager(
         definition: ExtensionToolDefinition<TObject>,
         existing: RegisteredToolEntry | undefined,
       ): void => {
-        const adapted = adaptExtensionTool(definition, runtime);
-        const promptMetadata = buildPromptMetadata(
-          definition.name,
-          definition.promptSnippet ?? definition.description,
-          definition.promptGuidelines,
-        );
-        const previousCoreEntry =
-          existing?.source === "core" ? existing : existing?.previousCoreEntry;
-        const inheritedMutationFloor =
-          existing?.inheritedMutationFloor ??
-          (existing !== undefined &&
-          (existing.source === "core" || (existing.source === "builtin" && existing.replaceable))
-            ? existing.tool.mutation
-            : undefined);
-
-        const renderers = renderersOfRegistration(owner.extensionId, definition);
-        targetEntries.set(definition.name, {
-          tool: adapted,
-          source: owner.kind,
-          ownerId: owner.extensionId,
-          replaceable: owner.kind === "builtin" ? Boolean(owner.replaceable) : false,
-          ...(previousCoreEntry !== undefined ? { previousCoreEntry } : {}),
-          ...(inheritedMutationFloor !== undefined ? { inheritedMutationFloor } : {}),
-          wrappedBy: [],
-          promptMetadata,
-          ...(renderers !== undefined ? { renderers } : {}),
-        });
+        writeToolEntryForOwner(owner, runtime, targetEntries, definition, existing);
       };
 
       const applyLoadRegistration = (
@@ -773,10 +857,11 @@ export function createExtensionToolManager(
       };
 
       const applyDynamicRegistration = (
+        targetEntries: Map<string, RegisteredToolEntry>,
         definition: ExtensionToolDefinition<TObject>,
         pendingDiagnostics: ExtensionToolDiagnostic[],
       ): boolean => {
-        const existing = entries.get(definition.name);
+        const existing = targetEntries.get(definition.name);
         if (existing !== undefined) {
           if (existing.ownerId !== owner.extensionId) {
             pushDuplicateWarning(pendingDiagnostics, definition.name);
@@ -800,7 +885,7 @@ export function createExtensionToolManager(
           );
         }
 
-        writeToolEntry(entries, definition, existing);
+        writeToolEntry(targetEntries, definition, existing);
         return true;
       };
 
@@ -898,11 +983,12 @@ export function createExtensionToolManager(
 
           // Post-load dynamic registerTool (restricted to new names or tools owned by this extension)
           const pendingDiagnostics: ExtensionToolDiagnostic[] = [];
-          const changed = applyDynamicRegistration(validated, pendingDiagnostics);
+          const nextEntries = new Map(entries);
+          const changed = applyDynamicRegistration(nextEntries, validated, pendingDiagnostics);
           for (const diagnostic of pendingDiagnostics) emitDiagnostic(diagnostic);
           if (changed) {
-            revision += 1;
-            options.onRegistryChanged?.();
+            commitEntries(nextEntries);
+            notifyRegistryChanged();
           }
         },
 
@@ -958,13 +1044,10 @@ export function createExtensionToolManager(
           emitDroppedWrappers(name, existing.wrappedBy, "was unregistered", pendingDiagnostics);
           for (const diagnostic of pendingDiagnostics) emitDiagnostic(diagnostic);
 
-          if (existing.previousCoreEntry !== undefined) {
-            entries.set(name, existing.previousCoreEntry);
-          } else {
-            entries.delete(name);
-          }
-          revision += 1;
-          options.onRegistryChanged?.();
+          const nextEntries = new Map(entries);
+          removeOwnedEntry(nextEntries, name, existing);
+          commitEntries(nextEntries);
+          notifyRegistryChanged();
         },
       };
 
@@ -1003,33 +1086,110 @@ export function createExtensionToolManager(
             throw error;
           }
 
-          entries.clear();
-          for (const [name, entry] of commitCtx.entries) entries.set(name, entry);
+          commitEntries(commitCtx.entries);
 
           for (const diagnostic of commitCtx.diagnostics) emitDiagnostic(diagnostic);
 
           phase = "committed";
-          revision += 1;
         },
         rollback,
       };
     },
 
+    applyBatchUpdate(update: ExtensionToolBatchUpdate): void {
+      const { owner } = update;
+      ensureNotInvalidated(owner.extensionId);
+
+      const runtime: AdapterRuntime = {
+        extensionId: owner.extensionId,
+        getToolContext: options.getToolContext,
+        redact,
+      };
+
+      const stagedEntries = new Map(entries);
+      const pendingDiagnostics: ExtensionToolDiagnostic[] = [];
+      let changed = false;
+
+      for (const name of update.unregister ?? []) {
+        if (typeof name !== "string" || name.length === 0) continue;
+        const existing = stagedEntries.get(name);
+        if (existing === undefined || existing.ownerId !== owner.extensionId) {
+          pushNotOwnedWarning(pendingDiagnostics, owner.extensionId, name);
+          continue;
+        }
+        pushDroppedWrappersWarning(
+          pendingDiagnostics,
+          owner.extensionId,
+          name,
+          existing.wrappedBy,
+          "was unregistered",
+        );
+        removeOwnedEntry(stagedEntries, name, existing);
+        changed = true;
+      }
+
+      const seenInBatch = new Set<string>();
+      for (const definition of update.register ?? []) {
+        const validated = validateToolDefinition(definition);
+        if (seenInBatch.has(validated.name)) {
+          throw new Error(
+            `Duplicate tool name "${validated.name}" in batch update for extension "${owner.extensionId}"`,
+          );
+        }
+        seenInBatch.add(validated.name);
+
+        const existing = stagedEntries.get(validated.name);
+        if (existing !== undefined && existing.ownerId !== owner.extensionId) {
+          throw new Error(
+            `Cannot overwrite tool "${validated.name}" owned by core or another extension from "${owner.extensionId}"`,
+          );
+        }
+        if (existing?.inheritedMutationFloor !== undefined) {
+          checkMutationNonDowngrade(
+            validated.name,
+            existing.inheritedMutationFloor,
+            validated.mutation,
+          );
+        }
+        if (existing !== undefined) {
+          pushDroppedWrappersWarning(
+            pendingDiagnostics,
+            owner.extensionId,
+            validated.name,
+            existing.wrappedBy,
+            "was re-registered dynamically",
+          );
+        }
+        writeToolEntryForOwner(owner, runtime, stagedEntries, validated, existing);
+        changed = true;
+      }
+
+      if (!changed) {
+        for (const diagnostic of pendingDiagnostics) emitDiagnostic(diagnostic);
+        return;
+      }
+
+      commitEntries(stagedEntries);
+      for (const diagnostic of pendingDiagnostics) emitDiagnostic(diagnostic);
+      notifyRegistryChanged();
+    },
+
     ensureCoreTool(tool: ExecutableTool): void {
       if (invalidated || entries.has(tool.name)) return;
-      entries.set(tool.name, {
+      const nextEntries = new Map(entries);
+      nextEntries.set(tool.name, {
         tool,
         source: "core",
         ownerId: undefined,
         replaceable: true,
         wrappedBy: [],
       });
-      revision += 1;
-      options.onRegistryChanged?.();
+      commitEntries(nextEntries);
+      notifyRegistryChanged();
     },
 
     snapshot(): ExtensionToolSnapshot {
-      return buildSnapshot();
+      return currentSnapshot;
     },
 
     renderersOf(toolName: string): ExtensionToolRenderers | undefined {

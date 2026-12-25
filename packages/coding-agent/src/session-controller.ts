@@ -66,7 +66,12 @@ import {
 import type { LoginCommand, LoginDialog, ProviderLogins } from "./provider-logins.ts";
 import type { ModelId } from "./run-config.ts";
 import { type SessionContextTokens, sessionContextTokensOf } from "./session-context-tokens.ts";
-import { noLongerSavedNotice, SCHEMA_VERSION, type SessionFile } from "./session-file.ts";
+import {
+  type BuiltSystemPrompt,
+  noLongerSavedNotice,
+  SCHEMA_VERSION,
+  type SessionFile,
+} from "./session-file.ts";
 import type { SessionListEntry } from "./session-list.ts";
 import type { SessionHolder } from "./session-lock.ts";
 import {
@@ -449,6 +454,9 @@ export interface SessionController {
   state(): ControllerState;
   setGitBranch(branch: string | null): void;
   settingsChanged(): void;
+  // Records that the active Extension Tool Registry changed dynamically so the next Agent Run
+  // rebuilds and persists the system prompt before opening (CDA-508).
+  toolRegistryChanged(): void;
   // Sends an `opened` with the current log and state at once, then every later update. Returns the
   // function that stops the updates.
   subscribe(listener: (update: ControllerUpdate) => void): () => void;
@@ -576,6 +584,17 @@ export interface ExtensionCommandInvocation {
   readonly runId?: string;
 }
 
+export type SessionSystemPromptSyncResult =
+  | {
+      readonly ok: true;
+      readonly systemPrompt: string;
+      readonly toolNames?: readonly string[];
+    }
+  | {
+      readonly ok: false;
+      readonly message: string;
+    };
+
 export interface SessionExtensions {
   dispatchInput(event: InputEvent): Promise<InputDispatchOutcome>;
   runShortcut?(command: string): Promise<void>;
@@ -585,6 +604,7 @@ export interface SessionExtensions {
   onSessionStart?(reason: "new" | "resume", sessionId: string): Promise<void>;
   bindSession?(input: SessionEntryBinding): readonly string[];
   setEntrySink?(writeEntry: ((entry: StoredExtensionEntry) => void) | undefined): void;
+  rebuildSystemPrompt?(): Promise<SessionSystemPromptSyncResult>;
   reload?(sessionId: string): Promise<SessionExtensionsReloadResult>;
 }
 
@@ -903,6 +923,32 @@ const sameSortedTools = (
   previous.length === next.length &&
   previous.every((name, index) => name === next[index]);
 
+function diffSystemPrompt(
+  currentSystemPrompt: string,
+  currentToolNames: readonly string[] | undefined,
+  nextSystemPrompt: string,
+  nextToolNames: readonly string[] | undefined,
+): {
+  readonly nextTools: readonly string[] | undefined;
+  readonly record: BuiltSystemPrompt | undefined;
+} {
+  const sortedNextTools = nextToolNames?.toSorted();
+  const promptChanged = nextSystemPrompt !== currentSystemPrompt;
+  const toolsChanged =
+    sortedNextTools !== undefined && !sameSortedTools(currentToolNames, sortedNextTools);
+  if (!promptChanged && !toolsChanged) {
+    return { nextTools: sortedNextTools, record: undefined };
+  }
+  return {
+    nextTools: sortedNextTools,
+    record: {
+      systemPrompt: nextSystemPrompt,
+      toolNames: sortedNextTools ?? currentToolNames ?? [],
+      codingAgent: BUILD_INFO,
+    },
+  };
+}
+
 export function createSessionController(options: SessionControllerOptions): SessionController {
   const redact = options.redact ?? ((text: string) => text);
   // A reply's message is shown like a published entry, so it is redacted too.
@@ -973,6 +1019,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // Incremented on Session switch (`adopt`) and `extensions.reload` to reject stale async `submit`s.
   let sessionGeneration = 0;
   let reloadGeneration = 0;
+  // Revision-locked systemPrompt synchronization against dynamic tool registry updates (CDA-508).
+  let toolRegistryRevision = 0;
+  let systemPromptRevision = 0;
+  let syncingFollowUps = false;
+  const MAX_SYSTEM_PROMPT_SYNC_ATTEMPTS = 8;
   let keybindings = options.keybindings;
   let keyTableRevision = 0;
   // The Extension Shortcuts from before an Extension Reload, published until it ends. The TUI then
@@ -1452,8 +1503,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
       waiting = "failed";
     }
     // Before the update, whose subscriber can submit the next Coding Task at once. A Follow-up that
-    // opened its run keeps idle pending.
-    if (active === undefined) {
+    // opened its run or is syncing its system prompt keeps idle pending.
+    if (active === undefined && !syncingFollowUps) {
       idle?.resolve();
       idle = undefined;
     }
@@ -1610,11 +1661,61 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (active === undefined && compaction === undefined && waiting === undefined) startFollowUp();
   }
 
-  // Opens the run of `items`, Follow-ups already out of the queue. Their texts, joined by a blank
-  // line, are the run's one Coding Task (ADR 0016 §3.4). Only a Follow-up alone can carry an
-  // Extension Message: the queue never batches one. A refused open or start puts them all back at
-  // the head of the queue with a Session notice (ADR 0009 §3.3).
-  function runFollowUps(items: readonly QueuedItem[]): void {
+  async function syncSystemPromptForRun(): Promise<Started> {
+    if (systemPromptRevision === toolRegistryRevision) return ok;
+    const rebuild = options.extensions?.rebuildSystemPrompt;
+    if (rebuild === undefined) {
+      return {
+        ok: false,
+        message: "System prompt is out of sync with tool registry and cannot be rebuilt",
+      };
+    }
+    let attempts = 0;
+    while (systemPromptRevision !== toolRegistryRevision) {
+      if (stopping) return { ok: false, message: "Session is stopping" };
+      if (attempts >= MAX_SYSTEM_PROMPT_SYNC_ATTEMPTS) {
+        return {
+          ok: false,
+          message: "Failed to stabilize system prompt with concurrent tool registry updates",
+        };
+      }
+      attempts += 1;
+      const targetRevision = toolRegistryRevision;
+      let rebuilt: SessionSystemPromptSyncResult;
+      try {
+        rebuilt = await rebuild();
+      } catch (error) {
+        return { ok: false, message: messageOf(error) };
+      }
+      if (stopping) return { ok: false, message: "Session is stopping" };
+      if (!rebuilt.ok) return { ok: false, message: rebuilt.message };
+      // Re-check toolRegistryRevision after await; loop if concurrent updates landed.
+      if (toolRegistryRevision !== targetRevision) continue;
+      const diff = diffSystemPrompt(
+        session.systemPrompt,
+        session.toolNames,
+        rebuilt.systemPrompt,
+        rebuilt.toolNames,
+      );
+      if (diff.record !== undefined && sessionFile !== undefined) {
+        try {
+          sessionFile.saveSystemPrompt(diff.record, now());
+        } catch (error) {
+          return {
+            ok: false,
+            message: `Failed to persist updated system prompt: ${messageOf(error)}`,
+          };
+        }
+      }
+      session.systemPrompt = rebuilt.systemPrompt;
+      if (diff.nextTools !== undefined) session.toolNames = diff.nextTools;
+      systemPromptRevision = targetRevision;
+      measureContext();
+    }
+    return ok;
+  }
+
+  function openAndStartFollowUps(items: readonly QueuedItem[]): void {
     const text = items.map((item) => item.text).join("\n\n");
     const extensionMessage = items.length === 1 ? items[0]?.extensionMessage : undefined;
     const submissionId = acceptTask(text);
@@ -1639,6 +1740,58 @@ export function createSessionController(options: SessionControllerOptions): Sess
       notify(followUpRefusedNotice(started.message, items.length));
       publishState();
     });
+  }
+
+  // Opens the run of `items`, Follow-ups already out of the queue. Their texts, joined by a blank
+  // line, are the run's one Coding Task (ADR 0016 §3.4). Only a Follow-up alone can carry an
+  // Extension Message: the queue never batches one. A refused open or start puts them all back at
+  // the head of the queue with a Session notice (ADR 0009 §3.3).
+  function runFollowUps(items: readonly QueuedItem[]): void {
+    if (systemPromptRevision === toolRegistryRevision) {
+      openAndStartFollowUps(items);
+      return;
+    }
+    if (syncingFollowUps) {
+      restoreFollowUps(items);
+      publishState();
+      return;
+    }
+    syncingFollowUps = true;
+    idle ??= Promise.withResolvers<void>();
+    const expectedSession = sessionGeneration;
+    const expectedReload = reloadGeneration;
+    void syncSystemPromptForRun()
+      .then((synced) => {
+        if (stopping) return;
+        if (!synced.ok) {
+          restoreFollowUps(items);
+          notify(followUpRefusedNotice(synced.message, items.length));
+          publishState();
+          return;
+        }
+        if (
+          active !== undefined ||
+          compaction !== undefined ||
+          switching ||
+          transitioning ||
+          reloading ||
+          signingIn() ||
+          expectedSession !== sessionGeneration ||
+          expectedReload !== reloadGeneration
+        ) {
+          queue.putBackAll(items);
+          publishState();
+          return;
+        }
+        openAndStartFollowUps(items);
+      })
+      .finally(() => {
+        syncingFollowUps = false;
+        if (active === undefined && compaction === undefined) {
+          idle?.resolve();
+          idle = undefined;
+        }
+      });
   }
 
   // Follow-ups whose run was refused go back to the head in their order with the same ids, and the
@@ -1887,6 +2040,22 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
     // With no run active, either kind runs at once, whatever waits (ADR 0009 §3.8). A failed open
     // adds no Session notice: the reply says why.
+    if (systemPromptRevision !== toolRegistryRevision) {
+      const expectedSession = sessionGeneration;
+      const expectedReload = reloadGeneration;
+      const synced = await syncSystemPromptForRun();
+      const afterSync = submitGuard();
+      if (afterSync !== undefined) return afterSync;
+      if (expectedSession !== sessionGeneration) return failed(SWITCH_UNDER_WAY);
+      if (expectedReload !== reloadGeneration) return failed(RELOADED_DURING_SUBMIT);
+      if (!synced.ok) return failed(synced.message);
+      if (active !== undefined) {
+        const itemId = queue.enqueue(kind, effectiveText);
+        if (itemId === undefined) return refused("empty_text");
+        publishState();
+        return { ok: true, itemId };
+      }
+    }
     const submissionId = acceptTask(effectiveText);
     const opened = open(undefined, undefined, submissionId);
     if (!opened.ok) {
@@ -2361,6 +2530,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       // Settings come first, so the Extensions read the new Effective Settings in `setup()`.
       for (const text of await reloadSettings()) notify(text, "warning");
       if (stopping) return refused("stopping");
+      const revisionAtReload = toolRegistryRevision;
       const result = await reload(session.id);
       if (stopping) return refused("stopping");
       if (!result.ok) {
@@ -2399,25 +2569,18 @@ export function createSessionController(options: SessionControllerOptions): Sess
       const reloadedKeys = await options.reloadKeybindings?.();
       if (stopping) return refused("stopping");
       reloadGeneration += 1;
-      const previousSystemPrompt = session.systemPrompt;
-      const previousTools = session.toolNames;
-      const nextTools = result.toolNames?.toSorted();
-      const promptChanged = result.systemPrompt !== previousSystemPrompt;
-      const toolsChanged = nextTools !== undefined && !sameSortedTools(previousTools, nextTools);
+      const diff = diffSystemPrompt(
+        session.systemPrompt,
+        session.toolNames,
+        result.systemPrompt,
+        result.toolNames,
+      );
       session.systemPrompt = result.systemPrompt;
-      if (nextTools !== undefined) session.toolNames = nextTools;
-      if (promptChanged || toolsChanged) {
-        const persistedTools = nextTools ?? previousTools ?? [];
-        trySave((file) =>
-          file.saveSystemPrompt(
-            {
-              systemPrompt: result.systemPrompt,
-              toolNames: persistedTools,
-              codingAgent: BUILD_INFO,
-            },
-            now(),
-          ),
-        );
+      if (diff.nextTools !== undefined) session.toolNames = diff.nextTools;
+      systemPromptRevision = revisionAtReload;
+      if (diff.record !== undefined) {
+        const { record } = diff;
+        trySave((file) => file.saveSystemPrompt(record, now()));
       }
       measureContext();
       const registryNotices = rebuildSlashCommands(
@@ -2742,6 +2905,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
     deliverAs: QueuedKind,
     extensionMessage?: StoredExtensionMessage,
   ): Promise<ExtensionCommandActionResult> {
+    if (active === undefined && systemPromptRevision !== toolRegistryRevision) {
+      const synced = await syncSystemPromptForRun();
+      const blocked = commandOperationalGuard();
+      if (blocked !== undefined) return blocked;
+      if (!synced.ok) return { ok: false, code: "failed", message: redact(synced.message) };
+    }
     if (active !== undefined) {
       const itemId = queue.enqueue(deliverAs, text, extensionMessage);
       if (itemId === undefined) return { ok: false, code: "empty_text" };
@@ -2843,6 +3012,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
       cacheWarmer.onModeChanged();
       measureContext();
       publishState();
+    },
+    toolRegistryChanged() {
+      if (stopping) return;
+      toolRegistryRevision += 1;
     },
     subscribe(listener) {
       listeners.add(listener);
