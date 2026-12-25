@@ -48,7 +48,7 @@ import {
   type SessionUsage,
   stripRawUsage,
 } from "./turn-cost.ts";
-import { createVirtualModelRouter } from "./virtual-model-routing.ts";
+import { createVirtualModelRouter, ROUTING_CANCELLED } from "./virtual-model-routing.ts";
 
 export interface HeadlessOptions {
   readonly args: RunArgs;
@@ -207,6 +207,34 @@ function runRecord(
   };
 }
 
+type PreparedRuns = Extract<PreparedAgentRuns, { ok: true }>;
+
+const MAX_SYSTEM_PROMPT_BUILDS = 8;
+
+// Builds the system prompt again until no tool changed while it was built, so the prompt and the
+// tool names match the Tool Declarations that the Agent Run sends (ADR 0011 §7.2).
+async function withCurrentSystemPrompt(
+  prepared: PreparedRuns,
+  toolRevision: () => number,
+): Promise<PreparedRuns | { readonly ok: false; readonly message: string }> {
+  for (let build = 0; build < MAX_SYSTEM_PROMPT_BUILDS; build += 1) {
+    const revision = toolRevision();
+    const rebuilt = await prepared.rebuildSystemPrompt("startup");
+    if (!rebuilt.ok) return rebuilt;
+    if (toolRevision() !== revision) continue;
+    const { skillCatalogDiagnostic: _replaced, ...kept } = prepared;
+    const { systemPrompt, toolNames, skipped, skillCatalogDiagnostic } = rebuilt;
+    return {
+      ...kept,
+      systemPrompt,
+      toolNames: toolNames ?? prepared.toolNames,
+      skippedInstructions: skipped,
+      ...(skillCatalogDiagnostic === undefined ? {} : { skillCatalogDiagnostic }),
+    };
+  }
+  return { ok: false, message: "the tools kept changing while the system prompt was built" };
+}
+
 const isHeadlessReadableSkill = (skill: Skill): boolean => !skill.disableModelInvocation;
 
 export function runHeadless(options: HeadlessOptions): Promise<HeadlessResult> {
@@ -330,7 +358,9 @@ export async function runHeadlessWithDirectory(
     const cliSkills = options.args.skills ?? [];
     let finalizedSkills: SkillDiscoveryResult | undefined;
     let skillsBinding: AgentRunSkillsBinding | undefined;
-    let prepared: Extract<PreparedAgentRuns, { ok: true }> | undefined;
+    let prepared: PreparedRuns | undefined;
+    let toolRevision = 0;
+    let preparedToolRevision = 0;
 
     const runSettings = {
       redact,
@@ -376,6 +406,9 @@ export async function runHeadlessWithDirectory(
           cancelRun: () => activeCancel(),
           onDiagnostic: (diag) => stderr(diagnostic(diag.message)),
           onToolDiagnostic: (diag) => stderr(diagnostic(`${diag.extensionId}: ${diag.message}`)),
+          onRegistryChanged: () => {
+            toolRevision += 1;
+          },
           onUiNotify: (extId, text) => stderr(diagnostic(`${extId}: ${text}`)),
           getSettings: () => headlessExtensionSettings(settings),
         });
@@ -421,6 +454,7 @@ export async function runHeadlessWithDirectory(
       );
       if (!result.ok) return result;
       prepared = result;
+      preparedToolRevision = toolRevision;
       return undefined;
     };
 
@@ -479,6 +513,19 @@ export async function runHeadlessWithDirectory(
         await removeCreated(createdDirectories);
         stderr(diagnostic(routed.message));
         return { exitCode: routed.cancelled ? 130 : 2 };
+      }
+      if (prepared !== undefined && toolRevision !== preparedToolRevision) {
+        const current = await withCurrentSystemPrompt(prepared, () => toolRevision);
+        if (!current.ok || options.signal.aborted) {
+          await removeCreated(createdDirectories);
+          if (options.signal.aborted) {
+            stderr(diagnostic(ROUTING_CANCELLED));
+            return { exitCode: 130 };
+          }
+          if (!current.ok) stderr(diagnostic(current.message));
+          return { exitCode: 2 };
+        }
+        prepared = current;
       }
       if (routed.notice !== undefined) stderr(diagnostic(routed.notice));
       routed.acceptState();

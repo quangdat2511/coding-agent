@@ -24,7 +24,7 @@ import { modelProblemMessage } from "./session-model.ts";
 import { carryThinkingLevel, isThinkingLevel } from "./thinking-level.ts";
 import { stripRawUsage } from "./turn-cost.ts";
 
-// Virtual Model routing (ADR 0004 §6, ADR 0011 §7.1): one call of an Extension's `route` before an
+// Virtual Model routing (ADR 0004 §6, ADR 0011 §7.2): one call of an Extension's `route` before an
 // Agent Run opens. It gives the Extension a frozen view of the physical Available Models and a
 // scoped `callModel`, accounts for every call, and checks the physical model that comes back. The
 // caller saves the Coding Task first, and opens the Agent Run after.
@@ -314,6 +314,7 @@ function createRoutingCalls({ options, view, request, signal }: RoutingCallsInpu
     // The provider reports running totals, so the latest Usage is the whole of what is known.
     let usage: Usage | undefined;
     let answered = false;
+    let credentialFailed = (): boolean => false;
     const reading = (async (): Promise<Answer> => {
       const stream = port.stream(
         {
@@ -322,6 +323,7 @@ function createRoutingCalls({ options, view, request, signal }: RoutingCallsInpu
         },
         { signal, parallelToolCalls: false, cacheRetention: "none" },
       );
+      credentialFailed = () => stream.credentialFailed?.() === true;
       const end = await readStream(stream, (reported) => {
         usage = reported;
       });
@@ -347,8 +349,9 @@ function createRoutingCalls({ options, view, request, signal }: RoutingCallsInpu
       occurredAt: now(),
       outcome: cancelled ? "cancelled" : ended !== "expired" && ended.ok ? "completed" : "failed",
       ...(usage === undefined ? {} : { usage: stripRawUsage(usage) }),
-      // Without the final message, a later part of the Usage may be missing.
-      accountingComplete: ended !== "expired" && answered,
+      // Without the final message, a later part of the Usage may be missing. Without a credential,
+      // no request was sent and nothing was used.
+      accountingComplete: ended !== "expired" && (answered || credentialFailed()),
     });
     if (cancelled || ended === "expired") throw callError("aborted", "Routing was cancelled.");
     if (!ended.ok) throw ended.error;

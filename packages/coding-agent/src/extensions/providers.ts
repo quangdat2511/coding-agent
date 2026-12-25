@@ -25,7 +25,7 @@ export interface ValidatedExtensionVirtualModels {
 }
 
 // What one provider id holds: a Model Provider or a group of Virtual Models, never both
-// (ADR 0011 §7.1).
+// (ADR 0011 §7.2).
 export type ExtensionModelRegistration =
   | ValidatedExtensionProvider
   | ValidatedExtensionVirtualModels;

@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { JsonValue } from "@coding-agent/agent-core";
 import type { ModelStreamEvent } from "@coding-agent/ai";
 import { createAddOnlyRedactor } from "../src/diagnostics.ts";
@@ -13,7 +16,9 @@ import type {
   ExtensionVirtualModelDeclaration,
   ExtensionVirtualModelRoutingInput,
 } from "../src/extensions/public.ts";
+import { readModelsFile } from "../src/models-file.ts";
 import {
+  type CreateProviderDirectoryStartupOptions,
   createProviderDirectoryStartup,
   type ProviderDirectoryOwner,
 } from "../src/provider-directory.ts";
@@ -94,7 +99,12 @@ afterEach(async () => {
   for (const cleanUp of cleanups.splice(0)) await cleanUp();
 });
 
-function setup(route: Route, respond: () => Response = answer, hanging?: ModelStreamEvent[]) {
+function setup(
+  route: Route,
+  respond: () => Response | Promise<Response> = answer,
+  hanging?: ModelStreamEvent[],
+  startupOptions?: CreateProviderDirectoryStartupOptions,
+) {
   const bodies: RequestBody[] = [];
   const arrived = Promise.withResolvers<void>();
   const server = Bun.serve({
@@ -109,6 +119,7 @@ function setup(route: Route, respond: () => Response = answer, hanging?: ModelSt
   cleanups.push(() => server.stop(true));
   const startup = createProviderDirectoryStartup(
     captureCredentialSnapshot({ OPENAI_API_KEY: SECRET }),
+    startupOptions,
   );
   const lab = (models: readonly object[]) => {
     const validated = startup.extensionProviders.validate({
@@ -474,6 +485,81 @@ describe("callModel", () => {
     );
     expect((await run()).ok).toBe(true);
     expect(completed).toMatchObject([{ outcome: "completed", accountingComplete: false }]);
+  });
+
+  it("runs awaited calls in parallel and accounts for each one once", async () => {
+    const both = Promise.withResolvers<void>();
+    let requests = 0;
+    const { run, started, completed } = setup(
+      async ({ callModel }) => {
+        await Promise.all([
+          callModel({ model: PLAIN, prompt: "x" }),
+          callModel({ model: THINKER, prompt: "y" }),
+        ]);
+        return PLAIN;
+      },
+      // No answer comes until both requests are open.
+      async () => {
+        requests += 1;
+        if (requests === 2) both.resolve();
+        await both.promise;
+        return answer();
+      },
+    );
+    expect((await run()).ok).toBe(true);
+    const calls = [
+      { callId: "call-1", physicalModel: PLAIN },
+      { callId: "call-2", physicalModel: THINKER },
+    ];
+    expect(started).toMatchObject(calls);
+    expect(completed.toSorted((a, b) => a.callId.localeCompare(b.callId))).toMatchObject(
+      calls.map((call) => ({
+        ...call,
+        outcome: "completed",
+        usage: { inputTokens: 10, outputTokens: 2 },
+        accountingComplete: true,
+      })),
+    );
+  });
+
+  it("has complete accounting when a failed Key Command kept the request from being sent", async () => {
+    const home = await mkdtemp(join(tmpdir(), "routing-key-command-"));
+    cleanups.push(() => rm(home, { recursive: true, force: true }));
+    await writeFile(
+      join(home, "models.json"),
+      JSON.stringify({
+        providers: {
+          keyed: {
+            variant: "chat_completions",
+            baseUrl: "http://127.0.0.1:9/v1",
+            apiKeyCommand: ["no-such-key-command"],
+            models: [{ id: "m" }],
+          },
+        },
+      }),
+    );
+    let caught: { code?: string } = {};
+    const { run, completed } = setup(
+      async ({ callModel }) => {
+        caught = await errorOf(callModel({ model: { provider: "keyed", id: "m" }, prompt: "x" }));
+        return PLAIN;
+      },
+      answer,
+      undefined,
+      {
+        modelsFile: await readModelsFile(home),
+        home,
+        launcher: {
+          launch: () => {
+            throw new Error("cannot start");
+          },
+        },
+      },
+    );
+    expect((await run()).ok).toBe(true);
+    expect(caught.code).toBe("request_failed");
+    expect(completed).toMatchObject([{ outcome: "failed", accountingComplete: true }]);
+    expect(completed[0]).not.toHaveProperty("usage");
   });
 
   it("is closed once routing ended", async () => {

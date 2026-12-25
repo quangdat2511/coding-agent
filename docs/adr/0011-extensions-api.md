@@ -824,9 +824,10 @@ opens:
 3. The result must name a model that can be picked from the captured set, by exact provider and id.
    A returned Thinking Level replaces the requested one. The model's supported levels then adjust it
    as for any selection, with a Session notice.
-4. If the tools changed meanwhile, the system prompt is rebuilt, and a failure there ends the task as
-   below. The returned state is then saved (§6.3). Leaving `state` out keeps the previous state, and `null` or
-   any other JSON value replaces it whole.
+4. If the tools changed meanwhile, the system prompt is rebuilt, and a failure there ends the task
+   as below. A headless run does the same for a tool registered at `session_start`, before
+   `run.json` is written, and exits 2 on a failure. The returned state is then saved (§6.3). Leaving
+   `state` out keeps the previous state, and `null` or any other JSON value replaces it whole.
 5. The Agent Run opens with the captured binding. The selection stays on the Virtual Model.
 
 There is no fallback. When `route` throws, picks a model that cannot be used or returns while one of

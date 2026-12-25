@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { existsSync } from "node:fs";
 import { chmod, cp, mkdir, readdir, realpath, symlink, writeFile } from "node:fs/promises";
 import { basename, delimiter, dirname, join } from "node:path";
@@ -2789,7 +2789,7 @@ describe("headless extension defaults and --extension wiring", () => {
 });
 
 describe("a headless run on a Virtual Model", () => {
-  const routerExtension = (body: string) => ({
+  const routerExtension = (body: string, onStart = "", setup = "") => ({
     target: { provider: "router", model: "auto" },
     extensions: ["router.ts"],
     prepare: (_repoRoot: string, _outputDir: string, directory: string) =>
@@ -2798,7 +2798,9 @@ describe("a headless run on a Virtual Model", () => {
         `
         export default (api) => {
           let started = false;
-          api.on("session_start", () => { started = true; });
+          let picked = false;
+          ${setup}
+          api.on("session_start", () => { started = true; ${onStart} });
           api.registerVirtualModels({
             provider: "router",
             models: [{ id: "auto", route: async ({ callModel, prompt }) => {
@@ -2840,6 +2842,28 @@ describe("a headless run on a Virtual Model", () => {
     );
   });
 
+  it("adds up the routing calls that ran in parallel", async () => {
+    await runNamedTask(
+      inOrder([
+        googleTurn({ text: "one" }, { input: 1_000, output: 10 }),
+        googleTurn({ text: "two" }, { input: 2_000, output: 20 }),
+        googleTurn({ text: "done" }, { input: 4_000, output: 40 }),
+      ]),
+      async ({ result, stderr, outputDir }) => {
+        expect(result.exitCode).toBe(0);
+        expect(stderr).toContain("routing usage: ↑3.0k ↓30 ");
+        const { pricing } = await Bun.file(join(outputDir, "run.json")).json();
+        const { costUsd } = await Bun.file(join(outputDir, "result.json")).json();
+        const expected = (7_000 * pricing.input + 70 * pricing.output) / 1_000_000;
+        expect(costUsd).toBeCloseTo(expected, 10);
+      },
+      routerExtension(
+        `await Promise.all([callModel({ model, prompt }), callModel({ model, prompt })]);
+        return model;`,
+      ),
+    );
+  });
+
   it("exits 2 without output when no model is picked, and still says what routing used", async () => {
     await runNamedTask(
       inOrder([googleTurn({ text: "flash" }, { input: 1_000, output: 10 })]),
@@ -2868,5 +2892,74 @@ describe("a headless run on a Virtual Model", () => {
         onRequest: () => abort.abort("SIGTERM"),
       },
     );
+  });
+
+  const lateTool = `api.registerTool({
+    name: "late_tool",
+    description: "Registered late",
+    promptSnippet: "Do the late thing",
+    parameters: { type: "object", properties: {} },
+    mutation: "read_only",
+    execute: async () => ({ isError: false, content: "" }),
+  });`;
+
+  it.each([
+    { hook: "session_start", start: lateTool, route: "" },
+    { hook: "route", start: "", route: lateTool },
+  ])("tells the model and run.json about a tool registered in $hook", async ({ start, route }) => {
+    await runNamedTask(
+      inOrder([googleTurn({ text: "done" })]),
+      async ({ result, sent, outputDir }) => {
+        expect(result.exitCode).toBe(0);
+        const body = sent[0]?.body as {
+          system_instruction: { parts: { text: string }[] };
+          tools: unknown;
+        };
+        const systemPrompt = body.system_instruction.parts[0]?.text;
+        expect(JSON.stringify(body.tools)).toContain("late_tool");
+        expect(systemPrompt).toContain("Do the late thing");
+        const record = await Bun.file(join(outputDir, "run.json")).json();
+        expect(record.tools).toContain("late_tool");
+        expect(record.systemPrompt).toBe(systemPrompt);
+      },
+      routerExtension(`${route} return model;`, start),
+    );
+  });
+
+  it("exits 2 without saving the state when the new system prompt cannot be built", async () => {
+    // Each build of the system prompt changes the tools again, so it never matches them.
+    const restless = `
+      let builds = 0;
+      api.registerSystemPromptSection({ id: "restless", render: () => {
+        if (!picked) return undefined;
+        builds += 1;
+        api.registerTool({
+          name: "tool_" + builds,
+          description: "Registered while the prompt is built",
+          parameters: { type: "object", properties: {} },
+          mutation: "read_only",
+          execute: async () => ({ isError: false, content: "" }),
+        });
+        return undefined;
+      } });
+      api.on("session_shutdown", (_event, { session }) => {
+        console.error("saved states: " + session.getEntries().length);
+      });`;
+    const logged = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await runNamedTask(
+        inOrder([]),
+        ({ result, stderr, sent, outputDir }) => {
+          expect(result).toEqual({ exitCode: 2 });
+          expect(sent).toEqual([]);
+          expect(stderr).toContain("the tools kept changing while the system prompt was built");
+          expect(logged).toHaveBeenCalledWith("saved states: 0");
+          expect(existsSync(outputDir)).toBe(false);
+        },
+        routerExtension(`${lateTool} picked = true; return { ...model, state: 1 };`, "", restless),
+      );
+    } finally {
+      logged.mockRestore();
+    }
   });
 });
