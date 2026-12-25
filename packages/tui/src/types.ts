@@ -720,7 +720,13 @@ export interface TuiActions {
     readonly args: { readonly itemId: string };
     readonly reply: TuiReply<
       object,
-      Gone | { readonly code: "not_follow_up" } | Editing | Compacting | SigningIn | Stopping
+      | Gone
+      | { readonly code: "not_follow_up" }
+      | Editing
+      | Compacting
+      | SigningIn
+      | Failed
+      | Stopping
     >;
   };
   // Locks an item for an edit.

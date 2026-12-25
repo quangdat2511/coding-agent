@@ -8,6 +8,9 @@ const SESSION_SCHEMA_VERSION = 1;
 export const EXTENSION_ENTRY_CUSTOM_TYPE_PATTERN = /^[a-zA-Z0-9_.-]{1,64}$/;
 export const MAX_EXTENSION_ENTRY_LINE_BYTES = 64 * 1024;
 
+// The accepted routing state of a Virtual Model (ADR 0011 §6.3). Only Coding Agent writes it.
+export const VIRTUAL_MODEL_STATE_CUSTOM_TYPE = "virtual_model_state.v1";
+
 type Redact = (text: string) => string;
 
 export function redactJsonValue<T>(value: T, redact: Redact): T {
@@ -55,6 +58,9 @@ export interface SessionEntryBinding {
 }
 
 export interface ExtensionEntryStore {
+  // Checks an entry as `append` does without keeping it, for a later `commit`.
+  prepare(extensionId: string, customType: string, data: JsonValue): StoredExtensionEntry;
+  commit(entry: StoredExtensionEntry): void;
   append(extensionId: string, customType: string, data: JsonValue): StoredExtensionEntry;
   getEntries(extensionId: string, customType?: string): readonly ExtensionEntry[];
   forExtension(extensionId: string): ExtensionSessionStore;
@@ -191,20 +197,31 @@ export function createExtensionEntryStore(
   let entries: StoredExtensionEntry[] = [];
   let sink: ((entry: StoredExtensionEntry) => void) | undefined;
 
-  const append = (
+  const prepare = (
     extensionId: string,
     customType: string,
     data: JsonValue,
-  ): StoredExtensionEntry => {
-    const entry = prepareExtensionEntry({
+  ): StoredExtensionEntry =>
+    prepareExtensionEntry({
       extension: extensionId,
       customType,
       data,
       occurredAt: now(),
       redact: options.redact,
     });
+
+  const commit = (entry: StoredExtensionEntry): void => {
     entries.push(entry);
     sink?.(entry);
+  };
+
+  const append = (
+    extensionId: string,
+    customType: string,
+    data: JsonValue,
+  ): StoredExtensionEntry => {
+    const entry = prepare(extensionId, customType, data);
+    commit(entry);
     return entry;
   };
 
@@ -223,6 +240,8 @@ export function createExtensionEntryStore(
   };
 
   return {
+    prepare,
+    commit,
     append,
     getEntries,
     forExtension(extensionId) {
@@ -252,6 +271,44 @@ export function createExtensionEntryStore(
         }
       }
       return missing;
+    },
+  };
+}
+
+export interface VirtualModelIdentity {
+  readonly provider: string;
+  readonly id: string;
+}
+
+export interface VirtualModelStateStore {
+  // The last accepted state in the current Session, or null.
+  read(extensionId: string, model: VirtualModelIdentity): JsonValue;
+  // Throws when the state cannot be stored. Nothing is kept until the returned function runs.
+  prepare(extensionId: string, model: VirtualModelIdentity, state: JsonValue): () => void;
+}
+
+export function createVirtualModelStateStore(store: ExtensionEntryStore): VirtualModelStateStore {
+  return {
+    read(extensionId, { provider, id }) {
+      const found = store
+        .getEntries(extensionId, VIRTUAL_MODEL_STATE_CUSTOM_TYPE)
+        .findLast(
+          ({ data }) =>
+            data !== null &&
+            typeof data === "object" &&
+            "state" in data &&
+            data.provider === provider &&
+            data.id === id,
+        );
+      return (found?.data as { readonly state: JsonValue } | undefined)?.state ?? null;
+    },
+    prepare(extensionId, { provider, id }, state) {
+      const entry = store.prepare(extensionId, VIRTUAL_MODEL_STATE_CUSTOM_TYPE, {
+        provider,
+        id,
+        state,
+      });
+      return () => store.commit(entry);
     },
   };
 }

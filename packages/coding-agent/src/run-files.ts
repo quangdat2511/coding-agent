@@ -14,6 +14,8 @@ export interface RunRecord {
   readonly codingAgent: BuildInfo;
   readonly provider: string;
   readonly model: string;
+  // The Virtual Model that was selected, when one picked `provider` and `model`.
+  readonly virtualModel?: { readonly provider: string; readonly id: string };
   readonly thinkingLevel: ThinkingLevel | null;
   readonly sampling: SamplingSettings;
   readonly transportRetryBound: number;

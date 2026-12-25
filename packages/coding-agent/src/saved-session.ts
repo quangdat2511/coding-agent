@@ -17,6 +17,8 @@ import {
   type ModelSelection,
   type SavedLogEntry,
   type StoredCompaction,
+  type StoredRoutingCallCompleted,
+  type StoredRoutingCallStarted,
   type StoredUsageEntry,
 } from "./session-log.ts";
 import { provisionalSessionName } from "./session-name.ts";
@@ -314,6 +316,8 @@ export function parseSavedSession(
   // The first Coding Task in file order, even one that opened no Agent Run. A file saved before
   // version 3 has its first one as a run_started, which a later submission must not replace.
   let firstTask: string | undefined;
+  // The routing calls with no outcome yet, by call id.
+  const openRoutingCalls = new Map<string, StoredRoutingCallStarted>();
   const closePending = (): void => {
     if (pending === undefined) return;
     notStartedTasks++;
@@ -386,6 +390,21 @@ export function parseSavedSession(
         });
         break;
       }
+      case "routing_call_started": {
+        const call = fields as unknown as StoredRoutingCallStarted;
+        openRoutingCalls.set(call.callId, call);
+        break;
+      }
+      case "routing_call_completed": {
+        const { usage, ...call } = fields as unknown as StoredRoutingCallCompleted;
+        openRoutingCalls.delete(call.callId);
+        log.push({
+          type: "routing_call",
+          ...call,
+          ...(usage === undefined ? {} : { usage: stripRawUsage(usage) }),
+        });
+        break;
+      }
       case "reasoning": {
         const runId = events.at(-1)?.runId;
         const { assistantMessageId, text } = fields as { assistantMessageId: string; text: string };
@@ -446,6 +465,10 @@ export function parseSavedSession(
     }
   }
 
+  // Coding Agent stopped during these calls, so what they cost is not known.
+  for (const call of openRoutingCalls.values()) {
+    log.push({ type: "routing_call", ...call, accountingComplete: false });
+  }
   closePending();
   return {
     condition,

@@ -121,6 +121,7 @@ export function projectSessionLogEntry(
     case "submission_not_started":
       return projectNotStartedTask(entry, prev);
     case "usage":
+    case "routing_call":
       return prev;
     default:
       return projectRunEvent(entry, prev, options);
@@ -168,6 +169,7 @@ const SHOWN_ENTRY = {
   reasoning: "Stored reasoning",
   interrupted: "An interrupted Agent Run",
   extension_message: "An Extension Message",
+  routing_call: "A routing call",
   usage: "Usage entry",
   compaction: "A compaction",
   submission_not_started: "A Coding Task that did not start",

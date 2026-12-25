@@ -673,8 +673,6 @@ describe("a Session Controller with a Session file on disk", () => {
         selectionLine("anthropic", "claude-opus-5"),
         submittedLine("submission-1", "Next", "13:00:00"),
         notStartedLine("submission-1", "boom", "13:00:01"),
-        v3("routing_call_started", routingCall),
-        v3("routing_call_completed", routingCompleted),
       ];
       const usageAfterResume = (lines: readonly string[]) => {
         const saved = parseSavedSession(bytesOf(lines));
@@ -687,8 +685,29 @@ describe("a Session Controller with a Session file on disk", () => {
 
       const before = usageAfterResume(earlier);
       expect(before).toEqual({ inputTokens: 2, outputTokens: 2 });
-      // Neither the selection, a Coding Task, nor a Routing Call changes what was spent before.
+      // Neither the selection nor a Coding Task changes what was spent before.
       expect(usageAfterResume(upgraded)).toEqual(before);
+
+      // A routing call is spending of the Session, whether or not an Agent Run opened after it.
+      const known = { ...routingCompleted, accountingComplete: true };
+      const priced = [
+        ...earlier,
+        v3("routing_call_started", routingCall),
+        v3("routing_call_completed", known),
+      ];
+      expect(usageAfterResume(priced)).toMatchObject({
+        inputTokens: 2 + routingCompleted.usage.inputTokens,
+        outputTokens: 2 + routingCompleted.usage.outputTokens,
+      });
+      // One that was cut off adds no tokens, and its cost is not known.
+      expect(
+        usageAfterResume([
+          headerLine(SAVED_SESSION_ID, root),
+          promptLine(),
+          submittedLine("submission-1", "Next", "13:00:00"),
+          v3("routing_call_started", routingCall),
+        ]),
+      ).toEqual({ inputTokens: 0, outputTokens: 0 });
     });
   });
 

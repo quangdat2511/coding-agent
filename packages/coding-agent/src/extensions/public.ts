@@ -10,9 +10,11 @@ import type {
   WorkspaceResolver,
 } from "@coding-agent/agent-core";
 import type {
+  AssistantMessage,
   CacheWarmingAction,
   CacheWarmingMode,
   CustomModelConfig,
+  Model,
   ThinkingLevel,
 } from "@coding-agent/ai";
 import type { Static, TObject, TSchema } from "typebox";
@@ -397,6 +399,115 @@ export type ExtensionProviderUpdate =
     }
   | { readonly status: "rejected"; readonly problems: readonly ExtensionProviderProblem[] };
 
+// --- Extension Virtual Models (ADR 0011 §7.1) ---
+
+export interface ExtensionVirtualModelsDeclaration {
+  readonly provider: string;
+  readonly models: readonly ExtensionVirtualModelDeclaration[];
+}
+
+export interface ExtensionVirtualModelDeclaration {
+  readonly id: string;
+  readonly name?: string;
+  // Called once for each accepted Coding Task, before its Agent Run opens. It must await every
+  // `callModel` it starts before it returns.
+  route(
+    input: ExtensionVirtualModelRoutingInput,
+  ): ExtensionVirtualModelRoutingResult | Promise<ExtensionVirtualModelRoutingResult>;
+}
+
+export interface ExtensionVirtualModelsProblem {
+  readonly code:
+    | "invalid_declaration"
+    | "reserved_provider_id"
+    | "duplicate_registration"
+    | "not_owner";
+  readonly path?: string;
+  readonly message: string;
+}
+
+export type ExtensionVirtualModelsUpdate =
+  | { readonly status: "staged" }
+  | {
+      readonly status: "applied";
+      readonly change: "registered" | "replaced" | "removed";
+    }
+  | {
+      readonly status: "skipped";
+      readonly reason: "provider_conflict" | "not_registered";
+    }
+  | {
+      readonly status: "rejected";
+      readonly problems: readonly ExtensionVirtualModelsProblem[];
+    };
+
+export interface ExtensionVirtualModelRoutingInput {
+  readonly prompt: string;
+  // The model of the Session's last Model Turn. A routing call is not a Model Turn.
+  readonly lastPhysicalModel?: {
+    readonly provider: string;
+    readonly id: string;
+  };
+  readonly requestedThinkingLevel?: ThinkingLevel;
+  // What the last accepted routing of this Virtual Model returned in this Session, or null.
+  readonly state: JsonValue;
+  // The physical Available Models when routing began.
+  readonly models: readonly ExtensionRoutingModel[];
+  readonly signal: AbortSignal;
+  // Rejects with an ExtensionRoutingCallError. Only calls made here count in Session Usage.
+  callModel(request: ExtensionRoutingCallRequest): Promise<AssistantMessage>;
+}
+
+export interface ExtensionVirtualModelRoutingResult {
+  readonly provider: string;
+  readonly id: string;
+  readonly thinkingLevel?: ThinkingLevel;
+  // Left out, the previous state is kept. Any JSON value, null included, replaces it whole.
+  readonly state?: JsonValue;
+}
+
+export interface ExtensionRoutingModel {
+  readonly model: Readonly<Model>;
+  readonly credentialStatus: {
+    readonly state: "ready" | "keyless" | "failing";
+    readonly source:
+      | "login"
+      | "key_command"
+      | "models_file_env"
+      | "extension_env"
+      | "environment"
+      | "none";
+    readonly note?: "key_command_not_run" | "login_expired_refreshable" | "login_ignored";
+    readonly failure?: {
+      readonly code: "key_command_failed" | "login_unusable" | "http_401" | "http_403";
+      readonly message: string;
+    };
+  };
+}
+
+export interface ExtensionRoutingCallRequest {
+  readonly model: {
+    readonly provider: string;
+    readonly id: string;
+  };
+  readonly prompt: string;
+  readonly systemPrompt?: string;
+  readonly thinkingLevel?: ThinkingLevel;
+  readonly maxTokens?: number;
+  readonly temperature?: number;
+}
+
+export interface ExtensionRoutingCallError {
+  readonly code:
+    | "invalid_request"
+    | "model_not_pickable"
+    | "request_failed"
+    | "unsupported_response"
+    | "aborted"
+    | "routing_closed";
+  readonly message: string;
+}
+
 // --- ExtensionAPI ---
 
 export interface ExtensionAPI {
@@ -450,6 +561,10 @@ export interface ExtensionAPI {
   unregisterTool(name: string): void;
   registerProvider(declaration: ExtensionProviderDeclaration): ExtensionProviderUpdate;
   unregisterProvider(providerId: string): ExtensionProviderUpdate;
+  registerVirtualModels(
+    declaration: ExtensionVirtualModelsDeclaration,
+  ): ExtensionVirtualModelsUpdate;
+  unregisterVirtualModels(providerId: string): ExtensionVirtualModelsUpdate;
   registerSystemPromptSection(section: ExtensionSystemPromptSection): void;
   registerShortcut(name: string, options: ExtensionShortcutOptions): void;
   registerCommand(name: string, options: ExtensionCommandOptions): void;
