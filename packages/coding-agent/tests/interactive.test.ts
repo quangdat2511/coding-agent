@@ -6796,8 +6796,10 @@ describe("Project Trust", () => {
     expect(settings.manager().getSettings().steeringMode).toBe("all");
     expect(reports(run.tui)).toEqual(["[reporter] trusted=false", "[reporter] trusted=true"]);
 
+    await rm(ran);
     await saveTrust(repoRoot, "untrusted");
     expect(await reload(run.tui)).toMatchObject({ ok: true });
+    expect(existsSync(ran)).toBe(false);
     expect(settings.manager().getSettings().steeringMode).toBe("one-at-a-time");
     expect(reports(run.tui).at(-1)).toBe("[reporter] trusted=false");
     await finish(run);

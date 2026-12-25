@@ -156,8 +156,8 @@ interface ProjectTrust {
   the Settings Manager notice, the `/settings` refusal and the `untrusted` explanation in the
   settings view.
 - `ExtensionContext` gains read-only `isProjectTrusted(): boolean`, as ADR 0016 §5.2 named it. It is
-  true only when the state is `trusted`. Repository Extensions run only when it is true, so it
-  matters mostly to User Extensions.
+  true only when the state is `trusted`. It stays false when only `--trust-repo-extensions` lets the
+  Repository Extensions run.
 - Pi's `project_trust` hook, an Extension that answers the trust question, is not added. Code would
   decide whether code runs.
 

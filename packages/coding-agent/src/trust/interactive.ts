@@ -17,7 +17,6 @@ export interface InteractiveProjectTrustOptions {
   // The Gated Resources of other features, registered after `"extensions"` and `"settings"` and
   // before the first resolve. Group 2 adds `"mcp"` here.
   readonly resources?: readonly GatedResource[];
-  readonly platform?: NodeJS.Platform;
 }
 
 export interface InteractiveProjectTrust {
@@ -34,7 +33,7 @@ export interface InteractiveProjectTrust {
 export async function startInteractiveProjectTrust(
   options: InteractiveProjectTrustOptions,
 ): Promise<InteractiveProjectTrust> {
-  const { home, platform } = options;
+  const { home } = options;
   // `defaultProjectTrust` is global-only (ADR 0020 §2, rule 5), and the Settings Manager evaluates
   // the Settings Trust Gate before it resolves any key. So a read-only reader of the Global Settings
   // File gives the value, and the Settings Manager still reports that file's problems once.
@@ -46,7 +45,6 @@ export async function startInteractiveProjectTrust(
     sessionRoot: options.sessionRoot,
     flags: options.flags,
     defaultProjectTrust: () => globalSettings.getSettings().defaultProjectTrust,
-    ...(platform === undefined ? {} : { platform }),
   });
   for (const resource of options.resources ?? []) projectTrust.registerResource(resource);
   await projectTrust.refresh();

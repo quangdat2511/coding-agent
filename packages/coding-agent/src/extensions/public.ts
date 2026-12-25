@@ -127,8 +127,7 @@ export interface ExtensionContext {
   /**
    * True only when the Repository Root is trusted (ADR 0020 §6), read again at each call. It stays
    * false in `coding-agent run`, for an untrusted or undecided root, and when only a per-resource
-   * trust flag allows one resource. Repository Extensions run only in a trusted root, so
-   * it matters mostly to User Extensions.
+   * trust flag allows one resource.
    */
   isProjectTrusted(): boolean;
 }
