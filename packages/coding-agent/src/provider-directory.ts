@@ -11,6 +11,7 @@ import {
   PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER,
   type Provider,
   ProviderDirectory,
+  type ProviderLoginRefresh,
   type ThinkingLevel,
 } from "@coding-agent/ai";
 import type { ChildProcessLauncher } from "@coding-agent/tools";
@@ -23,6 +24,7 @@ import {
 import {
   bindStoredLogins,
   type CredentialsFileResult,
+  createStoredLoginRefresh,
   readStartupCredentials,
   type StartupCredentialsResult,
 } from "./credentials-file.ts";
@@ -160,6 +162,12 @@ export function findModel(
 
 // Provider Login execution port: when present for a provider, it takes rank 1 precedence over
 // Models File and Environment Credentials, unless the provider is blocked by configuration.
+export interface LoginRequestCredential {
+  readonly value: string | undefined;
+  readonly generation: symbol;
+  readonly refreshed?: boolean;
+}
+
 export interface ProviderLoginBinding {
   readonly source: ApiKeySource;
   readonly status: {
@@ -168,6 +176,8 @@ export interface ProviderLoginBinding {
     readonly note?: "login_expired_refreshable";
   };
   readonly subscriptionBacked?: boolean;
+  resolveForRequest?(signal?: AbortSignal): Promise<LoginRequestCredential>;
+  generation?(): symbol;
 }
 
 export interface ProviderLoginPort {
@@ -194,6 +204,7 @@ type RecordAuthentication = (
   identity: AuthenticationIdentity,
   outcome: AuthenticationOutcome,
   keyCommandGeneration?: symbol,
+  loginGeneration?: symbol,
 ) => void;
 
 interface ProviderRegistration {
@@ -363,12 +374,16 @@ export interface ProviderDirectoryStartup {
   // Uses the logins of a Credentials File that was just committed. Agent Runs already open keep the
   // credential they were opened with.
   readonly useCredentialsFile: (file: CredentialsFileResult) => void;
+  readonly waitForLoginRefreshes: () => Promise<void>;
 }
 
 export interface CreateProviderDirectoryStartupOptions {
   readonly modelsFile?: ModelsFileResult;
   readonly loginPort?: ProviderLoginPort;
   readonly credentialsFile?: StartupCredentialsResult;
+  // Trusted composition supplies a refresher only for an approved flow. The gated flows have
+  // no refresher in the CLI, and no user setting or Extension API registers one.
+  readonly loginRefreshers?: Readonly<Record<string, ProviderLoginRefresh>>;
   readonly redactor?: AddOnlyRedactor;
   readonly catalogProviders?: readonly Provider[];
   readonly launcher?: ChildProcessLauncher;
@@ -405,8 +420,18 @@ export function createProviderDirectoryStartup(
         }
       : undefined;
   const { credentialsFile } = options;
+  const refresh =
+    options.home !== undefined
+      ? createStoredLoginRefresh(
+          options.home,
+          redactor,
+          new Map(Object.entries(options.loginRefreshers ?? {})),
+        )
+      : undefined;
   let storedLogins =
-    credentialsFile === undefined ? undefined : bindStoredLogins(credentialsFile, redactor);
+    credentialsFile === undefined
+      ? undefined
+      : bindStoredLogins(credentialsFile, redactor, refresh);
   const loginPort = storedLogins ?? options.loginPort;
   const credentialsFileRefusal =
     credentialsFile?.status === "file_error" || credentialsFile?.status === "auto_approve_refusal"
@@ -445,9 +470,10 @@ export function createProviderDirectoryStartup(
         noticeListeners.delete(listener);
       };
     },
+    waitForLoginRefreshes: async () => refresh?.waitForIdle(),
     useCredentialsFile(file) {
       // Binding adds every token to the redactor before anything is published.
-      const logins = bindStoredLogins(file, redactor, storedLogins);
+      const logins = bindStoredLogins(file, redactor, refresh, storedLogins);
       const loginNotices: string[] = [];
       updateDeclared((entry) => entry.withLogins?.(logins, loginNotices) ?? entry);
       storedLogins = logins;
@@ -775,6 +801,7 @@ interface ResolvedProviderAuth extends ProviderAuthMetadata {
   readonly providerId: string;
   readonly apiKeySource: ApiKeySource;
   readonly keyCommand?: KeyCommandSource;
+  readonly loginBinding?: ProviderLoginBinding;
   readonly loginIgnored?: boolean;
 }
 
@@ -888,6 +915,7 @@ function providerAuthResolver(
       return {
         providerId,
         apiKeySource: login.source,
+        loginBinding: login,
         credentialStatus: login.status,
         subscriptionLogin: login.subscriptionBacked,
       };
@@ -1005,6 +1033,22 @@ function requestRejection(status: unknown): CredentialFailure | undefined {
   if (status === 401 || status === 403) return { kind: "request_rejected", httpStatus: status };
 }
 
+async function loginKeyBeforeCancellation(
+  key: Promise<string | undefined>,
+  signal: AbortSignal,
+): Promise<string | undefined> {
+  signal.throwIfAborted();
+  const aborted = Promise.withResolvers<never>();
+  const abort = () => aborted.reject(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    // The Model Turn can settle while the independently bounded exchange saves its tokens.
+    return await Promise.race([key, aborted.promise]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 function streamWithCredentialStatus(
   baseStream: Provider["stream"],
   model: Model,
@@ -1024,15 +1068,25 @@ function streamWithCredentialStatus(
   const keyCommand = auth.keyCommand;
   const keyCommandResolution = keyCommand?.resolveWithGeneration();
   let credentialFailed = false;
+  let loginGeneration: symbol | undefined;
   const apiKey = (async () => {
     try {
+      const login =
+        auth.loginBinding?.resolveForRequest === undefined
+          ? undefined
+          : await auth.loginBinding.resolveForRequest(options?.signal);
+      loginGeneration = login?.generation;
+      if (login?.refreshed) record(auth, identity, "authenticated", undefined, loginGeneration);
       const key =
-        keyCommandResolution === undefined
-          ? await auth.apiKeySource.resolve()
-          : (await keyCommandResolution).value;
+        login !== undefined
+          ? login.value
+          : keyCommandResolution === undefined
+            ? await auth.apiKeySource.resolve()
+            : (await keyCommandResolution).value;
       if (key === undefined && source === "login") {
         throw new ProviderLoginExpiredError(auth.providerId);
       }
+      if (login !== undefined) options?.signal?.throwIfAborted();
       if (keyCommandResolution !== undefined) record(auth, identity, "key_command_resolved");
       return key;
     } catch (error) {
@@ -1040,19 +1094,25 @@ function streamWithCredentialStatus(
       if (source === "key_command") {
         record(auth, identity, { kind: "key_command_failed" });
       } else if (source === "login" && error instanceof ProviderLoginExpiredError) {
-        record(auth, identity, { kind: "login_expired" });
+        record(auth, identity, { kind: "login_expired" }, undefined, loginGeneration);
+        options?.signal?.throwIfAborted();
       }
       throw error;
     }
   })();
-  // An adapter can reject request options before it reads the credential promise.
+  // A resolver can reject even if cancellation or an adapter rejects before consuming the key.
   void apiKey.catch(() => {});
 
-  const inner = baseStream(model, context, { ...options, apiKey });
+  const requestKey =
+    auth.loginBinding?.resolveForRequest !== undefined && options?.signal !== undefined
+      ? loginKeyBeforeCancellation(apiKey, options.signal)
+      : apiKey;
+  void requestKey.catch(() => {});
+  const inner = baseStream(model, context, { ...options, apiKey: requestKey });
   // AI streams settle independently of their iterator. Publish even if a caller stops reading.
   const result = inner.result().then(
     (message) => {
-      record(auth, identity, "authenticated");
+      record(auth, identity, "authenticated", undefined, loginGeneration);
       return message;
     },
     async (error: unknown) => {
@@ -1064,7 +1124,7 @@ function streamWithCredentialStatus(
       if (rejection === undefined) throw error;
       const resolution = await keyCommandResolution?.catch(() => undefined);
       if (keyCommand === undefined || resolution !== undefined) {
-        record(auth, identity, rejection, resolution?.generation);
+        record(auth, identity, rejection, resolution?.generation, loginGeneration);
       }
       throw error;
     },
@@ -1468,6 +1528,7 @@ export function createProviderDirectoryOwner(
     identity: AuthenticationIdentity,
     outcome: AuthenticationOutcome,
     keyCommandGeneration?: symbol,
+    loginGeneration?: symbol,
   ): void {
     const { providerId } = requestAuth;
     const registration = current.registrations.get(providerId);
@@ -1486,6 +1547,9 @@ export function createProviderDirectoryOwner(
       return;
     }
     const { auth } = registration;
+    if (loginGeneration !== undefined && auth.loginBinding?.generation?.() !== loginGeneration) {
+      return;
+    }
     if (keyCommandGeneration !== undefined) auth.keyCommand?.invalidate(keyCommandGeneration);
     const { providers } = current.snapshot;
     const provider = providers.find(({ id }) => id === providerId);
