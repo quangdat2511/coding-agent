@@ -143,7 +143,14 @@ function oneColumn(
       ? headerRow(state, snapshot, size)
       : { rows: [], cursor: undefined };
   const rule = height >= 8 ? [[{ text: "─".repeat(columns), dim: true }]] : [];
-  const detailHeight = height >= 6 ? 2 : height >= 3 || !state.filtering ? 1 : 0;
+  const detailHeight =
+    selectedSetting(state)?.showListValues && height >= 9
+      ? 4
+      : height >= 6
+        ? 2
+        : height >= 3 || !state.filtering
+          ? 1
+          : 0;
   const details = detailPane(state, snapshot, { columns, height: detailHeight });
   const above = header.rows.length + rule.length + detailHeight;
   const list = listRows(state, { columns, height: Math.max(0, height - above) }, listTop);
@@ -263,6 +270,13 @@ function valueText(value: SettingEntry["effectiveValue"]): string {
   return oneLine(String(value));
 }
 
+function inspectorValueText(entry: SettingEntry, value: SettingEntry["effectiveValue"]): string {
+  if (entry.showListValues && value !== null && typeof value === "object") {
+    return oneLine(`[${value.join(", ")}]`);
+  }
+  return valueText(value);
+}
+
 function inspectorPane(state: SettingsState, snapshot: SettingsSnapshot, size: SettingsSize): Pane {
   const entry = selectedSetting(state);
   const action = actionPane(state, entry, size.columns);
@@ -368,8 +382,10 @@ function previewRows(
   ];
 }
 
-function listedEntries({ effectiveValue }: SettingEntry): readonly string[] {
-  return effectiveValue !== null && typeof effectiveValue === "object" ? effectiveValue : [];
+function listedEntries({ effectiveValue, showListValues }: SettingEntry): readonly string[] {
+  return !showListValues && effectiveValue !== null && typeof effectiveValue === "object"
+    ? effectiveValue
+    : [];
 }
 
 function actionPane(state: SettingsState, entry: SettingEntry | undefined, columns: number): Pane {
@@ -396,6 +412,16 @@ function detailPane(
   }
   if (entry === undefined) {
     return { rows: [] };
+  }
+  if (entry.showListValues) {
+    const effective = `Effective (${entry.effectiveSource}): ${inspectorValueText(entry, entry.effectiveValue)}`;
+    const global = `Global: ${inspectorValueText(entry, entry.globalValue)}`;
+    const repo = `Repo: ${repoText(entry, snapshot).value}`;
+    const lines =
+      height >= 4
+        ? [effective, global, repo, entry.description]
+        : [effective, `${global} · ${repo}`];
+    return { rows: styled(lines.slice(0, height).map((line) => truncate(oneLine(line), columns))) };
   }
   const facts: SettingsRow = [
     { text: truncate(entry.readOnlyReason ?? tierText(entry, snapshot), columns), dim: true },
@@ -474,7 +500,7 @@ function repoText(
     return { value: "global-only", why: "spend/security" };
   }
   return repoFile.trusted
-    ? { value: valueText(entry.repoValue) }
+    ? { value: inspectorValueText(entry, entry.repoValue) }
     : { value: "untrusted", why: "/trust or --trust-project" };
 }
 
@@ -482,7 +508,12 @@ function settingFacts(entry: SettingEntry, snapshot: SettingsSnapshot): readonly
   const { envVar, envValue } = entry;
   const repo = repoText(entry, snapshot);
   return [
-    { label: "Effective", value: `${valueText(entry.effectiveValue)} (${entry.effectiveSource})` },
+    {
+      label: "Effective",
+      value: entry.showListValues
+        ? `(${entry.effectiveSource}) ${inspectorValueText(entry, entry.effectiveValue)}`
+        : `${valueText(entry.effectiveValue)} (${entry.effectiveSource})`,
+    },
     ...(envVar === undefined
       ? []
       : [
@@ -494,9 +525,9 @@ function settingFacts(entry: SettingEntry, snapshot: SettingsSnapshot): readonly
                 : `${envVar} = ${valueText(envValue)}`,
           },
         ]),
-    { label: "Global", value: valueText(entry.globalValue) },
+    { label: "Global", value: inspectorValueText(entry, entry.globalValue) },
     { label: "Repo", value: repo.why === undefined ? repo.value : `${repo.value} (${repo.why})` },
-    { label: "Default", value: valueText(entry.defaultValue) },
+    { label: "Default", value: inspectorValueText(entry, entry.defaultValue) },
     { label: "Applies", value: APPLIES[entry.applies] },
   ];
 }

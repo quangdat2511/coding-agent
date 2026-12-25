@@ -516,6 +516,7 @@ export interface SettingEntry {
   readonly repoValue: SettingScalarValue | readonly string[];
   readonly defaultValue: SettingScalarValue | readonly string[];
   readonly readOnlyReason?: string;
+  readonly showListValues?: boolean;
 }
 
 export interface SettingsSnapshot {

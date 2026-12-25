@@ -26,5 +26,6 @@ export function extensionSettingsSnapshot(
     defaultModel: settings.defaultModel,
     defaultThinkingLevel: settings.defaultThinkingLevel,
     scopedModels: Object.freeze(settings.scopedModels.map(scopedModelOf)),
+    defaultTools: Object.freeze([...settings.defaultTools]),
   });
 }

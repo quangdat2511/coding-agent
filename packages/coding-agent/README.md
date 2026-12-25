@@ -632,8 +632,9 @@ Coding Agent reads up to two Settings Files, each holding one JSON object
   Session view says that the file was skipped.
   `coding-agent run` never looks for it.
 
-Each setting takes the first valid value of its environment variable, the trusted Repository
-Settings File, the Global Settings File and its default. The result is the Effective Settings.
+Settings usually take the first valid value of the environment variable, the trusted Repository
+Settings File, the Global Settings File and the default. `defaultTools` composes its values across
+files. Together these resolved values form the Effective Settings.
 
 | Key | Values | Default | Variable | Repository | Takes effect |
 | --- | --- | --- | --- | --- | --- |
@@ -646,10 +647,20 @@ Settings File, the Global Settings File and its default. The result is the Effec
 | `defaultThinkingLevel` | `off`, `low`, `medium`, `high`, `max` | none | | yes | at the next Session opening without a Model Turn |
 | `scopedModels` | Model References, or objects with `model` and `thinkingLevel` | `[]` | | yes | at once |
 | `defaultProjectTrust` | `ask`, `always`, `never` | `ask` | | no | at the next start or `/reload` |
+| `defaultTools` | Built-in Tool names, or a list of `+name` and `-name` entries | `read`, `grep`, `find`, `ls`, `write`, `edit`, `bash` | | yes | after loading Settings Files |
 
 `defaultThinkingLevel` and `scopedModels` help choose [the Session's Thinking Level](#the-sessions-thinking-level). `coding-agent run` ignores both.
 `defaultProjectTrust` decides for a repository that has no flag and no saved decision. With `ask`,
 the repository stays untrusted until the `/trust` question exists.
+
+`defaultTools` starts with the seven defaults. An explicit list replaces the selection, and `[]`
+clears it. A list of `+name` and `-name` entries applies changes to the previous tier. For example,
+Global `["-bash"]` followed by trusted Repository `["+powershell"]` composes a list with `powershell` and without `bash`.
+Use the exact Built-in Tool names from the defaults or `powershell`. Invalid entries skip the whole
+tier. The Tools section of `/settings` shows the valid lists in file order and the effective list in
+registry order. Edit the setting in the file. This selection is exposed through
+`api.getSettings().defaultTools`. Tool registry application is tracked in CDA-501.
+`coding-agent run` gives Extensions the seven defaults.
 
 A repository cannot set a key marked "no", because such a key could cost you money or, for
 `defaultProjectTrust`, let a repository trust itself. Coding Agent ignores it there with a notice. It ignores a key that it does not know, so a file written for a

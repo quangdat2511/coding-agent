@@ -2391,6 +2391,7 @@ describe("headless extension defaults and --extension wiring", () => {
       defaultModel: "google/gemini-2.5-flash",
       defaultThinkingLevel: "bogus",
       scopedModels: ["google/gemini-2.5-flash"],
+      defaultTools: [],
       apiKey: secret,
     };
     const { prepare: writeSettingsFile } = withSettings((path) =>
@@ -2416,6 +2417,7 @@ describe("headless extension defaults and --extension wiring", () => {
           steeringMode: "one-at-a-time",
           followUpMode: "one-at-a-time",
           scopedModels: [],
+          defaultTools: ["read", "grep", "find", "ls", "write", "edit", "bash"],
         };
         expect(seen).toEqual({
           setup: expected,
@@ -2430,6 +2432,7 @@ describe("headless extension defaults and --extension wiring", () => {
             "defaultModel",
             "defaultThinkingLevel",
             "scopedModels",
+            "defaultTools",
           ],
           unset: { defaultModel: true, defaultThinkingLevel: true },
           frozen: true,
@@ -2453,7 +2456,7 @@ describe("headless extension defaults and --extension wiring", () => {
               "    defaultModel: first.defaultModel === undefined,",
               "    defaultThinkingLevel: first.defaultThinkingLevel === undefined,",
               "  };",
-              "  seen.frozen = Object.isFrozen(first) && Object.isFrozen(first.compaction);",
+              "  seen.frozen = Object.isFrozen(first) && Object.isFrozen(first.compaction) && Object.isFrozen(first.defaultTools);",
               "  api.on('session_start', () => {",
               "    seen.sessionStart = api.getSettings();",
               "    writeFileSync(join(import.meta.dir, 'settings-seen.json'), JSON.stringify(seen));",

@@ -52,7 +52,7 @@ export function resolveSetting(
       ? ABSENT
       : checkValue(descriptor, readPath(tiers.repo, segments));
 
-  const [source, value]: readonly [SettingSource, unknown] =
+  const [source, selected]: readonly [SettingSource, unknown] =
     env.state === "valid"
       ? ["env", env.value]
       : repo.state === "valid"
@@ -60,6 +60,14 @@ export function resolveSetting(
         : global.state === "valid"
           ? ["global", global.value]
           : ["default", descriptor.defaultValue];
+
+  let value = selected;
+  if (descriptor.combine !== undefined && source !== "env") {
+    value = descriptor.defaultValue;
+    for (const tier of [global, repo]) {
+      if (tier.state === "valid") value = descriptor.combine(value, tier.value);
+    }
+  }
 
   const resolution: SettingResolution = {
     key: descriptor.key,

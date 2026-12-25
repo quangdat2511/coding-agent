@@ -18,6 +18,7 @@ const edited: ExtensionSettingsSnapshot = {
   followUpMode: "one-at-a-time",
   defaultModel: "google/gemini-2.5-flash",
   defaultThinkingLevel: "high",
+  defaultTools: ["read", "powershell"],
   scopedModels: [{ model: "anthropic/claude-sonnet-5", thinkingLevel: "low" }, { model: "gpt-5" }],
 };
 
@@ -28,12 +29,14 @@ describe("extensionSettingsSnapshot", () => {
     expect(snapshot).toEqual(edited);
     expect(snapshot).not.toBe(source);
     expect(snapshot.scopedModels).not.toBe(source.scopedModels);
+    expect(snapshot.defaultTools).not.toBe(source.defaultTools);
     for (const part of [
       snapshot,
       snapshot.compaction,
       snapshot.retry,
       snapshot.notices,
       snapshot.scopedModels,
+      snapshot.defaultTools,
       ...snapshot.scopedModels,
     ]) {
       expect(Object.isFrozen(part)).toBe(true);

@@ -23,7 +23,7 @@ const messagesOf = (manager: SettingsManager): string[] => {
 };
 
 describe("Stage 4 settings catalog", () => {
-  it("lists the six sections in /settings order", () => {
+  it("lists the seven sections in /settings order", () => {
     expect(
       SETTINGS_CATALOG.map(({ id, title, parentObjectKey }) => ({ id, title, parentObjectKey })),
     ).toEqual([
@@ -33,10 +33,11 @@ describe("Stage 4 settings catalog", () => {
       { id: "transport-retry", title: "Transport Retry", parentObjectKey: "retry" },
       { id: "models", title: "Models", parentObjectKey: undefined },
       { id: "project-trust", title: "Project Trust", parentObjectKey: undefined },
+      { id: "tools", title: "Tools", parentObjectKey: undefined },
     ]);
   });
 
-  it("matches the 13-key schema of ADR 0016 §3.1, and defaultProjectTrust of ADR 0020 §2", () => {
+  it("matches the settings schema in ADRs 0016, 0018 and 0020", () => {
     const rows = keysOf().map((descriptor) => ({
       key: descriptor.key,
       defaultValue: descriptor.defaultValue,
@@ -172,6 +173,15 @@ describe("Stage 4 settings catalog", () => {
         envVar: undefined,
         applies: "next_startup",
         kind: "enum",
+      },
+      {
+        key: "defaultTools",
+        defaultValue: ["read", "grep", "find", "ls", "write", "edit", "bash"],
+        globalOnly: false,
+        headlessRelevant: false,
+        envVar: undefined,
+        applies: "next_run",
+        kind: "readonly",
       },
     ]);
   });
@@ -536,6 +546,7 @@ describe("Stage 4 typed Effective Settings", () => {
       defaultThinkingLevel: undefined,
       scopedModels: [],
       defaultProjectTrust: "ask",
+      defaultTools: ["read", "grep", "find", "ls", "write", "edit", "bash"],
     });
     expect(Object.isFrozen(manager.getSettings().compaction)).toBe(true);
   });
@@ -570,6 +581,7 @@ describe("Stage 4 typed Effective Settings", () => {
       defaultThinkingLevel: "high",
       scopedModels: ["c/d"],
       defaultProjectTrust: "never",
+      defaultTools: ["-bash", "+powershell"],
     });
     const settings = manager.getSettings() as unknown as Readonly<Record<string, unknown>>;
     for (const { key } of keysOf()) {
