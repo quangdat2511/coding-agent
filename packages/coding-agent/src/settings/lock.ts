@@ -14,7 +14,11 @@ import {
 import { isPlainObject } from "./objects.ts";
 import { SettingsStorageError } from "./storage.ts";
 
+// How long a write waits on one holder of the lock. Each new holder that takes the lock gets a new
+// wait, so a queue of live writers is not taken for a stuck one.
 export const SETTINGS_LOCK_WAIT_MS = 1_000;
+// How long a write waits in all while other processes keep taking the lock before it.
+export const SETTINGS_LOCK_TOTAL_WAIT_MS = 10_000;
 // A settings lock is held for one read and one write, so a lock this old was left by a crash.
 export const SETTINGS_LOCK_MAX_AGE_MS = 10_000;
 const FIRST_RETRY_MS = 10;
@@ -165,19 +169,20 @@ export async function withSettingsLock<T>(
     }
   }
 
-  async function acquire(path: string): Promise<boolean> {
+  // `true` when it takes the lock. Otherwise the lock file that holds it, when it can be read.
+  async function acquire(path: string): Promise<true | FoundLockFile | undefined> {
     if (await create(path)) return true;
     const found = await peek(path);
-    if (found === undefined || !isStale(found)) return false;
+    if (found === undefined || !isStale(found)) return found;
     // Named after the stale file, so a process that judged it too late cannot delete a live guard.
     const guard = `${target}.${fingerprint(found.text)}.guard`;
-    if (!(await acquire(guard))) return false;
+    if ((await acquire(guard)) !== true) return found;
     try {
       // Another process may have replaced the stale file since it was judged.
       if ((await peek(path))?.text === found.text) {
         await files.remove(path).catch(() => undefined);
       }
-      return await create(path);
+      return (await create(path)) || undefined;
     } finally {
       await files.remove(guard).catch(() => undefined);
     }
@@ -194,9 +199,21 @@ export async function withSettingsLock<T>(
     }
   }
 
-  const deadline = host.now() + SETTINGS_LOCK_WAIT_MS;
+  const started = host.now();
+  const lastDeadline = started + SETTINGS_LOCK_TOTAL_WAIT_MS;
+  let deadline = started + SETTINGS_LOCK_WAIT_MS;
+  let holder: string | undefined;
   let delay = FIRST_RETRY_MS;
-  while (!(await acquire(lockPath))) {
+  for (;;) {
+    const found = await acquire(lockPath);
+    if (found === true) break;
+    // A lock with other text is a new holder, so the one before it let go.
+    if (found !== undefined && found.text !== holder) {
+      if (holder !== undefined) {
+        deadline = Math.min(host.now() + SETTINGS_LOCK_WAIT_MS, lastDeadline);
+      }
+      holder = found.text;
+    }
     const remaining = deadline - host.now();
     if (remaining <= 0) throw new SettingsStorageError("is locked by another process");
     await sleep(Math.min(delay, remaining));

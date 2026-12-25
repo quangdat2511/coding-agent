@@ -200,6 +200,71 @@ describe("settings file lock", () => {
     });
   });
 
+  // Other processes that each hold the lock for `holdMs` of the fake clock, one after another.
+  function holdersInTurn(target: string, host: ReturnType<typeof fakeHost>, holdMs: number) {
+    const holders = { taken: 1, last: otherOwner({ token: "holder-1" }), stopAfter: Infinity };
+    host.whenSleeping(async () => {
+      const due = Math.floor(total(host.slept) / holdMs) + 1;
+      if (due === holders.taken) return;
+      holders.taken = due;
+      if (due > holders.stopAfter) {
+        await rm(`${target}.lock`, { force: true });
+        return;
+      }
+      holders.last = otherOwner({ token: `holder-${due}` });
+      await writeFile(`${target}.lock`, holders.last);
+    });
+    return holders;
+  }
+
+  test("waits about a second for each holder while other processes take the lock in turn", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const target = join(directory, "settings.json");
+      const host = fakeHost();
+      const holders = holdersInTurn(target, host, 600);
+      holders.stopAfter = 5;
+      await writeFile(`${target}.lock`, holders.last);
+      let ran = false;
+
+      await withSettingsLock(
+        target,
+        async () => {
+          ran = true;
+        },
+        host.options,
+      );
+
+      expect(ran).toBe(true);
+      expect(total(host.slept)).toBeGreaterThanOrEqual(3_000);
+      expect(existsSync(`${target}.lock`)).toBe(false);
+    });
+  });
+
+  test("gives up after ten seconds in all while other processes keep taking the lock", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const target = join(directory, "settings.json");
+      const host = fakeHost();
+      const holders = holdersInTurn(target, host, 600);
+      await writeFile(`${target}.lock`, holders.last);
+      let ran = false;
+
+      const failure = await withSettingsLock(
+        target,
+        async () => {
+          ran = true;
+        },
+        host.options,
+      ).catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(SettingsStorageError);
+      expect((failure as SettingsStorageError).fault).toBe("is locked by another process");
+      expect(ran).toBe(false);
+      expect(total(host.slept)).toBeGreaterThanOrEqual(9_000);
+      expect(total(host.slept)).toBeLessThanOrEqual(10_000);
+      expect(await readFile(`${target}.lock`, "utf8")).toBe(holders.last);
+    });
+  });
+
   test.each([
     {
       name: "a lock whose process is gone",
