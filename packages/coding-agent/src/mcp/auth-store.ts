@@ -36,6 +36,8 @@ export interface McpStoredClientCredentials {
   readonly clientSecret?: string;
   readonly clientIdIssuedAt?: number;
   readonly clientSecretExpiresAt?: number;
+  readonly redirectUri?: string;
+  readonly authorizationServerUrl?: string;
 }
 
 export interface McpStoredDiscoveryMetadata {
@@ -209,11 +211,25 @@ function parseClientCredentials(raw: unknown): McpStoredClientCredentials | unde
     if (clientSecretExpiresAt === undefined) return undefined;
   }
 
+  let redirectUri: string | undefined;
+  if (raw.redirectUri !== undefined) {
+    redirectUri = nonEmptyString(raw.redirectUri);
+    if (redirectUri === undefined) return undefined;
+  }
+
+  let authorizationServerUrl: string | undefined;
+  if (raw.authorizationServerUrl !== undefined) {
+    authorizationServerUrl = nonEmptyString(raw.authorizationServerUrl);
+    if (authorizationServerUrl === undefined) return undefined;
+  }
+
   return {
     clientId,
     ...(clientSecret === undefined ? {} : { clientSecret }),
     ...(clientIdIssuedAt === undefined ? {} : { clientIdIssuedAt }),
     ...(clientSecretExpiresAt === undefined ? {} : { clientSecretExpiresAt }),
+    ...(redirectUri === undefined ? {} : { redirectUri }),
+    ...(authorizationServerUrl === undefined ? {} : { authorizationServerUrl }),
   };
 }
 
@@ -342,6 +358,12 @@ function sanitizeEntryForStorage(entry: McpAuthEntry, nowMs: number): McpAuthEnt
             ...(entry.client.clientSecretExpiresAt === undefined
               ? {}
               : { clientSecretExpiresAt: entry.client.clientSecretExpiresAt }),
+            ...(entry.client.redirectUri === undefined
+              ? {}
+              : { redirectUri: entry.client.redirectUri }),
+            ...(entry.client.authorizationServerUrl === undefined
+              ? {}
+              : { authorizationServerUrl: entry.client.authorizationServerUrl }),
           },
         }),
     ...(entry.discovery === undefined

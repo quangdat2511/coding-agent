@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { AddOnlyRedactor } from "../diagnostics.ts";
 import { type SettingsLockOptions, withSettingsLock } from "../settings/lock.ts";
 import { isPlainObject } from "../settings/objects.ts";
+import { SettingsStorageError } from "../settings/storage.ts";
 import {
   canonicalizeServerUrl,
   deleteMcpAuthEntry,
@@ -19,14 +20,15 @@ import {
   statMcpAuthStoreMtime,
   updateMcpAuthEntry,
 } from "./auth-store.ts";
-import type { McpOAuthConfig } from "./config.ts";
+import { isAllowedRemoteUrl, type McpOAuthConfig } from "./config.ts";
 
 export const MCP_OAUTH_PROACTIVE_REFRESH_WINDOW_MS = 60_000;
 export const MCP_OAUTH_REFRESH_LOCK_MAX_AGE_MS = 20_000;
 export const MCP_OAUTH_REFRESH_LOCK_WAIT_MS = 25_000;
+export const MCP_OAUTH_REFRESH_REQUEST_TIMEOUT_MS = 10_000;
 export const MCP_OAUTH_DCR_CLIENT_NAME = "coding-agent" as const;
 
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+const MAX_METADATA_REDIRECTS = 3;
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
@@ -74,6 +76,8 @@ export interface ResolvedOAuthClient {
   readonly clientSecret?: string;
   readonly clientIdIssuedAt?: number;
   readonly clientSecretExpiresAt?: number;
+  readonly redirectUri?: string;
+  readonly authorizationServerUrl?: string;
 }
 
 export type McpTokenRefreshResult =
@@ -117,17 +121,7 @@ export interface McpAuthMtimeSync {
 }
 
 export function isAllowedOAuthUrl(rawUrl: string): boolean {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    return false;
-  }
-  if (parsed.protocol === "https:") return true;
-  if (parsed.protocol === "http:") {
-    return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
-  }
-  return false;
+  return isAllowedRemoteUrl(rawUrl);
 }
 
 export function assertAllowedOAuthUrl(rawUrl: string, label: string): URL {
@@ -255,15 +249,29 @@ async function fetchJsonObject(
   fetchImpl: FetchLike,
   signal?: AbortSignal,
 ): Promise<Record<string, unknown> | undefined> {
-  assertAllowedOAuthUrl(url, label);
-  const response = await fetchImpl(url, {
-    method: "GET",
-    headers: { accept: "application/json" },
-    ...(signal === undefined ? {} : { signal }),
-  });
-  if (!response.ok) return undefined;
-  const parsed: unknown = await response.json().catch(() => undefined);
-  return isPlainObject(parsed) ? parsed : undefined;
+  let currentUrl = url;
+  for (let hop = 0; hop <= MAX_METADATA_REDIRECTS; hop++) {
+    assertAllowedOAuthUrl(currentUrl, label);
+    const response = await fetchImpl(currentUrl, {
+      method: "GET",
+      headers: { accept: "application/json" },
+      redirect: "manual",
+      ...(signal === undefined ? {} : { signal }),
+    });
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location");
+      if (location === null || hop === MAX_METADATA_REDIRECTS) {
+        return undefined;
+      }
+      currentUrl = new URL(location, currentUrl).toString();
+      assertAllowedOAuthUrl(currentUrl, `${label} redirect`);
+      continue;
+    }
+    if (!response.ok) return undefined;
+    const parsed: unknown = await response.json().catch(() => undefined);
+    return isPlainObject(parsed) ? parsed : undefined;
+  }
+  return undefined;
 }
 
 function asNonEmptyString(value: unknown): string | undefined {
@@ -402,26 +410,22 @@ export function isClientCredentialsExpired(
   return client.clientSecretExpiresAt !== undefined && client.clientSecretExpiresAt <= nowMs;
 }
 
-// Client registration precedence (ADR 0021 §3.2):
-// 1. Pre-registered oauth.clientId (with optional oauth.clientSecret)
-// 2. Stored unexpired DCR credentials (unless explicit cimd)
-// 3. CIMD (explicit cimd, or auto when oauth.clientMetadataUrl is configured and AS advertises support)
-// 4. DCR fallback (client_name: "coding-agent")
-export async function resolveOAuthClient(options: {
+function selectExistingOAuthClient(options: {
   readonly oauth?: McpOAuthConfig;
   readonly storedClient?: McpStoredClientCredentials;
-  readonly discovery: DiscoveredOAuthMetadata;
-  readonly redirectUri: string;
-  readonly fetchImpl?: FetchLike;
+  readonly discovery?: Pick<
+    McpStoredDiscoveryMetadata,
+    "authorizationServerUrl" | "clientIdMetadataDocumentSupported"
+  >;
+  readonly redirectUri?: string;
+  readonly requireBinding?: boolean;
+  readonly nowMs: number;
   readonly redactor?: AddOnlyRedactor;
-  readonly now?: () => number;
-  readonly signal?: AbortSignal;
-}): Promise<ResolvedOAuthClient> {
+}): ResolvedOAuthClient | undefined {
   const oauth = options.oauth;
   const mode = oauth?.clientRegistration ?? "auto";
-  const nowMs = (options.now ?? Date.now)();
 
-  // 1. Pre-registered clientId always takes precedence.
+  // 1. Pre-registered clientId + optional clientSecret always travel as a pair.
   if (oauth?.clientId !== undefined && oauth.clientId.trim().length > 0) {
     if (oauth.clientSecret !== undefined && oauth.clientSecret.length > 0) {
       options.redactor?.add({ reveal: () => oauth.clientSecret as string });
@@ -451,7 +455,7 @@ export async function resolveOAuthClient(options: {
   if (
     mode === "auto" &&
     oauth?.clientMetadataUrl !== undefined &&
-    options.discovery.clientIdMetadataDocumentSupported
+    options.discovery?.clientIdMetadataDocumentSupported === true
   ) {
     assertAllowedOAuthUrl(oauth.clientMetadataUrl, "clientMetadataUrl");
     return {
@@ -460,28 +464,68 @@ export async function resolveOAuthClient(options: {
     };
   }
 
-  // 4. Reuse stored unexpired DCR credentials if available.
-  if (
-    options.storedClient !== undefined &&
-    !isClientCredentialsExpired(options.storedClient, nowMs)
-  ) {
-    if (options.storedClient.clientSecret !== undefined) {
-      const secret = options.storedClient.clientSecret;
-      options.redactor?.add({ reveal: () => secret });
+  // 4. Reuse stored unexpired DCR credentials (requiring matching redirectUri & AS on login).
+  const stored = options.storedClient;
+  if (stored !== undefined && !isClientCredentialsExpired(stored, options.nowMs)) {
+    const bindingMatches =
+      !options.requireBinding ||
+      (stored.redirectUri !== undefined &&
+        stored.redirectUri === options.redirectUri &&
+        stored.authorizationServerUrl !== undefined &&
+        stored.authorizationServerUrl === options.discovery?.authorizationServerUrl);
+    if (bindingMatches) {
+      if (stored.clientSecret !== undefined && stored.clientSecret.length > 0) {
+        const secret = stored.clientSecret;
+        options.redactor?.add({ reveal: () => secret });
+      }
+      return {
+        method: "stored_dcr",
+        clientId: stored.clientId,
+        ...(stored.clientSecret === undefined ? {} : { clientSecret: stored.clientSecret }),
+        ...(stored.clientIdIssuedAt === undefined
+          ? {}
+          : { clientIdIssuedAt: stored.clientIdIssuedAt }),
+        ...(stored.clientSecretExpiresAt === undefined
+          ? {}
+          : { clientSecretExpiresAt: stored.clientSecretExpiresAt }),
+        ...(stored.redirectUri === undefined ? {} : { redirectUri: stored.redirectUri }),
+        ...(stored.authorizationServerUrl === undefined
+          ? {}
+          : { authorizationServerUrl: stored.authorizationServerUrl }),
+      };
     }
-    return {
-      method: "stored_dcr",
-      clientId: options.storedClient.clientId,
-      ...(options.storedClient.clientSecret === undefined
-        ? {}
-        : { clientSecret: options.storedClient.clientSecret }),
-      ...(options.storedClient.clientIdIssuedAt === undefined
-        ? {}
-        : { clientIdIssuedAt: options.storedClient.clientIdIssuedAt }),
-      ...(options.storedClient.clientSecretExpiresAt === undefined
-        ? {}
-        : { clientSecretExpiresAt: options.storedClient.clientSecretExpiresAt }),
-    };
+  }
+
+  return undefined;
+}
+
+// Client registration precedence (ADR 0021 §3.2):
+// 1. Pre-registered oauth.clientId (with optional oauth.clientSecret)
+// 2. CIMD (explicit cimd, or auto when oauth.clientMetadataUrl is configured and AS advertises support)
+// 3. Stored unexpired DCR credentials bound to the same redirectUri and Authorization Server
+// 4. DCR fallback (client_name: "coding-agent")
+export async function resolveOAuthClient(options: {
+  readonly oauth?: McpOAuthConfig;
+  readonly storedClient?: McpStoredClientCredentials;
+  readonly discovery: DiscoveredOAuthMetadata;
+  readonly redirectUri: string;
+  readonly fetchImpl?: FetchLike;
+  readonly redactor?: AddOnlyRedactor;
+  readonly now?: () => number;
+  readonly signal?: AbortSignal;
+}): Promise<ResolvedOAuthClient> {
+  const nowMs = (options.now ?? Date.now)();
+  const existing = selectExistingOAuthClient({
+    ...(options.oauth === undefined ? {} : { oauth: options.oauth }),
+    ...(options.storedClient === undefined ? {} : { storedClient: options.storedClient }),
+    discovery: options.discovery,
+    redirectUri: options.redirectUri,
+    requireBinding: true,
+    nowMs,
+    ...(options.redactor === undefined ? {} : { redactor: options.redactor }),
+  });
+  if (existing !== undefined) {
+    return existing;
   }
 
   // 5. Dynamic Client Registration (DCR).
@@ -500,6 +544,7 @@ export async function resolveOAuthClient(options: {
       "content-type": "application/json",
       accept: "application/json",
     },
+    redirect: "error",
     body: JSON.stringify({
       client_name: MCP_OAUTH_DCR_CLIENT_NAME,
       redirect_uris: [options.redirectUri],
@@ -510,6 +555,9 @@ export async function resolveOAuthClient(options: {
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
 
+  if (response.status >= 300 && response.status < 400) {
+    throw new Error("Dynamic Client Registration rejected HTTP redirect");
+  }
   if (!response.ok) {
     throw new Error(`Dynamic Client Registration failed (HTTP ${response.status})`);
   }
@@ -548,6 +596,8 @@ export async function resolveOAuthClient(options: {
     ...(clientSecret === undefined ? {} : { clientSecret }),
     ...(issuedAtSec === undefined ? {} : { clientIdIssuedAt: issuedAtSec * 1000 }),
     ...(expiresAtSec === undefined ? {} : { clientSecretExpiresAt: expiresAtSec * 1000 }),
+    redirectUri: options.redirectUri,
+    authorizationServerUrl: options.discovery.authorizationServerUrl,
   };
 }
 
@@ -643,9 +693,14 @@ export async function exchangeAuthorizationCode(options: {
       "content-type": "application/x-www-form-urlencoded",
       accept: "application/json",
     },
+    redirect: "error",
     body: body.toString(),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
+
+  if (response.status >= 300 && response.status < 400) {
+    throw new Error("OAuth token exchange rejected HTTP redirect");
+  }
 
   if (!response.ok) {
     const errJson: unknown = await response.json().catch(() => undefined);
@@ -699,6 +754,24 @@ function authRequiredNotice(serverName: string, reason?: string): string {
   return `MCP server "${serverName}" requires authentication; run /mcp login ${serverName}`;
 }
 
+async function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    throw new Error("OAuth request timed out or was aborted");
+  }
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(new Error("OAuth request timed out or was aborted"));
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([promise, aborted]);
+  } finally {
+    if (onAbort !== undefined) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+}
+
 export async function refreshMcpOAuthTokens(options: {
   readonly home: string;
   readonly serverName: string;
@@ -710,12 +783,14 @@ export async function refreshMcpOAuthTokens(options: {
   readonly redactor?: AddOnlyRedactor;
   readonly now?: () => number;
   readonly lock?: SettingsLockOptions;
+  readonly requestTimeoutMs?: number;
   readonly signal?: AbortSignal;
 }): Promise<McpTokenRefreshResult> {
   assertAllowedOAuthUrl(options.serverUrl, "server");
   const now = options.now ?? Date.now;
   const key = mcpAuthEntryKey(options.serverName, options.serverUrl);
   const fetchImpl = options.fetchImpl ?? fetch;
+  const requestTimeoutMs = options.requestTimeoutMs ?? MCP_OAUTH_REFRESH_REQUEST_TIMEOUT_MS;
 
   // Fail closed before touching the filesystem if the MCP Auth Store is corrupted/unreadable.
   const preRead = await readMcpAuthStore(options.home, { redactor: options.redactor });
@@ -726,164 +801,255 @@ export async function refreshMcpOAuthTokens(options: {
   await mkdir(options.home, { recursive: true, mode: MCP_AUTH_STORE_DIR_MODE });
   const lockTarget = mcpRefreshLockTarget(options.home, options.serverName, options.serverUrl);
 
-  return withSettingsLock<McpTokenRefreshResult>(
-    lockTarget,
-    async () => {
-      // Double-check read under lock to reuse a fresher token written by another process.
-      const freshStore = await readMcpAuthStore(options.home, { redactor: options.redactor });
-      if (freshStore.status === "file_error") {
-        return { status: "store_error", notice: freshStore.notice };
-      }
+  try {
+    return await withSettingsLock<McpTokenRefreshResult>(
+      lockTarget,
+      async () => {
+        // Double-check read under lock to reuse a fresher token written by another process.
+        const freshStore = await readMcpAuthStore(options.home, { redactor: options.redactor });
+        if (freshStore.status === "file_error") {
+          return { status: "store_error", notice: freshStore.notice };
+        }
 
-      const entry = freshStore.status === "loaded" ? freshStore.entries.get(key) : undefined;
-      const currentTokens = entry?.tokens;
-      const nowMs = now();
+        const entry = freshStore.status === "loaded" ? freshStore.entries.get(key) : undefined;
+        const currentTokens = entry?.tokens;
+        const nowMs = now();
 
-      if (currentTokens !== undefined) {
-        const unexpired = currentTokens.expiresAt === undefined || currentTokens.expiresAt > nowMs;
-        if (options.staleAccessToken !== undefined) {
-          // Reuse only if another process rotated past the stale/rejected token.
-          if (currentTokens.accessToken !== options.staleAccessToken && unexpired) {
+        if (currentTokens !== undefined) {
+          const unexpired =
+            currentTokens.expiresAt === undefined || currentTokens.expiresAt > nowMs;
+          if (options.staleAccessToken !== undefined) {
+            // Reuse only if another process rotated past the stale/rejected token.
+            if (currentTokens.accessToken !== options.staleAccessToken && unexpired) {
+              return { status: "refreshed", tokens: currentTokens, reusedFromStore: true };
+            }
+          } else if (!isTokenExpiringSoon(currentTokens, nowMs)) {
             return { status: "refreshed", tokens: currentTokens, reusedFromStore: true };
           }
-        } else if (!isTokenExpiringSoon(currentTokens, nowMs)) {
-          return { status: "refreshed", tokens: currentTokens, reusedFromStore: true };
         }
-      }
 
-      const refreshToken = currentTokens?.refreshToken;
-      const tokenEndpoint = entry?.discovery?.tokenEndpoint;
-      const cimdClientId =
-        options.oauth?.clientMetadataUrl !== undefined &&
-        (options.oauth.clientRegistration === "cimd" ||
-          entry?.discovery?.clientIdMetadataDocumentSupported === true)
-          ? options.oauth.clientMetadataUrl
-          : undefined;
-      const clientId = options.oauth?.clientId ?? cimdClientId ?? entry?.client?.clientId;
-      const clientSecret = options.oauth?.clientSecret ?? entry?.client?.clientSecret;
+        const refreshToken = currentTokens?.refreshToken;
+        const tokenEndpoint = entry?.discovery?.tokenEndpoint;
+        let selectedClient: ResolvedOAuthClient | undefined;
+        try {
+          selectedClient = selectExistingOAuthClient({
+            ...(options.oauth === undefined ? {} : { oauth: options.oauth }),
+            ...(entry?.client === undefined ? {} : { storedClient: entry.client }),
+            ...(entry?.discovery === undefined ? {} : { discovery: entry.discovery }),
+            nowMs,
+            ...(options.redactor === undefined ? {} : { redactor: options.redactor }),
+          });
+        } catch {
+          selectedClient = undefined;
+        }
 
-      if (refreshToken === undefined || tokenEndpoint === undefined || clientId === undefined) {
-        return {
-          status: "auth_required",
-          reason: "missing_refresh",
-          ...(options.requiredScope === undefined ? {} : { requiredScope: options.requiredScope }),
-          notice: authRequiredNotice(options.serverName),
-        };
-      }
+        if (
+          refreshToken === undefined ||
+          tokenEndpoint === undefined ||
+          selectedClient === undefined
+        ) {
+          return {
+            status: "auth_required",
+            reason: "missing_refresh",
+            ...(options.requiredScope === undefined
+              ? {}
+              : { requiredScope: options.requiredScope }),
+            notice: authRequiredNotice(options.serverName),
+          };
+        }
 
-      assertAllowedOAuthUrl(tokenEndpoint, "token_endpoint");
-      if (clientSecret !== undefined && clientSecret.length > 0) {
-        options.redactor?.add({ reveal: () => clientSecret });
-      }
+        assertAllowedOAuthUrl(tokenEndpoint, "token_endpoint");
+        const { clientId, clientSecret } = selectedClient;
 
-      const body = new URLSearchParams();
-      body.set("grant_type", "refresh_token");
-      body.set("refresh_token", refreshToken);
-      body.set("client_id", clientId);
-      body.set("resource", canonicalizeServerUrl(options.serverUrl));
-      if (clientSecret !== undefined && clientSecret.length > 0) {
-        body.set("client_secret", clientSecret);
-      }
-      const scope = options.requiredScope ?? currentTokens?.scope;
-      if (scope !== undefined && scope.trim().length > 0) {
-        body.set("scope", scope.trim());
-      }
+        const body = new URLSearchParams();
+        body.set("grant_type", "refresh_token");
+        body.set("refresh_token", refreshToken);
+        body.set("client_id", clientId);
+        body.set("resource", canonicalizeServerUrl(options.serverUrl));
+        if (clientSecret !== undefined && clientSecret.length > 0) {
+          body.set("client_secret", clientSecret);
+        }
+        const scope = options.requiredScope ?? currentTokens?.scope;
+        if (scope !== undefined && scope.trim().length > 0) {
+          body.set("scope", scope.trim());
+        }
 
-      let response: Response;
-      try {
-        response = await fetchImpl(tokenEndpoint, {
-          method: "POST",
-          headers: {
-            "content-type": "application/x-www-form-urlencoded",
-            accept: "application/json",
-          },
-          body: body.toString(),
-          ...(options.signal === undefined ? {} : { signal: options.signal }),
-        });
-      } catch {
-        return {
-          status: "error",
-          message: `OAuth token refresh failed for MCP server "${options.serverName}" due to a network error`,
-        };
-      }
+        // Bound both fetch and body-read well below the 20 s lock stale threshold so a slow server
+        // cannot let a second process steal the lock and replay the old refresh token.
+        const requestController = new AbortController();
+        const onExternalAbort = (): void => requestController.abort();
+        if (options.signal?.aborted) {
+          requestController.abort();
+        } else {
+          options.signal?.addEventListener("abort", onExternalAbort, { once: true });
+        }
+        const timer = setTimeout(() => requestController.abort(), requestTimeoutMs);
 
-      const payload: unknown = await response.json().catch(() => undefined);
-      const oauthError = isPlainObject(payload) ? asNonEmptyString(payload.error) : undefined;
+        let response: Response;
+        let payload: unknown;
+        try {
+          response = await raceAbort(
+            fetchImpl(tokenEndpoint, {
+              method: "POST",
+              headers: {
+                "content-type": "application/x-www-form-urlencoded",
+                accept: "application/json",
+              },
+              redirect: "error",
+              body: body.toString(),
+              signal: requestController.signal,
+            }),
+            requestController.signal,
+          );
+          if (response.status >= 300 && response.status < 400) {
+            return {
+              status: "error",
+              message: `OAuth token refresh rejected HTTP redirect for MCP server "${options.serverName}"`,
+            };
+          }
+          payload = await raceAbort(
+            response.json().catch(() => undefined),
+            requestController.signal,
+          );
+        } catch {
+          return {
+            status: "error",
+            message: requestController.signal.aborted
+              ? `OAuth token refresh timed out for MCP server "${options.serverName}"`
+              : `OAuth token refresh failed for MCP server "${options.serverName}" due to a network error`,
+          };
+        } finally {
+          clearTimeout(timer);
+          options.signal?.removeEventListener("abort", onExternalAbort);
+        }
 
-      if (oauthError === "invalid_grant" || response.status === 400 || response.status === 401) {
-        // Clear invalid tokens while retaining unexpired DCR client credentials (ADR 0021 §3.4).
-        const updateResult = await updateMcpAuthEntry(
+        const oauthError = isPlainObject(payload) ? asNonEmptyString(payload.error) : undefined;
+
+        if (oauthError === "invalid_grant" || response.status === 400 || response.status === 401) {
+          // CAS on refreshToken so a concurrent login or logout is never clobbered.
+          let concurrentState:
+            | { readonly kind: "logged_out" }
+            | { readonly kind: "relogged_in"; readonly tokens: McpStoredTokens }
+            | undefined;
+
+          const updateResult = await updateMcpAuthEntry(
+            options.home,
+            key,
+            (existing) => {
+              if (existing?.tokens?.refreshToken !== refreshToken) {
+                concurrentState =
+                  existing?.tokens !== undefined
+                    ? { kind: "relogged_in", tokens: existing.tokens }
+                    : { kind: "logged_out" };
+                return existing;
+              }
+              const keptClient =
+                existing.client !== undefined && !isClientCredentialsExpired(existing.client, nowMs)
+                  ? existing.client
+                  : undefined;
+              if (keptClient === undefined && existing.discovery === undefined) {
+                return undefined;
+              }
+              return {
+                ...(keptClient === undefined ? {} : { client: keptClient }),
+                ...(existing.discovery === undefined ? {} : { discovery: existing.discovery }),
+              };
+            },
+            { redactor: options.redactor, now },
+          );
+          if (!updateResult.ok && updateResult.code === "unreadable") {
+            return { status: "store_error", notice: updateResult.notice };
+          }
+          if (concurrentState?.kind === "relogged_in") {
+            return { status: "refreshed", tokens: concurrentState.tokens, reusedFromStore: true };
+          }
+          return {
+            status: "auth_required",
+            reason: concurrentState?.kind === "logged_out" ? "missing_refresh" : "invalid_grant",
+            ...(options.requiredScope === undefined
+              ? {}
+              : { requiredScope: options.requiredScope }),
+            notice: authRequiredNotice(options.serverName, "token refresh rejected"),
+          };
+        }
+
+        if (!response.ok) {
+          return {
+            status: "error",
+            message: `OAuth token refresh failed for MCP server "${options.serverName}" (HTTP ${response.status})`,
+          };
+        }
+
+        let refreshedTokens: McpStoredTokens;
+        try {
+          refreshedTokens = parseTokenResponse(payload, nowMs, refreshToken);
+        } catch {
+          return {
+            status: "error",
+            message: `OAuth token refresh returned an invalid response for MCP server "${options.serverName}"`,
+          };
+        }
+
+        registerMcpAuthSecrets({ tokens: refreshedTokens }, options.redactor);
+
+        // CAS on refreshToken: never recreate an entry after concurrent logout or overwrite a newer login.
+        let concurrentState:
+          | { readonly kind: "logged_out" }
+          | { readonly kind: "relogged_in"; readonly tokens: McpStoredTokens }
+          | undefined;
+
+        const saved = await updateMcpAuthEntry(
           options.home,
           key,
           (existing) => {
-            if (existing === undefined) return undefined;
-            const keptClient =
-              existing.client !== undefined && !isClientCredentialsExpired(existing.client, nowMs)
-                ? existing.client
-                : undefined;
-            if (keptClient === undefined && existing.discovery === undefined) {
-              return undefined;
+            if (existing?.tokens?.refreshToken !== refreshToken) {
+              concurrentState =
+                existing?.tokens !== undefined
+                  ? { kind: "relogged_in", tokens: existing.tokens }
+                  : { kind: "logged_out" };
+              return existing;
             }
             return {
-              ...(keptClient === undefined ? {} : { client: keptClient }),
-              ...(existing.discovery === undefined ? {} : { discovery: existing.discovery }),
+              ...existing,
+              tokens: refreshedTokens,
             };
           },
           { redactor: options.redactor, now },
         );
-        if (!updateResult.ok && updateResult.code === "unreadable") {
-          return { status: "store_error", notice: updateResult.notice };
+        if (!saved.ok) {
+          if (saved.code === "unreadable") {
+            return { status: "store_error", notice: saved.notice };
+          }
+          return { status: "error", message: saved.message };
         }
-        return {
-          status: "auth_required",
-          reason: "invalid_grant",
-          ...(options.requiredScope === undefined ? {} : { requiredScope: options.requiredScope }),
-          notice: authRequiredNotice(options.serverName, "token refresh rejected"),
-        };
-      }
-
-      if (!response.ok) {
-        return {
-          status: "error",
-          message: `OAuth token refresh failed for MCP server "${options.serverName}" (HTTP ${response.status})`,
-        };
-      }
-
-      let refreshedTokens: McpStoredTokens;
-      try {
-        refreshedTokens = parseTokenResponse(payload, nowMs, refreshToken);
-      } catch {
-        return {
-          status: "error",
-          message: `OAuth token refresh returned an invalid response for MCP server "${options.serverName}"`,
-        };
-      }
-
-      registerMcpAuthSecrets({ tokens: refreshedTokens }, options.redactor);
-      const saved = await updateMcpAuthEntry(
-        options.home,
-        key,
-        (existing) => ({
-          ...(existing ?? {}),
-          tokens: refreshedTokens,
-        }),
-        { redactor: options.redactor, now },
-      );
-      if (!saved.ok) {
-        if (saved.code === "unreadable") {
-          return { status: "store_error", notice: saved.notice };
+        if (concurrentState?.kind === "logged_out") {
+          return {
+            status: "auth_required",
+            reason: "missing_refresh",
+            notice: authRequiredNotice(options.serverName),
+          };
         }
-        return { status: "error", message: saved.message };
-      }
+        if (concurrentState?.kind === "relogged_in") {
+          return { status: "refreshed", tokens: concurrentState.tokens, reusedFromStore: true };
+        }
 
-      return { status: "refreshed", tokens: refreshedTokens, reusedFromStore: false };
-    },
-    {
-      maxAgeMs: MCP_OAUTH_REFRESH_LOCK_MAX_AGE_MS,
-      waitMs: MCP_OAUTH_REFRESH_LOCK_WAIT_MS,
-      ...options.lock,
-    },
-  );
+        return { status: "refreshed", tokens: refreshedTokens, reusedFromStore: false };
+      },
+      {
+        maxAgeMs: MCP_OAUTH_REFRESH_LOCK_MAX_AGE_MS,
+        waitMs: MCP_OAUTH_REFRESH_LOCK_WAIT_MS,
+        ...options.lock,
+      },
+    );
+  } catch (error) {
+    if (error instanceof SettingsStorageError) {
+      return {
+        status: "error",
+        message: `OAuth token refresh could not acquire lock for MCP server "${options.serverName}": ${error.fault}`,
+      };
+    }
+    throw error;
+  }
 }
 
 export async function getValidAccessToken(options: {
@@ -895,6 +1061,7 @@ export async function getValidAccessToken(options: {
   readonly redactor?: AddOnlyRedactor;
   readonly now?: () => number;
   readonly lock?: SettingsLockOptions;
+  readonly requestTimeoutMs?: number;
   readonly signal?: AbortSignal;
 }): Promise<McpValidTokenResult> {
   assertAllowedOAuthUrl(options.serverUrl, "server");
@@ -953,6 +1120,7 @@ export async function handleHttpAuthChallenge(options: {
   readonly redactor?: AddOnlyRedactor;
   readonly now?: () => number;
   readonly lock?: SettingsLockOptions;
+  readonly requestTimeoutMs?: number;
   readonly signal?: AbortSignal;
 }): Promise<McpTokenRefreshResult> {
   const challenge = classifyHttpAuthChallenge(options.status, options.wwwAuthenticate);
@@ -978,6 +1146,9 @@ export async function handleHttpAuthChallenge(options: {
     ...(options.redactor === undefined ? {} : { redactor: options.redactor }),
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.lock === undefined ? {} : { lock: options.lock }),
+    ...(options.requestTimeoutMs === undefined
+      ? {}
+      : { requestTimeoutMs: options.requestTimeoutMs }),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
 }

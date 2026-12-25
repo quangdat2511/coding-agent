@@ -27,10 +27,9 @@ import {
 export const DEFAULT_OAUTH_LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
 const CALLBACK_PATH = "/callback";
 
-export interface OAuthCallbackPayload {
-  readonly code: string;
-  readonly state: string;
-}
+export type OAuthCallbackPayload =
+  | { readonly kind: "code"; readonly code: string; readonly state: string }
+  | { readonly kind: "error"; readonly error: string; readonly errorDescription?: string };
 
 export interface LoopbackCallbackServer {
   readonly port: number;
@@ -156,6 +155,20 @@ export async function startLoopbackCallbackServer(options: {
       return;
     }
 
+    // Validate CSRF state FIRST so stray requests with wrong/missing state cannot cancel login.
+    const state = parsedUrl.searchParams.get("state");
+    if (state === null || !constantTimeEqual(state, options.expectedState)) {
+      sendHtml(
+        res,
+        400,
+        renderCallbackHtml(
+          "Authorization rejected",
+          "State parameter mismatch. Please retry login from Coding Agent.",
+        ),
+      );
+      return;
+    }
+
     const oauthError = parsedUrl.searchParams.get("error");
     if (oauthError !== null && oauthError.length > 0) {
       const description = parsedUrl.searchParams.get("error_description");
@@ -171,19 +184,16 @@ export async function startLoopbackCallbackServer(options: {
           `The authorization server returned an error: ${detail}`,
         ),
       );
-      return;
-    }
-
-    const state = parsedUrl.searchParams.get("state");
-    if (state === null || !constantTimeEqual(state, options.expectedState)) {
-      sendHtml(
-        res,
-        400,
-        renderCallbackHtml(
-          "Authorization rejected",
-          "State parameter mismatch. Please retry login from Coding Agent.",
-        ),
-      );
+      if (!settled) {
+        settled = true;
+        resolveCallback({
+          kind: "error",
+          error: oauthError,
+          ...(description !== null && description.length > 0
+            ? { errorDescription: description }
+            : {}),
+        });
+      }
       return;
     }
 
@@ -208,7 +218,7 @@ export async function startLoopbackCallbackServer(options: {
 
     if (!settled) {
       settled = true;
-      resolveCallback({ code, state });
+      resolveCallback({ kind: "code", code, state });
     }
   };
 
@@ -292,7 +302,7 @@ export function parseOAuthRedirectInput(
     return { ok: false, message: "Redirect URL is missing the authorization code" };
   }
 
-  return { ok: true, payload: { code, state } };
+  return { ok: true, payload: { kind: "code", code, state } };
 }
 
 type RaceOutcome =
@@ -369,6 +379,21 @@ export async function runMcpOAuthLogin(
     }
   }
 
+  // Single flow-wide AbortController bounding discovery, DCR, callback wait, and token exchange.
+  const flowController = new AbortController();
+  let timedOut = false;
+  let externallyCancelled = false;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_OAUTH_LOGIN_TIMEOUT_MS;
+  const flowTimer = setTimeout(() => {
+    timedOut = true;
+    flowController.abort();
+  }, timeoutMs);
+  const onExternalAbort = (): void => {
+    externallyCancelled = true;
+    flowController.abort();
+  };
+  options.signal?.addEventListener("abort", onExternalAbort, { once: true });
+
   try {
     const key = mcpAuthEntryKey(options.serverName, options.serverUrl);
     const existingEntry = preStore.status === "loaded" ? preStore.entries.get(key) : undefined;
@@ -382,7 +407,7 @@ export async function runMcpOAuthLogin(
           ? {}
           : { resourceMetadataUrl: options.resourceMetadataUrl }),
         ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
-        ...(options.signal === undefined ? {} : { signal: options.signal }),
+        signal: flowController.signal,
       }));
 
     const client = await resolveOAuthClient({
@@ -393,7 +418,7 @@ export async function runMcpOAuthLogin(
       ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
       ...(options.redactor === undefined ? {} : { redactor: options.redactor }),
       ...(options.now === undefined ? {} : { now: options.now }),
-      ...(options.signal === undefined ? {} : { signal: options.signal }),
+      signal: flowController.signal,
     });
 
     const scope = resolveOAuthScopes({
@@ -430,9 +455,13 @@ export async function runMcpOAuthLogin(
       }
     }
 
-    const raceController = new AbortController();
-    const timeoutMs = options.timeoutMs ?? DEFAULT_OAUTH_LOGIN_TIMEOUT_MS;
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    const promptController = new AbortController();
+    const onFlowAbortPrompt = (): void => promptController.abort();
+    if (flowController.signal.aborted) {
+      promptController.abort();
+    } else {
+      flowController.signal.addEventListener("abort", onFlowAbortPrompt, { once: true });
+    }
 
     const competitors: Array<Promise<RaceOutcome>> = [];
 
@@ -450,38 +479,31 @@ export async function runMcpOAuthLogin(
     if (options.promptForRedirectUrl !== undefined) {
       competitors.push(
         options
-          .promptForRedirectUrl(authorizationUrl, raceController.signal)
+          .promptForRedirectUrl(authorizationUrl, promptController.signal)
           .then((input): RaceOutcome => ({ kind: "pasted", input })),
       );
     }
 
     competitors.push(
       new Promise<RaceOutcome>((resolve) => {
-        timeoutHandle = setTimeout(() => resolve({ kind: "timeout" }), timeoutMs);
+        if (flowController.signal.aborted) {
+          resolve(timedOut ? { kind: "timeout" } : { kind: "cancelled" });
+          return;
+        }
+        flowController.signal.addEventListener(
+          "abort",
+          () => resolve(timedOut ? { kind: "timeout" } : { kind: "cancelled" }),
+          { once: true },
+        );
       }),
     );
-
-    if (options.signal !== undefined) {
-      const externalSignal = options.signal;
-      competitors.push(
-        new Promise<RaceOutcome>((resolve) => {
-          if (externalSignal.aborted) {
-            resolve({ kind: "cancelled" });
-            return;
-          }
-          externalSignal.addEventListener("abort", () => resolve({ kind: "cancelled" }), {
-            once: true,
-          });
-        }),
-      );
-    }
 
     let outcome: RaceOutcome;
     try {
       outcome = await Promise.race(competitors);
     } finally {
-      if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
-      raceController.abort();
+      flowController.signal.removeEventListener("abort", onFlowAbortPrompt);
+      promptController.abort();
     }
 
     if (outcome.kind === "cancelled") {
@@ -508,6 +530,13 @@ export async function runMcpOAuthLogin(
       payload = parsed.payload;
     }
 
+    if (payload.kind === "error") {
+      return {
+        status: "error",
+        message: `Authorization failed (${payload.error})`,
+      };
+    }
+
     const tokens = await exchangeAuthorizationCode({
       tokenEndpoint: discovery.tokenEndpoint,
       code: payload.code,
@@ -519,7 +548,7 @@ export async function runMcpOAuthLogin(
       ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
       ...(options.redactor === undefined ? {} : { redactor: options.redactor }),
       ...(options.now === undefined ? {} : { now: options.now }),
-      ...(options.signal === undefined ? {} : { signal: options.signal }),
+      signal: flowController.signal,
     });
 
     const saved = await updateMcpAuthEntry(
@@ -539,6 +568,10 @@ export async function runMcpOAuthLogin(
                 ...(client.clientSecretExpiresAt === undefined
                   ? {}
                   : { clientSecretExpiresAt: client.clientSecretExpiresAt }),
+                ...(client.redirectUri === undefined ? {} : { redirectUri: client.redirectUri }),
+                ...(client.authorizationServerUrl === undefined
+                  ? {}
+                  : { authorizationServerUrl: client.authorizationServerUrl }),
               },
             }
           : {}),
@@ -559,11 +592,22 @@ export async function runMcpOAuthLogin(
 
     return { status: "authenticated", tokens };
   } catch (error) {
+    if (timedOut) {
+      return {
+        status: "timeout",
+        message: `OAuth login timed out for MCP server "${options.serverName}"`,
+      };
+    }
+    if (externallyCancelled || options.signal?.aborted) {
+      return { status: "cancelled" };
+    }
     const rawMessage = error instanceof Error ? error.message : "OAuth login failed";
     const safeMessage =
       options.redactor !== undefined ? options.redactor.redact(rawMessage) : rawMessage;
     return { status: "error", message: safeMessage };
   } finally {
+    clearTimeout(flowTimer);
+    options.signal?.removeEventListener("abort", onExternalAbort);
     await loopbackServer?.close();
   }
 }

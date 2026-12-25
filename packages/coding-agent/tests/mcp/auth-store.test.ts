@@ -26,6 +26,7 @@ import {
 } from "../../src/mcp/auth-store.ts";
 import { noModeBits, permissionsIgnored, symlinksDisallowed } from "../support/platform.ts";
 
+const noSymlinks = await symlinksDisallowed();
 const tempDirs: string[] = [];
 
 async function makeTempHome(): Promise<string> {
@@ -163,8 +164,7 @@ describe("MCP Auth Store read/write and redaction", () => {
 });
 
 describe("MCP Auth Store fail-closed conditions", () => {
-  test("rejects symlink on read and refuses to overwrite on write", async () => {
-    if (await symlinksDisallowed()) return;
+  test.skipIf(noSymlinks)("rejects symlink on read and refuses to overwrite on write", async () => {
     const home = await makeTempHome();
     const target = join(home, "target.json");
     const storePath = mcpAuthStorePath(home);

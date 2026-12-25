@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAddOnlyRedactor } from "../../src/diagnostics.ts";
-import { mcpAuthEntryKey, readMcpAuthStore } from "../../src/mcp/auth-store.ts";
+import { mcpAuthEntryKey, mcpAuthStorePath, readMcpAuthStore } from "../../src/mcp/auth-store.ts";
 import type { DiscoveredOAuthMetadata, FetchLike } from "../../src/mcp/oauth.ts";
 import {
   DEFAULT_OAUTH_LOGIN_TIMEOUT_MS,
@@ -83,28 +83,23 @@ describe("Browser auto-launch guard and HTML escaping", () => {
 });
 
 describe("Loopback /callback HTTP server integration", () => {
-  test("handles state mismatch with 400, XSS-escapes error params, accepts valid callback with 200, and closes cleanly", async () => {
+  test("rejects wrong state with 400 without settling, then accepts valid callback with 200 and closes cleanly", async () => {
     const server = await startLoopbackCallbackServer({
       expectedState: "expected-csrf-state-xyz",
     });
 
     try {
-      // 1. State mismatch returns 400 Bad Request and does not resolve callback.
+      // 1. State mismatch (including with error param) returns 400 and does NOT settle callback.
       const mismatchRes = await fetch(`${server.redirectUri}?code=abc&state=wrong-state`);
       expect(mismatchRes.status).toBe(400);
       expect(mismatchRes.headers.get("content-type")).toContain("text/html");
 
-      // 2. OAuth error with XSS payload returns 400 with escaped HTML.
-      const xssRes = await fetch(
-        `${server.redirectUri}?error=${encodeURIComponent("<script>alert(1)</script>")}&error_description=${encodeURIComponent(`<img src=x onerror="steal()">`)}`,
+      const wrongStateErrorRes = await fetch(
+        `${server.redirectUri}?error=access_denied&state=wrong-state`,
       );
-      expect(xssRes.status).toBe(400);
-      const xssBody = await xssRes.text();
-      expect(xssBody).not.toContain("<script>");
-      expect(xssBody).not.toContain("<img");
-      expect(xssBody).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+      expect(wrongStateErrorRes.status).toBe(400);
 
-      // 3. Valid callback returns 200 OK and resolves the code.
+      // 2. Valid callback returns 200 OK and resolves the code.
       const okRes = await fetch(
         `${server.redirectUri}?code=valid-auth-code&state=expected-csrf-state-xyz`,
       );
@@ -114,6 +109,7 @@ describe("Loopback /callback HTTP server integration", () => {
 
       const result = await server.waitForCallback;
       expect(result).toEqual({
+        kind: "code",
         code: "valid-auth-code",
         state: "expected-csrf-state-xyz",
       });
@@ -121,8 +117,34 @@ describe("Loopback /callback HTTP server integration", () => {
       await server.close();
     }
 
-    // 4. Server is closed and refuses further connections.
+    // 3. Server is closed and refuses further connections.
     await expect(fetch(server.redirectUri)).rejects.toThrow();
+  });
+
+  test("XSS-escapes error params and immediately settles callback when state matches", async () => {
+    const server = await startLoopbackCallbackServer({
+      expectedState: "expected-csrf-state-err",
+    });
+
+    try {
+      const xssRes = await fetch(
+        `${server.redirectUri}?state=expected-csrf-state-err&error=${encodeURIComponent("<script>alert(1)</script>")}&error_description=${encodeURIComponent(`<img src=x onerror="steal()">`)}`,
+      );
+      expect(xssRes.status).toBe(400);
+      const xssBody = await xssRes.text();
+      expect(xssBody).not.toContain("<script>");
+      expect(xssBody).not.toContain("<img");
+      expect(xssBody).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+
+      const settled = await server.waitForCallback;
+      expect(settled).toEqual({
+        kind: "error",
+        error: "<script>alert(1)</script>",
+        errorDescription: `<img src=x onerror="steal()">`,
+      });
+    } finally {
+      await server.close();
+    }
   });
 
   test("fails immediately with EADDRINUSE naming the port when explicit callbackPort is busy", async () => {
@@ -304,5 +326,110 @@ describe("runMcpOAuthLogin flows", () => {
 
     expect(result.status).toBe("cancelled");
     await expect(fetch(capturedRedirectUri)).rejects.toThrow();
+  });
+
+  test("ends login immediately on access_denied with valid state and ignores stray error with wrong state", async () => {
+    const home = await makeTempHome();
+    let capturedRedirectUri = "";
+
+    const result = await runMcpOAuthLogin({
+      home,
+      serverName: "denied",
+      serverUrl: "https://mcp.example.com/v1",
+      oauth: { clientId: "pre-reg-client" },
+      discovery: mockDiscovery,
+      fetchImpl: createMockTokenFetch(),
+      env: {},
+      platform: "linux",
+      onAuthorizationUrl: (authUrl) => {
+        const parsed = new URL(authUrl);
+        capturedRedirectUri = parsed.searchParams.get("redirect_uri") ?? "";
+        const state = parsed.searchParams.get("state") ?? "";
+        void (async () => {
+          // Stray request with wrong state must NOT cancel login.
+          await fetch(`${capturedRedirectUri}?error=stray_error&state=wrong`);
+          // Valid state with access_denied terminates login immediately.
+          await fetch(
+            `${capturedRedirectUri}?error=access_denied&state=${encodeURIComponent(state)}`,
+          );
+        })();
+      },
+      promptForRedirectUrl: (_url, signal) =>
+        new Promise((resolve) => {
+          signal.addEventListener("abort", () => resolve(undefined), { once: true });
+        }),
+    });
+
+    expect(result.status).toBe("error");
+    if (result.status === "error") {
+      expect(result.message).toContain("access_denied");
+    }
+    await expect(fetch(capturedRedirectUri)).rejects.toThrow();
+  });
+
+  test("bounds hanging discovery/DCR/token exchange with the flow-wide timeout", async () => {
+    const home = await makeTempHome();
+    const hangingFetch: FetchLike = async (_url, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      });
+
+    const started = Date.now();
+    const result = await runMcpOAuthLogin({
+      home,
+      serverName: "hang-discovery",
+      serverUrl: "https://mcp.example.com/v1",
+      oauth: { clientId: "pre-reg-client" },
+      fetchImpl: hangingFetch,
+      timeoutMs: 80,
+      env: {},
+      platform: "linux",
+    });
+    const elapsed = Date.now() - started;
+
+    expect(result.status).toBe("timeout");
+    expect(elapsed).toBeLessThan(1_000);
+  });
+
+  test("cancels cleanly via AbortSignal and fails closed on corrupted MCP Auth Store", async () => {
+    const home = await makeTempHome();
+    const controller = new AbortController();
+    let capturedRedirectUri = "";
+
+    const cancelResult = await runMcpOAuthLogin({
+      home,
+      serverName: "abort-srv",
+      serverUrl: "https://mcp.example.com/v1",
+      oauth: { clientId: "pre-reg-client" },
+      discovery: mockDiscovery,
+      fetchImpl: createMockTokenFetch(),
+      signal: controller.signal,
+      env: {},
+      platform: "linux",
+      onAuthorizationUrl: (authUrl) => {
+        capturedRedirectUri = new URL(authUrl).searchParams.get("redirect_uri") ?? "";
+        setTimeout(() => controller.abort(), 20);
+      },
+      promptForRedirectUrl: (_url, signal) =>
+        new Promise((resolve) => {
+          signal.addEventListener("abort", () => resolve(undefined), { once: true });
+        }),
+    });
+    expect(cancelResult.status).toBe("cancelled");
+    await expect(fetch(capturedRedirectUri)).rejects.toThrow();
+
+    // Corrupted MCP Auth Store fails closed without starting login.
+    await writeFile(mcpAuthStorePath(home), "{not-json", { mode: 0o600 });
+    const storeErr = await runMcpOAuthLogin({
+      home,
+      serverName: "abort-srv",
+      serverUrl: "https://mcp.example.com/v1",
+      oauth: { clientId: "pre-reg-client" },
+      discovery: mockDiscovery,
+      fetchImpl: createMockTokenFetch(),
+      env: {},
+      platform: "linux",
+    });
+    expect(storeErr.status).toBe("store_error");
   });
 });
