@@ -142,7 +142,7 @@ function isHttpsUrl(raw: string): boolean {
   }
 }
 
-function isAllowedRemoteUrl(raw: string): boolean {
+export function isAllowedRemoteUrl(raw: string): boolean {
   let parsed: URL;
   try {
     parsed = new URL(raw);
