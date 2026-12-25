@@ -67,8 +67,8 @@ describe("settings.get", () => {
   it("returns the files, and every setting with its value in each tier", async () => {
     const { controller } = await setup({
       storage: storageOf({
-        global: json({ steeringMode: "all" }),
-        repo: json({ steeringMode: "one-at-a-time" }),
+        global: json({ steeringMode: "all", defaultTools: ["read"] }),
+        repo: json({ steeringMode: "one-at-a-time", defaultTools: ["+powershell"] }),
       }),
     });
 
@@ -78,13 +78,21 @@ describe("settings.get", () => {
     expect(Object.keys(reply)).toEqual(["ok", "snapshot"]);
     expect(reply.snapshot.globalFile).toEqual({ path: GLOBAL_PATH });
     expect(reply.snapshot.repoFile).toEqual({ path: REPO_PATH, exists: true, trusted: true });
-    expect(reply.snapshot.entries).toHaveLength(14);
+    expect(reply.snapshot.entries).toHaveLength(15);
     expect(reply.snapshot.entries.find(({ key }) => key === "steeringMode")).toMatchObject({
       effectiveValue: "one-at-a-time",
       effectiveSource: "repo",
       globalValue: "all",
       repoValue: "one-at-a-time",
       defaultValue: "one-at-a-time",
+    });
+    expect(reply.snapshot.entries.find(({ key }) => key === "defaultTools")).toMatchObject({
+      kind: "readonly",
+      effectiveValue: ["read", "powershell"],
+      effectiveSource: "repo",
+      globalValue: ["read"],
+      repoValue: ["+powershell"],
+      showListValues: true,
     });
   });
 
@@ -209,6 +217,7 @@ describe("settings.update", () => {
     ["unknown_key", { key: "noSuchSetting", scope: "global", value: true }, true],
     ["read_only", { key: "scopedModels", scope: "global", value: SECRET }, true],
     ["read_only", { key: "scopedModels", scope: "global", value: null }, true],
+    ["read_only", { key: "defaultTools", scope: "repo", value: null }, true],
     ["global_only", { key: "cacheWarming", scope: "repo", value: "off" }, true],
     ["global_only", { key: "retry.maxRetries", scope: "repo", value: null }, true],
     ["repo_untrusted", { key: "steeringMode", scope: "repo", value: "all" }, false],
