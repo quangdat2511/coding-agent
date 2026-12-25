@@ -49,6 +49,19 @@ export interface TuiModel {
   // The registered Slash Commands (built-ins, Extensions, Prompt Templates) for autocomplete
   // (ADR 0014 §1.3, §5.6).
   readonly slashCommands?: readonly TuiSlashCommand[];
+  readonly projectTrust?: TuiProjectTrust;
+}
+
+export interface TuiProjectTrust {
+  readonly repoRoot: string;
+  readonly state: {
+    readonly decision: "trusted" | "untrusted" | "undecided";
+    readonly source: "flag" | "saved" | "session" | "default" | "none";
+    // ISO 8601, present for a saved decision.
+    readonly decidedAt?: string;
+  };
+  readonly resources: readonly { readonly label: string; readonly paths: readonly string[] }[];
+  readonly ask: boolean;
 }
 
 // Not exported from index.ts. Consumers derive it with NonNullable<TuiModel["slashCommands"]>[number].
@@ -83,6 +96,7 @@ export interface TuiArgumentCompletionItem {
 export type TuiClientAction =
   | { readonly type: "open_picker" }
   | { readonly type: "open_settings" }
+  | { readonly type: "open_trust" }
   | { readonly type: "open_model_selector"; readonly query: string }
   | { readonly type: "open_thinking_level" }
   | { readonly type: "show_hotkeys" }
@@ -459,6 +473,11 @@ type Gone =
 type FollowUpsWaiting = { readonly code: "follow_ups_waiting"; readonly count: number };
 type FocusTooLong = { readonly code: "focus_too_long"; readonly limit: number };
 type NothingToCompact = { readonly code: "nothing_to_compact" };
+type ExportRefusal =
+  | { readonly code: "nothing_to_export" }
+  | { readonly code: "invalid_path" }
+  // `errno` is the code of the failed write, such as "EACCES".
+  | { readonly code: "write_failed"; readonly errno?: string };
 
 // Another process holds a Session (ADR 0009 §5.6): its PID, absent when its lock names no owner the
 // controller can read, and its host, present only for another host.
@@ -666,7 +685,11 @@ export interface TuiActions {
       TuiReply<
         | { readonly runId: string }
         | { readonly itemId: string }
-        | { readonly handled: true; readonly clientAction?: TuiClientAction },
+        | {
+            readonly handled: true;
+            readonly clientAction?: TuiClientAction;
+            readonly exportedPath?: string;
+          },
         | EmptyText
         | RunActive
         | Compacting
@@ -678,6 +701,7 @@ export interface TuiActions {
         | UnknownSkill
         | FocusTooLong
         | NothingToCompact
+        | ExportRefusal
         | Failed
         | Stopping
       >
@@ -756,6 +780,17 @@ export interface TuiActions {
   readonly "compaction.cancel": {
     readonly args: { readonly compactionId: string };
     readonly reply: Promise<TuiReply<object, Settled | Stopping>>;
+  };
+  readonly "session.export": {
+    readonly args: { readonly path?: string };
+    readonly reply: Promise<TuiReply<{ readonly path: string }, ExportRefusal | Stopping>>;
+  };
+  // "later" is the Esc answer: it saves nothing and stops the question for this process.
+  readonly "trust.decide": {
+    readonly args: { readonly choice: "trust" | "trust_session" | "distrust" | "later" };
+    readonly reply: Promise<
+      TuiReply<object, RunActive | Compacting | { readonly code: "write_failed" } | Stopping>
+    >;
   };
   readonly "settings.get": {
     readonly args: Readonly<Record<string, never>>;

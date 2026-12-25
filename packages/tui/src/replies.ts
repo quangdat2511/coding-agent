@@ -67,6 +67,10 @@ export function describeSubmitRefusal(reason: Refusal<"session.submit">): string
       return focusTooLong(reason.limit);
     case "nothing_to_compact":
       return NOTHING_TO_COMPACT;
+    case "nothing_to_export":
+    case "invalid_path":
+    case "write_failed":
+      return describeExportRefusal(reason);
     case "failed":
       return `The Coding Task could not start: ${reason.message}`;
     case "stopping":
@@ -456,6 +460,42 @@ export function describeCompactionCancelRefusal(reason: Refusal<"compaction.canc
   switch (reason.code) {
     case "settled":
       return "That compaction had already ended.";
+    case "stopping":
+      return STOPPING;
+    default: {
+      const unhandled: never = reason;
+      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+export const sessionExported = (path: string): string => `Session exported to ${path}`;
+
+export function describeExportRefusal(reason: Refusal<"session.export">): string {
+  switch (reason.code) {
+    case "nothing_to_export":
+      return "There is nothing to export yet.";
+    case "invalid_path":
+      return "The export path must name a file that ends in .html or .htm.";
+    case "write_failed":
+      return `The page could not be written${inParentheses(reason.errno)}.`;
+    case "stopping":
+      return STOPPING;
+    default: {
+      const unhandled: never = reason;
+      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+export function describeTrustRefusal(reason: Refusal<"trust.decide">): string {
+  switch (reason.code) {
+    case "run_active":
+      return "A Coding Task is running; open /trust once it ends.";
+    case "compacting":
+      return "A compaction is running; open /trust once it ends.";
+    case "write_failed":
+      return "The trust decision could not be saved; nothing changed.";
     case "stopping":
       return STOPPING;
     default: {

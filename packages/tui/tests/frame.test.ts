@@ -73,6 +73,9 @@ describe("colors", () => {
       context90: 3,
       context91: 9,
       statusTone: 4,
+      // Bright black, the gray of the meta tone.
+      exported: 8,
+      trustRefusal: 3,
       // The Session picker's marks: green for this Session, amber for one open elsewhere, red for
       // one cut off (palette 1), and the default color for ✕ and ○. Held and damaged rows are dim.
       picker: {

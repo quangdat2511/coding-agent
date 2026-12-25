@@ -203,8 +203,12 @@ export interface DialogGeometry extends BoxGeometry {
   readonly rows: number;
 }
 
-export function dialogGeometry(columns: number, height: number): DialogGeometry {
-  const box = boxGeometry(columns, height);
+export function dialogGeometry(
+  columns: number,
+  height: number,
+  minBorderedHeight?: number,
+): DialogGeometry {
+  const box = boxGeometry(columns, height, minBorderedHeight);
   return { ...box, rows: Math.max(0, height - (box.bordered ? 2 * BORDER : 0)) };
 }
 
@@ -237,7 +241,7 @@ export type DialogRow =
   | { readonly kind: "title" | "message" | "problem" | "field"; readonly text: string }
   // A part of the sign-in URL. Terminals that know links open the whole URL from it.
   | { readonly kind: "link"; readonly text: string; readonly url: string }
-  | { readonly kind: "placeholder"; readonly text: string }
+  | { readonly kind: "placeholder" | "position"; readonly text: string }
   | { readonly kind: "option"; readonly text: string; readonly selected: boolean };
 
 export interface DialogView {
@@ -272,6 +276,16 @@ function textRows(
   columns: number,
 ): DialogRow[] {
   return wrap(text, columns).map((line) => ({ kind, text: line }));
+}
+
+export function optionRow(
+  { label, description }: { readonly label: string; readonly description?: string },
+  selected: boolean,
+  columns: number,
+): DialogRow {
+  const marker = selected ? SELECTED_MARKER : UNSELECTED_MARKER;
+  const text = oneRow(description === undefined ? label : `${label} — ${description}`);
+  return { kind: "option", text: truncate(`${marker}${text}`, columns), selected };
 }
 
 // The rows the title of an editor may take: a third of the rows, and never the last one.
@@ -398,17 +412,9 @@ export function dialogView(
         const text = `${truncate(lastTitle.text, Math.max(1, textColumns - place.length))}${place}`;
         title[title.length - 1] = { kind: "title", text };
       }
-      const options = dialog.options.slice(top, top + optionRows).map((option, index) => {
-        const isSelected = top + index === selected;
-        const description = option.description === undefined ? "" : ` — ${option.description}`;
-        const text = oneRow(`${option.label}${description}`);
-        const marker = isSelected ? SELECTED_MARKER : UNSELECTED_MARKER;
-        return {
-          kind: "option" as const,
-          text: truncate(`${marker}${text}`, textColumns),
-          selected: isSelected,
-        };
-      });
+      const options = dialog.options
+        .slice(top, top + optionRows)
+        .map((option, index) => optionRow(option, top + index === selected, textColumns));
       return { rows: [...title, ...options], top };
     }
     case "input": {
