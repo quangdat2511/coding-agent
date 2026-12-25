@@ -399,7 +399,7 @@ export type ExtensionProviderUpdate =
     }
   | { readonly status: "rejected"; readonly problems: readonly ExtensionProviderProblem[] };
 
-// --- Extension Virtual Models (ADR 0011 §7.1) ---
+// --- Extension Virtual Models (ADR 0011 §7.2) ---
 
 export interface ExtensionVirtualModelsDeclaration {
   readonly provider: string;

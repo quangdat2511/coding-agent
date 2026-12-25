@@ -22,7 +22,7 @@ const refused = (message: string, path?: string) => ({
   problem: invalidDeclaration(message, path),
 });
 
-// Checks the declaration of one group of Virtual Models (ADR 0011 §7.1). A problem names a field
+// Checks the declaration of one group of Virtual Models (ADR 0011 §7.2). A problem names a field
 // path and never repeats a declared value, which can be a credential in the wrong place.
 export function validateExtensionVirtualModels(
   input: unknown,

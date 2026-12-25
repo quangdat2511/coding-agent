@@ -8,6 +8,7 @@ import type {
   ThinkingLevel,
 } from "@coding-agent/ai";
 import { BUILD_INFO } from "./build-info.ts";
+import type { DirectoryModelStream } from "./provider-directory.ts";
 import type { RunConfig } from "./run-config.ts";
 import { unsupportedThinkingLevel } from "./thinking-level.ts";
 
@@ -46,7 +47,7 @@ export interface WarmableModelRequest {
 // The Session's ModelPort. Agent Core sees a plain ModelPort. Coding Agent also sends the naming
 // request through it (ADR 0009 §4.10), which caps the output below the configured limit.
 export interface SessionModelPort extends ModelPort {
-  stream(context: Context, request: SessionModelRequest): ModelStream;
+  stream(context: Context, request: SessionModelRequest): DirectoryModelStream;
   // Captures what `stream` would send for this request. Test doubles that never warm may leave it
   // out, and then no warmable request is observed.
   capture?(context: Context, request: SessionModelRequest): WarmableModelRequest;

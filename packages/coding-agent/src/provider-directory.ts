@@ -253,13 +253,16 @@ interface CommittedState {
   readonly virtualModels: readonly RegisteredVirtualModel[];
 }
 
+// A stream that can tell that its credential was never found, so that it sent no request.
+export type DirectoryModelStream = ModelStream & { readonly credentialFailed?: () => boolean };
+
 export type ModelBinding = {
   readonly model: Model;
   readonly variant?: Provider["variant"];
   readonly subscriptionBacked?: boolean;
   readonly endpoint?: string;
   readonly headers?: Readonly<Record<string, string>>;
-  readonly stream: Provider["stream"];
+  readonly stream: (...input: Parameters<Provider["stream"]>) => DirectoryModelStream;
 };
 
 export type DirectoryModelResolution =
@@ -1005,7 +1008,7 @@ function streamWithCredentialStatus(
   auth: ResolvedProviderAuth,
   identity: AuthenticationIdentity,
   record: RecordAuthentication,
-): ModelStream {
+): DirectoryModelStream {
   // Overrides and keyless requests do not provide evidence about the configured credential.
   if (options?.apiKey !== undefined) return baseStream(model, context, options);
   const source = auth.credentialStatus.source;
@@ -1015,6 +1018,7 @@ function streamWithCredentialStatus(
 
   const keyCommand = auth.keyCommand;
   const keyCommandResolution = keyCommand?.resolveWithGeneration();
+  let credentialFailed = false;
   const apiKey = (async () => {
     try {
       const key =
@@ -1027,6 +1031,7 @@ function streamWithCredentialStatus(
       if (keyCommandResolution !== undefined) record(auth, identity, "key_command_resolved");
       return key;
     } catch (error) {
+      credentialFailed = true;
       if (source === "key_command") {
         record(auth, identity, { kind: "key_command_failed" });
       } else if (source === "login" && error instanceof ProviderLoginExpiredError) {
@@ -1070,6 +1075,7 @@ function streamWithCredentialStatus(
       }
     },
     result: () => result,
+    credentialFailed: () => credentialFailed,
   };
 }
 
