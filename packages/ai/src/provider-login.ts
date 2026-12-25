@@ -5,6 +5,7 @@ export interface ProviderLoginFlow {
   readonly kind: ProviderLogin["kind"];
   readonly subscriptionBacked: boolean;
   readonly enabled: boolean;
+  readonly refresh?: ProviderLoginRefresh;
 }
 
 interface LoginBase {
@@ -87,5 +88,34 @@ export function createOpenRouterLoginFlow(
       const { loginOpenRouter } = await import("./auth/openrouter-login.ts");
       return loginOpenRouter(interaction, options);
     },
+  };
+}
+
+export type ExpiringProviderLogin = Extract<ProviderLogin, { kind: "expiring" }>;
+
+/** The token endpoint rejected the grant permanently. Other errors allow a later attempt. */
+export class OAuthRefreshRejected extends Error {
+  constructor() {
+    super("The token endpoint rejected the sign-in");
+  }
+}
+
+export type ProviderLoginRefresh = (
+  login: ExpiringProviderLogin,
+  signal: AbortSignal,
+  addSecret: (value: string) => void,
+) => Promise<Pick<ExpiringProviderLogin, "access" | "refresh" | "expires">>;
+
+export interface OAuthLoginRefreshOptions {
+  readonly tokenEndpoint: string;
+  readonly clientId: string;
+  readonly fetch?: (url: string, init: RequestInit) => Promise<Response>;
+}
+
+/** Builds a refresh grant for an approved OAuth flow using a public client. */
+export function createOAuthLoginRefresh(options: OAuthLoginRefreshOptions): ProviderLoginRefresh {
+  return async (login, signal, addSecret) => {
+    const { refreshOAuthLogin } = await import("./auth/oauth-refresh.ts");
+    return refreshOAuthLogin(options, login, signal, addSecret);
   };
 }

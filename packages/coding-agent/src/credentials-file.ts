@@ -3,16 +3,29 @@ import { lstat, mkdir, open, realpath, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ApprovalPolicy } from "@coding-agent/agent-core";
-import { type ProviderLogin, type ProviderLoginFlow, providerLoginFlows } from "@coding-agent/ai";
+import {
+  type ExpiringProviderLogin,
+  OAuthRefreshRejected,
+  type ProviderLogin,
+  type ProviderLoginFlow,
+  type ProviderLoginRefresh,
+  providerLoginFlows,
+} from "@coding-agent/ai";
 import { errnoOf } from "@coding-agent/tools";
 import type { AddOnlyRedactor } from "./diagnostics.ts";
 import { hasNonDirectoryAncestor, readAtMost } from "./files.ts";
 import { type JsoncNode, parseJsonc } from "./jsonc.ts";
-import type { ProviderLoginBinding, ProviderLoginPort } from "./provider-directory.ts";
+import type {
+  LoginRequestCredential,
+  ProviderLoginBinding,
+  ProviderLoginPort,
+} from "./provider-directory.ts";
 import { withSettingsLock } from "./settings/lock.ts";
 import { replaceFile } from "./settings/replace-file.ts";
 import { SettingsStorageError } from "./settings/storage.ts";
 
+const REFRESH_MARGIN_MS = 5 * 60_000;
+const REFRESH_TIMEOUT_MS = 15_000;
 const FILE_NAME = "credentials.json";
 const LOCATE_ATTEMPTS = 3;
 const VERSION = 1;
@@ -167,7 +180,10 @@ function parseCredentials(path: string, bytes: Uint8Array): CredentialsFileResul
 
 // Read the same handle we validate, and cap reads even if the file grows after fstat.
 export async function readCredentialsFile(home: string): Promise<CredentialsFileResult> {
-  const path = join(home, FILE_NAME);
+  return readCredentialsPath(join(home, FILE_NAME));
+}
+
+async function readCredentialsPath(path: string): Promise<CredentialsFileResult> {
   let bytes: Uint8Array;
   try {
     const entry = await fileEntry(path, stat);
@@ -231,13 +247,26 @@ async function locateCredentialsFile(home: string): Promise<{ target: string; is
   return { target, isLink };
 }
 
+type ChangeLogins = (logins: Map<string, ProviderLogin>) => boolean | Promise<boolean>;
+
+interface CredentialsTransactionOptions {
+  readonly signal?: AbortSignal;
+  readonly observeLockedLogins?: (logins: ReadonlyMap<string, ProviderLogin>) => void;
+}
+
 async function updateCredentialsFile(
   home: string,
-  change: (logins: Map<string, ProviderLogin>) => boolean,
+  change: ChangeLogins,
+  options?: CredentialsTransactionOptions,
 ): Promise<CredentialsFileUpdate> {
   // Tried again here, not by the person: a sign-in has already made its key.
   for (let attempt = 0; attempt < LOCATE_ATTEMPTS; attempt++) {
-    const updated = await updateLocatedFile(home, await locateCredentialsFile(home), change);
+    const updated = await updateLocatedFile(
+      home,
+      await locateCredentialsFile(home),
+      change,
+      options,
+    );
     if (updated !== undefined) return updated;
   }
   throw new SettingsStorageError("keeps moving");
@@ -247,7 +276,8 @@ async function updateCredentialsFile(
 async function updateLocatedFile(
   home: string,
   { target, isLink }: { readonly target: string; readonly isLink: boolean },
-  change: (logins: Map<string, ProviderLogin>) => boolean,
+  change: ChangeLogins,
+  options?: CredentialsTransactionOptions,
 ): Promise<CredentialsFileUpdate | undefined> {
   const path = join(home, FILE_NAME);
   return withSettingsLock<CredentialsFileUpdate | undefined>(
@@ -255,26 +285,35 @@ async function updateLocatedFile(
     async () => {
       const now = await locateCredentialsFile(home);
       if (now.target !== target || now.isLink !== isLink) return undefined;
-      const current = await readCredentialsFile(home);
+      const current = await readCredentialsPath(target);
       if (current.status === "file_error") throw new CredentialsFileUnreadable();
       const logins = new Map(
         current.status === "missing"
           ? []
           : current.logins.map(({ flow, login }) => [flow.providerId, login] as const),
       );
-      if (!change(logins)) return { ok: true, file: current, changed: false };
+      if (!(await change(logins))) {
+        options?.observeLockedLogins?.(logins);
+        return { ok: true, file: current, changed: false };
+      }
       if (logins.size === 0) {
         await unlink(target);
         if (isLink) await unlink(path);
+        options?.observeLockedLogins?.(logins);
         return { ok: true, file: { status: "missing" }, changed: true };
       }
       const text = `${JSON.stringify({ version: VERSION, logins: Object.fromEntries(logins) }, null, 2)}\n`;
       const next = parseCredentials(path, new TextEncoder().encode(text));
       if (next.status !== "loaded") throw new Error("The new Credentials File is not valid");
       await replaceFile(target, text, FILE_MODE);
+      options?.observeLockedLogins?.(logins);
       return { ok: true, file: next, changed: true };
     },
-    { maxAgeMs: CREDENTIALS_LOCK_MAX_AGE_MS },
+    {
+      maxAgeMs: CREDENTIALS_LOCK_MAX_AGE_MS,
+      waitMs: CREDENTIALS_LOCK_MAX_AGE_MS,
+      ...(options?.signal === undefined ? {} : { signal: options.signal }),
+    },
   );
 }
 
@@ -299,7 +338,13 @@ export function saveProviderLogin(
   return settledUpdate(async () => {
     await mkdir(home, { recursive: true, mode: FOLDER_MODE });
     return updateCredentialsFile(home, (logins) => {
-      logins.set(providerId, login);
+      const previous = logins.get(providerId);
+      // Keep each expiring sign-in distinct even when two exchanges finish in the same millisecond.
+      const obtainedAt =
+        login.kind === "expiring" && previous?.kind === "expiring"
+          ? Math.max(login.obtainedAt, previous.obtainedAt + 1)
+          : login.obtainedAt;
+      logins.set(providerId, { ...login, obtainedAt });
       return true;
     });
   });
@@ -338,12 +383,18 @@ export async function readStartupCredentials(
   };
 }
 
-type LoginStatus = Omit<ProviderLoginBinding, "source">;
+type LoginStatus = Pick<ProviderLoginBinding, "status" | "subscriptionBacked">;
 
-function loginStatus(flow: ProviderLoginFlow): LoginStatus | undefined {
+function loginStatus({ flow, login }: StoredLogin): LoginStatus | undefined {
   if (!flow.enabled) return undefined;
   return {
-    status: { state: "ready", source: "login" },
+    status: {
+      state: "ready",
+      source: "login",
+      ...(login.kind === "expiring" && flow.refresh !== undefined && Date.now() >= login.expires
+        ? { note: "login_expired_refreshable" }
+        : {}),
+    },
     subscriptionBacked: flow.subscriptionBacked,
   };
 }
@@ -358,9 +409,9 @@ export async function readProviderLoginStatuses(home: string): Promise<{
   const result = await readCredentialsFile(home);
   const providers = new Map<string, LoginStatus>();
   if (result.status === "loaded") {
-    for (const { flow } of result.logins) {
-      const status = loginStatus(flow);
-      if (status !== undefined) providers.set(flow.providerId, status);
+    for (const entry of result.logins) {
+      const status = loginStatus(entry);
+      if (status !== undefined) providers.set(entry.flow.providerId, status);
     }
   }
   const notice = result.status === "missing" ? undefined : result.notice;
@@ -371,49 +422,194 @@ export async function readProviderLoginStatuses(home: string): Promise<{
   };
 }
 
+function addLoginSecrets(redactor: AddOnlyRedactor, login: ProviderLogin): void {
+  redactor.add({ reveal: () => login.access });
+  if (login.kind === "expiring") {
+    const { refresh } = login;
+    redactor.add({ reveal: () => refresh });
+  }
+}
+
+function sameExpiringLogin(
+  original: ProviderLogin,
+  candidate: ProviderLogin | undefined,
+): candidate is ExpiringProviderLogin {
+  // A refresh preserves obtainedAt. A new sign-in is a different binding.
+  return (
+    original.kind === "expiring" &&
+    candidate?.kind === "expiring" &&
+    original.flow === candidate.flow &&
+    original.obtainedAt === candidate.obtainedAt
+  );
+}
+
+function needsRefresh(login: ExpiringProviderLogin): boolean {
+  return Date.now() + REFRESH_MARGIN_MS >= login.expires;
+}
+
+export function createStoredLoginRefresh(
+  home: string,
+  redactor: AddOnlyRedactor,
+  refreshers: ReadonlyMap<string, ProviderLoginRefresh>,
+) {
+  const pending = new Set<Promise<CredentialsFileUpdate>>();
+  return {
+    refresherFor: (flow: ProviderLoginFlow) =>
+      refreshers.get(flow.id) ?? (flow.enabled ? flow.refresh : undefined),
+    async waitForIdle(): Promise<void> {
+      while (pending.size !== 0) await Promise.allSettled(pending);
+    },
+    async refresh(
+      providerId: string,
+      login: ExpiringProviderLogin,
+      exchange: ProviderLoginRefresh,
+      signal: AbortSignal | undefined,
+      adopt: (login: ExpiringProviderLogin) => void,
+    ): Promise<boolean> {
+      let usable = false;
+      const update = updateCredentialsFile(
+        home,
+        async (logins) => {
+          for (const entry of logins.values()) addLoginSecrets(redactor, entry);
+          const current = logins.get(providerId);
+          if (!sameExpiringLogin(login, current)) return false;
+          signal?.throwIfAborted();
+          if (!needsRefresh(current)) return false;
+          // A peer may issue a token with a lifetime shorter than the margin. Share that
+          // rotation with requests already waiting for the old token while the new one is valid.
+          if (current.expires > Date.now() && !isDeepStrictEqual(current, login)) return false;
+          const next = await exchange(current, AbortSignal.timeout(REFRESH_TIMEOUT_MS), (value) => {
+            redactor.add({ reveal: () => value });
+          });
+          const updated = {
+            ...current,
+            access: next.access,
+            refresh: next.refresh,
+            expires: next.expires,
+          };
+          addLoginSecrets(redactor, updated);
+          logins.set(providerId, updated);
+          return true;
+        },
+        {
+          ...(signal === undefined ? {} : { signal }),
+          observeLockedLogins(logins) {
+            const current = logins.get(providerId);
+            if (sameExpiringLogin(login, current)) {
+              adopt(current);
+              usable = true;
+            }
+          },
+        },
+      );
+      pending.add(update);
+      try {
+        await update;
+        return usable;
+      } catch (error) {
+        if (error instanceof OAuthRefreshRejected) return false;
+        if (signal?.aborted) signal.throwIfAborted();
+        throw new Error(
+          `Could not refresh sign-in for ${providerId}. Try again on the next request.`,
+        );
+      } finally {
+        pending.delete(update);
+      }
+    },
+  };
+}
+
+interface StoredLoginBinding extends ProviderLoginBinding {
+  login(): ProviderLogin;
+}
+
 export interface StoredLoginPort extends ProviderLoginPort {
-  loginOf(providerId: string): ProviderLogin | undefined;
+  resolve(providerId: string): StoredLoginBinding | undefined;
+}
+
+function storedLoginBinding(
+  { flow, login }: StoredLogin,
+  refresh: ReturnType<typeof createStoredLoginRefresh> | undefined,
+  exchange: ProviderLoginRefresh | undefined,
+): StoredLoginBinding {
+  let current = login;
+  let generation = Symbol();
+  let expired = false;
+  async function resolveForRequest(signal?: AbortSignal): Promise<LoginRequestCredential> {
+    signal?.throwIfAborted();
+    if (
+      current.kind === "expiring" &&
+      refresh !== undefined &&
+      exchange !== undefined &&
+      !expired &&
+      needsRefresh(current)
+    ) {
+      const startingGeneration = generation;
+      const usable = await refresh.refresh(flow.providerId, current, exchange, signal, (next) => {
+        if (isDeepStrictEqual(current, next)) return;
+        current = next;
+        generation = Symbol();
+        expired = false;
+      });
+      if (!usable && generation === startingGeneration) {
+        expired = true;
+        generation = Symbol();
+      }
+      return {
+        value: expired ? undefined : current.access,
+        generation,
+        refreshed: !expired && generation !== startingGeneration,
+      };
+    }
+    const usable = !expired && (current.kind === "permanent" || Date.now() < current.expires);
+    return { value: usable ? current.access : undefined, generation };
+  }
+  return {
+    login: () => current,
+    status: {
+      state: "ready",
+      source: "login",
+      ...(login.kind === "expiring" && exchange !== undefined && Date.now() >= login.expires
+        ? { note: "login_expired_refreshable" }
+        : {}),
+    },
+    subscriptionBacked: flow.subscriptionBacked,
+    source: {
+      name: `${flow.providerId} sign-in`,
+      resolve: async () => (await resolveForRequest()).value,
+    },
+    resolveForRequest,
+    generation: () => generation,
+  };
 }
 
 // A login that is the same as in `previous` keeps its binding, and so its observed status.
 export function bindStoredLogins(
   result: StartupCredentialsResult,
   redactor: AddOnlyRedactor,
+  refresh: ReturnType<typeof createStoredLoginRefresh> | undefined,
   previous?: StoredLoginPort,
 ): StoredLoginPort {
-  const bindings = new Map<string, ProviderLoginBinding>();
-  const bound = new Map<string, ProviderLogin>();
+  const bindings = new Map<string, StoredLoginBinding>();
   if (result.status === "loaded") {
-    for (const { flow, login } of result.logins) {
-      const { access } = login;
-      redactor.add({ reveal: () => access });
-      if (login.kind === "expiring") {
-        const { refresh } = login;
-        redactor.add({ reveal: () => refresh });
-      }
-      const status = loginStatus(flow);
-      if (status === undefined) continue;
-      bound.set(flow.providerId, login);
-      const kept = isDeepStrictEqual(previous?.loginOf(flow.providerId), login)
-        ? previous?.resolve(flow.providerId)
-        : undefined;
-      if (kept !== undefined) {
-        bindings.set(flow.providerId, kept);
-        continue;
-      }
-      bindings.set(flow.providerId, {
-        ...status,
-        source: {
-          name: `${flow.providerId} sign-in`,
-          resolve: async () =>
-            login.kind === "permanent" || Date.now() < login.expires ? access : undefined,
-        },
-      });
+    for (const entry of result.logins) {
+      const { flow, login } = entry;
+      addLoginSecrets(redactor, login);
+      const exchange = refresh?.refresherFor(flow);
+      if (!flow.enabled && exchange === undefined) continue;
+      const old = previous?.resolve(flow.providerId);
+      // A file handed back by a login/logout may already be older than the live binding.
+      // The next request adopts any peer rotation under the lock, where ordering is known.
+      const binding =
+        old !== undefined &&
+        (isDeepStrictEqual(old.login(), login) || sameExpiringLogin(login, old.login()))
+          ? old
+          : storedLoginBinding(entry, refresh, exchange);
+      bindings.set(flow.providerId, binding);
     }
   }
   return {
     ignored: result.status === "file_error",
     resolve: (providerId) => bindings.get(providerId),
-    loginOf: (providerId) => bound.get(providerId),
   };
 }

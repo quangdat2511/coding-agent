@@ -534,6 +534,7 @@ export async function runHeadlessWithDirectory(
     stopNoticeListening();
     stopListening();
     await extensionRuntime?.shutdown("quit").catch(() => undefined);
+    await effectiveStartup.waitForLoginRefreshes();
     await files?.close().catch(() => undefined);
   }
 }
