@@ -51,6 +51,7 @@ import {
   type HintStyle,
   type KeyBindingProblem,
   type KeySet,
+  keyLabel,
   resolveKeyBindings,
   type ShortcutConflict,
   unmatchedShortcutOverrides,
@@ -93,6 +94,7 @@ import {
   describeSettingsGetRefusal,
   describeSubmitRefusal,
   describeThinkingLevelRefusal,
+  describeTrustRefusal,
   NEW_SESSION_DURING_RUN,
   newSessionConfirmation,
   newSessionStarted,
@@ -104,6 +106,7 @@ import {
   SETTINGS_NOT_READ,
   type SettingsUpdateOutcome,
   STEER_GOES_FIRST,
+  sessionExported,
   unresumable,
 } from "./replies.ts";
 import {
@@ -130,6 +133,14 @@ import {
   type ThinkingLevelState,
   thinkingLevelLayout,
 } from "./thinking-level-mode.ts";
+import {
+  INITIAL_TRUST_DIALOG,
+  TRUST_OPTIONS,
+  type TrustChoice,
+  type TrustDialogLayout,
+  type TrustDialogState,
+  trustDialogLayout,
+} from "./trust-dialog.ts";
 import type {
   PendingApproval,
   SessionViewEntry,
@@ -139,6 +150,7 @@ import type {
   TuiHandle,
   TuiHandlers,
   TuiModel,
+  TuiProjectTrust,
 } from "./types.ts";
 import {
   FOLLOWING,
@@ -319,10 +331,10 @@ export function mountTui(
         readonly top: SessionViewRow | undefined;
       }
     | undefined;
-  // The blocks `/hotkeys` added to the Session view, each under the entry that was last when it ran.
+  // What `/hotkeys` and `/export` added to the Session view, each under the entry that was last then.
   // Only the TUI holds them, so nothing can save them, and a Session switch drops them.
-  let hotkeys: readonly { readonly after?: string; readonly entry: SessionViewEntry }[] = [];
-  let hotkeysShown = 0;
+  let metaNotices: readonly { readonly after?: string; readonly entry: SessionViewEntry }[] = [];
+  let metaNoticesAdded = 0;
   // The text typed, kept here rather than in a component because the rows the Prompt takes decide
   // the rows the Session view gets.
   let input: InputState = { prompt: EMPTY_EDITOR };
@@ -416,12 +428,27 @@ export function mountTui(
     input = { ...input, settledDialogs: kept.length === 0 ? undefined : new Set(kept) };
   }
 
-  // The Approval or the Extension Dialog that has the keys: of those not answered yet, the one
-  // that came first. The overlay of the other waits for it.
+  function trustState(): TrustDialogState {
+    return input.trust ?? INITIAL_TRUST_DIALOG;
+  }
+
+  function shownTrust(): TuiProjectTrust | undefined {
+    const { requested, answered } = trustState();
+    const trust = model.projectTrust;
+    return trust !== undefined && (requested || (trust.ask && !answered)) ? trust : undefined;
+  }
+
+  // The overlay that has the keys: the Trust dialog, then of the Approval and the Extension Dialogs
+  // not answered yet, the one that came first. The others wait for it.
   type Overlay =
+    | { readonly kind: "trust"; readonly trust: TuiProjectTrust }
     | { readonly kind: "approval"; readonly approval: PendingApproval }
     | { readonly kind: "dialog"; readonly dialog: OverlayDialog };
   function topOverlay(): Overlay | undefined {
+    const trust = shownTrust();
+    if (trust !== undefined) {
+      return { kind: "trust", trust };
+    }
     const pending = model.pendingApproval;
     const approval =
       pending !== undefined && pending.approvalId !== input.decided ? pending : undefined;
@@ -443,12 +470,20 @@ export function mountTui(
 
   function overlayKey(): string | undefined {
     const top = topOverlay();
-    if (top === undefined) {
-      return undefined;
+    switch (top?.kind) {
+      case undefined:
+        return undefined;
+      case "trust":
+        return "trust";
+      case "approval":
+        return `approval:${top.approval.approvalId}`;
+      case "dialog":
+        return `dialog:${top.dialog.dialogId}`;
+      default: {
+        const unhandled: never = top;
+        throw new Error(`Unhandled overlay: ${JSON.stringify(unhandled)}`);
+      }
     }
-    return top.kind === "approval"
-      ? `approval:${top.approval.approvalId}`
-      : `dialog:${top.dialog.dialogId}`;
   }
 
   function modeNow(): InputMode {
@@ -457,6 +492,7 @@ export function mountTui(
       input,
       top?.kind === "approval" ? top.approval : undefined,
       top?.kind === "dialog" ? top.dialog : undefined,
+      top?.kind === "trust",
     );
   }
 
@@ -492,6 +528,7 @@ export function mountTui(
     // the Session view and shows what the person allows in full. The counts stay in the bottom
     // border.
     const mode = modeNow();
+    const shown = topOverlay();
     const approvalOpen = mode === "approval" || mode === "reason";
     // The Session picker and /settings take the place of the Session view and the Queue strip, and an
     // Extension Dialog, like the Approval overlay, gets the rows the strip and the Extension Widgets
@@ -499,6 +536,7 @@ export function mountTui(
     const stripHidden =
       approvalOpen ||
       mode === "dialog" ||
+      mode === "trust" ||
       mode === "picker" ||
       mode === "modelSelector" ||
       mode === "thinkingLevel" ||
@@ -575,6 +613,21 @@ export function mountTui(
         frame = layoutFor(strip);
       }
     }
+    let trust: TrustDialogLayout | undefined;
+    if (shown?.kind === "trust") {
+      const layOutTrust = () =>
+        trustDialogLayout(shown.trust, trustState(), {
+          columns: inner,
+          height: frame.sessionViewHeight,
+          terminalColumns: columns,
+          scrollKeys: `${keyLabel("pageup", hints)}/${keyLabel("pagedown", hints)}`,
+        });
+      trust = layOutTrust();
+      if (!trust.answerable || trust.page !== undefined) {
+        frame = layoutFor(strip, false, 0);
+        trust = layOutTrust();
+      }
+    }
     let overlay = overlayGeometry(inner, frame.sessionViewHeight);
     // Model rows and Extension Status give way to Approval if needed to show its summary and Allow.
     if (approvalOpen && !canAllow(overlay)) {
@@ -601,6 +654,7 @@ export function mountTui(
       statuses,
       widgets,
       dialogBox,
+      trust,
       columns,
       inner,
       promptLayout,
@@ -634,6 +688,7 @@ export function mountTui(
     mode: InputMode,
     summaryRows: number,
     dialogRows: number,
+    trustAnswerable: boolean,
     autocompleteOpen: boolean,
   ): HintMode {
     switch (mode) {
@@ -666,6 +721,8 @@ export function mountTui(
         }
         return DIALOG_HINTS[kind];
       }
+      case "trust":
+        return trustAnswerable ? "trust" : "trustHidden";
       default: {
         const unhandled: never = mode;
         throw new Error(`Unhandled input mode: ${JSON.stringify(unhandled)}`);
@@ -703,6 +760,7 @@ export function mountTui(
       statuses,
       widgets,
       dialogBox,
+      trust,
     } = measure();
     const laidOutAutocomplete = autocomplete.layoutRows(completion, frame.autocomplete, inner);
     const viewportHeight = frame.sessionViewHeight;
@@ -734,6 +792,8 @@ export function mountTui(
         input = { ...input, dialog: { ...state, top: view.top } };
       }
       dialogProps = { view, geometry: dialogBox };
+    } else if (trust !== undefined) {
+      dialogProps = { view: trust.view, geometry: trust.geometry };
     }
     let picker: readonly PickerRow[] | undefined;
     if (mode === "picker" && input.picker !== undefined) {
@@ -833,7 +893,13 @@ export function mountTui(
           prompt={prompt}
           session={model.session}
           hints={keyHints(
-            hintMode(mode, overlay.summaryRows, dialogBox.rows, frame.autocomplete > 0),
+            hintMode(
+              mode,
+              overlay.summaryRows,
+              dialogBox.rows,
+              trust?.answerable === true,
+              frame.autocomplete > 0,
+            ),
             bindings,
             hints,
             model.queue.items.length > 0,
@@ -859,7 +925,10 @@ export function mountTui(
           }}
           onPaste={(text: string) => perform(routePaste(modeNow(), text, dialogOnTop()?.kind))}
           onWheel={(direction) => {
-            if (settings === undefined) {
+            if (trust?.page !== undefined) {
+              scrollTrust(trust.view.top + direction);
+              draw();
+            } else if (settings === undefined) {
               draw(direction * WHEEL_ROWS);
             }
           }}
@@ -938,7 +1007,7 @@ export function mountTui(
     input = { ...input, notice: undefined, quitPending: undefined, switchPending: undefined };
     let scroll = 0;
     for (const action of actions) {
-      const { promptLayout, frame, overlay, reasonLayout, editLayout, dialogBox, inner } =
+      const { promptLayout, frame, overlay, reasonLayout, editLayout, dialogBox, trust, inner } =
         measure();
       const top = topOverlay();
       const approval = top?.kind === "approval" ? top.approval : undefined;
@@ -957,6 +1026,12 @@ export function mountTui(
         if (!state.engaged) {
           input = { ...input, dialog: { ...state, engaged: true } };
         }
+      }
+      if (mode === "trust" && action.kind !== "cancel" && action.kind !== "scroll") {
+        if (!trustState().engaged && !quiet) {
+          continue;
+        }
+        input = { ...input, trust: { ...trustState(), engaged: true } };
       }
       switch (action.kind) {
         case "insert":
@@ -1000,6 +1075,11 @@ export function mountTui(
             endEdit(true);
           } else if (mode === "dialog" && dialog !== undefined) {
             answerDialog(dialog);
+          } else if (mode === "trust") {
+            const option = TRUST_OPTIONS[trustState().selected];
+            if (trust?.answerable && option !== undefined) {
+              decideTrust(option.choice);
+            }
           } else if (mode === "prompt") {
             submitTask("steer");
           } else if (isSettingsMode(mode)) {
@@ -1038,11 +1118,18 @@ export function mountTui(
             const last = Math.max(0, dialog.options.length - 1);
             const selected = Math.min(Math.max(state.selected + action.direction, 0), last);
             input = { ...input, dialog: { ...state, selected } };
+          } else if (mode === "trust" && trust?.answerable) {
+            const state = trustState();
+            const last = TRUST_OPTIONS.length - 1;
+            const selected = Math.min(Math.max(state.selected + action.direction, 0), last);
+            input = { ...input, trust: { ...state, selected } };
           }
           break;
         case "dismiss":
           if (mode === "dialog" && dialog !== undefined) {
             resolveDialog(dialog, null);
+          } else if (mode === "trust") {
+            decideTrust("later");
           }
           break;
         case "confirm":
@@ -1166,7 +1253,11 @@ export function mountTui(
           }
           break;
         case "scroll":
-          scroll += action.direction * pageRows(frame.sessionViewHeight);
+          if (trust?.page === undefined) {
+            scroll += action.direction * pageRows(frame.sessionViewHeight);
+          } else {
+            scrollTrust(trust.view.top + action.direction * pageRows(trust.page));
+          }
           break;
         // The Prompt keeps its text, which may be the next task.
         case "cancel":
@@ -1211,6 +1302,42 @@ export function mountTui(
       handlers.onAction("dialog.resolve", { dialogId: dialog.dialogId, value }),
       describeDialogRefusal,
     );
+  }
+
+  function scrollTrust(top: number) {
+    input = { ...input, trust: { ...trustState(), top: Math.max(0, top) } };
+  }
+
+  // The dialog closes at once. A refused choice decided nothing, so while the model still asks the
+  // dialog opens again under the notice. Esc never brings it back.
+  function decideTrust(choice: TrustChoice) {
+    input = { ...input, trust: { ...INITIAL_TRUST_DIALOG, answered: true } };
+    const notDecided = (notice: string) => {
+      if (choice !== "later" && shownTrust() === undefined) {
+        input = { ...input, trust: undefined };
+        lastActivity = now();
+      }
+      showNotice(notice);
+    };
+    handlers.onAction("trust.decide", { choice }).then(
+      (reply) => {
+        if (!reply.ok) {
+          notDecided(describeTrustRefusal(reply.reason));
+        }
+      },
+      (error: unknown) => notDecided(`The request failed: ${messageOf(error)}`),
+    );
+  }
+
+  function openTrust() {
+    if (model.projectTrust === undefined) {
+      return;
+    }
+    input = {
+      ...input,
+      trust: { ...INITIAL_TRUST_DIALOG, answered: trustState().answered, requested: true },
+    };
+    lastActivity = now();
   }
 
   function resolveLogin(loginId: string, value: string | null) {
@@ -1339,8 +1466,14 @@ export function mountTui(
           return;
         }
         if (answer.ok) {
-          if ("handled" in answer && answer.clientAction !== undefined) {
-            applyClientAction(answer.clientAction);
+          if ("handled" in answer) {
+            if (answer.exportedPath !== undefined) {
+              addMetaNotice(sessionExported(answer.exportedPath));
+              draw();
+            }
+            if (answer.clientAction !== undefined) {
+              applyClientAction(answer.clientAction);
+            }
           }
           return;
         }
@@ -1384,8 +1517,13 @@ export function mountTui(
         openSettings();
         draw();
         break;
+      case "open_trust":
+        openTrust();
+        draw();
+        break;
+      // A block keeps what it showed, so after a `/reload` the person runs `/hotkeys` again.
       case "show_hotkeys":
-        showHotkeys();
+        addMetaNotice(formatHotkeys(bindings, hints));
         draw();
         break;
       case "confirm_new":
@@ -1411,29 +1549,27 @@ export function mountTui(
     }
   }
 
-  // Adds the keys in effect now to the Session view. A block keeps what it showed, so after a
-  // `/reload` the person runs `/hotkeys` again.
-  function showHotkeys() {
+  function addMetaNotice(text: string) {
     const last = model.sessionView.at(-1);
     const entry: SessionViewEntry = {
       kind: "notice",
-      id: `tui/hotkeys-${++hotkeysShown}`,
-      text: formatHotkeys(bindings, hints),
+      id: `tui/notice-${++metaNoticesAdded}`,
+      text,
       tone: "meta",
     };
-    hotkeys = [...hotkeys, { ...(last === undefined ? {} : { after: last.id }), entry }];
+    metaNotices = [...metaNotices, { ...(last === undefined ? {} : { after: last.id }), entry }];
   }
 
-  // The Session view of the model with the `/hotkeys` blocks in their places.
+  // The Session view of the model with the TUI's own notices in their places.
   function shownSessionView(): readonly SessionViewEntry[] {
-    if (hotkeys.length === 0) {
+    if (metaNotices.length === 0) {
       return model.sessionView;
     }
-    const blocksAfter = (id: string | undefined) =>
-      hotkeys.filter(({ after }) => after === id).map(({ entry }) => entry);
+    const noticesAfter = (id: string | undefined) =>
+      metaNotices.filter(({ after }) => after === id).map(({ entry }) => entry);
     return [
-      ...blocksAfter(undefined),
-      ...model.sessionView.flatMap((entry) => [entry, ...blocksAfter(entry.id)]),
+      ...noticesAfter(undefined),
+      ...model.sessionView.flatMap((entry) => [entry, ...noticesAfter(entry.id)]),
     ];
   }
 
@@ -1939,7 +2075,7 @@ export function mountTui(
     if (next.session.id !== previous.session.id) {
       position = FOLLOWING;
       toggled = undefined;
-      hotkeys = [];
+      metaNotices = [];
       input = {
         ...input,
         selected: undefined,
@@ -2112,6 +2248,9 @@ export function mountTui(
       autocomplete.updateSlashCommands(next.slashCommands ?? []);
       trackArrivals();
       pruneSettled();
+      if (next.projectTrust?.ask !== true && trustState().answered) {
+        input = { ...input, trust: { ...trustState(), answered: false } };
+      }
       const after = overlayKey();
       if (after !== undefined && after !== before) {
         lastActivity = now();

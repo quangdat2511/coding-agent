@@ -98,8 +98,8 @@ export function ApprovalOverlay({
   );
 }
 
-// An Extension Dialog, drawn in the slot of the Approval overlay: over the bottom of the Session
-// view, in a box as tall as its rows, with the rows above it and the scroll position underneath
+// An Extension Dialog, a login dialog or the Trust dialog, drawn in the slot of the Approval overlay:
+// over the bottom of the Session view, in a box as tall as its rows, with the rows above it and the scroll position underneath
 // unchanged. Its keys are in the bottom border, as the Prompt's are. The selected option is in
 // inverse video and a placeholder is dimmed; every row is padded to the full width for the reason
 // the Approval overlay's are.

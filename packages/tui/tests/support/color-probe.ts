@@ -2,9 +2,10 @@
 // decides once, when it loads, whether to write colors, and the test runner's own output is no
 // terminal. The probe draws the frame and prints the palette color of each probed text as JSON.
 import { writeSync } from "node:fs";
-import { QUIT_CONFIRMATION } from "../../src/replies.ts";
+import { QUIET_MS } from "../../src/input.ts";
+import { describeTrustRefusal, QUIT_CONFIRMATION } from "../../src/replies.ts";
 import { colorOf, createTestTerminal, KEYS, type TestTerminal } from "./terminal.ts";
-import { HOME, mountOn, recordingHandlers, SESSION, unmountTui } from "./tui.ts";
+import { HOME, manualClock, mountOn, recordingHandlers, SESSION, unmountTui } from "./tui.ts";
 
 const COLUMNS = 84;
 // Tall enough for the picker's heading, the blank row under it and a row of each status.
@@ -37,6 +38,7 @@ const PICKER_NAMES = {
   free: "free one",
 } as const;
 
+const clock = manualClock();
 const terminal = createTestTerminal(COLUMNS, ROWS);
 const tui = mountOn(
   terminal,
@@ -48,6 +50,8 @@ const tui = mountOn(
     session: { ...SESSION, root: `${HOME}/shop` },
   },
   recordingHandlers({
+    "session.submit": async () => ({ ok: true, handled: true, exportedPath: "/page.html" }),
+    "trust.decide": async () => ({ ok: false, reason: { code: "write_failed" } }),
     "session.list": () =>
       Promise.resolve({
         ok: true as const,
@@ -71,6 +75,8 @@ const tui = mountOn(
         ],
       }),
   }).handlers,
+  {},
+  { now: clock.now },
 );
 await tui.flush();
 const colors: Record<string, number | null> = {
@@ -123,6 +129,21 @@ for (const percent of [70, 71, 90, 91]) {
   colors[`context${percent}`] = colorOf(terminal, `${percent}%/1.0k`);
 }
 colors.statusTone = colorOf(terminal, "status cyan");
+tui.update({ sessionView: [], session });
+await terminal.press("/export", KEYS.enter);
+await tui.flush();
+colors.exported = colorOf(terminal, "Session exported to /page.html");
+const projectTrust = {
+  repoRoot: "/shop",
+  state: { decision: "undecided", source: "none" },
+  resources: [],
+  ask: true,
+} as const;
+tui.update({ sessionView: [], session, projectTrust });
+clock.advance(QUIET_MS);
+await terminal.press(KEYS.enter);
+await tui.flush();
+colors.trustRefusal = colorOf(terminal, describeTrustRefusal({ code: "write_failed" }));
 // The Session picker's marks, and which rows are dimmed.
 tui.update({ sessionView: [], session });
 await terminal.press("\u0012");

@@ -9,6 +9,7 @@ import {
   settingsMode,
 } from "./settings-state.ts";
 import type { ThinkingLevelState } from "./thinking-level-mode.ts";
+import type { TrustDialogState } from "./trust-dialog.ts";
 import type { PendingApproval, TuiSessionHolder, TuiSessionListEntry } from "./types.ts";
 
 // The input policy: which mode has the keyboard and what each key press or paste means in it. It
@@ -22,9 +23,9 @@ import type { PendingApproval, TuiSessionHolder, TuiSessionListEntry } from "./t
 // or delete (the queue selection mode), "edit" types the new text of a queued item, "picker" picks
 // a Session to resume in the Session picker, "settings" picks a setting in /settings,
 // "settingsFilter" types the filter of its list and "settingsEdit" the new value of a setting,
-// "approval" decides the pending Approval, "reason" types why it is denied and "dialog" answers the
-// Extension Dialog on top. The Approval overlay and an Extension Dialog take the keys from any other
-// mode, which comes back once they are decided.
+// "approval" decides the pending Approval, "reason" types why it is denied, "dialog" answers the
+// Extension Dialog on top and "trust" answers the Trust dialog. The Approval overlay and the dialogs
+// take the keys from any other mode, which comes back once they are decided.
 export type InputMode =
   | "prompt"
   | "queue"
@@ -35,7 +36,8 @@ export type InputMode =
   | SettingsMode
   | "approval"
   | "reason"
-  | "dialog";
+  | "dialog"
+  | "trust";
 
 // What the dialog on top asks for, which decides its keys.
 export type DialogKind = OverlayDialog["kind"];
@@ -86,6 +88,7 @@ export interface InputState {
   // The Extension Dialogs the person answered. Each closes at once, before dialog.resolve replies,
   // and stays closed until the model no longer lists it.
   readonly settledDialogs?: ReadonlySet<string>;
+  readonly trust?: TrustDialogState;
   // Set by a press that would discard waiting Follow-ups, to their number: the next key, if it is
   // the same press, sends that number (ADR 0009 §8.6). Ctrl+N asks for a new Session, and Enter in
   // the Session picker for the Session it names.
@@ -95,12 +98,16 @@ export interface InputState {
 }
 
 // `approval` and `dialog` are the ones on top: of a pending Approval and the pending Extension
-// Dialogs, whichever came first has the keys (ADR 0011 §5.2).
+// Dialogs, whichever came first has the keys (ADR 0011 §5.2). The Trust dialog comes before both.
 export function inputMode(
   state: InputState,
   approval: PendingApproval | undefined,
   dialog?: OverlayDialog,
+  trustShown = false,
 ): InputMode {
+  if (trustShown) {
+    return "trust";
+  }
   if (approval === undefined || approval.approvalId === state.decided) {
     if (dialog !== undefined) {
       return "dialog";
@@ -329,6 +336,7 @@ const MODES: Record<InputMode, ModePolicy> = {
     key: (input, key, _bindings, kind) => routeDialogKey(input, key, kind),
     paste: pasteInDialog,
   },
+  trust: { key: (input, key) => routeDialogKey(input, key, "select"), paste: () => [] },
 };
 
 // `input` and `key` are what Ink's useInput passes: the typed text, empty for a named key such as

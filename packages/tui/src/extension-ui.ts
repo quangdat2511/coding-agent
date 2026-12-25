@@ -152,8 +152,8 @@ export function widgetRows(
 
 // The marker in front of the text of an input and of a select option's selection.
 export const FIELD_MARKER = "› ";
-const SELECTED_MARKER = "▸ ";
-const UNSELECTED_MARKER = "  ";
+export const SELECTED_MARKER = "▸ ";
+export const UNSELECTED_MARKER = "  ";
 
 type ExtensionDialogContent = PendingExtensionDialog extends infer Dialog
   ? Dialog extends PendingExtensionDialog
