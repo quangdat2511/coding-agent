@@ -410,6 +410,10 @@ function createRoutingCalls({ options, view, request, signal }: RoutingCallsInpu
   };
 }
 
+type Ended =
+  | { readonly kind: "returned"; readonly result: ExtensionVirtualModelRoutingResult }
+  | { readonly kind: "threw"; readonly error: unknown };
+
 type Picked = {
   readonly model: ModelId;
   readonly thinkingLevel?: ThinkingLevel;
@@ -499,15 +503,27 @@ export function createVirtualModelRouter(options: VirtualModelRouterOptions): Vi
         signal: abort.signal,
         callModel: calls.callModel,
       });
-      const picking = Promise.resolve().then(async () => {
+      const picking = Promise.resolve().then(async (): Promise<Ended> => {
         try {
           const returned = pick(input);
           // Awaiting a plain result would let a call that `route` left in a microtask start first.
-          if (!isPromiseLike(returned)) return { kind: "returned", result: returned } as const;
+          if (!isPromiseLike(returned)) return { kind: "returned", result: returned };
           calls.returnedPromise();
-          return { kind: "returned", result: await returned } as const;
+          // `await` sees a Promise subclass or another thenable later than its own `then` does.
+          return await new Promise<Ended>((resolve) => {
+            returned.then(
+              (result) => {
+                calls.close();
+                resolve({ kind: "returned", result });
+              },
+              (error: unknown) => {
+                calls.close();
+                resolve({ kind: "threw", error });
+              },
+            );
+          });
         } catch (error) {
-          return { kind: "threw", error } as const;
+          return { kind: "threw", error };
         } finally {
           calls.close();
         }
