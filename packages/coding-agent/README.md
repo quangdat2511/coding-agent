@@ -342,7 +342,8 @@ Compaction, because it reads the [Session file](#session-files) and changes noth
 - A Session that is not being saved, for example after a write to its file failed, is refused: the
   page would miss the Coding Tasks that are only in memory.
 
-`src/session-export.ts` writes the page, and the `session.export` Action calls it.
+`src/session-export.ts` writes the page, and the `session.export` Action calls it. To export a
+Session without opening it, use [`coding-agent export`](#exporting-a-saved-session).
 
 ### Worktrees
 
@@ -1128,6 +1129,43 @@ folder is gone, even if its branch is kept, and with "--worktree needs a git rep
 one. To find the Worktree folder it runs git, so this form goes through the
 [process hardening](#process-hardening) first and starts git as the interactive path does.
 
+## Exporting a saved Session
+
+`coding-agent export` writes a saved Session as the page that [`/export`](#exporting-a-session)
+writes, without opening the TUI ([ADR 0019](../../docs/adr/0019-session-export.md) §4.2).
+`runExport` in `src/export-command.ts` implements it.
+
+```text
+coding-agent export <session-id> [--output <file>] [--repo-root <dir>] [--worktree <name>]
+```
+
+| Option | | |
+| --- | --- | --- |
+| `<session-id>` | required | the Session's id, or the start of it that [`coding-agent sessions`](#listing-sessions) shows |
+| `--output <file>` | optional | the page, which must end in `.html` or `.htm`; defaults to `coding-agent-session-<id>.html` in the working directory |
+| `--repo-root <dir>` | optional | the Repository Root; defaults to the working directory |
+| `--worktree <name>` | optional | export a Session of that Worktree of the repository |
+
+It prints the absolute path of the page on standard output.
+
+| Result | Exit code |
+| --- | --- |
+| The page is written | 0 |
+| The page cannot be written | 1 |
+| A usage error, an `--output` that is no `.html` or `.htm` file, or a Session that is not found or is refused | 2 |
+| An internal error | 70 |
+
+- Only the Sessions of the Repository Root, or of the Worktree, are searched. An id that starts
+  more than one of them exits 2 with the candidates.
+- It takes no Session lock, so it also exports a Session that another Coding Agent has open, as far
+  as that Session is saved.
+- A `damaged` or `newer` Session is refused, as when it is resumed.
+- No Extension is loaded, so Extension Tool Results show their text, and the page says so.
+- It reads no Settings File, Models File, Credentials File or Trust Store and makes no network
+  request. A provider credential set in the environment is replaced with `[redacted]`.
+- Like `coding-agent sessions`, it goes through the [process hardening](#process-hardening) only
+  with `--worktree`, which runs git.
+
 ## Listing models
 
 `coding-agent models` prints the models that Coding Agent can use now, without a network request
@@ -1728,9 +1766,10 @@ then update the table above.
 On Linux, the Coding Agent process marks itself non-dumpable as soon as its arguments parse. This
 is rule 2 of [ADR 0001 §8](../../docs/adr/0001-tool-contracts-and-safety-policy.md). Right after
 argument parsing, `main` in `src/cli.ts` calls `markProcessNonDumpable` from `src/non-dumpable.ts`.
-A usage error exits 2 before this step and starts no child. `--version` and
-[`coding-agent sessions`](#listing-sessions) also run before it, since neither starts a child.
-`coding-agent sessions --worktree <name>` starts git, so it runs after this step. The
+A usage error exits 2 before this step and starts no child. `--version`,
+[`coding-agent sessions`](#listing-sessions) and
+[`coding-agent export`](#exporting-a-saved-session) also run before it, since none starts a child.
+With `--worktree <name>`, the last two start git, so they run after this step. The
 step comes before configuration and the dispatch of the two entry points. Thus it precedes every
 Tool Call and Verification child, on both entry points and under both Approval Policies. When they
 load, the modules that `src/cli.ts` imports must not start a child, because they run before `main`.

@@ -15,12 +15,15 @@ import { type InteractiveOptions, runInteractive } from "../src/interactive.ts";
 import type { InteractiveArgs } from "../src/interactive-args.ts";
 import { sessionsFolder } from "../src/sessions-folder.ts";
 import { awaitApproval, awaitIdle, type FakeTui, fakeTui, waitFor } from "./support/fake-tui.ts";
+import { bunLikeShebang, runProcess } from "./support/process.ts";
 import { hang, withProvider } from "./support/recorded-provider.ts";
 import { scriptedAgent } from "./support/scripted-agent.ts";
 import {
+  compactionLine,
   eventLine,
   headerLine,
   promptLine,
+  queuedLine,
   runLines,
   SAVED_SESSION_ID,
   writeSessionLines,
@@ -689,6 +692,63 @@ describe("interactive Built-in Slash Commands", () => {
     });
     expect(await readFile(path, "utf8")).toContain("run [succeeded]");
     expect(await run.quit()).toBe(0);
+  });
+
+  it("shows the Session view that coding-agent export shows while this process holds the Session", async () => {
+    const usage = { inputTokens: 900, outputTokens: 100 };
+    await writeSessionLines(sessionsFolder(agentHome, repoRoot), SAVED_SESSION_ID, [
+      headerLine(SAVED_SESSION_ID, repoRoot),
+      promptLine(),
+      ...runLines("run-1", "Fix the <login> redirect", "11:00"),
+      compactionLine({
+        occurredAt: "2026-12-02T11:10:00.000Z",
+        compactionId: "manual-1",
+        usage,
+        outcome: "completed",
+        summary: { role: "user", content: "Notes on the redirect" },
+        cutPoint: 2,
+        details: {
+          notes: "Notes on the redirect",
+          readFiles: ["login.ts"],
+          modifiedFiles: ["redirect.ts"],
+          contextTokensBefore: 180_000,
+          contextTokensAfter: 24_000,
+        },
+      }),
+      eventLine("run-2", 1, "12:00:01", "run_started", {
+        task: { objective: "Run the tests" },
+        carriedMessages: 1,
+      }),
+      queuedLine("run-2", 2, "12:00:02", "call-1", "provider-1"),
+      eventLine("run-2", 3, "12:00:03", "tool_call_completed", {
+        toolCallId: "call-1",
+        outcome: "succeeded",
+        result: { toolCallId: "call-1", toolName: "bash", content: "3 pass", isError: false },
+      }),
+    ]);
+    const viewIn = (page: string) => page.match(/<main>.*<\/main>/s)?.[0];
+
+    await withProvider(hang, async () => {
+      const run = await startInteractive({ args: { continueLatest: true } });
+      await run.ready;
+      expect(await submit(run.tui, "/export tui.html")).toMatchObject({ ok: true });
+      const exported = await runProcess(
+        [
+          ...bunLikeShebang,
+          join(import.meta.dir, "..", "src", "cli.ts"),
+          ...["export", SAVED_SESSION_ID, "--output", "cli.html"],
+        ],
+        { cwd: repoRoot, env: { CODING_AGENT_HOME: agentHome } },
+      );
+      expect(exported).toMatchObject({ exitCode: 0, stderr: "" });
+
+      const view = viewIn(await readFile(join(repoRoot, "cli.html"), "utf8"));
+      expect(view).toContain("Fix the &lt;login&gt; redirect");
+      expect(view).toContain("Notes on the redirect");
+      expect(view).toContain("3 pass");
+      expect(view).toBe(viewIn(await readFile(join(repoRoot, "tui.html"), "utf8")));
+      expect(await run.quit()).toBe(0);
+    });
   });
 
   it("puts what a loaded Extension renders, and no credential, on the page of /export", async () => {

@@ -51,7 +51,9 @@ export interface ExportSessionOptions {
 
 export type ExportSessionResult = Reply<
   { readonly path: string },
-  ExportRefusal | { readonly code: "damaged" } | { readonly code: "newer" }
+  | Exclude<ExportRefusal, { readonly code: "not_saved" }>
+  | { readonly code: "damaged" }
+  | { readonly code: "newer" }
 >;
 
 type Refused = Extract<ExportSessionResult, { readonly ok: false }>;

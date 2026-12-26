@@ -12,49 +12,18 @@ import {
 import { sessionsFolder } from "../src/sessions-folder.ts";
 import { READ_ONLY_RUN } from "./support/named-task.ts";
 import { noPseudoTerminal, noSignalHandlers } from "./support/platform.ts";
-import { bunLikeShebang, withTemporaryDirectory } from "./support/process.ts";
+import { withTemporaryDirectory } from "./support/process.ts";
+import { startLockTaker } from "./support/session-lock-taker.ts";
 
 // ADR 0009 §10: the Session lock with real Bun processes and real files, with CODING_AGENT_HOME in
 // a temporary folder. CI runs them on Linux and Windows for each pull request, and on macOS after
 // each push to main.
 
-const takeLock = join(import.meta.dir, "support", "take-session-lock.ts");
 const bin = join(import.meta.dir, "..", "src", "cli.ts");
 const SESSION_ID = "0b8f7a2e-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
 
-interface Outcome {
-  readonly outcome: "acquired" | "held" | "failed";
-  readonly pid: number;
-}
-
-// A child that takes the lock at `startAt` and holds it until its standard input closes.
-function startTaker(home: string, root: string, startAt = 0) {
-  const child = Bun.spawn([...bunLikeShebang, takeLock, home, root, SESSION_ID, String(startAt)], {
-    env: { PATH: process.env.PATH ?? "" },
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const reader = child.stdout.getReader();
-  const decoder = new TextDecoder();
-  const outcome = (async (): Promise<Outcome> => {
-    let text = "";
-    while (!text.includes("\n")) {
-      const { value, done } = await reader.read();
-      if (done) {
-        const stderr = await new Response(child.stderr).text();
-        throw new Error(`the taker ended without an outcome: ${text}${stderr}`);
-      }
-      text += decoder.decode(value, { stream: true });
-    }
-    return JSON.parse(text.split("\n")[0] ?? "") as Outcome;
-  })();
-  const finish = async () => {
-    child.stdin.end();
-    await child.exited;
-  };
-  return { child, outcome, finish };
-}
+const startTaker = (home: string, root: string, startAt = 0) =>
+  startLockTaker(home, root, SESSION_ID, startAt);
 
 const lockPath = (home: string, root: string) =>
   join(sessionsFolder(home, root), `${SESSION_ID}.lock`);

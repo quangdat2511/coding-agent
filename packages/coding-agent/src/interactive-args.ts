@@ -34,9 +34,10 @@ import {
   TRUST_REPO_SETTINGS_FLAG,
   trustRepoSettingsFlagHelp,
   type UsageError,
+  WORKTREE_FLAG,
+  worktreeFlagProblem,
 } from "./flags.ts";
 import { sessionIdProblem } from "./session-id.ts";
-import { worktreeNameProblem } from "./worktree-name.ts";
 
 // `--worktree` was given: with the name to create or reopen, or without one, so that Coding Agent
 // generates a new name.
@@ -76,8 +77,6 @@ export type InteractiveArgs = Pick<AgentRunFlags, "repoRoot" | "thinking"> & {
 export type ParseInteractiveArgsResult =
   | { readonly ok: true; readonly args: InteractiveArgs }
   | UsageError;
-
-export const WORKTREE_FLAG = "--worktree";
 
 const CONTINUE_FLAG = "--continue";
 const CONTINUE_SHORT_FLAG = "-c";
@@ -189,10 +188,8 @@ export function parseInteractiveArgs(
     if (raw.worktree === "") {
       worktree = {};
     } else {
-      const unfit = worktreeNameProblem(raw.worktree);
-      if (unfit !== undefined) {
-        return fail(problem(WORKTREE_FLAG, `${WORKTREE_FLAG} "${raw.worktree}" ${unfit}`));
-      }
+      const unfit = worktreeFlagProblem(raw.worktree);
+      if (unfit !== undefined) return fail(unfit);
       worktree = { name: raw.worktree };
     }
   }

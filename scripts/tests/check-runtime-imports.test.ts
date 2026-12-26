@@ -32,7 +32,7 @@ afterEach(async () => {
 });
 
 describe("RUNTIME_IMPORT_ENTRIES", () => {
-  it("checks the leaf packages, the Ink-free TUI entries and the headless path", () => {
+  it("checks the leaf packages, the Ink-free TUI entries, the headless path and the export path", () => {
     expect(RUNTIME_IMPORT_ENTRIES.map(({ name, path }) => [name, path])).toEqual([
       ["@coding-agent/ai", "packages/ai/src/index.ts"],
       ["@coding-agent/agent-core", "packages/agent-core/src/index.ts"],
@@ -41,6 +41,7 @@ describe("RUNTIME_IMPORT_ENTRIES", () => {
       ["@coding-agent/tui/format", "packages/tui/src/format.ts"],
       ["@coding-agent/tui/session-html", "packages/tui/src/session-html.ts"],
       ["coding-agent headless path", "packages/coding-agent/src/headless.ts"],
+      ["coding-agent export path", "packages/coding-agent/src/export-command.ts"],
     ]);
   });
 
@@ -76,6 +77,35 @@ describe("the headless path", () => {
     expect(violations[0]).toStartWith("coding-agent headless path: forbidden runtime import: ");
     expect(violations[0]).toContain('"@coding-agent/tui"');
   });
+});
+
+describe("the export path", () => {
+  const exportPath = entryNamed("coding-agent export path");
+
+  it("may import the Ink-free TUI entries", async () => {
+    const root = await repository({
+      "packages/coding-agent/src/export-command.ts":
+        'export { formatTokens } from "@coding-agent/tui/format";\nexport { renderSessionViewHtml } from "@coding-agent/tui/session-html";\n',
+    });
+
+    expect(await findRuntimeImportViolations(root, exportPath)).toEqual([]);
+  });
+
+  it.each(["@coding-agent/tui", "ink", "react", "react/jsx-runtime"])(
+    "rejects %s, even when another module of the path imports it",
+    async (specifier) => {
+      const root = await repository({
+        "packages/coding-agent/src/export-command.ts": 'export * from "./session-export.ts";\n',
+        "packages/coding-agent/src/session-export.ts": `import { page } from "${specifier}";\nexport const html = page;\n`,
+      });
+
+      const violations = await findRuntimeImportViolations(root, exportPath);
+
+      expect(violations).toHaveLength(1);
+      expect(violations[0]).toStartWith("coding-agent export path: forbidden runtime import: ");
+      expect(violations[0]).toContain(`"${specifier}"`);
+    },
+  );
 });
 
 describe("the Session Export entry", () => {
