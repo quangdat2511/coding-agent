@@ -1,17 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { mkdir, readdir, readFile, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { nodeHostProbes } from "../../src/session-lock.ts";
 import { SETTINGS_LOCK_WAIT_MS } from "../../src/settings/lock.ts";
 import { SettingsManager } from "../../src/settings/manager.ts";
+import { deadPid, lockRecord, startIdleChild } from "../support/lock-holders.ts";
 import { onWindows } from "../support/platform.ts";
 import { bunLikeShebang, runProcess } from "../support/process.ts";
 import { type SettingsLayout, withSettingsLayout } from "./support.ts";
 
 // ADR 0016 §2.2 and its unrun assumptions: the `wx` lock of a Settings File with real Bun
 // processes, both run by Bun and compiled with `bun build --compile`, and real files. CI runs them
-// on Linux and Windows for each pull request, and on macOS after each push to main. On Windows the
-// writes also go through the real rename, with its retries on EPERM, EBUSY and EACCES.
+// on Linux, macOS and Windows for each pull request. On Windows the writes also go through the real
+// rename, with its retries on EPERM, EBUSY and EACCES.
 
 const writer = join(import.meta.dir, "..", "support", "write-settings.ts");
 const PROCESS_TEST_MS = 30_000;
@@ -101,46 +101,6 @@ function startWriter(
     },
   };
 }
-
-// A child that does nothing until its standard input closes, so its pid is alive meanwhile.
-function startIdleChild() {
-  const child = Bun.spawn([...bunLikeShebang, "-e", "await Bun.stdin.text()"], {
-    env: { PATH: process.env.PATH ?? "" },
-    stdin: "pipe",
-    stdout: "ignore",
-    stderr: "ignore",
-  });
-  return {
-    pid: child.pid,
-    end: async () => {
-      child.stdin.end();
-      await child.exited;
-    },
-  };
-}
-
-// The pid of a child that has exited and been reaped.
-async function deadPid(): Promise<number> {
-  const child = Bun.spawn([...bunLikeShebang, "-e", ""], {
-    env: { PATH: process.env.PATH ?? "" },
-    stdout: "ignore",
-    stderr: "ignore",
-  });
-  await child.exited;
-  return child.pid;
-}
-
-// The lock record that another process on this host would leave (see `src/settings/lock.ts`).
-const lockRecord = (pid: number): string =>
-  JSON.stringify({
-    schemaVersion: 1,
-    instanceId: "another-process",
-    pid,
-    hostname: nodeHostProbes.hostname(),
-    bootTime: nodeHostProbes.bootTime(),
-    acquiredAt: Date.now(),
-    token: "another-token",
-  });
 
 const json = async (path: string): Promise<unknown> => JSON.parse(await readFile(path, "utf8"));
 

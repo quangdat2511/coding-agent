@@ -296,6 +296,81 @@ describe("the disk Trust Store", () => {
     });
   });
 
+  const refused = (code: string) => Object.assign(new Error(`${code}: rename refused`), { code });
+
+  // A scanner or the search indexer holding the file makes Windows refuse a rename for a moment.
+  it.each(["EPERM", "EBUSY", "EACCES"])(
+    "on Windows, saves when a rename refused with %s goes through on a later try",
+    async (code) => {
+      await withTemporaryDirectory(async (directory) => {
+        let renames = 0;
+        const store = new DiskTrustStore({
+          home: directory,
+          now: () => NOW,
+          replace: {
+            platform: "win32",
+            sleep: async () => undefined,
+            rename: async (from, to) => {
+              renames += 1;
+              if (renames < 3) throw refused(code);
+              await rename(from, to);
+            },
+          },
+        });
+
+        const repoRoot = join(directory, "repo");
+        expect(await store.save(repoRoot, "trusted")).toMatchObject({ ok: true });
+
+        expect(renames).toBe(3);
+        const read = await store.read();
+        expect(read.kind === "loaded" && [...read.roots.keys()]).toEqual([trustKeyOf(repoRoot)]);
+        expect(await readdir(directory)).toEqual([TRUST_STORE_FILE_NAME]);
+      });
+    },
+  );
+
+  it.each(["win32", "linux"] as const)(
+    "on %s, a rename that keeps failing leaves the file as it was and no temporary file",
+    async (platform) => {
+      await withTemporaryDirectory(async (directory) => {
+        const store = new DiskTrustStore({
+          home: directory,
+          now: () => NOW,
+          replace: {
+            platform,
+            sleep: async () => undefined,
+            rename: async () => {
+              throw refused("EBUSY");
+            },
+          },
+        });
+        const text = '{ "version": 1, "roots": {} }\n';
+        await writeFile(store.path, text);
+
+        expect(await store.save(join(directory, "repo"), "trusted")).toEqual({
+          ok: false,
+          code: "write_failed",
+          message: `Could not save the Project Trust decision to ${store.path}: it cannot be written.`,
+        });
+
+        expect(await readFile(store.path, "utf8")).toBe(text);
+        expect(await readdir(directory)).toEqual([TRUST_STORE_FILE_NAME]);
+      });
+    },
+  );
+
+  it("keeps one decision for every spelling of a Windows root", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const store = new DiskTrustStore({ home: directory, platform: "win32", now: () => NOW });
+      await store.save("D:\\Work\\App", "trusted");
+      await store.save("d:/work/app", "untrusted");
+
+      expect(JSON.parse(await readFile(store.path, "utf8")).roots).toEqual({
+        "d:\\work\\app": { decision: "untrusted", decidedAt: NOW.toISOString() },
+      });
+    });
+  });
+
   it("refuses to save while another process holds the lock, and names no content", async () => {
     await withTemporaryDirectory(async (directory) => {
       const store = storeIn(directory);

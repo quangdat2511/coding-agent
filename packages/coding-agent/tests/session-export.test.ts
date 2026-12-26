@@ -13,6 +13,8 @@ import { noModeBits, permissionsIgnored, symlinksDisallowed } from "./support/pl
 import { withTemporaryDirectory } from "./support/process.ts";
 import {
   compactionLine,
+  compactionUsage,
+  completedCompaction,
   eventLine,
   headerLine,
   promptLine,
@@ -132,8 +134,6 @@ describe("the page of exportSession", () => {
   });
 
   it("has the compaction rows that the Session view has after resume", async () => {
-    const summary = { role: "user", content: "<compaction_summary>notes</compaction_summary>" };
-    const usage = { inputTokens: 900, outputTokens: 120 };
     const automatic = (sequence: number, compactionId: string, reason: string, data: object) => [
       eventLine("run-2", sequence, `12:00:0${sequence}`, "compaction_started", {
         compactionId,
@@ -141,34 +141,21 @@ describe("the page of exportSession", () => {
       }),
       eventLine("run-2", sequence + 1, `12:00:0${sequence + 1}`, "compaction_completed", {
         compactionId,
-        usage,
         ...data,
       }),
     ];
-    const completed = (notes: string) => ({
-      outcome: "completed",
-      summary,
-      cutPoint: 1,
-      details: {
-        notes,
-        readFiles: ["src/login.ts"],
-        modifiedFiles: ["src/redirect.ts"],
-        contextTokensBefore: 180_000,
-        contextTokensAfter: 24_000,
-      },
-    });
     const lines = [
       ...SESSION,
       eventLine("run-2", 1, "12:00:01", "run_started", {
         task: { objective: "Add a test" },
         carriedMessages: 2,
       }),
-      ...automatic(2, "automatic", "threshold", completed("Threshold notes")),
-      ...automatic(4, "overflow", "overflow", completed("Overflow notes")),
+      ...automatic(2, "automatic", "threshold", completedCompaction("Threshold notes")),
+      ...automatic(4, "overflow", "overflow", completedCompaction("Overflow notes")),
       eventLine("run-2", 6, "12:00:06", "run_settled", {
         result: {
           outcome: "succeeded",
-          usage,
+          usage: compactionUsage,
           workspaceChanged: false,
           partialChangesPossible: false,
           lastSequence: 6,
@@ -177,8 +164,7 @@ describe("the page of exportSession", () => {
       compactionLine({
         occurredAt: "2026-12-02T12:10:00.000Z",
         compactionId: "manual-1",
-        usage,
-        ...completed("Manual notes"),
+        ...completedCompaction("Manual notes"),
       }),
       compactionLine({
         occurredAt: "2026-12-02T12:11:00.000Z",

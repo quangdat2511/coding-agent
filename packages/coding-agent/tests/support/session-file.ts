@@ -55,6 +55,25 @@ export const recordLine = (record: string, fields: object): string =>
 export const compactionLine = (fields: object): string =>
   JSON.stringify({ schemaVersion: 2, record: "compaction", ...fields });
 
+// The usage of the summary request of a compaction (ADR 0013).
+export const compactionUsage = { inputTokens: 900, outputTokens: 120 };
+
+// The fields of a compaction that completed with these notes, for a `compaction_completed` Run
+// Event or a compaction line. A file name with `<` and `>` shows that the page escapes it.
+export const completedCompaction = (notes: string) => ({
+  outcome: "completed",
+  summary: { role: "user", content: "<compaction_summary>notes</compaction_summary>" },
+  cutPoint: 1,
+  usage: compactionUsage,
+  details: {
+    notes,
+    readFiles: ["src/login.ts", "docs/<design>.md"],
+    modifiedFiles: ["src/redirect.ts"],
+    contextTokensBefore: 180_000,
+    contextTokensAfter: 24_000,
+  },
+});
+
 export const headerLine = (sessionId: string, repoRoot: string): string =>
   recordLine("header", { sessionId, createdAt: CREATED_AT, repoRoot });
 

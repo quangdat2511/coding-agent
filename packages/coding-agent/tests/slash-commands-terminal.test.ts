@@ -4,35 +4,22 @@
 import { describe, expect, it } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { Terminal } from "@xterm/headless";
 import { noPseudoTerminal } from "./support/platform.ts";
-import {
-  startOnTerminal,
-  TERMINAL_COLUMNS,
-  TERMINAL_ROWS,
-  withTemporaryDirectory,
-} from "./support/process.ts";
+import { withTemporaryDirectory } from "./support/process.ts";
 import { replayCli, replayEnv, replayModelFlags, sentBodies } from "./support/replay-cli.ts";
+import {
+  KITTY_QUERY_WINDOW_MS,
+  startOnScreen,
+  type TerminalScreen,
+} from "./support/terminal-screen.ts";
 
 const ENTER = "\r";
 const TAB = "\t";
 const BACKSPACE = "\u007f";
 
-// The TUI turns mouse reporting on once its keys are read in raw mode. Keys typed before that are
-// echoed by the terminal itself, and then read a second time.
-const READS_KEYS = "\u001b[?1000h";
-// Ink asks whether the terminal speaks the kitty keyboard protocol and waits this long for an
-// answer, which no one here gives. It reads a key typed meanwhile twice, so the test types after it.
-const KITTY_QUERY_WINDOW_MS = 500;
-
-interface TerminalDriver {
-  // Types text or one key. A test waits for its effect on the screen before the next.
-  press(keys: string): void;
-  // Waits until `done` holds for the rows on the screen, and hands them back.
-  see(done: (screen: string) => boolean, what: string): Promise<string>;
+interface TerminalDriver extends Pick<TerminalScreen, "press" | "see" | "exited"> {
   // The bodies of the requests the provider was sent.
   sent(): Promise<{ readonly contents: unknown }[]>;
-  readonly exited: Promise<number>;
 }
 
 // Starts the executable in a repository with two Prompt Templates: /review takes a required
@@ -47,55 +34,24 @@ async function onTerminal(drive: (driver: TerminalDriver) => Promise<void>): Pro
     await Bun.write(join(prompts, "blank.md"), '---\nargument-hint: "[text]"\n---\n$1');
     const sentDir = join(root, "sent");
     await mkdir(sentDir);
-    const { child, output, write } = startOnTerminal([...replayCli, ...replayModelFlags], {
+    const screen = startOnScreen([...replayCli, ...replayModelFlags], {
       cwd: root,
       env: { ...replayEnv(root, sentDir), CODING_AGENT_OFFLINE: "1" },
     });
-    const terminal = new Terminal({
-      cols: TERMINAL_COLUMNS,
-      rows: TERMINAL_ROWS,
-      allowProposedApi: true,
-    });
-    let drawn = 0;
-    const screen = async () => {
-      const all = output();
-      const chunk = all.slice(drawn);
-      drawn = all.length;
-      await new Promise<void>((resolve) => terminal.write(chunk, resolve));
-      const buffer = terminal.buffer.active;
-      return Array.from(
-        { length: TERMINAL_ROWS },
-        (_, row) => buffer.getLine(buffer.viewportY + row)?.translateToString(true) ?? "",
-      ).join("\n");
-    };
-    const see: TerminalDriver["see"] = async (done, what) => {
-      const end = Date.now() + 15_000;
-      let shown = await screen();
-      while (!done(shown)) {
-        if (child.exitCode !== null || Date.now() > end) {
-          throw new Error(`no ${what} (exit code ${child.exitCode}); the screen showed:\n${shown}`);
-        }
-        await Bun.sleep(20);
-        shown = await screen();
-      }
-      return shown;
-    };
     try {
-      await see(
-        (shown) => output().includes(READS_KEYS) && shown.includes("● idle"),
+      await screen.see(
+        (shown) => screen.readsKeys() && shown.includes("● idle"),
         "first frame that reads keys",
       );
       await Bun.sleep(KITTY_QUERY_WINDOW_MS);
       await drive({
-        see,
-        press: write,
+        see: screen.see,
+        press: screen.press,
         sent: () => sentBodies(sentDir),
-        exited: child.exited,
+        exited: screen.exited,
       });
     } finally {
-      child.kill("SIGKILL");
-      await child.exited;
-      terminal.dispose();
+      await screen.stop();
     }
   });
 }
