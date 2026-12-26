@@ -491,8 +491,8 @@ export interface SessionController {
   notice(text: string, tone?: ExtensionTone): void;
   // Resolves once app.quit has been accepted.
   readonly quitRequested: Promise<void>;
-  // Resolves once no Agent Run is active. A Follow-up that opens its run as the last one settles
-  // keeps it pending.
+  // Resolves once no Agent Run is active and no trust choice is being saved. A Follow-up that opens
+  // its run as the last one settles keeps it pending.
   idle(): Promise<void>;
   // Runs the handler of an Extension Shortcut, `ext.<extension>.<name>` (ADR 0011 §5.4). It is not
   // an Action: the client's key table binds the key, and a handler that waits for a dialog keeps
@@ -1060,6 +1060,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // Called, and emptied, each time `switching`, `transitioning` or `reloading` is cleared, so a
   // `trust.decide` can wait for the Session switch or Extension Reload under way.
   const onUnderWayEnd: (() => void)[] = [];
+  // The trust choices being made. `idle()` waits for them, so a Quit does not lose a choice.
+  const trustChoices = new Set<Promise<TrustWriteFailed | undefined>>();
   // Incremented on Session switch (`adopt`) and `extensions.reload` to reject stale async `submit`s.
   let sessionGeneration = 0;
   let modelSelectionRevision = 0;
@@ -2708,21 +2710,22 @@ export function createSessionController(options: SessionControllerOptions): Sess
     for (const wake of onUnderWayEnd.splice(0)) wake();
   }
 
-  // Resolves once no Session switch, Extension Reload or sign-in is under way, since each refuses
-  // the reload that applies a trust choice, or once the controller stops. A sign-in can wait for
-  // the person, and `stop()` cancels it.
-  async function nothingUnderWay(): Promise<void> {
-    while (!stopping) {
-      if (signingIn()) {
-        await options.logins?.idle();
-      } else if (switching || transitioning || reloading) {
-        const ended = Promise.withResolvers<void>();
-        onUnderWayEnd.push(ended.resolve);
-        await ended.promise;
-      } else {
-        return;
-      }
+  // A Session switch, an Extension Reload or a sign-in under way refuses the reload that applies a
+  // trust choice.
+  function underWay(): boolean {
+    return signingIn() || switching || transitioning || reloading;
+  }
+
+  // Resolves once the sign-in, Session switch or Extension Reload under way ends, or once the
+  // controller stops. A sign-in can wait for the person, and `stop()` cancels it.
+  async function nextEnd(): Promise<void> {
+    if (signingIn()) {
+      await options.logins?.idle();
+      return;
     }
+    const ended = Promise.withResolvers<void>();
+    onUnderWayEnd.push(ended.resolve);
+    await ended.promise;
   }
 
   function trustRefusal() {
@@ -2732,8 +2735,21 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return undefined;
   }
 
-  // Never rejects: a choice that cannot be made is a `write_failed` refusal.
+  // Never rejects: a choice that cannot be made is a `write_failed` refusal. `idle()` waits for it.
   async function makeTrustChoice(
+    projectTrust: Pick<ProjectTrust, "decide">,
+    choice: ProjectTrustChoice,
+  ): Promise<TrustWriteFailed | undefined> {
+    const making = tryTrustChoice(projectTrust, choice);
+    trustChoices.add(making);
+    try {
+      return await making;
+    } finally {
+      trustChoices.delete(making);
+    }
+  }
+
+  async function tryTrustChoice(
     projectTrust: Pick<ProjectTrust, "decide">,
     choice: ProjectTrustChoice,
   ): Promise<TrustWriteFailed | undefined> {
@@ -2761,11 +2777,13 @@ export function createSessionController(options: SessionControllerOptions): Sess
     // A `/reload` that runs now read the decision before this choice, and its Trust dialog can be
     // answered before it ends. It ends first, and this choice then reloads again. A Session switch
     // or a sign-in under way ends first too, so the reload is not refused after the choice is saved.
-    await nothingUnderWay();
+    while (!stopping && underWay()) await nextEnd();
+    // No await comes between the last check and `beginReload()`, so no other Action starts a
+    // reload, a Session switch or a sign-in in between.
     const after = trustRefusal();
     if (after !== undefined) return after;
-    // `reloading` stays set while the choice is saved, so no Agent Run, Manual Compaction or
-    // Session switch starts before the reload that applies it.
+    // `reloading` stays set while the choice is saved, so no Agent Run, Manual Compaction, Session
+    // switch or other reload starts before the reload that applies it.
     const endChoice = beginReload();
     let failure: TrustWriteFailed | undefined;
     try {
@@ -3210,9 +3228,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
     },
     notice: notify,
     quitRequested: quit.promise,
-    // A sign-in that already has its key still saves it.
+    // A sign-in that already has its key still saves it, and so does a trust choice under way.
     idle: async () => {
       await options.logins?.idle();
+      while (trustChoices.size > 0) await Promise.all(trustChoices);
       await idle?.promise;
     },
     runShortcut,

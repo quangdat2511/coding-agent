@@ -5,10 +5,12 @@ import {
   type ControllerUpdate,
   createSessionController,
   NO_PROJECT_TRUST,
+  RELOAD_UNDER_WAY,
   type SessionControllerOptions,
   type SessionExtensionsReloadResult,
   type SessionSwitch,
   type SessionSwitcher,
+  SWITCH_UNDER_WAY,
 } from "../src/session-controller.ts";
 import { createProjectTrust, type ProjectTrustService } from "../src/trust/project-trust.ts";
 import { InMemoryTrustStore, type TrustStore } from "../src/trust/store.ts";
@@ -42,6 +44,41 @@ async function resolvedTrust(store: TrustStore = newStore()): Promise<ProjectTru
   });
   await projectTrust.refresh();
   return projectTrust;
+}
+
+// A Trust Store whose saves wait for `release()`.
+function heldStore() {
+  const inner = newStore();
+  const saving = Promise.withResolvers<void>();
+  const store: TrustStore = {
+    path: inner.path,
+    read: () => inner.read(),
+    save: async (root, decision) => {
+      await saving.promise;
+      return await inner.save(root, decision);
+    },
+  };
+  return { store, release: () => saving.resolve() };
+}
+
+// A Session switcher whose `/new` opens the Session `new-1` once `lock` resolves.
+function newSessions(lock: Promise<void> = Promise.resolve()): SessionSwitcher {
+  const agent = scriptedAgent();
+  return {
+    list: async () => [],
+    async openNew(current) {
+      await lock;
+      const opened: SessionSwitch = {
+        ...current,
+        openRun: agent.open,
+        open: () => ({ id: "new-1", systemPrompt: "prompt", file: undefined }),
+        commit: () => {},
+        abandon: () => {},
+      };
+      return { ok: true, opened };
+    },
+    resume: async () => ({ ok: false, reason: { code: "not_found" } }),
+  };
 }
 
 const savedDecision = async (store: TrustStore) => {
@@ -254,17 +291,8 @@ describe("Session Controller trust.decide", () => {
   });
 
   it("starts no Agent Run while it saves the choice", async () => {
-    const inner = newStore();
-    const saving = Promise.withResolvers<void>();
-    const store: TrustStore = {
-      path: inner.path,
-      read: () => inner.read(),
-      save: async (root, decision) => {
-        await saving.promise;
-        return await inner.save(root, decision);
-      },
-    };
-    const projectTrust = await resolvedTrust(store);
+    const held = heldStore();
+    const projectTrust = await resolvedTrust(held.store);
     const { controller } = start({ projectTrust });
 
     const decided = controller.act("trust.decide", { choice: "trust" });
@@ -272,9 +300,84 @@ describe("Session Controller trust.decide", () => {
       ok: false,
       reason: { code: "reloading" },
     });
-    saving.resolve();
+    held.release();
     expect(await decided).toEqual({ ok: true, reload: RELOADED });
     expect(controller.state().run).toBeUndefined();
+  });
+
+  it("refuses a /reload or a Session switch asked while it saves the choice, and still reloads", async () => {
+    const held = heldStore();
+    const projectTrust = await resolvedTrust(held.store);
+    const { controller, calls } = start({ projectTrust, options: { sessions: newSessions() } });
+
+    const decided = controller.act("trust.decide", { choice: "trust" });
+    expect(await controller.act("extensions.reload", {})).toEqual({
+      ok: false,
+      reason: { code: "failed", message: RELOAD_UNDER_WAY },
+    });
+    expect(await controller.act("session.new", { discard: 0 })).toEqual({
+      ok: false,
+      reason: { code: "failed", message: SWITCH_UNDER_WAY },
+    });
+
+    held.release();
+    expect(await decided).toEqual({ ok: true, reload: RELOADED });
+    expect(await savedDecision(held.store)).toEqual(["trusted"]);
+    expect(calls).toEqual(["settings", "extensions trusted=true"]);
+  });
+
+  it("runs one reload at a time when two choices come one right after the other", async () => {
+    const store = newStore();
+    const projectTrust = await resolvedTrust(store);
+    let running = 0;
+    let most = 0;
+    const { controller, calls, notices } = start({
+      projectTrust,
+      holdReload: async () => {
+        running += 1;
+        most = Math.max(most, running);
+        await Bun.sleep(5);
+        running -= 1;
+      },
+    });
+
+    const first = controller.act("trust.decide", { choice: "distrust" });
+    const second = controller.act("trust.decide", { choice: "trust" });
+    expect(await first).toEqual({ ok: true, reload: RELOADED });
+    expect(await second).toEqual({ ok: true, reload: RELOADED });
+    expect(most).toBe(1);
+    expect(await savedDecision(store)).toEqual(["trusted"]);
+    expect(calls).toEqual([
+      "settings",
+      "extensions trusted=false",
+      "settings",
+      "extensions trusted=true",
+    ]);
+    expect(notices().filter(({ tone }) => tone === "warning")).toEqual([]);
+  });
+
+  it("idle() waits for a choice that is still being saved, so a Quit keeps it", async () => {
+    const held = heldStore();
+    const projectTrust = await resolvedTrust(held.store);
+    const { controller } = start({ projectTrust });
+
+    const decided = controller.act("trust.decide", { choice: "trust" });
+    controller.stop();
+    let settled = false;
+    const idle = controller.idle().then(() => {
+      settled = true;
+    });
+    await Bun.sleep(10);
+    expect(settled).toBe(false);
+
+    held.release();
+    await idle;
+    expect(await savedDecision(held.store)).toEqual(["trusted"]);
+    // The choice is kept, and the reload after it is refused, since the controller stops.
+    expect(await decided).toEqual({
+      ok: true,
+      reload: { ok: false, reason: { code: "stopping" } },
+    });
   });
 
   it("waits for a /reload under way, which read the old decision, and then reloads again", async () => {
@@ -309,23 +412,10 @@ describe("Session Controller trust.decide", () => {
     const store = newStore();
     const projectTrust = await resolvedTrust(store);
     const lock = Promise.withResolvers<void>();
-    const agent = scriptedAgent();
-    const sessions: SessionSwitcher = {
-      list: async () => [],
-      async openNew(current) {
-        await lock.promise;
-        const opened: SessionSwitch = {
-          ...current,
-          openRun: agent.open,
-          open: () => ({ id: "new-1", systemPrompt: "prompt", file: undefined }),
-          commit: () => {},
-          abandon: () => {},
-        };
-        return { ok: true, opened };
-      },
-      resume: async () => ({ ok: false, reason: { code: "not_found" } }),
-    };
-    const { controller, calls, notices } = start({ projectTrust, options: { sessions } });
+    const { controller, calls, notices } = start({
+      projectTrust,
+      options: { sessions: newSessions(lock.promise) },
+    });
 
     const switched = controller.act("session.new", { discard: 0 });
     const decided = controller.act("trust.decide", { choice: "trust" });

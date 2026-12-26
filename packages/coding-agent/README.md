@@ -102,7 +102,8 @@ A repository with no Gated Resource never asks. If a `/reload` finds a new Gated
 is no decision, the dialog asks then. `/trust` opens the dialog at any time, also during an Agent
 Run, to show the decision or change it. A choice is refused while an Agent Run or a Manual
 Compaction runs, and when `trust.json` cannot be written, and then nothing changes. A choice made
-during a `/reload`, a Session switch or a sign-in applies when that ends.
+during a `/reload`, a Session switch or a sign-in applies when that ends. Coding Agent exits only
+after a choice that it is saving is in `trust.json`.
 
 A Model Reference is case-sensitive. A known provider prefix takes
 precedence over a bare id. For a literal id such as `google/gemma-4-31b-it:free`, use
