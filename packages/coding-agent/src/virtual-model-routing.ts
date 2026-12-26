@@ -148,6 +148,12 @@ const REQUEST_FIELDS: ReadonlySet<string> = new Set([
 const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
+const isPromiseLike = <T>(value: T | PromiseLike<T>): value is PromiseLike<T> =>
+  value !== null &&
+  typeof value === "object" &&
+  "then" in value &&
+  typeof value.then === "function";
+
 interface CallRequest {
   readonly model: ModelId;
   readonly prompt: string;
@@ -477,12 +483,18 @@ export function createVirtualModelRouter(options: VirtualModelRouterOptions): Vi
         signal: abort.signal,
         callModel: calls.callModel,
       });
-      const picking = Promise.resolve()
-        .then(() => pick(input))
-        .then(
-          (result) => ({ kind: "returned", result }) as const,
-          (error: unknown) => ({ kind: "threw", error }) as const,
-        );
+      const picking = Promise.resolve().then(async () => {
+        try {
+          const returned = pick(input);
+          // Awaiting a plain result would let a call that `route` left in a microtask start first.
+          const result = isPromiseLike(returned) ? await returned : returned;
+          return { kind: "returned", result } as const;
+        } catch (error) {
+          return { kind: "threw", error } as const;
+        } finally {
+          calls.close();
+        }
+      });
       const ended = await Promise.race([picking, aborted]);
       calls.close();
       const leftRunning = calls.pending();
