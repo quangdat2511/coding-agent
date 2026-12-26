@@ -3401,6 +3401,50 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
       }
     });
 
+    it("keeps the model whose level an entry gave when the model was selected", async () => {
+      const path = join(repoRoot, "swapping.ts");
+      const provider = (id: string) => `api.registerProvider({ id: "${id}",
+        variant: "chat_completions", baseUrl: "http://127.0.0.1:9", apiKeyEnv: "OPENAI_API_KEY",
+        models: [{ id: "shared", thinkingLevels: { low: "low", high: "high", max: "high" } }] });`;
+      await writeFile(
+        path,
+        `export default (api) => {
+          api.on("input", ({ text }) => {
+            if (text === "swap") {
+              api.unregisterProvider("alpha");
+              ${provider("beta")}
+            } else {
+              ${provider("alpha")}
+            }
+            return { action: "handled" };
+          });
+        };`,
+      );
+      await saveScopedModels(lite.id, { model: "shared", thinkingLevel: "high" });
+      const run = start({
+        extensions: [path],
+        env: offlineEnv({ OPENAI_API_KEY: secret }),
+        prepare: undefined,
+        launcher: realLauncher(),
+      });
+      try {
+        await waitFor(() => run.tui.mounted(), "the TUI");
+        await submit(run.tui, "register");
+        const alpha = { provider: "alpha", id: "shared" };
+        expect(await run.tui.act("model.select", alpha)).toEqual({ ok: true });
+        expect(run.tui.latest().session.thinkingLevel).toBe("high");
+        await submit(run.tui, "swap");
+
+        expect(await run.tui.cycleModel("next")).toEqual({ ok: true });
+        expect(current(run.tui)).toMatchObject({ provider: "google", id: lite.id });
+        expect(await run.tui.cycleModel("next")).toMatchObject({
+          reason: { code: "no_other_scoped_model" },
+        });
+      } finally {
+        await quit(run);
+      }
+    });
+
     it("opens a new Session on a model that is gone with the level of its new entry", async () => {
       const path = join(repoRoot, "gone.ts");
       await writeFile(

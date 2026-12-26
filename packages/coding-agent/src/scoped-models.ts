@@ -58,9 +58,10 @@ export function createScopedModels(read: () => ScopedModelsSource, redact: Redac
   // The model that each entry's text named last, for the texts of the current entries only.
   let named: ReadonlyMap<string, ModelId> = new Map();
   let reloading = false;
-  function entries(): readonly ScopedEntry[] {
+  // Every use of the entries goes through here, so whichever comes first settles what they name.
+  function resolve(kept?: Model): readonly ScopedEntry[] {
     const source = read();
-    const resolved = resolveScopedModels(source, redact, named);
+    const resolved = resolveScopedModels(source, redact, named, kept);
     if (!reloading) {
       named = new Map(
         resolved.flatMap(({ model }, index) => {
@@ -72,18 +73,17 @@ export function createScopedModels(read: () => ScopedModelsSource, redact: Redac
     return resolved;
   }
   return {
-    entries,
+    entries: () => resolve(),
     thinkingLevelOf: (kept) =>
-      resolveScopedModels(read(), redact, named, kept).find(
-        ({ model }) => model?.provider === kept.provider && model.id === kept.id,
-      )?.thinkingLevel,
+      resolve(kept).find(({ model }) => model?.provider === kept.provider && model.id === kept.id)
+        ?.thinkingLevel,
     beginReload() {
-      entries();
+      resolve();
       reloading = true;
     },
     endReload() {
       reloading = false;
-      entries();
+      resolve();
     },
   };
 }

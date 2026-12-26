@@ -163,6 +163,20 @@ describe("the model that an entry names", () => {
     );
   });
 
+  it.each([
+    { name: "is registered", registered: [alpha] },
+    { name: "is gone but still the Session's", registered: [] },
+  ])("stays once the entry gave the level of a model that $name", ({ registered }) => {
+    const { source, models } = scoped("shared");
+    source.snapshot = withProviders(...registered);
+    const kept = { provider: "alpha", id: "shared", name: "Shared" };
+    expect(models.thinkingLevelOf(kept)).toBe("high");
+    source.snapshot = withProviders(beta);
+    expect(models.entries()).toMatchObject([
+      { cycles: false, model: { provider: "alpha", id: "shared" }, reason: { code: "unknown" } },
+    ]);
+  });
+
   it("is chosen again once the person has removed the entry", () => {
     const { source, models } = scoped("shared");
     models.entries();
