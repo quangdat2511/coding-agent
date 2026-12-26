@@ -1,14 +1,8 @@
 import type { renderTui, TuiHandle, TuiHandlers, TuiModel } from "@coding-agent/tui";
-import { messageOf } from "./diagnostics.ts";
 import type { ExtensionToolRenderers } from "./extensions/tools.ts";
 import { KEYBINDINGS_FILE_NAME } from "./keybindings-file.ts";
-import {
-  projectTuiSessionLogEntry,
-  type TuiProjectionOptions,
-  type TuiProjectionState,
-} from "./projection.ts";
+import { createSessionViewProjector } from "./projection.ts";
 import type { ControllerState, ControllerUpdate, SessionController } from "./session-controller.ts";
-import type { SessionLogEntry } from "./session-log.ts";
 import type { ProjectTrust } from "./trust/project-trust.ts";
 
 // The TUI adapter (ADR 0009 §7.1 and §7.2): it projects the Session Controller's updates into
@@ -59,16 +53,6 @@ export interface AttachedTui {
   // Stops the updates. The TUI stays up until its handle is unmounted.
   readonly detach: () => void;
 }
-
-const shownEntry = {
-  session_notice: "A Session notice",
-  reasoning: "Stored reasoning",
-  interrupted: "An interrupted Agent Run",
-  extension_message: "An Extension Message",
-  usage: "Usage entry",
-  compaction: "A compaction",
-  submission_not_started: "A Coding Task that did not start",
-} as const;
 
 // The model of a Session with nothing in its Session view yet.
 function emptyModel(state: ControllerState): TuiModel {
@@ -200,10 +184,6 @@ export function attachTui(
     trust === undefined ? next : { ...next, projectTrust: projectTrustModel(trust, redact) };
   // With `ask` set, the TUI mounts with the Trust dialog showing (ADR 0020 §7.2).
   let model = withTrust(emptyModel(controller.state()));
-  // Projection-only state owned by the adapter (not on TuiModel). Reset when a Session is opened.
-  let cacheWarmNotice: TuiProjectionState | undefined;
-  // Rows the adapter adds itself, when an entry cannot be shown.
-  let failures = 0;
 
   // `model` is the whole state, so a draw that failed is repaired by the next one. It gets no
   // notice of its own: a terminal that cannot draw the Session view cannot draw a notice either.
@@ -213,7 +193,7 @@ export function attachTui(
     } catch {}
   }
 
-  const projectionOptions: TuiProjectionOptions = {
+  const view = createSessionViewProjector({
     ...(options.renderersOf === undefined ? {} : { renderersOf: options.renderersOf }),
     ...(options.redact === undefined ? {} : { redact: options.redact }),
     ...(options.cacheWarmingNotices === undefined
@@ -231,43 +211,16 @@ export function attachTui(
             });
           },
         }),
-  };
-
-  // A failure here loses one entry from the display and never reaches the Agent Run.
-  function project(entry: SessionLogEntry, prev: TuiModel): TuiModel {
-    try {
-      const projected = projectTuiSessionLogEntry(entry, prev, projectionOptions, cacheWarmNotice);
-      cacheWarmNotice = projected.cacheWarmNotice;
-      return projected.model;
-    } catch (error) {
-      const shown =
-        "sequence" in entry ? `Event ${entry.sequence} (${entry.type})` : shownEntry[entry.type];
-      return {
-        ...prev,
-        sessionView: [
-          ...prev.sessionView,
-          {
-            kind: "notice",
-            id: `coding-agent/display-${++failures}`,
-            text: `${shown} could not be shown: ${messageOf(error)}`,
-          },
-        ],
-      };
-    }
-  }
+  });
 
   function receive(update: ControllerUpdate): void {
     switch (update.type) {
       case "opened":
         // A new or resumed Session is drawn again from an empty model.
-        cacheWarmNotice = undefined;
-        model = update.log.reduce(
-          (drawn, entry) => project(entry, drawn),
-          withTrust(emptyModel(update.state)),
-        );
+        model = view.redraw(update.log, withTrust(emptyModel(update.state)));
         break;
       case "appended":
-        model = project(update.entry, model);
+        model = view.project(update.entry, model);
         break;
       case "state":
         model = withState(model, update.state);
@@ -280,14 +233,8 @@ export function attachTui(
     draw();
   }
 
-  const onAction: TuiHandlers["onAction"] = (id, args) => {
-    if (id === "session.export") {
-      return Promise.reject(
-        new Error(`The Session Controller does not carry ${id} yet`),
-      ) as ReturnType<TuiHandlers["onAction"]>;
-    }
-    return controller.act(id, args as never) as ReturnType<TuiHandlers["onAction"]>;
-  };
+  const onAction: TuiHandlers["onAction"] = (id, args) =>
+    controller.act(id, args as never) as ReturnType<TuiHandlers["onAction"]>;
 
   const handle = render({
     model,

@@ -1,4 +1,4 @@
-import type { BuildInfo } from "./build-info.ts";
+import { shownBuild } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import { messageOf, type Redact } from "./diagnostics.ts";
 import { interruptedEntryOf, interruptedRunOf } from "./interrupted-run.ts";
@@ -94,11 +94,6 @@ export function resumeRefusedMessage(
 const LAST_RUN_CUT_OFF_NOTICE =
   "The last Coding Task was cut off when Coding Agent stopped unexpectedly. Its unfinished Tool " +
   "Calls are closed as not completed.";
-
-const COMMIT_LENGTH = 7;
-
-const shownBuild = ({ version, commit }: BuildInfo): string =>
-  `${version} (${commit?.slice(0, COMMIT_LENGTH) ?? "no commit"})`;
 
 function rebuildReason(
   saved: SystemPromptRecord | undefined,

@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TuiModel } from "@coding-agent/tui";
+import { Type } from "typebox";
 import type { AgentRunRequest } from "../src/agent-run-factory.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import type { BuiltinExtensionDescriptor } from "../src/extensions/loader.ts";
@@ -17,6 +18,7 @@ import { awaitApproval, awaitIdle, type FakeTui, fakeTui, waitFor } from "./supp
 import { hang, withProvider } from "./support/recorded-provider.ts";
 import { scriptedAgent } from "./support/scripted-agent.ts";
 import {
+  eventLine,
   headerLine,
   promptLine,
   runLines,
@@ -559,6 +561,7 @@ describe("interactive Built-in Slash Commands", () => {
         "new",
         "resume",
         "compact",
+        "export",
         "reload",
         "model",
         "thinking",
@@ -648,6 +651,112 @@ describe("interactive Built-in Slash Commands", () => {
     expect(await savedText()).not.toContain("hotkeys");
     expect(run.requests).toHaveLength(1);
     expect(await run.quit()).toBe(0);
+  });
+
+  it("writes the page with /export during an Agent Run, which goes on, but not before a Coding Task", async () => {
+    const run = await startScripted();
+    expect(await submit(run.tui, "/export")).toEqual({
+      ok: false,
+      reason: { code: "nothing_to_export" },
+    });
+
+    await submit(run.tui, "first task");
+    await awaitApproval(run.tui);
+    expect(await submit(run.tui, "/export notes.txt")).toEqual({
+      ok: false,
+      reason: { code: "invalid_path" },
+    });
+    const id = sessionId(run.tui);
+    const defaultPath = join(repoRoot, `coding-agent-session-${id}.html`);
+    expect(await submit(run.tui, "/export")).toEqual({
+      ok: true,
+      handled: true,
+      exportedPath: defaultPath,
+    });
+    expect(await readFile(defaultPath, "utf8")).toContain("first task");
+    expect(run.tui.latest().queue.items).toEqual([]);
+
+    await run.tui.act("run.resolveApproval", {
+      runId: run.tui.latest().run?.id ?? "",
+      approvalId: run.tui.latest().pendingApproval?.approvalId ?? "",
+      decision: "allow",
+    });
+    await awaitIdle(run.tui);
+    const path = join(repoRoot, "pages", "after.html");
+    expect(await run.tui.act("session.export", { path: "pages/after.html" })).toEqual({
+      ok: true,
+      path,
+    });
+    expect(await readFile(path, "utf8")).toContain("run [succeeded]");
+    expect(await run.quit()).toBe(0);
+  });
+
+  it("puts what a loaded Extension renders, and no credential, on the page of /export", async () => {
+    await writeSessionLines(sessionsFolder(agentHome, repoRoot), SAVED_SESSION_ID, [
+      headerLine(SAVED_SESSION_ID, repoRoot),
+      promptLine(),
+      eventLine("run-1", 1, "11:00:01", "run_started", {
+        task: { objective: "Record a note about sk-test-key" },
+        carriedMessages: 0,
+      }),
+      eventLine("run-1", 2, "11:00:02", "tool_call_queued", {
+        modelTurnId: "turn-1",
+        queueIndex: 0,
+        toolCall: {
+          id: "call-1",
+          providerId: "provider-1",
+          name: "audit_note",
+          arguments: '{"tag":"t1"}',
+        },
+      }),
+      eventLine("run-1", 3, "11:00:03", "tool_call_completed", {
+        toolCallId: "call-1",
+        outcome: "succeeded",
+        result: {
+          toolCallId: "call-1",
+          toolName: "audit_note",
+          content: "plain content",
+          isError: false,
+          details: { tag: "t1" },
+        },
+      }),
+    ]);
+    const extension: BuiltinExtensionDescriptor = {
+      id: "builtin:audit",
+      setup(api) {
+        api.registerTool({
+          name: "audit_note",
+          description: "Records an audit note.",
+          parameters: Type.Object({ tag: Type.String() }),
+          mutation: "read_only",
+          renderCall: (args) => `audit_note(${args.tag})`,
+          renderResult: (details) => [[{ text: `AUDIT ${details?.tag}`, tone: "accent" }]],
+          execute: async () => ({ isError: false, content: "plain content" }),
+        });
+      },
+    };
+
+    await withProvider(hang, async () => {
+      const run = await startInteractive({
+        args: { continueLatest: true },
+        builtins: [extension],
+      });
+      await run.ready;
+      expect(sessionId(run.tui)).toBe(SAVED_SESSION_ID);
+
+      const exportedPath = join(repoRoot, "page.html");
+      expect(await submit(run.tui, "/export page.html")).toEqual({
+        ok: true,
+        handled: true,
+        exportedPath,
+      });
+      const page = await readFile(exportedPath, "utf8");
+      expect(page).toContain("audit_note(t1)");
+      expect(page).toContain("AUDIT t1");
+      expect(page).toContain("Record a note about [redacted]");
+      expect(page).not.toContain("sk-test-key");
+      expect(await run.quit()).toBe(0);
+    });
   });
 
   it("refuses arguments on a zero-argument built-in and sends no Coding Task", async () => {

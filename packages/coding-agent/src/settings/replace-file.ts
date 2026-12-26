@@ -24,7 +24,7 @@ const RETRYABLE_RENAME = new Set(["EACCES", "EBUSY", "EPERM"]);
 
 // Writes `text` to a sibling temporary file and renames it over `target`, so a reader sees the old
 // text or the new text and never part of it. Without a `mode`, the new file gets the umask mode.
-// The caller holds the lock of `target` (ADR 0016 §2.2).
+// A caller that read `target` to make `text` holds its lock (ADR 0016 §2.2).
 export async function replaceFile(
   target: string,
   text: string,
