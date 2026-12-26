@@ -439,6 +439,8 @@ export async function runHeadlessWithDirectory(
             }),
       };
       if (runtimeForStartup === undefined) return undefined;
+      // A tool can change while the system prompt is built, so only changes before the build are in it.
+      const revisionBeforePrompt = toolRevision;
       const result = await prepareAgentRuns(
         {
           ...runSettings,
@@ -454,7 +456,7 @@ export async function runHeadlessWithDirectory(
       );
       if (!result.ok) return result;
       prepared = result;
-      preparedToolRevision = toolRevision;
+      preparedToolRevision = revisionBeforePrompt;
       return undefined;
     };
 

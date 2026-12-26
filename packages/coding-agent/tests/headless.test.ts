@@ -2926,6 +2926,28 @@ describe("a headless run on a Virtual Model", () => {
     );
   });
 
+  it("tells the model about a tool that the first system prompt section registered", async () => {
+    await runNamedTask(
+      inOrder([googleTurn({ text: "done" })]),
+      ({ result, sent }) => {
+        expect(result.exitCode).toBe(0);
+        expect(JSON.stringify(sent[0]?.body.tools)).toContain("late_tool");
+        expect(JSON.stringify(sent[0]?.body.system_instruction)).toContain("Do the late thing");
+      },
+      routerExtension(
+        "return model;",
+        "",
+        `let rendered = false;
+        api.registerSystemPromptSection({ id: "late", render: () => {
+          if (rendered) return undefined;
+          rendered = true;
+          ${lateTool}
+          return undefined;
+        } });`,
+      ),
+    );
+  });
+
   it("exits 2 without saving the state when the new system prompt cannot be built", async () => {
     // Each build of the system prompt changes the tools again, so it never matches them.
     const restless = `

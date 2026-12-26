@@ -837,19 +837,21 @@ no timeout. A Quit or a signal aborts it, and that is final whatever `route` ret
 
 **`callModel`.** It sends one user prompt with an optional system prompt and no tools to a physical
 model of the captured set. Options and an unsupported explicit Thinking Level are refused before a
-request is sent, and `maxTokens` is capped by the model's Output Limit. The result leaves out the raw
-Usage, Provider Signatures and opaque reasoning. An answer with a Tool Call is
-`unsupported_response`. Once `route` has ended, `callModel` rejects with `routing_closed`.
+request is sent, and `maxTokens` is capped by the model's Output Limit. The result leaves out the
+raw Usage, Provider Signatures and opaque reasoning. An answer with a Tool Call is
+`unsupported_response`. Once `route` has returned, thrown or settled its promise, `callModel`
+rejects with `routing_closed`.
 Each call writes `routing_call_started` before its request and one `routing_call_completed` after
 it (ADR 0009 §4.2), and counts in Session Usage. After a cancellation Coding Agent waits for the
 Cancellation Grace Period at most, then records the call with `accountingComplete: false`.
 
 A model call that an Extension makes on its own, outside `callModel`, is not counted.
 
-**Not included yet.** While a Virtual Model is picking a model, Actions that would change the Session
-are refused with `failed`. A `routing_active` refusal, a cancel key and starting a new Session during
-routing belong to [CDA-388](https://datn-fit-hcmus.atlassian.net/browse/CDA-388). Showing Virtual
-Models in the Model selector, the Footer and `coding-agent models` belongs to
+**Not included yet.** While a Virtual Model is picking a model, Actions that would change the
+Session are refused with `failed`, except a Quit, by `app.quit` or `/quit`. A `routing_active`
+refusal, a cancel key and starting a new Session during routing belong to
+[CDA-388](https://datn-fit-hcmus.atlassian.net/browse/CDA-388). Showing Virtual Models in the Model
+selector, the Footer and `coding-agent models` belongs to
 [CDA-389](https://datn-fit-hcmus.atlassian.net/browse/CDA-389).
 
 ### 8. Public TypeScript SDK contract and Pi 1.7.0 export-name and MIT audit

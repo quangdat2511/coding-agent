@@ -329,25 +329,52 @@ describe("a Coding Task on a Virtual Model", () => {
     expect(session.requests).toHaveLength(1);
   });
 
-  it.each(["quit", "signal"] as const)("is recorded as not started on a %s", async (how) => {
+  it("asks before /quit discards Follow-ups while the model is being picked", async () => {
     const session = await start();
     const { controller } = session;
-    const reply = session.submit("Fix it");
-    const { request } = await session.routed(1);
-    if (how === "quit") {
-      expect(controller.act("app.quit", { discard: 0 })).toEqual({ ok: true });
-    } else {
-      controller.stop("SIGTERM");
-    }
-    expect(request.signal.aborted).toBe(true);
-    expect((await reply).ok).toBe(false);
-    await controller.idle();
-    expect(session.requests).toEqual([]);
-    expect((await savedLines(session.folder)).at(-1)).toMatchObject({
-      record: "coding_task_not_started",
-      reason: ROUTING_CANCELLED,
+    const first = session.submit("first");
+    (await session.routed(1)).end(picked());
+    await first;
+    await session.submit("second");
+    await session.submit("third");
+    await session.settle();
+    const { request } = await session.routed(2);
+
+    expect(await session.submit("/quit")).toEqual({
+      ok: true,
+      handled: true,
+      clientAction: { type: "confirm_quit", count: 1 },
     });
+    expect(request.signal.aborted).toBe(false);
+    expect(controller.act("app.quit", { discard: 1 })).toEqual({ ok: true });
+    expect(request.signal.aborted).toBe(true);
+    await controller.idle();
   });
+
+  it.each(["quit", "/quit", "signal"] as const)(
+    "is recorded as not started on a %s",
+    async (how) => {
+      const session = await start();
+      const { controller } = session;
+      const reply = session.submit("Fix it");
+      const { request } = await session.routed(1);
+      if (how === "quit") {
+        expect(controller.act("app.quit", { discard: 0 })).toEqual({ ok: true });
+      } else if (how === "/quit") {
+        expect(await session.submit("/quit")).toEqual({ ok: true, handled: true });
+      } else {
+        controller.stop("SIGTERM");
+      }
+      expect(request.signal.aborted).toBe(true);
+      expect((await reply).ok).toBe(false);
+      await controller.idle();
+      expect(session.requests).toEqual([]);
+      expect((await savedLines(session.folder)).at(-1)).toMatchObject({
+        record: "coding_task_not_started",
+        reason: ROUTING_CANCELLED,
+      });
+    },
+  );
 
   it("routes each Follow-up, and puts one back when no model is picked", async () => {
     const session = await start();

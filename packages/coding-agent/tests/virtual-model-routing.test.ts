@@ -574,6 +574,41 @@ describe("callModel", () => {
     expect(bodies).toEqual([]);
   });
 
+  it.each(["returns", "throws"] as const)(
+    "is closed as soon as a synchronous route %s",
+    async (how) => {
+      let late: Promise<{ code?: string }> | undefined;
+      const { run, bodies, started } = setup(({ callModel }) => {
+        queueMicrotask(() => {
+          late = errorOf(callModel({ model: PLAIN, prompt: "x" }));
+        });
+        if (how === "throws") throw new Error("no idea");
+        return PLAIN;
+      });
+      expect((await run()).ok).toBe(how === "returns");
+      expect((await late)?.code).toBe("routing_closed");
+      expect(bodies).toEqual([]);
+      expect(started).toEqual([]);
+    },
+  );
+
+  it("is closed as soon as the promise of an asynchronous route settles", async () => {
+    let late: Promise<{ code?: string }> | undefined;
+    const { run, started } = setup(({ callModel }) => {
+      const { promise, resolve } = Promise.withResolvers<typeof PLAIN>();
+      setTimeout(() => {
+        resolve(PLAIN);
+        queueMicrotask(() => {
+          late = errorOf(callModel({ model: PLAIN, prompt: "x" }));
+        });
+      }, 1);
+      return promise;
+    });
+    expect((await run()).ok).toBe(true);
+    expect((await late)?.code).toBe("routing_closed");
+    expect(started).toEqual([]);
+  });
+
   it("refuses a router that returns before its call ended, and still accounts for the call", async () => {
     const { run, completed, arrived } = setup(async ({ callModel }) => {
       void callModel({ model: PLAIN, prompt: "x" });
