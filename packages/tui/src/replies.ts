@@ -30,6 +30,8 @@ export function quitConfirmation(followUps: number): string {
 
 const STOPPING = "Coding Agent is stopping.";
 const SIGNING_IN = "A sign-in is under way; try again once it ends.";
+export const NO_MODEL_SELECTED =
+  "No model is selected. Run /login to sign in, then /model to choose one.";
 const NOTHING_TO_COMPACT = "There is nothing to compact yet.";
 const focusTooLong = (limit: number): string =>
   `The focus text is longer than ${limit.toLocaleString("en-US")} characters.`;
@@ -42,6 +44,8 @@ export function describeSubmitRefusal(reason: Refusal<"session.submit">): string
       return "A Coding Task is running; run this command once it ends.";
     case "compacting":
       return "A compaction is running; send this again once it ends.";
+    case "no_model":
+      return NO_MODEL_SELECTED;
     case "reloading":
       return "Extensions are reloading; try again once reload completes.";
     case "signing_in":
@@ -442,6 +446,8 @@ export function describeCompactRefusal(reason: Refusal<"session.compact">): stri
       return "A Coding Task is running; compact the Session once it ends.";
     case "compacting":
       return "A compaction is already running.";
+    case "no_model":
+      return NO_MODEL_SELECTED;
     case "focus_too_long":
       return focusTooLong(reason.limit);
     case "nothing_to_compact":

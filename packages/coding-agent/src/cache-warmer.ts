@@ -49,7 +49,7 @@ export interface CacheWarmingIdentity {
   readonly sessionId: string;
   readonly sessionGeneration: number;
   readonly reloadGeneration: number;
-  readonly model: { readonly provider: string; readonly id: string };
+  readonly model: { readonly provider: string; readonly id: string } | undefined;
 }
 
 /** A successful refresh, for the Session file to persist (CDA-330) and `Session Usage` to fold. */
@@ -277,8 +277,8 @@ export class CacheWarmer {
       current.sessionId === run.identity.sessionId &&
       current.sessionGeneration === run.identity.sessionGeneration &&
       current.reloadGeneration === run.identity.reloadGeneration &&
-      current.model.provider === run.identity.model.provider &&
-      current.model.id === run.identity.model.id
+      current.model?.provider === run.identity.model?.provider &&
+      current.model?.id === run.identity.model?.id
     );
   }
 

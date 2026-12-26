@@ -1,6 +1,6 @@
 import { Text } from "ink";
 import stringWidth from "string-width";
-import { AQUA, useColor } from "./colors.ts";
+import { AMBER, AQUA, useColor } from "./colors.ts";
 import { fit, oneLine } from "./text.ts";
 import type { TuiSession } from "./types.ts";
 
@@ -12,7 +12,9 @@ export interface ModelStatusRow {
 
 const GAP = "   ";
 const LEVEL_LABEL = "Thinking ";
+const NO_MODEL = "No model selected · /login to sign in, /model to choose";
 
+// No rows means that no model is selected.
 export function ModelStatus({
   rows,
   columns,
@@ -23,6 +25,14 @@ export function ModelStatus({
   levelKey: string | undefined;
 }) {
   const nextColor = useColor(AQUA);
+  const noModelColor = useColor(AMBER);
+  if (rows.length === 0) {
+    return (
+      <Text color={noModelColor} wrap="truncate-end">
+        {NO_MODEL}
+      </Text>
+    );
+  }
   const models = rows.map((row) => ({ ...row, reference: oneLine(row.reference) }));
   const prefixWidth = Math.max(0, ...models.map(({ label }) => label.length + 2));
   const modelWidth =

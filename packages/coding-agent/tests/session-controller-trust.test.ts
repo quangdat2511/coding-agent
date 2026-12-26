@@ -68,6 +68,7 @@ function newSessions(lock: Promise<void> = Promise.resolve()): SessionSwitcher {
     list: async () => [],
     async openNew(current) {
       await lock;
+      if (current.model === undefined) throw new Error("the Session has no model");
       const opened: SessionSwitch = {
         ...current,
         openRun: agent.open,

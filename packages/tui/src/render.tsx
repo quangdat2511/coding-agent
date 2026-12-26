@@ -96,6 +96,7 @@ import {
   describeThinkingLevelRefusal,
   describeTrustRefusal,
   NEW_SESSION_DURING_RUN,
+  NO_MODEL_SELECTED,
   newSessionConfirmation,
   newSessionStarted,
   quitConfirmation,
@@ -570,11 +571,15 @@ export function mountTui(
       maxItemRows,
     });
     const completion = autocomplete.currentView();
-    const selectedModel = model.session;
+    const { model: selectedRef, thinkingLevel: selectedLevel } = model.session;
+    const selectedModel =
+      selectedRef === undefined ? undefined : { model: selectedRef, thinkingLevel: selectedLevel };
     const activeModel = model.run?.selection;
     const statusRow = (
       label: ModelStatusRow["label"],
-      selection: Pick<TuiModel["session"], "model" | "thinkingLevel">,
+      selection: Pick<TuiModel["session"], "thinkingLevel"> & {
+        readonly model: NonNullable<TuiModel["session"]["model"]>;
+      },
     ): ModelStatusRow => ({
       label,
       reference: modelRef(selection.model),
@@ -584,20 +589,26 @@ export function mountTui(
       mode === "prompt" ? firstKeyLabel(bindings, "prompt", "thinking.open", hints) : undefined;
     const modelRows =
       model.run === undefined
-        ? [statusRow("Selected", selectedModel)]
+        ? selectedModel === undefined
+          ? []
+          : [statusRow("Selected", selectedModel)]
         : activeModel === undefined
           ? []
           : [
               statusRow("Now", activeModel),
-              ...(!sameModel(activeModel.model, selectedModel.model) ||
-              (activeModel.thinkingLevel ?? null) !== (selectedModel.thinkingLevel ?? null)
+              ...(selectedModel !== undefined &&
+              (!sameModel(activeModel.model, selectedModel.model) ||
+                (activeModel.thinkingLevel ?? null) !== (selectedModel.thinkingLevel ?? null))
                 ? [statusRow("Next", selectedModel)]
                 : []),
             ];
     const layoutFor = (
       view: QueueStripView,
       hasStatus = statuses.length > 0,
-      wantedModelRows = modelRows.length,
+      // With no model selected, its one row says how to get one.
+      wantedModelRows = model.run === undefined && selectedModel === undefined
+        ? 1
+        : modelRows.length,
     ) =>
       frameLayout(
         screenRows,
@@ -1895,6 +1906,10 @@ export function mountTui(
   }
 
   function openThinkingLevel() {
+    if (model.session.model === undefined) {
+      showNotice(NO_MODEL_SELECTED);
+      return;
+    }
     thinkingLevelTop = 0;
     autocomplete.reset();
     input = {
@@ -1905,6 +1920,10 @@ export function mountTui(
 
   function stepThinkingLevel() {
     const { session } = model;
+    if (session.model === undefined) {
+      showNotice(NO_MODEL_SELECTED);
+      return;
+    }
     if (!session.thinkingLevels?.length && session.thinkingLevel == null) {
       showNotice(NO_THINKING_LEVELS);
       return;

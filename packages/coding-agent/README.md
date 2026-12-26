@@ -174,8 +174,21 @@ At startup Coding Agent chooses the first source that supplies a model (ADR 0009
    With `--worktree`, the starting checkout's history is considered when the Worktree has none.
 
 A physical model must be an Available Model with usable provider configuration and Credential
-Status `ready`, `keyless` or `failing`. An unusable candidate exits 2 and names its source and the
-reason. With no candidate, startup exits 2 with `No model: pass --model`.
+Status `ready`, `keyless` or `failing`. When the chosen source gives no usable model, Coding Agent
+tries no other source:
+
+| Source | Problem | Result |
+| --- | --- | --- |
+| none of them has a model | | opens with no model |
+| a saved selection | any | opens with no model, and a notice names the reason |
+| `defaultModel` | its model has no credential | opens with no model, and a notice names the reason |
+| `defaultModel` | unknown, ambiguous, or a provider configuration that cannot be used | exits 2 and names the file |
+| `--model` | any | exits 2 |
+
+With no model, the row under the Prompt reads `No model selected · /login to sign in, /model to
+choose`. Coding Tasks and `/compact` are refused until a model is selected. Run `/login`, or export
+a provider's environment variable before starting, then choose with `/model` or `Ctrl+L`. No restart
+is needed after `/login`. `Ctrl+N` and `Ctrl+R` work meanwhile.
 
 A `defaultModel` that does not resolve is never quoted, because it can be a credential pasted into
 the wrong key. The line names the Settings File instead, for example `defaultModel in
@@ -1544,9 +1557,9 @@ Only the Full-screen TUI signs in and out, while no Agent Run is active:
   revoke the key: delete it at <https://openrouter.ai/settings/keys>.
 
 A stored sign-in is used before the provider's environment variable, from the next Agent Run on.
-Interactive mode needs one usable credential to start, so a first sign-in needs a key from another
-source. A file that cannot be read, or a link to a missing file, is never overwritten: fix or
-delete it first.
+Interactive mode starts without any credential, so a first sign-in needs no key from another source;
+choose a model with `/model` afterwards. A file that cannot be read, or a link to a missing file, is
+never overwritten: fix or delete it first.
 
 `coding-agent run --approval-policy auto-approve` checks for the file's presence and exits 2 before
 opening an Agent Run if the path exists. This applies to every provider and profile, including a

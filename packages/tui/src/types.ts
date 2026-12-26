@@ -236,8 +236,8 @@ export interface TuiSession {
   readonly root: string;
   // The live Git branch, (detached), or null outside a Git repository.
   readonly gitBranch: string | null;
-  // The model the next Agent Run uses.
-  readonly model: { readonly provider: string; readonly id: string; readonly reasoning?: boolean };
+  // The model the next Agent Run uses, left out while none is selected.
+  readonly model?: { readonly provider: string; readonly id: string; readonly reasoning?: boolean };
   // The controller-issued revision of the model selection behind the displayed reference.
   readonly modelSelectionRevision?: number;
   // The next Agent Run's requested level. Null sends no value to the Model Provider.
@@ -279,7 +279,10 @@ export interface TuiRun {
   readonly modelTurn: number;
   readonly maxModelTurns: number;
   // The effective model and Thinking Level fixed when this Agent Run opened.
-  readonly selection?: Pick<TuiSession, "model"> & { readonly thinkingLevel?: ThinkingLevel };
+  readonly selection?: {
+    readonly model: NonNullable<TuiSession["model"]>;
+    readonly thinkingLevel?: ThinkingLevel;
+  };
 }
 
 // Not exported from index.ts, like SessionViewEntry. Consumers derive this type with
@@ -441,6 +444,8 @@ type Failed = { readonly code: "failed"; readonly message: string };
 type Settled = { readonly code: "settled" };
 type RunActive = { readonly code: "run_active" };
 type Compacting = { readonly code: "compacting" };
+// No model is selected yet.
+type NoModel = { readonly code: "no_model" };
 type Reloading = { readonly code: "reloading" };
 type SigningIn = { readonly code: "signing_in" };
 type EmptyText = { readonly code: "empty_text" };
@@ -678,7 +683,7 @@ export interface TuiActions {
   // Runs the text as a Coding Task with no run active, and carries the run's id. During a run,
   // `kind` says what the text becomes, a Steer or a Follow-up, and the reply carries the item's id.
   // Slash Commands may reply with `handled: true` and an optional `clientAction`, or be refused
-  // with `run_active`, `compacting`, `reloading`, `invalid_args`, `ambiguous_command`,
+  // with `run_active`, `compacting`, `no_model`, `reloading`, `invalid_args`, `ambiguous_command`,
   // `focus_too_long`, `nothing_to_compact`, or `unknown_skill` (ADR 0014 §2.3, §5.4, §5.6,
   // ADR 0015 §4.3).
   readonly "session.submit": {
@@ -695,6 +700,7 @@ export interface TuiActions {
         | EmptyText
         | RunActive
         | Compacting
+        | NoModel
         | Reloading
         | SigningIn
         | InvalidArgs
@@ -775,7 +781,7 @@ export interface TuiActions {
     readonly reply: Promise<
       TuiReply<
         { readonly compactionId: string },
-        Stopping | Failed | RunActive | Compacting | FocusTooLong | NothingToCompact
+        Stopping | Failed | RunActive | Compacting | NoModel | FocusTooLong | NothingToCompact
       >
     >;
   };

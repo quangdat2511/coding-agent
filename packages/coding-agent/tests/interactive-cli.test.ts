@@ -239,12 +239,6 @@ describe("the coding-agent executable on the interactive path", () => {
       env: {},
       expected: `coding-agent: no credential for google/${READ_ONLY_RUN.model}`,
     },
-    {
-      name: "an empty command line in a Repository Root with no Session",
-      args: [],
-      env: { GOOGLE_API_KEY: secret },
-      expected: "coding-agent: No model: pass --model",
-    },
   ])(
     "exits 2 on $name before it takes the screen",
     async ({ args, env, expected }) => {
@@ -257,6 +251,12 @@ describe("the coding-agent executable on the interactive path", () => {
     },
     30_000,
   );
+
+  it.skipIf(noPseudoTerminal)("opens with no model and no credential", async () => {
+    await withTemporaryDirectory(async (root) => {
+      await expectStartupModel([], root, {}, "No model selected · /login to sign in");
+    });
+  });
 
   it.skipIf(noPseudoTerminal)(
     "removes a new Worktree when its Thinking Level is refused",
@@ -370,10 +370,9 @@ describe("the coding-agent executable on the interactive path", () => {
 
   it.skipIf(noPseudoTerminal).each([
     {
-      defaultModel: "claude-haiku-4-5",
+      defaultModel: "no-such-model",
       configureDuplicate: false,
-      diagnostic: (file: string) =>
-        `anthropic/claude-haiku-4-5 from defaultModel in ${file} has no credential: set ANTHROPIC_API_KEY`,
+      diagnostic: (file: string) => `defaultModel in ${file} is not a known model`,
     },
     {
       defaultModel: "gemini-2.5-flash",

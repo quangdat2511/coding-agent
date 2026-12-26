@@ -22,16 +22,18 @@ export interface ModelSelectorRow {
   readonly warning?: boolean;
 }
 
-export const modelRef = ({ provider, id }: TuiSession["model"]): string => `${provider}/${id}`;
+type ModelRef = NonNullable<TuiSession["model"]>;
 
-export function sameModel(a: TuiSession["model"], b: TuiSession["model"]): boolean {
+export const modelRef = ({ provider, id }: ModelRef): string => `${provider}/${id}`;
+
+export function sameModel(a: ModelRef, b: ModelRef): boolean {
   return a.provider === b.provider && a.id === b.id;
 }
 
 // A redacted provider/id can match another redacted placeholder; require availability or the
 // controller's own current marker before treating a row as the Session's current model.
 export function isCurrentModel(model: TuiSelectableModel, current: TuiSession["model"]): boolean {
-  return sameModel(model, current) && (model.available || model.current);
+  return current !== undefined && sameModel(model, current) && (model.available || model.current);
 }
 
 export function modelRowsOf(state: ModelSelectorState): readonly TuiSelectableModel[] {

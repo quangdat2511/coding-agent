@@ -1,7 +1,7 @@
 import type { Model, ThinkingLevel } from "@coding-agent/ai";
 import {
   type PreparedAgentRuns,
-  type SessionRunModel,
+  type SessionSelection,
   sessionRunModelOf,
 } from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
@@ -21,19 +21,24 @@ import type {
 import { createSessionFile } from "./session-file.ts";
 import { listSessions } from "./session-list.ts";
 import { type HeldLock, type SessionLocks, unsavedSessionsNotice } from "./session-lock.ts";
-import { type CheckedModel, checkModel } from "./session-model.ts";
+import { type CheckedModel, checkModel, noModelNotice } from "./session-model.ts";
 import type {
   SkillCatalogTruncationDiagnostic,
   SkippedProjectInstructions,
 } from "./system-prompt.ts";
-import { type LastModelTurnThinking, openingThinkingLevel } from "./thinking-level.ts";
+import {
+  type LastModelTurnThinking,
+  openingThinkingLevel,
+  requestedOpeningLevel,
+} from "./thinking-level.ts";
 
 // The SessionSwitcher of the interactive path (ADR 0009 §5.5, §7.3, §9.5): it lists the Repository
 // Root's Sessions, and opens a new Session or resumes a saved one with its lock taken first. The
 // Session Controller then switches and commits, which releases the previous Session's lock, or
 // abandons, which releases the new one. Each Session's system prompt is built from the files as
 // they are when it is opened. Ctrl+N keeps the current model. A resumed Session takes its own, or
-// keeps the current one with a Session notice when it has none or its model fails the checks.
+// keeps the current one with a Session notice when it has none or its model fails the checks. While
+// no model is selected, there is none to keep and the Session opens without one.
 
 export type ReadyAgentRuns = Extract<PreparedAgentRuns, { readonly ok: true }>;
 
@@ -41,7 +46,7 @@ export interface SessionSwitcherOptions {
   readonly locks: SessionLocks;
   readonly prepared: ReadyAgentRuns;
   readonly check: (model: ModelId) => CheckedModel;
-  readonly configuredThinkingLevelFor: (model: Model) => ThinkingLevel | undefined;
+  readonly configuredThinkingLevelFor: (model?: Model) => ThinkingLevel | undefined;
   readonly nameSession: NamePhysicalSession;
   readonly providerDirectory: ProviderDirectoryOwner;
   readonly redact: Redact;
@@ -70,10 +75,11 @@ export const skillCatalogNotice = (
   diagnostic === undefined ? [] : [{ text: redact(diagnostic.message), tone: "warning" }];
 
 // The Session notice when Ctrl+R keeps the current model (ADR 0009 §7.2). `reason` is the
-// refusal §9.5 exits with, or undefined when the resumed Session has no model.
-export function keptModelNotice(kept: ModelId, reason: string | undefined): string {
-  const model = `${kept.provider}/${kept.id}`;
-  return `Kept ${model}: ${reason ?? "the resumed Session has no model"}.`;
+// failed check of §9.5, or undefined when the resumed Session has no model. `kept` is undefined
+// while no model is selected.
+export function keptModelNotice(kept: ModelId | undefined, reason: string | undefined): string {
+  const why = reason ?? "the resumed Session has no model";
+  return kept === undefined ? noModelNotice(why) : `Kept ${kept.provider}/${kept.id}: ${why}.`;
 }
 
 const failed = (message: string) => ({ ok: false, reason: { code: "failed", message } }) as const;
@@ -120,14 +126,21 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
     return { next, notice };
   }
 
-  function prepareCurrentModel(current: SessionRunModel, lastTurn?: LastModelTurnThinking) {
+  function prepareCurrentModel(
+    current: SessionSelection,
+    lastTurn?: LastModelTurnThinking,
+  ): { readonly next: SessionSelection; readonly notice?: string } | undefined {
+    if (current.model === undefined) {
+      const thinkingLevel = requestedOpeningLevel(lastTurn, options.configuredThinkingLevelFor);
+      return { next: { thinkingLevel } };
+    }
     const checked = options.check(current.model);
     return prepareOpeningModel(checked.ok ? checked.value : current.modelConfig, lastTurn);
   }
 
   function switchOf(
     lock: HeldLock | undefined,
-    next: SessionRunModel,
+    next: SessionSelection,
     open: () => OpenedSession,
   ): SessionSwitch {
     pending = lock;
@@ -202,7 +215,7 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
       });
       if (!read.ok) return read;
       const { model, name, lastTurn } = read.read;
-      let chosen: ReturnType<typeof prepareOpeningModel> | undefined;
+      let chosen: ReturnType<typeof prepareCurrentModel>;
       const currentModel = current.model;
       let kept: string | undefined;
       try {

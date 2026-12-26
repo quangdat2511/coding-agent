@@ -195,7 +195,8 @@ Extension registered. An Agent Run keeps the
 credential it opened with; the next one takes the new one. The login dialog has its own field in the
 model and its own Action (ADR 0009 §7.3), so no Extension Dialog can pose as it. There is no
 `coding-agent login` command. Interactive mode still needs one usable credential to start, so a
-first sign-in needs a key from another source.
+first sign-in needs a key from another source. **Amendment (CDA-516).** It no longer does:
+interactive mode starts without one, and the person signs in from the TUI (ADR 0009 §9.5).
 
 **Amendment (CDA-354).** `Model` carries optional `contextWindow`, `maxOutputTokens`, and
 `thinkingLevels` metadata. AI exports shared structural schemas and the pure
@@ -1308,6 +1309,7 @@ On 2026-11-26, [CDA-138](https://datn-fit-hcmus.atlassian.net/browse/CDA-138),
   `--session <id>`, and `--provider` with `--model`, now optional together (ADR 0009 §9). When they
   are omitted, the model follows the Session. An empty command line starts the interactive path
   when a model is found, and otherwise exits 2 with "No model: pass --provider and --model".
+  **Amendment (CDA-516).** It starts the interactive path with no model instead (ADR 0009 §9.5).
   `coding-agent sessions` is a second command word beside `run`, whose command line is unchanged.
 - **Placement** (§7): the composition root still assembles the `systemPrompt` passed to
   `openAgentRun`, now once per Session rather than once per Agent Run (ADR 0003 §5).

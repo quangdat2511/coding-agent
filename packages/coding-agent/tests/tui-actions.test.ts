@@ -34,8 +34,8 @@ type RepliesTheTuiReads = Assert<
 >;
 
 // Requiring every field in the comparison makes optional fields count in the mirror check.
-type RequiredSession<T extends { readonly model: object }> = Required<T> & {
-  readonly model: Required<T["model"]>;
+type RequiredSession<T extends { readonly model?: object }> = Required<T> & {
+  readonly model: Required<NonNullable<T["model"]>>;
 };
 type SessionMirror = Assert<
   Bidirectional<RequiredSession<ControllerState["session"]>, RequiredSession<TuiModel["session"]>>
