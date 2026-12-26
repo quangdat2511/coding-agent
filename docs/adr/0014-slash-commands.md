@@ -191,7 +191,8 @@ hooks run before slash-command dispatch).
     **before** `Prompt Queue` (never queued as a `Steer` or `Follow-up`), refused with `run_active`,
     restoring the submitted text to the `Prompt`.
   - **Amendment (CDA-385).** While a Virtual Model picks a model, `session.submit` refuses everything
-    with `failed` except `/quit`, which asks about waiting Follow-ups and then ends the routing.
+    with `failed` except `/export` and `/quit`. `/quit` asks about waiting Follow-ups and then ends
+    the routing.
   - **Amendment (CDA-379).** `/model` applies to the next Agent Run and may open the Model selector
     during an active Agent Run.
   - **Amendment (CDA-383).** `/thinking` may open Thinking Level mode during an active Agent Run.

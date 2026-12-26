@@ -1985,9 +1985,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
     waiting = "failed";
   }
 
-  // `text` is given while it can still be a Slash Command. Only `/export` runs during a compaction.
-  // Only `/quit` goes on while a Virtual Model picks a model: it ends the routing as `app.quit` does
-  // (ADR 0014 §1.2).
+  // `text` is given while it can still be a Slash Command. `/export` changes nothing in
+  // the Session, so it runs during a compaction and while a Virtual Model picks a model. `/quit` ends
+  // that routing as `app.quit` does (ADR 0014 §1.2).
   function submitGuard(text?: string) {
     if (stopping) return refused("stopping");
     if (transitioning) return failed(SWITCH_UNDER_WAY);
@@ -1996,7 +1996,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
     const command = found?.kind === "builtin" ? found.name : undefined;
     if (compaction !== undefined && command !== "export") return refused("compacting");
     if (signingIn()) return refused("signing_in");
-    if (routing !== undefined && command !== "quit") return failed(ROUTING_UNDER_WAY);
+    if (routing !== undefined && command !== "export" && command !== "quit") {
+      return failed(ROUTING_UNDER_WAY);
+    }
     return undefined;
   }
 

@@ -113,6 +113,7 @@ async function start(
           }),
       },
     },
+    exportSession: async () => ({ ok: true, path: "/work/page.html" }),
     newItemId: () => `queued-${++items}`,
     newSubmissionId: () => `submission-${++submissions}`,
     systemPromptAndToolsTokens: () => 0,
@@ -327,6 +328,17 @@ describe("a Coding Task on a Virtual Model", () => {
     await session.settle();
     await controller.idle();
     expect(session.requests).toHaveLength(1);
+  });
+
+  it("lets /export write the page while the model is being picked", async () => {
+    const session = await start();
+    const reply = session.submit("Fix it");
+    const { request, end } = await session.routed(1);
+    expect(await session.submit("/export")).toMatchObject({ ok: true, handled: true });
+    expect(request.signal.aborted).toBe(false);
+    end(picked());
+    expect(await reply).toMatchObject({ ok: true });
+    await session.settle();
   });
 
   it("asks before /quit discards Follow-ups while the model is being picked", async () => {
