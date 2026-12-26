@@ -265,7 +265,7 @@ function isValidSchemaNode(node: unknown, seen: Set<object>): boolean {
   }
 }
 
-function isValidTypeBoxObjectSchema(schema: unknown): schema is TObject {
+export function isValidTypeBoxObjectSchema(schema: unknown): schema is TObject {
   if (!isRecord(schema)) return false;
   if (schema.type !== "object") return false;
   if (!isValidSchemaNode(schema, new Set())) return false;
