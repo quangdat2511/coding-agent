@@ -302,6 +302,13 @@ starts refuse that exact selection without fallback. Scoped Models can consume c
 snapshots. Provider Directory publication itself does not parse `scopedModels` or reread the
 Models File or environment. Settings Files reload separately under ADR 0016 §2.4.
 
+**Amendment (CDA-382).** After step 5 the Scoped Models resolve again. They are resolved at each
+use, from the entries that the Settings Manager holds and the current Provider Directory snapshot,
+so the reload needs no step of its own for them. The resolution itself reads no Settings File,
+Models File or environment. An entry whose Extension is gone is skipped, even if another Model
+Provider now matches its text, and it is used again when a later reload restores the registration.
+The Session keeps its selection either way.
+
 ### 3. Extension Tools, Path Jail, Approval Policy, Output Budget, and conflict resolution
 
 #### 3.1 Registration surface and two-phase `prepare`/`execute` adapter

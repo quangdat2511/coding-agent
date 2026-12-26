@@ -701,6 +701,12 @@ files. Together these resolved values form the Effective Settings.
 | `defaultTools` | Built-in Tool names, or a list of `+name` and `-name` entries | `read`, `grep`, `find`, `ls`, `write`, `edit`, `bash` | | yes | after loading Settings Files |
 
 `defaultThinkingLevel` and `scopedModels` help choose [the Session's Thinking Level](#the-sessions-thinking-level). `coding-agent run` ignores both.
+
+A Scoped Model that cannot be used now stays in the list and is skipped. One startup notice names, by
+position, the entries that are not valid, are not a known model, name more than one model or repeat an
+earlier entry. `/reload` checks the entries again, so an entry works once its Extension registers the
+model. While that model is gone, the entry never moves to another provider's model. `scopedModels` never chooses the model that a Session starts with.
+
 `defaultProjectTrust` decides for a repository that has no flag and no saved decision. With `ask`,
 the repository stays untrusted until you answer the [Trust dialog](#running-interactively).
 

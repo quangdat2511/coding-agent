@@ -507,6 +507,11 @@ Note.
   Session notice. An unexecuted level choice stays in memory. Agent Runs keep the model and level
   chosen when they opened. Legacy Model Turn completions without `subscriptionBacked` retain
   unknown subscription attribution and their original Usage.
+- **Amendment (CDA-382).** A Scoped Model's level applies when a Session with no Model Turn opens
+  and at each model change, including a cycle. When several entries name one model, the first one
+  gives the level, even if it has none. At a model change, an entry with no level carries the
+  current level. At startup the Scoped Models resolve after `session_start`, for the level and the
+  startup notice alike.
 - The Google adapter sends a Provider Signature only when the Assistant Message's model equals the
   request's (ADR 0004 §10). Gemini 3 validates signatures only in the current turn, and a resumed
   run starts with a new Coding Task, so the signatures it drops sit in earlier turns. Google's
@@ -1512,6 +1517,23 @@ for inspection does not advance its activity (§4.12).
   If that exact identity is no longer Available, the next Agent Run refuses to start and does not
   select a replacement. When a later reload restores the registration, the retained selection can
   run again. An already active Agent Run keeps its captured physical Model and credential binding.
+
+- **Amendment (CDA-382).** Scoped Models take no part in the order above and do not limit which
+  models can be selected. A cycle moves through the entries that resolve to an Available Model, in
+  file order, and wraps. From a model outside that set, `next` takes the first entry and `previous`
+  the last. A cycle is a deliberate selection, with the checks, the persistence and the effect on
+  the next Agent Run that `model.select` has. With no usable entry it is refused with
+  `no_scoped_models`, and with only the current model with `no_other_scoped_model`. It never moves
+  through every Available Model instead.
+- **Amendment (CDA-382).** Every valid entry keeps its place. An entry that has named a model keeps
+  naming that `{ provider, id }` until the person changes the entry's text or Coding Agent exits. A
+  Reload settles this at its end, after `session_start`. While the model is gone the entry is
+  skipped, and no other model takes its place. A Session can still be on that model, and then the
+  entry gives a new Session its level. An unknown or ambiguous Model Reference, a missing
+  credential, a blocked configuration and a repeat of an earlier entry's model each skip the entry
+  with a reason. After the Extensions load, one startup notice joins the Settings File's problems
+  with the unknown, ambiguous and repeated entries. It names entries by position and Settings File,
+  never by their text. Missing credentials and blocked configurations add no notice.
 
 **Amendment (CDA-376) — `coding-agent models`.** This command lists the models that a person can
 select, or with `--all` every known model:
