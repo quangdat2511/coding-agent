@@ -791,7 +791,8 @@ listing ([CDA-376](https://datn-fit-hcmus.atlassian.net/browse/CDA-376)). `model
 for standard output and standard error writes before exiting. A closed downstream pipe (`EPIPE`)
 yields exit 0. Any other output write failure yields exit 2 and takes precedence if both streams
 fail. These rules apply to the process exit code, overriding the command's result under ADR 0005
-§3. For `run`, `result.json` still records the Agent Result.
+§3. For `run`, `result.json` still records the Agent Result. An `EIO` on the interactive path after
+`SIGHUP` is not such a failure: the terminal has closed, and the process exits 130 (ADR 0009 §5.5).
 
 **Amendment (CDA-376).** `coding-agent models` composes its Provider Directory with the same
 composition as interactive and headless execution, loads the explicit Extensions, and then reads one

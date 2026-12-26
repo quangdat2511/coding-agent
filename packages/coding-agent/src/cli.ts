@@ -25,13 +25,14 @@ import { printSessions } from "./sessions-command.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
 import { gitThrough } from "./worktree.ts";
 
+let terminalClosed = false;
+
 // Process streams can fail by throwing, reporting a callback error, or emitting an error.
 function trackedWriter(stream: NodeJS.WriteStream) {
   let last = Promise.resolve();
-  let failure: ExitCode | undefined;
+  const failures = new Set<string | undefined>();
   const recordFailure = (error: unknown) => {
-    if (errnoOf(error) !== "EPIPE") failure = 2;
-    else failure ??= 0;
+    failures.add(errnoOf(error));
   };
   stream.on("error", recordFailure);
   return {
@@ -49,9 +50,12 @@ function trackedWriter(stream: NodeJS.WriteStream) {
         }
       });
     },
-    written: async () => {
+    written: async (): Promise<ExitCode | undefined> => {
       await last;
-      return failure;
+      // Judged here, not in recordFailure: a closed terminal's EIO can arrive before its SIGHUP.
+      if (terminalClosed) failures.delete("EIO");
+      if (failures.size === 0) return undefined;
+      return [...failures].every((code) => code === "EPIPE") ? 0 : 2;
     },
   };
 }
@@ -72,6 +76,7 @@ function listenForCancellation(signals: readonly CancellingSignal[]) {
     for (const signal of signals) process.off(signal, onSignal);
   };
   function onSignal(signal: CancellingSignal) {
+    if (signal === "SIGHUP") terminalClosed = true;
     if (cancellation.signal.aborted && !runOpened) {
       stopListening();
       process.kill(process.pid, signal);
