@@ -98,6 +98,12 @@ export interface StoredRoutingCallCompleted extends StoredRoutingCallStarted {
   readonly accountingComplete: boolean;
 }
 
+// A routing call as Session Usage counts it. One that was cut off before its outcome was saved has
+// neither `outcome` nor `usage`, and its accounting is incomplete.
+export type SessionRoutingCall = { readonly type: "routing_call" } & StoredRoutingCallStarted &
+  Partial<Pick<StoredRoutingCallCompleted, "outcome" | "usage">> &
+  Pick<StoredRoutingCallCompleted, "accountingComplete">;
+
 // A Coding Task that opened no Agent Run (ADR 0009 §4.2). `reason` is absent when Coding Agent
 // stopped before it saved one.
 export interface SessionSubmissionNotStarted {
@@ -114,7 +120,8 @@ export type SavedLogEntry =
   | CacheWarmUsageEntry
   | SessionCompaction
   | SessionExtensionMessage
-  | SessionSubmissionNotStarted;
+  | SessionSubmissionNotStarted
+  | SessionRoutingCall;
 
 // One entry of a Session's log, in the order the Session Controller published it: a Run Event,
 // deltas and progress included, a Session notice, or the stored reasoning or interrupted run of a

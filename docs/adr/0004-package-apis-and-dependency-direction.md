@@ -843,6 +843,12 @@ initial snapshot from the queue. Subscriber exceptions are isolated. Snapshot pr
 committed state. A rejected operation returns its problems to its caller without publishing a
 revision.
 
+**Amendment (CDA-385).** The snapshot also holds `virtualModels`, the Virtual Models that Extensions
+registered (ADR 0011 §7.2), in the same revision as the physical models. `listModels`,
+`listAvailableModels` and `findModel` return both, told apart by `kind`. Execution, the Provider
+Directory of `@coding-agent/ai` and `ModelPort` identities stay physical. Routing captures one
+committed state, and the Agent Run it leads to binds its model from that state.
+
 **Amendment (CDA-257, CDA-360).** Coding Agent executes declared Key Commands lazily under
 `"ask"` through the scrubbed child launcher (`CODING_AGENT_HOME` cwd, direct `argv` / `PATH`
 lookup, no shell, closed `stdin`, 30-second timeout then kill, `stdout` capped at 64 KiB of strict
@@ -1009,6 +1015,17 @@ The three type names do not occur in those packages' source.
 | --- | --- |
 | `api.registerProvider`, `api.unregisterProvider` | Keep the Extension API method names following `registerTool` / `unregisterTool`. Our contract is declarative, owner-scoped and reserves built-in and Models File ids. Pi exposes `registerProvider(Provider)` and `registerProvider(name, config)`. |
 | `ExtensionProviderDeclaration`, `ExtensionProviderUpdate`, `ExtensionProviderProblem` | No collision. These are type-only SDK exports. |
+
+**Amendment (CDA-385).** The main entry points of the four packages, the Extension type declarations
+and the AI types and model sources were checked at Pi
+[`9841914c71a74d81abe07f751aefd271fd924e63`](https://github.com/earendil-works/pi/tree/9841914c71a74d81abe07f751aefd271fd924e63).
+None of them contains a name with `Virtual`. `Routing` occurs only in `OpenRouterRouting` and
+`VercelGatewayRouting`, which hold request preferences of a gateway.
+
+| Name | Decision |
+| --- | --- |
+| `api.registerVirtualModels`, `api.unregisterVirtualModels` | No collision. They follow `registerProvider` / `unregisterProvider`. |
+| `ExtensionVirtualModelsDeclaration`, `ExtensionVirtualModelDeclaration`, `ExtensionVirtualModelsProblem`, `ExtensionVirtualModelsUpdate`, `ExtensionVirtualModelRoutingInput`, `ExtensionVirtualModelRoutingResult`, `ExtensionRoutingModel`, `ExtensionRoutingCallRequest`, `ExtensionRoutingCallError` | No collision. These are type-only SDK exports. |
 
 **Amendment (CDA-377).** Audited against Pi `936aff009`: its packages have no name matching the new
 AI exports `createOpenRouterLoginFlow`, `OpenRouterLoginFlowOptions`, `ProviderLoginInteraction`,

@@ -21,10 +21,13 @@ import {
 } from "./discovery.ts";
 import {
   createExtensionEntryStore,
+  createVirtualModelStateStore,
   type ExtensionEntryStore,
   type SessionEntryBinding,
   type StoredExtensionEntry,
   unloadedExtensionEntriesNotice,
+  VIRTUAL_MODEL_STATE_CUSTOM_TYPE,
+  type VirtualModelStateStore,
 } from "./entries.ts";
 import {
   type BuiltinExtensionDescriptor,
@@ -230,6 +233,8 @@ export interface StartupExtensionRuntime {
   readonly fatalError?: string;
   readonly notices: readonly string[];
   readonly binding?: AgentRunExtensionsBinding;
+  /** The accepted routing state of Virtual Models, kept as Extension Entries (ADR 0011 §6.3). */
+  readonly virtualModelState: VirtualModelStateStore;
   dispatchSessionStart(reason: SessionStartReason): Promise<void>;
   dispatchInput(event: {
     readonly text: string;
@@ -376,6 +381,11 @@ function createCompositeExtensionTransaction(params: {
       if (phase === "loading") {
         throw new Error(
           `Extension "${params.id}" cannot call appendEntry during setup(); call it from a hook, tool execute, or shortcut handler`,
+        );
+      }
+      if (customType === VIRTUAL_MODEL_STATE_CUSTOM_TYPE) {
+        throw new Error(
+          `Extension "${params.id}" cannot append "${customType}"; return the state from route()`,
         );
       }
       params.entryStore.append(params.id, customType, data);
@@ -551,9 +561,14 @@ export async function createStartupExtensionRuntime(
   const builtins = options.builtins ?? [];
   const initial = await discoverAndEvaluateCandidates(options, trustGate, false);
   const notices: string[] = [...initial.notices];
+  const entryStore = createExtensionEntryStore({
+    redact: options.redact,
+  });
+  const virtualModelState = createVirtualModelStateStore(entryStore);
 
   if (initial.fatalError !== undefined) {
     return {
+      virtualModelState,
       hasActiveExtensions: false,
       fatalError: initial.fatalError,
       notices,
@@ -600,9 +615,6 @@ export async function createStartupExtensionRuntime(
   const activeEventStreams = new Set<Promise<void>>();
   const uiByExtension = new Map<string, ExtensionUIContext>();
   const defaultUI = createHeadlessExtensionUI();
-  const entryStore = createExtensionEntryStore({
-    redact: options.redact,
-  });
 
   const getUIFor = (extensionId: string): ExtensionUIContext => {
     if (options.getUI !== undefined) {
@@ -858,6 +870,7 @@ export async function createStartupExtensionRuntime(
     },
     notices,
     binding,
+    virtualModelState,
     async dispatchSessionStart(reason) {
       sessionStarted = true;
       if (runner === undefined) return;

@@ -34,9 +34,12 @@ import {
   shortCredentialNotice,
 } from "./diagnostics.ts";
 import { validateExtensionProvider } from "./extension-provider-declaration.ts";
+import { validateExtensionVirtualModels } from "./extension-virtual-models-declaration.ts";
 import type {
   ExtensionProviderDirectory,
   ValidatedExtensionProvider,
+  ValidatedExtensionVirtualModel,
+  ValidatedExtensionVirtualModels,
 } from "./extensions/providers.ts";
 import { createKeyCommandSource, type KeyCommandSource } from "./key-command.ts";
 import {
@@ -74,10 +77,21 @@ interface Configuration {
 
 export type SnapshotModel = Readonly<
   Omit<Model, "cost" | "thinkingLevels"> & {
+    kind: "physical";
     cost?: Readonly<ModelCost>;
     thinkingLevels?: Readonly<Partial<Record<ThinkingLevel, string>>>;
   }
 >;
+
+// A Virtual Model has no Credential Status, Model Cost or other metadata of its own.
+export interface SnapshotVirtualModel {
+  readonly kind: "virtual";
+  readonly provider: string;
+  readonly id: string;
+  readonly name: string;
+}
+
+export type ListedModel = SnapshotModel | SnapshotVirtualModel;
 
 interface ProviderSnapshot {
   readonly id: string;
@@ -91,6 +105,7 @@ interface ProviderSnapshot {
 export interface ProviderDirectorySnapshot {
   readonly revision: number;
   readonly providers: readonly ProviderSnapshot[];
+  readonly virtualModels: readonly SnapshotVirtualModel[];
   readonly problems: readonly DirectoryProblem[];
 }
 
@@ -99,32 +114,43 @@ export interface ProviderDirectoryReader {
   subscribe(listener: (snapshot: ProviderDirectorySnapshot) => void): () => void;
 }
 
-export function listModels(snapshot: ProviderDirectorySnapshot): readonly SnapshotModel[] {
-  return Object.freeze(snapshot.providers.flatMap((provider) => provider.models));
+export function listModels(snapshot: ProviderDirectorySnapshot): readonly ListedModel[] {
+  return Object.freeze([
+    ...snapshot.providers.flatMap((provider) => provider.models),
+    ...snapshot.virtualModels,
+  ]);
 }
 
 export function modelInventoryOf(snapshot: ProviderDirectorySnapshot) {
-  return { providers: snapshot.providers.map(({ id }) => id), models: listModels(snapshot) };
+  const virtualProviders = new Set(snapshot.virtualModels.map(({ provider }) => provider));
+  return {
+    providers: [...snapshot.providers.map(({ id }) => id), ...virtualProviders],
+    models: listModels(snapshot),
+  };
 }
 
 function isAvailable(provider: ProviderSnapshot): boolean {
   return provider.configuration.usable && provider.credentialStatus.state !== "missing";
 }
 
-export function listAvailableModels(snapshot: ProviderDirectorySnapshot): readonly SnapshotModel[] {
-  return Object.freeze(
-    snapshot.providers.filter(isAvailable).flatMap((provider) => provider.models),
-  );
+export const availableProviders = (
+  snapshot: ProviderDirectorySnapshot,
+): readonly ProviderSnapshot[] => snapshot.providers.filter(isAvailable);
+
+// A Virtual Model is available while its registration is in effect.
+export function listAvailableModels(snapshot: ProviderDirectorySnapshot): readonly ListedModel[] {
+  return Object.freeze([
+    ...availableProviders(snapshot).flatMap((provider) => provider.models),
+    ...snapshot.virtualModels,
+  ]);
 }
 
 export function findModel(
   snapshot: ProviderDirectorySnapshot,
   providerId: string,
   modelId: string,
-): SnapshotModel | undefined {
-  return snapshot.providers
-    .find(({ id }) => id === providerId)
-    ?.models.find(({ id }) => id === modelId);
+): ListedModel | undefined {
+  return listModels(snapshot).find(({ provider, id }) => provider === providerId && id === modelId);
 }
 
 // Provider Login execution port: when present for a provider, it takes rank 1 precedence over
@@ -201,8 +227,15 @@ type ComposeWithLogins = (
   notices: string[],
 ) => ComposedProvider;
 
+// A registered Virtual Model with its route callback, which no snapshot holds.
+export interface RegisteredVirtualModel extends ValidatedExtensionVirtualModel {
+  readonly provider: string;
+  readonly extensionId: string;
+}
+
 interface DirectoryState {
   readonly providers: readonly ComposedProvider[];
+  readonly virtualModels?: readonly RegisteredVirtualModel[];
   readonly problems: readonly DirectoryProblem[];
 }
 
@@ -217,7 +250,11 @@ interface CommittedState {
   readonly configuredCredentialNotes: ReadonlyMap<string, CredentialStatus["note"]>;
   readonly requiredEnvVars: ReadonlyMap<string, readonly [string, ...string[]]>;
   readonly registrations: ReadonlyMap<string, ProviderRegistration>;
+  readonly virtualModels: readonly RegisteredVirtualModel[];
 }
+
+// A stream that can tell that its credential was never found, so that it sent no request.
+export type DirectoryModelStream = ModelStream & { readonly credentialFailed?: () => boolean };
 
 export type ModelBinding = {
   readonly model: Model;
@@ -225,7 +262,7 @@ export type ModelBinding = {
   readonly subscriptionBacked?: boolean;
   readonly endpoint?: string;
   readonly headers?: Readonly<Record<string, string>>;
-  readonly stream: Provider["stream"];
+  readonly stream: (...input: Parameters<Provider["stream"]>) => DirectoryModelStream;
 };
 
 export type DirectoryModelResolution =
@@ -245,7 +282,7 @@ export type DirectoryModelResolution =
     };
 
 export function resolveDirectoryModel(
-  owner: ProviderDirectoryOwner,
+  owner: ProviderDirectoryView,
   providerId: string,
   modelId: string,
 ): DirectoryModelResolution {
@@ -286,14 +323,25 @@ export function resolveDirectoryModel(
   };
 }
 
-export interface ProviderDirectoryOwner {
+interface DirectoryExecution {
+  credential(providerId: string): ResolvedCredential | undefined;
+  requiredEnvVars(providerId: string): readonly [string, ...string[]] | undefined;
+  variant(providerId: string): Provider["variant"] | undefined;
+  bind(providerId: string, modelId: string): ModelBinding | undefined;
+  virtualModel(providerId: string, modelId: string): RegisteredVirtualModel | undefined;
+}
+
+// What resolving a model needs: the live Provider Directory, or one committed state of it.
+export interface ProviderDirectoryView {
+  readonly reader: Pick<ProviderDirectoryReader, "snapshot">;
+  readonly execution: DirectoryExecution;
+}
+
+export interface ProviderDirectoryOwner extends ProviderDirectoryView {
   readonly reader: ProviderDirectoryReader;
-  readonly execution: {
-    credential(providerId: string): ResolvedCredential | undefined;
-    requiredEnvVars(providerId: string): readonly [string, ...string[]] | undefined;
-    variant(providerId: string): Provider["variant"] | undefined;
-    bind(providerId: string, modelId: string): ModelBinding | undefined;
-  };
+  // The committed state as it is now. Later publications do not change what it resolves or binds,
+  // so routing and the Agent Run that follows use one set of registrations and credential bindings.
+  capture(): ProviderDirectoryView;
   readonly updates: { publish(state: DirectoryState): Publication };
 }
 
@@ -415,6 +463,7 @@ function snapshotModel({
   promptCache,
 }: Model): SnapshotModel {
   return Object.freeze({
+    kind: "physical",
     id,
     name,
     provider,
@@ -621,10 +670,14 @@ function compose(
       auth,
     });
 
+    // `ai` sees the same metadata without the application's `kind`.
+    const executionModels = Object.freeze(
+      models.map(({ kind: _kind, ...model }) => Object.freeze(model)),
+    );
     directory.setProvider({
       ...provider,
       headers,
-      getModels: () => models,
+      getModels: () => executionModels,
       stream: provider.stream,
     });
     if (credential !== undefined) credentials.set(id, credential);
@@ -659,15 +712,37 @@ function compose(
       }),
     );
   }
+  const registeredVirtualModels = state.virtualModels ?? [];
+  const virtualIds = new Set<string>();
+  for (const { provider, id, name } of registeredVirtualModels) {
+    const reference = `${provider}/${id}`;
+    if (!provider || directory.getProvider(provider) !== undefined) {
+      return invalid("invalid_provider");
+    }
+    if (!id || !name || virtualIds.has(reference)) return invalid("invalid_model");
+    virtualIds.add(reference);
+  }
+  const virtualModels = Object.freeze(
+    registeredVirtualModels.map(
+      ({ provider, id, name }): SnapshotVirtualModel =>
+        Object.freeze({ kind: "virtual", provider, id, name }),
+    ),
+  );
   return {
     ok: true,
     state: {
-      snapshot: Object.freeze({ revision, providers: Object.freeze(providers), problems }),
+      snapshot: Object.freeze({
+        revision,
+        providers: Object.freeze(providers),
+        virtualModels,
+        problems,
+      }),
       directory,
       credentials,
       configuredCredentialNotes,
       requiredEnvVars,
       registrations,
+      virtualModels: registeredVirtualModels,
     },
   };
 }
@@ -933,7 +1008,7 @@ function streamWithCredentialStatus(
   auth: ResolvedProviderAuth,
   identity: AuthenticationIdentity,
   record: RecordAuthentication,
-): ModelStream {
+): DirectoryModelStream {
   // Overrides and keyless requests do not provide evidence about the configured credential.
   if (options?.apiKey !== undefined) return baseStream(model, context, options);
   const source = auth.credentialStatus.source;
@@ -943,6 +1018,7 @@ function streamWithCredentialStatus(
 
   const keyCommand = auth.keyCommand;
   const keyCommandResolution = keyCommand?.resolveWithGeneration();
+  let credentialFailed = false;
   const apiKey = (async () => {
     try {
       const key =
@@ -955,6 +1031,7 @@ function streamWithCredentialStatus(
       if (keyCommandResolution !== undefined) record(auth, identity, "key_command_resolved");
       return key;
     } catch (error) {
+      credentialFailed = true;
       if (source === "key_command") {
         record(auth, identity, { kind: "key_command_failed" });
       } else if (source === "login" && error instanceof ProviderLoginExpiredError) {
@@ -998,6 +1075,7 @@ function streamWithCredentialStatus(
       }
     },
     result: () => result,
+    credentialFailed: () => credentialFailed,
   };
 }
 
@@ -1146,7 +1224,8 @@ function createExtensionProviderDirectory(
   let declared = startup.providers;
   let registrations = new Map<
     string,
-    { owner: string; entry: ComposedProvider; apiKeyEnv?: string }
+    | { kind: "physical"; owner: string; entry: ComposedProvider; apiKeyEnv?: string }
+    | { kind: "virtual"; owner: string; group: ValidatedExtensionVirtualModels }
   >();
 
   const publish = (next: typeof registrations, nextDeclared = declared) => {
@@ -1155,7 +1234,19 @@ function createExtensionProviderDirectory(
     registrations = next;
     const result = owner.updates.publish({
       ...startup,
-      providers: [...nextDeclared, ...Array.from(next.values(), ({ entry }) => entry)],
+      providers: [
+        ...nextDeclared,
+        ...[...next.values()].flatMap((held) => (held.kind === "physical" ? [held.entry] : [])),
+      ],
+      virtualModels: [...next.values()].flatMap((held) =>
+        held.kind === "virtual"
+          ? held.group.models.map((model) => ({
+              ...model,
+              provider: held.group.provider,
+              extensionId: held.owner,
+            }))
+          : [],
+      ),
     });
     if (!result.ok) {
       registrations = previous;
@@ -1166,7 +1257,8 @@ function createExtensionProviderDirectory(
   const extensionProviders: ProviderDirectoryStartup["extensionProviders"] = {
     isReserved: (id) => reserved.has(id),
     validate: (declaration) => validateExtensionProvider(declaration, reserved, credentialNames),
-    ownerOf: (id) => registrations.get(id)?.owner,
+    validateVirtualModels: (declaration) => validateExtensionVirtualModels(declaration, reserved),
+    registrationOf: (id) => registrations.get(id),
     publish(extensionId, changes) {
       const next = new Map(registrations);
       for (const [id, change] of changes) {
@@ -1174,8 +1266,13 @@ function createExtensionProviderDirectory(
           next.delete(id);
           continue;
         }
+        if (change.kind === "virtual") {
+          next.set(id, { kind: "virtual", owner: extensionId, group: change });
+          continue;
+        }
         const { provider, apiKeyEnv }: ValidatedExtensionProvider = change;
-        const existing = next.get(id);
+        const held = next.get(id);
+        const existing = held?.kind === "physical" ? held : undefined;
         const previous = existing?.entry.provider;
         if (
           existing?.owner === extensionId &&
@@ -1203,6 +1300,7 @@ function createExtensionProviderDirectory(
                 extensionId,
               };
         next.set(id, {
+          kind: "physical",
           owner: extensionId,
           apiKeyEnv,
           entry: {
@@ -1419,6 +1517,59 @@ export function createProviderDirectoryOwner(
     );
   }
 
+  const executionOf = (stateNow: () => CommittedState): DirectoryExecution => ({
+    credential: (id) => stateNow().credentials.get(id),
+    requiredEnvVars: (id) => stateNow().requiredEnvVars.get(id),
+    variant: (id) => stateNow().registrations.get(id)?.variant,
+    virtualModel: (providerId, modelId) =>
+      stateNow().virtualModels.find(
+        ({ provider, id }) => provider === providerId && id === modelId,
+      ),
+    bind(providerId, modelId) {
+      const state = stateNow();
+      const providerState = state.snapshot.providers.find(({ id }) => id === providerId);
+      if (providerState === undefined || !isAvailable(providerState)) return undefined;
+      const provider = state.directory.getProvider(providerId);
+      const model = state.directory.getModel(providerId, modelId);
+      const registration = state.registrations.get(providerId);
+      if (provider === undefined || model === undefined || registration === undefined)
+        return undefined;
+      const { auth, registrationId, bindingId } = registration;
+      const rawHeaders =
+        typeof provider.headers === "function" ? provider.headers() : provider.headers;
+      const headers = rawHeaders === undefined ? undefined : Object.freeze({ ...rawHeaders });
+      const baseStream: Provider["stream"] = (model, context, options) =>
+        provider.stream(
+          model,
+          context,
+          { ...options, baseURL: options?.baseURL ?? provider.baseUrl },
+          { headers },
+        );
+      const identity = { registrationId, bindingId };
+      return {
+        model,
+        variant: registration.variant,
+        subscriptionBacked:
+          provider.subscriptionBacked === true || auth?.subscriptionLogin === true,
+        ...(provider.baseUrl === undefined ? {} : { endpoint: provider.baseUrl }),
+        ...(headers === undefined ? {} : { headers }),
+        stream:
+          auth === undefined
+            ? baseStream
+            : (model, context, options) =>
+                streamWithCredentialStatus(
+                  baseStream,
+                  model,
+                  context,
+                  options,
+                  auth,
+                  identity,
+                  recordAuthentication,
+                ),
+      };
+    },
+  });
+
   return {
     reader: {
       snapshot: () => current.snapshot,
@@ -1431,52 +1582,13 @@ export function createProviderDirectoryOwner(
         };
       },
     },
-    execution: {
-      credential: (id) => current.credentials.get(id),
-      requiredEnvVars: (id) => current.requiredEnvVars.get(id),
-      variant: (id) => current.registrations.get(id)?.variant,
-      bind(providerId, modelId) {
-        const providerState = current.snapshot.providers.find(({ id }) => id === providerId);
-        if (providerState === undefined || !isAvailable(providerState)) return undefined;
-        const provider = current.directory.getProvider(providerId);
-        const model = current.directory.getModel(providerId, modelId);
-        const registration = current.registrations.get(providerId);
-        if (provider === undefined || model === undefined || registration === undefined)
-          return undefined;
-        const { auth, registrationId, bindingId } = registration;
-        const rawHeaders =
-          typeof provider.headers === "function" ? provider.headers() : provider.headers;
-        const headers = rawHeaders === undefined ? undefined : Object.freeze({ ...rawHeaders });
-        const baseStream: Provider["stream"] = (model, context, options) =>
-          provider.stream(
-            model,
-            context,
-            { ...options, baseURL: options?.baseURL ?? provider.baseUrl },
-            { headers },
-          );
-        const identity = { registrationId, bindingId };
-        return {
-          model,
-          variant: registration.variant,
-          subscriptionBacked:
-            provider.subscriptionBacked === true || auth?.subscriptionLogin === true,
-          ...(provider.baseUrl === undefined ? {} : { endpoint: provider.baseUrl }),
-          ...(headers === undefined ? {} : { headers }),
-          stream:
-            auth === undefined
-              ? baseStream
-              : (model, context, options) =>
-                  streamWithCredentialStatus(
-                    baseStream,
-                    model,
-                    context,
-                    options,
-                    auth,
-                    identity,
-                    recordAuthentication,
-                  ),
-        };
-      },
+    execution: executionOf(() => current),
+    capture() {
+      const captured = current;
+      return {
+        reader: { snapshot: () => captured.snapshot },
+        execution: executionOf(() => captured),
+      };
     },
     updates: {
       publish(state) {

@@ -20,6 +20,9 @@ import type {
   ExtensionProviderDeclaration,
   ExtensionProviderProblem,
   ExtensionProviderUpdate,
+  ExtensionRoutingCallError,
+  ExtensionRoutingCallRequest,
+  ExtensionRoutingModel,
   ExtensionSelectOption,
   ExtensionSendMessageOptions,
   ExtensionSessionStore,
@@ -36,6 +39,10 @@ import type {
   ExtensionToolRenderResultOptions,
   ExtensionToolWrapper,
   ExtensionUIContext,
+  ExtensionVirtualModelRoutingResult,
+  ExtensionVirtualModelsDeclaration,
+  ExtensionVirtualModelsProblem,
+  ExtensionVirtualModelsUpdate,
   InputEvent,
   InputEventResult,
   InputKind,
@@ -327,6 +334,50 @@ describe("Extensions public SDK (ADR 0011 §8)", () => {
       "skipped",
       "rejected",
     ]);
+    expect(typeof factory).toBe("function");
+    expect(Object.keys(sdk).sort()).toEqual(["Type", "defineExtension"]);
+  });
+
+  it("supports declaring Virtual Models with the exported types", () => {
+    const factory: ExtensionFactory = (api: ExtensionAPI) => {
+      const declaration: ExtensionVirtualModelsDeclaration = {
+        provider: "router",
+        models: [
+          {
+            id: "auto",
+            async route({ models, callModel, state, requestedThinkingLevel }) {
+              const first: ExtensionRoutingModel | undefined = models[0];
+              if (first === undefined) throw new Error("no model");
+              const { provider, id } = first.model;
+              const request: ExtensionRoutingCallRequest = { model: { provider, id }, prompt: "?" };
+              try {
+                await callModel(request);
+              } catch (error) {
+                const { code }: ExtensionRoutingCallError = error as ExtensionRoutingCallError;
+                void code;
+              }
+              const result: ExtensionVirtualModelRoutingResult = {
+                provider,
+                id,
+                state,
+                ...(requestedThinkingLevel === undefined
+                  ? {}
+                  : { thinkingLevel: requestedThinkingLevel }),
+              };
+              return result;
+            },
+          },
+        ],
+      };
+      const updates: readonly ExtensionVirtualModelsUpdate[] = [
+        api.registerVirtualModels(declaration),
+        api.unregisterVirtualModels(declaration.provider),
+      ];
+      const problems: readonly ExtensionVirtualModelsProblem[] = updates.flatMap((update) =>
+        update.status === "rejected" ? update.problems : [],
+      );
+      void problems;
+    };
     expect(typeof factory).toBe("function");
     expect(Object.keys(sdk).sort()).toEqual(["Type", "defineExtension"]);
   });

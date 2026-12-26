@@ -25,6 +25,7 @@ import { effectiveTransportRetryBound } from "./retry-settings.ts";
 import type { RunArgs } from "./run-args.ts";
 import {
   type CredentialSnapshot,
+  type ModelId,
   type RunConfig,
   removeCreated,
   resolveRunConfig,
@@ -41,7 +42,13 @@ import {
   type Skill,
   type SkillDiscoveryResult,
 } from "./skills.ts";
-import { collectRunCost } from "./turn-cost.ts";
+import {
+  accumulateSessionUsage,
+  collectRunCost,
+  type SessionUsage,
+  stripRawUsage,
+} from "./turn-cost.ts";
+import { createVirtualModelRouter, ROUTING_CANCELLED } from "./virtual-model-routing.ts";
 
 export interface HeadlessOptions {
   readonly args: RunArgs;
@@ -126,13 +133,28 @@ function describeOutcome(result: AgentResult): string {
 
 // The tokens of the Agent Result, compactions included, and their cost. R and W appear only
 // above zero, and the cost only when it is known, so an unpriced run never reads as free.
-function describeUsage(usage: UsageTotals, costUsd: number | undefined): string {
+function describeUsage(usage: UsageTotals, costUsd: number | undefined, label = "usage"): string {
   const { cachedInputTokens = 0, cacheWriteTokens = 0 } = usage;
   const fields = [`↑${formatTokens(usage.inputTokens)}`, `↓${formatTokens(usage.outputTokens)}`];
   if (cachedInputTokens > 0) fields.push(`R${formatTokens(cachedInputTokens)}`);
   if (cacheWriteTokens > 0) fields.push(`W${formatTokens(cacheWriteTokens)}`);
   if (costUsd !== undefined) fields.push(formatCost(costUsd));
-  return diagnostic(`usage: ${fields.join(" ")}`);
+  return diagnostic(`${label}: ${fields.join(" ")}`);
+}
+
+// The routing calls of a Virtual Model, which no Agent Result holds.
+function describeRoutingUsage(usage: SessionUsage): string {
+  const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd } = usage;
+  return describeUsage(
+    {
+      inputTokens,
+      outputTokens,
+      cachedInputTokens: cacheReadTokens,
+      cacheWriteTokens,
+    },
+    costUsd,
+    "routing usage",
+  );
 }
 
 // The two streams are diagnostic only (ADR 0005 §3): a failed write must not change the exit code.
@@ -163,11 +185,13 @@ function runRecord(
     contextWindow,
     turnOutputCap,
   }: Extract<AgentRunFactoryResult, { ok: true }>,
+  virtualModel: ModelId | undefined,
 ): RunRecord {
   return {
     codingAgent: BUILD_INFO,
     provider: config.model.provider,
     model: config.model.id,
+    ...(virtualModel === undefined ? {} : { virtualModel }),
     thinkingLevel: config.thinkingLevel ?? null,
     sampling: { ...config.sampling, maxOutputTokens: turnOutputCap },
     transportRetryBound: effectiveTransportRetryBound(retry),
@@ -181,6 +205,34 @@ function runRecord(
     ...(config.model.cost !== undefined ? { pricing: config.model.cost } : {}),
     compaction: { ...compaction, contextWindow },
   };
+}
+
+type PreparedRuns = Extract<PreparedAgentRuns, { ok: true }>;
+
+const MAX_SYSTEM_PROMPT_BUILDS = 8;
+
+// Builds the system prompt again until no tool changed while it was built, so the prompt and the
+// tool names match the Tool Declarations that the Agent Run sends (ADR 0011 §7.2).
+async function withCurrentSystemPrompt(
+  prepared: PreparedRuns,
+  toolRevision: () => number,
+): Promise<PreparedRuns | { readonly ok: false; readonly message: string }> {
+  for (let build = 0; build < MAX_SYSTEM_PROMPT_BUILDS; build += 1) {
+    const revision = toolRevision();
+    const rebuilt = await prepared.rebuildSystemPrompt("startup");
+    if (!rebuilt.ok) return rebuilt;
+    if (toolRevision() !== revision) continue;
+    const { skillCatalogDiagnostic: _replaced, ...kept } = prepared;
+    const { systemPrompt, toolNames, skipped, skillCatalogDiagnostic } = rebuilt;
+    return {
+      ...kept,
+      systemPrompt,
+      toolNames: toolNames ?? prepared.toolNames,
+      skippedInstructions: skipped,
+      ...(skillCatalogDiagnostic === undefined ? {} : { skillCatalogDiagnostic }),
+    };
+  }
+  return { ok: false, message: "the tools kept changing while the system prompt was built" };
 }
 
 const isHeadlessReadableSkill = (skill: Skill): boolean => !skill.disableModelInvocation;
@@ -306,7 +358,9 @@ export async function runHeadlessWithDirectory(
     const cliSkills = options.args.skills ?? [];
     let finalizedSkills: SkillDiscoveryResult | undefined;
     let skillsBinding: AgentRunSkillsBinding | undefined;
-    let prepared: Extract<PreparedAgentRuns, { ok: true }> | undefined;
+    let prepared: PreparedRuns | undefined;
+    let toolRevision = 0;
+    let preparedToolRevision = 0;
 
     const runSettings = {
       redact,
@@ -352,6 +406,9 @@ export async function runHeadlessWithDirectory(
           cancelRun: () => activeCancel(),
           onDiagnostic: (diag) => stderr(diagnostic(diag.message)),
           onToolDiagnostic: (diag) => stderr(diagnostic(`${diag.extensionId}: ${diag.message}`)),
+          onRegistryChanged: () => {
+            toolRevision += 1;
+          },
           onUiNotify: (extId, text) => stderr(diagnostic(`${extId}: ${text}`)),
           getSettings: () => headlessExtensionSettings(settings),
         });
@@ -382,6 +439,8 @@ export async function runHeadlessWithDirectory(
             }),
       };
       if (runtimeForStartup === undefined) return undefined;
+      // A tool can change while the system prompt is built, so only changes before the build are in it.
+      const revisionBeforePrompt = toolRevision;
       const result = await prepareAgentRuns(
         {
           ...runSettings,
@@ -397,6 +456,7 @@ export async function runHeadlessWithDirectory(
       );
       if (!result.ok) return result;
       prepared = result;
+      preparedToolRevision = revisionBeforePrompt;
       return undefined;
     };
 
@@ -406,14 +466,73 @@ export async function runHeadlessWithDirectory(
       cliExtensions.length === 0 ? undefined : prepareStartup,
     );
     if (!resolved.ok) return refuse(resolved, stderr);
-    const { config } = resolved;
     createdDirectories = resolved.createdDirectories;
     if (cliExtensions.length === 0 && cliSkills.length > 0) {
-      const failure = await prepareStartup(config);
+      const failure = await prepareStartup(resolved.config);
       if (failure !== undefined) {
         await removeCreated(createdDirectories);
         return refuse(failure, stderr);
       }
+    }
+
+    const { virtualModel } = resolved;
+    let config: RunConfig;
+    let routingUsage: SessionUsage | undefined;
+    if (resolved.virtualModel === undefined) {
+      config = resolved.config;
+    } else {
+      // Only an Extension registers a Virtual Model.
+      if (extensionRuntime === undefined) throw new Error("no Extension is loaded");
+      // Its Extensions see the Session start before `route` runs, as in an interactive Session.
+      await extensionRuntime.dispatchSessionStart("startup");
+      const { objective, thinkingLevel, limits } = resolved.config;
+      const routed = await createVirtualModelRouter({
+        directory: providerDirectory,
+        state: extensionRuntime.virtualModelState,
+        redact,
+        transportRetryBound: () => effectiveTransportRetryBound(settings.retry),
+        graceMs: limits.cancellationGraceMs,
+        now: systemClock.now,
+      }).route({
+        virtualModel: resolved.virtualModel,
+        submissionId: `submission-${crypto.randomUUID()}`,
+        prompt: objective,
+        ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+        signal: options.signal,
+        calls: {
+          started: () => undefined,
+          completed: ({ usage, accountingComplete }) => {
+            routingUsage = accumulateSessionUsage(
+              routingUsage,
+              stripRawUsage(usage),
+              accountingComplete,
+            );
+          },
+        },
+      });
+      if (routingUsage !== undefined) stderr(describeRoutingUsage(routingUsage));
+      if (!routed.ok) {
+        await removeCreated(createdDirectories);
+        stderr(diagnostic(routed.message));
+        return { exitCode: routed.cancelled ? 130 : 2 };
+      }
+      if (prepared !== undefined && toolRevision !== preparedToolRevision) {
+        const current = await withCurrentSystemPrompt(prepared, () => toolRevision);
+        if (!current.ok || options.signal.aborted) {
+          await removeCreated(createdDirectories);
+          if (options.signal.aborted) {
+            stderr(diagnostic(ROUTING_CANCELLED));
+            return { exitCode: 130 };
+          }
+          if (!current.ok) stderr(diagnostic(current.message));
+          return { exitCode: 2 };
+        }
+        prepared = current;
+      }
+      if (routed.notice !== undefined) stderr(diagnostic(routed.notice));
+      routed.acceptState();
+      const { thinkingLevel: _requested, ...unrouted } = resolved.config;
+      config = { ...unrouted, ...routed.model };
     }
 
     const opened = await (options.openRun ?? openRun)(
@@ -430,7 +549,7 @@ export async function runHeadlessWithDirectory(
       await removeCreated(createdDirectories);
       return refuse(opened, stderr);
     }
-    await extensionRuntime?.dispatchSessionStart("startup");
+    if (virtualModel === undefined) await extensionRuntime?.dispatchSessionStart("startup");
 
     const { run: agentRun, skippedInstructions, skillCatalogDiagnostic } = opened;
     for (const { path, reason } of skippedInstructions) {
@@ -459,7 +578,11 @@ export async function runHeadlessWithDirectory(
       );
     }
 
-    files = await openRunFiles(config.outputDir, runRecord(config, settings, opened), redact);
+    files = await openRunFiles(
+      config.outputDir,
+      runRecord(config, settings, opened, virtualModel),
+      redact,
+    );
     // Never awaited by the Agent Run, so a failed write surfaces only once it has settled.
     const logged = failureOf(files.logEvents(agentRun.events()));
     const runCost = collectRunCost(agentRun.events(), config.model.cost !== undefined);
@@ -499,7 +622,13 @@ export async function runHeadlessWithDirectory(
     await approval;
     const finishedAt = systemClock.now();
     await extensionRuntime?.waitForObservers();
-    const costUsd = await runCost;
+    const agentRunCost = await runCost;
+    const routingCost = routingUsage === undefined ? 0 : routingUsage.costUsd;
+    // One unknown part makes the whole cost unknown.
+    const costUsd =
+      agentRunCost === undefined || routingCost === undefined
+        ? undefined
+        : agentRunCost + routingCost;
     const logFailure = await logged;
     const exitCode: ExitCode = logFailure === undefined ? EXIT_CODE_BY_OUTCOME[result.outcome] : 70;
     const resultFailure = await failureOf(
@@ -514,7 +643,7 @@ export async function runHeadlessWithDirectory(
     const text = finalText(result);
     if (text !== "") stdout(text.endsWith("\n") ? text : `${text}\n`);
     stderr(describeOutcome(result));
-    stderr(describeUsage(result.usage, costUsd));
+    stderr(describeUsage(result.usage, agentRunCost));
     if (logFailure !== undefined)
       stderr(internalError(`events.jsonl is incomplete: ${logFailure}`));
     if (resultFailure !== undefined) {
