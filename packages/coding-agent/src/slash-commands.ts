@@ -37,6 +37,7 @@ export type BuiltinSlashCommandName =
   | "settings"
   | "login"
   | "logout"
+  | "trust"
   | "hotkeys"
   | "help"
   | "quit";
@@ -70,6 +71,7 @@ const BUILTINS: readonly SlashCommandEntry[] = Object.freeze(
       description: "Remove a stored sign-in from this computer",
       argumentHint: "[provider]",
     },
+    { name: "trust", description: "Show or change whether this repository is trusted" },
     { name: "hotkeys", description: "List the keys in effect" },
     { name: "help", description: "List the available Slash Commands" },
     { name: "quit", description: "Quit Coding Agent" },

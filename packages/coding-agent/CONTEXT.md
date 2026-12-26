@@ -218,7 +218,8 @@ _Avoid_: Command, macro, bang command
 **Built-in Slash Command**:
 A Slash Command shipped inside Coding Agent that takes highest precedence and routes directly
 to Session Controller operations or a Client Action. Examples include `/new`, `/resume`,
-`/compact`, `/reload`, `/settings`, `/login`, `/logout`, `/hotkeys`, `/help`, and `/quit`.
+`/compact`, `/reload`, `/settings`, `/login`, `/logout`, `/trust`, `/hotkeys`, `/help`, and
+`/quit`.
 _Avoid_: Core command, native command, system command
 
 **Extension Command**:

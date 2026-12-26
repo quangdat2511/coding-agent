@@ -18,6 +18,8 @@ import {
 import { SettingsManager } from "../src/settings/manager.ts";
 import { InMemorySettingsStorage } from "../src/settings/storage.ts";
 import type { ExtensionCommandRegistration } from "../src/slash-commands.ts";
+import { createProjectTrust } from "../src/trust/project-trust.ts";
+import { InMemoryTrustStore } from "../src/trust/store.ts";
 import { attachTui, type RequestArgumentCompletions } from "../src/tui-adapter.ts";
 import { heldCompactions } from "./support/held-compactions.ts";
 
@@ -98,6 +100,7 @@ describe("attachTui slashCommands and argument completions", () => {
         "settings",
         "login",
         "logout",
+        "trust",
         "hotkeys",
         "help",
         "quit",
@@ -120,6 +123,7 @@ describe("attachTui slashCommands and argument completions", () => {
         "settings",
         "login",
         "logout",
+        "trust",
         "hotkeys",
         "help",
         "quit",
@@ -521,6 +525,180 @@ describe("attachTui settings", () => {
       ).toEqual({ ok: false, reason: { code: "read_only" } });
     } finally {
       detach();
+    }
+  });
+});
+
+// ADR 0020 §7.1: the adapter copies Project Trust into `TuiModel.projectTrust` and forwards the
+// Trust dialog's choice. It decides nothing.
+describe("attachTui Project Trust", () => {
+  const DECIDED_AT = "2026-12-21T07:40:00.000Z";
+
+  async function resolvedTrust() {
+    const store = new InMemoryTrustStore({ platform: "linux", now: () => new Date(DECIDED_AT) });
+    const projectTrust = createProjectTrust({
+      repoRoot: "/repo",
+      store,
+      defaultProjectTrust: () => "ask",
+      platform: "linux",
+    });
+    projectTrust.registerResource({
+      id: "extensions",
+      label: "Repository Extensions",
+      detect: async () => [
+        "/repo/.coding-agent/extensions/deploy.ts",
+        "/repo/.coding-agent/extensions/sk-pasted.ts",
+      ],
+    });
+    projectTrust.registerResource({ id: "settings", label: "Settings", detect: async () => [] });
+    await projectTrust.refresh();
+    return projectTrust;
+  }
+
+  function attached(
+    controller: ReturnType<typeof createSessionController>,
+    projectTrust?: Awaited<ReturnType<typeof resolvedTrust>>,
+  ) {
+    let mounted: TuiModel | undefined;
+    let latest: TuiModel | undefined;
+    let handlers: TuiHandlers | undefined;
+    const { detach } = attachTui(
+      controller,
+      (props): TuiHandle => {
+        mounted = props.model;
+        latest = props.model;
+        handlers = props.handlers;
+        return {
+          update(next) {
+            latest = next;
+          },
+          async unmount() {},
+        };
+      },
+      {
+        redact: (text) => text.replaceAll("sk-pasted", "[redacted]"),
+        ...(projectTrust === undefined ? {} : { projectTrust }),
+      },
+    );
+    return {
+      detach,
+      mounted: () => mounted,
+      latest: () => latest,
+      act: ((id, args) => handlers?.onAction(id, args as never)) as TuiHandlers["onAction"],
+    };
+  }
+
+  it("mounts asking, forwards /trust and trust.decide, and follows Project Trust across a Session switch", async () => {
+    const projectTrust = await resolvedTrust();
+    const fakes = createControllableOpenRun();
+    const { switcher } = createFakeSwitcher(fakes.openRun);
+    const controller = createSessionController({
+      session: { id: "44444444-4444-4444-8444-444444444444", systemPrompt: "sys" },
+      root: "/repo",
+      model: { provider: "google", id: "gemini-test" },
+      limits: LIMITS,
+      openRun: fakes.openRun,
+      sessions: switcher,
+      projectTrust,
+      reloadSettings: async () => {
+        await projectTrust.refresh();
+        return [];
+      },
+      extensions: {
+        dispatchInput: async (ev) => ({ action: "continue", text: ev.text, transformed: false }),
+        reload: async () => ({
+          ok: true,
+          loaded: [],
+          failed: [],
+          skipped: [],
+          systemPrompt: "sys",
+        }),
+      },
+    });
+    const tui = attached(controller, projectTrust);
+
+    try {
+      // With `ask` set, the TUI mounts with the Trust dialog showing. A resource with no path is
+      // not listed, and paths pass through `redact`.
+      expect(tui.mounted()?.projectTrust).toEqual({
+        repoRoot: "/repo",
+        state: { decision: "undecided", source: "none" },
+        resources: [
+          {
+            label: "Repository Extensions",
+            paths: [
+              "/repo/.coding-agent/extensions/deploy.ts",
+              "/repo/.coding-agent/extensions/[redacted].ts",
+            ],
+          },
+        ],
+        ask: true,
+      });
+
+      expect(await tui.act("session.submit", { text: "/trust", kind: "steer" })).toEqual({
+        ok: true,
+        handled: true,
+        clientAction: { type: "open_trust" },
+      });
+
+      expect(await tui.act("trust.decide", { choice: "trust" })).toMatchObject({
+        ok: true,
+        reload: { ok: true },
+      });
+      expect(tui.latest()?.projectTrust).toMatchObject({
+        state: { decision: "trusted", source: "saved", decidedAt: DECIDED_AT },
+        ask: false,
+      });
+
+      // Project Trust belongs to the process, so a new Session keeps it.
+      expect(await tui.act("session.new", { discard: 0 })).toMatchObject({ ok: true });
+      expect(tui.latest()?.session.id).toBe("new-session-1");
+      expect(tui.latest()?.projectTrust?.state.decision).toBe("trusted");
+    } finally {
+      tui.detach();
+    }
+
+    // Detached, a change in Project Trust no longer reaches the TUI.
+    await projectTrust.decide("distrust");
+    expect(tui.latest()?.projectTrust?.state.decision).toBe("trusted");
+  });
+
+  it("draws a change that Project Trust tells its listeners, such as Esc's later", async () => {
+    const projectTrust = await resolvedTrust();
+    const controller = createSessionController({
+      session: { id: "55555555-5555-4555-8555-555555555555", systemPrompt: "sys" },
+      root: "/repo",
+      model: { provider: "google", id: "gemini-test" },
+      limits: LIMITS,
+      openRun: unusedOpenRun,
+      projectTrust,
+    });
+    const tui = attached(controller, projectTrust);
+    try {
+      expect(await tui.act("trust.decide", { choice: "later" })).toEqual({ ok: true });
+      expect(tui.latest()?.projectTrust).toMatchObject({
+        state: { decision: "undecided", source: "none" },
+        ask: false,
+      });
+    } finally {
+      tui.detach();
+    }
+  });
+
+  it("leaves projectTrust out of the model when it is given no Project Trust", () => {
+    const controller = createSessionController({
+      session: { id: "66666666-6666-4666-8666-666666666666", systemPrompt: "sys" },
+      root: "/repo",
+      model: { provider: "google", id: "gemini-test" },
+      limits: LIMITS,
+      openRun: unusedOpenRun,
+    });
+    const tui = attached(controller);
+    try {
+      expect(tui.mounted()).toBeDefined();
+      expect(tui.mounted()?.projectTrust).toBeUndefined();
+    } finally {
+      tui.detach();
     }
   });
 });
