@@ -3367,6 +3367,80 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
       }
     });
 
+    it("keeps the model that an entry names once a Reload ends, before anything reads it", async () => {
+      const path = join(repoRoot, "moving.ts");
+      await writeFile(path, "export default () => {};");
+      await saveScopedModels(lite.id, "shared");
+      const run = start({
+        extensions: [path],
+        env: offlineEnv({ OPENAI_API_KEY: secret }),
+        prepare: undefined,
+        launcher: realLauncher(),
+      });
+      try {
+        await waitFor(() => run.tui.mounted(), "the TUI");
+        await writeFile(
+          path,
+          `export default (api) => {
+            ${providersExtension(["alpha"])}
+            api.on("input", () => {
+              api.unregisterProvider("alpha");
+              ${providersExtension(["beta"])}
+              return { action: "handled" };
+            });
+          };`,
+        );
+        expect(await run.tui.reloadExtensions()).toMatchObject({ ok: true });
+        await submit(run.tui, "move");
+        expect(await run.tui.cycleModel("next")).toMatchObject({
+          reason: { code: "no_other_scoped_model" },
+        });
+        expect(current(run.tui)).toMatchObject({ provider: "google", id: lite.id });
+      } finally {
+        await quit(run);
+      }
+    });
+
+    it("opens a new Session on a model that is gone with the level of its new entry", async () => {
+      const path = join(repoRoot, "gone.ts");
+      await writeFile(
+        path,
+        `export default (api) => {
+          api.registerProvider({ id: "alpha", variant: "chat_completions",
+            baseUrl: "http://127.0.0.1:9", apiKeyEnv: "OPENAI_API_KEY",
+            models: [{ id: "shared", thinkingLevels: { low: "low", high: "high", max: "high" } }] });
+        };`,
+      );
+      const save = (settings: object) =>
+        writeFile(
+          join(agentHome, "settings.json"),
+          JSON.stringify({ defaultThinkingLevel: "low", ...settings }),
+        );
+      await save({});
+      const run = start({
+        extensions: [path],
+        env: offlineEnv({ OPENAI_API_KEY: secret }),
+        prepare: undefined,
+        launcher: realLauncher(),
+      });
+      try {
+        await waitFor(() => run.tui.mounted(), "the TUI");
+        const alpha = { provider: "alpha", id: "shared" };
+        expect(await run.tui.act("model.select", alpha)).toEqual({ ok: true });
+        await writeFile(path, "export default () => {};");
+        await save({ scopedModels: [{ model: "alpha/shared", thinkingLevel: "high" }] });
+        expect(await run.tui.reloadExtensions()).toMatchObject({ ok: true });
+
+        expect(await run.tui.act("session.new", { discard: 0 })).toMatchObject({ ok: true });
+        expect(run.tui.latest().session).toMatchObject({ model: alpha, thinkingLevel: "high" });
+        expect(await run.tui.cycleModel("next")).toMatchObject({
+          reason: { code: "no_scoped_models" },
+        });
+      } finally {
+        await quit(run);
+      }
+    });
+
     it("opens with the level of the entries as they resolve after session_start", async () => {
       const path = join(repoRoot, "late-duplicate.ts");
       await writeFile(

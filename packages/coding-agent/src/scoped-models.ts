@@ -1,4 +1,4 @@
-import type { ThinkingLevel } from "@coding-agent/ai";
+import type { Model, ThinkingLevel } from "@coding-agent/ai";
 import type { Redact } from "./diagnostics.ts";
 import { resolveModelReference } from "./model-reference.ts";
 import type { ScopedModel } from "./model-settings.ts";
@@ -44,10 +44,12 @@ export interface ScopedModelsSource {
 export interface ScopedModels {
   // The entries as they resolve now.
   entries(): readonly ScopedEntry[];
-  // The level of the first entry that names the model, if it has one.
-  thinkingLevelOf(model: ModelId): ThinkingLevel | undefined;
+  // The level of the first entry that names the model, if it has one. A Session can keep a model
+  // whose Model Provider is gone, so an entry can name that model here and still not cycle.
+  thinkingLevelOf(model: Model): ThinkingLevel | undefined;
   // From here until `endReload`, an entry keeps the model it names now, and what it resolves to
-  // meanwhile is not kept, because the Model Providers of the Extensions come and go.
+  // meanwhile is not kept, because the Model Providers of the Extensions come and go. What it
+  // resolves to at `endReload` is kept.
   beginReload(): void;
   endReload(): void;
 }
@@ -71,15 +73,32 @@ export function createScopedModels(read: () => ScopedModelsSource, redact: Redac
   }
   return {
     entries,
-    thinkingLevelOf: ({ provider, id }) =>
-      entries().find(({ model }) => model?.provider === provider && model.id === id)?.thinkingLevel,
+    thinkingLevelOf: (kept) =>
+      resolveScopedModels(read(), redact, named, kept).find(
+        ({ model }) => model?.provider === kept.provider && model.id === kept.id,
+      )?.thinkingLevel,
     beginReload() {
       entries();
       reloading = true;
     },
     endReload() {
       reloading = false;
+      entries();
     },
+  };
+}
+
+function inventoryWith(known: ReturnType<typeof modelInventoryOf>, kept: Model | undefined) {
+  if (
+    kept === undefined ||
+    known.models.some(({ provider, id }) => provider === kept.provider && id === kept.id)
+  ) {
+    return known;
+  }
+  const { providers, models } = known;
+  return {
+    providers: providers.includes(kept.provider) ? providers : [...providers, kept.provider],
+    models: [...models, kept],
   };
 }
 
@@ -87,8 +106,10 @@ export function resolveScopedModels(
   { scopedModels, positions, snapshot }: ScopedModelsSource,
   redact: Redact,
   named: ReadonlyMap<string, ModelId> = new Map(),
+  // A model that a text can name although it is not registered now.
+  kept?: Model,
 ): readonly ScopedEntry[] {
-  const inventory = modelInventoryOf(snapshot);
+  const inventory = inventoryWith(modelInventoryOf(snapshot), kept);
   const available = new Set(listAvailableModels(snapshot));
   const firstPositions = new Map<string, number>();
   return scopedModels.map(({ model: text, thinkingLevel }, index): ScopedEntry => {

@@ -151,14 +151,16 @@ describe("the model that an entry names", () => {
       { cycles: false, model: { provider: "alpha", id: "shared" }, reason: { code: "unknown" } },
       { cycles: true, model: { provider: "gone", id: "late" } },
     ]);
-    expect(models.thinkingLevelOf(other)).toBeUndefined();
+    expect(models.thinkingLevelOf({ ...other, name: "Shared" })).toBeUndefined();
     source.snapshot = withProviders(alpha, beta, provider("final", ["late"]));
     models.endReload();
     expect(models.entries()).toMatchObject([
       { cycles: true, model: { provider: "alpha", id: "shared" } },
       { cycles: true, model: { provider: "final", id: "late" } },
     ]);
-    expect(models.thinkingLevelOf({ provider: "alpha", id: "shared" })).toBe("high");
+    expect(models.thinkingLevelOf({ provider: "alpha", id: "shared", name: "Shared" })).toBe(
+      "high",
+    );
   });
 
   it("is chosen again once the person has removed the entry", () => {
