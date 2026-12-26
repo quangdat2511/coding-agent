@@ -397,6 +397,7 @@ export class SettingsManager {
       globalValue: snapshotValueOf(descriptor, resolution.globalValue),
       repoValue: snapshotValueOf(descriptor, resolution.repoValue),
       defaultValue: snapshotValueOf(descriptor, resolution.defaultValue),
+      ...(ui.showListValues === undefined ? {} : { showListValues: ui.showListValues }),
       ...(ui.readOnlyReason === undefined ? {} : { readOnlyReason: ui.readOnlyReason }),
     };
   }
@@ -562,6 +563,11 @@ export class SettingsManager {
       const place = (tree: SettingsObject, value: unknown) => {
         if (value !== undefined) applyPatch(tree, segments, cloneSettings(value));
       };
+      if (descriptor.combine !== undefined) {
+        // The resolution keeps the written tiers for inspection. The tree gets the composed value.
+        place(valid[resolution.source], resolution.value);
+        continue;
+      }
       place(valid.default, resolution.defaultValue);
       place(valid.global, resolution.globalValue);
       place(valid.repo, resolution.repoValue);

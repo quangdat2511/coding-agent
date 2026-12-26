@@ -333,6 +333,32 @@ describe("interactive /reload of the Settings Files", () => {
   const reload = (tui: FakeTui) => tui.act("session.submit", { text: "/reload", kind: "steer" });
   const reloaded = { ok: true, handled: true } as const;
 
+  it("exposes the composed Default Tools to Extensions at setup and after a settings reload", async () => {
+    const seen: (readonly string[])[] = [];
+    const extension: BuiltinExtensionDescriptor = {
+      id: "builtin:tool-settings-reader",
+      setup(api) {
+        seen.push(api.getSettings().defaultTools);
+      },
+    };
+    const repoSettings = join(repoRoot, ".coding-agent", "settings.json");
+    await mkdir(join(repoRoot, ".coding-agent"), { recursive: true });
+    await writeFile(repoSettings, '{"defaultTools":["+powershell"]}');
+    await writeSettings('{"defaultTools":["-bash"]}');
+    const run = await startInteractive({
+      args: { trustRepoSettings: true },
+      builtins: [extension],
+    });
+    await run.ready;
+    expect(seen).toEqual([["read", "grep", "find", "ls", "write", "edit", "powershell"]]);
+
+    await writeFile(repoSettings, '{"defaultTools":["-read"]}');
+    await writeSettings('{"defaultTools":["bash","read"]}');
+    expect(await reload(run.tui)).toEqual(reloaded);
+    expect(await run.quit()).toBe(0);
+    expect(seen).toEqual([["read", "grep", "find", "ls", "write", "edit", "powershell"], ["bash"]]);
+  });
+
   it("reads them before the Extensions, keeps the last values of a broken file and reads it once repaired", async () => {
     const seen: number[] = [];
     const extension: BuiltinExtensionDescriptor = {

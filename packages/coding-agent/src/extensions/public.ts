@@ -359,6 +359,7 @@ export interface ExtensionSettingsSnapshot {
   readonly defaultModel: string | undefined;
   readonly defaultThinkingLevel: ThinkingLevel | undefined;
   readonly scopedModels: readonly ExtensionScopedModel[];
+  readonly defaultTools: readonly string[];
 }
 
 // --- Extension Model Providers ---

@@ -167,6 +167,9 @@ free number.
   - `/settings` displays `defaultTools` as `readonly`, showing each tier as written plus the
     composed effective list. Source is `repo` whenever the Repository Settings File contributes;
     description notes that `--tools` can override it (no `cli` source is added).
+    In the single-column layout, the setting uses four detail rows when space permits to show the
+    effective list with its source, the two file tiers, and the override note. Shorter views use
+    the compact footer described in ADR 0016 §4.3.
   - `/reload` recomposes the Built-in Tool selection and rebuilds the registry currently created
     once by `createDefaultTools` in `agent-run-factory.ts`. Pass the new base tools through the
     Extension runtime’s existing `prepareBaseTools` callback and rebuild the system prompt. Resume

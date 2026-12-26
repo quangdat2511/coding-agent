@@ -808,6 +808,51 @@ describe("what /settings does not edit", () => {
     expect(await terminal.isCursorVisible()).toBe(false);
   });
 
+  it.each([100, 70])(
+    "shows the written Default Tools tiers and their composed list at %i columns",
+    async (columns) => {
+      const snapshot = settingsSnapshot();
+      const { terminal, press, updates } = await open({
+        columns,
+        replies: {
+          "settings.get": () =>
+            Promise.resolve({
+              ok: true,
+              snapshot: {
+                ...snapshot,
+                entries: [
+                  {
+                    key: "defaultTools",
+                    label: "Default Tools",
+                    section: "Tools",
+                    description: "The --tools option can override them.",
+                    kind: "readonly",
+                    globalOnly: false,
+                    applies: "next_run",
+                    showListValues: true,
+                    effectiveValue: ["read", "powershell"],
+                    effectiveSource: "repo",
+                    globalValue: ["read", "read"],
+                    repoValue: ["+powershell"],
+                    defaultValue: ["read", "grep", "find", "ls", "write", "edit", "bash"],
+                    readOnlyReason: "Edit defaultTools in the Settings File.",
+                  },
+                ],
+              },
+            }),
+        },
+      });
+      const rows = columns === 100 ? inspector(terminal).join("\n") : viewport(terminal).join("\n");
+      expect(rows).toMatch(/Effective:?[ ]+\(repo\):? \[read, powershell\]/);
+      expect(rows).toMatch(/Global: +\[read, read\]/);
+      expect(rows).toMatch(/Repo: +\[\+powershell\]/);
+      expect(rows).toContain("The --tools option can override them.");
+      await press("g", "r", KEYS.enter, "x");
+      expect(updates()).toEqual([]);
+      expect(await terminal.isCursorVisible()).toBe(false);
+    },
+  );
+
   it("counts the Scoped Models that do not fit", async () => {
     const models = Array.from({ length: 30 }, (_, index) => `openai/model-${index + 1}`);
     const { terminal, press } = await open({ settings: { global: { scopedModels: models } } });

@@ -31,6 +31,7 @@ export interface SettingEntry {
   readonly repoValue: SettingSnapshotValue;
   readonly defaultValue: SettingSnapshotValue;
   readonly readOnlyReason?: string;
+  readonly showListValues?: boolean;
 }
 
 export interface SettingsSnapshot {

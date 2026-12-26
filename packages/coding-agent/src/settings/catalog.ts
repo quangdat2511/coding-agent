@@ -37,6 +37,7 @@ import {
   TRANSPORT_RETRY_SECTION,
   type TransportRetrySettings,
 } from "../retry-settings.ts";
+import { DEFAULT_TOOLS_SETTING, TOOLS_SECTION } from "../tools-settings.ts";
 import {
   DEFAULT_PROJECT_TRUST,
   DEFAULT_PROJECT_TRUST_SETTING,
@@ -46,9 +47,8 @@ import {
 import type { SettingKeyDescriptor, SettingsSectionDescriptor } from "./descriptors.ts";
 import { freezeSettings, keySegments, readPath, type SettingsObject } from "./objects.ts";
 
-// The static catalog of the Stage 4 settings (ADR 0016 §3.1, §5.1) and of `defaultProjectTrust`
-// (ADR 0020 §2): the one list that drives loading, checks for each tier, headless checks,
-// snapshots and typed Effective Settings. Each
+// The static catalog drives loading, tier and headless checks, snapshots and typed Effective
+// Settings (ADR 0016 §3.1, §5.1). Each
 // feature owns its section. The order is the order of the sections in `/settings`, and it is also
 // the order of the headless checks: the `compaction` keys come before the `retry` keys.
 export const SETTINGS_CATALOG: readonly SettingsSectionDescriptor[] = [
@@ -58,6 +58,7 @@ export const SETTINGS_CATALOG: readonly SettingsSectionDescriptor[] = [
   TRANSPORT_RETRY_SECTION,
   MODELS_SECTION,
   PROJECT_TRUST_SECTION,
+  TOOLS_SECTION,
 ];
 
 // Effective Settings with the type of each key in the catalog.
@@ -72,6 +73,7 @@ export interface EffectiveSettings {
   readonly defaultThinkingLevel: ThinkingLevel | undefined;
   readonly scopedModels: readonly ScopedModel[];
   readonly defaultProjectTrust: DefaultProjectTrust;
+  readonly defaultTools: readonly string[];
 }
 
 // Reads each catalog key of an Effective Settings tree, such as `SettingsManager.getEffective()`.
@@ -109,5 +111,6 @@ export function effectiveSettingsOf(effective: Readonly<SettingsObject>): Effect
     defaultThinkingLevel: read(DEFAULT_THINKING_LEVEL_SETTING),
     scopedModels: read(SCOPED_MODELS_SETTING) ?? [],
     defaultProjectTrust: read(DEFAULT_PROJECT_TRUST_SETTING) ?? DEFAULT_PROJECT_TRUST,
+    defaultTools: read(DEFAULT_TOOLS_SETTING) ?? DEFAULT_TOOLS_SETTING.defaultValue,
   });
 }

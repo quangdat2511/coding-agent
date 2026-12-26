@@ -146,7 +146,7 @@ function printer(write: (text: string) => void, redact: (text: string) => string
 
 // What `api.getSettings()` gives an Extension in a headless run (ADR 0016 §5.2): the validated
 // `compaction` and `retry` keys, Cache Warming off (ADR 0012 §5), and the catalog defaults of the
-// interactive-only keys, which a headless run never validates, whatever the Settings File says.
+// interactive-only keys, whose configured values a headless run ignores.
 export function headlessExtensionSettings({
   compaction,
   retry,

@@ -133,7 +133,7 @@ describe("Stage 4 precedence and provenance", () => {
 });
 
 describe("Stage 4 SettingsSnapshot", () => {
-  it("lists all 14 keys with every tier, the env variable and the files", async () => {
+  it("lists all 15 keys with every tier, the env variable and the files", async () => {
     const manager = await SettingsManager.inMemory({
       ...TRUSTED,
       global: {
@@ -166,6 +166,7 @@ describe("Stage 4 SettingsSnapshot", () => {
       ["Models", "defaultThinkingLevel"],
       ["Models", "scopedModels"],
       ["Project Trust", "defaultProjectTrust"],
+      ["Tools", "defaultTools"],
     ]);
     const entry = (key: string) => snapshot.entries.find((candidate) => candidate.key === key);
     expect(entry("compaction.enabled")).toMatchObject({
@@ -338,6 +339,7 @@ describe("Stage 4 headless refusal", () => {
         defaultModel: "*",
         defaultThinkingLevel: SECRET,
         scopedModels: SECRET,
+        defaultTools: SECRET,
         retry: { enabled: true, baseDelayMs: SECRET },
         somethingNew: SECRET,
       }),

@@ -30,6 +30,7 @@ export interface SettingUiMetadata {
   readonly max?: number;
   readonly clearable?: boolean;
   readonly readOnlyReason?: string;
+  readonly showListValues?: boolean;
 }
 
 export interface SettingKeyDescriptor<T = unknown> {
@@ -40,6 +41,9 @@ export interface SettingKeyDescriptor<T = unknown> {
   readonly defaultValue: T | undefined;
   readonly applies: SettingApplies;
   validate(value: unknown): SettingValidation<T>;
+  // Applies a validated file tier to the lower tiers, starting from the default.
+  // Environment overrides, when present, still replace the result.
+  combine?(base: T | undefined, tier: T): T;
   // Only for bounded values such as booleans, enums and numbers: a notice shows what it returns.
   formatValue?(value: T): string;
   // How a snapshot shows a value that is neither a scalar nor a list of strings, such as a list of
