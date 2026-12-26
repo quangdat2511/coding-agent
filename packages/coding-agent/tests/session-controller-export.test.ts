@@ -4,20 +4,26 @@ import {
   createSessionController,
   type SessionControllerOptions,
 } from "../src/session-controller.ts";
+import { createSessionFile, type SessionFileSystem } from "../src/session-file.ts";
 import type { SessionLogEntry } from "../src/session-log.ts";
 import { waitFor } from "./support/fake-tui.ts";
 import { heldCompactions } from "./support/held-compactions.ts";
 import { scriptedAgent } from "./support/scripted-agent.ts";
-import { SAVED_SESSION_ID } from "./support/session-file.ts";
+import { SAVED_SESSION_ID, sessionFileOptions } from "./support/session-file.ts";
 
 const PAGE = "/work/page.html";
 
 type Export = Parameters<NonNullable<SessionControllerOptions["exportSession"]>>;
 
-function start(options: Partial<SessionControllerOptions> = {}) {
+const sessionFile = (files: Partial<SessionFileSystem> = {}) =>
+  createSessionFile(
+    sessionFileOptions("/sessions", { files: { create() {}, append() {}, ...files } }),
+  );
+
+function start(options: Partial<SessionControllerOptions> = {}, file = sessionFile()) {
   const exports: Export[] = [];
   const controller = createSessionController({
-    session: { id: SAVED_SESSION_ID, systemPrompt: "Test." },
+    session: { id: SAVED_SESSION_ID, systemPrompt: "Test.", file },
     root: "/repo",
     model: { provider: "scripted", id: "scripted" },
     limits: RUN_LIMITS_BY_PROFILE.default,
@@ -61,13 +67,51 @@ describe("the Action session.export", () => {
     expect(await submit("/export")).toEqual({ ok: false, reason });
   });
 
-  it("has nothing to export where no Session is saved", async () => {
+  it("has nothing to export without an exporter", async () => {
     const { controller } = start({ exportSession: undefined });
 
     expect(await controller.act("session.export", {})).toEqual({
       ok: false,
       reason: { code: "nothing_to_export" },
     });
+  });
+
+  it.each(["create", "append"] as const)(
+    "is refused once a failed %s has stopped the saving, also as the reply to /export",
+    async (failing) => {
+      const file = sessionFile({
+        [failing]: () => {
+          throw new Error("ENOSPC: no space left on device, write");
+        },
+      });
+      const { controller, exports, log, submit } = start({}, file);
+      const opened = await submit("Fix login");
+      if (!opened.ok || !("runId" in opened)) throw new Error(JSON.stringify(opened));
+      await waitFor(() => log.some((entry) => entry.type === "approval_requested"), "an Approval");
+      expect(log.filter((entry) => entry.type === "session_notice")).toMatchObject([
+        { text: "This Session is no longer saved: ENOSPC: no space left on device, write" },
+      ]);
+
+      const refusal = { ok: false, reason: { code: "not_saved" } } as const;
+      expect(await controller.act("session.export", {})).toEqual(refusal);
+      expect(await submit("/export page.html")).toEqual(refusal);
+      expect(exports).toEqual([]);
+
+      await controller.act("run.cancel", { runId: opened.runId });
+      await controller.idle();
+    },
+  );
+
+  it("is refused for a Session that was never saved", async () => {
+    const { controller, exports } = start({
+      session: { id: SAVED_SESSION_ID, systemPrompt: "Test." },
+    });
+
+    expect(await controller.act("session.export", {})).toEqual({
+      ok: false,
+      reason: { code: "not_saved" },
+    });
+    expect(exports).toEqual([]);
   });
 
   it("is refused while Coding Agent is stopping", async () => {

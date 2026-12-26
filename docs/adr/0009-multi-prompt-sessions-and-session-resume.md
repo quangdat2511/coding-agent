@@ -2105,8 +2105,8 @@ On 2026-12-21, [Wayfinder: Stage 5 Group 1, Session export and Project trust](ht
 
 - **Action `session.export`** (§7.3): `session.export { path?: string }` writes the Session
   Export of the current Session file and replies `{ ok: true, path }`. It refuses with
-  `nothing_to_export`, `invalid_path`, `write_failed` or `stopping`, and it runs during an Agent Run
-  and during a Manual Compaction. See ADR 0019 §4.1.
+  `nothing_to_export`, `not_saved`, `invalid_path`, `write_failed` or `stopping`, and it runs during
+  an Agent Run and during a Manual Compaction. See ADR 0019 §4.1.
 - **Command `coding-agent export`** (§9.6): `coding-agent export <session-id> [--output <file>]
   [--repo-root <dir>] [--worktree <name>]` finds the Session as `coding-agent sessions` does, takes
   no Session lock, and exits 0, 1 or 2. See ADR 0019 §4.2.

@@ -256,6 +256,7 @@ type ExtensionsReloadReply = Reply<
 >;
 export type ExportRefusal =
   | { readonly code: "nothing_to_export" }
+  | { readonly code: "not_saved" }
   | { readonly code: "invalid_path" }
   // `errno` is the code of the failed read or write, such as "EACCES".
   | { readonly code: "write_failed"; readonly errno?: string };
@@ -692,7 +693,7 @@ export interface SessionControllerOptions extends SessionRunModel {
   readonly newSubmissionId?: () => string;
   // Left out, the Session Actions are refused with `failed`.
   readonly sessions?: SessionSwitcher;
-  // Left out, no Session is saved here, so `session.export` has nothing to export.
+  // Left out, `session.export` has nothing to export.
   readonly exportSession?: ExportSavedSession;
   readonly extensions?: SessionExtensions;
   // What Extensions put on screen and the Extension Dialogs they ask. The controller publishes its
@@ -2975,6 +2976,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     path,
   }: ControllerActions["session.export"]["args"]): ControllerActions["session.export"]["reply"] {
     if (stopping) return refused("stopping");
+    if (sessionFile === undefined) return refused("not_saved");
     const exported = await options.exportSession?.(session.id, path);
     if (exported === undefined) return refused("nothing_to_export");
     return exported.ok ? { ok: true, path: redact(exported.path) } : exported;

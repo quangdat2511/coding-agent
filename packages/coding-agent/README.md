@@ -339,6 +339,8 @@ Compaction, because it reads the [Session file](#session-files) and changes noth
 - Provider credentials appear as `[redacted]`. The page still holds what the model read and wrote,
   so read it before you share it.
 - Before the first Coding Task there is no Session file, so nothing is written.
+- A Session that is not being saved, for example after a write to its file failed, is refused: the
+  page would miss the Coding Tasks that are only in memory.
 
 `src/session-export.ts` writes the page, and the `session.export` Action calls it.
 

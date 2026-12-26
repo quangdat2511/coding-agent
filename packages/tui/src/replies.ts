@@ -68,6 +68,7 @@ export function describeSubmitRefusal(reason: Refusal<"session.submit">): string
     case "nothing_to_compact":
       return NOTHING_TO_COMPACT;
     case "nothing_to_export":
+    case "not_saved":
     case "invalid_path":
     case "write_failed":
       return describeExportRefusal(reason);
@@ -475,6 +476,8 @@ export function describeExportRefusal(reason: Refusal<"session.export">): string
   switch (reason.code) {
     case "nothing_to_export":
       return "There is nothing to export yet.";
+    case "not_saved":
+      return "This Session is not being saved, so it cannot be exported.";
     case "invalid_path":
       return "The export path must name a file that ends in .html or .htm.";
     case "write_failed":
