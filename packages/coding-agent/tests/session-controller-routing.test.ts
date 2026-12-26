@@ -77,6 +77,7 @@ async function start(
   });
   let items = 0;
   let submissions = 0;
+  let exported = 0;
   const controller = createSessionController({
     session: {
       id: SAVED_SESSION_ID,
@@ -113,7 +114,10 @@ async function start(
           }),
       },
     },
-    exportSession: async () => ({ ok: true, path: "/work/page.html" }),
+    exportSession: async () => {
+      exported += 1;
+      return { ok: true, path: "/work/page.html" };
+    },
     newItemId: () => `queued-${++items}`,
     newSubmissionId: () => `submission-${++submissions}`,
     systemPromptAndToolsTokens: () => 0,
@@ -148,7 +152,18 @@ async function start(
   const records = async () =>
     (await savedLines(folder)).map(({ record, type }) => (record === "event" ? type : record));
   const notices = () => log.flatMap((e) => (e.type === "session_notice" ? [e.text] : []));
-  return { controller, log, requests, submit, settle, routed, records, notices, folder };
+  return {
+    controller,
+    log,
+    requests,
+    submit,
+    settle,
+    routed,
+    records,
+    notices,
+    folder,
+    exports: () => exported,
+  };
 }
 
 const routingCall = (submissionId = "submission-1") => ({
@@ -309,7 +324,11 @@ describe("a Coding Task on a Virtual Model", () => {
     } as const;
 
     expect(await session.submit("Another")).toEqual(refusal);
+    // Its page would show the waiting Coding Task as one that never started.
+    expect(await session.submit("/export")).toEqual(refusal);
+    expect(session.exports()).toBe(0);
     expect(await controller.act("model.select", FLASH)).toEqual(refusal);
+    expect(await controller.act("model.cycle", { direction: "next" })).toEqual(refusal);
     expect(await controller.act("thinking.set", { level: null })).toEqual(refusal);
     expect(await controller.act("session.new", { discard: 0 })).toEqual(refusal);
     expect(await controller.act("session.resume", { sessionId: "other", discard: 0 })).toEqual(
@@ -328,17 +347,7 @@ describe("a Coding Task on a Virtual Model", () => {
     await session.settle();
     await controller.idle();
     expect(session.requests).toHaveLength(1);
-  });
-
-  it("lets /export write the page while the model is being picked", async () => {
-    const session = await start();
-    const reply = session.submit("Fix it");
-    const { request, end } = await session.routed(1);
     expect(await session.submit("/export")).toMatchObject({ ok: true, handled: true });
-    expect(request.signal.aborted).toBe(false);
-    end(picked());
-    expect(await reply).toMatchObject({ ok: true });
-    await session.settle();
   });
 
   it("asks before /quit discards Follow-ups while the model is being picked", async () => {
