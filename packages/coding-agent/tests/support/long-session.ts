@@ -1,7 +1,15 @@
 // The lines of a long saved Session that holds every kind of compaction row (ADR 0013): Automatic
 // Compaction and Overflow Recovery inside Agent Runs, and Manual Compactions between them, each one
 // completed, failed and cancelled. The Session export tests (ADR 0019) export it.
-import { compactionLine, eventLine, headerLine, promptLine, runLines } from "./session-file.ts";
+import {
+  compactionLine,
+  compactionUsage,
+  completedCompaction,
+  eventLine,
+  headerLine,
+  promptLine,
+  runLines,
+} from "./session-file.ts";
 
 export const LONG_SESSION_MODEL = {
   id: "gemini-3.5-flash-lite",
@@ -16,35 +24,27 @@ export const LONG_SESSION_TASKS = 36;
 export const LONG_SESSION_COMPACTIONS = [
   { reason: "automatic", status: "completed", notes: "Threshold notes" },
   { reason: "automatic", status: "failed", failure: "the threshold summary was empty" },
+  { reason: "automatic", status: "cancelled" },
   { reason: "overflow recovery", status: "completed", notes: "Overflow notes" },
+  { reason: "overflow recovery", status: "failed", failure: "the overflow summary was empty" },
   { reason: "overflow recovery", status: "cancelled" },
   { reason: "manual", status: "completed", notes: "Manual notes" },
   { reason: "manual", status: "failed", failure: "the summary request timed out" },
   { reason: "manual", status: "cancelled" },
 ] as const;
 
-const usage = { inputTokens: 900, outputTokens: 120 };
-const summary = { role: "user", content: "<compaction_summary>notes</compaction_summary>" };
-
-const completed = (notes: string) => ({
-  outcome: "completed",
-  summary,
-  cutPoint: 1,
-  usage,
-  details: {
-    notes,
-    readFiles: ["src/login.ts", "docs/<design>.md"],
-    modifiedFiles: ["src/redirect.ts"],
-    contextTokensBefore: 180_000,
-    contextTokensAfter: 24_000,
-  },
+// The fields of a compaction whose summary request failed with this message.
+const failed = (message: string) => ({
+  outcome: "failed",
+  failure: { message },
+  usage: compactionUsage,
 });
 
 // A minute of the day, as "HH:MM".
 const minuteOf = (hour: number, minute: number) =>
   `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 
-// An Agent Run whose two compactions are Run Events, as an Automatic Compaction or an Overflow
+// An Agent Run whose compactions are Run Events, as an Automatic Compaction or an Overflow
 // Recovery is stored.
 function compactingRun(
   runId: string,
@@ -68,7 +68,7 @@ function compactingRun(
     event(lastSequence, "run_settled", {
       result: {
         outcome: "succeeded",
-        usage,
+        usage: compactionUsage,
         workspaceChanged: false,
         partialChangesPossible: false,
         lastSequence,
@@ -94,18 +94,20 @@ export function longSessionLines(sessionId: string, repoRoot: string): string[] 
     promptLine(),
     ...tasks(0, third, 10),
     ...compactingRun("run-automatic", "Add a test", "11:00", "threshold", [
-      completed("Threshold notes"),
-      { outcome: "failed", failure: { message: "the threshold summary was empty" }, usage },
+      completedCompaction("Threshold notes"),
+      failed("the threshold summary was empty"),
+      { outcome: "cancelled" },
     ]),
     ...compactingRun("run-overflow", "Read the whole log", "11:10", "overflow", [
-      completed("Overflow notes"),
+      completedCompaction("Overflow notes"),
+      failed("the overflow summary was empty"),
       { outcome: "cancelled" },
     ]),
     ...tasks(third, 2 * third, 12),
     compactionLine({
       occurredAt: "2026-12-02T13:00:00.000Z",
       compactionId: "manual-1",
-      ...completed("Manual notes"),
+      ...completedCompaction("Manual notes"),
     }),
     compactionLine({
       occurredAt: "2026-12-02T13:01:00.000Z",

@@ -1,7 +1,9 @@
 // End-to-end tests of Project Trust (ADR 0020): real Coding Agent processes with CODING_AGENT_HOME
-// in a temporary folder. A test runner has no terminal, so each process on the interactive path
-// runs fake-tui-process.ts, which is cli.ts with the TUI swapped for fakeTui, and the test asks for
-// the Actions that the Trust dialog and `/trust` ask for. Headless runs start the real cli.ts.
+// in a temporary folder. A test runner has no terminal, so most processes on the interactive path
+// run fake-tui-process.ts, which is cli.ts with the TUI swapped for fakeTui, and the test asks for
+// the Actions that the Trust dialog and `/trust` ask for. On POSIX, one test also runs the real
+// cli.ts and Full-screen TUI on a pseudo-terminal and types the keys. Headless runs start the real
+// cli.ts.
 import { describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -11,9 +13,15 @@ import { DiskTrustStore, TRUST_STORE_FILE_NAME, trustKeyOf } from "../src/trust/
 import { type Agent, mounted, quit, startAgent, TEST_MS } from "./support/fake-tui-driver.ts";
 import { git } from "./support/git.ts";
 import { NAMED_TASK_FILE, NAMED_TASK_REPO, READ_ONLY_RUN } from "./support/named-task.ts";
-import { onWindows } from "./support/platform.ts";
+import { noPseudoTerminal, onWindows } from "./support/platform.ts";
 import { bunLikeShebang, runProcess, withTemporaryDirectory } from "./support/process.ts";
 import { REPLAY_FIXTURES_ENV_VAR } from "./support/recorded-provider.ts";
+import { replayCli } from "./support/replay-cli.ts";
+import {
+  KITTY_QUERY_WINDOW_MS,
+  startOnScreen,
+  type TerminalScreen,
+} from "./support/terminal-screen.ts";
 
 const cli = join(import.meta.dir, "..", "src", "cli.ts");
 // The recorded answers, and a clock and identifiers that do not change between two runs.
@@ -65,8 +73,11 @@ async function withFolders(
         "",
       ].join("\n"),
     );
+    // `steeringMode` shows whether the interactive path loaded the file. Headless uses no key that a
+    // Repository Settings File may set, so `defaultTools` is there for it: ADR 0018 §6 has headless
+    // ignore it, and `run.json` would name other tools if a run loaded the file and applied it.
     const settingsPath = join(root, ".coding-agent", "settings.json");
-    await writeFile(settingsPath, JSON.stringify({ steeringMode: "all" }));
+    await writeFile(settingsPath, JSON.stringify({ steeringMode: "all", defaultTools: ["read"] }));
     if (asRepository) {
       await git(root, "init", "--quiet", "-b", "main");
       await git(root, "add", ".");
@@ -230,6 +241,130 @@ describe("the Trust dialog in a real process", () => {
           expect(existsSync(marker)).toBe(false);
           expect(await repositorySettings(agent)).toEqual(SKIPPED);
           await quit(agent);
+        });
+      });
+    },
+    TEST_MS,
+  );
+});
+
+// The keys a person types in the Trust dialog reach the real Session Controller: the real cli.ts
+// and Full-screen TUI run on a pseudo-terminal, which Bun opens only on POSIX. The test above takes
+// the same steps through the Actions on every platform.
+describe.skipIf(noPseudoTerminal)("the Trust dialog on a terminal", () => {
+  const UP = "\u001b[A";
+  const ENTER = "\r";
+  const BACKSPACE = "\u007f";
+  const DIALOG = "Trust this folder?";
+  // A dialog that just opened takes no key until the keyboard was quiet for QUIET_MS, 500 ms in
+  // packages/tui/src/input.ts, so a key typed for the Prompt does not answer it.
+  const QUIET_KEYBOARD_MS = 600;
+
+  async function onScreen(folders: Folders, drive: (screen: TerminalScreen) => Promise<void>) {
+    const screen = startOnScreen([...replayCli, ...provider], {
+      cwd: folders.root,
+      // Keeps the developer's own ~/.agents/skills/ out of the child.
+      env: { ...folders.env, HOME: join(folders.directory, "home") },
+    });
+    try {
+      await drive(screen);
+    } finally {
+      await screen.stop();
+    }
+  }
+
+  async function until(done: () => boolean | Promise<boolean>, what: string): Promise<void> {
+    for (const end = Date.now() + 15_000; !(await done()); await Bun.sleep(25)) {
+      if (Date.now() > end) throw new Error(`no ${what}`);
+    }
+  }
+
+  const savedAs = (folders: Folders, decision: string) => async () =>
+    existsSync(trustFile(folders)) &&
+    (await savedDecisions(folders)).some(
+      (saved) => (saved as { decision: string }).decision === decision,
+    );
+
+  // Types `/repo`, waits until the autocomplete list shows the Extension Command or not, and
+  // empties the Prompt again.
+  async function lookForCommand({ press, see }: TerminalScreen, shown: boolean): Promise<void> {
+    press("/repo");
+    await see(
+      (screen) => screen.includes("› /repo") && screen.includes(`/${COMMAND}`) === shown,
+      shown ? "the Extension Command in the list" : "a list without the Extension Command",
+    );
+    press(BACKSPACE.repeat("/repo".length));
+    await see((screen) => !screen.includes("› /repo"), "the emptied Prompt");
+  }
+
+  async function quitScreen({ press, see, exited }: TerminalScreen): Promise<void> {
+    press("/quit");
+    await see((screen) => screen.includes("▸ /quit"), "the autocomplete list");
+    press(ENTER);
+    expect(await exited).toBe(0);
+  }
+
+  it(
+    'asks at the first start, "Trust" loads the Extension, a restart does not ask, and /trust then "Do not trust" unloads it',
+    async () => {
+      await withFolders(async (folders) => {
+        const { marker } = folders;
+
+        await onScreen(folders, async (screen) => {
+          const { press, see, readsKeys } = screen;
+          const asked = await see(
+            (shown) => readsKeys() && shown.includes(DIALOG) && shown.includes("▸ Do not trust"),
+            "the Trust dialog",
+          );
+          expect(asked).toContain(folders.root);
+          expect(asked).toContain("Repository Extensions");
+          expect(asked).toContain("Repository Settings File");
+          expect(existsSync(marker)).toBe(false);
+
+          await Bun.sleep(Math.max(KITTY_QUERY_WINDOW_MS, QUIET_KEYBOARD_MS));
+          press(UP);
+          await see((shown) => shown.includes("▸ Trust this session only"), "the second choice");
+          press(UP);
+          await see((shown) => shown.includes("▸ Trust — load them now"), "the first choice");
+          press(ENTER);
+          await see((shown) => !shown.includes(DIALOG), "the closed Trust dialog");
+          await until(savedAs(folders, "trusted"), "saved trusted decision");
+          await until(() => existsSync(marker), "loaded Repository Extension");
+          await lookForCommand(screen, true);
+          await quitScreen(screen);
+        });
+
+        await rm(marker);
+        await onScreen(folders, async (screen) => {
+          const { press, see, readsKeys } = screen;
+          const restarted = await see(
+            (shown) => readsKeys() && shown.includes("● idle"),
+            "the first frame that reads keys",
+          );
+          expect(restarted).not.toContain(DIALOG);
+          await until(() => existsSync(marker), "loaded Repository Extension");
+          await Bun.sleep(KITTY_QUERY_WINDOW_MS);
+          await lookForCommand(screen, true);
+
+          press("/trust");
+          await see((shown) => shown.includes("▸ /trust"), "the autocomplete list");
+          press(ENTER);
+          await see(
+            (shown) =>
+              shown.includes(DIALOG) &&
+              shown.includes("Trusted, saved") &&
+              shown.includes("▸ Do not trust"),
+            "the Trust dialog that /trust opened",
+          );
+          await rm(marker);
+          await Bun.sleep(QUIET_KEYBOARD_MS);
+          press(ENTER);
+          await see((shown) => !shown.includes(DIALOG), "the closed Trust dialog");
+          await until(savedAs(folders, "untrusted"), "saved untrusted decision");
+          await lookForCommand(screen, false);
+          // The reload did not load the Repository Extension again.
+          expect(existsSync(marker)).toBe(false);
+          await quitScreen(screen);
         });
       });
     },
