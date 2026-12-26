@@ -4,7 +4,7 @@ import { buildSlashCommandRegistry, formatHelpGroups } from "../src/slash-comman
 const BUILTIN = { kind: "builtin" } as const;
 
 describe("buildSlashCommandRegistry", () => {
-  it("lists exactly the eleven Built-in Slash Commands, with no aliases", () => {
+  it("lists exactly the thirteen Built-in Slash Commands, with no aliases", () => {
     const { registry, notices } = buildSlashCommandRegistry({});
     expect(registry.entries.map((entry) => [entry.name, entry.source, entry.argumentHint])).toEqual(
       [
@@ -17,6 +17,7 @@ describe("buildSlashCommandRegistry", () => {
         ["settings", BUILTIN, undefined],
         ["login", BUILTIN, "[provider]"],
         ["logout", BUILTIN, "[provider]"],
+        ["trust", BUILTIN, undefined],
         ["hotkeys", BUILTIN, undefined],
         ["help", BUILTIN, undefined],
         ["quit", BUILTIN, undefined],
@@ -25,6 +26,9 @@ describe("buildSlashCommandRegistry", () => {
     for (const entry of registry.entries) expect(entry.description).not.toBe("");
     expect(registry.entries.find((entry) => entry.name === "settings")?.description).toBe(
       "View and edit Coding Agent settings",
+    );
+    expect(registry.entries.find((entry) => entry.name === "trust")?.description).toBe(
+      "Show or change whether this repository is trusted",
     );
     expect(notices).toEqual([]);
   });
@@ -65,7 +69,7 @@ describe("SlashCommandRegistry.lookup for Built-in Slash Commands", () => {
     });
   });
 
-  it.each(["new", "resume", "reload", "settings", "hotkeys", "help", "quit"])(
+  it.each(["new", "resume", "reload", "settings", "trust", "hotkeys", "help", "quit"])(
     "resolves /%s with no arguments",
     (name) => {
       expect(registry.lookup(`/${name}`)).toEqual({ kind: "builtin", name });
@@ -73,7 +77,7 @@ describe("SlashCommandRegistry.lookup for Built-in Slash Commands", () => {
     },
   );
 
-  it.each(["new", "resume", "reload", "settings", "hotkeys", "help", "quit"])(
+  it.each(["new", "resume", "reload", "settings", "trust", "hotkeys", "help", "quit"])(
     "rejects arguments after /%s with invalid_args",
     (name) => {
       const result = registry.lookup(`/${name} now please`);
@@ -335,7 +339,7 @@ describe("command name validation", () => {
       extensionCommands: bad.map((name) => ({ extensionId: "ops", name, description: "Bad" })),
       promptTemplates: [{ name: "My", description: "Bad", origin: "repo" }],
     });
-    expect(registry.entries.map((entry) => entry.source.kind)).toEqual(Array(12).fill("builtin"));
+    expect(registry.entries.map((entry) => entry.source.kind)).toEqual(Array(13).fill("builtin"));
     expect(registry.lookup("/Deploy")).toEqual({ kind: "fallthrough" });
     expect(registry.lookup("/deploy:1")).toEqual({ kind: "fallthrough" });
     expect(notices.map((notice) => notice.code)).toEqual(Array(8).fill("invalid_name"));
@@ -385,18 +389,7 @@ describe("Skills (slot 3)", () => {
     });
     expect(notices).toEqual([]);
     expect(registry.entries.map((entry) => entry.source.kind)).toEqual([
-      "builtin",
-      "builtin",
-      "builtin",
-      "builtin",
-      "builtin",
-      "builtin",
-      "builtin",
-      "builtin",
-      "builtin",
-      "builtin",
-      "builtin",
-      "builtin",
+      ...Array(13).fill("builtin"),
       "extension",
       "skill",
       "skill",
@@ -550,6 +543,7 @@ describe("Skills (slot 3)", () => {
     const groups = formatHelpGroups(registry.entries);
     expect(groups).toHaveLength(4);
     expect(groups[0]).toStartWith("Built-in commands:\n");
+    expect(groups[0]).toContain("\n  /trust — Show or change whether this repository is trusted\n");
     expect(groups[1]).toStartWith("Extension commands:\n");
     expect(groups[2]).toBe(
       [

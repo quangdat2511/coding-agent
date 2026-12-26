@@ -798,6 +798,9 @@ export async function runInteractiveWithDirectory(
       // Fail-open: a Settings File that cannot be read keeps its last loaded values.
       // Project Trust is read again first, so both gates see a decision that another process saved
       // since startup (ADR 0020 §5).
+      // The Trust dialog's choice saves through Project Trust and then runs this same `/reload`
+      // (ADR 0020 §7.1).
+      projectTrust,
       reloadSettings: () =>
         reloadSettingsNotices(settingsManager, redact, {
           refreshProjectTrust: () => trust.refresh(),
@@ -985,6 +988,7 @@ export async function runInteractiveWithDirectory(
     try {
       code = await runSession(controller, prepared.acquirer, safeOptions, render, {
         cacheWarmingNotices: () => getSettings().notices.cacheWarming,
+        projectTrust,
         ...(runtime.renderersOf === undefined ? {} : { renderersOf: runtime.renderersOf }),
         redact,
         requestArgumentCompletions,

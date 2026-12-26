@@ -9,6 +9,7 @@ import {
 } from "./projection.ts";
 import type { ControllerState, ControllerUpdate, SessionController } from "./session-controller.ts";
 import type { SessionLogEntry } from "./session-log.ts";
+import type { ProjectTrust } from "./trust/project-trust.ts";
 
 // The TUI adapter (ADR 0009 §7.1 and §7.2): it projects the Session Controller's updates into
 // TuiModel and passes the TUI's Actions through unchanged. It decides nothing.
@@ -48,6 +49,9 @@ export interface AttachOptions {
   readonly cacheWarmingNotices?: () => boolean;
   // Fetches dynamic argument completions for an Extension Command (ADR 0014 §3.3, §5.6).
   readonly requestArgumentCompletions?: RequestArgumentCompletions;
+  // The Project Trust of the process, mirrored into `TuiModel.projectTrust` for the Trust dialog
+  // (ADR 0020 §7.1). Left out, the TUI has no Trust dialog and `/trust` opens nothing.
+  readonly projectTrust?: Pick<ProjectTrust, "repoRoot" | "state" | "subscribe">;
 }
 
 export interface AttachedTui {
@@ -103,6 +107,23 @@ function withState(model: TuiModel, state: ControllerState): TuiModel {
     ...(state.keybindings === undefined ? {} : { keybindings: state.keybindings }),
     ...(state.keyTableRevision === undefined ? {} : { keyTableRevision: state.keyTableRevision }),
     slashCommands: state.slashCommands,
+  };
+}
+
+type TuiProjectTrust = NonNullable<TuiModel["projectTrust"]>;
+
+// The Trust dialog's copy of the Project Trust state: the decision, the Gated Resources found and
+// whether to ask. The paths go through `redact`, as every other text the TUI shows.
+function projectTrustModel(
+  projectTrust: Pick<ProjectTrust, "repoRoot" | "state">,
+  redact: (text: string) => string,
+): TuiProjectTrust {
+  const { decision, source, decidedAt, ask, resources } = projectTrust.state();
+  return {
+    repoRoot: redact(projectTrust.repoRoot),
+    state: { decision, source, ...(decidedAt === undefined ? {} : { decidedAt }) },
+    resources: resources.map(({ label, paths }) => ({ label, paths: paths.map(redact) })),
+    ask,
   };
 }
 
@@ -172,7 +193,13 @@ export function attachTui(
   render: RenderTui,
   options: AttachOptions = {},
 ): AttachedTui {
-  let model = emptyModel(controller.state());
+  const redact = options.redact ?? ((text: string) => text);
+  const trust = options.projectTrust;
+  // Kept across Session switches: Project Trust belongs to the process, not to a Session.
+  const withTrust = (next: TuiModel): TuiModel =>
+    trust === undefined ? next : { ...next, projectTrust: projectTrustModel(trust, redact) };
+  // With `ask` set, the TUI mounts with the Trust dialog showing (ADR 0020 §7.2).
+  let model = withTrust(emptyModel(controller.state()));
   // Projection-only state owned by the adapter (not on TuiModel). Reset when a Session is opened.
   let cacheWarmNotice: TuiProjectionState | undefined;
   // Rows the adapter adds itself, when an entry cannot be shown.
@@ -236,7 +263,7 @@ export function attachTui(
         cacheWarmNotice = undefined;
         model = update.log.reduce(
           (drawn, entry) => project(entry, drawn),
-          emptyModel(update.state),
+          withTrust(emptyModel(update.state)),
         );
         break;
       case "appended":
@@ -254,7 +281,7 @@ export function attachTui(
   }
 
   const onAction: TuiHandlers["onAction"] = (id, args) => {
-    if (id === "session.export" || id === "trust.decide") {
+    if (id === "session.export") {
       return Promise.reject(
         new Error(`The Session Controller does not carry ${id} yet`),
       ) as ReturnType<TuiHandlers["onAction"]>;
@@ -285,6 +312,16 @@ export function attachTui(
       ? {}
       : { onRequestArgumentCompletions: options.requestArgumentCompletions }),
   });
-  const detach = controller.subscribe(receive);
+  const detachController = controller.subscribe(receive);
+  // Project Trust tells its listeners after each resolve and each choice, also in the middle of a
+  // `/reload`, so the Trust dialog asks as soon as a new Gated Resource needs a decision.
+  const detachTrust = trust?.subscribe(() => {
+    model = withTrust(model);
+    draw();
+  });
+  const detach = () => {
+    detachTrust?.();
+    detachController();
+  };
   return { handle, detach };
 }

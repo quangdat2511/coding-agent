@@ -278,6 +278,7 @@ describe("SessionController slash commands — startup projection and fallthroug
       "settings",
       "login",
       "logout",
+      "trust",
       "hotkeys",
       "help",
       "quit",
@@ -680,6 +681,24 @@ describe("SessionController slash commands — built-in commands and ClientActio
     await controller.idle();
   });
 
+  it("asks the Client to open the Trust dialog with /trust, idle or during an Agent Run", async () => {
+    const opens = { ok: true, handled: true, clientAction: { type: "open_trust" } } as const;
+    const { controller, fakes } = setup();
+    expect(await controller.act("session.submit", { text: "/trust", kind: "steer" })).toEqual(
+      opens,
+    );
+    expect(fakes.runs).toHaveLength(0);
+
+    await controller.act("session.submit", { text: "running", kind: "steer" });
+    for (const kind of ["steer", "followUp"] as const) {
+      expect(await controller.act("session.submit", { text: "/trust", kind })).toEqual(opens);
+    }
+    expect(controller.state().queue.items).toEqual([]);
+
+    fakes.runs[0]?.settle(SUCCEEDED);
+    await controller.idle();
+  });
+
   it("gives /settings to the input hook first, which can handle or replace it", async () => {
     const seen: string[] = [];
     const { controller } = setup({
@@ -706,7 +725,16 @@ describe("SessionController slash commands — built-in commands and ClientActio
 
   it("refuses unexpected arguments on zero-argument built-ins with invalid_args", async () => {
     const { controller, fakes } = setup();
-    for (const name of ["new", "resume", "reload", "settings", "hotkeys", "help", "quit"]) {
+    for (const name of [
+      "new",
+      "resume",
+      "reload",
+      "settings",
+      "trust",
+      "hotkeys",
+      "help",
+      "quit",
+    ]) {
       expect(
         await controller.act("session.submit", { text: `/${name} extra`, kind: "steer" }),
       ).toEqual({
@@ -1110,6 +1138,7 @@ describe("SessionController slash commands — /reload rebuilds registry and sta
       "settings",
       "login",
       "logout",
+      "trust",
       "hotkeys",
       "help",
       "quit",
@@ -1135,6 +1164,7 @@ describe("SessionController slash commands — /reload rebuilds registry and sta
       "settings",
       "login",
       "logout",
+      "trust",
       "hotkeys",
       "help",
       "quit",

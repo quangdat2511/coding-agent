@@ -5,6 +5,7 @@ import type {
   ControllerState,
   SessionController,
 } from "../src/session-controller.ts";
+import type { ProjectTrustState } from "../src/trust/project-trust.ts";
 
 // tui mirrors the Session Controller's Actions in TuiActions, and its Extension UI JSON state and
 // running compaction in TuiModel, because it imports nothing (ADR 0009 §8.1, ADR 0011 §5.5). These
@@ -16,7 +17,7 @@ type Assert<T extends true> = T;
 type Extends<A, B> = [A] extends [B] ? true : false;
 type Bidirectional<A, B> = Extends<A, B> extends true ? Extends<B, A> : false;
 
-type NotCarriedYet = "session.export" | "trust.decide";
+type NotCarriedYet = "session.export";
 type MirroredAction = Exclude<keyof TuiActions, NotCarriedYet>;
 
 type EveryTuiActionIsAControllerAction = Assert<
@@ -77,6 +78,17 @@ type KeyTableRevisionMirror = Assert<
 type CompactionMirror = Assert<
   Bidirectional<NonNullable<ControllerState["compaction"]>, NonNullable<TuiModel["compaction"]>>
 >;
+// The adapter copies the Project Trust state into the Trust dialog's model field by field.
+type TuiProjectTrust = NonNullable<TuiModel["projectTrust"]>;
+type ProjectTrustMirror = Assert<
+  Bidirectional<
+    Required<Pick<ProjectTrustState, "decision" | "source" | "decidedAt">>,
+    Required<TuiProjectTrust["state"]>
+  >
+>;
+type ProjectTrustAskMirror = Assert<
+  Bidirectional<ProjectTrustState["ask"], TuiProjectTrust["ask"]>
+>;
 type SlashCommandsMirror = Assert<
   Bidirectional<ControllerState["slashCommands"], NonNullable<TuiModel["slashCommands"]>>
 >;
@@ -103,7 +115,9 @@ describe("TuiActions and TuiModel mirror types", () => {
       KeyTableRevisionMirror,
       SlashCommandsMirror,
       CompactionMirror,
-    ] = [true, true, true, true, true, true, true, true, true, true, true, true, true];
+      ProjectTrustMirror,
+      ProjectTrustAskMirror,
+    ] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true];
     expect(checks.every((check) => check === true)).toBe(true);
     expect(typeof asHandler).toBe("function");
   });

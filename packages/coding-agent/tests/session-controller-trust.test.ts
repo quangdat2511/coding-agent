@@ -1,0 +1,416 @@
+import { describe, expect, it } from "bun:test";
+import type { LoginHost, ProviderLogins } from "../src/provider-logins.ts";
+import { RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
+import {
+  type ControllerUpdate,
+  createSessionController,
+  NO_PROJECT_TRUST,
+  type SessionControllerOptions,
+  type SessionExtensionsReloadResult,
+  type SessionSwitch,
+  type SessionSwitcher,
+} from "../src/session-controller.ts";
+import { createProjectTrust, type ProjectTrustService } from "../src/trust/project-trust.ts";
+import { InMemoryTrustStore, type TrustStore } from "../src/trust/store.ts";
+import { waitFor } from "./support/fake-tui.ts";
+import { heldCompactions } from "./support/held-compactions.ts";
+import { scriptedAgent } from "./support/scripted-agent.ts";
+import { SAVED_SESSION_ID } from "./support/session-file.ts";
+
+// `trust.decide` (ADR 0020 §7.1): the Trust dialog's choice saves through Project Trust and then
+// runs the `/reload` pipeline. A refused choice changes nothing.
+
+const ROOT = "/work/acme";
+const NOW = new Date("2026-12-21T07:40:00.000Z");
+const EXTENSION = `${ROOT}/.coding-agent/extensions/repo.ts`;
+const RELOADED = { ok: true, loaded: [], failed: [], skipped: [] } as const;
+
+const newStore = () => new InMemoryTrustStore({ platform: "linux", now: () => NOW });
+
+// A resolved Project Trust over `store` for a root with one Repository Extension.
+async function resolvedTrust(store: TrustStore = newStore()): Promise<ProjectTrustService> {
+  const projectTrust = createProjectTrust({
+    repoRoot: ROOT,
+    store,
+    defaultProjectTrust: () => "ask",
+    platform: "linux",
+  });
+  projectTrust.registerResource({
+    id: "extensions",
+    label: "Repository Extensions",
+    detect: async () => [EXTENSION],
+  });
+  await projectTrust.refresh();
+  return projectTrust;
+}
+
+const savedDecision = async (store: TrustStore) => {
+  const read = await store.read();
+  if (read.kind !== "loaded") throw new Error(read.problem);
+  return [...read.roots.values()].map(({ decision }) => decision);
+};
+
+interface Setup {
+  readonly projectTrust?: ProjectTrustService;
+  // Each Extension Reload waits for it, when it is set.
+  readonly holdReload?: () => Promise<void>;
+  readonly reloadResult?: SessionExtensionsReloadResult;
+  readonly options?: Partial<Omit<SessionControllerOptions, "session">>;
+}
+
+// A controller wired as the interactive path wires it: the Settings step of `/reload` reads Project
+// Trust again first, and the Extension Reload reads whether the Repository Extensions may load.
+function start({ projectTrust, holdReload, reloadResult, options }: Setup = {}) {
+  const agent = scriptedAgent();
+  const calls: string[] = [];
+  const controller = createSessionController({
+    session: { id: SAVED_SESSION_ID, systemPrompt: "prompt", file: undefined },
+    root: ROOT,
+    model: { provider: "google", id: "gemini-test" },
+    limits: RUN_LIMITS_BY_PROFILE.default,
+    openRun: agent.open,
+    reloadSettings: async () => {
+      calls.push("settings");
+      await projectTrust?.refresh();
+      return [];
+    },
+    extensions: {
+      dispatchInput: async (event) => ({
+        action: "continue",
+        text: event.text,
+        transformed: false,
+      }),
+      reload: async () => {
+        calls.push(`extensions trusted=${projectTrust?.isTrusted("extensions")}`);
+        await holdReload?.();
+        return reloadResult ?? { ...RELOADED, systemPrompt: "reloaded" };
+      },
+    },
+    ...(projectTrust === undefined ? {} : { projectTrust }),
+    ...options,
+  });
+  const updates: ControllerUpdate[] = [];
+  controller.subscribe((update) => updates.push(update));
+  const log = () => updates.flatMap((update) => (update.type === "appended" ? [update.entry] : []));
+  const notices = () =>
+    log().flatMap((entry) =>
+      entry.type === "session_notice" ? [{ text: entry.text, tone: entry.tone }] : [],
+    );
+  return { controller, calls, log, notices };
+}
+
+const undecided = (projectTrust: ProjectTrustService) => ({
+  decision: projectTrust.state().decision,
+  ask: projectTrust.state().ask,
+});
+
+describe("Session Controller trust.decide", () => {
+  it('saves "trust" in the Trust Store, then runs the /reload pipeline and replies with its result', async () => {
+    const store = newStore();
+    const projectTrust = await resolvedTrust(store);
+    const { controller, calls } = start({ projectTrust });
+
+    expect(await controller.act("trust.decide", { choice: "trust" })).toEqual({
+      ok: true,
+      reload: RELOADED,
+    });
+    expect(await savedDecision(store)).toEqual(["trusted"]);
+    expect(projectTrust.state()).toMatchObject({
+      decision: "trusted",
+      source: "saved",
+      decidedAt: NOW.toISOString(),
+      ask: false,
+    });
+    // The reload reads the saved decision before the Extensions load.
+    expect(calls).toEqual(["settings", "extensions trusted=true"]);
+  });
+
+  it('holds "trust_session" in memory and saves "distrust", and each reloads', async () => {
+    const store = newStore();
+    const projectTrust = await resolvedTrust(store);
+    const { controller, calls } = start({ projectTrust });
+
+    expect(await controller.act("trust.decide", { choice: "trust_session" })).toEqual({
+      ok: true,
+      reload: RELOADED,
+    });
+    expect(await savedDecision(store)).toEqual([]);
+    expect(projectTrust.state()).toMatchObject({ decision: "trusted", source: "session" });
+
+    expect(await controller.act("trust.decide", { choice: "distrust" })).toEqual({
+      ok: true,
+      reload: RELOADED,
+    });
+    expect(await savedDecision(store)).toEqual(["untrusted"]);
+    expect(projectTrust.state()).toMatchObject({ decision: "untrusted", source: "saved" });
+    expect(calls).toEqual([
+      "settings",
+      "extensions trusted=true",
+      "settings",
+      "extensions trusted=false",
+    ]);
+  });
+
+  it('"later" saves nothing, runs no reload, and a later /reload does not ask again', async () => {
+    const store = newStore();
+    const projectTrust = await resolvedTrust(store);
+    const { controller, calls } = start({ projectTrust });
+    expect(undecided(projectTrust)).toEqual({ decision: "undecided", ask: true });
+
+    expect(await controller.act("trust.decide", { choice: "later" })).toEqual({ ok: true });
+    expect(await savedDecision(store)).toEqual([]);
+    expect(calls).toEqual([]);
+    expect(undecided(projectTrust)).toEqual({ decision: "undecided", ask: false });
+
+    expect(await controller.act("extensions.reload", {})).toEqual(RELOADED);
+    expect(calls).toEqual(["settings", "extensions trusted=false"]);
+    expect(undecided(projectTrust)).toEqual({ decision: "undecided", ask: false });
+  });
+
+  it("refuses every choice with run_active during an Agent Run, and changes nothing", async () => {
+    const store = newStore();
+    const projectTrust = await resolvedTrust(store);
+    const { controller, calls, log } = start({ projectTrust });
+    const reply = await controller.act("session.submit", { text: "run the tests", kind: "steer" });
+    if (!reply.ok || !("runId" in reply)) throw new Error(JSON.stringify(reply));
+    // The scripted run waits at its Approval, so it stays active.
+    await waitFor(() => log().some((entry) => entry.type === "approval_requested"), "an Approval");
+
+    for (const choice of ["trust", "trust_session", "distrust", "later"] as const) {
+      expect(await controller.act("trust.decide", { choice })).toEqual({
+        ok: false,
+        reason: { code: "run_active" },
+      });
+    }
+    expect(await savedDecision(store)).toEqual([]);
+    expect(undecided(projectTrust)).toEqual({ decision: "undecided", ask: true });
+    expect(calls).toEqual([]);
+
+    expect(await controller.act("run.cancel", { runId: reply.runId })).toEqual({ ok: true });
+    await controller.idle();
+  });
+
+  it("refuses with compacting during a Manual Compaction, and changes nothing", async () => {
+    const store = newStore();
+    const projectTrust = await resolvedTrust(store);
+    const held = heldCompactions();
+    const { controller, calls } = start({ projectTrust, options: { compact: held.compact } });
+    expect(await controller.act("session.compact", {})).toMatchObject({ ok: true });
+
+    expect(await controller.act("trust.decide", { choice: "trust" })).toEqual({
+      ok: false,
+      reason: { code: "compacting" },
+    });
+    expect(await savedDecision(store)).toEqual([]);
+    expect(undecided(projectTrust)).toEqual({ decision: "undecided", ask: true });
+    expect(calls).toEqual([]);
+
+    held.end();
+    await controller.idle();
+  });
+
+  it("refuses with stopping once the controller stops", async () => {
+    const projectTrust = await resolvedTrust();
+    const { controller } = start({ projectTrust });
+    controller.stop();
+
+    expect(await controller.act("trust.decide", { choice: "trust" })).toEqual({
+      ok: false,
+      reason: { code: "stopping" },
+    });
+    expect(undecided(projectTrust)).toEqual({ decision: "undecided", ask: true });
+  });
+
+  it("refuses with write_failed when the Trust Store cannot be written, and runs no reload", async () => {
+    const store = newStore();
+    const problem = "Could not write trust.json (EACCES)";
+    store.failWrites(problem);
+    const projectTrust = await resolvedTrust(store);
+    const { controller, calls } = start({ projectTrust });
+
+    for (const choice of ["trust", "distrust"] as const) {
+      expect(await controller.act("trust.decide", { choice })).toEqual({
+        ok: false,
+        reason: { code: "write_failed", message: problem },
+      });
+    }
+    expect(undecided(projectTrust)).toEqual({ decision: "undecided", ask: true });
+    expect(calls).toEqual([]);
+    // Nothing is held, so a Coding Task starts as before.
+    expect(await controller.act("session.submit", { text: "hi", kind: "steer" })).toMatchObject({
+      ok: true,
+    });
+    controller.stop();
+    await controller.idle();
+  });
+
+  it("refuses with write_failed when it has no Project Trust", async () => {
+    const { controller, calls } = start();
+    expect(await controller.act("trust.decide", { choice: "trust" })).toEqual({
+      ok: false,
+      reason: { code: "write_failed", message: NO_PROJECT_TRUST },
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it("starts no Agent Run while it saves the choice", async () => {
+    const inner = newStore();
+    const saving = Promise.withResolvers<void>();
+    const store: TrustStore = {
+      path: inner.path,
+      read: () => inner.read(),
+      save: async (root, decision) => {
+        await saving.promise;
+        return await inner.save(root, decision);
+      },
+    };
+    const projectTrust = await resolvedTrust(store);
+    const { controller } = start({ projectTrust });
+
+    const decided = controller.act("trust.decide", { choice: "trust" });
+    expect(await controller.act("session.submit", { text: "hi", kind: "steer" })).toEqual({
+      ok: false,
+      reason: { code: "reloading" },
+    });
+    saving.resolve();
+    expect(await decided).toEqual({ ok: true, reload: RELOADED });
+    expect(controller.state().run).toBeUndefined();
+  });
+
+  it("waits for a /reload under way, which read the old decision, and then reloads again", async () => {
+    const store = newStore();
+    const projectTrust = await resolvedTrust(store);
+    const first = Promise.withResolvers<void>();
+    let reloads = 0;
+    const { controller, calls } = start({
+      projectTrust,
+      holdReload: () => (++reloads === 1 ? first.promise : Promise.resolve()),
+    });
+
+    const reloading = controller.act("extensions.reload", {});
+    await waitFor(() => calls.length === 2, "the first reload");
+    const decided = controller.act("trust.decide", { choice: "trust" });
+    await Bun.sleep(10);
+    expect(await savedDecision(store)).toEqual([]);
+
+    first.resolve();
+    expect(await reloading).toEqual(RELOADED);
+    expect(await decided).toEqual({ ok: true, reload: RELOADED });
+    expect(await savedDecision(store)).toEqual(["trusted"]);
+    expect(calls).toEqual([
+      "settings",
+      "extensions trusted=false",
+      "settings",
+      "extensions trusted=true",
+    ]);
+  });
+
+  it("waits for a Session switch under way, and then saves and reloads", async () => {
+    const store = newStore();
+    const projectTrust = await resolvedTrust(store);
+    const lock = Promise.withResolvers<void>();
+    const agent = scriptedAgent();
+    const sessions: SessionSwitcher = {
+      list: async () => [],
+      async openNew(current) {
+        await lock.promise;
+        const opened: SessionSwitch = {
+          ...current,
+          openRun: agent.open,
+          open: () => ({ id: "new-1", systemPrompt: "prompt", file: undefined }),
+          commit: () => {},
+          abandon: () => {},
+        };
+        return { ok: true, opened };
+      },
+      resume: async () => ({ ok: false, reason: { code: "not_found" } }),
+    };
+    const { controller, calls, notices } = start({ projectTrust, options: { sessions } });
+
+    const switched = controller.act("session.new", { discard: 0 });
+    const decided = controller.act("trust.decide", { choice: "trust" });
+    await Bun.sleep(10);
+    expect(await savedDecision(store)).toEqual([]);
+
+    lock.resolve();
+    expect(await switched).toMatchObject({ ok: true });
+    expect(await decided).toEqual({ ok: true, reload: RELOADED });
+    expect(await savedDecision(store)).toEqual(["trusted"]);
+    expect(calls).toEqual(["settings", "extensions trusted=true"]);
+    expect(notices().filter(({ tone }) => tone === "warning")).toEqual([]);
+  });
+
+  it("waits for a sign-in under way, and then saves and reloads", async () => {
+    const store = newStore();
+    const projectTrust = await resolvedTrust(store);
+    let host: LoginHost | undefined;
+    const done = Promise.withResolvers<void>();
+    const logins: ProviderLogins = {
+      start(_command, _provider, nextHost) {
+        host = nextHost;
+        return { ok: true };
+      },
+      active: () => host !== undefined,
+      dialog: () => undefined,
+      resolve: () => false,
+      cancel: () => {},
+      idle: () => (host === undefined ? Promise.resolve() : done.promise),
+    };
+    const { controller, calls } = start({ projectTrust, options: { logins } });
+    expect(await controller.act("session.submit", { text: "/login", kind: "steer" })).toEqual({
+      ok: true,
+      handled: true,
+    });
+
+    const decided = controller.act("trust.decide", { choice: "trust" });
+    await Bun.sleep(10);
+    expect(await savedDecision(store)).toEqual([]);
+
+    const ended = host;
+    host = undefined;
+    ended?.changed();
+    done.resolve();
+    expect(await decided).toEqual({ ok: true, reload: RELOADED });
+    expect(await savedDecision(store)).toEqual(["trusted"]);
+    expect(calls).toEqual(["settings", "extensions trusted=true"]);
+  });
+
+  it("refuses with stopping, and saves nothing, when the controller stops while it waits", async () => {
+    const store = newStore();
+    const projectTrust = await resolvedTrust(store);
+    const held = Promise.withResolvers<void>();
+    const { controller, calls } = start({ projectTrust, holdReload: () => held.promise });
+
+    const reloading = controller.act("extensions.reload", {});
+    await waitFor(() => calls.length === 2, "the reload");
+    const decided = controller.act("trust.decide", { choice: "trust" });
+    controller.stop();
+
+    expect(await decided).toEqual({ ok: false, reason: { code: "stopping" } });
+    expect(await savedDecision(store)).toEqual([]);
+    held.resolve();
+    expect(await reloading).toEqual({ ok: false, reason: { code: "stopping" } });
+  });
+
+  it("keeps the choice and warns when the reload after it fails", async () => {
+    const store = newStore();
+    const projectTrust = await resolvedTrust(store);
+    const { controller, notices } = start({
+      projectTrust,
+      reloadResult: { ok: false, message: "the Extension Runner could not start" },
+    });
+
+    expect(await controller.act("trust.decide", { choice: "trust" })).toEqual({
+      ok: true,
+      reload: {
+        ok: false,
+        reason: { code: "failed", message: "the Extension Runner could not start" },
+      },
+    });
+    expect(await savedDecision(store)).toEqual(["trusted"]);
+    expect(notices()).toContainEqual({
+      text: "The trust choice is made, but the reload after it did not finish: the Extension Runner could not start. Run /reload to apply it.",
+      tone: "warning",
+    });
+  });
+});

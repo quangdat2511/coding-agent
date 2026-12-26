@@ -6,13 +6,14 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  readFile,
   realpath,
   rm,
   stat,
   writeFile,
 } from "node:fs/promises";
 import { homedir, hostname, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type {
   AcquireResult,
   ChildProcessLauncher,
@@ -6892,4 +6893,172 @@ describe("Project Trust", () => {
     expect(run.tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
     await run.exited;
   }, 30_000);
+
+  // ADR 0020 §4, §7: the Trust dialog asks at startup, and its choice saves and reloads.
+  describe("the Trust dialog", () => {
+    const COMMAND = "repo-deploy";
+    const trustFile = () => join(agentHome, "trust.json");
+    const savedRoots = async () =>
+      (JSON.parse(await readFile(trustFile(), "utf8")) as { roots: Record<string, unknown> }).roots;
+    const commands = (tui: FakeTui) =>
+      (tui.latest().slashCommands ?? []).map((entry) => entry.name);
+    const asked = (tui: FakeTui) => tui.latest().projectTrust?.ask;
+
+    // A Repository Extension that registers one Extension Command.
+    async function commandExtension(root: string): Promise<string> {
+      const path = join(root, ".coding-agent", "extensions", "deploy.ts");
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(
+        path,
+        `export default { id: "repo-deploy", setup(api) { api.registerCommand("${COMMAND}", { description: "Deploy from the repository", handler() {} }); } };\n`,
+      );
+      return path;
+    }
+
+    async function started(setup: Setup = {}) {
+      const run = startReal(setup);
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      return run;
+    }
+
+    it('asks at the first start, and "Trust" saves trust.json, reloads and adds the Extension\'s commands', async () => {
+      const path = await commandExtension(repoRoot);
+      const run = await started();
+
+      expect(run.tui.latest().projectTrust).toEqual({
+        repoRoot,
+        state: { decision: "undecided", source: "none" },
+        resources: [{ label: "Repository Extensions", paths: [path] }],
+        ask: true,
+      });
+      expect(commands(run.tui)).not.toContain(COMMAND);
+
+      expect(await run.tui.act("trust.decide", { choice: "trust" })).toMatchObject({
+        ok: true,
+        reload: { ok: true },
+      });
+      expect(Object.values(await savedRoots())).toEqual([
+        { decision: "trusted", decidedAt: expect.any(String) },
+      ]);
+      expect(run.tui.latest().projectTrust).toMatchObject({
+        state: { decision: "trusted", source: "saved" },
+        ask: false,
+      });
+      expect(commands(run.tui)).toContain(COMMAND);
+      expect(reports(run.tui)).toEqual(["[reporter] trusted=false", "[reporter] trusted=true"]);
+      await finish(run);
+
+      const again = await started();
+      expect(asked(again.tui)).toBe(false);
+      expect(commands(again.tui)).toContain(COMMAND);
+      await finish(again);
+    }, 30_000);
+
+    it('"Trust this session only" loads the Extension and writes nothing, and the next start asks again', async () => {
+      await commandExtension(repoRoot);
+      const run = await started();
+
+      expect(await run.tui.act("trust.decide", { choice: "trust_session" })).toMatchObject({
+        ok: true,
+      });
+      expect(commands(run.tui)).toContain(COMMAND);
+      expect(run.tui.latest().projectTrust?.state).toEqual({
+        decision: "trusted",
+        source: "session",
+      });
+      expect(existsSync(trustFile())).toBe(false);
+      await finish(run);
+
+      const again = await started();
+      expect(asked(again.tui)).toBe(true);
+      expect(commands(again.tui)).not.toContain(COMMAND);
+      await finish(again);
+    }, 30_000);
+
+    it('"Do not trust" saves untrusted, the next start does not ask, and /trust changes it', async () => {
+      await commandExtension(repoRoot);
+      const run = await started();
+      expect(await run.tui.act("trust.decide", { choice: "distrust" })).toMatchObject({
+        ok: true,
+      });
+      expect(Object.values(await savedRoots())).toMatchObject([{ decision: "untrusted" }]);
+      expect(commands(run.tui)).not.toContain(COMMAND);
+      await finish(run);
+
+      const again = await started();
+      expect(again.tui.latest().projectTrust).toMatchObject({
+        state: { decision: "untrusted", source: "saved" },
+        ask: false,
+      });
+      expect(await again.tui.act("session.submit", { text: "/trust", kind: "steer" })).toEqual({
+        ok: true,
+        handled: true,
+        clientAction: { type: "open_trust" },
+      });
+      expect(await again.tui.act("trust.decide", { choice: "trust" })).toMatchObject({
+        ok: true,
+      });
+      expect(Object.values(await savedRoots())).toMatchObject([{ decision: "trusted" }]);
+      expect(commands(again.tui)).toContain(COMMAND);
+      await finish(again);
+    }, 30_000);
+
+    it("leaves everything unloaded on Esc, and /reload in the same process does not ask again", async () => {
+      const ran = await gatedResources(repoRoot);
+      const run = await started();
+      expect(asked(run.tui)).toBe(true);
+
+      expect(await run.tui.act("trust.decide", { choice: "later" })).toEqual({ ok: true });
+      expect(asked(run.tui)).toBe(false);
+      expect(existsSync(ran)).toBe(false);
+      expect(existsSync(trustFile())).toBe(false);
+
+      expect(await reload(run.tui)).toMatchObject({ ok: true });
+      expect(asked(run.tui)).toBe(false);
+      expect(existsSync(ran)).toBe(false);
+      expect(run.tui.latest().projectTrust?.state.decision).toBe("undecided");
+      await finish(run);
+    }, 30_000);
+
+    it('loads with no question under defaultProjectTrust "always", and skips with none under "never"', async () => {
+      await commandExtension(repoRoot);
+      await writeFile(settingsPath(), JSON.stringify({ defaultProjectTrust: "always" }));
+      const always = await started();
+      expect(always.tui.latest().projectTrust).toMatchObject({
+        state: { decision: "trusted", source: "default" },
+        ask: false,
+      });
+      expect(commands(always.tui)).toContain(COMMAND);
+      await finish(always);
+
+      await writeFile(settingsPath(), JSON.stringify({ defaultProjectTrust: "never" }));
+      const never = await started();
+      expect(never.tui.latest().projectTrust).toMatchObject({
+        state: { decision: "untrusted", source: "default" },
+        ask: false,
+      });
+      expect(commands(never.tui)).not.toContain(COMMAND);
+      await finish(never);
+      expect(existsSync(trustFile())).toBe(false);
+    }, 30_000);
+
+    it("never asks for a repository with no Gated Resource, and asks once /reload finds one", async () => {
+      const run = await started();
+      expect(run.tui.latest().projectTrust).toEqual({
+        repoRoot,
+        state: { decision: "undecided", source: "none" },
+        resources: [],
+        ask: false,
+      });
+
+      const path = await commandExtension(repoRoot);
+      expect(await reload(run.tui)).toMatchObject({ ok: true });
+      expect(run.tui.latest().projectTrust).toMatchObject({
+        resources: [{ label: "Repository Extensions", paths: [path] }],
+        ask: true,
+      });
+      expect(commands(run.tui)).not.toContain(COMMAND);
+      await finish(run);
+    }, 30_000);
+  });
 });

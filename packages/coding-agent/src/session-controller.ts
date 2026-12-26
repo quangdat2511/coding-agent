@@ -110,6 +110,7 @@ import {
 } from "./slash-commands.ts";
 import { redactSessionLogEntry } from "./stored-events.ts";
 import { carryThinkingLevel, unsupportedThinkingLevel } from "./thinking-level.ts";
+import type { ProjectTrust, ProjectTrustChoice } from "./trust/project-trust.ts";
 import { accumulateSessionUsage, type SessionUsage, stripRawUsage } from "./turn-cost.ts";
 
 // The Session Controller (ADR 0009 §7): it owns the current Session and its active Agent Run, and
@@ -241,12 +242,19 @@ type UnknownSkill = {
 type Editing = { readonly code: "editing" };
 type FocusTooLong = { readonly code: "focus_too_long"; readonly limit: number };
 type NothingToCompact = { readonly code: "nothing_to_compact" };
+// The Trust Store could not be written. `message` names the file and never shows its text.
+type TrustWriteFailed = { readonly code: "write_failed"; readonly message: string };
+type ExtensionsReloadReply = Reply<
+  ExtensionReloadSummary,
+  RunActive | Compacting | Stopping | Failed
+>;
 
 // A Client-local UI effect returned by `session.submit` for a Built-in Slash Command
 // (ADR 0014 §2.3).
 export type ClientAction =
   | { readonly type: "open_picker" }
   | { readonly type: "open_settings" }
+  | { readonly type: "open_trust" }
   | { readonly type: "open_model_selector"; readonly query: string }
   | { readonly type: "open_thinking_level" }
   | { readonly type: "show_hotkeys" }
@@ -383,8 +391,19 @@ export interface ControllerActions {
   };
   readonly "extensions.reload": {
     readonly args: Readonly<Record<string, never>>;
+    readonly reply: Promise<ExtensionsReloadReply>;
+  };
+  readonly "trust.decide": {
+    // Answers the Trust dialog (ADR 0020 §7.1). "trust" and "distrust" save the decision in the
+    // Trust Store, and "trust_session" holds it in memory. Each then runs the `/reload` pipeline,
+    // and `reload` is that pipeline's reply. "later", the Esc answer, saves nothing, runs no reload
+    // and stops the question for this process. A refused choice changes nothing.
+    readonly args: { readonly choice: ProjectTrustChoice };
     readonly reply: Promise<
-      Reply<ExtensionReloadSummary, RunActive | Compacting | Stopping | Failed>
+      Reply<
+        { readonly reload?: ExtensionsReloadReply },
+        RunActive | Compacting | TrustWriteFailed | Stopping
+      >
     >;
   };
   readonly "login.resolve": {
@@ -676,6 +695,9 @@ export interface SessionControllerOptions extends SessionRunModel {
   // anything but "all", the mode is "one-at-a-time".
   readonly getSteeringMode?: () => PromptQueueMode;
   readonly getFollowUpMode?: () => PromptQueueMode;
+  // Takes the choices of the Trust dialog (ADR 0020 §7.1). Left out, `trust.decide` is refused with
+  // `write_failed`.
+  readonly projectTrust?: Pick<ProjectTrust, "decide">;
 }
 
 // The message of a Session Action's `failed` refusal when the controller has no SessionSwitcher.
@@ -695,6 +717,21 @@ export const UNREQUESTED_CANCELLATION =
 export const NO_SETTINGS = "Settings are not available here";
 
 export const NO_LOGINS = "Sign-ins are not available here";
+
+// The message of a `trust.decide` refusal when the controller has no Project Trust.
+export const NO_PROJECT_TRUST = "Project Trust is not available here";
+
+// The warning when the choice of `trust.decide` is made but the reload after it did not finish, so
+// the Gated Resources still load or skip as before the choice.
+export function reloadAfterTrustNotice(reason: RunActive | Compacting | Failed): string {
+  const why =
+    reason.code === "failed"
+      ? reason.message
+      : reason.code === "run_active"
+        ? "a Coding Task is running"
+        : "a compaction is running";
+  return `The trust choice is made, but the reload after it did not finish: ${why}. Run /reload to apply it.`;
+}
 
 // The message of a refusal while a `/login` or `/logout` is still running.
 export const SIGN_IN_UNDER_WAY = "a sign-in is under way; try again once it ends";
@@ -1017,8 +1054,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
   let switching = false;
   // Set while extension lifecycle hooks run around a committed Session transition.
   let transitioning = false;
-  // Set while `extensions.reload` is executing.
+  // Set while `extensions.reload` is executing, and while `trust.decide` saves the choice that its
+  // reload then applies.
   let reloading = false;
+  // Called, and emptied, each time `switching`, `transitioning` or `reloading` is cleared, so a
+  // `trust.decide` can wait for the Session switch or Extension Reload under way.
+  const onUnderWayEnd: (() => void)[] = [];
   // Incremented on Session switch (`adopt`) and `extensions.reload` to reject stale async `submit`s.
   let sessionGeneration = 0;
   let modelSelectionRevision = 0;
@@ -1821,6 +1862,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     command === "help" ||
     command === "hotkeys" ||
     command === "settings" ||
+    command === "trust" ||
     command === "model" ||
     command === "thinking";
 
@@ -1922,6 +1964,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
       }
       case "settings":
         return { ok: true, handled: true, clientAction: { type: "open_settings" } };
+      // It only opens the Trust dialog, so it runs during an Agent Run too (ADR 0020 §7.1).
+      case "trust":
+        return { ok: true, handled: true, clientAction: { type: "open_trust" } };
       case "login":
       case "logout":
         return startLogin(name, provider);
@@ -2459,6 +2504,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       return failed(messageOf(error));
     } finally {
       switching = false;
+      underWayEnded();
     }
     if (!switched.ok) return switched;
     const after = switchRefusal(discard);
@@ -2481,6 +2527,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       await options.extensions?.onSessionStart?.(reason, session.id);
     } finally {
       transitioning = false;
+      underWayEnded();
     }
     return switched;
   }
@@ -2553,7 +2600,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
     // Idle warming replays the old system prompt, so it stops before that prompt is replaced.
     cacheWarmer.cancel();
-    reloading = true;
+    const endReload = beginReload();
     heldShortcuts = options.extensionUi?.state().shortcuts;
     // The dialogs of the Extensions that go close with their no-answer values (ADR 0011 §2.7).
     options.extensionUi?.closeDialogs();
@@ -2638,13 +2685,100 @@ export function createSessionController(options: SessionControllerOptions): Sess
     } catch (error) {
       return failed(messageOf(error));
     } finally {
-      reloading = false;
+      endReload();
       heldShortcuts = undefined;
       // A failed reload can still replace providers. Publish the new revision with the resulting
       // choices once the reload has settled so a client can reopen the mode and retry.
       modelSelectionRevision += 1;
       if (!stopping) publishState();
     }
+  }
+
+  // Sets `reloading` and returns what clears it.
+  function beginReload(): () => void {
+    reloading = true;
+    return () => {
+      reloading = false;
+      underWayEnded();
+    };
+  }
+
+  // Wakes each `trust.decide` that waits for a Session switch or an Extension Reload to end.
+  function underWayEnded(): void {
+    for (const wake of onUnderWayEnd.splice(0)) wake();
+  }
+
+  // Resolves once no Session switch, Extension Reload or sign-in is under way, since each refuses
+  // the reload that applies a trust choice, or once the controller stops. A sign-in can wait for
+  // the person, and `stop()` cancels it.
+  async function nothingUnderWay(): Promise<void> {
+    while (!stopping) {
+      if (signingIn()) {
+        await options.logins?.idle();
+      } else if (switching || transitioning || reloading) {
+        const ended = Promise.withResolvers<void>();
+        onUnderWayEnd.push(ended.resolve);
+        await ended.promise;
+      } else {
+        return;
+      }
+    }
+  }
+
+  function trustRefusal() {
+    if (stopping) return refused("stopping");
+    if (active !== undefined) return refused("run_active");
+    if (compaction !== undefined) return refused("compacting");
+    return undefined;
+  }
+
+  // Never rejects: a choice that cannot be made is a `write_failed` refusal.
+  async function makeTrustChoice(
+    projectTrust: Pick<ProjectTrust, "decide">,
+    choice: ProjectTrustChoice,
+  ): Promise<TrustWriteFailed | undefined> {
+    try {
+      const made = await projectTrust.decide(choice);
+      return made.ok ? undefined : { code: "write_failed", message: redact(made.message) };
+    } catch (error) {
+      return { code: "write_failed", message: redact(messageOf(error)) };
+    }
+  }
+
+  async function decideTrust({
+    choice,
+  }: ControllerActions["trust.decide"]["args"]): ControllerActions["trust.decide"]["reply"] {
+    const before = trustRefusal();
+    if (before !== undefined) return before;
+    const projectTrust = options.projectTrust;
+    if (projectTrust === undefined) {
+      return { ok: false, reason: { code: "write_failed", message: NO_PROJECT_TRUST } };
+    }
+    if (choice === "later") {
+      const failure = await makeTrustChoice(projectTrust, choice);
+      return failure === undefined ? ok : { ok: false, reason: failure };
+    }
+    // A `/reload` that runs now read the decision before this choice, and its Trust dialog can be
+    // answered before it ends. It ends first, and this choice then reloads again. A Session switch
+    // or a sign-in under way ends first too, so the reload is not refused after the choice is saved.
+    await nothingUnderWay();
+    const after = trustRefusal();
+    if (after !== undefined) return after;
+    // `reloading` stays set while the choice is saved, so no Agent Run, Manual Compaction or
+    // Session switch starts before the reload that applies it.
+    const endChoice = beginReload();
+    let failure: TrustWriteFailed | undefined;
+    try {
+      failure = await makeTrustChoice(projectTrust, choice);
+    } finally {
+      endChoice();
+    }
+    if (failure !== undefined) return { ok: false, reason: failure };
+    const reload = await reloadExtensions();
+    if (!reload.ok && reload.reason.code !== "stopping") {
+      notify(reloadAfterTrustNotice(reload.reason), "warning");
+    }
+    return { ok: true, reload };
   }
 
   async function resolveDialog({
@@ -2851,6 +2985,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     "queue.delete": deleteItem,
     "queue.dequeue": dequeue,
     "extensions.reload": reloadExtensions,
+    "trust.decide": decideTrust,
     "dialog.resolve": resolveDialog,
     "login.resolve": resolveLogin,
     "app.quit": quitApp,
@@ -3056,6 +3191,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     },
     stop(reason) {
       stopping = true;
+      // A `trust.decide` that waits for a switch or a reload is refused with `stopping` at once.
+      underWayEnded();
       cacheWarmer.dispose();
       options.logins?.cancel();
       queue.discard();

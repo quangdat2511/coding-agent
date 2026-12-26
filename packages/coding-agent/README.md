@@ -85,7 +85,26 @@ Root, and then `defaultProjectTrust` from the Global Settings File. Under `--wor
 of the checkout that started the Session applies. An untrusted or undecided repository loads
 neither resource, and each skip notice names `/trust` and `--trust-project`. Startup and each
 `/reload` read the Trust Store and `defaultProjectTrust` again, so a decision that another process
-saved applies at the next `/reload`. `coding-agent run` never reads the Trust Store. A Model Reference is case-sensitive. A known provider prefix takes
+saved applies at the next `/reload`. `coding-agent run` never reads the Trust Store.
+
+When the repository has a Gated Resource and none of these rules decides, the Trust dialog asks
+"Trust this folder?" as soon as the Full-screen TUI opens. It lists what trusting would load, and
+the Gated Resources stay unloaded until you choose:
+
+- **Trust** saves `trusted` in `trust.json` and runs `/reload`, so the resources load at once.
+- **Trust this session only** loads them for this process and saves nothing, so the next start asks
+  again.
+- **Do not trust** saves `untrusted`. Coding Agent does not ask again for this repository.
+- **Esc** decides later: nothing loads and nothing is saved. `/reload` in the same process does not
+  ask again, but the next start does.
+
+A repository with no Gated Resource never asks. If a `/reload` finds a new Gated Resource and there
+is no decision, the dialog asks then. `/trust` opens the dialog at any time, also during an Agent
+Run, to show the decision or change it. A choice is refused while an Agent Run or a Manual
+Compaction runs, and when `trust.json` cannot be written, and then nothing changes. A choice made
+during a `/reload`, a Session switch or a sign-in applies when that ends.
+
+A Model Reference is case-sensitive. A known provider prefix takes
 precedence over a bare id. For a literal id such as `google/gemma-4-31b-it:free`, use
 `--model openrouter/google/gemma-4-31b-it:free` or pass `--provider openrouter` with the literal id.
 `--provider` alone exits 2 with "--provider needs --model". `coding-agent run` requires
@@ -658,7 +677,7 @@ Settings File, the Global Settings File and its default. The result is the Effec
 
 `defaultThinkingLevel` and `scopedModels` help choose [the Session's Thinking Level](#the-sessions-thinking-level). `coding-agent run` ignores both.
 `defaultProjectTrust` decides for a repository that has no flag and no saved decision. With `ask`,
-the repository stays untrusted until the `/trust` question exists.
+the repository stays untrusted until you answer the [Trust dialog](#running-interactively).
 
 A repository cannot set a key marked "no", because such a key could cost you money or, for
 `defaultProjectTrust`, let a repository trust itself. Coding Agent ignores it there with a notice. It ignores a key that it does not know, so a file written for a

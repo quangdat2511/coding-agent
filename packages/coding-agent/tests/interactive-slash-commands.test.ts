@@ -565,6 +565,7 @@ describe("interactive Built-in Slash Commands", () => {
         "settings",
         "login",
         "logout",
+        "trust",
         "hotkeys",
         "help",
         "quit",
