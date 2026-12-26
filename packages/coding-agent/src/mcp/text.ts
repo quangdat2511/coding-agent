@@ -23,6 +23,14 @@ export function shorten(text: string, limit: number): string {
 // Redacted again afterwards, because dropping a control character can join a secret that it split.
 export const redactedLine = (text: string, redact: Redact): string => redact(oneLine(redact(text)));
 
+// For what a person approves: nothing is dropped or joined, and a character that could break the line
+// or move the cursor shows as its escape. JSON.stringify leaves some of those as they are.
+export const redactedExactLine = (text: string, redact: Redact): string =>
+  redact(text).replace(
+    /[\p{Cc}\u2028\u2029]/gu,
+    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+
 export const counted = (count: number, noun: string): string =>
   `${count} ${noun}${count === 1 ? "" : "s"}`;
 

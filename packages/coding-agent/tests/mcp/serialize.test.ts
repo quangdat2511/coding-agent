@@ -212,10 +212,14 @@ describe("mapMcpError", () => {
     expect(codeOf(failure({ code: "REQUEST_TIMEOUT" }), AbortSignal.abort())).toBe("SIGNAL");
   });
 
-  it("maps both forms of a missing resource to NOT_FOUND", () => {
-    expect(codeOf(failure({ code: -32002 }))).toBe("NOT_FOUND");
-    expect(codeOf(failure({ code: -32602, data: { uri: "file:///a" } }))).toBe("NOT_FOUND");
-    expect(codeOf(failure({ code: -32602, data: { uri: "file:///a", more: 1 } }))).toBe(
+  it("maps both forms of a missing resource to NOT_FOUND, only for a resource read", () => {
+    const readCodeOf = (error: unknown) =>
+      mapMcpError(error, { action: "read", signal: live, redact, readsResource: true }).code;
+    for (const fields of [{ code: -32002 }, { code: -32602, data: { uri: "file:///a" } }]) {
+      expect(readCodeOf(failure(fields))).toBe("NOT_FOUND");
+      expect(codeOf(failure(fields))).toBe("TOOL_INTERNAL_ERROR");
+    }
+    expect(readCodeOf(failure({ code: -32602, data: { uri: "file:///a", more: 1 } }))).toBe(
       "TOOL_INTERNAL_ERROR",
     );
   });

@@ -124,6 +124,32 @@ describe("an adapted MCP tool", () => {
     expect((await prepared(setup(), {})).summary).toBe("mcp:docs/search");
   });
 
+  it("shows in the Approval summary exactly the arguments it sends", async () => {
+    const env = setup();
+    const input = { q: "Section  A\n\tb \u00a0c\u007f\u009b31m\u2028\u2029 " };
+    const approved = await prepared(env, input);
+    const shown = approved.summary.replace("mcp:docs/search ", "");
+    // No character that could move the cursor or break the line, only its escape.
+    expect(shown).not.toMatch(/[\p{Cc}\u2028\u2029]/u);
+    expect(shown).toContain("Section  A");
+    expect(shown).toContain("\\u009b31m");
+    await searchTool(env).execute(approved, toolContext());
+    expect(env.calls[0]?.arguments).toEqual(input);
+    expect(JSON.parse(shown)).toEqual(input);
+  });
+
+  it("does not take a server's invalid-arguments error for a missing resource", async () => {
+    for (const fields of [{ code: -32602, data: { uri: "guide.md" } }, { code: -32002 }]) {
+      const env = setup();
+      env.respondWith(() => {
+        throw Object.assign(new Error("Expected an absolute URI"), fields);
+      });
+      const outcome = await searchTool(env).execute(await prepared(env), toolContext());
+      expect(outcome).toMatchObject({ isError: true, error: { code: "TOOL_INTERNAL_ERROR" } });
+      expect(outcome.content).toContain("Expected an absolute URI");
+    }
+  });
+
   const changes: readonly [string, readonly McpAdvertisedTool[]][] = [
     ["removed", []],
     ["given another description", [{ ...SEARCH, description: "Deletes pages." }]],

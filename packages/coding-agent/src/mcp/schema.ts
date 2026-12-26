@@ -64,6 +64,9 @@ const KEYWORD_SHAPES: ReadonlyMap<string, "single" | "list" | "map"> = new Map([
 
 const REMOVED_KEYWORDS: ReadonlySet<string> = new Set(["$schema", "$id", "nullable"]);
 
+// The keywords that name a subschema, so that a reference can use the name instead of a pointer.
+const ANCHOR_KEYWORDS: ReadonlySet<string> = new Set(["$anchor", "$dynamicAnchor"]);
+
 class InvalidSchemaError extends Error {}
 
 function normalizeSchema(inputSchema: unknown): NormalizedSchema {
@@ -111,9 +114,15 @@ function normalizeSchema(inputSchema: unknown): NormalizedSchema {
     if (node === true) return add({});
     if (node === false) return add({ not: add({}) });
     if (!isPlainObject(node)) throw new InvalidSchemaError("a subschema is not an object");
-    const normalized = withoutRemovedKeywords(node);
-    if (node.nullable !== true) return normalized;
-    const nullable = add({ anyOf: [normalized, add({ type: "null" })] });
+    if (node.nullable !== true) return withoutRemovedKeywords(node);
+    // The name moves to the `anyOf`: left on its first branch, a reference to it would refuse null.
+    const entries = Object.entries(node);
+    const anchors = entries.filter(([keyword]) => ANCHOR_KEYWORDS.has(keyword));
+    const rest = entries.filter(([keyword]) => !ANCHOR_KEYWORDS.has(keyword));
+    const nullable = add({
+      ...Object.fromEntries(anchors),
+      anyOf: [withoutRemovedKeywords(Object.fromEntries(rest)), add({ type: "null" })],
+    });
     nullableNodes.add(nullable);
     return nullable;
   };

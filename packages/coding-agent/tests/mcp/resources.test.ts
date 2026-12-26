@@ -218,6 +218,14 @@ describe.each(LISTS)("%s", (tool, field, uriKey, method) => {
     });
   });
 
+  it("keeps a resource whose URI only mentions the MCP App profile", async () => {
+    const uri = "https://docs.example.com/guides?profile=mcp-app";
+    const { call } = setup(() => ({ [field]: [{ [uriKey]: uri, mimeType: "text/markdown" }] }));
+    expect(await call(tool, { server: "docs" })).toMatchObject({
+      content: `[server: docs] 1 item\n{"${uriKey}":"${uri}","mimeType":"text/markdown"}`,
+    });
+  });
+
   it("redacts metadata before it shortens a description", async () => {
     for (let padding = 135; padding < 165; padding += 1) {
       const { call } = setup(() => ({
@@ -285,8 +293,10 @@ describe("read_mcp_resource", () => {
     expect(
       await registryOf(definitions)
         .registry.get(READ)
-        ?.prepare({ server: "docs", uri: "x://tok_0123\u0007456789abcdef" }, toolContext()),
-    ).toMatchObject({ prepared: { summary: "Read MCP resource x://[redacted] from docs" } });
+        ?.prepare({ server: "docs", uri: "file:///a  b\u0007\u009b.md" }, toolContext()),
+    ).toMatchObject({
+      prepared: { summary: "Read MCP resource file:///a  b\\u0007\\u009b.md from docs" },
+    });
   });
 
   it("returns text items under their URI and describes binary ones", async () => {
@@ -333,6 +343,18 @@ describe("read_mcp_resource", () => {
         refused: { code: "PERMISSION_DENIED" },
       });
       expect(calls).toEqual([]);
+    },
+  );
+
+  it.each(["https://docs.example.com/guides?profile=mcp-app", "data:text/plain,profile=mcp-app"])(
+    "reads %j, which only mentions the MCP App profile",
+    async (uri) => {
+      const { call, calls } = returning([{ uri, mimeType: "text/markdown", text: "# A" }]);
+      expect(await call(READ, { server: "docs", uri })).toMatchObject({
+        isError: false,
+        content: `[resource: ${uri} (text/markdown)]\n# A`,
+      });
+      expect(calls).toHaveLength(1);
     },
   );
 

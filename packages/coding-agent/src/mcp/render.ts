@@ -5,7 +5,7 @@ import type {
   ExtensionToolRenderResultOptions,
 } from "../extensions/public.ts";
 import { MAX_RENDER_RESULT_LINES } from "../projection.ts";
-import { counted, oneLine, redactedLine, shorten } from "./text.ts";
+import { counted, oneLine, redactedExactLine, redactedLine, shorten } from "./text.ts";
 
 // How MCP tool calls, results and progress appear in the Full-screen TUI (ADR 0021 §7.3).
 
@@ -22,7 +22,7 @@ export const mcpLabel = (server: string, tool: string): string => `mcp:${server}
 
 export const formatArguments = (args: unknown, redact: Redact): string => {
   const text = JSON.stringify(args) ?? "";
-  return text === "{}" ? "" : redactedLine(text, redact);
+  return text === "{}" ? "" : redactedExactLine(text, redact);
 };
 
 export function renderMcpCall(label: string, args: unknown, redact: Redact): string {

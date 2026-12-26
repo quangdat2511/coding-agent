@@ -146,12 +146,14 @@ export interface McpErrorContext {
   readonly action: string;
   readonly signal: AbortSignal;
   readonly redact: Redact;
+  // Set for `resources/read`, the only request whose error can mean that a resource is missing.
+  readonly readsResource?: boolean;
 }
 
 /** Maps a failed MCP request to one of Agent Core's error codes. */
 export function mapMcpError(
   error: unknown,
-  { action, signal, redact }: McpErrorContext,
+  { action, signal, redact, readsResource = false }: McpErrorContext,
 ): ToolError {
   // Checked first: `@modelcontextprotocol/client` v2 rejects an aborted request with the same
   // REQUEST_TIMEOUT code as one that ran out of time.
@@ -163,7 +165,7 @@ export function mapMcpError(
   }
   const detail = shorten(redactedLine(messageOf(error), redact), ERROR_MESSAGE_LENGTH);
   return {
-    code: isResourceNotFound(error) ? "NOT_FOUND" : "TOOL_INTERNAL_ERROR",
+    code: readsResource && isResourceNotFound(error) ? "NOT_FOUND" : "TOOL_INTERNAL_ERROR",
     message: `${action} failed: ${detail === "" ? "unknown error" : detail}`,
   };
 }

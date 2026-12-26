@@ -19,7 +19,7 @@ import {
   mcpSuccess,
   serializeResourceContents,
 } from "./serialize.ts";
-import { counted, redactedLine, redactedSnippet } from "./text.ts";
+import { counted, redactedExactLine, redactedLine, redactedSnippet } from "./text.ts";
 
 // The three tools that give the model MCP Resources on demand (ADR 0021 §6). Nothing is cached:
 // each call asks the servers.
@@ -120,13 +120,21 @@ const READ_TOOL = "read_mcp_resource";
 const READ_METHOD = "resources/read";
 
 // MCP Apps are interactive pages for a host that draws them, which Coding Agent does not (ADR 0021
-// §6.1). A URI can carry the MIME type too, as a `data:` URI does.
+// §6.1). A `data:` URI carries its MIME type before the comma. Anywhere else in a URI, such as in a
+// query, the profile is only text.
 const APP_URI = /^[\s\p{Cc}]*ui:\/\//iu;
+const DATA_URI_MIME_TYPE = /^[\s\p{Cc}]*data:([^,]*)/iu;
 const APP_PROFILE = /profile\s*=\s*["']?mcp-app/iu;
 
-const isMcpApp = (uri: unknown, mimeType?: unknown): boolean =>
-  (typeof uri === "string" && (APP_URI.test(uri) || APP_PROFILE.test(uri))) ||
-  (typeof mimeType === "string" && APP_PROFILE.test(mimeType));
+function isMcpApp(uri: unknown, mimeType?: unknown): boolean {
+  const address = typeof uri === "string" ? uri : "";
+  return (
+    APP_URI.test(address) ||
+    [mimeType, DATA_URI_MIME_TYPE.exec(address)?.[1]].some(
+      (type) => typeof type === "string" && APP_PROFILE.test(type),
+    )
+  );
+}
 
 const invalidResult = (): Error => new Error("the MCP Server returned an invalid result");
 
@@ -336,7 +344,7 @@ export function createMcpResourceTools({
     async prepare(input) {
       const problem = readProblem(input);
       if (problem !== undefined) return refusal(problem);
-      const summary = `Read MCP resource ${redactedLine(input.uri, redact)} from ${input.server}`;
+      const summary = `Read MCP resource ${redactedExactLine(input.uri, redact)} from ${input.server}`;
       return { ok: true, prepared: { input, paths: [], summary } };
     },
     async execute({ input }, { signal }) {
@@ -355,7 +363,7 @@ export function createMcpResourceTools({
           return success(unsupported(server, READ_METHOD));
         }
         const action = `${READ_METHOD} on ${server}`;
-        return mcpRequestFailure(error, { action, signal, redact });
+        return mcpRequestFailure(error, { action, signal, redact, readsResource: true });
       }
     },
     renderCall: ({ server, ...rest }) => renderMcpCall(mcpLabel(server, READ_TOOL), rest, redact),

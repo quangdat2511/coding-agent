@@ -139,6 +139,23 @@ describe("normalizeMcpTool: input schema", () => {
     expect(accepts(schema, { c: null })).toBe(false);
   });
 
+  it.each([
+    ["$anchor", { $ref: "#label" }],
+    ["$dynamicAnchor", { $ref: "#label" }],
+    ["$dynamicAnchor", { $dynamicRef: "#label" }],
+  ])("lets a reference to the %s of a nullable node accept null: %j", (keyword, byName) => {
+    const schema = {
+      type: "object",
+      properties: { byName, byPointer: { $ref: "#/$defs/label" } },
+      $defs: { label: { [keyword]: "label", type: "string", nullable: true } },
+    };
+    for (const property of ["byName", "byPointer"]) {
+      expect(accepts(schema, { [property]: null })).toBe(true);
+      expect(accepts(schema, { [property]: "x" })).toBe(true);
+      expect(accepts(schema, { [property]: 1 })).toBe(false);
+    }
+  });
+
   it("normalizes the subschemas of draft-07 dependencies and keeps its property lists", () => {
     expect(
       schemaOf({
