@@ -103,9 +103,10 @@ into rows: the redraw that resume uses. This record reuses it.
 - It calls a new JSON-only Session Controller Action `session.export { path?: string }`. The reply
   is `{ ok: true, path }` with the absolute path written. The TUI shows a meta Session notice
   "Session exported to <path>".
-- Refusals: `nothing_to_export` (no Session file yet, ADR 0009 §4.5), `invalid_path` (the path does
-  not end in `.html` or `.htm`, or it names a folder), `write_failed` (value-free, names the errno
-  code), `stopping`.
+- Refusals: `nothing_to_export` (no Session file yet, ADR 0009 §4.5), `not_saved` (the Session is
+  not being saved, because a write to its file failed or its lock could not be taken, so a page would
+  miss Coding Tasks without saying so), `invalid_path` (the path does not end in `.html` or `.htm`,
+  or it names a folder), `write_failed` (value-free, names the errno code), `stopping`.
 - It is allowed during an Agent Run and during a Manual Compaction, because it changes nothing in
   the Session.
 

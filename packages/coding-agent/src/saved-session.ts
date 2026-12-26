@@ -35,8 +35,9 @@ type Line =
 
 export interface SavedSession {
   readonly condition: "readable" | "damaged" | "newer";
-  // Undefined only when a newer Coding Agent wrote the header without one.
+  // Undefined only when a newer Coding Agent wrote the header without them.
   readonly repoRoot?: string;
+  readonly createdAt?: string;
   // The time of the last line, in epoch ms.
   readonly lastActivity: number;
   // What the lines before the first unreadable one say.
@@ -291,7 +292,7 @@ export function parseSavedSession(
   const header = lines[0]?.line;
   if (header === undefined || header.kind === "malformed") return undefined;
   if (header.kind === "record" && header.fields.record !== "header") return undefined;
-  const { repoRoot } = header.fields;
+  const { repoRoot, createdAt } = header.fields;
 
   if (lines.at(-1)?.line.kind === "malformed") lines.pop();
   const end = lines.at(-1)?.end ?? 0;
@@ -449,6 +450,7 @@ export function parseSavedSession(
   return {
     condition,
     ...(typeof repoRoot === "string" ? { repoRoot } : {}),
+    ...(typeof createdAt === "string" ? { createdAt } : {}),
     lastActivity,
     name: name ?? provisionalSessionName(firstTask ?? ""),
     events,
@@ -491,13 +493,17 @@ export function savedModelOf(saved: SavedSession): SavedModelIdentity | undefine
 export const isSavedIn = ({ repoRoot }: SavedSession, root: string): boolean =>
   repoRoot !== undefined && sameRepoRoot(repoRoot, root);
 
+export function savedSessionPath(folder: string, sessionId: string): string | undefined {
+  const name = readdirSync(folder).find((candidate) => sessionIdOf(candidate) === sessionId);
+  return name === undefined ? undefined : join(folder, name);
+}
+
 export function readSavedSession(
   folder: string,
   sessionId: string,
 ): { readonly path: string; readonly saved: SavedSession } | undefined {
-  const name = readdirSync(folder).find((candidate) => sessionIdOf(candidate) === sessionId);
-  if (name === undefined) return undefined;
-  const path = join(folder, name);
+  const path = savedSessionPath(folder, sessionId);
+  if (path === undefined) return undefined;
   const saved = parseSavedSession(readFileSync(path));
   return saved === undefined ? undefined : { path, saved };
 }

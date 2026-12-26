@@ -111,7 +111,13 @@ import {
 import { redactSessionLogEntry } from "./stored-events.ts";
 import { carryThinkingLevel, unsupportedThinkingLevel } from "./thinking-level.ts";
 import type { ProjectTrust, ProjectTrustChoice } from "./trust/project-trust.ts";
-import { accumulateSessionUsage, type SessionUsage, stripRawUsage } from "./turn-cost.ts";
+import {
+  accumulateSessionUsage,
+  type SessionUsage,
+  sessionUsageOf,
+  stripRawUsage,
+  usageIn,
+} from "./turn-cost.ts";
 
 // The Session Controller (ADR 0009 §7): it owns the current Session and its active Agent Run, and
 // carries out the Actions with every condition on them, so a client only asks and words the
@@ -248,6 +254,12 @@ type ExtensionsReloadReply = Reply<
   ExtensionReloadSummary,
   RunActive | Compacting | Stopping | Failed
 >;
+export type ExportRefusal =
+  | { readonly code: "nothing_to_export" }
+  | { readonly code: "not_saved" }
+  | { readonly code: "invalid_path" }
+  // `errno` is the code of the failed read or write, such as "EACCES".
+  | { readonly code: "write_failed"; readonly errno?: string };
 
 // A Client-local UI effect returned by `session.submit` for a Built-in Slash Command
 // (ADR 0014 §2.3).
@@ -326,7 +338,11 @@ export interface ControllerActions {
       Reply<
         | { readonly runId: string }
         | { readonly itemId: string }
-        | { readonly handled: true; readonly clientAction?: ClientAction },
+        | {
+            readonly handled: true;
+            readonly clientAction?: ClientAction;
+            readonly exportedPath?: string;
+          },
         | EmptyText
         | RunActive
         | Compacting
@@ -338,6 +354,7 @@ export interface ControllerActions {
         | UnknownSkill
         | FocusTooLong
         | NothingToCompact
+        | ExportRefusal
         | Failed
         | Stopping
       >
@@ -444,6 +461,11 @@ export interface ControllerActions {
     // Aborts the summary request of the running Manual Compaction, which is written `cancelled`.
     readonly args: { readonly compactionId: string };
     readonly reply: Promise<Reply<object, Settled | Stopping>>;
+  };
+  readonly "session.export": {
+    // `path` is as the person typed it, and the reply's is absolute.
+    readonly args: { readonly path?: string };
+    readonly reply: Promise<Reply<{ readonly path: string }, ExportRefusal | Stopping>>;
   };
   readonly "settings.get": {
     readonly args: Readonly<Record<string, never>>;
@@ -578,6 +600,11 @@ export interface SessionSwitcher {
   resume(sessionId: string, current: SessionRunModel): Promise<Switched<ResumeRefusal>>;
 }
 
+export type ExportSavedSession = (
+  sessionId: string,
+  path: string | undefined,
+) => Promise<Reply<{ readonly path: string }, ExportRefusal>>;
+
 export type SessionExtensionsReloadResult =
   | ({ readonly ok: true } & ExtensionReloadSummary & {
         readonly systemPrompt: string;
@@ -666,6 +693,8 @@ export interface SessionControllerOptions extends SessionRunModel {
   readonly newSubmissionId?: () => string;
   // Left out, the Session Actions are refused with `failed`.
   readonly sessions?: SessionSwitcher;
+  // Left out, `session.export` has nothing to export.
+  readonly exportSession?: ExportSavedSession;
   readonly extensions?: SessionExtensions;
   // What Extensions put on screen and the Extension Dialogs they ask. The controller publishes its
   // state, answers `dialog.resolve` through it and tells it what the Agent Run does (an Approval
@@ -744,29 +773,6 @@ export const RELOAD_UNDER_WAY = "Extension Reload is already under way";
 
 // The message of a `session.submit` refusal when `extensions.reload` completed mid-`input`.
 export const RELOADED_DURING_SUBMIT = "Extensions were reloaded while submitting";
-
-function usageIn(entry: SessionLogEntry): UsageTotals | undefined {
-  switch (entry.type) {
-    case "model_turn_completed":
-    case "compaction_completed":
-      return entry.data.usage;
-    case "compaction":
-      return entry.usage;
-    case "usage":
-      return entry.kind === "cache_warm" ? entry.usage : undefined;
-    default:
-      return undefined;
-  }
-}
-
-function usageOf(log: readonly SessionLogEntry[]): SessionUsage | undefined {
-  let usage: SessionUsage | undefined;
-  for (const entry of log) {
-    const added = usageIn(entry);
-    if (added !== undefined) usage = accumulateSessionUsage(usage, added);
-  }
-  return usage;
-}
 
 function turnCacheHitRate({
   inputTokens,
@@ -1178,7 +1184,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   function restoreUsage(): void {
-    session.usage = usageOf(log);
+    session.usage = sessionUsageOf(log);
     session.subscriptionCosts.clear();
     session.hasUnknownSubscriptionCost = false;
     for (const entry of log) recordSubscriptionCost(entry);
@@ -1851,16 +1857,25 @@ export function createSessionController(options: SessionControllerOptions): Sess
     waiting = "failed";
   }
 
-  function submitGuard() {
+  function isExport(text: string): boolean {
+    const found = slashCommands.lookup(text);
+    return found.kind === "builtin" && found.name === "export";
+  }
+
+  // `text` is given while it can still be a Slash Command: only `/export` runs during a compaction.
+  function submitGuard(text?: string) {
     if (stopping) return refused("stopping");
     if (transitioning) return failed(SWITCH_UNDER_WAY);
     if (reloading) return refused("reloading");
-    if (compaction !== undefined) return refused("compacting");
+    if (compaction !== undefined && (text === undefined || !isExport(text))) {
+      return refused("compacting");
+    }
     if (signingIn()) return refused("signing_in");
     return undefined;
   }
 
   const isAllowedDuringRun = (command: string): boolean =>
+    command === "export" ||
     command === "help" ||
     command === "hotkeys" ||
     command === "settings" ||
@@ -1914,6 +1929,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   async function dispatchBuiltin({
     name,
     focus,
+    path,
     reference,
     provider,
     thinkingLevel,
@@ -1930,6 +1946,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
       case "compact": {
         const reply = await compactSession(focus === undefined ? {} : { focus });
         return reply.ok ? { ok: true, handled: true } : { ok: false, reason: reply.reason };
+      }
+      case "export": {
+        const reply = await exportSession(path === undefined ? {} : { path });
+        return reply.ok
+          ? { ok: true, handled: true, exportedPath: reply.path }
+          : { ok: false, reason: reply.reason };
       }
       case "reload": {
         const reply = await reloadExtensions();
@@ -1993,7 +2015,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     text,
     kind,
   }: ControllerActions["session.submit"]["args"]): ControllerActions["session.submit"]["reply"] {
-    const before = submitGuard();
+    const before = submitGuard(text);
     if (before !== undefined) return before;
     if (text.trim() === "") return refused("empty_text");
     let effectiveText = text;
@@ -2002,7 +2024,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       const expectedReload = reloadGeneration;
       const inputKind = active === undefined ? "task" : kind;
       const outcome = await options.extensions.dispatchInput({ text, kind: inputKind });
-      const after = submitGuard();
+      const after = submitGuard(outcome.action === "handled" ? text : outcome.text);
       if (after !== undefined) return after;
       if (expectedSession !== sessionGeneration) return failed(SWITCH_UNDER_WAY);
       if (expectedReload !== reloadGeneration) return failed(RELOADED_DURING_SUBMIT);
@@ -2950,6 +2972,16 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return ok;
   }
 
+  async function exportSession({
+    path,
+  }: ControllerActions["session.export"]["args"]): ControllerActions["session.export"]["reply"] {
+    if (stopping) return refused("stopping");
+    if (sessionFile === undefined) return refused("not_saved");
+    const exported = await options.exportSession?.(session.id, path);
+    if (exported === undefined) return refused("nothing_to_export");
+    return exported.ok ? { ok: true, path: redact(exported.path) } : exported;
+  }
+
   function settingsGuard() {
     if (stopping) return refused("stopping");
     if (reloading) return refused("reloading");
@@ -3008,6 +3040,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     "login.resolve": resolveLogin,
     "app.quit": quitApp,
     "session.compact": compactSession,
+    "session.export": exportSession,
     "compaction.cancel": cancelCompaction,
     "settings.get": readSettings,
     "settings.update": changeSetting,

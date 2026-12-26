@@ -163,6 +163,53 @@ export function projectTuiSessionLogEntry(
   return { model: projectSessionLogEntry(entry, model, options), cacheWarmNotice: endedStreak };
 }
 
+const SHOWN_ENTRY = {
+  session_notice: "A Session notice",
+  reasoning: "Stored reasoning",
+  interrupted: "An interrupted Agent Run",
+  extension_message: "An Extension Message",
+  usage: "Usage entry",
+  compaction: "A compaction",
+  submission_not_started: "A Coding Task that did not start",
+} as const;
+
+export interface SessionViewProjector {
+  project(entry: SessionLogEntry, prev: TuiModel): TuiModel;
+  // Draws a whole log again, onto a model with nothing in its Session view.
+  redraw(log: readonly SessionLogEntry[], empty: TuiModel): TuiModel;
+}
+
+export function createSessionViewProjector(
+  options: TuiProjectionOptions = {},
+): SessionViewProjector {
+  let cacheWarmNotice: TuiProjectionState | undefined;
+  let failures = 0;
+
+  function project(entry: SessionLogEntry, prev: TuiModel): TuiModel {
+    try {
+      const projected = projectTuiSessionLogEntry(entry, prev, options, cacheWarmNotice);
+      cacheWarmNotice = projected.cacheWarmNotice;
+      return projected.model;
+    } catch (error) {
+      const shown =
+        "sequence" in entry ? `Event ${entry.sequence} (${entry.type})` : SHOWN_ENTRY[entry.type];
+      return append(prev, {
+        kind: "notice",
+        id: `coding-agent/display-${++failures}`,
+        text: `${shown} could not be shown: ${messageOf(error)}`,
+      });
+    }
+  }
+
+  return {
+    project,
+    redraw(log, empty) {
+      cacheWarmNotice = undefined;
+      return log.reduce((drawn, entry) => project(entry, drawn), empty);
+    },
+  };
+}
+
 function projectCacheWarmNotice(
   entry: CacheWarmUsageEntry,
   prev: TuiModel,
@@ -637,20 +684,20 @@ function renderToolCallSummary(
   args: string,
   options?: ProjectionOptions,
 ): string {
+  const redact = options?.redact ?? ((text: string) => text);
   const callRenderer = options?.renderersOf?.(toolName)?.renderCall;
   if (callRenderer === undefined) {
-    return summarizeArguments(toolName, args);
+    return summarizeArguments(toolName, args, redact);
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(args);
   } catch {
-    return summarizeArguments(toolName, args);
+    return summarizeArguments(toolName, args, redact);
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return summarizeArguments(toolName, args);
+    return summarizeArguments(toolName, args, redact);
   }
-  const redact = options?.redact ?? ((text: string) => text);
   let rendered: unknown;
   try {
     rendered = callRenderer.render(parsed);
@@ -660,7 +707,7 @@ function renderToolCallSummary(
       toolName,
       message: redact(`renderCall failed: ${messageOf(error)}`),
     });
-    return summarizeArguments(toolName, args);
+    return summarizeArguments(toolName, args, redact);
   }
   if (typeof rendered !== "string" || rendered.trim() === "") {
     options?.onDiagnostic?.({
@@ -668,7 +715,7 @@ function renderToolCallSummary(
       toolName,
       message: "renderCall returned a malformed value (expected non-empty string)",
     });
-    return summarizeArguments(toolName, args);
+    return summarizeArguments(toolName, args, redact);
   }
   return oneLine(redact(rendered));
 }
@@ -815,7 +862,11 @@ function outcomeOf(id: string, result: AgentResult): Entry<"outcome"> {
 
 // One line naming what a Tool Call acts on: the path or command of a known tool, otherwise every
 // argument. Arguments that are not a JSON object, as a model may send, show as they came.
-function summarizeArguments(toolName: string, args: string): string {
+function summarizeArguments(
+  toolName: string,
+  args: string,
+  redact: (text: string) => string,
+): string {
   let parsed: unknown;
   try {
     parsed = JSON.parse(args);
@@ -828,13 +879,15 @@ function summarizeArguments(toolName: string, args: string): string {
   const entries = Object.entries(parsed);
   const key = SUMMARY_ARGUMENT[toolName];
   const named = entries.find(([name]) => name === key)?.[1];
-  if (typeof named === "string") return oneLine(named);
+  if (typeof named === "string") return oneLine(redact(named));
   return oneLine(
-    entries
-      .map(
-        ([name, value]) => `${name}=${typeof value === "string" ? value : JSON.stringify(value)}`,
-      )
-      .join(" "),
+    redact(
+      entries
+        .map(
+          ([name, value]) => `${name}=${typeof value === "string" ? value : JSON.stringify(value)}`,
+        )
+        .join(" "),
+    ),
   );
 }
 

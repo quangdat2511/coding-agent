@@ -65,6 +65,7 @@ import {
   type SessionController,
   type SessionNoticeInput,
 } from "./session-controller.ts";
+import { createSessionExporter } from "./session-export.ts";
 import { createSessionFile, noLongerSavedNotice } from "./session-file.ts";
 import {
   createSessionLocks,
@@ -848,6 +849,14 @@ export async function runInteractiveWithDirectory(
       }),
       redact,
       sessions: switcher,
+      exportSession: createSessionExporter({
+        folder: rootLocks.folder,
+        cwd: options.cwd,
+        renderersOf: runtime.renderersOf,
+        redact,
+        buildInfo: BUILD_INFO,
+        now: systemClock.now,
+      }),
       extensionUi,
       keybindings: keybindingsFile.overrides,
       reloadKeybindings: () => readKeybindingsFile(home, options.readKeybindingsText),

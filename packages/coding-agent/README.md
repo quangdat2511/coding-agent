@@ -323,6 +323,27 @@ the picker lists that Worktree's Sessions.
 `src/session-switcher.ts` takes the new Session's lock and opens it. The Session Controller then
 switches to it and releases the previous lock after the previous Session's last line is written.
 
+### Exporting a Session
+
+`/export [path]` writes the Session as one HTML page that a browser opens without a network
+([ADR 0019](../../docs/adr/0019-session-export.md)). It also works during an Agent Run and a Manual
+Compaction, because it reads the [Session file](#session-files) and changes nothing in the Session.
+
+- Everything after `/export` is the path, spaces included. It is absolute, or relative to the folder
+  Coding Agent was started in, and must end in `.html` or `.htm`. Without one, the page is
+  `coding-agent-session-<id>.html` in that folder. A missing parent folder is created.
+- An existing file at the path is replaced, and the page is `0600`.
+- The page shows what the Session view shows after a resume, with the rows that loaded Extensions
+  draw. An Agent Run that has not ended appears as far as it is saved. Cache Warming notices are left
+  out, but their cost is in the page's Usage.
+- Provider credentials appear as `[redacted]`. The page still holds what the model read and wrote,
+  so read it before you share it.
+- Before the first Coding Task there is no Session file, so nothing is written.
+- A Session that is not being saved, for example after a write to its file failed, is refused: the
+  page would miss the Coding Tasks that are only in memory.
+
+`src/session-export.ts` writes the page, and the `session.export` Action calls it.
+
 ### Worktrees
 
 `--worktree [name]` starts the Session in a Worktree: a git worktree that Coding Agent creates on a

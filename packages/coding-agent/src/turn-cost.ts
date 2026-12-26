@@ -1,5 +1,6 @@
 import type { RunEvent, UsageTotals } from "@coding-agent/agent-core";
 import type { Usage } from "@coding-agent/ai";
+import type { SessionLogEntry } from "./session-log.ts";
 
 export function stripRawUsage(usage: Usage | undefined): UsageTotals {
   if (usage === undefined) return { inputTokens: 0, outputTokens: 0 };
@@ -91,6 +92,29 @@ export function accumulateSessionUsage(
     ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
     ...(costUsd !== undefined ? { costUsd } : {}),
   };
+}
+
+export function usageIn(entry: SessionLogEntry): UsageTotals | undefined {
+  switch (entry.type) {
+    case "model_turn_completed":
+    case "compaction_completed":
+      return entry.data.usage;
+    case "compaction":
+      return entry.usage;
+    case "usage":
+      return entry.kind === "cache_warm" ? entry.usage : undefined;
+    default:
+      return undefined;
+  }
+}
+
+export function sessionUsageOf(log: readonly SessionLogEntry[]): SessionUsage | undefined {
+  let usage: SessionUsage | undefined;
+  for (const entry of log) {
+    const added = usageIn(entry);
+    if (added !== undefined) usage = accumulateSessionUsage(usage, added);
+  }
+  return usage;
 }
 
 /**

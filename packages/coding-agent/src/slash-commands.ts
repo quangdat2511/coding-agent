@@ -31,6 +31,7 @@ export type BuiltinSlashCommandName =
   | "new"
   | "resume"
   | "compact"
+  | "export"
   | "reload"
   | "model"
   | "thinking"
@@ -57,6 +58,7 @@ const BUILTINS: readonly SlashCommandEntry[] = Object.freeze(
     { name: "new", description: "Start a new Session" },
     { name: "resume", description: "Resume a saved Session" },
     { name: "compact", description: "Compact the Session context", argumentHint: "[focus]" },
+    { name: "export", description: "Export the Session as an HTML page", argumentHint: "[path]" },
     {
       name: "reload",
       description:
@@ -103,9 +105,10 @@ export type SlashCommandLookup =
   | {
       readonly kind: "builtin";
       readonly name: BuiltinSlashCommandName;
-      // Only `/compact` has a focus, only `/model` a reference, and only `/login` and `/logout` a
-      // provider id.
+      // Only `/compact` has a focus, only `/export` a path, only `/model` a reference, and only
+      // `/login` and `/logout` a provider id.
       readonly focus?: string;
+      readonly path?: string;
       readonly reference?: string;
       readonly provider?: string;
       readonly thinkingLevel?: ThinkingLevel | null;
@@ -415,6 +418,8 @@ function lookup(targets: ReadonlyMap<string, Target>, text: string): SlashComman
   }
   if (name === "compact")
     return args === "" ? { kind: "builtin", name } : { kind: "builtin", name, focus: args };
+  if (name === "export")
+    return args === "" ? { kind: "builtin", name } : { kind: "builtin", name, path: args };
   if (name === "login" || name === "logout") {
     if (args === "") return { kind: "builtin", name };
     if (/\s/.test(args)) {

@@ -17,3 +17,8 @@ export const BUILD_INFO: BuildInfo = Object.freeze({
 // with the manifest it writes (ADR 0005 §2), so a build from source, which has no commit, says so.
 export const formatVersion = (info: BuildInfo): string =>
   `coding-agent ${info.version} ${info.commit ?? "(no commit)"}`;
+
+const SHOWN_COMMIT_LENGTH = 7;
+
+export const shownBuild = ({ version, commit }: BuildInfo): string =>
+  `${version} (${commit?.slice(0, SHOWN_COMMIT_LENGTH) ?? "no commit"})`;

@@ -17,25 +17,20 @@ type Assert<T extends true> = T;
 type Extends<A, B> = [A] extends [B] ? true : false;
 type Bidirectional<A, B> = Extends<A, B> extends true ? Extends<B, A> : false;
 
-type NotCarriedYet = "session.export";
-type MirroredAction = Exclude<keyof TuiActions, NotCarriedYet>;
-
-type EveryTuiActionIsAControllerAction = Assert<
-  Bidirectional<Exclude<keyof TuiActions, keyof ControllerActions>, NotCarriedYet>
->;
+type EveryTuiActionIsAControllerAction = Assert<Extends<keyof TuiActions, keyof ControllerActions>>;
 
 // Each check is `true` for every Action, so indexing by every id gives `true`, and a single
 // `false` makes it `boolean`.
 type ArgsTheControllerTakes = Assert<
   {
-    [K in MirroredAction]: Extends<TuiActions[K]["args"], ControllerActions[K]["args"]>;
-  }[MirroredAction]
+    [K in keyof TuiActions]: Extends<TuiActions[K]["args"], ControllerActions[K]["args"]>;
+  }[keyof TuiActions]
 >;
 
 type RepliesTheTuiReads = Assert<
   {
-    [K in MirroredAction]: Extends<ControllerActions[K]["reply"], TuiActions[K]["reply"]>;
-  }[MirroredAction]
+    [K in keyof TuiActions]: Extends<ControllerActions[K]["reply"], TuiActions[K]["reply"]>;
+  }[keyof TuiActions]
 >;
 
 // Requiring every field in the comparison makes optional fields count in the mirror check.
@@ -96,7 +91,7 @@ type SlashCommandsMirror = Assert<
 // The adapter passes the controller's `act` as the TUI's one handler.
 const asHandler = (
   controller: SessionController,
-): (<K extends MirroredAction>(id: K, args: TuiActions[K]["args"]) => TuiActions[K]["reply"]) =>
+): (<K extends keyof TuiActions>(id: K, args: TuiActions[K]["args"]) => TuiActions[K]["reply"]) =>
   controller.act;
 
 describe("TuiActions and TuiModel mirror types", () => {

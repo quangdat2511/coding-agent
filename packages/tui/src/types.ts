@@ -475,6 +475,7 @@ type FocusTooLong = { readonly code: "focus_too_long"; readonly limit: number };
 type NothingToCompact = { readonly code: "nothing_to_compact" };
 type ExportRefusal =
   | { readonly code: "nothing_to_export" }
+  | { readonly code: "not_saved" }
   | { readonly code: "invalid_path" }
   // `errno` is the code of the failed write, such as "EACCES".
   | { readonly code: "write_failed"; readonly errno?: string };

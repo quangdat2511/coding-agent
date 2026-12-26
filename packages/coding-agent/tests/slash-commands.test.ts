@@ -4,13 +4,14 @@ import { buildSlashCommandRegistry, formatHelpGroups } from "../src/slash-comman
 const BUILTIN = { kind: "builtin" } as const;
 
 describe("buildSlashCommandRegistry", () => {
-  it("lists exactly the thirteen Built-in Slash Commands, with no aliases", () => {
+  it("lists exactly the Built-in Slash Commands, with no aliases", () => {
     const { registry, notices } = buildSlashCommandRegistry({});
     expect(registry.entries.map((entry) => [entry.name, entry.source, entry.argumentHint])).toEqual(
       [
         ["new", BUILTIN, undefined],
         ["resume", BUILTIN, undefined],
         ["compact", BUILTIN, "[focus]"],
+        ["export", BUILTIN, "[path]"],
         ["reload", BUILTIN, undefined],
         ["model", BUILTIN, "[reference]"],
         ["thinking", BUILTIN, "[level|default]"],
@@ -85,6 +86,16 @@ describe("SlashCommandRegistry.lookup for Built-in Slash Commands", () => {
       expect(result.kind === "invalid_args" && result.message).toContain(`/${name}`);
     },
   );
+
+  it("takes the rest of the line after /export as one path, spaces included", () => {
+    expect(registry.lookup("/export")).toEqual({ kind: "builtin", name: "export" });
+    expect(registry.lookup("/export  \n")).toEqual({ kind: "builtin", name: "export" });
+    expect(registry.lookup("  /export  my pages/login.html \n")).toEqual({
+      kind: "builtin",
+      name: "export",
+      path: "my pages/login.html",
+    });
+  });
 
   it("resolves /compact without a focus when none, or only whitespace, follows", () => {
     expect(registry.lookup("/compact")).toEqual({ kind: "builtin", name: "compact" });
@@ -339,7 +350,7 @@ describe("command name validation", () => {
       extensionCommands: bad.map((name) => ({ extensionId: "ops", name, description: "Bad" })),
       promptTemplates: [{ name: "My", description: "Bad", origin: "repo" }],
     });
-    expect(registry.entries.map((entry) => entry.source.kind)).toEqual(Array(13).fill("builtin"));
+    expect(registry.entries.map((entry) => entry.source.kind)).toEqual(Array(14).fill("builtin"));
     expect(registry.lookup("/Deploy")).toEqual({ kind: "fallthrough" });
     expect(registry.lookup("/deploy:1")).toEqual({ kind: "fallthrough" });
     expect(notices.map((notice) => notice.code)).toEqual(Array(8).fill("invalid_name"));
@@ -389,7 +400,7 @@ describe("Skills (slot 3)", () => {
     });
     expect(notices).toEqual([]);
     expect(registry.entries.map((entry) => entry.source.kind)).toEqual([
-      ...Array(13).fill("builtin"),
+      ...Array(14).fill("builtin"),
       "extension",
       "skill",
       "skill",
