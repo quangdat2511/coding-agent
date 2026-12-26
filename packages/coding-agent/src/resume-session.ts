@@ -60,6 +60,23 @@ export interface PickedSession {
   refusalMessage(reason: ResumeRefusal): string;
 }
 
+export function resumeRefusalReason(reason: Exclude<ResumeRefusal, { code: "held" }>): string {
+  switch (reason.code) {
+    case "damaged":
+      return "is damaged";
+    case "newer":
+      return "was saved by a newer Coding Agent";
+    case "not_found":
+      return "cannot be opened: its Session file is gone";
+    case "failed":
+      return `cannot be opened: ${reason.message}`;
+    default: {
+      const unhandled: never = reason;
+      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
 // The refusal of a resume, about `subject`, such as `The latest Session, "fix login redirect",` or
 // `Session "fix login redirect"`.
 export function resumeRefusedMessage(
@@ -77,13 +94,11 @@ export function resumeRefusedMessage(
       );
     }
     case "damaged":
-      return `${subject} is damaged. Use --resume to pick another.`;
     case "newer":
-      return `${subject} was saved by a newer Coding Agent. Use --resume to pick another.`;
+      return `${subject} ${resumeRefusalReason(reason)}. Use --resume to pick another.`;
     case "not_found":
-      return `${subject} cannot be opened: its Session file is gone`;
     case "failed":
-      return `${subject} cannot be opened: ${reason.message}`;
+      return `${subject} ${resumeRefusalReason(reason)}`;
     default: {
       const unhandled: never = reason;
       throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);

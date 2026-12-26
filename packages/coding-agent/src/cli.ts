@@ -1,6 +1,6 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
 // Usage errors are decided before any configuration I/O. Headless `run` and the interactive
-// entry point open Agent Runs. `sessions` and `models` dispatch to separate CLI commands.
+// entry point open Agent Runs. `sessions`, `export` and `models` dispatch to separate CLI commands.
 import { errnoOf } from "@coding-agent/tools";
 import { checkAncestorCredentials } from "./ancestor-credentials.ts";
 import { BUILD_INFO, formatVersion } from "./build-info.ts";
@@ -9,6 +9,7 @@ import { parseCommandLine } from "./command-line.ts";
 import { readProviderLoginStatuses, readStartupCredentials } from "./credentials-file.ts";
 import { diagnostic, redactorOfFlagDiagnostics } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
+import { runExport } from "./export-command.ts";
 import { runHeadlessWithDirectory } from "./headless.ts";
 import { printModels } from "./models-command.ts";
 import { type ModelsFileResult, readModelsFile } from "./models-file.ts";
@@ -121,26 +122,23 @@ async function main(
   // before any extension module, session reader, or TUI code executes (ADR 0001 §8, CDA-257).
   const credentials = captureCredentialSnapshot(env, process.platform, scrubEnvVars);
   scrubProcessCredentials(process.env, process.platform, scrubEnvVars);
-  // It only reads Session files and locks. Like `--version`, it opens no Agent Run and starts no
-  // child, so it needs none of the hardening below. With `--worktree <name>` it starts git, so it
-  // goes through that hardening first, as the interactive path's git does.
+  const commandContext = { cwd, env, credentials, stdout: stdout.write, stderr: stderr.write };
+  const columns = process.stdout.isTTY ? process.stdout.columns : undefined;
+  // They only read Session files, and `sessions` their locks. Like `--version`, they open no Agent
+  // Run and start no child, so they need none of the hardening below. With `--worktree <name>` they
+  // start git, so they go through that hardening first, as the interactive path's git does.
   if (parsed.command === "sessions" && parsed.args.worktree === undefined) {
-    return await printSessions({
-      args: parsed.args,
-      cwd,
-      env,
-      credentials,
-      stdout: stdout.write,
-      stderr: stderr.write,
-      columns: process.stdout.isTTY ? process.stdout.columns : undefined,
-    });
+    return await printSessions({ args: parsed.args, ...commandContext, columns });
   }
-  // ADR 0001 §8 rule 2. Keep this right after argument parsing and the plain `sessions` command,
-  // so a usage error still exits 2 before any I/O, and ahead of configuration and the dispatch of
-  // the two entry points, so that it precedes every Tool Call and Verification child on both and
-  // under both Approval Policies, and git for `sessions --worktree`. The modules imported above
-  // run before main, so they must not start a child when they load. The CAP_SYS_PTRACE drop below
-  // applies to "auto-approve" only.
+  if (parsed.command === "export" && parsed.args.worktree === undefined) {
+    return await runExport({ args: parsed.args, ...commandContext });
+  }
+  // ADR 0001 §8 rule 2. Keep this right after argument parsing and the plain `sessions` and `export`
+  // commands, so a usage error still exits 2 before any I/O, and ahead of configuration and the
+  // dispatch of the two entry points, so that it precedes every Tool Call and Verification child on
+  // both and under both Approval Policies, and git for `--worktree` of those two commands. The
+  // modules imported above run before main, so they must not start a child when they load. The
+  // CAP_SYS_PTRACE drop below applies to "auto-approve" only.
   const hardened = markProcessNonDumpable();
   if (!hardened.ok) {
     stderr.write(
@@ -192,16 +190,12 @@ async function main(
     return 2;
   }
   if (parsed.command === "sessions") {
-    return await printSessions({
-      args: parsed.args,
-      cwd,
-      env,
-      credentials,
-      stdout: stdout.write,
-      stderr: stderr.write,
-      columns: process.stdout.isTTY ? process.stdout.columns : undefined,
-      git: gitThrough(children.launcher),
-    });
+    const git = gitThrough(children.launcher);
+    return await printSessions({ args: parsed.args, ...commandContext, columns, git });
+  }
+  if (parsed.command === "export") {
+    const git = gitThrough(children.launcher);
+    return await runExport({ args: parsed.args, ...commandContext, git });
   }
   if (parsed.command === "models") {
     return await printModels({

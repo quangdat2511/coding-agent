@@ -3,13 +3,14 @@ import { errnoOf } from "@coding-agent/tools";
 import { diagnostic, messageOf, redactorOfAll, redactValue } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import { relativeTime } from "./relative-time.ts";
-import { type CredentialSnapshot, canonicalRepoRoot, providerCredentials } from "./run-config.ts";
+import { type CredentialSnapshot, providerCredentials } from "./run-config.ts";
 import { shortSessionId } from "./session-id.ts";
 import { listSessions, type SessionListEntry, type SessionStatus } from "./session-list.ts";
 import { createSessionLocks, shownPath, shownPid } from "./session-lock.ts";
 import type { SessionsArgs } from "./sessions-args.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
-import { findWorktreeRoot, type Git } from "./worktree.ts";
+import { resolveSessionsRoot } from "./sessions-root.ts";
+import type { Git } from "./worktree.ts";
 
 // `coding-agent sessions`: the Sessions of one Repository Root, newest first, as a table or as JSON.
 // It lists them with the function `--continue` uses, with no Session Controller, and never takes or
@@ -24,8 +25,7 @@ export interface PrintSessionsOptions {
   readonly stdout: (text: string) => void;
   readonly stderr: (text: string) => void;
   readonly columns?: number;
-  // Runs git, which only `--worktree <name>` needs, to find the repository's Worktree folder. It
-  // must start git as the interactive path does (§6.12).
+  // Only `--worktree <name>` needs it.
   readonly git?: Git;
 }
 
@@ -37,22 +37,10 @@ export async function printSessions(options: PrintSessionsOptions): Promise<Exit
     options.stderr(diagnostic(redact(message)));
     return 2;
   };
-  const root = await canonicalRepoRoot(cwd, args.repoRoot);
-  if (!root.ok) return refuse(root.message);
   const home = codingAgentHome(env, cwd);
-  let repoRoot = root.value.canonical;
-  if (args.worktree !== undefined) {
-    if (options.git === undefined) throw new Error("--worktree needs a way to run git");
-    const found = await findWorktreeRoot({
-      git: options.git,
-      home,
-      repoRoot,
-      name: args.worktree,
-    });
-    if (!found.ok) return refuse(found.message);
-    repoRoot = found.sessionRoot;
-  }
-  const locks = createSessionLocks({ home, repoRoot });
+  const root = await resolveSessionsRoot(args, { cwd, home, git: options.git });
+  if (!root.ok) return refuse(root.message);
+  const locks = createSessionLocks({ home, repoRoot: root.repoRoot });
   let sessions: readonly SessionListEntry[];
   try {
     sessions = await listSessions(locks);

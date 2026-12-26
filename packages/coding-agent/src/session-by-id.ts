@@ -6,7 +6,7 @@ import { messageOf, type Redact } from "./diagnostics.ts";
 import { type AgentRunFlags, agentRunFlagOf } from "./flags.ts";
 import type { SessionRequest } from "./interactive-args.ts";
 import { relativeTime } from "./relative-time.ts";
-import { type PickedSession, resumeRefusedMessage } from "./resume-session.ts";
+import { type PickedSession, resumeRefusalReason, resumeRefusedMessage } from "./resume-session.ts";
 import {
   type ResolveRunConfigContext,
   resolveWorkspaceSettings,
@@ -16,13 +16,19 @@ import { parseSavedSession, type SavedSession } from "./saved-session.ts";
 import type { Reply, ResumeRefusal } from "./session-controller.ts";
 import {
   lookUpSessionId,
+  matchSessionId,
   type SessionLookup,
   type SessionRef,
   shortSessionId,
 } from "./session-id.ts";
 import { createSessionLocks, lockPathOf, shownPath } from "./session-lock.ts";
 import { quotedSessionName, shownSessionName } from "./session-name.ts";
-import { sameRepoRoot, sessionIdOf, sessionsFolderName } from "./sessions-folder.ts";
+import {
+  sameRepoRoot,
+  sessionIdOf,
+  sessionsFolder,
+  sessionsFolderName,
+} from "./sessions-folder.ts";
 import { WORKTREE_BRANCH_PREFIX } from "./worktree.ts";
 import { worktreeOfRoot } from "./worktree-removal.ts";
 
@@ -140,6 +146,21 @@ function candidateRows(
   return [...lines, ...(more > 0 ? [`  and ${more} more`] : [])].join("\n");
 }
 
+const ambiguousMessage = (
+  given: string,
+  refs: readonly SessionRef[],
+  ids: readonly string[],
+  redact: Redact,
+): string =>
+  `Session ${given} is ambiguous. The candidates are:\n${candidateRows(refs, ids, redact)}`;
+
+// Redacted before a message cuts it: a cut credential would no longer match. A newer Session has no
+// name this build can read.
+function subjectOf({ id }: SessionRef, saved: SavedSession | undefined, redact: Redact): string {
+  const name = saved === undefined || saved.condition === "newer" ? "" : redact(saved.name);
+  return `Session ${shownSessionName({ id, name })}`;
+}
+
 // The refusal of a Session whose Repository Root is gone, with the way back when that root lay in
 // a Worktree (ADR 0009 §6.10). The branch is not checked: `<folder>` holds a hash that cannot be
 // mapped back to a repository. `given` is the id as the person gave it, which found this Session
@@ -170,10 +191,7 @@ async function pickFound(
 ): Promise<PickedById> {
   const read = readRef(ref);
   const saved = read.ok ? read.saved : undefined;
-  // Redacted before a message cuts it: a cut credential would no longer match. A newer Session has
-  // no name this build can read.
-  const name = saved === undefined || saved.condition === "newer" ? "" : redact(saved.name);
-  const subject = `Session ${shownSessionName({ id: ref.id, name })}`;
+  const subject = subjectOf(ref, saved, redact);
   const lockPath = lockPathOf(dirname(ref.path), ref.id);
   const refusalMessage = (reason: ResumeRefusal) => resumeRefusedMessage(subject, reason, lockPath);
   if (!read.ok) return refusal(refusalMessage(read.reason));
@@ -198,6 +216,45 @@ async function pickFound(
     return refusal(refusalMessage({ code: "held", ...holder }));
   }
   return { ok: true, settings: settings.value, picked: { id: ref.id, locks, refusalMessage } };
+}
+
+export type FoundSession =
+  | { readonly ok: true; readonly path: string; readonly subject: string }
+  | { readonly ok: false; readonly message: string };
+
+// Takes and judges no lock, and finds a damaged or newer Session file too.
+export function findSavedSession(
+  given: string,
+  {
+    home,
+    repoRoot,
+    redact,
+  }: { readonly home: string; readonly repoRoot: string; readonly redact: Redact },
+): FoundSession {
+  const shownRoot = shownPath(repoRoot, homedir());
+  const none = refusal(`No Session with that id in ${shownRoot}`);
+  let refs: readonly SessionRef[];
+  try {
+    refs = refsIn(sessionsFolder(home, repoRoot));
+  } catch (error) {
+    return refusal(`The Sessions of ${shownRoot} cannot be read: ${messageOf(error)}`);
+  }
+  const match = matchSessionId(given, refs);
+  if (match.kind === "none") return none;
+  if (match.kind === "ambiguous") {
+    const ids = refs.map(({ id }) => id);
+    return refusal(ambiguousMessage(given, match.refs, ids, redact));
+  }
+  const { ref } = match;
+  const read = readRef(ref);
+  const saved = read.ok ? read.saved : undefined;
+  const subject = subjectOf(ref, saved, redact);
+  if (!read.ok && (read.reason.code === "not_found" || read.reason.code === "failed")) {
+    return refusal(`${subject} ${resumeRefusalReason(read.reason)}`);
+  }
+  const savedRoot = saved?.repoRoot;
+  if (savedRoot !== undefined && !sameRepoRoot(savedRoot, repoRoot)) return none;
+  return { ok: true, path: ref.path, subject };
 }
 
 // The line printed once the TUI closes, when the Session has a file in `folder`: its name and the
@@ -275,10 +332,7 @@ export async function pickSessionById(
     case "none":
       return refusal(`No Session ${given} in ${scope}`);
     case "ambiguous":
-      return refusal(
-        `Session ${given} is ambiguous. The candidates are:\n` +
-          candidateRows(found.refs, ids, context.redact),
-      );
+      return refusal(ambiguousMessage(given, found.refs, ids, context.redact));
     case "elsewhere":
       return refusal(
         `No Session ${given} in ${scope}. Found in other Repository Roots:\n` +

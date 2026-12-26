@@ -1,6 +1,7 @@
 import type { ThinkingLevel } from "@coding-agent/ai";
 import { hasModelReferenceSyntax } from "./model-reference.ts";
 import { THINKING_LEVELS } from "./thinking-level.ts";
+import { worktreeNameProblem } from "./worktree-name.ts";
 
 // Shared command-line flag reading. Keep this module and its imports free of I/O so usage errors are
 // decided before any I/O. Values stay verbatim for each command to interpret after parsing.
@@ -37,6 +38,7 @@ export const agentRunFlagHelp = {
   repoRoot: [`${agentRunFlagOf.repoRoot} <dir>`, "optional  defaults to the working directory"],
 } as const satisfies Record<keyof AgentRunFlags, readonly [string, string]>;
 
+export const WORKTREE_FLAG = "--worktree";
 export const EXTENSION_FLAG = "--extension";
 export const NO_EXTENSIONS_FLAG = "--no-extensions";
 export const TRUST_REPO_EXTENSIONS_FLAG = "--trust-repo-extensions";
@@ -145,6 +147,13 @@ export function modelFlagProblem(
   return undefined;
 }
 
+export function worktreeFlagProblem(name: string): UsageProblem | undefined {
+  const unfit = worktreeNameProblem(name);
+  return unfit === undefined
+    ? undefined
+    : problem(WORKTREE_FLAG, `${WORKTREE_FLAG} "${name}" ${unfit}`);
+}
+
 const oneOf = (options: object): string => {
   const names = Object.keys(options);
   return names.length === 1 ? `"${names[0]}"` : `one of ${names.join(", ")}`;
@@ -183,7 +192,8 @@ export function fieldsOf<Field extends string>(
   );
 }
 
-interface ReadFlagsOptions {
+interface ReadFlagsOptions<Field extends string> {
+  readonly positional?: Field;
   readonly optionalValue?: ReadonlySet<string>;
   readonly valueless?: ReadonlySet<string>;
   readonly repeatable?: ReadonlySet<string>;
@@ -195,7 +205,8 @@ interface ReadFlagsOptions {
 // `--flag=` with nothing after it still requires a value. A flag in `valueless` always stands alone,
 // as `--continue` does, and reads as the empty string too. A flag in `repeatable` may be passed
 // multiple times and collects its values in flag order into `repeated`. Flags in `allowBlank`
-// can take empty or whitespace-only text, but still require a value token.
+// can take empty or whitespace-only text, but still require a value token. The first token that is
+// neither a flag nor a flag's value is read into the field `positional`.
 export type ReadFlagsResult<Field extends string> =
   | {
       readonly raw: Partial<Record<Field, string>>;
@@ -207,11 +218,12 @@ export function readFlags<Field extends string>(
   tokens: readonly string[],
   fieldOf: ReadonlyMap<string, Field>,
   {
+    positional,
     optionalValue = new Set(),
     valueless = new Set(),
     repeatable = new Set(),
     allowBlank = new Set(),
-  }: ReadFlagsOptions = {},
+  }: ReadFlagsOptions<Field> = {},
 ): ReadFlagsResult<Field> {
   const raw: Partial<Record<Field, string>> = {};
   const repeated: Partial<Record<Field, string[]>> = {};
@@ -223,6 +235,10 @@ export function readFlags<Field extends string>(
     const flag = separator === -1 ? token : token.slice(0, separator);
     const field = fieldOf.get(flag);
     if (field === undefined) {
+      if (positional !== undefined && !token.startsWith("-") && raw[positional] === undefined) {
+        raw[positional] = token;
+        continue;
+      }
       return {
         problem: token.startsWith("-")
           ? problem(flag, `unknown flag "${flag}"`)

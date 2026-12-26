@@ -230,7 +230,11 @@
       }
     },
     {
-      "includes": ["packages/coding-agent/src/cli.ts", "packages/coding-agent/src/headless.ts"],
+      "includes": [
+        "packages/coding-agent/src/cli.ts",
+        "packages/coding-agent/src/export-command.ts",
+        "packages/coding-agent/src/headless.ts"
+      ],
       "linter": {
         "rules": {
           "style": {
@@ -238,7 +242,7 @@
               "level": "error",
               "options": {
                 "paths": {
-                  "@coding-agent/tui": "ADR 0004 §10: the headless path never loads Ink. Import the formatters from @coding-agent/tui/format and the Session Export page from @coding-agent/tui/session-html."
+                  "@coding-agent/tui": "ADR 0004 §10: the headless and export paths never load Ink. Import the formatters from @coding-agent/tui/format and the Session Export page from @coding-agent/tui/session-html."
                 }
               }
             }

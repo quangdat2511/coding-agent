@@ -5,8 +5,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { nodeHostProbes, shownPath } from "../src/session-lock.ts";
 import { sessionsFolder } from "../src/sessions-folder.ts";
-import { worktreeFolderName } from "../src/worktree.ts";
-import { branchExists, git, initRepository } from "./support/git.ts";
+import { branchExists, git } from "./support/git.ts";
 import { noPseudoTerminal, permissionsIgnored } from "./support/platform.ts";
 import {
   bunLikeShebang,
@@ -25,6 +24,7 @@ import {
   writeLockOf,
   writeSessionLines,
 } from "./support/session-file.ts";
+import { withWorktreeRepository } from "./support/worktree-repository.ts";
 
 const DAMAGED_ID = "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d";
 const NEWER_ID = "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f";
@@ -281,26 +281,11 @@ describe("coding-agent sessions as a real process", () => {
   );
 
   describe("with --worktree <name> (ADR 0009 §9.6)", () => {
-    // A repository in `shop`, and the folder that `--worktree fix-login` gives its Worktree under a
-    // CODING_AGENT_HOME beside it.
-    const withRepository = (
-      body: (shop: string, worktree: string, env: Record<string, string>) => Promise<void>,
-    ) =>
-      withTemporaryDirectory(async (root) => {
-        const shop = join(root, "shop");
-        const home = join(root, "agent-home");
-        await mkdir(shop);
-        await initRepository(shop);
-        const folder = worktreeFolderName(await realpath(join(shop, ".git")));
-        const worktree = join(home, "worktrees", folder, "fix-login");
-        await body(shop, worktree, { CODING_AGENT_HOME: home });
-      });
-
     it("lists the Worktree's own Sessions, not the starting checkout's", async () => {
-      await withRepository(async (shop, worktree, env) => {
+      await withWorktreeRepository(async (shop, worktree, env) => {
         await git(shop, "worktree", "add", "--quiet", "-b", "coding-agent/fix-login", worktree);
         const root = await realpath(worktree);
-        const home = env.CODING_AGENT_HOME ?? "";
+        const home = env.CODING_AGENT_HOME;
         await saveFreeSession(root, sessionsFolder(home, root), "fix login redirect");
         await saveFreeSession(shop, sessionsFolder(home, shop), "tidy the docs");
 
@@ -320,7 +305,7 @@ describe("coding-agent sessions as a real process", () => {
     }, 30_000);
 
     it("exits 2 when the Worktree's folder is gone, and recreates nothing", async () => {
-      await withRepository(async (shop, worktree, env) => {
+      await withWorktreeRepository(async (shop, worktree, env) => {
         await git(shop, "worktree", "add", "--quiet", "-b", "coding-agent/fix-login", worktree);
         await git(shop, "worktree", "remove", worktree);
 
@@ -339,7 +324,7 @@ describe("coding-agent sessions as a real process", () => {
     }, 30_000);
 
     it("exits 2 for a Worktree that never existed, and creates nothing", async () => {
-      await withRepository(async (shop, worktree, env) => {
+      await withWorktreeRepository(async (shop, worktree, env) => {
         const { exitCode, stderr } = await runProcess(command("--worktree", "fix-login"), {
           cwd: shop,
           env,

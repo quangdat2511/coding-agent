@@ -106,6 +106,28 @@ describe("a flag without a value", () => {
   });
 });
 
+describe("a positional argument", () => {
+  const read = (tokens: readonly string[]) =>
+    readFlags(tokens, fieldOf, { positional: "sessionId" });
+
+  it("is read from before, between or after the flags", () => {
+    for (const tokens of [
+      ["0b8f", "--provider", "g", "--repo-root=/r"],
+      ["--provider", "g", "0b8f", "--repo-root", "/r"],
+      ["--provider=g", "--repo-root", "/r", "0b8f"],
+    ]) {
+      expect(read(tokens)).toEqual({ raw: { sessionId: "0b8f", provider: "g", repoRoot: "/r" } });
+    }
+  });
+
+  it.each([
+    { tokens: ["0b8f", "word"], problem: { message: 'unexpected argument "word"' } },
+    { tokens: ["-x"], problem: { flag: "-x", message: 'unknown flag "-x"' } },
+  ])("refuses $tokens", ({ tokens, problem }) => {
+    expect(read(tokens)).toEqual({ problem });
+  });
+});
+
 describe("flagTable", () => {
   it("puts each flag on a line of its own and aligns the descriptions", () => {
     expect(

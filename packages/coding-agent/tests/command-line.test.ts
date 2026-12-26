@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { COMMAND_LINE_USAGE, parseCommandLine } from "../src/command-line.ts";
+import { EXPORT_USAGE } from "../src/export-args.ts";
 import { INTERACTIVE_USAGE } from "../src/interactive-args.ts";
 import { USAGE } from "../src/run-args.ts";
 import { SESSIONS_USAGE } from "../src/sessions-args.ts";
@@ -211,6 +212,78 @@ describe("the sessions command", () => {
   });
 });
 
+describe("the export command", () => {
+  it("parses a Session id as the export of that Session of the working directory", () => {
+    expect(parseCommandLine(["export", "0b8f7a2e"], cwd)).toStrictEqual({
+      ok: true,
+      command: "export",
+      args: { sessionId: "0b8f7a2e", repoRoot: cwd },
+    });
+  });
+
+  it("takes its flags before and after the Session id, in either spelling", () => {
+    for (const argv of [
+      ["export", "0b8f", "--output", "a b.html", "--repo-root=/shop", "--worktree", "fix-login"],
+      ["export", "--output=a b.html", "--repo-root", "/shop", "--worktree=fix-login", "0b8f"],
+    ]) {
+      expect(parseCommandLine(argv, cwd)).toStrictEqual({
+        ok: true,
+        command: "export",
+        args: {
+          sessionId: "0b8f",
+          output: "a b.html",
+          repoRoot: "/shop",
+          worktree: "fix-login",
+        },
+      });
+    }
+  });
+
+  it("shows its usage with --help", () => {
+    expect(parseCommandLine(["export", "--help"], cwd)).toStrictEqual({
+      ok: true,
+      command: "help",
+      usage: EXPORT_USAGE,
+    });
+  });
+
+  it.each([
+    { argv: ["export"], message: "<session-id> is required" },
+    { argv: ["export", "--output", "page.html"], message: "<session-id> is required" },
+    { argv: ["export", "0b8f", "9f8e"], message: 'unexpected argument "9f8e"' },
+    {
+      argv: ["export", "../0b8f"],
+      message: "<session-id> must be a Session id or its start: hex digits and -",
+    },
+    { argv: ["export", "0b8"], message: "<session-id> must be at least 4 characters long" },
+    {
+      argv: ["export", "0b8f", "--output"],
+      flag: "--output",
+      message: "--output requires a value",
+    },
+    {
+      argv: ["export", "0b8f", "--worktree"],
+      flag: "--worktree",
+      message: "--worktree requires a value",
+    },
+    {
+      argv: ["export", "0b8f", "--worktree", "Fix_Login"],
+      flag: "--worktree",
+      message:
+        '--worktree "Fix_Login" must be lowercase letters, digits and -, and start and end with a letter or digit',
+    },
+    { argv: ["export", "0b8f", "--json"], flag: "--json", message: 'unknown flag "--json"' },
+  ])("refuses $argv with the usage of export", ({ argv, flag, message }) => {
+    expect(parseCommandLine(argv, cwd)).toStrictEqual({
+      ok: false,
+      code: "USAGE_ERROR",
+      ...(flag === undefined ? {} : { flag }),
+      message,
+      usage: EXPORT_USAGE,
+    });
+  });
+});
+
 describe("the usage that goes with an error", () => {
   it("is the usage of run for an error in a line that starts with run", () => {
     expect(parseCommandLine(["run", "--nope"], cwd)).toMatchObject({ ok: false, usage: USAGE });
@@ -233,5 +306,10 @@ describe("the combined usage text", () => {
   it("shows the sessions command, which a mistyped command may have meant", () => {
     expect(COMMAND_LINE_USAGE).toContain(SESSIONS_USAGE);
     expect(COMMAND_LINE_USAGE).toContain("usage: coding-agent sessions");
+  });
+
+  it("shows the export command", () => {
+    expect(COMMAND_LINE_USAGE).toContain(EXPORT_USAGE);
+    expect(COMMAND_LINE_USAGE).toContain("usage: coding-agent export <session-id>");
   });
 });

@@ -5,11 +5,11 @@ import {
   fail,
   fieldsOf,
   flagTable,
-  problem,
   readFlags,
   type UsageError,
+  WORKTREE_FLAG,
+  worktreeFlagProblem,
 } from "./flags.ts";
-import { worktreeNameProblem } from "./worktree-name.ts";
 
 export const SESSIONS_COMMAND = "sessions";
 
@@ -25,8 +25,6 @@ export type ParseSessionsArgsResult =
   | UsageError;
 
 const JSON_FLAG = "--json";
-// The interactive path's flag, which here must name a Worktree that exists: listing creates none.
-const WORKTREE_FLAG = "--worktree";
 
 const fieldOf = fieldsOf({
   repoRoot: agentRunFlagOf.repoRoot,
@@ -50,10 +48,8 @@ export function parseSessionsArgs(
   if ("problem" in read) return fail(read.problem);
   const { raw } = read;
   if (raw.worktree !== undefined) {
-    const unfit = worktreeNameProblem(raw.worktree);
-    if (unfit !== undefined) {
-      return fail(problem(WORKTREE_FLAG, `${WORKTREE_FLAG} "${raw.worktree}" ${unfit}`));
-    }
+    const unfit = worktreeFlagProblem(raw.worktree);
+    if (unfit !== undefined) return fail(unfit);
   }
   return {
     ok: true,

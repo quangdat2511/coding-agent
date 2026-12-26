@@ -40,7 +40,7 @@ export interface SessionScopes {
 type Match = Exclude<SessionLookup, { readonly kind: "elsewhere" }>;
 
 // A full id wins over the longer ids it starts. Both match without case.
-function matchIn(given: string, refs: readonly SessionRef[]): Match {
+export function matchSessionId(given: string, refs: readonly SessionRef[]): Match {
   const wanted = given.toLowerCase();
   const full = refs.filter(({ id }) => id.toLowerCase() === wanted);
   const matched =
@@ -65,9 +65,9 @@ export function shortSessionId(id: string, ids: readonly string[]): string {
 // This root first, and the other roots only when nothing matches here, so a match is judged within
 // the scope it was found in: a prefix here wins over a full id under another root.
 export function lookUpSessionId(given: string, scopes: SessionScopes): SessionLookup {
-  const here = matchIn(given, scopes.thisRoot);
+  const here = matchSessionId(given, scopes.thisRoot);
   if (here.kind !== "none") return here;
-  const elsewhere = matchIn(given, scopes.otherRoots());
+  const elsewhere = matchSessionId(given, scopes.otherRoots());
   if (scopes.anyRoot || elsewhere.kind === "none") return elsewhere;
   return { kind: "elsewhere", refs: elsewhere.kind === "found" ? [elsewhere.ref] : elsewhere.refs };
 }
