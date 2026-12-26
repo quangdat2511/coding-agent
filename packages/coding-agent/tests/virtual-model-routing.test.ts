@@ -39,6 +39,7 @@ const PLAIN = { provider: "lab", id: "plain" };
 const THINKER = { provider: "lab", id: "thinker" };
 
 type Route = ExtensionVirtualModelDeclaration["route"];
+type Reject = (error: Error) => void;
 type RequestBody = Readonly<Record<string, unknown>>;
 
 const chunk = (fields: object): string =>
@@ -628,6 +629,33 @@ describe("callModel", () => {
     },
   );
 
+  class RoutePromise<T> extends Promise<T> {}
+  // Not a Promise, but `await` takes it. It settles inside `then`.
+  const thenable = (settle: (resolve: (value: typeof PLAIN) => void, reject: Reject) => void) =>
+    // biome-ignore lint/suspicious/noThenProperty: this is the value under test.
+    ({ then: settle }) as unknown as Promise<typeof PLAIN>;
+
+  it.each([
+    ["a Promise subclass that resolved", true, () => RoutePromise.resolve(PLAIN)],
+    ["a Promise subclass that rejected", false, () => RoutePromise.reject(new Error("no idea"))],
+    ["a thenable that resolves", true, () => thenable((resolve) => resolve(PLAIN))],
+    ["a thenable that rejects", false, () => thenable((_, reject) => reject(new Error("no idea")))],
+  ] as const)("is closed as soon as route returns %s", async (_name, ok, end) => {
+    let late: Promise<{ code?: string }> | undefined;
+    const { run, bodies, started } = setup(({ callModel }) => {
+      queueMicrotask(() => {
+        late = errorOf(callModel({ model: PLAIN, prompt: "x" }));
+      });
+      return end();
+    });
+    const outcome = await run();
+    expect(outcome.ok).toBe(ok);
+    if (!outcome.ok) expect(outcome.message).toContain("no idea");
+    expect((await late)?.code).toBe("routing_closed");
+    expect(bodies).toEqual([]);
+    expect(started).toEqual([]);
+  });
+
   it.each([
     [
       "a synchronous route",
@@ -649,6 +677,13 @@ describe("callModel", () => {
         await Bun.sleep(1);
         call();
         return PLAIN;
+      },
+    ],
+    [
+      "a route with a Promise subclass",
+      (call: () => void) => {
+        call();
+        return RoutePromise.resolve(PLAIN);
       },
     ],
   ] as const)("is still running when %s returns right after a call", async (_name, end) => {
