@@ -1,11 +1,18 @@
 import { expect, it } from "bun:test";
 import { closeSync, openSync } from "node:fs";
 import { join } from "node:path";
-import { noFullDevice } from "./support/platform.ts";
-import { bunLikeShebang, runProcess, withTemporaryDirectory } from "./support/process.ts";
+import { READ_ONLY_RUN } from "./support/named-task.ts";
+import { noFullDevice, noPseudoTerminal, noSignalHandlers } from "./support/platform.ts";
+import {
+  bunLikeShebang,
+  runProcess,
+  startOnTerminal,
+  withTemporaryDirectory,
+} from "./support/process.ts";
 
 const bin = join(import.meta.dir, "../src/cli.ts");
 const controlledOutput = join(import.meta.dir, "support/controlled-cli-output.ts");
+const outputFailureOnSignal = join(import.meta.dir, "support/output-failure-on-signal.ts");
 
 it.each([
   { args: ["--version"], stream: "stdout", mode: "callback", code: "ENOSPC", exitCode: 2 },
@@ -60,3 +67,44 @@ it.skipIf(noFullDevice)("exits 2 when sessions cannot write to its output device
     expect(await child.exited).toBe(2);
   });
 });
+
+// Windows ends a process that is sent a signal at once, and Bun opens a terminal only on POSIX.
+it.skipIf(noSignalHandlers || noPseudoTerminal).each([
+  { signal: "SIGHUP", code: "EIO", exitCode: 130 },
+  { signal: "SIGHUP", code: "ENOSPC", exitCode: 2 },
+  { signal: "SIGTERM", code: "EIO", exitCode: 2 },
+] as const)(
+  "exits $exitCode when the interactive path gets $signal and its output fails with $code",
+  async ({ signal, code, exitCode }) => {
+    await withTemporaryDirectory(async (cwd) => {
+      const { child, output } = startOnTerminal(
+        [
+          ...bunLikeShebang,
+          "--preload",
+          outputFailureOnSignal,
+          bin,
+          "--provider",
+          READ_ONLY_RUN.provider,
+          "--model",
+          READ_ONLY_RUN.model,
+        ],
+        { cwd, env: { GOOGLE_API_KEY: "sk-test-credential-value", CLI_TEST_OUTPUT_CODE: code } },
+      );
+      try {
+        for (const end = Date.now() + 15_000; !output().includes("● idle"); ) {
+          if (child.exitCode !== null || Date.now() > end) {
+            throw new Error(`no first frame (exit code ${child.exitCode}):\n${output()}`);
+          }
+          await Bun.sleep(20);
+        }
+        child.kill(signal);
+
+        expect(await child.exited).toBe(exitCode);
+      } finally {
+        child.kill("SIGKILL");
+        await child.exited;
+      }
+    });
+  },
+  30_000,
+);
