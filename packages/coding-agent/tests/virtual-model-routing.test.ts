@@ -609,6 +609,60 @@ describe("callModel", () => {
     expect(started).toEqual([]);
   });
 
+  it.each(["returns", "throws", "returns after a wait"] as const)(
+    "is closed as soon as an async route %s",
+    async (how) => {
+      let late: Promise<{ code?: string }> | undefined;
+      const { run, bodies, started } = setup(async ({ callModel }) => {
+        if (how === "returns after a wait") await Bun.sleep(1);
+        queueMicrotask(() => {
+          late = errorOf(callModel({ model: PLAIN, prompt: "x" }));
+        });
+        if (how === "throws") throw new Error("no idea");
+        return PLAIN;
+      });
+      expect((await run()).ok).toBe(how !== "throws");
+      expect((await late)?.code).toBe("routing_closed");
+      expect(bodies).toEqual([]);
+      expect(started).toEqual([]);
+    },
+  );
+
+  it.each([
+    [
+      "a synchronous route",
+      (call: () => void) => {
+        call();
+        return PLAIN;
+      },
+    ],
+    [
+      "an async route",
+      async (call: () => void) => {
+        call();
+        return PLAIN;
+      },
+    ],
+    [
+      "an async route after a wait",
+      async (call: () => void) => {
+        await Bun.sleep(1);
+        call();
+        return PLAIN;
+      },
+    ],
+  ] as const)("is still running when %s returns right after a call", async (_name, end) => {
+    const { run, started, completed } = setup(({ callModel }) =>
+      end(() => void callModel({ model: PLAIN, prompt: "x" })),
+    );
+    expect(await run()).toMatchObject({
+      ok: false,
+      message: expect.stringContaining("a model call was still running"),
+    });
+    expect(started).toHaveLength(1);
+    expect(completed).toHaveLength(1);
+  });
+
   it("refuses a router that returns before its call ended, and still accounts for the call", async () => {
     const { run, completed, arrived } = setup(async ({ callModel }) => {
       void callModel({ model: PLAIN, prompt: "x" });

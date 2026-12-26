@@ -248,6 +248,8 @@ function controlledAnswer(message: AssistantMessage, redact: Redact): Answer {
 interface RoutingCalls {
   readonly callModel: ExtensionVirtualModelRoutingInput["callModel"];
   pending(): boolean;
+  // `route` returned a promise, which can settle unseen.
+  returnedPromise(): void;
   // No call starts after it.
   close(): void;
   settled(): Promise<void>;
@@ -265,6 +267,7 @@ function createRoutingCalls({ options, view, request, signal }: RoutingCallsInpu
   const newCallId = options.newCallId ?? (() => `routing-call-${crypto.randomUUID()}`);
   const running = new Set<Promise<unknown>>();
   let closed = false;
+  let mayHaveSettled = false;
 
   // Everything that can refuse a call runs here, before its record and its request.
   function portOf(call: CallRequest): SessionModelPort {
@@ -364,9 +367,19 @@ function createRoutingCalls({ options, view, request, signal }: RoutingCallsInpu
     return ended.message;
   }
 
-  async function run(raw: unknown): Promise<AssistantMessage> {
+  function checkOpen(): void {
     if (closed) throw callError("routing_closed", "Routing has ended.");
     if (signal.aborted) throw callError("aborted", "Routing was cancelled.");
+  }
+
+  async function run(raw: unknown): Promise<AssistantMessage> {
+    checkOpen();
+    if (mayHaveSettled) {
+      // An async `route` that has settled is seen one microtask later. A call made in between waits
+      // for that close, while a call made before `route` settled still starts first.
+      await undefined;
+      checkOpen();
+    }
     const call = checkedCallRequest(raw);
     const sending = send(portOf(call), call);
     running.add(sending);
@@ -385,6 +398,9 @@ function createRoutingCalls({ options, view, request, signal }: RoutingCallsInpu
       return result;
     },
     pending: () => running.size > 0,
+    returnedPromise() {
+      mayHaveSettled = true;
+    },
     close() {
       closed = true;
     },
@@ -487,8 +503,9 @@ export function createVirtualModelRouter(options: VirtualModelRouterOptions): Vi
         try {
           const returned = pick(input);
           // Awaiting a plain result would let a call that `route` left in a microtask start first.
-          const result = isPromiseLike(returned) ? await returned : returned;
-          return { kind: "returned", result } as const;
+          if (!isPromiseLike(returned)) return { kind: "returned", result: returned } as const;
+          calls.returnedPromise();
+          return { kind: "returned", result: await returned } as const;
         } catch (error) {
           return { kind: "threw", error } as const;
         } finally {
