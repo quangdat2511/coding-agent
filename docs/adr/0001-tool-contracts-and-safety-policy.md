@@ -541,7 +541,8 @@ its lock, the process adds the access and refresh values it reads to the add-onl
 each access and refresh value returned by the token endpoint before persisting or using the refreshed
 Provider Login. The values stay in the redactor for the life of the process, including after Agent Run
 cancellation, another refresh, or sign-out. Refresh keeps the values out of `process.env`, notices,
-Session records and Extension API projections.
+Session records and Extension API projections. Sign-in and sign-out wait up to 20 seconds for the
+shared lock so they can finish after a refresh releases it.
 
 **Amendment (CDA-377) — Signing in and out.** Only `/login` creates the Credentials File, with mode
 `0600`, and a folder that it creates gets mode `0700`; Windows keeps the folder's inherited access

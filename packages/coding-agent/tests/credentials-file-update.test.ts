@@ -111,7 +111,10 @@ describe("saveProviderLogin", () => {
 
   it("waits for a live lock, then gives up without a change", async () => {
     await withTemporaryDirectory(async (home) => {
-      await writeFile(join(home, `${NAME}.lock`), "held");
+      const lock = join(home, `${NAME}.lock`);
+      const recent = new Date(Date.now() - 5_000);
+      await writeFile(lock, "held");
+      await utimes(lock, recent, recent);
       expect(await saveProviderLogin(home, "openrouter", openrouter())).toEqual({
         ok: false,
         code: "failed",
@@ -119,19 +122,14 @@ describe("saveProviderLogin", () => {
       });
       expect(await readdir(home)).toEqual([`${NAME}.lock`]);
     });
-  });
+  }, 30_000);
 
-  it("takes over a lock only once it is 30 seconds old", async () => {
+  it("takes over a lock older than 30 seconds", async () => {
     await withTemporaryDirectory(async (home) => {
       const lock = join(home, `${NAME}.lock`);
-      const age = async (ms: number) => {
-        const time = new Date(Date.now() - ms);
-        await writeFile(lock, "left by a crash");
-        await utimes(lock, time, time);
-      };
-      await age(CREDENTIALS_LOCK_MAX_AGE_MS - 10_000);
-      expect((await saveProviderLogin(home, "openrouter", openrouter())).ok).toBe(false);
-      await age(CREDENTIALS_LOCK_MAX_AGE_MS + 1_000);
+      const stale = new Date(Date.now() - CREDENTIALS_LOCK_MAX_AGE_MS - 1_000);
+      await writeFile(lock, "left by a crash");
+      await utimes(lock, stale, stale);
       expect((await saveProviderLogin(home, "openrouter", openrouter())).ok).toBe(true);
       expect(await readdir(home)).toEqual([NAME]);
     });

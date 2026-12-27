@@ -11,7 +11,14 @@ import { captureCredentialSnapshot } from "../../src/run-config.ts";
 
 const { CODING_AGENT_HOME: home, TEST_OAUTH_ORIGIN: origin, TEST_RUN_NAME: name } = process.env;
 if (!home || !origin || !name) throw new Error("missing test configuration");
-const env = { CODING_AGENT_HOME: home, XAI_API_KEY: "environment-key" };
+const env = {
+  CODING_AGENT_HOME: home,
+  XAI_API_KEY: "environment-key",
+  CODING_AGENT_VERIFICATION_COMMAND:
+    "token_pattern='(original|rotated)-(access|refresh)'; " +
+    "if [[ -v XAI_API_KEY || $(export -p) =~ $token_pattern ]]; then exit 1; fi; " +
+    "echo 'Provider credentials absent from child environment'",
+};
 const startup = createProviderDirectoryStartup(captureCredentialSnapshot(env), {
   home,
   modelsFile: await readModelsFile(home),

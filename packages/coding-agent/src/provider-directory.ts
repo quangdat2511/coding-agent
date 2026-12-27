@@ -166,6 +166,7 @@ export interface LoginRequestCredential {
   readonly value: string | undefined;
   readonly generation: symbol;
   readonly refreshed?: boolean;
+  readonly replaced?: boolean;
 }
 
 export interface ProviderLoginBinding {
@@ -189,8 +190,15 @@ export interface ProviderLoginPort {
 // The Provider Login resolver signals a dead login with this error. Other resolver
 // errors (for example network errors during refresh) leave Credential Status unchanged.
 export class ProviderLoginExpiredError extends Error {
-  constructor(providerId: string) {
-    super(`Sign-in for ${providerId} has expired. Run /login ${providerId}.`);
+  constructor(
+    providerId: string,
+    readonly kind: "login_expired" | "login_replaced" = "login_expired",
+  ) {
+    super(
+      kind === "login_replaced"
+        ? `Sign-in for ${providerId} was replaced. Restart Coding Agent to use the current sign-in.`
+        : `Sign-in for ${providerId} has expired. Run /login ${providerId}.`,
+    );
   }
 }
 
@@ -1084,7 +1092,10 @@ function streamWithCredentialStatus(
             ? await auth.apiKeySource.resolve()
             : (await keyCommandResolution).value;
       if (key === undefined && source === "login") {
-        throw new ProviderLoginExpiredError(auth.providerId);
+        throw new ProviderLoginExpiredError(
+          auth.providerId,
+          login?.replaced ? "login_replaced" : "login_expired",
+        );
       }
       if (login !== undefined) options?.signal?.throwIfAborted();
       if (keyCommandResolution !== undefined) record(auth, identity, "key_command_resolved");
@@ -1094,7 +1105,7 @@ function streamWithCredentialStatus(
       if (source === "key_command") {
         record(auth, identity, { kind: "key_command_failed" });
       } else if (source === "login" && error instanceof ProviderLoginExpiredError) {
-        record(auth, identity, { kind: "login_expired" }, undefined, loginGeneration);
+        record(auth, identity, { kind: error.kind }, undefined, loginGeneration);
         options?.signal?.throwIfAborted();
       }
       throw error;

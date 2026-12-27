@@ -2,7 +2,11 @@ import { expect, it } from "bun:test";
 import { readdir, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createOAuthLoginRefresh, type ProviderLogin } from "@coding-agent/ai";
-import { readCredentialsFile, saveProviderLogin } from "../src/credentials-file.ts";
+import {
+  readCredentialsFile,
+  removeProviderLogin,
+  saveProviderLogin,
+} from "../src/credentials-file.ts";
 import { createProviderDirectoryStartup } from "../src/provider-directory.ts";
 import { captureCredentialSnapshot } from "../src/run-config.ts";
 import { noSignalHandlers } from "./support/platform.ts";
@@ -86,6 +90,8 @@ it("refreshes inside the five-minute margin and uses the persisted rotation for 
       logins: [{ login: { ...original, access: "rotated-access", refresh: "rotated-refresh" } }],
     });
     expect(await readdir(home)).toEqual(["credentials.json"]);
+    const projection = JSON.stringify(run.startup.owner.reader.snapshot());
+    for (const token of secrets) expect(projection).not.toContain(token);
     expect(
       run.startup.redactor.redact(
         "original-access original-refresh rotated-access rotated-refresh",
@@ -205,17 +211,25 @@ it("reclaims a stale lock without applying a different sign-in to a pinned reque
     },
   });
   await withTemporaryDirectory(async (home) => {
-    const run = await setup(home, 1, server);
+    const run = await setup(home, Date.now() + 4 * 60_000, server);
     const replacement = { ...original, access: "replacement-access", expires: 1 };
     expect(await saveProviderLogin(home, "xai", replacement)).toMatchObject({ ok: true });
-    run.startup.useCredentialsFile(await readCredentialsFile(home));
     const lock = join(home, "credentials.json.lock");
     await writeFile(lock, "left behind");
     const stale = new Date(Date.now() - 31_000);
     await utimes(lock, stale, stale);
     await withProvider(replay("xai/tool-call.txt"), async (sent) => {
-      await expect(run.request()).rejects.toThrow("Sign-in for xai has expired");
+      await expect(run.request()).rejects.toThrow(
+        "Sign-in for xai was replaced. Restart Coding Agent to use the current sign-in.",
+      );
       expect(sent).toHaveLength(0);
+      expect(run.provider()?.credentialStatus).toEqual({
+        state: "failing",
+        source: "login",
+        failure: { kind: "login_replaced" },
+      });
+      run.startup.useCredentialsFile(await readCredentialsFile(home));
+      await expect(run.request()).rejects.toThrow("Sign-in for xai was replaced");
       expect(run.provider()?.credentialStatus.state).toBe("ready");
       await run.bind()();
       expect(sent[0]?.headers.get("authorization")).toBe("Bearer rotated-access");
@@ -311,6 +325,7 @@ it("rereads the shared Credentials File after a concurrent process commits a rot
         );
         const output = records.join("\n") + run?.stderr;
         for (const token of secrets) expect(output).not.toContain(token);
+        expect(records[0]).toContain("Provider credentials absent from child environment");
       }
       expect(grants).toEqual(["original-refresh"]);
       expect(modelKeys).toEqual(["Bearer rotated-access", "Bearer rotated-access"]);
@@ -371,6 +386,75 @@ it.skipIf(noSignalHandlers)(
         process.signal("SIGKILL");
         await process.finished;
       }
+    });
+  },
+);
+
+it.each(["login", "logout"] as const)(
+  "allows %s to wait for a refresh after cancelling the Model Turn",
+  async (operation) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    using server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch() {
+        entered.resolve();
+        await release.promise;
+        return Response.json(rotated);
+      },
+    });
+    await withTemporaryDirectory(async (home) => {
+      const run = await setup(home, 1, server);
+      const cancellation = new AbortController();
+      await withProvider(replay("xai/tool-call.txt"), async (sent) => {
+        const request = run.request(cancellation.signal);
+        try {
+          await Promise.race([entered.promise, request]);
+          cancellation.abort();
+          await expect(request).rejects.toThrow();
+          const update =
+            operation === "login"
+              ? saveProviderLogin(home, "openrouter", {
+                  flow: "openrouter-pkce",
+                  kind: "permanent",
+                  access: "new-openrouter-key",
+                  obtainedAt: Date.now(),
+                })
+              : removeProviderLogin(home, "xai");
+          try {
+            expect(await Promise.race([update, Bun.sleep(1_250).then(() => "waiting")])).toBe(
+              "waiting",
+            );
+          } finally {
+            release.resolve();
+            await update;
+          }
+          expect(await update).toMatchObject({ ok: true, changed: true });
+          expect(sent).toHaveLength(0);
+          if (operation === "login") {
+            expect(await readCredentialsFile(home)).toMatchObject({
+              status: "loaded",
+              logins: expect.arrayContaining([
+                {
+                  flow: expect.anything(),
+                  login: expect.objectContaining({ access: "new-openrouter-key" }),
+                },
+                {
+                  flow: expect.anything(),
+                  login: expect.objectContaining({ refresh: rotated.refresh_token }),
+                },
+              ]),
+            });
+          } else {
+            expect(await readCredentialsFile(home)).toEqual({ status: "missing" });
+          }
+          expect(await readdir(home)).not.toContain("credentials.json.lock");
+        } finally {
+          release.resolve();
+          await run.startup.waitForLoginRefreshes();
+        }
+      });
     });
   },
 );

@@ -1050,6 +1050,10 @@ AI exports `createOpenRouterLoginFlow`, `OpenRouterLoginFlowOptions`, `ProviderL
 avoided. `TuiModel` gains `loginDialog?` and `TuiActions` gains `login.resolve`; `tui` exports no
 new name.
 
+**Amendment (CDA-381).** Audited against Pi `936aff009`: its packages have no name matching the new
+AI exports `ExpiringProviderLogin`, `OAuthRefreshRejected`, `ProviderLoginRefresh`,
+`OAuthLoginRefreshOptions` or `createOAuthLoginRefresh`.
+
 Names for the Model Registry work follow the [CDA-253 naming decision](https://datn-fit-hcmus.atlassian.net/browse/CDA-253?focusedCommentId=10486), with the Model Type outcome from CDA-265.
 
 | Pi export (package, commit) | Decision |

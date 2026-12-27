@@ -26,6 +26,8 @@ import { SettingsStorageError } from "./settings/storage.ts";
 
 const REFRESH_MARGIN_MS = 5 * 60_000;
 const REFRESH_TIMEOUT_MS = 15_000;
+// Sign-in and sign-out can queue behind an exchange and its atomic write.
+const CREDENTIALS_WRITE_LOCK_WAIT_MS = REFRESH_TIMEOUT_MS + 5_000;
 const FILE_NAME = "credentials.json";
 const LOCATE_ATTEMPTS = 3;
 const VERSION = 1;
@@ -312,7 +314,7 @@ async function updateLocatedFile(
     },
     {
       maxAgeMs: CREDENTIALS_LOCK_MAX_AGE_MS,
-      ...(options?.waitMs === undefined ? {} : { waitMs: options.waitMs }),
+      waitMs: options?.waitMs ?? CREDENTIALS_WRITE_LOCK_WAIT_MS,
       ...(options?.signal === undefined ? {} : { signal: options.signal }),
     },
   );
@@ -386,13 +388,15 @@ export async function readStartupCredentials(
 
 type LoginStatus = Pick<ProviderLoginBinding, "status" | "subscriptionBacked">;
 
-function loginStatus({ flow, login }: StoredLogin): LoginStatus | undefined {
-  if (!flow.enabled) return undefined;
+function loginStatus(
+  { flow, login }: StoredLogin,
+  refresher: ProviderLoginRefresh | undefined,
+): LoginStatus {
   return {
     status: {
       state: "ready",
       source: "login",
-      ...(login.kind === "expiring" && flow.refresh !== undefined && Date.now() >= login.expires
+      ...(login.kind === "expiring" && refresher !== undefined && Date.now() >= login.expires
         ? { note: "login_expired_refreshable" }
         : {}),
     },
@@ -411,8 +415,9 @@ export async function readProviderLoginStatuses(home: string): Promise<{
   const providers = new Map<string, LoginStatus>();
   if (result.status === "loaded") {
     for (const entry of result.logins) {
-      const status = loginStatus(entry);
-      if (status !== undefined) providers.set(entry.flow.providerId, status);
+      if (entry.flow.enabled) {
+        providers.set(entry.flow.providerId, loginStatus(entry, entry.flow.refresh));
+      }
     }
   }
   const notice = result.status === "missing" ? undefined : result.notice;
@@ -448,6 +453,8 @@ function needsRefresh(login: ExpiringProviderLogin): boolean {
   return Date.now() + REFRESH_MARGIN_MS >= login.expires;
 }
 
+type LoginRefreshOutcome = "usable" | "expired" | "replaced";
+
 export function createStoredLoginRefresh(
   home: string,
   redactor: AddOnlyRedactor,
@@ -466,8 +473,8 @@ export function createStoredLoginRefresh(
       exchange: ProviderLoginRefresh,
       signal: AbortSignal | undefined,
       adopt: (login: ExpiringProviderLogin) => void,
-    ): Promise<boolean> {
-      let usable = false;
+    ): Promise<LoginRefreshOutcome> {
+      let outcome: LoginRefreshOutcome = "expired";
       const update = updateCredentialsFile(
         home,
         async (logins) => {
@@ -500,7 +507,9 @@ export function createStoredLoginRefresh(
             const current = logins.get(providerId);
             if (sameExpiringLogin(login, current)) {
               adopt(current);
-              usable = true;
+              outcome = "usable";
+            } else if (current !== undefined) {
+              outcome = "replaced";
             }
           },
         },
@@ -508,9 +517,9 @@ export function createStoredLoginRefresh(
       pending.add(update);
       try {
         await update;
-        return usable;
+        return outcome;
       } catch (error) {
-        if (error instanceof OAuthRefreshRejected) return false;
+        if (error instanceof OAuthRefreshRejected) return "expired";
         if (signal?.aborted) signal.throwIfAborted();
         throw new Error(
           `Could not refresh sign-in for ${providerId}. Try again on the next request.`,
@@ -537,46 +546,40 @@ function storedLoginBinding(
 ): StoredLoginBinding {
   let current = login;
   let generation = Symbol();
-  let expired = false;
+  let unavailable: Exclude<LoginRefreshOutcome, "usable"> | undefined;
   async function resolveForRequest(signal?: AbortSignal): Promise<LoginRequestCredential> {
     signal?.throwIfAborted();
+    const startingGeneration = generation;
     if (
       current.kind === "expiring" &&
       refresh !== undefined &&
       exchange !== undefined &&
-      !expired &&
+      unavailable === undefined &&
       needsRefresh(current)
     ) {
-      const startingGeneration = generation;
-      const usable = await refresh.refresh(flow.providerId, current, exchange, signal, (next) => {
+      const outcome = await refresh.refresh(flow.providerId, current, exchange, signal, (next) => {
         if (isDeepStrictEqual(current, next)) return;
         current = next;
         generation = Symbol();
-        expired = false;
+        unavailable = undefined;
       });
-      if (!usable && generation === startingGeneration) {
-        expired = true;
+      if (outcome !== "usable" && generation === startingGeneration) {
+        unavailable = outcome;
         generation = Symbol();
       }
-      return {
-        value: expired ? undefined : current.access,
-        generation,
-        refreshed: !expired && generation !== startingGeneration,
-      };
     }
-    const usable = !expired && (current.kind === "permanent" || Date.now() < current.expires);
-    return { value: usable ? current.access : undefined, generation };
+    const usable =
+      unavailable === undefined && (current.kind === "permanent" || Date.now() < current.expires);
+    return {
+      value: usable ? current.access : undefined,
+      generation,
+      ...(usable && generation !== startingGeneration ? { refreshed: true } : {}),
+      ...(unavailable === "replaced" ? { replaced: true } : {}),
+    };
   }
   return {
     login: () => current,
-    status: {
-      state: "ready",
-      source: "login",
-      ...(login.kind === "expiring" && exchange !== undefined && Date.now() >= login.expires
-        ? { note: "login_expired_refreshable" }
-        : {}),
-    },
-    subscriptionBacked: flow.subscriptionBacked,
+    ...loginStatus({ flow, login }, exchange),
     source: {
       name: `${flow.providerId} sign-in`,
       resolve: async () => (await resolveForRequest()).value,

@@ -112,7 +112,10 @@ export interface OAuthLoginRefreshOptions {
   readonly fetch?: (url: string, init: RequestInit) => Promise<Response>;
 }
 
-/** Builds a refresh grant for an approved OAuth flow using a public client. */
+/**
+ * Builds a refresh grant for a public-client OAuth flow whose token endpoint returns a numeric
+ * `expires_in`. A flow with another expiry contract supplies its own `ProviderLoginRefresh`.
+ */
 export function createOAuthLoginRefresh(options: OAuthLoginRefreshOptions): ProviderLoginRefresh {
   return async (login, signal, addSecret) => {
     const { refreshOAuthLogin } = await import("./auth/oauth-refresh.ts");
