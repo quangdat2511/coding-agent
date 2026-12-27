@@ -50,6 +50,20 @@ export type CheckedModel =
   | { readonly ok: true; readonly value: ModelSettings }
   | { readonly ok: false; readonly message: string; readonly code?: ModelSelectionRefusal["code"] };
 
+// The model a start opens the Session with. A Session can also open with none, and `notice` then says
+// why the model its source named was not taken (ADR 0009 §9.5).
+export type OpeningModel =
+  | { readonly ok: true; readonly value: ModelSettings }
+  | { readonly ok: true; readonly value?: undefined; readonly notice?: string }
+  | { readonly ok: false; readonly message: string };
+
+export const noModelNotice = (reason: string): string => `No model is selected: ${reason}.`;
+
+const openWithoutModel = (reason: string): OpeningModel => ({
+  ok: true,
+  notice: noModelNotice(reason),
+});
+
 export function checkModel(
   chosen: ChosenModel,
   owner: ProviderDirectoryOwner,
@@ -104,7 +118,7 @@ export interface DefaultModel {
 function checkDefaultModel(
   { reference, file }: DefaultModel,
   owner: ProviderDirectoryOwner,
-): CheckedModel {
+): OpeningModel {
   const subject = `defaultModel in ${file}`;
   const found = resolveModelReference(modelInventoryOf(owner.reader.snapshot()), reference);
   if (!found.ok) {
@@ -117,10 +131,9 @@ function checkDefaultModel(
   if (checked.ok) return checked;
   switch (checked.problem.code) {
     case "no_credential":
-      return {
-        ok: false,
-        message: modelProblemMessage(`${provider}/${id} from ${subject}`, checked.problem),
-      };
+      return openWithoutModel(
+        modelProblemMessage(`${provider}/${id} from ${subject}`, checked.problem),
+      );
     case "unusable_provider":
       return { ok: false, message: modelProblemMessage(subject, { code: "unusable_provider" }) };
     default:
@@ -141,6 +154,9 @@ export interface SessionModelSources {
 // Lists the Repository Root's Sessions only when the opened Session gives no model, since that
 // reads every Session file, and the starting checkout's only when the Repository
 // Root's give none either. A configured `defaultModel` comes before both (ADR 0009 §9.5).
+// The person can sign in or select another model from the TUI, so a missing credential, a saved
+// selection that cannot be used and no candidate at all open the Session without a model. A
+// `defaultModel` that names no usable configuration is refused, since its file has to be fixed.
 export async function resolveSessionModel({
   opened,
   locks,
@@ -148,7 +164,7 @@ export async function resolveSessionModel({
   defaultModel,
   owner,
   redact,
-}: SessionModelSources): Promise<CheckedModel> {
+}: SessionModelSources): Promise<OpeningModel> {
   if (opened.model === undefined && defaultModel !== undefined) {
     return checkDefaultModel(defaultModel, owner);
   }
@@ -164,6 +180,7 @@ export async function resolveSessionModel({
     }
   }
   const chosen = chooseModel(facts);
-  if (chosen === undefined) return { ok: false, message: "No model: pass --model" };
-  return checkModel(chosen, owner, redact);
+  if (chosen === undefined) return { ok: true };
+  const checked = checkModel(chosen, owner, redact);
+  return checked.ok ? checked : openWithoutModel(checked.message);
 }

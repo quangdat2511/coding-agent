@@ -13,6 +13,7 @@ import {
   type AgentRunsConfig,
   type PreparedAgentRuns,
   prepareAgentRuns as prepareRealAgentRuns,
+  type SessionSelection,
   sessionRunModelOf,
 } from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
@@ -81,6 +82,7 @@ import {
   type CheckedModel,
   type DefaultModel,
   modelProblemMessage,
+  type OpeningModel,
   resolveSessionModel,
 } from "./session-model.ts";
 import { projectSessionModelList } from "./session-model-list.ts";
@@ -110,6 +112,7 @@ import {
 } from "./skills.ts";
 import {
   openingThinkingLevel,
+  requestedOpeningLevel,
   supportedThinkingLevels,
   unsupportedThinkingLevel,
 } from "./thinking-level.ts";
@@ -136,9 +139,9 @@ import {
 // branch are both gone is refused rather than created (§6.10). With `--resume`, a new
 // Session starts and the TUI opens with the Session picker showing. Ctrl+N and Ctrl+R switch to a
 // new Session or another saved one of the same root, through the Session Controller. Without
-// `--model`, the model comes from the source that ADR 0009 §9.5 picks. One Settings Manager holds the
-// Effective Settings from startup to the end of the run, and a problem in a Settings File is a
-// startup notice.
+// `--model`, the model comes from the source that ADR 0009 §9.5 picks, and the Session opens with no
+// model when no source gives a usable one. One Settings Manager holds the Effective Settings from
+// startup to the end of the run, and a problem in a Settings File is a startup notice.
 
 export interface InteractiveOptions {
   readonly args: InteractiveArgs;
@@ -628,7 +631,7 @@ export async function runInteractiveWithDirectory(
         ? undefined
         : resolveGivenModelSettings(given.id, given.provider, providerDirectory, credentials);
     const defaultModel = defaultModelOf(settingsManager);
-    const chosen =
+    const chosen: OpeningModel =
       givenModel ??
       (await resolveSessionModel({
         opened: resumed ?? { id: sessionId },
@@ -654,12 +657,17 @@ export async function runInteractiveWithDirectory(
     }
     const cacheRetention = resolveCacheRetention(undefined, safeEnv);
     const modelSettings = liveModelSettings(getSettings);
-    const configuredThinkingLevelFor = (model: Model) =>
-      scopedModels.thinkingLevelOf(model) ?? modelSettings.defaultThinkingLevel;
+    const configuredThinkingLevelFor = (model?: Model) =>
+      (model === undefined ? undefined : scopedModels.thinkingLevelOf(model)) ??
+      modelSettings.defaultThinkingLevel;
     const { thinking } = options.args;
     let thinkingLevel: ThinkingLevel | undefined;
     if (thinking !== undefined && thinking !== "default") {
-      const refused = refuseUnsupportedThinking(chosen.value.model, chosen.value.variant);
+      // With no model, the first one selected adjusts the level.
+      const refused =
+        chosen.value === undefined
+          ? undefined
+          : refuseUnsupportedThinking(chosen.value.model, chosen.value.variant);
       if (refused !== undefined) {
         await cleanUpRefusedWorktree();
         return refused;
@@ -732,7 +740,7 @@ export async function runInteractiveWithDirectory(
     // A model given on the command line is a selection: a saved Session keeps it at once, even if
     // no Coding Task follows (ADR 0009 §4.11).
     let savedSelection = session.savedSelection;
-    if (resumed !== undefined && givenModel !== undefined) {
+    if (resumed !== undefined && givenModel !== undefined && chosen.value !== undefined) {
       const given = chosen.value.model;
       if (
         savedSelection?.provider !== given.provider ||
@@ -766,7 +774,12 @@ export async function runInteractiveWithDirectory(
     // An Extension can still register a Model Provider at `session_start`, so the Scoped Models
     // resolve only now, for their notice and for the Session's level alike.
     startupNotices.push(...scopedModelNotices());
-    if (thinking === undefined) {
+    if (chosen.value === undefined) {
+      if (chosen.notice !== undefined) startupNotices.push(chosen.notice);
+      if (thinking === undefined) {
+        thinkingLevel = requestedOpeningLevel(resumed?.lastTurn, configuredThinkingLevelFor);
+      }
+    } else if (thinking === undefined) {
       const carried = openingThinkingLevel(
         chosen.value.model,
         resumed?.lastTurn,
@@ -776,10 +789,11 @@ export async function runInteractiveWithDirectory(
       thinkingLevel = carried.thinkingLevel;
       if (carried.notice !== undefined) startupNotices.push(carried.notice);
     }
-    const runs = prepared.withModel({
-      ...chosen.value,
-      ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
-    });
+    const level = thinkingLevel === undefined ? {} : { thinkingLevel };
+    const selection: SessionSelection =
+      chosen.value === undefined
+        ? level
+        : sessionRunModelOf(prepared.withModel({ ...chosen.value, ...level }));
     session = {
       ...session,
       file: startupFile,
@@ -816,7 +830,7 @@ export async function runInteractiveWithDirectory(
     const controller = createSessionController({
       session,
       root: settings.repoRoot,
-      ...sessionRunModelOf(runs),
+      ...selection,
       getAutoCompactEnabled: () => getSettings().compaction.enabled,
       getSteeringMode: () => getSettings().steeringMode,
       getFollowUpMode: () => getSettings().followUpMode,

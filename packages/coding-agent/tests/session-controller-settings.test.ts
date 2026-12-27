@@ -23,12 +23,12 @@ const REPO_PATH = "/repo/.coding-agent/settings.json";
 const storageOf = (texts: InMemorySettingsTexts = {}) =>
   new InMemorySettingsStorage(texts, { global: GLOBAL_PATH, repoRoot: "/repo", repo: REPO_PATH });
 
-interface SetupOptions extends Partial<SessionControllerOptions> {
+type SetupOptions = Partial<SessionControllerOptions> & {
   readonly storage?: SettingsStorage;
   readonly trusted?: boolean;
   readonly env?: Readonly<Record<string, string>>;
   readonly live?: (manager: SettingsManager) => Partial<SessionControllerOptions>;
-}
+};
 
 async function setup({ storage, trusted = true, env = {}, live, ...options }: SetupOptions = {}) {
   const manager = await SettingsManager.fromStorage(storage ?? storageOf(), {

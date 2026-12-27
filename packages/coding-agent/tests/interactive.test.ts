@@ -1327,11 +1327,13 @@ describe("a Coding Task", () => {
     const reply = await submit(run.tui, "Make the tests pass");
     await awaitApproval(run.tui);
     expect(reply).toEqual({ ok: true, runId: runId(run.tui) });
+    const { model: selected } = run.tui.latest().session;
+    if (selected === undefined) throw new Error("no model is selected");
     expect(run.tui.latest().run).toEqual({
       id: runId(run.tui),
       modelTurn: 1,
       maxModelTurns: 30,
-      selection: { model: run.tui.latest().session.model },
+      selection: { model: selected },
     });
     expect(run.tui.latest().session.name).toBe("Make the tests pass");
     expect(run.tui.latest().pendingApproval?.summary).toBe("Run bun test");
@@ -2829,7 +2831,7 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
     try {
       await waitFor(() => run.tui.mounted(), "the TUI");
       const session = run.tui.latest().session;
-      expect(session.model.id).toBe("gemini-3.5-[redacted]");
+      expect(session.model?.id).toBe("gemini-3.5-[redacted]");
       expect(session.modelSelectionRevision).toBeDefined();
       expect(
         await run.tui.act("thinking.set", {
@@ -3192,8 +3194,8 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
     const saveScopedModels = (...scopedModels: readonly unknown[]) =>
       writeFile(join(agentHome, "settings.json"), JSON.stringify({ scopedModels }));
     const current = (tui: FakeTui) => {
-      const { provider, id } = tui.latest().session.model;
-      return { provider, id };
+      const { model } = tui.latest().session;
+      return model === undefined ? undefined : { provider: model.provider, id: model.id };
     };
 
     it("walks the usable entries in file order, wraps, and takes each entry's level", async () => {
@@ -3564,8 +3566,12 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
     it("does not let the Scoped Models choose the startup model", async () => {
       await saveScopedModels(flash.id);
       const run = start({ withoutModel: true });
-      expect(await run.exited).toBe(2);
-      expect(run.stderr.join("")).toContain("No model: pass --model");
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      expect(run.tui.latest().session.model).toBeUndefined();
+      // With no model selected, a cycle enters the Scoped Models.
+      expect(await run.tui.cycleModel("next")).toEqual({ ok: true });
+      expect(current(run.tui)).toEqual({ provider: flash.provider, id: flash.id });
+      await quit(run);
     });
 
     it.each([
@@ -3780,7 +3786,7 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
     }
   });
 
-  it("refuses an exact saved Virtual Model whose registration is absent", async () => {
+  it("opens without a model when the saved Virtual Model's registration is absent", async () => {
     await writeSessionLines(folder(), SAVED_ID, [
       headerLine(SAVED_ID, repoRoot),
       promptLine(),
@@ -3793,8 +3799,14 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
       }),
     ]);
     const run = start({ withoutModel: true, session: { id: SAVED_ID, anyRoot: false } });
-    expect(await run.exited).toBe(2);
-    expect(run.stderr.join("")).toContain("is a Virtual Model that is no longer registered");
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    expect(run.tui.latest().session.model).toBeUndefined();
+    expect(notices(run.tui.latest())).toContainEqual(
+      expect.stringMatching(
+        /^No model is selected: .+ is a Virtual Model that is no longer registered\.$/u,
+      ),
+    );
+    await quit(run);
     expect(await locks()).toEqual([]);
   });
 
@@ -4369,31 +4381,103 @@ describe("the model, without --provider and --model", () => {
     await quit(run);
   });
 
-  it("exits 2 when no Session has a Model Turn, and releases the new Session's lock", async () => {
+  it("is left out when no Session has a Model Turn, and nothing is saved until one is selected", async () => {
     await saveWithoutModelTurn(OTHER_ID, "13:00");
+    const run = await opened({ withoutModel: true });
 
-    const run = start({ withoutModel: true });
+    expect(run.tui.latest().session.model).toBeUndefined();
+    expect(notices(run.tui.latest())).toEqual([]);
+    expect(existsSync(join(folder(), `${SESSION_ID}.lock`))).toBe(true);
+    const noModel = { ok: false, reason: { code: "no_model" } } as const;
+    expect(await submit(run.tui, "Make the tests pass")).toEqual(noModel);
+    expect(await run.tui.act("session.compact", {})).toEqual(noModel);
+    expect(await sessionFileNames(folder())).toHaveLength(1);
 
-    expect(await run.exited).toBe(2);
-    expect(run.stderr.join("")).toBe("coding-agent: No model: pass --model\n");
-    expect(existsSync(join(folder(), `${SESSION_ID}.lock`))).toBe(false);
-    expect(run.tui.mounted()).toBe(false);
+    expect(await run.tui.act("model.select", { provider: flash.provider, id: flash.id })).toEqual({
+      ok: true,
+    });
+    expect(run.tui.latest().session.model).toMatchObject(shown(flash));
+    expect(await submit(run.tui, "Make the tests pass")).toMatchObject({ ok: true });
+    await awaitApproval(run.tui);
+    await decide(run.tui, "allow");
+    await awaitOutcomes(run.tui, 1);
+    await awaitIdle(run.tui);
+    expect(await sessionFileNames(folder())).toHaveLength(2);
+    await quit(run);
   });
 
-  it("exits 2 saying where a model that fails its check came from, and leaves the Session as it was", async () => {
-    const path = await save(SESSION_ID, "fix login redirect", "12:00", scripted);
-    const before = await Bun.file(path).text();
+  it("stays out on Ctrl+N, and Ctrl+R takes the resumed Session's usable model", async () => {
+    await save(OTHER_ID, "has a known model", "11:00", flash);
+    await save(SESSION_ID, "fix login redirect", "12:00", scripted);
+    const run = await opened({ withoutModel: true, sessionIds: [NEWEST_ID, crypto.randomUUID()] });
+    const failed =
+      'No model is selected: scripted/scripted-1, the model of Session "fix login redirect", is ' +
+      "not a known model.";
+    expect(run.tui.latest().session.model).toBeUndefined();
+    expect(notices(run.tui.latest())).toEqual([failed]);
 
-    const run = start({ withoutModel: true, continueLatest: true, sessionId: OTHER_ID });
+    expect(await run.tui.act("session.new", { discard: 0 })).toMatchObject({ ok: true });
+    expect(run.tui.latest().session.model).toBeUndefined();
+    expect(notices(run.tui.latest())).toEqual([]);
 
-    expect(await run.exited).toBe(2);
-    expect(run.stderr.join("")).toBe(
-      'coding-agent: scripted/scripted-1, the model of Session "fix login redirect", is not a ' +
-        "known model\n",
+    expect(await run.tui.act("session.resume", { sessionId: SESSION_ID, discard: 0 })).toEqual({
+      ok: true,
+    });
+    expect(run.tui.latest().session.id).toBe(SESSION_ID);
+    expect(run.tui.latest().session.model).toBeUndefined();
+    expect(notices(run.tui.latest())).toContain(failed);
+
+    expect(await run.tui.act("session.resume", { sessionId: OTHER_ID, discard: 0 })).toEqual({
+      ok: true,
+    });
+    expect(run.tui.latest().session).toMatchObject({ id: OTHER_ID, model: shown(flash) });
+    expect(notices(run.tui.latest()).join("\n")).not.toContain("No model is selected");
+    await quit(run);
+  });
+
+  it("says that a resumed Session with no Model Turn has no model either", async () => {
+    await saveWithoutModelTurn(OTHER_ID, "13:00");
+    const run = await opened({ withoutModel: true });
+
+    expect(await run.tui.act("session.resume", { sessionId: OTHER_ID, discard: 0 })).toEqual({
+      ok: true,
+    });
+
+    expect(run.tui.latest().session.model).toBeUndefined();
+    expect(notices(run.tui.latest())).toContain(
+      "No model is selected: the resumed Session has no model.",
     );
-    expect(await Bun.file(path).text()).toBe(before);
+    await quit(run);
+  });
+
+  it("gives the first selected model the --thinking level", async () => {
+    const run = await opened({ withoutModel: true, thinking: "high" });
+    expect(run.tui.latest().session.thinkingLevel).toBe("high");
+
+    expect(await run.tui.act("model.select", shown(lite))).toEqual({ ok: true });
+
+    expect(run.tui.latest().session.thinkingLevel).toBe("high");
+    await quit(run);
+  });
+
+  it("is left out with a notice when the saved one fails its check, and saves no selection", async () => {
+    const path = await save(SESSION_ID, "fix login redirect", "12:00", scripted);
+
+    const run = await opened({ withoutModel: true, continueLatest: true, sessionId: OTHER_ID });
+
+    expect(run.tui.latest().session.id).toBe(SESSION_ID);
+    expect(run.tui.latest().session.model).toBeUndefined();
+    expect(notices(run.tui.latest())).toContain(
+      'No model is selected: scripted/scripted-1, the model of Session "fix login redirect", is ' +
+        "not a known model.",
+    );
+    expect(await submit(run.tui, "Make the tests pass")).toEqual({
+      ok: false,
+      reason: { code: "no_model" },
+    });
+    await quit(run);
+    expect(await Bun.file(path).text()).not.toContain('"session_model_selected"');
     expect(existsSync(join(folder(), `${SESSION_ID}.lock`))).toBe(false);
-    expect(run.tui.mounted()).toBe(false);
   });
 
   describe("with a defaultModel", () => {
@@ -4516,12 +4600,6 @@ describe("the model, without --provider and --model", () => {
         providers: { openai: { baseUrl: "not a url" } },
         message: (file) => `defaultModel in ${file} has an unusable provider configuration`,
       },
-      {
-        name: "a model without its credential",
-        reference: "anthropic/claude-sonnet-4-5",
-        message: (file) =>
-          `anthropic/claude-sonnet-4-5 from defaultModel in ${file} has no credential: set ANTHROPIC_API_KEY`,
-      },
     ])(
       "exits 2 on $name, naming the setting and its file",
       async ({ reference, providers, message }) => {
@@ -4539,6 +4617,19 @@ describe("the model, without --provider and --model", () => {
       },
     );
 
+    it("opens without a model when its credential is missing, and tries no other source", async () => {
+      await save(OTHER_ID, "used last", "12:00", flash);
+      await setDefault("anthropic/claude-sonnet-4-5");
+
+      const run = await opened({ withoutModel: true });
+
+      expect(run.tui.latest().session.model).toBeUndefined();
+      expect(notices(run.tui.latest())).toEqual([
+        `No model is selected: anthropic/claude-sonnet-4-5 from defaultModel in ${settingsPath()} has no credential: set ANTHROPIC_API_KEY.`,
+      ]);
+      await quit(run);
+    });
+
     it("names the Repository Settings File when the failing value comes from it", async () => {
       await setDefault(ofFlash);
       const path = await writeRepoSettings(repoRoot, { defaultModel: "nobody/no-such-model" });
@@ -4551,13 +4642,13 @@ describe("the model, without --provider and --model", () => {
       );
     });
 
-    it("exits 2 with no model when the setting itself is not valid", async () => {
+    it("opens without a model when the setting itself is not valid", async () => {
       await setDefault("openai/*");
 
-      const run = start({ withoutModel: true });
+      const run = await opened({ withoutModel: true });
 
-      expect(await run.exited).toBe(2);
-      expect(run.stderr.join("")).toBe("coding-agent: No model: pass --model\n");
+      expect(run.tui.latest().session.model).toBeUndefined();
+      await quit(run);
     });
   });
 
@@ -5021,7 +5112,7 @@ describe("a Session started with --worktree", () => {
     });
     await waitFor(() => run.tui.mounted() || run.stderr.length > 0, "the TUI or a refusal");
     expect(run.stderr.join("")).toBe("");
-    expect(run.tui.latest().session.model.id).toBe("gemini-2.5-flash");
+    expect(run.tui.latest().session.model?.id).toBe("gemini-2.5-flash");
     await finish(run);
   }, 30_000);
 
@@ -6340,6 +6431,10 @@ describe("interactive extension discovery, trust gate, notices, and scrubbed res
   it("does not fire session_shutdown when startup exits early in resolveSessionModel before session_start", async () => {
     const extPath = join(agentHome, "early-fail-ext.ts");
     const eventsPath = join(agentHome, "early-fail-events.jsonl");
+    await writeFile(
+      join(agentHome, "settings.json"),
+      JSON.stringify({ defaultModel: "nobody/no-such-model" }),
+    );
     await writeFile(
       extPath,
       [

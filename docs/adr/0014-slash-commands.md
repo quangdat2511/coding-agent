@@ -305,7 +305,7 @@ Uniform result and active-run rules:
   `ExtensionCommandActionResult = { readonly ok: true } | { readonly ok: false; readonly code: string; readonly message?: string }`
   covers expected operational refusals (`run_active`, `pending_follow_ups`, `empty_text`,
   `focus_too_long`, `nothing_to_compact`, `stopping`, `transitioning`, `reloading`, `compacting`,
-  `failed`). Programming errors (calling on a stale/invalidated `ctx`, invalid `customType`,
+  `failed`, and `no_model` (**Amendment (CDA-516)**)). Programming errors (calling on a stale/invalidated `ctx`, invalid `customType`,
   non-JSON `details`, or oversized payload) still throw synchronously.
 - **Active-run defaults**:
   - For `sendUserMessage` and `sendMessage(..., { triggerTurn: true })` during an active

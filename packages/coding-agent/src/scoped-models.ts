@@ -159,12 +159,12 @@ export type NextScopedModel =
 
 export function nextScopedModel(
   entries: readonly ScopedEntry[],
-  current: ModelId,
+  current: ModelId | undefined,
   direction: CycleDirection,
 ): NextScopedModel {
   const models = entries.flatMap((entry) => (entry.cycles ? [entry.model] : []));
   const at = models.findIndex(
-    ({ provider, id }) => provider === current.provider && id === current.id,
+    ({ provider, id }) => provider === current?.provider && id === current.id,
   );
   // From outside the set, `next` enters at the first model and `previous` at the last.
   const index = direction === "next" ? at + 1 : (at < 0 ? models.length : at) - 1;

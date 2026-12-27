@@ -344,7 +344,7 @@ Repository `Settings File`s and aligning with `CONTEXT.md`'s **Model Reference**
 2. Resumed Session's saved selection (`--continue`, `--session`).
 3. `defaultModel`.
 4. Repository Root history, then starting-checkout history when opened with `--worktree`.
-5. Exit code 2 with `No model: pass --model`.
+5. **Amendment (CDA-516).** None: the Session opens with no model (ADR 0009 §9.5).
 
 The value comes from the Effective Settings, so a trusted Repository Settings File can set it. This
 order follows [CDA-261](https://datn-fit-hcmus.atlassian.net/browse/CDA-261) and supersedes the one
@@ -360,6 +360,8 @@ never echoing unknown raw text:
 - Unusable provider: `defaultModel in <file> has an unusable provider configuration`
 - Resolved model missing credentials: `<provider>/<id> from defaultModel in <file> has no credential:
   set <ENV_VARS>` (only after the model resolves cleanly in `ProviderDirectory`).
+  **Amendment (CDA-516).** This one does not exit: the Session opens with no model and the message
+  is a Session notice, so that the person can sign in (ADR 0009 §9.5).
 
 `Ctrl+N` and `/new` keep the current selection. `Ctrl+R` adopts the resumed Session's selection
 when usable and otherwise temporarily keeps the current selection with a notice. `defaultModel`

@@ -208,6 +208,12 @@ describe("the next Scoped Model", () => {
     expect(nextScopedModel(entries, current, direction)).toEqual({ ok: true, model });
   });
 
+  it("enters the cycle set while no model is selected, also when it holds one model", () => {
+    const single = resolve("one");
+    expect(nextScopedModel(single, undefined, "next")).toEqual({ ok: true, model: one });
+    expect(nextScopedModel(single, undefined, "previous")).toEqual({ ok: true, model: one });
+  });
+
   it("refuses an empty cycle set, and one that holds only the current model", () => {
     expect(nextScopedModel([], one, "next")).toEqual({ ok: false, code: "no_scoped_models" });
     expect(nextScopedModel(resolve("nope", "beta/lost"), one, "previous")).toEqual({

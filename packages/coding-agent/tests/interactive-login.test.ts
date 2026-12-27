@@ -284,3 +284,101 @@ it("offers the provider's models as soon as the person has signed in", async () 
     });
   });
 }, 30_000);
+
+// Starts Coding Agent with no model given and no provider credential in the environment, runs
+// `drive`, then quits.
+async function withoutModel(
+  directory: string,
+  args: { readonly continueLatest?: true },
+  drive: (tui: FakeTui) => Promise<void>,
+): Promise<void> {
+  const repoRoot = join(directory, "repo");
+  await mkdir(repoRoot, { recursive: true });
+  const launcher = createConfiguredChildLauncher();
+  if (!launcher.ok) throw new Error(launcher.message);
+  const tui = fakeTui();
+  const printed: string[] = [];
+  const ready = Promise.withResolvers<void>();
+  const exit = runInteractive({
+    args: { repoRoot, approvalPolicy: "ask", ...args },
+    cwd: repoRoot,
+    env: {
+      CODING_AGENT_HOME: join(directory, "home"),
+      CODING_AGENT_OFFLINE: "1",
+      CODING_AGENT_CACHE_DIR: join(directory, "cache"),
+    },
+    userHome: directory,
+    stdout: (text) => printed.push(text),
+    stderr: (text) => printed.push(text),
+    signal: new AbortController().signal,
+    isTerminal: true,
+    launcher: launcher.launcher,
+    render: tui.render,
+    onReady: () => ready.resolve(),
+    openBrowser: () => undefined,
+    loginRunners: {
+      "openrouter-pkce": createOpenRouterLoginFlow({
+        fetch: async () => Response.json({ key: KEY }),
+      }),
+    },
+  });
+  await started(ready.promise, exit, printed);
+  await drive(tui);
+  expect((await tui.act("app.quit", { discard: 0 })).ok).toBe(true);
+  expect(await exit).toBe(0);
+}
+
+async function signIn(tui: FakeTui): Promise<void> {
+  expect(await submit(tui, "/login openrouter")).toEqual({ ok: true, handled: true });
+  await waitFor(() => tui.latest().loginDialog !== undefined, "the sign-in dialog");
+  const loginId = tui.latest().loginDialog?.loginId ?? "";
+  await tui.act("login.resolve", { loginId, value: "code" });
+  await waitFor(
+    () =>
+      noticesOf(tui.latest()).includes("Signed in to OpenRouter.") &&
+      tui.latest().loginDialog === undefined,
+    "the end of the sign-in",
+  );
+}
+
+it("goes from no credential to a finished Agent Run, and opens again after the sign-out", async () => {
+  await withTemporaryDirectory(async (directory) => {
+    await withProvider(answerDone, async (sent) => {
+      const noModel = { ok: false, reason: { code: "no_model" } } as const;
+      const select = "/model openrouter/openai/gpt-4o-mini";
+      await withoutModel(directory, {}, async (tui) => {
+        expect(tui.latest().session.model).toBeUndefined();
+        expect(await submit(tui, "too early")).toEqual(noModel);
+        await signIn(tui);
+        // Signing in selects nothing.
+        expect(await submit(tui, "still too early")).toEqual(noModel);
+        expect(await submit(tui, select)).toEqual({ ok: true, handled: true });
+        await runTask(tui, "first");
+        await submit(tui, "/logout openrouter");
+        await waitFor(
+          () => noticesOf(tui.latest()).some((text) => text.startsWith("Signed out of")),
+          "the sign-out notice",
+        );
+      });
+      const missing = expect.stringMatching(
+        /^No model is selected: openrouter\/openai\/gpt-4o-mini, the model of Session .+, has no credential: set OPENROUTER_API_KEY\.$/u,
+      );
+      await withoutModel(directory, {}, async (tui) => {
+        expect(tui.latest().session.model).toBeUndefined();
+        expect(noticesOf(tui.latest())).toEqual([missing]);
+      });
+      await withoutModel(directory, { continueLatest: true }, async (tui) => {
+        expect(tui.latest().session.model).toBeUndefined();
+        expect(noticesOf(tui.latest())).toContainEqual(missing);
+        expect(await submit(tui, "/compact")).toEqual(noModel);
+        await signIn(tui);
+        expect(await submit(tui, select)).toEqual({ ok: true, handled: true });
+        await runTask(tui, "second");
+      });
+      expect(sent.map(({ headers }) => headers.get("authorization"))).toEqual([
+        `Bearer ${KEY}`,
+        `Bearer ${KEY}`,
+      ]);
+    });
+  });
+}, 60_000);

@@ -18,13 +18,13 @@ export function unexpectedHandlerCall(): never {
 const UNEXPECTED_HANDLERS: TuiHandlers = { onAction: unexpectedHandlerCall };
 
 // The Session every test model belongs to.
-export const SESSION: TuiModel["session"] = {
+export const SESSION = {
   id: "session-1",
   name: "",
   root: "/repo",
   gitBranch: null,
   model: { provider: "google", id: "gemini-test" },
-};
+} satisfies TuiModel["session"];
 
 // The Prompt Queue with nothing queued.
 export const EMPTY_QUEUE: TuiModel["queue"] = { items: [] };

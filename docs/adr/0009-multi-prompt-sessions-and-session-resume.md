@@ -507,6 +507,10 @@ Note.
   Session notice. An unexecuted level choice stays in memory. Agent Runs keep the model and level
   chosen when they opened. Legacy Model Turn completions without `subscriptionBacked` retain
   unknown subscription attribution and their original Usage.
+- **Amendment (CDA-516).** A Session can have no model (§9.5). Nothing is saved for that, and a
+  resumed Session keeps the selection its file records. `--thinking` still gives its Thinking
+  Level at the initial opening, then its last Model Turn, then `defaultThinkingLevel`. The first
+  model selected takes its Scoped Model's level or carries that one, as at any model change.
 - **Amendment (CDA-382).** A Scoped Model's level applies when a Session with no Model Turn opens
   and at each model change, including a cycle. When several entries name one model, the first one
   gives the level, even if it has none. At a model change, an entry with no level carries the
@@ -893,7 +897,8 @@ interface ControllerState {
     name: string;
     root: string; // the absolute Repository Root
     gitBranch: string | null; // ADR 0017 §5
-    model: { provider: string; id: string; reasoning?: boolean }; // §9.5
+    // §9.5. Amendment (CDA-516): left out while no model is selected.
+    model?: { provider: string; id: string; reasoning?: boolean };
     modelSelectionRevision?: number; // Amendment (CDA-383)
     thinkingLevel?: ThinkingLevel | null; // requested for the next Agent Run
     thinkingLevels?: readonly ThinkingLevel[]; // Amendment (CDA-383): declared choices
@@ -905,7 +910,7 @@ interface ControllerState {
   // From the run's start until it settles.
   run?: {
     id: string; modelTurn: number; maxModelTurns: number;
-    selection: { model: ControllerState["session"]["model"]; thinkingLevel?: ThinkingLevel };
+    selection: { model: NonNullable<ControllerState["session"]["model"]>; thinkingLevel?: ThinkingLevel };
   }; // Amendment (CDA-383): effective selection fixed at open
   // From the start of a Manual Compaction until its `compaction` entry is published (§12).
   compaction?: { id: string; startedAt: number }; // startedAt in epoch ms
@@ -954,7 +959,8 @@ type ControllerUpdate =
 | a Worktree is created, recreated or reopened (§6.11) | the texts of §6.11 |
 | a run settles `CANCELLATION_TIMEOUT` (§3.5) | A tool did not stop when the Coding Task was cancelled and may still be changing the repository. |
 | a Follow-up the controller opened could not start (§3.3) | The next Follow-up could not start: <message>. It is back at the head of the queue. |
-| Ctrl+R picks a Session whose model is missing or fails the checks (§9.5) | Kept anthropic/claude-x: the resumed Session has no model. With a failed check it names the reason, as §9.5's exit message does. |
+| Ctrl+R picks a Session whose model is missing or fails the checks (§9.5) | Kept anthropic/claude-x: the resumed Session has no model. With a failed check it names the reason. |
+| **Amendment (CDA-516).** a start or Ctrl+R leaves the Session with no model because a check failed, or Ctrl+R picks a Session that has none while no model is selected (§9.5) | No model is selected: openrouter/openai/gpt-4o-mini, the model of Session "fix login redirect", has no credential: set OPENROUTER_API_KEY. |
 | repository-local Extensions are skipped by `ExtensionTrustGate` (ADR 0011 §2.6) | Lists the skipped extensions under `<repoRoot>/.coding-agent/extensions/` and how to opt in (`--trust-repo-extensions` or explicit `--extension <path>`). |
 | an Extension's `run_event` observer queue overflows advisory events (ADR 0011 §4.2) | At most once per Agent Run, names the lagging Extension id. |
 | a resumed Session file holds `extension_entry` records whose owning Extension is not loaded (ADR 0011 §6.3) | Lists the unloaded Extension ids whose entries were preserved untouched in the Session file. |
@@ -979,13 +985,13 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 | `model.list` (**Amendment (CDA-379)**) | none | Promise | `models`, `providers`, `problems` | `failed {message}` |
 | `model.select` (**Amendment (CDA-375)**, **Amendment (CDA-379)**) | `provider`, exact model `id` | Promise | nothing | `no_credential {message}`, `not_found {message}`, `blocked {message}`, `compacting`, `failed {message}` |
 | `thinking.set` (**Amendment (CDA-378)**, **Amendment (CDA-383)**) | `level` (a Thinking Level or `null` for provider default), optional `expectedSelectionRevision` | Promise | nothing | `unsupported {message}`, `compacting`, `stale`, `stopping`, `failed {message}` |
-| `session.submit` | `text`, `kind` | Promise | `runId`, `itemId`, or `handled: true` | `empty_text`, `compacting`, `failed {message}` |
+| `session.submit` | `text`, `kind` | Promise | `runId`, `itemId`, or `handled: true` | `empty_text`, `compacting`, `no_model` (**Amendment (CDA-516)**), `failed {message}` |
 | `session.new` | `discard` | Promise | `sessionId` | `run_active`, `compacting`, `follow_ups_waiting {count}`, `failed {message}` |
 | `session.list` | none | Promise | `root`, `sessions` | `failed {message}` |
 | `session.resume` | `sessionId`, `discard` | Promise | nothing | `run_active`, `compacting`, `follow_ups_waiting {count}`, `current`, `held {pid?, hostname?}`, `damaged`, `newer`, `not_found`, `failed {message}` |
 | `run.cancel` | `runId` | Promise | nothing | `settled`, `failed {message}` |
 | `run.resolveApproval` | `runId`, `approvalId`, `decision`, `reason?` | Promise | nothing | `settled`, `failed {message}` |
-| `session.compact` | `focus?` | Promise | `compactionId` | `stopping`, `failed {message}`, `run_active`, `compacting`, `focus_too_long {limit}`, `nothing_to_compact` |
+| `session.compact` | `focus?` | Promise | `compactionId` | `stopping`, `failed {message}`, `run_active`, `compacting`, `focus_too_long {limit}`, `no_model` (**Amendment (CDA-516)**), `nothing_to_compact` |
 | `compaction.cancel` | `compactionId` | Promise | nothing | `settled`, `stopping` |
 | `queue.sendNow` | `itemId` | sync | nothing | `already_taken`, `already_started`, `not_queued`, `not_follow_up`, `editing`, `compacting` |
 | `queue.edit` | `itemId` | sync | nothing | `already_taken`, `already_started`, `not_queued`, `editing` |
@@ -1006,6 +1012,11 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 - `session.submit`'s `kind`, `"steer"` or `"followUp"`, says what the text becomes during a run.
   With no run active, either kind opens a run at once (§3.8). A failed open is refused with `failed`
   and adds no Session notice.
+- **Amendment (CDA-516).** While no model is selected, `session.submit` refuses a Coding Task and
+  `session.compact` refuses with `no_model`, before the controller writes any record of the Coding
+  Task or the Manual Compaction. An `input` hook runs before that refusal, so an entry it appends is
+  still kept (ADR 0011 §6.3). Slash Commands that start no Coding Task still run. `thinking.set` and
+  the Extension Actions that start a Coding Task refuse with `failed` and the same reason.
 - `run.cancel` names its Agent Run (§3.9). It is refused with `failed` only when the cancel cannot
   be dispatched or the Agent Run refuses it for a reason other than having settled. The reply is
   the only report, and no Session notice repeats it (CDA-184). `run.resolveApproval` mirrors ADR
@@ -1089,7 +1100,8 @@ export interface TuiModel {
     name: string;
     root: string;
     gitBranch: string | null;
-    model: { provider: string; id: string; reasoning?: boolean };
+    // §7.2. Amendment (CDA-516): left out while no model is selected.
+    model?: { provider: string; id: string; reasoning?: boolean };
     modelSelectionRevision?: number; // Amendment (CDA-383)
     thinkingLevel?: "off" | "low" | "medium" | "high" | "max" | null; // Amendment (CDA-383)
     thinkingLevels?: readonly ("off" | "low" | "medium" | "high" | "max")[]; // Amendment (CDA-383)
@@ -1101,7 +1113,7 @@ export interface TuiModel {
   run?: {
     id: string; modelTurn: number; maxModelTurns: number;
     selection?: {
-      model: TuiModel["session"]["model"];
+      model: NonNullable<TuiModel["session"]["model"]>;
       thinkingLevel?: "off" | "low" | "medium" | "high" | "max";
     }; // Amendment (CDA-379), Amendment (CDA-383)
   };
@@ -1178,6 +1190,9 @@ export interface TuiModel {
   `Model: <ref> · thinking <level>`. During a run it reads
   `Next Agent Run uses <ref> · thinking <level>. This run keeps <ref> · <level>.`
   When a model switch adjusts a carried level, the notice adds `Adjusted <from> → <to>.`
+- **Amendment (CDA-516).** While no model is selected, one amber row takes the place of `Selected:`:
+  `No model selected · /login to sign in, /model to choose`. `Ctrl+T` and `Shift+Tab` give the
+  reason in the bottom border instead of changing the Thinking Level.
 - **Amendment (CDA-379).** The Footer's main row shows Session Usage and occupies the last
   interior row. It shows `↑ ↓ R W CH% $` and Context Tokens. A known cost carries `(sub)` when
   every Model Turn with a recorded cost is known to be subscription-backed or `(part sub)` when
@@ -1486,7 +1501,7 @@ coding-agent sessions [--repo-root <dir>] [--worktree <name>] [--json]
 3. `defaultModel` from the Effective Settings (ADR 0016 §3.3).
 4. The saved selection of the most recently active Session with a selection in the Repository Root.
 5. The equivalent history of the starting checkout, only when started with `--worktree`.
-6. Exit 2 with `No model: pass --model`.
+6. **Amendment (CDA-516).** None: the Session opens with no model.
 
 A legacy Session's last physical Model Turn supplies its selection when there is no
 `session_model_selected` record. A deliberate selection counts as activity. Opening a Session
@@ -1501,8 +1516,24 @@ for inspection does not advance its activity (§4.12).
   Model. A physical model needs usable provider configuration and Credential Status `ready`,
   `keyless` or `failing`. The offline check makes no network request and runs no Key Command.
   A saved Virtual Model needs its exact Extension registration. A failed check identifies the
-  source and reason, exits 2 without trying a lower-priority source, and releases the Session lock.
+  source and reason, and no lower-priority source is tried.
   A saved selection is checked after reading its file under the lock and before writing to it.
+- **Amendment (CDA-516).** What a failed check does depends on whether the person can put it right
+  from the Full-screen TUI, by signing in or by selecting another model:
+
+  | Source | Failed check | Result |
+  | --- | --- | --- |
+  | `--model` | any | exit 2 |
+  | a saved selection, of the opened Session or from history | any | opens with no model |
+  | `defaultModel` | its model has no credential | opens with no model |
+  | `defaultModel` | unknown, ambiguous, or an unusable provider configuration | exit 2: its file has to be fixed |
+
+  A start that opens says why in a Session notice (§7.2). An exit releases the Session lock.
+  Sessions that cannot be listed still exit 2, and so does a start off a terminal.
+- **Amendment (CDA-516).** With no model, nothing calls a model until the person selects one: Coding
+  Tasks and Manual Compaction are refused (§7.3). Signing in selects nothing by itself. Ctrl+N
+  keeps the Session without a model. Ctrl+R takes the target Session's selection when it is usable
+  and otherwise stays without one, with a notice. A selection takes effect at once, with no restart.
 - **Amendment (CDA-375).** Ctrl+N keeps the current selection. Ctrl+R checks the target Session's
   selection, and retains the current selection with a notice when the target has none or its
   selection is unusable. The retained selection stays in memory until the person makes a
@@ -2144,6 +2175,15 @@ On 2026-12-23, [Wayfinder: Stage 5 Group 2, MCP](https://datn-fit-hcmus.atlassia
 - **Flag `--no-mcp`** (§9.1): interactive only, skips `builtin:mcp` before `setup()` without
   affecting independent User Extensions. `--no-extensions` stays scoped to User Extensions. See
   ADR 0021 §7.4.
+
+On 2026-12-27, [CDA-516](https://datn-fit-hcmus.atlassian.net/browse/CDA-516) amended this record:
+
+- **Opening with no model** (§9.5, §4.11): with no candidate, with a saved selection that fails its
+  check, or with a `defaultModel` that has no credential, the TUI opens with no model instead of
+  exiting 2, so that a person can reach `/login`. An invalid `--model`, a `defaultModel` that has to
+  be fixed in its file, and `coding-agent run` keep exit 2.
+- **State and refusals** (§7.2, §7.3, §8.2): `session.model` is optional, `no_model` refuses Coding
+  Tasks and Manual Compaction, and the model row says how to get a model.
 
 ## Considered options
 

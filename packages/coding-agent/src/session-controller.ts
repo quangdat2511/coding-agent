@@ -15,7 +15,7 @@ import {
   type ModelAgentRuns,
   type OpenAgentRun,
   type RunModelSelection,
-  type SessionRunModel,
+  type SessionSelection,
   sessionRunModelOf,
 } from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
@@ -133,7 +133,9 @@ import {
 // The first physical Model Turn supplies the model for the optional naming request (ADR 0009 §4.10).
 
 export interface ControllerState {
-  readonly session: Pick<RunModelSelection, "model"> & {
+  readonly session: {
+    // Left out while no model is selected (ADR 0009 §9.5).
+    readonly model?: RunModelSelection["model"];
     readonly modelSelectionRevision?: number;
     readonly thinkingLevel?: ThinkingLevel | null;
     readonly thinkingLevels?: readonly ThinkingLevel[];
@@ -227,6 +229,8 @@ type FollowUpsWaiting = { readonly code: "follow_ups_waiting"; readonly count: n
 type Current = { readonly code: "current" };
 type EmptyText = { readonly code: "empty_text" };
 type Compacting = { readonly code: "compacting" };
+// No model is selected yet, so nothing can call one (ADR 0009 §9.5).
+type NoModel = { readonly code: "no_model" };
 type Reloading = { readonly code: "reloading" };
 // A `/login` or `/logout` is still running.
 type SigningIn = { readonly code: "signing_in" };
@@ -361,6 +365,7 @@ export interface ControllerActions {
         | EmptyText
         | RunActive
         | Compacting
+        | NoModel
         | Reloading
         | SigningIn
         | InvalidArgs
@@ -468,7 +473,7 @@ export interface ControllerActions {
     readonly reply: Promise<
       Reply<
         { readonly compactionId: string },
-        Stopping | Failed | RunActive | Compacting | FocusTooLong | NothingToCompact
+        Stopping | Failed | RunActive | Compacting | NoModel | FocusTooLong | NothingToCompact
       >
     >;
   };
@@ -588,7 +593,7 @@ export type ResumeRefusal =
 
 // A Session the controller can switch to. Its lock is taken and its file read, but nothing is
 // written to it yet. Either `open` and then `commit` are called, or `abandon` alone.
-export interface SessionSwitch extends SessionRunModel {
+export type SessionSwitch = SessionSelection & {
   // Opens the Session, which writes a resumed Session's crash patch (ADR 0009 §4.8, §5.5).
   open(): OpenedSession;
   // Called once the controller has switched: releases the previous Session's lock, after its last
@@ -596,7 +601,7 @@ export interface SessionSwitch extends SessionRunModel {
   commit(): void;
   // Called when the controller does not switch after all: releases this Session's lock.
   abandon(): void;
-}
+};
 
 type Switched<Refusal extends { readonly code: string }> = Reply<
   { readonly opened: SessionSwitch },
@@ -609,10 +614,10 @@ type Switched<Refusal extends { readonly code: string }> = Reply<
 export interface SessionSwitcher {
   list(): Promise<readonly SessionListEntry[]>;
   // A new Session, which keeps the current Session's model (ADR 0009 §9.5).
-  openNew(current: SessionRunModel): Promise<Switched<Failed>>;
+  openNew(current: SessionSelection): Promise<Switched<Failed>>;
   // Takes the Session's lock, then reads its file. The resumed Session takes its own model, or
   // keeps the current one with a Session notice when it has none or its model fails the checks.
-  resume(sessionId: string, current: SessionRunModel): Promise<Switched<ResumeRefusal>>;
+  resume(sessionId: string, current: SessionSelection): Promise<Switched<ResumeRefusal>>;
 }
 
 export type ExportSavedSession = (
@@ -671,7 +676,7 @@ export interface SessionExtensions {
   reload?(sessionId: string): Promise<SessionExtensionsReloadResult>;
 }
 
-export interface SessionControllerOptions extends SessionRunModel {
+export type SessionControllerOptions = SessionSelection & {
   readonly session: OpenedSession;
   // The canonical Repository Root.
   readonly root: string;
@@ -688,7 +693,7 @@ export interface SessionControllerOptions extends SessionRunModel {
   readonly logins?: ProviderLogins;
   readonly models?: {
     readonly check: (model: ModelId) => CheckedModel;
-    readonly list?: (current: ModelId) => SessionModelList;
+    readonly list?: (current: ModelId | undefined) => SessionModelList;
     readonly thinkingLevels?: (current: ModelId) => readonly ThinkingLevel[];
     readonly resolveReference?: (reference: string) => ModelId | undefined;
     readonly prepare: (model: SessionModelConfig) => ModelAgentRuns;
@@ -744,7 +749,7 @@ export interface SessionControllerOptions extends SessionRunModel {
   // Takes the choices of the Trust dialog (ADR 0020 §7.1). Left out, `trust.decide` is refused with
   // `write_failed`.
   readonly projectTrust?: Pick<ProjectTrust, "decide">;
-}
+};
 
 // The message of a Session Action's `failed` refusal when the controller has no SessionSwitcher.
 export const NO_SESSION_SWITCH = "Sessions cannot be switched here";
@@ -781,6 +786,10 @@ export function reloadAfterTrustNotice(reason: RunActive | Compacting | Failed):
 
 // The message of a refusal while a `/login` or `/logout` is still running.
 export const SIGN_IN_UNDER_WAY = "a sign-in is under way; try again once it ends";
+
+// The message of a refusal while no model is selected, where the reply has no `no_model` code.
+export const NO_MODEL_SELECTED =
+  "No model is selected. Run /login to sign in, then /model to choose one.";
 
 // The most Unicode code points of trimmed focus text that `session.compact` takes.
 const FOCUS_LIMIT = 2_000;
@@ -1021,7 +1030,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   const session = {
     id: opened.id,
     root: options.root,
-    model: { ...options.model },
+    model: options.model,
     thinkingLevel: options.thinkingLevel,
     cacheHitRate: undefined as number | undefined,
     subscriptionCosts: new Set<boolean>(),
@@ -1224,14 +1233,16 @@ export function createSessionController(options: SessionControllerOptions): Sess
     const ui = options.extensionUi?.state();
     const loginDialog = options.logins?.dialog();
     const shortcuts = heldShortcuts ?? ui?.shortcuts ?? [];
-    const thinkingLevels = options.models?.thinkingLevels?.(session.model);
+    const { model } = session;
+    const thinkingLevels =
+      model === undefined ? undefined : options.models?.thinkingLevels?.(model);
     return {
       session: {
         id: session.id,
         name: session.name,
         root: session.root,
         gitBranch,
-        model: redactModel(session.model, redact),
+        ...(model === undefined ? {} : { model: redactModel(model, redact) }),
         modelSelectionRevision,
         thinkingLevel: session.thinkingLevel ?? null,
         ...(thinkingLevels === undefined ? {} : { thinkingLevels }),
@@ -1340,6 +1351,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   function saveSelection(file: SessionFile, occurredAt: string): void {
+    if (session.model === undefined) return;
     const { provider, id } = session.model;
     const saved = persistedSelection;
     if (saved?.provider === provider && saved.id === id && saved.kind === "physical") return;
@@ -1628,8 +1640,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
         ? undefined
         : createWarmableTurnHandoff((captured) => cacheWarmer.start(captured));
     let currentRef: ActiveRun | undefined;
+    const { model } = session;
+    if (model === undefined || openRun === undefined) {
+      return { ok: false, message: NO_MODEL_SELECTED };
+    }
     try {
-      const checked = options.models?.check(session.model);
+      const checked = options.models?.check(model);
       if (checked?.ok === false) return { ok: false, message: checked.message };
       opened = openRun({
         systemPrompt: session.systemPrompt,
@@ -1669,7 +1685,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       maxModelTurns: options.limits.maxModelTurns,
       modelTurn: 0,
       selection: {
-        model: { ...session.model },
+        model: { ...model },
         ...(session.thinkingLevel === undefined ? {} : { thinkingLevel: session.thinkingLevel }),
       },
       adopt: true,
@@ -2105,6 +2121,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
         });
       return { ok: true, handled: true };
     }
+    // What is left is a Coding Task. It is refused before anything is written for it.
+    if (session.model === undefined) return refused("no_model");
     if (lookedUp.kind === "skill") {
       const skill = skillsByName.get(lookedUp.name);
       if (skill === undefined) {
@@ -2347,19 +2365,21 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return undefined;
   }
 
-  function currentRunModel(): SessionRunModel {
+  function currentSelection(): SessionSelection {
+    const { model, thinkingLevel } = session;
+    if (model === undefined || openRun === undefined) return { thinkingLevel };
     return {
       ...(modelConfig === undefined ? {} : { modelConfig }),
-      model: session.model,
-      ...(session.thinkingLevel === undefined ? {} : { thinkingLevel: session.thinkingLevel }),
+      model,
+      ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
       contextWindow: session.contextWindow,
       openRun,
       compact,
     };
   }
 
-  function useRunModel(next: SessionRunModel): void {
-    session.model = { ...next.model };
+  function useSelection(next: SessionSelection): void {
+    session.model = next.model;
     session.thinkingLevel = next.thinkingLevel;
     session.contextWindow = next.contextWindow;
     modelConfig = next.modelConfig;
@@ -2416,7 +2436,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         requested,
         checked.value.variant,
       );
-      useRunModel(
+      useSelection(
         sessionRunModelOf(
           models.prepare({
             ...checked.value,
@@ -2441,6 +2461,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   function notifySelectionChange(adjustment?: string): void {
+    const { model, thinkingLevel } = session;
+    if (model === undefined) return;
+    const next: RunModelSelection = { model, thinkingLevel };
     const describe = (selection: RunModelSelection, withLabel: boolean) => {
       const { provider, id } = selection.model;
       const level = selection.thinkingLevel ?? "default";
@@ -2448,8 +2471,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     };
     const message =
       active === undefined
-        ? `Model: ${describe(session, true)}`
-        : `Next Agent Run uses ${describe(session, true)}. This run keeps ${describe(active.selection, false)}.`;
+        ? `Model: ${describe(next, true)}`
+        : `Next Agent Run uses ${describe(next, true)}. This run keeps ${describe(active.selection, false)}.`;
     notify(adjustment === undefined ? message : `${message} ${adjustment}`);
   }
 
@@ -2469,6 +2492,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
     const models = options.models;
     if (models === undefined) return failed("Thinking Level selection is unavailable");
+    if (session.model === undefined) return failed(NO_MODEL_SELECTED);
     try {
       const checked = models.check(session.model);
       if (!checked.ok) return failed(checked.message);
@@ -2478,7 +2502,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
           return { ok: false, reason: { code: "unsupported", message: redact(reason) } };
         }
       }
-      useRunModel(
+      useSelection(
         sessionRunModelOf(
           models.prepare({
             ...checked.value,
@@ -2511,7 +2535,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     modelSelectionRevision += 1;
     session.id = opened.id;
     session.name = redact(opened.name ?? "");
-    useRunModel(next);
+    useSelection(next);
     session.systemPrompt = opened.systemPrompt;
     session.toolNames = opened.toolNames?.toSorted();
     session.transcript = opened.transcript ?? [];
@@ -2594,7 +2618,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }: ControllerActions["session.new"]["args"]): ControllerActions["session.new"]["reply"] {
     const previousSaved = onDisk;
     const switched = await switchTo(discard, "new", (sessions) =>
-      sessions.openNew(currentRunModel()),
+      sessions.openNew(currentSelection()),
     );
     if (!switched.ok) return redactValue(switched, redact);
     return { ok: true, sessionId: session.id, previousSaved };
@@ -2629,7 +2653,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       return refused("current");
     }
     const switched = await switchTo(discard, "resume", (sessions) =>
-      sessions.resume(sessionId, currentRunModel()),
+      sessions.resume(sessionId, currentSelection()),
     );
     if (!switched.ok) return redactValue(switched, redact);
     return ok;
@@ -2889,6 +2913,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if ([...trimmed].length > FOCUS_LIMIT) {
       return { ok: false, reason: { code: "focus_too_long", limit: FOCUS_LIMIT } };
     }
+    if (session.model === undefined) return refused("no_model");
     const abort = new AbortController();
     let begun: ManualCompactionStart;
     try {
@@ -3152,6 +3177,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
     deliverAs: QueuedKind,
     extensionMessage?: StoredExtensionMessage,
   ): Promise<ExtensionCommandActionResult> {
+    // Refused before the system prompt is synced, which can write to the Session file.
+    if (active === undefined && session.model === undefined) {
+      return { ok: false, code: "failed", message: NO_MODEL_SELECTED };
+    }
     if (active === undefined && systemPromptRevision !== toolRegistryRevision) {
       const synced = await syncSystemPromptForRun();
       const blocked = commandOperationalGuard();

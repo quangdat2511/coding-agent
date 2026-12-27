@@ -170,6 +170,19 @@ export interface SessionRunModel extends RunModelSelection {
   readonly compact?: CompactSession;
 }
 
+// A Session that has no model yet (ADR 0009 §9.5). It opens no Agent Run until one is selected, and
+// `thinkingLevel` is the level that the first selection carries.
+export interface NoModelSelected {
+  readonly model?: undefined;
+  readonly thinkingLevel?: ThinkingLevel;
+  readonly modelConfig?: undefined;
+  readonly openRun?: undefined;
+  readonly contextWindow?: undefined;
+  readonly compact?: undefined;
+}
+
+export type SessionSelection = SessionRunModel | NoModelSelected;
+
 export interface ModelAgentRuns {
   readonly modelConfig?: SessionModelConfig;
   readonly selection: RunModelSelection;

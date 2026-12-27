@@ -50,7 +50,7 @@ export function modelUnavailable(ref: string, blocked: boolean, label: string): 
 
 export function projectSessionModelList(
   snapshot: ProviderDirectorySnapshot,
-  current: ModelId,
+  current: ModelId | undefined,
   defaultRef: string | undefined,
   redact: Redact,
 ): SessionModelList {
@@ -90,7 +90,7 @@ export function projectSessionModelList(
             : canSelect
               ? null
               : redact(modelUnavailable(`${provider.id}/${id}`, blocked, provider.credentialLabel)),
-          current: current.provider === provider.id && current.id === id,
+          current: current?.provider === provider.id && current.id === id,
           isDefault: configured?.ok === true && configured.model === model,
           contextWindow: contextWindow ?? null,
           maxOutputTokens: maxOutputTokens ?? null,

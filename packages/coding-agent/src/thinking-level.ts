@@ -80,6 +80,15 @@ export interface LastModelTurnThinking {
   readonly thinkingLevel?: ThinkingLevel;
 }
 
+// The level a Session opens with, before a model adjusts it: the one its last Model Turn sent, or the
+// configured one when it has had no Model Turn.
+export function requestedOpeningLevel(
+  lastTurn: LastModelTurnThinking | undefined,
+  configuredThinkingLevel: () => ThinkingLevel | undefined,
+): ThinkingLevel | undefined {
+  return lastTurn === undefined ? configuredThinkingLevel() : lastTurn.thinkingLevel;
+}
+
 export function openingThinkingLevel(
   model: Model,
   lastTurn: LastModelTurnThinking | undefined,
@@ -88,7 +97,7 @@ export function openingThinkingLevel(
 ) {
   return carryThinkingLevel(
     model,
-    lastTurn === undefined ? configuredThinkingLevelFor(model) : lastTurn.thinkingLevel,
+    requestedOpeningLevel(lastTurn, () => configuredThinkingLevelFor(model)),
     variant,
   );
 }

@@ -503,6 +503,8 @@ TUI. In short:
   `run_active` otherwise. Automatic Compaction already covers a run.
 - The focus text is trimmed and holds at most 2,000 Unicode code points. Longer text is refused
   with `focus_too_long`, never cut. The focus text is not stored, because the notes reflect it.
+- **Amendment (CDA-516).** While no model is selected, the Action refuses with `no_model` (ADR 0009
+  §9.5).
 - Before any model call, the Action refuses with `nothing_to_compact` in three cases:
   1. The Transcript holds no Assistant Message.
   2. The estimate of the whole Transcript is within the Kept Messages budget.
