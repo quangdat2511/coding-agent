@@ -1013,9 +1013,10 @@ Only the crash and rebuild notices come back after a resume (§4.9).
   With no run active, either kind opens a run at once (§3.8). A failed open is refused with `failed`
   and adds no Session notice.
 - **Amendment (CDA-516).** While no model is selected, `session.submit` refuses a Coding Task and
-  `session.compact` refuses with `no_model`, before anything is written to the Session file. Slash
-  Commands that start no Coding Task still run. `thinking.set` and the Extension Actions that start
-  a Coding Task refuse with `failed` and the same reason.
+  `session.compact` refuses with `no_model`, before the controller writes any record of the Coding
+  Task or the Manual Compaction. An `input` hook runs before that refusal, so an entry it appends is
+  still kept (ADR 0011 §6.3). Slash Commands that start no Coding Task still run. `thinking.set` and
+  the Extension Actions that start a Coding Task refuse with `failed` and the same reason.
 - `run.cancel` names its Agent Run (§3.9). It is refused with `failed` only when the cancel cannot
   be dispatched or the Agent Run refuses it for a reason other than having settled. The reply is
   the only report, and no Session notice repeats it (CDA-184). `run.resolveApproval` mirrors ADR
