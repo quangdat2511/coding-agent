@@ -108,9 +108,11 @@ into rows: the redraw that resume uses. This record reuses it.
   miss Coding Tasks without saying so), `invalid_path` (the path does not end in `.html` or `.htm`,
   or it names a folder), `write_failed` (value-free, names the errno code), `stopping`.
 - It is allowed during an Agent Run and during a Manual Compaction, because it changes nothing in
-  the Session. **Amendment (CDA-385).** `/export` is refused while a Virtual Model picks a model. The
-  page is read as Resume reads the Session file, so it would show the waiting Coding Task as one that
-  Coding Agent stopped before it started.
+  the Session. **Amendment (CDA-385).** The Action, and so `/export`, refuses with `task_starting`
+  while a Coding Task is accepted and its Agent Run has not started, as when a Virtual Model picks a
+  model. The page is read as Resume reads the Session file, so it would show that Coding Task as one
+  that Coding Agent stopped first. The check uses the Session file as the export read it, because a
+  Coding Task can be accepted after the Action was called. It writes nothing.
 
 #### 4.2 `coding-agent export`
 

@@ -53,6 +53,9 @@ export interface SavedSession {
   readonly selection?: ModelSelection;
   // The Coding Tasks that opened no Agent Run (ADR 0009 §4.2).
   readonly notStartedTasks: number;
+  // The submission id of the last Coding Task when the file has no outcome for it. `log` shows it as
+  // cut off, which is wrong while a running process still starts it.
+  readonly pendingTask?: string;
   // Where the last well-formed line ends, when the file does not end in that line and a newline.
   readonly cutAt?: number;
 }
@@ -469,6 +472,7 @@ export function parseSavedSession(
   for (const call of openRoutingCalls.values()) {
     log.push({ type: "routing_call", ...call, accountingComplete: false });
   }
+  const pendingTask = pending;
   closePending();
   return {
     condition,
@@ -483,6 +487,7 @@ export function parseSavedSession(
     openRunIds: [...openRunIds],
     ...(selection === undefined ? {} : { selection }),
     notStartedTasks,
+    ...(pendingTask === undefined ? {} : { pendingTask }),
     ...(end + 1 === bytes.length ? {} : { cutAt: end }),
   };
 }

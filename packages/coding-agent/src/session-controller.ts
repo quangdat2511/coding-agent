@@ -267,6 +267,8 @@ export type ExportRefusal =
   | { readonly code: "nothing_to_export" }
   | { readonly code: "not_saved" }
   | { readonly code: "invalid_path" }
+  // A Coding Task was accepted and its Agent Run has not started.
+  | { readonly code: "task_starting" }
   // `errno` is the code of the failed read or write, such as "EACCES".
   | { readonly code: "write_failed"; readonly errno?: string };
 
@@ -633,6 +635,8 @@ export interface SessionSwitcher {
 export type ExportSavedSession = (
   sessionId: string,
   path: string | undefined,
+  // Asked about a Coding Task that has no outcome in the Session file as it was read.
+  acceptedHere: (submissionId: string) => boolean,
 ) => Promise<Reply<{ readonly path: string }, ExportRefusal>>;
 
 export type SessionExtensionsReloadResult =
@@ -1112,6 +1116,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // Aborts the routing under way: a Virtual Model picks the model of an accepted Coding Task. No
   // Agent Run is active yet, none opens and the Session does not change meanwhile.
   let routing: AbortController | undefined;
+  // The submission ids of the Coding Tasks that this process accepted.
+  const acceptedTasks = new Set<string>();
   // Set while a Session Action waits for the new Session's lock and file.
   let switching = false;
   // Set while extension lifecycle hooks run around a committed Session transition.
@@ -1405,6 +1411,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // Agent Run (ADR 0009 §4.5, §4.11).
   function acceptTask(text: string): string {
     const submissionId = newSubmissionId();
+    acceptedTasks.add(submissionId);
     const occurredAt = now();
     trySave((file) => {
       saveSelection(file, occurredAt);
@@ -2016,8 +2023,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   // `text` is given while it can still be a Slash Command. Only `/export` runs during a compaction.
-  // Only `/quit` goes on while a Virtual Model picks a model: it ends the routing as `app.quit` does
-  // (ADR 0014 §1.2).
+  // While a Virtual Model picks a model, `/quit` ends the routing as `app.quit` does (ADR 0014 §1.2),
+  // and `session.export` gives the refusal of `/export`.
   function submitGuard(text?: string) {
     if (stopping) return refused("stopping");
     if (transitioning) return failed(SWITCH_UNDER_WAY);
@@ -2026,7 +2033,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
     const command = found?.kind === "builtin" ? found.name : undefined;
     if (compaction !== undefined && command !== "export") return refused("compacting");
     if (signingIn()) return refused("signing_in");
-    if (routing !== undefined && command !== "quit") return failed(ROUTING_UNDER_WAY);
+    if (routing !== undefined && command !== "quit" && command !== "export") {
+      return failed(ROUTING_UNDER_WAY);
+    }
     return undefined;
   }
 
@@ -3186,7 +3195,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }: ControllerActions["session.export"]["args"]): ControllerActions["session.export"]["reply"] {
     if (stopping) return refused("stopping");
     if (sessionFile === undefined) return refused("not_saved");
-    const exported = await options.exportSession?.(session.id, path);
+    if (routing !== undefined) return refused("task_starting");
+    // A Coding Task can be accepted before the file is read, and its outcome saved after.
+    const exported = await options.exportSession?.(session.id, path, (submissionId) =>
+      acceptedTasks.has(submissionId),
+    );
     if (exported === undefined) return refused("nothing_to_export");
     return exported.ok ? { ok: true, path: redact(exported.path) } : exported;
   }

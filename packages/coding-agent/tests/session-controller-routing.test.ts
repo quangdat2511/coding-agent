@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -16,6 +16,7 @@ import {
   ROUTING_UNDER_WAY,
   type SessionControllerOptions,
 } from "../src/session-controller.ts";
+import { createSessionExporter } from "../src/session-export.ts";
 import { createSessionFile } from "../src/session-file.ts";
 import type { SessionLogEntry } from "../src/session-log.ts";
 import {
@@ -77,7 +78,16 @@ async function start(
   });
   let items = 0;
   let submissions = 0;
-  let exported = 0;
+  const pages = join(folder, "pages");
+  // Runs after the Action was accepted and before the exporter reads the Session file.
+  let beforeExport = async (): Promise<void> => undefined;
+  const exporter = createSessionExporter({
+    folder: sessionFileOptions(folder).folder,
+    cwd: pages,
+    redact: (text) => text,
+    buildInfo: { version: "0.0.0", commit: null },
+    now: () => "2026-12-24T00:00:00.000Z",
+  });
   const controller = createSessionController({
     session: {
       id: SAVED_SESSION_ID,
@@ -114,9 +124,9 @@ async function start(
           }),
       },
     },
-    exportSession: async () => {
-      exported += 1;
-      return { ok: true, path: "/work/page.html" };
+    exportSession: async (...asked) => {
+      await beforeExport();
+      return await exporter(...asked);
     },
     newItemId: () => `queued-${++items}`,
     newSubmissionId: () => `submission-${++submissions}`,
@@ -162,7 +172,10 @@ async function start(
     records,
     notices,
     folder,
-    exports: () => exported,
+    pages: () => readdir(pages).catch((): string[] => []),
+    holdExport: (hold: () => Promise<void>) => {
+      beforeExport = hold;
+    },
   };
 }
 
@@ -324,9 +337,6 @@ describe("a Coding Task on a Virtual Model", () => {
     } as const;
 
     expect(await session.submit("Another")).toEqual(refusal);
-    // Its page would show the waiting Coding Task as one that never started.
-    expect(await session.submit("/export")).toEqual(refusal);
-    expect(session.exports()).toBe(0);
     expect(await controller.act("model.select", FLASH)).toEqual(refusal);
     expect(await controller.act("model.cycle", { direction: "next" })).toEqual(refusal);
     expect(await controller.act("thinking.set", { level: null })).toEqual(refusal);
@@ -347,8 +357,57 @@ describe("a Coding Task on a Virtual Model", () => {
     await session.settle();
     await controller.idle();
     expect(session.requests).toHaveLength(1);
-    expect(await session.submit("/export")).toMatchObject({ ok: true, handled: true });
   });
+
+  it("exports no page while the model is being picked, by /export or by the Action", async () => {
+    const session = await start();
+    const { controller } = session;
+    const reply = session.submit("Fix it");
+    const { end } = await session.routed(1);
+    const refusal = { ok: false, reason: { code: "task_starting" } } as const;
+
+    expect(await session.submit("/export")).toEqual(refusal);
+    expect(await controller.act("session.export", {})).toEqual(refusal);
+    expect(await session.pages()).toEqual([]);
+
+    end(picked());
+    await reply;
+    expect(await session.submit("/export")).toMatchObject({ ok: true, handled: true });
+    expect(await session.pages()).toHaveLength(1);
+    await session.settle();
+  });
+
+  it.each(["virtual", "physical"] as const)(
+    "exports no page when a Coding Task on a %s model comes before the Session file is read",
+    async (selected) => {
+      const session = await start(selected);
+      const first = session.submit("First");
+      if (selected === "virtual") (await session.routed(1)).end(picked());
+      await first;
+      await session.settle();
+      await session.controller.idle();
+
+      let second: ReturnType<typeof session.submit> | undefined;
+      session.holdExport(async () => {
+        second = session.submit("Second");
+        if (selected === "virtual") await session.routed(2);
+      });
+      const exported = await session.submit("/export");
+      const shown = await Promise.all(
+        (await session.pages()).map((page) =>
+          readFile(join(session.folder, "pages", page), "utf8"),
+        ),
+      );
+      expect(shown.join("")).not.toContain("Coding Agent stopped first");
+      if (selected === "virtual") {
+        expect(exported).toEqual({ ok: false, reason: { code: "task_starting" } });
+        expect(shown).toEqual([]);
+        (await session.routed(2)).end(picked());
+      }
+      expect(await second).toMatchObject({ ok: true });
+      await session.settle();
+    },
+  );
 
   it("asks before /quit discards Follow-ups while the model is being picked", async () => {
     const session = await start();

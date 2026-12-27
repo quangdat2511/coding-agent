@@ -47,6 +47,9 @@ export interface ExportSessionOptions {
   readonly redact: Redact;
   readonly buildInfo: BuildInfo;
   readonly now: () => string;
+  // Whether this process accepted the Coding Task, so that one with no outcome in the file has not
+  // been cut off. Left out, the Session file is taken as it is.
+  readonly acceptedHere?: (submissionId: string) => boolean;
 }
 
 export type ExportSessionResult = Reply<
@@ -144,6 +147,9 @@ export async function exportSession(options: ExportSessionOptions): Promise<Expo
     const saved = parseSavedSession(bytes);
     if (saved === undefined) return refused({ code: "damaged" });
     if (saved.condition !== "readable") return refused({ code: saved.condition });
+    if (saved.pendingTask !== undefined && options.acceptedHere?.(saved.pendingTask)) {
+      return refused({ code: "task_starting" });
+    }
     const page = pageOf(sessionId, saved, options);
     await mkdir(dirname(path), { recursive: true });
     await replaceFile(path, page, FILE_MODE);
@@ -166,10 +172,10 @@ function conditionAsWriteFailed(
 export function createSessionExporter({
   folder,
   ...options
-}: Omit<ExportSessionOptions, "sessionFile" | "outputPath"> & {
+}: Omit<ExportSessionOptions, "sessionFile" | "outputPath" | "acceptedHere"> & {
   readonly folder: string;
 }): ExportSavedSession {
-  return async (sessionId, outputPath) => {
+  return async (sessionId, outputPath, acceptedHere) => {
     let sessionFile: string | undefined;
     try {
       sessionFile = savedSessionPath(folder, sessionId);
@@ -181,6 +187,7 @@ export function createSessionExporter({
       await exportSession({
         ...options,
         sessionFile,
+        acceptedHere,
         ...(outputPath === undefined ? {} : { outputPath }),
       }),
     );

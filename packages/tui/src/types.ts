@@ -482,6 +482,8 @@ type ExportRefusal =
   | { readonly code: "nothing_to_export" }
   | { readonly code: "not_saved" }
   | { readonly code: "invalid_path" }
+  // A Coding Task was accepted and its Agent Run has not started.
+  | { readonly code: "task_starting" }
   // `errno` is the code of the failed write, such as "EACCES".
   | { readonly code: "write_failed"; readonly errno?: string };
 

@@ -352,6 +352,8 @@ Compaction, because it reads the [Session file](#session-files) and changes noth
 - Provider credentials appear as `[redacted]`. The page still holds what the model read and wrote,
   so read it before you share it.
 - Before the first Coding Task there is no Session file, so nothing is written.
+- While a Coding Task is starting, for example while a [Virtual Model](#virtual-models) picks a model,
+  the export is refused. It works again once the Agent Run has started.
 - A Session that is not being saved, for example after a write to its file failed, is refused: the
   page would miss the Coding Tasks that are only in memory.
 
@@ -1236,7 +1238,7 @@ It prints the absolute path of the page on standard output.
 - Only the Sessions of the Repository Root, or of the Worktree, are searched. An id that starts
   more than one of them exits 2 with the candidates.
 - It takes no Session lock, so it also exports a Session that another Coding Agent has open, as far
-  as that Session is saved.
+  as that Session is saved. A Coding Task that is starting there appears as one that did not start.
 - A `damaged` or `newer` Session is refused, as when it is resumed.
 - No Extension is loaded, so Extension Tool Results show their text, and the page says so.
 - It reads no Settings File, Models File, Credentials File or Trust Store and makes no network
