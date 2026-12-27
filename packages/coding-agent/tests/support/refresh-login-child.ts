@@ -14,9 +14,11 @@ if (!home || !origin || !name) throw new Error("missing test configuration");
 const env = {
   CODING_AGENT_HOME: home,
   XAI_API_KEY: "environment-key",
+  // Use glob character classes so the logged command contains no fixture token verbatim.
   CODING_AGENT_VERIFICATION_COMMAND:
-    "token_pattern='(original|rotated)-(access|refresh)'; " +
-    "if [[ -v XAI_API_KEY || $(export -p) =~ $token_pattern ]]; then exit 1; fi; " +
+    'exported=$(export -p) || exit 1; case "$exported" in ' +
+    "*XAI_API_KEY=*|*[o]riginal-access*|*[o]riginal-refresh*|*[r]otated-access*|*[r]otated-refresh*) " +
+    "exit 1;; esac; " +
     "echo 'Provider credentials absent from child environment'",
 };
 const startup = createProviderDirectoryStartup(captureCredentialSnapshot(env), {
