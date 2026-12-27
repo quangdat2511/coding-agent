@@ -774,6 +774,18 @@ On 2026-12-21, [Wayfinder: Stage 5 Group 1, Session export and Project trust](ht
   Compaction, and are never queued. Every submission is refused with `signing_in` until they end
   (ADR 0009 §7.3).
 
+On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetry](https://datn-fit-hcmus.atlassian.net/browse/CDA-518) ([ADR 0022](./0022-crash-logs-bug-reports-and-diagnostics.md)) amended this record:
+
+- **Built-in Slash Commands `/debug` and `/bug-report`** (§1.2, §2.2): adds `/debug` (`"Write a
+  Debug Log for this computer"`, no arguments, refused with `invalid_args` if given arguments) and
+  `/bug-report` (`"Write a redacted Bug Report to share"`, `argumentHint: "[path]"`), delegating to
+  JSON-only `debug.write` and `bugReport.write` Actions with no new `Client Action`. Both run
+  during an active Agent Run and during a Manual Compaction, and work without a saved Session file
+  or selected model. Any Extension Command or Prompt Template named `debug` or `bug-report` is
+  shadowed with the existing warning. Slash command and Prompt Template notices adapt into
+  `ResourceDiagnostic` / `DiagnosticStore` without changing internal diagnostic codes (ADR 0022 §5,
+  §8.2).
+
 ## Evidence behind this record
 
 - **Observed in Pi source** (`earendil-works/pi` `main` commit

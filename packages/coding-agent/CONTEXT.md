@@ -398,6 +398,65 @@ Read-only data addressed by URI and exposed on demand by an MCP Server through `
 resource meta-tools, distinct from repository files and Skills.
 _Avoid_: MCP file, attachment, context item
 
+### Crash Logs and Diagnostics
+
+<!-- Amendment (CDA-529) -->
+
+**Crash Log**:
+A local, redacted post-mortem record that Coding Agent writes under `<CODING_AGENT_HOME>` when an
+unhandled internal error forces the process to end with exit code `70`. It never holds credentials,
+raw environment variables, or Session text, and is distinct from a Session file and a Bug Report.
+_Avoid_: Crash dump, core dump, error log, debug log
+
+**Resource Diagnostic**:
+A normalized, redacted record of a warning, error, collision, or informational event produced while
+discovering, loading, reloading, or running Coding Agent's resources and runtime subsystems, kept in
+memory for presentation and inspection without leaking secret values.
+_Avoid_: Startup notice, log entry, error toast, system alert
+
+**Resource Collision**:
+A Resource Diagnostic recording that two or more Extensions, Skills, Prompt Templates, Slash
+Commands, Extension Shortcuts, Model Providers, or MCP definitions claimed the same name or binding,
+naming both the winner kept in effect and each loser that was skipped or renamed.
+_Avoid_: Duplicate error, conflict warning, shadow notice
+
+**Diagnostic Store**:
+The bounded in-memory collection owned by Coding Agent that retains the active startup or reload
+Resource Diagnostics alongside recent runtime diagnostics for TUI presentation, `/debug`, and bug
+reports, without persisting ephemeral notices in Session files.
+_Avoid_: Error log, notice history, event buffer
+
+**Bug Report**:
+A local, redacted Markdown file about Coding Agent's state and recent problems that a person asks
+for, reads, and may choose to share. It holds no Session text.
+_Avoid_: Crash report, support bundle, diagnostics dump
+
+**Debug Log**:
+A local, redacted JSON file that `/debug` writes so a person can investigate Coding Agent on their
+own computer. It is distinct from a Crash Log and a Bug Report.
+_Avoid_: Trace, session log, debug dump
+
+### Telemetry
+
+<!-- Amendment (CDA-529) -->
+
+**Install Telemetry**:
+Optional startup install/update reporting controlled globally by `enableInstallTelemetry`, disabled
+offline and in headless runs, and shipped with no hard-coded external endpoint.
+_Avoid_: Phone-home, analytics, usage tracking
+
+**Provider Attribution**:
+Optional client-identifying HTTP headers attached to Model Provider requests (such as OpenRouter
+`HTTP-Referer`, `X-OpenRouter-Title`, and `X-OpenRouter-Categories`) when `enableInstallTelemetry`
+is enabled in interactive mode, distinct from functional provider session headers such as
+`x-opencode-session`.
+_Avoid_: Provider telemetry, tracking headers, session headers
+
+**Local Telemetry Trace**:
+An optional, locally stored, redacted JSONL file of settled Telemetry Spans written only when opted
+in interactively, distinct from a Debug Log, Crash Log, and Session file.
+_Avoid_: Trace dump, OTLP export, debug log, session log
+
 ### Evaluation
 
 **TerminalBench Evaluation**:

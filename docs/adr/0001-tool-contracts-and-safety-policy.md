@@ -495,6 +495,27 @@ On 2026-12-21, [Wayfinder: Stage 5 Group 3, PowerShell tool](https://datn-fit-hc
   parent environment and strictly before setting `CI=1` / `TERM=dumb` and before Credential
   Isolation stripping, so non-inheritance remains unbypassable.
 
+On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetry](https://datn-fit-hcmus.atlassian.net/browse/CDA-518) ([ADR 0022](./0022-crash-logs-bug-reports-and-diagnostics.md), [ADR 0023](./0023-telemetry.md)) amended this record:
+
+- **Hoisted process-wide `AddOnlyRedactor`, AI diagnostic redaction, and `bug-report` seeding**
+  (§8, ADR 0022 §§4, 6, 8): `cli.ts` creates one process-wide `AddOnlyRedactor` right after the
+  startup credential snapshot and threads it through `prepareDirectoryStartup`, `Models File`,
+  `Key Command`, `Provider Login`, and `builtin:mcp`, ensuring every Crash Log, Debug Log, Bug
+  Report, `stderr` crash banner, and `AssistantMessageDiagnostic` passes through
+  `withoutControls()` -> `AddOnlyRedactor` -> sensitive header/query scrubbing. `@coding-agent/ai`
+  applies Layer 1 allow-list and secret-pattern scrubbing before attaching
+  `AssistantMessageDiagnostic`, and `model-port.ts` applies Layer 2 process-wide redaction before
+  events reach `agent-core`. Standalone `coding-agent bug-report` may read the Credentials File and
+  MCP Auth Store solely to seed its `AddOnlyRedactor` (never refreshing tokens, writing either
+  file, or emitting any credential value).
+- **Telemetry privacy invariants** (§8, ADR 0023 §§2, 4, 5, 6): `SpanStatus` structurally omits
+  free-form `error.message` (recording only `error.name` on uncaught throws and explicit
+  low-cardinality codes); built-in `coding_agent.*` Span Schemas declare zero `sensitive: true`
+  attributes and exclude prompts, Assistant Message text, tool args/results, paths, commands,
+  headers, and credentials; `JsonlFileTelemetryContext` runs defensive redaction and path scrubbing
+  before writing `0o600` files; and any future Install Telemetry endpoint payload is restricted to
+  non-sensitive runtime metadata (`version`, `platform`, `arch`, `runtime`).
+
 ### 8. Credential Isolation for Tool and Verification Processes
 
 Coding Agent authenticates to Model Providers with credentials that can come from built-in environment variables, environment variables declared in the Models File, or other configured credential sources. `bash` (§3), `grep`, `find`, managed-binary extraction and version probes ([ADR 0010](./0010-managed-binary-acquisition-for-grep-and-find.md)), and the Verification Runner ([ADR 0003](./0003-mvp-context-planning-verification-and-session-memory.md) §3) start child processes on the model's behalf. Under the `"auto-approve"` policy (§4) with network access these children run unattended, so one that obtains a credential can send it anywhere; even under `"ask"`, a credential copied into a Tool Result enters the transcript, the Run Event log, and any exported trajectory. The credential reaches Coding Agent only because a launching process placed it in the environment Coding Agent inherits, so how the launcher holds it is part of the problem and cannot be fully solved inside Coding Agent. What this section can require therefore depends on the Approval Policy, and the guarantee is stated per policy below rather than as one absolute.

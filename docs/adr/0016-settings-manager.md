@@ -851,6 +851,22 @@ On 2026-12-21, [Wayfinder: Stage 5 Group 3, PowerShell tool](https://datn-fit-hc
 - **`ExtensionAPI.getSettings().defaultTools`** (§5.2): `ExtensionSettingsSnapshot` adds
   `defaultTools: readonly string[]` (composed from settings; headless returns the 7 defaults).
 
+On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetry](https://datn-fit-hcmus.atlassian.net/browse/CDA-518) ([ADR 0022](./0022-crash-logs-bug-reports-and-diagnostics.md), [ADR 0023](./0023-telemetry.md)) amended this record:
+
+- **New `Telemetry` section (`enableInstallTelemetry` and `enableLocalTelemetryTrace`)** (§1.4,
+  §2.5, §3.1, §5.1, §5.2, ADR 0023 §§5.2, 6.1): appends a `Telemetry` section (`id: "telemetry"`,
+  `title: "Telemetry"`) at the end of `SETTINGS_CATALOG` (after `Project Trust`) containing:
+  - `enableInstallTelemetry` (`defaultValue: true`, `globalOnly: true`, `headlessRelevant: false`,
+    `applies: "next_run"`, env override `CODING_AGENT_TELEMETRY` accepting `true | 1 | yes | false
+    | 0 | no`, value-free diagnostic on invalid values).
+  - `enableLocalTelemetryTrace` (`defaultValue: false`, `globalOnly: true`, `headlessRelevant:
+    false`, `applies: "next_run"`, env override `CODING_AGENT_TELEMETRY_TRACE` accepting `true | 1
+    | yes | false | 0 | no`, value-free diagnostic on invalid values).
+  - Both keys are omitted from `ExtensionSettingsSnapshot` (`ExtensionAPI.getSettings()`), matching
+    `defaultProjectTrust`.
+- **Unified diagnostic adapter** (ADR 0022 §5): Settings diagnostics adapt into
+  `ResourceDiagnostic` / `DiagnosticStore` while preserving all ADR 0016 value-free rules.
+
 ## Evidence behind this record
 
 - **Observed in primary source** (captured in `docs/research/pi-settings-manager.md` on throwaway

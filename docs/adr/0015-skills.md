@@ -926,6 +926,13 @@ On 2026-12-21, [Wayfinder: Stage 5 Group 3, PowerShell tool](https://datn-fit-hc
 - **`read_skill` is not a Built-in Tool** (§6.1): `read_skill` is not selectable or removable via
   `defaultTools` or `--tools`; its registration depends solely on readable Skills and `--no-skills`.
 
+On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetry](https://datn-fit-hcmus.atlassian.net/browse/CDA-518) ([ADR 0022](./0022-crash-logs-bug-reports-and-diagnostics.md) §5) amended this record:
+
+- **Unified diagnostic adapter** (§1, §2, §6): Skill discovery, frontmatter validation, collision,
+  and `Skill Catalog` truncation diagnostics adapt into the internal `ResourceDiagnostic` /
+  `ResourceCollision` / `DiagnosticStore` without changing internal strongly-typed Skill diagnostic
+  codes or precedence rules.
+
 ## Evidence behind this record
 
 - **Observed in primary sources** (captured in `docs/research/skills-pi-reference.md` on throwaway

@@ -960,6 +960,21 @@ On 2026-12-21, [Wayfinder: Stage 5 Group 3, PowerShell tool](https://datn-fit-hc
   `2` under `--profile terminalbench` (matching `--extension`), keeping TerminalBench Evaluation
   runs strictly invariant.
 
+On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetry](https://datn-fit-hcmus.atlassian.net/browse/CDA-518) ([ADR 0022](./0022-crash-logs-bug-reports-and-diagnostics.md), [ADR 0023](./0023-telemetry.md)) amended this record:
+
+- **Headless and `--profile terminalbench` isolation for diagnostics and telemetry** (§2, §3, §4,
+  §5): `coding-agent run` keeps its fixed CLI flags (no test-only crash flags, no `--offline`
+  flag), closed exit codes (`0 | 1 | 2 | 70 | 130`), and `events.jsonl` `schemaVersion: 2`.
+  `run-files.ts` strips `AssistantMessage.diagnostics` before writing `events.jsonl`. On an
+  unhandled exit-`70` crash, a best-effort `0o600` Crash Log may be written under
+  `<CODING_AGENT_HOME>/logs/` without touching `--output-dir` or `repoRoot`. Install Telemetry,
+  Provider Attribution headers, `enableLocalTelemetryTrace`, `CODING_AGENT_TELEMETRY_TRACE`, and
+  `CODING_AGENT_TELEMETRY_FILE` are unconditionally disabled/ignored in all headless runs
+  (`--profile default` and `--profile terminalbench`), while functional OpenCode Go headers
+  (`x-opencode-session`, `user-agent`) remain active (ADR 0007 §6). `build:artifact` and
+  `artifact-manifest.json` remain Linux-only, while `scripts/smoke-compiled-binary.ts` adds
+  zero-network probes for `bug-report` and `--profile terminalbench` telemetry isolation.
+
 ## Dependencies
 
 This protocol relies on two behaviors that belong to other decisions. It states what it needs from

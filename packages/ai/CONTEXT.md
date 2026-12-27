@@ -104,3 +104,27 @@ _Avoid_: Cache TTL, cache expiry, warm window
 How much a model is asked to reason before it answers: off, low, medium, high, or max. It is optional; without one, the Model Provider's own default applies.
 _Avoid_: Reasoning effort, thinking budget, effort level
 
+<!-- Amendment (CDA-529) -->
+
+**Assistant Message Diagnostic**:
+A redacted structured record attached to an Assistant Message or model stream failure describing a provider transport failure, recovery, or error finish condition, kept for inspection and never sent back to a Model Provider.
+_Avoid_: Provider error log, raw API error, debug metadata
+
+### Telemetry
+
+**Telemetry Context**:
+A process-local handle through which operations open Telemetry Spans without coupling callers to any telemetry backend. It is never persisted in a Session file, Transcript, or evaluation artifact.
+_Avoid_: Tracer, logger, Context (the model request payload)
+
+**Telemetry Span**:
+A passive, scoped record of one operation's execution, parent relationship, primitive attributes, Span Events, and settlement status, owned by the call that opened it and settled when that call finishes.
+_Avoid_: Trace, log entry, Run Event
+
+**Span Event**:
+An ordered, named annotation with primitive attributes attached to an open Telemetry Span before settlement.
+_Avoid_: Event, Run Event, Model Stream Event
+
+**Span Schema**:
+A versioned, declarative catalog of Telemetry Span names, allowed parents, attributes, and Span Events used to check instrumentation vocabulary and enforce privacy and cardinality bounds.
+_Avoid_: Trace schema, log format, event protocol
+

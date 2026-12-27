@@ -2185,6 +2185,23 @@ On 2026-12-27, [CDA-516](https://datn-fit-hcmus.atlassian.net/browse/CDA-516) am
 - **State and refusals** (§7.2, §7.3, §8.2): `session.model` is optional, `no_model` refuses Coding
   Tasks and Manual Compaction, and the model row says how to get a model.
 
+On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetry](https://datn-fit-hcmus.atlassian.net/browse/CDA-518) ([ADR 0022](./0022-crash-logs-bug-reports-and-diagnostics.md)) amended this record:
+
+- **Session file `SCHEMA_VERSION = 3` for `AssistantMessage.diagnostics`** (§4.2, §4.9): optional
+  redacted `AssistantMessage.diagnostics` is persisted inside `assistant_message_completed` when
+  non-empty under `SCHEMA_VERSION = 3` (adding `"diagnostics"`, `"timestamp"`, and `"stack"` to
+  `STRUCTURAL_KEYS` in `stored-events.ts`, backward-compatible with v1/v2 readers when omitted,
+  never replayed to Model Providers, and ignored by ADR 0019 Session Export). Startup and reload
+  Resource Diagnostic notices remain ephemeral in the `Session view` and are never written to the
+  Session file.
+- **Actions `debug.write` and `bugReport.write`** (§7.3): JSON-only Session Controller Actions with
+  no new `Client Action`, allowed during an active Agent Run and during a Manual Compaction, and
+  allowed without a saved Session file or selected model. See ADR 0022 §8.2.
+- **Standalone CLI `coding-agent bug-report`** (§9): `coding-agent bug-report [--output <file>]
+  [--session <id>] [--repo-root <dir>]` writes a local redacted Markdown Bug Report without loading
+  Extensions, starting child processes, using the network, or taking a Session lock, exiting `0`,
+  `1`, or `2`. See ADR 0022 §8.3.
+
 ## Considered options
 
 - **A `steer` command that pushes Steers into the Agent Run**, as the proposal named it. A pushed
