@@ -17,6 +17,7 @@ import type { McpServerConfig } from "../../src/mcp/config.ts";
 import { createMcpExtension, type McpExtensionOptions } from "../../src/mcp/extension.ts";
 import { McpAuthRequiredError } from "../../src/mcp/http-transport.ts";
 import type { McpClientSdk } from "../../src/mcp/sdk.ts";
+import type { ProjectTrustState } from "../../src/trust/project-trust.ts";
 
 // Runs `builtin:mcp` in the real Extension runtime and Extension UI store. Only the MCP Servers are
 // fake: each connection is one that a test controls.
@@ -101,6 +102,8 @@ export interface McpHarnessOptions {
   readonly globalConfig?: Readonly<Record<string, unknown>>;
   readonly repoConfig?: Readonly<Record<string, unknown>>;
   readonly trusted?: boolean;
+  // Replaces the fixed answer of `trusted`, for tests in which the decision changes.
+  readonly projectTrust?: McpExtensionOptions["projectTrust"];
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly baseTools?: ToolRegistry;
   readonly otherBuiltins?: readonly HostedBuiltinExtension[];
@@ -111,9 +114,9 @@ export interface McpHarnessOptions {
 
 const emptyRegistry: ToolRegistry = { get: () => undefined, list: () => [] };
 
-const stateOf = (trusted: boolean) => ({
-  decision: trusted ? ("trusted" as const) : ("untrusted" as const),
-  source: "saved" as const,
+const stateOf = (trusted: boolean): ProjectTrustState => ({
+  decision: trusted ? "trusted" : "untrusted",
+  source: "saved",
   ask: false,
   resources: [],
 });
@@ -154,7 +157,11 @@ export async function mcpHarness(options: McpHarnessOptions = {}) {
   const mcp = createMcpExtension({
     home,
     repoRoot,
-    projectTrust: { isTrusted: () => trust.trusted, state: () => stateOf(trust.trusted) },
+    projectTrust: options.projectTrust ?? {
+      isTrusted: () => trust.trusted,
+      state: () => stateOf(trust.trusted),
+      subscribe: () => () => undefined,
+    },
     env: options.env ?? {},
     redactor,
     clientVersion: "0.0.0-test",

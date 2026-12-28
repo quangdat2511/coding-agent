@@ -162,6 +162,34 @@ describe("/mcp reconnect", () => {
     expect(mcp.status()).toEqual({ text: "MCP: 1/1", tone: "meta" });
   });
 
+  it("reports a failure only as the commands' own replies when two overlap", async () => {
+    let failing = false;
+    const attempts: PromiseWithResolvers<void>[] = [];
+    const docs = fakeServer({
+      onConnect: async (_config, signal) => {
+        if (!failing) return;
+        const attempt = Promise.withResolvers<void>();
+        attempts.push(attempt);
+        signal.addEventListener("abort", () => attempt.reject(new Error("aborted")));
+        await attempt.promise;
+      },
+    });
+    const mcp = await open({ servers: { docs }, globalConfig: { docs: stdio() } });
+    failing = true;
+
+    const first = mcp.run("reconnect docs");
+    await until(() => attempts.length === 1, "the first attempt");
+    const second = mcp.run("reconnect docs");
+    await first;
+    await until(() => attempts.length === 2, "the second attempt");
+    mcp.notices.length = 0;
+    attempts[1]?.reject(new Error("down"));
+    await second;
+    expect(mcp.notices).toEqual([
+      'error: MCP server "docs" failed to connect. Run /mcp status docs for details.',
+    ]);
+  });
+
   it("asks which enabled server when none is named, and refuses a disabled one", async () => {
     const mcp = await open({
       servers: { ok: fakeServer(), down: fakeServer({ onConnect: () => needsAuth("remote") }) },

@@ -65,7 +65,7 @@ coding-agent [--model <model-reference>] [--provider <provider>] [--thinking <le
 | `--session <id>` | optional | reopen a Session by its id, or the start of it, from any folder |
 | `--extension <path>` | optional | repeatable; load an extension file or directory |
 | `--no-extensions` | optional | disable auto-discovery while keeping explicit `--extension <path>` entries |
-| `--no-mcp` | optional | start without [MCP](#mcp-servers): no MCP file is read, no server starts, and `/mcp` is absent |
+| `--no-mcp` | optional | start without [MCP](#mcp-servers): no MCP Configuration File is read, no server starts, and `/mcp` is absent |
 | `--trust-project` | optional | trust the repository for this process, so that its Gated Resources load. Nothing is saved |
 | `--no-trust-project` | optional | do not trust the repository for this process, whatever decision is saved |
 | `--trust-repo-extensions` | optional | trust only the repository-local extensions under `.coding-agent/extensions/`, for this process |
@@ -1128,11 +1128,11 @@ File. In `coding-agent run`, the copy has the checked `compaction` and `retry` v
 `cacheWarming: "off"`, and the defaults of every other key, whatever the Global Settings File
 says.
 
-## MCP servers
+## MCP Servers
 
 The Full-screen TUI connects to Model Context Protocol servers and offers their tools to the model
 ([ADR 0021](../../docs/adr/0021-mcp.md)). The Built-in Extension `builtin:mcp` in
-`src/mcp/extension.ts` does this. `coding-agent run` never reads an MCP file.
+`src/mcp/extension.ts` does this. `coding-agent run` never reads an MCP Configuration File.
 
 Servers are declared under `mcpServers` in `<CODING_AGENT_HOME>/mcp.json`, and in
 `<repoRoot>/.coding-agent/mcp.json` once [Project Trust](#running-interactively) allows it:

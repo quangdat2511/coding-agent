@@ -4,17 +4,11 @@ import type {
   ExtensionAPI,
   ExtensionNotifyLevel,
   ExtensionStyledLine,
-  ExtensionToolDefinition,
   ExtensionUIContext,
 } from "../extensions/public.ts";
 import type { BuiltinExtensionHost, HostedBuiltinExtension } from "../extensions/runtime.ts";
 import type { ProjectTrust } from "../trust/project-trust.ts";
-import {
-  deleteMcpAuthEntry,
-  mcpAuthEntryKey,
-  readMcpAuthStore,
-  statMcpAuthStoreMtime,
-} from "./auth-store.ts";
+import { deleteMcpAuthEntry, mcpAuthEntryKey } from "./auth-store.ts";
 import {
   McpClientManager,
   type McpClientManagerOptions,
@@ -23,24 +17,22 @@ import {
 } from "./client-manager.ts";
 import { createMcpCommand, type McpCommandPort, type McpServerView } from "./command.ts";
 import {
-  hasStaticAuthorizationHeader,
   type LoadedMcpConfig,
   loadMcpConfig,
   type McpConfigDiagnostic,
-  type McpHttpServerConfig,
   type McpServerConfig,
   setMcpServerEnabled,
 } from "./config.ts";
 import { createMcpLogger, mcpLogFilePath } from "./logger.ts";
 import { runMcpOAuthLogin } from "./oauth-callback.ts";
 import { createMcpProgressTracker } from "./render.ts";
-import { createMcpResourceTools, type McpResourceRequest } from "./resources.ts";
+import { createMcpSignIns, usesOAuth } from "./sign-ins.ts";
 import { redactedLine, shorten } from "./text.ts";
-import { adaptMcpTools } from "./tool-adapter.ts";
-import { globalMcpConfigPath, MCP_GATED_RESOURCE_ID } from "./trust.ts";
+import { createMcpToolSync } from "./tool-sync.ts";
+import { globalMcpConfigPath, MCP_GATED_RESOURCE_ID, MCP_UNTRUSTED_REPO_NOTICE } from "./trust.ts";
 
 // `builtin:mcp`, the Built-in Extension that connects a Session to its MCP Servers (ADR 0021). Only
-// the interactive path composes it, so `coding-agent run` never reads an MCP file.
+// the interactive path composes it, so `coding-agent run` never reads an MCP Configuration File.
 
 export const MCP_EXTENSION_ID = "builtin:mcp";
 
@@ -50,7 +42,7 @@ const LAST_ERROR_LENGTH = 500;
 export interface McpExtensionOptions {
   readonly home: string;
   readonly repoRoot: string;
-  readonly projectTrust: Pick<ProjectTrust, "isTrusted" | "state">;
+  readonly projectTrust: Pick<ProjectTrust, "isTrusted" | "state" | "subscribe">;
   // What `${VAR}` in the MCP Configuration Files reads. Provider credentials are already scrubbed.
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly redactor: AddOnlyRedactor;
@@ -128,30 +120,11 @@ export function mcpStatusLine(
   ];
 }
 
-const usesOAuth = (config: McpServerConfig): config is McpHttpServerConfig =>
-  config.transport === "streamable-http" && !hasStaticAuthorizationHeader(config.headers);
-
 // Arguments and queries can hold secrets that no redactor knows.
 function targetOf(config: McpServerConfig): string {
   if (config.transport === "stdio") return config.command;
   const { origin, pathname } = new URL(config.url);
   return `${origin}${pathname}`;
-}
-
-const toolKey = (server: string, rawName: string): string => `${server}\0${rawName}`;
-
-interface TriedSignIn {
-  // The time of the file, which tells cheaply that nothing changed.
-  readonly modified: number | undefined;
-  readonly token?: string;
-  readonly scope?: string;
-}
-
-// An Authorization Server may leave the scope out, and then only a request can tell.
-function coversScope(granted: string | undefined, required: string | undefined): boolean {
-  if (granted === undefined || required === undefined) return true;
-  const scopes = new Set(granted.split(/\s+/));
-  return required.split(/\s+/).every((scope) => scope === "" || scopes.has(scope));
 }
 
 async function unlessAborted(work: Promise<unknown>, signal: AbortSignal): Promise<void> {
@@ -180,15 +153,11 @@ function setupMcp(
   let started = false;
   let stopped = false;
   let config: LoadedMcpConfig | undefined;
-  // By the name each tool is registered under, what the registered definition was made from.
-  let registered = new Map<string, string>();
-  let fingerprints: ReadonlyMap<string, string> = new Map();
   const reportedWarnings = new Set<string>();
-  // Servers that a `/mcp` command is connecting. The command reports their outcome itself.
-  const commanded = new Set<string>();
-  // The MCP Auth Store as each server that needs a sign-in last tried it.
-  const triedSignIns = new Map<string, Promise<TriedSignIn>>();
-  const states = new Map<string, McpServerState>();
+  // How many `/mcp` commands are connecting each server. They report its outcome themselves.
+  const commanded = new Map<string, number>();
+  // Whether this load has said that it skipped the Repository MCP Configuration File.
+  let skipReported = false;
   let activeLogin: { readonly server: string; readonly abort: AbortController } | undefined;
 
   // Connections outlive the hook that gave `ui`, which throws once an Extension Reload is over.
@@ -213,15 +182,7 @@ function setupMcp(
     logger,
     ...options.clientManager,
     onStateChanged: (server) => {
-      const { name, state, requiredScope } = server;
-      const previous = states.get(name);
-      states.set(name, state);
-      // A token saved while the server connects is new to it. One that the server refused for its
-      // scope, or stopped accepting later, is not.
-      const connecting = state === "connecting" || state === "reconnecting";
-      const refused =
-        state === "auth_required" && (requiredScope !== undefined || previous === "connected");
-      if (connecting || refused) triedSignIns.set(name, readSignIn(server));
+      signIns.observe(server);
       syncTools();
       showStatus();
     },
@@ -232,6 +193,7 @@ function setupMcp(
       notify(message, level);
     },
   });
+  const signIns = createMcpSignIns({ home, redactor, manager });
 
   function showStatus(): void {
     withUi((current) => current.setStatus(STATUS_KEY, mcpStatusLine(manager.getAllSnapshots())));
@@ -245,175 +207,51 @@ function setupMcp(
     redact,
   });
 
-  // Reconnects the servers that wait for a sign-in when another Session or Worktree has saved
-  // tokens for them since they last tried (ADR 0021 §3.4).
-  async function reconnectSignedIn(only?: string): Promise<void> {
-    const waiting = manager
-      .getAllSnapshots()
-      .filter(({ name, state }) => state === "auth_required" && (only ?? name) === name);
-    if (waiting.length === 0) return;
-    const modified = await statMcpAuthStoreMtime(home);
-    await Promise.all(
-      waiting.map(async (server) => {
-        const { name, requiredScope } = server;
-        const tried = await triedSignIns.get(name);
-        if (tried?.modified === modified) return;
-        const found = await readSignIn(server);
-        // Another caller may have reconnected the server meanwhile.
-        if (manager.getServerSnapshot(name)?.state !== "auth_required") return;
-        // The same token again: the file changed for another server.
-        triedSignIns.set(name, Promise.resolve(found));
-        if (found.token === undefined || found.token === tried?.token) return;
-        if (!coversScope(found.scope, requiredScope)) return;
-        await manager.reconnectServer(name).catch(() => undefined);
-      }),
-    );
-  }
-
-  async function readSignIn({ name, config: server }: McpServerSnapshot): Promise<TriedSignIn> {
-    if (!usesOAuth(server)) return { modified: undefined };
-    const store = await readMcpAuthStore(home, { redactor });
-    if (store.status !== "loaded") return { modified: undefined };
-    const tokens = store.entries.get(mcpAuthEntryKey(name, server.url))?.tokens;
-    return {
-      modified: store.mtimeMs,
-      ...(tokens === undefined ? {} : { token: tokens.accessToken }),
-      ...(tokens?.scope === undefined ? {} : { scope: tokens.scope }),
-    };
-  }
-
-  async function signedInServers(): Promise<ReadonlySet<string>> {
-    const store = await readMcpAuthStore(home, { redactor });
-    if (store.status !== "loaded") return new Set();
-    return new Set(
-      manager
-        .getAllSnapshots()
-        .filter(
-          ({ name, config: server }) =>
-            usesOAuth(server) &&
-            store.entries.get(mcpAuthEntryKey(name, server.url))?.tokens !== undefined,
-        )
-        .map(({ name }) => name),
-    );
-  }
-
   // A tool stays registered while its server waits for a sign-in, so a call may find new tokens.
   async function beforeRequest(server: string, signal: AbortSignal): Promise<void> {
     if (manager.getServerSnapshot(server)?.state !== "auth_required") return;
-    await unlessAborted(reconnectSignedIn(server), signal);
+    await unlessAborted(signIns.reconnectSignedIn(server), signal);
   }
 
-  const liveFingerprint = (server: string, rawName: string): string | undefined =>
-    fingerprints.get(toolKey(server, rawName));
-
-  const cursorOf = ({ params: { cursor } }: McpResourceRequest) =>
-    cursor === undefined ? undefined : { cursor };
-
-  const resourceTools = createMcpResourceTools({
-    port: {
-      servers: () =>
-        manager.getAllSnapshots().map(({ name, state, supportsResources }) => ({
-          name,
-          connected: state === "connected",
-          supportsResources,
-        })),
-      async listResources(request) {
-        const { server, signal, onProgress } = request;
-        await beforeRequest(server, signal);
-        return manager.listResources(server, cursorOf(request), { signal, onProgress });
-      },
-      async listResourceTemplates(request) {
-        const { server, signal, onProgress } = request;
-        await beforeRequest(server, signal);
-        return manager.listResourceTemplates(server, cursorOf(request), { signal, onProgress });
-      },
-      async readResource({ server, params: { uri = "" }, signal, onProgress }) {
-        await beforeRequest(server, signal);
-        return manager.readResource(server, { uri }, { signal, onProgress });
-      },
-    },
+  const updateTools = createMcpToolSync({
+    manager,
+    host,
     redact,
     progress,
+    logger,
+    beforeRequest,
+    warnOnce,
   });
-
-  // Makes the registered tools match what the servers list now, in one update. An unchanged tool is
-  // left alone, because registering it again would drop the wrappers of other Extensions.
   function syncTools(): void {
-    if (stopped) return;
-    const snapshots = manager.getAllSnapshots();
-    const { tools, warnings } = adaptMcpTools(
-      snapshots.map(({ name, tools: listed }) => ({ server: name, tools: listed })),
-      {
-        port: {
-          liveFingerprint,
-          async callTool({ server, rawName, fingerprint, signal, onProgress, ...request }) {
-            await beforeRequest(server, signal);
-            return manager.callTool(
-              server,
-              { name: rawName, arguments: { ...request.arguments } },
-              {
-                signal,
-                onProgress,
-                beforeSend: () => {
-                  if (liveFingerprint(server, rawName) === fingerprint) return;
-                  throw new Error("the tool was changed or removed; retry in a new Agent Run");
-                },
-              },
-            );
-          },
-        },
-        redact,
-        isForeignTool: host.isForeignTool,
-        progress,
-      },
-    );
-    fingerprints = new Map(
-      tools.map(({ server, rawName, fingerprint }) => [toolKey(server, rawName), fingerprint]),
-    );
-    for (const warning of warnings) warnOnce(warning);
-
-    const wanted = new Map<string, { basis: string; definition: ExtensionToolDefinition }>();
-    for (const { server, rawName, fingerprint, annotations, definition } of tools) {
-      const basis = JSON.stringify([server, rawName, fingerprint, annotations]);
-      wanted.set(definition.name, { basis, definition });
-    }
-    if (
-      snapshots.some(({ state, supportsResources }) => state === "connected" && supportsResources)
-    ) {
-      for (const definition of resourceTools) {
-        if (host.isForeignTool(definition.name)) {
-          warnOnce(`The tool "${definition.name}" was skipped: another Extension owns the name`);
-        } else {
-          wanted.set(definition.name, { basis: "resources", definition });
-        }
-      }
-    }
-
-    const unregister = [...registered.keys()].filter((name) => !wanted.has(name));
-    const register = [...wanted]
-      .filter(([name, { basis }]) => registered.get(name) !== basis)
-      .map(([, { definition }]) => definition);
-    if (unregister.length === 0 && register.length === 0) return;
-    try {
-      host.updateTools({ unregister, register });
-      registered = new Map([...wanted].map(([name, { basis }]) => [name, basis]));
-    } catch (error) {
-      logger.logEvent("*", "error", `the tools could not be updated: ${messageOf(error)}`);
-      warnOnce(`The MCP tools could not be updated. See ${logger.logPath}`);
-    }
+    if (!stopped) updateTools();
   }
 
   const loadConfig = (isReload: boolean): Promise<LoadedMcpConfig> =>
     loadMcpConfig({ home, repoRoot, projectTrust, isReload, env, redactor });
 
+  // Esc in the Trust dialog answers "later", which no `/reload` follows, so the notice of the
+  // skipped file comes from here (ADR 0021 §2.4). Every other answer is reported by its reload.
+  function reportSkipAfterLater(): void {
+    if (skipReported || config?.repoSkippedUntrusted !== true) return;
+    const { decision, ask, resources } = projectTrust.state();
+    if (decision !== "undecided" || ask) return;
+    // A `/reload` looks for the file again before it stops this load.
+    if (!resources.some(({ id }) => id === MCP_GATED_RESOURCE_ID)) return;
+    skipReported = true;
+    notify(MCP_UNTRUSTED_REPO_NOTICE, "warning");
+  }
+  const unsubscribeTrust = projectTrust.subscribe(reportSkipAfterLater);
+
   // Runs a connection that a `/mcp` command asked for. A failed one stays in the server's state.
   async function connectFor(server: string, connect: () => Promise<unknown>): Promise<void> {
-    commanded.add(server);
+    commanded.set(server, (commanded.get(server) ?? 0) + 1);
     try {
       await connect();
     } catch {
     } finally {
-      commanded.delete(server);
+      const others = (commanded.get(server) ?? 1) - 1;
+      if (others === 0) commanded.delete(server);
+      else commanded.set(server, others);
       showStatus();
     }
   }
@@ -446,7 +284,7 @@ function setupMcp(
     logPath: mcpLogFilePath(home),
     servers,
     isRepoTrusted: () => projectTrust.isTrusted(MCP_GATED_RESOURCE_ID),
-    signedInServers,
+    signedInServers: signIns.signedInServers,
     reconnect: (server) => connectFor(server, () => manager.reconnectServer(server)),
     async setEnabled(server, enabled, scope) {
       const saved = await setMcpServerEnabled({
@@ -545,6 +383,9 @@ function setupMcp(
     if (stopped) return;
     for (const { message } of config.diagnostics) notify(message, "warning");
     for (const notice of config.notices) notify(notice, "warning");
+    skipReported = config.notices.includes(MCP_UNTRUSTED_REPO_NOTICE);
+    // The dialog can be answered while the files are read.
+    reportSkipAfterLater();
     // Not awaited: a server that is slow to connect must not hold up the Session.
     void manager.start(config.servers).catch((error: unknown) => {
       logger.logEvent("*", "error", `the MCP client did not load: ${messageOf(error)}`);
@@ -555,12 +396,15 @@ function setupMcp(
 
   // The start of a turn, as Extensions see it.
   api.on("run_event", ({ type }) => {
-    if (type === "model_turn_started") void reconnectSignedIn().catch(() => undefined);
+    if (type === "model_turn_started") void signIns.reconnectSignedIn().catch(() => undefined);
   });
 
   api.on("session_shutdown", async ({ reason }) => {
     activeLogin?.abort.abort();
-    if (reason === "quit" || reason === "reload") stopped = true;
+    if (reason === "quit" || reason === "reload") {
+      stopped = true;
+      unsubscribeTrust();
+    }
     await manager.shutdown(reason);
   });
 

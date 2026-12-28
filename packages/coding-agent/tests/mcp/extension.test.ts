@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { utimes, writeFile } from "node:fs/promises";
+import { rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { McpAuthRequiredError } from "../../src/mcp/http-transport.ts";
+import { createProjectTrust } from "../../src/trust/project-trust.ts";
 import {
   fakeServer,
   http,
@@ -91,6 +92,99 @@ describe("builtin:mcp startup", () => {
     expect(mcp.notices).toHaveLength(1);
     expect(mcp.notices[0]).toContain('server "bad"');
     expect(mcp.notices[0]).not.toContain("secret.example.com");
+  });
+});
+
+describe("the notice of a skipped Repository MCP Configuration File", () => {
+  const SKIPPED =
+    "warning: Repository MCP Configuration File skipped: this repository is not trusted (run /trust or pass --trust-project)";
+
+  // A real Project Trust that still asks, as when the Trust dialog is open at startup.
+  async function openUndecided(repoConfig?: Readonly<Record<string, unknown>>) {
+    const projectTrust = createProjectTrust({
+      repoRoot: "/repo",
+      store: {
+        path: "/trust.json",
+        read: async () => ({ kind: "loaded", roots: new Map() }),
+        save: async (_root, decision) => ({
+          ok: true,
+          saved: { decision, decidedAt: "2026-01-01T00:00:00.000Z" },
+        }),
+      },
+      defaultProjectTrust: () => "ask",
+    });
+    // Two Gated Resources, so the dialog also opens without a Repository MCP Configuration File.
+    projectTrust.registerResource({
+      id: "settings",
+      label: "settings",
+      detect: async () => ["settings.json"],
+    });
+    let filePresent = repoConfig !== undefined;
+    projectTrust.registerResource({
+      id: "mcp",
+      label: "MCP servers",
+      detect: async () => (filePresent ? ["mcp.json"] : []),
+    });
+    await projectTrust.refresh();
+    const mcp = await open({
+      servers: { local: fakeServer() },
+      projectTrust,
+      ...(repoConfig === undefined ? {} : { repoConfig }),
+    });
+    await mcp.runtime.dispatchSessionStart("startup");
+    return {
+      mcp,
+      projectTrust,
+      removeFile: async () => {
+        filePresent = false;
+        await rm(mcp.repoPath);
+      },
+    };
+  }
+
+  it("waits for Esc in the Trust dialog, then comes once", async () => {
+    const { mcp, projectTrust } = await openUndecided({ local: stdio() });
+    expect(mcp.notices).toEqual([]);
+
+    await projectTrust.decide("later");
+    expect(mcp.notices).toEqual([SKIPPED]);
+    await projectTrust.decide("later");
+    await projectTrust.refresh();
+    expect(mcp.notices).toEqual([SKIPPED]);
+    expect(mcp.connected).toEqual([]);
+  });
+
+  it("comes once for each /reload while the repository stays undecided", async () => {
+    const { mcp, projectTrust } = await openUndecided({ local: stdio() });
+    await projectTrust.decide("later");
+    await projectTrust.refresh();
+    await mcp.runtime.reload("session-1");
+    expect(mcp.notices).toEqual([SKIPPED, SKIPPED]);
+  });
+
+  it("leaves a saved answer to the reload that follows it", async () => {
+    const { mcp, projectTrust } = await openUndecided({ local: stdio() });
+    await projectTrust.decide("distrust");
+    expect(mcp.notices).toEqual([]);
+    await mcp.runtime.reload("session-1");
+    expect(mcp.notices).toEqual([SKIPPED]);
+  });
+
+  it("stays away without the file, after the file is gone, and after quit", async () => {
+    const without = await openUndecided();
+    await without.projectTrust.decide("later");
+    expect(without.mcp.notices).toEqual([]);
+
+    const removed = await openUndecided({ local: stdio() });
+    await removed.removeFile();
+    await removed.projectTrust.refresh();
+    await removed.projectTrust.decide("later");
+    expect(removed.mcp.notices).toEqual([]);
+
+    const quit = await openUndecided({ local: stdio() });
+    await quit.mcp.runtime.shutdown("quit");
+    await quit.projectTrust.decide("later");
+    expect(quit.mcp.notices).toEqual([]);
   });
 });
 

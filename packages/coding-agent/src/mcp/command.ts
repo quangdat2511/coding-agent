@@ -54,48 +54,70 @@ export interface McpCommandPort {
   logout(server: string): Promise<McpActionResult>;
 }
 
-const SUBCOMMANDS = {
-  list: "Show every MCP server and its actions",
-  status: "Inspect a server",
-  reconnect: "Reconnect a server",
-  enable: "Enable and connect a server",
-  disable: "Disable and disconnect a server",
-  login: "Sign in to a server with OAuth",
-  logout: "Delete a server's saved sign-in",
-} as const;
+interface ServerSubcommandInfo {
+  // Shown in the completions, and as the title of the picker.
+  readonly description: string;
+  // The action's label in the hub.
+  readonly label: string;
+  // Completes "There is no MCP server to ...".
+  readonly verb: string;
+  readonly takesScope?: boolean;
+  // Whether a server can take the subcommand, for the hub, the pickers and the completions.
+  applies(server: McpServerView): boolean;
+}
 
-type Subcommand = keyof typeof SUBCOMMANDS;
-type ServerSubcommand = Exclude<Subcommand, "list">;
+type ServerSubcommand = "status" | "reconnect" | "enable" | "disable" | "login" | "logout";
+type Subcommand = "list" | ServerSubcommand;
 
-const isSubcommand = (text: string): text is Subcommand => Object.hasOwn(SUBCOMMANDS, text);
+const LIST_DESCRIPTION = "Show every MCP server and its actions";
 
-// Whether a server can take each subcommand, for the hub, the pickers and the completions.
-const APPLIES: Readonly<Record<ServerSubcommand, (server: McpServerView) => boolean>> = {
-  status: () => true,
-  reconnect: ({ enabled }) => enabled,
-  enable: ({ enabled }) => !enabled,
-  disable: ({ enabled }) => enabled,
-  login: ({ usesOAuth }) => usesOAuth,
-  logout: ({ usesOAuth }) => usesOAuth,
+// In the order that the hub and the completions show them.
+const SERVER_SUBCOMMANDS: Readonly<Record<ServerSubcommand, ServerSubcommandInfo>> = {
+  status: {
+    description: "Inspect a server",
+    label: "Inspect",
+    verb: "inspect",
+    applies: () => true,
+  },
+  reconnect: {
+    description: "Reconnect a server",
+    label: "Reconnect",
+    verb: "reconnect",
+    applies: ({ enabled }) => enabled,
+  },
+  enable: {
+    description: "Enable and connect a server",
+    label: "Enable",
+    verb: "enable",
+    takesScope: true,
+    applies: ({ enabled }) => !enabled,
+  },
+  disable: {
+    description: "Disable and disconnect a server",
+    label: "Disable",
+    verb: "disable",
+    takesScope: true,
+    applies: ({ enabled }) => enabled,
+  },
+  login: {
+    description: "Sign in to a server with OAuth",
+    label: "Login",
+    verb: "sign in to",
+    applies: ({ usesOAuth }) => usesOAuth,
+  },
+  logout: {
+    description: "Delete a server's saved sign-in",
+    label: "Logout",
+    verb: "sign out of",
+    applies: ({ usesOAuth }) => usesOAuth,
+  },
 };
 
-const ACTION_LABELS: readonly (readonly [ServerSubcommand, string])[] = [
-  ["status", "Inspect"],
-  ["reconnect", "Reconnect"],
-  ["enable", "Enable"],
-  ["disable", "Disable"],
-  ["login", "Login"],
-  ["logout", "Logout"],
-];
-
-const NO_CANDIDATE: Readonly<Record<ServerSubcommand, string>> = {
-  status: "inspect",
-  reconnect: "reconnect",
-  enable: "enable",
-  disable: "disable",
-  login: "sign in to",
-  logout: "sign out of",
-};
+const isServerSubcommand = (text: string): text is ServerSubcommand =>
+  Object.hasOwn(SERVER_SUBCOMMANDS, text);
+const isSubcommand = (text: string): text is Subcommand =>
+  text === "list" || isServerSubcommand(text);
+const serverSubcommands = Object.keys(SERVER_SUBCOMMANDS).filter(isServerSubcommand);
 
 const ARGUMENT_HINT =
   "[list | status | reconnect | enable | disable | login | logout] [server] [--repo | --global]";
@@ -109,7 +131,7 @@ const MAX_LISTED_TOOLS = 50;
 const MAX_NAME_LENGTH = 64;
 
 const takesScope = (subcommand: Subcommand): boolean =>
-  subcommand === "enable" || subcommand === "disable";
+  subcommand !== "list" && SERVER_SUBCOMMANDS[subcommand].takesScope === true;
 
 const transportLabel = ({ transport }: McpServerView): string =>
   transport === "stdio" ? "stdio" : "http";
@@ -165,7 +187,7 @@ export function createMcpCommand(port: McpCommandPort): ExtensionCommandOptions 
 
   // The servers a subcommand can act on, the likeliest first.
   async function candidatesFor(subcommand: ServerSubcommand): Promise<readonly McpServerView[]> {
-    const servers = port.servers().filter(APPLIES[subcommand]);
+    const servers = port.servers().filter(SERVER_SUBCOMMANDS[subcommand].applies);
     if (subcommand === "reconnect") {
       return servers.toSorted(
         (a, b) => Number(a.state === "connected") - Number(b.state === "connected"),
@@ -179,7 +201,7 @@ export function createMcpCommand(port: McpCommandPort): ExtensionCommandOptions 
 
   // Why a server that the person named cannot take the subcommand.
   function refusal(subcommand: ServerSubcommand, server: McpServerView): string | undefined {
-    if (APPLIES[subcommand](server)) return undefined;
+    if (SERVER_SUBCOMMANDS[subcommand].applies(server)) return undefined;
     if (subcommand === "reconnect") {
       return `MCP server "${server.name}" is disabled. Run /mcp enable ${server.name} first.`;
     }
@@ -355,9 +377,11 @@ export function createMcpCommand(port: McpCommandPort): ExtensionCommandOptions 
     const server = name === undefined ? undefined : find(name);
     if (server === undefined) return undefined;
     const signedIn = server.usesOAuth && (await port.signedInServers()).has(server.name);
-    const actions = ACTION_LABELS.filter(
-      ([action]) => APPLIES[action](server) && (action !== "logout" || signedIn),
-    ).map(([value, label]) => ({ label, value }));
+    const actions = serverSubcommands
+      .filter(
+        (action) => SERVER_SUBCOMMANDS[action].applies(server) && (action !== "logout" || signedIn),
+      )
+      .map((value) => ({ label: SERVER_SUBCOMMANDS[value].label, value }));
     const picked = await ctx.ui.select(
       `MCP server "${server.name}" (${mcpStateLabel(server)})`,
       actions,
@@ -385,9 +409,12 @@ export function createMcpCommand(port: McpCommandPort): ExtensionCommandOptions 
     if (server === undefined) {
       const candidates = await candidatesFor(subcommand);
       if (candidates.length === 0) {
-        return { text: `There is no MCP server to ${NO_CANDIDATE[subcommand]}.`, level: "info" };
+        return {
+          text: `There is no MCP server to ${SERVER_SUBCOMMANDS[subcommand].verb}.`,
+          level: "info",
+        };
       }
-      server = await pick(ctx, SUBCOMMANDS[subcommand], candidates);
+      server = await pick(ctx, SERVER_SUBCOMMANDS[subcommand].description, candidates);
       if (server === undefined) return undefined;
     }
     return await act(ctx, subcommand, server, scope);
@@ -409,10 +436,16 @@ export function createMcpCommand(port: McpCommandPort): ExtensionCommandOptions 
     if (tokens.length === 1) {
       return items(
         [],
-        Object.entries(SUBCOMMANDS).map(([label, description]) => ({ label, description })),
+        [
+          { label: "list", description: LIST_DESCRIPTION },
+          ...serverSubcommands.map((label) => ({
+            label,
+            description: SERVER_SUBCOMMANDS[label].description,
+          })),
+        ],
       );
     }
-    if (!isSubcommand(subcommand) || subcommand === "list") return [];
+    if (!isServerSubcommand(subcommand)) return [];
     if (tokens.length === 2) {
       const servers = await candidatesFor(subcommand);
       return items(
