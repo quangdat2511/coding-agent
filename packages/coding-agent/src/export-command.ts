@@ -54,6 +54,8 @@ export async function runExport(options: ExportCommandOptions): Promise<ExitCode
     case "damaged":
     case "newer":
       return fail(2, `${found.subject} ${resumeRefusalReason(reason)}`);
+    case "task_starting":
+      return fail(2, `${found.subject} is starting a Coding Task`);
     case "nothing_to_export":
       return fail(2, `${found.subject} ${resumeRefusalReason({ code: "not_found" })}`);
     default: {

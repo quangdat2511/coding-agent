@@ -352,6 +352,8 @@ Compaction, because it reads the [Session file](#session-files) and changes noth
 - Provider credentials appear as `[redacted]`. The page still holds what the model read and wrote,
   so read it before you share it.
 - Before the first Coding Task there is no Session file, so nothing is written.
+- While a Coding Task is starting, for example while a [Virtual Model](#virtual-models) picks a model,
+  the export is refused. It works again once the Agent Run has started.
 - A Session that is not being saved, for example after a write to its file failed, is refused: the
   page would miss the Coding Tasks that are only in memory.
 
@@ -1010,6 +1012,8 @@ only, with a Session notice.
 | `unregisterTool` | removes a tool of this Extension |
 | `registerProvider` | registers or replaces this Extension's declarative physical Model Provider through an existing adapter |
 | `unregisterProvider` | removes a physical Model Provider registered by this Extension |
+| `registerVirtualModels` | registers or replaces this Extension's [Virtual Models](#virtual-models) under one provider id |
+| `unregisterVirtualModels` | removes a group of Virtual Models registered by this Extension |
 | `on("tool_call")` | runs before the Approval, and `{ block: true, reason }` refuses the call. A handler that throws blocks it too |
 | `on("input")` | interactive only: passes on, rewrites or consumes what the person submits |
 | `on("session_start")`, `on("session_shutdown")` | follow the Session's life |
@@ -1027,6 +1031,52 @@ loaded wins. A tool registered after loading takes effect from the next Agent Ru
 Apart from `tool_call`, a handler that throws or runs out of time gets a Session notice and Coding
 Agent goes on without its result. Loading and `session_start` have 10 s. `session_shutdown`,
 `input` and each system prompt section have 5 s. `tool_call` is bounded by the Run Limits.
+
+### Virtual Models
+
+A Virtual Model is selected like any other model, for example with `--model router/auto`,
+`/model router/auto` or `defaultModel`. For each Coding Task its `route` function picks the
+physical model, before the Agent Run opens ([ADR 0011 §7.2](../../docs/adr/0011-extensions-api.md)):
+
+```ts
+import { defineExtension } from "@coding-agent/coding-agent/extensions";
+
+const small = { provider: "google", id: "gemini-2.5-flash-lite" };
+const large = { provider: "google", id: "gemini-2.5-flash" };
+
+export default defineExtension((api) => {
+  api.registerVirtualModels({
+    provider: "router",
+    models: [
+      {
+        id: "auto",
+        async route({ prompt, callModel }) {
+          const answer = await callModel({
+            model: small,
+            systemPrompt: "Answer only HARD or EASY.",
+            prompt,
+          });
+          const text = answer.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
+          return text.includes("HARD") ? large : small;
+        },
+      },
+    ],
+  });
+});
+```
+
+- `models` lists the physical Available Models with their Credential Status. `route` must return one
+  of them. Otherwise, or when it throws, the Coding Task does not start and the prompt comes back.
+- `state` is any JSON the last accepted `route` returned in this Session, or `null`. Resume restores
+  it. Leave `state` out of the result to keep it.
+- `callModel` sends one prompt without tools. Await every call before `route` returns. Its tokens and
+  cost count in Session Usage. A model call made any other way, such as with `fetch`, is not counted.
+- Routing has no time limit. Pass `signal` on to slow work.
+- `coding-agent run` prints `coding-agent: routing usage: …` for the routing calls. `costUsd` covers
+  them, while the `usage:` line covers the Agent Run only. When no model is picked, it exits 2 and
+  writes no files.
+
+The Model selector and `coding-agent models` do not list Virtual Models yet.
 
 ### UI
 
@@ -1188,7 +1238,7 @@ It prints the absolute path of the page on standard output.
 - Only the Sessions of the Repository Root, or of the Worktree, are searched. An id that starts
   more than one of them exits 2 with the candidates.
 - It takes no Session lock, so it also exports a Session that another Coding Agent has open, as far
-  as that Session is saved.
+  as that Session is saved. A Coding Task that is starting there appears as one that did not start.
 - A `damaged` or `newer` Session is refused, as when it is resumed.
 - No Extension is loaded, so Extension Tool Results show their text, and the page says so.
 - It reads no Settings File, Models File, Credentials File or Trust Store and makes no network
@@ -1301,6 +1351,8 @@ becomes the cancellation reason in the Agent Result.
   `partialChangesPossible`.
 - A signal that arrives before the Coding Task starts cancels the Agent Run in place of
   starting it. The run makes no Model Turn and still exits 130 with the three files.
+- A signal while a [Virtual Model](#virtual-models) is picking the model exits 130 and writes no
+  files, because no Agent Run opened.
 - A run whose active work ignores the cancellation past the grace period settles `failed` with
   `CANCELLATION_TIMEOUT` and exits 1, with the three files written.
 - Only the first signal cancels. A later one changes nothing while the Agent Run is cancelling
@@ -1333,6 +1385,7 @@ carries `"schemaVersion": 2`.
 | --- | --- |
 | `codingAgent` | `version` and `commit`. The commit is `null` in a run from source. The artifact build (`bun run build:artifact`) sets it with `bun build --define CODING_AGENT_COMMIT='"<commit>"'` |
 | `provider`, `model` | the resolved provider and exact model id |
+| `virtualModel` | `provider` and `id` of the selected [Virtual Model](#virtual-models), present only when one picked `model` |
 | `thinkingLevel` | the requested Thinking Level, or `null` for the provider default |
 | `sampling` | `maxOutputTokens` and `temperature`. `null` means the provider's default |
 | `transportRetryBound` | how often `@coding-agent/ai` re-issues a request before its stream opens |

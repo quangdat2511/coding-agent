@@ -28,6 +28,7 @@ const snapshot = {
     provider("gamma", ["held"], "ready", false),
     provider("delta", ["weak"], "failing"),
   ],
+  virtualModels: [{ kind: "virtual", provider: "router", id: "auto", name: "auto" }],
   problems: [],
 } as unknown as ProviderDirectorySnapshot;
 
@@ -42,6 +43,21 @@ const resolve = (...models: readonly string[]) =>
   );
 
 describe("resolving Scoped Models", () => {
+  it("cycles through a Virtual Model like any other", () => {
+    const entries = resolve("alpha/one", "router/auto");
+    const auto = { provider: "router", id: "auto" };
+    expect(entries[1]).toEqual({
+      reference: "router/auto",
+      position: 2,
+      cycles: true,
+      model: auto,
+    });
+    expect(nextScopedModel(entries, { provider: "alpha", id: "one" }, "next")).toEqual({
+      ok: true,
+      model: auto,
+    });
+  });
+
   it("keeps every entry in file order with its identity, participation and reason", () => {
     expect(
       resolve(
@@ -129,7 +145,12 @@ describe("resolving Scoped Models", () => {
 
 describe("the model that an entry names", () => {
   const withProviders = (...providers: readonly unknown[]) =>
-    ({ revision: 1, providers, problems: [] }) as unknown as ProviderDirectorySnapshot;
+    ({
+      revision: 1,
+      providers,
+      virtualModels: [],
+      problems: [],
+    }) as unknown as ProviderDirectorySnapshot;
   const alpha = provider("alpha", ["shared"]);
   const beta = provider("beta", ["shared", "alpha/shared"]);
   const other = { provider: "beta", id: "shared" };

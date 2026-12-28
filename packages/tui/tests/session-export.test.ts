@@ -42,6 +42,10 @@ describe("the words of the session.export refusals", () => {
     [{ code: "nothing_to_export" }, "There is nothing to export yet."],
     [{ code: "not_saved" }, "This Session is not being saved, so it cannot be exported."],
     [{ code: "invalid_path" }, "The export path must name a file that ends in .html or .htm."],
+    [
+      { code: "task_starting" },
+      "A Coding Task is starting; export the Session once its Agent Run has started.",
+    ],
     [{ code: "write_failed" }, "The page could not be written."],
     [{ code: "write_failed", errno: "EACCES" }, "The page could not be written (EACCES)."],
   ] as const)("words %p, also through session.submit", (reason, text) => {

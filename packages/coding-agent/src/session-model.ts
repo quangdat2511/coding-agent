@@ -1,8 +1,14 @@
 import { homedir } from "node:os";
 import { messageOf, type Redact } from "./diagnostics.ts";
 import { resolveModelReference } from "./model-reference.ts";
-import { modelInventoryOf, type ProviderDirectoryOwner } from "./provider-directory.ts";
-import { type ModelProblem, type ModelSettings, resolveModelSettings } from "./run-config.ts";
+import { findModel, modelInventoryOf, type ProviderDirectoryOwner } from "./provider-directory.ts";
+import {
+  type ModelId,
+  type ModelProblem,
+  type ModelSettings,
+  resolveModelSettings,
+  type SelectedModel,
+} from "./run-config.ts";
 import type { SavedModelIdentity } from "./saved-session.ts";
 import { listSessions, type SessionListEntry } from "./session-list.ts";
 import { type SessionLocks, shownPath } from "./session-lock.ts";
@@ -53,7 +59,7 @@ export type CheckedModel =
 // The model a start opens the Session with. A Session can also open with none, and `notice` then says
 // why the model its source named was not taken (ADR 0009 §9.5).
 export type OpeningModel =
-  | { readonly ok: true; readonly value: ModelSettings }
+  | { readonly ok: true; readonly value: SelectedModel }
   | { readonly ok: true; readonly value?: undefined; readonly notice?: string }
   | { readonly ok: false; readonly message: string };
 
@@ -63,12 +69,21 @@ const openWithoutModel = (reason: string): OpeningModel => ({
   ok: true,
   notice: noModelNotice(reason),
 });
+export type CheckedSelection =
+  | { readonly ok: true; readonly value: SelectedModel }
+  | Extract<CheckedModel, { readonly ok: false }>;
+
+export const isVirtualModel = (owner: ProviderDirectoryOwner, { provider, id }: ModelId): boolean =>
+  findModel(owner.reader.snapshot(), provider, id)?.kind === "virtual";
 
 export function checkModel(
   chosen: ChosenModel,
   owner: ProviderDirectoryOwner,
   redact: Redact,
-): CheckedModel {
+): CheckedSelection {
+  if (chosen.kind === "virtual" && isVirtualModel(owner, chosen)) {
+    return { ok: true, value: { virtual: { provider: chosen.provider, id: chosen.id } } };
+  }
   const resolved = chosen.kind === "virtual" ? undefined : resolveModelSettings(chosen, owner);
   if (resolved?.ok) return resolved;
   const { from } = chosen;
@@ -126,7 +141,8 @@ function checkDefaultModel(
       found.code === "ambiguous" ? "names more than one model" : "is not a known model";
     return { ok: false, message: `${subject} ${problem}` };
   }
-  const { provider, id } = found.model;
+  const { provider, id, kind } = found.model;
+  if (kind === "virtual") return { ok: true, value: { virtual: { provider, id } } };
   const checked = resolveModelSettings({ provider, id }, owner);
   if (checked.ok) return checked;
   switch (checked.problem.code) {

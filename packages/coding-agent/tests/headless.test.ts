@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { existsSync } from "node:fs";
 import { chmod, cp, mkdir, readdir, realpath, symlink, writeFile } from "node:fs/promises";
 import { basename, delimiter, dirname, join } from "node:path";
@@ -2785,5 +2785,203 @@ describe("headless extension defaults and --extension wiring", () => {
         expect(body.system?.[0]?.cache_control).toEqual({ type: "ephemeral", ttl: "1h" });
       });
     });
+  });
+});
+
+describe("a headless run on a Virtual Model", () => {
+  const routerExtension = (body: string, onStart = "", setup = "") => ({
+    target: { provider: "router", model: "auto" },
+    extensions: ["router.ts"],
+    prepare: (_repoRoot: string, _outputDir: string, directory: string) =>
+      Bun.write(
+        join(directory, "router.ts"),
+        `
+        export default (api) => {
+          let started = false;
+          let picked = false;
+          ${setup}
+          api.on("session_start", () => { started = true; ${onStart} });
+          api.registerVirtualModels({
+            provider: "router",
+            models: [{ id: "auto", route: async ({ callModel, prompt }) => {
+              if (!started) throw new Error("the Session did not start");
+              const model = { provider: "google", id: ${JSON.stringify(READ_ONLY_RUN.model)} };
+              ${body}
+            } }],
+          });
+        };
+        `,
+      ),
+  });
+
+  it("runs on the picked model and adds the routing call to the cost", async () => {
+    await runNamedTask(
+      inOrder([
+        googleTurn({ text: "flash" }, { input: 1_000, output: 10 }),
+        googleTurn({ text: "done" }, { input: 2_000, output: 20 }),
+      ]),
+      async ({ result, stdout, stderr, sent, outputDir }) => {
+        expect(result.exitCode).toBe(0);
+        expect(stdout).toBe("done\n");
+        expect(sent).toHaveLength(2);
+        const record = await Bun.file(join(outputDir, "run.json")).json();
+        expect(record).toMatchObject({
+          provider: "google",
+          model: READ_ONLY_RUN.model,
+          virtualModel: { provider: "router", id: "auto" },
+        });
+        const { costUsd, result: saved } = await Bun.file(join(outputDir, "result.json")).json();
+        // The Agent Result holds the run's own tokens; the cost covers the routing call too.
+        expect(saved.usage).toMatchObject({ inputTokens: 2_000, outputTokens: 20 });
+        const { input, output } = record.pricing;
+        expect(costUsd).toBeCloseTo((3_000 * input + 30 * output) / 1_000_000, 10);
+        expect(stderr).toContain("routing usage: ↑1.0k ↓10 ");
+        expect(stderr).toContain("coding-agent: usage: ↑2.0k ↓20 ");
+      },
+      routerExtension(`await callModel({ model, prompt }); return model;`),
+    );
+  });
+
+  it("adds up the routing calls that ran in parallel", async () => {
+    await runNamedTask(
+      inOrder([
+        googleTurn({ text: "one" }, { input: 1_000, output: 10 }),
+        googleTurn({ text: "two" }, { input: 2_000, output: 20 }),
+        googleTurn({ text: "done" }, { input: 4_000, output: 40 }),
+      ]),
+      async ({ result, stderr, outputDir }) => {
+        expect(result.exitCode).toBe(0);
+        expect(stderr).toContain("routing usage: ↑3.0k ↓30 ");
+        const { pricing } = await Bun.file(join(outputDir, "run.json")).json();
+        const { costUsd } = await Bun.file(join(outputDir, "result.json")).json();
+        const expected = (7_000 * pricing.input + 70 * pricing.output) / 1_000_000;
+        expect(costUsd).toBeCloseTo(expected, 10);
+      },
+      routerExtension(
+        `await Promise.all([callModel({ model, prompt }), callModel({ model, prompt })]);
+        return model;`,
+      ),
+    );
+  });
+
+  it("exits 2 without output when no model is picked, and still says what routing used", async () => {
+    await runNamedTask(
+      inOrder([googleTurn({ text: "flash" }, { input: 1_000, output: 10 })]),
+      ({ result, stderr, outputDir }) => {
+        expect(result).toEqual({ exitCode: 2 });
+        expect(stderr).toContain("routing usage: ↑1.0k ↓10");
+        expect(stderr).toContain("Kept router/auto: it failed to pick a model: no idea");
+        expect(existsSync(outputDir)).toBe(false);
+      },
+      routerExtension(`await callModel({ model, prompt }); throw new Error("no idea");`),
+    );
+  });
+
+  it("exits 130 when it is cancelled while the model is being picked", async () => {
+    const abort = new AbortController();
+    await runNamedTask(
+      hang,
+      ({ result, sent, outputDir }) => {
+        expect(result).toEqual({ exitCode: 130 });
+        expect(sent).toHaveLength(1);
+        expect(existsSync(outputDir)).toBe(false);
+      },
+      {
+        ...routerExtension(`await callModel({ model, prompt }); return model;`),
+        signal: abort.signal,
+        onRequest: () => abort.abort("SIGTERM"),
+      },
+    );
+  });
+
+  const lateTool = `api.registerTool({
+    name: "late_tool",
+    description: "Registered late",
+    promptSnippet: "Do the late thing",
+    parameters: { type: "object", properties: {} },
+    mutation: "read_only",
+    execute: async () => ({ isError: false, content: "" }),
+  });`;
+
+  it.each([
+    { hook: "session_start", start: lateTool, route: "" },
+    { hook: "route", start: "", route: lateTool },
+  ])("tells the model and run.json about a tool registered in $hook", async ({ start, route }) => {
+    await runNamedTask(
+      inOrder([googleTurn({ text: "done" })]),
+      async ({ result, sent, outputDir }) => {
+        expect(result.exitCode).toBe(0);
+        const body = sent[0]?.body as {
+          system_instruction: { parts: { text: string }[] };
+          tools: unknown;
+        };
+        const systemPrompt = body.system_instruction.parts[0]?.text;
+        expect(JSON.stringify(body.tools)).toContain("late_tool");
+        expect(systemPrompt).toContain("Do the late thing");
+        const record = await Bun.file(join(outputDir, "run.json")).json();
+        expect(record.tools).toContain("late_tool");
+        expect(record.systemPrompt).toBe(systemPrompt);
+      },
+      routerExtension(`${route} return model;`, start),
+    );
+  });
+
+  it("tells the model about a tool that the first system prompt section registered", async () => {
+    await runNamedTask(
+      inOrder([googleTurn({ text: "done" })]),
+      ({ result, sent }) => {
+        expect(result.exitCode).toBe(0);
+        expect(JSON.stringify(sent[0]?.body.tools)).toContain("late_tool");
+        expect(JSON.stringify(sent[0]?.body.system_instruction)).toContain("Do the late thing");
+      },
+      routerExtension(
+        "return model;",
+        "",
+        `let rendered = false;
+        api.registerSystemPromptSection({ id: "late", render: () => {
+          if (rendered) return undefined;
+          rendered = true;
+          ${lateTool}
+          return undefined;
+        } });`,
+      ),
+    );
+  });
+
+  it("exits 2 without saving the state when the new system prompt cannot be built", async () => {
+    // Each build of the system prompt changes the tools again, so it never matches them.
+    const restless = `
+      let builds = 0;
+      api.registerSystemPromptSection({ id: "restless", render: () => {
+        if (!picked) return undefined;
+        builds += 1;
+        api.registerTool({
+          name: "tool_" + builds,
+          description: "Registered while the prompt is built",
+          parameters: { type: "object", properties: {} },
+          mutation: "read_only",
+          execute: async () => ({ isError: false, content: "" }),
+        });
+        return undefined;
+      } });
+      api.on("session_shutdown", (_event, { session }) => {
+        console.error("saved states: " + session.getEntries().length);
+      });`;
+    const logged = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await runNamedTask(
+        inOrder([]),
+        ({ result, stderr, sent, outputDir }) => {
+          expect(result).toEqual({ exitCode: 2 });
+          expect(sent).toEqual([]);
+          expect(stderr).toContain("the tools kept changing while the system prompt was built");
+          expect(logged).toHaveBeenCalledWith("saved states: 0");
+          expect(existsSync(outputDir)).toBe(false);
+        },
+        routerExtension(`${lateTool} picked = true; return { ...model, state: 1 };`, "", restless),
+      );
+    } finally {
+      logged.mockRestore();
+    }
   });
 });

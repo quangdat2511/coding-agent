@@ -559,6 +559,10 @@ at which ADR 0002 §7 requires a schema version.
   the assembled system prompt, and optional catalog `pricing` (`ModelCost`) when priced. It never contains a credential value.
   **Amendment (CDA-378).** `thinkingLevel` records the requested Thinking Level, or `null` when
   the request uses the Model Provider's default.
+  **Amendment (CDA-385).** When a Virtual Model was selected (ADR 0011 §7.2), `virtualModel` records
+  its provider and id, and `provider`, `model` and `pricing` describe the model it picked. When it
+  picks none, no Agent Run opens and no file is written: the exit code is 2, or 130 when a signal
+  ended routing.
 - **`events.jsonl`** holds one Run Event per line, in ADR 0002's envelope, appended as the
   writer receives them. `assistant_content_delta`, `tool_execution_progress`, and
   `verification_progress` are omitted because deltas would dominate the file. The completion
@@ -569,6 +573,9 @@ at which ADR 0002 §7 requires a schema version.
   tail. A reader treats a log that does not end with `run_settled` as truncated.
 - **`result.json`** is written after `run_settled`. It records the exit code, the Agent Result,
   the finish time, and optional `costUsd` when known.
+  **Amendment (CDA-385).** `costUsd` includes the routing calls of a Virtual Model and is left out
+  when the cost of any of them is unknown. The Agent Result counts the Agent Run's tokens only, and
+  standard error reports the routing calls on a line of their own.
 
 ### 5. Evaluation Profile and task conditions
 

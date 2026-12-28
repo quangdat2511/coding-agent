@@ -74,6 +74,7 @@ export function describeSubmitRefusal(reason: Refusal<"session.submit">): string
     case "nothing_to_export":
     case "not_saved":
     case "invalid_path":
+    case "task_starting":
     case "write_failed":
       return describeExportRefusal(reason);
     case "failed":
@@ -205,6 +206,8 @@ export function describeSendNowRefusal(reason: Refusal<"queue.sendNow">): string
       return "A compaction is running; this Follow-up can start once it ends.";
     case "signing_in":
       return SIGNING_IN;
+    case "failed":
+      return reason.message;
     case "stopping":
       return STOPPING;
     default: {
@@ -486,6 +489,8 @@ export function describeExportRefusal(reason: Refusal<"session.export">): string
       return "This Session is not being saved, so it cannot be exported.";
     case "invalid_path":
       return "The export path must name a file that ends in .html or .htm.";
+    case "task_starting":
+      return "A Coding Task is starting; export the Session once its Agent Run has started.";
     case "write_failed":
       return `The page could not be written${inParentheses(reason.errno)}.`;
     case "stopping":
@@ -499,6 +504,8 @@ export function describeExportRefusal(reason: Refusal<"session.export">): string
 
 export function describeTrustRefusal(reason: Refusal<"trust.decide">): string {
   switch (reason.code) {
+    case "failed":
+      return reason.message;
     case "run_active":
       return "A Coding Task is running; open /trust once it ends.";
     case "compacting":
@@ -556,6 +563,8 @@ export function describeSettingsUpdateRefusal(
   entry: SettingEntry | undefined,
 ): string {
   switch (reason.code) {
+    case "failed":
+      return reason.message;
     case "unknown_key":
       return "Coding Agent has no such setting.";
     case "read_only":

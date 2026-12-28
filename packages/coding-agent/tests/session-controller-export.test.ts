@@ -13,7 +13,7 @@ import { SAVED_SESSION_ID, sessionFileOptions } from "./support/session-file.ts"
 
 const PAGE = "/work/page.html";
 
-type Export = Parameters<NonNullable<SessionControllerOptions["exportSession"]>>;
+type Export = [sessionId: string, path: string | undefined];
 
 const sessionFile = (files: Partial<SessionFileSystem> = {}) =>
   createSessionFile(
@@ -28,8 +28,8 @@ function start(options: Partial<SessionControllerOptions> = {}, file = sessionFi
     model: { provider: "scripted", id: "scripted" },
     limits: RUN_LIMITS_BY_PROFILE.default,
     openRun: scriptedAgent().open,
-    exportSession: async (...asked) => {
-      exports.push(asked);
+    exportSession: async (sessionId, path) => {
+      exports.push([sessionId, path]);
       return { ok: true, path: PAGE };
     },
     ...options,

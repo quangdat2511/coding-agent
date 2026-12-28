@@ -1,10 +1,5 @@
 import { homedir } from "node:os";
-import {
-  type Model,
-  type Provider,
-  resolveCacheRetention,
-  type ThinkingLevel,
-} from "@coding-agent/ai";
+import { resolveCacheRetention, type ThinkingLevel } from "@coding-agent/ai";
 import type { ChildProcessLauncher, ToolAcquirer } from "@coding-agent/tools";
 import { renderTui } from "@coding-agent/tui";
 import {
@@ -15,6 +10,7 @@ import {
   prepareAgentRuns as prepareRealAgentRuns,
   type SessionSelection,
   sessionRunModelOf,
+  virtualRunModelOf,
 } from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import type { WarmingClock } from "./cache-warmer.ts";
@@ -48,17 +44,19 @@ import {
 } from "./provider-directory.ts";
 import { createProviderLogins, type ProviderLoginsOptions } from "./provider-logins.ts";
 import { type PickedSession, type ReadSession, resumeSession } from "./resume-session.ts";
+import { effectiveTransportRetryBound } from "./retry-settings.ts";
 import {
   type CredentialSnapshot,
   type ModelId,
   RUN_LIMITS_BY_PROFILE,
-  resolveGivenModelSettings,
+  resolveGivenModel,
   resolveModelSettings,
   resolveWorkspaceSettings,
+  type SelectedModel,
   type WorkspaceSettings,
 } from "./run-config.ts";
 import { savedSessionName } from "./saved-session.ts";
-import { createScopedModels, scopedModelsNotice } from "./scoped-models.ts";
+import { createScopedModels, type ScopedModelId, scopedModelsNotice } from "./scoped-models.ts";
 import { pickSessionById, resumeLine } from "./session-by-id.ts";
 import {
   createSessionController,
@@ -112,12 +110,14 @@ import {
 } from "./skills.ts";
 import {
   openingThinkingLevel,
+  orderedThinkingLevels,
   requestedOpeningLevel,
   supportedThinkingLevels,
   unsupportedThinkingLevel,
 } from "./thinking-level.ts";
 import { startInteractiveProjectTrust } from "./trust/interactive.ts";
 import { type AttachOptions, attachTui, type RenderTui } from "./tui-adapter.ts";
+import { createVirtualModelRouter } from "./virtual-model-routing.ts";
 import { gitThrough, type OpenedWorktree, openWorktree } from "./worktree.ts";
 import {
   cleanUpWorktree,
@@ -265,13 +265,12 @@ export async function runInteractiveWithDirectory(
     return 2;
   }
   if (signal.aborted) return 130;
-  const refuseUnsupportedThinking = (
-    model: Model,
-    variant?: Provider["variant"],
-  ): ExitCode | undefined => {
+  const refuseUnsupportedThinking = (selected: SelectedModel): ExitCode | undefined => {
     const { thinking } = options.args;
     if (thinking === undefined || thinking === "default") return undefined;
-    const reason = unsupportedThinkingLevel(model, thinking, variant);
+    // The model a Virtual Model picks adjusts the level.
+    if (selected.virtual !== undefined) return undefined;
+    const reason = unsupportedThinkingLevel(selected.model, thinking, selected.variant);
     return reason === undefined ? undefined : refuse(`--thinking: ${reason}`);
   };
   // Check references that Extension setup cannot change before taking a lock or opening a Worktree.
@@ -290,14 +289,9 @@ export async function runInteractiveWithDirectory(
       skipExtensions ||
       (fixedProvider !== undefined && effectiveStartup.extensionProviders.isReserved(fixedProvider))
     ) {
-      const checked = resolveGivenModelSettings(
-        given.id,
-        given.provider,
-        providerDirectory,
-        credentials,
-      );
+      const checked = resolveGivenModel(given.id, given.provider, providerDirectory, credentials);
       if (!checked.ok) return refuse(checked.message);
-      const refused = refuseUnsupportedThinking(checked.value.model, checked.value.variant);
+      const refused = refuseUnsupportedThinking(checked.value);
       if (refused !== undefined) return refused;
     }
   }
@@ -629,7 +623,7 @@ export async function runInteractiveWithDirectory(
     const givenModel =
       given === undefined
         ? undefined
-        : resolveGivenModelSettings(given.id, given.provider, providerDirectory, credentials);
+        : resolveGivenModel(given.id, given.provider, providerDirectory, credentials);
     const defaultModel = defaultModelOf(settingsManager);
     const chosen: OpeningModel =
       givenModel ??
@@ -657,17 +651,15 @@ export async function runInteractiveWithDirectory(
     }
     const cacheRetention = resolveCacheRetention(undefined, safeEnv);
     const modelSettings = liveModelSettings(getSettings);
-    const configuredThinkingLevelFor = (model?: Model) =>
+    const configuredThinkingLevelFor = (model?: ScopedModelId) =>
       (model === undefined ? undefined : scopedModels.thinkingLevelOf(model)) ??
       modelSettings.defaultThinkingLevel;
     const { thinking } = options.args;
     let thinkingLevel: ThinkingLevel | undefined;
     if (thinking !== undefined && thinking !== "default") {
-      // With no model, the first one selected adjusts the level.
+      // With no physical model, the first one used adjusts the level.
       const refused =
-        chosen.value === undefined
-          ? undefined
-          : refuseUnsupportedThinking(chosen.value.model, chosen.value.variant);
+        chosen.value === undefined ? undefined : refuseUnsupportedThinking(chosen.value);
       if (refused !== undefined) {
         await cleanUpRefusedWorktree();
         return refused;
@@ -741,21 +733,22 @@ export async function runInteractiveWithDirectory(
     // no Coding Task follows (ADR 0009 §4.11).
     let savedSelection = session.savedSelection;
     if (resumed !== undefined && givenModel !== undefined && chosen.value !== undefined) {
-      const given = chosen.value.model;
+      const { provider, id } = chosen.value.virtual ?? chosen.value.model;
+      const kind = chosen.value.virtual === undefined ? "physical" : "virtual";
       if (
-        savedSelection?.provider !== given.provider ||
-        savedSelection.id !== given.id ||
-        savedSelection.kind !== "physical"
+        savedSelection?.provider !== provider ||
+        savedSelection.id !== id ||
+        savedSelection.kind !== kind
       ) {
         try {
           startupFile?.saveSelection({
             occurredAt: systemClock.now(),
-            provider: given.provider,
-            id: given.id,
-            kind: "physical",
+            provider,
+            id,
+            kind,
           });
           if (startupFile !== undefined) {
-            savedSelection = { provider: given.provider, id: given.id, kind: "physical" };
+            savedSelection = { provider, id, kind };
           }
         } catch (error) {
           startupFile = undefined;
@@ -779,7 +772,12 @@ export async function runInteractiveWithDirectory(
       if (thinking === undefined) {
         thinkingLevel = requestedOpeningLevel(resumed?.lastTurn, configuredThinkingLevelFor);
       }
-    } else if (thinking === undefined) {
+    } else if (thinking === undefined && chosen.value.virtual !== undefined) {
+      const virtual = chosen.value.virtual;
+      thinkingLevel = requestedOpeningLevel(resumed?.lastTurn, () =>
+        configuredThinkingLevelFor(virtual),
+      );
+    } else if (thinking === undefined && chosen.value.virtual === undefined) {
       const carried = openingThinkingLevel(
         chosen.value.model,
         resumed?.lastTurn,
@@ -793,7 +791,9 @@ export async function runInteractiveWithDirectory(
     const selection: SessionSelection =
       chosen.value === undefined
         ? level
-        : sessionRunModelOf(prepared.withModel({ ...chosen.value, ...level }));
+        : chosen.value.virtual === undefined
+          ? sessionRunModelOf(prepared.withModel({ ...chosen.value, ...level }))
+          : virtualRunModelOf(chosen.value.virtual, thinkingLevel);
     session = {
       ...session,
       file: startupFile,
@@ -858,6 +858,8 @@ export async function runInteractiveWithDirectory(
         check,
         thinkingLevels: ({ provider, id }) => {
           const model = findModel(providerDirectory.reader.snapshot(), provider, id);
+          // The model a Virtual Model picks adjusts the level, so every level can be requested.
+          if (model?.kind === "virtual") return orderedThinkingLevels;
           return model === undefined
             ? []
             : supportedThinkingLevels(model, providerDirectory.execution.variant(provider));
@@ -865,6 +867,14 @@ export async function runInteractiveWithDirectory(
         prepare: prepared.withModel,
         scopedEntries: scopedModels.entries,
         scopedThinkingLevel: scopedModels.thinkingLevelOf,
+        virtual: createVirtualModelRouter({
+          directory: providerDirectory,
+          state: runtime.virtualModelState,
+          redact,
+          transportRetryBound: () => effectiveTransportRetryBound(getSettings().retry),
+          graceMs: RUN_LIMITS_BY_PROFILE.default.cancellationGraceMs,
+          now: systemClock.now,
+        }),
         list: (current) => {
           const list = projectSessionModelList(
             providerDirectory.reader.snapshot(),

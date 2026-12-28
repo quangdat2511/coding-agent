@@ -92,6 +92,7 @@ it("copies and freezes safe metadata and keeps object identity for a no-op", () 
   const owner = createProviderDirectoryOwner(captureCredentialSnapshot({}), candidate(model));
   const first = owner.reader.snapshot();
   const reported = findModel(first, "provider", "model");
+  if (reported?.kind !== "physical") throw new Error("expected a physical model");
   model.name = "Changed outside owner";
   model.cost.input = 200;
   model.capabilities.parallelToolCallControl = false;

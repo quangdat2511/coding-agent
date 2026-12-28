@@ -482,6 +482,8 @@ type ExportRefusal =
   | { readonly code: "nothing_to_export" }
   | { readonly code: "not_saved" }
   | { readonly code: "invalid_path" }
+  // A Coding Task was accepted and its Agent Run has not started.
+  | { readonly code: "task_starting" }
   // `errno` is the code of the failed write, such as "EACCES".
   | { readonly code: "write_failed"; readonly errno?: string };
 
@@ -577,6 +579,7 @@ export type SettingsUpdateReply = TuiReply<
   | { readonly code: "repo_untrusted" }
   | { readonly code: "invalid_value" }
   | { readonly code: "write_failed" }
+  | Failed
   | Compacting
   | Reloading
   | Stopping
@@ -720,7 +723,13 @@ export interface TuiActions {
     readonly args: { readonly itemId: string };
     readonly reply: TuiReply<
       object,
-      Gone | { readonly code: "not_follow_up" } | Editing | Compacting | SigningIn | Stopping
+      | Gone
+      | { readonly code: "not_follow_up" }
+      | Editing
+      | Compacting
+      | SigningIn
+      | Failed
+      | Stopping
     >;
   };
   // Locks an item for an edit.
@@ -797,7 +806,10 @@ export interface TuiActions {
   readonly "trust.decide": {
     readonly args: { readonly choice: "trust" | "trust_session" | "distrust" | "later" };
     readonly reply: Promise<
-      TuiReply<object, RunActive | Compacting | { readonly code: "write_failed" } | Stopping>
+      TuiReply<
+        object,
+        RunActive | Compacting | Failed | { readonly code: "write_failed" } | Stopping
+      >
     >;
   };
   readonly "settings.get": {

@@ -1,8 +1,9 @@
-import type { Model, ThinkingLevel } from "@coding-agent/ai";
+import type { ThinkingLevel } from "@coding-agent/ai";
 import {
   type PreparedAgentRuns,
   type SessionSelection,
   sessionRunModelOf,
+  virtualRunModelOf,
 } from "./agent-run-factory.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
@@ -46,7 +47,7 @@ export interface SessionSwitcherOptions {
   readonly locks: SessionLocks;
   readonly prepared: ReadyAgentRuns;
   readonly check: (model: ModelId) => CheckedModel;
-  readonly configuredThinkingLevelFor: (model?: Model) => ThinkingLevel | undefined;
+  readonly configuredThinkingLevelFor: (model?: ModelId) => ThinkingLevel | undefined;
   readonly nameSession: NamePhysicalSession;
   readonly providerDirectory: ProviderDirectoryOwner;
   readonly redact: Redact;
@@ -126,6 +127,12 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
     return { next, notice };
   }
 
+  // A Virtual Model takes any level: the model it picks adjusts it when an Agent Run opens.
+  function prepareVirtualModel(model: ModelId, lastTurn?: LastModelTurnThinking) {
+    const level = requestedOpeningLevel(lastTurn, () => options.configuredThinkingLevelFor(model));
+    return { next: virtualRunModelOf(model, level), notice: undefined };
+  }
+
   function prepareCurrentModel(
     current: SessionSelection,
     lastTurn?: LastModelTurnThinking,
@@ -134,6 +141,7 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
       const thinkingLevel = requestedOpeningLevel(lastTurn, options.configuredThinkingLevelFor);
       return { next: { thinkingLevel } };
     }
+    if (current.virtual) return prepareVirtualModel(current.model, lastTurn);
     const checked = options.check(current.model);
     return prepareOpeningModel(checked.ok ? checked.value : current.modelConfig, lastTurn);
   }
@@ -228,7 +236,11 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
             redact,
           );
           if (checked.ok) {
-            chosen = prepareOpeningModel(checked.value, lastTurn);
+            const { value } = checked;
+            chosen =
+              value.virtual === undefined
+                ? prepareOpeningModel(value, lastTurn)
+                : prepareVirtualModel(value.virtual, lastTurn);
           } else {
             kept = keptModelNotice(currentModel, checked.message);
           }

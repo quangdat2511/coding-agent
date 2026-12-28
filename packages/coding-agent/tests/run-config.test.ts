@@ -54,10 +54,14 @@ const argsWith = (overrides: Partial<RunArgs> = {}): RunArgs => ({
   ...overrides,
 });
 
-const resolveWith = (
+async function resolveWith(
   overrides: Partial<RunArgs> = {},
   env: Record<string, string | undefined> = { ANTHROPIC_API_KEY: secret },
-) => resolveRunConfig(argsWith(overrides), { cwd: directory, env });
+) {
+  const resolved = await resolveRunConfig(argsWith(overrides), { cwd: directory, env });
+  if (resolved.ok && resolved.virtualModel !== undefined) throw new Error("no Virtual Model here");
+  return resolved;
+}
 
 const refusal = (field: string, message: string) => ({
   ok: false as const,

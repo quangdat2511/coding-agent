@@ -1,4 +1,4 @@
-import type { Model, ThinkingLevel } from "@coding-agent/ai";
+import type { ThinkingLevel } from "@coding-agent/ai";
 import type { Redact } from "./diagnostics.ts";
 import { resolveModelReference } from "./model-reference.ts";
 import type { ScopedModel } from "./model-settings.ts";
@@ -20,6 +20,9 @@ interface SkipReason {
   readonly code: "unknown" | "ambiguous" | "missing" | "blocked" | "duplicate";
   readonly message: string;
 }
+
+// A model to look up among the entries. A Virtual Model has no other metadata.
+export type ScopedModelId = ModelId & { readonly name?: string };
 
 const UNKNOWN: SkipReason = { code: "unknown", message: "not a known model" };
 
@@ -46,7 +49,7 @@ export interface ScopedModels {
   entries(): readonly ScopedEntry[];
   // The level of the first entry that names the model, if it has one. A Session can keep a model
   // whose Model Provider is gone, so an entry can name that model here and still not cycle.
-  thinkingLevelOf(model: Model): ThinkingLevel | undefined;
+  thinkingLevelOf(model: ScopedModelId): ThinkingLevel | undefined;
   // From here until `endReload`, an entry keeps the model it names now, and what it resolves to
   // meanwhile is not kept, because the Model Providers of the Extensions come and go. What it
   // resolves to at `endReload` is kept.
@@ -59,7 +62,7 @@ export function createScopedModels(read: () => ScopedModelsSource, redact: Redac
   let named: ReadonlyMap<string, ModelId> = new Map();
   let reloading = false;
   // Every use of the entries goes through here, so whichever comes first settles what they name.
-  function resolve(kept?: Model): readonly ScopedEntry[] {
+  function resolve(kept?: ScopedModelId): readonly ScopedEntry[] {
     const source = read();
     const resolved = resolveScopedModels(source, redact, named, kept);
     if (!reloading) {
@@ -88,7 +91,10 @@ export function createScopedModels(read: () => ScopedModelsSource, redact: Redac
   };
 }
 
-function inventoryWith(known: ReturnType<typeof modelInventoryOf>, kept: Model | undefined) {
+function inventoryWith(
+  known: ReturnType<typeof modelInventoryOf>,
+  kept: ScopedModelId | undefined,
+) {
   if (
     kept === undefined ||
     known.models.some(({ provider, id }) => provider === kept.provider && id === kept.id)
@@ -98,7 +104,7 @@ function inventoryWith(known: ReturnType<typeof modelInventoryOf>, kept: Model |
   const { providers, models } = known;
   return {
     providers: providers.includes(kept.provider) ? providers : [...providers, kept.provider],
-    models: [...models, kept],
+    models: [...models, { ...kept, name: kept.name ?? kept.id }],
   };
 }
 
@@ -107,7 +113,7 @@ export function resolveScopedModels(
   redact: Redact,
   named: ReadonlyMap<string, ModelId> = new Map(),
   // A model that a text can name although it is not registered now.
-  kept?: Model,
+  kept?: ScopedModelId,
 ): readonly ScopedEntry[] {
   const inventory = inventoryWith(modelInventoryOf(snapshot), kept);
   const available = new Set(listAvailableModels(snapshot));

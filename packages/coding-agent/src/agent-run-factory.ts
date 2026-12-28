@@ -161,6 +161,8 @@ export interface RunModelSelection {
 }
 
 export interface SessionRunModel extends RunModelSelection {
+  // Set for a Virtual Model, whose Agent Runs open with the model it picks and not with `openRun`.
+  readonly virtual?: true;
   // Retained to choose a new Session's level even while its selected model is unavailable.
   readonly modelConfig?: SessionModelConfig;
   readonly openRun: OpenAgentRun;
@@ -174,6 +176,7 @@ export interface SessionRunModel extends RunModelSelection {
 // `thinkingLevel` is the level that the first selection carries.
 export interface NoModelSelected {
   readonly model?: undefined;
+  readonly virtual?: undefined;
   readonly thinkingLevel?: ThinkingLevel;
   readonly modelConfig?: undefined;
   readonly openRun?: undefined;
@@ -216,6 +219,20 @@ export function sessionRunModelOf(runs: ModelAgentRuns): SessionRunModel {
     contextWindow: runs.contextWindow,
     openRun: runs.open,
     compact: runs.compact,
+  };
+}
+
+export function virtualRunModelOf(
+  { provider, id }: ModelId,
+  thinkingLevel: ThinkingLevel | undefined,
+): SessionRunModel {
+  return {
+    virtual: true,
+    model: { provider, id, reasoning: true },
+    ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+    openRun: () => {
+      throw new Error(`${provider}/${id} is a Virtual Model and has not picked a model`);
+    },
   };
 }
 
