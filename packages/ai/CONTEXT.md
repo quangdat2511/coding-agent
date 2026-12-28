@@ -127,4 +127,3 @@ _Avoid_: Event, Run Event, Model Stream Event
 **Span Schema**:
 A versioned, declarative catalog of Telemetry Span names, allowed parents, attributes, and Span Events used to check instrumentation vocabulary and enforce privacy and cardinality bounds.
 _Avoid_: Trace schema, log format, event protocol
-

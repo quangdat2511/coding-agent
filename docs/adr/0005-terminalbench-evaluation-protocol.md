@@ -964,16 +964,18 @@ On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetr
 
 - **Headless and `--profile terminalbench` isolation for diagnostics and telemetry** (§2, §3, §4,
   §5): `coding-agent run` keeps its fixed CLI flags (no test-only crash flags, no `--offline`
-  flag), closed exit codes (`0 | 1 | 2 | 70 | 130`), and `events.jsonl` `schemaVersion: 2`.
-  `run-files.ts` strips `AssistantMessage.diagnostics` before writing `events.jsonl`. On an
-  unhandled exit-`70` crash, a best-effort `0o600` Crash Log may be written under
-  `<CODING_AGENT_HOME>/logs/` without touching `--output-dir` or `repoRoot`. Install Telemetry,
-  Provider Attribution headers, `enableLocalTelemetryTrace`, `CODING_AGENT_TELEMETRY_TRACE`, and
-  `CODING_AGENT_TELEMETRY_FILE` are unconditionally disabled/ignored in all headless runs
-  (`--profile default` and `--profile terminalbench`), while functional OpenCode Go headers
-  (`x-opencode-session`, `user-agent`) remain active (ADR 0007 §6). `build:artifact` and
-  `artifact-manifest.json` remain Linux-only, while `scripts/smoke-compiled-binary.ts` adds
-  zero-network probes for `bug-report` and `--profile terminalbench` telemetry isolation.
+  flag), closed exit codes (`0 | 1 | 2 | 70 | 130`), `events.jsonl` `schemaVersion: 2`, and
+  `result.json` shape. `run-files.ts` strips `diagnostics` from `assistant_message_completed`
+  (`message.diagnostics`), `run_settled` (`finalMessage.diagnostics`), and `result.json`
+  (`result.finalMessage.diagnostics`). On an unhandled exit-`70` crash, a best-effort `0o600` Crash
+  Log may be written under `<CODING_AGENT_HOME>/logs/` without touching `--output-dir` or
+  `repoRoot`. Install Telemetry, Provider Attribution headers, `enableLocalTelemetryTrace`,
+  `CODING_AGENT_TELEMETRY_TRACE`, and `CODING_AGENT_TELEMETRY_FILE` are unconditionally
+  disabled/ignored in all headless runs (`--profile default` and `--profile terminalbench`), while
+  functional OpenCode Go headers (`x-opencode-session`, `user-agent`) remain active (ADR 0007 §6).
+  `build:artifact` and `artifact-manifest.json` remain Linux-only, while
+  `scripts/smoke-compiled-binary.ts` adds zero-network probes for `bug-report` and `--profile
+  terminalbench` telemetry isolation.
 
 ## Dependencies
 

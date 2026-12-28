@@ -1415,7 +1415,9 @@ On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetr
   `enableLocalTelemetryTrace`. Extension discovery, loader, runner, tool, provider, and
   `command_completion` diagnostics adapt into the internal `ResourceDiagnostic` / `DiagnosticStore`
   without changing internal strongly-typed diagnostic codes, and actionable Extension hooks
-  (excluding high-frequency `run_event`) emit `coding_agent.extension.hook` spans.
+  (excluding high-frequency `run_event`) emit `coding_agent.extension.hook` spans. Interactive forced
+  shutdown on a second signal or the hard **8 s** shutdown deadline (ADR 0022 §1.3) takes
+  precedence over remaining sequential 5 s-per-Extension `session_shutdown` budgets.
 
 ## Considered options
 

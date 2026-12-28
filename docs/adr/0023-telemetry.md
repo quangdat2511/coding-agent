@@ -139,9 +139,13 @@ export interface TelemetrySpan extends TelemetryContext {
   `SpanStatus`. Automatic error capture on uncaught throw/rejection (when `explicitStatus ===
   false`) checks `error instanceof Error` inside `try/catch` and records **only** `{ status:
   "error", error: { name: error.name } }` when `error.name` is a non-empty string (never reads
-  `error.message` or third-party `error.code`; `code` is recorded only when Coding Agent code
-  explicitly passes a low-cardinality code to `setStatus`). Non-Error throws and unreadable proxies
-  record `{ status: "error" }`.
+  `error.message` or third-party `error.code`). When Coding Agent code explicitly calls
+  `setStatus({ status: "error", error: { name, code } })`, `name` is a stable low-cardinality
+  domain error class name (for example `"AiRequestError"`, `"AgentRunError"`, `"ModelTurnError"`,
+  `"ToolCallError"`, `"ApprovalError"`, `"VerificationError"`, `"CompactionError"`,
+  `"ExtensionHookError"`, `"SessionWriteError"`, or a caught `Error.name`), paired with the closed
+  low-cardinality `code` from §4.2. Non-Error throws and unreadable proxies record
+  `{ status: "error" }`.
 - **Seven passivity & settlement invariants**:
   1. Synchronous single admission of `callback` before any `await`.
   2. Exact reference identity (`===`) preserved for both resolved values and synchronous or
@@ -518,7 +522,7 @@ export interface TelemetrySpan extends TelemetryContext {
   2. Telemetry-gated **Provider Attribution** headers (interactive only when
      `enableInstallTelemetry === true`).
   3. Ungated functional **Provider Session** headers (Custom/Extension `opencode.ai` fallback).
-  4. `binding.headers` (built-in provider headers, `models.json` overrides, Custom Provider and
+  4. `binding.headers` (built-in provider headers, Models File overrides, Custom Provider and
      Extension Provider `headers` — user/caller overrides always win case-insensitively, even when
      `enableInstallTelemetry === false`).
 
@@ -536,10 +540,14 @@ export interface TelemetrySpan extends TelemetryContext {
 
 ### 7. Cross-Platform Verification and Static Boundary Wiring
 
-- **Conformance tests**: register all 10 cases of `createTelemetryAdapterConformance` in
-  `packages/ai/tests/telemetry-conformance.test.ts` (`InMemoryTelemetryContext`,
-  `NOOP_TELEMETRY_CONTEXT`) and `packages/coding-agent/tests/telemetry-jsonl-conformance.test.ts`
-  (`JsonlFileTelemetryContext`).
+- **Conformance and NOOP tests**: register all 10 cases of `createTelemetryAdapterConformance`
+  for recording adapters only — `InMemoryTelemetryContext` in
+  `packages/ai/tests/telemetry-conformance.test.ts` and `JsonlFileTelemetryContext` in
+  `packages/coding-agent/tests/telemetry-jsonl-conformance.test.ts`. `NOOP_TELEMETRY_CONTEXT` is
+  not run through the 10-case recording suite (its `getSpans()` is always empty by design); it has
+  dedicated unit tests verifying single synchronous callback admission, exact `===` result and
+  sync/async rejection identity, and zero inspection of `options`, `attributes`, `events`, or
+  `status`.
 - **Live instrumentation & privacy tests**: integration tests cover all 9 spans and pass
   `assertRecordedSpansMatchSchemas`; privacy tests inject synthetic credentials, prompts, paths,
   shell commands, and secret-bearing errors and verify zero occurrences in both

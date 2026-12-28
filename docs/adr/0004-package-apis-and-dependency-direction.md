@@ -1712,10 +1712,17 @@ On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetr
 - **`@coding-agent/tools` child-process tracking** (§4): `ChildProcessLauncher` exposes
   synchronous, idempotent `terminateAll()` to reap tracked child process trees on crash, dead-TTY,
   forced signal, or `process.on("exit")`.
-- **`@coding-agent/tui` contract preserved** (§5): zero new public exports and zero sibling
-  imports; adds refusal/notice copy for `debug.write` and `bugReport.write`, internal
-  `guardedStdout`, and dynamic `emergencyRestoreTerminal()` registration invoked from `cli.ts`
-  without statically importing `@coding-agent/tui`.
+- **`@coding-agent/tui` (no new runtime exports)** (§5): keeps zero new runtime exports and zero
+  sibling imports. Public types gain `TuiHandle.emergencyTeardown(options?: { readonly
+  terminalDead?: boolean }): void` (called via `cli.ts`'s runtime teardown slot on crash, forced
+  signal, or dead-TTY without statically importing `@coding-agent/tui`) and JSON-only
+  `debug.write` / `bugReport.write` entries in `TuiActions` alongside their refusal/notice copy and
+  internal `guardedStdout`. Removes the narrow mouse-only `uncaughtExceptionMonitor` listener in
+  `terminal-input.ts` in favor of `emergencyTeardown()`.
+- **Interactive dead-TTY exit code** (§6): supersedes Amendment CDA-370 on the interactive TUI
+  path — any `EIO`, `EPIPE`, or `ENOTCONN` while the Full-screen TUI owns a TTY exits `130`
+  (including `SIGTERM` + `EIO` -> `130`), while non-TUI CLI commands keep `EPIPE` -> `0` and other
+  write errors (including `ENOSPC`) keep exit `2` (ADR 0022 §1.2).
 - **Enforcement** (§9): `scripts/check-runtime-imports.ts` adds guards for
   `@coding-agent/ai/telemetry`, `@coding-agent/ai/telemetry/testing`, and
   `packages/coding-agent/src/bug-report.ts`; `biome.json` adds matching overrides for

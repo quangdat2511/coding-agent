@@ -2187,13 +2187,19 @@ On 2026-12-27, [CDA-516](https://datn-fit-hcmus.atlassian.net/browse/CDA-516) am
 
 On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetry](https://datn-fit-hcmus.atlassian.net/browse/CDA-518) ([ADR 0022](./0022-crash-logs-bug-reports-and-diagnostics.md)) amended this record:
 
-- **Session file `SCHEMA_VERSION = 3` for `AssistantMessage.diagnostics`** (§4.2, §4.9): optional
-  redacted `AssistantMessage.diagnostics` is persisted inside `assistant_message_completed` when
-  non-empty under `SCHEMA_VERSION = 3` (adding `"diagnostics"`, `"timestamp"`, and `"stack"` to
-  `STRUCTURAL_KEYS` in `stored-events.ts`, backward-compatible with v1/v2 readers when omitted,
-  never replayed to Model Providers, and ignored by ADR 0019 Session Export). Startup and reload
-  Resource Diagnostic notices remain ephemeral in the `Session view` and are never written to the
-  Session file.
+- **Optional `AssistantMessage.diagnostics` on `assistant_message_completed`** (§4.2, §4.9):
+  optional redacted `AssistantMessage.diagnostics` is persisted inside
+  `assistant_message_completed` when non-empty. The `assistant_message_completed` line keeps
+  `schemaVersion: 1` and `SCHEMA_VERSION` stays `3` (unchanged, so older readers ignore the
+  optional field rather than refusing resume), adding `"diagnostics"`, `"timestamp"`, and `"stack"`
+  to `STRUCTURAL_KEYS` in `stored-events.ts`, never replayed to Model Providers, and ignored by
+  ADR 0019 Session Export. Startup and reload Resource Diagnostic notices remain ephemeral in the
+  `Session view` and are never written to the Session file.
+- **Interactive signal hang guard and forced exit** (§5.5): a second `SIGINT`/`SIGTERM`/`SIGHUP`
+  during interactive startup or graceful shutdown, or a hard **8 s** shutdown deadline, bypasses
+  remaining waits and executes synchronous `emergencyTeardown()` + `terminateAll()` +
+  `process.exit(130)` (preserving `Session lock` release via `process.on("exit")` and never
+  removing a `Worktree`). See ADR 0022 §§1.3, 3.
 - **Actions `debug.write` and `bugReport.write`** (§7.3): JSON-only Session Controller Actions with
   no new `Client Action`, allowed during an active Agent Run and during a Manual Compaction, and
   allowed without a saved Session file or selected model. See ADR 0022 §8.2.

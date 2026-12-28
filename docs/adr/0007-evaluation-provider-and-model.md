@@ -260,5 +260,5 @@ On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetr
   `user-agent: coding-agent/<version>` are classified as ungated functional headers rather than
   Provider Attribution, so they remain active in headless `coding-agent run`, `--profile
   terminalbench`, and when `enableInstallTelemetry` is `false`. Case-insensitive header merge
-  precedence in `model-port.ts` ensures explicit `models.json`, Custom Provider, or Extension
+  precedence in `model-port.ts` ensures explicit Models File, Custom Provider, or Extension
   Provider `User-Agent` headers override the default `user-agent: coding-agent/<version>`.

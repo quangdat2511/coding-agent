@@ -72,15 +72,22 @@ This record consolidates the `#21` decisions of
 
 - Active only while the Full-screen TUI owns a TTY. Non-TUI CLI commands (`--version`, `sessions`,
   `models`, `run`, `export`, `bug-report`) keep `trackedWriter`'s existing `EPIPE` -> `0` piping
-  behavior.
+  behavior and exit `2` on other write failures (such as `ENOSPC`).
 - On a dead-TTY error (`EIO`, `EPIPE`, or `ENOTCONN`) emitted from `process.stdout` /
-  `process.stderr` `"error"` events or a synchronous TUI write:
+  `process.stderr` `"error"` events or a synchronous TUI write while the Full-screen TUI owns a
+  TTY:
   1. Mark `terminalDead = true`.
   2. Skip all VT reset writes, `stderr` output, Ink `unmount()`, and Crash Log creation (a closed
      terminal is an external hangup, not an internal Coding Agent crash).
-  3. Detach Ink's exit hook (§2.2) and synchronously reap tracked child processes (§3.1).
+  3. Invoke `handle.emergencyTeardown({ terminalDead: true })` (§2.2) to detach Ink's exit hook
+     and close `guardedStdout` without emitting VT resets, and synchronously reap tracked child
+     processes (§3.1).
   4. Exit `130` via `process.exit(130)` (matching `SIGHUP` and allowing `process.on("exit")` hooks
      to release `Session lock` and MCP stdio servers).
+- This supersedes [ADR 0004](./0004-package-apis-and-dependency-direction.md) §6 (Amendment
+  CDA-370) on the interactive TUI path: any `EIO`, `EPIPE`, or `ENOTCONN` while the TUI owns a TTY
+  exits `130` (including `SIGTERM` + `EIO` -> `130`, updating the former `cli-output.test.ts` case
+  that expected `2`), whereas non-dead-TTY write errors such as `ENOSPC` keep exit `2`.
 
 #### 1.3 Signal Registration and Interactive Shutdown Hang Guard
 
@@ -94,7 +101,10 @@ This record consolidates the `#21` decisions of
     budget -> release `Session lock` -> preserve `Worktree` per ADR 0009 §6.8 -> exit `130`).
   - **Second signal** (at any point before `onReady()` or during graceful shutdown) **or** a hard
     **8 s** shutdown deadline: bypasses remaining waits and executes synchronous
-    `emergencyRestoreTerminal()` + `launcher.terminateAll()` + `process.exit(130)`.
+    `emergencyTeardown({ terminalDead })` + `launcher.terminateAll()` + `process.exit(130)`. This
+    hard 8 s interactive ceiling intentionally takes precedence over the 5 s Cancellation Grace
+    Period plus sequential 5 s-per-Extension `session_shutdown` budgets (ADR 0011 §4) so a hung
+    shutdown cannot freeze the terminal.
   - Never call `process.kill(process.pid, signal)` (avoids Windows `SIGHUP` `ENOSYS` and
     `signal-exit` re-kill).
 - **Headless `coding-agent run`**: keeps existing `SIGINT`/`SIGTERM` graceful cancellation (`130`
@@ -102,17 +112,29 @@ This record consolidates the `#21` decisions of
 
 ### 2. Bun + Ink 7.1.1 Emergency Terminal Restoration
 
-#### 2.1 Dynamic Teardown Slot (Preserving ADR 0004 / `check:runtime-imports`)
+#### 2.1 Dynamic Teardown Slot and `TuiHandle.emergencyTeardown` (ADR 0004 §5)
 
 - `cli.ts` never statically imports `@coding-agent/tui`. Instead, `cli.ts` holds a runtime teardown
-  registration slot; `mountTui()` registers its synchronous, idempotent
-  `emergencyRestoreTerminal()` callback on mount and unregisters it on normal `unmount()`.
+  registration slot accepting `(options?: { readonly terminalDead?: boolean }) => void`.
+- `TuiHandle` in `@coding-agent/tui` adds one synchronous, idempotent method (zero new runtime
+  exports):
+  ```ts
+  emergencyTeardown(options?: { readonly terminalDead?: boolean }): void;
+  ```
+- `attachTui()` in `@coding-agent/coding-agent` (`packages/coding-agent/src/tui-adapter.ts`)
+  registers `(options) => handle.emergencyTeardown(options)` into `cli.ts`'s teardown slot on mount
+  and clears the slot on normal `unmount()`.
 
 #### 2.2 ConPTY-Safe Synchronous VT Reset Order and Ink Teardown Seam
 
-- When `terminalDead === false`, `emergencyRestoreTerminal()` stops active timers/spinners and
-  writes all terminal mode resets synchronously to `stdout` **before** `stdin.setRawMode(false)`
-  and `stdin.pause()` (satisfying Windows ConPTY per `patches/ink@7.1.1.patch`):
+- `handle.emergencyTeardown({ terminalDead })` always stops active timers/spinners, marks
+  `guardedStdout` closed so any subsequent Ink writes are silently dropped, and detaches Ink's
+  `unsubscribeExit()` via a minimal (~5-line) seam in `patches/ink@7.1.1.patch` so
+  `process.exit(70 | 130)` never re-enters `Ink.unmount()`, `calculateLayout()`, or
+  `reconciler.updateContainerSync(null)`.
+- When `terminalDead !== true`, `emergencyTeardown()` also writes all terminal mode resets
+  synchronously to `stdout` **before** `stdin.setRawMode(false)` and `stdin.pause()` (satisfying
+  Windows ConPTY per `patches/ink@7.1.1.patch`):
   1. Disable SGR mouse tracking (`\x1b[?1000l\x1b[?1006l`).
   2. Disable bracketed paste (`\x1b[?2004l`).
   3. Pop Kitty keyboard protocol (`\x1b[<u`) whenever `mountTui` enabled `options.kittyKeyboard`.
@@ -120,15 +142,12 @@ This record consolidates the `#21` decisions of
   5. Show cursor (`\x1b[?25h`).
   6. Restore cooked mode (`stdin.setRawMode(false)` when `stdin.isTTY && stdin.isRaw`) and call
      `stdin.pause()`.
+- When `terminalDead === true`, `emergencyTeardown({ terminalDead: true })` performs the timer
+  stop, `guardedStdout` shutoff, and Ink `unsubscribeExit()` detach **without** writing any VT
+  reset sequences or calling `setRawMode(false)`.
 - Remove the narrow mouse-only `uncaughtExceptionMonitor` listener in
-  `packages/tui/src/terminal-input.ts` (retain `beforeRawModeDisable` for normal unmount).
-- **Prevent `signal-exit` double-unmount**:
-  - Add a minimal (~5-line) seam in `patches/ink@7.1.1.patch` allowing
-    `emergencyRestoreTerminal()` and dead-TTY exit to detach Ink's `unsubscribeExit()` so
-    `process.exit(70 | 130)` never re-enters `Ink.unmount()`, `calculateLayout()`, or
-    `reconciler.updateContainerSync(null)`.
-  - Pair with a `guardedStdout` wrapper in `@coding-agent/tui` that silently drops any subsequent
-    Ink writes once emergency restore or dead-TTY triggers.
+  `packages/tui/src/terminal-input.ts` (superseding ADR 0004 §5's monitor note; retain
+  `beforeRawModeDisable` for normal unmount).
 - **No silent swallowing in `tui-adapter.ts` `draw()`**: replace empty `catch {}` around
   `handle.update(model)`. Dead-TTY errors route to dead-TTY emergency exit (`130`); any other
   render or layout error escalates to the fatal crash handler (`70`). Entry-level projection
@@ -213,8 +232,8 @@ This record consolidates the `#21` decisions of
      traversal during crash): `mounted`, `terminalRestored`, `terminalDead`, `sessionViewCount`,
      `activeOverlay`, `inputMode`, `activeRunState?`.
 - **Strictly forbidden**: raw `process.env`, Session transcripts/prompts/tool outputs/code
-  snippets, `TuiModel` rendered text, and contents of `settings.json`, `models.json`,
-  `credentials.json`, or `mcp-auth.json`.
+  snippets, `TuiModel` rendered text, and contents of Settings Files, the Models File, the
+  Credentials File, or the MCP Auth Store.
 
 #### 4.3 Synchronous `stderr` Crash Banner
 
@@ -309,8 +328,8 @@ export interface ResourceDiagnostic {
    `droppedRuntimeCount`, tagged with optional `sessionId?`), **retained across** `/reload`,
    `/new`, and `/resume` (matching ADR 0021 §5.5 where MCP connections and Extensions persist
    across Session switches). Captures Extension hook/tool errors (including `command_completion`
-   errors previously dropped at `interactive.ts:468`), Projection diagnostics, MCP runtime/auth
-   events, and AI diagnostics.
+   errors previously dropped in `interactive.ts`'s `onDiagnostic` handler), Projection diagnostics,
+   MCP runtime/auth events, and AI diagnostics.
 
 ### 6. `@coding-agent/ai` Diagnostics (`AssistantMessageDiagnostic`)
 
@@ -363,19 +382,22 @@ export interface ResourceDiagnostic {
     to `agent-core`, and records them into `DiagnosticStore` (`subsystem: "ai"`).
 - **Persistence & replay invariants**:
   - **Session files (ADR 0009)**: persist optional redacted `AssistantMessage.diagnostics` inside
-    `assistant_message_completed` when non-empty (backward-compatible additive field under
-    `SCHEMA_VERSION = 3`; add fixed structural keys `"diagnostics"`, `"timestamp"`, `"stack"` to
-    `STRUCTURAL_KEYS` in `stored-events.ts`).
+    `assistant_message_completed` when non-empty. The `assistant_message_completed` line stays at
+    `schemaVersion: 1` and `SCHEMA_VERSION` stays `3` (unchanged, so older readers ignore the
+    optional field rather than refusing resume); add fixed structural keys `"diagnostics"`,
+    `"timestamp"`, and `"stack"` to `STRUCTURAL_KEYS` in `stored-events.ts`.
   - **LLM replay & Export**: all `@coding-agent/ai` provider adapters MUST ignore/strip
     `AssistantMessage.diagnostics` when building outbound requests (never sent back to any Model
     Provider); `session-export.ts` (ADR 0019) ignores `diagnostics`.
-  - **Headless `events.jsonl` (ADR 0005)**: extend `withoutToolDetails()` in
-    `packages/coding-agent/src/run-files.ts` to strip `message.diagnostics` before writing
-    `events.jsonl`, keeping `events.jsonl` `schemaVersion: 2` invariant.
+  - **Headless `events.jsonl` and `result.json` (ADR 0005)**: extend `packages/coding-agent/src/run-files.ts`
+    to strip `diagnostics` from `assistant_message_completed` (`message.diagnostics`), `run_settled`
+    (`finalMessage.diagnostics`), and `result.json` (`result.finalMessage.diagnostics`), keeping
+    both `events.jsonl` (`schemaVersion: 2`) and `result.json` invariant even when a succeeded turn
+    carries diagnostics.
 
 ### 7. TUI / Headless Presentation and Cross-Group Seams
 
-#### 7.1 Full-screen TUI Presentation (Zero `@coding-agent/tui` Public API Changes)
+#### 7.1 Full-screen TUI Presentation (Zero New `@coding-agent/tui` Runtime Exports)
 
 - Startup and reload notices remain ephemeral `Session view` notices (never persisted in Session
   files per ADR 0009 §4.9).
@@ -417,7 +439,7 @@ export interface ResourceDiagnostic {
     optional `onDiagnostic?: (event: McpDiagnosticEvent) => void` sink and/or read-only
     `getDiagnosticsSnapshot(): McpDiagnosticsSnapshot` (`{ replaced, disabledByFlag, logFilePath?,
     configDiagnostics, servers: [{ name, transport, state, enabled, toolCount, lastError? }] }`),
-    strictly redacted and never reading `mcp-auth.json` or raw `env`/`headers`.
+    strictly redacted and never reading the MCP Auth Store or raw `env`/`headers`.
   - MCP logs align with `<CODING_AGENT_HOME>/logs/` (`0o700` dir, `0o600` file), or expose their
     path via `logFilePath` on the snapshot so `/debug` and Bug Reports discover it cleanly.
 
@@ -574,7 +596,8 @@ Sections appear in this order:
   - POSIX `0o600`/`0o700` assertions use `it.skipIf(noModeBits)`; Windows relies on user-profile
     inherited ACLs (no `icacls` shelling).
   - `EBUSY`/`EPERM`: keep the 3-attempt / ~100 ms `win32` retry strictly on `Session file` writes
-    (extended to cover `SCHEMA_VERSION = 3` and v2 -> v3 backward compatibility via injected
+    (extended to cover `assistant_message_completed` with `AssistantMessage.diagnostics` at
+    `schemaVersion: 1` and backward compatibility with older readers via injected
     `platform: "win32"` on all 3 OSes). Crash Log, Debug Log, and Bug Report writers never run
     blocking retry loops and are unit-tested with injected `EBUSY`/`EPERM` on all 3 OSes.
   - All `#21` tests construct explicit isolated `env` objects (immune to CI's ambient
@@ -605,25 +628,32 @@ Sections appear in this order:
   diagnostic exports (`DiagnosticErrorInfo`, `AssistantMessageDiagnostic`, helpers, optional
   `AssistantMessage.diagnostics` and `ModelStreamEvent` error `diagnostics`);
   `@coding-agent/agent-core` permissive `isUsableMessage` validation; `@coding-agent/tools`
-  `ChildProcessLauncher.terminateAll()`; `@coding-agent/tui` zero new public exports (only new
-  refusal/notice strings and internal emergency-restore hook); `bug-report.ts` static import
-  guards.
+  `ChildProcessLauncher.terminateAll()`; `@coding-agent/tui` zero new runtime exports, adding
+  `TuiHandle.emergencyTeardown(options?: { readonly terminalDead?: boolean }): void`,
+  `debug.write` / `bugReport.write` in `TuiActions` and refusal/notice copy, and removing the
+  narrow `uncaughtExceptionMonitor` listener (§5); superseding §6 Amendment CDA-370 for
+  interactive TUI dead-TTY (`EIO`/`EPIPE`/`ENOTCONN` -> `130`); `bug-report.ts` static import
+  guards (§9).
 - **[ADR 0005](./0005-terminalbench-evaluation-protocol.md) §10**: `run-files.ts` strips
-  `AssistantMessage.diagnostics` before writing `events.jsonl` (`schemaVersion: 2` and exit codes
-  unchanged); exit-`70` Crash Logs write best-effort to `<CODING_AGENT_HOME>/logs/` without
-  touching `--output-dir` or `repoRoot`; zero test-only crash flags on the production CLI.
+  `diagnostics` from `assistant_message_completed` (`message.diagnostics`), `run_settled`
+  (`finalMessage.diagnostics`), and `result.json` (`result.finalMessage.diagnostics`), keeping
+  `events.jsonl` (`schemaVersion: 2`), `result.json`, and exit codes unchanged; exit-`70` Crash
+  Logs write best-effort to `<CODING_AGENT_HOME>/logs/` without touching `--output-dir` or
+  `repoRoot`; zero test-only crash flags on the production CLI.
 - **[ADR 0009](./0009-multi-prompt-sessions-and-session-resume.md) §12**: optional redacted
-  `AssistantMessage.diagnostics` persisted on `assistant_message_completed` under
-  `SCHEMA_VERSION = 3` (never replayed to LLM, ignored by ADR 0019); `debug.write` and
+  `AssistantMessage.diagnostics` persisted on `assistant_message_completed` keeping
+  `schemaVersion: 1` (`SCHEMA_VERSION` stays `3`, never replayed to LLM, ignored by ADR 0019);
+  §5.5 interactive second-signal and hard 8 s forced shutdown deadline; `debug.write` and
   `bugReport.write` Actions; standalone `coding-agent bug-report` CLI; startup/reload notices
   remain ephemeral.
 - **[ADR 0011](./0011-extensions-api.md) §9**, **[ADR 0014](./0014-slash-commands.md) §8**,
   **[ADR 0015](./0015-skills.md) §10**, **[ADR 0016](./0016-settings-manager.md) §8**,
   **[ADR 0021](./0021-mcp.md)**: additive adapter integration into `ResourceDiagnostic` /
   `DiagnosticStore` without changing internal diagnostic codes, ADR 0011's 2 public runtime
-  exports, or ADR 0016/0021 value-free rules; `/debug` and `/bug-report` Built-in Slash Commands in
-  ADR 0014; non-blocking internal `builtin:mcp` diagnostic snapshot seam and
-  `<CODING_AGENT_HOME>/logs/` alignment in ADR 0021.
+  exports, or ADR 0016/0021 value-free rules; ADR 0011 §4 note that the hard 8 s interactive
+  shutdown deadline takes precedence over sequential 5 s-per-Extension `session_shutdown` budgets;
+  `/debug` and `/bug-report` Built-in Slash Commands in ADR 0014; non-blocking internal
+  `builtin:mcp` diagnostic snapshot seam and `<CODING_AGENT_HOME>/logs/` alignment in ADR 0021.
 
 ## Considered Options
 
@@ -642,7 +672,7 @@ Sections appear in this order:
   runtime teardown registration slot.
 - **Calling `process.kill(process.pid, signal)` on repeated signal or `_exit()` on crash**: triggers
   Windows `SIGHUP` `ENOSYS` / `signal-exit` races or skips `SessionLock` and MCP stdio exit hooks.
-  Rejected for `emergencyRestoreTerminal()` + `terminateAll()` + `process.exit(code)`.
+  Rejected for `emergencyTeardown()` + `terminateAll()` + `process.exit(code)`.
 - **Test-only `--crash-now` CLI flag for verifying Crash Logs**: pollutes the production CLI
   surface (ADR 0005). Rejected for a test-only subprocess harness importing the production fatal
   handler.
