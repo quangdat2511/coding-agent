@@ -113,7 +113,10 @@ describe("Google Thinking Level requests", () => {
           expect(await Array.fromAsync(response)).toEqual([
             {
               type: "error",
-              error: { message: expect.stringContaining(`Thinking Level "${level}"`) },
+              error: {
+                message: expect.stringContaining(`Thinking Level "${level}"`),
+                diagnostics: [expect.objectContaining({ type: "provider_transport_failure" })],
+              },
             },
           ]);
           await expect(response.result()).rejects.toThrow(`supported: low, max`);
@@ -439,7 +442,10 @@ describe("stream finishReason and usage normalization", () => {
     expect(events).toEqual([
       {
         type: "error",
-        error: { message: "API key is required" },
+        error: {
+          message: "API key is required",
+          diagnostics: [expect.objectContaining({ type: "provider_transport_failure" })],
+        },
       },
     ]);
 

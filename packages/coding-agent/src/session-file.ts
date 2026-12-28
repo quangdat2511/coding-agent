@@ -254,6 +254,10 @@ function eventForStorage(event: RunEvent, redact: Redact): RunEvent {
         block.type !== "reasoning" ||
         (outcome === "completed" && redactValue(block, redact) === block),
     );
+    if (message.diagnostics?.length === 0) {
+      const { diagnostics: _empty, ...rest } = message;
+      return { ...event, data: { ...event.data, message: { ...rest, content } } };
+    }
     if (content.length < message.content.length) {
       return { ...event, data: { ...event.data, message: { ...message, content } } };
     }
@@ -261,12 +265,16 @@ function eventForStorage(event: RunEvent, redact: Redact): RunEvent {
   if (event.type === "run_settled") {
     const { result } = event.data;
     const { finalMessage } = result;
-    if (finalMessage?.content.some((block) => block.type === "reasoning")) {
+    if (
+      finalMessage &&
+      (finalMessage.diagnostics || finalMessage.content.some((block) => block.type === "reasoning"))
+    ) {
+      const { diagnostics: _storedWithMessage, ...rest } = finalMessage;
       // Reasoning Blocks are stored with the completed message, which Resume already reads.
       const content = finalMessage.content.filter((block) => block.type !== "reasoning");
       return {
         ...event,
-        data: { ...event.data, result: { ...result, finalMessage: { ...finalMessage, content } } },
+        data: { ...event.data, result: { ...result, finalMessage: { ...rest, content } } },
       };
     }
   }

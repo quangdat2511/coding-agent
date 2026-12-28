@@ -531,3 +531,16 @@ describe("the file of exportSession", () => {
     );
   });
 });
+
+it("leaves local Assistant Message Diagnostics out of Session Export", async () => {
+  const enriched = SESSION.map((line) => {
+    const entry = JSON.parse(line);
+    if (entry.type === "assistant_message_completed")
+      entry.data.message.diagnostics = [
+        { type: "private-trace", timestamp: 1, error: { message: "internal failure" } },
+      ];
+    return JSON.stringify(entry);
+  });
+  expect(enriched.join("")).toContain("private-trace");
+  expect(await pageOf(enriched)).toEqual(await pageOf(SESSION));
+});

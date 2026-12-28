@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import type { AssistantMessage, AssistantMessageDiagnostic } from "@coding-agent/ai";
 import {
   type Context,
   createProviderDirectory,
@@ -8,6 +9,7 @@ import {
   type Model,
 } from "@coding-agent/ai";
 import { BUILD_INFO } from "../src/build-info.ts";
+import { createAddOnlyRedactor } from "../src/diagnostics.ts";
 import type { ProviderId } from "../src/flags.ts";
 import { createModelPort, type ModelPortConfig } from "../src/model-port.ts";
 import { createProviderDirectoryOwner } from "../src/provider-directory.ts";
@@ -803,4 +805,52 @@ describe("Thinking Level on a ModelPort", () => {
       createModelPort(configFor("openai", "gpt-4o-mini", { thinkingLevel: "high" })),
     ).toThrow(/Thinking Level/i);
   });
+});
+
+it("redacts both diagnostic paths before delivery, including credentials added after binding", async () => {
+  const redactor = createAddOnlyRedactor();
+  const seen: AssistantMessageDiagnostic[] = [];
+  const model = catalogModel("google", "gemini-2.5-flash");
+  const split = "process-\x1b[31msecret";
+  const diagnostics = [
+    {
+      type: "recovery",
+      timestamp: 42,
+      error: { message: split, stack: split },
+      details: { requestId: split },
+    },
+  ];
+  const message: AssistantMessage = {
+    role: "assistant",
+    model: model.id,
+    content: [],
+    finishReason: { reason: "end_turn", rawReason: "STOP" },
+    diagnostics,
+  };
+  for (const fail of [false, true]) {
+    const port = createModelPort(
+      configFor("google", model.id, {
+        redact: redactor.redact,
+        onDiagnostic: (d) => seen.push(d),
+        bindModel: () => ({
+          model,
+          stream: () => ({
+            async *[Symbol.asyncIterator]() {
+              if (fail) yield { type: "error" as const, error: { message: split, diagnostics } };
+              else yield { type: "turn_end" as const, message };
+            },
+            result: async () => message,
+          }),
+        }),
+      }),
+    );
+    redactor.add({ reveal: () => "process-secret" });
+    const stream = port.stream(context, request());
+    const events = await Array.fromAsync(stream);
+    expect(JSON.stringify(events)).not.toContain("secret");
+    if (!fail) expect((await stream.result()).diagnostics?.[0]?.error?.stack).toBe("[redacted]");
+  }
+  expect(seen).toHaveLength(2);
+  expect(seen[0]?.details?.requestId).toBe("[redacted]");
+  expect(seen[1]?.error?.message).toBe("[redacted]");
 });

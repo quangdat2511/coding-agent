@@ -105,6 +105,25 @@ const isUsableBlock = (block: unknown): boolean =>
       isString(block.arguments) &&
       isOptional(block.signature, isString)));
 
+const isDiagnosticError = (error: unknown): boolean =>
+  isRecord(error) &&
+  isString(error.message) &&
+  isOptional(error.name, isString) &&
+  isOptional(error.stack, isString) &&
+  isOptional(error.code, (code) => isString(code) || Number.isFinite(code));
+
+const isDiagnostics = (value: unknown): boolean =>
+  Array.isArray(value) &&
+  value.length <= 10 &&
+  value.every(
+    (item: unknown) =>
+      isRecord(item) &&
+      isNonEmptyString(item.type) &&
+      Number.isFinite(item.timestamp) &&
+      isOptional(item.error, isDiagnosticError) &&
+      isOptional(item.details, (details) => isRecord(details) && !Array.isArray(details)),
+  );
+
 export const isUsableMessage = (message: unknown): message is AssistantMessage =>
   isRecord(message) &&
   message.role === "assistant" &&
@@ -114,6 +133,7 @@ export const isUsableMessage = (message: unknown): message is AssistantMessage =
   isRecord(message.finishReason) &&
   isString(message.finishReason.reason) &&
   isString(message.finishReason.rawReason) &&
+  isOptional(message.diagnostics, isDiagnostics) &&
   isOptional(message.usage, isUsableUsage);
 
 function usableCopy(message: unknown): AssistantMessage | undefined {

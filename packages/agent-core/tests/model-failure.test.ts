@@ -278,6 +278,16 @@ describe("settling a failed Model Turn", () => {
       turn: rawStream(streamStart, { type: "error", error: { message: "boom", httpStatus } }),
     })),
     {
+      name: "a diagnostic has no timestamp",
+      turn: endingWith({
+        role: "assistant",
+        model: "fake-model",
+        content: [{ type: "text", text: "Hi" }],
+        finishReason: { reason: "end_turn", rawReason: "stop" },
+        diagnostics: [{ type: "recovery" }],
+      }),
+    },
+    {
       name: "the final message has no finish reason",
       turn: endingWith({ role: "assistant", content: [], model: "fake-model" }),
     },
@@ -443,4 +453,20 @@ describe("settling a failed Model Turn", () => {
       expect(result.failure.code).toBe("MODEL_PROTOCOL_ERROR");
     }
   });
+});
+
+it("carries an unfamiliar diagnostic through a successful Model Turn", async () => {
+  const diagnostics = [
+    {
+      type: "recovery",
+      timestamp: 42,
+      error: { message: "retry", code: 1 },
+      details: { retryAttempt: 1 },
+    },
+  ];
+  const { run } = openTestRun({
+    model: { turns: [withFinalMessage(completeTurn, { diagnostics })] },
+  });
+  await run.dispatch({ type: "start", task });
+  expect((await run.result()).finalMessage?.diagnostics).toEqual(diagnostics);
 });

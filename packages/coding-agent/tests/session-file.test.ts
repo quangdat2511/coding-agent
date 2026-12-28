@@ -724,3 +724,77 @@ describe("a write that fails", () => {
     expect(sleeps).toEqual([]);
   });
 });
+
+it.each(["EBUSY", "EPERM"])(
+  "keeps diagnostics readable by a v1 reader after Windows %s retries",
+  (code) => {
+    let text = "";
+    let attempts = 0;
+    const file = createSessionFile(
+      sessionFileOptions("/sessions", {
+        platform: "win32",
+        sleep: () => {},
+        redact: (value) => value.replaceAll(secret, "[redacted]"),
+        files: {
+          create: (_, line) => {
+            text += line;
+          },
+          append: (_, line) => {
+            if (++attempts <= 3) throw Object.assign(new Error(code), { code });
+            text += line;
+          },
+        },
+      }),
+    );
+    file.save(runStarted);
+    const message = {
+      role: "assistant",
+      model: "m",
+      content: [{ type: "text", text: "Done." }],
+      finishReason: { reason: "end_turn", rawReason: "stop" },
+    };
+    file.save(
+      event(2, "assistant_message_completed", {
+        messageId: "m1",
+        outcome: "completed",
+        message: {
+          ...message,
+          diagnostics: [
+            { type: "recovery", timestamp: 42, error: { message: secret, stack: secret } },
+          ],
+        },
+      }),
+    );
+    expect(attempts).toBe(4);
+    file.save(
+      event(3, "assistant_message_completed", {
+        messageId: "m2",
+        outcome: "completed",
+        message: { ...message, diagnostics: [] },
+      }),
+    );
+    file.save(event(4, "run_settled", EVENT_DATA.run_settled));
+    expect(text).not.toContain(secret);
+    const lines = text
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(lines[3]).toMatchObject({
+      schemaVersion: 1,
+      data: {
+        message: {
+          diagnostics: [
+            {
+              type: "recovery",
+              timestamp: 42,
+              error: { message: "[redacted]", stack: "[redacted]" },
+            },
+          ],
+        },
+      },
+    });
+    expect(lines[4].data.message).not.toHaveProperty("diagnostics");
+    expect(parseSavedSession(Buffer.from(text), 1)?.condition).toBe("readable");
+    expect(SCHEMA_VERSION).toBe(3);
+  },
+);

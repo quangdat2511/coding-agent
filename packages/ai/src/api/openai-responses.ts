@@ -1,5 +1,6 @@
 import OpenAI from "openai";
 import { calculateCost } from "../cost.ts";
+import { formatThrownValue, providerDiagnostics } from "../diagnostics.ts";
 import type { ThinkingLevel } from "../model-validation.ts";
 import {
   rejectUnsupportedThinkingLevel,
@@ -273,6 +274,7 @@ export function stream(
   const roundTripReasoning = config.roundTripReasoning ?? false;
   const thinkingLevelMapping = config.thinkingLevelMapping ?? "reasoning_effort";
   const eventStream = createModelEventStream();
+  const diagnostics = providerDiagnostics(model.provider, "chat_completions", options?.redact);
 
   (async () => {
     try {
@@ -282,16 +284,8 @@ export function stream(
         thinkingLevelMapping,
       );
       const apiKey = await options?.apiKey;
-      if (!apiKey) {
-        eventStream.push({
-          type: "error",
-          error: {
-            message: "API key is required",
-          },
-        });
-        eventStream.end();
-        return;
-      }
+      diagnostics.setKey(apiKey);
+      if (!apiKey) throw new Error("API key is required");
 
       const client = new OpenAI({
         apiKey,
@@ -340,6 +334,7 @@ export function stream(
         { signal: options?.signal },
       );
 
+      diagnostics.streamStarted();
       eventStream.push({ type: "stream_start" });
 
       let nextBlockIndex = 0;
@@ -588,6 +583,7 @@ export function stream(
         usage,
       };
 
+      diagnostics.finish(finalMsg);
       eventStream.push({
         type: "turn_end",
         message: finalMsg,
@@ -596,7 +592,7 @@ export function stream(
       eventStream.end();
     } catch (error: unknown) {
       void Promise.resolve(options?.apiKey).catch(() => {});
-      const errorMessage = error instanceof Error ? error.message : String(error);
+      const errorMessage = formatThrownValue(error);
       // The SDK raises APIError for an HTTP error response. After its own retries, status is the
       // last attempt's. A connection or stream failure has no status, so none is recorded.
       const httpStatus = error instanceof OpenAI.APIError ? error.status : undefined;
@@ -618,14 +614,15 @@ export function stream(
       })
         ? "context_overflow"
         : undefined;
-      eventStream.push({
-        type: "error",
-        error: {
+      eventStream.push(
+        diagnostics.failure(error, {
           message: errorMessage,
-          ...(typeof httpStatus === "number" ? { httpStatus } : {}),
-          ...(code !== undefined ? { code } : {}),
-        },
-      });
+          httpStatus,
+          code,
+          providerErrorCode: errorCode,
+          requestId: error instanceof OpenAI.APIError ? error.requestID : undefined,
+        }),
+      );
       eventStream.end();
     }
   })();

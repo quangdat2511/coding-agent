@@ -1,5 +1,7 @@
 import type { ModelPort } from "@coding-agent/agent-core";
 import type {
+  AssistantMessage,
+  AssistantMessageDiagnostic,
   CacheRetention,
   Context,
   Model,
@@ -8,8 +10,10 @@ import type {
   ThinkingLevel,
 } from "@coding-agent/ai";
 import { BUILD_INFO } from "./build-info.ts";
+import { type Redact, withoutControls } from "./diagnostics.ts";
 import type { DirectoryModelStream } from "./provider-directory.ts";
 import type { RunConfig } from "./run-config.ts";
+import { redactStoredValue } from "./stored-events.ts";
 import { unsupportedThinkingLevel } from "./thinking-level.ts";
 
 export type SessionModelConfig = Pick<RunConfig, "model" | "variant" | "bindModel" | "sampling"> & {
@@ -18,6 +22,8 @@ export type SessionModelConfig = Pick<RunConfig, "model" | "variant" | "bindMode
 
 export type ModelPortConfig = SessionModelConfig & {
   readonly transportRetryBound: number;
+  readonly redact?: Redact;
+  readonly onDiagnostic?: (diagnostic: AssistantMessageDiagnostic) => void;
 };
 
 // The per-request options Agent Core and Coding Agent's auxiliary requests add to a port's
@@ -62,8 +68,54 @@ function outputCapOptions(
   return { maxTokens: limit === undefined ? requestedCap : Math.min(requestedCap, limit) };
 }
 
+// Only process diagnostic text. Changing ordinary content could invalidate a Provider Signature
+// or change the arguments Agent Core passes to a tool.
+function diagnosticStream(
+  inner: DirectoryModelStream,
+  redact: Redact,
+  onDiagnostic: ModelPortConfig["onDiagnostic"],
+): DirectoryModelStream {
+  const scrub = (text: string) => redact(withoutControls(text));
+  const clean = (items: readonly AssistantMessageDiagnostic[]) =>
+    items.slice(0, 10).map((item) => ({
+      ...redactStoredValue(item, scrub),
+      type: scrub(item.type),
+    }));
+  const completed = (message: AssistantMessage): AssistantMessage =>
+    message.diagnostics === undefined
+      ? message
+      : { ...message, diagnostics: clean(message.diagnostics) };
+  return {
+    credentialFailed: inner.credentialFailed,
+    result: async () => completed(await inner.result()),
+    async *[Symbol.asyncIterator]() {
+      for await (const event of inner) {
+        if (event.type === "turn_end") {
+          const message = completed(event.message);
+          for (const item of message.diagnostics ?? []) onDiagnostic?.(item);
+          yield { ...event, message };
+        } else if (event.type === "error") {
+          const { diagnostics, ...error } = event.error;
+          const items = diagnostics && clean(diagnostics);
+          for (const item of items ?? []) onDiagnostic?.(item);
+          yield {
+            ...event,
+            error: {
+              ...error,
+              message: scrub(error.message),
+              ...(items ? { diagnostics: items } : {}),
+            },
+          };
+        } else yield event;
+      }
+    },
+  };
+}
+
 export function createModelPort({
   model: selected,
+  redact = (text) => text,
+  onDiagnostic,
   bindModel,
   sampling,
   transportRetryBound,
@@ -74,6 +126,8 @@ export function createModelPort({
     throw new Error(`Model "${selected.provider}/${selected.id}" is no longer available`);
   }
   const model = binding.model;
+  const stream = (context: Context, options: StreamOptions) =>
+    diagnosticStream(binding.stream(model, context, options), redact, onDiagnostic);
   const { capabilities, ...identity } = model;
   if (capabilities === undefined) {
     throw new Error(`${model.provider} model "${model.id}" declares no Model Capabilities`);
@@ -126,7 +180,7 @@ export function createModelPort({
     subscriptionBacked: binding.subscriptionBacked ?? false,
     ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
     stream: (context, request) =>
-      binding.stream(model, context, {
+      stream(context, {
         ...optionsFor(request),
         signal: request.signal,
       }),
@@ -145,7 +199,7 @@ export function createModelPort({
         options,
         replay: (overrideOptions) => {
           const { maxTokens, ...replayOptions } = { ...options, ...overrideOptions };
-          return binding.stream(model, snapshot, {
+          return stream(snapshot, {
             ...replayOptions,
             ...outputCapOptions(model, maxTokens),
             signal: overrideOptions?.signal ?? request.signal,

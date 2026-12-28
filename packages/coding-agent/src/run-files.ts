@@ -1,7 +1,7 @@
 import { open, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentResult, ApprovalPolicy, RunEvent, RunLimits } from "@coding-agent/agent-core";
-import type { ModelCost, ThinkingLevel } from "@coding-agent/ai";
+import type { AssistantMessage, ModelCost, ThinkingLevel } from "@coding-agent/ai";
 import type { BuildInfo } from "./build-info.ts";
 import type { Redact } from "./diagnostics.ts";
 import type { Profile } from "./run-args.ts";
@@ -53,8 +53,27 @@ export interface RunFiles {
   discard(): Promise<void>;
 }
 
-// Structured tool details are for interactive display only and stay out of events.jsonl.
-function withoutToolDetails(event: RunEvent): RunEvent {
+function withoutDiagnostics({
+  diagnostics: _local,
+  ...message
+}: AssistantMessage): AssistantMessage {
+  return message;
+}
+
+function evaluationResult(result: AgentResult): AgentResult {
+  return result.finalMessage
+    ? { ...result, finalMessage: withoutDiagnostics(result.finalMessage) }
+    : result;
+}
+
+// Tool details and AI diagnostics are local to the Session (ADR 0005).
+function evaluationEvent(event: RunEvent): RunEvent {
+  if (event.type === "assistant_message_completed" && event.data.message) {
+    return { ...event, data: { ...event.data, message: withoutDiagnostics(event.data.message) } };
+  }
+  if (event.type === "run_settled") {
+    return { ...event, data: { ...event.data, result: evaluationResult(event.data.result) } };
+  }
   if (
     event.type !== "tool_call_completed" ||
     event.data.outcome === "skipped" ||
@@ -98,10 +117,11 @@ export async function openRunFiles(
     async logEvents(events) {
       for await (const event of events) {
         if (!isStored(event)) continue;
-        await log.appendFile(serialize(withoutToolDetails(event)));
+        await log.appendFile(serialize(evaluationEvent(event)));
       }
     },
-    writeResult: (result) => writeDocument("result.json", result),
+    writeResult: (result) =>
+      writeDocument("result.json", { ...result, result: evaluationResult(result.result) }),
     close: () => log.close(),
     async discard() {
       await log.close().catch(() => undefined);
