@@ -2,8 +2,13 @@ import { expect, it } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeCrashLog } from "../src/crash-log.ts";
-import { noModeBits } from "./support/platform.ts";
-import { bunLikeShebang, runProcess, withTemporaryDirectory } from "./support/process.ts";
+import { noModeBits, noSignalHandlers } from "./support/platform.ts";
+import {
+  bunLikeShebang,
+  runProcess,
+  startProcess,
+  withTemporaryDirectory,
+} from "./support/process.ts";
 
 it.each(["uncaughtException", "unhandledRejection", "mainCatch"])(
   "logs %s and releases the Session lock",
@@ -109,4 +114,58 @@ it.each(["force", "render", "recursive", "exit"])(
       } else expect(result.stderr).toContain("crash log written");
     });
   },
+);
+
+it("keeps schema enums valid when a short secret overlaps a command", async () =>
+  withTemporaryDirectory(async (home) => {
+    const args = context(home);
+    writeCrashLog(
+      { ...args, command: "interactive", redact: (text) => text.replaceAll("a", "[redacted]") },
+      "mainCatch",
+      new Error("a"),
+    );
+    const logs = join(home, "logs");
+    const record = JSON.parse(readFileSync(join(logs, readdirSync(logs)[0] ?? ""), "utf8"));
+    expect(record).toMatchObject({
+      trigger: "mainCatch",
+      runtime: { entryMode: "interactive" },
+      error: { message: "[redacted]" },
+    });
+  }));
+
+it.skipIf(noSignalHandlers)(
+  "forces shutdown on a second signal during stalled startup",
+  async () => {
+    await withTemporaryDirectory(async (cwd) => {
+      const child = startProcess(
+        [...bunLikeShebang, join(import.meta.dir, "support/crash-process.ts"), "signals"],
+        { cwd, env: { CODING_AGENT_HOME: cwd } },
+      );
+      const waitFor = async (name: string) => {
+        const end = Date.now() + 5000;
+        while (!existsSync(join(cwd, name))) {
+          if (Date.now() > end) throw new Error(`No ${name} marker`);
+          await Bun.sleep(10);
+        }
+      };
+      try {
+        await waitFor("ready");
+        child.signal("SIGINT");
+        await waitFor("aborting");
+        child.signal("SIGTERM");
+        expect(await child.finished).toMatchObject({
+          exitCode: 130,
+          killedBy: null,
+          stderr: "",
+          stdout: "",
+        });
+        expect(readFileSync(join(cwd, "cleanup"), "utf8")).toBe("terminal children");
+        expect(existsSync(readFileSync(join(cwd, "lock-path"), "utf8"))).toBe(false);
+      } finally {
+        child.signal("SIGKILL");
+        await child.finished;
+      }
+    });
+  },
+  15000,
 );

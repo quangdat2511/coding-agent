@@ -57,6 +57,9 @@ export function installCrashBoundary(context: CrashContext) {
     setLauncher(launcher: Pick<ChildProcessLauncher, "terminateAll">) {
       children = launcher;
     },
+    terminalLost() {
+      if (teardown) stop({ code: 130, terminalDead: true });
+    },
     force() {
       return stop({ code: 130, terminalDead: false });
     },

@@ -386,14 +386,14 @@ const parsedRun = [
 // fail-ancestor-check.ts replaces src/ancestor-credentials.ts in the child, so this runs on every
 // platform.
 describe("the coding-agent executable when the ancestor check cannot finish", () => {
-  it("exits 70 with the message of the check and writes nothing", async () => {
+  it("exits 70 with the message of the check and leaves the repository untouched", async () => {
     await withTemporaryDirectory(async (directory) => {
       const { exitCode, stdout, stderr } = await runProcess(
         [...bun, "--preload", failAncestorCheck, cli, ...parsedRun],
         { cwd: directory, env: credential },
       );
 
-      expect(firstLine(stderr)).toBe("coding-agent: forced by the test");
+      expect(firstLine(stderr)).toBe("coding-agent: internal error: forced by the test");
       expect(exitCode).toBe(70);
       expect(stdout).toBe("");
       expect(await readdir(directory)).toEqual([]);

@@ -1,7 +1,8 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
-import { resolve } from "node:path";
 // Usage errors are decided before any configuration I/O. Headless `run` and the interactive
 // entry point open Agent Runs. `sessions`, `export` and `models` dispatch to separate CLI commands.
+import { resolve } from "node:path";
+import { isatty } from "node:tty";
 import { errnoOf } from "@coding-agent/tools";
 import { checkAncestorCredentials } from "./ancestor-credentials.ts";
 import { BUILD_INFO, formatVersion } from "./build-info.ts";
@@ -30,7 +31,8 @@ import { codingAgentHome } from "./sessions-folder.ts";
 import { gitThrough } from "./worktree.ts";
 
 const cwd = process.cwd();
-const redactor = createAddOnlyRedactor(captureCredentialSnapshot(process.env));
+const initialCredentials = captureCredentialSnapshot(process.env);
+const redactor = createAddOnlyRedactor(initialCredentials);
 const context: CrashContext = {
   home: codingAgentHome(process.env, cwd),
   repoRoot: cwd,
@@ -89,7 +91,7 @@ async function main(
   }
   const parsed = parseCommandLine(argv, cwd);
   if (!parsed.ok) {
-    const redact = redactorOfFlagDiagnostics(captureCredentialSnapshot(env));
+    const redact = redactorOfFlagDiagnostics(initialCredentials);
     stderr.write(`${diagnostic(redact(parsed.message))}\n${parsed.usage}\n`);
     return 2;
   }
@@ -99,8 +101,18 @@ async function main(
     return 0;
   }
   // Cover interactive startup too, including a stall before the TUI can accept input.
-  if (parsed.command === "interactive")
+  if (parsed.command === "interactive") {
     interactiveCancellation = listenForCancellation(true, boundary.force);
+    // Bun can deliver SIGHUP before a failed write, then throw a code-less errno 5 from
+    // Ink's setRawMode(false). Probe the live descriptor before graceful unmount starts.
+    interactiveCancellation.signal.addEventListener(
+      "abort",
+      () => {
+        if (process.platform !== "win32" && !isatty(1)) boundary.terminalLost();
+      },
+      { once: true },
+    );
+  }
   const home = context.home;
   context.repoRoot = resolve(cwd, parsed.args.repoRoot);
   if (parsed.command === "run")
@@ -112,7 +124,10 @@ async function main(
   const scrubEnvVars = modelsFile?.scrubEnvVars ?? [];
   // Snapshot credentials into a closure and scrub process.env immediately after argument parsing,
   // before any extension module, session reader, or TUI code executes (ADR 0001 §8, CDA-257).
-  const credentials = captureCredentialSnapshot(env, process.platform, scrubEnvVars);
+  const credentials =
+    scrubEnvVars.length === 0
+      ? initialCredentials
+      : captureCredentialSnapshot(env, process.platform, scrubEnvVars);
   for (const credential of credentials) redactor.add(credential);
   scrubProcessCredentials(process.env, process.platform, scrubEnvVars);
   const commandContext = { cwd, env, credentials, stdout: stdout.write, stderr: stderr.write };

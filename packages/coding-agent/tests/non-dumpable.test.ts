@@ -99,7 +99,7 @@ describe("the coding-agent executable when the hardening fails", () => {
       );
 
       expect(firstLine(stderr)).toBe(
-        "coding-agent: cannot mark the process non-dumpable, so no child can be started safely: forced by the test",
+        "coding-agent: internal error: cannot mark the process non-dumpable, so no child can be started safely: forced by the test",
       );
       expect(exitCode).toBe(70);
       expect(stdout).toBe("");

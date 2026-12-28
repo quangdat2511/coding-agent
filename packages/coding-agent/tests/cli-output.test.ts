@@ -15,6 +15,15 @@ const controlledOutput = join(import.meta.dir, "support/controlled-cli-output.ts
 const outputFailureOnSignal = join(import.meta.dir, "support/output-failure-on-signal.ts");
 
 it.each([
+  ...["EIO", "ENOTCONN", "EPIPE"].flatMap((code) =>
+    ["throw", "event"].map((mode) => ({
+      args: ["--version"],
+      stream: "stdout",
+      mode,
+      code,
+      exitCode: code === "EPIPE" ? 0 : 2,
+    })),
+  ),
   { args: ["--version"], stream: "stdout", mode: "callback", code: "ENOSPC", exitCode: 2 },
   { args: ["--version"], stream: "stdout", mode: "callback", code: "EPIPE", exitCode: 0 },
   { args: ["--version"], stream: "stdout", mode: "event", code: "ENOSPC", exitCode: 2 },
@@ -109,7 +118,7 @@ it.skipIf(noSignalHandlers || noPseudoTerminal).each([
   30_000,
 );
 
-for (const mode of ["throw", "event"]) {
+for (const mode of ["throw", "event", "stderr-throw"]) {
   it.each(["EIO", "EPIPE", "ENOTCONN"])(
     `silently exits 130 on TUI ${mode} %s`,
     async (code) => {

@@ -2215,22 +2215,24 @@ export function mountTui(
   let closed = false;
   let unsubscribeExit: (() => void) | undefined;
   // Bind stream methods to their real receiver (including native Bun streams).
-  const guardedStdout = new Proxy(stdout, {
-    get(target, key) {
-      const value = Reflect.get(target, key);
-      if (key !== "write") return typeof value === "function" ? value.bind(target) : value;
-      return (...args: unknown[]) => {
-        if (closed) return true;
-        try {
-          return Reflect.apply(target.write, target, args);
-        } catch (error) {
-          if (!props.onWriteError) throw error;
-          props.onWriteError(error);
-          return false;
-        }
-      };
-    },
-  });
+  const guard = (stream: NodeJS.WriteStream) =>
+    new Proxy(stream, {
+      get(target, key) {
+        const value = Reflect.get(target, key);
+        if (key !== "write") return typeof value === "function" ? value.bind(target) : value;
+        return (...args: unknown[]) => {
+          if (closed) return true;
+          try {
+            return Reflect.apply(target.write, target, args);
+          } catch (error) {
+            if (!props.onWriteError) throw error;
+            props.onWriteError(error);
+            return false;
+          }
+        };
+      },
+    });
+  const guardedStdout = guard(stdout);
   function emergencyTeardown({ terminalDead = false } = {}) {
     if (closed) return;
     closed = true;
@@ -2264,6 +2266,7 @@ export function mountTui(
     // moved before the first frame.
     instance = render(null, {
       stdout: guardedStdout,
+      stderr: guard(process.stderr),
       onExitHook: (detach) => {
         unsubscribeExit = detach;
       },

@@ -113,9 +113,9 @@ function retainNewest(directory: string) {
   } catch {}
 }
 
-function terminalEnv(env: CrashContext["env"]) {
+function terminalEnv(env: CrashContext["env"], clean: Redact) {
   const { TERM, TERM_PROGRAM, COLORTERM, NO_COLOR, CI, SHELL, CODING_AGENT_OFFLINE } = env;
-  return {
+  const allowed = {
     TERM,
     TERM_PROGRAM,
     COLORTERM,
@@ -124,6 +124,11 @@ function terminalEnv(env: CrashContext["env"]) {
     SHELL: SHELL && basename(SHELL),
     CODING_AGENT_OFFLINE,
   };
+  return Object.fromEntries(
+    Object.entries(allowed).flatMap(([key, value]) =>
+      value === undefined ? [] : [[key, bounded(clean(value), 256)]],
+    ),
+  );
 }
 
 const singleLine = (text: string) => text.replace(/[\r\n\t\u2028\u2029]+/g, " ");
@@ -142,11 +147,12 @@ export function writeCrashLog(
   try {
     const { home, repoRoot, command, flags, env } = context;
     const timestamp = new Date().toISOString();
-    const payload = {
+    // Keep the schema's fixed literals intact even when a short credential overlaps an enum.
+    const envelope = {
       schemaVersion: 1,
       timestamp,
       trigger,
-      origin,
+      origin: origin === undefined ? undefined : bounded(clean(origin), 256),
       exitCode: 70,
       runtime: {
         ...BUILD_INFO,
@@ -159,7 +165,7 @@ export function writeCrashLog(
           command === "interactive" ? "interactive" : command === "run" ? "headless" : "cli",
         subcommand: command,
         flags: flags ?? {},
-        repoRootBasename: basename(repoRoot),
+        repoRootBasename: bounded(clean(basename(repoRoot)), 256),
       },
       terminal: {
         stdinIsTTY: !!process.stdin.isTTY,
@@ -167,12 +173,9 @@ export function writeCrashLog(
         stderrIsTTY: !!process.stderr.isTTY,
         columns: process.stdout.columns,
         rows: process.stdout.rows,
-        env: terminalEnv(env),
+        env: terminalEnv(env, clean),
       },
     };
-    const envelope = JSON.parse(
-      JSON.stringify(payload, (_, v) => (typeof v === "string" ? bounded(clean(v), 256) : v)),
-    );
     let json = JSON.stringify({ ...envelope, error: info }, null, 2);
     if (Buffer.byteLength(json) > 65536) {
       json = JSON.stringify(

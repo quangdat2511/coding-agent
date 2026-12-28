@@ -60,7 +60,7 @@ describe("the coding-agent executable when CAP_SYS_PTRACE cannot be dropped", ()
   it.skipIf(!cleanChain)("exits 70 with the cause when a call fails", async () => {
     const { exitCode, stdout, stderr, files } = await runWith(failed, parsedRun);
 
-    expect(firstLine(stderr)).toBe(`coding-agent: ${failed.message}`);
+    expect(firstLine(stderr)).toBe(`coding-agent: internal error: ${failed.message}`);
     expect(exitCode).toBe(70);
     expect(stdout).toBe("");
     expect(files).toEqual(["task.md"]);
@@ -75,7 +75,7 @@ describe("the coding-agent executable when CAP_SYS_PTRACE cannot be dropped", ()
       forcePtraceDrop,
     ]);
 
-    expect(firstLine(stderr)).toBe("coding-agent: forced by the test");
+    expect(firstLine(stderr)).toBe("coding-agent: internal error: forced by the test");
     expect(exitCode).toBe(70);
   });
 

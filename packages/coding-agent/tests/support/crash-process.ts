@@ -1,5 +1,6 @@
 import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { listenForCancellation } from "../../src/cancellation.ts";
 import { installCrashBoundary } from "../../src/crash-boundary.ts";
 import { createAddOnlyRedactor } from "../../src/diagnostics.ts";
 import { captureCredentialSnapshot } from "../../src/run-config.ts";
@@ -33,6 +34,13 @@ boundary.tui.register(() => {
   if (process.argv[2] === "recursive") boundary.fatal(error);
 });
 switch (process.argv[2]) {
+  case "signals": {
+    const cancellation = listenForCancellation(true, boundary.force);
+    cancellation.signal.addEventListener("abort", () => writeFileSync(join(home, "aborting"), ""));
+    writeFileSync(join(home, "ready"), "");
+    setInterval(() => {}, 1000);
+    break;
+  }
   case "exit":
     process.exit(0);
     break;
