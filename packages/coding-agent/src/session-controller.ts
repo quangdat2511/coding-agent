@@ -451,7 +451,7 @@ export interface ControllerActions {
     readonly reply: Promise<
       Reply<
         { readonly reload?: ExtensionsReloadReply },
-        RunActive | Compacting | TrustWriteFailed | Stopping
+        RunActive | Compacting | Failed | TrustWriteFailed | Stopping
       >
     >;
   };
@@ -508,7 +508,10 @@ export interface ControllerActions {
   readonly "settings.update": {
     readonly args: SettingUpdate;
     readonly reply: Promise<
-      Reply<AcceptedSettingUpdate, SettingUpdateRefusal | Compacting | Reloading | Stopping>
+      Reply<
+        AcceptedSettingUpdate,
+        SettingUpdateRefusal | Compacting | Reloading | Failed | Stopping
+      >
     >;
   };
 }
@@ -1719,7 +1722,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
           : {
               lastPhysicalModel: { provider: lastPhysicalModel.provider, id: lastPhysicalModel.id },
             }),
-        ...(selection.thinkingLevel === undefined ? {} : { thinkingLevel: selection.thinkingLevel }),
+        ...(selection.thinkingLevel === undefined
+          ? {}
+          : { thinkingLevel: selection.thinkingLevel }),
         signal: started.signal,
         calls: {
           started: (call) => trySave((file) => file.saveRoutingCallStarted(call)),
@@ -2810,7 +2815,13 @@ export function createSessionController(options: SessionControllerOptions): Sess
     sessionId,
     discard,
   }: ControllerActions["session.resume"]["args"]): ControllerActions["session.resume"]["reply"] {
-    if (!stopping && active === undefined && compaction === undefined && sessionId === session.id) {
+    if (
+      !stopping &&
+      routing === undefined &&
+      active === undefined &&
+      compaction === undefined &&
+      sessionId === session.id
+    ) {
       return refused("current");
     }
     const switched = await switchTo(discard, "resume", (sessions) =>
@@ -2971,6 +2982,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   function trustRefusal() {
     if (stopping) return refused("stopping");
+    if (routing !== undefined) return failed(ROUTING_UNDER_WAY);
     if (active !== undefined) return refused("run_active");
     if (compaction !== undefined) return refused("compacting");
     return undefined;
@@ -3227,6 +3239,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   ): ControllerActions["settings.update"]["reply"] {
     const blocked = settingsGuard();
     if (blocked !== undefined) return blocked;
+    if (routing !== undefined) return failed(ROUTING_UNDER_WAY);
     return redactValue(await updateSetting(settingsPort(), update), redact);
   }
 

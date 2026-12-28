@@ -504,6 +504,8 @@ export function describeExportRefusal(reason: Refusal<"session.export">): string
 
 export function describeTrustRefusal(reason: Refusal<"trust.decide">): string {
   switch (reason.code) {
+    case "failed":
+      return reason.message;
     case "run_active":
       return "A Coding Task is running; open /trust once it ends.";
     case "compacting":
@@ -561,6 +563,8 @@ export function describeSettingsUpdateRefusal(
   entry: SettingEntry | undefined,
 ): string {
   switch (reason.code) {
+    case "failed":
+      return reason.message;
     case "unknown_key":
       return "Coding Agent has no such setting.";
     case "read_only":

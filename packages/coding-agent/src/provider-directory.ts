@@ -150,7 +150,12 @@ export function findModel(
   providerId: string,
   modelId: string,
 ): ListedModel | undefined {
-  return listModels(snapshot).find(({ provider, id }) => provider === providerId && id === modelId);
+  return (
+    snapshot.providers
+      .find(({ id }) => id === providerId)
+      ?.models.find(({ id }) => id === modelId) ??
+    snapshot.virtualModels.find(({ provider, id }) => provider === providerId && id === modelId)
+  );
 }
 
 // Provider Login execution port: when present for a provider, it takes rank 1 precedence over

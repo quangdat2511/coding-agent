@@ -20,7 +20,7 @@ import {
 } from "./provider-directory.ts";
 import { type ModelId, type ModelProblem, resolveModelSettings } from "./run-config.ts";
 import type { StoredRoutingCallCompleted, StoredRoutingCallStarted } from "./session-log.ts";
-import { modelProblemMessage } from "./session-model.ts";
+import { isVirtualModel, modelProblemMessage } from "./session-model.ts";
 import { carryThinkingLevel, isThinkingLevel } from "./thinking-level.ts";
 import { stripRawUsage } from "./turn-cost.ts";
 
@@ -573,10 +573,7 @@ export function createVirtualModelRouter(options: VirtualModelRouterOptions): Vi
   }
 
   return {
-    has: ({ provider, id }) =>
-      directory.reader
-        .snapshot()
-        .virtualModels.some((model) => model.provider === provider && model.id === id),
+    has: (model) => isVirtualModel(directory, model),
     route,
   };
 }

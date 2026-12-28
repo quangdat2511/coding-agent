@@ -579,6 +579,7 @@ export type SettingsUpdateReply = TuiReply<
   | { readonly code: "repo_untrusted" }
   | { readonly code: "invalid_value" }
   | { readonly code: "write_failed" }
+  | Failed
   | Compacting
   | Reloading
   | Stopping
@@ -805,7 +806,10 @@ export interface TuiActions {
   readonly "trust.decide": {
     readonly args: { readonly choice: "trust" | "trust_session" | "distrust" | "later" };
     readonly reply: Promise<
-      TuiReply<object, RunActive | Compacting | { readonly code: "write_failed" } | Stopping>
+      TuiReply<
+        object,
+        RunActive | Compacting | Failed | { readonly code: "write_failed" } | Stopping
+      >
     >;
   };
   readonly "settings.get": {

@@ -344,7 +344,18 @@ describe("a Coding Task on a Virtual Model", () => {
     expect(await controller.act("session.resume", { sessionId: "other", discard: 0 })).toEqual(
       refusal,
     );
+    expect(
+      await controller.act("session.resume", { sessionId: SAVED_SESSION_ID, discard: 0 }),
+    ).toEqual(refusal);
     expect(await controller.act("extensions.reload", {})).toEqual(refusal);
+    expect(await controller.act("trust.decide", { choice: "trust" })).toEqual(refusal);
+    expect(
+      await controller.act("settings.update", {
+        key: "compaction.enabled",
+        scope: "repo",
+        value: false,
+      }),
+    ).toEqual(refusal);
     expect(await controller.act("session.compact", {})).toEqual(refusal);
     expect(await controller.commandActions.sendUserMessage("Another")).toEqual({
       ok: false,
