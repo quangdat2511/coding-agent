@@ -1,3 +1,5 @@
+import { onTestFinished } from "bun:test";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { join } from "node:path";
 import { NAMING_SYSTEM_PROMPT } from "../../src/session-name.ts";
 
@@ -117,7 +119,14 @@ export function providerFetch(
   );
 }
 
+// The provider of the withProvider callback that the running code belongs to.
+const ownProvider = new AsyncLocalStorage<typeof fetch>();
+
 // Every provider adapter, SDK-backed or not, sends through globalThis.fetch.
+//
+// A test that times out leaves `run` pending, so `finally` alone would leave fetch replaced for the
+// rest of the process. The end of the test restores it too. When such a `run` goes on during a later
+// test, its requests still go to its own provider and take no response of that test.
 export async function withProvider(
   respond: Respond,
   run: (sent: readonly SentRequest[]) => Promise<void>,
@@ -125,10 +134,20 @@ export async function withProvider(
 ): Promise<void> {
   const sent: SentRequest[] = [];
   const original = globalThis.fetch;
-  globalThis.fetch = providerFetch(respond, sent, naming);
+  const provider = providerFetch(respond, sent, naming);
+  const replacement: typeof fetch = Object.assign(
+    (input: string | URL | Request, init?: RequestInit) =>
+      (ownProvider.getStore() ?? provider)(input, init),
+    { preconnect: original.preconnect },
+  );
+  const restore = () => {
+    if (globalThis.fetch === replacement) globalThis.fetch = original;
+  };
+  globalThis.fetch = replacement;
   try {
-    await run(sent);
+    onTestFinished(restore);
+    await ownProvider.run(provider, () => run(sent));
   } finally {
-    globalThis.fetch = original;
+    restore();
   }
 }

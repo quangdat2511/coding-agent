@@ -13,6 +13,7 @@
  * `FetchOverride` instead of a fixture file.
  */
 
+import { onTestFinished } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -73,6 +74,16 @@ export function sseResponse(
 export type FetchOverride = (request: Request) => Response | Promise<Response>;
 
 /**
+ * Restores `original` at the end of the current test. A test that times out leaves its callback
+ * pending, so a `finally` alone would leave the override in place for the tests after it.
+ */
+function restoreFetchAfterTest(original: typeof fetch): void {
+  onTestFinished(() => {
+    globalThis.fetch = original;
+  });
+}
+
+/**
  * Installs a fetch override on `globalThis` for the duration of `fn`,
  * then restores the original `globalThis.fetch`.
  *
@@ -97,6 +108,7 @@ export async function withFixtureFetch(
   fn: () => Promise<void>,
 ): Promise<void> {
   const originalFetch = globalThis.fetch;
+  restoreFetchAfterTest(originalFetch);
 
   // Support both a pre-built Response and a function. When a Response is
   // passed it is used for every request (there is only ever one per stream).
@@ -145,6 +157,7 @@ export async function withCapturingFixtureFetch(
 ): Promise<void> {
   const captured: CapturedRequest[] = [];
   const originalFetch = globalThis.fetch;
+  restoreFetchAfterTest(originalFetch);
 
   const override: FetchOverride =
     typeof responseOrOverride === "function" ? responseOrOverride : (_req) => responseOrOverride;
