@@ -580,7 +580,7 @@ export async function runInteractiveWithDirectory(
     // The Session is opened here: its tools and workspace are built once and reused by every Agent
     // Run in it, as is the system prompt of a new one. A failure exits 2 before the TUI draws
     // (ADR 0009 §7.7).
-    const providerSessionId = () => activeController?.state().session.id ?? picked?.id ?? sessionId;
+    const providerSessionId = () => activeController?.sessionId ?? picked?.id ?? sessionId;
     const prepared = await prepareAgentRuns(
       {
         ...settings,
@@ -1110,7 +1110,7 @@ export async function runInteractiveWithDirectory(
     } else if (code === 0 && !signal.aborted) {
       // Cleanup runs only after Quit, once the last Session line is written and before the lock is
       // released. A signal keeps the Worktree, and cleanup never changes the exit code (§6.8).
-      const current = controller.state().session.id;
+      const current = controller.sessionId;
       options.stdout(`${await cleanUpAtQuit(worktree, home, current, safeOptions)}\n`);
     }
     return code;
