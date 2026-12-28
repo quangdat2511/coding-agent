@@ -8,6 +8,7 @@ import type { McpLogger } from "./logger.ts";
 export const DEFAULT_STDIO_STDIN_CLOSE_GRACE_MS = 1_000;
 export const DEFAULT_STDIO_SIGTERM_GRACE_MS = 1_000;
 export const DEFAULT_STDIO_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
+export const DEFAULT_STDERR_MAX_LINE_BYTES = 64 * 1024;
 
 export interface SpawnedStdioChild {
   readonly pid?: number | undefined;
@@ -48,6 +49,7 @@ export interface McpStdioTransportOptions {
   readonly logger?: McpLogger;
   readonly onStderr?: (text: string) => void;
   readonly maxBufferBytes?: number;
+  readonly maxStderrLineBytes?: number;
   readonly stdinCloseGraceMs?: number;
   readonly sigtermGraceMs?: number;
   readonly platform?: NodeJS.Platform;
@@ -159,16 +161,19 @@ export class McpStdioTransport implements Transport {
   private readonly _killProcess: StdioKillFn;
   private readonly _runTaskkill: RunTaskkillFn;
   private readonly _maxBufferBytes: number;
+  private readonly _maxStderrLineBytes: number;
   private readonly _stdinCloseGraceMs: number;
   private readonly _sigtermGraceMs: number;
   private readonly _registerExitHook: boolean;
 
   private _child: SpawnedStdioChild | undefined;
   private _started = false;
+  private _didSpawn = false;
   private _closing = false;
   private _closed = false;
   private _closePromise: Promise<void> | undefined;
   private _buffer: Buffer = Buffer.alloc(0);
+  private _flushStderrFinal: (() => void) | undefined;
 
   onclose?: () => void;
   onerror?: (error: Error) => void;
@@ -185,6 +190,10 @@ export class McpStdioTransport implements Transport {
     this._killProcess = options.killProcess ?? ((pid, sig) => process.kill(pid, sig));
     this._runTaskkill = options.runTaskkill ?? defaultRunTaskkill;
     this._maxBufferBytes = options.maxBufferBytes ?? DEFAULT_STDIO_MAX_BUFFER_BYTES;
+    this._maxStderrLineBytes = Math.max(
+      1,
+      options.maxStderrLineBytes ?? DEFAULT_STDERR_MAX_LINE_BYTES,
+    );
     this._stdinCloseGraceMs = options.stdinCloseGraceMs ?? DEFAULT_STDIO_STDIN_CLOSE_GRACE_MS;
     this._sigtermGraceMs = options.sigtermGraceMs ?? DEFAULT_STDIO_SIGTERM_GRACE_MS;
     this._registerExitHook = options.registerExitHook ?? options.spawnProcess === undefined;
@@ -192,6 +201,16 @@ export class McpStdioTransport implements Transport {
 
   get pid(): number | null {
     return this._child?.pid ?? null;
+  }
+
+  // Exposed alongside `pid` so `@modelcontextprotocol/client` v2's `detectProbeTransportKind()`
+  // recognizes this transport as `"stdio"` instead of `"http"`.
+  get stderr(): Readable | null {
+    return this._child?.stderr ?? null;
+  }
+
+  get didSpawn(): boolean {
+    return this._didSpawn;
   }
 
   async start(): Promise<void> {
@@ -226,21 +245,44 @@ export class McpStdioTransport implements Transport {
       });
     }
 
-    // Drain stderr continuously so the pipe buffer can never deadlock.
+    // Drain stderr continuously with line buffering so pipe buffers never deadlock and secrets
+    // split across chunks are reassembled before redaction.
     const stderrDecoder = new TextDecoder("utf-8");
-    child.stderr?.on("data", (chunk: Buffer | Uint8Array) => {
-      const text = stderrDecoder.decode(chunk, { stream: true });
-      if (text.length === 0) return;
-      this._options.logger?.logStderr(this._options.serverName, text);
-      this._options.onStderr?.(text);
-    });
-    child.stderr?.on("end", () => {
-      const tail = stderrDecoder.decode();
-      if (tail.length > 0) {
-        this._options.logger?.logStderr(this._options.serverName, tail);
-        this._options.onStderr?.(tail);
+    let stderrPending = "";
+    const emitStderrLine = (line: string): void => {
+      if (line.length === 0) return;
+      this._options.logger?.logStderr(this._options.serverName, line);
+      this._options.onStderr?.(line);
+    };
+    const flushStderrChunk = (text: string, final: boolean): void => {
+      if (text.length > 0) {
+        stderrPending += text.replace(/\r\n/g, "\n");
       }
+      for (;;) {
+        const newlineIdx = stderrPending.indexOf("\n");
+        if (newlineIdx === -1) break;
+        const line = stderrPending.slice(0, newlineIdx).replace(/\r$/, "");
+        stderrPending = stderrPending.slice(newlineIdx + 1);
+        emitStderrLine(line);
+      }
+      while (Buffer.byteLength(stderrPending, "utf8") > this._maxStderrLineBytes) {
+        const cut = Math.max(1, Math.floor(this._maxStderrLineBytes / 4));
+        emitStderrLine(stderrPending.slice(0, cut));
+        stderrPending = stderrPending.slice(cut);
+      }
+      if (final && stderrPending.length > 0) {
+        emitStderrLine(stderrPending.replace(/\r$/, ""));
+        stderrPending = "";
+      }
+    };
+    child.stderr?.on("data", (chunk: Buffer | Uint8Array) => {
+      flushStderrChunk(stderrDecoder.decode(chunk, { stream: true }), false);
     });
+    const flushFinal = (): void => {
+      flushStderrChunk(stderrDecoder.decode(), true);
+    };
+    this._flushStderrFinal = flushFinal;
+    child.stderr?.on("end", flushFinal);
 
     child.stdout?.on("data", (chunk: Buffer | Uint8Array) => {
       this._handleStdoutChunk(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -270,6 +312,7 @@ export class McpStdioTransport implements Transport {
       };
 
       const onSpawn = (): void => {
+        this._didSpawn = true;
         if (!settled) {
           settled = true;
           resolve();
@@ -290,6 +333,7 @@ export class McpStdioTransport implements Transport {
 
       // Custom fake child implementations in tests may already have a pid without emitting "spawn".
       if (this._options.spawnProcess !== undefined && child.pid !== undefined) {
+        this._didSpawn = true;
         settled = true;
         resolve();
       }
@@ -383,6 +427,8 @@ export class McpStdioTransport implements Transport {
       this._signalPosixTree(child, "SIGKILL");
       await waitForExit(child, 500);
     } finally {
+      this._flushStderrFinal?.();
+      this._flushStderrFinal = undefined;
       this._unregisterLivePid();
       this._buffer = Buffer.alloc(0);
       this._child = undefined;

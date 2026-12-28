@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import type { JSONRPCMessage } from "@modelcontextprotocol/client";
+import { createAddOnlyRedactor } from "../../src/diagnostics.ts";
 import { createMcpLogger } from "../../src/mcp/logger.ts";
 import {
   McpStdioTransport,
@@ -223,6 +224,41 @@ describe("mcp/stdio-transport", () => {
 
     const logContent = await readFile(logger.logPath, "utf8");
     expect(logContent).toContain("[echo-srv] [stderr] diagnostic stderr line");
+  });
+
+  test("line-buffers stderr across chunks so split secrets are redacted and exposes stderr accessor", async () => {
+    const home = await mkdtemp(join(tmpdir(), "coding-agent-stdio-stderr-buf-"));
+    tempDirs.push(home);
+    const redactor = createAddOnlyRedactor([{ reveal: () => "super-secret-token-98765" }]);
+    const logger = createMcpLogger({ home, redactor });
+    const child = new FakeStdioChild(9191);
+
+    const transport = new McpStdioTransport({
+      serverName: "buf-srv",
+      command: "fake-mcp",
+      logger,
+      platform: "linux",
+      stdinCloseGraceMs: 20,
+      spawnProcess: () => child,
+      killProcess: () => child.complete(0, null),
+    });
+
+    expect("stderr" in transport && "pid" in transport).toBe(true);
+    await transport.start();
+    expect(transport.stderr).toBe(child.stderr);
+
+    // Split secret across two pipe chunks before newline
+    child.stderr.write("auth failed for super-secret-");
+    child.stderr.write("token-98765 during boot\n");
+    child.stderr.write("trailing without newline");
+    child.complete(0, null);
+    await transport.close();
+    await logger.flush();
+
+    const logContent = await readFile(logger.logPath, "utf8");
+    expect(logContent).not.toContain("super-secret-token-98765");
+    expect(logContent).toContain("[buf-srv] [stderr] auth failed for [redacted] during boot");
+    expect(logContent).toContain("[buf-srv] [stderr] trailing without newline");
   });
 
   // Windows has no POSIX process groups or SIGTERM handlers; tested via mocked Windows teardown above.

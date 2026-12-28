@@ -15,6 +15,7 @@ import type { McpHttpServerConfig, McpStdioServerConfig } from "../../src/mcp/co
 import { McpSessionExpiredError } from "../../src/mcp/http-transport.ts";
 import { createMcpLogger } from "../../src/mcp/logger.ts";
 import type { McpClientSdk } from "../../src/mcp/sdk.ts";
+import { mapMcpError } from "../../src/mcp/serialize.ts";
 
 function makeStdioConfig(
   name: string,
@@ -707,6 +708,216 @@ describe("mcp/client-manager", () => {
       await logger.flush();
       const logText = await readFile(logger.logPath, "utf8");
       expect(logText).toContain("[inline] [notification:info:inline] echo-called");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("deduplicates concurrent HTTP 404 session-expiry re-initializations without dropping queue or tools", async () => {
+    let connectCount = 0;
+    const toolChanges: number[] = [];
+
+    const manager = new McpClientManager({
+      home: "/tmp/unused",
+      loadSdk: async () => ({}) as McpClientSdk,
+      onToolsChanged: (_srv, tools) => {
+        toolChanges.push(tools.length);
+      },
+      createConnection: async () => {
+        connectCount += 1;
+        const connIndex = connectCount;
+        if (connIndex === 2) {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        return createFakeConnection({
+          tools: [makeTool("a"), makeTool("b")],
+          callToolImpl: async (params) => {
+            if (connIndex === 1) {
+              throw new McpSessionExpiredError("expired-sess-1");
+            }
+            return { content: [{ type: "text", text: `${params.name}:conn-${connIndex}` }] };
+          },
+        }).connection;
+      },
+    });
+
+    await manager.start(new Map([["http-concurrent", makeHttpConfig("http-concurrent")]]));
+    expect(connectCount).toBe(1);
+    expect(toolChanges).toEqual([2]);
+
+    // Fire 2 concurrent calls that both hit verified 404 on generation 1
+    const [resA, resB] = await Promise.all([
+      manager.callTool("http-concurrent", { name: "a" }),
+      manager.callTool("http-concurrent", { name: "b" }),
+    ]);
+
+    expect(resA.content).toEqual([{ type: "text", text: "a:conn-2" }]);
+    expect(resB.content).toEqual([{ type: "text", text: "b:conn-2" }]);
+    // Re-initialized only ONCE for both concurrent 404s, and never cleared tools to 0
+    expect(connectCount).toBe(2);
+    expect(toolChanges.every((count) => count > 0)).toBe(true);
+
+    await manager.shutdown("quit");
+  });
+
+  test("progress notification resets inactivity timer to full baseTimeoutMs even after waiting in queue", async () => {
+    const manager = new McpClientManager({
+      home: "/tmp/unused",
+      maxPerServerInflight: 1,
+      maxCallTotalTimeoutMs: 500,
+      loadSdk: async () => ({}) as McpClientSdk,
+      createConnection: async () =>
+        createFakeConnection({
+          callToolImpl: async (params, { signal, onprogress }) => {
+            if (params.name === "blocker") {
+              await new Promise((r) => setTimeout(r, 45));
+              return { content: [{ type: "text", text: "done-blocker" }] };
+            }
+            // Waiter ran after ~45 ms in queue (only ~25 ms left of 70 ms timeout).
+            // Send progress at +10 ms, then take +50 ms (> remaining 25 ms, < full 70 ms).
+            await new Promise((r) => setTimeout(r, 10));
+            if (signal.aborted) throw new Error("aborted early");
+            onprogress?.({ progress: 1, total: 2, message: "halfway" });
+            await new Promise((r) => setTimeout(r, 50));
+            if (signal.aborted) throw new Error("aborted after progress");
+            return { content: [{ type: "text", text: "done-waiter" }] };
+          },
+        }).connection,
+    });
+
+    await manager.start(new Map([["q-srv", makeStdioConfig("q-srv")]]));
+
+    const blocker = manager.callTool("q-srv", { name: "blocker" }, { timeoutMs: 200 });
+    const waiter = manager.callTool("q-srv", { name: "waiter" }, { timeoutMs: 70 });
+
+    const [bRes, wRes] = await Promise.all([blocker, waiter]);
+    expect(bRes.content).toEqual([{ type: "text", text: "done-blocker" }]);
+    expect(wRes.content).toEqual([{ type: "text", text: "done-waiter" }]);
+
+    await manager.shutdown("quit");
+  });
+
+  test("closes created connection when initial listTools() throws so no process leaks", async () => {
+    let fake!: FakeConnectionControls;
+    const manager = new McpClientManager({
+      home: "/tmp/unused",
+      loadSdk: async () => ({}) as McpClientSdk,
+      createConnection: async () => {
+        fake = createFakeConnection({
+          listToolsImpl: async () => {
+            throw new Error("listTools failed");
+          },
+        });
+        return fake.connection;
+      },
+    });
+
+    await manager.start(new Map([["leak-check", makeStdioConfig("leak-check")]]));
+    expect(manager.getServerSnapshot("leak-check")?.state).toBe("failed");
+    expect(fake.closed()).toBe(true);
+
+    await manager.shutdown("quit");
+  });
+
+  test("reads InsufficientScopeError.requiredScope when transitioning to auth_required", async () => {
+    const manager = new McpClientManager({
+      home: "/tmp/unused",
+      loadSdk: async () => ({}) as McpClientSdk,
+      createConnection: async () =>
+        createFakeConnection({
+          callToolImpl: async () => {
+            const err = new Error("Insufficient scope") as Error & { requiredScope?: string };
+            err.name = "InsufficientScopeError";
+            err.requiredScope = "tools:write";
+            throw err;
+          },
+        }).connection,
+    });
+
+    await manager.start(new Map([["scope-srv", makeHttpConfig("scope-srv")]]));
+    await expect(manager.callTool("scope-srv", { name: "ping" })).rejects.toThrow(
+      /Insufficient scope/,
+    );
+    const snap = manager.getServerSnapshot("scope-srv");
+    expect(snap?.state).toBe("auth_required");
+    expect(snap?.requiredScope).toBe("tools:write");
+
+    await manager.shutdown("quit");
+  });
+
+  test("aligns McpTimeoutError and McpAbortError with CDA-510 mapMcpError", () => {
+    const activeSignal = new AbortController().signal;
+    const timeoutMapped = mapMcpError(new McpTimeoutError("srv"), {
+      action: "tools/call on srv",
+      signal: activeSignal,
+      redact: (t) => t,
+    });
+    expect(timeoutMapped.code).toBe("TIMEOUT");
+
+    const abortMapped = mapMcpError(new McpAbortError("srv"), {
+      action: "tools/call on srv",
+      signal: activeSignal,
+      redact: (t) => t,
+    });
+    expect(abortMapped.code).toBe("SIGNAL");
+  });
+
+  test("real SDK v2 Client + McpStdioTransport falls back to legacy initialize when server exits on server/discover", async () => {
+    const home = await mkdtemp(join(tmpdir(), "coding-agent-mcp-legacy-exit-"));
+    try {
+      const legacyExitScript = `
+        let buf = "";
+        process.stdin.setEncoding("utf8");
+        process.stdin.on("data", (chunk) => {
+          buf += chunk;
+          let idx;
+          while ((idx = buf.indexOf("\\n")) !== -1) {
+            const line = buf.slice(0, idx).trim();
+            buf = buf.slice(idx + 1);
+            if (!line) continue;
+            const msg = JSON.parse(line);
+            if (msg.method === "server/discover") {
+              process.exit(1);
+            } else if (msg.method === "initialize") {
+              process.stdout.write(JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  protocolVersion: "2025-03-26",
+                  capabilities: { tools: {} },
+                  serverInfo: { name: "strict-legacy", version: "1.0.0" },
+                },
+              }) + "\\n");
+            } else if (msg.method === "tools/list") {
+              process.stdout.write(JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  tools: [{ name: "legacy_tool", description: "Works", inputSchema: { type: "object", properties: {} } }],
+                },
+              }) + "\\n");
+            }
+          }
+        });
+      `;
+
+      const manager = new McpClientManager({ home });
+      await manager.start(
+        new Map([
+          [
+            "strict-legacy",
+            makeStdioConfig("strict-legacy", {
+              command: process.execPath,
+              args: ["-e", legacyExitScript],
+            }),
+          ],
+        ]),
+      );
+
+      const snap = manager.getServerSnapshot("strict-legacy");
+      expect(snap?.state).toBe("connected");
+      expect(snap?.tools.map((t) => t.name)).toEqual(["legacy_tool"]);
+      await manager.shutdown("quit");
     } finally {
       await rm(home, { recursive: true, force: true });
     }

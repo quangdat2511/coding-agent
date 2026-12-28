@@ -54,11 +54,14 @@ export type McpServerState =
 export type McpShutdownReason = "new" | "resume" | "quit" | "reload";
 
 export class McpTimeoutError extends Error {
+  // Matches `mapMcpError` (`packages/coding-agent/src/mcp/serialize.ts`) so tool/resource adapters
+  // classify MCP request timeouts as Agent Core `TIMEOUT`.
+  readonly code = "REQUEST_TIMEOUT" as const;
   readonly serverName: string;
 
   constructor(serverName: string, message?: string) {
     super(message ?? `MCP request to "${serverName}" timed out`);
-    this.name = "McpTimeoutError";
+    this.name = "TimeoutError";
     this.serverName = serverName;
   }
 }
@@ -68,7 +71,8 @@ export class McpAbortError extends Error {
 
   constructor(serverName: string, message?: string) {
     super(message ?? `MCP request to "${serverName}" was cancelled`);
-    this.name = "McpAbortError";
+    // Matches `mapMcpError` (`packages/coding-agent/src/mcp/serialize.ts`) -> Agent Core `SIGNAL`.
+    this.name = "AbortError";
     this.serverName = serverName;
   }
 }
@@ -440,7 +444,8 @@ function classifyInsufficientScope(
       sdk.InsufficientScopeError.isInstance(error)) ||
     (error instanceof Error && error.name === "InsufficientScopeError");
   if (!isMatch) return { matched: false };
-  const scope = (error as { scope?: string }).scope;
+  const errRecord = error as { requiredScope?: string; scope?: string };
+  const scope = errRecord.requiredScope ?? errRecord.scope;
   return scope !== undefined && scope.length > 0 ? { matched: true, scope } : { matched: true };
 }
 
@@ -492,78 +497,158 @@ async function createDefaultSdkConnection(params: {
   readonly onStoreError: (notice: string) => void;
 }): Promise<McpManagedConnection> {
   const { sdk, config } = params;
-  const client: Client = new sdk.Client(
-    { name: "coding-agent", version: params.clientVersion },
-    {
-      versionNegotiation: {
-        mode: config.protocol === "2026-07-28" ? { pin: "2026-07-28" } : "auto",
-      },
-      logger: NOOP_SDK_LOGGER,
-    },
-  );
-
-  let transport: Transport;
-  let httpHandle: McpHttpTransportHandle | undefined;
-
-  if (config.transport === "stdio") {
-    transport = new McpStdioTransport({
-      serverName: config.name,
-      command: config.command,
-      args: config.args,
-      env: config.env,
-      ...(config.cwd === undefined ? {} : { cwd: config.cwd }),
-      ...(params.logger === undefined ? {} : { logger: params.logger }),
-    });
-  } else {
-    httpHandle = createMcpHttpTransport({
-      sdk,
-      config,
-      home: params.home,
-      ...(params.redactor === undefined ? {} : { redactor: params.redactor }),
-      ...(params.fetchImpl === undefined ? {} : { fetchImpl: params.fetchImpl }),
-      ...(params.now === undefined ? {} : { now: params.now }),
-      onAuthRequired: params.onAuthRequired,
-      onStoreError: params.onStoreError,
-    });
-    transport = httpHandle.transport;
-  }
+  const now = params.now ?? Date.now;
+  const startedAt = now();
 
   let handlers: McpConnectionHandlers | undefined;
   let intentionallyClosing = false;
   let subscription: McpSubscription | undefined;
 
-  client.onclose = () => {
-    if (!intentionallyClosing) {
-      handlers?.onUnexpectedClose();
+  const buildClientAndTransport = (
+    forceLegacy: boolean,
+  ): {
+    readonly client: Client;
+    readonly transport: Transport;
+    readonly stdioTransport?: McpStdioTransport;
+    readonly httpHandle?: McpHttpTransportHandle;
+  } => {
+    const versionNegotiation = forceLegacy
+      ? { mode: "legacy" as const }
+      : config.protocol === "2026-07-28"
+        ? { mode: { pin: "2026-07-28" } }
+        : {
+            mode: "auto" as const,
+            ...(config.transport === "stdio"
+              ? {
+                  probe: {
+                    timeoutMs: Math.min(
+                      2_000,
+                      Math.max(250, Math.floor(params.connectTimeoutMs / 3)),
+                    ),
+                  },
+                }
+              : {}),
+          };
+
+    const client: Client = new sdk.Client(
+      { name: "coding-agent", version: params.clientVersion },
+      {
+        versionNegotiation,
+        logger: NOOP_SDK_LOGGER,
+      },
+    );
+
+    let transport: Transport;
+    let stdioTransport: McpStdioTransport | undefined;
+    let httpHandle: McpHttpTransportHandle | undefined;
+
+    if (config.transport === "stdio") {
+      stdioTransport = new McpStdioTransport({
+        serverName: config.name,
+        command: config.command,
+        args: config.args,
+        env: config.env,
+        ...(config.cwd === undefined ? {} : { cwd: config.cwd }),
+        ...(params.logger === undefined ? {} : { logger: params.logger }),
+      });
+      transport = stdioTransport;
+    } else {
+      httpHandle = createMcpHttpTransport({
+        sdk,
+        config,
+        home: params.home,
+        ...(params.redactor === undefined ? {} : { redactor: params.redactor }),
+        ...(params.fetchImpl === undefined ? {} : { fetchImpl: params.fetchImpl }),
+        ...(params.now === undefined ? {} : { now: params.now }),
+        onAuthRequired: (info) => {
+          (handlers?.onAuthRequired ?? params.onAuthRequired)(info);
+        },
+        onStoreError: params.onStoreError,
+      });
+      transport = httpHandle.transport;
+    }
+
+    client.onclose = () => {
+      if (!intentionallyClosing) {
+        handlers?.onUnexpectedClose();
+      }
+    };
+
+    client.setNotificationHandler("notifications/message", (notification) => {
+      params.logger?.logNotification(config.name, {
+        level: notification.params.level,
+        ...(notification.params.logger === undefined ? {} : { logger: notification.params.logger }),
+        data: notification.params.data,
+      });
+    });
+
+    client.setNotificationHandler("notifications/tools/list_changed", () => {
+      handlers?.onToolsListChanged();
+    });
+
+    return {
+      client,
+      transport,
+      ...(stdioTransport === undefined ? {} : { stdioTransport }),
+      ...(httpHandle === undefined ? {} : { httpHandle }),
+    };
+  };
+
+  let active = buildClientAndTransport(false);
+
+  const cleanupFailed = async (
+    bundle: ReturnType<typeof buildClientAndTransport>,
+  ): Promise<void> => {
+    intentionallyClosing = true;
+    if (bundle.httpHandle !== undefined) {
+      await bundle.httpHandle
+        .closeWithDeleteTimeout(DEFAULT_HTTP_DELETE_TIMEOUT_MS)
+        .catch(() => undefined);
+    } else {
+      await bundle.client.close().catch(() => undefined);
     }
   };
 
-  client.setNotificationHandler("notifications/message", (notification) => {
-    params.logger?.logNotification(config.name, {
-      level: notification.params.level,
-      ...(notification.params.logger === undefined ? {} : { logger: notification.params.logger }),
-      data: notification.params.data,
-    });
-  });
-
-  client.setNotificationHandler("notifications/tools/list_changed", () => {
-    handlers?.onToolsListChanged();
-  });
-
   try {
-    await client.connect(transport, {
-      timeout: params.connectTimeoutMs,
-      signal: params.signal,
-    });
+    try {
+      await active.client.connect(active.transport, {
+        timeout: params.connectTimeoutMs,
+        signal: params.signal,
+      });
+    } catch (probeError) {
+      // Legacy stdio servers that terminate immediately on an unrecognized pre-`initialize`
+      // `server/discover` probe close the first child; fall back to a fresh child with plain
+      // legacy `initialize` (matching SDK `StdioClientTransport`'s sibling-probe semantics).
+      const remainingMs = params.connectTimeoutMs - (now() - startedAt);
+      if (
+        config.transport === "stdio" &&
+        config.protocol === "auto" &&
+        active.stdioTransport?.didSpawn === true &&
+        !params.signal.aborted &&
+        remainingMs > 0
+      ) {
+        await cleanupFailed(active);
+        intentionallyClosing = false;
+        active = buildClientAndTransport(true);
+        await active.client.connect(active.transport, {
+          prior: { kind: "legacy" },
+          timeout: remainingMs,
+          signal: params.signal,
+        });
+      } else {
+        throw probeError;
+      }
+    }
 
     if (
-      client.getProtocolEra() === "modern" &&
-      client.getServerCapabilities()?.tools?.listChanged === true
+      active.client.getProtocolEra() === "modern" &&
+      active.client.getServerCapabilities()?.tools?.listChanged === true
     ) {
+      const remainingForListen = Math.max(1, params.connectTimeoutMs - (now() - startedAt));
       try {
-        subscription = await client.listen(
+        subscription = await active.client.listen(
           { toolsListChanged: true },
-          { timeout: params.connectTimeoutMs, signal: params.signal },
+          { timeout: remainingForListen, signal: params.signal },
         );
       } catch (error) {
         params.logger?.logEvent(
@@ -574,25 +659,21 @@ async function createDefaultSdkConnection(params: {
       }
     }
   } catch (error) {
-    intentionallyClosing = true;
-    if (httpHandle !== undefined) {
-      await httpHandle
-        .closeWithDeleteTimeout(DEFAULT_HTTP_DELETE_TIMEOUT_MS)
-        .catch(() => undefined);
-    } else {
-      await client.close().catch(() => undefined);
-    }
+    await cleanupFailed(active);
     throw error;
   }
 
+  const { client, httpHandle } = active;
   const capabilities = client.getServerCapabilities();
   const protocolEra = client.getProtocolEra();
 
   const toSdkRequestOptions = (reqOpts: McpRequestOptions) => ({
     signal: reqOpts.signal,
-    timeout: reqOpts.timeoutMs,
-    resetTimeoutOnProgress: true,
-    maxTotalTimeout: reqOpts.maxTotalTimeoutMs,
+    // McpClientManager's `attemptSignal` owns inactivity + 600 s ceiling timers so progress always
+    // resets to full `baseTimeoutMs` (even after queue wait) and expiry maps to `McpTimeoutError`.
+    timeout: reqOpts.maxTotalTimeoutMs + 1_000,
+    resetTimeoutOnProgress: false,
+    maxTotalTimeout: reqOpts.maxTotalTimeoutMs + 1_000,
     ...(reqOpts.onprogress === undefined ? {} : { onprogress: reqOpts.onprogress }),
   });
 
@@ -941,6 +1022,7 @@ export class McpClientManager {
     const combinedSignal = AbortSignal.any(signals);
 
     let authRequiredFromCallback: McpAuthRequiredInfo | undefined;
+    let uncommittedConnection: McpManagedConnection | undefined;
 
     try {
       const sdk = await this._ensureSdk();
@@ -976,8 +1058,10 @@ export class McpClientManager {
                 this._emitRateLimitedNotice(rt.config.name, "store_error", "warning", notice);
               },
             });
+      uncommittedConnection = connection;
 
       if (this._closed || rt.generation !== generation) {
+        uncommittedConnection = undefined;
         await connection
           .close({ deleteTimeoutMs: this._httpDeleteTimeoutMs })
           .catch(() => undefined);
@@ -1004,6 +1088,7 @@ export class McpClientManager {
       });
 
       if (this._closed || rt.generation !== generation) {
+        uncommittedConnection = undefined;
         await connection
           .close({ deleteTimeoutMs: this._httpDeleteTimeoutMs })
           .catch(() => undefined);
@@ -1012,6 +1097,7 @@ export class McpClientManager {
 
       const previousTools = rt.tools;
       rt.connection = connection;
+      uncommittedConnection = undefined;
       rt.capabilities = connection.capabilities;
       rt.protocolEra = connection.protocolEra;
       rt.tools = tools;
@@ -1024,6 +1110,11 @@ export class McpClientManager {
         this._options.onToolsChanged?.(rt.config.name, rt.tools, delta);
       }
     } catch (error) {
+      if (uncommittedConnection !== undefined) {
+        const orphan = uncommittedConnection;
+        uncommittedConnection = undefined;
+        await orphan.close({ deleteTimeoutMs: this._httpDeleteTimeoutMs }).catch(() => undefined);
+      }
       if (this._closed || rt.generation !== generation) {
         return;
       }
@@ -1276,6 +1367,7 @@ export class McpClientManager {
             timeoutController.abort();
           }, remainingCeilingMs);
 
+          const attemptGeneration = rt.generation;
           const serverSignal = rt.serverAbort.signal;
           const attemptSignal = AbortSignal.any([
             callerSignal,
@@ -1284,6 +1376,7 @@ export class McpClientManager {
           ]);
 
           const onprogress = (progress: Progress): void => {
+            if (attemptSignal.aborted) return;
             clearTimeout(inactivityTimer);
             const leftToCeiling = hardCeilingAt - this._now();
             if (leftToCeiling > 0 && !attemptSignal.aborted) {
@@ -1302,6 +1395,9 @@ export class McpClientManager {
               onprogress,
             });
           } catch (error) {
+            clearTimeout(inactivityTimer);
+            clearTimeout(ceilingTimer);
+
             // Check verified per-request Streamable HTTP 404 session-expiry for single transparent retry.
             const expired = findMcpSessionExpiredError(error);
             if (
@@ -1314,24 +1410,27 @@ export class McpClientManager {
                 initialDeadlineAt - this._now(),
                 hardCeilingAt - this._now(),
               );
-              if (remainingBeforeReconnect > 0) {
-                await this.reconnectServer(serverName, {
-                  timeoutMs: remainingBeforeReconnect,
-                  signal: callerSignal,
-                });
-                const remainingAfterReconnect = Math.min(
-                  initialDeadlineAt - this._now(),
-                  hardCeilingAt - this._now(),
-                );
-                if (
-                  !callerSignal.aborted &&
-                  remainingAfterReconnect > 0 &&
-                  rt.state === "connected" &&
-                  rt.connection !== undefined
-                ) {
-                  return await runAttempt(false, remainingAfterReconnect);
-                }
+              if (remainingBeforeReconnect <= 0) {
+                throw new McpTimeoutError(serverName);
               }
+              await this._reinitializeForSessionExpiry(rt, attemptGeneration, {
+                timeoutMs: remainingBeforeReconnect,
+                signal: callerSignal,
+              });
+              const remainingAfterReconnect = Math.min(
+                initialDeadlineAt - this._now(),
+                hardCeilingAt - this._now(),
+              );
+              if (callerSignal.aborted) {
+                throw new McpAbortError(serverName);
+              }
+              if (remainingAfterReconnect <= 0) {
+                throw new McpTimeoutError(serverName);
+              }
+              if (rt.state === "connected" && rt.connection !== undefined) {
+                return await runAttempt(false, remainingAfterReconnect);
+              }
+              throw new McpServerUnavailableError(serverName, rt.state);
             }
 
             if (timedOut) {
@@ -1352,6 +1451,35 @@ export class McpClientManager {
         return await runAttempt(true, remainingAfterQueueMs);
       },
     );
+  }
+
+  // Transparent session-expiry re-initialize (ADR 0021 §5.4):
+  // - Serialized per server and deduplicated by `expectedGeneration`, so concurrent 404s on the
+  //   same expired session trigger only one re-initialize and reuse the new connection.
+  // - Preserves queued requests and `rt.tools` during re-initialize instead of tearing them down.
+  private _reinitializeForSessionExpiry(
+    rt: ServerRuntime,
+    expectedGeneration: number,
+    options: { readonly timeoutMs: number; readonly signal: AbortSignal },
+  ): Promise<void> {
+    return this._serializeLifecycle(rt, async () => {
+      if (this._closed || options.signal.aborted) return;
+      if (
+        rt.generation !== expectedGeneration &&
+        rt.state === "connected" &&
+        rt.connection !== undefined
+      ) {
+        return;
+      }
+      this._clearReconnectTimer(rt);
+      this._clearListChangedTimer(rt);
+      const oldConn = rt.connection;
+      rt.connection = undefined;
+      if (oldConn !== undefined) {
+        await oldConn.close({ deleteTimeoutMs: this._httpDeleteTimeoutMs }).catch(() => undefined);
+      }
+      await this._connectLocked(rt, false, options);
+    });
   }
 
   private _handleAuthError(
