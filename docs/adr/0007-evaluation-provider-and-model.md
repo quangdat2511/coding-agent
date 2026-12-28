@@ -253,3 +253,12 @@ On 2026-12-14, [CDA-365](https://datn-fit-hcmus.atlassian.net/browse/CDA-365) am
   input. The cost figures above are estimates until the next smoke job that
   [ADR 0005](./0005-terminalbench-evaluation-protocol.md) §7 runs measures them. No price changes,
   and no smoke job has run for this change. The live tool-loop check of the path is also pending.
+
+On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetry](https://datn-fit-hcmus.atlassian.net/browse/CDA-518) ([ADR 0023](./0023-telemetry.md) §6.3–6.4) amended this record:
+
+- **Functional headers vs Provider Attribution** (§6): `x-opencode-session` and
+  `user-agent: coding-agent/<version>` are classified as ungated functional headers rather than
+  Provider Attribution, so they remain active in headless `coding-agent run`, `--profile
+  terminalbench`, and when `enableInstallTelemetry` is `false`. Case-insensitive header merge
+  precedence in `model-port.ts` ensures explicit Models File, Custom Provider, or Extension
+  Provider `User-Agent` headers override the default `user-agent: coding-agent/<version>`.

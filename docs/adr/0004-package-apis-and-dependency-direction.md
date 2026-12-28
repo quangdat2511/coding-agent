@@ -1684,6 +1684,50 @@ On 2026-12-21, [Wayfinder: Stage 5 Group 3, PowerShell tool](https://datn-fit-hc
   (unchanged when omitted); and `ChildLaunchOptions` adds optional `defaultEnv`. `@coding-agent/ai`,
   `@coding-agent/agent-core`, and `@coding-agent/tui` have zero contract changes.
 
+On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetry](https://datn-fit-hcmus.atlassian.net/browse/CDA-518) ([ADR 0022](./0022-crash-logs-bug-reports-and-diagnostics.md), [ADR 0023](./0023-telemetry.md)) amended this record:
+
+- **`@coding-agent/ai` diagnostics, telemetry subpaths, and attribution cleanup** (§2, §8, §9):
+  - Co-locates Structured Span Telemetry under `packages/ai/src/telemetry/` (preserving the
+    5-package graph) with two new subpaths in `packages/ai/package.json`: `"./telemetry"`
+    (`TelemetryContext`, `TelemetrySpan`, `NOOP_TELEMETRY_CONTEXT`, `InMemoryTelemetryContext`,
+    compile-time schema DSL, `AI_TELEMETRY_SCHEMA`) and `"./telemetry/testing"` (runner-agnostic
+    10-case `createTelemetryAdapterConformance` and `validateRecordedSpans` /
+    `assertRecordedSpansMatchSchemas`, using pure TypeScript assertions with zero `node:*` or
+    `bun:test` imports). Main entry `packages/ai/src/index.ts` re-exports only
+    `export type { TelemetryContext }`, adds optional `telemetryContext?` / `telemetryPurpose?` on
+    `StreamOptions`, and exports `DiagnosticErrorInfo`, `AssistantMessageDiagnostic`,
+    `formatThrownValue`, `extractDiagnosticError`, `createAssistantMessageDiagnostic`,
+    `appendAssistantMessageDiagnostic`, optional `AssistantMessage.diagnostics`, and optional
+    `ModelStreamEvent` error `diagnostics`.
+  - Removes hardcoded OpenRouter attribution headers (`HTTP-Referer`, `X-Title`) from
+    `packages/ai/src/providers/openrouter.ts`, moving Provider Attribution to
+    `@coding-agent/coding-agent`.
+  - ADR 0023 §8 records the clean-room naming audit against Pi `936aff009`.
+- **`@coding-agent/agent-core` type-only telemetry and permissive diagnostics validation** (§3):
+  adds optional `readonly telemetry?: TelemetryContext` (via `import type` from
+  `@coding-agent/ai/telemetry`, zero runtime sibling imports) to `OpenRunConfig`,
+  `ModelPort.stream`, and `TranscriptCompactor.compact`; exports `AGENT_CORE_TELEMETRY_SCHEMA` as
+  a plain `as const satisfies TelemetrySchemaDefinition` object; updates `isUsableMessage()` to
+  permissively validate optional `AssistantMessage.diagnostics`.
+- **`@coding-agent/tools` child-process tracking** (§4): `ChildProcessLauncher` exposes
+  synchronous, idempotent `terminateAll()` to reap tracked child process trees on crash, dead-TTY,
+  forced signal, or `process.on("exit")`.
+- **`@coding-agent/tui` (no new runtime exports)** (§5): keeps zero new runtime exports and zero
+  sibling imports. Public types gain `TuiHandle.emergencyTeardown(options?: { readonly
+  terminalDead?: boolean }): void` (called via `cli.ts`'s runtime teardown slot on crash, forced
+  signal, or dead-TTY without statically importing `@coding-agent/tui`) and JSON-only
+  `debug.write` / `bugReport.write` entries in `TuiActions` alongside their refusal/notice copy and
+  internal `guardedStdout`. Removes the narrow mouse-only `uncaughtExceptionMonitor` listener in
+  `terminal-input.ts` in favor of `emergencyTeardown()`.
+- **Interactive dead-TTY exit code** (§6): supersedes Amendment CDA-370 on the interactive TUI
+  path — any `EIO`, `EPIPE`, or `ENOTCONN` while the Full-screen TUI owns a TTY exits `130`
+  (including `SIGTERM` + `EIO` -> `130`), while non-TUI CLI commands keep `EPIPE` -> `0` and other
+  write errors (including `ENOSPC`) keep exit `2` (ADR 0022 §1.2).
+- **Enforcement** (§9): `scripts/check-runtime-imports.ts` adds guards for
+  `@coding-agent/ai/telemetry`, `@coding-agent/ai/telemetry/testing`, and
+  `packages/coding-agent/src/bug-report.ts`; `biome.json` adds matching overrides for
+  `packages/ai/src/telemetry/**` and `packages/coding-agent/src/bug-report.ts`.
+
 ## Consequences
 
 - `ai` tests against recorded provider fixtures with no other package present. Agent Core tests use

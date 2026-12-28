@@ -1406,6 +1406,19 @@ On 2026-12-21, [Wayfinder: Stage 5 Group 3, PowerShell tool](https://datn-fit-hc
   diagnostic. `tool_call` hooks cover `powershell` unchanged. On `/reload`,
   `prepareBaseTools` supplies the recomposed registry (ADR 0018 §5).
 
+On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetry](https://datn-fit-hcmus.atlassian.net/browse/CDA-518) ([ADR 0022](./0022-crash-logs-bug-reports-and-diagnostics.md), [ADR 0023](./0023-telemetry.md)) amended this record:
+
+- **Locked public SDK boundary and diagnostics/telemetry integration** (§4, §8):
+  `@coding-agent/coding-agent/extensions` keeps its exact two runtime exports (`defineExtension`,
+  `Type`). Neither `ExtensionAPI` nor `ExtensionContext` exposes `TelemetryContext` registration or
+  handles in Stage 6, and `ExtensionSettingsSnapshot` omits `enableInstallTelemetry` and
+  `enableLocalTelemetryTrace`. Extension discovery, loader, runner, tool, provider, and
+  `command_completion` diagnostics adapt into the internal `ResourceDiagnostic` / `DiagnosticStore`
+  without changing internal strongly-typed diagnostic codes, and actionable Extension hooks
+  (excluding high-frequency `run_event`) emit `coding_agent.extension.hook` spans. Interactive forced
+  shutdown on a second signal or the hard **8 s** shutdown deadline (ADR 0022 §1.3) takes
+  precedence over remaining sequential 5 s-per-Extension `session_shutdown` budgets.
+
 ## Considered options
 
 - **Creating a sixth workspace package (`@coding-agent/extensions`)**: rejected because Extensions
