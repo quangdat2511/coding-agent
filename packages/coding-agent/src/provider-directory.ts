@@ -1101,7 +1101,6 @@ function streamWithCredentialStatus(
       if (keyCommandResolution !== undefined) record(auth, identity, "key_command_resolved");
       return key;
     } catch (error) {
-      credentialFailed = true;
       if (source === "key_command") {
         record(auth, identity, { kind: "key_command_failed" });
       } else if (source === "login" && error instanceof ProviderLoginExpiredError) {
@@ -1114,10 +1113,15 @@ function streamWithCredentialStatus(
   // A resolver can reject even if cancellation or an adapter rejects before consuming the key.
   void apiKey.catch(() => {});
 
-  const requestKey =
+  const requestKey = (
     auth.loginBinding?.resolveForRequest !== undefined && options?.signal !== undefined
       ? loginKeyBeforeCancellation(apiKey, options.signal)
-      : apiKey;
+      : apiKey
+  ).catch((error: unknown) => {
+    // The adapter can stop waiting for its credential while refresh still saves the rotation.
+    credentialFailed = true;
+    throw error;
+  });
   void requestKey.catch(() => {});
   const inner = baseStream(model, context, { ...options, apiKey: requestKey });
   // AI streams settle independently of their iterator. Publish even if a caller stops reading.
