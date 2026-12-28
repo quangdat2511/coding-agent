@@ -143,6 +143,8 @@ export interface ExtensionToolManager {
    * another Extension.
    */
   applyBatchUpdate(update: ExtensionToolBatchUpdate): void;
+  // Whether core or an Extension other than `extensionId` owns the tool.
+  isForeignTool(extensionId: string, toolName: string): boolean;
   /**
    * Registers a core tool in the base layer after Extension `setup()` (for example, `read_skill`
    * when readable Skills cross `0 -> >= 1` during `resources_discover`, ADR 0015 §6.4).
@@ -1172,6 +1174,11 @@ export function createExtensionToolManager(
       commitEntries(stagedEntries);
       for (const diagnostic of pendingDiagnostics) emitDiagnostic(diagnostic);
       notifyRegistryChanged();
+    },
+
+    isForeignTool(extensionId: string, toolName: string): boolean {
+      const existing = entries.get(toolName);
+      return existing !== undefined && existing.ownerId !== extensionId;
     },
 
     ensureCoreTool(tool: ExecutableTool): void {

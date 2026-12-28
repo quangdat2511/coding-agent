@@ -131,6 +131,9 @@ export function createMcpProgressTracker({
   let lastSet: string | undefined;
 
   const show = (): void => {
+    // Another Extension's message stays until that Extension or the end of the Agent Run clears it.
+    const current = workingMessage.current();
+    if (current !== undefined && current !== lastSet) return;
     const latest = [...activeProgress.values()].at(-1);
     const others = activeProgress.size - 1;
     lastSet = latest === undefined || others === 0 ? latest : `${latest} (+${others} more)`;
@@ -169,9 +172,9 @@ export function createMcpProgressTracker({
         end() {
           ended = true;
           if (!activeProgress.delete(operationId)) return;
+          // The Agent Run's end may have cleared the message, and then it stays clear.
           ignoreStaleUi(() => {
-            // Another Extension may have taken the message over, or the Agent Run's end cleared it.
-            if (workingMessage.current() === lastSet) show();
+            if (workingMessage.current() !== undefined) show();
           });
         },
       };

@@ -49,6 +49,7 @@ export const PROMPT_TEMPLATE_FLAG = "--prompt-template";
 export const NO_PROMPT_TEMPLATES_FLAG = "--no-prompt-templates";
 export const SKILL_FLAG = "--skill";
 export const NO_SKILLS_FLAG = "--no-skills";
+export const NO_MCP_FLAG = "--no-mcp";
 
 export const extensionFlagHelp = {
   extension: [
@@ -104,6 +105,12 @@ export const skillFlagHelp = {
     `optional  disable Skill auto-discovery (explicit ${SKILL_FLAG} still loads)`,
   ],
 } as const;
+
+// Interactive only (ADR 0021 §7.4): `coding-agent run` never loads MCP.
+export const noMcpFlagHelp = [
+  NO_MCP_FLAG,
+  "optional  disable MCP Servers and /mcp for this process",
+] as const;
 
 // A usage's list of flags, each followed by its description, in aligned columns.
 export function flagTable(rows: readonly (readonly [flag: string, description: string])[]): string {

@@ -74,6 +74,7 @@ import {
 } from "./staging.ts";
 import {
   createExtensionToolManager,
+  type ExtensionToolBatchUpdate,
   type ExtensionToolDiagnostic,
   type ExtensionToolManager,
   type ExtensionToolPromptMetadata,
@@ -140,6 +141,21 @@ export interface ExtensionLoadFailure {
   readonly message: string;
 }
 
+/**
+ * What a Built-in Extension can do beyond the public `ExtensionAPI`, such as `builtin:mcp` swapping
+ * its tools after `setup()` (ADR 0021 §4.6). It belongs to one load: after an Extension Reload
+ * `updateTools` throws.
+ */
+export interface BuiltinExtensionHost {
+  updateTools(update: Omit<ExtensionToolBatchUpdate, "owner">): void;
+  // Whether core or another Extension owns the tool.
+  isForeignTool(name: string): boolean;
+}
+
+export interface HostedBuiltinExtension extends Omit<BuiltinExtensionDescriptor, "setup"> {
+  setup(api: ExtensionAPI, host: BuiltinExtensionHost): void | Promise<void>;
+}
+
 export interface StartupExtensionsOptions {
   readonly mode: "headless" | "interactive";
   readonly sessionId: string;
@@ -147,7 +163,7 @@ export interface StartupExtensionsOptions {
   readonly repoRoot: string;
   readonly cwd: string;
   readonly cliExtensions?: readonly string[];
-  readonly builtins?: readonly BuiltinExtensionDescriptor[];
+  readonly builtins?: readonly HostedBuiltinExtension[];
   readonly noExtensions?: boolean;
   /**
    * Decides which discovered Extensions may load, at startup and at each Extension Reload (ADR 0011
@@ -433,6 +449,22 @@ function createCompositeExtensionTransaction(params: {
   };
 }
 
+function hostBuiltin(
+  builtin: HostedBuiltinExtension,
+  toolManager: ExtensionToolManager,
+): BuiltinExtensionDescriptor {
+  const { id, replaceable = false } = builtin;
+  const host: BuiltinExtensionHost = {
+    updateTools: (update) =>
+      toolManager.applyBatchUpdate({
+        ...update,
+        owner: { extensionId: id, kind: "builtin", replaceable },
+      }),
+    isForeignTool: (name) => toolManager.isForeignTool(id, name),
+  };
+  return { id, replaceable, setup: (api) => builtin.setup(api, host) };
+}
+
 function untrustedRepoNotice(paths: readonly string[], redact: (text: string) => string): string {
   const joined = paths.map((path) => redact(path)).join(", ");
   return (
@@ -705,7 +737,9 @@ export async function createStartupExtensionRuntime(
 
     const loadedResult = await loadExtensions({
       candidates: params.candidates,
-      ...(builtins.length > 0 ? { builtins } : {}),
+      ...(builtins.length > 0
+        ? { builtins: builtins.map((builtin) => hostBuiltin(builtin, createdToolManager)) }
+        : {}),
       // Candidates were already trust-checked above.
       trustGate: ALREADY_TRUSTED_GATE,
       createTransaction: ({ id, source, replaceable }) =>

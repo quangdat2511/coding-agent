@@ -4,7 +4,11 @@ import type {
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
 import type { AddOnlyRedactor } from "../diagnostics.ts";
-import { isAllowedRemoteUrl, type McpHttpServerConfig } from "./config.ts";
+import {
+  hasStaticAuthorizationHeader,
+  isAllowedRemoteUrl,
+  type McpHttpServerConfig,
+} from "./config.ts";
 import { type FetchLike, getValidAccessToken, handleHttpAuthChallenge } from "./oauth.ts";
 import type { McpClientSdk } from "./sdk.ts";
 
@@ -42,10 +46,6 @@ export function assertNotLegacySseTransport(type: string | undefined, serverName
       `MCP server "${serverName}" uses deprecated legacy HTTP+SSE transport ("sse"), which is not supported. Use Streamable HTTP ("http" or "streamable-http") instead.`,
     );
   }
-}
-
-function hasStaticAuthorizationHeader(headers: Readonly<Record<string, string>>): boolean {
-  return Object.keys(headers).some((k) => k.toLowerCase() === "authorization");
 }
 
 const SESSION_EXPIRED_BODY_PATTERNS = [

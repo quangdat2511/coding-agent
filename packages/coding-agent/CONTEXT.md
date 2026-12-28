@@ -308,7 +308,7 @@ _Avoid_: External plugin, third-party script, custom module
 
 **Built-in Extension**:
 An Extension shipped inside Coding Agent that registers through the same Extension API as a User
-Extension (for example, future MCP support) and may be marked replaceable by a User Extension.
+Extension (for example, `builtin:mcp`) and may be marked replaceable by a User Extension.
 _Avoid_: Internal plugin, core module, native extension
 
 **Extension id**:

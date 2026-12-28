@@ -108,9 +108,22 @@ export interface McpToolsDelta {
   readonly removed: number;
 }
 
+export interface McpNoticeSource {
+  readonly server: string;
+  readonly event:
+    | "connect_failed"
+    | "auth_required"
+    | "unexpected_disconnect"
+    | "reconnect_exhausted"
+    | "store_error"
+    | "tools_changed";
+}
+
 export interface McpCallOptions {
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
+  // Runs once the request has left the queue, right before each send. A throw refuses the request.
+  readonly beforeSend?: () => void;
   readonly onProgress?: (progress: Progress) => void;
 }
 
@@ -389,7 +402,11 @@ export interface McpClientManagerOptions {
     tools: readonly Tool[],
     delta: McpToolsDelta,
   ) => void;
-  readonly onNotice?: (level: "info" | "warning" | "error", message: string) => void;
+  readonly onNotice?: (
+    level: "info" | "warning" | "error",
+    message: string,
+    source: McpNoticeSource,
+  ) => void;
 }
 
 interface ServerRuntime {
@@ -400,6 +417,8 @@ interface ServerRuntime {
   protocolEra?: ProtocolEra;
   lastError?: string;
   requiredScope?: string;
+  // Counts the requests to disconnect, so that a connect which waited can see a newer one.
+  disconnects: number;
   generation: number;
   reconnectAttempt: number;
   connection?: McpManagedConnection;
@@ -800,6 +819,7 @@ export class McpClientManager {
         config,
         state: "disconnected",
         tools: [],
+        disconnects: 0,
         generation: 0,
         reconnectAttempt: 0,
         serverAbort: new AbortController(),
@@ -830,7 +850,8 @@ export class McpClientManager {
           while (!this._closed && nextIndex < enabledNames.length) {
             const name = enabledNames[nextIndex];
             nextIndex += 1;
-            if (name !== undefined) {
+            // `/mcp disable` can run while the server waits for its turn.
+            if (name !== undefined && this._servers.get(name)?.config.enabled === true) {
               await this.connectServer(name).catch(() => undefined);
             }
           }
@@ -851,8 +872,11 @@ export class McpClientManager {
 
   connectServer(name: string): Promise<McpServerSnapshot> {
     const rt = this._requireServer(name);
+    const { disconnects } = rt;
     return this._serializeLifecycle(rt, async () => {
-      if (this._closed) return this._snapshotOf(rt);
+      if (this._closed || rt.state === "connected" || rt.disconnects !== disconnects) {
+        return this._snapshotOf(rt);
+      }
       await this._connectLocked(rt, false);
       return this._snapshotOf(rt);
     });
@@ -866,19 +890,33 @@ export class McpClientManager {
     // Cancel any in-flight tools/list refresh or connect so the serialized reconnect runs promptly.
     rt.generation += 1;
     rt.serverAbort.abort();
+    const { disconnects } = rt;
     return this._serializeLifecycle(rt, async () => {
       if (this._closed) return this._snapshotOf(rt);
       this._clearReconnectTimer(rt);
       this._clearListChangedTimer(rt);
       rt.reconnectAttempt = 0;
       await this._closeConnectionLocked(rt, { keepTools: false });
-      await this._connectLocked(rt, false, options);
+      if (rt.disconnects === disconnects) await this._connectLocked(rt, false, options);
       return this._snapshotOf(rt);
     });
   }
 
+  /**
+   * Replaces the configuration of a server that `start` was given, then connects or disconnects it
+   * to match `enabled`.
+   */
+  async updateServerConfig(config: McpServerConfig): Promise<McpServerSnapshot> {
+    const rt = this._requireServer(config.name);
+    rt.config = config;
+    if (config.enabled) return await this.reconnectServer(config.name);
+    await this.disconnectServer(config.name);
+    return this._snapshotOf(rt);
+  }
+
   disconnectServer(name: string): Promise<void> {
     const rt = this._requireServer(name);
+    rt.disconnects += 1;
     rt.generation += 1;
     rt.serverAbort.abort();
     return this._serializeLifecycle(rt, async () => {
@@ -1139,7 +1177,7 @@ export class McpClientManager {
           rt.config.name,
           "connect_failed",
           "error",
-          `MCP server "${rt.config.name}" failed to connect: ${reasonText}`,
+          `MCP server "${rt.config.name}" failed to connect. Run /mcp status ${rt.config.name} for details.`,
         );
       }
       throw error;
@@ -1279,7 +1317,9 @@ export class McpClientManager {
           const parts: string[] = [];
           if (delta.added > 0) parts.push(`+${delta.added}`);
           if (delta.removed > 0) parts.push(`-${delta.removed}`);
-          this._options.onNotice?.(
+          this._emitRateLimitedNotice(
+            rt.config.name,
+            "tools_changed",
             "info",
             `MCP server "${rt.config.name}" updated tools (${parts.join(", ")})`,
           );
@@ -1341,6 +1381,8 @@ export class McpClientManager {
           if (rt.state !== "connected" || conn === undefined) {
             throw new McpServerUnavailableError(serverName, rt.state);
           }
+
+          options.beforeSend?.();
 
           const nowMs = this._now();
           const remainingCeilingMs = hardCeilingAt - nowMs;
@@ -1556,18 +1598,18 @@ export class McpClientManager {
 
   private _emitRateLimitedNotice(
     serverName: string,
-    eventKey: string,
+    event: McpNoticeSource["event"],
     level: "info" | "warning" | "error",
     message: string,
   ): void {
-    const key = `${serverName}\0${eventKey}`;
+    const key = `${serverName}\0${event}`;
     const nowMs = this._now();
     const last = this._lastNoticeAt.get(key);
     if (last !== undefined && nowMs - last < this._noticeRateLimitMs) {
       return;
     }
     this._lastNoticeAt.set(key, nowMs);
-    this._options.onNotice?.(level, this._redact(message));
+    this._options.onNotice?.(level, this._redact(message), { server: serverName, event });
   }
 
   private _redact(text: string): string {

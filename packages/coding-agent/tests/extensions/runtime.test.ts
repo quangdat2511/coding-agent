@@ -14,9 +14,11 @@ import type { BuiltinExtensionDescriptor } from "../../src/extensions/loader.ts"
 import {
   type ExtensionAPI,
   type ExtensionSettingsSnapshot,
+  type ExtensionToolDefinition,
   Type,
 } from "../../src/extensions/public.ts";
 import {
+  type BuiltinExtensionHost,
   createHeadlessExtensionUI,
   createStartupExtensionRuntime,
   type StartupExtensionsOptions,
@@ -1823,6 +1825,73 @@ describe("Extension Model Provider registration", () => {
       expect(JSON.stringify(result)).not.toContain(privateValue);
     }
     expect(owner.reader.snapshot()).toBe(snapshot);
+    await runtime.shutdown("quit");
+  });
+});
+
+describe("the host of a Built-in Extension", () => {
+  const toolNamed = (name: string): ExtensionToolDefinition => ({
+    name,
+    description: name,
+    parameters: Type.Object({}),
+    mutation: "mutating",
+    execute: async () => ({ isError: false, content: name }),
+  });
+
+  it("updates its tools after setup, tells foreign tools apart, and is stale after a reload", async () => {
+    const hosts: BuiltinExtensionHost[] = [];
+    let registryChanges = 0;
+    const runtime = await createStartupExtensionRuntime({
+      mode: "interactive",
+      sessionId: "sess-host",
+      codingAgentHome: homeDir,
+      repoRoot: repoDir,
+      cwd: repoDir,
+      noExtensions: true,
+      builtins: [
+        {
+          id: "builtin:dynamic",
+          replaceable: true,
+          setup: (_api, host) => {
+            hosts.push(host);
+          },
+        },
+      ],
+      redact: (text) => text,
+      cancelRun: async () => false,
+      onRegistryChanged: () => {
+        registryChanges += 1;
+      },
+    });
+    const workspace = await createWorkspaceResolver(repoDir);
+    if (!workspace.ok) throw new Error(workspace.message);
+    const prepared = await runtime.binding?.prepare({
+      workspace: workspace.workspace,
+      baseTools: createBaseTools(),
+    });
+    if (prepared?.ok !== true) throw new Error("expected a prepared runtime");
+    const names = () =>
+      prepared.active
+        .snapshot()
+        .registry.list()
+        .map((tool) => tool.name);
+
+    const [first] = hosts;
+    first?.updateTools({ register: [toolNamed("one"), toolNamed("two")] });
+    expect(registryChanges).toBe(1);
+    expect(names()).toEqual(expect.arrayContaining(["read", "one", "two"]));
+    expect(first?.isForeignTool("one")).toBe(false);
+    expect(first?.isForeignTool("read")).toBe(true);
+    expect(first?.isForeignTool("missing")).toBe(false);
+
+    first?.updateTools({ unregister: ["one"], register: [toolNamed("three")] });
+    expect(names()).not.toContain("one");
+    expect(names()).toEqual(expect.arrayContaining(["two", "three"]));
+
+    await runtime.reload("sess-host");
+    expect(hosts).toHaveLength(2);
+    expect(() => first?.updateTools({ register: [toolNamed("late")] })).toThrow("stale");
+    expect(names()).not.toContain("late");
     await runtime.shutdown("quit");
   });
 });

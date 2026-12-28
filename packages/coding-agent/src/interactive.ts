@@ -20,16 +20,17 @@ import { diagnostic, messageOf, type Redact } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import { createExtensionUiStore } from "./extension-ui.ts";
 import type { StoredExtensionEntry } from "./extensions/entries.ts";
-import type { BuiltinExtensionDescriptor } from "./extensions/loader.ts";
 import type { ExtensionNotifyLevel, ExtensionTone } from "./extensions/public.ts";
 import {
   createStartupExtensionRuntime,
+  type HostedBuiltinExtension,
   type StartupExtensionRuntime,
 } from "./extensions/runtime.ts";
 import { createProjectExtensionTrustGate } from "./extensions/trust.ts";
 import { watchGitBranch } from "./git-branch-watcher.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { type ReadKeybindingsText, readKeybindingsFile } from "./keybindings-file.ts";
+import { createMcpExtension } from "./mcp/extension.ts";
 import { createMcpGatedResource } from "./mcp/trust.ts";
 import { providerOfModelReference, resolveModelReference } from "./model-reference.ts";
 import { keptScopedModelPositions, liveModelSettings } from "./model-settings.ts";
@@ -175,8 +176,8 @@ export interface InteractiveOptions {
   ) => Promise<PreparedAgentRuns>;
   // Issues a new Session's id, which also names its lock. Defaults to a UUIDv4.
   readonly newSessionId?: () => string;
-  // Built-in Extensions loaded before User Extensions (ADR 0011 §2.2).
-  readonly builtins?: readonly BuiltinExtensionDescriptor[];
+  // Built-in Extensions loaded after `builtin:mcp` and before User Extensions (ADR 0011 §2.2).
+  readonly builtins?: readonly HostedBuiltinExtension[];
   readonly createSettingsManager?: (
     options: DiskSettingsManagerOptions,
   ) => Promise<SettingsManager>;
@@ -456,6 +457,23 @@ export async function runInteractiveWithDirectory(
       return activeController.commandActions;
     };
 
+    // The Project Trust registration of "mcp" above stays, so the Trust dialog does not depend on
+    // `--no-mcp` or on a User Extension that replaces `builtin:mcp` (ADR 0021 §7.4).
+    const mcp =
+      options.args.noMcp === true
+        ? undefined
+        : createMcpExtension({
+            home,
+            repoRoot: settings.repoRoot,
+            projectTrust,
+            env: safeEnv,
+            redactor: effectiveStartup.redactor,
+            clientVersion: BUILD_INFO.version,
+            launcher: options.launcher,
+            ...(options.openBrowser === undefined ? {} : { launchBrowser: options.openBrowser }),
+            currentWorkingMessage: () => extensionUi.state().workingMessage,
+          });
+
     // Only when nothing has been invalidated; lets callers buffer early changes until activeController is ready.
     let pendingRegistryChanges = 0;
     extensionRuntime = await createStartupExtensionRuntime({
@@ -468,7 +486,7 @@ export async function runInteractiveWithDirectory(
       trustGate: createProjectExtensionTrustGate(projectTrust),
       isProjectTrusted: () => projectTrust.state().decision === "trusted",
       ...(options.args.extensions !== undefined ? { cliExtensions: options.args.extensions } : {}),
-      ...(options.builtins !== undefined ? { builtins: options.builtins } : {}),
+      builtins: [...(mcp === undefined ? [] : [mcp.descriptor]), ...(options.builtins ?? [])],
       redact,
       providerDirectory: effectiveStartup.extensionProviders,
       onProviderConflict: (message) => emitExtensionNotice(message, "warning"),

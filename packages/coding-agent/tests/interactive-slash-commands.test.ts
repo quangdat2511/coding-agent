@@ -379,7 +379,10 @@ describe("interactive /reload of the Settings Files", () => {
     await writeSettings('{"compaction": {"contextWindow": "sk-pasted-by-mistake"');
     expect(await run.tui.reloadExtensions()).toEqual({
       ok: true,
-      loaded: [{ id: "builtin:reader", source: "builtin" }],
+      loaded: [
+        { id: "builtin:mcp", source: "builtin" },
+        { id: "builtin:reader", source: "builtin" },
+      ],
       failed: [],
       skipped: [],
     });

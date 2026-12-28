@@ -47,6 +47,8 @@ export interface McpToolPort {
 
 export interface AdaptedMcpTool extends McpToolIdentity {
   readonly fingerprint: string;
+  // Not part of the fingerprint, but the definition shows them.
+  readonly annotations: McpToolAnnotations | undefined;
   readonly definition: ExtensionToolDefinition<TObject>;
 }
 
@@ -181,6 +183,7 @@ export function adaptMcpTools(
       server: tool.server,
       rawName: tool.rawName,
       fingerprint: tool.fingerprint,
+      annotations: tool.annotations,
       definition: createDefinition(tool, options),
     })),
     warnings,
