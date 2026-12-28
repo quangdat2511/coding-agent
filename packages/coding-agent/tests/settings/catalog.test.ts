@@ -23,7 +23,7 @@ const messagesOf = (manager: SettingsManager): string[] => {
 };
 
 describe("Stage 4 settings catalog", () => {
-  it("lists the seven sections in /settings order", () => {
+  it("lists the sections in /settings order", () => {
     expect(
       SETTINGS_CATALOG.map(({ id, title, parentObjectKey }) => ({ id, title, parentObjectKey })),
     ).toEqual([
@@ -34,10 +34,11 @@ describe("Stage 4 settings catalog", () => {
       { id: "models", title: "Models", parentObjectKey: undefined },
       { id: "project-trust", title: "Project Trust", parentObjectKey: undefined },
       { id: "tools", title: "Tools", parentObjectKey: undefined },
+      { id: "telemetry", title: "Telemetry", parentObjectKey: undefined },
     ]);
   });
 
-  it("matches the settings schema in ADRs 0016, 0018 and 0020", () => {
+  it("matches the settings schema in ADRs 0016, 0018, 0020 and 0023", () => {
     const rows = keysOf().map((descriptor) => ({
       key: descriptor.key,
       defaultValue: descriptor.defaultValue,
@@ -182,6 +183,24 @@ describe("Stage 4 settings catalog", () => {
         envVar: undefined,
         applies: "next_run",
         kind: "readonly",
+      },
+      {
+        key: "enableInstallTelemetry",
+        defaultValue: true,
+        globalOnly: true,
+        headlessRelevant: false,
+        envVar: "CODING_AGENT_TELEMETRY",
+        applies: "next_run",
+        kind: "boolean",
+      },
+      {
+        key: "enableLocalTelemetryTrace",
+        defaultValue: false,
+        globalOnly: true,
+        headlessRelevant: false,
+        envVar: "CODING_AGENT_TELEMETRY_TRACE",
+        applies: "next_run",
+        kind: "boolean",
       },
     ]);
   });
@@ -546,6 +565,8 @@ describe("Stage 4 typed Effective Settings", () => {
       defaultThinkingLevel: undefined,
       scopedModels: [],
       defaultProjectTrust: "ask",
+      enableInstallTelemetry: true,
+      enableLocalTelemetryTrace: false,
       defaultTools: ["read", "grep", "find", "ls", "write", "edit", "bash"],
     });
     expect(Object.isFrozen(manager.getSettings().compaction)).toBe(true);
@@ -581,6 +602,8 @@ describe("Stage 4 typed Effective Settings", () => {
       defaultThinkingLevel: "high",
       scopedModels: ["c/d"],
       defaultProjectTrust: "never",
+      enableInstallTelemetry: false,
+      enableLocalTelemetryTrace: true,
       defaultTools: ["-bash", "+powershell"],
     });
     const settings = manager.getSettings() as unknown as Readonly<Record<string, unknown>>;
@@ -599,4 +622,39 @@ describe("Stage 4 typed Effective Settings", () => {
       steeringMode: "all",
     });
   });
+});
+
+describe("interactive Telemetry settings", () => {
+  it.each(["true", " 1 ", " YeS "])("accepts %s on both switches", async (value) => {
+    const manager = await loaded(
+      { enableInstallTelemetry: false },
+      { CODING_AGENT_TELEMETRY: value, CODING_AGENT_TELEMETRY_TRACE: value },
+    );
+    expect(manager.getSettings()).toMatchObject({
+      enableInstallTelemetry: true,
+      enableLocalTelemetryTrace: true,
+    });
+  });
+  it.each(["FALSE", " 0 ", " No "])("disables both switches with %s", async (value) => {
+    const manager = await loaded(
+      { enableLocalTelemetryTrace: true },
+      { CODING_AGENT_TELEMETRY: value, CODING_AGENT_TELEMETRY_TRACE: value },
+    );
+    expect(manager.getSettings()).toMatchObject({
+      enableInstallTelemetry: false,
+      enableLocalTelemetryTrace: false,
+    });
+  });
+  it.each(["  ", SECRET])(
+    "falls back to global values without disclosing invalid input",
+    async (value) => {
+      const global = { enableInstallTelemetry: false, enableLocalTelemetryTrace: true };
+      const manager = await loaded(global, {
+        CODING_AGENT_TELEMETRY: value,
+        CODING_AGENT_TELEMETRY_TRACE: value,
+      });
+      expect(manager.getSettings()).toMatchObject(global);
+      expect(messagesOf(manager)).toHaveLength(value.trim() ? 2 : 0);
+    },
+  );
 });

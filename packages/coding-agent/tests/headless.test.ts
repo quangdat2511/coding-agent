@@ -2986,3 +2986,89 @@ describe("a headless run on a Virtual Model", () => {
     }
   });
 });
+
+describe("headless Telemetry isolation", () => {
+  it.each(["terminalbench", "default"] as const)(
+    "ignores opt-ins on a real %s HTTP run",
+    async (profile) => {
+      await withTemporaryDirectory(async (directory) => {
+        const home = join(directory, "home");
+        const repoRoot = join(directory, "repo");
+        const outputDir = join(directory, "out");
+        const trace = join(directory, "trace.jsonl");
+        await mkdir(home);
+        await mkdir(repoRoot);
+        const received: Headers[] = [];
+        const server = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          async fetch(request) {
+            received.push(request.headers);
+            return new Response(
+              await Bun.file(
+                join(import.meta.dir, "fixtures/opencode/named-task-read-only/turn-2.txt"),
+              ).text(),
+              { headers: { "content-type": "text/event-stream" } },
+            );
+          },
+        });
+        try {
+          await writeFile(
+            join(home, "models.json"),
+            JSON.stringify({
+              providers: { openrouter: { baseUrl: `http://127.0.0.1:${server.port}/v1` } },
+            }),
+          );
+          await writeFile(
+            join(home, "settings.json"),
+            JSON.stringify({ enableInstallTelemetry: true, enableLocalTelemetryTrace: true }),
+          );
+          const result = await runHeadless({
+            args: {
+              taskFile: NAMED_TASK_FILE,
+              repoRoot,
+              outputDir,
+              profile,
+              approvalPolicy: "auto-approve",
+              provider: "openrouter",
+              model: "aion-labs/aion-2.0",
+            },
+            cwd: directory,
+            launcher,
+            signal: new AbortController().signal,
+            stdout: () => {},
+            stderr: () => {},
+            env: {
+              CODING_AGENT_HOME: home,
+              OPENROUTER_API_KEY: secret,
+              CODING_AGENT_TELEMETRY: "1",
+              CODING_AGENT_TELEMETRY_TRACE: "1",
+              CODING_AGENT_TELEMETRY_FILE: trace,
+            },
+          });
+          expect(result.exitCode).toBe(0);
+          expect(received).toHaveLength(1);
+          for (const headers of received) {
+            expect(headers.get("user-agent")).toBe(`coding-agent/${BUILD_INFO.version}`);
+            for (const name of [
+              "http-referer",
+              "x-title",
+              "x-openrouter-title",
+              "x-openrouter-categories",
+            ])
+              expect(headers.has(name)).toBe(false);
+          }
+          expect(existsSync(trace)).toBe(false);
+          expect(
+            (await readdir(home, { recursive: true })).filter((file) => file.endsWith(".jsonl")),
+          ).toEqual([]);
+          const events = await loggedEvents(outputDir);
+          expect(events.at(-1)?.type).toBe("run_settled");
+          for (const event of events) expect(event.schemaVersion).toBe(2);
+        } finally {
+          await server.stop(true);
+        }
+      });
+    },
+  );
+});

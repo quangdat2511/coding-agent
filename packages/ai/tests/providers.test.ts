@@ -381,12 +381,8 @@ describe("Built-in Providers & Registry", () => {
   });
 
   describe("createOpenRouterProvider", () => {
-    it("should configure default HTTP-Referer and X-Title headers", () => {
-      const provider = createOpenRouterProvider();
-      expect(provider.headers).toEqual({
-        "HTTP-Referer": "https://github.com/quangdat2511/coding-agent",
-        "X-Title": "Coding Agent",
-      });
+    it("leaves attribution to the application", () => {
+      expect(createOpenRouterProvider().headers).toBeUndefined();
     });
   });
 

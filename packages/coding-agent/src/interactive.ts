@@ -28,6 +28,7 @@ import {
 } from "./extensions/runtime.ts";
 import { createProjectExtensionTrustGate } from "./extensions/trust.ts";
 import { watchGitBranch } from "./git-branch-watcher.ts";
+import { type InstallTelemetryReporter, reportInstallTelemetry } from "./install-telemetry.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { type ReadKeybindingsText, readKeybindingsFile } from "./keybindings-file.ts";
 import { createMcpExtension } from "./mcp/extension.ts";
@@ -146,6 +147,7 @@ import {
 
 export interface InteractiveOptions {
   readonly boundary?: AttachOptions["boundary"];
+  readonly installTelemetryReporter?: InstallTelemetryReporter;
   readonly args: InteractiveArgs;
   readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -578,8 +580,15 @@ export async function runInteractiveWithDirectory(
     // The Session is opened here: its tools and workspace are built once and reused by every Agent
     // Run in it, as is the system prompt of a new one. A failure exits 2 before the TUI draws
     // (ADR 0009 §7.7).
+    const providerSessionId = () => activeController?.state().session.id ?? picked?.id ?? sessionId;
     const prepared = await prepareAgentRuns(
-      { ...settings, redact, approvalPolicy: options.args.approvalPolicy, getSettings },
+      {
+        ...settings,
+        redact,
+        approvalPolicy: options.args.approvalPolicy,
+        getSettings,
+        providerSessionId,
+      },
       options.launcher,
       safeEnv,
       options.cwd,
@@ -889,6 +898,8 @@ export async function runInteractiveWithDirectory(
           directory: providerDirectory,
           state: runtime.virtualModelState,
           redact,
+          providerSessionId,
+          enableInstallTelemetry: () => getSettings().enableInstallTelemetry,
           transportRetryBound: () => effectiveTransportRetryBound(getSettings().retry),
           graceMs: RUN_LIMITS_BY_PROFILE.default.cancellationGraceMs,
           now: systemClock.now,
@@ -1071,6 +1082,12 @@ export async function runInteractiveWithDirectory(
     const gitBranchWatcher = watchGitBranch(settings.repoRoot, safeEnv, controller.setGitBranch);
     let code: ExitCode;
     try {
+      reportInstallTelemetry(
+        options.args,
+        settingsManager,
+        safeEnv,
+        options.installTelemetryReporter,
+      );
       code = await runSession(controller, prepared.acquirer, safeOptions, render, {
         cacheWarmingNotices: () => getSettings().notices.cacheWarming,
         projectTrust,

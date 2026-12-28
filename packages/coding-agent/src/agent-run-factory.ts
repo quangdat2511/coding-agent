@@ -63,7 +63,10 @@ export type AgentRunsConfig = Pick<RunConfig, "givenRepoRoot" | "verification"> 
   readonly approvalPolicy: ApprovalPolicy;
   readonly redact?: Redact;
   // Each Agent Run, Manual Compaction and naming request reads it once, so none sees a later change.
-  readonly getSettings: () => Pick<EffectiveSettings, "compaction" | "retry">;
+  readonly getSettings: () => Pick<EffectiveSettings, "compaction" | "retry"> & {
+    readonly enableInstallTelemetry?: boolean;
+  };
+  readonly providerSessionId?: () => string | undefined;
 };
 
 export type AgentRunConfig = AgentRunsConfig &
@@ -416,12 +419,14 @@ export async function prepareAgentRuns(
     systemPromptAndToolsTokens,
     withModel: (modelConfig) => {
       const portWith = (
-        { retry }: Pick<EffectiveSettings, "retry">,
+        { retry, enableInstallTelemetry = false }: ReturnType<AgentRunsConfig["getSettings"]>,
         sessionModel: SessionModelConfig = modelConfig,
       ) =>
         createModelPort({
           redact: config.redact,
           ...sessionModel,
+          enableInstallTelemetry,
+          providerSessionId: config.providerSessionId?.(),
           transportRetryBound: effectiveTransportRetryBound(retry),
         });
       const contextWindowWith = ({ compaction }: Pick<EffectiveSettings, "compaction">) =>

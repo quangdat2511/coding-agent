@@ -864,3 +864,58 @@ it("redacts both diagnostic paths before delivery, including credentials added a
   expect(seen[0]?.details?.requestId).toBe("[redacted]");
   expect(seen[2]?.error?.message).toBe("[redacted]");
 });
+
+describe("Provider Attribution and functional headers", () => {
+  function headersFor(endpoint: string, enabled: boolean, headers: Record<string, string> = {}) {
+    const config = configFor("openai", "gpt-4.1");
+    const binding = config.bindModel();
+    if (!binding) throw new Error("missing binding");
+    const port = createModelPort({
+      ...config,
+      enableInstallTelemetry: enabled,
+      bindModel: () => ({ ...binding, endpoint, headers }),
+    });
+    return port.capture?.({ messages: [] }, { ...request(), sessionId: "current" })?.options
+      .headers;
+  }
+  it.each(["https://openrouter.ai", "https://API.openrouter.ai:8443/v1"])(
+    "attributes %s with caller precedence",
+    (endpoint) => {
+      expect(
+        headersFor(endpoint, true, {
+          "X-tiTle": "Custom",
+          "hTTP-referer": "own",
+          "USER-AGENT": "agent",
+        }),
+      ).toEqual({
+        "USER-AGENT": "agent",
+        "hTTP-referer": "own",
+        "X-tiTle": "Custom",
+        "X-OpenRouter-Categories": "cli-agent",
+      });
+      expect(headersFor(endpoint, false)).toEqual({
+        "user-agent": `coding-agent/${BUILD_INFO.version}`,
+      });
+    },
+  );
+  it.each([
+    "https://notopenrouter.ai",
+    "https://openrouter.ai.example.org/opencode.ai",
+    "bad://[",
+    "https://openrouter.ai@example.org",
+  ])("ignores %s", (endpoint) => {
+    expect(headersFor(endpoint, true)).toEqual({
+      "user-agent": `coding-agent/${BUILD_INFO.version}`,
+    });
+  });
+  it.each(["https://opencode.ai", "https://api.opencode.ai/v1"])(
+    "keeps the functional session at %s with telemetry off",
+    (endpoint) => {
+      expect(headersFor(endpoint, false)?.["x-opencode-session"]).toBe("current");
+      expect(headersFor(endpoint, false, { "X-OpenCode-Session": "custom" })).toEqual({
+        "user-agent": `coding-agent/${BUILD_INFO.version}`,
+        "X-OpenCode-Session": "custom",
+      });
+    },
+  );
+});

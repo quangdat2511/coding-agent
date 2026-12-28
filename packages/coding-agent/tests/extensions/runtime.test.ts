@@ -1003,8 +1003,13 @@ describe("createStartupExtensionRuntime", () => {
 });
 
 describe("api.getSettings", () => {
-  // `defaultProjectTrust` is not part of the Extension API, so the copy leaves it out.
-  const { defaultProjectTrust: _defaultProjectTrust, ...defaults } = effectiveSettingsOf({});
+  // Project Trust and Telemetry settings are private to the application.
+  const {
+    defaultProjectTrust: _defaultProjectTrust,
+    enableInstallTelemetry: _install,
+    enableLocalTelemetryTrace: _trace,
+    ...defaults
+  } = effectiveSettingsOf({});
   const settingsWith = (contextWindow: number): ExtensionSettingsSnapshot => ({
     ...defaults,
     compaction: { ...defaults.compaction, contextWindow },
