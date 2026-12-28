@@ -1,7 +1,7 @@
 import type { SettingKeyDescriptor, SettingsSectionDescriptor } from "../settings/descriptors.ts";
 import { booleanSetting, booleanVariableOverride, integerSetting } from "../settings/values.ts";
 
-// The four compaction settings (ADR 0013 §5). They come from the `compaction` key of the Global
+// The five compaction settings (ADR 0013 §5). They come from the `compaction` key of the Global
 // Settings File and from CODING_AGENT_COMPACTION, and both Evaluation Profiles read the same values.
 export interface CompactionSettings {
   // Off means that Coding Agent passes no compactor to an Agent Run: neither the Compaction
@@ -10,6 +10,9 @@ export interface CompactionSettings {
   // The configured Context Window, for a model that declares no valid one. Read it only through
   // `contextWindowFor`, where the model's own `contextWindow` wins.
   readonly contextWindow: number;
+  // The percentage of the Context Window that the Compaction Threshold may reach, a whole number
+  // from 10 to 100 (ADR 0013 §2).
+  readonly thresholdPercent: number;
   // The setting part of the Output Reserve, before the output cap of the Session's model.
   readonly outputReserve: number;
   // The tokens of recent messages that a compaction keeps as they are.
@@ -19,6 +22,7 @@ export interface CompactionSettings {
 export const DEFAULT_COMPACTION_SETTINGS: CompactionSettings = {
   enabled: true,
   contextWindow: 1_000_000,
+  thresholdPercent: 75,
   outputReserve: 16_384,
   keptMessagesBudget: 20_000,
 };
@@ -26,9 +30,14 @@ export const DEFAULT_COMPACTION_SETTINGS: CompactionSettings = {
 // The variable that overrides `enabled`, and only `enabled`.
 export const COMPACTION_VARIABLE = "CODING_AGENT_COMPACTION";
 
-type NumberKey = Exclude<keyof CompactionSettings, "enabled">;
+type NumberKey = Exclude<keyof CompactionSettings, "enabled" | "thresholdPercent">;
 
 const WHOLE_NUMBER_RULE = "must be a whole number above zero";
+
+const MIN_THRESHOLD_PERCENT = 10;
+const MAX_THRESHOLD_PERCENT = 100;
+// Keep the rule in step with the two bounds above.
+const THRESHOLD_PERCENT_RULE = "must be a whole number from 10 to 100";
 
 function formatNumber(value: number): string {
   return value.toLocaleString("en-US");
@@ -84,6 +93,25 @@ export const COMPACTION_CONTEXT_WINDOW_SETTING = numberSetting(
   "The Context Window in tokens for a model that declares none.",
 );
 
+export const COMPACTION_THRESHOLD_PERCENT_SETTING: SettingKeyDescriptor<number> = {
+  key: "compaction.thresholdPercent",
+  globalOnly: true,
+  headlessRelevant: true,
+  defaultValue: DEFAULT_COMPACTION_SETTINGS.thresholdPercent,
+  applies: "next_run",
+  validate: integerSetting(MIN_THRESHOLD_PERCENT, MAX_THRESHOLD_PERCENT, THRESHOLD_PERCENT_RULE),
+  formatValue: String,
+  ui: {
+    label: "Compaction threshold percent",
+    description:
+      "Compact when the Context Tokens pass this percentage of the Context Window. The threshold " +
+      "also stays below the Context Window minus the Output Reserve.",
+    kind: "integer",
+    min: MIN_THRESHOLD_PERCENT,
+    max: MAX_THRESHOLD_PERCENT,
+  },
+};
+
 export const COMPACTION_OUTPUT_RESERVE_SETTING = numberSetting(
   "outputReserve",
   "Output reserve",
@@ -104,6 +132,7 @@ export const COMPACTION_SECTION: SettingsSectionDescriptor = {
   keys: [
     COMPACTION_ENABLED_SETTING,
     COMPACTION_CONTEXT_WINDOW_SETTING,
+    COMPACTION_THRESHOLD_PERCENT_SETTING,
     COMPACTION_OUTPUT_RESERVE_SETTING,
     COMPACTION_KEPT_MESSAGES_BUDGET_SETTING,
   ],

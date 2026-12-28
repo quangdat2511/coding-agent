@@ -31,8 +31,8 @@ const notes = (text: string) => {
   return streamOf([{ type: "stream_start" }, { type: "turn_end", message }]);
 };
 
-// Context Window 1,000 and Output Reserve 100: the Compaction Threshold is 900, and the Kept
-// Messages budget is capped at 250.
+// Context Window 1,000, `thresholdPercent` 100 and Output Reserve 100: the Compaction Threshold is
+// 900, and the Kept Messages budget is capped at 250.
 function bind(overrides: Partial<TranscriptCompactorBinding> = {}) {
   const sent: Sent[] = [];
   let stops = 0;
@@ -41,6 +41,7 @@ function bind(overrides: Partial<TranscriptCompactorBinding> = {}) {
     model: fakeModel(() => notes(`Notes ${++answered}`), sent),
     repoRoot: root,
     contextWindow: 1_000,
+    thresholdPercent: 100,
     outputReserveSetting: 100,
     outputCap: null,
     keptMessagesBudget: 20_000,

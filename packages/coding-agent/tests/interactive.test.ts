@@ -747,6 +747,25 @@ describe("the Settings File", () => {
     },
   );
 
+  it.each([9, 101, 75.5, "75"])(
+    "gives one notice without the value for thresholdPercent %p, and binds 75",
+    async (value) => {
+      await writeFile(settingsPath(), JSON.stringify({ compaction: { thresholdPercent: value } }));
+      const configs: AgentRunsConfig[] = [];
+      const run = start({ prepare: scriptedAgent({ configs }).prepare });
+      await waitFor(() => run.tui.mounted(), "the TUI");
+
+      expect(notices(run.tui.latest())).toEqual([
+        "Ignored compaction.thresholdPercent in settings.json: it must be a whole number from 10 to 100. Using 75.",
+      ]);
+      expect(configs.map(({ getSettings }) => getSettings().compaction.thresholdPercent)).toEqual([
+        75,
+      ]);
+      expect(run.stderr).toEqual([]);
+      await finish(run);
+    },
+  );
+
   it("gives one notice for an invalid CODING_AGENT_COMPACTION, and binds the file value", async () => {
     await writeFile(settingsPath(), JSON.stringify({ compaction: { enabled: false } }));
     const configs: AgentRunsConfig[] = [];
@@ -771,6 +790,7 @@ describe("the Settings File", () => {
         compaction: {
           enabled: true,
           contextWindow: 200_000,
+          thresholdPercent: 60,
           outputReserve: 8_192,
           keptMessagesBudget: 30_000,
           future: "ignored",
@@ -786,12 +806,18 @@ describe("the Settings File", () => {
 
     expect(notices(run.tui.latest())).toEqual([]);
     expect(configs.map(({ getSettings }) => getSettings().compaction)).toEqual([
-      { enabled: false, contextWindow: 200_000, outputReserve: 8_192, keptMessagesBudget: 30_000 },
+      {
+        enabled: false,
+        contextWindow: 200_000,
+        thresholdPercent: 60,
+        outputReserve: 8_192,
+        keptMessagesBudget: 30_000,
+      },
     ]);
     await finish(run);
   });
 
-  it("gives four notices when compaction is not an object", async () => {
+  it("gives five notices when compaction is not an object", async () => {
     await writeFile(settingsPath(), JSON.stringify({ compaction: true }));
     const configs: AgentRunsConfig[] = [];
     const run = start({ prepare: scriptedAgent({ configs }).prepare });
@@ -800,6 +826,7 @@ describe("the Settings File", () => {
     expect(notices(run.tui.latest())).toEqual([
       "Ignored compaction.enabled in settings.json: it must be true or false. Using true.",
       "Ignored compaction.contextWindow in settings.json: it must be a whole number above zero. Using 1,000,000.",
+      "Ignored compaction.thresholdPercent in settings.json: it must be a whole number from 10 to 100. Using 75.",
       "Ignored compaction.outputReserve in settings.json: it must be a whole number above zero. Using 16,384.",
       "Ignored compaction.keptMessagesBudget in settings.json: it must be a whole number above zero. Using 20,000.",
     ]);
@@ -807,6 +834,7 @@ describe("the Settings File", () => {
       {
         enabled: true,
         contextWindow: 1_000_000,
+        thresholdPercent: 75,
         outputReserve: 16_384,
         keptMessagesBudget: 20_000,
       },

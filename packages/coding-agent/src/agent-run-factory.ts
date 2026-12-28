@@ -151,6 +151,7 @@ export function compactorFor({
     summaryModel,
     repoRoot,
     contextWindow: contextWindowFor(modelConfig.model, settings),
+    thresholdPercent: settings.thresholdPercent,
     outputReserveSetting: settings.outputReserve,
     outputCap,
     keptMessagesBudget: settings.keptMessagesBudget,

@@ -596,6 +596,7 @@ process.stdout.write(readFileSync(${JSON.stringify(keyFile)}));
           compaction: {
             enabled: false,
             contextWindow: 128_000,
+            thresholdPercent: 75,
             outputReserve: 4_096,
             keptMessagesBudget: 32_000,
           },

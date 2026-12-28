@@ -796,7 +796,7 @@ shown.
 
 ### Compaction settings
 
-The `compaction` key holds the four settings of
+The `compaction` key holds the five settings of
 [ADR 0013 §5](../../docs/adr/0013-context-compaction.md). This example shows the defaults:
 
 ```json
@@ -804,6 +804,7 @@ The `compaction` key holds the four settings of
   "compaction": {
     "enabled": true,
     "contextWindow": 1000000,
+    "thresholdPercent": 75,
     "outputReserve": 16384,
     "keptMessagesBudget": 20000
   }
@@ -813,14 +814,19 @@ The `compaction` key holds the four settings of
 - `enabled` is a JSON boolean. The variable `CODING_AGENT_COMPACTION` overrides it, and only it. The
   variable takes `true`, `1`, `false` or `0`, with case and surrounding whitespace ignored. A blank
   value counts as unset.
-- `contextWindow`, `outputReserve` and `keptMessagesBudget` are whole numbers above zero. No rule
-  compares two of them.
+- `contextWindow`, `outputReserve` and `keptMessagesBudget` are whole numbers above zero.
+  `thresholdPercent` is a whole number from 10 to 100. No rule compares two of them.
+- `thresholdPercent` sets the Compaction Threshold. The threshold is `thresholdPercent` percent of
+  the Context Window, rounded down, but at most the Context Window minus the Output Reserve. It is
+  never below the smaller of that percentage and half the Context Window. For a 1,000,000-token
+  window, the default of 75 gives 750,000. A value of 100 gives the Context Window minus the Output
+  Reserve, the threshold before this setting existed.
 - `contextWindow` is the Context Window of a model that declares none. No bundled model declares a
   Context Window yet, but `models.json` can declare one for a model. A model that declares its own
   Context Window uses that value, and this setting does not change it.
-- All four keys work only in the Global Settings File. Each setting takes a valid value of the
+- All five keys work only in the Global Settings File. Each setting takes a valid value of the
   variable first, then a valid value of the file, then the default. A `compaction` value that is not
-  an object makes each of the four keys invalid. Coding Agent ignores a key that it does not know.
+  an object makes each of the five keys invalid. Coding Agent ignores a key that it does not know.
 - `src/compaction/settings.ts` describes them to the Settings Manager. The Agent Run factory reads
   them when an Agent Run opens and when a Manual Compaction starts, so a change never reaches work
   that is already running. `src/compaction/context-window.ts` (`contextWindowFor`) is the
@@ -1463,7 +1469,7 @@ carries `"schemaVersion": 2`.
 | `verification` | `command`, or `null` when no command is configured |
 | `tools` | the name of each registered tool |
 | `systemPrompt` | the assembled system prompt |
-| `compaction` | `enabled`, `contextWindow`, `outputReserve` and `keptMessagesBudget`: the values bound into the run's compaction, also when `enabled` is false. `contextWindow` is the Context Window of the run's model, and the output cap stays in `sampling` |
+| `compaction` | `enabled`, `contextWindow`, `thresholdPercent`, `outputReserve` and `keptMessagesBudget`: the values bound into the run's compaction, also when `enabled` is false. `contextWindow` is the Context Window of the run's model, and the output cap stays in `sampling` |
 
 **`events.jsonl`** holds one Run Event on each line, in the envelope of
 [ADR 0002](../../docs/adr/0002-agent-session-state-machine-and-event-protocol.md) with

@@ -331,6 +331,7 @@ export interface ToolCallEventResult {
 export interface ExtensionCompactionSettings {
   readonly enabled: boolean;
   readonly contextWindow: number;
+  readonly thresholdPercent: number;
   readonly outputReserve: number;
   readonly keptMessagesBudget: number;
 }

@@ -35,6 +35,7 @@ export interface RunRecord {
 export interface RunCompactionRecord {
   readonly enabled: boolean;
   readonly contextWindow: number;
+  readonly thresholdPercent: number;
   readonly outputReserve: number;
   readonly keptMessagesBudget: number;
 }

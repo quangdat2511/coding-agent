@@ -139,6 +139,28 @@ Each part of the decision is recorded once:
   that no source documents.
 - The output cap is not a separate setting.
 
+**Amendment (CDA-558).** The Compaction Threshold is a percentage of the Context Window. With the
+formula above, a 1,000,000-token window gives 983,616, so compaction almost never ran. The new
+`thresholdPercent` setting (§5) defaults to 75.
+
+- Percent part = floor(Context Window × `thresholdPercent` / 100).
+- Compaction Threshold = min(percent part, Context Window − Output Reserve). The Output Reserve is
+  the same as above.
+- The threshold is never below min(percent part, floor(Context Window / 2)). The floor still stops
+  a small window from compacting before every Model Turn, and it never lifts the threshold above
+  the percentage.
+- `thresholdPercent: 100` gives the threshold of the formula above.
+- Examples using the output cap actually sent:
+
+| Context Window | Output cap | `thresholdPercent` | Compaction Threshold |
+| --- | --- | --- | --- |
+| 1,000,000 | none | 75 | 750,000 |
+| 1,000,000 | none | 50 | 500,000 |
+| 1,000,000 | none | 10 | 100,000 |
+| 200,000 | 32,000 (`anthropic`) | 75 | 150,000 |
+| 200,000 | 32,000 (`anthropic`) | 100 | 168,000 |
+| 24,000 | none | 75 | 12,000 |
+
 ### 3. Context Tokens
 
 Context Tokens are the tokens that the next model request of a Session sends.
@@ -302,6 +324,33 @@ The TUI never writes the Settings File. `coding-agent run` ignores both keys and
 malformed value is ignored with one startup notice that omits the value. A valid reference is
 resolved only when startup reaches that source (ADR 0009 §9.5). Selecting a model saves the Session's selection.
 `coding-agent run` requires `--model` and ignores `defaultModel`.
+
+**Amendment (CDA-558).** The `compaction` key holds a fifth setting, `thresholdPercent`, which §2
+uses for the Compaction Threshold. This example shows the defaults:
+
+```json
+"compaction": {
+  "enabled": true,
+  "contextWindow": 1000000,
+  "thresholdPercent": 75,
+  "outputReserve": 16384,
+  "keptMessagesBudget": 20000
+}
+```
+
+- The default is 75. A valid value is a whole number from 10 to 100 (`Number.isSafeInteger`,
+  10 or more and 100 or less). For example, 9, 101, 75.5 and `"75"` are invalid.
+- Like the other compaction keys, it is global-only, headless reads and checks it, and a change
+  applies to the next Agent Run. `/settings` shows it in the Compaction section.
+- An invalid value follows the rules above. On the TUI path it gives one startup notice and falls
+  back to 75. In headless, it ends the process with exit code 2 before any Agent Run opens.
+- No environment variable overrides it. No rule compares it with another setting.
+- A `compaction` value that is not an object makes each of the five keys invalid.
+
+| Problem | Text |
+| --- | --- |
+| startup notice, invalid key | Ignored compaction.thresholdPercent in settings.json: it must be a whole number from 10 to 100. Using 75. |
+| headless standard error | `coding-agent: invalid configuration: compaction.thresholdPercent in <path> must be a whole number from 10 to 100` |
 
 ### 6. The thrash guard and a failed threshold compaction
 
@@ -705,6 +754,13 @@ On 2026-12-21, [Wayfinder: Stage 5 Group 3, PowerShell tool](https://datn-fit-hc
 - **`powershell` file-list behavior** (§10): `powershell` behaves like `bash` for `<read_files>`
   and `<modified_files>` extraction — it contributes nothing to either list and its commands are
   never parsed for paths.
+
+On 2026-12-29, [CDA-558](https://datn-fit-hcmus.atlassian.net/browse/CDA-558) amended this record:
+
+- **The Compaction Threshold is a percentage of the Context Window** (§2, §5): the new
+  `compaction.thresholdPercent` setting, 75 by default, sets the threshold to that percentage of
+  the Context Window, capped at the Context Window minus the Output Reserve. `run.json` and the
+  Effective Settings that an Extension reads also carry `thresholdPercent`.
 
 ## Considered options
 

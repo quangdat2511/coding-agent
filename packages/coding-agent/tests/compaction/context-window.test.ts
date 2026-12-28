@@ -68,11 +68,12 @@ describe("contextWindowFor", () => {
     expect(contextWindowFor(model, settingsWith(64_000))).toBe(64_000);
   });
 
-  it("gives a 200,000 window a threshold of 168,000 on anthropic, whatever the setting holds", () => {
+  it("gives a 200,000 window a threshold of 168,000 on anthropic at 100%, whatever the setting holds", () => {
     for (const configured of [undefined, 32_000, 2_000_000]) {
       expect(
         compactionThreshold({
           contextWindow: contextWindowFor(claude, settingsWith(configured)),
+          thresholdPercent: 100,
           outputReserveSetting: 16_384,
           outputCap: SAMPLING_BY_PROVIDER.anthropic.maxOutputTokens,
         }),
@@ -83,7 +84,8 @@ describe("contextWindowFor", () => {
   it("counts another model's usage against the window of the model that runs next", () => {
     // The latest Assistant Message came from Gemini, and the next Agent Run uses Claude. Its usage
     // of 190,000 is still the latest valid usage, and Claude's window of 200,000 gives a threshold
-    // of 183,616. A compaction is due only if that usage counts: the text alone is a few tokens.
+    // of 183,616 at 100%. A compaction is due only if that usage counts: the text alone is a few
+    // tokens.
     const transcript: Message[] = [
       { role: "user", content: "Fix the bug." },
       {
@@ -100,6 +102,7 @@ describe("contextWindowFor", () => {
         firstAfterCompaction: 0,
         systemPromptAndToolsTokens: 0,
         contextWindow: contextWindowFor(claude, settingsWith()),
+        thresholdPercent: 100,
         outputReserveSetting: 16_384,
         outputCap: null,
       }),

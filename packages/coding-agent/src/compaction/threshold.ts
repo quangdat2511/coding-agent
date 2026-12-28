@@ -4,6 +4,9 @@ export interface ThresholdSettings {
   // The Context Window of the Session's model. undefined when none is known, and then no
   // compaction is due.
   readonly contextWindow: number | undefined;
+  // The `thresholdPercent` setting: the percentage of the Context Window that the threshold may
+  // reach.
+  readonly thresholdPercent: number;
   // The `outputReserve` setting. The Output Reserve is the larger of it and the output cap.
   readonly outputReserveSetting: number;
   // The clamped output cap that Coding Agent sends for an ordinary Model Turn, or null when
@@ -12,21 +15,26 @@ export interface ThresholdSettings {
 }
 
 /**
- * The Compaction Threshold (ADR 0013 §2): the Context Window minus the Output Reserve, where the
- * Output Reserve is the larger of the `outputReserve` setting and the output cap. Some models
- * refuse a request whose input plus `max_tokens` exceeds the window, so the cap also counts. The
- * threshold is never below half the Context Window, so a small window does not compact before
- * every Model Turn. It is undefined when no Context Window is known.
+ * The Compaction Threshold (ADR 0013 §2, amended by CDA-558): the `thresholdPercent` part of the
+ * Context Window, but at most the Context Window minus the Output Reserve. The Output Reserve is
+ * the larger of the `outputReserve` setting and the output cap. Some models refuse a request whose
+ * input plus `max_tokens` exceeds the window, so the cap also counts. The threshold is never below
+ * the smaller of the percent part and half the Context Window, so a small window does not compact
+ * before every Model Turn, and the floor never lifts the threshold above the percentage. It is
+ * undefined when no Context Window is known.
  */
 export function compactionThreshold({
   contextWindow,
+  thresholdPercent,
   outputReserveSetting,
   outputCap,
 }: ThresholdSettings): number | undefined {
   if (contextWindow === undefined) return undefined;
   const outputReserve = Math.max(outputReserveSetting, outputCap ?? 0);
-  // Context Tokens are whole numbers, so rounding an odd half down changes no comparison.
-  return Math.max(contextWindow - outputReserve, Math.floor(contextWindow / 2));
+  // Context Tokens are whole numbers, so rounding down changes no comparison.
+  const percentPart = Math.floor((contextWindow * thresholdPercent) / 100);
+  const floor = Math.min(percentPart, Math.floor(contextWindow / 2));
+  return Math.max(Math.min(percentPart, contextWindow - outputReserve), floor);
 }
 
 export interface CompactionCheck extends ContextTokensInput, ThresholdSettings {}

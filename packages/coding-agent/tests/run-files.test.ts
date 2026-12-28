@@ -31,6 +31,7 @@ const run: RunRecord = {
   compaction: {
     enabled: false,
     contextWindow: 1_000_000,
+    thresholdPercent: 75,
     outputReserve: 16_384,
     keptMessagesBudget: 20_000,
   },
