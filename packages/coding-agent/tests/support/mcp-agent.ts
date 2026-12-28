@@ -280,6 +280,15 @@ export async function callThroughModel(
   input: Readonly<Record<string, unknown>> = {},
 ): Promise<{ text: string; isError: boolean }> {
   model.willReply({ tool, input }, { text: "Done." });
-  await runCodingTask(agent, `Call ${tool}`);
+  const before = model.requests.length;
+  const settled = await runCodingTask(agent, `Call ${tool}`);
+  // One request for the call and one with its result. Anything else is a failed Agent Run, whose
+  // reason only the Session shows.
+  if (model.requests.length !== before + 2) {
+    const shown = settled.sessionView.filter(({ kind }) => kind === "outcome" || kind === "notice");
+    throw new Error(
+      `the model was sent ${model.requests.length - before} requests; the Session shows ${JSON.stringify(shown)}`,
+    );
+  }
   return lastToolResult(model.lastRequest());
 }
