@@ -459,6 +459,10 @@ headless run, the summary uses the run's model.
   `[Assistant tool calls]: {name}({arguments}); {name}({arguments})`, and `[Tool result]: {content}`.
   A Tool Result with `isError: true` becomes `[Tool error]: {content}`.
   **Amendment (CDA-363).** The summary request omits Reasoning Blocks from the rendered Transcript.
+  **Amendment (CDA-559).** When the current Coding Task's prompt is a replaced message, its entry
+  is `[User]: (The prompt of the current Coding Task, given whole in <current_task>.)`. The request
+  sends the prompt whole in `<current_task>` (§10), so a long prompt is not sent twice. A prompt of
+  blank text, which gets no `<current_task>`, keeps its own entry.
 - Each Tool Result and the arguments of each Tool Call keep at most 2,000 characters: their first
   1,500 and their last 500 characters, with `[... N characters cut ...]` between them, because
   bash and test output puts its verdict at the end. Pi keeps only the first 2,000 characters and
@@ -496,10 +500,54 @@ The current Coding Task:
 - When the prompt of the current Coding Task lies before the Cut Point, Coding Agent copies it word
   for word into the Compaction Summary, in `<current_task>`. Coding Agent knows the prompt because
   it opened the Agent Run with it, so no Run Event is needed.
-- Coding Agent copies a prompt of at most 8,000 estimated tokens only. The notes cover a longer
-  prompt.
-- Steers are not copied. The instructions tell the model to keep the constraints that Steers set.
-- A Manual Compaction between Coding Tasks has no current Coding Task, so it copies nothing.
+- **Amendment (CDA-559).** Coding Agent always copies the prompt whole, whatever its size. The
+  limit of 8,000 estimated tokens is removed, because a compaction must never change the person's
+  question. The prompt is outside the budget of `<user_messages>` below. The summary request also
+  sends it whole in its `<current_task>`.
+- **Amendment (CDA-559).** Steers are copied word for word into `<user_messages>`, as below. The
+  instructions no longer need to carry them.
+- A Manual Compaction between Coding Tasks has no current Coding Task, so it copies no
+  `<current_task>`. **Amendment (CDA-559).** It still copies the earlier Person Messages.
+
+**Amendment (CDA-559).** The Person Messages:
+
+- A Person Message is a message that the person wrote: the prompt of a Coding Task, or a Steer.
+  Outcome Notes, Verification feedback, Tool Results, Extension Messages and Compaction Summaries
+  are not Person Messages.
+- Coding Agent copies every Person Message before the Cut Point word for word into
+  `<user_messages>`, oldest first, each in its own `<message>` element. The current Coding Task's
+  prompt stays in `<current_task>` and is not repeated there. Coding Agent does not trim the text.
+  It only escapes the tags below.
+- Coding Agent finds Person Messages from what it records, never by parsing message text:
+  1. In the carried Transcript, the fold of the Session file marks each message by the record
+     that added it. `run_started` and `steer_taken` add Person Messages. Every other record adds
+     none. The Session Controller passes the indices to the Agent Run and to Manual Compaction.
+  2. In the Agent Run, the port knows the prompt that opened the run. It wraps the run's
+     `SteerSource`, so it knows the text of each Steer that the run takes. Agent Core appends each
+     taken Steer as a user message with exactly that text, in the order taken. The port finds them
+     in that order after the index that it already looked through.
+  3. A repeated compaction takes the previous `details.userMessages` first, then the new Person
+     Messages.
+- The gaps, and the safe side that Coding Agent takes for each:
+  - A Turn-triggered Extension Message (ADR 0014 §3.5) opens a Coding Task or steers one through
+    the same `run_started` or `steer_taken` record. The record cannot tell it from the person's
+    text, so it counts as a Person Message and is copied.
+  - When the fold does not match the messages that Agent Core appended, or when the log does not
+    fold to a Transcript of the Session's length, every user message with string content counts
+    as a Person Message. A caller that passes no indices with a carried Transcript gets the same.
+    These messages are copied, never lost.
+  - A Verification feedback message with exactly the text of the next Steer that is not found yet
+    can be taken for that Steer. The copied text is the same either way.
+- The Person Messages other than the current prompt share a budget of a quarter of the Context
+  Window, or 50,000 estimated tokens when no Context Window is known, with the estimate of §3.
+  When they do not fit, the oldest whole messages are left out first. From the first message that
+  does not fit, every older message is left out too, so no older message follows a gap. A message
+  is never cut in the middle.
+- When messages were left out, the block opens with one sentence that counts them, also the ones
+  that earlier compactions left out: "N earlier messages from the person were left out." With one
+  message, the sentence is "1 earlier message from the person was left out."
+- The summary request's instructions say that Coding Agent keeps the person's own messages in
+  `<user_messages>` and `<current_task>`, so the notes need not repeat them (ADR 0009 §2).
 
 The read and modified file lists:
 
@@ -515,7 +563,9 @@ The Compaction Summary is a `UserMessage` with string content, worded by Coding 
 notes, the current Coding Task's prompt and the two file lists in `<compaction_summary>`, and ADR
 0009 §2 gives its form. Coding Agent escapes every start or end tag of `compaction_summary`,
 `current_task`, `read_files`, `modified_files` and `focus` in the text that it wraps: the notes,
-the prompt, the paths and the focus text. In the summary request, it also escapes `conversation`
+the prompt, the paths and the focus text. **Amendment (CDA-559).** The summary also wraps the
+Person Messages in `<user_messages>`, and Coding Agent also escapes `user_messages` and `message`,
+in the Person Messages too, so a quoted `</user_messages>` cannot end the block early. In the summary request, it also escapes `conversation`
 and `previous_summary` in every block (amended by CDA-312, §17). It escapes them as `WRAPPER_TAG` in
 `packages/coding-agent/src/system-prompt.ts` escapes the Project Instructions tags. A paragraph of the system prompt explains the tag (ADR 0003 §5, as
 amended).
@@ -538,8 +588,17 @@ Repeated compaction:
   modifiedFiles: string[];
   contextTokensBefore: number; // Context Tokens, measured as §3 says
   contextTokensAfter: number; // estimate of the new Transcript, the system prompt and the Tool Declarations
+  userMessages: string[]; // CDA-559: the Person Messages kept, oldest first, the copied prompt included
+  currentTaskAt?: number; // CDA-559: where the copied prompt is in userMessages
+  userMessagesLeftOut: number; // CDA-559: older Person Messages left out, by this and earlier compactions
 }
 ```
+
+**Amendment (CDA-559).** `userMessages` holds the copied prompt at `currentTaskAt`, so a repeated
+compaction keeps the order. Within the same Agent Run, that prompt is still the current one and
+stays in `<current_task>`. In a later Coding Task, it is an earlier Person Message like the others.
+`isCompactionDetails` accepts a stored `details` without the three fields, so older Session files
+resume: the previous Person Messages then start empty, and the previous notes cover them.
 
 - `contextTokensBefore` uses the measure of §3 for every reason, `overflow` and manual included.
   After a Context Overflow it is too low, because the failed Model Turn reported no usage.
@@ -555,6 +614,13 @@ Repeated compaction:
 - No field marks a summary that an Extension supplies. Pi's `fromHook` does this job in Pi. Here
   the shape check does it, and ADR 0011 can add a mark together with a hook.
 - A typical `details` is about 20 KB: about 10 KB of notes at 1,500 words, and about 10 KB of paths.
+- **Amendment (CDA-559).** The Person Messages can be far above 40 KiB. So that Agent Core keeps
+  the notes and the file lists, Coding Agent leaves the oldest Person Messages out of `details`
+  until it fits, and the current prompt last. The Compaction Summary still holds them all, and
+  the next compaction counts the ones that `details` left out. Within 40 KiB, about 20 KB remain
+  for Person Messages, about 5,000 estimated tokens, so a repeated compaction keeps fewer than
+  the budget allows. Raising the limit for compaction `details` would change ADR 0002 and Agent
+  Core, so this ticket does not do it.
 
 ### 11. Manual Compaction
 
@@ -769,6 +835,27 @@ On 2026-12-29, [CDA-558](https://datn-fit-hcmus.atlassian.net/browse/CDA-558) am
   threshold to that percentage of the Context Window, capped at the Context Window minus the Output
   Reserve. `run.json` and the Effective Settings that an Extension reads also carry
   `thresholdPercent`. ADR 0005 and ADR 0016 got the same change.
+
+On 2026-12-29, [CDA-559](https://datn-fit-hcmus.atlassian.net/browse/CDA-559), under
+[CDA-557](https://datn-fit-hcmus.atlassian.net/browse/CDA-557), amended this record after the
+2026-12-28 advisor meeting. A compaction must never change the person's last question, and it
+should keep the earlier questions too:
+
+- **Person Messages in `<user_messages>`** (§10): the Compaction Summary copies every prompt and
+  Steer before the Cut Point word for word, oldest first, each in a `<message>`. Coding Agent finds
+  them from the Session file fold, the prompt that opened the Agent Run and the Steers that the
+  run takes, never from message text. §10 lists the gaps and the safe side for each.
+- **The whole current prompt** (§10): the limit of 8,000 estimated tokens is removed. The prompt
+  is outside the budget. In the summary request, `<conversation>` names a replaced prompt in its
+  place (§9), so the prompt is sent once.
+- **A budget for the other Person Messages** (§10): a quarter of the Context Window, or 50,000
+  estimated tokens without one. The oldest whole messages are left out first and counted.
+- **`details`** (§10): it gains `userMessages`, `currentTaskAt` and `userMessagesLeftOut`. A
+  repeated compaction takes the previous `userMessages` first. A `details` without them still
+  resumes. Coding Agent leaves the oldest Person Messages out of `details` to stay within 40 KiB.
+- **Two more tags escaped** (§10): `user_messages` and `message`.
+- **Related records**: ADR 0009 §2 gives the new block and instructions, and ADR 0003 §5 names
+  the block in the system prompt paragraph.
 
 On 2026-12-29, [CDA-560](https://datn-fit-hcmus.atlassian.net/browse/CDA-560) amended this record.
 §18 gives the whole decision. The other sections change as follows, and their text stays as it is:

@@ -48,6 +48,7 @@ function bind(overrides: Partial<TranscriptCompactorBinding> = {}) {
     systemPromptAndToolsTokens: 0,
     carriedMessages: 0,
     latestCompaction: undefined,
+    carriedPersonMessages: [],
     onThrashGuard: () => {
       stops += 1;
     },
@@ -180,6 +181,61 @@ describe("compacting through the port", () => {
         "<current_task>\nFix the login redirect\n</current_task>",
       );
     }
+  });
+});
+
+describe("the Person Messages of the port", () => {
+  it("copies the carried prompts and the Steers it takes word for word, never Verification feedback or an Outcome Note", async () => {
+    const outcomeNote = user("<task_outcome>\nThis Coding Task was cancelled.\n</task_outcome>");
+    const carried = [user("Earlier task"), assistant(sized(200)), outcomeNote];
+    const { compactor } = bind({ carriedMessages: carried.length, carriedPersonMessages: [0] });
+    const queued = [{ id: "steer-1", text: "  Use bun,\n not npm  " }];
+    const steers = compactor.steersFor({ take: () => queued.shift() });
+    const transcript: Message[] = [
+      ...carried,
+      user("Fix the login redirect"),
+      assistant(sized(200)),
+    ];
+    // The run takes the Steer at a boundary and appends it, as Agent Core does.
+    const steer = steers.take();
+    expect(steer?.text).toBe("  Use bun,\n not npm  ");
+    transcript.push(
+      user(steer?.text ?? ""),
+      user("Verification failed: bun test"),
+      assistant(sized(200)),
+      user(sized(200)),
+      reporting(5_000, sized(10)),
+    );
+    expect(due(compactor, transcript)).toBe(true);
+
+    const first = await compactIn(compactor, transcript);
+    const second = await compactIn(compactor, [
+      ...first,
+      user(sized(200)),
+      reporting(5_000, sized(10)),
+    ]);
+
+    const block =
+      "<user_messages>\n<message>\nEarlier task\n</message>\n<message>\n  Use bun,\n not npm  \n" +
+      "</message>\n</user_messages>\n<current_task>\nFix the login redirect\n</current_task>";
+    for (const compacted of [first, second]) {
+      expect(compacted[0]?.content).toContain(block);
+      expect(compacted[0]?.content).not.toContain("Verification failed");
+      expect(compacted[0]?.content).not.toContain("was cancelled");
+    }
+  });
+
+  it("passes takeAll through and remembers every Steer it returns", () => {
+    const { compactor } = bind();
+    const source = {
+      take: () => undefined,
+      takeAll: () => [
+        { id: "a", text: "first" },
+        { id: "b", text: "second" },
+      ],
+    };
+    expect(compactor.steersFor(source).takeAll?.()).toEqual(source.takeAll());
+    expect(compactor.steersFor({ take: () => undefined }).takeAll).toBeUndefined();
   });
 });
 

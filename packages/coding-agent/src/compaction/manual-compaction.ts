@@ -5,6 +5,7 @@ import type { TelemetryContext } from "@coding-agent/ai/telemetry";
 import { createTypedSpanStarter } from "@coding-agent/ai/telemetry";
 import type { SessionModelPort } from "../model-port.ts";
 import type { LatestCompaction } from "../session-transcript.ts";
+import { stringUserMessages } from "./compactor.ts";
 import { estimateMessages } from "./context-tokens.ts";
 import { findCutPoint, keepFromOf, keptMessagesBudgetFor } from "./cut-point.ts";
 import { runCompaction } from "./run-compaction.ts";
@@ -25,6 +26,9 @@ export interface ManualCompactionRequest {
   readonly transcript: readonly Message[];
   // The latest compaction of the Transcript, when message 0 is its Compaction Summary.
   readonly latestCompaction: LatestCompaction | undefined;
+  // The indices of the Person Messages in `transcript`, as the Session file folds them. Left out,
+  // every user message with string content counts, the safe side.
+  readonly personMessages?: readonly number[];
   // Trimmed and within its limit: the `session.compact` Action checks both.
   readonly focus?: string;
 }
@@ -64,7 +68,7 @@ function hasNothingToCompact({
 
 export function createManualCompaction(binding: ManualCompactionBinding): CompactSession {
   const begin: CompactSession = (
-    { systemPrompt, transcript, latestCompaction, focus, telemetry },
+    { systemPrompt, transcript, latestCompaction, personMessages, focus, telemetry },
     signal,
   ) => {
     const budget = keptMessagesBudgetFor(binding.keptMessagesBudget, binding.contextWindow);
@@ -78,8 +82,11 @@ export function createManualCompaction(binding: ManualCompactionBinding): Compac
       contextWindow: binding.contextWindow,
       repoRoot: binding.repoRoot,
       latestCompaction,
-      // A Manual Compaction runs between Coding Tasks, so it copies no prompt.
+      // A Manual Compaction runs between Coding Tasks, so it has no current prompt. The earlier
+      // prompts and Steers go in `<user_messages>`.
       currentTask: undefined,
+      personMessages:
+        personMessages ?? stringUserMessages(transcript, latestCompaction === undefined ? 0 : 1),
       systemPromptAndToolsTokens: binding.systemPromptAndToolsTokens(systemPrompt),
       ...(focus === undefined ? {} : { focus }),
     });

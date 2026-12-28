@@ -43,6 +43,7 @@ const base = {
   repoRoot: root,
   latestCompaction: undefined,
   currentTask: undefined,
+  personMessages: [],
   systemPromptAndToolsTokens: 1_000,
 };
 
@@ -74,6 +75,8 @@ describe("running a compaction", () => {
         modifiedFiles: [],
         contextTokensBefore: 40_500,
         contextTokensAfter: estimateMessages([summary]) + 60 + 60 + base.systemPromptAndToolsTokens,
+        userMessages: [],
+        userMessagesLeftOut: 0,
       },
     });
   });

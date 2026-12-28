@@ -8,7 +8,6 @@ import {
   type RunLimits,
   type SteerSource,
   type ToolRegistry,
-  type TranscriptCompactor,
 } from "@coding-agent/agent-core";
 import type {
   AssistantMessageDiagnostic,
@@ -30,6 +29,8 @@ import {
 import { randomIds, systemClock } from "./clock-and-ids.ts";
 import {
   createTranscriptCompactor,
+  type RunTranscriptCompactor,
+  stringUserMessages,
   type TranscriptCompactorBinding,
 } from "./compaction/compactor.ts";
 import { estimateSystemPromptAndTools } from "./compaction/context-tokens.ts";
@@ -109,6 +110,9 @@ export interface AgentRunRequest {
   readonly onWarmableRequest?: (captured: WarmableModelRequest) => void;
   // The latest compaction of the carried Transcript, as the Session's file folds it.
   readonly latestCompaction?: LatestCompaction;
+  // The indices of the Person Messages in `transcript`, as the Session's file folds them. Left out
+  // with a carried Transcript, every user message with string content counts, the safe side.
+  readonly personMessages?: readonly number[];
   // Asks for Automatic Compaction when the compaction switch is on.
   readonly compaction?: AgentRunCompaction;
 }
@@ -132,7 +136,10 @@ export interface CompactorInput {
   readonly model: SessionModelPort;
   readonly repoRoot: string;
   readonly systemPromptAndToolsTokens: number;
-  readonly request: Pick<AgentRunRequest, "transcript" | "latestCompaction" | "compaction">;
+  readonly request: Pick<
+    AgentRunRequest,
+    "transcript" | "latestCompaction" | "personMessages" | "compaction"
+  >;
   readonly summaryModel?: TranscriptCompactorBinding["summaryModel"];
 }
 
@@ -147,8 +154,9 @@ export function compactorFor({
   systemPromptAndToolsTokens,
   request,
   summaryModel,
-}: CompactorInput): TranscriptCompactor | undefined {
+}: CompactorInput): RunTranscriptCompactor | undefined {
   if (!settings.enabled || request.compaction === undefined) return undefined;
+  const carried = request.transcript ?? [];
   return createTranscriptCompactor({
     model,
     summaryModel,
@@ -159,8 +167,11 @@ export function compactorFor({
     outputCap,
     keptMessagesBudget: settings.keptMessagesBudget,
     systemPromptAndToolsTokens,
-    carriedMessages: request.transcript?.length ?? 0,
+    carriedMessages: carried.length,
     latestCompaction: request.latestCompaction,
+    carriedPersonMessages:
+      request.personMessages ??
+      stringUserMessages(carried, request.latestCompaction === undefined ? 0 : 1),
     onThrashGuard: request.compaction.onThrashGuard,
   });
 }
@@ -558,6 +569,9 @@ export async function prepareAgentRuns(
             summaryModel,
           });
           const compaction = compactor === undefined ? {} : { compactor };
+          // The port learns the text of each Steer the run takes, to find it in the Transcript.
+          const runSteers =
+            steers === undefined || compactor === undefined ? steers : compactor.steersFor(steers);
           if (active === undefined) {
             const opened = openAgentRun({
               telemetry,
@@ -571,7 +585,7 @@ export async function prepareAgentRuns(
               clock: systemClock,
               ids: randomIds,
               ...(transcript === undefined ? {} : { transcript }),
-              ...(steers === undefined ? {} : { steers }),
+              ...(runSteers === undefined ? {} : { steers: runSteers }),
               ...compaction,
               wording: transcriptWording,
             });
@@ -598,7 +612,7 @@ export async function prepareAgentRuns(
             clock: systemClock,
             ids,
             ...(transcript === undefined ? {} : { transcript }),
-            ...(steers === undefined ? {} : { steers }),
+            ...(runSteers === undefined ? {} : { steers: runSteers }),
             ...compaction,
             wording: transcriptWording,
           });

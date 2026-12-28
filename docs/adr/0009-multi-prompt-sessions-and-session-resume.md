@@ -108,9 +108,20 @@ Agent. A block that does not apply is left out, and no sentence comes before the
 prompt explains the tag (ADR 0003 §5). Coding Agent escapes the tags in the text that it wraps, as
 ADR 0013 §10 says.
 
+**Amendment (CDA-559).** `<user_messages>` holds the Person Messages of ADR 0013 §10, word for
+word and oldest first, each in its own `<message>`. It opens with the sentence that counts the
+messages left out, when any were. The current Coding Task's prompt is always copied whole, and it
+is not repeated in `<user_messages>`.
+
 ```text
 <compaction_summary>
 {the notes the model wrote, trimmed}
+<user_messages>
+{N earlier messages from the person were left out., when any were}
+<message>
+{a Person Message, word for word}
+</message>
+</user_messages>
 <current_task>
 {the current Coding Task's prompt, word for word, when ADR 0013 §10 copies it}
 </current_task>
@@ -130,10 +141,10 @@ You write the notes that replace the earlier part of a conversation between a pe
 ```
 
 Its one user message holds the blocks below, in this order. A block that does not apply is left out.
-`<current_task>` goes in whenever a Coding Task is current and its prompt is at most 8,000
-estimated tokens. This also holds for a prompt among the Kept Messages, because the Transcript
-cannot tell a Coding Task from a Steer. The escaping of the Compaction Summary applies to every
-block.
+`<current_task>` goes in whenever a Coding Task is current. **Amendment (CDA-559).** The prompt
+goes in whole, whatever its size. This also holds for a prompt among the Kept Messages. A prompt
+that is a replaced message is then named in `<conversation>` and not sent there again (ADR 0013
+§9). The escaping of the Compaction Summary applies to every block.
 
 ```text
 <conversation>
@@ -175,7 +186,12 @@ What to do next, in order.
 The exact file paths, names, commands, error messages and test results that the work depends on.
 
 Keep paths, names, commands and error text exactly as they appear. Leave out finished work that later work does not need. Write in the language the person writes in, in at most about 1,500 words.
+
+Coding Agent keeps the person's own messages word for word beside your notes, in <user_messages> and <current_task>, so the notes need not repeat them.
 ```
+
+**Amendment (CDA-559).** The last paragraph of the instructions is new: Coding Agent copies the
+Person Messages itself, so the notes can describe them and need not copy them.
 
 A repeated compaction uses the same instructions, with this first paragraph instead:
 
@@ -2252,6 +2268,17 @@ On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetr
   [--session <id>] [--repo-root <dir>]` writes a local redacted Markdown Bug Report without loading
   Extensions, starting child processes, using the network, or taking a Session lock, exiting `0`,
   `1`, or `2`. See ADR 0022 §8.3.
+
+On 2026-12-29, [CDA-559](https://datn-fit-hcmus.atlassian.net/browse/CDA-559) ([ADR 0013](./0013-context-compaction.md) §10) amended this record:
+
+- **`<user_messages>` in the Compaction Summary** (§2): the summary copies the person's prompts and
+  Steers from the replaced part word for word, oldest first, each in a `<message>`, under a budget
+  of a quarter of the Context Window. ADR 0013 §10 says how Coding Agent finds them and what it
+  leaves out.
+- **The whole current prompt** (§2): the limit of 8,000 estimated tokens for `<current_task>` is
+  removed, in the Compaction Summary and in the summary request.
+- **The instructions of the summary request** (§2): a last paragraph says that Coding Agent keeps
+  the person's own messages, so the notes need not repeat them.
 
 On 2026-12-29, [CDA-560](https://datn-fit-hcmus.atlassian.net/browse/CDA-560), recorded in
 [ADR 0013](./0013-context-compaction.md) §18, amended this record. An Automatic Compaction can

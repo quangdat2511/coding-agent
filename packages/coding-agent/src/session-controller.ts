@@ -104,7 +104,7 @@ import {
   type SessionModelList,
 } from "./session-model-list.ts";
 import { type NameSession, provisionalSessionName } from "./session-name.ts";
-import { type LatestCompaction, transcriptOf } from "./session-transcript.ts";
+import { type LatestCompaction, personMessagesOf, transcriptOf } from "./session-transcript.ts";
 import type { SettingsSnapshot } from "./settings/snapshot.ts";
 import {
   type AcceptedSettingUpdate,
@@ -862,6 +862,21 @@ function turnCacheHitRate({
 function latestCompactionOf(log: readonly SessionLogEntry[]): LatestCompaction | undefined {
   const folded = transcriptOf(log);
   return folded.ok ? folded.latestCompaction : undefined;
+}
+
+const optionalPersonMessages = (personMessages: readonly number[] | undefined) =>
+  personMessages === undefined ? {} : { personMessages };
+
+// The indices of the Person Messages in the Session's Transcript, from its log (ADR 0013 §10).
+// Undefined when the log does not fold to a Transcript of the same length: the compaction then
+// takes the safe side and copies every user message with string content.
+function personMessagesIn(
+  log: readonly SessionLogEntry[],
+  transcript: readonly Message[],
+): readonly number[] | undefined {
+  const folded = personMessagesOf(log);
+  if (folded === undefined || folded.transcriptLength !== transcript.length) return undefined;
+  return folded.personMessages;
 }
 
 // Whether a Session's log holds a Coding Task, which a resumed Session's file was saved with. A
@@ -1937,6 +1952,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         ...(session.latestCompaction === undefined
           ? {}
           : { latestCompaction: session.latestCompaction }),
+        ...optionalPersonMessages(personMessagesIn(log, session.transcript)),
         compaction: {
           onThrashGuard: () => notify(AUTOMATIC_COMPACTION_STOPPED_NOTICE),
           ...(options.models === undefined
@@ -3371,6 +3387,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
           transcript: session.transcript,
           latestCompaction: session.latestCompaction,
           ...(options.telemetry && { telemetry: options.telemetry, sessionId: session.id }),
+          ...optionalPersonMessages(personMessagesIn(log, session.transcript)),
           ...(trimmed === "" ? {} : { focus: trimmed }),
         },
         abort.signal,

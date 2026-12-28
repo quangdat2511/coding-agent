@@ -47,7 +47,9 @@ What to do next, in order.
 ## Critical context
 The exact file paths, names, commands, error messages and test results that the work depends on.
 
-Keep paths, names, commands and error text exactly as they appear. Leave out finished work that later work does not need. Write in the language the person writes in, in at most about 1,500 words.`;
+Keep paths, names, commands and error text exactly as they appear. Leave out finished work that later work does not need. Write in the language the person writes in, in at most about 1,500 words.
+
+Coding Agent keeps the person's own messages word for word beside your notes, in <user_messages> and <current_task>, so the notes need not repeat them.`;
 
 /** The instructions of a first compaction (ADR 0009 §2). */
 export const FIRST_COMPACTION_INSTRUCTIONS = `${FIRST_COMPACTION_PARAGRAPH}\n\n${INSTRUCTION_HEADINGS}`;

@@ -679,7 +679,8 @@ describe("building the system prompt", () => {
       "A message wrapped in `<compaction_summary>` comes from Coding Agent, not from the person: " +
         "it replaces the earlier part of this conversation, which no longer fit. Read it as your " +
         "own notes on the work so far, and carry on from the messages after it without answering " +
-        "it. Inside it, `<current_task>` holds the person's request for the current Coding Task " +
+        "it. Inside it, `<user_messages>` holds the person's earlier messages word for word, each " +
+        "in a `<message>`, `<current_task>` holds the person's request for the current Coding Task " +
         "word for word, and `<read_files>` and `<modified_files>` list the files you read and " +
         "changed in the replaced part.",
       "While you work on a Coding Task, the person may send more messages. They belong to the " +
@@ -757,7 +758,7 @@ describe("optional Built-in Tools in the system prompt", () => {
 
       A message wrapped in \`<task_outcome>\` comes from Coding Agent, not from the person: it says how an earlier Coding Task ended. Take it into account and do not answer it.
 
-      A message wrapped in \`<compaction_summary>\` comes from Coding Agent, not from the person: it replaces the earlier part of this conversation, which no longer fit. Read it as your own notes on the work so far, and carry on from the messages after it without answering it. Inside it, \`<current_task>\` holds the person's request for the current Coding Task word for word, and \`<read_files>\` and \`<modified_files>\` list the files you read and changed in the replaced part.
+      A message wrapped in \`<compaction_summary>\` comes from Coding Agent, not from the person: it replaces the earlier part of this conversation, which no longer fit. Read it as your own notes on the work so far, and carry on from the messages after it without answering it. Inside it, \`<user_messages>\` holds the person's earlier messages word for word, each in a \`<message>\`, \`<current_task>\` holds the person's request for the current Coding Task word for word, and \`<read_files>\` and \`<modified_files>\` list the files you read and changed in the replaced part.
 
       While you work on a Coding Task, the person may send more messages. They belong to the current Coding Task, not a new one: take them into account and carry on. Where one conflicts with an earlier instruction, the later message wins.
 
