@@ -346,6 +346,178 @@ describe("mcp/client-manager", () => {
     await manager.shutdown("quit");
   });
 
+  test("updateServerConfig connects an enabled server and disconnects a disabled one", async () => {
+    const connections: FakeConnectionControls[] = [];
+    let sdkLoads = 0;
+    const manager = new McpClientManager({
+      home: "/tmp/unused",
+      loadSdk: async () => {
+        sdkLoads += 1;
+        return {} as McpClientSdk;
+      },
+      createConnection: async () => {
+        const fake = createFakeConnection();
+        connections.push(fake);
+        return fake.connection;
+      },
+    });
+    await manager.start(new Map([["docs", makeStdioConfig("docs", { enabled: false })]]));
+    expect(sdkLoads).toBe(0);
+
+    const enabled = await manager.updateServerConfig(makeStdioConfig("docs"));
+    expect(enabled).toMatchObject({ state: "connected", config: { enabled: true } });
+    expect(enabled.tools.map(({ name }) => name)).toEqual(["ping"]);
+
+    const disabled = await manager.updateServerConfig(makeStdioConfig("docs", { enabled: false }));
+    expect(disabled).toMatchObject({
+      state: "disconnected",
+      config: { enabled: false },
+      tools: [],
+    });
+    expect(connections.map((fake) => fake.closed())).toEqual([true]);
+    await manager.shutdown("quit");
+  });
+
+  test("a server disabled or connected while it waits for its startup turn is not connected again", async () => {
+    const firstConnect = Promise.withResolvers<void>();
+    const connected: string[] = [];
+    const manager = new McpClientManager({
+      home: "/tmp/unused",
+      maxConcurrentConnects: 1,
+      loadSdk: async () => ({}) as McpClientSdk,
+      createConnection: async (config) => {
+        connected.push(config.name);
+        if (config.name === "slow") await firstConnect.promise;
+        return createFakeConnection().connection;
+      },
+    });
+    const started = manager.start(
+      new Map(["slow", "disabled", "early"].map((name) => [name, makeStdioConfig(name)])),
+    );
+    await manager.updateServerConfig(makeStdioConfig("disabled", { enabled: false }));
+    await manager.reconnectServer("early");
+    firstConnect.resolve();
+    await started;
+
+    expect(connected).toEqual(["slow", "early"]);
+    await manager.shutdown("quit");
+  });
+
+  test("a server disabled while its old connection closes is not connected again", async () => {
+    const closing = Promise.withResolvers<void>();
+    let connects = 0;
+    const manager = new McpClientManager({
+      home: "/tmp/unused",
+      loadSdk: async () => ({}) as McpClientSdk,
+      createConnection: async () => {
+        connects += 1;
+        const { connection } = createFakeConnection();
+        return { ...connection, close: () => closing.promise };
+      },
+    });
+    await manager.start(new Map([["docs", makeStdioConfig("docs")]]));
+    const reconnected = manager.reconnectServer("docs");
+    await Bun.sleep(5);
+    const disabled = manager.updateServerConfig(makeStdioConfig("docs", { enabled: false }));
+    closing.resolve();
+    await Promise.all([reconnected, disabled]);
+
+    expect(connects).toBe(1);
+    expect(manager.getServerSnapshot("docs")?.state).toBe("disconnected");
+    await manager.shutdown("quit");
+  });
+
+  test("the notice about changed tools is rate-limited like the others", async () => {
+    const notices: string[] = [];
+    let tools = 1;
+    let changed: () => void = () => undefined;
+    const manager = new McpClientManager({
+      home: "/tmp/unused",
+      listChangedDebounceMs: 0,
+      loadSdk: async () => ({}) as McpClientSdk,
+      createConnection: async () => ({
+        ...createFakeConnection().connection,
+        listTools: async () =>
+          Array.from({ length: tools }, (_, index) => ({
+            name: `t${index}`,
+            inputSchema: { type: "object" as const },
+          })),
+        setHandlers: (handlers) => {
+          changed = handlers.onToolsListChanged;
+        },
+      }),
+      onNotice: (_level, message) => notices.push(message),
+    });
+    await manager.start(new Map([["docs", makeStdioConfig("docs")]]));
+    for (tools of [2, 3, 4]) {
+      changed();
+      await Bun.sleep(15);
+    }
+    expect(manager.getServerSnapshot("docs")?.tools).toHaveLength(4);
+    expect(notices).toEqual(['MCP server "docs" updated tools (+1)']);
+    await manager.shutdown("quit");
+  });
+
+  test("beforeSend can refuse a request once it leaves the queue", async () => {
+    const release = Promise.withResolvers<void>();
+    const sent: string[] = [];
+    const fake = createFakeConnection({
+      callToolImpl: async ({ name }) => {
+        sent.push(name);
+        await release.promise;
+        return { content: [] };
+      },
+    });
+    const manager = new McpClientManager({
+      home: "/tmp/unused",
+      maxPerServerInflight: 1,
+      loadSdk: async () => ({}) as McpClientSdk,
+      createConnection: async () => fake.connection,
+    });
+    await manager.start(new Map([["docs", makeStdioConfig("docs")]]));
+
+    let stale = false;
+    const first = manager.callTool("docs", { name: "first" });
+    const queued = manager.callTool(
+      "docs",
+      { name: "queued" },
+      {
+        beforeSend: () => {
+          if (stale) throw new Error("the definition changed");
+        },
+      },
+    );
+    stale = true;
+    release.resolve();
+
+    await first;
+    await expect(queued).rejects.toThrow("the definition changed");
+    expect(sent).toEqual(["first"]);
+    await manager.shutdown("quit");
+  });
+
+  test("the notice of a failed connect names the server and event but not the error text", async () => {
+    const notices: { message: string; source: unknown }[] = [];
+    const manager = new McpClientManager({
+      home: "/tmp/unused",
+      loadSdk: async () => ({}) as McpClientSdk,
+      onNotice: (_level, message, source) => notices.push({ message, source }),
+      createConnection: async () => {
+        throw new Error("spawn /secret/path ENOENT");
+      },
+    });
+    await manager.start(new Map([["docs", makeStdioConfig("docs")]]));
+
+    expect(notices).toEqual([
+      {
+        message: 'MCP server "docs" failed to connect. Run /mcp status docs for details.',
+        source: { server: "docs", event: "connect_failed" },
+      },
+    ]);
+    expect(manager.getServerSnapshot("docs")?.lastError).toBe("spawn /secret/path ENOENT");
+    await manager.shutdown("quit");
+  });
+
   test("auto-reconnects up to 3 attempts, fails fast while reconnecting, and unregisters tools only when retries exhaust", async () => {
     let connectAttempt = 0;
     let currentFake!: FakeConnectionControls;

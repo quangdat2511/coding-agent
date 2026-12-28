@@ -48,7 +48,7 @@ cancels with one key. `runInteractive` in `src/interactive.ts` implements this.
 ```text
 coding-agent [--model <model-reference>] [--provider <provider>] [--thinking <level>] [--repo-root <dir>] [--worktree [name]]
              [-c | --continue | -r | --resume | --session <id>]
-             [--extension <path>]... [--no-extensions]
+             [--extension <path>]... [--no-extensions] [--no-mcp]
              [--trust-project | --no-trust-project]
              [--trust-repo-extensions] [--trust-repo-settings]
 ```
@@ -65,6 +65,7 @@ coding-agent [--model <model-reference>] [--provider <provider>] [--thinking <le
 | `--session <id>` | optional | reopen a Session by its id, or the start of it, from any folder |
 | `--extension <path>` | optional | repeatable; load an extension file or directory |
 | `--no-extensions` | optional | disable auto-discovery while keeping explicit `--extension <path>` entries |
+| `--no-mcp` | optional | start without [MCP](#mcp-servers): no MCP Configuration File is read, no server starts, and `/mcp` is absent |
 | `--trust-project` | optional | trust the repository for this process, so that its Gated Resources load. Nothing is saved |
 | `--no-trust-project` | optional | do not trust the repository for this process, whatever decision is saved |
 | `--trust-repo-extensions` | optional | trust only the repository-local extensions under `.coding-agent/extensions/`, for this process |
@@ -72,18 +73,19 @@ coding-agent [--model <model-reference>] [--provider <provider>] [--thinking <le
 
 Interactive mode uses the same [provider credential precedence](#provider-credential) as
 `coding-agent run --approval-policy ask`. The options are the base flags shared with `run`, plus
-`--worktree`, `--continue`, `--resume`, `--session`, `--trust-project`, `--no-trust-project`,
+`--worktree`, `--continue`, `--resume`, `--session`, `--no-mcp`, `--trust-project`, `--no-trust-project`,
 `--trust-repo-extensions` and `--trust-repo-settings`. `--trust-project` and `--no-trust-project`
 together exit 2. Each `--trust-repo-*` flag trusts only its own resource, and neither implies the
 other.
 
 Project Trust ([ADR 0020](../../docs/adr/0020-project-trust.md), `src/trust/`) decides whether the
-repository's Gated Resources load: the repository Extensions and the Repository Settings File.
+repository's Gated Resources load: the repository Extensions, the Repository Settings File and the
+Repository [MCP Configuration File](#mcp-servers).
 The first rule that matches decides: `--no-trust-project`, `--trust-project`, a `--trust-repo-*` flag
 for its own resource, the decision saved in `<CODING_AGENT_HOME>/trust.json` for the Repository
 Root, and then `defaultProjectTrust` from the Global Settings File. Under `--worktree`, the decision
 of the checkout that started the Session applies. An untrusted or undecided repository loads
-neither resource, and each skip notice names `/trust` and `--trust-project`. Startup and each
+none of them, and each skip notice names `/trust` and `--trust-project`. Startup and each
 `/reload` read the Trust Store and `defaultProjectTrust` again, so a decision that another process
 saved applies at the next `/reload`. `coding-agent run` never reads the Trust Store.
 
@@ -1125,6 +1127,52 @@ from before a reload, or from a `setup()` that failed, throws. Extensions cannot
 File. In `coding-agent run`, the copy has the checked `compaction` and `retry` values,
 `cacheWarming: "off"`, and the defaults of every other key, whatever the Global Settings File
 says.
+
+## MCP Servers
+
+The Full-screen TUI connects to Model Context Protocol servers and offers their tools to the model
+([ADR 0021](../../docs/adr/0021-mcp.md)). The Built-in Extension `builtin:mcp` in
+`src/mcp/extension.ts` does this. `coding-agent run` never reads an MCP Configuration File.
+
+Servers are declared under `mcpServers` in `<CODING_AGENT_HOME>/mcp.json`, and in
+`<repoRoot>/.coding-agent/mcp.json` once [Project Trust](#running-interactively) allows it:
+
+```json
+{
+  "mcpServers": {
+    "docs": { "command": "docs-mcp", "args": ["--stdio"], "env": { "DOCS_KEY": "${DOCS_KEY}" } },
+    "tracker": { "url": "https://mcp.example.com/mcp" }
+  }
+}
+```
+
+A `command` starts a stdio server, and a `url` names a Streamable HTTP one. `env` and `headers`
+values expand `${VAR}` from the shell. An entry can also set `enabled`, `timeout` and
+`connectTimeout` in seconds. A repository entry can override fields of a global one. A change to
+either file applies at the next `/reload`.
+
+Servers connect in the background, so a slow one does not hold up the Prompt. A tool is named
+`mcp__<server>__<tool>`, waits for an Approval like `write`, and is offered from the next Agent Run.
+`list_mcp_resources`, `list_mcp_resource_templates` and `read_mcp_resource` exist while a connected
+server has resources. `/new` and `/resume` keep the connections, and `/reload` opens them again.
+
+The Extension Status row shows `MCP: <connected>/<enabled>`, with the number of servers that failed
+(`err`) or wait for a sign-in (`auth`).
+
+| Command | Effect |
+| --- | --- |
+| `/mcp`, `/mcp list` | picks a server, then an action |
+| `/mcp status [server]` | shows its state, tools, last error and the log file |
+| `/mcp reconnect [server]` | connects again |
+| `/mcp enable\|disable [server] [--repo \| --global]` | saves `enabled` in an MCP Configuration File and applies it at once |
+| `/mcp login [server]` | signs in with OAuth in the browser. If the browser cannot return, paste the URL it ended on |
+| `/mcp logout [server]` | deletes the saved sign-in and disconnects |
+
+All of them work during an Agent Run. OAuth tokens are kept in the MCP Auth Store,
+`<CODING_AGENT_HOME>/mcp-auth.json`, and the log in `<CODING_AGENT_HOME>/logs/mcp.log`.
+
+`--no-mcp` turns `builtin:mcp` off for one process. A User Extension that declares
+`replaces: ["builtin:mcp"]` takes its place.
 
 ## Listing Sessions
 

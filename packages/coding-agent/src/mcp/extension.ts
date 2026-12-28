@@ -1,0 +1,423 @@
+import type { ChildProcessLauncher } from "@coding-agent/tools";
+import { type AddOnlyRedactor, messageOf } from "../diagnostics.ts";
+import type {
+  ExtensionAPI,
+  ExtensionNotifyLevel,
+  ExtensionStyledLine,
+  ExtensionUIContext,
+} from "../extensions/public.ts";
+import type { BuiltinExtensionHost, HostedBuiltinExtension } from "../extensions/runtime.ts";
+import type { ProjectTrust } from "../trust/project-trust.ts";
+import { deleteMcpAuthEntry, mcpAuthEntryKey } from "./auth-store.ts";
+import {
+  McpClientManager,
+  type McpClientManagerOptions,
+  type McpServerSnapshot,
+  type McpServerState,
+} from "./client-manager.ts";
+import { createMcpCommand, type McpCommandPort, type McpServerView } from "./command.ts";
+import {
+  type LoadedMcpConfig,
+  loadMcpConfig,
+  type McpConfigDiagnostic,
+  type McpServerConfig,
+  setMcpServerEnabled,
+} from "./config.ts";
+import { createMcpLogger, mcpLogFilePath } from "./logger.ts";
+import { runMcpOAuthLogin } from "./oauth-callback.ts";
+import { createMcpProgressTracker } from "./render.ts";
+import { createMcpSignIns, usesOAuth } from "./sign-ins.ts";
+import { redactedLine, shorten } from "./text.ts";
+import { createMcpToolSync } from "./tool-sync.ts";
+import { globalMcpConfigPath, MCP_GATED_RESOURCE_ID, MCP_UNTRUSTED_REPO_NOTICE } from "./trust.ts";
+
+// `builtin:mcp`, the Built-in Extension that connects a Session to its MCP Servers (ADR 0021). Only
+// the interactive path composes it, so `coding-agent run` never reads an MCP Configuration File.
+
+export const MCP_EXTENSION_ID = "builtin:mcp";
+
+const STATUS_KEY = "mcp";
+const LAST_ERROR_LENGTH = 500;
+
+export interface McpExtensionOptions {
+  readonly home: string;
+  readonly repoRoot: string;
+  readonly projectTrust: Pick<ProjectTrust, "isTrusted" | "state" | "subscribe">;
+  // What `${VAR}` in the MCP Configuration Files reads. Provider credentials are already scrubbed.
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly redactor: AddOnlyRedactor;
+  readonly clientVersion: string;
+  readonly launcher: ChildProcessLauncher;
+  // Replaces how `/mcp login` opens the browser, for tests.
+  readonly launchBrowser?: (url: string) => void;
+  // The working message on screen, whichever Extension set it: `ctx.ui` can only write it.
+  readonly currentWorkingMessage: () => string | undefined;
+  // Replaces parts of the client manager, for tests.
+  readonly clientManager?: Pick<
+    McpClientManagerOptions,
+    "loadSdk" | "createConnection" | "fetchImpl" | "listChangedDebounceMs" | "reconnectBackoffMs"
+  >;
+}
+
+/** A value-free description for diagnostics: no environment, header, argument or token. */
+export interface McpExtensionSnapshot {
+  readonly logFilePath: string;
+  readonly configDiagnostics: readonly McpConfigDiagnostic[];
+  readonly servers: readonly {
+    readonly name: string;
+    readonly transport: McpServerConfig["transport"];
+    readonly state: McpServerState;
+    readonly enabled: boolean;
+    readonly toolCount: number;
+    readonly lastError?: string;
+  }[];
+}
+
+export interface McpExtension {
+  readonly descriptor: HostedBuiltinExtension;
+  // Undefined until `setup()` runs, so also when a User Extension replaces `builtin:mcp`.
+  snapshot(): McpExtensionSnapshot | undefined;
+}
+
+export function createMcpExtension(options: McpExtensionOptions): McpExtension {
+  let snapshot: (() => McpExtensionSnapshot) | undefined;
+  return {
+    descriptor: {
+      id: MCP_EXTENSION_ID,
+      replaceable: true,
+      setup(api, host) {
+        snapshot = setupMcp(api, host, options);
+      },
+    },
+    snapshot: () => snapshot?.(),
+  };
+}
+
+// The footer's summary (ADR 0021 §7.3). Disabled servers are not in the counts.
+export function mcpStatusLine(
+  servers: readonly Pick<McpServerSnapshot, "config" | "state">[],
+): ExtensionStyledLine | undefined {
+  if (servers.length === 0) return undefined;
+  const enabled = servers.filter(({ config }) => config.enabled);
+  if (enabled.length === 0) {
+    return [{ text: `MCP: 0/0 (${servers.length} disabled)`, tone: "meta" }];
+  }
+  const count = (state: McpServerState) =>
+    enabled.filter((server) => server.state === state).length;
+  const failed = count("failed");
+  const auth = count("auth_required");
+  const problems = [
+    ...(failed > 0 ? [`${failed} err`] : []),
+    ...(auth > 0 ? [`${auth} auth`] : []),
+  ];
+  return [
+    {
+      text: `MCP: ${count("connected")}/${enabled.length}${
+        problems.length === 0 ? "" : ` (${problems.join(", ")})`
+      }`,
+      tone: failed > 0 ? "error" : auth > 0 ? "warning" : "meta",
+    },
+  ];
+}
+
+// Arguments and queries can hold secrets that no redactor knows.
+function targetOf(config: McpServerConfig): string {
+  if (config.transport === "stdio") return config.command;
+  const { origin, pathname } = new URL(config.url);
+  return `${origin}${pathname}`;
+}
+
+async function unlessAborted(work: Promise<unknown>, signal: AbortSignal): Promise<void> {
+  const aborted = Promise.withResolvers<void>();
+  const onAbort = () => aborted.resolve();
+  signal.addEventListener("abort", onAbort, { once: true });
+  if (signal.aborted) onAbort();
+  try {
+    await Promise.race([work, aborted.promise]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+// One load of the Extension. An Extension Reload stops it and sets up another.
+function setupMcp(
+  api: ExtensionAPI,
+  host: BuiltinExtensionHost,
+  options: McpExtensionOptions,
+): () => McpExtensionSnapshot {
+  const { home, repoRoot, projectTrust, env, redactor } = options;
+  const { redact } = redactor;
+  const logger = createMcpLogger({ home, redactor });
+
+  let ui: ExtensionUIContext | undefined;
+  let started = false;
+  let stopped = false;
+  let config: LoadedMcpConfig | undefined;
+  const reportedWarnings = new Set<string>();
+  // How many `/mcp` commands are connecting each server. They report its outcome themselves.
+  const commanded = new Map<string, number>();
+  // Whether this load has said that it skipped the Repository MCP Configuration File.
+  let skipReported = false;
+  let activeLogin: { readonly server: string; readonly abort: AbortController } | undefined;
+
+  // Connections outlive the hook that gave `ui`, which throws once an Extension Reload is over.
+  const withUi = (use: (current: ExtensionUIContext) => void): void => {
+    if (ui === undefined || stopped) return;
+    try {
+      use(ui);
+    } catch {}
+  };
+  const notify = (text: string, level: ExtensionNotifyLevel): void =>
+    withUi((current) => current.notify(text, level));
+  const warnOnce = (text: string): void => {
+    if (reportedWarnings.has(text)) return;
+    reportedWarnings.add(text);
+    notify(text, "warning");
+  };
+
+  const manager = new McpClientManager({
+    home,
+    clientVersion: options.clientVersion,
+    redactor,
+    logger,
+    ...options.clientManager,
+    onStateChanged: (server) => {
+      signIns.observe(server);
+      syncTools();
+      showStatus();
+    },
+    onToolsChanged: () => syncTools(),
+    onNotice: (level, message, { server, event }) => {
+      const reportedByCommand = event === "connect_failed" || event === "auth_required";
+      if (reportedByCommand && commanded.has(server)) return;
+      notify(message, level);
+    },
+  });
+  const signIns = createMcpSignIns({ home, redactor, manager });
+
+  function showStatus(): void {
+    withUi((current) => current.setStatus(STATUS_KEY, mcpStatusLine(manager.getAllSnapshots())));
+  }
+
+  const progress = createMcpProgressTracker({
+    workingMessage: {
+      current: options.currentWorkingMessage,
+      set: (text) => ui?.setWorkingMessage(text),
+    },
+    redact,
+  });
+
+  // A tool stays registered while its server waits for a sign-in, so a call may find new tokens.
+  async function beforeRequest(server: string, signal: AbortSignal): Promise<void> {
+    if (manager.getServerSnapshot(server)?.state !== "auth_required") return;
+    await unlessAborted(signIns.reconnectSignedIn(server), signal);
+  }
+
+  const updateTools = createMcpToolSync({
+    manager,
+    host,
+    redact,
+    progress,
+    logger,
+    beforeRequest,
+    warnOnce,
+  });
+  function syncTools(): void {
+    if (!stopped) updateTools();
+  }
+
+  const loadConfig = (isReload: boolean): Promise<LoadedMcpConfig> =>
+    loadMcpConfig({ home, repoRoot, projectTrust, isReload, env, redactor });
+
+  // Esc in the Trust dialog answers "later", which no `/reload` follows, so the notice of the
+  // skipped file comes from here (ADR 0021 §2.4). Every other answer is reported by its reload.
+  function reportSkipAfterLater(): void {
+    if (skipReported || config?.repoSkippedUntrusted !== true) return;
+    const { decision, ask, resources } = projectTrust.state();
+    if (decision !== "undecided" || ask) return;
+    // A `/reload` looks for the file again before it stops this load.
+    if (!resources.some(({ id }) => id === MCP_GATED_RESOURCE_ID)) return;
+    skipReported = true;
+    notify(MCP_UNTRUSTED_REPO_NOTICE, "warning");
+  }
+  const unsubscribeTrust = projectTrust.subscribe(reportSkipAfterLater);
+
+  // Runs a connection that a `/mcp` command asked for. A failed one stays in the server's state.
+  async function connectFor(server: string, connect: () => Promise<unknown>): Promise<void> {
+    commanded.set(server, (commanded.get(server) ?? 0) + 1);
+    try {
+      await connect();
+    } catch {
+    } finally {
+      const others = (commanded.get(server) ?? 1) - 1;
+      if (others === 0) commanded.delete(server);
+      else commanded.set(server, others);
+      showStatus();
+    }
+  }
+
+  function viewOf(snapshot: McpServerSnapshot): McpServerView {
+    const { name, config: server, state, tools, lastError } = snapshot;
+    return {
+      name,
+      transport: server.transport,
+      target: redactedLine(targetOf(server), redact),
+      state,
+      enabled: server.enabled,
+      toolNames: tools.map((tool) => redactedLine(tool.name, redact)),
+      ...(lastError === undefined || state === "connected"
+        ? {}
+        : { lastError: shorten(redactedLine(lastError, redact), LAST_ERROR_LENGTH) }),
+      usesOAuth: usesOAuth(server),
+      source: config?.serverSources.get(name) ?? {
+        global: server.source === "global",
+        repo: server.source === "repo",
+        winning: server.source,
+      },
+    };
+  }
+
+  const servers = (): readonly McpServerView[] => manager.getAllSnapshots().map(viewOf);
+
+  const port: McpCommandPort = {
+    globalConfigPath: globalMcpConfigPath(home),
+    logPath: mcpLogFilePath(home),
+    servers,
+    isRepoTrusted: () => projectTrust.isTrusted(MCP_GATED_RESOURCE_ID),
+    signedInServers: signIns.signedInServers,
+    reconnect: (server) => connectFor(server, () => manager.reconnectServer(server)),
+    async setEnabled(server, enabled, scope) {
+      const saved = await setMcpServerEnabled({
+        home,
+        repoRoot,
+        projectTrust,
+        server,
+        enabled,
+        ...(scope === undefined ? {} : { scope }),
+      });
+      if (!saved.ok) return { ok: false, message: saved.message };
+      // What the file says now decides, because the other tier can override the one just written.
+      config = await loadConfig(false);
+      const next = config.servers.get(server);
+      if (next === undefined) {
+        const problem = config.diagnostics.find((found) => found.server === server);
+        return {
+          ok: false,
+          message: problem?.message ?? `MCP server "${server}" is no longer configured.`,
+        };
+      }
+      if (next.enabled === enabled) {
+        await connectFor(server, () => manager.updateServerConfig(next));
+      }
+      return { ok: true, notices: saved.notices };
+    },
+    async login(server, { signal, ...prompts }) {
+      if (activeLogin !== undefined) return { status: "busy", server: activeLogin.server };
+      const current = manager.getServerSnapshot(server);
+      if (current === undefined || !usesOAuth(current.config)) {
+        return { status: "error", message: "the server does not sign in with OAuth" };
+      }
+      const { url, oauth } = current.config;
+      const abort = new AbortController();
+      activeLogin = { server, abort };
+      try {
+        const result = await runMcpOAuthLogin({
+          home,
+          serverName: server,
+          serverUrl: url,
+          ...(oauth === undefined ? {} : { oauth }),
+          ...(current.requiredScope === undefined
+            ? {}
+            : { wwwAuthenticateScope: current.requiredScope }),
+          ...prompts,
+          ...(options.launchBrowser === undefined ? {} : { launchBrowser: options.launchBrowser }),
+          launcher: options.launcher,
+          env,
+          signal: AbortSignal.any([signal, abort.signal]),
+          ...(options.clientManager?.fetchImpl === undefined
+            ? {}
+            : { fetchImpl: options.clientManager.fetchImpl }),
+          redactor,
+        });
+        // `/mcp disable` can run during the sign-in.
+        const enabled = manager.getServerSnapshot(server)?.config.enabled === true;
+        if (result.status === "authenticated" && enabled) {
+          await connectFor(server, () => manager.reconnectServer(server));
+        }
+        return result;
+      } finally {
+        activeLogin = undefined;
+      }
+    },
+    async logout(server) {
+      const current = manager.getServerSnapshot(server);
+      if (current === undefined || !usesOAuth(current.config)) {
+        return { ok: false, message: `MCP server "${server}" does not sign in with OAuth.` };
+      }
+      if (activeLogin?.server === server) activeLogin.abort.abort();
+      const deleted = await deleteMcpAuthEntry(home, mcpAuthEntryKey(server, current.config.url), {
+        redactor,
+      });
+      if (!deleted.ok) {
+        return {
+          ok: false,
+          message: deleted.code === "unreadable" ? deleted.notice : deleted.message,
+        };
+      }
+      await manager.disconnectServer(server);
+      return { ok: true };
+    },
+  };
+
+  api.registerCommand("mcp", createMcpCommand(port));
+
+  api.on("session_start", async ({ reason }, ctx) => {
+    ui = ctx.ui;
+    if (started) {
+      // `/new` and `/resume` keep the connections, but clear what Extensions put on screen.
+      showStatus();
+      return;
+    }
+    started = true;
+    config = await loadConfig(reason === "reload");
+    if (stopped) return;
+    for (const { message } of config.diagnostics) notify(message, "warning");
+    for (const notice of config.notices) notify(notice, "warning");
+    skipReported = config.notices.includes(MCP_UNTRUSTED_REPO_NOTICE);
+    // The dialog can be answered while the files are read.
+    reportSkipAfterLater();
+    // Not awaited: a server that is slow to connect must not hold up the Session.
+    void manager.start(config.servers).catch((error: unknown) => {
+      logger.logEvent("*", "error", `the MCP client did not load: ${messageOf(error)}`);
+      notify(`The MCP client could not be loaded. See ${logger.logPath}`, "error");
+    });
+    showStatus();
+  });
+
+  // The start of a turn, as Extensions see it.
+  api.on("run_event", ({ type }) => {
+    if (type === "model_turn_started") void signIns.reconnectSignedIn().catch(() => undefined);
+  });
+
+  api.on("session_shutdown", async ({ reason }) => {
+    activeLogin?.abort.abort();
+    if (reason === "quit" || reason === "reload") {
+      stopped = true;
+      unsubscribeTrust();
+    }
+    await manager.shutdown(reason);
+  });
+
+  return () => ({
+    logFilePath: logger.logPath,
+    configDiagnostics: config?.diagnostics ?? [],
+    servers: servers().map(({ name, transport, state, enabled, toolNames, lastError }) => ({
+      name,
+      transport,
+      state,
+      enabled,
+      toolCount: toolNames.length,
+      ...(lastError === undefined ? {} : { lastError }),
+    })),
+  });
+}

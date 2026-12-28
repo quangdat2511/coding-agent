@@ -18,9 +18,11 @@ import {
   flagTable,
   modelFlagProblem,
   NO_EXTENSIONS_FLAG,
+  NO_MCP_FLAG,
   NO_PROMPT_TEMPLATES_FLAG,
   NO_SKILLS_FLAG,
   NO_TRUST_PROJECT_FLAG,
+  noMcpFlagHelp,
   PROMPT_TEMPLATE_FLAG,
   problem,
   projectTrustFlagHelp,
@@ -72,6 +74,7 @@ export type InteractiveArgs = Pick<AgentRunFlags, "repoRoot" | "thinking"> & {
   readonly noPromptTemplates?: true;
   readonly skills?: readonly string[];
   readonly noSkills?: true;
+  readonly noMcp?: true;
 };
 
 export type ParseInteractiveArgsResult =
@@ -102,6 +105,7 @@ const fieldOf = new Map([
     noPromptTemplates: NO_PROMPT_TEMPLATES_FLAG,
     skills: SKILL_FLAG,
     noSkills: NO_SKILLS_FLAG,
+    noMcp: NO_MCP_FLAG,
   }),
   [CONTINUE_SHORT_FLAG, "continueLatest"] as const,
   [RESUME_SHORT_FLAG, "pickSession"] as const,
@@ -115,6 +119,7 @@ export const INTERACTIVE_USAGE = `usage: coding-agent [${agentRunFlagOf.provider
                     [${TRUST_REPO_EXTENSIONS_FLAG}] [${TRUST_REPO_SETTINGS_FLAG}]
                     [${PROMPT_TEMPLATE_FLAG} <path>]... [${NO_PROMPT_TEMPLATES_FLAG}]
                     [${SKILL_FLAG} <path>]... [${NO_SKILLS_FLAG}]
+                    [${NO_MCP_FLAG}]
 
 ${flagTable([
   agentRunFlagHelp.thinking,
@@ -147,6 +152,7 @@ ${flagTable([
   promptTemplateFlagHelp.noPromptTemplates,
   skillFlagHelp.skill,
   skillFlagHelp.noSkills,
+  noMcpFlagHelp,
 ])}`;
 
 export function parseInteractiveArgs(
@@ -168,6 +174,7 @@ export function parseInteractiveArgs(
       TRUST_REPO_SETTINGS_FLAG,
       NO_PROMPT_TEMPLATES_FLAG,
       NO_SKILLS_FLAG,
+      NO_MCP_FLAG,
     ]),
     repeatable: new Set([EXTENSION_FLAG, PROMPT_TEMPLATE_FLAG, SKILL_FLAG]),
   });
@@ -257,6 +264,7 @@ export function parseInteractiveArgs(
   const noPromptTemplates = raw.noPromptTemplates !== undefined;
   const skills = repeated?.skills?.map((path) => normalizeWindowsShellPath(path, platform));
   const noSkills = raw.noSkills !== undefined;
+  const noMcp = raw.noMcp !== undefined;
 
   return {
     ok: true,
@@ -279,6 +287,7 @@ export function parseInteractiveArgs(
       ...(noPromptTemplates ? { noPromptTemplates } : {}),
       ...(skills === undefined || skills.length === 0 ? {} : { skills }),
       ...(noSkills ? { noSkills } : {}),
+      ...(noMcp ? { noMcp } : {}),
     },
   };
 }

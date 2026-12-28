@@ -134,6 +134,11 @@ function scopeLabel(scope: McpConfigScope): string {
   return scope === "global" ? "Global MCP Configuration File" : "Repository MCP Configuration File";
 }
 
+// A server with its own Authorization header never uses OAuth (ADR 0021 §3).
+export function hasStaticAuthorizationHeader(headers: Readonly<Record<string, string>>): boolean {
+  return Object.keys(headers).some((name) => name.toLowerCase() === "authorization");
+}
+
 function isHttpsUrl(raw: string): boolean {
   try {
     return new URL(raw).protocol === "https:";
@@ -492,10 +497,7 @@ function parseServerEntry(
     oauth = oauthResult.oauth;
   }
 
-  const hasStaticAuthHeader = Object.keys(headers).some(
-    (key) => key.toLowerCase() === "authorization",
-  );
-  if (hasStaticAuthHeader && oauth !== undefined) {
+  if (hasStaticAuthorizationHeader(headers) && oauth !== undefined) {
     return {
       ok: false,
       reason: "cannot declare both a static 'Authorization' header and an 'oauth' block",

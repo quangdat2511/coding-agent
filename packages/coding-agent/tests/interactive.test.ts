@@ -6539,7 +6539,10 @@ describe("interactive extension discovery, trust gate, notices, and scrubbed res
       const reloadReply = await reload(run.tui);
       expect(reloadReply).toEqual({
         ok: true,
-        loaded: [{ id: "live-reload", source: "user", path: extPath }],
+        loaded: [
+          { id: "builtin:mcp", source: "builtin" },
+          { id: "live-reload", source: "user", path: extPath },
+        ],
         failed: [],
         skipped: [],
       });
@@ -7306,7 +7309,7 @@ describe("Extension Model Providers in interactive Sessions", () => {
       await writeFile(extensionPath, declaration(true));
       expect(await run.tui.reloadExtensions()).toMatchObject({
         ok: true,
-        loaded: [{ id: expect.any(String) }],
+        loaded: [{ id: "builtin:mcp" }, { id: expect.any(String) }],
       });
       await run.tui.act("session.submit", { text: "provider restored", kind: "steer" });
       await waitFor(

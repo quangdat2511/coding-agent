@@ -309,6 +309,22 @@ describe("parsing the interactive options", () => {
     });
   });
 
+  it("accepts --no-mcp independently of --no-extensions", () => {
+    expect(parseInteractiveArgs(["--no-mcp"], cwd)).toEqual({
+      ok: true,
+      args: { repoRoot: cwd, approvalPolicy: "ask", noMcp: true },
+    });
+    expect(parseInteractiveArgs(["--no-extensions"], cwd)).toEqual({
+      ok: true,
+      args: { repoRoot: cwd, approvalPolicy: "ask", noExtensions: true },
+    });
+    expect(parseInteractiveArgs(["--no-mcp=yes"], cwd)).toMatchObject({
+      ok: false,
+      flag: "--no-mcp",
+      message: "--no-mcp takes no value",
+    });
+  });
+
   it("accepts repeatable --skill and --no-skills independently of --no-extensions and --no-prompt-templates", () => {
     expect(
       parseInteractiveArgs(
@@ -662,6 +678,7 @@ describe("the interactive usage text", () => {
       "--no-prompt-templates",
       "--skill <path>",
       "--no-skills",
+      "--no-mcp",
     ]) {
       expect(INTERACTIVE_USAGE).toContain(flag);
     }
