@@ -58,6 +58,16 @@ function failure(reason: unknown): SpanStatus {
   return { status: "error" };
 }
 
+function mayBeThenable(value: unknown): boolean {
+  if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
+  try {
+    return "then" in value;
+  } catch {
+    // A proxy may forbid property checks. Let the normalized promise determine settlement.
+    return true;
+  }
+}
+
 class Recording {
   readonly spans: RecordedTelemetrySpan[] = [];
   private nextEndSequence = 1;
@@ -128,7 +138,7 @@ class Recording {
       // Observe the same promise we return. Probing then or returning through an async
       // wrapper can read a caller-defined then getter twice and change the outcome.
       const promise = Promise.resolve(result);
-      if (result === null || (typeof result !== "object" && typeof result !== "function")) {
+      if (!mayBeThenable(result)) {
         settle();
       } else {
         Promise.prototype.then.call(promise, settle, reject);

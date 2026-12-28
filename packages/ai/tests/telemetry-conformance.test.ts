@@ -111,3 +111,18 @@ test("copies arrays independently of caller-defined slice", async () => {
   list.push(2);
   expect(context.getSpans()[0]?.attributes.list).toEqual([1]);
 });
+test("plain object results settle before the next synchronous span", async () => {
+  const context = new InMemoryTelemetryContext();
+  let handle: TelemetrySpan | undefined;
+  const first = context.startSpan({ name: "first" }, (span) => {
+    handle = span;
+    return {};
+  });
+  handle?.addEvent("late");
+  const second = context.startSpan({ name: "second" }, () => 42);
+  await Promise.all([first, second]);
+  expect(context.getSpans().map((span) => [span.endSequence, span.events])).toEqual([
+    [1, []],
+    [2, []],
+  ]);
+});
