@@ -3,6 +3,7 @@
 import { expect, it } from "bun:test";
 import { inOrder, type Respond, withProvider } from "./recorded-provider.ts";
 
+const originalFetch = globalThis.fetch;
 const PROVIDER_URL = "https://provider.example.com/turn";
 
 const answer =
@@ -23,9 +24,8 @@ it("times out while its provider is replaced", async () => {
   });
 }, 50);
 
-it("reaches a loopback server", async () => {
-  using server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("real") });
-  expect(await (await fetch(server.url)).text()).toBe("real");
+it("has the original fetch", () => {
+  expect(globalThis.fetch).toBe(originalFetch);
 });
 
 it("keeps its responses from the test that timed out", async () => {
@@ -37,7 +37,6 @@ it("keeps its responses from the test that timed out", async () => {
   });
 });
 
-it("reaches a loopback server after the abandoned callback went on", async () => {
-  using server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("real") });
-  expect(await (await fetch(server.url)).text()).toBe("real");
+it("has the original fetch after the abandoned callback went on", () => {
+  expect(globalThis.fetch).toBe(originalFetch);
 });
