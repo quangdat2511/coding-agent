@@ -1773,6 +1773,50 @@ On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetr
   `packages/coding-agent/src/bug-report.ts`; `biome.json` adds matching overrides for
   `packages/ai/src/telemetry/**` and `packages/coding-agent/src/bug-report.ts`.
 
+On 2026-12-29, [CDA-560](https://datn-fit-hcmus.atlassian.net/browse/CDA-560), recorded in
+[ADR 0013](./0013-context-compaction.md) §18, amended this record:
+
+- **`CompactionOutcome`** (§3, the CDA-290 amendment): the union gains the outcome `pruned`. "The
+  port can drop a prefix and insert one Compaction Summary, and nothing else" becomes: the port can
+  drop a prefix and insert one Compaction Summary, or replace the content of Tool Results that the
+  model already answered.
+
+  ```typescript
+  export type CompactionOutcome =
+    | { outcome: "compacted"; /* unchanged */ }
+    | {
+        outcome: "pruned";
+        prunedToolResults: readonly PrunedToolResult[];
+        details?: Readonly<Record<string, JsonValue>>;
+      }
+    | { outcome: "failed"; /* unchanged */ }
+    | { outcome: "cancelled"; /* unchanged */ };
+
+  export interface PrunedToolResult {
+    index: number; // the message in request.transcript that holds the tool_result block
+    toolCallId: string; // the block's toolCallId
+    content: string; // the new content, which the port makes shorter than the old
+  }
+  ```
+
+  - `pruned` has no `usage`, because a prune calls no model.
+  - `TranscriptCompactor`, `CompactionRequest` and `shouldCompact` do not change.
+- **`applyPruning`** (§3): Agent Core exports a second pure function,
+  `applyPruning(transcript, keepFrom, outcome)`, which returns `AppliedCompaction`. It applies the
+  six rules of ADR 0013 §18.6 and the `details` rule. It replaces the content of each named block
+  and removes the Reasoning Blocks of every Assistant Message after the smallest `index`. The same
+  three callers as `applyCompaction` use it. One `applyCompaction` with a union argument was
+  rejected, because the two outcomes share no rule.
+- **`transcriptFromRunEvents`** (§3): the fold applies a `compaction_completed` with outcome
+  `pruned` through `applyPruning`.
+- **Public types** (§6, §9): `PrunedToolResult` is exported from `@coding-agent/agent-core`.
+  `compaction_completed` in the `RunEvent` union of `@coding-agent/coding-agent/extensions` gains
+  the `pruned` variant, so an Extension that switches over the outcome meets a new case. No
+  runtime export and no package dependency changes.
+- **Coding Agent** (§6): Coding Agent owns the pruning policy in
+  `packages/coding-agent/src/compaction/`: the Protected Messages, the classes, the order, the
+  Pruning Goal, the replacement texts and the setting `compaction.toolResultPruning`.
+
 On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-fit-hcmus.atlassian.net/browse/CDA-543) ([ADR 0025](./0025-rpc-mode.md), [ADR 0026](./0026-one-shot-mode.md), [ADR 0027](./0027-sdk.md), [ADR 0029](./0029-live-reasoning.md)) amended this record:
 
 - **New commands** (§6): `coding-agent rpc`, `coding-agent acp`, `coding-agent -p`, and

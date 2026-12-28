@@ -209,6 +209,59 @@ the token change, the duration or the cost.
   error ([`event-translator.ts`][gm-events]). A benchmark run with Gemini CLI's design would end the
   task instead of recovering.
 
+## CDA-560: Tool Result pruning
+
+This section was added on **2026-12-29** for
+[CDA-560](https://datn-fit-hcmus.atlassian.net/browse/CDA-560). It answers one question: does an
+agent clean old tool output by its own rules, before or instead of a summary? It adds two sources to
+the pins above:
+
+- **OpenCode v1**: `anomalyco/opencode` at commit `8c94e90` (2026-07-01), the last commit that
+  changed `packages/opencode/src/session/compaction.ts`. Commit `44b6938` (2026-07-21) removed
+  `packages/opencode`.
+- **Anthropic API**: the [context editing][an-edit] and [prefix checks][an-prefix] pages, read on
+  2026-12-29.
+
+Findings:
+
+- **Pi has no prune step.** The only cut is in the summary request, which keeps the first 2,000
+  characters of each tool result (`docs/research/pi-compaction.md`).
+- **OpenCode v1 prunes successful tool outputs.** `SessionCompaction.prune` walks back from the
+  newest message ([`compaction.ts`][oc1-prune]). It skips the newest two user turns, stops at a
+  previous summary or at an output that it already pruned, and skips the `skill` tool. It keeps the
+  newest 40,000 tokens of tool output (`PRUNE_PROTECT`). It marks the older outputs only when they
+  add up to more than 20,000 tokens (`PRUNE_MINIMUM`) ([`compaction.ts`][oc1-const]). It looks only
+  at parts with status `completed`, so a failed tool call is never pruned.
+- **OpenCode v1 stores the prune and replaces the text when it builds the request.** A pruned part
+  gets `state.time.compacted`, saved with the part. When OpenCode turns parts into model messages,
+  a marked output becomes `[Old tool result content cleared]`, and its attachments are dropped
+  ([`message-v2.ts`][oc1-text]). The tool call stays.
+- **OpenCode v1 prunes after every prompt, not at a threshold.** The prompt loop starts `prune` in
+  the background each time it ends ([`prompt.ts`][oc1-when]). It runs only when the configuration
+  sets `compaction.prune`, and `OPENCODE_DISABLE_PRUNE` turns it off ([`config.ts`][oc1-flag]).
+- **OpenCode at `959af89` has no prune step.** `packages/core/src/session/compaction.ts` holds no
+  prune function, and its `compaction` configuration has no `prune` key
+  ([`compaction.ts` config][oc-cfg]). The v1 migration turns a pruned output into the same
+  placeholder text ([`v1-migration.bun.ts`][oc-migrate]).
+- **Claude Code docs describe no tool result clearing.** The [prompt caching][cc-cache] page
+  describes removing older images and PDFs when a request would pass a size limit. Compaction is a
+  summary of the whole conversation ([context window][cc-window]). The docs are silent on pruning
+  tool results.
+- **The Anthropic API clears tool results on the server.** `clear_tool_uses_20250919` starts above a
+  `trigger`, 100,000 input tokens by default, and clears the oldest tool results first. It keeps
+  the newest 3 tool uses by default, skips `exclude_tools`, and puts placeholder text in place of
+  each result. It keeps the tool call unless `clear_tool_inputs` is true. `clear_at_least` skips a
+  clearing that frees too little "to make the cache invalidation worthwhile" ([context
+  editing][an-edit]). The client keeps the full history.
+- **Changing an earlier message invalidates later thinking.** On models with preserved thinking, a
+  request fails the prefix check if an earlier message changed after a thinking block was produced.
+  Claude Opus 5.6, Sonnet 5.6 and Fable 5.2 answer with HTTP 400, and the 5.5 models can. Leaving
+  out the newest thinking blocks is allowed. Server-side context editing does not count as a
+  change ([prefix checks][an-prefix]).
+- **Every prune breaks the prompt cache from the changed message on.** The Anthropic context editing
+  page says that tool result clearing invalidates cached prefixes. The Claude Code prompt caching
+  page says that a change anywhere in the prefix recomputes everything after it.
+
 ## Checked and found to match Pi
 
 - Claude Code's `/compact [instructions]` has the same shape as Pi's `/compact [instructions]`.
@@ -275,3 +328,12 @@ the token change, the duration or the cost.
 [cc-headless]: https://code.claude.com/docs/en/headless#change-when-a-session-compacts
 [cc-env]: https://code.claude.com/docs/en/env-vars
 [cc-changelog]: https://code.claude.com/docs/en/changelog
+[oc1-const]: https://github.com/anomalyco/opencode/blob/8c94e9005ffe55a51aa664a47bbe58bb58b4ddb0/packages/opencode/src/session/compaction.ts#L28-L32
+[oc1-prune]: https://github.com/anomalyco/opencode/blob/8c94e9005ffe55a51aa664a47bbe58bb58b4ddb0/packages/opencode/src/session/compaction.ts#L241-L286
+[oc1-text]: https://github.com/anomalyco/opencode/blob/8c94e9005ffe55a51aa664a47bbe58bb58b4ddb0/packages/opencode/src/session/message-v2.ts#L290-L296
+[oc1-when]: https://github.com/anomalyco/opencode/blob/8c94e9005ffe55a51aa664a47bbe58bb58b4ddb0/packages/opencode/src/session/prompt.ts#L1337
+[oc1-flag]: https://github.com/anomalyco/opencode/blob/8c94e9005ffe55a51aa664a47bbe58bb58b4ddb0/packages/opencode/src/config/config.ts#L581-L583
+[oc-cfg]: https://github.com/anomalyco/opencode/blob/959af890d6747e78116ff36bd78b7ccd040549e5/packages/schema/src/config/compaction.ts
+[oc-migrate]: https://github.com/anomalyco/opencode/blob/959af890d6747e78116ff36bd78b7ccd040549e5/packages/core/src/database/v1-migration.bun.ts#L1074
+[an-edit]: https://platform.claude.com/docs/en/build-with-claude/context-editing
+[an-prefix]: https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
