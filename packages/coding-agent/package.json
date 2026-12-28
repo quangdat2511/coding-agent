@@ -20,6 +20,7 @@
     "@coding-agent/agent-core": "workspace:*",
     "@coding-agent/tools": "workspace:*",
     "@coding-agent/tui": "workspace:*",
+    "@modelcontextprotocol/client": "^2.6.0",
     "typebox": "^1.0.0"
   },
   "devDependencies": {
