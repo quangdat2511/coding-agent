@@ -87,3 +87,27 @@ test("conformance disposes a failing fixture", async () => {
   await expect(scenario.run()).rejects.toBe(failure);
   expect(disposed).toBe(1);
 });
+
+test("normalizes a callback result only once", async () => {
+  const context = new InMemoryTelemetryContext();
+  let reads = 0;
+  const value = {
+    // biome-ignore lint/suspicious/noThenProperty: exercise promise assimilation on a stateful getter.
+    get then() {
+      if (++reads > 1) throw new Error("read twice");
+      return undefined;
+    },
+  };
+  expect(await context.startSpan({ name: "value" }, () => value)).toBe(value);
+  expect(reads).toBe(1);
+  expect(context.getSpans()[0]?.status).toEqual({ status: "ok" });
+});
+
+test("copies arrays independently of caller-defined slice", async () => {
+  const context = new InMemoryTelemetryContext();
+  const list = [1];
+  list.slice = () => list;
+  await context.startSpan({ name: "array", attributes: { list } }, () => {});
+  list.push(2);
+  expect(context.getSpans()[0]?.attributes.list).toEqual([1]);
+});

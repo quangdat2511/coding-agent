@@ -24,7 +24,15 @@ export interface RecordedTelemetrySpan extends RecordedTelemetryEvent {
 function copyAttributes(attributes: SpanAttributes = {}): Record<string, AttributeValue> {
   const copy: Record<string, AttributeValue> = Object.create(null);
   for (const [key, value] of Object.entries(attributes)) {
-    if (value !== undefined) copy[key] = typeof value === "object" ? value.slice() : value;
+    if (value === undefined) continue;
+    if (typeof value !== "object") {
+      copy[key] = value;
+      continue;
+    }
+    // An array may override slice, its iterator or its species constructor.
+    const elements = [];
+    for (let i = 0, length = value.length; i < length; i++) elements.push(value[i]);
+    copy[key] = elements as AttributeValue;
   }
   return copy;
 }
@@ -54,7 +62,7 @@ class Recording {
   readonly spans: RecordedTelemetrySpan[] = [];
   private nextEndSequence = 1;
 
-  async start<T>(
+  start<T>(
     parentId: number | null,
     options: SpanOptions,
     callback: (span: TelemetrySpan) => T | Promise<T>,
@@ -107,17 +115,28 @@ class Recording {
         }
       },
     };
-    try {
-      const result = callback(span);
-      // Close synchronous callbacks before returning control to the caller.
-      if (typeof (result as Promise<T> | null)?.then === "function") return await result;
-      return result;
-    } catch (reason) {
-      if (!explicit) record.status = failure(reason);
-      throw reason;
-    } finally {
+    const settle = () => {
       record.settled = true;
       record.endSequence = this.nextEndSequence++;
+    };
+    const reject = (reason: unknown) => {
+      if (!explicit) record.status = failure(reason);
+      settle();
+    };
+    try {
+      const result = callback(span);
+      // Observe the same promise we return. Probing then or returning through an async
+      // wrapper can read a caller-defined then getter twice and change the outcome.
+      const promise = Promise.resolve(result);
+      if (result === null || (typeof result !== "object" && typeof result !== "function")) {
+        settle();
+      } else {
+        Promise.prototype.then.call(promise, settle, reject);
+      }
+      return promise;
+    } catch (reason) {
+      reject(reason);
+      return Promise.reject(reason);
     }
   }
 }
