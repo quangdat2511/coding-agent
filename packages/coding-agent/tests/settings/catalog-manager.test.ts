@@ -133,7 +133,7 @@ describe("Stage 4 precedence and provenance", () => {
 });
 
 describe("Stage 4 SettingsSnapshot", () => {
-  it("lists all 15 keys with every tier, the env variable and the files", async () => {
+  it("lists all keys with every tier, the env variable and the files", async () => {
     const manager = await SettingsManager.inMemory({
       ...TRUSTED,
       global: {
@@ -167,6 +167,8 @@ describe("Stage 4 SettingsSnapshot", () => {
       ["Models", "scopedModels"],
       ["Project Trust", "defaultProjectTrust"],
       ["Tools", "defaultTools"],
+      ["Telemetry", "enableInstallTelemetry"],
+      ["Telemetry", "enableLocalTelemetryTrace"],
     ]);
     const entry = (key: string) => snapshot.entries.find((candidate) => candidate.key === key);
     expect(entry("compaction.enabled")).toMatchObject({
