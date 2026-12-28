@@ -32,6 +32,22 @@ function textOf(message: unknown): string | undefined {
 export const keepFromOf = (transcript: readonly Message[]): number =>
   transcript.findLastIndex(({ role }) => role === "assistant") + 1;
 
+const OPENROUTER_CLAUDE = /^~?anthropic\//;
+
+// Claude refuses a thinking block once the messages before it change, so none may be sent back.
+function withoutBoundReasoning(message: Message): Message {
+  if (message.role !== "assistant") return message;
+  const viaOpenRouter = OPENROUTER_CLAUDE.test(message.model);
+  return {
+    ...message,
+    content: message.content.map((block) =>
+      block.type === "reasoning" && (block.api === "messages" || viaOpenRouter)
+        ? { type: "reasoning", text: "", redacted: true, api: block.api }
+        : block,
+    ),
+  };
+}
+
 export function applyCompaction(
   transcript: readonly Message[],
   keepFrom: number,
@@ -51,7 +67,7 @@ export function applyCompaction(
   const keptDetails = snapshotDetails(() => details);
   return {
     ok: true,
-    transcript: compacted,
+    transcript: compacted.map(withoutBoundReasoning),
     ...(keptDetails === undefined ? {} : { details: keptDetails }),
   };
 }

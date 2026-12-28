@@ -1615,6 +1615,9 @@ The same-model and API-variant rule above applies to every retained Assistant Me
 Transcript, including after Resume. Existing Session records carry the blocks in
 `assistant_message_completed` (ADR 0009 §4.9).
 
+**Amendment (CDA-531).** After a Compaction, Claude models get back only the Reasoning Blocks they
+produced since that Compaction (ADR 0013 §8).
+
 Offline verification uses fake HTTP and synthetic credentials on both `messages` paths.
 Live repository tool-loop acceptance is pending for Anthropic and Custom `messages` because
 usable Provider Credentials are unavailable. Record the model, API variant and request

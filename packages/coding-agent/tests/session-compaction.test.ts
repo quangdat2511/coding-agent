@@ -69,6 +69,11 @@ const readTurn = (inputTokens: number): AssistantMessage => {
 const answerTurn = (inputTokens: number): AssistantMessage =>
   reply([{ type: "text", text: "Done." }], inputTokens, "end_turn");
 
+const withThinking = (message: AssistantMessage, signature: string): AssistantMessage => ({
+  ...message,
+  content: [{ type: "reasoning", text: "", signature, api: "messages" }, ...message.content],
+});
+
 const streamFor = (message: AssistantMessage): ModelStream =>
   streamOf([{ type: "stream_start" }, { type: "turn_end", message }]);
 
@@ -204,7 +209,11 @@ describe("Automatic Compaction in a Session", () => {
       await mkdir(locks.folder, { recursive: true });
       // Task 1: the Tool Result passes the threshold before its second Model Turn. Task 2: the
       // answer of task 1 reported 600 tokens, so the threshold passes before its first Model Turn.
-      const runs = compactingRuns(SMALL_WINDOW, [readTurn(250), answerTurn(600), answerTurn(10)]);
+      const runs = compactingRuns(SMALL_WINDOW, [
+        withThinking(readTurn(250), "bound-to-task-1"),
+        withThinking(answerTurn(600), "bound-to-summary-1"),
+        withThinking(answerTurn(10), "bound-to-summary-2"),
+      ]);
       const live = start(
         (request) =>
           runs.requests.length < 2 ? runs.open(request) : probe(runs.requests)(request),
@@ -224,6 +233,9 @@ describe("Automatic Compaction in a Session", () => {
       const liveRequest = runs.requests[2];
       expect(liveRequest?.transcript?.[0]?.content).toContain("<compaction_summary>");
       expect(liveRequest?.latestCompaction?.details).toMatchObject({ notes: "Done." });
+      expect(JSON.stringify(liveRequest?.transcript).match(/bound-to-[a-z]+-\d/g)).toEqual([
+        "bound-to-summary-2",
+      ]);
 
       const resumed = await resumeSession({
         locks,

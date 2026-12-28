@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import type { Message, UserMessage } from "@coding-agent/ai";
+import type { AssistantMessage, Message, ReasoningBlock, UserMessage } from "@coding-agent/ai";
 import { applyCompaction } from "../src/index.ts";
 import { textMessage, toolCallMessage, toolResultMessage } from "./kit/index.ts";
 
@@ -25,6 +25,51 @@ describe("applyCompaction", () => {
       ok: true,
       transcript: [summary, ...transcript().slice(3)],
     });
+  });
+});
+
+describe("the reasoning of the Kept Messages", () => {
+  const reasoningOf = (api: ReasoningBlock["api"]): ReasoningBlock => ({
+    type: "reasoning",
+    text: "Think first.",
+    signature: "opaque",
+    api,
+  });
+  const reasoned = (model: string, reasoning: ReasoningBlock): AssistantMessage => ({
+    ...textMessage("Added the test."),
+    model,
+    content: [reasoning, { type: "text", text: "Added the test." }],
+  });
+  const compactedReply = (message: AssistantMessage) => {
+    const given = transcript().with(5, message);
+    const applied = applyCompaction(given, 6, { summary, cutPoint: 3 });
+    expect(given[5]).toBe(message);
+    return applied.ok ? applied.transcript[3] : applied.reason;
+  };
+
+  it.each([
+    ["claude-haiku-5-5", "messages"],
+    ["anthropic/claude-haiku-5.5", "chat_completions"],
+    ["~anthropic/claude-haiku-latest", "chat_completions"],
+  ] as const)(
+    "is emptied for %s, whose provider binds it to the replaced messages",
+    (model, api) => {
+      const message = reasoned(model, reasoningOf(api));
+
+      expect(compactedReply(message)).toEqual({
+        ...message,
+        content: [
+          { type: "reasoning", text: "", redacted: true, api },
+          { type: "text", text: "Added the test." },
+        ],
+      });
+    },
+  );
+
+  it("is kept for the models of other vendors", () => {
+    const message = reasoned("deepseek/deepseek-v4.1-flash", reasoningOf("chat_completions"));
+
+    expect(compactedReply(message)).toEqual(message);
   });
 });
 
