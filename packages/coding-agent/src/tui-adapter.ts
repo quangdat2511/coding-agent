@@ -1,4 +1,5 @@
 import type { renderTui, TuiHandle, TuiHandlers, TuiModel } from "@coding-agent/tui";
+import type { TuiBoundary } from "./crash-boundary.ts";
 import type { ExtensionToolRenderers } from "./extensions/tools.ts";
 import { KEYBINDINGS_FILE_NAME } from "./keybindings-file.ts";
 import { createSessionViewProjector } from "./projection.ts";
@@ -22,17 +23,10 @@ export type ArgumentCompletionItem = NonNullable<
   Awaited<ReturnType<RequestArgumentCompletions>>
 >[number];
 
-export type RenderTui = (props: {
-  model: TuiModel;
-  handlers: TuiHandlers;
-  startInPicker?: boolean;
-  onExtensionShortcut?: (command: string) => void | Promise<void>;
-  onShortcutConflicts?: (conflicts: readonly ShortcutConflict[]) => void;
-  onKeyBindingProblems?: (problems: readonly KeyBindingProblem[]) => void;
-  onRequestArgumentCompletions?: RequestArgumentCompletions;
-}) => TuiHandle;
+export type RenderTui = typeof renderTui;
 
 export interface AttachOptions {
+  readonly boundary?: TuiBoundary;
   // Opens the TUI with the Session picker showing, as `--resume` does (ADR 0009 §9.4).
   readonly startInPicker?: boolean;
   // Looks up synchronous own-tool renderers (`renderCall` / `renderResult`) for projection
@@ -185,12 +179,14 @@ export function attachTui(
   // With `ask` set, the TUI mounts with the Trust dialog showing (ADR 0020 §7.2).
   let model = withTrust(emptyModel(controller.state()));
 
-  // `model` is the whole state, so a draw that failed is repaired by the next one. It gets no
-  // notice of its own: a terminal that cannot draw the Session view cannot draw a notice either.
+  const boundary = options.boundary;
   function draw(): void {
     try {
       handle.update(model);
-    } catch {}
+    } catch (error) {
+      if (!boundary) throw error;
+      boundary.renderError(error);
+    }
   }
 
   const view = createSessionViewProjector({
@@ -237,6 +233,7 @@ export function attachTui(
     controller.act(id, args as never) as ReturnType<TuiHandlers["onAction"]>;
 
   const handle = render({
+    ...(boundary && { onEmergencyReady: boundary.register, onWriteError: boundary.writeError }),
     model,
     handlers: { onAction },
     ...(options.startInPicker === true ? { startInPicker: true } : {}),
@@ -259,6 +256,7 @@ export function attachTui(
       ? {}
       : { onRequestArgumentCompletions: options.requestArgumentCompletions }),
   });
+  boundary?.register((options) => handle.emergencyTeardown(options));
   const detachController = controller.subscribe(receive);
   // Project Trust tells its listeners after each resolve and each choice, also in the middle of a
   // `/reload`, so the Trust dialog asks as soon as a new Gated Resource needs a decision.
@@ -270,5 +268,20 @@ export function attachTui(
     detachTrust?.();
     detachController();
   };
-  return { handle, detach };
+  if (!boundary) return { handle, detach };
+  return {
+    detach,
+    handle: {
+      update: (next) => handle.update(next),
+      emergencyTeardown: (options) => handle.emergencyTeardown(options),
+      async unmount() {
+        try {
+          await handle.unmount();
+        } catch (error) {
+          boundary.renderError(error);
+        }
+        boundary.register(undefined);
+      },
+    },
+  };
 }

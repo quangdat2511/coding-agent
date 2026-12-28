@@ -122,6 +122,7 @@ const offlineEnv = (extra: Record<string, string> = {}): Record<string, string> 
 });
 
 interface Setup {
+  readonly boundary?: InteractiveOptions["boundary"];
   readonly tui?: FakeTui;
   readonly startup?: ProviderDirectoryStartup;
   // Left out, the scripted agent opens the Agent Runs; `undefined` leaves them to the real factory.
@@ -212,6 +213,7 @@ function start(setup: Setup = {}) {
     isTerminal: setup.isTerminal ?? true,
     launcher: setup.launcher ?? noLauncher,
     render: tui.render,
+    boundary: setup.boundary,
     newSessionId: (() => {
       const ids = [...(setup.sessionIds ?? [])];
       return () => ids.shift() ?? setup.sessionId ?? SESSION_ID;
@@ -364,6 +366,7 @@ describe("the Session", () => {
       const baseLauncher = realLauncher();
       let commandLaunches = 0;
       const launcher: ChildProcessLauncher = {
+        terminateAll() {},
         launch: (argv, options) => {
           if (argv.includes(script)) commandLaunches++;
           return baseLauncher.launch(argv, options);
@@ -1706,6 +1709,7 @@ describe("the Session lock", () => {
         const handle = fake.render(props);
         return {
           ...handle,
+          emergencyTeardown() {},
           async unmount() {
             heldAtUnmount = existsSync(lockPath());
             lastLineAtUnmount = (await savedLines(sessionsFolder(agentHome, repoRoot))).at(-1);
@@ -5166,19 +5170,29 @@ describe("a Session started with --worktree", () => {
 });
 
 describe("a consumer error", () => {
-  it("never fails the Coding Task: a draw that throws is repaired by the next one", async () => {
+  it("routes failed draws to the fatal boundary", async () => {
+    const failure = new Error("layout failed");
+    const errors: unknown[] = [];
     const tui = fakeTui((_model, count) => {
-      if (count % 2 === 0) throw new Error("the terminal went away");
+      if (count === 2) throw failure;
     });
-    const run = start({ tui });
+    const run = start({
+      tui,
+      boundary: {
+        register() {},
+        writeError() {},
+        renderError(error) {
+          errors.push(error);
+          throw error;
+        },
+      },
+    });
     await waitFor(() => tui.mounted(), "the TUI");
     await submit(tui, "Make the tests pass");
     await awaitApproval(tui);
-
+    expect(errors).toEqual([failure]);
     await decide(tui, "allow");
     await awaitOutcomes(tui, 1);
-
-    expect(outcomes(tui.latest())).toEqual(["succeeded"]);
     await finish(run);
   });
 

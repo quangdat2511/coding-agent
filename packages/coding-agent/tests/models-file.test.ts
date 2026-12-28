@@ -1304,6 +1304,7 @@ describe("End-to-end startup modes and fake HTTP requests", () => {
               if (item.kind === "notice") seenNotices.push(item.text);
             }
           },
+          emergencyTeardown() {},
           unmount: async () => {},
         };
       },

@@ -18,6 +18,7 @@ const unusedAcquirer: ToolAcquirer = {
 };
 
 const unusedLauncher: ChildProcessLauncher = {
+  terminateAll() {},
   launch: () => {
     throw new Error("the registry must not launch a process when it is built");
   },
@@ -81,6 +82,7 @@ describe("the default registry", () => {
           },
         };
         const launcher: ChildProcessLauncher = {
+          terminateAll() {},
           launch: (command) => {
             launched.push(command[0] ?? "");
             throw new Error("no child in this test");

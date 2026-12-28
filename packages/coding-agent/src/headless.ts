@@ -61,6 +61,7 @@ export interface HeadlessOptions {
   readonly launcher: ChildProcessLauncher;
   // Aborting it dispatches `cancel`; a string abort reason becomes the cancellation reason.
   readonly signal: AbortSignal;
+  readonly onFatal?: (error: unknown) => never;
   // Called once the Agent Run can take `cancel`.
   readonly onRunOpened?: () => void;
   // Seam for tests: what opens the Agent Run. Defaults to the real factory.
@@ -644,10 +645,15 @@ export async function runHeadlessWithDirectory(
     if (text !== "") stdout(text.endsWith("\n") ? text : `${text}\n`);
     stderr(describeOutcome(result));
     stderr(describeUsage(result.usage, agentRunCost));
-    if (logFailure !== undefined)
-      stderr(internalError(`events.jsonl is incomplete: ${logFailure}`));
+    if (logFailure !== undefined) {
+      const message = `events.jsonl is incomplete: ${logFailure}`;
+      options.onFatal?.(new Error(message));
+      stderr(internalError(message));
+    }
     if (resultFailure !== undefined) {
-      stderr(internalError(`result.json was not written: ${resultFailure}`));
+      const message = `result.json was not written: ${resultFailure}`;
+      options.onFatal?.(new Error(message));
+      stderr(internalError(message));
       return { exitCode: 70, result };
     }
     return { exitCode, result };
@@ -657,6 +663,7 @@ export async function runHeadlessWithDirectory(
       files = undefined;
       await removeCreated(createdDirectories);
     }
+    options.onFatal?.(error);
     stderr(internalError(messageOf(error)));
     return { exitCode: 70 };
   } finally {

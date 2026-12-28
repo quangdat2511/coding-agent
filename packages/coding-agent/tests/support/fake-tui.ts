@@ -84,6 +84,7 @@ export function fakeTui(onUpdate?: (model: TuiModel, count: number) => void): Fa
           latest = next;
           onUpdate?.(next, ++count);
         },
+        emergencyTeardown() {},
         async unmount() {
           atUnmount = latest;
         },

@@ -699,6 +699,7 @@ describe("refusing to start", () => {
   it("without git on PATH", async () => {
     // A launcher that cannot find its executable fails the way a missing git does.
     const missing: ChildProcessLauncher = {
+      terminateAll() {},
       launch: (command, options) =>
         launcher.launch(["coding-agent-no-such-git", ...command.slice(1)], options),
     };

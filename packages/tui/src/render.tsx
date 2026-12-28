@@ -1,3 +1,4 @@
+import { writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { render } from "ink";
 import { wantedAutocompleteRows } from "./autocomplete.ts";
@@ -187,6 +188,8 @@ export interface TuiOptions {
 // What the TUI shows and how it reads keys. renderTui fills in keySet and hints from the platform;
 // tests pass them.
 export interface TuiProps {
+  readonly onWriteError?: (error: unknown) => void;
+  readonly onEmergencyReady?: (teardown: TuiHandle["emergencyTeardown"]) => void;
   readonly model: TuiModel;
   readonly handlers: TuiHandlers;
   readonly keySet: KeySet;
@@ -250,46 +253,20 @@ type DisplayToggle = "details" | "thinking";
 
 // `keySet` defaults to the Windows set on Windows and under WSL, and `hints` to symbols on macOS and
 // words elsewhere (ADR 0009 §8.1).
-export function renderTui(props: {
-  model: TuiModel;
-  handlers: TuiHandlers;
-  keySet?: KeySet;
-  hints?: HintStyle;
-  startInPicker?: boolean;
-  onExtensionShortcut?: (command: string) => void | Promise<void>;
-  onShortcutConflicts?: (conflicts: readonly ShortcutConflict[]) => void;
-  onKeyBindingProblems?: (problems: readonly KeyBindingProblem[]) => void;
-  onRequestArgumentCompletions?: (
-    command: string,
-    argumentPrefix: string,
-    signal: AbortSignal,
-  ) => Promise<readonly TuiArgumentCompletionItem[] | null>;
-}): TuiHandle {
+export function renderTui(
+  props: Omit<TuiProps, "keySet" | "hints"> & Partial<Pick<TuiProps, "keySet" | "hints">>,
+): TuiHandle {
   const streams = { stdout: process.stdout, stdin: process.stdin };
-  const { update, unmount } = mountTui(
+  const { update, unmount, emergencyTeardown } = mountTui(
     {
-      model: props.model,
-      handlers: props.handlers,
+      ...props,
       keySet: props.keySet ?? detectKeySet(process.platform, process.env),
       hints: props.hints ?? detectHintStyle(process.platform),
-      ...(props.startInPicker === true ? { startInPicker: true } : {}),
-      ...(props.onExtensionShortcut === undefined
-        ? {}
-        : { onExtensionShortcut: props.onExtensionShortcut }),
-      ...(props.onShortcutConflicts === undefined
-        ? {}
-        : { onShortcutConflicts: props.onShortcutConflicts }),
-      ...(props.onKeyBindingProblems === undefined
-        ? {}
-        : { onKeyBindingProblems: props.onKeyBindingProblems }),
-      ...(props.onRequestArgumentCompletions === undefined
-        ? {}
-        : { onRequestArgumentCompletions: props.onRequestArgumentCompletions }),
     },
     streams,
     { kittyKeyboard: true },
   );
-  return { update, unmount };
+  return { update, unmount, emergencyTeardown };
 }
 
 const NO_THINKING_LEVELS = "This model declares no Thinking Levels. Using default.";
@@ -2235,6 +2212,49 @@ export function mountTui(
   // unmount. Deciding from isTTY alone renders the same way whether or not CI is set.
   const interactive = Boolean(streams.stdout.isTTY);
   const { stdin, stdout } = streams;
+  let closed = false;
+  let unsubscribeExit: (() => void) | undefined;
+  // Bind stream methods to their real receiver (including native Bun streams).
+  const guardedStdout = new Proxy(stdout, {
+    get(target, key) {
+      const value = Reflect.get(target, key);
+      if (key !== "write") return typeof value === "function" ? value.bind(target) : value;
+      return (...args: unknown[]) => {
+        if (closed) return true;
+        try {
+          return Reflect.apply(target.write, target, args);
+        } catch (error) {
+          if (!props.onWriteError) throw error;
+          props.onWriteError(error);
+          return false;
+        }
+      };
+    },
+  });
+  function emergencyTeardown({ terminalDead = false } = {}) {
+    if (closed) return;
+    closed = true;
+    unmounted = Promise.resolve();
+    clearInterval(spinner);
+    stdout.off("resize", redraw);
+    unsubscribeExit?.();
+    autocomplete.dispose();
+    if (terminalDead || !interactive) return;
+    // ConPTY stops forwarding VT sequences as soon as cooked mode is restored.
+    const resets =
+      "\x1b[?1000l\x1b[?1006l\x1b[?2004l" +
+      (options.kittyKeyboard ? "\x1b[<u" : "") +
+      "\x1b[?1049l\x1b[?25h";
+    try {
+      if (stdout === process.stdout) writeSync(1, resets);
+      else stdout.write(resets);
+    } catch {}
+    try {
+      if (stdin.isTTY && stdin.isRaw) stdin.setRawMode(false);
+    } catch {}
+    stdin.pause();
+  }
+  props.onEmergencyReady?.(emergencyTeardown);
   const enterRawMode = options.kittyKeyboard && interactive && stdin.isTTY && !stdin.isRaw;
   try {
     // Ink sends the kitty query when it creates the renderer. Its input hooks take ownership of
@@ -2243,7 +2263,10 @@ export function mountTui(
     // An empty tree enters the alternate screen without drawing anything, so the cursor can be
     // moved before the first frame.
     instance = render(null, {
-      stdout,
+      stdout: guardedStdout,
+      onExitHook: (detach) => {
+        unsubscribeExit = detach;
+      },
       stdin,
       interactive,
       alternateScreen: true,
@@ -2254,7 +2277,7 @@ export function mountTui(
       exitOnCtrlC: false,
       kittyKeyboard: options.kittyKeyboard ? { mode: "auto" } : undefined,
     });
-    if (interactive) stdout.write(CURSOR_HOME);
+    if (interactive) guardedStdout.write(CURSOR_HOME);
     trackArrivals();
     draw();
     if (props.startInPicker === true) {
@@ -2278,6 +2301,7 @@ export function mountTui(
   const mounted = instance;
   reportConflicts();
   return {
+    emergencyTeardown,
     update(next) {
       // A new Approval or Extension Dialog on top restarts the wait for a quiet keyboard, so a key
       // already on its way when the overlay opens decides nothing.

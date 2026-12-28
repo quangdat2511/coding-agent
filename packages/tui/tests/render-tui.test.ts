@@ -519,20 +519,19 @@ describe("renderTui", () => {
     expect(terminal.terminal.buffer.active.cursorY).toBe(1);
   });
 
-  it.each(["exit", "crash"])("resets mouse modes before raw mode on process %s", async (ending) => {
-    const script = String.raw`
+  it.each(["exit", "crash", "dead"])(
+    "restores only live terminals on process %s",
+    async (ending) => {
+      const script = `
       import { writeSync } from "node:fs";
       import { mountTui } from ${JSON.stringify(import.meta.resolve("../src/render.tsx"))};
       import { createTestTerminal } from ${JSON.stringify(import.meta.resolve("./support/terminal.ts"))};
       const terminal = createTestTerminal(40, 10);
       const { stdout } = terminal.streams;
+      let recording = false;
       const write = stdout.write;
       stdout.write = (chunk, ...options) => {
-        for (const mode of [1000, 1006]) {
-          if (String(chunk).includes("\u001b[?" + mode + "l")) {
-            writeSync(1, mode + ":" + terminal.isRawMode() + "\n");
-          }
-        }
+        if (recording) writeSync(1, String(chunk));
         return Reflect.apply(write, stdout, [chunk, ...options]);
       };
       const tui = mountTui({
@@ -540,21 +539,38 @@ describe("renderTui", () => {
         handlers: { onAction: async () => ({ ok: true }) },
         keySet: "standard",
         hints: "words",
-      }, terminal.streams);
+      }, terminal.streams, {kittyKeyboard:true, env:{}});
       await tui.flush();
+      const {stdin} = terminal.streams;
+      const raw = stdin.setRawMode.bind(stdin);
+      stdin.setRawMode = enabled => { writeSync(1, "raw:"+enabled); return raw(enabled); };
+      stdin.pause = () => { writeSync(1, "pause"); return stdin; };
+      recording = true;
       if (${JSON.stringify(ending)} === "exit") process.exit(0);
-      setTimeout(() => { throw new Error("synthetic terminal crash"); }, 0);
+      tui.emergencyTeardown({terminalDead: ${JSON.stringify(ending)} === "dead"});
+      tui.emergencyTeardown();
+      process.exit(70);
     `;
-    const child = Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" });
-    const [output, diagnostic, code] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
-    expect(code).toBe(ending === "exit" ? 0 : 1);
-    if (ending === "crash") expect(diagnostic).toContain("error: synthetic terminal crash");
-    expect(output.match(/100[06]:(?:true|false)/g)).toEqual(["1000:true", "1006:true"]);
-  });
+      const child = Bun.spawn([process.execPath, "--no-env-file", "-e", script], {
+        env: {},
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [output, diagnostic, code] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      expect(diagnostic).toBe("");
+      expect(code).toBe(ending === "exit" ? 0 : 70);
+      if (ending === "exit") expect(output).toContain("\x1b[?1000l\x1b[?1006lraw:false");
+      if (ending === "dead") expect(output).toBe("");
+      if (ending === "crash")
+        expect(output).toBe(
+          "\x1b[?1000l\x1b[?1006l\x1b[?2004l\x1b[<u\x1b[?1049l\x1b[?25hraw:falsepause",
+        );
+    },
+  );
 
   it("starts the Session view on the first row when the shell left the cursor lower", async () => {
     const terminal = createTestTerminal(WIDTH, ROWS);

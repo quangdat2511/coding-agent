@@ -1,13 +1,17 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
+import { resolve } from "node:path";
 // Usage errors are decided before any configuration I/O. Headless `run` and the interactive
 // entry point open Agent Runs. `sessions`, `export` and `models` dispatch to separate CLI commands.
 import { errnoOf } from "@coding-agent/tools";
 import { checkAncestorCredentials } from "./ancestor-credentials.ts";
 import { BUILD_INFO, formatVersion } from "./build-info.ts";
+import { listenForCancellation } from "./cancellation.ts";
 import { createConfiguredChildLauncher } from "./child-launcher.ts";
 import { parseCommandLine } from "./command-line.ts";
+import { installCrashBoundary } from "./crash-boundary.ts";
+import type { CrashContext } from "./crash-log.ts";
 import { readProviderLoginStatuses, readStartupCredentials } from "./credentials-file.ts";
-import { diagnostic, redactorOfFlagDiagnostics } from "./diagnostics.ts";
+import { createAddOnlyRedactor, diagnostic, redactorOfFlagDiagnostics } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import { runExport } from "./export-command.ts";
 import { runHeadlessWithDirectory } from "./headless.ts";
@@ -25,13 +29,22 @@ import { printSessions } from "./sessions-command.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
 import { gitThrough } from "./worktree.ts";
 
-let terminalClosed = false;
+const cwd = process.cwd();
+const redactor = createAddOnlyRedactor(captureCredentialSnapshot(process.env));
+const context: CrashContext = {
+  home: codingAgentHome(process.env, cwd),
+  repoRoot: cwd,
+  env: process.env,
+  redact: redactor.redact,
+};
+const boundary = installCrashBoundary(context);
 
 // Process streams can fail by throwing, reporting a callback error, or emitting an error.
 function trackedWriter(stream: NodeJS.WriteStream) {
   let last = Promise.resolve();
   const failures = new Set<string | undefined>();
   const recordFailure = (error: unknown) => {
+    boundary.outputError(error);
     failures.add(errnoOf(error));
   };
   stream.on("error", recordFailure);
@@ -52,56 +65,25 @@ function trackedWriter(stream: NodeJS.WriteStream) {
     },
     written: async (): Promise<ExitCode | undefined> => {
       await last;
-      // Judged here, not in recordFailure: a closed terminal's EIO can arrive before its SIGHUP.
-      if (terminalClosed) failures.delete("EIO");
       if (failures.size === 0) return undefined;
       return [...failures].every((code) => code === "EPIPE") ? 0 : 2;
     },
   };
 }
 
+let interactiveCancellation: ReturnType<typeof listenForCancellation> | undefined;
 const stdout = trackedWriter(process.stdout);
 const stderr = trackedWriter(process.stderr);
-
-type CancellingSignal = "SIGINT" | "SIGTERM" | "SIGHUP";
-
-// A first signal cancels, as soon as an Agent Run can take `cancel`. A repeated one while none
-// can ends the process, so a run stuck before its Agent Run opens can still be stopped. The
-// interactive path adds SIGHUP, a closed terminal, so its Session lock is released as on the
-// other two (ADR 0009 §5.5); headless keeps SIGINT and SIGTERM.
-function listenForCancellation(signals: readonly CancellingSignal[]) {
-  const cancellation = new AbortController();
-  let runOpened = false;
-  const stopListening = () => {
-    for (const signal of signals) process.off(signal, onSignal);
-  };
-  function onSignal(signal: CancellingSignal) {
-    if (signal === "SIGHUP") terminalClosed = true;
-    if (cancellation.signal.aborted && !runOpened) {
-      stopListening();
-      process.kill(process.pid, signal);
-      return;
-    }
-    cancellation.abort(signal);
-  }
-  for (const signal of signals) process.on(signal, onSignal);
-  return {
-    signal: cancellation.signal,
-    onRunOpened: () => {
-      runOpened = true;
-    },
-    stopListening,
-  };
-}
 
 async function main(
   argv: readonly string[],
   cwd: string,
   env: Readonly<Record<string, string | undefined>>,
-): Promise<number> {
+): Promise<ExitCode> {
   // The Harbor adapter compares this line with artifact-manifest.json (ADR 0005 §6). It opens no
   // Agent Run and starts no child, so it needs no hardening.
   if (argv.length === 1 && argv[0] === "--version") {
+    context.command = "version";
     stdout.write(`${formatVersion(BUILD_INFO)}\n`);
     return 0;
   }
@@ -111,13 +93,18 @@ async function main(
     stderr.write(`${diagnostic(redact(parsed.message))}\n${parsed.usage}\n`);
     return 2;
   }
+  context.command = parsed.command;
   if (parsed.command === "help") {
     stdout.write(`${parsed.usage}\n`);
     return 0;
   }
-  // Read the single user-level Models File once after argument parsing and before credential
-  // capture for interactive, run, and models; sessions/version/usage paths never read it (CDA-254).
-  const home = codingAgentHome(env, cwd);
+  // Cover interactive startup too, including a stall before the TUI can accept input.
+  if (parsed.command === "interactive")
+    interactiveCancellation = listenForCancellation(true, boundary.force);
+  const home = context.home;
+  context.repoRoot = resolve(cwd, parsed.args.repoRoot);
+  if (parsed.command === "run")
+    context.flags = { profile: parsed.args.profile, approvalPolicy: parsed.args.approvalPolicy };
   let modelsFile: ModelsFileResult | undefined;
   if (parsed.command === "interactive" || parsed.command === "run" || parsed.command === "models") {
     modelsFile = await readModelsFile(home);
@@ -126,6 +113,7 @@ async function main(
   // Snapshot credentials into a closure and scrub process.env immediately after argument parsing,
   // before any extension module, session reader, or TUI code executes (ADR 0001 §8, CDA-257).
   const credentials = captureCredentialSnapshot(env, process.platform, scrubEnvVars);
+  for (const credential of credentials) redactor.add(credential);
   scrubProcessCredentials(process.env, process.platform, scrubEnvVars);
   const commandContext = { cwd, env, credentials, stdout: stdout.write, stderr: stderr.write };
   const columns = process.stdout.isTTY ? process.stdout.columns : undefined;
@@ -146,12 +134,9 @@ async function main(
   // CAP_SYS_PTRACE drop below applies to "auto-approve" only.
   const hardened = markProcessNonDumpable();
   if (!hardened.ok) {
-    stderr.write(
-      diagnostic(
-        `cannot mark the process non-dumpable, so no child can be started safely: ${hardened.message}`,
-      ),
+    throw new Error(
+      `cannot mark the process non-dumpable, so no child can be started safely: ${hardened.message}`,
     );
-    return 70;
   }
   const credentialsFile =
     parsed.command === "run" || parsed.command === "interactive"
@@ -178,15 +163,17 @@ async function main(
       variables: credentialVariablesWith(scrubEnvVars),
     });
     if (!ancestors.ok) {
+      if (ancestors.code !== "CREDENTIAL_IN_ANCESTOR") throw new Error(ancestors.message);
       stderr.write(diagnostic(ancestors.message));
-      return ancestors.code === "CREDENTIAL_IN_ANCESTOR" ? 2 : 70;
+      return 2;
     }
     // ADR 0001 §8, CDA-121 amendment. A child that holds CAP_SYS_PTRACE can read a Coding Agent
     // process that is non-dumpable, so the capability goes before the first child.
     const dropped = dropPtraceCapability();
     if (!dropped.ok) {
+      if (dropped.code !== "CAPABILITY_REMAINS") throw new Error(dropped.message);
       stderr.write(diagnostic(dropped.message));
-      return dropped.code === "CAPABILITY_REMAINS" ? 2 : 70;
+      return 2;
     }
   }
   const children = createConfiguredChildLauncher(scrubEnvVars);
@@ -194,6 +181,7 @@ async function main(
     stderr.write(diagnostic(children.message));
     return 2;
   }
+  boundary.setLauncher(children.launcher);
   if (parsed.command === "sessions") {
     const git = gitThrough(children.launcher);
     return await printSessions({ args: parsed.args, ...commandContext, columns, git });
@@ -209,6 +197,7 @@ async function main(
       env,
       home,
       credentials,
+      redactor,
       ...(modelsFile === undefined ? {} : { modelsFile }),
       readLoginStatuses: () => readProviderLoginStatuses(home),
       launcher: children.launcher,
@@ -216,11 +205,10 @@ async function main(
       stderr: stderr.write,
     });
   }
-  const cancellation = listenForCancellation(
-    parsed.command === "interactive" ? ["SIGINT", "SIGTERM", "SIGHUP"] : ["SIGINT", "SIGTERM"],
-  );
+  const cancellation = interactiveCancellation ?? listenForCancellation(false, boundary.force);
   try {
     const providerDirectory = createProviderDirectoryStartup(credentials, {
+      redactor,
       ...(modelsFile === undefined ? {} : { modelsFile }),
       ...(credentialsFile === undefined ? {} : { credentialsFile }),
       launcher: children.launcher,
@@ -242,7 +230,7 @@ async function main(
           launcher: children.launcher,
           signal: cancellation.signal,
           isTerminal: Boolean(process.stdin.isTTY && process.stdout.isTTY),
-          onReady: cancellation.onRunOpened,
+          boundary: boundary.tui,
         },
         providerDirectory,
       );
@@ -257,28 +245,28 @@ async function main(
         launcher: children.launcher,
         signal: cancellation.signal,
         onRunOpened: cancellation.onRunOpened,
+        onFatal: boundary.fatal,
       },
       providerDirectory,
     );
     return exitCode;
   } finally {
-    // The run has written its files, so a later signal ends the process the default way.
-    cancellation.stopListening();
+    if (!interactiveCancellation) cancellation.stopListening();
   }
 }
 
-// Keep the 70 fallback, since an uncaught throw exits 1, a failed Agent Result.
-let exitCode: number;
-try {
-  exitCode = await main(process.argv.slice(2), process.cwd(), process.env);
-} catch (error) {
-  const reason = error instanceof Error ? error.message : String(error);
-  stderr.write(diagnostic(`internal error: ${reason}`));
-  exitCode = 70;
-}
+const exitCode = await main(process.argv.slice(2), cwd, process.env).catch((error) =>
+  boundary.fatal(error),
+);
+if (exitCode === 70) boundary.fatal(new Error("Internal failure"));
 // Work that outlived the Agent Result would hold the process open, so it exits once its output is
 // written: `process.exit()` drops piped output whose write has not called back yet.
 const [stdoutFailure, stderrFailure] = await Promise.all([stdout.written(), stderr.written()]);
-if (stdoutFailure === 2 || stderrFailure === 2) exitCode = 2;
-else exitCode = stdoutFailure ?? stderrFailure ?? exitCode;
-process.exit(exitCode);
+interactiveCancellation?.stopListening();
+process.exit(
+  stdoutFailure === 2 || stderrFailure === 2
+    ? 2
+    : interactiveCancellation?.signal.aborted
+      ? 130
+      : (stdoutFailure ?? stderrFailure ?? exitCode),
+);

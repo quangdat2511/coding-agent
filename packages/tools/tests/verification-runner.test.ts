@@ -225,6 +225,7 @@ describe("bounding the verification command", () => {
 function countingLauncher(inner: ChildProcessLauncher = launcher) {
   const started: (readonly string[])[] = [];
   const counting: ChildProcessLauncher = {
+    terminateAll() {},
     launch: (argv, options) => {
       started.push(argv);
       return inner.launch(argv, options);
@@ -406,6 +407,7 @@ describe("a command that cannot run", () => {
 
   it("reports a shell that cannot be started as launch_failed instead of rejecting", async () => {
     const throwing: ChildProcessLauncher = {
+      terminateAll() {},
       launch: () => {
         throw new Error("ENOENT: no such file or directory, posix_spawn '/bin/bash'");
       },
@@ -441,6 +443,7 @@ describe("a command that cannot run", () => {
 // the check slow without a command that is slow to parse.
 function slowSyntaxCheck(standIn: string): ChildProcessLauncher {
   return {
+    terminateAll() {},
     launch: (argv, options) =>
       argv[1] === "-n"
         ? launcher.launch([argv[0] ?? "", "-c", standIn], options)

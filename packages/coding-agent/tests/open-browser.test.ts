@@ -21,6 +21,7 @@ it("passes the URL as one argument to a program that is no shell", () => {
 
 it("ignores a browser that cannot be started", () => {
   const launcher = {
+    terminateAll() {},
     launch: () => {
       throw new Error("ENOENT");
     },

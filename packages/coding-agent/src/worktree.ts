@@ -3,11 +3,11 @@ import { homedir } from "node:os";
 import { isAbsolute, join, posix, relative, resolve, win32 } from "node:path";
 import { type ChildProcessLauncher, errnoOf, normalizeWindowsShellPath } from "@coding-agent/tools";
 import { firstLineOf, lines } from "./git-output.ts";
-import { ownerRecord, shownPath } from "./session-lock.ts";
+import { shownPath } from "./session-lock.ts";
 import { keyedFolderName, repoRootKey } from "./sessions-folder.ts";
 import { copyWorktreeIncludes, type IncludeCopy, includeCopyNotice } from "./worktree-include.ts";
 import { generateWorktreeName, type RandomBytes } from "./worktree-name.ts";
-import { cleanUpWorktree, removalGuardPath, waitForRemoval } from "./worktree-removal.ts";
+import { removalGuardPath, waitForRemoval } from "./worktree-removal.ts";
 
 // `coding-agent --worktree [name]` (ADR 0009 §6): the interactive path works in a git worktree of
 // its own under `<CODING_AGENT_HOME>/worktrees/<folder>/<name>/`, on the branch
@@ -189,11 +189,8 @@ export interface OpenWorktreeOptions {
   readonly afterLostRace?: () => void;
   // A signal during `git worktree add` ends the start there: no retry and no new name. It also
   // ends a wait on another Coding Agent's removal of the Worktree. A signal during the
-  // `.worktreeinclude` copy stops the copy and cleans the Worktree up as Quit does (§6.8).
+  // `.worktreeinclude` copy stops the copy and preserves the Worktree (ADR 0022 §3).
   readonly signal?: AbortSignal;
-  // The Session's id, which the removal guard's owner record holds when a signal undoes the
-  // Worktree (§6.9). Undefined uses a random one.
-  readonly sessionId?: string;
   // Standard error, for the line that says the start waits on a removal (§6.9).
   readonly stderr?: (text: string) => void;
   readonly random?: RandomBytes;
@@ -398,7 +395,7 @@ async function open(options: OpenWorktreeOptions): Promise<OpenWorktreeResult> {
     // nothing for a reopened one. A start that reopens it meanwhile finds the same root missing and
     // refuses, so nothing of its own is lost.
     if (!(await isDirectory(sessionRoot))) {
-      if (opened.outcome !== "reopened") {
+      if (opened.outcome !== "reopened" && !options.signal?.aborted) {
         await git(["worktree", "remove", "--force", path], topLevel);
         if (opened.outcome === "created") {
           await git(["branch", "-D", `${WORKTREE_BRANCH_PREFIX}${name}`], topLevel);
@@ -421,24 +418,7 @@ async function open(options: OpenWorktreeOptions): Promise<OpenWorktreeResult> {
             to: path,
             ...(options.signal === undefined ? {} : { signal: options.signal }),
           });
-    // A signal during the copy undoes the Worktree. Kept, it would be reopened next time, and a
-    // reopen copies nothing, so the files that the copy missed would never come. Another start can
-    // reopen the Worktree while the copy runs, so the undo is §6.8's cleanup under §6.9's removal
-    // guard: it keeps the Worktree and its branch when anything would be lost, or when another
-    // Coding Agent holds a Session lock in it. The signal is not passed on, since it has already
-    // aborted and would keep the Worktree.
-    if (copy !== undefined && options.signal?.aborted === true) {
-      await cleanUpWorktree({
-        git,
-        home: options.home,
-        name,
-        path,
-        commonDir: repository.commonDir,
-        record: ownerRecord({
-          repoRoot: sessionRoot,
-          sessionId: options.sessionId ?? crypto.randomUUID(),
-        }),
-      });
+    if (options.signal?.aborted) {
       return { ok: false, message: `--worktree ${name}: cancelled`, cancelled: true };
     }
 

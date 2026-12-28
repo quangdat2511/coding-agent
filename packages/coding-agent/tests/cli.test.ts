@@ -694,7 +694,9 @@ describe("the coding-agent executable", () => {
 
         expect(exitCode).toBe(70);
         expect(stdout).toBe("");
-        expect(stderr).toBe("coding-agent: internal error: forced by the test, key [redacted]\n");
+        expect(stderr).toStartWith(
+          "coding-agent: internal error: forced by the test, key [redacted]\ncoding-agent: crash log written to ",
+        );
         expect(await readdir(directory)).toEqual(["repo"]);
       });
     },

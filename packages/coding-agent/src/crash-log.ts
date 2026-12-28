@@ -1,0 +1,204 @@
+import { randomBytes } from "node:crypto";
+import { lstatSync, mkdirSync, readdirSync, unlinkSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join } from "node:path";
+import { errnoOf } from "@coding-agent/tools";
+import { BUILD_INFO } from "./build-info.ts";
+import type { ParseCommandLineResult } from "./command-line.ts";
+import { type Redact, withoutControls } from "./diagnostics.ts";
+import { createOwnerOnlyFile } from "./files.ts";
+import { shownPath } from "./session-lock.ts";
+
+export interface CrashContext {
+  readonly home: string;
+  repoRoot: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly redact: Redact;
+  command?: Extract<ParseCommandLineResult, { ok: true }>["command"] | "version";
+  flags?: { profile: "terminalbench" | "default"; approvalPolicy: "ask" | "auto-approve" };
+}
+
+export type Trigger = "uncaughtException" | "unhandledRejection" | "mainCatch";
+
+function sanitizer({ home, repoRoot, redact }: CrashContext): Redact {
+  const paths = [
+    { path: repoRoot, label: "<REPO>" },
+    { path: home, label: "<CODING_AGENT_HOME>" },
+    { path: homedir(), label: "<HOME>" },
+  ]
+    .filter(({ path }) => path.length > 1)
+    .sort((a, b) => b.path.length - a.path.length)
+    .map(({ path, label }) => ({
+      pattern: new RegExp(
+        path
+          .split(/[\\/]/)
+          .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+          .join("[\\\\/]"),
+        process.platform === "win32" ? "gi" : "g",
+      ),
+      label,
+    }));
+  return (text) => {
+    let clean = redact(withoutControls(text))
+      .replace(
+        /\b(authorization|x-api-key|api-key|cookie|set-cookie)\s*:[^\n]*/gi,
+        "$1: [redacted]",
+      )
+      .replace(/\bBearer[ \t]+[^\s,;]+/gi, "Bearer [redacted]")
+      .replace(/\b(api_key|token|access_token)=[^&#\s]*/gi, "$1=[redacted]");
+    for (const { pattern, label } of paths) clean = clean.replace(pattern, label);
+    return clean;
+  };
+}
+
+function bounded(text: string, limit: number) {
+  return text.length > limit ? `${text.slice(0, limit)}[truncated]` : text;
+}
+
+// Never enumerate an exception or invoke a thrown object's toJSON or toString.
+function describe(error: unknown, clean: Redact) {
+  const seen = new Set<unknown>();
+  function visit(value: unknown, depth: number): Record<string, unknown> {
+    if (depth > 5 || seen.has(value) || seen.size >= 32) return { message: "[truncated]" };
+    if (!value || typeof value !== "object")
+      return {
+        name: "Error",
+        message: bounded(clean(typeof value === "string" ? value : "Unknown error"), 2048),
+      };
+    seen.add(value);
+    const read = (key: string): unknown => {
+      try {
+        return Reflect.get(value, key);
+      } catch {
+        return undefined;
+      }
+    };
+    const info: Record<string, unknown> = { name: "Error", message: "Unknown error" };
+    for (const key of ["name", "message", "code", "errno", "syscall", "status", "stack"]) {
+      const field = read(key);
+      if (typeof field === "string") {
+        const text = clean(field);
+        if (key === "stack") {
+          const lines = text.split("\n", 65);
+          if (lines.length > 64) lines.splice(63, 2, "[truncated]");
+          info.stack = bounded(lines.join("\n"), 12000);
+        } else info[key] = bounded(text, key === "message" ? 2048 : 256);
+      } else if (typeof field === "number" && ["code", "errno", "status"].includes(key))
+        info[key] = field;
+    }
+    const cause = read("cause");
+    if (cause !== undefined) info.cause = visit(cause, depth + 1);
+    const errors = read("errors");
+    if (Array.isArray(errors)) {
+      const aggregate = [];
+      for (let i = 0; i < Math.min(5, errors.length); i++)
+        aggregate.push(visit(errors[i], depth + 1));
+      info.aggregateErrors = aggregate;
+    }
+    return info;
+  }
+  return visit(error, 0);
+}
+
+function retainNewest(directory: string) {
+  try {
+    const logs = readdirSync(directory)
+      .filter((name) => /^crash-.*\.json$/.test(name))
+      .sort();
+    for (const name of logs.slice(0, -20)) {
+      try {
+        unlinkSync(join(directory, name));
+      } catch {}
+    }
+  } catch {}
+}
+
+function terminalEnv(env: CrashContext["env"]) {
+  const { TERM, TERM_PROGRAM, COLORTERM, NO_COLOR, CI, SHELL, CODING_AGENT_OFFLINE } = env;
+  return {
+    TERM,
+    TERM_PROGRAM,
+    COLORTERM,
+    NO_COLOR,
+    CI,
+    SHELL: SHELL && basename(SHELL),
+    CODING_AGENT_OFFLINE,
+  };
+}
+
+const singleLine = (text: string) => text.replace(/[\r\n\t\u2028\u2029]+/g, " ");
+
+export function writeCrashLog(
+  context: CrashContext,
+  trigger: Trigger,
+  error: unknown,
+  origin?: string,
+  create = createOwnerOnlyFile,
+): string {
+  const clean = sanitizer(context);
+  const info = describe(error, clean);
+  const message = singleLine(String(info.message));
+  const banner = `coding-agent: internal error: ${message}\ncoding-agent: crash log `;
+  try {
+    const { home, repoRoot, command, flags, env } = context;
+    const timestamp = new Date().toISOString();
+    const payload = {
+      schemaVersion: 1,
+      timestamp,
+      trigger,
+      origin,
+      exitCode: 70,
+      runtime: {
+        ...BUILD_INFO,
+        bunVersion: process.versions.bun,
+        platform: process.platform,
+        arch: process.arch,
+        pid: process.pid,
+        isCompiledBinary: BUILD_INFO.commit !== null,
+        entryMode:
+          command === "interactive" ? "interactive" : command === "run" ? "headless" : "cli",
+        subcommand: command,
+        flags: flags ?? {},
+        repoRootBasename: basename(repoRoot),
+      },
+      terminal: {
+        stdinIsTTY: !!process.stdin.isTTY,
+        stdoutIsTTY: !!process.stdout.isTTY,
+        stderrIsTTY: !!process.stderr.isTTY,
+        columns: process.stdout.columns,
+        rows: process.stdout.rows,
+        env: terminalEnv(env),
+      },
+    };
+    const envelope = JSON.parse(
+      JSON.stringify(payload, (_, v) => (typeof v === "string" ? bounded(clean(v), 256) : v)),
+    );
+    let json = JSON.stringify({ ...envelope, error: info }, null, 2);
+    if (Buffer.byteLength(json) > 65536) {
+      json = JSON.stringify(
+        { ...envelope, error: { name: info.name, message: info.message, stack: "[truncated]" } },
+        null,
+        2,
+      );
+    }
+    if (Buffer.byteLength(json) > 65536) throw new Error("oversize");
+    const directory = join(home, "logs");
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    // Rotation must never follow a logs symlink into a workspace or output directory.
+    if (!lstatSync(directory).isDirectory()) throw new Error("invalid logs directory");
+    const file = join(
+      directory,
+      `crash-${timestamp.replace(/[-:.]/g, "")}-${process.pid}-${randomBytes(2).toString("hex")}.json`,
+    );
+    create(file, json);
+    retainNewest(directory);
+    return `${banner}written to ${singleLine(clean(shownPath(file, homedir())))}\n`;
+  } catch (reason) {
+    return (
+      banner +
+      "could not be written: " +
+      singleLine(clean(errnoOf(reason) ?? "unknown error")) +
+      "\n"
+    );
+  }
+}

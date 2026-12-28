@@ -1,0 +1,46 @@
+type Signal = "SIGINT" | "SIGTERM" | "SIGHUP";
+
+interface ProcessSignalTarget {
+  prependListener(signal: Signal, handler: (signal: Signal) => void): unknown;
+  off(signal: Signal, handler: (signal: Signal) => void): unknown;
+}
+
+export function listenForCancellation(
+  interactive: boolean,
+  force: () => void,
+  target: ProcessSignalTarget = process,
+  platform: NodeJS.Platform = process.platform,
+  schedule = (action: () => void, ms: number) => setTimeout(action, ms),
+) {
+  const signals: Signal[] = ["SIGINT", "SIGTERM"];
+  if (interactive && platform !== "win32") signals.push("SIGHUP");
+  const cancellation = new AbortController();
+  let runOpened = false;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  const listen = () => {
+    for (const signal of signals) target.prependListener(signal, onSignal);
+  };
+  function stopListening() {
+    clearTimeout(deadline);
+    for (const signal of signals) target.off(signal, onSignal);
+  }
+  function onSignal(signal: Signal) {
+    if (interactive) {
+      if (cancellation.signal.aborted) return force();
+      deadline = schedule(force, 8000);
+    } else if (!runOpened) {
+      // Until a headless run can take cancel, leave the next signal to the OS.
+      stopListening();
+    }
+    cancellation.abort(signal);
+  }
+  listen();
+  return {
+    signal: cancellation.signal,
+    stopListening,
+    onRunOpened() {
+      if (!interactive && !runOpened && cancellation.signal.aborted) listen();
+      runOpened = true;
+    },
+  };
+}

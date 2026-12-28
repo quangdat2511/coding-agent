@@ -21,6 +21,7 @@ const windowsHost: ShellHost = {
   isExecutable: (path) => path === pwsh,
 };
 const unusedLauncher: ChildProcessLauncher = {
+  terminateAll() {},
   launch() {
     throw new Error("expected no process to be launched");
   },
@@ -80,6 +81,7 @@ function fakeLauncher({ exitCode, signalCode, waitForKill }: FakeExit = { exitCo
     "pid" | "stdout" | "stderr" | "exited" | "exitCode" | "signalCode" | "kill"
   >;
   const launcher: ChildProcessLauncher = {
+    terminateAll() {},
     launch(argv, options) {
       if (launches.length > 0) throw new Error("no taskkill executable in the fixture");
       launches.push({ argv, options });

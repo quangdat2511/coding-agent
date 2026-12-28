@@ -145,6 +145,7 @@ import {
 // startup to the end of the run, and a problem in a Settings File is a startup notice.
 
 export interface InteractiveOptions {
+  readonly boundary?: AttachOptions["boundary"];
   readonly args: InteractiveArgs;
   readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -348,7 +349,6 @@ export async function runInteractiveWithDirectory(
         afterLostRace: lookAgainForOthers,
         signal,
         stderr,
-        sessionId,
       });
       if (!opened.ok) {
         if (opened.cancelled === true || signal.aborted) return 130;
@@ -1256,6 +1256,7 @@ async function runSession(
   // `--resume` starts a new Session, as a plain start does, with the Session picker showing (§9.4).
   const { handle, detach } = attachTui(controller, render, {
     ...attachOptions,
+    boundary: options.boundary,
     startInPicker: options.args.pickSession === true,
   });
   // After the TUI is up, and not awaited: the Prompt takes input while rg and fd download.
@@ -1281,5 +1282,5 @@ async function runSession(
   await controller.idle();
   detach();
   await handle.unmount();
-  return code;
+  return signal.aborted ? 130 : code;
 }

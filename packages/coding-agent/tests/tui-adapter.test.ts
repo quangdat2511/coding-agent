@@ -85,6 +85,7 @@ describe("attachTui slashCommands and argument completions", () => {
         update(next) {
           latestModel = next;
         },
+        emergencyTeardown() {},
         async unmount() {},
       };
     });
@@ -157,7 +158,7 @@ describe("attachTui slashCommands and argument completions", () => {
       controller,
       (props): TuiHandle => {
         capturedCallback = props.onRequestArgumentCompletions;
-        return { update() {}, async unmount() {} };
+        return { update() {}, emergencyTeardown() {}, async unmount() {} };
       },
       {
         requestArgumentCompletions: async (command, argumentPrefix, signal) => {
@@ -341,6 +342,7 @@ describe("attachTui ClientAction flows", () => {
         update(next) {
           latestModel = next;
         },
+        emergencyTeardown() {},
         async unmount() {},
       };
     });
@@ -440,6 +442,7 @@ describe("attachTui Manual Compaction", () => {
         update(next) {
           models.push(next);
         },
+        emergencyTeardown() {},
         async unmount() {},
       };
     });
@@ -486,7 +489,7 @@ describe("attachTui settings", () => {
     let handlers: TuiHandlers | undefined;
     const { detach } = attachTui(controller, (props): TuiHandle => {
       handlers = props.handlers;
-      return { update() {}, async unmount() {} };
+      return { update() {}, emergencyTeardown() {}, async unmount() {} };
     });
 
     try {
@@ -574,6 +577,7 @@ describe("attachTui Project Trust", () => {
           update(next) {
             latest = next;
           },
+          emergencyTeardown() {},
           async unmount() {},
         };
       },

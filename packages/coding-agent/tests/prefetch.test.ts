@@ -62,6 +62,7 @@ const manifest: ManagedToolsManifest = (() => {
 
 // Runs `tar` by writing both binaries into the extraction directory, and answers --version.
 const launcher: ChildProcessLauncher = {
+  terminateAll() {},
   launch(command) {
     const [program = "", ...rest] = command;
     let stdout = "";

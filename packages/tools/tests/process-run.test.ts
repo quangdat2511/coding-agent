@@ -160,6 +160,7 @@ describe("supervising a command", () => {
     controller.abort();
     let launched = false;
     const recordingLauncher: ChildProcessLauncher = {
+      terminateAll() {},
       launch: (argv, options) => {
         launched = true;
         return launcher.launch(argv, options);
@@ -289,6 +290,7 @@ describe("Windows process-tree termination path", () => {
         },
       } as unknown as import("../src/child-process.ts").ChildProcess;
       const failingLauncher: ChildProcessLauncher = {
+        terminateAll() {},
         launch: () => {
           if (failure === "launch failure") throw new Error("cannot start taskkill");
           return { exited: Promise.resolve(1) } as import("../src/child-process.ts").ChildProcess;
