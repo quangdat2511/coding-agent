@@ -8,7 +8,7 @@ import { bunLikeShebang, runProcess, withTemporaryDirectory } from "./process.ts
 import { REPLAY_FIXTURES_ENV_VAR, SENT_REQUESTS_ENV_VAR } from "./recorded-provider.ts";
 
 const renderSessionProcess = join(import.meta.dir, "render-session-process.ts");
-const fakeTuiProcess = join(import.meta.dir, "fake-tui-process.ts");
+export const fakeTuiProcess = join(import.meta.dir, "fake-tui-process.ts");
 const replayProvider = join(import.meta.dir, "replay-provider.ts");
 
 // The longest wait for one step, below the test's own timeout.
@@ -24,6 +24,9 @@ interface Look {
 export interface AgentFolders {
   readonly root: string;
   readonly env: Record<string, string>;
+  // Replaces the process and its recorded provider, for a compiled one or a test that serves the
+  // model itself.
+  readonly command?: readonly string[];
 }
 
 export const outcomes = (model: TuiModel) =>
@@ -31,25 +34,26 @@ export const outcomes = (model: TuiModel) =>
 
 export function startAgent(
   args: readonly string[],
-  { root, env }: AgentFolders,
+  {
+    root,
+    env,
+    command = [...bunLikeShebang, "--preload", replayProvider, fakeTuiProcess],
+  }: AgentFolders,
   fixtures: readonly string[],
   sentDir?: string,
 ) {
-  const child = Bun.spawn(
-    [...bunLikeShebang, "--preload", replayProvider, fakeTuiProcess, ...args],
-    {
-      cwd: root,
-      env: {
-        PATH: process.env.PATH ?? "",
-        ...env,
-        [REPLAY_FIXTURES_ENV_VAR]: fixtures.join(","),
-        ...(sentDir === undefined ? {} : { [SENT_REQUESTS_ENV_VAR]: sentDir }),
-      },
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: "pipe",
+  const child = Bun.spawn([...command, ...args], {
+    cwd: root,
+    env: {
+      PATH: process.env.PATH ?? "",
+      ...env,
+      [REPLAY_FIXTURES_ENV_VAR]: fixtures.join(","),
+      ...(sentDir === undefined ? {} : { [SENT_REQUESTS_ENV_VAR]: sentDir }),
     },
-  );
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   const stderr = new Response(child.stderr).text();
   const printed: string[] = [];
   // Lines that are not the driver's JSON, such as a warning from Bun, shown when a step fails.

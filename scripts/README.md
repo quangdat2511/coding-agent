@@ -43,7 +43,8 @@ imports still resolve to the package's own files, so a sibling import in any of 
 such as a runtime `@coding-agent/ai` import in `packages/tui/src/render.tsx`.
 The `coding-agent` composition root is intentionally excluded, but the check also bundles its
 headless path (`src/headless.ts`) and export path (`src/export-command.ts`), and fails when either
-imports the main `@coding-agent/tui` entry, `ink` or `react`. Type-only imports disappear
+imports the main `@coding-agent/tui` entry, `ink` or `react`, or when the headless path imports
+`@modelcontextprotocol/client`, also with a dynamic `import()`. Type-only imports disappear
 from the bundles. Build or parse errors also fail the command; temporary output is removed.
 
 ### CDA-38 acceptance demonstration

@@ -138,3 +138,24 @@ export function startOnTerminal(
     write: (data: string) => child.terminal?.write(data),
   };
 }
+
+// Compiles an entry as scripts/build-artifact.ts does, for this host, and hands back the path of the
+// executable, which Windows gives a suffix.
+export async function compileExecutable(entry: string, outfile: string): Promise<string> {
+  const executable = process.platform === "win32" ? `${outfile}.exe` : outfile;
+  const build = await runProcess([
+    process.execPath,
+    "build",
+    entry,
+    "--compile",
+    "--no-compile-autoload-dotenv",
+    "--no-compile-autoload-bunfig",
+    "--compile-autoload-package-json",
+    "--outfile",
+    executable,
+  ]);
+  if (build.exitCode !== 0) {
+    throw new Error(`bun build --compile failed (exit ${build.exitCode}):\n${build.stderr}`);
+  }
+  return executable;
+}

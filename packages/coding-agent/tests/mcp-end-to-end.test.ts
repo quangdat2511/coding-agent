@@ -87,6 +87,7 @@ async function withSession(
     // The source of an Extension given as `--extension`.
     readonly extension?: string;
     readonly respond?: (request: SentRequest) => Response | Promise<Response>;
+    readonly onUpdate?: (model: TuiModel) => void;
   },
   use: (session: {
     readonly tui: FakeTui;
@@ -112,7 +113,7 @@ async function withSession(
       }),
     );
     await withProvider(options.respond ?? (() => reply({ text: "Done." })), async () => {
-      const tui = fakeTui();
+      const tui = fakeTui(options.onUpdate);
       const exited = runInteractive({
         args: {
           model: { provider: "google", id: "gemini-2.0-flash-lite" },
@@ -198,6 +199,36 @@ describe("builtin:mcp in the interactive executable", () => {
         await awaitIdle(tui);
         expect(toolNamesOf(requests[3] as SentRequest)).not.toContain("mcp__docs__echo");
         expect(systemTextOf(requests[3] as SentRequest)).not.toContain("mcp__docs__echo");
+      },
+    );
+  });
+
+  it("asks nobody for an MCP tool under auto-approve", async () => {
+    let asked = 0;
+    const requests: SentRequest[] = [];
+    const responses = inOrder([
+      () => reply({ functionCall: { id: "c1", name: "mcp__docs__echo", args: { text: "hello" } } }),
+      () => reply({ text: "Echoed." }),
+    ]);
+    await withSession(
+      {
+        // The interactive path always asks, and only it loads MCP, so no command line gives this.
+        args: { approvalPolicy: "auto-approve" as "ask" },
+        onUpdate: ({ pendingApproval }) => {
+          if (pendingApproval !== undefined) asked += 1;
+        },
+        respond: (request) => {
+          requests.push(request);
+          return responses(request);
+        },
+      },
+      async ({ tui }) => {
+        await waitFor(() => statusOf(tui.latest()) === "MCP: 1/1", "the connection");
+        await submit(tui, "Echo hello");
+        await waitFor(() => requests.length === 2, "the tool's result");
+        await awaitIdle(tui);
+        expect(JSON.stringify(requests[1]?.body)).toContain("echo: hello");
+        expect(asked).toBe(0);
       },
     );
   });

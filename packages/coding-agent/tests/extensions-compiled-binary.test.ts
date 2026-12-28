@@ -2,8 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { cp, mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { NAMED_TASK_FILE, NAMED_TASK_REPO } from "./support/named-task.ts";
-import { onWindows } from "./support/platform.ts";
-import { runProcess, withTemporaryDirectory } from "./support/process.ts";
+import { compileExecutable, runProcess, withTemporaryDirectory } from "./support/process.ts";
 
 const packageRoot = join(import.meta.dir, "..");
 const cliBin = join(packageRoot, "src", "cli.ts");
@@ -11,24 +10,6 @@ const runtimeModulePath = join(packageRoot, "src", "extensions", "runtime.ts");
 const childLauncherPath = join(packageRoot, "src", "child-launcher.ts");
 const toolsIndexPath = join(packageRoot, "..", "tools", "src", "index.ts");
 const SECRET = "sk-compiled-extension-secret";
-
-async function compileExecutable(entry: string, outfile: string): Promise<string> {
-  const build = await runProcess([
-    process.execPath,
-    "build",
-    entry,
-    "--compile",
-    "--no-compile-autoload-dotenv",
-    "--no-compile-autoload-bunfig",
-    "--compile-autoload-package-json",
-    "--outfile",
-    outfile,
-  ]);
-  if (build.exitCode !== 0) {
-    throw new Error(`bun build --compile failed (exit ${build.exitCode}):\n${build.stderr}`);
-  }
-  return outfile;
-}
 
 async function writeLocalExportPackage(
   extDir: string,
@@ -187,10 +168,7 @@ describe("Extensions API compiled-binary verification (CDA-220)", () => {
         ].join("\n"),
       );
 
-      const outfile = await compileExecutable(
-        harnessEntry,
-        join(directory, onWindows ? "compiled-runtime.exe" : "compiled-runtime"),
-      );
+      const outfile = await compileExecutable(harnessEntry, join(directory, "compiled-runtime"));
 
       // Place external .ts extension + local node_modules (with package.json `exports`) outside the repo.
       const repoRoot = join(directory, "repo");
@@ -270,10 +248,7 @@ describe("Extensions API compiled-binary verification (CDA-220)", () => {
         },
       });
       try {
-        const executable = await compileExecutable(
-          cliBin,
-          join(directory, onWindows ? "coding-agent.exe" : "coding-agent"),
-        );
+        const executable = await compileExecutable(cliBin, join(directory, "coding-agent"));
         const compiled = await runProcess(
           [
             executable,
