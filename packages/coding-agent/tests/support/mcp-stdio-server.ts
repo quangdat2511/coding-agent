@@ -89,9 +89,9 @@ async function callTool(params: CallParams): Promise<object> {
   }
 }
 
-// Wherever the 40 KiB Output Budget cuts this text, it cuts through one of the secrets.
-const straddling = (): string =>
-  "x".repeat(39_000) + secret.repeat(Math.ceil(3_000 / Math.max(1, secret.length)));
+// Nothing but secrets, so that both cuts of the 40 KiB Output Budget go through one. There are enough
+// of them that the text is still over the budget once each is redacted.
+const straddling = (): string => secret.repeat(10_000);
 
 function readResource(uri: string): object {
   if (uri === "docs://logo") {
@@ -170,5 +170,5 @@ setInterval(() => {
 for await (const line of console) {
   if (line.trim() !== "") void receive(line);
 }
-record({ event: "stdin_closed" });
+record({ event: "stdin_closed", at: Date.now() });
 if (!behavior.stubborn) process.exit(0);

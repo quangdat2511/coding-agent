@@ -10,20 +10,24 @@ import { MCP_UNTRUSTED_REPO_NOTICE } from "../src/mcp/trust.ts";
 import { mounted, quit, TEST_MS } from "./support/fake-tui-driver.ts";
 import { toolNames } from "./support/loopback-model.ts";
 import {
+  awaitApproval,
   awaitMcpStatus,
   awaitNotice,
   callThroughModel,
+  closedInParallel,
   eventually,
   isAlive,
   mcpStatus,
   noticesOf,
   processesOf,
   repositoryFolder,
+  resolveApproval,
   stdioServer,
   stdioTool,
   submit,
   withMcpAgent,
   withMcpFolders,
+  withStubbornServers,
   writeMcpConfig,
 } from "./support/mcp-agent.ts";
 import { expectHeadlessIgnoresMcp } from "./support/mcp-headless.ts";
@@ -85,7 +89,7 @@ describe("the MCP Servers of a repository", () => {
 
 describe("the connections of a Session", () => {
   it(
-    "outlive /new and /resume, but not a call of the Agent Run before",
+    "outlive a cancelled call, /new and /resume",
     async () => {
       await withMcpFolders(async (folders) => {
         const docs = await stdioServer(folders.directory, "docs", {
@@ -96,18 +100,14 @@ describe("the connections of a Session", () => {
           const first = await awaitMcpStatus(agent, "MCP: 1/1");
           folders.model.willReply({ tool: "mcp__docs__hang", input: {} });
           await submit(agent, "Hang");
-          const { run, pendingApproval } = await agent.waitUntil(
-            (model) => model.pendingApproval !== undefined,
-            "an Approval",
-          );
-          const runId = run?.id ?? "";
-          const approvalId = pendingApproval?.approvalId ?? "";
-          await agent.act("run.resolveApproval", { runId, approvalId, decision: "allow" });
+          const { run } = await awaitApproval(agent);
+          await resolveApproval(agent, "allow");
           await eventually(
             async () => (await docs.received("tools/call")).length === 1,
             "the call that hangs",
           );
-          await agent.act("run.cancel", { runId });
+          // `/new` is refused while an Agent Run is active, so the person cancels it first.
+          await agent.act("run.cancel", { runId: run?.id ?? "" });
           await agent.waitUntil((model) => model.run === undefined, "the end of the Agent Run");
 
           expect(await submit(agent, "/new")).toMatchObject({ ok: true });
@@ -136,21 +136,11 @@ describe("the connections of a Session", () => {
   );
 
   it(
-    "all close and open again on /reload, however long a server takes to end",
+    "all close in parallel and open again on /reload, though no server ends by itself",
     async () => {
-      await withMcpFolders(async (folders) => {
-        const names = ["one", "two", "three"];
-        const servers = await Promise.all(
-          names.map((name) =>
-            stdioServer(folders.directory, name, { tools: [stdioTool("echo")], stubborn: true }),
-          ),
-        );
-        const pids = async () => (await Promise.all(servers.map(processesOf))).flat();
-        await writeMcpConfig(
-          folders.home,
-          Object.fromEntries(servers.map(({ config }, index) => [names[index], config])),
-        );
-        try {
+      await withStubbornServers(
+        { tools: [stdioTool("echo")] },
+        async ({ folders, servers, pids }) => {
           await withMcpAgent(folders, async (agent) => {
             await awaitMcpStatus(agent, "MCP: 3/3");
             const before = await pids();
@@ -161,16 +151,15 @@ describe("the connections of a Session", () => {
             // 4 s to close the servers, and 1 s to load the Extensions again.
             expect(Date.now() - started).toBeLessThan(5_000);
             await eventually(() => !before.some(isAlive), "end of the old servers");
+            expect(await closedInParallel(servers)).toBe(true);
             await awaitMcpStatus(agent, "MCP: 3/3");
             expect(await pids()).toHaveLength(6);
             await quit(agent);
           });
           const all = await pids();
           await eventually(() => !all.some(isAlive), "end of every server");
-        } finally {
-          for (const pid of (await pids()).filter(isAlive)) process.kill(pid, "SIGKILL");
-        }
-      });
+        },
+      );
     },
     TEST_MS,
   );

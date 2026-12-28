@@ -46,7 +46,7 @@ export type StdioServerEvent =
       readonly env: readonly string[];
     }
   | { readonly event: "received"; readonly method: string; readonly params: unknown }
-  | { readonly event: "stdin_closed" }
+  | { readonly event: "stdin_closed"; readonly at: number }
   | { readonly event: "sigterm" };
 
 export const stdioTool = (name: string, description = `Tool ${name}`): StdioTool => ({
@@ -113,6 +113,21 @@ export async function eventually(
   }
 }
 
+/**
+ * Whether all the servers were told to end at once: nobody waited for one before telling the next,
+ * which takes the grace period of 1 s that each of these stubborn servers uses up.
+ */
+export async function closedInParallel(servers: readonly StdioServer[]): Promise<boolean> {
+  const closed = await Promise.all(
+    servers.map(async (server) =>
+      (await server.events()).flatMap((event) => (event.event === "stdin_closed" ? event.at : [])),
+    ),
+  );
+  if (closed.some((times) => times.length === 0)) return false;
+  const first = closed.map((times) => times[0] ?? 0);
+  return Math.max(...first) - Math.min(...first) < 1_000;
+}
+
 export interface McpFolders {
   readonly directory: string;
   readonly root: string;
@@ -159,6 +174,37 @@ export async function withMcpFolders(body: (folders: McpFolders) => Promise<void
       });
     } finally {
       await model.stop();
+    }
+  });
+}
+
+/**
+ * Configures three servers that outlive their standard input and SIGTERM, and kills what is left of
+ * them after the body.
+ */
+export async function withStubbornServers(
+  behavior: StdioServerBehavior,
+  body: (session: {
+    readonly folders: McpFolders;
+    readonly servers: readonly StdioServer[];
+    readonly pids: () => Promise<number[]>;
+  }) => Promise<void>,
+): Promise<void> {
+  await withMcpFolders(async (folders) => {
+    const start = (name: string) =>
+      stdioServer(folders.directory, name, { ...behavior, stubborn: true });
+    const [one, two, three] = await Promise.all([start("one"), start("two"), start("three")]);
+    await writeMcpConfig(folders.home, {
+      one: one.config,
+      two: two.config,
+      three: three.config,
+    });
+    const servers = [one, two, three];
+    const pids = async () => (await Promise.all(servers.map(processesOf))).flat();
+    try {
+      await body({ folders, servers, pids });
+    } finally {
+      for (const pid of (await pids()).filter(isAlive)) process.kill(pid, "SIGKILL");
     }
   });
 }
@@ -213,6 +259,18 @@ export const awaitNotice = (agent: Agent, text: string): Promise<TuiModel> =>
 
 export const submit = (agent: Agent, text: string): Promise<unknown> =>
   agent.act("session.submit", { text, kind: "steer" });
+
+export const awaitApproval = (agent: Agent): Promise<TuiModel> =>
+  agent.waitUntil(({ pendingApproval }) => pendingApproval !== undefined, "an Approval");
+
+export async function resolveApproval(agent: Agent, decision: "allow" | "deny"): Promise<void> {
+  const { run, pendingApproval } = await mounted(agent);
+  await agent.act("run.resolveApproval", {
+    runId: run?.id ?? "",
+    approvalId: pendingApproval?.approvalId ?? "",
+    decision,
+  });
+}
 
 /** Has the model call one tool, allows it, and hands back the result that the model was given. */
 export async function callThroughModel(

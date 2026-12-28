@@ -153,37 +153,37 @@ describe("signing in to a real HTTP server", () => {
     TEST_MS,
   );
 
+  const refusesStore = async (text: string, mode: number) => {
+    await withRemote({}, async ({ remote, folders }) => {
+      await writeFile(folders.authStorePath, text);
+      await chmod(folders.authStorePath, mode);
+      await withMcpAgent(folders, async (agent) => {
+        const asked = await awaitMcpStatus(agent, "MCP: 0/1 (1 auth)");
+        expect(noticesOf(asked).join("\n")).toContain("Ignored mcp-auth.json");
+        await submit(agent, "/mcp login remote");
+        await agent.waitUntil(
+          (model) =>
+            noticesOf(model).filter((notice) => notice.includes("Ignored mcp-auth.json")).length >
+            1,
+          "refused sign-in",
+        );
+        expect(remote.clients()).toBe(0);
+        await quit(agent);
+      });
+      expect(await readFile(folders.authStorePath, "utf8")).toBe(text);
+    });
+  };
+
   it(
     "neither uses nor replaces an MCP Auth Store that it cannot read",
-    async () => {
-      await withRemote({}, async ({ remote, folders }) => {
-        const refusesStore = async (text: string) => {
-          await withMcpAgent(folders, async (agent) => {
-            const asked = await awaitMcpStatus(agent, "MCP: 0/1 (1 auth)");
-            expect(noticesOf(asked).join("\n")).toContain("Ignored mcp-auth.json");
-            await submit(agent, "/mcp login remote");
-            await agent.waitUntil(
-              (model) =>
-                noticesOf(model).filter((notice) => notice.includes("Ignored mcp-auth.json"))
-                  .length > 1,
-              "refused sign-in",
-            );
-            expect(remote.clients()).toBe(0);
-            await quit(agent);
-          });
-          expect(await readFile(folders.authStorePath, "utf8")).toBe(text);
-        };
+    () => refusesStore("{ not JSON", 0o600),
+    TEST_MS,
+  );
 
-        await writeFile(folders.authStorePath, "{ not JSON", { mode: 0o600 });
-        await refusesStore("{ not JSON");
-
-        if (permissionsIgnored) return;
-        const readable = '{"version":1,"entries":{}}';
-        await writeFile(folders.authStorePath, readable);
-        await chmod(folders.authStorePath, 0o644);
-        await refusesStore(readable);
-      });
-    },
+  // Windows has no POSIX mode bits, and root ignores them.
+  it.skipIf(permissionsIgnored)(
+    "neither uses nor replaces an MCP Auth Store that others can read",
+    () => refusesStore('{"version":1,"entries":{}}', 0o644),
     TEST_MS,
   );
 });

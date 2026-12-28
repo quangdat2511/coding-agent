@@ -1,5 +1,5 @@
 // End-to-end tests of MCP over stdio (ADR 0021 §4 to §6): a real Coding Agent process with real MCP
-// Server processes and `mcp.json` in a temporary CODING_AGENT_HOME.
+// Server processes and an MCP Configuration File in a temporary CODING_AGENT_HOME.
 import { describe, expect, it } from "bun:test";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -13,15 +13,18 @@ import {
 } from "./support/fake-tui-driver.ts";
 import { lastToolResult, toolNames } from "./support/loopback-model.ts";
 import {
+  awaitApproval,
   awaitMcpStatus,
   awaitNotice,
   callThroughModel,
+  closedInParallel,
   eventually,
   isAlive,
   type McpFolders,
   mcpStatus,
   noticesOf,
   processesOf,
+  resolveApproval,
   type StdioServer,
   type StdioServerBehavior,
   stdioServer,
@@ -29,6 +32,7 @@ import {
   submit,
   withMcpAgent,
   withMcpFolders,
+  withStubbornServers,
   writeMcpConfig,
 } from "./support/mcp-agent.ts";
 import { onWindows } from "./support/platform.ts";
@@ -63,18 +67,6 @@ async function withDocs(
     });
   });
 }
-
-const resolveApproval = async (agent: Agent, decision: "allow" | "deny") => {
-  const { run, pendingApproval } = await mounted(agent);
-  await agent.act("run.resolveApproval", {
-    runId: run?.id ?? "",
-    approvalId: pendingApproval?.approvalId ?? "",
-    decision,
-  });
-};
-
-const awaitApproval = (agent: Agent) =>
-  agent.waitUntil(({ pendingApproval }) => pendingApproval !== undefined, "an Approval");
 
 const awaitSettled = (agent: Agent, runs: number) =>
   agent.waitUntil(
@@ -312,9 +304,9 @@ describe("MCP Resources of a real server", () => {
         const guide = await read("docs://guide");
         expect(guide.isError).toBe(false);
         expect(Buffer.byteLength(guide.text)).toBeLessThanOrEqual(40_960);
-        expect(Buffer.byteLength(guide.text)).toBeGreaterThan(39_000);
-        // The end of a secret that was cut would start with these letters.
-        expect(guide.text).not.toContain("docs-s");
+        expect(guide.text).toContain("[...output truncated...]");
+        // Either end of a secret that was cut in two.
+        expect(guide.text).not.toMatch(/docs-s|abcdef/);
 
         for (const uri of ["ui://panel", "docs://disguised-app"]) {
           const app = await read(uri);
@@ -344,7 +336,7 @@ describe("closing real stdio servers", () => {
         const pids = await processesOf(docs);
         expect(pids.map(isAlive)).toEqual([true]);
         await quit(agent);
-        expect((await docs.events()).slice(-1)).toEqual([{ event: "stdin_closed" }]);
+        expect((await docs.events()).slice(-1)).toMatchObject([{ event: "stdin_closed" }]);
         await eventually(() => !pids.some(isAlive), "end of the server");
       });
     },
@@ -354,36 +346,22 @@ describe("closing real stdio servers", () => {
   it(
     "ends servers that ignore it in parallel, with the processes they started",
     async () => {
-      await withMcpFolders(async (folders) => {
-        const names = ["one", "two", "three"];
-        const servers = await Promise.all(
-          names.map((name) =>
-            stdioServer(folders.directory, name, {
-              tools: [],
-              stubborn: true,
-              startsProcess: true,
-            }),
-          ),
-        );
-        await writeMcpConfig(
-          folders.home,
-          Object.fromEntries(servers.map(({ config }, index) => [names[index], config])),
-        );
-        let pids: number[] = [];
-        try {
+      await withStubbornServers(
+        { tools: [], startsProcess: true },
+        async ({ folders, servers, pids }) => {
+          let running: number[] = [];
           await withMcpAgent(folders, async (agent) => {
             await awaitMcpStatus(agent, "MCP: 3/3");
-            pids = (await Promise.all(servers.map(processesOf))).flat();
-            expect(pids).toHaveLength(6);
-            expect(pids.every(isAlive)).toBe(true);
+            running = await pids();
+            expect(running).toHaveLength(6);
+            expect(running.every(isAlive)).toBe(true);
 
-            // Each takes a grace period of 1 s, and another on POSIX, so one after the other would
-            // take 6 s there.
             const started = Date.now();
             await quit(agent);
             expect(Date.now() - started).toBeLessThan(QUIT_MS);
           });
-          await eventually(() => !pids.some(isAlive), "end of every process");
+          await eventually(() => !running.some(isAlive), "end of every process");
+          expect(await closedInParallel(servers)).toBe(true);
           for (const server of servers) {
             const ended = (await server.events()).slice(-2).map(({ event }) => event);
             // Windows has no signal to ask with.
@@ -391,10 +369,8 @@ describe("closing real stdio servers", () => {
               onWindows ? [expect.any(String), "stdin_closed"] : ["stdin_closed", "sigterm"],
             );
           }
-        } finally {
-          for (const pid of pids.filter(isAlive)) process.kill(pid, "SIGKILL");
-        }
-      });
+        },
+      );
     },
     TEST_MS,
   );
