@@ -41,6 +41,8 @@ JavaScript for sibling imports, re-exports, dynamic imports, and requires (inclu
 them fails on optional peers that are not installed, such as Ink's `react-devtools-core`; relative
 imports still resolve to the package's own files, so a sibling import in any of them is caught,
 such as a runtime `@coding-agent/ai` import in `packages/tui/src/render.tsx`.
+The `@coding-agent/ai/telemetry` and `@coding-agent/ai/telemetry/testing` bundles must have no
+external runtime imports (ADR 0023 §7).
 The `coding-agent` composition root is intentionally excluded, but the check also bundles its
 headless path (`src/headless.ts`) and export path (`src/export-command.ts`), and fails when either
 imports the main `@coding-agent/tui` entry, `ink` or `react`. Type-only imports disappear

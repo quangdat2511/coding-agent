@@ -9,6 +9,7 @@ export interface RuntimeImportEntry {
   readonly name: string;
   // The entry module, relative to the repository root.
   readonly path: string;
+  readonly target?: "browser" | "bun";
   // The module specifiers that the bundled entry must not import at runtime.
   readonly forbidden: readonly RegExp[];
 }
@@ -28,6 +29,14 @@ const leafPackage = (name: string): RuntimeImportEntry => ({
 // React.
 export const RUNTIME_IMPORT_ENTRIES: readonly RuntimeImportEntry[] = [
   ...["ai", "agent-core", "tools", "tui"].map(leafPackage),
+  // ADR 0023 §7. Relative modules are bundled, so neither entry needs any external import.
+  ...["telemetry", "telemetry/testing"].map((path) => ({
+    name: `@coding-agent/ai/${path}`,
+    path: `packages/ai/src/${path}/index.ts`,
+    // The Bun target elides side-effect imports of builtins such as bun:test.
+    target: "browser" as const,
+    forbidden: [/.+/],
+  })),
   {
     name: "@coding-agent/tui/format",
     path: "packages/tui/src/format.ts",
@@ -107,7 +116,7 @@ export async function findRuntimeImportViolations(
         "build",
         entry.path,
         "--target",
-        "bun",
+        entry.target ?? "bun",
         "--packages",
         "external",
         "--outfile",
