@@ -126,42 +126,46 @@ it("uses a fresh login without the lock and never refreshes on a Model Provider 
   });
 });
 
-it("keeps the stored login and retries on a later request after a transient failure", async () => {
-  let attempt = 0;
-  using server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    fetch() {
-      return attempt++ === 0
-        ? Response.json({ error: "invalid_grant", detail: "original-refresh" }, { status: 503 })
-        : Response.json({ access_token: rotated.access_token, expires_in: 3600 });
-    },
-  });
-  await withTemporaryDirectory(async (home) => {
-    const run = await setup(home, 1, server);
-    const before = await readCredentialsFile(home);
-    expect(run.provider()?.credentialStatus).toEqual({
-      state: "ready",
-      source: "login",
-      note: "login_expired_refreshable",
+it.each(["expired", "valid for four more minutes"] as const)(
+  "fails the request and retries refresh later after a 503 when the access token is %s",
+  async (validity) => {
+    let attempt = 0;
+    using server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch() {
+        return attempt++ === 0
+          ? Response.json({ error: "invalid_grant", detail: "original-refresh" }, { status: 503 })
+          : Response.json({ access_token: rotated.access_token, expires_in: 3600 });
+      },
     });
-    await withProvider(replay("xai/tool-call.txt"), async (sent) => {
-      await expect(run.request()).rejects.toThrow("Could not refresh sign-in for xai");
-      expect(sent).toHaveLength(0);
-      expect(await readCredentialsFile(home)).toEqual(before);
-      expect(await readdir(home)).toEqual(["credentials.json"]);
-      expect(run.provider()?.credentialStatus.state).toBe("ready");
-      await run.request();
-      expect(sent[0]?.headers.get("authorization")).toBe("Bearer rotated-access");
-      expect(run.provider()?.credentialStatus).toEqual({ state: "ready", source: "login" });
+    await withTemporaryDirectory(async (home) => {
+      const expired = validity === "expired";
+      const run = await setup(home, expired ? 1 : Date.now() + 4 * 60_000, server);
+      const before = await readCredentialsFile(home);
+      expect(run.provider()?.credentialStatus).toEqual({
+        state: "ready",
+        source: "login",
+        ...(expired ? { note: "login_expired_refreshable" } : {}),
+      });
+      await withProvider(replay("xai/tool-call.txt"), async (sent) => {
+        await expect(run.request()).rejects.toThrow("Could not refresh sign-in for xai");
+        expect(sent).toHaveLength(0);
+        expect(await readCredentialsFile(home)).toEqual(before);
+        expect(await readdir(home)).toEqual(["credentials.json"]);
+        expect(run.provider()?.credentialStatus.state).toBe("ready");
+        await run.request();
+        expect(sent[0]?.headers.get("authorization")).toBe("Bearer rotated-access");
+        expect(run.provider()?.credentialStatus).toEqual({ state: "ready", source: "login" });
+      });
+      expect(attempt).toBe(2);
+      expect(await readCredentialsFile(home)).toMatchObject({
+        status: "loaded",
+        logins: [{ login: { access: "rotated-access", refresh: "original-refresh" } }],
+      });
     });
-    expect(attempt).toBe(2);
-    expect(await readCredentialsFile(home)).toMatchObject({
-      status: "loaded",
-      logins: [{ login: { access: "rotated-access", refresh: "original-refresh" } }],
-    });
-  });
-});
+  },
+);
 
 it.each([400, 401, 403])(
   "keeps a dead sign-in after token endpoint %i until the binding changes",

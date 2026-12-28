@@ -208,7 +208,8 @@ The lock's stale age is 30 seconds. The pinned credential binding can use rotate
 same sign-in. Refresh preserves its original `obtainedAt`, and a replacement of an existing expiring
 sign-in takes a newer value under the lock. Authentication outcomes apply only to the current binding
 and token generation.
-Transient refresh failures keep the Provider Login for another request. A rejected grant reports
+A transient refresh failure fails the current Model Turn even if the access token is still valid.
+Coding Agent keeps the Provider Login and retries refresh on the next request. A rejected grant reports
 an expired sign-in and keeps the entry for `/login` or `/logout`. There is no credential fallback,
 background timer or refresh-and-retry after a Model Provider 401. Existing Provider Login flow
 gates still apply.
