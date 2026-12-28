@@ -38,16 +38,17 @@ function clean(text: string, { apiKey, redact }: Sanitizer): string {
   let value = stripVTControlCharacters(text)
     .replace(/\t/g, " ")
     .replace(/(?![\n])[\p{Cc}\u202A-\u202E\u2066-\u2069]/gu, "");
+  // A short credential such as "key" can itself occur in the name of a secret header.
+  value = value
+    .replace(/(https?:\/\/)[^/\s?#]*@/gi, "$1[redacted]@")
+    .replace(/([?&](?:key|api[_-]?key|access_token)=)[^&#\s]*/gi, "$1[redacted]")
+    .replace(/\bBearer\s+["']?[^\s"',;]+/gi, "Bearer [redacted]")
+    .replace(/\b(authorization|x-api-key|x-goog-api-key)["']?\s*[:=]\s*[^\n]*/gi, "$1: [redacted]");
   if (apiKey) {
     value = value
       .replaceAll(JSON.stringify(apiKey).slice(1, -1), "[redacted]")
       .replaceAll(apiKey, "[redacted]");
   }
-  value = value
-    .replace(/(https?:\/\/)[^/\s?#]*@/gi, "$1[redacted]@")
-    .replace(/([?&](?:key|api[_-]?key|access_token)=)[^&#\s]*/gi, "$1[redacted]")
-    .replace(/\bBearer\s+[^\s"',;]+/gi, "Bearer [redacted]")
-    .replace(/\b(authorization|x-api-key|x-goog-api-key)["']?\s*[:=]\s*[^\n]*/gi, "$1: [redacted]");
   try {
     return redact?.(value) ?? value;
   } catch {
@@ -154,7 +155,8 @@ export function providerDiagnostics(
         httpStatus === undefined ? "provider_transport_failure" : "provider_response_failure",
         {
           ...options,
-          error: httpStatus === undefined ? error : `HTTP ${httpStatus}`,
+          // Missing credentials and unsupported options fail before the key is bound.
+          error: httpStatus !== undefined ? `HTTP ${httpStatus}` : options.apiKey ? error : message,
           details: {
             provider,
             api,

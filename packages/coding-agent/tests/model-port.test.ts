@@ -819,6 +819,12 @@ it("redacts both diagnostic paths before delivery, including credentials added a
       error: { message: split, stack: split },
       details: { requestId: split },
     },
+    {
+      type: "recovery",
+      timestamp: 43,
+      error: { message: "short".repeat(200), stack: "short".repeat(800) },
+      details: { requestId: "short".repeat(400) },
+    },
   ];
   const message: AssistantMessage = {
     role: "assistant",
@@ -845,12 +851,16 @@ it("redacts both diagnostic paths before delivery, including credentials added a
       }),
     );
     redactor.add({ reveal: () => "process-secret" });
+    redactor.add({ reveal: () => "short" });
     const stream = port.stream(context, request());
     const events = await Array.fromAsync(stream);
     expect(JSON.stringify(events)).not.toContain("secret");
     if (!fail) expect((await stream.result()).diagnostics?.[0]?.error?.stack).toBe("[redacted]");
   }
-  expect(seen).toHaveLength(2);
+  expect(seen).toHaveLength(4);
+  expect(seen[1]?.error?.message.length).toBeLessThanOrEqual(1024);
+  expect(seen[1]?.error?.stack?.length).toBeLessThanOrEqual(4096);
+  expect(Buffer.byteLength(JSON.stringify(seen[1]?.details ?? {}))).toBeLessThanOrEqual(2048);
   expect(seen[0]?.details?.requestId).toBe("[redacted]");
-  expect(seen[1]?.error?.message).toBe("[redacted]");
+  expect(seen[2]?.error?.message).toBe("[redacted]");
 });

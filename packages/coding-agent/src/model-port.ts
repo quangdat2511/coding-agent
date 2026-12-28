@@ -77,10 +77,22 @@ function diagnosticStream(
 ): DirectoryModelStream {
   const scrub = (text: string) => redact(withoutControls(text));
   const clean = (items: readonly AssistantMessageDiagnostic[]) =>
-    items.slice(0, 10).map((item) => ({
-      ...redactStoredValue(item, scrub),
-      type: scrub(item.type),
-    }));
+    items.slice(0, 10).map((item) => {
+      const { error, details, ...rest } = redactStoredValue(item, scrub);
+      // The replacement marker can be longer than the process credential it hides.
+      return {
+        ...rest,
+        type: scrub(item.type),
+        ...(error && {
+          error: {
+            ...error,
+            message: error.message.slice(0, 1024),
+            ...(error.stack !== undefined && { stack: error.stack.slice(0, 4096) }),
+          },
+        }),
+        ...(details && Buffer.byteLength(JSON.stringify(details)) <= 2048 && { details }),
+      };
+    });
   const completed = (message: AssistantMessage): AssistantMessage =>
     message.diagnostics === undefined
       ? message
@@ -114,7 +126,7 @@ function diagnosticStream(
 
 export function createModelPort({
   model: selected,
-  redact = (text) => text,
+  redact,
   onDiagnostic,
   bindModel,
   sampling,
@@ -127,7 +139,11 @@ export function createModelPort({
   }
   const model = binding.model;
   const stream = (context: Context, options: StreamOptions) =>
-    diagnosticStream(binding.stream(model, context, options), redact, onDiagnostic);
+    diagnosticStream(
+      binding.stream(model, context, redact ? { ...options, redact } : options),
+      redact ?? ((text) => text),
+      onDiagnostic,
+    );
   const { capabilities, ...identity } = model;
   if (capabilities === undefined) {
     throw new Error(`${model.provider} model "${model.id}" declares no Model Capabilities`);

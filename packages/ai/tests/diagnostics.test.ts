@@ -21,7 +21,7 @@ it("bounds diagnostics after scrubbing secrets and rejecting untrusted fields", 
   const secrets =
     "my\x1b[31mkey Authorization: Bearer token1\nx-api-key: token2\nx-goog-api-key: token3\nhttps://alice:token4@host/?key=token5 private";
   const error = new Error(secrets + "x".repeat(2000));
-  error.stack = (secrets + "\n").repeat(30);
+  error.stack = `${secrets}\n`.repeat(30);
   const diagnostic = createAssistantMessageDiagnostic("test", {
     error,
     details: { provider: "google", requestId: "界".repeat(800), fallback: {}, body: "forbidden" },
@@ -52,18 +52,21 @@ for (const [provider, stream, stop, filtered] of [
     finishReason: { reason: "end_turn", rawReason: "stop" },
     diagnostics: [{ type: "never-replay", timestamp: 1 }],
   };
+  it(`${provider} omits a stack for missing credentials`, async () => {
+    const events = await Array.fromAsync(stream(model, { messages: [] }, { apiKey: "" }));
+    const diagnostic = events.find((event) => event.type === "error")?.error.diagnostics?.[0];
+    expect(diagnostic?.error?.message).toBe("API key is required");
+    expect(diagnostic?.error).not.toHaveProperty("stack");
+  });
   const send = () =>
     stream(model, { messages: [previous, { role: "user", content: "continue" }] }, options);
-  it(provider + " keeps finish diagnostics local", async () => {
+  it(`${provider} keeps finish diagnostics local`, async () => {
     let body = "";
     await withFixtureFetch(
       async (request) => {
         body = await request.text();
         return sseResponse(
-          loadFixture(provider + "/text-streaming.txt").replace(
-            '"' + stop + '"',
-            '"' + filtered + '"',
-          ),
+          loadFixture(`${provider}/text-streaming.txt`).replace(`"${stop}"`, `"${filtered}"`),
         );
       },
       async () => {
@@ -80,7 +83,7 @@ for (const [provider, stream, stop, filtered] of [
     );
   });
   for (const status of [403, undefined]) {
-    it(provider + " diagnoses " + (status ?? "transport failure"), async () => {
+    it(`${provider} diagnoses ${status ?? "transport failure"}`, async () => {
       await withFixtureFetch(
         () => {
           if (!status) throw new Error("test-secret");
@@ -104,3 +107,8 @@ for (const [provider, stream, stop, filtered] of [
     });
   }
 }
+
+it("recognizes headers and query keys even when the request credential overlaps their names", () => {
+  const text = "https://host?key=other-secret\nx-api-key: other-secret\nBearer 'other-secret'";
+  expect(extractDiagnosticError(text, { apiKey: "key" }).message).not.toContain("other-secret");
+});
