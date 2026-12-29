@@ -15,9 +15,9 @@ route, or CLI impersonation is added.
 | Model Provider | Flow | Kind | Subscription | State |
 | --- | --- | --- | --- | --- |
 | `openrouter` | PKCE (`S256`) with loopback callback and pasted URL/code | `permanent` | no | enabled (`CDA-377`) |
-| `xai` | RFC 8628 device code (`xai-device`) | `expiring` | yes | disabled — gated (`CDA-386`) |
-| `openai` | "Sign in with ChatGPT" PKCE (`openai-pkce`) | `expiring` | yes | disabled — gated by Responses API scope and participating-app limits |
-| `anthropic` | Claude Pro/Max PKCE | `expiring` | yes | refused — requires impersonating Claude Code and is disallowed for third-party apps |
+| `xai` | RFC 8628 device code (`xai-device`) | `expiring` | yes | disabled (gated, `CDA-386`) |
+| `openai` | "Sign in with ChatGPT" PKCE (`openai-pkce`) | `expiring` | yes | disabled (gated: Responses API scope, participating apps only) |
+| `anthropic` | Claude Pro/Max PKCE | `expiring` | yes | refused (impersonates Claude Code; disallowed for third-party apps) |
 | `google`, `opencode` | none | n/a | n/a | Environment Credential only (`opencode` keeps its provider-level subscription marker) |
 
 ## Gate results
@@ -29,10 +29,16 @@ route, or CLI impersonation is added.
 - No live xAI OAuth access token was tested against `https://api.x.ai/v1/chat/completions`, because
   this project has no registered client id (Gate 2) and no live Subscription Login was used in
   this verification.
-- Public ecosystem reports indicate that consumer/CLI OAuth tokens are separated from developer
-  console API billing on `https://api.x.ai/v1` (returning HTTP `402` or `403` when used directly)
-  and are instead routed through `cli-chat-proxy.grok.com/v1` with Grok CLI client headers
-  (`x-grok-client-identifier: grok-shell`, `User-Agent: xai-grok-cli`).
+- An ecosystem report checked on 2026-12-29
+  ([can1357/oh-my-pi#5978](https://github.com/can1357/oh-my-pi/issues/5978)) documents that Grok
+  Build CLI OAuth credentials fail against `https://api.x.ai/v1` with HTTP `402`
+  (`personal-team-blocked:spending-limit`), and that routing through
+  `https://cli-chat-proxy.grok.com/v1` fails with HTTP `426` unless official Grok CLI headers
+  (`x-grok-client-version`, `x-grok-client-identifier: grok-shell`, `User-Agent: xai-grok-cli`)
+  are sent.
+- Another report checked on 2026-12-29
+  ([router-for-me/CLIProxyAPI#6947](https://github.com/router-for-me/CLIProxyAPI/issues/6947))
+  tracks `cli-chat-proxy.grok.com` version-floor checks on those headers.
 - Coding Agent's xAI provider (`packages/ai/src/providers/xai.ts`) uses only the Chat Completions
   adapter at `https://api.x.ai/v1`. Under `CDA-386`, no separate API adapter or client
   impersonation is added.
@@ -51,9 +57,11 @@ route, or CLI impersonation is added.
   - `grant_types_supported`: `["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code"]`
   - `token_endpoint_auth_methods_supported`: `["client_secret_basic", "client_secret_post", "none"]`
   - `registration_endpoint`: **absent** (no RFC 7591 Dynamic Client Registration).
-- Self-serve OAuth applications in the xAI/Grok Build dashboard issue confidential `oauth_client_`
-  credentials for Authorization Code + PKCE apps rather than a public RFC 8628 device-code client
-  for third-party CLIs targeting `api.x.ai/v1/chat/completions`.
+- Per the Grok Build documentation checked on 2026-12-29
+  ([OAuth applications](https://docs.grok.com/build/agents-window/security/oauth-applications)),
+  OAuth applications are currently available to select partners, use OAuth 2.0 Authorization Code
+  with PKCE, and require storing a client secret, rather than offering self-serve public RFC 8628
+  device-code clients for third-party CLIs targeting `api.x.ai/v1/chat/completions`.
 - This project has no registered xAI OAuth client id of its own. Per `CDA-267` and `CDA-386`, Pi's
   client id is never reused.
 
