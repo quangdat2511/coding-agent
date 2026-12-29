@@ -31,15 +31,18 @@ import {
   readThinkingFlag,
   SKILL_FLAG,
   skillFlagHelp,
+  TOOLS_FLAG,
   TRUST_PROJECT_FLAG,
   TRUST_REPO_EXTENSIONS_FLAG,
   TRUST_REPO_SETTINGS_FLAG,
+  toolsFlagHelp,
   trustRepoSettingsFlagHelp,
   type UsageError,
   WORKTREE_FLAG,
   worktreeFlagProblem,
 } from "./flags.ts";
 import { sessionIdProblem } from "./session-id.ts";
+import { parseToolsFlag } from "./tools-settings.ts";
 
 // `--worktree` was given: with the name to create or reopen, or without one, so that Coding Agent
 // generates a new name.
@@ -75,6 +78,7 @@ export type InteractiveArgs = Pick<AgentRunFlags, "repoRoot" | "thinking"> & {
   readonly skills?: readonly string[];
   readonly noSkills?: true;
   readonly noMcp?: true;
+  readonly tools?: readonly string[];
 };
 
 export type ParseInteractiveArgsResult =
@@ -106,6 +110,7 @@ const fieldOf = new Map([
     skills: SKILL_FLAG,
     noSkills: NO_SKILLS_FLAG,
     noMcp: NO_MCP_FLAG,
+    tools: TOOLS_FLAG,
   }),
   [CONTINUE_SHORT_FLAG, "continueLatest"] as const,
   [RESUME_SHORT_FLAG, "pickSession"] as const,
@@ -119,7 +124,7 @@ export const INTERACTIVE_USAGE = `usage: coding-agent [${agentRunFlagOf.provider
                     [${TRUST_REPO_EXTENSIONS_FLAG}] [${TRUST_REPO_SETTINGS_FLAG}]
                     [${PROMPT_TEMPLATE_FLAG} <path>]... [${NO_PROMPT_TEMPLATES_FLAG}]
                     [${SKILL_FLAG} <path>]... [${NO_SKILLS_FLAG}]
-                    [${NO_MCP_FLAG}]
+                    [${NO_MCP_FLAG}] [${TOOLS_FLAG} <list>]
 
 ${flagTable([
   agentRunFlagHelp.thinking,
@@ -153,6 +158,7 @@ ${flagTable([
   skillFlagHelp.skill,
   skillFlagHelp.noSkills,
   noMcpFlagHelp,
+  toolsFlagHelp,
 ])}`;
 
 export function parseInteractiveArgs(
@@ -265,6 +271,12 @@ export function parseInteractiveArgs(
   const skills = repeated?.skills?.map((path) => normalizeWindowsShellPath(path, platform));
   const noSkills = raw.noSkills !== undefined;
   const noMcp = raw.noMcp !== undefined;
+  let tools: readonly string[] | undefined;
+  if (raw.tools !== undefined) {
+    const parsedTools = parseToolsFlag(raw.tools);
+    if (!parsedTools.ok) return fail(problem(TOOLS_FLAG, parsedTools.message));
+    tools = parsedTools.value;
+  }
 
   return {
     ok: true,
@@ -288,6 +300,7 @@ export function parseInteractiveArgs(
       ...(skills === undefined || skills.length === 0 ? {} : { skills }),
       ...(noSkills ? { noSkills } : {}),
       ...(noMcp ? { noMcp } : {}),
+      ...(tools === undefined ? {} : { tools }),
     },
   };
 }

@@ -48,7 +48,7 @@ cancels with one key. `runInteractive` in `src/interactive.ts` implements this.
 ```text
 coding-agent [--model <model-reference>] [--provider <provider>] [--thinking <level>] [--repo-root <dir>] [--worktree [name]]
              [-c | --continue | -r | --resume | --session <id>]
-             [--extension <path>]... [--no-extensions] [--no-mcp]
+             [--extension <path>]... [--no-extensions] [--no-mcp] [--tools <list>]
              [--trust-project | --no-trust-project]
              [--trust-repo-extensions] [--trust-repo-settings]
 ```
@@ -66,6 +66,7 @@ coding-agent [--model <model-reference>] [--provider <provider>] [--thinking <le
 | `--extension <path>` | optional | repeatable; load an extension file or directory |
 | `--no-extensions` | optional | disable auto-discovery while keeping explicit `--extension <path>` entries |
 | `--no-mcp` | optional | start without [MCP](#mcp-servers): no MCP Configuration File is read, no server starts, and `/mcp` is absent |
+| `--tools <list>` | optional | select Built-in Tools (comma-separated names or `+name`/`-name` deltas; use `--tools=-...` for leading `-`). Persists across `/reload`, `/new` and `/resume` |
 | `--trust-project` | optional | trust the repository for this process, so that its Gated Resources load. Nothing is saved |
 | `--no-trust-project` | optional | do not trust the repository for this process, whatever decision is saved |
 | `--trust-repo-extensions` | optional | trust only the repository-local extensions under `.coding-agent/extensions/`, for this process |
@@ -114,6 +115,8 @@ precedence over a bare id. For a literal id such as `google/gemma-4-31b-it:free`
 `--model` and accepts its
 [ADR 0005 §3](../../docs/adr/0005-terminalbench-evaluation-protocol.md) flags plus repeatable
 `--extension <path>` and `--skill <path>` (both rejected under `--profile terminalbench`),
+`--tools <list>` (accepted under `--profile default`, applying deltas to the seven defaults and
+ignoring Settings Files; rejected under `--profile terminalbench`),
 `--no-extensions`, `--no-skills`, and `--no-prompt-templates` (no-ops in Headless mode).
 
 - **No `--approval-policy`.** The interactive path always runs under `ask`, because ADR 0004 §6
@@ -628,10 +631,12 @@ still counts as running until it settles. The Session is then no longer saved, b
 file lacks events that the Transcript needs. Every provider credential is replaced by `[redacted]`
 in everything the Session view shows.
 
-The interactive path registers the same seven tools and the same Verification Policy as
-`coding-agent run`, and loaded [Extensions](#extensions) can add to or change the tools. Under `ask`,
-every `write`, `edit` and `bash` Tool Call waits for an Approval in the overlay, as does every
-`mutating` Extension Tool; `read`, `grep`, `find` and `ls` are read-only and never do. Once the TUI is up, it
+The interactive path registers the selected Built-in Tools (the seven defaults unless changed by
+`defaultTools` or `--tools`, plus opt-in `powershell` on Windows) and the same Verification Policy
+as `coding-agent run`, and loaded [Extensions](#extensions) can add to or change the tools. Under
+`ask`, every `write`, `edit`, `bash` and `powershell` Tool Call waits for an Approval in the
+overlay, as does every `mutating` Extension Tool; `read`, `grep`, `find` and `ls` are read-only and
+never do. Once the TUI is up, it
 fetches the [Managed binaries](#managed-binaries) in the background. The Verification command is the one of
 [Verification command](#verification-command): `CODING_AGENT_VERIFICATION_COMMAND`, or none.
 
@@ -743,9 +748,13 @@ clears it. A list of `+name` and `-name` entries applies changes to the previous
 Global `["-bash"]` followed by trusted Repository `["+powershell"]` composes a list with `powershell` and without `bash`.
 Use the exact Built-in Tool names from the defaults or `powershell`. Invalid entries skip the whole
 tier. The Tools section of `/settings` shows the valid lists in file order and the effective list in
-registry order. Edit the setting in the file. This selection is exposed through
-`api.getSettings().defaultTools`. Tool registry application is tracked in CDA-501.
-`coding-agent run` gives Extensions the seven defaults.
+registry order. Edit the setting in the file, or override it for the process with `--tools` (use
+`--tools=-bash,+powershell` when the value starts with `-`). On Linux and macOS, `powershell` from
+a Settings File is omitted with a Session notice (`["-bash", "+powershell"]` leaves no shell and
+suggests `--tools=+bash`), and `--tools` enabling `powershell` exits 2. On Windows, `powershell`
+stays registered without a startup binary probe. This selection is exposed through
+`api.getSettings().defaultTools`. `coding-agent run` ignores `defaultTools` from Settings Files and
+gives Extensions the seven defaults.
 
 A repository cannot set a key marked "no", because such a key could cost you money or, for
 `defaultProjectTrust`, let a repository trust itself. Coding Agent ignores it there with a notice. It ignores a key that it does not know, so a file written for a
@@ -1535,7 +1544,8 @@ path uses. `runHeadless` calls `openRun`, which does both for its single run. Th
 Workspace Resolver, the tool registry, the system prompt, the Verification Policy and the
 `ModelPort`, and it supplies the clock and the identifiers:
 
-- It registers `read`, `grep`, `find`, `ls`, `write`, `edit` and `bash`, in that order, through
+- It registers the selected Built-in Tools (by default `read`, `grep`, `find`, `ls`, `write`,
+  `edit` and `bash`, in registry order; `powershell` is opt-in on Windows) through
   `createDefaultTools`, and then applies the tools of any loaded [Extensions](#extensions).
 - It builds one tool acquirer from the environment, which `grep` and `find` take their
   [Managed binaries](#managed-binaries) from. `prepareAgentRuns` returns it, so the interactive

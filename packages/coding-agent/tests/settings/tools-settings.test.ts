@@ -1,8 +1,9 @@
 import { describe, expect, it } from "bun:test";
 import { SettingsManager } from "../../src/settings/manager.ts";
+import { parseToolsFlag, resolveBuiltInTools } from "../../src/tools-settings.ts";
 import { SECRET, TRUSTING_GATE } from "./support.ts";
 
-const DEFAULTS = ["read", "grep", "find", "ls", "write", "edit", "bash"];
+const DEFAULTS = ["read", "grep", "find", "ls", "write", "edit", "bash"] as const;
 const TRUSTED = { trustGate: TRUSTING_GATE };
 
 describe("defaultTools", () => {
@@ -113,5 +114,106 @@ describe("defaultTools", () => {
         repoValue: null,
       },
     );
+  });
+});
+
+describe("parseToolsFlag", () => {
+  it("parses trimmed comma-separated explicit lists and deltas", () => {
+    expect(parseToolsFlag("read, edit , bash")).toEqual({
+      ok: true,
+      value: ["read", "edit", "bash"],
+    });
+    expect(parseToolsFlag(" -bash , +powershell ")).toEqual({
+      ok: true,
+      value: ["-bash", "+powershell"],
+    });
+  });
+
+  it("rejects empty values, empty entries, mixed forms, and unknown tools", () => {
+    expect(parseToolsFlag("")).toMatchObject({ ok: false });
+    expect(parseToolsFlag("   ")).toMatchObject({ ok: false });
+    expect(parseToolsFlag("read,")).toMatchObject({ ok: false });
+    expect(parseToolsFlag("read, ,edit")).toMatchObject({ ok: false });
+    expect(parseToolsFlag("read,+powershell")).toMatchObject({ ok: false });
+    expect(parseToolsFlag("not_a_tool")).toMatchObject({ ok: false });
+    expect(parseToolsFlag("+bash,-bash")).toMatchObject({ ok: false });
+  });
+});
+
+describe("resolveBuiltInTools platform filter", () => {
+  it("keeps powershell on win32 without probing for binaries", () => {
+    const fromSettings = resolveBuiltInTools({
+      settingsDefaultTools: [...DEFAULTS, "powershell"],
+      platform: "win32",
+    });
+    expect(fromSettings).toEqual({
+      ok: true,
+      tools: [...DEFAULTS, "powershell"],
+      notices: [],
+    });
+
+    const fromCli = resolveBuiltInTools({
+      settingsDefaultTools: DEFAULTS,
+      cliTools: ["+powershell"],
+      platform: "win32",
+    });
+    expect(fromCli).toEqual({
+      ok: true,
+      tools: [...DEFAULTS, "powershell"],
+      notices: [],
+    });
+  });
+
+  it("omits Settings File powershell on non-win32 with a notice", () => {
+    const result = resolveBuiltInTools({
+      settingsDefaultTools: [...DEFAULTS, "powershell"],
+      platform: "linux",
+    });
+    expect(result).toEqual({
+      ok: true,
+      tools: DEFAULTS,
+      notices: ['Tool "powershell" was omitted because it is only available on Windows.'],
+    });
+  });
+
+  it("applies [-bash, +powershell] literally on non-win32 and hints --tools=+bash", () => {
+    const result = resolveBuiltInTools({
+      settingsDefaultTools: ["read", "grep", "find", "ls", "write", "edit", "powershell"],
+      platform: "darwin",
+    });
+    expect(result).toEqual({
+      ok: true,
+      tools: ["read", "grep", "find", "ls", "write", "edit"],
+      notices: [
+        'Tool "powershell" was omitted because it is only available on Windows. No shell tool is selected; use --tools=+bash to enable bash.',
+      ],
+    });
+  });
+
+  it("refuses --tools enabling powershell on non-win32", () => {
+    expect(
+      resolveBuiltInTools({
+        settingsDefaultTools: DEFAULTS,
+        cliTools: ["+powershell"],
+        platform: "linux",
+      }),
+    ).toMatchObject({ ok: false });
+
+    expect(
+      resolveBuiltInTools({
+        settingsDefaultTools: DEFAULTS,
+        cliTools: ["read", "powershell"],
+        platform: "darwin",
+      }),
+    ).toMatchObject({ ok: false });
+  });
+
+  it("allows --tools=-powershell on non-win32 even when Settings File had powershell", () => {
+    const result = resolveBuiltInTools({
+      settingsDefaultTools: [...DEFAULTS, "powershell"],
+      cliTools: ["-powershell"],
+      platform: "linux",
+    });
+    expect(result).toEqual({ ok: true, tools: DEFAULTS, notices: [] });
   });
 });

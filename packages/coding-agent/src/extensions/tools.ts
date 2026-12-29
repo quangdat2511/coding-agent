@@ -9,7 +9,7 @@ import type {
   ToolOutcome,
   ToolRegistry,
 } from "@coding-agent/agent-core";
-import { boundToolOutput } from "@coding-agent/tools";
+import { BUILT_IN_TOOL_NAMES, boundToolOutput } from "@coding-agent/tools";
 import type { TObject, TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { extractErrorFirstLine, sanitizeErrorMessage } from "./errors.ts";
@@ -27,6 +27,15 @@ import type {
 
 const TOOL_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 const DEFAULT_SUMMARY_MAX_CHARS = 200;
+const BUILT_IN_TOOL_NAME_SET: ReadonlySet<string> = new Set(BUILT_IN_TOOL_NAMES);
+// Keep Built-in Tool mutation floors active even when the Built-in Tool is unselected or
+// unavailable on this platform, so an Extension cannot register a read-only `bash`/`powershell`.
+const BUILT_IN_MUTATION_FLOOR: Readonly<Partial<Record<string, ToolMutation>>> = {
+  write: "mutating",
+  edit: "mutating",
+  bash: "mutating",
+  powershell: "mutating",
+};
 
 const VALID_JSON_SCHEMA_TYPES: ReadonlySet<string> = new Set([
   "string",
@@ -750,7 +759,7 @@ export function createExtensionToolManager(
       (existing !== undefined &&
       (existing.source === "core" || (existing.source === "builtin" && existing.replaceable))
         ? existing.tool.mutation
-        : undefined);
+        : BUILT_IN_MUTATION_FLOOR[definition.name]);
 
     const renderers = renderersOfRegistration(owner.extensionId, definition);
     targetEntries.set(definition.name, {
@@ -844,8 +853,14 @@ export function createExtensionToolManager(
           return false;
         }
         const existing = commitCtx.entries.get(definition.name);
+        const mutationFloor =
+          existing !== undefined
+            ? existing.tool.mutation
+            : BUILT_IN_MUTATION_FLOOR[definition.name];
+        if (mutationFloor !== undefined) {
+          checkMutationNonDowngrade(definition.name, mutationFloor, definition.mutation);
+        }
         if (existing !== undefined) {
-          checkMutationNonDowngrade(definition.name, existing.tool.mutation, definition.mutation);
           emitDroppedWrappers(
             definition.name,
             existing.wrappedBy,
@@ -885,6 +900,11 @@ export function createExtensionToolManager(
             "was re-registered dynamically",
             pendingDiagnostics,
           );
+        } else {
+          const builtInFloor = BUILT_IN_MUTATION_FLOOR[definition.name];
+          if (builtInFloor !== undefined) {
+            checkMutationNonDowngrade(definition.name, builtInFloor, definition.mutation);
+          }
         }
 
         writeToolEntry(targetEntries, definition, existing);
@@ -907,6 +927,9 @@ export function createExtensionToolManager(
         }
         const existing = commitCtx.entries.get(name);
         if (existing === undefined) {
+          if (BUILT_IN_TOOL_NAME_SET.has(name)) {
+            return false;
+          }
           commitCtx.diagnostics.push({
             level: "error",
             extensionId: owner.extensionId,
@@ -975,8 +998,12 @@ export function createExtensionToolManager(
               );
             }
             const existing = entries.get(validated.name);
-            if (existing !== undefined && canOverrideDuringLoad(owner, existing)) {
-              checkMutationNonDowngrade(validated.name, existing.tool.mutation, validated.mutation);
+            const mutationFloor =
+              existing !== undefined && canOverrideDuringLoad(owner, existing)
+                ? existing.tool.mutation
+                : BUILT_IN_MUTATION_FLOOR[validated.name];
+            if (mutationFloor !== undefined) {
+              checkMutationNonDowngrade(validated.name, mutationFloor, validated.mutation);
             }
             stagedNames.add(validated.name);
             stagedOps.push({ kind: "register", definition: validated });
@@ -1146,12 +1173,10 @@ export function createExtensionToolManager(
             `Cannot overwrite tool "${validated.name}" owned by core or another extension from "${owner.extensionId}"`,
           );
         }
-        if (existing?.inheritedMutationFloor !== undefined) {
-          checkMutationNonDowngrade(
-            validated.name,
-            existing.inheritedMutationFloor,
-            validated.mutation,
-          );
+        const mutationFloor =
+          existing?.inheritedMutationFloor ?? BUILT_IN_MUTATION_FLOOR[validated.name];
+        if (mutationFloor !== undefined) {
+          checkMutationNonDowngrade(validated.name, mutationFloor, validated.mutation);
         }
         if (existing !== undefined) {
           pushDroppedWrappersWarning(

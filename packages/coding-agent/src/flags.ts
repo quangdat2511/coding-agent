@@ -50,6 +50,7 @@ export const NO_PROMPT_TEMPLATES_FLAG = "--no-prompt-templates";
 export const SKILL_FLAG = "--skill";
 export const NO_SKILLS_FLAG = "--no-skills";
 export const NO_MCP_FLAG = "--no-mcp";
+export const TOOLS_FLAG = "--tools";
 
 export const extensionFlagHelp = {
   extension: [
@@ -110,6 +111,11 @@ export const skillFlagHelp = {
 export const noMcpFlagHelp = [
   NO_MCP_FLAG,
   "optional  disable MCP Servers and /mcp for this process",
+] as const;
+
+export const toolsFlagHelp = [
+  `${TOOLS_FLAG} <list>`,
+  "optional  select Built-in Tools (comma-separated names or +name/-name deltas; use --tools=-... for leading '-')",
 ] as const;
 
 // A usage's list of flags, each followed by its description, in aligned columns.
@@ -278,6 +284,19 @@ export function readFlags<Field extends string>(
       value === undefined ||
       (value.trim() === "" && flag !== agentRunFlagOf.model && !allowBlank.has(flag))
     ) {
+      if (
+        value === undefined &&
+        flag === TOOLS_FLAG &&
+        next?.startsWith("-") &&
+        !next.startsWith("--")
+      ) {
+        return {
+          problem: problem(
+            flag,
+            `${flag} requires a value (for values starting with "-", use ${flag}=${next})`,
+          ),
+        };
+      }
       return { problem: problem(flag, `${flag} requires a value`) };
     }
     if (isRepeatable) {

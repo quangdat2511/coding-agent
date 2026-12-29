@@ -1,6 +1,6 @@
 import type { AgentResult, AgentRun, UsageTotals } from "@coding-agent/agent-core";
 import { resolveCacheRetention } from "@coding-agent/ai";
-import type { ChildProcessLauncher } from "@coding-agent/tools";
+import { type ChildProcessLauncher, DEFAULT_TOOL_NAMES } from "@coding-agent/tools";
 import { formatCost, formatTokens } from "@coding-agent/tui/format";
 import {
   type AgentRunFactoryResult,
@@ -44,6 +44,7 @@ import {
   type Skill,
   type SkillDiscoveryResult,
 } from "./skills.ts";
+import { resolveBuiltInTools } from "./tools-settings.ts";
 import {
   accumulateSessionUsage,
   collectRunCost,
@@ -69,6 +70,8 @@ export interface HeadlessOptions {
   readonly onRunOpened?: () => void;
   // Seam for tests: what opens the Agent Run. Defaults to the real factory.
   readonly openRun?: typeof openRun;
+  // Seam for cross-platform tests of the post-composition Built-in Tool filter.
+  readonly platform?: NodeJS.Platform;
 }
 
 export interface HeadlessResult {
@@ -332,6 +335,26 @@ export async function runHeadlessWithDirectory(
       stderr,
     );
   }
+  if (options.args.profile === "terminalbench" && options.args.tools !== undefined) {
+    return refuse(
+      {
+        code: "INVALID_CONFIGURATION",
+        message: "--tools cannot be used with --profile terminalbench",
+      },
+      stderr,
+    );
+  }
+
+  // Headless ignores defaultTools from Settings Files under every profile (ADR 0018 §6).
+  const resolvedTools = resolveBuiltInTools({
+    settingsDefaultTools: DEFAULT_TOOL_NAMES,
+    ...(options.args.tools === undefined ? {} : { cliTools: options.args.tools }),
+    platform: options.platform ?? process.platform,
+  });
+  if (!resolvedTools.ok) {
+    return refuse({ code: "INVALID_CONFIGURATION", message: resolvedTools.message }, stderr);
+  }
+  const selectedTools = resolvedTools.tools;
 
   const home = codingAgentHome(safeEnv, options.cwd);
   // The Global Settings File is read before any Agent Run, and a problem in it ends the run with
@@ -381,6 +404,7 @@ export async function runHeadlessWithDirectory(
       redact,
       getSettings: () => settings,
       providerSessionId: () => sessionId,
+      selectedTools,
       onThrashGuard: () => stderr(diagnostic(AUTOMATIC_COMPACTION_STOPPED_NOTICE)),
       cacheRetention: resolveCacheRetention(undefined, safeEnv),
       sessionId,
