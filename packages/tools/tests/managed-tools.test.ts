@@ -85,6 +85,7 @@ function createFakeLauncher(handler: (argv: readonly string[]) => FakeCommandRes
 } {
   const calls: string[][] = [];
   const launcher: ChildProcessLauncher = {
+    terminateAll() {},
     launch(command) {
       const argv = [...command];
       calls.push(argv);

@@ -44,6 +44,7 @@ function fakeAcquirer(
 
 function fakeLauncher(): ChildProcessLauncher {
   return {
+    terminateAll() {},
     launch: () => {
       throw new Error("unexpected launch in unit test");
     },
@@ -862,6 +863,7 @@ describe("fd errors, partial failures, binary availability, and abort", () => {
   it("bounds multi-byte stderr to 40 KiB UTF-8 bytes through the launcher", async () => {
     const multiByte = Buffer.from("é".repeat(MAX_TOOL_OUTPUT_BYTES), "utf8");
     const launcher: ChildProcessLauncher = {
+      terminateAll() {},
       launch(): ChildProcess {
         return {
           pid: 42425,
@@ -971,6 +973,7 @@ describe("fd errors, partial failures, binary availability, and abort", () => {
     let killed = false;
     let resolveExited: ((code: number) => void) | undefined;
     const launcher: ChildProcessLauncher = {
+      terminateAll() {},
       launch(command): ChildProcess {
         if (command[0]?.toLowerCase().endsWith("\\taskkill.exe")) {
           killed = true;

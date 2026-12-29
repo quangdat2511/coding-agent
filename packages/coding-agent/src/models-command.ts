@@ -6,7 +6,7 @@ import {
   createWorkspaceResolver,
 } from "@coding-agent/tools";
 import type { readProviderLoginStatuses } from "./credentials-file.ts";
-import { diagnostic, type Redact } from "./diagnostics.ts";
+import { type AddOnlyRedactor, diagnostic, type Redact } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import { createStartupExtensionRuntime } from "./extensions/runtime.ts";
 import { headlessExtensionSettings } from "./headless.ts";
@@ -40,6 +40,7 @@ export interface PrintModelsOptions {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly home: string;
   readonly credentials: CredentialSnapshot;
+  readonly redactor?: AddOnlyRedactor;
   readonly modelsFile?: ModelsFileResult;
   readonly readLoginStatuses: () => Promise<LoginStatuses>;
   // Only backs the tools that an Extension may wrap. Listing starts no child.
@@ -174,6 +175,7 @@ export async function printModels(options: PrintModelsOptions): Promise<ExitCode
     credentials,
     {
       ...(modelsFile === undefined ? {} : { modelsFile }),
+      redactor: options.redactor,
       loginPort: statusOnlyLogins(logins),
     },
   );

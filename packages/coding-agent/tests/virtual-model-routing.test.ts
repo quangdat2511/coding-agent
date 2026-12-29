@@ -597,6 +597,7 @@ describe("callModel", () => {
         modelsFile: await readModelsFile(home),
         home,
         launcher: {
+          terminateAll() {},
           launch: () => {
             throw new Error("cannot start");
           },

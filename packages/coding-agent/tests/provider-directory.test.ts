@@ -947,6 +947,7 @@ it.each([401, 403] as const)(
         argv: [process.execPath, script],
         cwd: home,
         launcher: {
+          terminateAll() {},
           launch: (argv, options) => {
             launches++;
             return launcherResult.launcher.launch(argv, options);

@@ -57,6 +57,7 @@ function fakeAcquirer(path = "/fake/bin/rg"): ToolAcquirer {
 
 function unusedLauncher(): ChildProcessLauncher {
   return {
+    terminateAll() {},
     launch() {
       throw new Error("launcher should not be called");
     },
@@ -254,6 +255,7 @@ function createFakeLauncher(spec: FakeProcessSpec): {
     });
 
   const launcher: ChildProcessLauncher = {
+    terminateAll() {},
     launch(command, options) {
       // On Windows, runSupervised stops the process tree by launching `taskkill /T /F /PID <pid>`
       // through the same launcher. Handle it here so fake stayOpenUntilKilled children terminate
@@ -895,6 +897,7 @@ describe("executing grep with recorded rg --json streams", () => {
     }
 
     const failingLauncher: ChildProcessLauncher = {
+      terminateAll() {},
       launch() {
         throw new Error("ENOENT: no such file");
       },

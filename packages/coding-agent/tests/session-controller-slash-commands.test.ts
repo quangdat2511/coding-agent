@@ -1551,6 +1551,7 @@ describe("SessionController slash commands — Skills", () => {
           update(next) {
             latestModel = next;
           },
+          emergencyTeardown() {},
           async unmount() {},
         };
       });

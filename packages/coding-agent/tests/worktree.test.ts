@@ -537,6 +537,23 @@ describe("the Session's Repository Root (ADR 0009 §6.6)", () => {
     expect(locked).toEqual([join(path, inside)]);
   });
 
+  it("preserves a cancelled checkout with a missing root for reopening from the repository", async () => {
+    const untracked = join(repository, "scratch-notes");
+    await mkdir(untracked);
+    const controller = new AbortController();
+    const real = gitThrough(launcher);
+    const found = await openIn(untracked, "fix-login", {
+      signal: controller.signal,
+      git: async (args, cwd) => {
+        const result = await real(args, cwd);
+        if (args[0] === "worktree" && args[1] === "add") controller.abort("SIGINT");
+        return result;
+      },
+    }).opened;
+    expect(found).toMatchObject({ ok: false, cancelled: true });
+    expect((await opened(repository, "fix-login")).outcome).toBe("reopened");
+  });
+
   it("removes a new Worktree and its branch when the root is missing in it", async () => {
     const untracked = join(repository, "scratch-notes");
     await mkdir(untracked);
@@ -699,6 +716,7 @@ describe("refusing to start", () => {
   it("without git on PATH", async () => {
     // A launcher that cannot find its executable fails the way a missing git does.
     const missing: ChildProcessLauncher = {
+      terminateAll() {},
       launch: (command, options) =>
         launcher.launch(["coding-agent-no-such-git", ...command.slice(1)], options),
     };

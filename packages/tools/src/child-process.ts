@@ -1,5 +1,6 @@
 import type { CreateChildEnvironmentResult } from "./child-environment.ts";
 import { createChildEnvironmentBuilder, environmentKeyOf } from "./child-environment.ts";
+import { taskkillExecutable } from "./process-run.ts";
 
 export interface ChildLaunchOptions {
   readonly cwd?: string;
@@ -7,6 +8,8 @@ export interface ChildLaunchOptions {
   readonly defaultEnv?: Readonly<Record<string, string>>;
   /** Request a separate process group/session on POSIX; does not unref or terminate the child. */
   readonly detached?: boolean;
+  /** Exclude a process intended to outlive Coding Agent from terminateAll(). */
+  readonly untracked?: boolean;
 }
 
 export function withDefaultEnvironment(
@@ -31,6 +34,7 @@ export function withDefaultEnvironment(
 export type ChildProcess = Bun.Subprocess<"ignore", "pipe", "pipe">;
 
 export interface ChildProcessLauncher {
+  terminateAll(): void;
   launch(command: readonly string[], options?: ChildLaunchOptions): ChildProcess;
 }
 
@@ -45,9 +49,45 @@ export function createChildProcessLauncher(
   const configured = createChildEnvironmentBuilder(credentialEnvVars);
   if (!configured.ok) return configured;
 
+  const live = new Map<ChildProcess, boolean>();
   return {
     ok: true,
     launcher: {
+      terminateAll() {
+        for (const [child, grouped] of live) {
+          live.delete(child);
+          if (child.exitCode !== null || child.signalCode !== null) continue;
+          try {
+            if (process.platform === "win32") {
+              try {
+                Bun.spawn(
+                  [taskkillExecutable(process.env), "/T", "/F", "/PID", String(child.pid)],
+                  {
+                    detached: true,
+                    windowsHide: true,
+                    stdio: ["ignore", "ignore", "ignore"],
+                    env: configured.build(process.env),
+                  },
+                ).unref();
+              } catch {
+                child.kill();
+              }
+            } else {
+              if (grouped) {
+                try {
+                  process.kill(-child.pid, "SIGKILL");
+                  continue;
+                } catch {
+                  // The group may not have been established yet.
+                }
+              }
+              process.kill(child.pid, "SIGKILL");
+            }
+          } catch {
+            // Already gone or inaccessible. Continue reaping the other children.
+          }
+        }
+      },
       launch: (command, options) => {
         const parent = withDefaultEnvironment(process.env, options?.defaultEnv, process.platform);
         // A Windows object can contain differently cased keys for the same variable. Remove
@@ -56,7 +96,7 @@ export function createChildProcessLauncher(
           const name = environmentKeyOf(key, process.platform);
           if (name === "CI" || name === "TERM") delete parent[key];
         }
-        return Bun.spawn([...command], {
+        const child = Bun.spawn([...command], {
           cwd: options?.cwd,
           detached: options?.detached,
           env: configured.build({ ...parent, CI: "1", TERM: "dumb" }),
@@ -64,6 +104,12 @@ export function createChildProcessLauncher(
           stdout: "pipe",
           stderr: "pipe",
         });
+        if (!options?.untracked) {
+          live.set(child, options?.detached === true);
+          const forget = () => live.delete(child);
+          void child.exited.then(forget, forget);
+        }
+        return child;
       },
     },
   };

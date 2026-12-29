@@ -74,12 +74,8 @@ export function useTerminalInput({
     };
     inputEvents.prependListener("input", rememberInput);
     inputEvents.on("beforeRawModeDisable", stopReporting);
-    // Bun can skip Ink's exit handler on an uncaught exception. A monitor leaves the default
-    // error reporting and exit status in place while giving the terminal its mouse modes back.
-    process.on("uncaughtExceptionMonitor", stopReporting);
     stdout.write(ENABLE_MOUSE);
     return () => {
-      process.off("uncaughtExceptionMonitor", stopReporting);
       inputEvents.off("beforeRawModeDisable", stopReporting);
       inputEvents.off("input", rememberInput);
       stopReporting();

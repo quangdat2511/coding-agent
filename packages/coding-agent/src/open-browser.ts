@@ -30,7 +30,11 @@ const discard = (stream: ReadableStream<Uint8Array>): void => {
 // itself be the child on Linux, so it gets its own process group and is never waited for.
 export function openBrowser(launcher: ChildProcessLauncher, url: string): void {
   try {
-    const child = launcher.launch(browserCommand(url), { cwd: homedir(), detached: true });
+    const child = launcher.launch(browserCommand(url), {
+      cwd: homedir(),
+      detached: true,
+      untracked: true,
+    });
     discard(child.stdout);
     discard(child.stderr);
     child.unref();

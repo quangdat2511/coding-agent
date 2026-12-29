@@ -513,6 +513,7 @@ describe("attachTui Extension UI wiring", () => {
         update(next) {
           latestModel = next;
         },
+        emergencyTeardown() {},
         async unmount() {},
       };
     });
@@ -589,6 +590,7 @@ describe("attachTui Extension UI wiring", () => {
         update(next) {
           latestModel = next;
         },
+        emergencyTeardown() {},
         async unmount() {},
       };
     });

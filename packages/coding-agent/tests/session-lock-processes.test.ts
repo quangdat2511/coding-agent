@@ -194,6 +194,7 @@ describe("the Session lock across processes", () => {
 
           expect(await child.exited).toBe(130);
           expect(await locks()).toEqual([]);
+          expect(Array.from(new Bun.Glob("logs/crash-*.json").scanSync(home))).toEqual([]);
         } finally {
           child.kill("SIGKILL");
           await child.exited;

@@ -61,6 +61,8 @@ export interface HeadlessOptions {
   readonly launcher: ChildProcessLauncher;
   // Aborting it dispatches `cancel`; a string abort reason becomes the cancellation reason.
   readonly signal: AbortSignal;
+  // Record the failure for the CLI to report after cleanup and pending writes finish.
+  readonly onFatal?: (error: unknown) => void;
   // Called once the Agent Run can take `cancel`.
   readonly onRunOpened?: () => void;
   // Seam for tests: what opens the Agent Run. Defaults to the real factory.
@@ -260,6 +262,8 @@ export async function runHeadlessWithDirectory(
   const providerDirectory = effectiveStartup.owner;
   const stdout = printer(options.stdout, redact);
   const stderr = printer(options.stderr, redact);
+  const reportFatal =
+    options.onFatal ?? ((error: unknown) => stderr(internalError(messageOf(error))));
   if (modelsFile?.status === "file_error") {
     return refuse({ code: "INVALID_CONFIGURATION", message: modelsFile.refusal }, stderr);
   }
@@ -644,10 +648,11 @@ export async function runHeadlessWithDirectory(
     if (text !== "") stdout(text.endsWith("\n") ? text : `${text}\n`);
     stderr(describeOutcome(result));
     stderr(describeUsage(result.usage, agentRunCost));
-    if (logFailure !== undefined)
-      stderr(internalError(`events.jsonl is incomplete: ${logFailure}`));
+    if (logFailure !== undefined) {
+      reportFatal(new Error(`events.jsonl is incomplete: ${logFailure}`));
+    }
     if (resultFailure !== undefined) {
-      stderr(internalError(`result.json was not written: ${resultFailure}`));
+      reportFatal(new Error(`result.json was not written: ${resultFailure}`));
       return { exitCode: 70, result };
     }
     return { exitCode, result };
@@ -657,7 +662,7 @@ export async function runHeadlessWithDirectory(
       files = undefined;
       await removeCreated(createdDirectories);
     }
-    stderr(internalError(messageOf(error)));
+    reportFatal(error);
     return { exitCode: 70 };
   } finally {
     stopNoticeListening();

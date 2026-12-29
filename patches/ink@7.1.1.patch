@@ -23,7 +23,15 @@ diff --git a/build/log-update.js b/build/log-update.js
 index cdb5fc41f158304c4c4f230a765065ab1fe0a2f7..4495b2a347e6a04112baa2fab56787d05de26b65 100644
 --- a/build/log-update.js
 +++ b/build/log-update.js
-@@ -134,7 +134,9 @@ const createIncremental = (stream, { showCursor = false } = {}) => {
+@@ -118,5 +118,6 @@
+     const render = (str) => {
+         if (!showCursor && !hasHiddenCursor) {
+-            cliCursor.hide(stream);
++            // The host restores the cursor. cli-cursor also installs an unconditional stderr exit write.
++            if (stream.isTTY) stream.write('\x1b[?25l');
+             hasHiddenCursor = true;
+         }
+@@ -134,7 +135,9 @@ const createIncremental = (stream, { showCursor = false } = {}) => {
          if (str === previousOutput && cursorChanged) {
              stream.write(buildCursorOnlySequence({
                  cursorWasShown,
@@ -34,3 +42,18 @@ index cdb5fc41f158304c4c4f230a765065ab1fe0a2f7..4495b2a347e6a04112baa2fab56787d0
                  previousCursorPosition,
                  visibleLineCount: visibleCount,
                  cursorPosition: activeCursor,
+diff --git a/build/ink.js b/build/ink.js
+--- a/build/ink.js
++++ b/build/ink.js
+@@ -254,3 +254,4 @@
+         // Unmount when process exits
+         this.unsubscribeExit = signalExit(this.unmount, { alwaysLast: false });
++        options.onExitHook?.(this.unsubscribeExit);
+         this.setAlternateScreen(Boolean(options.alternateScreen));
+diff --git a/build/render.d.ts b/build/render.d.ts
+--- a/build/render.d.ts
++++ b/build/render.d.ts
+@@ -4,2 +4,3 @@
+ export type RenderOptions = {
++    onExitHook?: (unsubscribe: () => void) => void;
+     /**

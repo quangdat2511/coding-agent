@@ -453,7 +453,7 @@ describe("a Worktree and .worktreeinclude (ADR 0009 §6.7)", () => {
     expect(recreated.notice).toEndWith(". Copied 1 file from .worktreeinclude");
   });
 
-  it("undoes a Worktree whose copy a signal stopped, so the next start copies again", async () => {
+  it("preserves a Worktree whose copy a signal stopped", async () => {
     const cancel = new AbortController();
     const cancelling: Git = (args, cwd) => {
       if (args.includes("ls-files")) cancel.abort();
@@ -474,12 +474,9 @@ describe("a Worktree and .worktreeinclude (ADR 0009 §6.7)", () => {
       message: "--worktree fix-login: cancelled",
       cancelled: true,
     });
-    expect(await git(repository, "worktree", "list")).not.toContain("fix-login");
-    expect(await branchExists(repository, "coding-agent/fix-login")).toBe(false);
-
-    const again = await open(repository);
-    expect(again.outcome).toBe("created");
-    expect(await readFile(join(again.path, ".env"), "utf8")).toBe("KEY=1\n");
+    expect(await git(repository, "worktree", "list")).toContain("fix-login");
+    expect(await branchExists(repository, "coding-agent/fix-login")).toBe(true);
+    expect((await open(repository)).outcome).toBe("reopened");
   });
 
   describe("when a second start reopened the Worktree during the copy (ADR 0009 §6.8)", () => {

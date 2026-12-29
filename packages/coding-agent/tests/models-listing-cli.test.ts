@@ -610,8 +610,10 @@ it("exits 70 on an unexpected failure", async () => {
   expect(result).toMatchObject({
     exitCode: 70,
     stdout: "",
-    stderr: "coding-agent: internal error: forced by the test\n",
   });
+  expect(result.stderr).toMatch(
+    /^coding-agent: internal error: forced by the test\ncoding-agent: crash log written to .+\n$/,
+  );
 });
 
 it.each([

@@ -834,6 +834,7 @@ export type TuiHandlers = {
 };
 
 export interface TuiHandle {
+  emergencyTeardown(options?: { readonly terminalDead?: boolean }): void;
   update(model: TuiModel): void;
   unmount(): Promise<void>;
 }

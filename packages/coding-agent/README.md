@@ -381,7 +381,9 @@ and `<folder>` `0700`, and git creates the Worktree folder.
 - The Session's Repository Root is the given `--repo-root` at the same place inside the Worktree:
   `--repo-root packages/ai --worktree` works in `<worktree>/packages/ai`. If that folder does not
   exist in the Worktree, because it is untracked or ignored, Coding Agent removes what this start
-  created and exits 2.
+  created and exits 2. If a signal cancels startup before this check finishes, the Worktree
+  and branch are kept. Run `coding-agent --worktree <name>` from the repository top level to
+  reopen the checkout without the missing subfolder.
 - Outside a git working tree, in a bare repository, in a repository with no commits, without git
   on `PATH`, or with git older than 2.31, Coding Agent exits 2 before the TUI draws.
 - The Session view opens with a notice that says whether the Worktree was created, recreated or
@@ -421,10 +423,8 @@ subfolder. No settings file is needed.
   whole.
 - A failed copy does not stop the start. The notice gives the count and the first failure:
   "Copied 2 files from .worktreeinclude; could not copy config/local.json: permission denied".
-- If you press Ctrl+C during the copy, Coding Agent stops it and removes the Worktree and its
-  branch, as it does at Quit. The next start then creates the Worktree again and copies all the
-  files. Both stay when anything in them would be lost, or when another Coding Agent works in the
-  Worktree, for example one that reopened it during the copy.
+- Ctrl+C stops the copy and preserves the Worktree and its branch. Reopening skips the copy,
+  so check for missing files before continuing.
 - Nothing else is set up. Install dependencies with `bun install`, which the agent asks Approval
   for.
 
@@ -483,9 +483,7 @@ treats it as a plain Repository Root and never removes it.
 
 `src/worktree.ts` and `src/worktree-removal.ts` implement this.
 
-A crash or a signal leaves its Worktree, and nothing sweeps them later. The exception is a signal
-during the `.worktreeinclude` copy, which undoes the Worktree as described above. To list the
-Worktrees of a repository, run `git worktree list` in it. To remove one by hand, run this in the
+A crash or a signal leaves its Worktree, and nothing sweeps them later. To list the Worktrees of a repository, run `git worktree list` in it. To remove one by hand, run this in the
 repository:
 
 ```sh
@@ -597,14 +595,18 @@ you unbound the action. The hint of `Ctrl+O` is on the bottom border while the S
 Tool Call or compaction notes. `Alt+T` has no hint there. Unbinding `details.toggle` or
 `thinking.toggle` leaves what it has collapsed with no key to show it, also after a `/reload`.
 
-`SIGHUP` comes when the terminal closes. Windows ends the process about 10 s after its console
-closes. The default Cancellation Grace Period is 5 s, so a cancelled Agent Run usually settles and
-releases the lock in time. If it does not, the next opener judges the lock stale.
+On POSIX, closing the terminal can send `SIGHUP`. A second signal or an interactive shutdown
+that takes 8 seconds forces exit 130. If the terminal disconnects during a write, Coding Agent
+exits silently with 130. Windows can end the process directly without running exit hooks.
+
+An internal crash exits with 70 and reports the location of a local Crash Log on standard error
+when possible. Coding Agent keeps up to 20 redacted JSON files under `<CODING_AGENT_HOME>/logs/`,
+each at most 64 KiB. Review error messages for private text before sharing a log.
 
 | Exit code | Meaning |
 | --- | --- |
 | 0 | quit with two presses of the cancel key |
-| 130 | ended by `SIGINT`, `SIGTERM` or `SIGHUP`; a running Agent Run settled first |
+| 130 | ended by a signal or a disconnected terminal |
 | 2 | invalid invocation or configuration, a Session that `--continue` or `--session` cannot reopen, a system prompt that cannot be built, or no terminal; nothing was opened |
 | 70 | internal Coding Agent error |
 

@@ -56,6 +56,7 @@ describe("Key Command execution limits and isolation", () => {
     const marker = join(home, "ran.txt");
     const launched: string[][] = [];
     const fakeLauncher = {
+      terminateAll() {},
       launch: (command: readonly string[]) => {
         launched.push([...command]);
         throw new Error("should not launch");
@@ -1055,6 +1056,7 @@ process.stdout.write(readFileSync(${JSON.stringify(keyFile)}));
       expect(launcherRes.ok).toBe(true);
       if (!launcherRes.ok) return;
       const countingLauncher = {
+        terminateAll() {},
         launch: (argv: readonly [string, ...string[]], opts: { cwd: string }) => {
           keyCommandRuns++;
           return launcherRes.launcher.launch(argv, opts);

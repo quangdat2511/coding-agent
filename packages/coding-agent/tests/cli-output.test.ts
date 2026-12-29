@@ -15,6 +15,15 @@ const controlledOutput = join(import.meta.dir, "support/controlled-cli-output.ts
 const outputFailureOnSignal = join(import.meta.dir, "support/output-failure-on-signal.ts");
 
 it.each([
+  ...["EIO", "ENOTCONN", "EPIPE"].flatMap((code) =>
+    ["throw", "event"].map((mode) => ({
+      args: ["--version"],
+      stream: "stdout",
+      mode,
+      code,
+      exitCode: code === "EPIPE" ? 0 : 2,
+    })),
+  ),
   { args: ["--version"], stream: "stdout", mode: "callback", code: "ENOSPC", exitCode: 2 },
   { args: ["--version"], stream: "stdout", mode: "callback", code: "EPIPE", exitCode: 0 },
   { args: ["--version"], stream: "stdout", mode: "event", code: "ENOSPC", exitCode: 2 },
@@ -35,6 +44,33 @@ it.each([
   );
   expect(result).toMatchObject({ exitCode: test.exitCode, stdout: "", stderr: "" });
 });
+
+it.skipIf(noPseudoTerminal).each(["EIO", "ENOTCONN", "ENOSPC"])(
+  "handles late %s after interactive cancellation and unmount",
+  async (code) => {
+    await withTemporaryDirectory(async (cwd) => {
+      const { child } = startOnTerminal(
+        [
+          ...bunLikeShebang,
+          "--preload",
+          controlledOutput,
+          "--preload",
+          join(import.meta.dir, "support/cancel-after-unmount.ts"),
+          bin,
+        ],
+        {
+          cwd,
+          env: {
+            CLI_TEST_OUTPUT_MODE: "callback",
+            CLI_TEST_OUTPUT_CODE: code,
+            CODING_AGENT_HOME: join(cwd, "home"),
+          },
+        },
+      );
+      expect(await child.exited).toBe(code === "ENOSPC" ? 2 : 130);
+    });
+  },
+);
 
 it("awaits output before the CLI exits", async () => {
   const result = await runProcess(
@@ -72,7 +108,7 @@ it.skipIf(noFullDevice)("exits 2 when sessions cannot write to its output device
 it.skipIf(noSignalHandlers || noPseudoTerminal).each([
   { signal: "SIGHUP", code: "EIO", exitCode: 130 },
   { signal: "SIGHUP", code: "ENOSPC", exitCode: 2 },
-  { signal: "SIGTERM", code: "EIO", exitCode: 2 },
+  { signal: "SIGTERM", code: "EIO", exitCode: 130 },
 ] as const)(
   "exits $exitCode when the interactive path gets $signal and its output fails with $code",
   async ({ signal, code, exitCode }) => {
@@ -108,3 +144,34 @@ it.skipIf(noSignalHandlers || noPseudoTerminal).each([
   },
   30_000,
 );
+
+for (const mode of ["throw", "event", "stderr-throw"]) {
+  it.each(["EIO", "EPIPE", "ENOTCONN"])(
+    `silently exits 130 on TUI ${mode} %s`,
+    async (code) => {
+      await withTemporaryDirectory(async (cwd) => {
+        const result = await runProcess(
+          [
+            ...bunLikeShebang,
+            "--preload",
+            join(import.meta.dir, "support/dead-terminal.ts"),
+            bin,
+            "--no-mcp",
+          ],
+          {
+            cwd,
+            env: {
+              CLI_TEST_OUTPUT_CODE: code,
+              CLI_TEST_OUTPUT_MODE: mode,
+              CODING_AGENT_HOME: cwd,
+              CODING_AGENT_OFFLINE: "1",
+            },
+          },
+        );
+        expect(result).toMatchObject({ exitCode: 130, stdout: "", stderr: "" });
+        expect(Array.from(new Bun.Glob("logs/crash-*.json").scanSync(cwd))).toEqual([]);
+      });
+    },
+    15000,
+  );
+}

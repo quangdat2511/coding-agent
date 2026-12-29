@@ -558,6 +558,7 @@ describe("a headless run and the Managed Binaries", () => {
       }
       const launched: string[] = [];
       const recording: ChildProcessLauncher = {
+        terminateAll() {},
         launch: (command, options) => {
           launched.push(basename(command[0] ?? ""));
           return launcher.launch(command, options);

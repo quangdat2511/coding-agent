@@ -25,6 +25,7 @@ describe("the shared shell-tool core", () => {
   it("uses argv supplied by the shell spec", async () => {
     const commands: string[][] = [];
     const launcher: ChildProcessLauncher = {
+      terminateAll() {},
       launch(command) {
         commands.push([...command]);
         return {
