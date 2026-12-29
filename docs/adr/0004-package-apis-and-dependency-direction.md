@@ -214,6 +214,13 @@ an expired sign-in and keeps the entry for `/login` or `/logout`. There is no cr
 background timer or refresh-and-retry after a Model Provider 401. Existing Provider Login flow
 gates still apply.
 
+**Amendment (CDA-386).** Both xAI sign-in gates were checked on 2026-12-29
+([xAI sign-in gates](../research/xai-signin-gates.md)). `auth.x.ai` advertises no dynamic client
+registration endpoint and the project has no registered xAI client id (Pi's client id is never
+reused), and OAuth token compatibility with `https://api.x.ai/v1/chat/completions` remains
+unverified. `xai-device` stays disabled (`enabled: false`), `/login xai` keeps its refusal and
+`XAI_API_KEY` Environment Credential alternative, and no new API adapter is added.
+
 **Amendment (CDA-354).** `Model` carries optional `contextWindow`, `maxOutputTokens`, and
 `thinkingLevels` metadata. AI exports shared structural schemas and the pure
 `checkComposedModel` validation contract. Provider construction validates declared metadata, and
