@@ -1,12 +1,11 @@
 import { mkdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
-import { stripVTControlCharacters } from "node:util";
 import { errnoOf, normalizeWindowsShellPath } from "@coding-agent/tools";
 import type { TuiModel } from "@coding-agent/tui";
 import { formatCost, formatTokens } from "@coding-agent/tui/format";
 import { renderSessionViewHtml, type SessionHtmlPage } from "@coding-agent/tui/session-html";
 import { type BuildInfo, shownBuild } from "./build-info.ts";
-import { type Redact, redactValue } from "./diagnostics.ts";
+import { type Redact, redactValue, withoutControls } from "./diagnostics.ts";
 import { createSessionViewProjector, type ProjectionOptions } from "./projection.ts";
 import {
   parseSavedSession,
@@ -104,10 +103,6 @@ function factsOf(
   ];
   return facts.flatMap(([label, value]) => (value === undefined ? [] : [{ label, value }]));
 }
-
-// The page drops these characters too, so a credential that they split must be whole when redacted.
-const withoutControls = (text: string): string =>
-  stripVTControlCharacters(text).replace(/(?![\n\t])[\p{Cc}\u202A-\u202E\u2066-\u2069]/gu, "");
 
 function pageOf(sessionId: string, saved: SavedSession, options: ExportSessionOptions) {
   const { buildInfo, now, renderersOf } = options;

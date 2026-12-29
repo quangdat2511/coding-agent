@@ -105,6 +105,25 @@ const isUsableBlock = (block: unknown): boolean =>
       isString(block.arguments) &&
       isOptional(block.signature, isString)));
 
+const isDiagnosticError = (error: unknown): boolean =>
+  isRecord(error) &&
+  isString(error.message) &&
+  isOptional(error.name, isString) &&
+  isOptional(error.stack, isString) &&
+  isOptional(error.code, (code) => isString(code) || Number.isFinite(code));
+
+const isDiagnostics = (value: unknown): boolean =>
+  Array.isArray(value) &&
+  value.length <= 10 &&
+  value.every(
+    (item: unknown) =>
+      isRecord(item) &&
+      isNonEmptyString(item.type) &&
+      Number.isFinite(item.timestamp) &&
+      isOptional(item.error, isDiagnosticError) &&
+      isOptional(item.details, (details) => isRecord(details) && !Array.isArray(details)),
+  );
+
 export const isUsableMessage = (message: unknown): message is AssistantMessage =>
   isRecord(message) &&
   message.role === "assistant" &&
@@ -118,8 +137,17 @@ export const isUsableMessage = (message: unknown): message is AssistantMessage =
 
 function usableCopy(message: unknown): AssistantMessage | undefined {
   if (!isUsableMessage(message)) return undefined;
+  const { diagnostics, ...rest } = message;
+  // Diagnostics are optional evidence. A malformed or uncloneable one must not cost a usable answer.
+  if (isOptional(diagnostics, isDiagnostics)) {
+    try {
+      return structuredClone(message);
+    } catch {
+      // Retry without diagnostics below in case a diagnostic detail cannot be cloned.
+    }
+  }
   try {
-    return structuredClone(message);
+    return structuredClone(rest);
   } catch {
     return undefined;
   }

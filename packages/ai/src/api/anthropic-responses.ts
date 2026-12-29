@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { calculateCost } from "../cost.ts";
+import { formatThrownValue, providerDiagnostics } from "../diagnostics.ts";
 import type { ThinkingLevel } from "../model-validation.ts";
 import {
   isThinkingLevelSupported,
@@ -292,6 +293,7 @@ function thinkingRequestFields(
 
 export function stream(model: Model, context: Context, options?: StreamOptions): ModelStream {
   const eventStream = createModelEventStream();
+  const diagnostics = providerDiagnostics(model.provider, "messages", options?.redact);
 
   (async () => {
     let inputTokens = 0;
@@ -325,16 +327,8 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
     try {
       const thinking = thinkingRequestFields(model, options?.thinkingLevel);
       const apiKey = await options?.apiKey;
-      if (!apiKey) {
-        eventStream.push({
-          type: "error",
-          error: {
-            message: "API key is required",
-          },
-        });
-        eventStream.end();
-        return;
-      }
+      diagnostics.setKey(apiKey);
+      if (!apiKey) throw new Error("API key is required");
 
       const client = new Anthropic({
         apiKey,
@@ -376,6 +370,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         { signal: options?.signal },
       );
 
+      diagnostics.streamStarted();
       eventStream.push({ type: "stream_start" });
 
       let finishReason: FinishReason | undefined;
@@ -571,6 +566,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         usage,
       };
 
+      diagnostics.finish(finalMsg);
       eventStream.push({
         type: "turn_end",
         message: finalMsg,
@@ -585,7 +581,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
           usage: buildCurrentUsage(),
         });
       }
-      const errorMessage = error instanceof Error ? error.message : String(error);
+      const errorMessage = formatThrownValue(error);
       const httpStatus = error instanceof Anthropic.APIError ? error.status : undefined;
       const errorBody =
         error instanceof Anthropic.APIError && error.error && typeof error.error === "object"
@@ -608,14 +604,25 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       })
         ? "context_overflow"
         : undefined;
-      eventStream.push({
-        type: "error",
-        error: {
+      const isSseError =
+        error instanceof Anthropic.APIConnectionError &&
+        error.cause instanceof Error &&
+        error.cause.message.startsWith("SSE Error: ");
+      const fromProvider =
+        isSseError ||
+        (error instanceof Anthropic.APIError &&
+          !(error instanceof Anthropic.APIConnectionError) &&
+          !(error instanceof Anthropic.APIUserAbortError));
+      eventStream.push(
+        diagnostics.failure(error, {
           message: errorMessage,
-          ...(typeof httpStatus === "number" ? { httpStatus } : {}),
-          ...(code !== undefined ? { code } : {}),
-        },
-      });
+          httpStatus,
+          code,
+          providerErrorCode: errorCode,
+          requestId: error instanceof Anthropic.APIError ? error.request_id : undefined,
+          fromProvider,
+        }),
+      );
       eventStream.end();
     }
   })();

@@ -282,6 +282,7 @@ function createRoutingCalls({ options, view, request, signal }: RoutingCallsInpu
     const { sampling } = resolved.value;
     try {
       return createModelPort({
+        redact,
         ...resolved.value,
         sampling: {
           maxOutputTokens: call.maxTokens ?? sampling.maxOutputTokens,

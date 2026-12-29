@@ -420,6 +420,7 @@ export async function prepareAgentRuns(
         sessionModel: SessionModelConfig = modelConfig,
       ) =>
         createModelPort({
+          redact: config.redact,
           ...sessionModel,
           transportRetryBound: effectiveTransportRetryBound(retry),
         });

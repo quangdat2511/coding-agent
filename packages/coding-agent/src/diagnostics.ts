@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 // Helpers for the text that Coding Agent prints and shows, shared by both entry points.
 
 // One line of Coding Agent's own diagnostics on standard error.
@@ -87,3 +88,7 @@ export function redactValue<T>(value: T, redact: Redact): T {
   );
   return (unchanged ? value : Object.fromEntries(entries)) as T;
 }
+
+// Remove terminal escapes before matching credentials they might split.
+export const withoutControls = (text: string): string =>
+  stripVTControlCharacters(text).replace(/(?![\n\t])[\p{Cc}\u202A-\u202E\u2066-\u2069]/gu, "");

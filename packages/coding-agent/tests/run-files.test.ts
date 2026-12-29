@@ -339,3 +339,34 @@ describe("run.json and result.json records", () => {
     });
   });
 });
+
+it("omits diagnostics from completed and settled events and the result without changing the message", async () => {
+  const finalMessage = {
+    role: "assistant" as const,
+    model: "m",
+    content: [],
+    finishReason: { reason: "end_turn" as const, rawReason: "stop" },
+    diagnostics: [{ type: "private-trace", timestamp: 1 }],
+  };
+  const result = { ...agentResult, finalMessage };
+  const text = await logged([
+    event(1, "assistant_message_completed", { message: finalMessage }),
+    event(2, "run_settled", { result }),
+  ]);
+  expect(text).not.toContain("diagnostics");
+  expect(
+    text
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line).schemaVersion),
+  ).toEqual([2, 2]);
+  await withTemporaryDirectory(async (directory) => {
+    const files = await openRunFiles(directory, run, redact);
+    await files.writeResult({ exitCode: 0, result, finishedAt: "2026-12-28T00:00:00Z" });
+    await files.close();
+    const saved = await Bun.file(join(directory, "result.json")).json();
+    expect(saved.result.finalMessage.model).toBe("m");
+    expect(saved.result.finalMessage).not.toHaveProperty("diagnostics");
+  });
+  expect(finalMessage.diagnostics).toHaveLength(1);
+});

@@ -16,6 +16,7 @@
  */
 
 import { calculateCost } from "../cost.ts";
+import { formatThrownValue, providerDiagnostics } from "../diagnostics.ts";
 import { resolveThinkingLevelValue } from "../thinking-level.ts";
 import type {
   AssistantMessage,
@@ -281,11 +282,22 @@ function parseSseLine(line: string): GoogleGenerateContentResponse | null {
   }
 }
 
+class GoogleStreamError extends Error {
+  readonly providerCode?: string | number;
+  constructor(message: string, providerCode?: string | number) {
+    super(message);
+    this.providerCode = providerCode;
+  }
+}
+
 function throwIfGoogleApiError(chunk: GoogleGenerateContentResponse): void {
   if (!chunk.error) return;
 
   const message = chunk.error.message ?? JSON.stringify(chunk.error);
-  throw new Error(`Google API error ${chunk.error.code ?? ""}: ${message}`);
+  throw new GoogleStreamError(
+    `Google API error ${chunk.error.code ?? ""}: ${message}`,
+    chunk.error.code,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -298,9 +310,20 @@ const RETRY_MAX_MS = 1000;
 class GoogleHttpError extends Error {
   readonly httpStatus: number;
 
-  constructor(httpStatus: number, body: string) {
+  readonly providerCode?: string | number;
+  constructor(
+    httpStatus: number,
+    body: string,
+    readonly requestId: string | null,
+  ) {
     super(`Google API error ${httpStatus}: ${body}`);
     this.httpStatus = httpStatus;
+    try {
+      const code = JSON.parse(body)?.error?.code;
+      if (typeof code === "number" || typeof code === "string") this.providerCode = code;
+    } catch {
+      // Non-JSON refusals have only the HTTP status.
+    }
   }
 }
 
@@ -310,6 +333,7 @@ function backoffDelayMs(attempt: number): number {
 
 export function stream(model: Model, context: Context, options?: StreamOptions): ModelStream {
   const eventStream = createModelEventStream();
+  const diagnostics = providerDiagnostics(model.provider, "generate_content", options?.redact);
 
   (async () => {
     try {
@@ -317,14 +341,8 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       const providerThinkingLevel =
         thinkingLevel === undefined ? undefined : resolveThinkingLevelValue(model, thinkingLevel);
       const apiKey = await options?.apiKey;
-      if (!apiKey) {
-        eventStream.push({
-          type: "error",
-          error: { message: "API key is required" },
-        });
-        eventStream.end();
-        return;
-      }
+      diagnostics.setKey(apiKey);
+      if (!apiKey) throw new Error("API key is required");
 
       const body = buildRequestBody(model, context);
 
@@ -378,7 +396,11 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
 
           // Non-retryable error
           const errorBody = await response.text();
-          throw new GoogleHttpError(status, errorBody);
+          throw new GoogleHttpError(
+            status,
+            errorBody,
+            response.headers.get("x-request-id") ?? response.headers.get("x-goog-request-id"),
+          );
         } catch (err) {
           if ((err as Error)?.name === "AbortError" || options?.signal?.aborted) {
             throw err;
@@ -396,6 +418,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         throw lastError ?? new Error("Failed to connect to Google API");
       }
 
+      diagnostics.streamStarted();
       eventStream.push({ type: "stream_start" });
 
       let nextBlockIndex = 0;
@@ -590,6 +613,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         usage,
       };
 
+      diagnostics.finish(finalMsg);
       eventStream.push({
         type: "turn_end",
         message: finalMsg,
@@ -598,7 +622,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       eventStream.end();
     } catch (error: unknown) {
       void Promise.resolve(options?.apiKey).catch(() => {});
-      const errorMessage = error instanceof Error ? error.message : String(error);
+      const errorMessage = formatThrownValue(error);
       const httpStatus = error instanceof GoogleHttpError ? error.httpStatus : undefined;
       const code = isContextOverflowError({
         message: errorMessage,
@@ -606,14 +630,20 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       })
         ? "context_overflow"
         : undefined;
-      eventStream.push({
-        type: "error",
-        error: {
+      const fromProvider = error instanceof GoogleHttpError || error instanceof GoogleStreamError;
+      eventStream.push(
+        diagnostics.failure(error, {
           message: errorMessage,
-          ...(typeof httpStatus === "number" ? { httpStatus } : {}),
-          ...(code !== undefined ? { code } : {}),
-        },
-      });
+          httpStatus,
+          code,
+          providerErrorCode:
+            error instanceof GoogleHttpError || error instanceof GoogleStreamError
+              ? error.providerCode
+              : undefined,
+          requestId: error instanceof GoogleHttpError ? error.requestId : undefined,
+          fromProvider,
+        }),
+      );
       eventStream.end();
     }
   })();

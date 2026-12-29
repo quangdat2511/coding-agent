@@ -1,4 +1,5 @@
 import type { TSchema } from "typebox";
+import type { AssistantMessageDiagnostic } from "./diagnostics.ts";
 import type { ThinkingLevel } from "./model-validation.ts";
 
 // Content blocks
@@ -136,6 +137,7 @@ export interface UserMessage {
 }
 
 export interface AssistantMessage {
+  diagnostics?: AssistantMessageDiagnostic[];
   role: "assistant";
   content: AssistantContentBlock[];
   model: string;
@@ -161,6 +163,7 @@ export interface Context {
 
 // Stream
 export interface StreamOptions {
+  redact?: (text: string) => string;
   temperature?: number;
   maxTokens?: number;
   apiKey?: string | Promise<string | undefined>;
@@ -193,6 +196,7 @@ export type ModelStreamEvent =
         // opens. Chat Completions, Anthropic Messages and Google GenerateContent report it.
         // An error sent inside an HTTP 200 stream has no status. See ADR 0005 §7.
         httpStatus?: number;
+        diagnostics?: readonly AssistantMessageDiagnostic[];
       };
     };
 

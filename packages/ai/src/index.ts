@@ -5,6 +5,14 @@ export * from "./capabilities.ts";
 export * from "./cost.ts";
 export * from "./credentials.ts";
 export {
+  type AssistantMessageDiagnostic,
+  appendAssistantMessageDiagnostic,
+  createAssistantMessageDiagnostic,
+  type DiagnosticErrorInfo,
+  extractDiagnosticError,
+  formatThrownValue,
+} from "./diagnostics.ts";
+export {
   type ComposedModelCheck,
   type ComposedModelProblem,
   checkComposedModel,

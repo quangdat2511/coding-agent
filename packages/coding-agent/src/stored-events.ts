@@ -45,6 +45,7 @@ const STRUCTURAL_KEYS: ReadonlySet<string> = new Set([
   "decidedBy",
   "delta",
   "details",
+  "diagnostics",
   "display",
   "durationMs",
   "enabled",
@@ -124,6 +125,7 @@ const STRUCTURAL_KEYS: ReadonlySet<string> = new Set([
   "sequence",
   "sessionId",
   "signature",
+  "stack",
   "status",
   "stderr",
   "stdout",
@@ -150,6 +152,7 @@ const STRUCTURAL_KEYS: ReadonlySet<string> = new Set([
   "transportRetryBound",
   "triggerTurn",
   "truncated",
+  "timestamp",
   "type",
   "update",
   "usage",
@@ -200,7 +203,12 @@ const FREEFORM_SUBTREE_KEYS: ReadonlySet<string> = new Set(["arguments", "detail
 const isRunRecord = (value: object, parentKey: string | undefined): boolean =>
   parentKey === undefined && "sampling" in value && "approvalPolicy" in value;
 
-function redactStoredValue<T>(value: T, redact: Redact, parentKey?: string, eventType?: string): T {
+export function redactStoredValue<T>(
+  value: T,
+  redact: Redact,
+  parentKey?: string,
+  eventType?: string,
+): T {
   if (typeof value === "string") {
     if (parentKey !== undefined && SCHEMA_VALUE_KEYS.has(parentKey)) return value;
     return redact(value) as T;
