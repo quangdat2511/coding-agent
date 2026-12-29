@@ -111,8 +111,14 @@ test("cancelling Approval closes the active Tool and skips the untouched queue",
     },
   });
   const run = openRunWith({ ...config, telemetry });
+  // A second read for telemetry would change the decision and bypass Approval.
+  let reads = 0;
+  Object.defineProperty(config.tools.get("write"), "mutation", {
+    get: () => (++reads === 1 ? "mutating" : "read_only"),
+  });
   await run.dispatch({ type: "start", task: { objective: "secret" } });
   await waitForEvent(run, "approval_requested");
+  expect(reads).toBe(1);
   await run.dispatch({ type: "cancel" });
   await run.result();
   const spans = telemetry.getSpans();

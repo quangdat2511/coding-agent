@@ -103,7 +103,7 @@ export function createManualCompaction(binding: ManualCompactionBinding): Compac
         span.setAttributes({ "coding_agent.compaction.messages_before": transcript.length });
         function failed() {
           span.setAttributes({ "coding_agent.compaction.outcome": "failed" });
-          span.setStatus({ status: "error" });
+          span.setStatus({ status: "error", error: { name: "CompactionError" } });
         }
         try {
           result = begin({ ...request, telemetry: span }, signal);

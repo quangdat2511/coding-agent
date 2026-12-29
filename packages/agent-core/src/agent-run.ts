@@ -208,7 +208,7 @@ function withoutPhase(state: AgentState): StateWithoutPhase {
 
 export function createAgentRun(config: OpenRunConfig, initial: ReadyState): AgentRun {
   const log = createEventLog();
-  const trace =
+  const runTelemetry =
     config.telemetry && !config.telemetry.disabled
       ? createRunTelemetry(config.telemetry, config, initial)
       : undefined;
@@ -275,7 +275,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     state = { ...next, lastSequence: sequence };
     const committed = { runId: state.runId, sequence, occurredAt, ...event };
     log.append(committed);
-    trace?.observe(committed, state);
+    runTelemetry?.observe(committed, state);
     return sequence;
   }
 
@@ -915,12 +915,9 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
         return "settled";
       }
 
-      trace?.prepareTool(
-        toolCall,
-        preflightContext.toolNames,
-        preflight.ok ? preflight.tool.mutation : undefined,
-      );
-      const mutating = preflight.ok && preflight.tool.mutation === "mutating";
+      const mutation = preflight.ok ? preflight.tool.mutation : undefined;
+      runTelemetry?.prepareTool(toolCall, preflightContext.toolNames, mutation);
+      const mutating = mutation === "mutating";
       const remaining = queue.slice(index + 1);
 
       let result: ToolResult;
@@ -1145,7 +1142,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
             {
               signal: abortEffects.signal,
               parallelToolCalls: false,
-              ...(trace && { telemetry: trace.turn() }),
+              ...(runTelemetry && { telemetry: runTelemetry.turn() }),
             },
           ),
         (blockIndex, delta) => {
@@ -1364,7 +1361,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     try {
       returned = await runUnderDeadline(async () =>
         compactor.compact(structuredClone({ transcript, reason, keepFrom }), {
-          ...(trace && { telemetry: trace.compaction() }),
+          ...(runTelemetry && { telemetry: runTelemetry.compaction() }),
           signal: abortEffects.signal,
         }),
       );
@@ -1442,7 +1439,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     keepFrom: number,
   ): Promise<"recovered" | "settled"> {
     overflowRecoveryRan = true;
-    trace?.recovering();
+    runTelemetry?.recovering();
     closeModelTurn({ kind: "failed", failure }, "failed", failure.code);
     if (stopsBeforeModelTurn()) return "settled";
     const compaction = await compactTranscript(compactor, "overflow", keepFrom);
