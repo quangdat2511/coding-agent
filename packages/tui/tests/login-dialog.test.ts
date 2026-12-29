@@ -171,13 +171,13 @@ it("masks typed and pasted key material in every terminal write", async () => {
   const { tui, terminal, calls, text } = mount({ loginDialog: API_KEY });
   await tui.flush();
   expect(text()).toContain("API key");
-  await terminal.press("secret", "\u001b[200~paste-key\u001b[201~");
+  await terminal.press("secret", "\u001b[200~paste-key\n\u001b[201~");
   await tui.flush();
   expect(text()).toContain("•••••••••••••••");
   await terminal.press(KEYS.enter);
   await tui.flush();
   expect(calls).toEqual([
-    { id: "login.resolve", args: { loginId: "key", value: "secretpaste-key" } },
+    { id: "login.resolve", args: { loginId: "key", value: "secretpaste-key " } },
   ]);
   expect(terminal.takeOutput()).not.toMatch(/secret|paste-key/);
 });

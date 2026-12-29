@@ -1662,7 +1662,8 @@ configured credential sources can still be used.
 Only the Full-screen TUI signs in and out, while no Agent Run is active:
 
 - `/login [provider]` lets you enter a literal API key for any built-in Model Provider. Enter the
-  key only in the masked field. Press Enter to save or Esc or Ctrl+C to cancel. The Credentials
+  key only in the masked field. The prompt trims surrounding whitespace and requires at least
+  eight characters. Press Enter to save or Esc or Ctrl+C to cancel. The Credentials
   File stores the key in plain text. Changing the kind of a Provider Login requires confirmation.
 - For OpenRouter, choose **Enter API key** or **Open browser**. The browser returns to
   `127.0.0.1`. From another computer, you can paste the code or the whole redirect URL into

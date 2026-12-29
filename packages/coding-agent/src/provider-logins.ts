@@ -13,6 +13,7 @@ import {
   saveApiKeyLogin,
   saveProviderLogin,
 } from "./credentials-file.ts";
+import { SHORT_CREDENTIAL_THRESHOLD } from "./diagnostics.ts";
 import type { ProviderDirectoryStartup } from "./provider-directory.ts";
 import { isProviderId } from "./run-config.ts";
 
@@ -231,9 +232,9 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
         providerName: name,
       });
       abort.signal.throwIfAborted();
-      if (!isApiKeyLiteral(key)) {
+      if (key.length < SHORT_CREDENTIAL_THRESHOLD || !isApiKeyLiteral(key)) {
         host.notice(
-          "Enter a literal API key without spaces, not a command or variable.",
+          `Enter a literal API key of at least ${SHORT_CREDENTIAL_THRESHOLD} characters without spaces, not a command or variable.`,
           "warning",
         );
         return;
@@ -413,8 +414,12 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
         return true;
       }
       if (running.answer === undefined) return false;
-      if (running.dialog.kind === "apiKey") startup.redactor.add({ reveal: () => value });
-      running.answer.resolve(value);
+      const answer = running.dialog.kind === "apiKey" ? value.trim() : value;
+      // Short typos would permanently redact ordinary text in every subsequent Session.
+      if (running.dialog.kind === "apiKey" && answer.length >= SHORT_CREDENTIAL_THRESHOLD) {
+        startup.redactor.add({ reveal: () => answer });
+      }
+      running.answer.resolve(answer);
       return true;
     },
     cancel: () => running?.abort.abort(new Error("The sign-in was cancelled")),

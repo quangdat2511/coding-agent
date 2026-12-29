@@ -545,10 +545,75 @@ describe("/logout", () => {
   });
 });
 
+it.each([" ", "a", " 1234567 "])(
+  "rejects short input %j without changing redaction",
+  async (value) => {
+    await withTemporaryDirectory(async (home) => {
+      const run = await setup(home);
+      run.start("login", "google");
+      run.logins.resolve((await run.dialog()).loginId, value);
+      await run.logins.idle();
+      expect(run.startup.redactor.redact("read a file")).toBe("read a file");
+      expect(run.startup.redactor.redact(value)).toBe(value);
+      expect(run.notices[0]?.tone).toBe("warning");
+      expect(await readdir(home)).toEqual([]);
+    });
+  },
+);
+
+it("immediately redacts and saves the trimmed key after a paste", async () => {
+  await withTemporaryDirectory(async (home) => {
+    const run = await setup(home);
+    run.start("login", "google");
+    run.logins.resolve((await run.dialog()).loginId, " 12345678\n");
+    expect(run.startup.redactor.redact("12345678")).toBe("[redacted]");
+    await run.logins.idle();
+    expect(
+      JSON.parse(await readFile(join(home, "credentials.json"), "utf8")).logins.google,
+    ).toEqual({ kind: "api_key", key: "12345678" });
+  });
+});
+
+it.each(["api_key", "invalid"] as const)(
+  "requires confirmation before replacing %s with OAuth",
+  async (kind) => {
+    await withTemporaryDirectory(async (home) => {
+      const path = join(home, "credentials.json");
+      const original = JSON.stringify({
+        version: 1,
+        logins: {
+          openrouter: { kind: "api_key", key: kind === "invalid" ? "$VAR" : "previous-key" },
+        },
+      });
+      await writeFile(path, original, { mode: 0o600 });
+      const run = await setup(home);
+      for (const answer of ["cancel", "replace"]) {
+        run.start("login", "openrouter");
+        await run.chooseMethod("oauth");
+        const dialog = await run.dialog();
+        expect(dialog).toMatchObject({ kind: "replace", replacing: kind });
+        run.logins.resolve(dialog.loginId, answer);
+        if (answer === "cancel") {
+          await run.logins.idle();
+          expect(run.flows()).toBe(0);
+          expect(await readFile(path, "utf8")).toBe(original);
+        } else {
+          await Bun.sleep(0);
+          const signIn = await run.dialog();
+          expect(signIn.kind).toBe("signIn");
+          run.logins.resolve(signIn.loginId, "code");
+          await run.logins.idle();
+          expect(JSON.parse(await readFile(path, "utf8")).logins.openrouter).toEqual(loginOf());
+        }
+      }
+    });
+  },
+);
+
 it("redacts rejected API keys immediately and never sends them to a browser", async () => {
   await withTemporaryDirectory(async (home) => {
     const run = await setup(home);
-    for (const key of ["$SECRET", "!command", "two words"]) {
+    for (const key of ["$SECRET_KEY", "!command", "two words"]) {
       run.start("login", "xai");
       const dialog = await run.dialog();
       expect(dialog.kind).toBe("apiKey");

@@ -418,7 +418,7 @@ it("saves and removes a literal API key without changing the Session model", asy
       expect(await submit(tui, "/login google")).toEqual({ ok: true, handled: true });
       await waitFor(() => tui.latest().loginDialog?.kind === "apiKey", "masked key prompt");
       const loginId = tui.latest().loginDialog?.loginId ?? "";
-      await tui.act("login.resolve", { loginId, value: KEY });
+      await tui.act("login.resolve", { loginId, value: `${KEY} ` });
       await waitFor(
         () => noticesOf(tui.latest()).some((text) => text.startsWith("Signed in to")),
         "saved key",
