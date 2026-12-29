@@ -878,6 +878,37 @@ describe("Provider Attribution and functional headers", () => {
     return port.capture?.({ messages: [] }, { ...request(), sessionId: "current" })?.options
       .headers;
   }
+  it("keeps explicit provider headers on a refresh after opting out", async () => {
+    const config = configFor("openai", "gpt-4.1");
+    const binding = config.bindModel();
+    if (!binding) throw new Error("missing binding");
+    let enabled = true;
+    const port = createModelPort({
+      ...config,
+      enableInstallTelemetry: enabled,
+      allowReplayAttribution: () => enabled,
+      bindModel: () => ({
+        ...binding,
+        endpoint: "https://openrouter.ai/api/v1",
+        headers: { "HtTp-ReFeReR": "custom", "User-Agent": "client" },
+      }),
+    });
+    const captured = port.capture?.({ messages: [] }, request());
+    if (!captured) throw new Error("missing captured request");
+    expect(captured.options.headers?.["X-OpenRouter-Title"]).toBe("Coding Agent");
+    enabled = false;
+    await withProvider(replay("openai/tool-call.txt"), async (sent) => {
+      await captured
+        .replay(getCacheWarmingRequestOptions(captured.options, request().signal))
+        .result();
+      const headers = sent[0]?.headers;
+      expect(headers?.get("http-referer")).toBe("custom");
+      expect(headers?.get("user-agent")).toBe("client");
+      expect(headers?.has("x-openrouter-title")).toBe(false);
+      expect(headers?.has("x-openrouter-categories")).toBe(false);
+    });
+  });
+
   it.each(["https://openrouter.ai", "https://API.openrouter.ai:8443/v1"])(
     "attributes %s with caller precedence",
     (endpoint) => {

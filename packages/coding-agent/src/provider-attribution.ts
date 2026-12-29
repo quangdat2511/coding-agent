@@ -21,11 +21,15 @@ function hostnameOf(endpoint: string | undefined): string {
   }
 }
 
-export function providerHeaders(binding: ModelBinding, enabled: boolean, sessionId?: string) {
+export function providerHeaders(
+  binding: ModelBinding,
+  attributionEnabled: boolean,
+  sessionId?: string,
+) {
   const hostname = hostnameOf(binding.endpoint);
   const matches = (domain: string) => hostname === domain || hostname.endsWith(`.${domain}`);
   const headers: Record<string, string> = {};
-  if (enabled) {
+  if (attributionEnabled) {
     for (const rule of attributionRules) {
       if (binding.model.provider === rule.providerId || matches(rule.domain)) {
         Object.assign(headers, rule.headers);

@@ -5450,11 +5450,18 @@ describe("with the real Agent Run factory and a recorded provider", () => {
     env: offlineEnv({ OPENROUTER_API_KEY: secret }),
   });
 
-  it("applies an opt-out in /settings to the next Agent Run", async () => {
+  it("applies an opt-out in /settings to idle refreshes and the next Agent Run", async () => {
+    const clock = new FakeWarmingClock();
     await withProvider(
       () => chatResponseStream([{ content: "Done." }]),
       async (sent) => {
-        const run = start({ ...reasoningSetup(), launcher: realLauncher() });
+        const run = start({
+          ...reasoningSetup(),
+          prepare: prepareWarmable,
+          cacheWarmingClock: clock,
+          launcher: realLauncher(),
+          env: offlineEnv({ OPENROUTER_API_KEY: secret, CODING_AGENT_CACHE_RETENTION: "short" }),
+        });
         try {
           await waitFor(() => run.tui.mounted(), "the TUI");
           const view = await run.tui.act("settings.get", {});
@@ -5484,9 +5491,15 @@ describe("with the real Agent Run factory and a recorded provider", () => {
               value: false,
             }),
           ).toMatchObject({ ok: true, persisted: true });
+          clock.advanceBy(50_000);
+          clock.fireDue();
+          await waitFor(() => sent.length === 2, "the warm request", 2_000);
+          expect(sent[1]?.body).toEqual({ ...sent[0]?.body, max_tokens: 1 });
+          expect(sent[1]?.headers.has("x-openrouter-title")).toBe(false);
+          expect(sent[1]?.headers.get("user-agent")).toBe(sent[0]?.headers.get("user-agent"));
           await submit(run.tui, "Second task.");
           await awaitOutcomes(run.tui, 2);
-          expect(sent[1]?.headers.has("x-openrouter-title")).toBe(false);
+          expect(sent[2]?.headers.has("x-openrouter-title")).toBe(false);
         } finally {
           await finish(run);
         }

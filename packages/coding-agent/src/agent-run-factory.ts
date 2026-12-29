@@ -426,6 +426,7 @@ export async function prepareAgentRuns(
           redact: config.redact,
           ...sessionModel,
           enableInstallTelemetry,
+          allowReplayAttribution: () => config.getSettings().enableInstallTelemetry === true,
           providerSessionId: config.providerSessionId?.(),
           transportRetryBound: effectiveTransportRetryBound(retry),
         });

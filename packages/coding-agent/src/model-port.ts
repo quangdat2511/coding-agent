@@ -24,6 +24,7 @@ export type SessionModelConfig = Pick<RunConfig, "model" | "variant" | "bindMode
 
 export type ModelPortConfig = SessionModelConfig & {
   readonly enableInstallTelemetry?: boolean;
+  readonly allowReplayAttribution?: () => boolean;
   readonly providerSessionId?: string | undefined;
   readonly transportRetryBound: number;
   readonly redact?: Redact;
@@ -130,6 +131,7 @@ function diagnosticStream(
 
 export function createModelPort({
   enableInstallTelemetry = false,
+  allowReplayAttribution,
   providerSessionId,
   model: selected,
   redact,
@@ -165,6 +167,14 @@ export function createModelPort({
     maxRetries: transportRetryBound,
     ...(binding.endpoint === undefined ? {} : { baseURL: binding.endpoint }),
   };
+  const headersFor = (attributionEnabled: boolean, sessionId?: string) =>
+    mergeHeadersCaseInsensitively(
+      {
+        "user-agent": `coding-agent/${BUILD_INFO.version}`,
+        ...providerHeaders(binding, attributionEnabled, sessionId ?? providerSessionId),
+      },
+      binding.headers,
+    );
   const optionsFor = ({
     parallelToolCalls,
     maxOutputTokens,
@@ -184,13 +194,7 @@ export function createModelPort({
 
     return {
       ...settings,
-      headers: mergeHeadersCaseInsensitively(
-        {
-          "user-agent": `coding-agent/${BUILD_INFO.version}`,
-          ...providerHeaders(binding, enableInstallTelemetry, sessionId ?? providerSessionId),
-        },
-        binding.headers,
-      ),
+      headers: headersFor(enableInstallTelemetry, sessionId),
       ...(maxOutputTokens === undefined ? {} : outputCapOptions(model, maxOutputTokens)),
       ...(capabilities.parallelToolCallControl ? { parallelToolCalls } : {}),
       ...(sessionId === undefined ? {} : { sessionId }),
@@ -225,6 +229,11 @@ export function createModelPort({
         options,
         replay: (overrideOptions) => {
           const { maxTokens, ...replayOptions } = { ...options, ...overrideOptions };
+          // An idle refresh can outlive an opt-out. Rebuild only the automatic defaults
+          // from the pinned binding, preserving explicit headers and the original Session.
+          if (enableInstallTelemetry && allowReplayAttribution?.() === false) {
+            replayOptions.headers = headersFor(false, options.sessionId);
+          }
           return stream(snapshot, {
             ...replayOptions,
             ...outputCapOptions(model, maxTokens),
