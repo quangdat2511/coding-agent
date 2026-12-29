@@ -1,6 +1,6 @@
 // Run by recorded-provider.test.ts with `bun test ./<path>`. The name has no `.test`, so that the
 // suite does not pick it up: its first test must time out.
-import { expect, it } from "bun:test";
+import { afterAll, expect, it } from "bun:test";
 import { inOrder, type Respond, withProvider } from "./recorded-provider.ts";
 
 const originalFetch = globalThis.fetch;
@@ -15,6 +15,11 @@ const send = async () => (await fetch(PROVIDER_URL, { method: "POST", body: "{}"
 
 const release = Promise.withResolvers<void>();
 const abandoned = Promise.withResolvers<string>();
+
+// On Windows, Bun 1.3.14 did not end the test below while nothing but a promise was pending. The
+// interval keeps the event loop turning.
+const keepAwake = setInterval(() => undefined, 10);
+afterAll(() => clearInterval(keepAwake));
 
 it("times out while its provider is replaced", async () => {
   await withProvider(answer("for the test that timed out"), async () => {
