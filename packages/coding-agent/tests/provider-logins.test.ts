@@ -74,6 +74,12 @@ async function setup(
       }),
     openrouter: () =>
       startup.owner.reader.snapshot().providers.find(({ id }) => id === "openrouter"),
+    async chooseMethod(method: "oauth" | "api_key") {
+      const dialog = await this.dialog();
+      expect(dialog.kind).toBe("method");
+      logins.resolve(dialog.loginId, method);
+      await Bun.sleep(0);
+    },
     async dialog() {
       for (let attempt = 0; attempt < 400 && logins.dialog() === undefined; attempt++) {
         await Bun.sleep(5);
@@ -97,10 +103,15 @@ describe("/login", () => {
       expect(picker).toMatchObject({
         kind: "provider",
         command: "login",
-        providers: [{ id: "openrouter" }],
+        providers: expect.arrayContaining(
+          ["anthropic", "google", "openai", "opencode", "openrouter", "xai"].map((id) =>
+            expect.objectContaining({ id }),
+          ),
+        ),
       });
       expect(run.logins.resolve(picker.loginId, "openrouter")).toBe(true);
       await Bun.sleep(0);
+      await run.chooseMethod("oauth");
       const signIn = await run.dialog();
       expect(signIn).toMatchObject({ kind: "signIn", url: SIGN_IN_URL, exchanging: false });
       expect(signIn.loginId).not.toBe(picker.loginId);
@@ -127,21 +138,14 @@ describe("/login", () => {
     });
   });
 
-  it.each([
-    ["anthropic", /Claude subscription\. Set ANTHROPIC_API_KEY instead\./],
-    ["xai", /register its own client\. Set XAI_API_KEY instead\./],
-    ["openai", /Responses API.*participating apps\. Set OPENAI_API_KEY instead\./],
-    ["google", /has no sign-in\. Set GOOGLE_API_KEY or GEMINI_API_KEY instead\./],
-    ["nobody", /Unknown Model Provider "nobody"\. You can sign in to: openrouter\./],
-  ])("says why %s cannot sign in, and starts nothing", async (provider, why) => {
+  it("explains why an unknown provider is unavailable", async () => {
     await withTemporaryDirectory(async (home) => {
       const run = await setup(home);
-      expect(run.start("login", provider)).toEqual({
+      expect(run.start("login", "nobody")).toEqual({
         ok: false,
-        message: expect.stringMatching(why),
+        message: expect.stringMatching(/Unknown Model Provider "nobody".*google/),
       });
       expect(run.logins.active()).toBe(false);
-      expect(run.flows()).toBe(0);
     });
   });
 
@@ -195,6 +199,7 @@ describe("/login", () => {
         },
       });
       run.start("login", "openrouter");
+      await run.chooseMethod("oauth");
       run.logins.resolve((await run.dialog()).loginId, "code");
       await run.logins.idle();
       expect(run.notices).toHaveLength(1);
@@ -235,6 +240,7 @@ describe("/login", () => {
         },
       });
       run.start("login", "openrouter");
+      await run.chooseMethod("oauth");
       const { loginId } = await run.dialog();
       run.logins.resolve(loginId, "code");
       await Bun.sleep(0);
@@ -263,6 +269,7 @@ describe("/login", () => {
         },
       });
       run.start("login", "openrouter");
+      await run.chooseMethod("oauth");
       expect(run.logins.resolve((await run.dialog()).loginId, null)).toBe(true);
       exchanged.resolve();
       await run.logins.idle();
@@ -281,6 +288,7 @@ describe("/login", () => {
       await writeFile(lock, "held");
       const run = await setup(home);
       run.start("login", "openrouter");
+      await run.chooseMethod("oauth");
       const { loginId } = await run.dialog();
       run.logins.resolve(loginId, "code");
       await Bun.sleep(50);
@@ -304,6 +312,7 @@ describe("/login", () => {
         },
       });
       run.start("login", "openrouter");
+      await run.chooseMethod("oauth");
       await run.logins.idle();
       expect(run.notices).toEqual([{ text: "The sign-in failed.", tone: "error" }]);
     });
@@ -318,6 +327,7 @@ describe("/login", () => {
       expect(xai()?.credentialStatus.note).toBe("login_ignored");
       await Bun.file(join(home, "credentials.json")).delete();
       run.start("login", "openrouter");
+      await run.chooseMethod("oauth");
       run.logins.resolve((await run.dialog()).loginId, "code");
       await run.logins.idle();
       expect(xai()?.credentialStatus).toEqual({ state: "ready", source: "environment" });
@@ -347,6 +357,7 @@ it("keeps Extension providers through a sign-in, and the sign-in through a reloa
       message: "Local lab has no sign-in. Set its credential where it is declared.",
     });
     run.start("login", "openrouter");
+    await run.chooseMethod("oauth");
     run.logins.resolve((await run.dialog()).loginId, "code");
     await run.logins.idle();
     expect(has("local-lab")).toBe(true);
@@ -386,6 +397,7 @@ it("keeps what was observed about the other providers", async () => {
     } as const;
     expect(xai()?.credentialStatus).toMatchObject(failing);
     run.start("login", "openrouter");
+    await run.chooseMethod("oauth");
     run.logins.resolve((await run.dialog()).loginId, "code");
     await run.logins.idle();
     expect(run.openrouter()?.credentialStatus.source).toBe("login");
@@ -415,6 +427,7 @@ it("keeps a login's observed status until that login changes", async () => {
       expect(run.openrouter()?.credentialStatus.state).toBe("failing");
     }
     run.start("login", "openrouter");
+    await run.chooseMethod("oauth");
     run.logins.resolve((await run.dialog()).loginId, "code");
     await run.logins.idle();
     expect(run.openrouter()?.credentialStatus.state).toBe("ready");
@@ -529,5 +542,39 @@ describe("/logout", () => {
       expect(run.notices[0]?.text).toContain("/logout will not change it");
       expect(await readFile(join(home, "credentials.json"), "utf8")).toBe("{ broken");
     });
+  });
+});
+
+it("redacts rejected API keys immediately and never sends them to a browser", async () => {
+  await withTemporaryDirectory(async (home) => {
+    const run = await setup(home);
+    for (const key of ["$SECRET", "!command", "two words"]) {
+      run.start("login", "xai");
+      const dialog = await run.dialog();
+      expect(dialog.kind).toBe("apiKey");
+      run.logins.resolve(dialog.loginId, key);
+      expect(run.startup.redactor.redact(key)).toBe("[redacted]");
+      await run.logins.idle();
+      expect(JSON.stringify(run.notices)).not.toContain(key);
+    }
+    expect(run.flows()).toBe(0);
+    expect(await readdir(home)).toEqual([]);
+  });
+});
+
+it("preserves a different login kind saved while the API key prompt was open", async () => {
+  await withTemporaryDirectory(async (home) => {
+    const run = await setup(home);
+    run.start("login", "openrouter");
+    await run.chooseMethod("api_key");
+    const dialog = await run.dialog();
+    expect(dialog.kind).toBe("apiKey");
+    await saveProviderLogin(home, "openrouter", loginOf());
+    run.logins.resolve(dialog.loginId, "other-synthetic-key");
+    await run.logins.idle();
+    expect(run.notices[0]?.text).toContain("Run /login again");
+    expect(
+      JSON.parse(await readFile(join(home, "credentials.json"), "utf8")).logins.openrouter,
+    ).toEqual(loginOf());
   });
 });

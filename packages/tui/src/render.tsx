@@ -1366,7 +1366,11 @@ export function mountTui(
       }
       case "input":
       case "editor":
-        resolveDialog(dialog, state.editor.text.normalize("NFC"));
+        if (dialog.loginId !== undefined) {
+          if (state.editor.text !== "") resolveDialog(dialog, state.editor.text);
+        } else {
+          resolveDialog(dialog, state.editor.text.normalize("NFC"));
+        }
         break;
       // The dialog stays open until the code is accepted, so the person can try another one.
       case "signIn":

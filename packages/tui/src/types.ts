@@ -167,6 +167,22 @@ export type LoginDialog =
       readonly providers: readonly { readonly id: string; readonly name: string }[];
     }
   | {
+      readonly kind: "method";
+      readonly loginId: string;
+      readonly providerName: string;
+    }
+  | {
+      readonly kind: "replace";
+      readonly loginId: string;
+      readonly providerName: string;
+      readonly replacing: "api_key" | "oauth" | "invalid";
+    }
+  | {
+      readonly kind: "apiKey";
+      readonly loginId: string;
+      readonly providerName: string;
+    }
+  | {
       readonly kind: "signIn";
       readonly loginId: string;
       readonly providerName: string;
@@ -772,7 +788,7 @@ export interface TuiActions {
     readonly args: { readonly dialogId: string; readonly value: string | boolean | null };
     readonly reply: Promise<TuiReply<object, Settled | Failed | Stopping>>;
   };
-  // Answers `loginDialog`: a provider id, a pasted code or redirect URL, or null to cancel.
+  // Answers `loginDialog`: a selection, an API key, a pasted code or URL, or null to cancel.
   readonly "login.resolve": {
     readonly args: { readonly loginId: string; readonly value: string | null };
     readonly reply: Promise<TuiReply<object, Settled | Stopping>>;

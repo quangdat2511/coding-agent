@@ -182,7 +182,7 @@ export function invalidLoginMessage(providerId: string): string {
   return `Invalid Provider Login entry for ${providerId}. Fix or run /logout ${providerId}.`;
 }
 
-function isApiKeyLiteral(value: string): boolean {
+export function isApiKeyLiteral(value: string): boolean {
   if (value.length === 0) return false;
   // Reject !command and $VAR indirection inside the Credentials File (Decision D2).
   if (value.startsWith("!") || value.startsWith("$")) return false;
@@ -427,10 +427,32 @@ export type CredentialsFileUpdate =
   | { readonly ok: false; readonly code: "unreadable" }
   | { readonly ok: false; readonly code: "failed"; readonly message: string };
 
+type LoginKind = StoredLogin["kind"] | "invalid";
+class LoginChanged extends Error {}
+
+// A confirmation applies only to the kind shown in the dialog. Check again under the
+// shared lock, without holding it while the person types or the browser is open.
+function checkReplacement(
+  previous: StoredCredentialEntry | undefined,
+  invalid: boolean,
+  incoming: StoredLogin["kind"],
+  confirmed: LoginKind | undefined,
+) {
+  const kind = invalid
+    ? "invalid"
+    : previous === undefined
+      ? undefined
+      : previous.kind === "api_key"
+        ? "api_key"
+        : "oauth";
+  if (kind !== undefined && kind !== incoming && kind !== confirmed) throw new LoginChanged();
+}
+
 class CredentialsFileUnreadable extends Error {}
 
 // Neither a path nor the file's text: only what kept the change from being made.
 function updateFailure(error: unknown): string {
+  if (error instanceof LoginChanged) return "The stored sign-in changed. Run /login again";
   if (error instanceof SettingsStorageError) return `${FILE_NAME} ${error.fault}`;
   const code = errnoOf(error);
   return `${FILE_NAME} could not be changed${code === undefined ? "" : ` (${code})`}`;
@@ -576,11 +598,13 @@ export function saveProviderLogin(
   home: string,
   providerId: string,
   login: ProviderLogin,
+  confirmed?: LoginKind,
 ): Promise<CredentialsFileUpdate> {
   return settledUpdate(async () => {
     await mkdir(home, { recursive: true, mode: FOLDER_MODE });
-    return updateCredentialsFile(home, (logins) => {
+    return updateCredentialsFile(home, (logins, invalid) => {
       const previous = logins.get(providerId);
+      checkReplacement(previous, invalid.has(providerId), "oauth", confirmed);
       // Keep each expiring sign-in distinct even when two exchanges finish in the same millisecond.
       const obtainedAt =
         login.kind === "expiring" && previous?.kind === "expiring"
@@ -598,6 +622,7 @@ export function saveApiKeyLogin(
   providerId: string,
   key: string,
   metadata?: Readonly<Record<string, unknown>>,
+  confirmed?: LoginKind,
 ): Promise<CredentialsFileUpdate> {
   return settledUpdate(async () => {
     if (!isApiKeyLiteral(key)) {
@@ -606,7 +631,9 @@ export function saveApiKeyLogin(
     await mkdir(home, { recursive: true, mode: FOLDER_MODE });
     const entry: ApiKeyProviderLogin =
       metadata === undefined ? { kind: "api_key", key } : { kind: "api_key", key, metadata };
-    return updateCredentialsFile(home, (logins) => {
+    return updateCredentialsFile(home, (logins, invalid) => {
+      const previous = logins.get(providerId);
+      checkReplacement(previous, invalid.has(providerId), "api_key", confirmed);
       logins.set(providerId, entry);
       return true;
     });

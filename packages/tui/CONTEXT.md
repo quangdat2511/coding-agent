@@ -104,7 +104,8 @@ _Avoid_: Popup, modal, custom component
 **Login dialog**:
 The box through which `/login` and `/logout` ask the person, shown in the overlay over the bottom of
 the Session view and queued with Approvals and Extension Dialogs in arrival order. It lists the
-Model Providers to choose from, or shows the sign-in URL and a field for a pasted code. Esc or Ctrl+C
+Model Providers, offers the available sign-in methods, asks before replacing a different kind of
+Provider Login, and accepts a masked API key or a code from the sign-in URL. Esc or Ctrl+C
 cancels the command. An Extension cannot open one.
 _Avoid_: Login popup, sign-in modal, Extension Dialog
 

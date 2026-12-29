@@ -1000,7 +1000,7 @@ Only the crash and rebuild notices come back after a resume (§4.9).
 | `queue.dequeue` | none | sync | `texts`, Steers then Follow-ups | `editing` |
 | `extensions.reload` | none | Promise | `loaded`, `failed`, `skipped` ([ADR 0011](./0011-extensions-api.md) §2.7) | `run_active`, `compacting`, `stopping`, `failed {message}` |
 | `dialog.resolve` | `dialogId`, `value` (`confirm`: `boolean \| null`; `select`/`input`/`editor`: `string \| null`) | Promise | nothing ([ADR 0011](./0011-extensions-api.md) §5.5) | `settled`, `stopping`, `failed {message}` (includes type mismatch for `kind`) |
-| `login.resolve` (**Amendment (CDA-377)**) | `loginId`, `value` (a provider id, a pasted code or redirect URL, or `null` to cancel) | Promise | nothing | `settled`, `stopping` |
+| `login.resolve` (**Amendment (CDA-377)**) | `loginId`, `value` (a selection, an API key, a pasted code or redirect URL, or `null` to cancel) | Promise | nothing | `settled`, `stopping` |
 | `app.quit` | `discard` | sync | nothing | `run_active`, `compacting`, `follow_ups_waiting {count}` |
 
 - **Amendment (CDA-383).** `thinking.set` rechecks the current selection and the level it
@@ -1210,6 +1210,10 @@ export interface TuiModel {
   shows the sign-in URL and a field for a pasted code. The URL is a terminal link and is shown
   whole; a terminal too small for it says so instead of cutting it. Esc and Ctrl+C cancel. It takes
   keys at once, because the person has just asked for it.
+- **Amendment (CDA-426).** After provider selection, the Login dialog offers a method choice
+  only when both browser and API-key sign-in are available. Changing the kind of Provider Login
+  requires confirmation before entry. The TUI masks the key locally and sends it only through
+  `login.resolve`. The receiver registers it for redaction before validation or storage.
 - The bottom border holds the key hints for the current mode or a notice in amber in their
   place. Queue counts such as `2 steer · 2 next` appear on the right when the notice does not
   need the border.

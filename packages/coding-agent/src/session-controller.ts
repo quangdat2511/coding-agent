@@ -456,7 +456,7 @@ export interface ControllerActions {
     >;
   };
   readonly "login.resolve": {
-    // Answers the `loginDialog` of the state: a provider id, a pasted code or redirect URL, or null
+    // Answers the `loginDialog` of the state: a selection, an API key, a pasted code or URL, or null
     // to cancel the command. `settled` is a dialog that has closed.
     readonly args: { readonly loginId: string; readonly value: string | null };
     readonly reply: Promise<Reply<object, Settled | Stopping>>;
