@@ -237,7 +237,7 @@ describe("Stage 4 settings catalog", () => {
     expect({
       min: ui("compaction.thresholdPercent").min,
       max: ui("compaction.thresholdPercent").max,
-    }).toEqual({ min: 10, max: 100 });
+    }).toEqual({ min: 50, max: 100 });
     expect({ min: ui("retry.maxRetries").min, max: ui("retry.maxRetries").max }).toEqual({
       min: 0,
       max: 10,
@@ -263,7 +263,7 @@ describe("Stage 4 key validation", () => {
     ["compaction.enabled", true],
     ["compaction.enabled", false],
     ["compaction.contextWindow", 1],
-    ["compaction.thresholdPercent", 10],
+    ["compaction.thresholdPercent", 50],
     ["compaction.thresholdPercent", 75],
     ["compaction.thresholdPercent", 100],
     ["compaction.outputReserve", Number.MAX_SAFE_INTEGER],
@@ -299,6 +299,7 @@ describe("Stage 4 key validation", () => {
     ["compaction.contextWindow", 0],
     ["compaction.contextWindow", -1],
     ["compaction.thresholdPercent", 9],
+    ["compaction.thresholdPercent", 49],
     ["compaction.thresholdPercent", 101],
     ["compaction.thresholdPercent", 75.5],
     ["compaction.thresholdPercent", "75"],
@@ -395,7 +396,7 @@ describe("Stage 4 problem texts", () => {
         ...(
           [
             ["contextWindow", wholeNumber, "1,000,000"],
-            ["thresholdPercent", "must be a whole number from 10 to 100", "75"],
+            ["thresholdPercent", "must be a whole number from 50 to 100", "75"],
             ["outputReserve", wholeNumber, "16,384"],
             ["keptMessagesBudget", wholeNumber, "20,000"],
           ] as const
@@ -438,16 +439,16 @@ describe("Stage 4 problem texts", () => {
     });
   });
 
-  it.each([9, 101, 75.5, "75"])(
+  it.each([9, 49, 101, 75.5, "75"])(
     "ignores compaction.thresholdPercent %p with its rule, and binds 75",
     async (thresholdPercent) => {
       const manager = await loaded({ compaction: { thresholdPercent } });
       expect(manager.drainErrors().map(({ message, refusal }) => ({ message, refusal }))).toEqual([
         {
           message:
-            "Ignored compaction.thresholdPercent in settings.json: it must be a whole number from 10 to 100. Using 75.",
+            "Ignored compaction.thresholdPercent in settings.json: it must be a whole number from 50 to 100. Using 75.",
           refusal:
-            "invalid configuration: compaction.thresholdPercent in settings.json must be a whole number from 10 to 100",
+            "invalid configuration: compaction.thresholdPercent in settings.json must be a whole number from 50 to 100",
         },
       ]);
       expect(manager.getSettings().compaction.thresholdPercent).toBe(75);
@@ -475,7 +476,7 @@ describe("Stage 4 problem texts", () => {
     const compaction = {
       enabled: true,
       contextWindow: 10,
-      thresholdPercent: 10,
+      thresholdPercent: 50,
       outputReserve: 1_000_000,
       keptMessagesBudget: 999_999,
     };

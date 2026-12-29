@@ -143,7 +143,8 @@ Certain settings incur autonomous model spend or govern host/trust security and 
 a `Repository Settings File`, even when the repository is trusted:
 
 - **Global-only keys**: `cacheWarming`, `compaction.*` (`compaction.enabled`,
-  `compaction.contextWindow`, `compaction.outputReserve`, `compaction.keptMessagesBudget`),
+  `compaction.contextWindow`, `compaction.thresholdPercent`, `compaction.outputReserve`,
+  `compaction.keptMessagesBudget`),
   `retry.*` (`retry.enabled`, `retry.maxRetries`), and future host/trust-security keys
   (`defaultProjectTrust`, `httpProxy`, `selfUpdateCommand`, etc.). This preserves ADR 0012 §5 and
   ADR 0013 §5's spend shield.
@@ -302,6 +303,7 @@ every key.
 | --- | --- | --- | --- | --- | --- | --- |
 | `compaction.enabled` | `boolean` | `true` | Global-only | `CODING_AGENT_COMPACTION` (`true`/`1`/`false`/`0`, case-insensitive; blank = unset) | Read & validated (exit 2) | `next_run` |
 | `compaction.contextWindow` | safe integer `> 0` | `1_000_000` | Global-only | — | Read & validated (exit 2) | `next_run` (status-bar fallback refreshes immediately) |
+| `compaction.thresholdPercent` | safe integer `50..100` (CDA-558) | `75` | Global-only | — | Read & validated (exit 2) | `next_run` |
 | `compaction.outputReserve` | safe integer `> 0` | `16_384` | Global-only | — | Read & validated (exit 2) | `next_run` |
 | `compaction.keptMessagesBudget` | safe integer `> 0` | `20_000` | Global-only | — | Read & validated (exit 2) | `next_run` |
 | `retry.enabled` | `boolean` | `true` | Global-only | — | Read & validated (exit 2) | `next_run` |
@@ -426,8 +428,8 @@ applies at startup only.
       the Session Controller Action or when selecting a model (ADR 0009 §4.11).
   - **`next_run`** (applies on the next `Agent Run`, next `Manual Compaction`, or next naming
     request; never mutates an in-flight `Agent Run`):
-    - `compaction.enabled`, `compaction.outputReserve`, `compaction.keptMessagesBudget`,
-      `compaction.contextWindow` (the status-bar fallback `contextWindow` display refreshes
+    - `compaction.enabled`, `compaction.thresholdPercent`, `compaction.outputReserve`,
+      `compaction.keptMessagesBudget`, `compaction.contextWindow` (the status-bar fallback `contextWindow` display refreshes
       immediately when the active model declares no `contextWindow`), `retry.enabled`,
       `retry.maxRetries`.
   - **`next_startup`**:
@@ -617,6 +619,7 @@ import type { CacheWarmingAction, CacheWarmingMode, ThinkingLevel } from "@codin
 export interface ExtensionCompactionSettings {
   readonly enabled: boolean;
   readonly contextWindow: number;
+  readonly thresholdPercent: number;
   readonly outputReserve: number;
   readonly keptMessagesBudget: number;
 }
@@ -866,6 +869,14 @@ On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetr
     `defaultProjectTrust`.
 - **Unified diagnostic adapter** (ADR 0022 §5): Settings diagnostics adapt into
   `ResourceDiagnostic` / `DiagnosticStore` while preserving all ADR 0016 value-free rules.
+
+On 2026-12-29, [CDA-558](https://datn-fit-hcmus.atlassian.net/browse/CDA-558) ([ADR 0013](./0013-context-compaction.md) §2, §5) amended this record:
+
+- **New key `compaction.thresholdPercent`** (§1.4, §3.1, §3.5, §5.2): the Compaction section gains
+  `compaction.thresholdPercent`, after `compaction.contextWindow`. It is a whole number from 50 to
+  100, 75 by default, global-only, read and checked by headless (exit code 2), with no environment
+  variable, and applies to the next Agent Run. `/settings` shows it as an integer with a minimum
+  of 50 and a maximum of 100. `ExtensionCompactionSettings` adds `thresholdPercent`.
 
 ## Evidence behind this record
 

@@ -815,7 +815,7 @@ The `compaction` key holds the five settings of
   variable takes `true`, `1`, `false` or `0`, with case and surrounding whitespace ignored. A blank
   value counts as unset.
 - `contextWindow`, `outputReserve` and `keptMessagesBudget` are whole numbers above zero.
-  `thresholdPercent` is a whole number from 10 to 100. No rule compares two of them.
+  `thresholdPercent` is a whole number from 50 to 100. No rule compares two of them.
 - `thresholdPercent` sets the Compaction Threshold. The threshold is `thresholdPercent` percent of
   the Context Window, rounded down, but at most the Context Window minus the Output Reserve. It is
   never below the smaller of that percentage and half the Context Window. For a 1,000,000-token

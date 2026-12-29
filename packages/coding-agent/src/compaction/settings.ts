@@ -11,7 +11,7 @@ export interface CompactionSettings {
   // `contextWindowFor`, where the model's own `contextWindow` wins.
   readonly contextWindow: number;
   // The percentage of the Context Window that the Compaction Threshold may reach, a whole number
-  // from 10 to 100 (ADR 0013 §2).
+  // from 50 to 100 (ADR 0013 §2).
   readonly thresholdPercent: number;
   // The setting part of the Output Reserve, before the output cap of the Session's model.
   readonly outputReserve: number;
@@ -34,10 +34,12 @@ type NumberKey = Exclude<keyof CompactionSettings, "enabled" | "thresholdPercent
 
 const WHOLE_NUMBER_RULE = "must be a whole number above zero";
 
-const MIN_THRESHOLD_PERCENT = 10;
+// Below 50%, the Kept Messages and the Compaction Summary can stay above the threshold of a small
+// window, so every Model Turn compacts until the thrash guard turns compaction off (ADR 0013 §5).
+const MIN_THRESHOLD_PERCENT = 50;
 const MAX_THRESHOLD_PERCENT = 100;
 // Keep the rule in step with the two bounds above.
-const THRESHOLD_PERCENT_RULE = "must be a whole number from 10 to 100";
+const THRESHOLD_PERCENT_RULE = "must be a whole number from 50 to 100";
 
 function formatNumber(value: number): string {
   return value.toLocaleString("en-US");

@@ -156,9 +156,9 @@ formula above, a 1,000,000-token window gives 983,616, so compaction almost neve
 | --- | --- | --- | --- |
 | 1,000,000 | none | 75 | 750,000 |
 | 1,000,000 | none | 50 | 500,000 |
-| 1,000,000 | none | 10 | 100,000 |
 | 200,000 | 32,000 (`anthropic`) | 75 | 150,000 |
 | 200,000 | 32,000 (`anthropic`) | 100 | 168,000 |
+| 200,000 | 32,000 (`anthropic`) | 50 | 100,000 |
 | 24,000 | none | 75 | 12,000 |
 
 ### 3. Context Tokens
@@ -338,8 +338,13 @@ uses for the Compaction Threshold. This example shows the defaults:
 }
 ```
 
-- The default is 75. A valid value is a whole number from 10 to 100 (`Number.isSafeInteger`,
-  10 or more and 100 or less). For example, 9, 101, 75.5 and `"75"` are invalid.
+- The default is 75. A valid value is a whole number from 50 to 100 (`Number.isSafeInteger`,
+  50 or more and 100 or less). For example, 9, 49, 101, 75.5 and `"75"` are invalid.
+- Reason for the lower bound of 50: below 50%, the Kept Messages (up to 20,000 tokens, §8) plus
+  the Compaction Summary can stay above the threshold of a small window. Then every Model Turn
+  compacts, and the thrash guard (§6) turns compaction off for the rest of the Coding Task. For
+  example, a 200,000-token window at 10% gives a threshold of 20,000. At 50% or more, the floor of
+  §2 is always half the Context Window.
 - Like the other compaction keys, it is global-only, headless reads and checks it, and a change
   applies to the next Agent Run. `/settings` shows it in the Compaction section.
 - An invalid value follows the rules above. On the TUI path it gives one startup notice and falls
@@ -349,8 +354,8 @@ uses for the Compaction Threshold. This example shows the defaults:
 
 | Problem | Text |
 | --- | --- |
-| startup notice, invalid key | Ignored compaction.thresholdPercent in settings.json: it must be a whole number from 10 to 100. Using 75. |
-| headless standard error | `coding-agent: invalid configuration: compaction.thresholdPercent in <path> must be a whole number from 10 to 100` |
+| startup notice, invalid key | Ignored compaction.thresholdPercent in settings.json: it must be a whole number from 50 to 100. Using 75. |
+| headless standard error | `coding-agent: invalid configuration: compaction.thresholdPercent in <path> must be a whole number from 50 to 100` |
 
 ### 6. The thrash guard and a failed threshold compaction
 
@@ -758,9 +763,10 @@ On 2026-12-21, [Wayfinder: Stage 5 Group 3, PowerShell tool](https://datn-fit-hc
 On 2026-12-29, [CDA-558](https://datn-fit-hcmus.atlassian.net/browse/CDA-558) amended this record:
 
 - **The Compaction Threshold is a percentage of the Context Window** (§2, §5): the new
-  `compaction.thresholdPercent` setting, 75 by default, sets the threshold to that percentage of
-  the Context Window, capped at the Context Window minus the Output Reserve. `run.json` and the
-  Effective Settings that an Extension reads also carry `thresholdPercent`.
+  `compaction.thresholdPercent` setting, a whole number from 50 to 100 and 75 by default, sets the
+  threshold to that percentage of the Context Window, capped at the Context Window minus the Output
+  Reserve. `run.json` and the Effective Settings that an Extension reads also carry
+  `thresholdPercent`. ADR 0005 and ADR 0016 got the same change.
 
 ## Considered options
 

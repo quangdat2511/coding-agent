@@ -15,7 +15,7 @@ describe("compactionThreshold", () => {
     [200_000, 32_000, 75, 150_000],
     [200_000, 32_000, 100, 168_000],
     [24_000, null, 75, 12_000],
-    [1_000_000, null, 10, 100_000],
+    [200_000, 32_000, 50, 100_000],
   ])(
     "gives %p tokens with output cap %p at %p%% a threshold of %p",
     (contextWindow, outputCap, thresholdPercent, expected) => {
@@ -29,23 +29,23 @@ describe("compactionThreshold", () => {
     expect(
       compactionThreshold({
         contextWindow: 1_001,
-        thresholdPercent: 10,
+        thresholdPercent: 50,
         outputReserveSetting,
         outputCap: null,
       }),
-    ).toBe(100);
+    ).toBe(500);
   });
 
-  it("never lifts the threshold above the percent part of a small window", () => {
-    // Half the window is 12,000, but 10% is 2,400.
+  it("keeps a small window at half the Context Window", () => {
+    // 24,000 minus the Output Reserve is 7,616, below half the window.
     expect(
       compactionThreshold({
         contextWindow: 24_000,
-        thresholdPercent: 10,
+        thresholdPercent: 50,
         outputReserveSetting,
         outputCap: null,
       }),
-    ).toBe(2_400);
+    ).toBe(12_000);
   });
 
   it("caps the percent part at the Context Window minus the Output Reserve", () => {

@@ -747,7 +747,7 @@ describe("the Settings File", () => {
     },
   );
 
-  it.each([9, 101, 75.5, "75"])(
+  it.each([9, 49, 101, 75.5, "75"])(
     "gives one notice without the value for thresholdPercent %p, and binds 75",
     async (value) => {
       await writeFile(settingsPath(), JSON.stringify({ compaction: { thresholdPercent: value } }));
@@ -756,7 +756,7 @@ describe("the Settings File", () => {
       await waitFor(() => run.tui.mounted(), "the TUI");
 
       expect(notices(run.tui.latest())).toEqual([
-        "Ignored compaction.thresholdPercent in settings.json: it must be a whole number from 10 to 100. Using 75.",
+        "Ignored compaction.thresholdPercent in settings.json: it must be a whole number from 50 to 100. Using 75.",
       ]);
       expect(configs.map(({ getSettings }) => getSettings().compaction.thresholdPercent)).toEqual([
         75,
@@ -826,7 +826,7 @@ describe("the Settings File", () => {
     expect(notices(run.tui.latest())).toEqual([
       "Ignored compaction.enabled in settings.json: it must be true or false. Using true.",
       "Ignored compaction.contextWindow in settings.json: it must be a whole number above zero. Using 1,000,000.",
-      "Ignored compaction.thresholdPercent in settings.json: it must be a whole number from 10 to 100. Using 75.",
+      "Ignored compaction.thresholdPercent in settings.json: it must be a whole number from 50 to 100. Using 75.",
       "Ignored compaction.outputReserve in settings.json: it must be a whole number above zero. Using 16,384.",
       "Ignored compaction.keptMessagesBudget in settings.json: it must be a whole number above zero. Using 20,000.",
     ]);

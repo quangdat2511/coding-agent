@@ -1864,7 +1864,7 @@ describe("a headless run and the Settings File", () => {
     },
   );
 
-  it.each([9, 101, 75.5, "75"])(
+  it.each([9, 49, 101, 75.5, "75"])(
     "exits 2 before any Agent Run for compaction.thresholdPercent %p, naming the key and not the value",
     async (value) => {
       const { settings, prepare } = withSettings((path) =>
@@ -1875,7 +1875,7 @@ describe("a headless run and the Settings File", () => {
         ({ result, stderr, sent, outputDir }) => {
           expect(result).toEqual({ exitCode: 2 });
           expect(stderr).toBe(
-            `coding-agent: invalid configuration: compaction.thresholdPercent in ${settings.path} must be a whole number from 10 to 100\n`,
+            `coding-agent: invalid configuration: compaction.thresholdPercent in ${settings.path} must be a whole number from 50 to 100\n`,
           );
           expect(sent).toHaveLength(0);
           expect(existsSync(outputDir)).toBe(false);
