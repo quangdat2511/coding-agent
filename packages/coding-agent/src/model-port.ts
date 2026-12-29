@@ -229,21 +229,10 @@ export function createModelPort({
         options,
         replay: (overrideOptions) => {
           const { maxTokens, ...replayOptions } = { ...options, ...overrideOptions };
-          // Cache Warmer passes the captured options back. After opt-out, merging them
-          // wholesale would restore attribution. Only new or changed headers are overrides.
           if (enableProviderAttribution && allowReplayAttribution?.() === false) {
-            const captured = new Map(
-              Object.entries(options.headers ?? {}).map(([key, value]) => [
-                key.toLowerCase(),
-                value,
-              ]),
-            );
-            const overrides = Object.entries(overrideOptions?.headers ?? {}).filter(
-              ([key, value]) => captured.get(key.toLowerCase()) !== value,
-            );
             replayOptions.headers = mergeHeadersCaseInsensitively(
               headersFor(false, options.sessionId),
-              Object.fromEntries(overrides),
+              overrideOptions?.headers,
             );
           }
           return stream(snapshot, {

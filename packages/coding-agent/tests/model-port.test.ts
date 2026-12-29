@@ -898,9 +898,7 @@ describe("Provider Attribution and functional headers", () => {
     expect(captured.options.headers?.["X-OpenRouter-Title"]).toBe("Coding Agent");
     enabled = false;
     await withProvider(replay("openai/tool-call.txt"), async (sent) => {
-      await captured
-        .replay(getCacheWarmingRequestOptions(captured.options, request().signal))
-        .result();
+      await captured.replay(getCacheWarmingRequestOptions({}, request().signal)).result();
       const headers = sent[0]?.headers;
       expect(headers?.get("http-referer")).toBe("custom");
       expect(headers?.get("user-agent")).toBe("client");
@@ -909,14 +907,18 @@ describe("Provider Attribution and functional headers", () => {
 
       await captured
         .replay({
-          headers: { ...captured.options.headers, "USER-agent": "refresh", "X-Extra": "new" },
+          headers: {
+            "USER-agent": "refresh",
+            "X-Extra": "new",
+            "X-OpenRouter-Title": "Coding Agent",
+          },
         })
         .result();
       const overridden = sent[1]?.headers;
       expect(overridden?.get("user-agent")).toBe("refresh");
       expect(overridden?.get("x-extra")).toBe("new");
       expect(overridden?.get("http-referer")).toBe("custom");
-      expect(overridden?.has("x-openrouter-title")).toBe(false);
+      expect(overridden?.get("x-openrouter-title")).toBe("Coding Agent");
       expect(overridden?.has("x-openrouter-categories")).toBe(false);
     });
   });

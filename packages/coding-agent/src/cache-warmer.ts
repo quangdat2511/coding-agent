@@ -376,8 +376,10 @@ export class CacheWarmer {
     }
     run.extensionOverride = extensionOverride;
     try {
+      // replay already holds the captured request. Passing its headers back as explicit
+      // overrides would restore automatic attribution after an opt-out.
       const message = await run.request
-        .replay(getCacheWarmingRequestOptions(run.request.options, run.controller.signal))
+        .replay(getCacheWarmingRequestOptions({}, run.controller.signal))
         .result();
       if (!this.validateRun(run)) return;
       if (!run.controller.signal.aborted && message.finishReason.reason !== "error") {
