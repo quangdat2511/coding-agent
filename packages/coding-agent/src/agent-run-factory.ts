@@ -425,7 +425,7 @@ export async function prepareAgentRuns(
         createModelPort({
           redact: config.redact,
           ...sessionModel,
-          enableInstallTelemetry,
+          enableProviderAttribution: enableInstallTelemetry,
           allowReplayAttribution: () => config.getSettings().enableInstallTelemetry === true,
           providerSessionId: config.providerSessionId?.(),
           transportRetryBound: effectiveTransportRetryBound(retry),

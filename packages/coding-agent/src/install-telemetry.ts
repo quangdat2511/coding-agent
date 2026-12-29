@@ -1,6 +1,6 @@
+import { isOfflineEnv } from "@coding-agent/tools";
 import type { InteractiveArgs } from "./interactive-args.ts";
 import type { SettingsManager } from "./settings/manager.ts";
-import { parseTelemetryBoolean } from "./telemetry-settings.ts";
 
 export type InstallTelemetryReporter = () => void | Promise<void>;
 
@@ -17,8 +17,7 @@ export function reportInstallTelemetry(
   reporter?: InstallTelemetryReporter,
 ): void {
   if (args.continueLatest || args.pickSession || args.session !== undefined) return;
-  const offline = parseTelemetryBoolean(env.CODING_AGENT_OFFLINE ?? "");
-  if (offline.ok && offline.value) return;
+  if (isOfflineEnv(env)) return;
   if (!isInstallTelemetryEnabled(settings) || !reporter) return;
   void Promise.resolve()
     .then(reporter)

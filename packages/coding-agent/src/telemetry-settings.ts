@@ -5,7 +5,7 @@ import type {
 } from "./settings/descriptors.ts";
 import { booleanSetting } from "./settings/values.ts";
 
-export function parseTelemetryBoolean(value: string): SettingValidation<boolean> {
+function parseTelemetryBoolean(value: string): SettingValidation<boolean> {
   switch (value.trim().toLowerCase()) {
     case "true":
     case "1":

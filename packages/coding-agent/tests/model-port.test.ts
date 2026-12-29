@@ -872,7 +872,7 @@ describe("Provider Attribution and functional headers", () => {
     if (!binding) throw new Error("missing binding");
     const port = createModelPort({
       ...config,
-      enableInstallTelemetry: enabled,
+      enableProviderAttribution: enabled,
       bindModel: () => ({ ...binding, endpoint, headers }),
     });
     return port.capture?.({ messages: [] }, { ...request(), sessionId: "current" })?.options
@@ -885,7 +885,7 @@ describe("Provider Attribution and functional headers", () => {
     let enabled = true;
     const port = createModelPort({
       ...config,
-      enableInstallTelemetry: enabled,
+      enableProviderAttribution: enabled,
       allowReplayAttribution: () => enabled,
       bindModel: () => ({
         ...binding,
@@ -906,6 +906,18 @@ describe("Provider Attribution and functional headers", () => {
       expect(headers?.get("user-agent")).toBe("client");
       expect(headers?.has("x-openrouter-title")).toBe(false);
       expect(headers?.has("x-openrouter-categories")).toBe(false);
+
+      await captured
+        .replay({
+          headers: { ...captured.options.headers, "USER-agent": "refresh", "X-Extra": "new" },
+        })
+        .result();
+      const overridden = sent[1]?.headers;
+      expect(overridden?.get("user-agent")).toBe("refresh");
+      expect(overridden?.get("x-extra")).toBe("new");
+      expect(overridden?.get("http-referer")).toBe("custom");
+      expect(overridden?.has("x-openrouter-title")).toBe(false);
+      expect(overridden?.has("x-openrouter-categories")).toBe(false);
     });
   });
 

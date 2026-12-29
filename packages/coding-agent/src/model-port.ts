@@ -23,7 +23,7 @@ export type SessionModelConfig = Pick<RunConfig, "model" | "variant" | "bindMode
 };
 
 export type ModelPortConfig = SessionModelConfig & {
-  readonly enableInstallTelemetry?: boolean;
+  readonly enableProviderAttribution?: boolean;
   readonly allowReplayAttribution?: () => boolean;
   readonly providerSessionId?: string | undefined;
   readonly transportRetryBound: number;
@@ -130,7 +130,7 @@ function diagnosticStream(
 }
 
 export function createModelPort({
-  enableInstallTelemetry = false,
+  enableProviderAttribution = false,
   allowReplayAttribution,
   providerSessionId,
   model: selected,
@@ -194,7 +194,7 @@ export function createModelPort({
 
     return {
       ...settings,
-      headers: headersFor(enableInstallTelemetry, sessionId),
+      headers: headersFor(enableProviderAttribution, sessionId),
       ...(maxOutputTokens === undefined ? {} : outputCapOptions(model, maxOutputTokens)),
       ...(capabilities.parallelToolCallControl ? { parallelToolCalls } : {}),
       ...(sessionId === undefined ? {} : { sessionId }),
@@ -229,10 +229,22 @@ export function createModelPort({
         options,
         replay: (overrideOptions) => {
           const { maxTokens, ...replayOptions } = { ...options, ...overrideOptions };
-          // An idle refresh can outlive an opt-out. Rebuild only the automatic defaults
-          // from the pinned binding, preserving explicit headers and the original Session.
-          if (enableInstallTelemetry && allowReplayAttribution?.() === false) {
-            replayOptions.headers = headersFor(false, options.sessionId);
+          // Cache Warmer passes the captured options back. After opt-out, merging them
+          // wholesale would restore attribution. Only new or changed headers are overrides.
+          if (enableProviderAttribution && allowReplayAttribution?.() === false) {
+            const captured = new Map(
+              Object.entries(options.headers ?? {}).map(([key, value]) => [
+                key.toLowerCase(),
+                value,
+              ]),
+            );
+            const overrides = Object.entries(overrideOptions?.headers ?? {}).filter(
+              ([key, value]) => captured.get(key.toLowerCase()) !== value,
+            );
+            replayOptions.headers = mergeHeadersCaseInsensitively(
+              headersFor(false, options.sessionId),
+              Object.fromEntries(overrides),
+            );
           }
           return stream(snapshot, {
             ...replayOptions,

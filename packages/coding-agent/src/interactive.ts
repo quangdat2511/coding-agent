@@ -899,7 +899,7 @@ export async function runInteractiveWithDirectory(
           state: runtime.virtualModelState,
           redact,
           providerSessionId,
-          enableInstallTelemetry: () => getSettings().enableInstallTelemetry,
+          enableProviderAttribution: () => getSettings().enableInstallTelemetry,
           transportRetryBound: () => effectiveTransportRetryBound(getSettings().retry),
           graceMs: RUN_LIMITS_BY_PROFILE.default.cancellationGraceMs,
           now: systemClock.now,

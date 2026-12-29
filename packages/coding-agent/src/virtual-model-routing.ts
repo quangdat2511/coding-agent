@@ -69,7 +69,7 @@ export interface VirtualModelRouterOptions {
   readonly directory: ProviderDirectoryOwner;
   readonly state: VirtualModelStateStore;
   readonly redact: Redact;
-  readonly enableInstallTelemetry?: () => boolean;
+  readonly enableProviderAttribution?: () => boolean;
   readonly providerSessionId?: () => string | undefined;
   readonly transportRetryBound: () => number;
   // The Cancellation Grace Period: how long an aborted call may take to stop.
@@ -293,7 +293,7 @@ function createRoutingCalls({ options, view, request, signal }: RoutingCallsInpu
           temperature: call.temperature ?? sampling.temperature,
         },
         ...(call.thinkingLevel === undefined ? {} : { thinkingLevel: call.thinkingLevel }),
-        enableInstallTelemetry: options.enableInstallTelemetry?.() ?? false,
+        enableProviderAttribution: options.enableProviderAttribution?.() ?? false,
         providerSessionId: options.providerSessionId?.(),
         transportRetryBound: options.transportRetryBound(),
       });
