@@ -5,7 +5,7 @@
 // `runInteractive` as cli.ts. The executable of cli.ts itself runs headless everywhere, and with the
 // Full-screen TUI where Bun opens a pseudo-terminal.
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdtemp, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeTuiProcess, quit, TEST_MS } from "./support/fake-tui-driver.ts";
@@ -25,7 +25,7 @@ import {
 import { expectHeadlessIgnoresMcp } from "./support/mcp-headless.ts";
 import { startMcpHttpServer } from "./support/mcp-http-server.ts";
 import { noPseudoTerminal } from "./support/platform.ts";
-import { compileExecutable } from "./support/process.ts";
+import { compileExecutable, removeDirectory } from "./support/process.ts";
 import { KITTY_QUERY_WINDOW_MS, startOnScreen } from "./support/terminal-screen.ts";
 
 const COMPILE_MS = 120_000;
@@ -42,9 +42,8 @@ beforeAll(async () => {
 }, COMPILE_MS);
 
 afterAll(async () => {
-  // Windows can keep an executable locked for a moment after it exits.
-  await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-});
+  await removeDirectory(directory);
+}, TEST_MS);
 
 describe("a compiled executable with MCP Servers", () => {
   it(

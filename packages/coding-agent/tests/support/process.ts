@@ -27,7 +27,7 @@ const REMOVE_ATTEMPTS = 10;
 const REMOVE_RETRY_MS = 100;
 const RETRYABLE_REMOVE: ReadonlySet<string | undefined> = new Set(["EBUSY", "EPERM", "ENOTEMPTY"]);
 
-async function removeDirectory(directory: string): Promise<void> {
+export async function removeDirectory(directory: string): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     try {
       await rm(directory, { recursive: true, force: true });
