@@ -174,6 +174,7 @@ export class McpStdioTransport implements Transport {
   private _closing = false;
   private _closed = false;
   private _closePromise: Promise<void> | undefined;
+  private _posixTreeEnd: Promise<void> | undefined;
   private _buffer: Buffer = Buffer.alloc(0);
   private _flushStderrFinal: (() => void) | undefined;
 
@@ -325,7 +326,10 @@ export class McpStdioTransport implements Transport {
       child.once("spawn", onSpawn);
 
       child.once("exit", () => {
-        this._unregisterLivePid();
+        // A server that crashes can leave processes it started behind. The SDK drops a transport
+        // once it reports its close, so nobody else would end them.
+        if (this._platform === "win32") this._unregisterLivePid();
+        else void this._endPosixTree(child);
         if (!settled) {
           settled = true;
           resolve();
@@ -388,8 +392,7 @@ export class McpStdioTransport implements Transport {
     }
 
     try {
-      // Step 1: Close stdin and wait up to 1 s for graceful exit. On POSIX each wait is for the
-      // whole process group, because a server that exits can leave processes it started behind.
+      // Step 1: Close stdin and wait up to 1 s for graceful exit.
       try {
         child.stdin?.end();
       } catch {
@@ -415,15 +418,7 @@ export class McpStdioTransport implements Transport {
         return;
       }
 
-      if (await this._waitForPosixTreeExit(child, this._stdinCloseGraceMs)) return;
-
-      // POSIX Step 2: SIGTERM to the entire process group (-pid), fallback child.kill("SIGTERM").
-      this._signalPosixTree(child, "SIGTERM");
-      if (await this._waitForPosixTreeExit(child, this._sigtermGraceMs)) return;
-
-      // POSIX Step 3: SIGKILL to the entire process group (-pid), fallback child.kill("SIGKILL").
-      this._signalPosixTree(child, "SIGKILL");
-      await this._waitForPosixTreeExit(child, POSIX_SIGKILL_WAIT_MS);
+      await this._endPosixTree(child);
     } finally {
       this._flushStderrFinal?.();
       this._flushStderrFinal = undefined;
@@ -432,6 +427,30 @@ export class McpStdioTransport implements Transport {
       this._child = undefined;
       this._emitClosed();
     }
+  }
+
+  /**
+   * Ends the server and every process left in its group. Each wait is for the whole group, because
+   * a server that exits can leave processes it started behind. The group stays known to the exit
+   * hook until then, for a host that exits first.
+   */
+  private _endPosixTree(child: SpawnedStdioChild): Promise<void> {
+    this._posixTreeEnd ??= this._performPosixTreeEnd(child).finally(() => {
+      if (child.pid !== undefined) liveStdioPids.delete(child.pid);
+    });
+    return this._posixTreeEnd;
+  }
+
+  private async _performPosixTreeEnd(child: SpawnedStdioChild): Promise<void> {
+    if (await this._waitForPosixTreeExit(child, this._stdinCloseGraceMs)) return;
+
+    // POSIX Step 2: SIGTERM to the entire process group (-pid), fallback child.kill("SIGTERM").
+    this._signalPosixTree(child, "SIGTERM");
+    if (await this._waitForPosixTreeExit(child, this._sigtermGraceMs)) return;
+
+    // POSIX Step 3: SIGKILL to the entire process group (-pid), fallback child.kill("SIGKILL").
+    this._signalPosixTree(child, "SIGKILL");
+    await this._waitForPosixTreeExit(child, POSIX_SIGKILL_WAIT_MS);
   }
 
   /** Whether the server and every process left in its group ended within the timeout. */

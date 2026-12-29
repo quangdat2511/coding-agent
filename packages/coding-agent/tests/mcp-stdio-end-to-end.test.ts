@@ -362,6 +362,39 @@ describe("closing real stdio servers", () => {
     TEST_MS,
   );
 
+  // Windows cannot reach a process whose parent already exited (ADR 0021 §5.5).
+  it.skipIf(onWindows).each([
+    { when: "while Coding Agent goes on with a new one", quitsAtOnce: false },
+    { when: "when Coding Agent quits right after the crash", quitsAtOnce: true },
+  ])(
+    "ends the process that a crashed server started, $when",
+    async ({ quitsAtOnce }) => {
+      await withDocs({ behavior: { tools: [], startsProcess: true } }, async ({ agent, docs }) => {
+        await awaitMcpStatus(agent, "MCP: 1/1");
+        const [server = 0, started = 0] = await processesOf(docs);
+        expect([server, started].map(isAlive)).toEqual([true, true]);
+        try {
+          process.kill(server, "SIGKILL");
+          await eventually(() => !isAlive(server), "end of the server");
+          if (quitsAtOnce) {
+            await quit(agent);
+            await eventually(() => !isAlive(started), "end of the process it started");
+          } else {
+            await eventually(() => !isAlive(started), "end of the process it started");
+            await eventually(async () => (await docs.starts()).length === 2, "the new server");
+            await awaitMcpStatus(agent, "MCP: 1/1");
+            const now = (await processesOf(docs)).filter(isAlive);
+            expect(now).toHaveLength(2);
+            await quit(agent);
+          }
+        } finally {
+          for (const pid of (await processesOf(docs)).filter(isAlive)) process.kill(pid, "SIGKILL");
+        }
+      });
+    },
+    TEST_MS,
+  );
+
   it(
     "ends servers that ignore it in parallel, with the processes they started",
     async () => {

@@ -179,6 +179,37 @@ describe("mcp/stdio-transport", () => {
     expect(group.signals).toEqual(["-6161:SIGTERM", "-6161:SIGKILL"]);
   });
 
+  test("a POSIX server that crashes closes at once, then what it left is ended", async () => {
+    const child = new FakeStdioChild(7171);
+    const group = fakeGroup(child, "SIGKILL");
+    const transport = new McpStdioTransport({
+      serverName: "crash",
+      command: "fake-mcp",
+      platform: "linux",
+      stdinCloseGraceMs: 25,
+      sigtermGraceMs: 25,
+      spawnProcess: () => child,
+      killProcess: group.killProcess,
+    });
+    let closes = 0;
+    transport.onclose = () => {
+      closes += 1;
+    };
+
+    await transport.start();
+    child.complete(null, "SIGSEGV");
+    expect(closes).toBe(1);
+    expect(group.signals).toEqual([]);
+
+    // The SDK lets go of a transport that closed, so nobody has to call close().
+    await Bun.sleep(150);
+    expect(group.signals).toEqual(["-7171:SIGTERM", "-7171:SIGKILL"]);
+
+    await transport.close();
+    expect(group.signals).toHaveLength(2);
+    expect(closes).toBe(1);
+  });
+
   test("Windows teardown spawns detached:false, windowsHide:true and invokes taskkill /T /F /PID", async () => {
     const child = new FakeStdioChild(7777);
     let spawnOpts: Record<string, unknown> | undefined;
