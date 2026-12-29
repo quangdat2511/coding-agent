@@ -2507,3 +2507,37 @@ it("observes the guard decision once and closes abandoned hooks on abort", async
   held.resolve();
   await pending;
 });
+
+it("keeps session_start fail-open without inspecting a thrown value twice", async () => {
+  const telemetry = new InMemoryTelemetryContext();
+  const runner = createExtensionRunner({
+    telemetry,
+    sessionId: "s",
+    repoRoot: REPO_ROOT,
+    hasUI: false,
+    ui: createStubUI(),
+    cancelRun: async () => false,
+    sessionStartTimeoutMs: 30,
+  });
+  const tx = runner.beginExtensionLoad("test", "user");
+  let reads = 0;
+  tx.api.on("session_start", () => {
+    throw new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          if (reads++) throw new Error("second inspection");
+          return Object.prototype;
+        },
+      },
+    );
+  });
+  tx.api.on("session_start", () => new Promise<void>(() => {}));
+  tx.commit();
+  await runner.dispatchSessionStart({ reason: "startup" });
+  expect(reads).toBe(1);
+  expect(telemetry.getSpans().map((s) => s.attributes["coding_agent.error.type"])).toEqual([
+    "exception",
+    "timeout",
+  ]);
+});

@@ -108,7 +108,7 @@ export function createHookTracer(context: TelemetryContext | undefined, sessionI
         code = "invalid_result";
       },
       error(error: unknown) {
-        if (error instanceof ExtensionTimeoutError) {
+        if (ExtensionTimeoutError.is(error)) {
           code = "timeout";
           outcome = "timed_out";
         } else {
