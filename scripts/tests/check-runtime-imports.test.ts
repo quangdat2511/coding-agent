@@ -38,6 +38,8 @@ describe("RUNTIME_IMPORT_ENTRIES", () => {
       ["@coding-agent/agent-core", "packages/agent-core/src/index.ts"],
       ["@coding-agent/tools", "packages/tools/src/index.ts"],
       ["@coding-agent/tui", "packages/tui/src/index.ts"],
+      ["@coding-agent/ai/telemetry", "packages/ai/src/telemetry/index.ts"],
+      ["@coding-agent/ai/telemetry/testing", "packages/ai/src/telemetry/testing/index.ts"],
       ["@coding-agent/tui/format", "packages/tui/src/format.ts"],
       ["@coding-agent/tui/session-html", "packages/tui/src/session-html.ts"],
       ["coding-agent headless path", "packages/coding-agent/src/headless.ts"],
@@ -227,3 +229,23 @@ describe("findRuntimeImportViolations", () => {
     expect(violations[0]).toStartWith("@coding-agent/tui/format: failed to bundle");
   });
 });
+
+for (const name of ["@coding-agent/ai/telemetry", "@coding-agent/ai/telemetry/testing"]) {
+  it(`${name} rejects external dependencies`, async () => {
+    const entry = entryNamed(name);
+    const imports = [
+      "@coding-agent/tools",
+      "openai",
+      "@anthropic-ai/sdk",
+      "typebox/value",
+      "node:fs",
+      "bun",
+      "bun:test",
+    ];
+    const root = await repository({
+      [entry.path]: imports.map((specifier) => `import "${specifier}";`).join("\n"),
+    });
+    const violations = await findRuntimeImportViolations(root, entry);
+    for (const specifier of imports) expect(violations.join("\n")).toContain(specifier);
+  });
+}

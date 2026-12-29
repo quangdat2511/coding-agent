@@ -71,6 +71,69 @@
       }
     },
     {
+      "includes": ["packages/ai/src/telemetry/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["**", "!./**", "./**/../**"],
+                    "message": "ADR 0023 §7 requires runtime-neutral telemetry."
+                  }
+                ]
+              }
+            },
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "Bun": "ADR 0023 §7 requires runtime-neutral telemetry.",
+                  "process": "ADR 0023 §7 requires runtime-neutral telemetry.",
+                  "console": "ADR 0023 §7 requires runtime-neutral telemetry.",
+                  "fetch": "ADR 0023 §7 requires runtime-neutral telemetry.",
+                  "WebSocket": "ADR 0023 §7 requires runtime-neutral telemetry.",
+                  "XMLHttpRequest": "ADR 0023 §7 requires runtime-neutral telemetry.",
+                  "EventSource": "ADR 0023 §7 requires runtime-neutral telemetry.",
+                  "globalThis": "ADR 0023 §7 requires runtime-neutral telemetry.",
+                  "require": "ADR 0023 §7 requires runtime-neutral telemetry."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/ai/src/telemetry/testing/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "**",
+                      "!./**",
+                      "./**/../**",
+                      "!../contract.ts",
+                      "!../memory.ts",
+                      "!../schema.ts"
+                    ],
+                    "message": "ADR 0023 §7 restricts the test kit to telemetry modules."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
       "includes": ["packages/agent-core/**"],
       "linter": {
         "rules": {

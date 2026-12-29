@@ -33,5 +33,6 @@ export {
 export * from "./providers/openrouter.ts";
 export * from "./providers/registry.ts";
 export * from "./providers/xai.ts";
+export type { TelemetryContext } from "./telemetry/index.ts";
 export { isThinkingLevelSupported } from "./thinking-level.ts";
 export * from "./types.ts";
