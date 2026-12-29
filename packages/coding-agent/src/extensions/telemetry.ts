@@ -43,7 +43,7 @@ export const HOOK_SCHEMA = {
         "coding_agent.extension.outcome": {
           type: "string",
           description: "Extension outcome.",
-          values: ["completed", "blocked", "timed_out", "failed"],
+          values: ["completed", "blocked", "timed_out", "failed", "cancelled"],
           cardinality: "low",
         },
         "coding_agent.error.type": {
@@ -63,16 +63,20 @@ type HookName =
 
 // Only the runner reads Extension results. Inspecting a getter again could change
 // the decision that authorizes a Tool Call.
-export function createHookTracer(context: TelemetryContext | undefined, sessionId: () => string) {
+export function createHookSpanStarter(
+  context: TelemetryContext | undefined,
+  sessionId: () => string,
+) {
   if (!context || context.disabled) return undefined;
   const start = createTypedSpanStarter(context, [HOOK_SCHEMA]);
   return (extensionId: string, hook: HookName, signal?: AbortSignal) => {
     const done = Promise.withResolvers<void>();
-    let outcome: "completed" | "blocked" | "timed_out" | "failed" = "completed";
+    let outcome: "completed" | "blocked" | "timed_out" | "failed" | "cancelled" = "completed";
     let code: "invalid_result" | "exception" | "timeout" | undefined;
     let finish!: () => void;
     function abort() {
-      outcome = "failed";
+      outcome = "cancelled";
+      code = undefined;
       finish();
     }
     void start(
@@ -90,8 +94,8 @@ export function createHookTracer(context: TelemetryContext | undefined, sessionI
             "coding_agent.extension.outcome": outcome,
             "coding_agent.error.type": code,
           });
-          if (outcome === "failed" && !code) span.setStatus({ status: "error" });
-          if (code) span.setStatus({ status: "error", error: { name: "ExtensionError", code } });
+          if (code)
+            span.setStatus({ status: "error", error: { name: "ExtensionHookError", code } });
           done.resolve();
         };
         signal?.addEventListener("abort", abort, { once: true });

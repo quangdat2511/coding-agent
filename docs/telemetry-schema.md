@@ -242,7 +242,7 @@ Attribute | Type | Required | Cardinality | Allowed values
 
 Attribute | Type | Required | Cardinality | Allowed values
 --- | --- | --- | --- | ---
-`coding_agent.extension.outcome` | string | no | low | completed, blocked, timed_out, failed
+`coding_agent.extension.outcome` | string | no | low | completed, blocked, timed_out, failed, cancelled
 `coding_agent.error.type` | string | no | low | timeout, exception, invalid_result
 
 ## coding_agent.session.write

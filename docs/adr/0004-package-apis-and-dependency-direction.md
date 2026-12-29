@@ -1731,7 +1731,7 @@ On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetr
     10-case `createTelemetryAdapterConformance` and `validateRecordedSpans` /
     `assertRecordedSpansMatchSchemas`, using pure TypeScript assertions with zero `node:*` or
     `bun:test` imports). Main entry `packages/ai/src/index.ts` re-exports only
-    `export type { TelemetryContext }`, adds optional `telemetryContext?` / `telemetryPurpose?` on
+    `export type { TelemetryContext }`, adds optional `telemetry?` / `telemetryPurpose?` on
     `StreamOptions`, and exports `DiagnosticErrorInfo`, `AssistantMessageDiagnostic`,
     `formatThrownValue`, `extractDiagnosticError`, `createAssistantMessageDiagnostic`,
     `appendAssistantMessageDiagnostic`, optional `AssistantMessage.diagnostics`, and optional

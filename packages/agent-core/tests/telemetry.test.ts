@@ -65,7 +65,7 @@ test("a port that ignores abort cannot keep the turn open past cancellation grac
   expect(spans.map((s) => s.endSequence)).toEqual([2, 1]);
   expect(spans[0]).toMatchObject({
     events: [{ name: "cancellation.requested" }],
-    status: { status: "error", error: { code: "CANCELLATION_TIMEOUT" } },
+    status: { status: "error", error: { name: "AgentRunError", code: "CANCELLATION_TIMEOUT" } },
   });
   expect(JSON.stringify(spans)).not.toContain("secret");
 });

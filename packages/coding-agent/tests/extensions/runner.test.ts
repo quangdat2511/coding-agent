@@ -1569,7 +1569,9 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
   it("short-circuits cache_warming_decision on signal.aborted, shutdown, or invalidation (rechecked between handlers)", async () => {
     const controller = new AbortController();
     const calls: string[] = [];
+    const telemetry = new InMemoryTelemetryContext();
     const runner = createExtensionRunner({
+      telemetry,
       sessionId: "sess-1",
       repoRoot: REPO_ROOT,
       hasUI: true,
@@ -1598,6 +1600,10 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
 
     const abortedMidDispatch = await runner.dispatchCacheWarmingDecision(event, controller.signal);
     expect(abortedMidDispatch).toEqual({ action: "warm", extensionOverride: false });
+    expect(telemetry.getSpans().at(-1)).toMatchObject({
+      status: { status: "ok" },
+      attributes: { "coding_agent.extension.outcome": "cancelled" },
+    });
     expect(calls).toEqual(["first:false"]);
 
     const preAborted = await runner.dispatchCacheWarmingDecision(event, controller.signal);
@@ -1731,7 +1737,9 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
     const notices: ExtensionNotice[] = [];
     let releaseStale: (() => void) | undefined;
 
+    const telemetry = new InMemoryTelemetryContext();
     const runner = createExtensionRunner({
+      telemetry,
       sessionId: "sess-1",
       repoRoot: REPO_ROOT,
       hasUI: true,
@@ -1822,6 +1830,10 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
     ac.abort();
     releaseStale?.();
     expect(await pending).toBeNull();
+    expect(telemetry.getSpans().at(-1)).toMatchObject({
+      status: { status: "ok" },
+      attributes: { "coding_agent.extension.outcome": "cancelled" },
+    });
     expect(diagnostics).toHaveLength(4);
     expect(notices).toEqual([]);
   });
@@ -2504,6 +2516,10 @@ it("observes the guard decision once and closes abandoned hooks on abort", async
   abort.abort();
   await Promise.resolve();
   expect(telemetry.getSpans().map((s) => s.settled)).toEqual([true, true]);
+  expect(telemetry.getSpans().at(-1)).toMatchObject({
+    status: { status: "ok" },
+    attributes: { "coding_agent.extension.outcome": "cancelled" },
+  });
   held.resolve();
   await pending;
 });
@@ -2540,4 +2556,26 @@ it("keeps session_start fail-open without inspecting a thrown value twice", asyn
     "exception",
     "timeout",
   ]);
+});
+
+it("records an omitted system prompt section as completed", async () => {
+  const telemetry = new InMemoryTelemetryContext();
+  const runner = createExtensionRunner({
+    telemetry,
+    sessionId: "s",
+    repoRoot: REPO_ROOT,
+    hasUI: false,
+    ui: createStubUI(),
+    cancelRun: async () => false,
+  });
+  const tx = runner.beginExtensionLoad("optional", "user");
+  tx.api.registerSystemPromptSection({ id: "rules", render: () => undefined });
+  tx.commit();
+  expect(
+    await runner.renderSystemPromptSections({ repoRoot: REPO_ROOT, reason: "startup" }),
+  ).toEqual([]);
+  expect(telemetry.getSpans()[0]).toMatchObject({
+    status: { status: "ok" },
+    attributes: { "coding_agent.extension.outcome": "completed" },
+  });
 });

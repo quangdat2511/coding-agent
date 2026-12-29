@@ -165,7 +165,6 @@ export interface Context {
 // Stream
 export interface StreamOptions {
   telemetry?: TelemetryContext;
-  telemetryContext?: TelemetryContext;
   telemetryPurpose?: AiRequestPurpose;
   redact?: (text: string) => string;
   temperature?: number;

@@ -105,3 +105,76 @@ test("an aborted credential lookup settles the request even before transport sta
   await response.result().catch(() => {});
   expect(JSON.stringify(telemetry.getSpans())).not.toContain("private");
 });
+
+async function recordRequest(provider: string, fetch: () => Response, maxRetries = 0) {
+  const telemetry = new InMemoryTelemetryContext();
+  const stream = provider === "google" ? google : provider === "anthropic" ? anthropic : openai;
+  await withFixtureFetch(fetch, async () => {
+    await stream(
+      { id: "model", name: "model", provider },
+      { messages: [{ role: "user", content: "hello" }] },
+      { apiKey: "secret", maxRetries, telemetry },
+    )
+      .result()
+      .catch(() => {});
+  });
+  const spans = telemetry.getSpans();
+  assertRecordedSpansMatchSchemas(spans, [AI_TELEMETRY_SCHEMA]);
+  return spans[0];
+}
+
+test("uses the provider cost even without a price table", async () => {
+  const span = await recordRequest("openrouter", () =>
+    sseResponse(
+      loadFixture("openai/text-streaming.txt").replace(
+        '"total_tokens":13',
+        '"total_tokens":13,"cost":0.0123',
+      ),
+    ),
+  );
+  expect(span?.attributes["coding_agent.ai.usage.cost_usd"]).toBe(0.0123);
+});
+
+for (const provider of ["anthropic", "openai", "google"]) {
+  test(`${provider} records a broken stream after HTTP 200 as network`, async () => {
+    const span = await recordRequest(
+      provider,
+      () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(": ping\n\n"));
+            },
+            pull(controller) {
+              controller.error(new TypeError("connection lost"));
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+    );
+    expect(span?.attributes["coding_agent.ai.http.status_code"]).toBe(200);
+    expect(span?.attributes["coding_agent.ai.error.type"]).toBe("network");
+  });
+  test(`${provider} records transport timeouts on retry and final failure`, async () => {
+    const span = await recordRequest(
+      provider,
+      () => {
+        throw new DOMException("timeout", provider === "google" ? "TimeoutError" : "AbortError");
+      },
+      1,
+    );
+    expect(span?.events[0]?.attributes["coding_agent.ai.error.type"]).toBe("timeout");
+    expect(span?.status).toEqual({
+      status: "error",
+      error: { name: "AiRequestError", code: "timeout" },
+    });
+  });
+}
+
+test("Google uses the in-stream error code without replacing HTTP 200", async () => {
+  const span = await recordRequest("google", () =>
+    sseResponse('data: {"error":{"code":503,"message":"unavailable"}}\n\n'),
+  );
+  expect(span?.attributes["coding_agent.ai.http.status_code"]).toBe(200);
+  expect(span?.attributes["coding_agent.ai.error.type"]).toBe("server_error");
+});

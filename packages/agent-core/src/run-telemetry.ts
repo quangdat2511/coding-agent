@@ -12,6 +12,15 @@ import type { ToolMutation } from "./tool.ts";
 
 type Catalog = typeof AGENT_CORE_TELEMETRY_SCHEMA.spans;
 
+const errorNames = {
+  "coding_agent.run": "AgentRunError",
+  "coding_agent.turn": "ModelTurnError",
+  "coding_agent.tool": "ToolCallError",
+  "coding_agent.approval": "ApprovalError",
+  "coding_agent.verification": "VerificationError",
+  "coding_agent.compaction": "CompactionError",
+} satisfies Record<keyof Catalog, string>;
+
 // Commit is the common boundary for normal completion and forced shutdown. Keep the
 // callback pending until that boundary, even if an underlying port never returns.
 function open<K extends keyof Catalog>(
@@ -33,7 +42,7 @@ function open<K extends keyof Catalog>(
       code?: string,
     ) {
       active.setAttributes(fields);
-      if (failed) active.setStatus({ status: "error", error: { name: "AgentError", code } });
+      if (failed) active.setStatus({ status: "error", error: { name: errorNames[name], code } });
       done.resolve();
     },
   };

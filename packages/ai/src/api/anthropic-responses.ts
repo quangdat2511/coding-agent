@@ -24,7 +24,7 @@ import { createModelEventStream } from "../utils/event-stream.ts";
 import { isCompleteResponse } from "../utils/messages.ts";
 import { isContextOverflowError } from "../utils/overflow.ts";
 import { fetchWithoutAuthRetry, sanitizeMaxRetries } from "../utils/retry.ts";
-import { startAiSpan } from "./ai-span.ts";
+import { sdkFailure, startAiSpan } from "./ai-span.ts";
 
 export type AnthropicRawStopReason =
   | Anthropic.RawMessageDeltaEvent.Delta["stop_reason"]
@@ -296,7 +296,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
   const eventStream = createModelEventStream();
   const diagnostics = providerDiagnostics(model.provider, "messages", options?.redact);
 
-  startAiSpan(model, "messages", options, async (trace) => {
+  startAiSpan(model, "messages", options, async (requestSpan) => {
     let inputTokens = 0;
     let outputTokens = 0;
     const usageMeta: UsageMetadataContainer = {};
@@ -338,7 +338,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         maxRetries: sanitizeMaxRetries(options?.maxRetries),
         // Delegate fetch dynamically to globalThis so runtime interceptors, test mocks,
         // and environment proxies are resolved on each request rather than frozen at module load.
-        fetch: trace?.fetch ?? fetchWithoutAuthRetry,
+        fetch: requestSpan?.fetch ?? fetchWithoutAuthRetry,
       });
       const cacheRetention = options?.cacheRetention ?? "short";
       const cacheControl =
@@ -384,7 +384,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       const completedBlocksByIndex = new Map<number, AssistantMessage["content"][number]>();
 
       for await (const chunk of anthropicStream) {
-        trace?.chunk(
+        requestSpan?.chunk(
           chunk.type === "message_start" ? chunk.message?.id : undefined,
           chunk.type === "message_start" ? chunk.message?.model : undefined,
         );
@@ -534,6 +534,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
 
       options?.signal?.throwIfAborted();
       if (!finishReason) {
+        requestSpan?.protocolError();
         throw new Error("Stream ended without a finish reason");
       }
 
@@ -572,7 +573,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       };
 
       diagnostics.finish(finalMsg);
-      trace?.finish(finalMsg);
+      requestSpan?.finish(finalMsg);
       eventStream.push({
         type: "turn_end",
         message: finalMsg,
@@ -619,7 +620,9 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         (error instanceof Anthropic.APIError &&
           !(error instanceof Anthropic.APIConnectionError) &&
           !(error instanceof Anthropic.APIUserAbortError));
-      trace?.error(error, code);
+      requestSpan?.error(
+        code ?? sdkFailure(Anthropic, error, fromProvider && httpStatus === undefined),
+      );
       eventStream.push(
         diagnostics.failure(error, {
           message: errorMessage,

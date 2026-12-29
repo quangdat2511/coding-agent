@@ -112,6 +112,7 @@ export type SpanStatus =
   | { readonly status: "error"; readonly error?: SpanErrorInfo };
 
 export interface TelemetryContext {
+  readonly disabled?: true;
   startSpan<T>(
     options: SpanOptions,
     callback: (span: TelemetrySpan) => T | Promise<T>,
@@ -168,6 +169,9 @@ export interface TelemetrySpan extends TelemetryContext {
 
 #### 2.3 Reference Implementations
 
+- **`disabled`**: `NOOP_TELEMETRY_CONTEXT` sets this flag to `true`. Other adapters may set
+  it only for no-op contexts. Recording contexts must omit it because callers may bypass
+  `startSpan` entirely.
 - **`NOOP_TELEMETRY_CONTEXT`**: frozen singleton; invokes `callback` synchronously once inside
   `try/catch` (`Promise.resolve` / `Promise.reject`), never reads or retains `options`,
   `attributes`, `events`, or `status`.
@@ -263,7 +267,7 @@ export interface TelemetrySpan extends TelemetryContext {
      `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `cache_write_1h_tokens`,
      `reasoning_tokens`, `cost_usd` (`number`), `coding_agent.ai.stream.chunk_count` (`number`),
      `coding_agent.ai.stream.time_to_first_chunk_ms` (`number`, rounded non-negative integer ms via
-     `performance.now()` inside `packages/ai/src/api/*` only when `telemetryContext` is active),
+     `performance.now()` inside `packages/ai/src/api/*` only when `telemetry` is active),
      `coding_agent.ai.error.type` (`low`, closed: `auth | rate_limit | context_overflow | timeout |
      network | server_error | invalid_request | aborted | protocol_error | unknown`).
    - **Events**: `transport.retry` (`coding_agent.ai.retry.attempt` req `number`,
@@ -356,9 +360,10 @@ export interface TelemetrySpan extends TelemetryContext {
      closed 10 values: `session_start | session_shutdown | input | tool_call |
      cache_warming_decision | resources_discover | system_prompt_section | command | shortcut |
      command_completion`), `coding_agent.session.id` (opt, `high`).
-   - **End**: `coding_agent.extension.outcome` (`completed | blocked | timed_out | failed`),
+   - **End**: `coding_agent.extension.outcome` (`completed | blocked | timed_out | failed | cancelled`),
      `coding_agent.error.type` (`timeout | exception | invalid_result`, `low`).
    - **Status**: `error` when `outcome === "failed" | "timed_out"` or thrown.
+     A caller abort settles the hook as `cancelled` with status `ok` and no error type.
 
 9. **`coding_agent.session.write`** (`CODING_AGENT_TELEMETRY_SCHEMA`) — One actual disk append to
    a **Session file** (skips in-memory `held` buffering).
@@ -387,7 +392,7 @@ export interface TelemetrySpan extends TelemetryContext {
 #### 5.1 Live Threading, Settlement, and Zero-Overhead Fast Path
 
 - **Optional threading across packages**:
-  - `@coding-agent/ai`: `StreamOptions` adds `telemetryContext?: TelemetryContext` and
+  - `@coding-agent/ai`: `StreamOptions` adds `telemetry?: TelemetryContext` and
     `telemetryPurpose?: AiRequestPurpose`.
   - `@coding-agent/agent-core`: `OpenRunConfig`, `ModelPort.stream(context, request)`, and
     `TranscriptCompactor.compact(request, ctx)` add optional `readonly telemetry?: TelemetryContext`
@@ -396,9 +401,10 @@ export interface TelemetrySpan extends TelemetryContext {
   - `@coding-agent/coding-agent`: `AgentRunsConfig`, `AgentRunRequest`, `SessionController`
     options, and `HeadlessOptions` accept optional `telemetry?: TelemetryContext` (clean DI seam
     for `#19 RPC and SDK` and tests).
-- **Zero-overhead fast path**: when `telemetry === undefined || telemetry ===
-  NOOP_TELEMETRY_CONTEXT`, skip attribute-bag allocation, `performance.now()` calls, and retry
-  telemetry fetch wrapping entirely.
+- **Zero-overhead fast path**: when `telemetry === undefined || telemetry.disabled === true`, skip
+  attribute-bag allocation, `performance.now()` calls, and retry telemetry fetch wrapping
+  entirely. The flag lets Agent Core detect a no-op context
+  without importing a runtime value from AI.
 - **Async IIFE settlement (`packages/ai/src/api/*`)**: wrap the streaming async IIFE inside
   `startAiSpan(...)` so the span opens synchronously at `Provider.stream()` call time and settles
   when `eventStream.end()` finishes; attach `.catch(() => {})` on the outer promise since all
@@ -605,7 +611,7 @@ export interface TelemetrySpan extends TelemetryContext {
   `SpanStatus` omitting free-form `error.message`, structural zero-PII span schemas, defensive
   redaction in `JsonlFileTelemetryContext`, and future Install Telemetry payload limits.
 - **[ADR 0004](./0004-package-apis-and-dependency-direction.md) §10**: `@coding-agent/ai/telemetry`
-  and `@coding-agent/ai/telemetry/testing` subpaths, `StreamOptions.telemetryContext?` /
+  and `@coding-agent/ai/telemetry/testing` subpaths, `StreamOptions.telemetry?` /
   `telemetryPurpose?`, `OpenRunConfig` / `ModelPort.stream` / `TranscriptCompactor.compact`
   `telemetry?`, `AGENT_CORE_TELEMETRY_SCHEMA`, moving OpenRouter attribution out of
   `@coding-agent/ai`, Pi `936aff009` clean-room naming audit, and `check:runtime-imports` /

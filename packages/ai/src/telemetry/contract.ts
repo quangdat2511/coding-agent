@@ -25,7 +25,7 @@ export type SpanStatus =
   | { readonly status: "error"; readonly error?: SpanErrorInfo };
 
 export interface TelemetryContext {
-  /** Lets type-only consumers bypass instrumentation for the no-op context. */
+  /** Set only for no-op contexts. Callers may skip all instrumentation. */
   readonly disabled?: true;
   startSpan<T>(options: SpanOptions, callback: (span: TelemetrySpan) => T | Promise<T>): Promise<T>;
 }
