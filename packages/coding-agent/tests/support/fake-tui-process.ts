@@ -12,7 +12,6 @@
 // and { "exit": <code> } when it returns. Diagnostics go to standard error as on the real path.
 import { createConfiguredChildLauncher } from "../../src/child-launcher.ts";
 import { parseCommandLine } from "../../src/command-line.ts";
-import { runInteractive } from "../../src/interactive.ts";
 import { fakeTui } from "./fake-tui.ts";
 
 const send = (message: object): void => {
@@ -30,6 +29,10 @@ if (!children.ok) {
   process.exit(2);
 }
 
+// Loaded as cli.ts loads it, because that decides how `bun build --compile` bundles what it imports.
+// With a static import, the executable for Windows leaves out the code that sets up
+// `@anthropic-ai/sdk`, and every model request fails with "getDefaultAgent is not a function".
+const { runInteractive } = await import("../../src/interactive.ts");
 const tui = fakeTui();
 // No signal cancels: a test ends the process with app.quit, or kills it as a crash would.
 const cancellation = new AbortController();

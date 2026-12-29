@@ -79,6 +79,18 @@ describe("the headless path", () => {
     expect(violations[0]).toStartWith("coding-agent headless path: forbidden runtime import: ");
     expect(violations[0]).toContain('"@coding-agent/tui"');
   });
+
+  it("rejects the MCP client, also when it is loaded lazily", async () => {
+    const root = await repository({
+      "packages/coding-agent/src/headless.ts":
+        'export const load = () => import("@modelcontextprotocol/client");\n',
+    });
+
+    const violations = await findRuntimeImportViolations(root, headless);
+
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toContain("@modelcontextprotocol/client");
+  });
 });
 
 describe("the export path", () => {

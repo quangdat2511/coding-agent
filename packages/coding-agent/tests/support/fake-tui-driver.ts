@@ -8,7 +8,7 @@ import { bunLikeShebang, runProcess, withTemporaryDirectory } from "./process.ts
 import { REPLAY_FIXTURES_ENV_VAR, SENT_REQUESTS_ENV_VAR } from "./recorded-provider.ts";
 
 const renderSessionProcess = join(import.meta.dir, "render-session-process.ts");
-const fakeTuiProcess = join(import.meta.dir, "fake-tui-process.ts");
+export const fakeTuiProcess = join(import.meta.dir, "fake-tui-process.ts");
 const replayProvider = join(import.meta.dir, "replay-provider.ts");
 
 // The longest wait for one step, below the test's own timeout.
@@ -24,6 +24,9 @@ interface Look {
 export interface AgentFolders {
   readonly root: string;
   readonly env: Record<string, string>;
+  // Replaces the process and its recorded provider, for a compiled one or a test that serves the
+  // model itself.
+  readonly command?: readonly string[];
 }
 
 export const outcomes = (model: TuiModel) =>
@@ -31,25 +34,26 @@ export const outcomes = (model: TuiModel) =>
 
 export function startAgent(
   args: readonly string[],
-  { root, env }: AgentFolders,
+  {
+    root,
+    env,
+    command = [...bunLikeShebang, "--preload", replayProvider, fakeTuiProcess],
+  }: AgentFolders,
   fixtures: readonly string[],
   sentDir?: string,
 ) {
-  const child = Bun.spawn(
-    [...bunLikeShebang, "--preload", replayProvider, fakeTuiProcess, ...args],
-    {
-      cwd: root,
-      env: {
-        PATH: process.env.PATH ?? "",
-        ...env,
-        [REPLAY_FIXTURES_ENV_VAR]: fixtures.join(","),
-        ...(sentDir === undefined ? {} : { [SENT_REQUESTS_ENV_VAR]: sentDir }),
-      },
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: "pipe",
+  const child = Bun.spawn([...command, ...args], {
+    cwd: root,
+    env: {
+      PATH: process.env.PATH ?? "",
+      ...env,
+      [REPLAY_FIXTURES_ENV_VAR]: fixtures.join(","),
+      ...(sentDir === undefined ? {} : { [SENT_REQUESTS_ENV_VAR]: sentDir }),
     },
-  );
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   const stderr = new Response(child.stderr).text();
   const printed: string[] = [];
   // Lines that are not the driver's JSON, such as a warning from Bun, shown when a step fails.
@@ -141,11 +145,35 @@ export type Agent = ReturnType<typeof startAgent>;
 
 export const mounted = (agent: Agent) => agent.waitUntil(() => true, "TUI");
 
+export const noticesOf = (model: TuiModel): string[] =>
+  model.sessionView.flatMap((entry) => (entry.kind === "notice" ? [entry.text] : []));
+
+export const awaitNotice = (agent: Agent, text: string): Promise<TuiModel> =>
+  agent.waitUntil(
+    (model) => noticesOf(model).some((notice) => notice.includes(text)),
+    `notice "${text}"`,
+  );
+
+export const submit = (agent: Agent, text: string): Promise<unknown> =>
+  agent.act("session.submit", { text, kind: "steer" });
+
+export const awaitApproval = (agent: Agent): Promise<TuiModel> =>
+  agent.waitUntil(({ pendingApproval }) => pendingApproval !== undefined, "an Approval");
+
+export async function resolveApproval(agent: Agent, decision: "allow" | "deny"): Promise<void> {
+  const { run, pendingApproval } = await mounted(agent);
+  await agent.act("run.resolveApproval", {
+    runId: run?.id ?? "",
+    approvalId: pendingApproval?.approvalId ?? "",
+    decision,
+  });
+}
+
 // Submits a Coding Task while no Agent Run is active, allows every Approval it asks for, and waits
 // until it settles.
 export async function runCodingTask(agent: Agent, text: string): Promise<TuiModel> {
   const settled = outcomes(await mounted(agent)).length;
-  expect(await agent.act("session.submit", { text, kind: "steer" })).toMatchObject({ ok: true });
+  expect(await submit(agent, text)).toMatchObject({ ok: true });
   for (;;) {
     const model = await agent.waitUntil(
       (next) => next.pendingApproval !== undefined || outcomes(next).length > settled,
@@ -155,11 +183,7 @@ export async function runCodingTask(agent: Agent, text: string): Promise<TuiMode
     if (approval === undefined) {
       return agent.waitUntil((next) => next.run === undefined, "idle Session");
     }
-    await agent.act("run.resolveApproval", {
-      runId: model.run?.id ?? "",
-      approvalId: approval.approvalId,
-      decision: "allow",
-    });
+    await resolveApproval(agent, "allow");
     await agent.waitUntil(
       (next) => next.pendingApproval?.approvalId !== approval.approvalId,
       "decided Approval",

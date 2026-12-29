@@ -17,6 +17,7 @@ export interface RuntimeImportEntry {
 const SIBLING_PACKAGE = /^@coding-agent\//;
 const RENDERER = /^(?:ink|react)(?:\/|$)/;
 const TUI_MAIN_ENTRY = /^@coding-agent\/tui$/;
+const MCP_CLIENT = /^@modelcontextprotocol\//;
 
 const leafPackage = (name: string): RuntimeImportEntry => ({
   name: `@coding-agent/${name}`,
@@ -26,7 +27,7 @@ const leafPackage = (name: string): RuntimeImportEntry => ({
 
 // ADR 0004 §9: a leaf package imports its siblings for types only. ADR 0004 §10 (CDA-206): the
 // TUI's format and session-html entries, the headless path and the export path never load Ink or
-// React.
+// React. ADR 0021 §1.3: the headless path never loads the MCP client, not even lazily.
 export const RUNTIME_IMPORT_ENTRIES: readonly RuntimeImportEntry[] = [
   ...["ai", "agent-core", "tools", "tui"].map(leafPackage),
   // ADR 0023 §7. Relative modules are bundled, so neither entry needs any external import.
@@ -50,7 +51,7 @@ export const RUNTIME_IMPORT_ENTRIES: readonly RuntimeImportEntry[] = [
   {
     name: "coding-agent headless path",
     path: "packages/coding-agent/src/headless.ts",
-    forbidden: [TUI_MAIN_ENTRY, RENDERER],
+    forbidden: [TUI_MAIN_ENTRY, RENDERER, MCP_CLIENT],
   },
   {
     name: "coding-agent export path",

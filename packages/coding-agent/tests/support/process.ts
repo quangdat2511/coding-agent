@@ -27,7 +27,7 @@ const REMOVE_ATTEMPTS = 10;
 const REMOVE_RETRY_MS = 100;
 const RETRYABLE_REMOVE: ReadonlySet<string | undefined> = new Set(["EBUSY", "EPERM", "ENOTEMPTY"]);
 
-async function removeDirectory(directory: string): Promise<void> {
+export async function removeDirectory(directory: string): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     try {
       await rm(directory, { recursive: true, force: true });
@@ -137,4 +137,25 @@ export function startOnTerminal(
     // Sends the bytes a terminal would for what a person types.
     write: (data: string) => child.terminal?.write(data),
   };
+}
+
+// Compiles an entry as scripts/build-artifact.ts does, for this host, and hands back the path of the
+// executable, which Windows gives a suffix.
+export async function compileExecutable(entry: string, outfile: string): Promise<string> {
+  const executable = process.platform === "win32" ? `${outfile}.exe` : outfile;
+  const build = await runProcess([
+    process.execPath,
+    "build",
+    entry,
+    "--compile",
+    "--no-compile-autoload-dotenv",
+    "--no-compile-autoload-bunfig",
+    "--compile-autoload-package-json",
+    "--outfile",
+    executable,
+  ]);
+  if (build.exitCode !== 0) {
+    throw new Error(`bun build --compile failed (exit ${build.exitCode}):\n${build.stderr}`);
+  }
+  return executable;
 }

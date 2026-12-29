@@ -7,6 +7,8 @@ import type { McpLogger } from "./logger.ts";
 
 export const DEFAULT_STDIO_STDIN_CLOSE_GRACE_MS = 1_000;
 export const DEFAULT_STDIO_SIGTERM_GRACE_MS = 1_000;
+const POSIX_TREE_POLL_MS = 25;
+const POSIX_SIGKILL_WAIT_MS = 500;
 export const DEFAULT_STDIO_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
 export const DEFAULT_STDERR_MAX_LINE_BYTES = 64 * 1024;
 
@@ -172,6 +174,7 @@ export class McpStdioTransport implements Transport {
   private _closing = false;
   private _closed = false;
   private _closePromise: Promise<void> | undefined;
+  private _posixTreeEnd: Promise<void> | undefined;
   private _buffer: Buffer = Buffer.alloc(0);
   private _flushStderrFinal: (() => void) | undefined;
 
@@ -323,7 +326,10 @@ export class McpStdioTransport implements Transport {
       child.once("spawn", onSpawn);
 
       child.once("exit", () => {
-        this._unregisterLivePid();
+        // A server that crashes can leave processes it started behind. The SDK drops a transport
+        // once it reports its close, so nobody else would end them.
+        if (this._platform === "win32") this._unregisterLivePid();
+        else void this._endPosixTree(child);
         if (!settled) {
           settled = true;
           resolve();
@@ -392,13 +398,9 @@ export class McpStdioTransport implements Transport {
       } catch {
         // Ignore already-closed stdin.
       }
-      const exitedAfterStdin = await waitForExit(child, this._stdinCloseGraceMs);
-      if (exitedAfterStdin) {
-        return;
-      }
-
-      const pid = child.pid;
       if (this._platform === "win32") {
+        if (await waitForExit(child, this._stdinCloseGraceMs)) return;
+        const pid = child.pid;
         // Windows: taskkill /T /F /PID <pid>, fallback child.kill().
         let killed = false;
         if (pid !== undefined) {
@@ -416,16 +418,7 @@ export class McpStdioTransport implements Transport {
         return;
       }
 
-      // POSIX Step 2: SIGTERM to the entire process group (-pid), fallback child.kill("SIGTERM").
-      this._signalPosixTree(child, "SIGTERM");
-      const exitedAfterTerm = await waitForExit(child, this._sigtermGraceMs);
-      if (exitedAfterTerm) {
-        return;
-      }
-
-      // POSIX Step 3: SIGKILL to the entire process group (-pid), fallback child.kill("SIGKILL").
-      this._signalPosixTree(child, "SIGKILL");
-      await waitForExit(child, 500);
+      await this._endPosixTree(child);
     } finally {
       this._flushStderrFinal?.();
       this._flushStderrFinal = undefined;
@@ -433,6 +426,54 @@ export class McpStdioTransport implements Transport {
       this._buffer = Buffer.alloc(0);
       this._child = undefined;
       this._emitClosed();
+    }
+  }
+
+  /**
+   * Ends the server and every process left in its group. Each wait is for the whole group, because
+   * a server that exits can leave processes it started behind. The group stays known to the exit
+   * hook until then, for a host that exits first.
+   */
+  private _endPosixTree(child: SpawnedStdioChild): Promise<void> {
+    this._posixTreeEnd ??= this._performPosixTreeEnd(child).finally(() => {
+      if (child.pid !== undefined) liveStdioPids.delete(child.pid);
+    });
+    return this._posixTreeEnd;
+  }
+
+  private async _performPosixTreeEnd(child: SpawnedStdioChild): Promise<void> {
+    if (await this._waitForPosixTreeExit(child, this._stdinCloseGraceMs)) return;
+
+    // POSIX Step 2: SIGTERM to the entire process group (-pid), fallback child.kill("SIGTERM").
+    this._signalPosixTree(child, "SIGTERM");
+    if (await this._waitForPosixTreeExit(child, this._sigtermGraceMs)) return;
+
+    // POSIX Step 3: SIGKILL to the entire process group (-pid), fallback child.kill("SIGKILL").
+    this._signalPosixTree(child, "SIGKILL");
+    await this._waitForPosixTreeExit(child, POSIX_SIGKILL_WAIT_MS);
+  }
+
+  /** Whether the server and every process left in its group ended within the timeout. */
+  private async _waitForPosixTreeExit(
+    child: SpawnedStdioChild,
+    timeoutMs: number,
+  ): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    if (!(await waitForExit(child, timeoutMs))) return false;
+    while (this._posixGroupAlive(child)) {
+      if (Date.now() >= deadline) return false;
+      await new Promise((resolve) => setTimeout(resolve, POSIX_TREE_POLL_MS));
+    }
+    return true;
+  }
+
+  private _posixGroupAlive(child: SpawnedStdioChild): boolean {
+    if (child.pid === undefined) return false;
+    try {
+      this._killProcess(-child.pid, 0);
+      return true;
+    } catch {
+      return false;
     }
   }
 

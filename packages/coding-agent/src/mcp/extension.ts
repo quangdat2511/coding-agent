@@ -355,6 +355,9 @@ function setupMcp(
         return { ok: false, message: `MCP server "${server}" does not sign in with OAuth.` };
       }
       if (activeLogin?.server === server) activeLogin.abort.abort();
+      // Ending the session on the server needs the token, so the connection closes before the token
+      // is deleted. Closing is bounded in time and never fails, so the deletion always follows.
+      await manager.disconnectServer(server);
       const deleted = await deleteMcpAuthEntry(home, mcpAuthEntryKey(server, current.config.url), {
         redactor,
       });
@@ -364,7 +367,6 @@ function setupMcp(
           message: deleted.code === "unreadable" ? deleted.notice : deleted.message,
         };
       }
-      await manager.disconnectServer(server);
       return { ok: true };
     },
   };

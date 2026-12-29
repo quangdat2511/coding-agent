@@ -6,6 +6,7 @@ import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import { runInteractive } from "../src/interactive.ts";
 import type { InteractiveArgs } from "../src/interactive-args.ts";
 import { awaitApproval, awaitIdle, type FakeTui, fakeTui, waitFor } from "./support/fake-tui.ts";
+import { mcpStatus } from "./support/mcp-agent.ts";
 import { withTemporaryDirectory } from "./support/process.ts";
 import { hang, inOrder, type SentRequest, withProvider } from "./support/recorded-provider.ts";
 
@@ -67,12 +68,6 @@ const toolNamesOf = ({ body }: SentRequest): string[] => {
 
 const systemTextOf = ({ body }: SentRequest): string => JSON.stringify(body?.system_instruction);
 
-const statusOf = (model: TuiModel): string | undefined =>
-  model.statuses
-    ?.find(({ key }) => key === "mcp")
-    ?.spans.map(({ text }) => text)
-    .join("");
-
 const exists = (path: string): Promise<boolean> =>
   stat(path).then(
     () => true,
@@ -87,6 +82,7 @@ async function withSession(
     // The source of an Extension given as `--extension`.
     readonly extension?: string;
     readonly respond?: (request: SentRequest) => Response | Promise<Response>;
+    readonly onUpdate?: (model: TuiModel) => void;
   },
   use: (session: {
     readonly tui: FakeTui;
@@ -112,7 +108,7 @@ async function withSession(
       }),
     );
     await withProvider(options.respond ?? (() => reply({ text: "Done." })), async () => {
-      const tui = fakeTui();
+      const tui = fakeTui(options.onUpdate);
       const exited = runInteractive({
         args: {
           model: { provider: "google", id: "gemini-2.0-flash-lite" },
@@ -164,7 +160,7 @@ describe("builtin:mcp in the interactive executable", () => {
         },
       },
       async ({ tui, serverStarts }) => {
-        await waitFor(() => statusOf(tui.latest()) === "MCP: 1/1", "the connection");
+        await waitFor(() => mcpStatus(tui.latest()) === "MCP: 1/1", "the connection");
 
         await submit(tui, "Echo hello");
         await awaitApproval(tui);
@@ -181,13 +177,13 @@ describe("builtin:mcp in the interactive executable", () => {
 
         // The connection survives `/new`.
         expect(await submit(tui, "/new")).toMatchObject({ ok: true });
-        expect(statusOf(tui.latest())).toBe("MCP: 1/1");
+        expect(mcpStatus(tui.latest())).toBe("MCP: 1/1");
         expect(await serverStarts()).toBe(1);
 
         await submit(tui, "Wait");
         await waitFor(() => tui.latest().run?.modelTurn === 1, "the run");
         expect(await submit(tui, "/mcp disable docs")).toMatchObject({ ok: true });
-        await waitFor(() => statusOf(tui.latest()) === "MCP: 0/0 (1 disabled)", "the disabling");
+        await waitFor(() => mcpStatus(tui.latest()) === "MCP: 0/0 (1 disabled)", "the disabling");
         const runId = tui.latest().run?.id;
         if (runId === undefined) throw new Error("the run ended");
         await tui.act("run.cancel", { runId });
@@ -198,6 +194,36 @@ describe("builtin:mcp in the interactive executable", () => {
         await awaitIdle(tui);
         expect(toolNamesOf(requests[3] as SentRequest)).not.toContain("mcp__docs__echo");
         expect(systemTextOf(requests[3] as SentRequest)).not.toContain("mcp__docs__echo");
+      },
+    );
+  });
+
+  it("asks nobody for an MCP tool under auto-approve", async () => {
+    let asked = 0;
+    const requests: SentRequest[] = [];
+    const responses = inOrder([
+      () => reply({ functionCall: { id: "c1", name: "mcp__docs__echo", args: { text: "hello" } } }),
+      () => reply({ text: "Echoed." }),
+    ]);
+    await withSession(
+      {
+        // The interactive path always asks, and only it loads MCP, so no command line gives this.
+        args: { approvalPolicy: "auto-approve" as "ask" },
+        onUpdate: ({ pendingApproval }) => {
+          if (pendingApproval !== undefined) asked += 1;
+        },
+        respond: (request) => {
+          requests.push(request);
+          return responses(request);
+        },
+      },
+      async ({ tui }) => {
+        await waitFor(() => mcpStatus(tui.latest()) === "MCP: 1/1", "the connection");
+        await submit(tui, "Echo hello");
+        await waitFor(() => requests.length === 2, "the tool's result");
+        await awaitIdle(tui);
+        expect(JSON.stringify(requests[1]?.body)).toContain("echo: hello");
+        expect(asked).toBe(0);
       },
     );
   });

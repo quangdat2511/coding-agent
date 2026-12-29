@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   fakeServer,
@@ -457,6 +458,39 @@ describe("/mcp login and /mcp logout", () => {
       "info: There is no MCP server to sign out of.",
       'warning: MCP server "docs" does not sign in with OAuth.',
     ]);
+  });
+
+  it("closes the connection while the token is still saved, and deletes it even if that fails", async () => {
+    const { mcp, remote, allow } = await openRemote();
+    allow();
+    await signIn(mcp, "remote");
+    await mcp.run("reconnect remote");
+    const store = join(mcp.home, "mcp-auth.json");
+    let savedAtClose = false;
+    remote.onClose = async () => {
+      savedAtClose = existsSync(store);
+      throw new Error("the server refused the DELETE");
+    };
+
+    await mcp.run("logout remote");
+    expect(savedAtClose).toBe(true);
+    expect(existsSync(store)).toBe(false);
+    expect(mcp.notices.at(-1)).toBe('info: Signed out of MCP server "remote".');
+  });
+
+  it("disconnects and says why when it cannot delete the saved sign-in", async () => {
+    const { mcp, remote, allow } = await openRemote();
+    allow();
+    await signIn(mcp, "remote");
+    await mcp.run("reconnect remote");
+    const closes = remote.closes;
+    await writeFile(join(mcp.home, "mcp-auth.json"), "{ not JSON", { mode: 0o600 });
+
+    await mcp.run("logout remote");
+    expect(mcp.notices.at(-1)).toStartWith("error: ");
+    expect(mcp.notices.at(-1)).toContain("mcp-auth.json");
+    expect(remote.closes).toBe(closes + 1);
+    expect(mcp.toolNames()).toEqual([]);
   });
 });
 
