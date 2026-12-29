@@ -788,7 +788,6 @@ export type SessionControllerOptions = SessionSelection & {
     readonly startupDiagnostics?: readonly ResourceDiagnosticInput[];
     readonly silentStartupDiagnostics?: readonly ResourceDiagnosticInput[];
     readonly homeDir?: string;
-    readonly takeReloadSettingsDiagnostics?: () => readonly ResourceDiagnosticInput[];
   };
 };
 
@@ -2918,14 +2917,14 @@ export function createSessionController(options: SessionControllerOptions): Sess
     try {
       // Settings come first, so the Extensions read the new Effective Settings in `setup()`.
       const settingsNotices = await reloadSettings();
-      const reloadSettingsDiagnostics: readonly ResourceDiagnosticInput[] =
-        options.diagnostics?.takeReloadSettingsDiagnostics?.() ??
-        settingsNotices.map((message) => ({
+      const reloadSettingsDiagnostics: readonly ResourceDiagnosticInput[] = settingsNotices.map(
+        (message) => ({
           severity: "warning",
           phase: "reload",
           subsystem: "settings",
           message,
-        }));
+        }),
+      );
       if (options.diagnostics === undefined) {
         for (const text of settingsNotices) notify(text, "warning");
       }
@@ -2942,13 +2941,18 @@ export function createSessionController(options: SessionControllerOptions): Sess
             promptTemplates,
           );
           if (options.diagnostics !== undefined) {
+            const keptKeyTable = options.diagnostics.store
+              .snapshot()
+              .resourceDiagnostics.filter(
+                (item) => item.subsystem === "keybindings" && item.code !== "keybindings_file",
+              );
             publishResourceDiagnostics(
               [
                 ...reloadSettingsDiagnostics,
                 ...(result.diagnostics ?? []),
                 ...registryNotices.map((notice) => fromSlashCommandNotice(notice, "reload")),
               ],
-              result.silentDiagnostics ?? [],
+              [...(result.silentDiagnostics ?? []), ...keptKeyTable],
             );
           } else {
             for (const item of result.notices ?? []) {
@@ -2960,6 +2964,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
             }
             for (const notice of registryNotices) notify(notice.message, "warning");
           }
+        } else if (options.diagnostics !== undefined) {
+          for (const text of settingsNotices) notify(text, "warning");
         }
         return failed(result.message);
       }

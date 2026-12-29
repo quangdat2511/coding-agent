@@ -49,6 +49,7 @@ import {
   MAX_RUNTIME_DIAGNOSTICS,
   type ResourceDiagnosticInput,
 } from "../src/resource-diagnostics.ts";
+import { createSessionController } from "../src/session-controller.ts";
 import type { ProjectTrust, ProjectTrustState } from "../src/trust/project-trust.ts";
 import { fakeTui, waitFor } from "./support/fake-tui.ts";
 import { NAMED_TASK_FILE, NAMED_TASK_REPO } from "./support/named-task.ts";
@@ -960,5 +961,137 @@ describe("Interactive DiagnosticStore lifecycle across startup, /reload, /new, a
         expect(stderrLines[1]).toContain("usage:");
       });
     });
+  });
+});
+
+describe("SessionController reload diagnostics regressions (PR #354 feedback)", () => {
+  const LIMITS = {
+    maxModelTurns: 10,
+    maxToolCalls: 10,
+    maxConsecutiveRecoverableFailures: 3,
+    maxDurationMs: 10_000,
+    cancellationGraceMs: 100,
+  } as const;
+
+  const unusedOpenRun = () => ({
+    ok: false as const,
+    code: "INVALID_CONFIGURATION" as const,
+    message: "unused",
+  });
+
+  it("emits reloadSettings notices when reload fails without returning skills", async () => {
+    const store = createDiagnosticStore();
+    const notices: string[] = [];
+    const controller = createSessionController({
+      session: { id: "33333333-3333-4333-8333-333333333333", systemPrompt: "sys" },
+      root: "/repo",
+      model: { provider: "google", id: "gemini-2.5-flash" },
+      openRun: unusedOpenRun,
+      limits: LIMITS,
+      diagnostics: { store },
+      reloadSettings: async () => [
+        "Failed to refresh Project Trust: EACCES",
+        "Ignored invalid scopedModels entry",
+      ],
+      extensions: {
+        dispatchInput: async ({ text }) => ({ action: "continue", text, transformed: false }),
+        reload: async () => ({ ok: false, message: "AGENTS.md unreadable" }),
+      },
+    });
+    controller.subscribe((update) => {
+      if (update.type === "appended" && update.entry.type === "session_notice") {
+        notices.push(update.entry.text);
+      }
+    });
+
+    const reply = await controller.act("extensions.reload", {});
+    expect(reply).toMatchObject({
+      ok: false,
+      reason: { code: "failed", message: "AGENTS.md unreadable" },
+    });
+    expect(notices).toEqual([
+      "Failed to refresh Project Trust: EACCES",
+      "Ignored invalid scopedModels entry",
+    ]);
+  });
+
+  it("uses reloadSettings notices and preserves post-mount key-table diagnostics on failed reload with skills", async () => {
+    const store = createDiagnosticStore();
+    const notices: string[] = [];
+    const controller = createSessionController({
+      session: { id: "44444444-4444-4444-8444-444444444444", systemPrompt: "sys" },
+      root: "/repo",
+      model: { provider: "google", id: "gemini-2.5-flash" },
+      openRun: unusedOpenRun,
+      limits: LIMITS,
+      diagnostics: { store },
+      reloadSettings: async () => [
+        "Failed to refresh Project Trust: EACCES",
+        "Ignored invalid scopedModels entry",
+      ],
+      extensions: {
+        dispatchInput: async ({ text }) => ({ action: "continue", text, transformed: false }),
+        reload: async () => ({
+          ok: false,
+          message: "system prompt rebuild failed",
+          skills: [],
+        }),
+      },
+    });
+    store.recordResourceDiagnostic(
+      fromShortcutConflict(
+        { command: "ext.demo.run", key: "ctrl+c", reason: "builtin", winner: "run.cancel" },
+        "startup",
+      ),
+    );
+    store.recordResourceDiagnostic(
+      fromKeybindingsFileNotice(
+        "Ignored keybindings.json: is not valid JSON",
+        "/home/u/.coding-agent/keybindings.json",
+        "startup",
+      ),
+    );
+    controller.subscribe((update) => {
+      if (update.type === "appended" && update.entry.type === "session_notice") {
+        notices.push(update.entry.text);
+      }
+    });
+
+    const reply = await controller.act("extensions.reload", {});
+    expect(reply).toMatchObject({
+      ok: false,
+      reason: { code: "failed", message: "system prompt rebuild failed" },
+    });
+
+    // Settings notices (trust refresh + scopedModels) are both shown and stored.
+    expect(notices).toEqual([
+      "Failed to refresh Project Trust: EACCES",
+      "Ignored invalid scopedModels entry",
+    ]);
+    const snap = store.snapshot();
+    expect(
+      snap.resourceDiagnostics.map((d) => ({
+        subsystem: d.subsystem,
+        code: d.code,
+        message: d.message,
+      })),
+    ).toEqual([
+      {
+        subsystem: "settings",
+        code: undefined,
+        message: "Failed to refresh Project Trust: EACCES",
+      },
+      {
+        subsystem: "settings",
+        code: undefined,
+        message: "Ignored invalid scopedModels entry",
+      },
+      {
+        subsystem: "keybindings",
+        code: "builtin",
+        message:
+          'Extension shortcut "ext.demo.run" (ctrl+c) conflicts with built-in binding "run.cancel"; built-in binding won.',
+      },
+    ]);
   });
 });

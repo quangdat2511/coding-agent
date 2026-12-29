@@ -426,7 +426,6 @@ export async function runInteractiveWithDirectory(
     ];
     let pendingReloadDiagnostics: ResourceDiagnosticInput[] = [];
     let pendingReloadSilentDiagnostics: ResourceDiagnosticInput[] = [];
-    let pendingReloadSettingsDiagnostics: ResourceDiagnosticInput[] = [];
     const recordedKeyTableKeys = new Set<string>();
     const startupNotices: SessionNoticeInput[] = [];
     let worktree: OpenedWorktree | undefined;
@@ -1106,13 +1105,9 @@ export async function runInteractiveWithDirectory(
       projectTrust,
       reloadSettings: () => {
         scopedModels.beginReload();
-        pendingReloadSettingsDiagnostics = [];
         return reloadSettingsNotices(settingsManager, redact, {
           refreshProjectTrust: () => trust.refresh(),
           onErrors: (errors) => {
-            pendingReloadSettingsDiagnostics = errors
-              .filter(({ key }) => key !== "scopedModels")
-              .map((err) => fromSettingsError(err, "reload"));
             scopedModelProblems = errors
               .filter(({ key }) => key === "scopedModels")
               .map(({ message }) => redact(message));
@@ -1124,11 +1119,6 @@ export async function runInteractiveWithDirectory(
         startupDiagnostics,
         silentStartupDiagnostics,
         homeDir,
-        takeReloadSettingsDiagnostics: () => {
-          const takenDiagnostics = pendingReloadSettingsDiagnostics;
-          pendingReloadSettingsDiagnostics = [];
-          return takenDiagnostics;
-        },
       },
       models: {
         check,
