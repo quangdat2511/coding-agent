@@ -5,10 +5,10 @@ import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { LOOPBACK_MODEL_FLAGS, type ModelRequest } from "./loopback-model.ts";
 import {
-  type McpFolders,
+  type McpFixture,
   repositoryFolder,
   stdioServer,
-  withMcpFolders,
+  withMcpFixture,
   writeMcpConfig,
 } from "./mcp-agent.ts";
 import { runProcess } from "./process.ts";
@@ -18,8 +18,8 @@ export async function expectHeadlessIgnoresMcp(
   executable: readonly string[],
   profile: "default" | "terminalbench",
 ): Promise<void> {
-  await withMcpFolders(async (folders: McpFolders) => {
-    const { directory, home, root, model, authStorePath, logPath } = folders;
+  await withMcpFixture(async (fixture: McpFixture) => {
+    const { directory, home, root, model, authStorePath, logPath } = fixture;
     const task = join(directory, "task.md");
     await writeFile(task, "Say hello.\n");
     const run = async (): Promise<readonly ModelRequest[]> => {
@@ -33,7 +33,7 @@ export async function expectHeadlessIgnoresMcp(
           ...["--task-file", task, "--approval-policy", "ask", "--profile", profile],
           ...["--output-dir", output, "--repo-root", root],
         ],
-        { cwd: root, env: folders.env },
+        { cwd: root, env: fixture.env },
       );
       expect(finished.stderr).not.toMatch(/mcp/i);
       expect(finished.exitCode).toBe(0);
@@ -49,7 +49,7 @@ export async function expectHeadlessIgnoresMcp(
       ["global", "repo"].map((name) => stdioServer(directory, name)),
     );
     await writeMcpConfig(home, { global: servers[0]?.config });
-    await writeMcpConfig(repositoryFolder(folders), { repo: servers[1]?.config });
+    await writeMcpConfig(repositoryFolder(fixture), { repo: servers[1]?.config });
     // The interactive path would report this file.
     await writeFile(authStorePath, "{ not JSON");
     expect(await run()).toEqual(without);

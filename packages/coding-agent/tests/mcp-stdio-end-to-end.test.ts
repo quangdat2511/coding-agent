@@ -5,33 +5,33 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   type Agent,
+  awaitApproval,
+  awaitNotice,
   mounted,
+  noticesOf,
   outcomes,
   quit,
+  resolveApproval,
   runCodingTask,
+  submit,
   TEST_MS,
 } from "./support/fake-tui-driver.ts";
 import { lastToolResult, toolNames } from "./support/loopback-model.ts";
 import {
-  awaitApproval,
   awaitMcpStatus,
-  awaitNotice,
   callThroughModel,
   closedInParallel,
   eventually,
   isAlive,
-  type McpFolders,
+  type McpFixture,
   mcpStatus,
-  noticesOf,
   processesOf,
-  resolveApproval,
   type StdioServer,
   type StdioServerBehavior,
   stdioServer,
   stdioTool,
-  submit,
   withMcpAgent,
-  withMcpFolders,
+  withMcpFixture,
   withStubbornServers,
   writeMcpConfig,
 } from "./support/mcp-agent.ts";
@@ -53,16 +53,16 @@ async function withDocs(
   body: (session: {
     readonly agent: Agent;
     readonly docs: StdioServer;
-    readonly folders: McpFolders;
+    readonly fixture: McpFixture;
   }) => Promise<void>,
 ): Promise<void> {
-  await withMcpFolders(async (folders) => {
-    const docs = await stdioServer(folders.directory, "docs", behavior);
-    await writeMcpConfig(folders.home, {
+  await withMcpFixture(async (fixture) => {
+    const docs = await stdioServer(fixture.directory, "docs", behavior);
+    await writeMcpConfig(fixture.home, {
       // biome-ignore lint/suspicious/noTemplateCurlyInString: Coding Agent expands it, not JavaScript.
       docs: { ...docs.config, env: { DOCS_TOKEN: "${DOCS_TOKEN}" }, ...config },
     });
-    await withMcpAgent(folders, (agent) => body({ agent, docs, folders }), {
+    await withMcpAgent(fixture, (agent) => body({ agent, docs, fixture }), {
       env: { DOCS_TOKEN: SECRET },
     });
   });
@@ -81,7 +81,7 @@ describe("a stdio MCP Server in a real process", () => {
       const behavior = { tools: [stdioTool("echo")] };
       await withDocs(
         { behavior: { ...behavior, holdInitialize: true } },
-        async ({ agent, docs, folders: { model } }) => {
+        async ({ agent, docs, fixture: { model } }) => {
           expect(mcpStatus(await mounted(agent))).toBe("MCP: 0/1");
           await runCodingTask(agent, "Work without MCP");
           expect(toolNames(model.lastRequest())).not.toContain("mcp__docs__echo");
@@ -107,7 +107,7 @@ describe("a stdio MCP Server in a real process", () => {
   it(
     "runs a tool only once the person allows it",
     async () => {
-      await withDocs({}, async ({ agent, docs, folders: { model } }) => {
+      await withDocs({}, async ({ agent, docs, fixture: { model } }) => {
         await awaitMcpStatus(agent, "MCP: 1/1");
 
         const call = { tool: "mcp__docs__echo", input: { text: "hello" } };
@@ -143,11 +143,11 @@ describe("a stdio MCP Server in a real process", () => {
     async () => {
       await withDocs(
         { behavior: { tools: [stdioTool("slow"), stdioTool("hang")] }, config: { timeout: 2 } },
-        async ({ agent, docs, folders }) => {
+        async ({ agent, docs, fixture }) => {
           await awaitMcpStatus(agent, "MCP: 1/1");
 
           // Twelve steps of 250 ms take 3 s, longer than the timeout of 2 s.
-          folders.model.willReply({ tool: "mcp__docs__slow", input: { steps: 12 } });
+          fixture.model.willReply({ tool: "mcp__docs__slow", input: { steps: 12 } });
           await submit(agent, "Take your time");
           await awaitApproval(agent);
           await resolveApproval(agent, "allow");
@@ -157,12 +157,12 @@ describe("a stdio MCP Server in a real process", () => {
           );
           expect(working.workingMessage).toMatch(/^MCP docs\/slow: indexing \(\d+%\)$/);
           expect((await awaitSettled(agent, 1)).workingMessage).toBeUndefined();
-          expect(lastToolResult(folders.model.lastRequest())).toEqual({
+          expect(lastToolResult(fixture.model.lastRequest())).toEqual({
             text: "slow: finished",
             isError: false,
           });
 
-          const silent = await callThroughModel(agent, folders, "mcp__docs__hang");
+          const silent = await callThroughModel(agent, fixture, "mcp__docs__hang");
           expect(silent.isError).toBe(true);
           expect(silent.text).toContain("timed out");
           await eventually(
@@ -179,27 +179,27 @@ describe("a stdio MCP Server in a real process", () => {
   it(
     "logs notifications/message and stderr, and shows a configured secret nowhere",
     async () => {
-      await withDocs({ behavior: { tools: [stdioTool("leak")] } }, async ({ agent, folders }) => {
+      await withDocs({ behavior: { tools: [stdioTool("leak")] } }, async ({ agent, fixture }) => {
         await awaitMcpStatus(agent, "MCP: 1/1");
-        const leaked = await callThroughModel(agent, folders, "mcp__docs__leak");
+        const leaked = await callThroughModel(agent, fixture, "mcp__docs__leak");
         expect(leaked.isError).toBe(false);
         expect(leaked.text).toStartWith("leaked ");
         expect(leaked.text).not.toContain(SECRET);
 
         const shown = JSON.stringify(await mounted(agent));
         await quit(agent);
-        const log = await readFile(folders.logPath, "utf8");
+        const log = await readFile(fixture.logPath, "utf8");
         expect(log).toMatch(/\[docs\] \[stderr\] stderr says /);
         expect(log).toMatch(/\[docs\] \[notification:warning:docs\] message says /);
 
-        const sessions = join(folders.home, "sessions");
+        const sessions = join(fixture.home, "sessions");
         const saved = (await readdir(sessions, { recursive: true })).filter((name) =>
           name.endsWith(".jsonl"),
         );
         expect(saved).toHaveLength(1);
         const session = await readFile(join(sessions, saved[0] ?? ""), "utf8");
         expect(session).toContain("mcp__docs__leak");
-        const sent = JSON.stringify(folders.model.requests);
+        const sent = JSON.stringify(fixture.model.requests);
         for (const text of [log, shown, session, sent]) expect(text).not.toContain(SECRET);
       });
     },
@@ -213,7 +213,7 @@ describe("tools/list_changed from a real server", () => {
     async () => {
       await withDocs(
         { behavior: { tools: [stdioTool("keep", "Before"), stdioTool("drop")] } },
-        async ({ agent, docs, folders: { model } }) => {
+        async ({ agent, docs, fixture: { model } }) => {
           const offered = () =>
             Object.fromEntries(
               (model.lastRequest().tools ?? [])
@@ -243,8 +243,8 @@ describe("tools/list_changed from a real server", () => {
     async () => {
       await withDocs(
         { behavior: { tools: [stdioTool("deploy", "Deploys to staging")] } },
-        async ({ agent, docs, folders }) => {
-          const { model } = folders;
+        async ({ agent, docs, fixture }) => {
+          const { model } = fixture;
           await awaitMcpStatus(agent, "MCP: 1/1");
           model.willReply({ tool: "mcp__docs__deploy", input: {} });
           await submit(agent, "Deploy");
@@ -262,7 +262,7 @@ describe("tools/list_changed from a real server", () => {
           expect(refused.text).toContain("retry in a new Agent Run");
           expect(await docs.received("tools/call")).toEqual([]);
 
-          expect(await callThroughModel(agent, folders, "mcp__docs__deploy")).toEqual({
+          expect(await callThroughModel(agent, fixture, "mcp__docs__deploy")).toEqual({
             text: "deploy: {}",
             isError: false,
           });
@@ -278,24 +278,24 @@ describe("MCP Resources of a real server", () => {
   it(
     "lists and reads them without MCP Apps, binary content or a piece of a secret",
     async () => {
-      await withDocs({}, async ({ agent, docs, folders }) => {
+      await withDocs({}, async ({ agent, docs, fixture }) => {
         await awaitMcpStatus(agent, "MCP: 1/1");
 
-        const listed = await callThroughModel(agent, folders, "list_mcp_resources");
+        const listed = await callThroughModel(agent, fixture, "list_mcp_resources");
         expect(listed.isError).toBe(false);
         expect(listed.text).toContain("docs://guide");
         expect(listed.text).toContain("docs://logo");
         expect(listed.text).not.toContain("ui://");
         expect(listed.text).not.toContain("mcp-app");
 
-        const templates = await callThroughModel(agent, folders, "list_mcp_resource_templates", {
+        const templates = await callThroughModel(agent, fixture, "list_mcp_resource_templates", {
           server: "docs",
         });
         expect(templates.text).toContain("docs://pages/{page}");
         expect(templates.text).not.toContain("ui://");
 
         const read = (uri: string) =>
-          callThroughModel(agent, folders, "read_mcp_resource", { server: "docs", uri });
+          callThroughModel(agent, fixture, "read_mcp_resource", { server: "docs", uri });
         expect(await read("docs://logo")).toEqual({
           text: "[binary resource: docs://logo, image/png, ~3.0 KiB — binary content omitted]",
           isError: false,
@@ -348,9 +348,9 @@ describe("closing real stdio servers", () => {
     async () => {
       await withStubbornServers(
         { tools: [], startsProcess: true },
-        async ({ folders, servers, pids }) => {
+        async ({ fixture, servers, pids }) => {
           let running: number[] = [];
-          await withMcpAgent(folders, async (agent) => {
+          await withMcpAgent(fixture, async (agent) => {
             await awaitMcpStatus(agent, "MCP: 3/3");
             running = await pids();
             expect(running).toHaveLength(6);
@@ -378,13 +378,13 @@ describe("closing real stdio servers", () => {
   it(
     "keeps a value-free notice for a server that cannot start, beside a healthy one",
     async () => {
-      await withMcpFolders(async (folders) => {
-        const docs = await stdioServer(folders.directory, "docs");
-        await writeMcpConfig(folders.home, {
+      await withMcpFixture(async (fixture) => {
+        const docs = await stdioServer(fixture.directory, "docs");
+        await writeMcpConfig(fixture.home, {
           docs: docs.config,
-          broken: { command: join(folders.directory, "no-such-program"), args: [SECRET] },
+          broken: { command: join(fixture.directory, "no-such-program"), args: [SECRET] },
         });
-        await withMcpAgent(folders, async (agent) => {
+        await withMcpAgent(fixture, async (agent) => {
           const failed = await awaitMcpStatus(agent, "MCP: 1/2 (1 err)");
           expect(noticesOf(failed).filter((text) => text.includes("MCP"))).toEqual([
             '[builtin:mcp] MCP server "broken" failed to connect. Run /mcp status broken for details.',

@@ -128,7 +128,7 @@ export async function closedInParallel(servers: readonly StdioServer[]): Promise
   return Math.max(...first) - Math.min(...first) < 1_000;
 }
 
-export interface McpFolders {
+export interface McpFixture {
   readonly directory: string;
   readonly root: string;
   readonly home: string;
@@ -145,9 +145,9 @@ export async function writeMcpConfig(folder: string, mcpServers: McpServers): Pr
   await writeFile(join(folder, "mcp.json"), JSON.stringify({ mcpServers }));
 }
 
-export const repositoryFolder = ({ root }: McpFolders): string => join(root, ".coding-agent");
+export const repositoryFolder = ({ root }: McpFixture): string => join(root, ".coding-agent");
 
-export async function withMcpFolders(body: (folders: McpFolders) => Promise<void>): Promise<void> {
+export async function withMcpFixture(body: (fixture: McpFixture) => Promise<void>): Promise<void> {
   await withTemporaryDirectory(async (directory) => {
     const root = join(directory, "repo");
     const home = join(directory, "agent-home");
@@ -185,16 +185,16 @@ export async function withMcpFolders(body: (folders: McpFolders) => Promise<void
 export async function withStubbornServers(
   behavior: StdioServerBehavior,
   body: (session: {
-    readonly folders: McpFolders;
+    readonly fixture: McpFixture;
     readonly servers: readonly StdioServer[];
     readonly pids: () => Promise<number[]>;
   }) => Promise<void>,
 ): Promise<void> {
-  await withMcpFolders(async (folders) => {
+  await withMcpFixture(async (fixture) => {
     const start = (name: string) =>
-      stdioServer(folders.directory, name, { ...behavior, stubborn: true });
+      stdioServer(fixture.directory, name, { ...behavior, stubborn: true });
     const [one, two, three] = await Promise.all([start("one"), start("two"), start("three")]);
-    await writeMcpConfig(folders.home, {
+    await writeMcpConfig(fixture.home, {
       one: one.config,
       two: two.config,
       three: three.config,
@@ -202,7 +202,7 @@ export async function withStubbornServers(
     const servers = [one, two, three];
     const pids = async () => (await Promise.all(servers.map(processesOf))).flat();
     try {
-      await body({ folders, servers, pids });
+      await body({ fixture, servers, pids });
     } finally {
       for (const pid of (await pids()).filter(isAlive)) process.kill(pid, "SIGKILL");
     }
@@ -213,7 +213,7 @@ const FROM_SOURCE: readonly string[] = [...bunLikeShebang, fakeTuiProcess];
 
 /** Runs one Coding Agent process for the body, and leaves none behind when a step fails. */
 export async function withMcpAgent(
-  folders: McpFolders,
+  fixture: McpFixture,
   body: (agent: Agent) => Promise<void>,
   {
     args = [],
@@ -228,7 +228,7 @@ export async function withMcpAgent(
 ): Promise<void> {
   const agent = startAgent(
     [...LOOPBACK_MODEL_FLAGS, ...args],
-    { root: folders.root, env: { ...folders.env, ...env }, command },
+    { root: fixture.root, env: { ...fixture.env, ...env }, command },
     [],
   );
   try {
@@ -248,34 +248,10 @@ export const mcpStatus = (model: TuiModel): string | undefined =>
 export const awaitMcpStatus = (agent: Agent, status: string | undefined): Promise<TuiModel> =>
   agent.waitUntil((model) => mcpStatus(model) === status, `MCP status ${status}`);
 
-export const noticesOf = (model: TuiModel): string[] =>
-  model.sessionView.flatMap((entry) => (entry.kind === "notice" ? [entry.text] : []));
-
-export const awaitNotice = (agent: Agent, text: string): Promise<TuiModel> =>
-  agent.waitUntil(
-    (model) => noticesOf(model).some((notice) => notice.includes(text)),
-    `notice "${text}"`,
-  );
-
-export const submit = (agent: Agent, text: string): Promise<unknown> =>
-  agent.act("session.submit", { text, kind: "steer" });
-
-export const awaitApproval = (agent: Agent): Promise<TuiModel> =>
-  agent.waitUntil(({ pendingApproval }) => pendingApproval !== undefined, "an Approval");
-
-export async function resolveApproval(agent: Agent, decision: "allow" | "deny"): Promise<void> {
-  const { run, pendingApproval } = await mounted(agent);
-  await agent.act("run.resolveApproval", {
-    runId: run?.id ?? "",
-    approvalId: pendingApproval?.approvalId ?? "",
-    decision,
-  });
-}
-
 /** Has the model call one tool, allows it, and hands back the result that the model was given. */
 export async function callThroughModel(
   agent: Agent,
-  { model }: McpFolders,
+  { model }: McpFixture,
   tool: string,
   input: Readonly<Record<string, unknown>> = {},
 ): Promise<{ text: string; isError: boolean }> {

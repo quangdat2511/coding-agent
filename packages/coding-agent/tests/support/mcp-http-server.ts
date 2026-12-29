@@ -21,6 +21,13 @@ const SCOPE = "docs:read";
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}): Response =>
   Response.json(body, { status, headers });
 
+/** One request that reached the server's MCP endpoint, and the status it was answered with. */
+export interface McpHttpRequest {
+  readonly httpMethod: string;
+  readonly rpcMethod?: string;
+  readonly status: number;
+}
+
 export function startMcpHttpServer({
   auth = true,
   legacySse = false,
@@ -29,7 +36,7 @@ export function startMcpHttpServer({
 }: McpHttpServerOptions = {}) {
   const problems: string[] = [];
   // `<HTTP method> <JSON-RPC method> <status>` of each request to `/rpc`, in order.
-  const requests: string[] = [];
+  const requests: McpHttpRequest[] = [];
   const calls: unknown[] = [];
   const grants: string[] = [];
   const sessions = new Set<string>();
@@ -208,7 +215,7 @@ export function startMcpHttpServer({
       }
       if (pathname !== RPC_PATH) return new Response("Not found", { status: 404 });
       if (request.method === "GET") {
-        requests.push(`GET ${legacySse ? 200 : 405}`);
+        requests.push({ httpMethod: "GET", status: legacySse ? 200 : 405 });
         return legacySse
           ? new Response("event: endpoint\ndata: /messages\n\n", {
               headers: { "content-type": "text/event-stream" },
@@ -218,7 +225,11 @@ export function startMcpHttpServer({
       const text = await request.text();
       const message = (text === "" ? {} : JSON.parse(text)) as RpcMessage;
       const response = legacySse ? new Response(null, { status: 405 }) : rpc(request, message);
-      requests.push([request.method, message.method, response.status].filter(Boolean).join(" "));
+      requests.push({
+        httpMethod: request.method,
+        ...(message.method === undefined ? {} : { rpcMethod: message.method }),
+        status: response.status,
+      });
       return response;
     },
   });

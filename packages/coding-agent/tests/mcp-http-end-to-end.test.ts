@@ -4,17 +4,22 @@
 import { describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
 import { chmod, readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { type Agent, mounted, quit, TEST_MS } from "./support/fake-tui-driver.ts";
+import {
+  type Agent,
+  awaitNotice,
+  mounted,
+  noticesOf,
+  quit,
+  submit,
+  TEST_MS,
+} from "./support/fake-tui-driver.ts";
 import {
   awaitMcpStatus,
-  awaitNotice,
   callThroughModel,
-  type McpFolders,
-  noticesOf,
+  type McpFixture,
   stdioServer,
-  submit,
   withMcpAgent,
-  withMcpFolders,
+  withMcpFixture,
   writeMcpConfig,
 } from "./support/mcp-agent.ts";
 import {
@@ -31,14 +36,14 @@ async function withRemote(
   options: McpHttpServerOptions,
   body: (session: {
     readonly remote: McpHttpServer;
-    readonly folders: McpFolders;
+    readonly fixture: McpFixture;
   }) => Promise<void>,
 ): Promise<void> {
   const remote = startMcpHttpServer(options);
   try {
-    await withMcpFolders(async (folders) => {
-      await writeMcpConfig(folders.home, { remote: { url: remote.url } });
-      await body({ remote, folders });
+    await withMcpFixture(async (fixture) => {
+      await writeMcpConfig(fixture.home, { remote: { url: remote.url } });
+      await body({ remote, fixture });
       expect(remote.problems).toEqual([]);
     });
   } finally {
@@ -66,15 +71,19 @@ async function login(agent: Agent): Promise<void> {
   await awaitMcpStatus(agent, "MCP: 1/1");
 }
 
-const readStore = async ({ authStorePath }: McpFolders) =>
-  JSON.parse(await readFile(authStorePath, "utf8")) as unknown;
+interface AuthStoreFile {
+  readonly entries: Readonly<Record<string, { readonly tokens: { expiresAt: number } }>>;
+}
+
+const readStore = async ({ authStorePath }: McpFixture) =>
+  JSON.parse(await readFile(authStorePath, "utf8")) as AuthStoreFile;
 
 describe("signing in to a real HTTP server", () => {
   it(
     "asks for a sign-in, completes it through the loopback callback, and /mcp logout deletes it",
     async () => {
-      await withRemote({}, async ({ remote, folders }) => {
-        await withMcpAgent(folders, async (agent) => {
+      await withRemote({}, async ({ remote, fixture }) => {
+        await withMcpAgent(fixture, async (agent) => {
           const asked = await awaitMcpStatus(agent, "MCP: 0/1 (1 auth)");
           expect(
             noticesOf(asked).filter((text) => text.includes("/mcp login remote")),
@@ -94,14 +103,14 @@ describe("signing in to a real HTTP server", () => {
           expect(signedIn.pendingDialogs ?? []).toEqual([]);
           await awaitNotice(agent, 'Signed in to MCP server "remote"');
           expect(remote.grants).toEqual(["authorization_code"]);
-          expect(await callThroughModel(agent, folders, TOOL)).toEqual(ECHOED);
+          expect(await callThroughModel(agent, fixture, TOOL)).toEqual(ECHOED);
 
-          expect(JSON.stringify(await readStore(folders))).toContain(remote.issued[0] ?? "");
-          if (!noModeBits) expect((await stat(folders.authStorePath)).mode & 0o777).toBe(0o600);
+          expect(JSON.stringify(await readStore(fixture))).toContain(remote.issued[0] ?? "");
+          if (!noModeBits) expect((await stat(fixture.authStorePath)).mode & 0o777).toBe(0o600);
           const shown = JSON.stringify([
             await mounted(agent),
-            folders.model.requests,
-            await readFile(folders.logPath, "utf8").catch(() => ""),
+            fixture.model.requests,
+            await readFile(fixture.logPath, "utf8").catch(() => ""),
           ]);
           for (const secret of remote.issued) expect(shown).not.toContain(secret);
 
@@ -109,12 +118,12 @@ describe("signing in to a real HTTP server", () => {
           await awaitNotice(agent, 'Signed out of MCP server "remote"');
           await awaitMcpStatus(agent, "MCP: 0/1");
           // It held nothing else, so no token and no registered client is left.
-          expect(existsSync(folders.authStorePath)).toBe(false);
+          expect(existsSync(fixture.authStorePath)).toBe(false);
           await quit(agent);
         });
 
         // The next process finds no sign-in.
-        await withMcpAgent(folders, async (agent) => {
+        await withMcpAgent(fixture, async (agent) => {
           await awaitMcpStatus(agent, "MCP: 0/1 (1 auth)");
           await quit(agent);
         });
@@ -126,8 +135,8 @@ describe("signing in to a real HTTP server", () => {
   it(
     "completes with a pasted redirect URL, and another process then connects without a sign-in",
     async () => {
-      await withRemote({}, async ({ remote, folders }) => {
-        await withMcpAgent(folders, async (agent) => {
+      await withRemote({}, async ({ remote, fixture }) => {
+        await withMcpAgent(fixture, async (agent) => {
           await awaitMcpStatus(agent, "MCP: 0/1 (1 auth)");
           const { url, dialogId } = await startLogin(agent);
           // A browser on another machine is sent to a callback that it cannot reach.
@@ -142,9 +151,9 @@ describe("signing in to a real HTTP server", () => {
           await quit(agent);
           expect(remote.openSessions()).toBe(0);
         });
-        await withMcpAgent(folders, async (agent) => {
+        await withMcpAgent(fixture, async (agent) => {
           await awaitMcpStatus(agent, "MCP: 1/1");
-          expect(await callThroughModel(agent, folders, TOOL)).toEqual(ECHOED);
+          expect(await callThroughModel(agent, fixture, TOOL)).toEqual(ECHOED);
           await quit(agent);
         });
         expect(remote.grants).toEqual(["authorization_code"]);
@@ -154,10 +163,10 @@ describe("signing in to a real HTTP server", () => {
   );
 
   const refusesStore = async (text: string, mode: number) => {
-    await withRemote({}, async ({ remote, folders }) => {
-      await writeFile(folders.authStorePath, text);
-      await chmod(folders.authStorePath, mode);
-      await withMcpAgent(folders, async (agent) => {
+    await withRemote({}, async ({ remote, fixture }) => {
+      await writeFile(fixture.authStorePath, text);
+      await chmod(fixture.authStorePath, mode);
+      await withMcpAgent(fixture, async (agent) => {
         const asked = await awaitMcpStatus(agent, "MCP: 0/1 (1 auth)");
         expect(noticesOf(asked).join("\n")).toContain("Ignored mcp-auth.json");
         await submit(agent, "/mcp login remote");
@@ -170,7 +179,7 @@ describe("signing in to a real HTTP server", () => {
         expect(remote.clients()).toBe(0);
         await quit(agent);
       });
-      expect(await readFile(folders.authStorePath, "utf8")).toBe(text);
+      expect(await readFile(fixture.authStorePath, "utf8")).toBe(text);
     });
   };
 
@@ -205,9 +214,9 @@ describe("refreshing the tokens of a real HTTP server", () => {
             await Bun.sleep(1_000);
           },
         },
-        async ({ remote, folders }) => {
-          home = folders.home;
-          await withMcpAgent(folders, async (agent) => {
+        async ({ remote, fixture }) => {
+          home = fixture.home;
+          await withMcpAgent(fixture, async (agent) => {
             await awaitMcpStatus(agent, "MCP: 0/1 (1 auth)");
             await login(agent);
             await quit(agent);
@@ -217,13 +226,15 @@ describe("refreshing the tokens of a real HTTP server", () => {
           expect(locks[0]?.length).toBeGreaterThan(0);
 
           // The saved token is about to expire again, for two processes at once.
-          const store = await readFile(folders.authStorePath, "utf8");
-          const soon = Date.now() + 20_000;
-          const expiring = store.replace(/"expiresAt":\s*\d+/, `"expiresAt": ${soon}`);
-          expect(expiring).not.toBe(store);
-          await writeFile(folders.authStorePath, expiring);
+          const store = await readStore(fixture);
+          const [entry, ...others] = Object.values(store.entries);
+          if (entry === undefined) throw new Error("the sign-in saved no entry");
+          expect(others).toEqual([]);
+          expect(entry.tokens.expiresAt).toBeNumber();
+          entry.tokens.expiresAt = Date.now() + 20_000;
+          await writeFile(fixture.authStorePath, JSON.stringify(store));
           const connect = () =>
-            withMcpAgent(folders, async (agent) => {
+            withMcpAgent(fixture, async (agent) => {
               await awaitMcpStatus(agent, "MCP: 1/1");
               await quit(agent);
             });
@@ -239,12 +250,12 @@ describe("refreshing the tokens of a real HTTP server", () => {
   it(
     "refreshes a token that the server stopped accepting and sends the call again",
     async () => {
-      await withRemote({}, async ({ remote, folders }) => {
-        await withMcpAgent(folders, async (agent) => {
+      await withRemote({}, async ({ remote, fixture }) => {
+        await withMcpAgent(fixture, async (agent) => {
           await awaitMcpStatus(agent, "MCP: 0/1 (1 auth)");
           await login(agent);
           remote.revokeAccessTokens();
-          expect(await callThroughModel(agent, folders, TOOL)).toEqual(ECHOED);
+          expect(await callThroughModel(agent, fixture, TOOL)).toEqual(ECHOED);
           expect(remote.grants).toEqual(["authorization_code", "refresh_token"]);
           expect(remote.calls).toHaveLength(1);
           await quit(agent);
@@ -256,28 +267,25 @@ describe("refreshing the tokens of a real HTTP server", () => {
 });
 
 describe("an expired session of a real HTTP server", () => {
-  const callsSent = ({ requests }: McpHttpServer) =>
-    requests.filter((request) => request.startsWith("POST tools/call"));
+  const callStatuses = ({ requests }: McpHttpServer) =>
+    requests.flatMap(({ rpcMethod, status }) => (rpcMethod === "tools/call" ? [status] : []));
 
   it(
     "starts a new one and sends the refused call again, once",
     async () => {
-      await withRemote({ auth: false }, async ({ remote, folders }) => {
-        await withMcpAgent(folders, async (agent) => {
+      await withRemote({ auth: false }, async ({ remote, fixture }) => {
+        await withMcpAgent(fixture, async (agent) => {
           await awaitMcpStatus(agent, "MCP: 1/1");
           remote.expireSessions();
-          expect(await callThroughModel(agent, folders, TOOL)).toEqual(ECHOED);
-          expect(callsSent(remote)).toEqual(["POST tools/call 404", "POST tools/call 200"]);
+          expect(await callThroughModel(agent, fixture, TOOL)).toEqual(ECHOED);
+          expect(callStatuses(remote)).toEqual([404, 200]);
           expect(remote.initialized()).toBe(2);
           expect(remote.calls).toHaveLength(1);
 
           remote.expireEverySession();
-          const failed = await callThroughModel(agent, folders, TOOL);
+          const failed = await callThroughModel(agent, fixture, TOOL);
           expect(failed.isError).toBe(true);
-          expect(callsSent(remote).slice(2)).toEqual([
-            "POST tools/call 404",
-            "POST tools/call 404",
-          ]);
+          expect(callStatuses(remote).slice(2)).toEqual([404, 404]);
           expect(remote.calls).toHaveLength(1);
           await quit(agent);
         });
@@ -291,13 +299,13 @@ describe("a server of the legacy HTTP+SSE transport", () => {
   it(
     "is refused, declared or found by its URL, beside a healthy server",
     async () => {
-      await withRemote({ auth: false, legacySse: true }, async ({ remote, folders }) => {
-        const docs = await stdioServer(folders.directory, "docs");
-        await writeMcpConfig(folders.home, {
+      await withRemote({ auth: false, legacySse: true }, async ({ remote, fixture }) => {
+        const docs = await stdioServer(fixture.directory, "docs");
+        await writeMcpConfig(fixture.home, {
           docs: docs.config,
           declared: { type: "sse", url: remote.url },
         });
-        await withMcpAgent(folders, async (agent) => {
+        await withMcpAgent(fixture, async (agent) => {
           // A refused entry is not a server.
           const model = await awaitMcpStatus(agent, "MCP: 1/1");
           const refusals = noticesOf(model).filter((text) => text.includes('"declared"'));
@@ -307,11 +315,11 @@ describe("a server of the legacy HTTP+SSE transport", () => {
           await quit(agent);
         });
 
-        await writeMcpConfig(folders.home, { docs: docs.config, found: { url: remote.url } });
-        await withMcpAgent(folders, async (agent) => {
+        await writeMcpConfig(fixture.home, { docs: docs.config, found: { url: remote.url } });
+        await withMcpAgent(fixture, async (agent) => {
           await awaitMcpStatus(agent, "MCP: 1/2 (1 err)");
           // It never falls back to opening an event stream.
-          expect(remote.requests.filter((request) => request.startsWith("GET"))).toEqual([]);
+          expect(remote.requests.filter(({ httpMethod }) => httpMethod === "GET")).toEqual([]);
           await quit(agent);
         });
       });

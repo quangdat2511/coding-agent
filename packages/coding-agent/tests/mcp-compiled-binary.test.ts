@@ -19,7 +19,7 @@ import {
   stdioServer,
   stdioTool,
   withMcpAgent,
-  withMcpFolders,
+  withMcpFixture,
   writeMcpConfig,
 } from "./support/mcp-agent.ts";
 import { expectHeadlessIgnoresMcp } from "./support/mcp-headless.ts";
@@ -52,22 +52,22 @@ describe("a compiled executable with MCP Servers", () => {
     async () => {
       const remote = startMcpHttpServer({ auth: false });
       try {
-        await withMcpFolders(async (folders) => {
-          const docs = await stdioServer(folders.directory, "docs", {
+        await withMcpFixture(async (fixture) => {
+          const docs = await stdioServer(fixture.directory, "docs", {
             tools: [stdioTool("echo")],
             stubborn: true,
             startsProcess: true,
           });
-          await writeMcpConfig(folders.home, { docs: docs.config, remote: { url: remote.url } });
+          await writeMcpConfig(fixture.home, { docs: docs.config, remote: { url: remote.url } });
           await withMcpAgent(
-            folders,
+            fixture,
             async (agent) => {
               await awaitMcpStatus(agent, "MCP: 2/2");
-              expect(await callThroughModel(agent, folders, "mcp__docs__echo")).toEqual({
+              expect(await callThroughModel(agent, fixture, "mcp__docs__echo")).toEqual({
                 text: "echo: {}",
                 isError: false,
               });
-              expect(await callThroughModel(agent, folders, "mcp__remote__echo")).toEqual({
+              expect(await callThroughModel(agent, fixture, "mcp__remote__echo")).toEqual({
                 text: "echoed over HTTP",
                 isError: false,
               });
@@ -91,12 +91,12 @@ describe("a compiled executable with MCP Servers", () => {
   it.skipIf(noPseudoTerminal)(
     "shows the connected server in the Full-screen TUI and in /mcp",
     async () => {
-      await withMcpFolders(async (folders) => {
-        const docs = await stdioServer(folders.directory, "docs");
-        await writeMcpConfig(folders.home, { docs: docs.config });
+      await withMcpFixture(async (fixture) => {
+        const docs = await stdioServer(fixture.directory, "docs");
+        await writeMcpConfig(fixture.home, { docs: docs.config });
         const screen = startOnScreen([cliExecutable, ...LOOPBACK_MODEL_FLAGS], {
-          cwd: folders.root,
-          env: folders.env,
+          cwd: fixture.root,
+          env: fixture.env,
         });
         try {
           await screen.see(

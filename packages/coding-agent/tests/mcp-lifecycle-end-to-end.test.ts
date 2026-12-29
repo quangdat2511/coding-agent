@@ -7,26 +7,30 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TuiModel } from "@coding-agent/tui";
 import { MCP_UNTRUSTED_REPO_NOTICE } from "../src/mcp/trust.ts";
-import { mounted, quit, TEST_MS } from "./support/fake-tui-driver.ts";
-import { toolNames } from "./support/loopback-model.ts";
 import {
   awaitApproval,
-  awaitMcpStatus,
   awaitNotice,
+  mounted,
+  noticesOf,
+  quit,
+  resolveApproval,
+  submit,
+  TEST_MS,
+} from "./support/fake-tui-driver.ts";
+import { toolNames } from "./support/loopback-model.ts";
+import {
+  awaitMcpStatus,
   callThroughModel,
   closedInParallel,
   eventually,
   isAlive,
   mcpStatus,
-  noticesOf,
   processesOf,
   repositoryFolder,
-  resolveApproval,
   stdioServer,
   stdioTool,
-  submit,
   withMcpAgent,
-  withMcpFolders,
+  withMcpFixture,
   withStubbornServers,
   writeMcpConfig,
 } from "./support/mcp-agent.ts";
@@ -42,19 +46,19 @@ describe("the MCP Servers of a repository", () => {
   it(
     "start with Trust and stop with Do not trust, in the same process, which then says so once",
     async () => {
-      await withMcpFolders(async (folders) => {
-        const personal = await stdioServer(folders.directory, "personal");
-        const repo = await stdioServer(folders.directory, "repo");
-        await writeMcpConfig(folders.home, { personal: personal.config });
-        await writeMcpConfig(repositoryFolder(folders), { repo: repo.config });
+      await withMcpFixture(async (fixture) => {
+        const personal = await stdioServer(fixture.directory, "personal");
+        const repo = await stdioServer(fixture.directory, "repo");
+        await writeMcpConfig(fixture.home, { personal: personal.config });
+        await writeMcpConfig(repositoryFolder(fixture), { repo: repo.config });
 
-        await withMcpAgent(folders, async (agent) => {
+        await withMcpAgent(fixture, async (agent) => {
           // The Trust dialog asks, so there is no notice yet.
           const asked = await awaitMcpStatus(agent, "MCP: 1/1");
           expect(asked.projectTrust).toMatchObject({
             ask: true,
             resources: [
-              { label: "MCP servers", paths: [join(folders.root, ".coding-agent", "mcp.json")] },
+              { label: "MCP servers", paths: [join(fixture.root, ".coding-agent", "mcp.json")] },
             ],
           });
           expect(skipNotices(asked)).toEqual([]);
@@ -62,7 +66,7 @@ describe("the MCP Servers of a repository", () => {
 
           await agent.act("trust.decide", { choice: "trust" });
           expect(skipNotices(await awaitMcpStatus(agent, "MCP: 2/2"))).toEqual([]);
-          expect(await callThroughModel(agent, folders, "mcp__repo__echo")).toEqual({
+          expect(await callThroughModel(agent, fixture, "mcp__repo__echo")).toEqual({
             text: "echo: {}",
             isError: false,
           });
@@ -76,7 +80,7 @@ describe("the MCP Servers of a repository", () => {
           await quit(agent);
         });
 
-        await withMcpAgent(folders, async (agent) => {
+        await withMcpAgent(fixture, async (agent) => {
           expect(skipNotices(await awaitMcpStatus(agent, "MCP: 1/1"))).toHaveLength(1);
           await quit(agent);
         });
@@ -91,14 +95,14 @@ describe("the connections of a Session", () => {
   it(
     "outlive a cancelled call, /new and /resume",
     async () => {
-      await withMcpFolders(async (folders) => {
-        const docs = await stdioServer(folders.directory, "docs", {
+      await withMcpFixture(async (fixture) => {
+        const docs = await stdioServer(fixture.directory, "docs", {
           tools: [stdioTool("echo"), stdioTool("hang")],
         });
-        await writeMcpConfig(folders.home, { docs: docs.config });
-        await withMcpAgent(folders, async (agent) => {
+        await writeMcpConfig(fixture.home, { docs: docs.config });
+        await withMcpAgent(fixture, async (agent) => {
           const first = await awaitMcpStatus(agent, "MCP: 1/1");
-          folders.model.willReply({ tool: "mcp__docs__hang", input: {} });
+          fixture.model.willReply({ tool: "mcp__docs__hang", input: {} });
           await submit(agent, "Hang");
           const { run } = await awaitApproval(agent);
           await resolveApproval(agent, "allow");
@@ -109,23 +113,23 @@ describe("the connections of a Session", () => {
           // `/new` is refused while an Agent Run is active, so the person cancels it first.
           await agent.act("run.cancel", { runId: run?.id ?? "" });
           await agent.waitUntil((model) => model.run === undefined, "the end of the Agent Run");
-
-          expect(await submit(agent, "/new")).toMatchObject({ ok: true });
           await eventually(
             async () => (await docs.received("notifications/cancelled")).length === 1,
             "the cancellation of the call",
           );
+
+          expect(await submit(agent, "/new")).toMatchObject({ ok: true });
           const next = await mounted(agent);
           expect(next.session.id).not.toBe(first.session.id);
           expect(mcpStatus(next)).toBe("MCP: 1/1");
           const echoed = { text: "echo: {}", isError: false };
-          expect(await callThroughModel(agent, folders, "mcp__docs__echo")).toEqual(echoed);
+          expect(await callThroughModel(agent, fixture, "mcp__docs__echo")).toEqual(echoed);
 
           expect(
             await agent.act("session.resume", { sessionId: first.session.id, discard: 0 }),
           ).toEqual({ ok: true });
           expect(mcpStatus(await mounted(agent))).toBe("MCP: 1/1");
-          expect(await callThroughModel(agent, folders, "mcp__docs__echo")).toEqual(echoed);
+          expect(await callThroughModel(agent, fixture, "mcp__docs__echo")).toEqual(echoed);
 
           expect(await docs.starts()).toHaveLength(1);
           await quit(agent);
@@ -140,8 +144,8 @@ describe("the connections of a Session", () => {
     async () => {
       await withStubbornServers(
         { tools: [stdioTool("echo")] },
-        async ({ folders, servers, pids }) => {
-          await withMcpAgent(folders, async (agent) => {
+        async ({ fixture, servers, pids }) => {
+          await withMcpAgent(fixture, async (agent) => {
             await awaitMcpStatus(agent, "MCP: 3/3");
             const before = await pids();
             expect(before).toHaveLength(3);
@@ -179,15 +183,15 @@ describe("a Session without builtin:mcp", () => {
   ])(
     "starts no server with $how",
     async ({ args, ownCommand }) => {
-      await withMcpFolders(async (folders) => {
-        const docs = await stdioServer(folders.directory, "docs");
-        await writeMcpConfig(folders.home, { docs: docs.config });
-        await writeFile(folders.authStorePath, "{ not JSON");
-        await writeFile(join(folders.root, "my-mcp.ts"), REPLACEMENT);
+      await withMcpFixture(async (fixture) => {
+        const docs = await stdioServer(fixture.directory, "docs");
+        await writeMcpConfig(fixture.home, { docs: docs.config });
+        await writeFile(fixture.authStorePath, "{ not JSON");
+        await writeFile(join(fixture.root, "my-mcp.ts"), REPLACEMENT);
         await withMcpAgent(
-          folders,
+          fixture,
           async (agent) => {
-            folders.model.willReply({ text: "Done." });
+            fixture.model.willReply({ text: "Done." });
             await submit(agent, "Work");
             const settled = await agent.waitUntil(
               ({ run, sessionView }) =>
@@ -196,7 +200,7 @@ describe("a Session without builtin:mcp", () => {
             );
             expect(mcpStatus(settled)).toBeUndefined();
             expect(noticesOf(settled).filter((text) => /mcp/i.test(text))).toEqual([]);
-            expect(toolNames(folders.model.lastRequest()).join()).not.toContain("mcp");
+            expect(toolNames(fixture.model.lastRequest()).join()).not.toContain("mcp");
 
             const commands = (settled.slashCommands ?? []).map(({ name }) => name);
             expect(commands.includes("mcp")).toBe(ownCommand);
@@ -209,7 +213,7 @@ describe("a Session without builtin:mcp", () => {
           { args },
         );
         expect(await docs.starts()).toEqual([]);
-        expect(existsSync(folders.logPath)).toBe(false);
+        expect(existsSync(fixture.logPath)).toBe(false);
       });
     },
     TEST_MS,
