@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { isatty } from "node:tty";
 import { errnoOf } from "@coding-agent/tools";
 import { checkAncestorCredentials } from "./ancestor-credentials.ts";
+import { runAuthCheck } from "./auth-command.ts";
 import { BUILD_INFO, formatVersion } from "./build-info.ts";
 import { listenForCancellation } from "./cancellation.ts";
 import { createConfiguredChildLauncher } from "./child-launcher.ts";
@@ -124,7 +125,12 @@ async function main(
   if (parsed.command === "run")
     context.flags = { profile: parsed.args.profile, approvalPolicy: parsed.args.approvalPolicy };
   let modelsFile: ModelsFileResult | undefined;
-  if (parsed.command === "interactive" || parsed.command === "run" || parsed.command === "models") {
+  if (
+    parsed.command === "interactive" ||
+    parsed.command === "run" ||
+    parsed.command === "models" ||
+    parsed.command === "auth"
+  ) {
     modelsFile = await readModelsFile(home);
   }
   const scrubEnvVars = modelsFile?.scrubEnvVars ?? [];
@@ -221,6 +227,20 @@ async function main(
       redactor,
       ...(modelsFile === undefined ? {} : { modelsFile }),
       readLoginStatuses: () => readProviderLoginStatuses(home),
+      launcher: children.launcher,
+      stdout: stdout.write,
+      stderr: stderr.write,
+    });
+  }
+  if (parsed.command === "auth") {
+    return await runAuthCheck({
+      args: parsed.args,
+      cwd,
+      env,
+      home,
+      credentials,
+      redactor,
+      ...(modelsFile === undefined ? {} : { modelsFile }),
       launcher: children.launcher,
       stdout: stdout.write,
       stderr: stderr.write,

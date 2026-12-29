@@ -1,6 +1,7 @@
 // Chooses the CLI path from the first token (ADR 0004 §6). An empty line or a leading flag
 // selects the interactive path. The executable handles the standalone --version first.
 
+import { AUTH_COMMAND, AUTH_USAGE, type AuthCheckArgs, parseAuthArgs } from "./auth-args.ts";
 import { EXPORT_COMMAND, EXPORT_USAGE, type ExportArgs, parseExportArgs } from "./export-args.ts";
 import type { UsageError } from "./flags.ts";
 import {
@@ -26,10 +27,11 @@ export type ParseCommandLineResult =
   | { readonly ok: true; readonly command: "sessions"; readonly args: SessionsArgs }
   | { readonly ok: true; readonly command: "export"; readonly args: ExportArgs }
   | { readonly ok: true; readonly command: "models"; readonly args: ModelsArgs }
+  | { readonly ok: true; readonly command: "auth"; readonly args: AuthCheckArgs }
   | { readonly ok: true; readonly command: "help"; readonly usage: string }
   | CommandLineError;
 
-export const COMMAND_LINE_USAGE = `${INTERACTIVE_USAGE}\n\n${USAGE}\n\n${SESSIONS_USAGE}\n\n${EXPORT_USAGE}\n\n${MODELS_USAGE}`;
+export const COMMAND_LINE_USAGE = `${INTERACTIVE_USAGE}\n\n${USAGE}\n\n${SESSIONS_USAGE}\n\n${EXPORT_USAGE}\n\n${MODELS_USAGE}\n\n${AUTH_USAGE}`;
 
 export function parseCommandLine(
   argv: readonly string[],
@@ -66,6 +68,15 @@ export function parseCommandLine(
     return parsed.ok
       ? { ok: true, command: "models", args: parsed.args }
       : { ...parsed, usage: MODELS_USAGE };
+  }
+  if (first === AUTH_COMMAND) {
+    if (rest.length === 1 && rest[0] === "--help") {
+      return { ok: true, command: "help", usage: AUTH_USAGE };
+    }
+    const parsed = parseAuthArgs(rest, cwd, platform);
+    return parsed.ok
+      ? { ok: true, command: "auth", args: parsed.args }
+      : { ...parsed, usage: AUTH_USAGE };
   }
   const parsed = parseRunArgs(argv, cwd, platform);
   if (parsed.ok) return { ok: true, command: "run", args: parsed.args };

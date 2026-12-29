@@ -84,7 +84,6 @@ describe("saveProviderLogin", () => {
   it.each([
     ["broken JSON", "{ not json"],
     ["a newer version", '{"version":2,"logins":{}}'],
-    ["an unknown login", fileText({ other: openrouter() })],
   ])("never overwrites a file with %s", async (_name, text) => {
     await withTemporaryDirectory(async (home) => {
       await writeFile(join(home, NAME), text, { mode: 0o600 });
@@ -93,6 +92,20 @@ describe("saveProviderLogin", () => {
       expect(await removeProviderLogin(home, "openrouter")).toEqual(refused);
       expect(await readFile(join(home, NAME), "utf8")).toBe(text);
       expect(await readdir(home)).toEqual([NAME]);
+    });
+  });
+
+  it("preserves an unrelated malformed provider entry when saving another provider", async () => {
+    await withTemporaryDirectory(async (home) => {
+      const other = openrouter();
+      await writeFile(join(home, NAME), fileText({ other }), { mode: 0o600 });
+      const saved = await saveProviderLogin(home, "openrouter", openrouter());
+      expect(saved).toMatchObject({ ok: true, changed: true });
+      const parsed = JSON.parse(await readFile(join(home, NAME), "utf8")) as {
+        logins: Record<string, unknown>;
+      };
+      expect(parsed.logins.other).toEqual(other);
+      expect(parsed.logins.openrouter).toEqual(openrouter());
     });
   });
 

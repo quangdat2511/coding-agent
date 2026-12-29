@@ -254,7 +254,7 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
       host.notice(unreadable("logout"), "warning");
       return;
     }
-    const stored = file.status === "loaded" ? file.logins.map(({ flow }) => flow.providerId) : [];
+    const stored = file.status === "loaded" ? file.logins.map((entry) => entry.providerId) : [];
     if (stored.length === 0 && given === undefined) {
       host.notice("There is no stored sign-in.", "meta");
       return;

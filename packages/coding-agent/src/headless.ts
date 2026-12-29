@@ -539,6 +539,25 @@ export async function runHeadlessWithDirectory(
       config = { ...unrouted, ...routed.model };
     }
 
+    if (options.args.approvalPolicy === "ask") {
+      const targetProvider = providerDirectory.reader
+        .snapshot()
+        .providers.find(({ id }) => id === config.model.provider);
+      if (
+        targetProvider?.credentialStatus.state === "failing" &&
+        targetProvider.credentialStatus.source === "login"
+      ) {
+        await removeCreated(createdDirectories);
+        return refuse(
+          {
+            code: "INVALID_CONFIGURATION",
+            message: `Invalid Provider Login entry for ${config.model.provider}. Fix or run /logout ${config.model.provider}.`,
+          },
+          stderr,
+        );
+      }
+    }
+
     const opened = await (options.openRun ?? openRun)(
       { ...config, ...runSettings },
       options.launcher,
@@ -634,7 +653,18 @@ export async function runHeadlessWithDirectory(
         ? undefined
         : agentRunCost + routingCost;
     const logFailure = await logged;
-    const exitCode: ExitCode = logFailure === undefined ? EXIT_CODE_BY_OUTCOME[result.outcome] : 70;
+    const providerAfterRun = providerDirectory.reader
+      .snapshot()
+      .providers.find(({ id }) => id === config.model.provider);
+    const preRunLoginFailure =
+      result.outcome === "failed" &&
+      result.usage.inputTokens === 0 &&
+      result.usage.outputTokens === 0 &&
+      providerAfterRun?.credentialStatus.state === "failing" &&
+      providerAfterRun.credentialStatus.source === "login" &&
+      providerAfterRun.credentialStatus.failure.kind !== "request_rejected";
+    const exitCode: ExitCode =
+      logFailure !== undefined ? 70 : preRunLoginFailure ? 2 : EXIT_CODE_BY_OUTCOME[result.outcome];
     const resultFailure = await failureOf(
       files.writeResult({
         exitCode,
