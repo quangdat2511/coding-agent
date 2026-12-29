@@ -1213,7 +1213,9 @@ export interface TuiModel {
 - **Amendment (CDA-426).** After provider selection, the Login dialog offers a method choice
   only when both browser and API-key sign-in are available. Changing the kind of Provider Login
   requires confirmation before entry. The TUI masks the key locally and sends it only through
-  `login.resolve`. The receiver registers it for redaction before validation or storage.
+  `login.resolve`. The receiver trims surrounding whitespace and rejects input shorter than
+  eight characters without registering it for redaction. It registers input of eight or more
+  characters before checking the literal format or saving the key.
 - The bottom border holds the key hints for the current mode or a notice in amber in their
   place. Queue counts such as `2 steer · 2 next` appear on the right when the notice does not
   need the border.
