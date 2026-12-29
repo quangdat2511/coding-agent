@@ -125,29 +125,6 @@ it.each([
     content: " ".repeat(1024 * 1024 + 1),
     error: "is larger than 1 MiB",
   },
-  {
-    name: "a forged subscription flag",
-    content: JSON.stringify({
-      version: 1,
-      logins: { openrouter: { ...openrouter, subscriptionBacked: true } },
-    }),
-    error: "has an invalid Provider Login entry",
-  },
-  {
-    name: "pasted API keys",
-    content: JSON.stringify({ version: 1, logins: { openrouter: { apiKey: access } } }),
-    error: "has an invalid Provider Login entry",
-  },
-  {
-    name: "a flow under a different provider",
-    content: JSON.stringify({ version: 1, logins: { google: openrouter } }),
-    error: "has an invalid Provider Login entry",
-  },
-  {
-    name: "an incomplete expiring entry",
-    content: JSON.stringify({ version: 1, logins: { xai: { ...xai, refresh: undefined } } }),
-    error: "has an invalid Provider Login entry",
-  },
 ])("refuses $name without echoing file values", async ({ content, error }) => {
   await withTemporaryDirectory(async (cwd) => {
     const path = join(cwd, "credentials.json");
@@ -155,6 +132,42 @@ it.each([
     const result = await run(cwd, cwd, "ask", { model });
     expect(result.exitCode).toBe(2);
     expect(result.stderr).toContain(`${path} ${error}`);
+    expect(result.stderr).not.toContain(access);
+    expect(await readdir(cwd)).toEqual(["credentials.json"]);
+  });
+});
+
+it.each([
+  {
+    name: "a forged subscription flag",
+    content: JSON.stringify({
+      version: 1,
+      logins: { openrouter: { ...openrouter, subscriptionBacked: true } },
+    }),
+    provider: "openrouter",
+  },
+  {
+    name: "pasted legacy API key shape",
+    content: JSON.stringify({ version: 1, logins: { openrouter: { apiKey: access } } }),
+    provider: "openrouter",
+  },
+  {
+    name: "a flow under a different provider",
+    content: JSON.stringify({ version: 1, logins: { google: openrouter } }),
+    provider: "google",
+  },
+  {
+    name: "an incomplete expiring entry",
+    content: JSON.stringify({ version: 1, logins: { xai: { ...xai, refresh: undefined } } }),
+    provider: "xai",
+  },
+])("isolates $name to that provider without echoing file values", async ({ content, provider }) => {
+  await withTemporaryDirectory(async (cwd) => {
+    const path = join(cwd, "credentials.json");
+    await writeFile(path, content, { mode: 0o600 });
+    const result = await run(cwd, cwd, "ask", { model });
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain(`Invalid Provider Login entry for ${provider}.`);
     expect(result.stderr).not.toContain(access);
     expect(await readdir(cwd)).toEqual(["credentials.json"]);
   });

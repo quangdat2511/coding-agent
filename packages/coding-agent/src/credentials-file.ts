@@ -1,4 +1,4 @@
-import { constants, type Stats } from "node:fs";
+import { type BigIntStats, constants, type Stats } from "node:fs";
 import { lstat, mkdir, open, realpath, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -24,7 +24,7 @@ import { withSettingsLock } from "./settings/lock.ts";
 import { replaceFile } from "./settings/replace-file.ts";
 import { SettingsStorageError } from "./settings/storage.ts";
 
-const REFRESH_MARGIN_MS = 5 * 60_000;
+export const CREDENTIALS_REFRESH_MARGIN_MS = 5 * 60_000;
 const REFRESH_TIMEOUT_MS = 15_000;
 // Sign-in and sign-out can queue behind an exchange and its atomic write.
 const CREDENTIALS_WRITE_LOCK_WAIT_MS = REFRESH_TIMEOUT_MS + 5_000;
@@ -38,16 +38,33 @@ export const CREDENTIALS_LOCK_MAX_AGE_MS = 30_000;
 const OPEN_FLAGS = constants.O_RDONLY | ((constants.O_NONBLOCK as number | undefined) ?? 0);
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
-export interface StoredLogin {
-  readonly flow: ProviderLoginFlow;
-  readonly login: ProviderLogin;
+export interface ApiKeyProviderLogin {
+  readonly kind: "api_key";
+  readonly key: string;
+  readonly metadata?: Readonly<Record<string, unknown>>;
 }
+
+export type StoredLogin =
+  | {
+      readonly kind: "oauth";
+      readonly providerId: string;
+      readonly flow: ProviderLoginFlow;
+      readonly login: ProviderLogin;
+    }
+  | {
+      readonly kind: "api_key";
+      readonly providerId: string;
+      readonly login: ApiKeyProviderLogin;
+    };
+
+export type StoredCredentialEntry = ProviderLogin | ApiKeyProviderLogin;
 
 export type CredentialsFileResult =
   | { readonly status: "missing" }
   | {
       readonly status: "loaded";
       readonly logins: readonly StoredLogin[];
+      readonly invalidProviders: ReadonlyMap<string, string>;
       readonly notice?: string;
     }
   | { readonly status: "file_error"; readonly notice: string; readonly refusal: string };
@@ -64,16 +81,51 @@ function fileError(path: string, reason: string): CredentialsFileResult {
   };
 }
 
-function unfitFile(path: string, found: Stats): CredentialsFileResult | undefined {
+function unfitFile(path: string, found: BigIntStats): CredentialsFileResult | undefined {
   if (!found.isFile()) return fileError(path, "is not a regular file");
-  if (process.platform !== "win32" && (found.mode & 0o044) !== 0) {
+  if (process.platform !== "win32" && (Number(found.mode) & 0o044) !== 0) {
     return {
       status: "file_error",
       notice: `Ignored ${FILE_NAME}: other users can read it. Run chmod 600 on it.`,
       refusal: `invalid configuration: ${path} is readable by group or other`,
     };
   }
-  if (found.size > MAX_BYTES) return fileError(path, "is larger than 1 MiB");
+  if (found.size > BigInt(MAX_BYTES)) return fileError(path, "is larger than 1 MiB");
+}
+
+function statRevision(st: BigIntStats): string {
+  return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+}
+
+interface CachedCredentialsEntry {
+  readonly revision: string;
+  readonly result: CredentialsFileResult;
+}
+
+// Lock-free bigint stat revision cache with coalesced in-process reloads.
+const credentialsCache = new Map<string, CachedCredentialsEntry>();
+const inFlightReloads = new Map<string, Promise<CredentialsFileResult>>();
+
+export function clearCredentialsFileCache(path?: string): void {
+  if (path === undefined) {
+    credentialsCache.clear();
+    inFlightReloads.clear();
+    return;
+  }
+  credentialsCache.delete(path);
+  for (const key of inFlightReloads.keys()) {
+    if (key.startsWith(`${path}\0`)) inFlightReloads.delete(key);
+  }
+}
+
+async function fileEntryBigInt(path: string): Promise<BigIntStats | undefined> {
+  try {
+    return await stat(path, { bigint: true });
+  } catch (error) {
+    if (errnoOf(error) !== "ENOENT") throw error;
+  }
+  if (await hasNonDirectoryAncestor(path)) throw new Error("A parent path is not a directory");
+  return undefined;
 }
 
 async function fileEntry(path: string, inspect: typeof stat): Promise<Stats | undefined> {
@@ -106,11 +158,65 @@ function timestamp(node: JsoncNode | undefined): number | undefined {
   }
 }
 
+function jsonValue(node: JsoncNode): unknown {
+  switch (node.type) {
+    case "object": {
+      const record: Record<string, unknown> = {};
+      for (const { key, value } of node.properties) {
+        record[key] = jsonValue(value);
+      }
+      return record;
+    }
+    case "array":
+      return node.items.map(jsonValue);
+    case "string":
+    case "number":
+    case "boolean":
+      return node.value;
+    case "null":
+      return null;
+  }
+}
+
+export function invalidLoginMessage(providerId: string): string {
+  return `Invalid Provider Login entry for ${providerId}. Fix or run /logout ${providerId}.`;
+}
+
+function isApiKeyLiteral(value: string): boolean {
+  if (value.length === 0) return false;
+  // Reject !command and $VAR indirection inside the Credentials File (Decision D2).
+  if (value.startsWith("!") || value.startsWith("$")) return false;
+  return /^[!-~]+$/.test(value);
+}
+
+function apiKeyLiteral(node: JsoncNode | undefined): string | undefined {
+  const value = stringValue(node);
+  return value !== undefined && isApiKeyLiteral(value) ? value : undefined;
+}
+
+function parseApiKeyLogin(
+  providerId: string,
+  fields: Map<string, JsoncNode>,
+): StoredLogin | undefined {
+  const key = apiKeyLiteral(fields.get("key"));
+  if (key === undefined) return undefined;
+  const hasMetadata = fields.has("metadata");
+  if (fields.size !== (hasMetadata ? 3 : 2)) return undefined;
+  if (!hasMetadata) {
+    return { kind: "api_key", providerId, login: { kind: "api_key", key } };
+  }
+  const metadataNode = fields.get("metadata");
+  if (metadataNode?.type !== "object") return undefined;
+  const metadata = jsonValue(metadataNode) as Readonly<Record<string, unknown>>;
+  return { kind: "api_key", providerId, login: { kind: "api_key", key, metadata } };
+}
+
 function parseLogin(providerId: string, node: JsoncNode): StoredLogin | undefined {
   const fields = objectFields(node);
   if (fields === undefined) return undefined;
-  const id = stringValue(fields.get("flow"));
   const kind = stringValue(fields.get("kind"));
+  if (kind === "api_key") return parseApiKeyLogin(providerId, fields);
+  const id = stringValue(fields.get("flow"));
   const flow = providerLoginFlows.find(
     (flow) => flow.providerId === providerId && flow.id === id && flow.kind === kind,
   );
@@ -119,7 +225,7 @@ function parseLogin(providerId: string, node: JsoncNode): StoredLogin | undefine
   if (flow === undefined || access === undefined || obtainedAt === undefined) return undefined;
   const common = { flow: flow.id, access, obtainedAt };
   if (flow.kind === "permanent" && fields.size === 4) {
-    return { flow, login: { ...common, kind: "permanent" } };
+    return { kind: "oauth", providerId, flow, login: { ...common, kind: "permanent" } };
   }
   const refresh = token(fields.get("refresh"));
   const expires = timestamp(fields.get("expires"));
@@ -129,54 +235,81 @@ function parseLogin(providerId: string, node: JsoncNode): StoredLogin | undefine
     refresh !== undefined &&
     expires !== undefined
   ) {
-    return { flow, login: { ...common, kind: "expiring", refresh, expires } };
+    return {
+      kind: "oauth",
+      providerId,
+      flow,
+      login: { ...common, kind: "expiring", refresh, expires },
+    };
   }
 }
 
-function parseCredentials(path: string, bytes: Uint8Array): CredentialsFileResult {
-  if (bytes.byteLength > MAX_BYTES) return fileError(path, "is larger than 1 MiB");
+function parseCredentials(
+  path: string,
+  bytes: Uint8Array,
+): { readonly result: CredentialsFileResult; readonly rawLogins?: ReadonlyMap<string, unknown> } {
+  if (bytes.byteLength > MAX_BYTES) return { result: fileError(path, "is larger than 1 MiB") };
   let text: string;
   try {
     text = utf8.decode(bytes);
   } catch {
-    return fileError(path, "is not valid UTF-8");
+    return { result: fileError(path, "is not valid UTF-8") };
   }
   const parsed = parseJsonc(text, { strict: true });
   if (!parsed.ok) {
     const { line, column } = parsed.error.position;
     const reason =
       parsed.error.code === "duplicate_key" ? "has a duplicate key" : "is not valid JSON";
-    return fileError(path, `${reason} (line ${line}, column ${column})`);
+    return { result: fileError(path, `${reason} (line ${line}, column ${column})`) };
   }
 
   const root = objectFields(parsed.root);
   const version = root?.get("version");
   if (version?.type === "number" && version.value !== VERSION) {
-    return fileError(path, "has an unsupported version");
+    return { result: fileError(path, "has an unsupported version") };
   }
   const logins = objectFields(root?.get("logins"));
   if (root?.size !== 2 || logins === undefined || version?.type !== "number") {
-    return fileError(path, "has an invalid Credentials File schema");
+    return { result: fileError(path, "has an invalid Credentials File schema") };
   }
 
   const stored: StoredLogin[] = [];
+  const invalidProviders = new Map<string, string>();
+  const rawLogins = new Map<string, unknown>();
   const disabledProviders: string[] = [];
   for (const [providerId, node] of logins) {
+    rawLogins.set(providerId, jsonValue(node));
     const entry = parseLogin(providerId, node);
-    if (entry === undefined) return fileError(path, "has an invalid Provider Login entry");
+    if (entry === undefined) {
+      invalidProviders.set(providerId, "has an invalid Provider Login entry");
+      continue;
+    }
     stored.push(entry);
-    if (!entry.flow.enabled) disabledProviders.push(entry.flow.providerId);
+    if (entry.kind === "oauth" && !entry.flow.enabled) {
+      disabledProviders.push(entry.providerId);
+    }
+  }
+  const noticeParts: string[] = [];
+  if (disabledProviders.length > 0) {
+    noticeParts.push(
+      `Ignored stored sign-ins for ${disabledProviders.join(", ")} because their flows are disabled. ` +
+        "Other configured credential sources can still be used.",
+    );
+  }
+  if (invalidProviders.size > 0) {
+    noticeParts.push(
+      `Invalid Provider Login ${invalidProviders.size === 1 ? "entry" : "entries"} for ${[...invalidProviders.keys()].join(", ")}. ` +
+        "Those providers are unavailable until fixed or removed.",
+    );
   }
   return {
-    status: "loaded",
-    logins: stored,
-    ...(disabledProviders.length === 0
-      ? {}
-      : {
-          notice:
-            `Ignored stored sign-ins for ${disabledProviders.join(", ")} because their flows are disabled. ` +
-            "Other configured credential sources can still be used.",
-        }),
+    result: {
+      status: "loaded",
+      logins: stored,
+      invalidProviders,
+      ...(noticeParts.length === 0 ? {} : { notice: noticeParts.join(" ") }),
+    },
+    rawLogins,
   };
 }
 
@@ -185,25 +318,88 @@ export async function readCredentialsFile(home: string): Promise<CredentialsFile
   return readCredentialsPath(join(home, FILE_NAME));
 }
 
-async function readCredentialsPath(path: string): Promise<CredentialsFileResult> {
+async function loadAndParseCredentials(
+  path: string,
+  expectedRevision?: string,
+): Promise<{
+  readonly result: CredentialsFileResult;
+  readonly revision?: string;
+  readonly rawLogins?: ReadonlyMap<string, unknown>;
+}> {
   let bytes: Uint8Array;
+  let revision: string;
   try {
-    const entry = await fileEntry(path, stat);
-    if (entry === undefined) return { status: "missing" };
-    const beforeOpen = unfitFile(path, entry);
-    if (beforeOpen !== undefined) return beforeOpen;
     const handle = await open(path, OPEN_FLAGS);
     try {
-      const opened = unfitFile(path, await handle.stat());
-      if (opened !== undefined) return opened;
+      const opened = await handle.stat({ bigint: true });
+      const unfit = unfitFile(path, opened);
+      if (unfit !== undefined) return { result: unfit };
+      revision = statRevision(opened);
       bytes = await readAtMost(handle, MAX_BYTES + 1);
     } finally {
       await handle.close();
     }
   } catch {
+    return { result: fileError(path, "cannot be read") };
+  }
+  const parsed = parseCredentials(path, bytes);
+  if (expectedRevision === undefined || revision === expectedRevision) {
+    credentialsCache.set(path, { revision, result: parsed.result });
+  }
+  return { result: parsed.result, revision, rawLogins: parsed.rawLogins };
+}
+
+async function readCredentialsPath(path: string): Promise<CredentialsFileResult> {
+  let entry: BigIntStats | undefined;
+  try {
+    entry = await fileEntryBigInt(path);
+  } catch {
+    clearCredentialsFileCache(path);
     return fileError(path, "cannot be read");
   }
-  return parseCredentials(path, bytes);
+  if (entry === undefined) {
+    clearCredentialsFileCache(path);
+    return { status: "missing" };
+  }
+  const beforeOpen = unfitFile(path, entry);
+  if (beforeOpen !== undefined) {
+    clearCredentialsFileCache(path);
+    return beforeOpen;
+  }
+  const revision = statRevision(entry);
+  const cached = credentialsCache.get(path);
+  if (cached !== undefined && cached.revision === revision) {
+    return cached.result;
+  }
+  const flightKey = `${path}\0${revision}`;
+  const existing = inFlightReloads.get(flightKey);
+  if (existing !== undefined) return existing;
+  const reload = loadAndParseCredentials(path, revision)
+    .then(({ result }) => result)
+    .finally(() => {
+      if (inFlightReloads.get(flightKey) === reload) {
+        inFlightReloads.delete(flightKey);
+      }
+    });
+  inFlightReloads.set(flightKey, reload);
+  return reload;
+}
+
+// Reads bypassing the revision cache under the caller's lock so mutations always see the disk state
+// and preserve raw entries for any other providers whose entries are currently malformed.
+async function readCredentialsPathUncached(path: string): Promise<{
+  readonly result: CredentialsFileResult;
+  readonly rawLogins?: ReadonlyMap<string, unknown>;
+}> {
+  try {
+    const entry = await fileEntryBigInt(path);
+    if (entry === undefined) return { result: { status: "missing" } };
+    const beforeOpen = unfitFile(path, entry);
+    if (beforeOpen !== undefined) return { result: beforeOpen };
+    return await loadAndParseCredentials(path);
+  } catch {
+    return { result: fileError(path, "cannot be read") };
+  }
 }
 
 // For `/login` and `/logout`, which could not write through a link whose target is missing. Startup
@@ -249,12 +445,15 @@ async function locateCredentialsFile(home: string): Promise<{ target: string; is
   return { target, isLink };
 }
 
-type ChangeLogins = (logins: Map<string, ProviderLogin>) => boolean | Promise<boolean>;
+type ChangeLogins = (
+  logins: Map<string, StoredCredentialEntry>,
+  invalid: Set<string>,
+) => boolean | Promise<boolean>;
 
 interface CredentialsTransactionOptions {
   readonly signal?: AbortSignal;
   readonly waitMs?: number;
-  readonly observeLockedLogins?: (logins: ReadonlyMap<string, ProviderLogin>) => void;
+  readonly observeLockedLogins?: (logins: ReadonlyMap<string, StoredCredentialEntry>) => void;
 }
 
 async function updateCredentialsFile(
@@ -288,29 +487,69 @@ async function updateLocatedFile(
     async () => {
       const now = await locateCredentialsFile(home);
       if (now.target !== target || now.isLink !== isLink) return undefined;
-      const current = await readCredentialsPath(target);
+      const { result: current, rawLogins } = await readCredentialsPathUncached(target);
       if (current.status === "file_error") throw new CredentialsFileUnreadable();
-      const logins = new Map(
+      const logins = new Map<string, StoredCredentialEntry>(
         current.status === "missing"
           ? []
-          : current.logins.map(({ flow, login }) => [flow.providerId, login] as const),
+          : current.logins.map((entry) => [entry.providerId, entry.login] as const),
       );
-      if (!(await change(logins))) {
+      const invalidIds =
+        current.status === "loaded" ? new Set(current.invalidProviders.keys()) : new Set<string>();
+      const invalidCountBefore = invalidIds.size;
+      const validIdsBefore = new Set(logins.keys());
+      if (!(await change(logins, invalidIds))) {
         options?.observeLockedLogins?.(logins);
         return { ok: true, file: current, changed: false };
       }
-      if (logins.size === 0) {
+      // Preserve untouched raw entries for providers that currently have malformed entries,
+      // while allowing callers (e.g., removeProviderLogin) to drop a valid entry or replace an invalid one.
+      const serialized: Record<string, unknown> = {};
+      if (rawLogins !== undefined) {
+        for (const [providerId, raw] of rawLogins) {
+          if (invalidIds.has(providerId) && !logins.has(providerId)) {
+            serialized[providerId] = raw;
+          }
+        }
+      }
+      for (const [providerId, entry] of logins) {
+        serialized[providerId] = entry;
+      }
+      if (Object.keys(serialized).length === 0) {
         await unlink(target);
         if (isLink) await unlink(path);
+        clearCredentialsFileCache(target);
+        clearCredentialsFileCache(path);
         options?.observeLockedLogins?.(logins);
         return { ok: true, file: { status: "missing" }, changed: true };
       }
-      const text = `${JSON.stringify({ version: VERSION, logins: Object.fromEntries(logins) }, null, 2)}\n`;
+      // Avoid writing if a remove did not match any valid or invalid entry.
+      if (
+        rawLogins !== undefined &&
+        invalidIds.size === invalidCountBefore &&
+        validIdsBefore.size === logins.size &&
+        [...validIdsBefore].every((id) => logins.has(id)) &&
+        [...logins.keys()].every((id) => validIdsBefore.has(id)) &&
+        [...logins.entries()].every(([id, entry]) => isDeepStrictEqual(rawLogins.get(id), entry))
+      ) {
+        options?.observeLockedLogins?.(logins);
+        return { ok: true, file: current, changed: false };
+      }
+      const text = `${JSON.stringify({ version: VERSION, logins: serialized }, null, 2)}\n`;
       const next = parseCredentials(path, new TextEncoder().encode(text));
-      if (next.status !== "loaded") throw new Error("The new Credentials File is not valid");
+      if (
+        next.result.status !== "loaded" ||
+        [...logins.keys()].some(
+          (id) => next.result.status === "loaded" && next.result.invalidProviders.has(id),
+        )
+      ) {
+        throw new Error("The new Credentials File is not valid");
+      }
       await replaceFile(target, text, FILE_MODE);
+      clearCredentialsFileCache(target);
+      clearCredentialsFileCache(path);
       options?.observeLockedLogins?.(logins);
-      return { ok: true, file: next, changed: true };
+      return { ok: true, file: next.result, changed: true };
     },
     {
       maxAgeMs: CREDENTIALS_LOCK_MAX_AGE_MS,
@@ -353,6 +592,27 @@ export function saveProviderLogin(
   });
 }
 
+// Saves a concrete api_key Provider Login (Decision D2), rejecting !command and $VAR indirection.
+export function saveApiKeyLogin(
+  home: string,
+  providerId: string,
+  key: string,
+  metadata?: Readonly<Record<string, unknown>>,
+): Promise<CredentialsFileUpdate> {
+  return settledUpdate(async () => {
+    if (!isApiKeyLiteral(key)) {
+      throw new Error("The API key must be a non-empty literal key");
+    }
+    await mkdir(home, { recursive: true, mode: FOLDER_MODE });
+    const entry: ApiKeyProviderLogin =
+      metadata === undefined ? { kind: "api_key", key } : { kind: "api_key", key, metadata };
+    return updateCredentialsFile(home, (logins) => {
+      logins.set(providerId, entry);
+      return true;
+    });
+  });
+}
+
 // Deletes the file with its last login. Nothing is created when no file exists.
 export function removeProviderLogin(
   home: string,
@@ -362,7 +622,11 @@ export function removeProviderLogin(
     if ((await readCredentialsFileToChange(home)).status === "missing") {
       return { ok: true, file: { status: "missing" }, changed: false };
     }
-    return updateCredentialsFile(home, (logins) => logins.delete(providerId));
+    return updateCredentialsFile(home, (logins, invalid) => {
+      const removedValid = logins.delete(providerId);
+      const removedInvalid = invalid.delete(providerId);
+      return removedValid || removedInvalid;
+    });
   });
 }
 
@@ -386,12 +650,17 @@ export async function readStartupCredentials(
   };
 }
 
-type LoginStatus = Pick<ProviderLoginBinding, "status" | "subscriptionBacked">;
+type LoginStatus = Pick<ProviderLoginBinding, "status" | "subscriptionBacked" | "authType">;
 
-function loginStatus(
-  { flow, login }: StoredLogin,
-  refresher: ProviderLoginRefresh | undefined,
-): LoginStatus {
+function loginStatus(entry: StoredLogin, refresher: ProviderLoginRefresh | undefined): LoginStatus {
+  if (entry.kind === "api_key") {
+    return {
+      status: { state: "ready", source: "login" },
+      authType: "api_key",
+      subscriptionBacked: false,
+    };
+  }
+  const { flow, login } = entry;
   return {
     status: {
       state: "ready",
@@ -400,6 +669,7 @@ function loginStatus(
         ? { note: "login_expired_refreshable" }
         : {}),
     },
+    authType: "oauth",
     subscriptionBacked: flow.subscriptionBacked,
   };
 }
@@ -415,9 +685,21 @@ export async function readProviderLoginStatuses(home: string): Promise<{
   const providers = new Map<string, LoginStatus>();
   if (result.status === "loaded") {
     for (const entry of result.logins) {
-      if (entry.flow.enabled) {
-        providers.set(entry.flow.providerId, loginStatus(entry, entry.flow.refresh));
+      if (entry.kind === "api_key") {
+        providers.set(entry.providerId, loginStatus(entry, undefined));
+      } else if (entry.flow.enabled) {
+        providers.set(entry.providerId, loginStatus(entry, entry.flow.refresh));
       }
+    }
+    for (const providerId of result.invalidProviders.keys()) {
+      providers.set(providerId, {
+        status: {
+          state: "failing",
+          source: "login",
+          failure: { kind: "login_invalid" },
+        },
+        subscriptionBacked: false,
+      });
     }
   }
   const notice = result.status === "missing" ? undefined : result.notice;
@@ -428,7 +710,12 @@ export async function readProviderLoginStatuses(home: string): Promise<{
   };
 }
 
-function addLoginSecrets(redactor: AddOnlyRedactor, login: ProviderLogin): void {
+function addLoginSecrets(redactor: AddOnlyRedactor, login: StoredCredentialEntry): void {
+  if (login.kind === "api_key") {
+    const { key } = login;
+    redactor.add({ reveal: () => key });
+    return;
+  }
   redactor.add({ reveal: () => login.access });
   if (login.kind === "expiring") {
     const { refresh } = login;
@@ -437,8 +724,8 @@ function addLoginSecrets(redactor: AddOnlyRedactor, login: ProviderLogin): void 
 }
 
 function sameExpiringLogin(
-  original: ProviderLogin,
-  candidate: ProviderLogin | undefined,
+  original: StoredCredentialEntry,
+  candidate: StoredCredentialEntry | undefined,
 ): candidate is ExpiringProviderLogin {
   // A refresh preserves obtainedAt. A new sign-in is a different binding.
   return (
@@ -450,7 +737,7 @@ function sameExpiringLogin(
 }
 
 function needsRefresh(login: ExpiringProviderLogin): boolean {
-  return Date.now() + REFRESH_MARGIN_MS >= login.expires;
+  return Date.now() + CREDENTIALS_REFRESH_MARGIN_MS >= login.expires;
 }
 
 type LoginRefreshOutcome = "usable" | "expired" | "replaced";
@@ -532,18 +819,56 @@ export function createStoredLoginRefresh(
 }
 
 interface StoredLoginBinding extends ProviderLoginBinding {
-  login(): ProviderLogin;
+  login(): StoredCredentialEntry | undefined;
 }
 
 export interface StoredLoginPort extends ProviderLoginPort {
   resolve(providerId: string): StoredLoginBinding | undefined;
 }
 
+function invalidLoginBinding(providerId: string): StoredLoginBinding {
+  const generation = Symbol();
+  return {
+    login: () => undefined,
+    status: {
+      state: "failing",
+      source: "login",
+      failure: { kind: "login_invalid" },
+    },
+    subscriptionBacked: false,
+    source: {
+      name: `${providerId} login`,
+      resolve: async () => {
+        throw new Error(invalidLoginMessage(providerId));
+      },
+    },
+    generation: () => generation,
+  };
+}
+
+function apiKeyLoginBinding(entry: Extract<StoredLogin, { kind: "api_key" }>): StoredLoginBinding {
+  const generation = Symbol();
+  return {
+    login: () => entry.login,
+    ...loginStatus(entry, undefined),
+    source: {
+      name: `${entry.providerId} API key login`,
+      resolve: async () => entry.login.key,
+    },
+    resolveForRequest: async () => ({
+      value: entry.login.key,
+      generation,
+    }),
+    generation: () => generation,
+  };
+}
+
 function storedLoginBinding(
-  { flow, login }: StoredLogin,
+  entry: Extract<StoredLogin, { kind: "oauth" }>,
   refresh: ReturnType<typeof createStoredLoginRefresh> | undefined,
   exchange: ProviderLoginRefresh | undefined,
 ): StoredLoginBinding {
+  const { flow, login } = entry;
   let current = login;
   let generation = Symbol();
   let unavailable: Exclude<LoginRefreshOutcome, "usable"> | undefined;
@@ -579,7 +904,7 @@ function storedLoginBinding(
   }
   return {
     login: () => current,
-    ...loginStatus({ flow, login }, exchange),
+    ...loginStatus(entry, exchange),
     source: {
       name: `${flow.providerId} sign-in`,
       resolve: async () => (await resolveForRequest()).value,
@@ -599,11 +924,20 @@ export function bindStoredLogins(
   const bindings = new Map<string, StoredLoginBinding>();
   if (result.status === "loaded") {
     for (const entry of result.logins) {
-      const { flow, login } = entry;
+      const { providerId, login } = entry;
       addLoginSecrets(redactor, login);
+      const old = previous?.resolve(providerId);
+      if (entry.kind === "api_key") {
+        const binding =
+          old !== undefined && isDeepStrictEqual(old.login(), login)
+            ? old
+            : apiKeyLoginBinding(entry);
+        bindings.set(providerId, binding);
+        continue;
+      }
+      const { flow } = entry;
       const exchange = refresh?.refresherFor(flow);
       if (!flow.enabled && exchange === undefined) continue;
-      const old = previous?.resolve(flow.providerId);
       // A file handed back by a login/logout may already be older than the live binding.
       // The next request adopts any peer rotation under the lock, where ordering is known.
       const binding =
@@ -611,7 +945,10 @@ export function bindStoredLogins(
         (isDeepStrictEqual(old.login(), login) || sameExpiringLogin(login, old.login()))
           ? old
           : storedLoginBinding(entry, refresh, exchange);
-      bindings.set(flow.providerId, binding);
+      bindings.set(providerId, binding);
+    }
+    for (const providerId of result.invalidProviders.keys()) {
+      bindings.set(providerId, invalidLoginBinding(providerId));
     }
   }
   return {

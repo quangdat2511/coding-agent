@@ -25,6 +25,7 @@ import {
   bindStoredLogins,
   type CredentialsFileResult,
   createStoredLoginRefresh,
+  invalidLoginMessage,
   readStartupCredentials,
   type StartupCredentialsResult,
 } from "./credentials-file.ts";
@@ -65,7 +66,7 @@ import { codingAgentHome } from "./sessions-folder.ts";
 export interface DirectoryProblem {
   readonly id: string;
   readonly code: string;
-  readonly source: "catalog" | "models_file";
+  readonly source: "catalog" | "models_file" | "login_file";
   readonly providerId?: string;
   readonly field?: string;
   readonly message: string;
@@ -171,12 +172,19 @@ export interface LoginRequestCredential {
 
 export interface ProviderLoginBinding {
   readonly source: ApiKeySource;
-  readonly status: {
-    readonly state: "ready";
-    readonly source: "login";
-    readonly note?: "login_expired_refreshable";
-  };
+  readonly status:
+    | {
+        readonly state: "ready";
+        readonly source: "login";
+        readonly note?: "login_expired_refreshable";
+      }
+    | {
+        readonly state: "failing";
+        readonly source: "login";
+        readonly failure: { readonly kind: "login_invalid" };
+      };
   readonly subscriptionBacked?: boolean;
+  readonly authType?: "api_key" | "oauth";
   resolveForRequest?(signal?: AbortSignal): Promise<LoginRequestCredential>;
   generation?(): symbol;
 }
@@ -383,6 +391,10 @@ export interface ProviderDirectoryStartup {
   // credential they were opened with.
   readonly useCredentialsFile: (file: CredentialsFileResult) => void;
   readonly waitForLoginRefreshes: () => Promise<void>;
+  readonly preflightProviderLogin: (
+    providerId: string,
+    signal?: AbortSignal,
+  ) => Promise<{ readonly ok: true } | { readonly ok: false; readonly message: string }>;
 }
 
 export interface CreateProviderDirectoryStartupOptions {
@@ -449,13 +461,29 @@ export function createProviderDirectoryStartup(
     credentialsFile?.status === "loaded" || credentialsFile?.status === "file_error"
       ? credentialsFile.notice
       : undefined;
-  const { state, notices } = composeStartupState(
+  const { state: composedState, notices } = composeStartupState(
     credentials,
     options.modelsFile,
     loginPort,
     options.catalogProviders,
     keyCommandContext,
   );
+  const state: DirectoryState =
+    credentialsFile?.status === "file_error"
+      ? {
+          ...composedState,
+          problems: [
+            ...composedState.problems,
+            {
+              id: "login-file:error",
+              code: "credentials_file_error",
+              source: "login_file",
+              message: credentialsFile.notice,
+              blocking: false,
+            },
+          ],
+        }
+      : composedState;
   const owner = createProviderDirectoryOwner(credentials, state);
   const { extensionProviders, updateDeclared } = createExtensionProviderDirectory(
     owner,
@@ -479,6 +507,35 @@ export function createProviderDirectoryStartup(
       };
     },
     waitForLoginRefreshes: async () => refresh?.waitForIdle(),
+    async preflightProviderLogin(providerId, signal) {
+      const binding = storedLogins?.resolve(providerId);
+      if (binding === undefined) return { ok: true };
+      if (binding.status.state === "failing") {
+        return {
+          ok: false,
+          message: invalidLoginMessage(providerId),
+        };
+      }
+      if (binding.resolveForRequest === undefined) return { ok: true };
+      try {
+        const result = await binding.resolveForRequest(signal);
+        if (result.value === undefined) {
+          return {
+            ok: false,
+            message: result.replaced
+              ? `Sign-in for ${providerId} was replaced. Restart Coding Agent to use the current sign-in.`
+              : `Sign-in for ${providerId} has expired. Run /login ${providerId}.`,
+          };
+        }
+        return { ok: true };
+      } catch (error) {
+        return {
+          ok: false,
+          message:
+            error instanceof Error ? error.message : `Could not verify sign-in for ${providerId}.`,
+        };
+      }
+    },
     useCredentialsFile(file) {
       // Binding adds every token to the redactor before anything is published.
       const logins = bindStoredLogins(file, redactor, refresh, storedLogins);

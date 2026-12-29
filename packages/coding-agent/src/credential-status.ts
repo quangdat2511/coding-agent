@@ -11,6 +11,7 @@ export type CredentialFailure =
   | { readonly kind: "key_command_failed" }
   | { readonly kind: "login_expired" }
   | { readonly kind: "login_replaced" }
+  | { readonly kind: "login_invalid" }
   | { readonly kind: "request_rejected"; readonly httpStatus: 401 | 403 };
 
 export type CredentialStatus = (
@@ -67,6 +68,8 @@ export function formatCredentialLabel(
         return `⚠ sign-in expired: run /login ${providerId}`;
       case "login_replaced":
         return "⚠ sign-in replaced: restart Coding Agent";
+      case "login_invalid":
+        return `⚠ invalid login entry: fix or run /logout ${providerId}`;
       case "request_rejected":
         return `⚠ last request rejected (${status.failure.httpStatus})${extensionLabel === undefined ? "" : ` — ${extensionLabel}`}`;
     }

@@ -440,14 +440,18 @@ it.each(["login", "logout"] as const)(
             expect(await readCredentialsFile(home)).toMatchObject({
               status: "loaded",
               logins: expect.arrayContaining([
-                {
+                expect.objectContaining({
+                  kind: "oauth",
+                  providerId: "openrouter",
                   flow: expect.anything(),
                   login: expect.objectContaining({ access: "new-openrouter-key" }),
-                },
-                {
+                }),
+                expect.objectContaining({
+                  kind: "oauth",
+                  providerId: "xai",
                   flow: expect.anything(),
                   login: expect.objectContaining({ refresh: rotated.refresh_token }),
-                },
+                }),
               ]),
             });
           } else {

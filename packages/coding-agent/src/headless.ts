@@ -12,6 +12,7 @@ import {
 import { BUILD_INFO } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import { AUTOMATIC_COMPACTION_STOPPED_NOTICE } from "./compaction/compactor.ts";
+import { invalidLoginMessage } from "./credentials-file.ts";
 import { diagnostic, messageOf } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import type { ExtensionSettingsSnapshot } from "./extensions/public.ts";
@@ -539,6 +540,25 @@ export async function runHeadlessWithDirectory(
       config = { ...unrouted, ...routed.model };
     }
 
+    if (options.args.approvalPolicy === "ask") {
+      const targetProvider = providerDirectory.reader
+        .snapshot()
+        .providers.find(({ id }) => id === config.model.provider);
+      if (
+        targetProvider?.credentialStatus.state === "failing" &&
+        targetProvider.credentialStatus.source === "login"
+      ) {
+        await removeCreated(createdDirectories);
+        return refuse(
+          {
+            code: "INVALID_CONFIGURATION",
+            message: invalidLoginMessage(config.model.provider),
+          },
+          stderr,
+        );
+      }
+    }
+
     const opened = await (options.openRun ?? openRun)(
       { ...config, ...runSettings },
       options.launcher,
@@ -634,7 +654,18 @@ export async function runHeadlessWithDirectory(
         ? undefined
         : agentRunCost + routingCost;
     const logFailure = await logged;
-    const exitCode: ExitCode = logFailure === undefined ? EXIT_CODE_BY_OUTCOME[result.outcome] : 70;
+    const providerAfterRun = providerDirectory.reader
+      .snapshot()
+      .providers.find(({ id }) => id === config.model.provider);
+    const preRunLoginFailure =
+      result.outcome === "failed" &&
+      result.usage.inputTokens === 0 &&
+      result.usage.outputTokens === 0 &&
+      providerAfterRun?.credentialStatus.state === "failing" &&
+      providerAfterRun.credentialStatus.source === "login" &&
+      providerAfterRun.credentialStatus.failure.kind === "login_invalid";
+    const exitCode: ExitCode =
+      logFailure !== undefined ? 70 : preRunLoginFailure ? 2 : EXIT_CODE_BY_OUTCOME[result.outcome];
     const resultFailure = await failureOf(
       files.writeResult({
         exitCode,

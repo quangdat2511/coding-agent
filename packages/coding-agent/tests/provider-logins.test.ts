@@ -485,6 +485,41 @@ describe("/logout", () => {
     });
   });
 
+  it("lists and removes a malformed Provider Login entry and restores fallback", async () => {
+    await withTemporaryDirectory(async (home) => {
+      await writeFile(
+        join(home, "credentials.json"),
+        JSON.stringify({
+          version: 1,
+          logins: { anthropic: { kind: "api_key", key: "!echo x" } },
+        }),
+        { mode: 0o600 },
+      );
+      const run = await setup(home, { env: { ANTHROPIC_API_KEY: "synthetic-anthropic-env" } });
+      expect(
+        run.startup.owner.reader.snapshot().providers.find(({ id }) => id === "anthropic")
+          ?.credentialStatus,
+      ).toEqual({
+        state: "failing",
+        source: "login",
+        failure: { kind: "login_invalid" },
+      });
+      run.start("logout");
+      const dialog = await run.dialog();
+      expect(dialog.kind).toBe("provider");
+      if (dialog.kind === "provider") {
+        expect(dialog.providers.map(({ id }) => id)).toEqual(["anthropic"]);
+      }
+      run.logins.resolve(dialog.loginId, "anthropic");
+      await run.logins.idle();
+      expect(
+        run.startup.owner.reader.snapshot().providers.find(({ id }) => id === "anthropic")
+          ?.credentialStatus,
+      ).toEqual({ state: "ready", source: "environment" });
+      expect(await readdir(home)).toEqual([]);
+    });
+  });
+
   it("does not change an unreadable file", async () => {
     await withTemporaryDirectory(async (home) => {
       await writeFile(join(home, "credentials.json"), "{ broken", { mode: 0o600 });

@@ -101,6 +101,8 @@ function routingFailure(
       return { code: "login_unusable", message: "The Provider Login has expired." };
     case "login_replaced":
       return { code: "login_unusable", message: "The Provider Login was replaced." };
+    case "login_invalid":
+      return { code: "login_unusable", message: "The Provider Login entry is invalid." };
     case "request_rejected":
       return failure.httpStatus === 401
         ? { code: "http_401", message: "The last request was refused with HTTP 401." }
