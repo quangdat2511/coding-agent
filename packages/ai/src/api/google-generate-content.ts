@@ -1,3 +1,4 @@
+import { startAiSpan } from "./ai-span.ts";
 /**
  * Google `generateContent` streaming adapter.
  *
@@ -81,6 +82,8 @@ interface GoogleUsageMetadata {
 }
 
 interface GoogleGenerateContentResponse {
+  responseId?: string;
+  modelVersion?: string;
   candidates?: GoogleCandidate[];
   error?: {
     code?: number;
@@ -335,7 +338,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
   const eventStream = createModelEventStream();
   const diagnostics = providerDiagnostics(model.provider, "generate_content", options?.redact);
 
-  (async () => {
+  startAiSpan(model, "generate_content", options, async (trace) => {
     try {
       const { thinkingLevel, temperature, maxTokens } = options ?? {};
       const providerThinkingLevel =
@@ -373,6 +376,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
 
       for (let attempt = 0; attempt <= maxRetries; attempt++) {
         try {
+          trace?.attempt();
           response = await globalThis.fetch(url, {
             method: "POST",
             headers: {
@@ -384,6 +388,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
             signal: options?.signal,
           });
 
+          trace?.response(response);
           if (response.ok) break;
 
           // Retryable server errors (5xx, 429)
@@ -450,6 +455,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
           const chunk = parseSseLine(line);
           if (!chunk) continue;
 
+          trace?.chunk(chunk.responseId, chunk.modelVersion);
           throwIfGoogleApiError(chunk);
 
           const candidate = chunk.candidates?.[0];
@@ -550,6 +556,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       if (buffer.trim()) {
         const chunk = parseSseLine(buffer.trim());
         if (chunk) {
+          trace?.chunk(chunk.responseId, chunk.modelVersion);
           throwIfGoogleApiError(chunk);
           const candidate = chunk.candidates?.[0];
           if (candidate?.finishReason && !finishReason) {
@@ -614,6 +621,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       };
 
       diagnostics.finish(finalMsg);
+      trace?.finish(finalMsg);
       eventStream.push({
         type: "turn_end",
         message: finalMsg,
@@ -631,6 +639,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         ? "context_overflow"
         : undefined;
       const fromProvider = error instanceof GoogleHttpError || error instanceof GoogleStreamError;
+      trace?.error(error, code);
       eventStream.push(
         diagnostics.failure(error, {
           message: errorMessage,
@@ -646,7 +655,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       );
       eventStream.end();
     }
-  })();
+  });
 
   return eventStream;
 }

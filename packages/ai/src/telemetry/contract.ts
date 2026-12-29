@@ -25,6 +25,8 @@ export type SpanStatus =
   | { readonly status: "error"; readonly error?: SpanErrorInfo };
 
 export interface TelemetryContext {
+  /** Lets type-only consumers bypass instrumentation for the no-op context. */
+  readonly disabled?: true;
   startSpan<T>(options: SpanOptions, callback: (span: TelemetrySpan) => T | Promise<T>): Promise<T>;
 }
 
@@ -50,4 +52,7 @@ const noopSpan: TelemetrySpan = Object.freeze({
   setAttributes() {},
   setStatus() {},
 });
-export const NOOP_TELEMETRY_CONTEXT: TelemetryContext = Object.freeze({ startSpan });
+export const NOOP_TELEMETRY_CONTEXT: TelemetryContext = Object.freeze({
+  startSpan,
+  disabled: true as const,
+});

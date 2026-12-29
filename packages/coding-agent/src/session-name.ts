@@ -136,6 +136,7 @@ async function answerOf(
     {
       signal,
       parallelToolCalls: false,
+      telemetryPurpose: "session_naming",
       cacheRetention: "none",
       thinkingLevelPolicy: "off-if-supported",
       ...(cap === undefined ? {} : { maxOutputTokens: cap }),

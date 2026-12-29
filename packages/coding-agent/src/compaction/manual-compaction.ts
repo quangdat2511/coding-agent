@@ -1,5 +1,8 @@
 import type { CompactionOutcome } from "@coding-agent/agent-core";
+import { AGENT_CORE_TELEMETRY_SCHEMA } from "@coding-agent/agent-core";
 import type { Message } from "@coding-agent/ai";
+import type { TelemetryContext } from "@coding-agent/ai/telemetry";
+import { createTypedSpanStarter } from "@coding-agent/ai/telemetry";
 import type { SessionModelPort } from "../model-port.ts";
 import type { LatestCompaction } from "../session-transcript.ts";
 import { estimateMessages } from "./context-tokens.ts";
@@ -16,6 +19,8 @@ export interface ManualCompactionBinding {
 }
 
 export interface ManualCompactionRequest {
+  readonly sessionId?: string;
+  readonly telemetry?: TelemetryContext;
   readonly systemPrompt: string;
   readonly transcript: readonly Message[];
   // The latest compaction of the Transcript, when message 0 is its Compaction Summary.
@@ -58,13 +63,17 @@ function hasNothingToCompact({
 }
 
 export function createManualCompaction(binding: ManualCompactionBinding): CompactSession {
-  return ({ systemPrompt, transcript, latestCompaction, focus }, signal) => {
+  const begin: CompactSession = (
+    { systemPrompt, transcript, latestCompaction, focus, telemetry },
+    signal,
+  ) => {
     const budget = keptMessagesBudgetFor(binding.keptMessagesBudget, binding.contextWindow);
     if (hasNothingToCompact({ transcript, latestCompaction, budget })) return { started: false };
     const outcome = runCompaction({
       transcript,
       model: binding.model,
       signal,
+      telemetry,
       keptMessagesBudget: binding.keptMessagesBudget,
       contextWindow: binding.contextWindow,
       repoRoot: binding.repoRoot,
@@ -75,5 +84,55 @@ export function createManualCompaction(binding: ManualCompactionBinding): Compac
       ...(focus === undefined ? {} : { focus }),
     });
     return { started: true, outcome };
+  };
+  return (request, signal) => {
+    const { telemetry, sessionId, focus, transcript } = request;
+    if (!telemetry || telemetry.disabled) return begin(request, signal);
+    let result!: ManualCompactionStart;
+    const start = createTypedSpanStarter(telemetry, [AGENT_CORE_TELEMETRY_SCHEMA]);
+    // Admission stays synchronous. Only the summary request is asynchronous.
+    let failure: { error: unknown } | undefined;
+    void start(
+      "coding_agent.compaction",
+      {
+        "coding_agent.compaction.reason": "manual",
+        "coding_agent.session.id": sessionId,
+        "coding_agent.compaction.has_focus": !!focus,
+      },
+      (span) => {
+        span.setAttributes({ "coding_agent.compaction.messages_before": transcript.length });
+        function failed() {
+          span.setAttributes({ "coding_agent.compaction.outcome": "failed" });
+          span.setStatus({ status: "error" });
+        }
+        try {
+          result = begin({ ...request, telemetry: span }, signal);
+          if (!result.started) {
+            span.setAttributes({
+              "coding_agent.compaction.outcome": "nothing_to_compact",
+              "coding_agent.compaction.messages_after": transcript.length,
+            });
+            return;
+          }
+          return result.outcome.then((out) => {
+            if (out.outcome === "failed") return failed();
+            if (out.outcome === "cancelled") {
+              span.setAttributes({ "coding_agent.compaction.outcome": "cancelled" });
+              return;
+            }
+            span.setAttributes({
+              "coding_agent.compaction.outcome": "completed",
+              "coding_agent.compaction.cut_point": out.cutPoint,
+              "coding_agent.compaction.messages_after": transcript.length - out.cutPoint + 1,
+            });
+          }, failed);
+        } catch (error) {
+          failure = { error };
+          failed();
+        }
+      },
+    );
+    if (failure) throw failure.error;
+    return result;
   };
 }

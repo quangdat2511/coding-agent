@@ -1,5 +1,6 @@
 import type { AgentResult, AgentRun, UsageTotals } from "@coding-agent/agent-core";
 import { resolveCacheRetention } from "@coding-agent/ai";
+import type { TelemetryContext } from "@coding-agent/ai/telemetry";
 import { type ChildProcessLauncher, DEFAULT_TOOL_NAMES } from "@coding-agent/tools";
 import { formatCost, formatTokens } from "@coding-agent/tui/format";
 import {
@@ -59,6 +60,7 @@ import {
 import { createVirtualModelRouter, ROUTING_CANCELLED } from "./virtual-model-routing.ts";
 
 export interface HeadlessOptions {
+  readonly telemetry?: TelemetryContext;
   readonly args: RunArgs;
   readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -410,6 +412,7 @@ export async function runHeadlessWithDirectory(
     let preparedToolRevision = 0;
 
     const runSettings = {
+      ...(options.telemetry && { telemetry: options.telemetry }),
       redact,
       getSettings: () => settings,
       providerSessionId: () => sessionId,
@@ -442,6 +445,7 @@ export async function runHeadlessWithDirectory(
 
       if (cliExtensions.length > 0) {
         extensionRuntime = await createStartupExtensionRuntime({
+          ...(options.telemetry && { telemetry: options.telemetry }),
           mode: "headless",
           sessionId,
           codingAgentHome: home,
@@ -537,6 +541,7 @@ export async function runHeadlessWithDirectory(
       await extensionRuntime.dispatchSessionStart("startup");
       const { objective, thinkingLevel, limits } = resolved.config;
       const routed = await createVirtualModelRouter({
+        ...(options.telemetry && { telemetry: options.telemetry }),
         directory: providerDirectory,
         state: extensionRuntime.virtualModelState,
         redact,

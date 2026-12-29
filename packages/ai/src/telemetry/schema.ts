@@ -63,7 +63,7 @@ type FieldValue<D extends TelemetryAttributeDefinition> = D extends { values: re
       : D["type"] extends `${infer K extends Scalar}[]`
         ? readonly Scalars[K][]
         : never;
-type Attributes<F extends Fields> = {
+export type TelemetryAttributes<F extends Fields> = {
   [K in keyof F as F[K] extends { required: true } ? K : never]: FieldValue<F[K]>;
 } & {
   [K in keyof F as F[K] extends { required: true } ? never : K]?: FieldValue<F[K]>;
@@ -80,11 +80,11 @@ type UnionToIntersection<U> = (U extends unknown ? (item: U) => void : never) ex
 type EventWriter<Events extends Readonly<Record<string, TelemetryEventDefinition>>> =
   UnionToIntersection<
     {
-      [K in keyof Events]: <const A extends Attributes<Events[K]["attributes"]>>(
+      [K in keyof Events]: <const A extends TelemetryAttributes<Events[K]["attributes"]>>(
         name: K,
-        ...args: Record<never, never> extends Attributes<Events[K]["attributes"]>
-          ? [attributes?: ExactTelemetryAttributes<Attributes<Events[K]["attributes"]>, A>]
-          : [attributes: ExactTelemetryAttributes<Attributes<Events[K]["attributes"]>, A>]
+        ...args: Record<never, never> extends TelemetryAttributes<Events[K]["attributes"]>
+          ? [attributes?: ExactTelemetryAttributes<TelemetryAttributes<Events[K]["attributes"]>, A>]
+          : [attributes: ExactTelemetryAttributes<TelemetryAttributes<Events[K]["attributes"]>, A>]
       ) => void;
     }[keyof Events]
   >;
@@ -92,8 +92,8 @@ export type SchemaTelemetrySpan<S extends TelemetrySpanDefinition> = Omit<
   TelemetrySpan,
   "setAttributes" | "addEvent"
 > & {
-  setAttributes<const A extends Attributes<S["endAttributes"]>>(
-    attributes: ExactTelemetryAttributes<Attributes<S["endAttributes"]>, A>,
+  setAttributes<const A extends TelemetryAttributes<S["endAttributes"]>>(
+    attributes: ExactTelemetryAttributes<TelemetryAttributes<S["endAttributes"]>, A>,
   ): void;
   addEvent: EventWriter<NonNullable<S["events"]>>;
 };
@@ -113,9 +113,15 @@ export type UniqueTelemetrySchemas<
 
 type Starter<S extends TelemetrySchemaDefinition> = S extends unknown
   ? {
-      [K in keyof S["spans"]]: <T, const A extends Attributes<S["spans"][K]["startAttributes"]>>(
+      [K in keyof S["spans"]]: <
+        T,
+        const A extends TelemetryAttributes<S["spans"][K]["startAttributes"]>,
+      >(
         name: K,
-        attributes: ExactTelemetryAttributes<Attributes<S["spans"][K]["startAttributes"]>, A>,
+        attributes: ExactTelemetryAttributes<
+          TelemetryAttributes<S["spans"][K]["startAttributes"]>,
+          A
+        >,
         callback: (span: SchemaTelemetrySpan<S["spans"][K]>) => T | Promise<T>,
       ) => Promise<T>;
     }[keyof S["spans"]]

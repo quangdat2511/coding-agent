@@ -9,6 +9,7 @@ export type * from "./run.ts";
 export { transcriptFromRunEvents } from "./run-transcript.ts";
 export type * from "./state.ts";
 export type * from "./task.ts";
+export * from "./telemetry-schema.ts";
 export type * from "./tool.ts";
 export type * from "./tool-result.ts";
 export type * from "./transcript-wording.ts";

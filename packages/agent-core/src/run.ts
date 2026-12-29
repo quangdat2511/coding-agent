@@ -1,4 +1,5 @@
 import type { Message } from "@coding-agent/ai";
+import type { TelemetryContext } from "@coding-agent/ai/telemetry";
 import type { RunEvent } from "./events.ts";
 import type {
   ApprovalPolicy,
@@ -43,6 +44,7 @@ export interface AgentRun {
 }
 
 export interface OpenRunConfig {
+  readonly telemetry?: TelemetryContext;
   readonly model: ModelPort;
   readonly systemPrompt: string;
   readonly tools: ToolRegistry;

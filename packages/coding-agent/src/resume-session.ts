@@ -1,4 +1,5 @@
 import { withoutBoundReasoning } from "@coding-agent/agent-core";
+import type { TelemetryContext } from "@coding-agent/ai/telemetry";
 import { shownBuild } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import { messageOf, type Redact } from "./diagnostics.ts";
@@ -29,6 +30,7 @@ import { carriedTranscriptOf, transcriptOf } from "./session-transcript.ts";
 import type { LastModelTurnThinking } from "./thinking-level.ts";
 
 export interface ResumeSessionOptions {
+  readonly telemetry?: TelemetryContext;
   readonly locks: SessionLocks;
   readonly sessionId: string;
   readonly builtNow: BuiltSystemPrompt;
@@ -181,7 +183,14 @@ function readSaved(
     ...(kept === undefined ? [`System prompt rebuilt: ${reason}.`, ...builtNowNotices] : []),
   ];
   const open = (): OpenedSession => {
-    const file = reopenSessionFile({ path, cutAt: saved.cutAt, redact, files });
+    const file = reopenSessionFile({
+      telemetry: options.telemetry,
+      sessionId,
+      path,
+      cutAt: saved.cutAt,
+      redact,
+      files,
+    });
     try {
       for (const { run } of interrupted) file.saveInterrupted(run, systemClock.now());
       if (kept === undefined) file.saveSystemPrompt(builtNow, systemClock.now());

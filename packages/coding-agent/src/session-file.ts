@@ -2,6 +2,8 @@ import { appendFileSync, closeSync, constants, openSync, truncateSync } from "no
 import { join } from "node:path";
 import type { AssistantContentDeltaEvent, RunEvent } from "@coding-agent/agent-core";
 import type { Usage } from "@coding-agent/ai";
+import type { TelemetryContext } from "@coding-agent/ai/telemetry";
+import { createTypedSpanStarter, type TypedSpanStarter } from "@coding-agent/ai/telemetry";
 import { errnoOf } from "@coding-agent/tools";
 import type { BuildInfo } from "./build-info.ts";
 import { type Redact, redactValue } from "./diagnostics.ts";
@@ -21,6 +23,7 @@ import type {
 import type { SessionNaming } from "./session-name.ts";
 import { sessionFileName } from "./sessions-folder.ts";
 import { isStored, versionedSerializer } from "./stored-events.ts";
+import { CODING_AGENT_TELEMETRY_SCHEMA } from "./telemetry-schema.ts";
 
 export const SCHEMA_VERSION = 3;
 
@@ -156,6 +159,8 @@ export interface SessionFile {
 }
 
 interface SessionFileAccess {
+  readonly sessionId?: string;
+  readonly telemetry?: TelemetryContext;
   readonly redact: Redact;
   readonly files?: SessionFileSystem;
   readonly platform?: NodeJS.Platform;
@@ -230,19 +235,77 @@ const systemPromptRecord = (
   tools: toolNames.toSorted(),
 });
 
-function retryingWrites({ platform, sleep = Bun.sleepSync }: SessionFileAccess) {
+type RecordType = SessionFileRecord["record"];
+function retryingWrites({
+  platform,
+  sleep = Bun.sleepSync,
+  telemetry,
+  sessionId,
+}: SessionFileAccess) {
   const retries = (platform ?? process.platform) === "win32" ? WINDOWS_RETRIES : 0;
-  return (write: () => void): void => {
-    for (let retriesLeft = retries; ; retriesLeft--) {
+  const start =
+    telemetry && !telemetry.disabled
+      ? createTypedSpanStarter(telemetry, [CODING_AGENT_TELEMETRY_SCHEMA])
+      : undefined;
+  return (write: () => void, text: string, record: RecordType, event?: RunEvent["type"]) => {
+    let count = 0;
+    function attempt() {
+      for (;;) {
+        try {
+          return write();
+        } catch (error) {
+          if (count === retries || !WINDOWS_RETRYABLE.has(errnoOf(error))) throw error;
+          count++;
+          sleep(WINDOWS_RETRY_MS);
+        }
+      }
+    }
+    if (!start) return attempt();
+    runSyncSpan(start, sessionId ?? "unknown", record, event, text, attempt, () => count);
+  };
+}
+
+// Catch inside the synchronously admitted callback so startSpan cannot turn
+// a disk failure into an asynchronous rejection.
+function runSyncSpan(
+  start: TypedSpanStarter<readonly [typeof CODING_AGENT_TELEMETRY_SCHEMA]>,
+  sessionId: string,
+  record: RecordType,
+  event: RunEvent["type"] | undefined,
+  text: string,
+  write: () => void,
+  retries: () => number,
+) {
+  let failure: { error: unknown } | undefined;
+  void start(
+    "coding_agent.session.write",
+    {
+      "coding_agent.session.id": sessionId,
+      "coding_agent.session.record_type": record,
+      "coding_agent.session.event_type": event,
+    },
+    (span) => {
       try {
         write();
-        return;
+        span.setAttributes({ "coding_agent.session.bytes": Buffer.byteLength(text) });
       } catch (error) {
-        if (retriesLeft === 0 || !WINDOWS_RETRYABLE.has(errnoOf(error))) throw error;
+        failure = { error };
+        const errno = errnoOf(error);
+        const code =
+          errno === "ENOSPC" ||
+          errno === "EACCES" ||
+          errno === "EPERM" ||
+          errno === "EBUSY" ||
+          errno === "ENOENT"
+            ? errno
+            : "OTHER";
+        span.setAttributes({ "coding_agent.error.code": code });
+        span.setStatus({ status: "error", error: { name: "SessionWriteError", code } });
       }
-      sleep(WINDOWS_RETRY_MS);
-    }
-  };
+      span.setAttributes({ "coding_agent.session.retry_count": retries() });
+    },
+  );
+  if (failure) throw failure.error;
 }
 
 function eventForStorage(event: RunEvent, redact: Redact): RunEvent {
@@ -372,9 +435,9 @@ export function createSessionFile(options: SessionFileOptions): SessionFile {
     trailing: "",
   };
 
-  function appendOrHold(text: string): void {
+  function appendOrHold(text: string, record: RecordType, event?: RunEvent["type"]): void {
     if (held === undefined) {
-      write(() => files.append(path, text));
+      write(() => files.append(path, text), text, record, event);
       return;
     }
     held.trailing += text;
@@ -384,7 +447,7 @@ export function createSessionFile(options: SessionFileOptions): SessionFile {
   function createIfHeld(): void {
     if (held === undefined) return;
     const first = held.header + held.systemPrompt + held.trailing;
-    write(() => files.create(path, first));
+    write(() => files.create(path, first), first, "header");
     held = undefined;
   }
 
@@ -392,7 +455,7 @@ export function createSessionFile(options: SessionFileOptions): SessionFile {
     save(event, submissionId) {
       const text = linesOf(event, submissionId);
       if (text === "") return;
-      appendOrHold(text);
+      appendOrHold(text, "event", event.type);
       if (event.type === "run_started") createIfHeld();
     },
     saveSystemPrompt(prompt, occurredAt) {
@@ -401,29 +464,38 @@ export function createSessionFile(options: SessionFileOptions): SessionFile {
         held.systemPrompt = text;
         return;
       }
-      write(() => files.append(path, text));
+      write(() => files.append(path, text), text, "system_prompt");
     },
     // The naming request starts only after the first run_started is saved, so the file exists.
     saveName(naming, occurredAt) {
       const text = line(nameRecord(naming, occurredAt));
-      write(() => files.append(path, text));
+      write(() => files.append(path, text), text, "name");
     },
-    saveExtensionEntry: (entry) => appendOrHold(line({ record: "extension_entry", ...entry })),
+    saveExtensionEntry: (entry) =>
+      appendOrHold(line({ record: "extension_entry", ...entry }), "extension_entry"),
     saveExtensionMessage: (message) =>
-      appendOrHold(line(extensionMessageRecord(message, options.redact))),
-    saveUsage: (entry) => appendOrHold(line(usageRecord(entry))),
-    saveCompaction: (compaction) => appendOrHold(line({ record: "compaction", ...compaction })),
-    saveSelection: (selection) => appendOrHold(line(selectionRecord(selection))),
+      appendOrHold(line(extensionMessageRecord(message, options.redact)), "extension_message"),
+    saveUsage: (entry) => appendOrHold(line(usageRecord(entry)), "usage"),
+    saveCompaction: (compaction) =>
+      appendOrHold(line({ record: "compaction", ...compaction }), "compaction"),
+    saveSelection: (selection) =>
+      appendOrHold(line(selectionRecord(selection)), "session_model_selected"),
     saveSubmitted(submission) {
-      appendOrHold(line({ record: "coding_task_submitted", ...submission }));
+      appendOrHold(
+        line({ record: "coding_task_submitted", ...submission }),
+        "coding_task_submitted",
+      );
       createIfHeld();
     },
     saveNotStarted: (notStarted) =>
-      appendOrHold(line({ record: "coding_task_not_started", ...notStarted })),
+      appendOrHold(
+        line({ record: "coding_task_not_started", ...notStarted }),
+        "coding_task_not_started",
+      ),
     saveRoutingCallStarted: (call) =>
-      appendOrHold(line({ record: "routing_call_started", ...call })),
+      appendOrHold(line({ record: "routing_call_started", ...call }), "routing_call_started"),
     saveRoutingCallCompleted: (call) =>
-      appendOrHold(line({ record: "routing_call_completed", ...call })),
+      appendOrHold(line({ record: "routing_call_completed", ...call }), "routing_call_completed"),
   };
 }
 
@@ -443,31 +515,42 @@ export function reopenSessionFile(options: ReopenSessionFileOptions): ReopenedSe
   const linesOf = eventLines(line, options.redact);
   let { cutAt } = options;
 
-  function append(text: string): void {
+  function append(text: string, record: RecordType, event?: RunEvent["type"]): void {
     if (text === "") return;
-    write(() =>
-      cutAt === undefined ? files.append(path, text) : files.append(path, `\n${text}`, cutAt),
+    const bytes = cutAt === undefined ? text : `\n${text}`;
+    write(
+      () => (cutAt === undefined ? files.append(path, bytes) : files.append(path, bytes, cutAt)),
+      bytes,
+      record,
+      event,
     );
     cutAt = undefined;
   }
 
   return {
-    save: (event, submissionId) => append(linesOf(event, submissionId)),
+    save: (event, submissionId) => append(linesOf(event, submissionId), "event", event.type),
     saveInterrupted: (run, occurredAt) =>
-      append(line({ record: "interrupted", occurredAt, ...run })),
-    saveSystemPrompt: (prompt, occurredAt) => append(line(systemPromptRecord(prompt, occurredAt))),
+      append(line({ record: "interrupted", occurredAt, ...run }), "interrupted"),
+    saveSystemPrompt: (prompt, occurredAt) =>
+      append(line(systemPromptRecord(prompt, occurredAt)), "system_prompt"),
     // A resumed Session never asks for a name (ADR 0009 §4.10), so this only keeps the contract.
-    saveName: (naming, occurredAt) => append(line(nameRecord(naming, occurredAt))),
-    saveExtensionEntry: (entry) => append(line({ record: "extension_entry", ...entry })),
+    saveName: (naming, occurredAt) => append(line(nameRecord(naming, occurredAt)), "name"),
+    saveExtensionEntry: (entry) =>
+      append(line({ record: "extension_entry", ...entry }), "extension_entry"),
     saveExtensionMessage: (message) =>
-      append(line(extensionMessageRecord(message, options.redact))),
-    saveUsage: (entry) => append(line(usageRecord(entry))),
-    saveCompaction: (compaction) => append(line({ record: "compaction", ...compaction })),
-    saveSelection: (selection) => append(line(selectionRecord(selection))),
-    saveSubmitted: (submission) => append(line({ record: "coding_task_submitted", ...submission })),
+      append(line(extensionMessageRecord(message, options.redact)), "extension_message"),
+    saveUsage: (entry) => append(line(usageRecord(entry)), "usage"),
+    saveCompaction: (compaction) =>
+      append(line({ record: "compaction", ...compaction }), "compaction"),
+    saveSelection: (selection) =>
+      append(line(selectionRecord(selection)), "session_model_selected"),
+    saveSubmitted: (submission) =>
+      append(line({ record: "coding_task_submitted", ...submission }), "coding_task_submitted"),
     saveNotStarted: (notStarted) =>
-      append(line({ record: "coding_task_not_started", ...notStarted })),
-    saveRoutingCallStarted: (call) => append(line({ record: "routing_call_started", ...call })),
-    saveRoutingCallCompleted: (call) => append(line({ record: "routing_call_completed", ...call })),
+      append(line({ record: "coding_task_not_started", ...notStarted }), "coding_task_not_started"),
+    saveRoutingCallStarted: (call) =>
+      append(line({ record: "routing_call_started", ...call }), "routing_call_started"),
+    saveRoutingCallCompleted: (call) =>
+      append(line({ record: "routing_call_completed", ...call }), "routing_call_completed"),
   };
 }

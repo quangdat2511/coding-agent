@@ -17,6 +17,7 @@ import type {
   Message,
   ThinkingLevel,
 } from "@coding-agent/ai";
+import type { TelemetryContext } from "@coding-agent/ai/telemetry";
 import {
   type ChildProcessLauncher,
   createDefaultTools,
@@ -67,6 +68,7 @@ import { transcriptWording } from "./transcript-wording.ts";
 export type { AgentRunExtensionsBinding } from "./extensions/runtime.ts";
 
 export type AgentRunsConfig = Pick<RunConfig, "givenRepoRoot" | "verification"> & {
+  readonly telemetry?: TelemetryContext;
   readonly approvalPolicy: ApprovalPolicy;
   readonly redact?: Redact;
   // Records redacted `@coding-agent/ai` diagnostics into `DiagnosticStore` (ADR 0022 §6.2).
@@ -90,6 +92,7 @@ export type AgentRunConfig = AgentRunsConfig &
 
 // What changes from one Agent Run of a Session to the next.
 export interface AgentRunRequest {
+  readonly telemetry?: TelemetryContext;
   // The system prompt the Session was created with, reused by every Agent Run (ADR 0003 §5).
   readonly systemPrompt: string;
   // The Session's Transcript, which the run starts from. Headless passes none (ADR 0004 §10).
@@ -443,8 +446,10 @@ export async function prepareAgentRuns(
         { retry, enableInstallTelemetry = false }: ReturnType<AgentRunsConfig["getSettings"]>,
         sessionModel: SessionModelConfig = modelConfig,
         sessionId?: string,
+        telemetry = config.telemetry,
       ) =>
         createModelPort({
+          telemetry,
           redact: config.redact,
           ...(config.onAiDiagnostic === undefined
             ? {}
@@ -479,7 +484,7 @@ export async function prepareAgentRuns(
             keptMessagesBudget: settings.compaction.keptMessagesBudget,
             contextWindow: contextWindowWith(settings),
             systemPromptAndToolsTokens,
-          })(request, signal);
+          })({ ...request, telemetry: request.telemetry ?? config.telemetry }, signal);
         },
         open: (request) => {
           const {
@@ -494,7 +499,8 @@ export async function prepareAgentRuns(
           } = request;
           const settings = config.getSettings();
           // A Session can outlive a registration. Bind the current one when each Run opens.
-          const model = portWith(settings, modelConfig, sessionId);
+          const telemetry = request.telemetry ?? config.telemetry;
+          const model = portWith(settings, modelConfig, sessionId, telemetry);
           const lastPhysical = request.compaction?.lastPhysical;
           let sentModelTurn = false;
           const summaryModel: TranscriptCompactorBinding["summaryModel"] =
@@ -553,6 +559,7 @@ export async function prepareAgentRuns(
           const compaction = compactor === undefined ? {} : { compactor };
           if (active === undefined) {
             const opened = openAgentRun({
+              telemetry,
               model: runModel,
               systemPrompt,
               tools,
@@ -579,6 +586,7 @@ export async function prepareAgentRuns(
             },
           };
           const opened = openAgentRun({
+            telemetry,
             model: runModel,
             systemPrompt,
             tools,
@@ -686,6 +694,7 @@ export async function openRun(
   const { systemPrompt, toolNames, skippedInstructions, skillCatalogDiagnostic } = prepared;
   const runs = prepared.withModel(config);
   const opened = runs.open({
+    telemetry: config.telemetry,
     systemPrompt,
     limits: config.limits,
     compaction: { onThrashGuard: config.onThrashGuard },

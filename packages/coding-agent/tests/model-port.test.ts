@@ -8,6 +8,7 @@ import {
   getCacheWarmingRequestOptions,
   type Model,
 } from "@coding-agent/ai";
+import { InMemoryTelemetryContext } from "@coding-agent/ai/telemetry";
 import { BUILD_INFO } from "../src/build-info.ts";
 import { createAddOnlyRedactor } from "../src/diagnostics.ts";
 import type { ProviderId } from "../src/flags.ts";
@@ -963,4 +964,22 @@ describe("Provider Attribution and functional headers", () => {
       });
     },
   );
+});
+
+it("binds warm replays to the Session after the Model Turn settles", async () => {
+  const telemetry = new InMemoryTelemetryContext();
+  const port = createModelPort(configFor("anthropic", "claude-haiku-4-5", { telemetry }));
+  const captured = await telemetry.startSpan({ name: "turn" }, (span) =>
+    port.capture?.(context, { ...request(), telemetry: span }),
+  );
+  if (!captured) throw new Error("expected a captured turn");
+  expect(captured.options).not.toHaveProperty("telemetry");
+  await withProvider(replay("anthropic/tool-call.txt"), async () => {
+    await captured.replay().result();
+  });
+  expect(telemetry.getSpans()[1]).toMatchObject({
+    parentId: null,
+    settled: true,
+    attributes: { "coding_agent.ai.purpose": "cache_warming" },
+  });
 });

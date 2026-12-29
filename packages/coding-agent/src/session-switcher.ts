@@ -1,4 +1,5 @@
 import type { ThinkingLevel } from "@coding-agent/ai";
+import type { TelemetryContext } from "@coding-agent/ai/telemetry";
 import {
   type PreparedAgentRuns,
   type SessionSelection,
@@ -44,6 +45,7 @@ import {
 export type ReadyAgentRuns = Extract<PreparedAgentRuns, { readonly ok: true }>;
 
 export interface SessionSwitcherOptions {
+  readonly telemetry?: TelemetryContext;
   readonly locks: SessionLocks;
   readonly prepared: ReadyAgentRuns;
   readonly check: (model: ModelId) => CheckedModel;
@@ -198,6 +200,7 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
             lock === undefined
               ? undefined
               : createSessionFile({
+                  ...(options.telemetry && { telemetry: options.telemetry }),
                   ...built.builtNow,
                   folder: locks.folder,
                   sessionId,
@@ -215,6 +218,7 @@ export function createSessionSwitcher(options: SessionSwitcherOptions): Interact
       const built = await builtNow("resume");
       if (!built.ok) return failed(built.message);
       const read = await resumeSession({
+        ...(options.telemetry && { telemetry: options.telemetry }),
         locks,
         sessionId,
         builtNow: built.builtNow,
