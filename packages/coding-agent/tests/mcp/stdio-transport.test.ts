@@ -43,6 +43,24 @@ class FakeStdioChild extends EventEmitter implements SpawnedStdioChild {
   }
 }
 
+// The process group that a fake server leads: the server itself and the processes it started.
+// `endsOn` says what ends the latter. Signal 0 only asks whether anyone is left.
+function fakeGroup(child: FakeStdioChild, endsOn?: "SIGTERM" | "SIGKILL") {
+  const signals: string[] = [];
+  let othersAlive = endsOn !== undefined;
+  return {
+    signals,
+    killProcess: (pid: number, signal: "SIGTERM" | "SIGKILL" | 0) => {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        if (!othersAlive) throw new Error("ESRCH");
+      }
+      if (signal === 0) return;
+      signals.push(`${pid}:${signal}`);
+      if (signal === endsOn || signal === "SIGKILL") othersAlive = false;
+    },
+  };
+}
+
 describe("mcp/stdio-transport", () => {
   const tempDirs: string[] = [];
 
@@ -86,6 +104,8 @@ describe("mcp/stdio-transport", () => {
         return child;
       },
       killProcess: (pid, sig) => {
+        if (child.signalCode !== null) throw new Error("ESRCH");
+        if (sig === 0) return;
         events.push(`kill:${pid}:${sig}`);
         if (sig === "SIGKILL") {
           child.complete(null, "SIGKILL");
@@ -101,29 +121,62 @@ describe("mcp/stdio-transport", () => {
     expect(events).toEqual(["stdin-end", "kill:-4242:SIGTERM", "kill:-4242:SIGKILL"]);
   });
 
-  test("POSIX teardown stops early when child exits after stdin close", async () => {
-    const child = new FakeStdioChild(5151);
-    const signals: string[] = [];
+  test.each([
+    { left: "nothing", endsOn: undefined, expected: [] },
+    {
+      left: "a process that SIGTERM ends",
+      endsOn: "SIGTERM" as const,
+      expected: ["-5151:SIGTERM"],
+    },
+    {
+      left: "a process that ignores SIGTERM",
+      endsOn: "SIGKILL" as const,
+      expected: ["-5151:SIGTERM", "-5151:SIGKILL"],
+    },
+  ])(
+    "POSIX teardown of a server that exits after stdin close and leaves $left",
+    async ({ endsOn, expected }) => {
+      const child = new FakeStdioChild(5151);
+      const group = fakeGroup(child, endsOn);
+      child.stdin.on("finish", () => {
+        setTimeout(() => child.complete(0, null), 5);
+      });
 
-    child.stdin.on("finish", () => {
-      setTimeout(() => child.complete(0, null), 5);
-    });
+      const transport = new McpStdioTransport({
+        serverName: "graceful",
+        command: "fake-mcp",
+        platform: "darwin",
+        stdinCloseGraceMs: 100,
+        sigtermGraceMs: 100,
+        spawnProcess: () => child,
+        killProcess: group.killProcess,
+      });
 
+      await transport.start();
+      await transport.close();
+      expect(group.signals).toEqual([...expected]);
+    },
+  );
+
+  test("POSIX teardown of a server that exits on SIGTERM kills what ignored it", async () => {
+    const child = new FakeStdioChild(6161);
+    const group = fakeGroup(child, "SIGKILL");
     const transport = new McpStdioTransport({
-      serverName: "graceful",
+      serverName: "sigterm",
       command: "fake-mcp",
-      platform: "darwin",
-      stdinCloseGraceMs: 100,
-      sigtermGraceMs: 100,
+      platform: "linux",
+      stdinCloseGraceMs: 25,
+      sigtermGraceMs: 25,
       spawnProcess: () => child,
-      killProcess: (pid, sig) => {
-        signals.push(`${pid}:${sig}`);
+      killProcess: (pid, signal) => {
+        group.killProcess(pid, signal);
+        if (signal === "SIGTERM") child.complete(null, "SIGTERM");
       },
     });
 
     await transport.start();
     await transport.close();
-    expect(signals).toEqual([]);
+    expect(group.signals).toEqual(["-6161:SIGTERM", "-6161:SIGKILL"]);
   });
 
   test("Windows teardown spawns detached:false, windowsHide:true and invokes taskkill /T /F /PID", async () => {

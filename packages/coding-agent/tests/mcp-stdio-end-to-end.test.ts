@@ -343,6 +343,25 @@ describe("closing real stdio servers", () => {
     TEST_MS,
   );
 
+  // Windows cannot reach a process whose parent already exited (ADR 0021 §5.5).
+  it.skipIf(onWindows)(
+    "ends the process that such a server started and left behind",
+    async () => {
+      await withDocs({ behavior: { tools: [], startsProcess: true } }, async ({ agent, docs }) => {
+        await awaitMcpStatus(agent, "MCP: 1/1");
+        const pids = await processesOf(docs);
+        expect(pids.map(isAlive)).toEqual([true, true]);
+        try {
+          await quit(agent);
+          await eventually(() => !pids.some(isAlive), "end of both processes");
+        } finally {
+          for (const pid of pids.filter(isAlive)) process.kill(pid, "SIGKILL");
+        }
+      });
+    },
+    TEST_MS,
+  );
+
   it(
     "ends servers that ignore it in parallel, with the processes they started",
     async () => {
