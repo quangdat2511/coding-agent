@@ -2,7 +2,11 @@ import { expect, test } from "bun:test";
 import { stream as anthropic } from "../src/api/anthropic-responses.ts";
 import { stream as google } from "../src/api/google-generate-content.ts";
 import { stream as openai } from "../src/api/openai-responses.ts";
-import { AI_TELEMETRY_SCHEMA, InMemoryTelemetryContext } from "../src/telemetry/index.ts";
+import {
+  AI_TELEMETRY_SCHEMA,
+  InMemoryTelemetryContext,
+  NOOP_TELEMETRY_CONTEXT,
+} from "../src/telemetry/index.ts";
 import { assertRecordedSpansMatchSchemas } from "../src/telemetry/testing/index.ts";
 import { loadFixture, sseResponse, withFixtureFetch } from "./fixtures/fixture-fetch.ts";
 
@@ -58,4 +62,46 @@ test("the terminal request error is settled and scrubbed when result rejects", a
       expect(JSON.stringify(telemetry.getSpans())).not.toContain("secret");
     },
   );
+});
+
+test("disabled streaming skips telemetry metadata even for the explicit no-op", async () => {
+  await withFixtureFetch(
+    async () => sseResponse(loadFixture("google/text-streaming.txt")),
+    async () => {
+      for (const telemetry of [undefined, NOOP_TELEMETRY_CONTEXT]) {
+        const result = await google(
+          { provider: "google", id: "model", name: "model" },
+          { messages: [] },
+          {
+            telemetry,
+            apiKey: "secret",
+            get telemetryPurpose(): never {
+              throw new Error("metadata inspected");
+            },
+          },
+        ).result();
+        expect(result.finishReason.reason).toBe("end_turn");
+      }
+    },
+  );
+});
+
+test("an aborted credential lookup settles the request even before transport starts", async () => {
+  const telemetry = new InMemoryTelemetryContext();
+  const abort = new AbortController();
+  const key = Promise.withResolvers<string>();
+  const response = google(
+    { provider: "google", id: "model", name: "model" },
+    { messages: [] },
+    { telemetry, apiKey: key.promise, signal: abort.signal },
+  );
+  abort.abort("private reason");
+  await Promise.resolve();
+  expect(telemetry.getSpans()[0]).toMatchObject({
+    settled: true,
+    status: { status: "error", error: { code: "aborted" } },
+  });
+  key.reject(new Error("private credential"));
+  await response.result().catch(() => {});
+  expect(JSON.stringify(telemetry.getSpans())).not.toContain("private");
 });

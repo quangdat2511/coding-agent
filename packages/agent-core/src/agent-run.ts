@@ -915,7 +915,11 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
         return "settled";
       }
 
-      trace?.startTool(toolCall, preflight.ok ? preflight.tool.mutation : undefined);
+      trace?.prepareTool(
+        toolCall,
+        preflightContext.toolNames,
+        preflight.ok ? preflight.tool.mutation : undefined,
+      );
       const mutating = preflight.ok && preflight.tool.mutation === "mutating";
       const remaining = queue.slice(index + 1);
 

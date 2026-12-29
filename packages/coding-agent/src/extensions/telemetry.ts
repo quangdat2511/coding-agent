@@ -1,4 +1,6 @@
 import type { TelemetrySchemaDefinition } from "@coding-agent/ai/telemetry";
+import { createTypedSpanStarter, type TelemetryContext } from "@coding-agent/ai/telemetry";
+import { ExtensionTimeoutError } from "./timeout.ts";
 export const HOOK_SCHEMA = {
   version: 1,
   spans: {
@@ -55,3 +57,68 @@ export const HOOK_SCHEMA = {
     },
   },
 } as const satisfies TelemetrySchemaDefinition;
+
+type HookName =
+  (typeof HOOK_SCHEMA.spans)["coding_agent.extension.hook"]["startAttributes"]["coding_agent.extension.hook"]["values"][number];
+
+// Only the runner reads Extension results. Inspecting a getter again could change
+// the decision that authorizes a Tool Call.
+export function createHookTracer(context: TelemetryContext | undefined, sessionId: () => string) {
+  if (!context || context.disabled) return undefined;
+  const start = createTypedSpanStarter(context, [HOOK_SCHEMA]);
+  return (extensionId: string, hook: HookName, signal?: AbortSignal) => {
+    const done = Promise.withResolvers<void>();
+    let outcome: "completed" | "blocked" | "timed_out" | "failed" = "completed";
+    let code: "invalid_result" | "exception" | "timeout" | undefined;
+    let finish!: () => void;
+    function abort() {
+      outcome = "failed";
+      finish();
+    }
+    void start(
+      "coding_agent.extension.hook",
+      {
+        "coding_agent.extension.id": extensionId,
+        "coding_agent.extension.hook": hook,
+        "coding_agent.session.id": sessionId(),
+      },
+      (span) => {
+        finish = () => {
+          finish = () => {};
+          signal?.removeEventListener("abort", abort);
+          span.setAttributes({
+            "coding_agent.extension.outcome": outcome,
+            "coding_agent.error.type": code,
+          });
+          if (outcome === "failed" && !code) span.setStatus({ status: "error" });
+          if (code) span.setStatus({ status: "error", error: { name: "ExtensionError", code } });
+          done.resolve();
+        };
+        signal?.addEventListener("abort", abort, { once: true });
+        if (signal?.aborted) abort();
+        return done.promise;
+      },
+    );
+    return {
+      blocked() {
+        outcome = "blocked";
+      },
+      invalid() {
+        outcome = "failed";
+        code = "invalid_result";
+      },
+      error(error: unknown) {
+        if (error instanceof ExtensionTimeoutError) {
+          code = "timeout";
+          outcome = "timed_out";
+        } else {
+          outcome = "failed";
+          code = "exception";
+        }
+      },
+      [Symbol.dispose]() {
+        finish();
+      },
+    };
+  };
+}

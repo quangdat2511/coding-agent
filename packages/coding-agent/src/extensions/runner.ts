@@ -8,7 +8,6 @@ import type {
   ToolRegistry,
 } from "@coding-agent/agent-core";
 import type { TelemetryContext } from "@coding-agent/ai/telemetry";
-import { createTypedSpanStarter } from "@coding-agent/ai/telemetry";
 import type { TSchema } from "typebox";
 import type { ExtensionSource } from "./discovery.ts";
 import { sanitizeErrorMessage } from "./errors.ts";
@@ -47,7 +46,7 @@ import {
   type ExtensionHookEventName,
   type ExtensionHookRegistration,
 } from "./staging.ts";
-import { HOOK_SCHEMA } from "./telemetry.ts";
+import { createHookTracer } from "./telemetry.ts";
 import { ExtensionTimeoutError, runWithTimeout } from "./timeout.ts";
 
 export const DEFAULT_SESSION_START_TIMEOUT_MS = 10_000;
@@ -643,50 +642,6 @@ const DEFAULT_COMMAND_ACTIONS_PORT: ExtensionCommandActionsPort = {
   sendMessage: async () => COMMAND_ACTIONS_UNAVAILABLE,
 };
 
-type HookName =
-  (typeof HOOK_SCHEMA.spans)["coding_agent.extension.hook"]["startAttributes"]["coding_agent.extension.hook"]["values"][number];
-
-function hookOutcome(hook: HookName, value: unknown) {
-  if (hook === "command_completion")
-    return typeof value === "symbol" || validateCompletionItems(value).ok ? "completed" : "failed";
-  if (hook === "system_prompt_section") return typeof value === "string" ? "completed" : "failed";
-  if (value === undefined) return "completed";
-  if (
-    hook !== "input" &&
-    hook !== "tool_call" &&
-    hook !== "cache_warming_decision" &&
-    hook !== "resources_discover"
-  )
-    return "completed";
-  if (!value || typeof value !== "object" || Array.isArray(value)) return "failed";
-  const result = value as Record<string, unknown>;
-  switch (hook) {
-    case "tool_call":
-      return result.block === true
-        ? "blocked"
-        : result.block === undefined || result.block === false
-          ? "completed"
-          : "failed";
-    case "input":
-      return result.action === "handled"
-        ? "blocked"
-        : result.action === "continue" ||
-            (result.action === "transform" && typeof result.text === "string")
-          ? "completed"
-          : "failed";
-    case "cache_warming_decision":
-      return result.action === undefined || result.action === "warm" || result.action === "stop"
-        ? "completed"
-        : "failed";
-    case "resources_discover":
-      return result.skillPaths === undefined ||
-        (Array.isArray(result.skillPaths) &&
-          result.skillPaths.every((path) => typeof path === "string" && path.trim()))
-        ? "completed"
-        : "failed";
-  }
-}
-
 export function createExtensionRunner(options: CreateExtensionRunnerOptions): ExtensionRunner {
   const extensions: RegisteredExtensionState[] = [];
   const extensionsById = new Map<string, RegisteredExtensionState>();
@@ -708,46 +663,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
     options.commandCompletionTimeoutMs ?? DEFAULT_COMMAND_COMPLETION_TIMEOUT_MS;
 
   let currentSessionId = options.sessionId;
-  const start =
-    options.telemetry && !options.telemetry.disabled
-      ? createTypedSpanStarter(options.telemetry, [HOOK_SCHEMA])
-      : undefined;
-  function invoke<T>(extensionId: string, hook: HookName, call: () => T | Promise<T>) {
-    if (!start) return call();
-    return start(
-      "coding_agent.extension.hook",
-      {
-        "coding_agent.extension.id": extensionId,
-        "coding_agent.extension.hook": hook,
-        "coding_agent.session.id": currentSessionId,
-      },
-      async (span) => {
-        try {
-          const value = await call();
-          const outcome = hookOutcome(hook, value);
-          span.setAttributes({ "coding_agent.extension.outcome": outcome });
-          if (outcome === "failed") {
-            span.setAttributes({ "coding_agent.error.type": "invalid_result" });
-            span.setStatus({
-              status: "error",
-              error: { name: "ExtensionError", code: "invalid_result" },
-            });
-          }
-          return value;
-        } catch (error) {
-          const timedOut = error instanceof ExtensionTimeoutError;
-          const code = timedOut ? "timeout" : "exception";
-          span.setAttributes({
-            "coding_agent.extension.outcome": timedOut ? "timed_out" : "failed",
-            "coding_agent.error.type": code,
-          });
-          span.setStatus({ status: "error", error: { name: "ExtensionError", code } });
-          throw error;
-        }
-      },
-    );
-  }
-
+  const beginHook = createHookTracer(options.telemetry, () => currentSessionId);
   let activeRunId: string | undefined;
   let activeRunSignal: AbortSignal | undefined;
   let observersStopped = false;
@@ -1463,15 +1379,15 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
           );
           break;
         }
+        using trace = beginHook?.(extensionId, "session_shutdown");
         try {
-          await invoke(extensionId, "session_shutdown", () =>
-            runWithTimeout(
-              () => handler(event, ctx),
-              remainingMs,
-              `Extension "${extensionId}" session_shutdown hook`,
-            ),
+          await runWithTimeout(
+            () => handler(event, ctx),
+            remainingMs,
+            `Extension "${extensionId}" session_shutdown hook`,
           );
         } catch (error) {
+          trace?.error(error);
           emitIssue(
             extensionId,
             "session_shutdown",
@@ -1510,15 +1426,15 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       const handlers = snapshotHandlers("session_start");
       for (const { extensionId, handler } of handlers) {
         const ctx = getHookContextWithoutDialogs(extensionId, "session_start");
+        using trace = beginHook?.(extensionId, "session_start");
         try {
-          await invoke(extensionId, "session_start", () =>
-            runWithTimeout(
-              () => handler(event, ctx),
-              sessionStartTimeoutMs,
-              `Extension "${extensionId}" session_start hook`,
-            ),
+          await runWithTimeout(
+            () => handler(event, ctx),
+            sessionStartTimeoutMs,
+            `Extension "${extensionId}" session_start hook`,
           );
         } catch (error) {
+          trace?.error(error);
           emitIssue(
             extensionId,
             "session_start",
@@ -1540,15 +1456,15 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       for (const { extensionId, handler } of handlers) {
         const ctx = getHookContextWithoutDialogs(extensionId, "input", { canSetWorkingMessage });
         let outcome: unknown;
+        using trace = beginHook?.(extensionId, "input");
         try {
-          outcome = await invoke(extensionId, "input", () =>
-            runWithTimeout(
-              () => handler({ text: currentText, kind: event.kind }, ctx),
-              inputTimeoutMs,
-              `Extension "${extensionId}" input hook`,
-            ),
+          outcome = await runWithTimeout(
+            () => handler({ text: currentText, kind: event.kind }, ctx),
+            inputTimeoutMs,
+            `Extension "${extensionId}" input hook`,
           );
         } catch (error) {
+          trace?.error(error);
           emitIssue(
             extensionId,
             "input",
@@ -1558,16 +1474,20 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
         }
 
         if (outcome === undefined || outcome === null || typeof outcome !== "object") {
+          if (outcome !== undefined) trace?.invalid();
           continue;
         }
         const record = outcome as Record<string, unknown>;
-        if (record.action === "handled") {
+        const action = record.action;
+        if (action === "handled") {
+          trace?.blocked();
           return { action: "handled" };
         }
-        if (record.action === "transform" && typeof record.text === "string") {
-          currentText = record.text;
+        const text = action === "transform" ? record.text : undefined;
+        if (typeof text === "string") {
+          currentText = text;
           transformed = true;
-        }
+        } else if (action !== "continue") trace?.invalid();
       }
 
       return { action: "continue", text: currentText, transformed };
@@ -1618,18 +1538,18 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
               if (signal.aborted) abortHandler();
             })
           : undefined;
+        using trace = beginHook?.(extensionId, "cache_warming_decision");
         try {
-          outcome = await invoke(extensionId, "cache_warming_decision", () =>
-            runWithTimeout(
-              () =>
-                aborted === undefined
-                  ? handler(frozenEvent, ctx)
-                  : Promise.race([handler(frozenEvent, ctx), aborted]),
-              cacheWarmingDecisionTimeoutMs,
-              `Extension "${extensionId}" cache_warming_decision hook`,
-            ),
+          outcome = await runWithTimeout(
+            () =>
+              aborted === undefined
+                ? handler(frozenEvent, ctx)
+                : Promise.race([handler(frozenEvent, ctx), aborted]),
+            cacheWarmingDecisionTimeoutMs,
+            `Extension "${extensionId}" cache_warming_decision hook`,
           );
         } catch (error) {
+          trace?.error(error);
           if (signal?.aborted) {
             return fallback;
           }
@@ -1650,12 +1570,13 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
         }
 
         if (outcome === undefined || outcome === null || typeof outcome !== "object") {
+          if (outcome !== undefined) trace?.invalid();
           continue;
         }
         const candidate = (outcome as Record<string, unknown>).action;
         if (candidate === "warm" || candidate === "stop") {
           resolvedAction = candidate;
-        }
+        } else if (candidate !== undefined) trace?.invalid();
       }
 
       if (isShortCircuited()) {
@@ -1696,19 +1617,29 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
           if (isShortCircuited()) {
             return [];
           }
+          using trace = beginHook?.(extensionId, "resources_discover");
           try {
-            const outcome = await invoke(extensionId, "resources_discover", () =>
-              runWithTimeout(
-                () => handler(frozenEvent, ctx),
-                resourcesDiscoverTimeoutMs,
-                `Extension "${extensionId}" resources_discover hook`,
-              ),
+            const outcome = await runWithTimeout(
+              () => handler(frozenEvent, ctx),
+              resourcesDiscoverTimeoutMs,
+              `Extension "${extensionId}" resources_discover hook`,
             );
             if (isShortCircuited()) {
               return [];
             }
-            collectResourcesDiscoverSkillPaths(extensionId, outcome, skillPaths, emitIssue);
+            collectResourcesDiscoverSkillPaths(
+              extensionId,
+              outcome,
+              skillPaths,
+              trace
+                ? (...args) => {
+                    trace.invalid();
+                    emitIssue(...args);
+                  }
+                : emitIssue,
+            );
           } catch (error) {
+            trace?.error(error);
             if (isShortCircuited()) {
               return [];
             }
@@ -1756,11 +1687,13 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
                 input: cloneToolInput(input),
               };
               let outcome: unknown;
+              using trace = beginHook?.(extensionId, "tool_call", prepCtx.signal);
               try {
                 // No extra timer inside an Agent Run (ADR 0011 §4.3); bounded by RunLimits and
                 // Cancellation Grace Period via `prepCtx.signal`.
-                outcome = await invoke(extensionId, "tool_call", () => handler(event, ctx));
+                outcome = await handler(event, ctx);
               } catch (error) {
+                trace?.error(error);
                 const detail = sanitizeErrorMessage(error, redact, "extension error");
                 const message = `Extension "${extensionId}" tool_call hook failed (fail-closed): ${detail}`;
                 emitIssue(extensionId, "tool_call", message);
@@ -1777,6 +1710,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
                 typeof outcome === "object" &&
                 (outcome as Record<string, unknown>).block === true
               ) {
+                trace?.blocked();
                 const rawReason = (outcome as Record<string, unknown>).reason;
                 const reason =
                   typeof rawReason === "string" && rawReason.trim().length > 0
@@ -1834,15 +1768,15 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       const rendered: RenderedSystemPromptSection[] = [];
       for (const { extensionId, section } of snapshot) {
         let content: unknown;
+        using trace = beginHook?.(extensionId, "system_prompt_section");
         try {
-          content = await invoke(extensionId, "system_prompt_section", () =>
-            runWithTimeout(
-              () => section.render({ repoRoot: ctx.repoRoot, reason: ctx.reason }),
-              systemPromptSectionTimeoutMs,
-              `Extension "${extensionId}" system prompt section "${section.id}"`,
-            ),
+          content = await runWithTimeout(
+            () => section.render({ repoRoot: ctx.repoRoot, reason: ctx.reason }),
+            systemPromptSectionTimeoutMs,
+            `Extension "${extensionId}" system prompt section "${section.id}"`,
           );
         } catch (error) {
+          trace?.error(error);
           emitIssue(
             extensionId,
             "system_prompt_section",
@@ -1852,6 +1786,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
         }
 
         if (typeof content !== "string" || content.length === 0) {
+          if (typeof content !== "string") trace?.invalid();
           continue;
         }
         rendered.push({
@@ -1904,9 +1839,11 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
           },
         }) as ExtensionContext,
       );
+      using trace = beginHook?.(extensionId, "shortcut", runnerAbortController.signal);
       try {
-        await invoke(extensionId, "shortcut", () => shortcut.handler(ctx));
+        await shortcut.handler(ctx);
       } catch (error) {
+        trace?.error(error);
         emitIssue(
           parsed.extensionId,
           "shortcut",
@@ -1950,19 +1887,19 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
 
       const ABORTED_SENTINEL = Symbol("aborted");
       let outcome: unknown;
+      using trace = beginHook?.(extensionId, "command_completion");
       try {
-        outcome = await invoke(extensionId, "command_completion", () =>
-          raceWithAbort(
-            runWithTimeout(
-              () => provider(argumentPrefix),
-              commandCompletionTimeoutMs,
-              `Extension "${extensionId}" command "/${name}" getArgumentCompletions`,
-            ),
-            cancelSignal,
-            () => ABORTED_SENTINEL,
+        outcome = await raceWithAbort(
+          runWithTimeout(
+            () => provider(argumentPrefix),
+            commandCompletionTimeoutMs,
+            `Extension "${extensionId}" command "/${name}" getArgumentCompletions`,
           ),
+          cancelSignal,
+          () => ABORTED_SENTINEL,
         );
       } catch (error) {
+        trace?.error(error);
         if (cancelSignal.aborted || invalidated || shutdownPromise !== undefined) {
           return null;
         }
@@ -1986,6 +1923,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
 
       const validated = validateCompletionItems(outcome);
       if (!validated.ok) {
+        trace?.invalid();
         emitDiagnosticOnly(
           extensionId,
           "command_completion",
@@ -2020,6 +1958,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       const displayName = invokedName ?? name;
 
       return (async () => {
+        let commandTrace: ReturnType<NonNullable<typeof beginHook>> | undefined;
         try {
           // Yield so dispatchCommand() never runs extension code synchronously on the caller's stack.
           await Promise.resolve();
@@ -2027,10 +1966,10 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
             return;
           }
           // No fixed wall-clock timeout: bounded by per-invocation ctx.signal on reload/shutdown.
-          await invoke(extensionId, "command", () =>
-            command.handler(args, createCommandContext(extensionId, invocation)),
-          );
+          commandTrace = beginHook?.(extensionId, "command", invocation.controller.signal);
+          await command.handler(args, createCommandContext(extensionId, invocation));
         } catch (error) {
+          commandTrace?.error(error);
           const message = `Extension "${extensionId}" command "/${displayName}" failed: ${sanitizeErrorMessage(error, redact, "extension error")}`;
           if (invocation.controller.signal.aborted) {
             // Abort-driven rejections (for example, `ctx.waitForIdle()` rejecting on reload or
@@ -2040,6 +1979,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
             emitIssue(extensionId, "command", message);
           }
         } finally {
+          commandTrace?.[Symbol.dispose]();
           inFlightCommands.delete(invocation);
         }
       })();

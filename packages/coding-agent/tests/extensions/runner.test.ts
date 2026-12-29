@@ -6,6 +6,7 @@ import type {
   ToolRegistry,
   WorkspaceResolver,
 } from "@coding-agent/agent-core";
+import { InMemoryTelemetryContext } from "@coding-agent/ai/telemetry";
 import type {
   ExtensionContext,
   ExtensionEntry,
@@ -2465,4 +2466,44 @@ describe("ExtensionRunner — resources_discover hook (ADR 0015 §5)", () => {
     expect(secondCalled).toBe(false);
     expect(diagnostics).toEqual([]);
   });
+});
+
+it("observes the guard decision once and closes abandoned hooks on abort", async () => {
+  const telemetry = new InMemoryTelemetryContext();
+  const runner = createExtensionRunner({
+    telemetry,
+    sessionId: "s",
+    repoRoot: REPO_ROOT,
+    hasUI: false,
+    ui: createStubUI(),
+    cancelRun: async () => false,
+  });
+  const tx = runner.beginExtensionLoad("guard", "user");
+  let reads = 0;
+  const held = Promise.withResolvers<void>();
+  tx.api.on("tool_call", (event) => {
+    if (event.input.command === "wait") return held.promise;
+    return {
+      get block(): true {
+        if (reads++) throw new Error("read twice");
+        return true;
+      },
+      reason: "blocked",
+    };
+  });
+  tx.commit();
+  const tool = runner.decorateTool(createBaseTool("bash"));
+  const abort = new AbortController();
+  const ctx = { workspace: createStubWorkspace(), signal: abort.signal };
+  expect(await tool.prepare({ command: "test" }, ctx)).toMatchObject({
+    ok: false,
+    code: "PERMISSION_DENIED",
+  });
+  expect(reads).toBe(1);
+  const pending = tool.prepare({ command: "wait" }, ctx);
+  abort.abort();
+  await Promise.resolve();
+  expect(telemetry.getSpans().map((s) => s.settled)).toEqual([true, true]);
+  held.resolve();
+  await pending;
 });

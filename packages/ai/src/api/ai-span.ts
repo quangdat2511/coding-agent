@@ -58,7 +58,6 @@ function observe(span: SchemaTelemetrySpan<Request>, signal?: AbortSignal) {
   if (signal?.aborted) end();
   return {
     settled: done.promise,
-
     attempt,
     response,
     async fetch(...args: Parameters<typeof fetchWithoutAuthRetry>) {
@@ -93,13 +92,19 @@ function observe(span: SchemaTelemetrySpan<Request>, signal?: AbortSignal) {
     },
     error(error: unknown, overflow?: string) {
       if (overflow) fail("context_overflow");
-      else if (
-        error instanceof Error &&
-        typeof error.name === "string" &&
-        error.name.includes("Timeout")
-      )
-        fail("timeout");
-      else fail(attempts ? classify(status) : "unknown");
+      else {
+        let code: Failure = attempts ? classify(status) : "unknown";
+        try {
+          if (error instanceof Error) {
+            const name = error.name;
+            if (name === "AbortError" || name === "APIUserAbortError") code = "aborted";
+            else if (typeof name === "string" && name.includes("Timeout")) code = "timeout";
+          }
+        } catch {
+          /* Classification must never suppress the stream's error event. */
+        }
+        fail(code);
+      }
       end();
     },
   };

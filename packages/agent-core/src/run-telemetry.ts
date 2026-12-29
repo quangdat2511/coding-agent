@@ -60,6 +60,17 @@ export function createRunTelemetry(
     calls = 0,
     skipped = 0;
   let recovering = false;
+  let preparedMutation: ToolMutation | undefined;
+  function startTool(callId: string) {
+    tool = open(turn.span, "coding_agent.tool", {
+      ...runId,
+      "coding_agent.turn.id": turnId,
+      "coding_agent.tool.call_id": callId,
+      "coding_agent.tool.name": toolName,
+    });
+    tool.span.setAttributes({ "coding_agent.tool.mutation": preparedMutation });
+    return tool.span;
+  }
   function observe(event: RunEvent, state: AgentState) {
     if (event.type === "run_started" || (!run && event.type === "cancellation_requested")) {
       run = open(context, "coding_agent.run", {
@@ -123,14 +134,16 @@ export function createRunTelemetry(
           event.data.failure?.code,
         );
         break;
+      case "tool_execution_started":
+        if (!tool) startTool(event.data.toolCallId);
+        break;
       case "approval_requested":
-        if (tool)
-          approval = open(tool.span, "coding_agent.approval", {
-            "coding_agent.approval.id": event.data.approvalId,
-            "coding_agent.tool.call_id": event.data.toolCallId,
-            "coding_agent.tool.name": toolName,
-            "coding_agent.approval.policy": event.data.policy,
-          });
+        approval = open(startTool(event.data.toolCallId), "coding_agent.approval", {
+          "coding_agent.approval.id": event.data.approvalId,
+          "coding_agent.tool.call_id": event.data.toolCallId,
+          "coding_agent.tool.name": toolName,
+          "coding_agent.approval.policy": event.data.policy,
+        });
         break;
       case "approval_resolved":
         approval.finish({
@@ -140,8 +153,14 @@ export function createRunTelemetry(
         break;
       case "tool_call_completed": {
         const { outcome, result } = event.data;
-        if (outcome === "skipped") skipped++;
-        else calls++;
+        // A cancelled Approval already owns a live Tool span. Only untouched
+        // queued calls are skipped for telemetry, even when no execution began.
+        if (outcome === "skipped" && !tool) {
+          skipped++;
+          break;
+        }
+        if (!tool) startTool(event.data.toolCallId);
+        calls++;
         tool?.finish(
           {
             "coding_agent.tool.outcome": outcome === "skipped" ? "cancelled" : outcome,
@@ -204,15 +223,9 @@ export function createRunTelemetry(
     recovering() {
       recovering = true;
     },
-    startTool(call: NormalizedToolCall, mutation?: ToolMutation) {
-      toolName = call.name;
-      tool = open(turn.span, "coding_agent.tool", {
-        ...runId,
-        "coding_agent.turn.id": turnId,
-        "coding_agent.tool.call_id": call.id,
-        "coding_agent.tool.name": call.name,
-      });
-      tool.span.setAttributes({ "coding_agent.tool.mutation": mutation });
+    prepareTool(call: NormalizedToolCall, names: readonly string[], mutation?: ToolMutation) {
+      toolName = names.includes(call.name) ? call.name : "unknown";
+      preparedMutation = mutation;
     },
   };
 }

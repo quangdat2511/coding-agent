@@ -12,6 +12,7 @@ import {
   textMessage,
   textTurn,
   toolCallTurn,
+  waitForEvent,
 } from "./kit/index.ts";
 
 test("records nested Approval and Verification without task or tool data", async () => {
@@ -94,4 +95,53 @@ test("automatic compaction settles before a run reaches its turn limit", async (
       "coding_agent.compaction.messages_after": 2,
     },
   });
+});
+
+test("cancelling Approval closes the active Tool and skips the untouched queue", async () => {
+  const telemetry = new InMemoryTelemetryContext();
+  const { config } = createTestKit({
+    tools: [fakeWriteTool()],
+    model: {
+      turns: [
+        toolCallTurn(
+          { toolCallId: "first", name: "write", input: { path: "secret" } },
+          { toolCallId: "second", name: "write", input: { path: "secret" } },
+        ),
+      ],
+    },
+  });
+  const run = openRunWith({ ...config, telemetry });
+  await run.dispatch({ type: "start", task: { objective: "secret" } });
+  await waitForEvent(run, "approval_requested");
+  await run.dispatch({ type: "cancel" });
+  await run.result();
+  const spans = telemetry.getSpans();
+  assertRecordedSpansMatchSchemas(spans, [AGENT_CORE_TELEMETRY_SCHEMA]);
+  expect(spans.map((s) => s.endSequence)).toEqual([4, 3, 2, 1]);
+  expect(spans[1]?.attributes).toMatchObject({
+    "coding_agent.turn.skipped_tool_call_count": 1,
+    "coding_agent.turn.tool_call_count": 1,
+  });
+  expect(spans[2]?.attributes["coding_agent.tool.outcome"]).toBe("cancelled");
+});
+
+test("an unregistered model-supplied Tool name cannot inject a path or command", async () => {
+  const telemetry = new InMemoryTelemetryContext();
+  const { config } = createTestKit({
+    model: {
+      turns: [
+        toolCallTurn({ toolCallId: "one", name: "echo /private/path", input: {} }),
+        textTurn("done"),
+      ],
+    },
+  });
+  const run = openRunWith({ ...config, telemetry });
+  await run.dispatch({ type: "start", task: { objective: "secret" } });
+  await run.result();
+  expect(
+    telemetry.getSpans().find((s) => s.name === "coding_agent.tool")?.attributes[
+      "coding_agent.tool.name"
+    ],
+  ).toBe("unknown");
+  expect(JSON.stringify(telemetry.getSpans())).not.toContain("private");
 });

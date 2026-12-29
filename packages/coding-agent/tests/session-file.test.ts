@@ -844,3 +844,35 @@ it("traces physical writes, counts Windows retries and rethrows the same disk er
   });
   expect(JSON.stringify(spans)).not.toContain(secret);
 });
+
+it("preserves a disk exception even when its error code cannot be read", () => {
+  const telemetry = new InMemoryTelemetryContext();
+  const failure = {
+    get code(): never {
+      throw new Error(secret);
+    },
+  };
+  const file = reopenSessionFile({
+    path: "private",
+    sessionId: "s",
+    telemetry,
+    redact: (t) => t,
+    files: {
+      create() {},
+      append() {
+        throw failure;
+      },
+    },
+  });
+  let caught: unknown;
+  try {
+    file.save(runStarted);
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught === failure).toBe(true);
+  expect(telemetry.getSpans()[0]?.status).toEqual({
+    status: "error",
+    error: { name: "SessionWriteError", code: "OTHER" },
+  });
+});
