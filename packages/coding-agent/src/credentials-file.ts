@@ -25,7 +25,6 @@ import { replaceFile } from "./settings/replace-file.ts";
 import { SettingsStorageError } from "./settings/storage.ts";
 
 export const CREDENTIALS_REFRESH_MARGIN_MS = 5 * 60_000;
-const REFRESH_MARGIN_MS = CREDENTIALS_REFRESH_MARGIN_MS;
 const REFRESH_TIMEOUT_MS = 15_000;
 // Sign-in and sign-out can queue behind an exchange and its atomic write.
 const CREDENTIALS_WRITE_LOCK_WAIT_MS = REFRESH_TIMEOUT_MS + 5_000;
@@ -82,19 +81,16 @@ function fileError(path: string, reason: string): CredentialsFileResult {
   };
 }
 
-function unfitFile(path: string, found: Stats | BigIntStats): CredentialsFileResult | undefined {
+function unfitFile(path: string, found: BigIntStats): CredentialsFileResult | undefined {
   if (!found.isFile()) return fileError(path, "is not a regular file");
-  const mode = typeof found.mode === "bigint" ? Number(found.mode) : found.mode;
-  if (process.platform !== "win32" && (mode & 0o044) !== 0) {
+  if (process.platform !== "win32" && (Number(found.mode) & 0o044) !== 0) {
     return {
       status: "file_error",
       notice: `Ignored ${FILE_NAME}: other users can read it. Run chmod 600 on it.`,
       refusal: `invalid configuration: ${path} is readable by group or other`,
     };
   }
-  const tooLarge =
-    typeof found.size === "bigint" ? found.size > BigInt(MAX_BYTES) : found.size > MAX_BYTES;
-  if (tooLarge) return fileError(path, "is larger than 1 MiB");
+  if (found.size > BigInt(MAX_BYTES)) return fileError(path, "is larger than 1 MiB");
 }
 
 function statRevision(st: BigIntStats): string {
@@ -182,12 +178,20 @@ function jsonValue(node: JsoncNode): unknown {
   }
 }
 
+export function invalidLoginMessage(providerId: string): string {
+  return `Invalid Provider Login entry for ${providerId}. Fix or run /logout ${providerId}.`;
+}
+
+function isApiKeyLiteral(value: string): boolean {
+  if (value.length === 0) return false;
+  // Reject !command and $VAR indirection inside the Credentials File (Decision D2).
+  if (value.startsWith("!") || value.startsWith("$")) return false;
+  return /^[!-~]+$/.test(value);
+}
+
 function apiKeyLiteral(node: JsoncNode | undefined): string | undefined {
   const value = stringValue(node);
-  if (value === undefined || value.length === 0) return undefined;
-  // Reject !command and $VAR indirection inside the Credentials File (Decision D2).
-  if (value.startsWith("!") || value.startsWith("$")) return undefined;
-  return /^[!-~]+$/.test(value) ? value : undefined;
+  return value !== undefined && isApiKeyLiteral(value) ? value : undefined;
 }
 
 function parseApiKeyLogin(
@@ -591,7 +595,7 @@ export function saveApiKeyLogin(
   metadata?: Readonly<Record<string, unknown>>,
 ): Promise<CredentialsFileUpdate> {
   return settledUpdate(async () => {
-    if (key.length === 0 || key.startsWith("!") || key.startsWith("$") || !/^[!-~]+$/.test(key)) {
+    if (!isApiKeyLiteral(key)) {
       throw new Error("The API key must be a non-empty literal key");
     }
     await mkdir(home, { recursive: true, mode: FOLDER_MODE });
@@ -724,7 +728,7 @@ function sameExpiringLogin(
 }
 
 function needsRefresh(login: ExpiringProviderLogin): boolean {
-  return Date.now() + REFRESH_MARGIN_MS >= login.expires;
+  return Date.now() + CREDENTIALS_REFRESH_MARGIN_MS >= login.expires;
 }
 
 type LoginRefreshOutcome = "usable" | "expired" | "replaced";
@@ -826,9 +830,7 @@ function invalidLoginBinding(providerId: string): StoredLoginBinding {
     source: {
       name: `${providerId} login`,
       resolve: async () => {
-        throw new Error(
-          `Invalid Provider Login entry for ${providerId}. Fix or run /logout ${providerId}.`,
-        );
+        throw new Error(invalidLoginMessage(providerId));
       },
     },
     generation: () => generation,

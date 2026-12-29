@@ -25,6 +25,7 @@ import {
   bindStoredLogins,
   type CredentialsFileResult,
   createStoredLoginRefresh,
+  invalidLoginMessage,
   readStartupCredentials,
   type StartupCredentialsResult,
 } from "./credentials-file.ts";
@@ -512,7 +513,7 @@ export function createProviderDirectoryStartup(
       if (binding.status.state === "failing") {
         return {
           ok: false,
-          message: `Invalid Provider Login entry for ${providerId}. Fix or run /logout ${providerId}.`,
+          message: invalidLoginMessage(providerId),
         };
       }
       if (binding.resolveForRequest === undefined) return { ok: true };

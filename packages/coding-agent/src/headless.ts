@@ -12,6 +12,7 @@ import {
 import { BUILD_INFO } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import { AUTOMATIC_COMPACTION_STOPPED_NOTICE } from "./compaction/compactor.ts";
+import { invalidLoginMessage } from "./credentials-file.ts";
 import { diagnostic, messageOf } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import type { ExtensionSettingsSnapshot } from "./extensions/public.ts";
@@ -551,7 +552,7 @@ export async function runHeadlessWithDirectory(
         return refuse(
           {
             code: "INVALID_CONFIGURATION",
-            message: `Invalid Provider Login entry for ${config.model.provider}. Fix or run /logout ${config.model.provider}.`,
+            message: invalidLoginMessage(config.model.provider),
           },
           stderr,
         );

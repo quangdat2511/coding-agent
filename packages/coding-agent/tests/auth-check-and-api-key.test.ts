@@ -289,145 +289,186 @@ it("coding-agent auth check validates flags, conflicts, file errors, api_key, an
   });
 });
 
-it("handles --no-refresh for Key Commands and expiring OAuth logins", async () => {
-  await withTemporaryDirectory(async (home) => {
-    // Key Command in models.json
-    const script = join(home, "key.sh");
-    await writeFile(script, "#!/bin/sh\necho sk-from-key-command-888\n", { mode: 0o700 });
-    await chmod(script, 0o700);
-    await writeFile(
-      join(home, "models.json"),
-      JSON.stringify({
-        providers: {
-          anthropic: { apiKeyCommand: [script] },
-        },
-      }),
-      { mode: 0o600 },
-    );
-    const modelsFile = await readModelsFile(home);
-
-    const runCheck = async (noRefresh: boolean) => {
-      let stdout = "";
-      let stderr = "";
-      const exitCode = await runAuthCheck({
-        args: {
-          subcommand: "check",
-          provider: "anthropic",
-          json: true,
-          noRefresh,
-          repoRoot: home,
-          extensions: [],
-          noExtensions: true,
-        },
-        cwd: home,
-        env: {},
-        home,
-        credentials: captureCredentialSnapshot({}),
-        modelsFile,
-        launcher,
-        stdout: (text) => {
-          stdout += text;
-        },
-        stderr: (text) => {
-          stderr += text;
-        },
-      });
-      return { exitCode, stdout, stderr, json: JSON.parse(stdout) };
-    };
-
-    const readOnly = await runCheck(true);
-    expect(readOnly.exitCode).toBe(0);
-    expect(readOnly.json).toEqual({
-      status: "ready",
-      provider: "anthropic",
-      source: "key_command",
-      authType: "key_command",
-      note: "key_command_not_run",
-    });
-
-    const executed = await runCheck(false);
-    expect(executed.exitCode).toBe(0);
-    expect(executed.stdout).not.toContain("sk-from-key-command-888");
-    expect(executed.json).toEqual({
-      status: "ready",
-      provider: "anthropic",
-      source: "key_command",
-      authType: "key_command",
-    });
-  });
-
-  // Expiring OAuth login with --no-refresh
-  await withTemporaryDirectory(async (home) => {
-    const nowMs = 1_000_000;
-    const writeXai = async (expires: number) => {
+// Uses a POSIX #!/bin/sh Key Command script and chmod 0o700, which cannot run on Windows.
+it.skipIf(process.platform === "win32")(
+  "handles --no-refresh for Key Commands and expiring OAuth logins",
+  async () => {
+    await withTemporaryDirectory(async (home) => {
+      // Key Command in models.json
+      const script = join(home, "key.sh");
+      await writeFile(script, "#!/bin/sh\necho sk-from-key-command-888\n", { mode: 0o700 });
+      await chmod(script, 0o700);
       await writeFile(
-        join(home, "credentials.json"),
+        join(home, "models.json"),
         JSON.stringify({
-          version: 1,
-          logins: {
-            xai: {
-              flow: "xai-device",
-              kind: "expiring",
-              access: "oauth-access-secret",
-              refresh: "oauth-refresh-secret",
-              obtainedAt: 1,
-              expires,
-            },
+          providers: {
+            anthropic: { apiKeyCommand: [script] },
           },
         }),
         { mode: 0o600 },
       );
-      clearCredentialsFileCache();
-    };
-    const refreshStub = async () => {
-      throw new Error("should not be called under --no-refresh");
-    };
-    const checkXai = async (expires: number) => {
-      await writeXai(expires);
-      let stdout = "";
-      const exitCode = await runAuthCheck({
-        args: {
-          subcommand: "check",
-          provider: "xai",
-          json: true,
-          noRefresh: true,
-          repoRoot: home,
-          extensions: [],
-          noExtensions: true,
-        },
-        cwd: home,
-        env: {},
-        home,
-        credentials: captureCredentialSnapshot({}),
-        loginRefreshers: { "xai-device": refreshStub },
-        launcher,
-        stdout: (text) => {
-          stdout += text;
-        },
-        stderr: () => {},
-        now: () => nowMs,
-      });
-      return { exitCode, json: JSON.parse(stdout) };
-    };
+      const modelsFile = await readModelsFile(home);
 
-    const expired = await checkXai(nowMs - 1000);
-    expect(expired.exitCode).toBe(1);
-    expect(expired.json).toMatchObject({
-      status: "not_ready",
-      provider: "xai",
-      source: "login",
-      authType: "oauth",
-      reason: "credential_expired_refreshable",
+      const runCheck = async (noRefresh: boolean) => {
+        let stdout = "";
+        let stderr = "";
+        const exitCode = await runAuthCheck({
+          args: {
+            subcommand: "check",
+            provider: "anthropic",
+            json: true,
+            noRefresh,
+            repoRoot: home,
+            extensions: [],
+            noExtensions: true,
+          },
+          cwd: home,
+          env: {},
+          home,
+          credentials: captureCredentialSnapshot({}),
+          modelsFile,
+          launcher,
+          stdout: (text) => {
+            stdout += text;
+          },
+          stderr: (text) => {
+            stderr += text;
+          },
+        });
+        return { exitCode, stdout, stderr, json: JSON.parse(stdout) };
+      };
+
+      const readOnly = await runCheck(true);
+      expect(readOnly.exitCode).toBe(0);
+      expect(readOnly.json).toEqual({
+        status: "ready",
+        provider: "anthropic",
+        source: "key_command",
+        authType: "key_command",
+        note: "key_command_not_run",
+      });
+
+      const executed = await runCheck(false);
+      expect(executed.exitCode).toBe(0);
+      expect(executed.stdout).not.toContain("sk-from-key-command-888");
+      expect(executed.json).toEqual({
+        status: "ready",
+        provider: "anthropic",
+        source: "key_command",
+        authType: "key_command",
+      });
     });
 
-    const expiringSoon = await checkXai(nowMs + 2 * 60_000);
-    expect(expiringSoon.exitCode).toBe(0);
-    expect(expiringSoon.json).toEqual({
-      status: "ready",
-      provider: "xai",
-      source: "login",
-      authType: "oauth",
-      note: "login_expired_refreshable",
+    // Expiring OAuth login with --no-refresh
+    await withTemporaryDirectory(async (home) => {
+      const nowMs = 1_000_000;
+      const writeXai = async (expires: number) => {
+        await writeFile(
+          join(home, "credentials.json"),
+          JSON.stringify({
+            version: 1,
+            logins: {
+              xai: {
+                flow: "xai-device",
+                kind: "expiring",
+                access: "oauth-access-secret",
+                refresh: "oauth-refresh-secret",
+                obtainedAt: 1,
+                expires,
+              },
+            },
+          }),
+          { mode: 0o600 },
+        );
+        clearCredentialsFileCache();
+      };
+      const refreshStub = async () => {
+        throw new Error("should not be called under --no-refresh");
+      };
+      const checkXai = async (expires: number) => {
+        await writeXai(expires);
+        let stdout = "";
+        const exitCode = await runAuthCheck({
+          args: {
+            subcommand: "check",
+            provider: "xai",
+            json: true,
+            noRefresh: true,
+            repoRoot: home,
+            extensions: [],
+            noExtensions: true,
+          },
+          cwd: home,
+          env: {},
+          home,
+          credentials: captureCredentialSnapshot({}),
+          loginRefreshers: { "xai-device": refreshStub },
+          launcher,
+          stdout: (text) => {
+            stdout += text;
+          },
+          stderr: () => {},
+          now: () => nowMs,
+        });
+        return { exitCode, json: JSON.parse(stdout) };
+      };
+
+      const expired = await checkXai(nowMs - 1000);
+      expect(expired.exitCode).toBe(1);
+      expect(expired.json).toMatchObject({
+        status: "not_ready",
+        provider: "xai",
+        source: "login",
+        authType: "oauth",
+        reason: "credential_expired_refreshable",
+      });
+
+      const expiringSoon = await checkXai(nowMs + 2 * 60_000);
+      expect(expiringSoon.exitCode).toBe(0);
+      expect(expiringSoon.json).toEqual({
+        status: "ready",
+        provider: "xai",
+        source: "login",
+        authType: "oauth",
+        note: "login_expired_refreshable",
+      });
+    });
+  },
+);
+
+it("refuses Credentials File presence under auto-approve in runAuthCheck without reading it", async () => {
+  await withTemporaryDirectory(async (home) => {
+    await writeFile(join(home, "credentials.json"), "{unreadable-secret", { mode: 0o600 });
+    let stdout = "";
+    let stderr = "";
+    const exitCode = await runAuthCheck({
+      args: {
+        subcommand: "check",
+        provider: "anthropic",
+        json: true,
+        noRefresh: false,
+        repoRoot: home,
+        extensions: [],
+        noExtensions: true,
+      },
+      cwd: home,
+      env: {},
+      home,
+      credentials: captureCredentialSnapshot({}),
+      approvalPolicy: "auto-approve",
+      launcher,
+      stdout: (text) => {
+        stdout += text;
+      },
+      stderr: (text) => {
+        stderr += text;
+      },
+    });
+    expect(exitCode).toBe(2);
+    expect(stdout + stderr).not.toContain("unreadable-secret");
+    expect(JSON.parse(stdout)).toMatchObject({
+      status: "invalid",
+      reason: "auto_approve_refusal",
     });
   });
 });

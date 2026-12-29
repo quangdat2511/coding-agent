@@ -11,7 +11,9 @@ import type { CredentialSource } from "./credential-status.ts";
 import {
   CREDENTIALS_REFRESH_MARGIN_MS,
   type CredentialsFileResult,
-  readCredentialsFile,
+  invalidLoginMessage,
+  readStartupCredentials,
+  type StartupCredentialsResult,
   type StoredLogin,
 } from "./credentials-file.ts";
 import { type AddOnlyRedactor, createAddOnlyRedactor, diagnostic } from "./diagnostics.ts";
@@ -26,7 +28,7 @@ import {
   modelInventoryOf,
   type ProviderDirectoryStartup,
 } from "./provider-directory.ts";
-import { type CredentialSnapshot, canonicalRepoRoot } from "./run-config.ts";
+import { type CredentialSnapshot, canonicalRepoRoot, isProviderId } from "./run-config.ts";
 import { SettingsManager } from "./settings/manager.ts";
 
 export interface AuthCheckResultJson {
@@ -137,33 +139,21 @@ async function loadExtensionsForAuthCheck(
 
 function keyCommandDeclarationOf(modelsFile: ModelsFileResult | undefined, providerId: string) {
   if (modelsFile?.status !== "loaded") return undefined;
-  const builtIn = modelsFile.builtInOverrides.get(providerId as never);
+  const builtIn = isProviderId(providerId)
+    ? modelsFile.builtInOverrides.get(providerId)
+    : undefined;
   if (builtIn?.credential?.kind === "command") return builtIn.credential.argv;
   const custom = modelsFile.customProviders.find((entry) => entry.id === providerId);
   if (custom?.credential?.kind === "command") return custom.credential.argv;
   return undefined;
 }
 
-function oauthEntryFor(
-  credentialsFile: CredentialsFileResult,
+function storedEntryFor(
+  credentialsFile: StartupCredentialsResult,
   providerId: string,
-): Extract<StoredLogin, { kind: "oauth" }> | undefined {
+): StoredLogin | undefined {
   if (credentialsFile.status !== "loaded") return undefined;
-  return credentialsFile.logins.find(
-    (entry): entry is Extract<StoredLogin, { kind: "oauth" }> =>
-      entry.kind === "oauth" && entry.providerId === providerId,
-  );
-}
-
-function apiKeyEntryFor(
-  credentialsFile: CredentialsFileResult,
-  providerId: string,
-): Extract<StoredLogin, { kind: "api_key" }> | undefined {
-  if (credentialsFile.status !== "loaded") return undefined;
-  return credentialsFile.logins.find(
-    (entry): entry is Extract<StoredLogin, { kind: "api_key" }> =>
-      entry.kind === "api_key" && entry.providerId === providerId,
-  );
+  return credentialsFile.logins.find((entry) => entry.providerId === providerId);
 }
 
 export async function runAuthCheck(options: RunAuthCheckOptions): Promise<ExitCode> {
@@ -189,7 +179,22 @@ export async function runAuthCheck(options: RunAuthCheckOptions): Promise<ExitCo
       redact,
     );
   }
-  const credentialsFile = options.credentialsFile ?? (await readCredentialsFile(home));
+  const credentialsFile: StartupCredentialsResult =
+    options.credentialsFile ?? (await readStartupCredentials(home, approvalPolicy));
+  if (credentialsFile.status === "auto_approve_refusal") {
+    return emitResult(
+      {
+        status: "invalid",
+        provider: args.provider ?? null,
+        reason: "auto_approve_refusal",
+        message: credentialsFile.refusal,
+      },
+      args,
+      stdout,
+      stderr,
+      redact,
+    );
+  }
   if (credentialsFile.status === "file_error") {
     return emitResult(
       {
@@ -287,8 +292,21 @@ export async function runAuthCheck(options: RunAuthCheckOptions): Promise<ExitCo
       );
     }
     targetProviderId = resolved.model.provider;
+  } else if (args.provider !== undefined) {
+    targetProviderId = args.provider;
   } else {
-    targetProviderId = args.provider as string;
+    return emitResult(
+      {
+        status: "invalid",
+        provider: null,
+        reason: "missing_target",
+        message: "at least one of --provider or --model is required",
+      },
+      args,
+      stdout,
+      stderr,
+      redact,
+    );
   }
 
   const provider = snapshot.providers.find((entry) => entry.id === targetProviderId);
@@ -318,7 +336,7 @@ export async function runAuthCheck(options: RunAuthCheckOptions): Promise<ExitCo
         provider: targetProviderId,
         source: "login",
         reason: "invalid_login_entry",
-        message: `Invalid Provider Login entry for ${targetProviderId}. Fix or run /logout ${targetProviderId}.`,
+        message: invalidLoginMessage(targetProviderId),
       },
       args,
       stdout,
@@ -347,9 +365,9 @@ export async function runAuthCheck(options: RunAuthCheckOptions): Promise<ExitCo
 
   // Rank 1: Provider Login (api_key or oauth)
   if (credentialStatus.source === "login") {
-    const apiKeyEntry = apiKeyEntryFor(credentialsFile, targetProviderId);
-    if (apiKeyEntry !== undefined) {
-      redactor.add({ reveal: () => apiKeyEntry.login.key });
+    const entry = storedEntryFor(credentialsFile, targetProviderId);
+    if (entry?.kind === "api_key") {
+      redactor.add({ reveal: () => entry.login.key });
       return emitResult(
         {
           status: "ready",
@@ -363,9 +381,8 @@ export async function runAuthCheck(options: RunAuthCheckOptions): Promise<ExitCo
         redact,
       );
     }
-    const oauthEntry = oauthEntryFor(credentialsFile, targetProviderId);
-    if (oauthEntry !== undefined) {
-      const { flow, login } = oauthEntry;
+    if (entry?.kind === "oauth") {
+      const { flow, login } = entry;
       if (login.kind === "permanent") {
         return emitResult(
           {
