@@ -15,6 +15,7 @@ const send = async () => (await fetch(PROVIDER_URL, { method: "POST", body: "{}"
 
 const release = Promise.withResolvers<void>();
 const abandoned = Promise.withResolvers<string>();
+const abandonedEnd = Promise.withResolvers<void>();
 
 // On Windows, Bun 1.3.14 did not end the test below while nothing but a promise was pending. The
 // interval keeps the event loop turning.
@@ -25,8 +26,7 @@ it("times out while its provider is replaced", async () => {
   await withProvider(answer("for the test that timed out"), async () => {
     await release.promise;
     abandoned.resolve(await send().catch(String));
-    await new Promise(() => undefined);
-  });
+  }).finally(abandonedEnd.resolve);
 }, 50);
 
 it("has the original fetch", () => {
@@ -35,8 +35,11 @@ it("has the original fetch", () => {
 
 it("keeps its responses from the test that timed out", async () => {
   await withProvider(inOrder([answer("for this test")]), async (sent) => {
+    const replaced = globalThis.fetch;
     release.resolve();
     expect(await abandoned.promise).toBe("for the test that timed out");
+    await abandonedEnd.promise;
+    expect(globalThis.fetch).toBe(replaced);
     expect(await send()).toBe("for this test");
     expect(sent).toHaveLength(1);
   });

@@ -983,6 +983,7 @@ describe("mcp/client-manager", () => {
     expect(bRes.content).toEqual([{ type: "text", text: "done-blocker" }]);
     expect(wRes.content).toEqual([{ type: "text", text: "done-waiter" }]);
 
+    jest.useRealTimers();
     await manager.shutdown("quit");
   });
 
