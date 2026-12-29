@@ -54,7 +54,9 @@ import { createProviderLogins, type ProviderLoginsOptions } from "./provider-log
 import {
   createDiagnosticStore,
   type DiagnosticStore,
+  extractDuplicateExtensionId,
   fromAssistantMessageDiagnostic,
+  fromDirectoryProblem,
   fromDiscoveryDiagnostic,
   fromExtensionDiagnostic,
   fromExtensionProviderConflict,
@@ -253,8 +255,7 @@ function collectExtensionLoadDiagnostics(
   if (load === undefined) return [];
   const loadedById = new Map(load.loaded.map((entry) => [entry.id, entry]));
   const winnerFor = (message: string) => {
-    const match = /Duplicate (?:built-in )?extension id "([^"]+)"/.exec(message);
-    const id = match?.[1];
+    const id = extractDuplicateExtensionId(message);
     if (id === undefined) return undefined;
     const winner = loadedById.get(id);
     if (winner === undefined) return { label: id };
@@ -418,10 +419,15 @@ export async function runInteractiveWithDirectory(
         fromKeybindingsFileNotice(redact(notice), keybindingsFile.path, "startup"),
       ),
     ];
-    const silentStartupDiagnostics: ResourceDiagnosticInput[] = [];
+    const silentStartupDiagnostics: ResourceDiagnosticInput[] = [
+      ...providerDirectory.reader
+        .snapshot()
+        .problems.map((problem) => fromDirectoryProblem(problem, "startup")),
+    ];
     let pendingReloadDiagnostics: ResourceDiagnosticInput[] = [];
     let pendingReloadSilentDiagnostics: ResourceDiagnosticInput[] = [];
     let pendingReloadSettingsDiagnostics: ResourceDiagnosticInput[] = [];
+    const recordedKeyTableKeys = new Set<string>();
     const startupNotices: SessionNoticeInput[] = [];
     let worktree: OpenedWorktree | undefined;
     // `--worktree` moves the Repository Root into a Worktree of its own (ADR 0009 §6). The first
@@ -1233,6 +1239,7 @@ export async function runInteractiveWithDirectory(
           collectingPhase = "reload";
           pendingReloadDiagnostics = [];
           pendingReloadSilentDiagnostics = [];
+          recordedKeyTableKeys.clear();
           try {
             const preflight = await prepared.checkProjectInstructions?.();
             if (preflight !== undefined && !preflight.ok) {
@@ -1391,14 +1398,18 @@ export async function runInteractiveWithDirectory(
           );
         },
         onShortcutConflict: (conflict) => {
-          diagnosticStore.recordResourceDiagnostic(
-            fromShortcutConflict(conflict, currentResourcePhase),
-          );
+          const diag = fromShortcutConflict(conflict, currentResourcePhase);
+          const dedupKey = `shortcut:${diag.code ?? ""}:${diag.message}`;
+          if (recordedKeyTableKeys.has(dedupKey)) return;
+          recordedKeyTableKeys.add(dedupKey);
+          diagnosticStore.recordResourceDiagnostic(diag);
         },
         onKeyBindingProblem: (problem) => {
-          diagnosticStore.recordResourceDiagnostic(
-            fromKeyBindingProblem(problem, currentResourcePhase),
-          );
+          const diag = fromKeyBindingProblem(problem, currentResourcePhase);
+          const dedupKey = `keybinding:${diag.code ?? ""}:${diag.message}`;
+          if (recordedKeyTableKeys.has(dedupKey)) return;
+          recordedKeyTableKeys.add(dedupKey);
+          diagnosticStore.recordResourceDiagnostic(diag);
         },
       });
     } finally {

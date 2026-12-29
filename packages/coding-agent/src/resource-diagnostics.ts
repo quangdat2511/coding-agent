@@ -3,6 +3,7 @@ import type { AssistantMessageDiagnostic } from "@coding-agent/ai";
 import { diagnostic, type Redact, withoutControls } from "./diagnostics.ts";
 import type { DiscoveryDiagnostic } from "./extensions/discovery.ts";
 import type { FailedExtension, SkippedExtension } from "./extensions/loader.ts";
+import type { ExtensionProviderConflictDetail } from "./extensions/providers.ts";
 import type {
   ExtensionProviderProblem,
   ExtensionVirtualModelsProblem,
@@ -250,16 +251,37 @@ export interface CollisionWinnerContext {
   readonly source?: string;
 }
 
-export interface ExtensionProviderConflict {
-  readonly providerId: string;
-  readonly winnerExtensionId: string;
-  readonly loserExtensionId: string;
-  readonly message: string;
-}
+export type ExtensionProviderConflict = ExtensionProviderConflictDetail;
+
+const DUPLICATE_EXTENSION_ID_PATTERN = /Duplicate (?:built-in )?extension id "([^"]+)"/;
 
 function extractQuotedName(message: string, pattern: RegExp): string | undefined {
   const match = pattern.exec(message);
   return match?.[1];
+}
+
+export function extractDuplicateExtensionId(message: string): string | undefined {
+  return extractQuotedName(message, DUPLICATE_EXTENSION_ID_PATTERN);
+}
+
+function extensionCollisionOf(
+  code: string,
+  text: string,
+  path: string,
+  source: string,
+  winner?: CollisionWinnerContext,
+): ResourceCollision | undefined {
+  if (code !== "duplicate_extension_id") return undefined;
+  return {
+    resourceType: "extension",
+    name: extractDuplicateExtensionId(text) ?? path,
+    ...(winner?.path === undefined ? {} : { winnerPath: winner.path }),
+    ...(winner?.label === undefined ? {} : { winnerLabel: winner.label }),
+    ...(winner?.source === undefined ? {} : { winnerSource: winner.source }),
+    loserPath: path,
+    loserSource: source,
+    resolution: "skipped",
+  };
 }
 
 // 1. Extensions discovery (`DiscoveryDiagnostic`)
@@ -288,11 +310,13 @@ export function fromFailedExtension(
   phase: "startup" | "reload",
   winner?: CollisionWinnerContext,
 ): ResourceDiagnosticInput {
-  const duplicateName =
-    entry.code === "duplicate_extension_id"
-      ? (extractQuotedName(entry.message, /Duplicate (?:built-in )?extension id "([^"]+)"/) ??
-        entry.path)
-      : undefined;
+  const collision = extensionCollisionOf(
+    entry.code,
+    entry.message,
+    entry.path,
+    entry.source,
+    winner,
+  );
   const message = entry.message.includes(entry.path)
     ? entry.message
     : `Extension ${entry.path} failed to load and was skipped: ${entry.message}`;
@@ -305,20 +329,7 @@ export function fromFailedExtension(
     path: entry.path,
     source: entry.source,
     fatal: entry.fatal,
-    ...(duplicateName === undefined
-      ? {}
-      : {
-          collision: {
-            resourceType: "extension",
-            name: duplicateName,
-            ...(winner?.path === undefined ? {} : { winnerPath: winner.path }),
-            ...(winner?.label === undefined ? {} : { winnerLabel: winner.label }),
-            ...(winner?.source === undefined ? {} : { winnerSource: winner.source }),
-            loserPath: entry.path,
-            loserSource: entry.source,
-            resolution: "skipped",
-          },
-        }),
+    ...(collision === undefined ? {} : { collision }),
   };
 }
 
@@ -327,11 +338,13 @@ export function fromSkippedExtension(
   phase: "startup" | "reload",
   winner?: CollisionWinnerContext,
 ): ResourceDiagnosticInput {
-  const duplicateName =
-    entry.code === "duplicate_extension_id"
-      ? (extractQuotedName(entry.reason, /Duplicate (?:built-in )?extension id "([^"]+)"/) ??
-        entry.path)
-      : undefined;
+  const collision = extensionCollisionOf(
+    entry.code,
+    entry.reason,
+    entry.path,
+    entry.source,
+    winner,
+  );
   const message = entry.reason.includes(entry.path)
     ? entry.reason
     : `Extension ${entry.path} skipped: ${entry.reason}`;
@@ -343,20 +356,7 @@ export function fromSkippedExtension(
     message,
     path: entry.path,
     source: entry.source,
-    ...(duplicateName === undefined
-      ? {}
-      : {
-          collision: {
-            resourceType: "extension",
-            name: duplicateName,
-            ...(winner?.path === undefined ? {} : { winnerPath: winner.path }),
-            ...(winner?.label === undefined ? {} : { winnerLabel: winner.label }),
-            ...(winner?.source === undefined ? {} : { winnerSource: winner.source }),
-            loserPath: entry.path,
-            loserSource: entry.source,
-            resolution: "skipped",
-          },
-        }),
+    ...(collision === undefined ? {} : { collision }),
   };
 }
 
@@ -412,8 +412,8 @@ export function fromExtensionToolDiagnostic(
 }
 
 // 5. Extensions providers (`ExtensionProviderProblem`, `ExtensionVirtualModelsProblem`, provider conflict)
-export function fromExtensionProviderProblem(
-  problem: ExtensionProviderProblem,
+function fromExtensionModelProblem(
+  problem: ExtensionProviderProblem | ExtensionVirtualModelsProblem,
   extensionId: string,
   phase: DiagnosticPhase,
   sessionId?: string,
@@ -430,22 +430,22 @@ export function fromExtensionProviderProblem(
   };
 }
 
+export function fromExtensionProviderProblem(
+  problem: ExtensionProviderProblem,
+  extensionId: string,
+  phase: DiagnosticPhase,
+  sessionId?: string,
+): ResourceDiagnosticInput {
+  return fromExtensionModelProblem(problem, extensionId, phase, sessionId);
+}
+
 export function fromExtensionVirtualModelsProblem(
   problem: ExtensionVirtualModelsProblem,
   extensionId: string,
   phase: DiagnosticPhase,
   sessionId?: string,
 ): ResourceDiagnosticInput {
-  return {
-    severity: "error",
-    phase,
-    subsystem: "models",
-    code: problem.code,
-    message: problem.path ? `${problem.path}: ${problem.message}` : problem.message,
-    source: "extension",
-    origin: extensionId,
-    ...(sessionId === undefined ? {} : { sessionId }),
-  };
+  return fromExtensionModelProblem(problem, extensionId, phase, sessionId);
 }
 
 export function fromExtensionProviderConflict(
@@ -902,7 +902,7 @@ function formatCollisionGroup(group: GroupedCollision, homeDir: string): Session
     lines.push(line);
   }
 
-  return { text: lines.join("\n"), tone: group.severity === "error" ? "error" : "warning" };
+  return { text: lines.join("\n"), tone: "warning" };
 }
 
 export interface FormatTuiNoticesOptions {

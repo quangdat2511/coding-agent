@@ -1493,17 +1493,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
     publish({ type: "state", state: state() });
   }
 
-  const startupSlashNotices = rebuildSlashCommands(
-    options.extensions?.listCommands?.() ?? [],
-    skills,
-    promptTemplates,
-  );
-  if (options.diagnostics !== undefined) {
-    const visibleDiagnostics: ResourceDiagnosticInput[] = [
-      ...(options.diagnostics.startupDiagnostics ?? []),
-      ...startupSlashNotices.map((notice) => fromSlashCommandNotice(notice, "startup")),
-    ];
-    const silentDiagnostics = options.diagnostics.silentStartupDiagnostics ?? [];
+  function publishResourceDiagnostics(
+    visibleDiagnostics: readonly ResourceDiagnosticInput[],
+    silentDiagnostics: readonly ResourceDiagnosticInput[] = [],
+  ): void {
+    if (options.diagnostics === undefined) return;
     const stored = options.diagnostics.store.replaceResourceDiagnostics([
       ...visibleDiagnostics,
       ...silentDiagnostics,
@@ -1517,6 +1511,21 @@ export function createSessionController(options: SessionControllerOptions): Sess
       if (typeof item === "string") notify(item);
       else notify(item.text, item.tone);
     }
+  }
+
+  const startupSlashNotices = rebuildSlashCommands(
+    options.extensions?.listCommands?.() ?? [],
+    skills,
+    promptTemplates,
+  );
+  if (options.diagnostics !== undefined) {
+    publishResourceDiagnostics(
+      [
+        ...(options.diagnostics.startupDiagnostics ?? []),
+        ...startupSlashNotices.map((notice) => fromSlashCommandNotice(notice, "startup")),
+      ],
+      options.diagnostics.silentStartupDiagnostics ?? [],
+    );
     for (const item of opened.notices ?? []) {
       if (typeof item === "string") notify(item);
       else notify(item.text, item.tone);
@@ -2933,25 +2942,14 @@ export function createSessionController(options: SessionControllerOptions): Sess
             promptTemplates,
           );
           if (options.diagnostics !== undefined) {
-            const visibleDiagnostics: ResourceDiagnosticInput[] = [
-              ...reloadSettingsDiagnostics,
-              ...(result.diagnostics ?? []),
-              ...registryNotices.map((notice) => fromSlashCommandNotice(notice, "reload")),
-            ];
-            const silentDiagnostics = result.silentDiagnostics ?? [];
-            const stored = options.diagnostics.store.replaceResourceDiagnostics([
-              ...visibleDiagnostics,
-              ...silentDiagnostics,
-            ]);
-            const visibleStored = stored.slice(0, visibleDiagnostics.length);
-            for (const item of formatTuiDiagnosticNotices(visibleStored, {
-              ...(options.diagnostics.homeDir === undefined
-                ? {}
-                : { homeDir: options.diagnostics.homeDir }),
-            })) {
-              if (typeof item === "string") notify(item);
-              else notify(item.text, item.tone);
-            }
+            publishResourceDiagnostics(
+              [
+                ...reloadSettingsDiagnostics,
+                ...(result.diagnostics ?? []),
+                ...registryNotices.map((notice) => fromSlashCommandNotice(notice, "reload")),
+              ],
+              result.silentDiagnostics ?? [],
+            );
           } else {
             for (const item of result.notices ?? []) {
               if (typeof item === "string") {
@@ -3031,27 +3029,16 @@ export function createSessionController(options: SessionControllerOptions): Sess
           reloadedKeys?.notices.map((notice) =>
             fromKeybindingsFileNotice(notice, reloadedKeys.path, "reload"),
           ) ?? [];
-        const visibleDiagnostics: ResourceDiagnosticInput[] = [
-          ...reloadSettingsDiagnostics,
-          ...(result.diagnostics ?? []),
-          ...templateDiagnostics,
-          ...registryNotices.map((notice) => fromSlashCommandNotice(notice, "reload")),
-          ...keybindingDiagnostics,
-        ];
-        const silentDiagnostics = result.silentDiagnostics ?? [];
-        const stored = options.diagnostics.store.replaceResourceDiagnostics([
-          ...visibleDiagnostics,
-          ...silentDiagnostics,
-        ]);
-        const visibleStored = stored.slice(0, visibleDiagnostics.length);
-        for (const item of formatTuiDiagnosticNotices(visibleStored, {
-          ...(options.diagnostics.homeDir === undefined
-            ? {}
-            : { homeDir: options.diagnostics.homeDir }),
-        })) {
-          if (typeof item === "string") notify(item);
-          else notify(item.text, item.tone);
-        }
+        publishResourceDiagnostics(
+          [
+            ...reloadSettingsDiagnostics,
+            ...(result.diagnostics ?? []),
+            ...templateDiagnostics,
+            ...registryNotices.map((notice) => fromSlashCommandNotice(notice, "reload")),
+            ...keybindingDiagnostics,
+          ],
+          result.silentDiagnostics ?? [],
+        );
       } else {
         for (const item of result.notices ?? []) {
           if (typeof item === "string") {
