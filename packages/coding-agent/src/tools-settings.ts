@@ -1,12 +1,11 @@
 import { BUILT_IN_TOOL_NAMES, DEFAULT_TOOL_NAMES } from "@coding-agent/tools";
-
-export type BuiltInToolName = (typeof BUILT_IN_TOOL_NAMES)[number];
-
 import type {
   SettingKeyDescriptor,
   SettingsSectionDescriptor,
   SettingValidation,
 } from "./settings/descriptors.ts";
+
+export type BuiltInToolName = (typeof BUILT_IN_TOOL_NAMES)[number];
 
 function isToolDelta(entry: string): boolean {
   return entry.startsWith("+") || entry.startsWith("-");
@@ -103,6 +102,10 @@ export type ResolveBuiltInToolsResult =
       readonly message: string;
     };
 
+function enablesPowerShell(cliTools: readonly string[]): boolean {
+  return cliTools.includes("powershell") || cliTools.includes("+powershell");
+}
+
 /**
  * Composes Built-in Tool selection from Effective Settings and optional `--tools`, then applies
  * the post-composition platform filter (ADR 0018 §6).
@@ -112,11 +115,7 @@ export function resolveBuiltInTools({
   cliTools,
   platform = process.platform,
 }: ResolveBuiltInToolsOptions): ResolveBuiltInToolsResult {
-  if (
-    platform !== "win32" &&
-    cliTools !== undefined &&
-    (cliTools.includes("powershell") || cliTools.includes("+powershell"))
-  ) {
+  if (platform !== "win32" && cliTools !== undefined && enablesPowerShell(cliTools)) {
     return {
       ok: false,
       message:

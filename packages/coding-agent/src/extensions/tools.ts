@@ -560,6 +560,17 @@ function checkMutationNonDowngrade(
   }
 }
 
+function checkMutationFloor(
+  toolName: string,
+  existingFloor: ToolMutation | undefined,
+  nextMutation: ToolMutation,
+): void {
+  const floor = existingFloor ?? BUILT_IN_MUTATION_FLOOR[toolName];
+  if (floor !== undefined) {
+    checkMutationNonDowngrade(toolName, floor, nextMutation);
+  }
+}
+
 function createWrappedToolBase(baseTool: ExecutableTool): WrappedToolBase {
   return Object.freeze({
     name: baseTool.name,
@@ -853,13 +864,7 @@ export function createExtensionToolManager(
           return false;
         }
         const existing = commitCtx.entries.get(definition.name);
-        const mutationFloor =
-          existing !== undefined
-            ? existing.tool.mutation
-            : BUILT_IN_MUTATION_FLOOR[definition.name];
-        if (mutationFloor !== undefined) {
-          checkMutationNonDowngrade(definition.name, mutationFloor, definition.mutation);
-        }
+        checkMutationFloor(definition.name, existing?.tool.mutation, definition.mutation);
         if (existing !== undefined) {
           emitDroppedWrappers(
             definition.name,
@@ -901,10 +906,7 @@ export function createExtensionToolManager(
             pendingDiagnostics,
           );
         } else {
-          const builtInFloor = BUILT_IN_MUTATION_FLOOR[definition.name];
-          if (builtInFloor !== undefined) {
-            checkMutationNonDowngrade(definition.name, builtInFloor, definition.mutation);
-          }
+          checkMutationFloor(definition.name, undefined, definition.mutation);
         }
 
         writeToolEntry(targetEntries, definition, existing);
@@ -998,13 +1000,13 @@ export function createExtensionToolManager(
               );
             }
             const existing = entries.get(validated.name);
-            const mutationFloor =
+            checkMutationFloor(
+              validated.name,
               existing !== undefined && canOverrideDuringLoad(owner, existing)
                 ? existing.tool.mutation
-                : BUILT_IN_MUTATION_FLOOR[validated.name];
-            if (mutationFloor !== undefined) {
-              checkMutationNonDowngrade(validated.name, mutationFloor, validated.mutation);
-            }
+                : undefined,
+              validated.mutation,
+            );
             stagedNames.add(validated.name);
             stagedOps.push({ kind: "register", definition: validated });
             return;
@@ -1173,11 +1175,7 @@ export function createExtensionToolManager(
             `Cannot overwrite tool "${validated.name}" owned by core or another extension from "${owner.extensionId}"`,
           );
         }
-        const mutationFloor =
-          existing?.inheritedMutationFloor ?? BUILT_IN_MUTATION_FLOOR[validated.name];
-        if (mutationFloor !== undefined) {
-          checkMutationNonDowngrade(validated.name, mutationFloor, validated.mutation);
-        }
+        checkMutationFloor(validated.name, existing?.inheritedMutationFloor, validated.mutation);
         if (existing !== undefined) {
           pushDroppedWrappersWarning(
             pendingDiagnostics,

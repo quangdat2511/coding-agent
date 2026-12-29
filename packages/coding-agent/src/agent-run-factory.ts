@@ -321,15 +321,15 @@ export async function prepareAgentRuns(
   const workspace = await createWorkspaceResolver(config.givenRepoRoot);
   if (!workspace.ok) return workspace;
   const acquirer = createToolAcquirer({ launcher, env, cwd });
-  let currentDefaultTools = createDefaultTools(launcher, acquirer, config.selectedTools);
+  let currentSelectedTools = createDefaultTools(launcher, acquirer, config.selectedTools);
 
   let activeSkills: readonly Skill[] = skills?.initialSkills ?? [];
   const readSkillTool: ExecutableTool | undefined =
     skills === undefined ? undefined : createReadSkillTool({ getSkills: () => activeSkills });
   const baseToolsFor = (includeReadSkill: boolean): ToolRegistry =>
     includeReadSkill && readSkillTool !== undefined
-      ? withExtraTool(currentDefaultTools, readSkillTool)
-      : currentDefaultTools;
+      ? withExtraTool(currentSelectedTools, readSkillTool)
+      : currentSelectedTools;
 
   let currentBaseTools = baseToolsFor(skills?.hasReadableSkill(activeSkills) ?? false);
 
@@ -412,20 +412,20 @@ export async function prepareAgentRuns(
       const found = await discoverProjectInstructions(workspace.workspace);
       return found.ok ? { ok: true } : found;
     },
+    prepareReloadBaseTools: (
+      staticSkills: readonly Skill[],
+      nextSelectedTools?: readonly BuiltInToolName[],
+    ) => {
+      if (nextSelectedTools !== undefined) {
+        currentSelectedTools = createDefaultTools(launcher, acquirer, nextSelectedTools);
+      }
+      activeSkills = staticSkills;
+      currentBaseTools = baseToolsFor(skills?.hasReadableSkill(activeSkills) ?? false);
+      return currentBaseTools;
+    },
     ...(skills === undefined
       ? {}
       : {
-          prepareReloadBaseTools: (
-            staticSkills: readonly Skill[],
-            nextSelectedTools?: readonly BuiltInToolName[],
-          ) => {
-            if (nextSelectedTools !== undefined) {
-              currentDefaultTools = createDefaultTools(launcher, acquirer, nextSelectedTools);
-            }
-            activeSkills = staticSkills;
-            currentBaseTools = baseToolsFor(skills.hasReadableSkill(activeSkills));
-            return currentBaseTools;
-          },
           finalizeReloadSkills: applyFinalizedSkills,
         }),
     acquirer,
