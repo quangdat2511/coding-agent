@@ -718,6 +718,15 @@ files. Together these resolved values form the Effective Settings.
 | `scopedModels` | Model References, or objects with `model` and `thinkingLevel` | `[]` | | yes | at once |
 | `defaultProjectTrust` | `ask`, `always`, `never` | `ask` | | no | at the next start or `/reload` |
 | `defaultTools` | Built-in Tool names, or a list of `+name` and `-name` entries | `read`, `grep`, `find`, `ls`, `write`, `edit`, `bash` | | yes | after loading Settings Files |
+| `enableInstallTelemetry` | boolean | `true` | `CODING_AGENT_TELEMETRY` | no | in the next Agent Run |
+| `enableLocalTelemetryTrace` | boolean | `false` | `CODING_AGENT_TELEMETRY_TRACE` | no | in the next Agent Run |
+
+Both Telemetry variables accept `true`, `1`, `yes`, `false`, `0` or `no`, ignoring case and surrounding
+whitespace. Blank values leave the setting unchanged. Interactive OpenRouter requests identify
+Coding Agent through attribution headers by default. Set `CODING_AGENT_TELEMETRY=0` to omit
+those defaults. Explicit provider headers still take precedence. `CODING_AGENT_OFFLINE=1` suppresses
+startup reporting only within Telemetry. This build has no install reporter or local trace writer.
+Headless runs ignore both settings and send no automatic attribution headers.
 
 `defaultThinkingLevel` and `scopedModels` help choose [the Session's Thinking Level](#the-sessions-thinking-level). `coding-agent run` ignores both.
 

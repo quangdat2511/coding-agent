@@ -529,6 +529,7 @@ export interface SessionController {
   // path they read the Settings Manager at each access, so model cycling sees a `/settings` edit or
   // a `/reload` at once (ADR 0016 §5.3). They belong to this controller across Session switches.
   readonly modelSettings?: ModelSettings;
+  readonly sessionId: string;
   state(): ControllerState;
   setGitBranch(branch: string | null): void;
   settingsChanged(): void;
@@ -3452,6 +3453,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   return {
     ...(options.modelSettings === undefined ? {} : { modelSettings: options.modelSettings }),
+    get sessionId() {
+      return session.id;
+    },
     state,
     setGitBranch(branch) {
       const shown = branch === null ? null : redact(branch);

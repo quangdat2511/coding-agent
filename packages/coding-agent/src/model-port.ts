@@ -11,6 +11,8 @@ import type {
 } from "@coding-agent/ai";
 import { BUILD_INFO } from "./build-info.ts";
 import { type Redact, withoutControls } from "./diagnostics.ts";
+import { mergeHeadersCaseInsensitively } from "./models-file.ts";
+import { providerHeaders } from "./provider-attribution.ts";
 import type { DirectoryModelStream } from "./provider-directory.ts";
 import type { RunConfig } from "./run-config.ts";
 import { redactStoredValue } from "./stored-events.ts";
@@ -21,6 +23,9 @@ export type SessionModelConfig = Pick<RunConfig, "model" | "variant" | "bindMode
 };
 
 export type ModelPortConfig = SessionModelConfig & {
+  readonly enableProviderAttribution?: boolean;
+  readonly allowReplayAttribution?: () => boolean;
+  readonly providerSessionId?: string | undefined;
   readonly transportRetryBound: number;
   readonly redact?: Redact;
   readonly onDiagnostic?: (diagnostic: AssistantMessageDiagnostic) => void;
@@ -125,6 +130,9 @@ function diagnosticStream(
 }
 
 export function createModelPort({
+  enableProviderAttribution = false,
+  allowReplayAttribution,
+  providerSessionId,
   model: selected,
   redact,
   onDiagnostic,
@@ -158,10 +166,15 @@ export function createModelPort({
     ...(sampling.temperature === null ? {} : { temperature: sampling.temperature }),
     maxRetries: transportRetryBound,
     ...(binding.endpoint === undefined ? {} : { baseURL: binding.endpoint }),
-    // The Go gateway asks every client to name itself (ADR 0007 §6). The provider adapters merge
-    // these headers over their own, so the caller that knows its version supplies the value.
-    headers: { ...binding.headers, "user-agent": `coding-agent/${BUILD_INFO.version}` },
   };
+  const headersFor = (attributionEnabled: boolean, sessionId?: string) =>
+    mergeHeadersCaseInsensitively(
+      {
+        "user-agent": `coding-agent/${BUILD_INFO.version}`,
+        ...providerHeaders(binding, attributionEnabled, sessionId ?? providerSessionId),
+      },
+      binding.headers,
+    );
   const optionsFor = ({
     parallelToolCalls,
     maxOutputTokens,
@@ -181,6 +194,7 @@ export function createModelPort({
 
     return {
       ...settings,
+      headers: headersFor(enableProviderAttribution, sessionId),
       ...(maxOutputTokens === undefined ? {} : outputCapOptions(model, maxOutputTokens)),
       ...(capabilities.parallelToolCallControl ? { parallelToolCalls } : {}),
       ...(sessionId === undefined ? {} : { sessionId }),
@@ -215,6 +229,12 @@ export function createModelPort({
         options,
         replay: (overrideOptions) => {
           const { maxTokens, ...replayOptions } = { ...options, ...overrideOptions };
+          if (enableProviderAttribution && allowReplayAttribution?.() === false) {
+            replayOptions.headers = mergeHeadersCaseInsensitively(
+              headersFor(false, options.sessionId),
+              overrideOptions?.headers,
+            );
+          }
           return stream(snapshot, {
             ...replayOptions,
             ...outputCapOptions(model, maxTokens),

@@ -37,6 +37,11 @@ import {
   TRANSPORT_RETRY_SECTION,
   type TransportRetrySettings,
 } from "../retry-settings.ts";
+import {
+  INSTALL_TELEMETRY_SETTING,
+  LOCAL_TELEMETRY_TRACE_SETTING,
+  TELEMETRY_SECTION,
+} from "../telemetry-settings.ts";
 import { DEFAULT_TOOLS_SETTING, TOOLS_SECTION } from "../tools-settings.ts";
 import {
   DEFAULT_PROJECT_TRUST,
@@ -59,6 +64,7 @@ export const SETTINGS_CATALOG: readonly SettingsSectionDescriptor[] = [
   MODELS_SECTION,
   PROJECT_TRUST_SECTION,
   TOOLS_SECTION,
+  TELEMETRY_SECTION,
 ];
 
 // Effective Settings with the type of each key in the catalog.
@@ -73,6 +79,8 @@ export interface EffectiveSettings {
   readonly defaultThinkingLevel: ThinkingLevel | undefined;
   readonly scopedModels: readonly ScopedModel[];
   readonly defaultProjectTrust: DefaultProjectTrust;
+  readonly enableInstallTelemetry: boolean;
+  readonly enableLocalTelemetryTrace: boolean;
   readonly defaultTools: readonly string[];
 }
 
@@ -111,6 +119,10 @@ export function effectiveSettingsOf(effective: Readonly<SettingsObject>): Effect
     defaultThinkingLevel: read(DEFAULT_THINKING_LEVEL_SETTING),
     scopedModels: read(SCOPED_MODELS_SETTING) ?? [],
     defaultProjectTrust: read(DEFAULT_PROJECT_TRUST_SETTING) ?? DEFAULT_PROJECT_TRUST,
+    enableInstallTelemetry:
+      read(INSTALL_TELEMETRY_SETTING) ?? INSTALL_TELEMETRY_SETTING.defaultValue,
+    enableLocalTelemetryTrace:
+      read(LOCAL_TELEMETRY_TRACE_SETTING) ?? LOCAL_TELEMETRY_TRACE_SETTING.defaultValue,
     defaultTools: read(DEFAULT_TOOLS_SETTING) ?? DEFAULT_TOOLS_SETTING.defaultValue,
   });
 }

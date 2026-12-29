@@ -20,6 +20,7 @@ import {
   createStartupExtensionRuntime,
   type StartupExtensionRuntime,
 } from "./extensions/runtime.ts";
+import { extensionSettingsSnapshot } from "./extensions/settings.ts";
 import { formatAutoApproveKeyCommandRefusal } from "./models-file.ts";
 import { type ProviderDirectoryStartup, prepareDirectoryStartup } from "./provider-directory.ts";
 import { effectiveTransportRetryBound } from "./retry-settings.ts";
@@ -176,7 +177,12 @@ export function headlessExtensionSettings({
   compaction,
   retry,
 }: EffectiveSettings): ExtensionSettingsSnapshot {
-  return { ...effectiveSettingsOf({}), compaction, retry, cacheWarming: "off" };
+  return extensionSettingsSnapshot({
+    ...effectiveSettingsOf({}),
+    compaction,
+    retry,
+    cacheWarming: "off",
+  });
 }
 
 function runRecord(
@@ -338,7 +344,11 @@ export async function runHeadlessWithDirectory(
   if (settingsRefusal !== undefined) {
     return refuse({ code: "INVALID_CONFIGURATION", message: settingsRefusal }, stderr);
   }
-  const settings = settingsManager.getSettings();
+  const settings = {
+    ...settingsManager.getSettings(),
+    enableInstallTelemetry: false,
+    enableLocalTelemetryTrace: false,
+  };
 
   const cliExtensions = options.args.extensions ?? [];
   const configContext = {
@@ -370,6 +380,7 @@ export async function runHeadlessWithDirectory(
     const runSettings = {
       redact,
       getSettings: () => settings,
+      providerSessionId: () => sessionId,
       onThrashGuard: () => stderr(diagnostic(AUTOMATIC_COMPACTION_STOPPED_NOTICE)),
       cacheRetention: resolveCacheRetention(undefined, safeEnv),
       sessionId,
@@ -495,6 +506,7 @@ export async function runHeadlessWithDirectory(
         directory: providerDirectory,
         state: extensionRuntime.virtualModelState,
         redact,
+        providerSessionId: () => sessionId,
         transportRetryBound: () => effectiveTransportRetryBound(settings.retry),
         graceMs: limits.cancellationGraceMs,
         now: systemClock.now,

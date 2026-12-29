@@ -123,6 +123,7 @@ const offlineEnv = (extra: Record<string, string> = {}): Record<string, string> 
 
 interface Setup {
   readonly boundary?: InteractiveOptions["boundary"];
+  readonly installTelemetryReporter?: InteractiveOptions["installTelemetryReporter"];
   readonly tui?: FakeTui;
   readonly startup?: ProviderDirectoryStartup;
   // Left out, the scripted agent opens the Agent Runs; `undefined` leaves them to the real factory.
@@ -176,6 +177,9 @@ function start(setup: Setup = {}) {
       ? runInteractive
       : (options: InteractiveOptions) => runInteractiveWithDirectory(options, setup.startup);
   const exited = run({
+    ...(setup.installTelemetryReporter && {
+      installTelemetryReporter: setup.installTelemetryReporter,
+    }),
     args: {
       ...(setup.withoutModel
         ? {}
@@ -310,6 +314,61 @@ async function finish(run: ReturnType<typeof start>): Promise<void> {
   run.controller.abort();
   await run.exited;
 }
+
+describe("Install Telemetry", () => {
+  it("starts with no network report or version file by default", async () => {
+    await withProvider(
+      () => new Response(null, { status: 204 }),
+      async (sent) => {
+        const run = start({
+          env: offlineEnv({ CODING_AGENT_OFFLINE: "0", CODING_AGENT_TELEMETRY: "1" }),
+        });
+        try {
+          await waitFor(() => run.tui.mounted(), "the TUI");
+        } finally {
+          await finish(run);
+        }
+        expect(sent).toHaveLength(0);
+        expect(
+          (await readdir(agentHome, { recursive: true })).some((path) =>
+            path.includes("lastVersion"),
+          ),
+        ).toBe(false);
+      },
+    );
+  });
+
+  const cases: [string, Setup, number][] = [
+    ["fresh", {}, 1],
+    ["--continue", { continueLatest: true }, 0],
+    ["--session", { session: { id: SESSION_ID, anyRoot: false } }, 0],
+    ["--resume", { pickSession: true }, 0],
+    ["offline", { env: { CODING_AGENT_OFFLINE: " YeS ", CODING_AGENT_TELEMETRY: "1" } }, 0],
+    ["disabled", { env: { CODING_AGENT_OFFLINE: "0", CODING_AGENT_TELEMETRY: "no" } }, 0],
+  ];
+  it.each(cases)("reports only at fresh startup (%s)", async (_, setup, expected) => {
+    if (setup.continueLatest || setup.session) await saveSession(repoRoot, SESSION_ID, "first");
+    let count = 0;
+    const run = start({
+      ...setup,
+      env: offlineEnv({ CODING_AGENT_OFFLINE: "0", ...setup.env }),
+      installTelemetryReporter: () => {
+        count++;
+      },
+    });
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      expect(count).toBe(expected);
+      if (expected) {
+        const act = run.tui.handlers().onAction as unknown as SessionController["act"];
+        expect(await act("extensions.reload", {})).toMatchObject({ ok: true });
+        expect(count).toBe(1);
+      }
+    } finally {
+      await finish(run);
+    }
+  });
+});
 
 describe("the Session", () => {
   it("publishes branch changes while the Full-screen TUI stays open", async () => {
@@ -5389,6 +5448,90 @@ describe("with the real Agent Run factory and a recorded provider", () => {
     provider: "openrouter",
     model: reasoningModel,
     env: offlineEnv({ OPENROUTER_API_KEY: secret }),
+  });
+
+  it("applies an opt-out in /settings to idle refreshes and the next Agent Run", async () => {
+    const clock = new FakeWarmingClock();
+    await withProvider(
+      () => chatResponseStream([{ content: "Done." }]),
+      async (sent) => {
+        const run = start({
+          ...reasoningSetup(),
+          prepare: prepareWarmable,
+          cacheWarmingClock: clock,
+          launcher: realLauncher(),
+          env: offlineEnv({ OPENROUTER_API_KEY: secret, CODING_AGENT_CACHE_RETENTION: "short" }),
+        });
+        try {
+          await waitFor(() => run.tui.mounted(), "the TUI");
+          const view = await run.tui.act("settings.get", {});
+          if (!view.ok) throw new Error("settings unavailable");
+          expect(view.snapshot.entries.slice(-2)).toMatchObject([
+            {
+              section: "Telemetry",
+              label: "Install & attribution telemetry",
+              kind: "boolean",
+              effectiveValue: true,
+            },
+            {
+              section: "Telemetry",
+              label: "Local telemetry trace",
+              kind: "boolean",
+              effectiveValue: false,
+            },
+          ]);
+          await submit(run.tui, "First task.");
+          await awaitOutcomes(run.tui, 1);
+          await awaitIdle(run.tui);
+          expect(sent[0]?.headers.get("x-openrouter-title")).toBe("Coding Agent");
+          expect(
+            await run.tui.act("settings.update", {
+              key: "enableInstallTelemetry",
+              scope: "global",
+              value: false,
+            }),
+          ).toMatchObject({ ok: true, persisted: true });
+          clock.advanceBy(50_000);
+          clock.fireDue();
+          await waitFor(() => sent.length === 2, "the warm request", 2_000);
+          expect(sent[1]?.body).toEqual({ ...sent[0]?.body, max_tokens: 1 });
+          expect(sent[1]?.headers.has("x-openrouter-title")).toBe(false);
+          expect(sent[1]?.headers.get("user-agent")).toBe(sent[0]?.headers.get("user-agent"));
+          await submit(run.tui, "Second task.");
+          await awaitOutcomes(run.tui, 2);
+          expect(sent[2]?.headers.has("x-openrouter-title")).toBe(false);
+        } finally {
+          await finish(run);
+        }
+      },
+    );
+  });
+
+  it.each(["1", "0"])("uses the interactive attribution setting %s even offline", async (value) => {
+    await withProvider(
+      () => chatResponseStream([{ content: "Done." }]),
+      async (sent) => {
+        const run = start({
+          ...reasoningSetup(),
+          launcher: realLauncher(),
+          env: offlineEnv({ OPENROUTER_API_KEY: secret, CODING_AGENT_TELEMETRY: value }),
+        });
+        try {
+          await waitFor(() => run.tui.mounted(), "the TUI");
+          await submit(run.tui, "First task.");
+          await awaitOutcomes(run.tui, 1);
+          const headers = sent[0]?.headers;
+          expect(headers?.get("http-referer")).toBe(
+            value === "1" ? "https://github.com/quangdat2511/coding-agent" : null,
+          );
+          expect(headers?.get("x-openrouter-title")).toBe(value === "1" ? "Coding Agent" : null);
+          expect(headers?.get("x-openrouter-categories")).toBe(value === "1" ? "cli-agent" : null);
+          expect(headers?.has("x-title")).toBe(false);
+        } finally {
+          await finish(run);
+        }
+      },
+    );
   });
 
   // The real factory, with a model whose prompt cache and prices let Cache Warming run.

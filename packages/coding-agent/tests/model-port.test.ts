@@ -864,3 +864,103 @@ it("redacts both diagnostic paths before delivery, including credentials added a
   expect(seen[0]?.details?.requestId).toBe("[redacted]");
   expect(seen[2]?.error?.message).toBe("[redacted]");
 });
+
+describe("Provider Attribution and functional headers", () => {
+  function headersFor(endpoint: string, enabled: boolean, headers: Record<string, string> = {}) {
+    const config = configFor("openai", "gpt-4.1");
+    const binding = config.bindModel();
+    if (!binding) throw new Error("missing binding");
+    const port = createModelPort({
+      ...config,
+      enableProviderAttribution: enabled,
+      bindModel: () => ({ ...binding, endpoint, headers }),
+    });
+    return port.capture?.({ messages: [] }, { ...request(), sessionId: "current" })?.options
+      .headers;
+  }
+  it("keeps explicit provider headers on a refresh after opting out", async () => {
+    const config = configFor("openai", "gpt-4.1");
+    const binding = config.bindModel();
+    if (!binding) throw new Error("missing binding");
+    let enabled = true;
+    const port = createModelPort({
+      ...config,
+      enableProviderAttribution: enabled,
+      allowReplayAttribution: () => enabled,
+      bindModel: () => ({
+        ...binding,
+        endpoint: "https://openrouter.ai/api/v1",
+        headers: { "HtTp-ReFeReR": "custom", "User-Agent": "client" },
+      }),
+    });
+    const captured = port.capture?.({ messages: [] }, request());
+    if (!captured) throw new Error("missing captured request");
+    expect(captured.options.headers?.["X-OpenRouter-Title"]).toBe("Coding Agent");
+    enabled = false;
+    await withProvider(replay("openai/tool-call.txt"), async (sent) => {
+      await captured.replay(getCacheWarmingRequestOptions({}, request().signal)).result();
+      const headers = sent[0]?.headers;
+      expect(headers?.get("http-referer")).toBe("custom");
+      expect(headers?.get("user-agent")).toBe("client");
+      expect(headers?.has("x-openrouter-title")).toBe(false);
+      expect(headers?.has("x-openrouter-categories")).toBe(false);
+
+      await captured
+        .replay({
+          headers: {
+            "USER-agent": "refresh",
+            "X-Extra": "new",
+            "X-OpenRouter-Title": "Coding Agent",
+          },
+        })
+        .result();
+      const overridden = sent[1]?.headers;
+      expect(overridden?.get("user-agent")).toBe("refresh");
+      expect(overridden?.get("x-extra")).toBe("new");
+      expect(overridden?.get("http-referer")).toBe("custom");
+      expect(overridden?.get("x-openrouter-title")).toBe("Coding Agent");
+      expect(overridden?.has("x-openrouter-categories")).toBe(false);
+    });
+  });
+
+  it.each(["https://openrouter.ai", "https://API.openrouter.ai:8443/v1"])(
+    "attributes %s with caller precedence",
+    (endpoint) => {
+      expect(
+        headersFor(endpoint, true, {
+          "X-tiTle": "Custom",
+          "hTTP-referer": "own",
+          "USER-AGENT": "agent",
+        }),
+      ).toEqual({
+        "USER-AGENT": "agent",
+        "hTTP-referer": "own",
+        "X-tiTle": "Custom",
+        "X-OpenRouter-Categories": "cli-agent",
+      });
+      expect(headersFor(endpoint, false)).toEqual({
+        "user-agent": `coding-agent/${BUILD_INFO.version}`,
+      });
+    },
+  );
+  it.each([
+    "https://notopenrouter.ai",
+    "https://openrouter.ai.example.org/opencode.ai",
+    "bad://[",
+    "https://openrouter.ai@example.org",
+  ])("ignores %s", (endpoint) => {
+    expect(headersFor(endpoint, true)).toEqual({
+      "user-agent": `coding-agent/${BUILD_INFO.version}`,
+    });
+  });
+  it.each(["https://opencode.ai", "https://api.opencode.ai/v1"])(
+    "keeps the functional session at %s with telemetry off",
+    (endpoint) => {
+      expect(headersFor(endpoint, false)?.["x-opencode-session"]).toBe("current");
+      expect(headersFor(endpoint, false, { "X-OpenCode-Session": "custom" })).toEqual({
+        "user-agent": `coding-agent/${BUILD_INFO.version}`,
+        "X-OpenCode-Session": "custom",
+      });
+    },
+  );
+});

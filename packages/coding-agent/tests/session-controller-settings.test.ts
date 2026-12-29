@@ -78,7 +78,11 @@ describe("settings.get", () => {
     expect(Object.keys(reply)).toEqual(["ok", "snapshot"]);
     expect(reply.snapshot.globalFile).toEqual({ path: GLOBAL_PATH });
     expect(reply.snapshot.repoFile).toEqual({ path: REPO_PATH, exists: true, trusted: true });
-    expect(reply.snapshot.entries).toHaveLength(15);
+    expect(reply.snapshot.entries).toHaveLength(17);
+    expect(reply.snapshot.entries.slice(-2)).toMatchObject([
+      { key: "enableInstallTelemetry", defaultValue: true, globalOnly: true },
+      { key: "enableLocalTelemetryTrace", defaultValue: false, globalOnly: true },
+    ]);
     expect(reply.snapshot.entries.find(({ key }) => key === "steeringMode")).toMatchObject({
       effectiveValue: "one-at-a-time",
       effectiveSource: "repo",

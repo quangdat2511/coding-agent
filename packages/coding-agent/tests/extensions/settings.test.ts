@@ -64,6 +64,8 @@ describe("extensionSettingsSnapshot", () => {
   it("leaves out every key it does not know, at every depth", () => {
     const withExtras = {
       ...edited,
+      enableInstallTelemetry: true,
+      enableLocalTelemetryTrace: false,
       apiKey: secret,
       compaction: { ...edited.compaction, token: secret },
       retry: { ...edited.retry, baseDelayMs: 100 },

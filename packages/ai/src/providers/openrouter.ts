@@ -35,10 +35,6 @@ export function createOpenRouterProvider(options?: OpenRouterProviderOptions): P
         PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER.openrouter,
       ),
     },
-    headers: {
-      "HTTP-Referer": "https://github.com/quangdat2511/coding-agent",
-      "X-Title": "Coding Agent",
-    },
     models: applyCapabilities(OPENROUTER_MODELS, defaultCaps, options?.modelOverrides),
     api: {
       stream: createChatCompletionsStream({

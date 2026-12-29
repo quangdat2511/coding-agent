@@ -33,7 +33,7 @@ export type {
   PlatformArchKey,
   ToolAcquirer,
 } from "./managed-tools.ts";
-export { createToolAcquirer } from "./managed-tools.ts";
+export { createToolAcquirer, isOfflineEnv } from "./managed-tools.ts";
 export type { BoundedOutput } from "./output-budget.ts";
 export { boundToolOutput } from "./output-budget.ts";
 export { normalizeWindowsShellPath } from "./paths.ts";
