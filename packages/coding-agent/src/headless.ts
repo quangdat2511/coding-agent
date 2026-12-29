@@ -262,6 +262,8 @@ export async function runHeadlessWithDirectory(
   const providerDirectory = effectiveStartup.owner;
   const stdout = printer(options.stdout, redact);
   const stderr = printer(options.stderr, redact);
+  const reportFatal =
+    options.onFatal ?? ((error: unknown) => stderr(internalError(messageOf(error))));
   if (modelsFile?.status === "file_error") {
     return refuse({ code: "INVALID_CONFIGURATION", message: modelsFile.refusal }, stderr);
   }
@@ -647,14 +649,10 @@ export async function runHeadlessWithDirectory(
     stderr(describeOutcome(result));
     stderr(describeUsage(result.usage, agentRunCost));
     if (logFailure !== undefined) {
-      const message = `events.jsonl is incomplete: ${logFailure}`;
-      if (options.onFatal) options.onFatal(new Error(message));
-      else stderr(internalError(message));
+      reportFatal(new Error(`events.jsonl is incomplete: ${logFailure}`));
     }
     if (resultFailure !== undefined) {
-      const message = `result.json was not written: ${resultFailure}`;
-      if (options.onFatal) options.onFatal(new Error(message));
-      else stderr(internalError(message));
+      reportFatal(new Error(`result.json was not written: ${resultFailure}`));
       return { exitCode: 70, result };
     }
     return { exitCode, result };
@@ -664,8 +662,7 @@ export async function runHeadlessWithDirectory(
       files = undefined;
       await removeCreated(createdDirectories);
     }
-    if (options.onFatal) options.onFatal(error);
-    else stderr(internalError(messageOf(error)));
+    reportFatal(error);
     return { exitCode: 70 };
   } finally {
     stopNoticeListening();

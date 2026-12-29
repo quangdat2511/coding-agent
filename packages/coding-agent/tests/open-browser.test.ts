@@ -1,8 +1,7 @@
 import { expect, it } from "bun:test";
-import type { ChildProcess } from "@coding-agent/tools";
-import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
+import { join } from "node:path";
 import { browserCommand, openBrowser } from "../src/open-browser.ts";
-import { bunLikeShebang } from "./support/process.ts";
+import { bunLikeShebang, runProcess, withTemporaryDirectory } from "./support/process.ts";
 
 const URL_WITH_SHELL_CHARACTERS = "https://openrouter.ai/auth?a=1&calc.exe&b=%PATH%";
 
@@ -33,24 +32,11 @@ it("ignores a browser that cannot be started", () => {
 });
 
 it("lets the sign-in browser outlive child cleanup", async () => {
-  const children = createConfiguredChildLauncher();
-  if (!children.ok) throw new Error(children.message);
-  let browser: ChildProcess | undefined;
-  openBrowser(
-    {
-      ...children.launcher,
-      launch(_, options) {
-        browser = children.launcher.launch(
-          [...bunLikeShebang, "-e", "setTimeout(() => process.exit(0), 200)"],
-          options,
-        );
-        return browser;
-      },
-    },
-    URL_WITH_SHELL_CHARACTERS,
-  );
-  if (!browser) throw new Error("Could not launch browser stand-in");
-  browser.ref();
-  children.launcher.terminateAll();
-  expect(await browser.exited).toBe(0);
+  await withTemporaryDirectory(async (cwd) => {
+    const result = await runProcess(
+      [...bunLikeShebang, join(import.meta.dir, "support/browser-child.ts")],
+      { cwd, env: { CODING_AGENT_HOME: cwd, HOME: cwd, USERPROFILE: cwd } },
+    );
+    expect(result).toMatchObject({ exitCode: 0, stderr: "" });
+  });
 });
