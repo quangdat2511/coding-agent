@@ -427,7 +427,7 @@ export type CredentialsFileUpdate =
   | { readonly ok: false; readonly code: "unreadable" }
   | { readonly ok: false; readonly code: "failed"; readonly message: string };
 
-type LoginKind = StoredLogin["kind"] | "invalid";
+export type LoginKind = StoredLogin["kind"] | "invalid";
 class LoginChanged extends Error {}
 
 // A confirmation applies only to the kind shown in the dialog. Check again under the

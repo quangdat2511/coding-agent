@@ -7,6 +7,7 @@ import {
 import {
   type CredentialsFileUpdate,
   isApiKeyLiteral,
+  type LoginKind,
   readCredentialsFileToChange,
   removeProviderLogin,
   saveApiKeyLogin,
@@ -37,7 +38,7 @@ export type LoginDialog =
       readonly kind: "replace";
       readonly loginId: string;
       readonly providerName: string;
-      readonly replacing: "api_key" | "oauth" | "invalid";
+      readonly replacing: LoginKind;
     }
   | {
       readonly kind: "apiKey";
@@ -250,7 +251,7 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
     current: Running,
     providerId: string,
     runner: ProviderLoginRunner,
-    previous: "oauth" | "api_key" | "invalid" | undefined,
+    previous: LoginKind | undefined,
   ) {
     const { host, abort } = current;
     const name = nameOf(providerId);
