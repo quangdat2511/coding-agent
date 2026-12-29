@@ -3062,6 +3062,8 @@ describe("headless Telemetry isolation", () => {
           expect(
             (await readdir(home, { recursive: true })).filter((file) => file.endsWith(".jsonl")),
           ).toEqual([]);
+          const written = await Bun.file(join(outputDir, "result.json")).json();
+          expect(written).toMatchObject({ exitCode: 0, result: { outcome: "succeeded" } });
           const events = await loggedEvents(outputDir);
           expect(events.at(-1)?.type).toBe("run_settled");
           for (const event of events) expect(event.schemaVersion).toBe(2);
