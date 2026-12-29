@@ -614,6 +614,10 @@ export function stream(
       })
         ? "context_overflow"
         : undefined;
+      const fromProvider =
+        error instanceof OpenAI.APIError &&
+        !(error instanceof OpenAI.APIConnectionError) &&
+        !(error instanceof OpenAI.APIUserAbortError);
       eventStream.push(
         diagnostics.failure(error, {
           message: errorMessage,
@@ -621,6 +625,7 @@ export function stream(
           code,
           providerErrorCode: errorCode,
           requestId: error instanceof OpenAI.APIError ? error.requestID : undefined,
+          fromProvider,
         }),
       );
       eventStream.end();

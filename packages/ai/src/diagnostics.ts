@@ -142,21 +142,32 @@ export function providerDiagnostics(
         code,
         providerErrorCode,
         requestId,
+        fromProvider = httpStatus !== undefined || providerErrorCode !== undefined,
       }: {
         message: string;
         httpStatus?: number;
         code?: "context_overflow";
         providerErrorCode?: string | number;
         requestId?: string | null;
+        fromProvider?: boolean;
       },
     ): ModelStreamEvent {
-      // SDK HTTP exceptions can embed the entire response body in their message.
+      // SDK HTTP exceptions and SSE error events can embed the entire response body in their message.
       const diagnostic = createAssistantMessageDiagnostic(
-        httpStatus === undefined ? "provider_transport_failure" : "provider_response_failure",
+        fromProvider ? "provider_response_failure" : "provider_transport_failure",
         {
           ...options,
           // Missing credentials and unsupported options fail before the key is bound.
-          error: httpStatus !== undefined ? `HTTP ${httpStatus}` : options.apiKey ? error : message,
+          error:
+            httpStatus !== undefined
+              ? `HTTP ${httpStatus}`
+              : fromProvider
+                ? providerErrorCode !== undefined
+                  ? `Provider error ${providerErrorCode}`
+                  : "Provider error"
+                : options.apiKey
+                  ? error
+                  : message,
           details: {
             provider,
             api,

@@ -82,6 +82,25 @@ for (const [provider, stream, stop, filtered] of [
       },
     );
   });
+  it(`${provider} keeps an HTTP 200 stream error body out of diagnostics even without a code`, async () => {
+    const body = JSON.stringify({
+      type: "error",
+      error: { type: "overloaded_error", message: "private-body" },
+    });
+    await withFixtureFetch(sseResponse(`event: error\ndata: ${body}\n\n`), async () => {
+      const events = await Array.fromAsync(send());
+      const failure = events.find((event) => event.type === "error")?.error;
+      expect(failure?.message).toContain("private-body");
+      expect(failure).not.toHaveProperty("httpStatus");
+      const diagnostic = failure?.diagnostics?.[0];
+      expect(diagnostic).toMatchObject({
+        type: "provider_response_failure",
+        details: { phase: "stream" },
+      });
+      expect(diagnostic?.error).not.toHaveProperty("stack");
+      expect(JSON.stringify(diagnostic)).not.toContain("private-body");
+    });
+  });
   for (const status of [403, undefined]) {
     it(`${provider} diagnoses ${status ?? "transport failure"}`, async () => {
       await withFixtureFetch(

@@ -278,16 +278,6 @@ describe("settling a failed Model Turn", () => {
       turn: rawStream(streamStart, { type: "error", error: { message: "boom", httpStatus } }),
     })),
     {
-      name: "a diagnostic has no timestamp",
-      turn: endingWith({
-        role: "assistant",
-        model: "fake-model",
-        content: [{ type: "text", text: "Hi" }],
-        finishReason: { reason: "end_turn", rawReason: "stop" },
-        diagnostics: [{ type: "recovery" }],
-      }),
-    },
-    {
       name: "the final message has no finish reason",
       turn: endingWith({ role: "assistant", content: [], model: "fake-model" }),
     },
@@ -469,4 +459,27 @@ it("carries an unfamiliar diagnostic through a successful Model Turn", async () 
   });
   await run.dispatch({ type: "start", task });
   expect((await run.result()).finalMessage?.diagnostics).toEqual(diagnostics);
+});
+
+it.each([
+  { name: "missing timestamp", diagnostics: [{ type: "recovery" }] },
+  { name: "too many entries", diagnostics: Array(11).fill({ type: "recovery", timestamp: 1 }) },
+  {
+    name: "uncloneable detail",
+    diagnostics: [{ type: "recovery", timestamp: 1, details: { bad: () => 0 } }],
+  },
+])("keeps the answer and discards diagnostics with $name", async ({ diagnostics }) => {
+  const turn = endingWith({
+    role: "assistant",
+    model: "fake-model",
+    content: [{ type: "text", text: "Hi" }],
+    finishReason: { reason: "end_turn", rawReason: "stop" },
+    diagnostics,
+  });
+  const { run } = openTestRun({ model: { turns: [turn] } });
+  await run.dispatch({ type: "start", task });
+  const result = await run.result();
+  expect(result.outcome).toBe("succeeded");
+  expect(result.finalMessage?.content).toEqual([{ type: "text", text: "Hi" }]);
+  expect(result.finalMessage).not.toHaveProperty("diagnostics");
 });

@@ -282,11 +282,22 @@ function parseSseLine(line: string): GoogleGenerateContentResponse | null {
   }
 }
 
+class GoogleStreamError extends Error {
+  readonly providerCode?: string | number;
+  constructor(message: string, providerCode?: string | number) {
+    super(message);
+    this.providerCode = providerCode;
+  }
+}
+
 function throwIfGoogleApiError(chunk: GoogleGenerateContentResponse): void {
   if (!chunk.error) return;
 
   const message = chunk.error.message ?? JSON.stringify(chunk.error);
-  throw new Error(`Google API error ${chunk.error.code ?? ""}: ${message}`);
+  throw new GoogleStreamError(
+    `Google API error ${chunk.error.code ?? ""}: ${message}`,
+    chunk.error.code,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -619,13 +630,18 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       })
         ? "context_overflow"
         : undefined;
+      const fromProvider = error instanceof GoogleHttpError || error instanceof GoogleStreamError;
       eventStream.push(
         diagnostics.failure(error, {
           message: errorMessage,
           httpStatus,
           code,
-          providerErrorCode: error instanceof GoogleHttpError ? error.providerCode : undefined,
+          providerErrorCode:
+            error instanceof GoogleHttpError || error instanceof GoogleStreamError
+              ? error.providerCode
+              : undefined,
           requestId: error instanceof GoogleHttpError ? error.requestId : undefined,
+          fromProvider,
         }),
       );
       eventStream.end();

@@ -604,6 +604,15 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       })
         ? "context_overflow"
         : undefined;
+      const isSseError =
+        error instanceof Anthropic.APIConnectionError &&
+        error.cause instanceof Error &&
+        error.cause.message.startsWith("SSE Error: ");
+      const fromProvider =
+        isSseError ||
+        (error instanceof Anthropic.APIError &&
+          !(error instanceof Anthropic.APIConnectionError) &&
+          !(error instanceof Anthropic.APIUserAbortError));
       eventStream.push(
         diagnostics.failure(error, {
           message: errorMessage,
@@ -611,6 +620,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
           code,
           providerErrorCode: errorCode,
           requestId: error instanceof Anthropic.APIError ? error.request_id : undefined,
+          fromProvider,
         }),
       );
       eventStream.end();

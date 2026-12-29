@@ -255,3 +255,9 @@ describe("deriving the Transcript of a run from its Run Events and its carried T
     );
   });
 });
+
+it("resumes a carried answer even if its diagnostics are malformed", () => {
+  const carried = { ...textMessage("Recovered"), diagnostics: [{ type: "bad" }] } as Message;
+  const { run } = openTestRun({ transcript: [carried] });
+  expect(run.snapshot().transcript).toEqual([carried]);
+});

@@ -133,13 +133,21 @@ export const isUsableMessage = (message: unknown): message is AssistantMessage =
   isRecord(message.finishReason) &&
   isString(message.finishReason.reason) &&
   isString(message.finishReason.rawReason) &&
-  isOptional(message.diagnostics, isDiagnostics) &&
   isOptional(message.usage, isUsableUsage);
 
 function usableCopy(message: unknown): AssistantMessage | undefined {
   if (!isUsableMessage(message)) return undefined;
+  const { diagnostics, ...rest } = message;
+  // Diagnostics are optional evidence. A malformed or uncloneable one must not cost a usable answer.
+  if (isOptional(diagnostics, isDiagnostics)) {
+    try {
+      return structuredClone(message);
+    } catch {
+      // Retry without diagnostics below in case a diagnostic detail cannot be cloned.
+    }
+  }
   try {
-    return structuredClone(message);
+    return structuredClone(rest);
   } catch {
     return undefined;
   }
