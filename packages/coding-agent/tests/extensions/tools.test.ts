@@ -1638,4 +1638,41 @@ describe("Extension Tool Manager — prompt metadata, dynamic updates, and stale
       message: 'Cannot wrap non-existent tool "definitely_unknown_tool"',
     });
   });
+
+  it("skips a non-overridable duplicate Built-in Tool name with a warning instead of failing load", () => {
+    const diagnostics: ExtensionToolDiagnostic[] = [];
+    const manager = createExtensionToolManager({
+      baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
+      getToolContext: () => createStubExtensionContext(),
+      redact: identityRedact,
+      onDiagnostic: (d) => diagnostics.push(d),
+    });
+
+    const txA = manager.beginExtensionLoad({ extensionId: "ext-a", kind: "user" });
+    txA.api.registerTool(
+      makeToolDef({ name: "bash", description: "Ext A bash", mutation: "mutating" }),
+    );
+    txA.commit();
+
+    const txB = manager.beginExtensionLoad({ extensionId: "ext-b", kind: "user" });
+    expect(() => {
+      txB.api.registerTool(
+        makeToolDef({ name: "bash", description: "Ext B read-only bash", mutation: "read_only" }),
+      );
+      txB.api.registerTool(
+        makeToolDef({ name: "ext_b_other", description: "Ext B other", mutation: "read_only" }),
+      );
+    }).not.toThrow();
+    txB.commit();
+
+    expect(manager.snapshot().registry.get("bash")?.description).toBe("Ext A bash");
+    expect(manager.snapshot().registry.get("bash")?.mutation).toBe("mutating");
+    expect(manager.snapshot().registry.get("ext_b_other")?.description).toBe("Ext B other");
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]).toMatchObject({
+      level: "warning",
+      extensionId: "ext-b",
+      toolName: "bash",
+    });
+  });
 });

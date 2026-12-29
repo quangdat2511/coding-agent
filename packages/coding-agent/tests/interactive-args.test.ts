@@ -702,9 +702,16 @@ describe("the interactive usage text", () => {
       ok: true,
       args: { repoRoot: cwd, approvalPolicy: "ask", tools: ["read", "edit", "bash"] },
     });
-    expect(parseInteractiveArgs(["--tools=-bash,+powershell"], cwd)).toEqual({
+    expect(parseInteractiveArgs(["--tools=-bash,+powershell"], cwd, "win32")).toEqual({
       ok: true,
       args: { repoRoot: cwd, approvalPolicy: "ask", tools: ["-bash", "+powershell"] },
+    });
+    expect(parseInteractiveArgs(["--tools=+powershell"], cwd, "linux")).toMatchObject({
+      ok: false,
+      code: "USAGE_ERROR",
+      flag: "--tools",
+      message:
+        'Tool "powershell" is only available on Windows and cannot be enabled with --tools on this platform.',
     });
     const missingEquals = parseInteractiveArgs(["--tools", "-bash,+powershell"], cwd);
     expect(missingEquals).toMatchObject({ ok: false, code: "USAGE_ERROR", flag: "--tools" });

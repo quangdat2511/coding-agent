@@ -42,7 +42,7 @@ import {
   worktreeFlagProblem,
 } from "./flags.ts";
 import { sessionIdProblem } from "./session-id.ts";
-import { parseToolsFlag } from "./tools-settings.ts";
+import { enablesPowerShell, POWERSHELL_CLI_REFUSAL, parseToolsFlag } from "./tools-settings.ts";
 
 // `--worktree` was given: with the name to create or reopen, or without one, so that Coding Agent
 // generates a new name.
@@ -275,6 +275,9 @@ export function parseInteractiveArgs(
   if (raw.tools !== undefined) {
     const parsedTools = parseToolsFlag(raw.tools);
     if (!parsedTools.ok) return fail(problem(TOOLS_FLAG, parsedTools.message));
+    if (platform !== "win32" && enablesPowerShell(parsedTools.value)) {
+      return fail(problem(TOOLS_FLAG, POWERSHELL_CLI_REFUSAL));
+    }
     tools = parsedTools.value;
   }
 

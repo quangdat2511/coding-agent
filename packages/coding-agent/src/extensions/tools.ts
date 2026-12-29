@@ -1000,13 +1000,11 @@ export function createExtensionToolManager(
               );
             }
             const existing = entries.get(validated.name);
-            checkMutationFloor(
-              validated.name,
-              existing !== undefined && canOverrideDuringLoad(owner, existing)
-                ? existing.tool.mutation
-                : undefined,
-              validated.mutation,
-            );
+            if (existing === undefined) {
+              checkMutationFloor(validated.name, undefined, validated.mutation);
+            } else if (canOverrideDuringLoad(owner, existing)) {
+              checkMutationNonDowngrade(validated.name, existing.tool.mutation, validated.mutation);
+            }
             stagedNames.add(validated.name);
             stagedOps.push({ kind: "register", definition: validated });
             return;

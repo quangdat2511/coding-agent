@@ -102,7 +102,10 @@ export type ResolveBuiltInToolsResult =
       readonly message: string;
     };
 
-function enablesPowerShell(cliTools: readonly string[]): boolean {
+export const POWERSHELL_CLI_REFUSAL =
+  'Tool "powershell" is only available on Windows and cannot be enabled with --tools on this platform.';
+
+export function enablesPowerShell(cliTools: readonly string[]): boolean {
   return cliTools.includes("powershell") || cliTools.includes("+powershell");
 }
 
@@ -118,8 +121,7 @@ export function resolveBuiltInTools({
   if (platform !== "win32" && cliTools !== undefined && enablesPowerShell(cliTools)) {
     return {
       ok: false,
-      message:
-        'Tool "powershell" is only available on Windows and cannot be enabled with --tools on this platform.',
+      message: POWERSHELL_CLI_REFUSAL,
     };
   }
 
