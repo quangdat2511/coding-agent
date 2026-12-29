@@ -13,6 +13,8 @@
  * `FetchOverride` instead of a fixture file.
  */
 
+import { onTestFinished } from "bun:test";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -72,6 +74,38 @@ export function sseResponse(
  */
 export type FetchOverride = (request: Request) => Response | Promise<Response>;
 
+type Interceptor = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+/** The interceptor of the helper callback that the running code belongs to. */
+const ownInterceptor = new AsyncLocalStorage<Interceptor>();
+
+/**
+ * Replaces `globalThis.fetch` with `interceptor` while `run` is pending.
+ *
+ * A test that times out leaves `run` pending, so a `finally` alone would leave the override in place
+ * for the tests after it. The end of the test restores `fetch` too. When such a `run` goes on during
+ * a later test, its requests still go to its own interceptor, and its end leaves that test's
+ * override alone.
+ */
+async function withInterceptor(interceptor: Interceptor, run: () => Promise<void>): Promise<void> {
+  const original = globalThis.fetch;
+  const replacement: typeof fetch = Object.assign(
+    (input: string | URL | Request, init?: RequestInit) =>
+      (ownInterceptor.getStore() ?? interceptor)(input, init),
+    { preconnect: original.preconnect },
+  );
+  const restore = () => {
+    if (globalThis.fetch === replacement) globalThis.fetch = original;
+  };
+  globalThis.fetch = replacement;
+  try {
+    onTestFinished(restore);
+    await ownInterceptor.run(interceptor, run);
+  } finally {
+    restore();
+  }
+}
+
 /**
  * Installs a fetch override on `globalThis` for the duration of `fn`,
  * then restores the original `globalThis.fetch`.
@@ -96,18 +130,12 @@ export async function withFixtureFetch(
   responseOrOverride: Response | FetchOverride,
   fn: () => Promise<void>,
 ): Promise<void> {
-  const originalFetch = globalThis.fetch;
-
   // Support both a pre-built Response and a function. When a Response is
   // passed it is used for every request (there is only ever one per stream).
   const override: FetchOverride =
     typeof responseOrOverride === "function" ? responseOrOverride : (_req) => responseOrOverride;
 
-  // biome-ignore lint/suspicious/noExplicitAny: intentional fetch override for test interceptor
-  (globalThis as any).fetch = (
-    input: string | URL | Request,
-    init?: RequestInit,
-  ): Promise<Response> => {
+  const interceptor: Interceptor = (input, init) => {
     const request = input instanceof Request ? input : new Request(input as string, init);
     const signal = request.signal ?? init?.signal;
     if (signal?.aborted) {
@@ -118,11 +146,7 @@ export async function withFixtureFetch(
     return Promise.resolve(override(request));
   };
 
-  try {
-    await fn();
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  await withInterceptor(interceptor, fn);
 }
 
 /**
@@ -144,16 +168,11 @@ export async function withCapturingFixtureFetch(
   fn: (captured: CapturedRequest[]) => Promise<void>,
 ): Promise<void> {
   const captured: CapturedRequest[] = [];
-  const originalFetch = globalThis.fetch;
 
   const override: FetchOverride =
     typeof responseOrOverride === "function" ? responseOrOverride : (_req) => responseOrOverride;
 
-  // biome-ignore lint/suspicious/noExplicitAny: intentional fetch override for test interceptor
-  (globalThis as any).fetch = (
-    input: string | URL | Request,
-    init?: RequestInit,
-  ): Promise<Response> => {
+  const interceptor: Interceptor = (input, init) => {
     const request = input instanceof Request ? input : new Request(input as string, init);
 
     const headers: Record<string, string> = {};
@@ -172,9 +191,5 @@ export async function withCapturingFixtureFetch(
     return Promise.resolve(override(request));
   };
 
-  try {
-    await fn(captured);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  await withInterceptor(interceptor, () => fn(captured));
 }

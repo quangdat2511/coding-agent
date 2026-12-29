@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, onTestFinished, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -933,39 +933,57 @@ describe("mcp/client-manager", () => {
   });
 
   test("progress notification resets inactivity timer to full baseTimeoutMs even after waiting in queue", async () => {
+    const waiterStarted = Promise.withResolvers<void>();
+    const blockerAnswer = Promise.withResolvers<CallToolResult>();
+    const waiterAnswer = Promise.withResolvers<CallToolResult>();
+    let sendProgress: (() => void) | undefined;
     const manager = new McpClientManager({
       home: "/tmp/unused",
       maxPerServerInflight: 1,
-      maxCallTotalTimeoutMs: 500,
+      maxCallTotalTimeoutMs: 10_000,
       loadSdk: async () => ({}) as McpClientSdk,
       createConnection: async () =>
         createFakeConnection({
-          callToolImpl: async (params, { signal, onprogress }) => {
-            if (params.name === "blocker") {
-              await new Promise((r) => setTimeout(r, 45));
-              return { content: [{ type: "text", text: "done-blocker" }] };
-            }
-            // Waiter ran after ~45 ms in queue (only ~25 ms left of 70 ms timeout).
-            // Send progress at +10 ms, then take +50 ms (> remaining 25 ms, < full 70 ms).
-            await new Promise((r) => setTimeout(r, 10));
-            if (signal.aborted) throw new Error("aborted early");
-            onprogress?.({ progress: 1, total: 2, message: "halfway" });
-            await new Promise((r) => setTimeout(r, 50));
-            if (signal.aborted) throw new Error("aborted after progress");
-            return { content: [{ type: "text", text: "done-waiter" }] };
+          callToolImpl: (params, { signal, onprogress }) => {
+            if (params.name === "blocker") return blockerAnswer.promise;
+            signal.addEventListener("abort", () => waiterAnswer.reject(signal.reason), {
+              once: true,
+            });
+            sendProgress = () => onprogress?.({ progress: 1, total: 2, message: "halfway" });
+            waiterStarted.resolve();
+            return waiterAnswer.promise;
           },
         }).connection,
     });
 
     await manager.start(new Map([["q-srv", makeStdioConfig("q-srv")]]));
 
-    const blocker = manager.callTool("q-srv", { name: "blocker" }, { timeoutMs: 200 });
-    const waiter = manager.callTool("q-srv", { name: "waiter" }, { timeoutMs: 70 });
+    // The clock moves only when the test advances it, so a slow host cannot change the outcome.
+    jest.useFakeTimers();
+    onTestFinished(() => {
+      jest.useRealTimers();
+    });
+
+    const blocker = manager.callTool("q-srv", { name: "blocker" }, { timeoutMs: 5_000 });
+    const waiter = manager.callTool("q-srv", { name: "waiter" }, { timeoutMs: 1_000 });
+
+    // The waiter spends 600 ms of its 1000 ms in the queue, and sends progress at 900 ms.
+    jest.advanceTimersByTime(600);
+    blockerAnswer.resolve({ content: [{ type: "text", text: "done-blocker" }] });
+    await waiterStarted.promise;
+    jest.advanceTimersByTime(300);
+    sendProgress?.();
+
+    // 900 ms more is past the first deadline (1000 ms) and past a reset to the 400 ms that were
+    // left after the queue (1300 ms), but inside a reset to the full 1000 ms (1900 ms).
+    jest.advanceTimersByTime(900);
+    waiterAnswer.resolve({ content: [{ type: "text", text: "done-waiter" }] });
 
     const [bRes, wRes] = await Promise.all([blocker, waiter]);
     expect(bRes.content).toEqual([{ type: "text", text: "done-blocker" }]);
     expect(wRes.content).toEqual([{ type: "text", text: "done-waiter" }]);
 
+    jest.useRealTimers();
     await manager.shutdown("quit");
   });
 
