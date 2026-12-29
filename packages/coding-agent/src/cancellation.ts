@@ -13,6 +13,8 @@ export function listenForCancellation(
   schedule = (action: () => void, ms: number) => setTimeout(action, ms),
 ) {
   const signals: Signal[] = ["SIGINT", "SIGTERM"];
+  // ADR 0022 §3 limits SIGHUP to POSIX. Windows can close the console without running
+  // exit hooks, so Session lock recovery there must also handle a dead owner.
   if (interactive && platform !== "win32") signals.push("SIGHUP");
   const cancellation = new AbortController();
   let runOpened = false;

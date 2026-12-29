@@ -642,6 +642,50 @@ describe("the coding-agent executable", () => {
     },
   );
 
+  it.skipIf(!cleanChain)(
+    "drains the answer and shuts down Extensions before reporting a result write failure",
+    async () => {
+      await withTemporaryDirectory(async (cwd) => {
+        await cp(NAMED_TASK_REPO, join(cwd, "repo"), { recursive: true });
+        await mkdir(join(cwd, "out", "result.json.partial"), { recursive: true });
+        const marker = join(cwd, "shutdown");
+        const extension = join(cwd, "shutdown.ts");
+        await Bun.write(
+          extension,
+          `export default function(api) {
+        api.on("session_shutdown", async () => { await Bun.write(${JSON.stringify(marker)}, "done"); });
+      }`,
+        );
+        const result = await runProcess(
+          [
+            ...bunLikeShebang,
+            "--preload",
+            join(import.meta.dir, "support/controlled-cli-output.ts"),
+            "--preload",
+            replayProvider,
+            bin,
+            ...namedTaskRun,
+            "--extension",
+            extension,
+          ],
+          {
+            cwd,
+            env: {
+              ...replayEnv(READ_ONLY_RUN.fixtures),
+              CLI_TEST_OUTPUT_MODE: "delay",
+              CODING_AGENT_HOME: join(cwd, "home"),
+            },
+          },
+        );
+        expect(result.exitCode).toBe(70);
+        expect(result.stdout).toContain("slugify");
+        expect(await Bun.file(marker).text()).toBe("done");
+        expect(result.stderr.match(/coding-agent: internal error:/g)).toHaveLength(1);
+        expect(result.stderr).toContain("result.json was not written");
+      });
+    },
+  );
+
   it.skipIf(!cleanChain)("records the commit that the build defines in run.json", async () => {
     await withTemporaryDirectory(async (directory) => {
       await cp(NAMED_TASK_REPO, join(directory, "repo"), { recursive: true });

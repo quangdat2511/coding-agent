@@ -8,6 +8,8 @@ export interface ChildLaunchOptions {
   readonly defaultEnv?: Readonly<Record<string, string>>;
   /** Request a separate process group/session on POSIX; does not unref or terminate the child. */
   readonly detached?: boolean;
+  /** Exclude a process intended to outlive Coding Agent from terminateAll(). */
+  readonly untracked?: boolean;
 }
 
 export function withDefaultEnvironment(
@@ -102,9 +104,11 @@ export function createChildProcessLauncher(
           stdout: "pipe",
           stderr: "pipe",
         });
-        live.set(child, options?.detached === true);
-        const forget = () => live.delete(child);
-        void child.exited.then(forget, forget);
+        if (!options?.untracked) {
+          live.set(child, options?.detached === true);
+          const forget = () => live.delete(child);
+          void child.exited.then(forget, forget);
+        }
         return child;
       },
     },

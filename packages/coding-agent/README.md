@@ -381,7 +381,9 @@ and `<folder>` `0700`, and git creates the Worktree folder.
 - The Session's Repository Root is the given `--repo-root` at the same place inside the Worktree:
   `--repo-root packages/ai --worktree` works in `<worktree>/packages/ai`. If that folder does not
   exist in the Worktree, because it is untracked or ignored, Coding Agent removes what this start
-  created and exits 2.
+  created and exits 2. If a signal cancels startup before this check finishes, the Worktree
+  and branch are kept. Run `coding-agent --worktree <name>` from the repository top level to
+  reopen the checkout without the missing subfolder.
 - Outside a git working tree, in a bare repository, in a repository with no commits, without git
   on `PATH`, or with git older than 2.31, Coding Agent exits 2 before the TUI draws.
 - The Session view opens with a notice that says whether the Worktree was created, recreated or

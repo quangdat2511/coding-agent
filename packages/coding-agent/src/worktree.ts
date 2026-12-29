@@ -395,7 +395,11 @@ async function open(options: OpenWorktreeOptions): Promise<OpenWorktreeResult> {
     // nothing for a reopened one. A start that reopens it meanwhile finds the same root missing and
     // refuses, so nothing of its own is lost.
     if (!(await isDirectory(sessionRoot))) {
-      if (opened.outcome !== "reopened" && !options.signal?.aborted) {
+      // Signal cancellation preserves the checkout even when the given root is missing (ADR 0022 §3).
+      if (options.signal?.aborted) {
+        return { ok: false, message: `--worktree ${name}: cancelled`, cancelled: true };
+      }
+      if (opened.outcome !== "reopened") {
         await git(["worktree", "remove", "--force", path], topLevel);
         if (opened.outcome === "created") {
           await git(["branch", "-D", `${WORKTREE_BRANCH_PREFIX}${name}`], topLevel);

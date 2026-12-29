@@ -67,12 +67,18 @@ function trackedWriter(stream: NodeJS.WriteStream) {
     },
     written: async (): Promise<ExitCode | undefined> => {
       await last;
+      // A pending write can report a disconnected terminal after Ink has unmounted.
+      if (interactiveCancellation?.signal.aborted) {
+        failures.delete("EIO");
+        failures.delete("ENOTCONN");
+      }
       if (failures.size === 0) return undefined;
       return [...failures].every((code) => code === "EPIPE") ? 0 : 2;
     },
   };
 }
 
+let headlessFailure: { error: unknown } | undefined;
 let interactiveCancellation: ReturnType<typeof listenForCancellation> | undefined;
 const stdout = trackedWriter(process.stdout);
 const stderr = trackedWriter(process.stderr);
@@ -260,7 +266,9 @@ async function main(
         launcher: children.launcher,
         signal: cancellation.signal,
         onRunOpened: cancellation.onRunOpened,
-        onFatal: boundary.fatal,
+        onFatal: (error) => {
+          headlessFailure ??= { error };
+        },
       },
       providerDirectory,
     );
@@ -273,10 +281,11 @@ async function main(
 const exitCode = await main(process.argv.slice(2), cwd, process.env).catch((error) =>
   boundary.fatal(error),
 );
-if (exitCode === 70) boundary.fatal(new Error("Internal failure"));
 // Work that outlived the Agent Result would hold the process open, so it exits once its output is
 // written: `process.exit()` drops piped output whose write has not called back yet.
 const [stdoutFailure, stderrFailure] = await Promise.all([stdout.written(), stderr.written()]);
+if (exitCode === 70)
+  boundary.fatal(headlessFailure ? headlessFailure.error : new Error("Internal failure"));
 interactiveCancellation?.stopListening();
 process.exit(
   stdoutFailure === 2 || stderrFailure === 2

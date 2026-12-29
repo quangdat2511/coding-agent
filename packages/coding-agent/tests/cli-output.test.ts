@@ -45,6 +45,33 @@ it.each([
   expect(result).toMatchObject({ exitCode: test.exitCode, stdout: "", stderr: "" });
 });
 
+it.skipIf(noPseudoTerminal).each(["EIO", "ENOTCONN", "ENOSPC"])(
+  "handles late %s after interactive cancellation and unmount",
+  async (code) => {
+    await withTemporaryDirectory(async (cwd) => {
+      const { child } = startOnTerminal(
+        [
+          ...bunLikeShebang,
+          "--preload",
+          controlledOutput,
+          "--preload",
+          join(import.meta.dir, "support/cancel-after-unmount.ts"),
+          bin,
+        ],
+        {
+          cwd,
+          env: {
+            CLI_TEST_OUTPUT_MODE: "callback",
+            CLI_TEST_OUTPUT_CODE: code,
+            CODING_AGENT_HOME: join(cwd, "home"),
+          },
+        },
+      );
+      expect(await child.exited).toBe(code === "ENOSPC" ? 2 : 130);
+    });
+  },
+);
+
 it("awaits output before the CLI exits", async () => {
   const result = await runProcess(
     [...bunLikeShebang, "--preload", controlledOutput, bin, "--version"],
