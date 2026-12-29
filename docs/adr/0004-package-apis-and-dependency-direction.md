@@ -198,6 +198,22 @@ model and its own Action (ADR 0009 §7.3), so no Extension Dialog can pose as it
 first sign-in needs a key from another source. **Amendment (CDA-516).** It no longer does:
 interactive mode starts without one, and the person signs in from the TUI (ADR 0009 §9.5).
 
+**Amendment (CDA-381).** An expiring `ProviderLoginFlow` can supply a `ProviderLoginRefresh`.
+`ai` owns the lazy-loaded OAuth token exchange and classifies a rejected grant.
+`coding-agent` checks the five-minute margin before a Model Turn request, rereads the Credentials
+File under the same exclusive lock used by `/login` and `/logout`, and atomically saves a rotation.
+The request can be cancelled while waiting for the lock. Once the exchange starts it has a
+15-second timeout independent of the Agent Run, and exit waits for persistence and lock release.
+The lock's stale age is 30 seconds. The pinned credential binding can use rotated values for the
+same sign-in. Refresh preserves its original `obtainedAt`, and a replacement of an existing expiring
+sign-in takes a newer value under the lock. Authentication outcomes apply only to the current binding
+and token generation.
+A transient refresh failure fails the current Model Turn even if the access token is still valid.
+Coding Agent keeps the Provider Login and retries refresh on the next request. A rejected grant reports
+an expired sign-in and keeps the entry for `/login` or `/logout`. There is no credential fallback,
+background timer or refresh-and-retry after a Model Provider 401. Existing Provider Login flow
+gates still apply.
+
 **Amendment (CDA-354).** `Model` carries optional `contextWindow`, `maxOutputTokens`, and
 `thinkingLevels` metadata. AI exports shared structural schemas and the pure
 `checkComposedModel` validation contract. Provider construction validates declared metadata, and
@@ -1034,6 +1050,10 @@ AI exports `createOpenRouterLoginFlow`, `OpenRouterLoginFlowOptions`, `ProviderL
 `ProviderLoginProgress` or `ProviderLoginRunner`. Pi's `AuthInteraction` and `openRouterOAuth` are
 avoided. `TuiModel` gains `loginDialog?` and `TuiActions` gains `login.resolve`; `tui` exports no
 new name.
+
+**Amendment (CDA-381).** Audited against Pi `936aff009`: its packages have no name matching the new
+AI exports `ExpiringProviderLogin`, `OAuthRefreshRejected`, `ProviderLoginRefresh`,
+`OAuthLoginRefreshOptions` or `createOAuthLoginRefresh`.
 
 Names for the Model Registry work follow the [CDA-253 naming decision](https://datn-fit-hcmus.atlassian.net/browse/CDA-253?focusedCommentId=10486), with the Model Type outcome from CDA-265.
 

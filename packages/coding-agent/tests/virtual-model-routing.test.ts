@@ -20,6 +20,7 @@ import { readModelsFile } from "../src/models-file.ts";
 import {
   type CreateProviderDirectoryStartupOptions,
   createProviderDirectoryStartup,
+  type LoginRequestCredential,
   type ProviderDirectoryOwner,
 } from "../src/provider-directory.ts";
 import { captureCredentialSnapshot } from "../src/run-config.ts";
@@ -37,6 +38,7 @@ const EXTENSION = "user:router";
 const ROUTER = { provider: "router", id: "auto" };
 const PLAIN = { provider: "lab", id: "plain" };
 const THINKER = { provider: "lab", id: "thinker" };
+const XAI = { provider: "xai", id: "grok-4.3" };
 
 type Route = ExtensionVirtualModelDeclaration["route"];
 type Reject = (error: Error) => void;
@@ -205,6 +207,28 @@ async function errorOf(task: Promise<unknown>): Promise<{ code?: string; message
   throw new Error("expected a rejection");
 }
 
+function routingLogin(
+  resolveForRequest: (generation: symbol) => Promise<LoginRequestCredential>,
+): CreateProviderDirectoryStartupOptions {
+  const generation = Symbol();
+  return {
+    loginPort: {
+      resolve: (provider) =>
+        provider === XAI.provider
+          ? {
+              source: {
+                name: "xAI login",
+                resolve: async () => (await resolveForRequest(generation)).value,
+              },
+              status: { state: "ready", source: "login" },
+              resolveForRequest: () => resolveForRequest(generation),
+              generation: () => generation,
+            }
+          : undefined,
+    },
+  };
+}
+
 describe("the routing input", () => {
   it("is a frozen view of the prompt, the last model, the level, the state and the physical models", async () => {
     let seen: ExtensionVirtualModelRoutingInput | undefined;
@@ -233,6 +257,28 @@ describe("the routing input", () => {
       expect(Object.isFrozen(part)).toBe(true);
     }
     expect(JSON.stringify(seen)).not.toContain(SECRET);
+  });
+
+  it("reports a replaced Provider Login with the public login failure code", async () => {
+    let seen: ExtensionVirtualModelRoutingInput["models"][number]["credentialStatus"] | undefined;
+    const { run } = setup(
+      async ({ callModel, models }) => {
+        seen = models.find(({ model }) => model.id === XAI.id)?.credentialStatus;
+        await expect(callModel({ model: XAI, prompt: "x" })).rejects.toMatchObject({
+          code: "request_failed",
+        });
+        return PLAIN;
+      },
+      answer,
+      undefined,
+      routingLogin(async (generation) => ({ value: undefined, generation, replaced: true })),
+    );
+    for (let i = 0; i < 2; i++) expect((await run()).ok).toBe(true);
+    expect(seen).toEqual({
+      state: "failing",
+      source: "login",
+      failure: { code: "login_unusable", message: "The Provider Login was replaced." },
+    });
   });
 });
 
@@ -727,6 +773,34 @@ describe("cancelling routing", () => {
     expect(await routing).toEqual({ ok: false, cancelled: true, message: ROUTING_CANCELLED });
     expect(caught.code).toBe("aborted");
     expect(completed).toMatchObject([{ outcome: "cancelled", accountingComplete: false }]);
+  });
+
+  it("has complete accounting when routing stops waiting for a Provider Login", async () => {
+    const abort = new AbortController();
+    const entered = Promise.withResolvers<void>();
+    const credential = Promise.withResolvers<LoginRequestCredential>();
+    const { run, completed } = setup(
+      async ({ callModel }) => {
+        await callModel({ model: XAI, prompt: "x" });
+        return PLAIN;
+      },
+      answer,
+      undefined,
+      routingLogin(() => {
+        entered.resolve();
+        return credential.promise;
+      }),
+    );
+    const routing = run({ signal: abort.signal });
+    try {
+      await Promise.race([entered.promise, routing]);
+      abort.abort();
+      expect(await routing).toEqual({ ok: false, cancelled: true, message: ROUTING_CANCELLED });
+      expect(completed).toMatchObject([{ outcome: "cancelled", accountingComplete: true }]);
+      expect(completed[0]).not.toHaveProperty("usage");
+    } finally {
+      credential.resolve({ value: "synthetic-rotated-token", generation: Symbol() });
+    }
   });
 
   it("stops waiting for a transport after the grace period and keeps the Usage reported so far", async () => {

@@ -91,16 +91,20 @@ function deepFreeze<T>(value: T): T {
   return value;
 }
 
-function routingFailure(failure: CredentialFailure) {
+function routingFailure(
+  failure: CredentialFailure,
+): NonNullable<ExtensionRoutingModel["credentialStatus"]["failure"]> {
   switch (failure.kind) {
     case "key_command_failed":
-      return { code: "key_command_failed", message: "The Key Command failed." } as const;
+      return { code: "key_command_failed", message: "The Key Command failed." };
     case "login_expired":
-      return { code: "login_unusable", message: "The Provider Login has expired." } as const;
+      return { code: "login_unusable", message: "The Provider Login has expired." };
+    case "login_replaced":
+      return { code: "login_unusable", message: "The Provider Login was replaced." };
     case "request_rejected":
       return failure.httpStatus === 401
-        ? ({ code: "http_401", message: "The last request was refused with HTTP 401." } as const)
-        : ({ code: "http_403", message: "The last request was refused with HTTP 403." } as const);
+        ? { code: "http_401", message: "The last request was refused with HTTP 401." }
+        : { code: "http_403", message: "The last request was refused with HTTP 403." };
   }
 }
 
