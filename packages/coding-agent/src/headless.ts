@@ -23,6 +23,11 @@ import {
 import { extensionSettingsSnapshot } from "./extensions/settings.ts";
 import { formatAutoApproveKeyCommandRefusal } from "./models-file.ts";
 import { type ProviderDirectoryStartup, prepareDirectoryStartup } from "./provider-directory.ts";
+import {
+  formatHeadlessDiagnosticLine,
+  fromSkillDiagnostic,
+  fromSkippedProjectInstructions,
+} from "./resource-diagnostics.ts";
 import { effectiveTransportRetryBound } from "./retry-settings.ts";
 import type { RunArgs } from "./run-args.ts";
 import {
@@ -306,7 +311,8 @@ export async function runHeadlessWithDirectory(
     );
   }
   for (const notice of effectiveStartup.notices) {
-    stderr(diagnostic(notice));
+    const line = formatHeadlessDiagnosticLine({ severity: "warning", message: notice }, { redact });
+    if (line !== undefined) stderr(line);
   }
 
   if (
@@ -612,30 +618,43 @@ export async function runHeadlessWithDirectory(
     if (virtualModel === undefined) await extensionRuntime?.dispatchSessionStart("startup");
 
     const { run: agentRun, skippedInstructions, skillCatalogDiagnostic } = opened;
-    for (const { path, reason } of skippedInstructions) {
-      stderr(diagnostic(`Project Instructions candidate ${path} skipped: ${reason}`));
+    for (const skipped of skippedInstructions) {
+      const line = formatHeadlessDiagnosticLine(
+        fromSkippedProjectInstructions(skipped, "startup"),
+        { redact },
+      );
+      if (line !== undefined) stderr(line);
     }
     if (finalizedSkills !== undefined) {
       for (const diag of finalizedSkills.diagnostics) {
-        stderr(diagnostic(formatSkillDiagnostic(diag)));
+        const line = formatHeadlessDiagnosticLine(fromSkillDiagnostic(diag, "startup"), {
+          redact,
+        });
+        if (line !== undefined) stderr(line);
       }
       for (const skill of finalizedSkills.skills) {
         if (skill.disableModelInvocation) {
-          stderr(
-            diagnostic(
-              `Skill "${skill.name}" (${skill.filePath}) has disable-model-invocation: true and cannot be invoked in headless mode`,
-            ),
+          const line = formatHeadlessDiagnosticLine(
+            {
+              severity: "warning",
+              message: `Skill "${skill.name}" (${skill.filePath}) has disable-model-invocation: true and cannot be invoked in headless mode`,
+            },
+            { redact },
           );
+          if (line !== undefined) stderr(line);
         }
       }
     }
     if (skillCatalogDiagnostic !== undefined) {
       const { omittedCount, totalVisibleCount } = skillCatalogDiagnostic;
-      stderr(
-        diagnostic(
-          `Skill Catalog truncated: ${omittedCount} of ${totalVisibleCount} model-visible ${totalVisibleCount === 1 ? "Skill" : "Skills"} omitted from the system prompt; all remain readable via read_skill.`,
-        ),
+      const line = formatHeadlessDiagnosticLine(
+        {
+          severity: "warning",
+          message: `Skill Catalog truncated: ${omittedCount} of ${totalVisibleCount} model-visible ${totalVisibleCount === 1 ? "Skill" : "Skills"} omitted from the system prompt; all remain readable via read_skill.`,
+        },
+        { redact },
       );
+      if (line !== undefined) stderr(line);
     }
 
     files = await openRunFiles(

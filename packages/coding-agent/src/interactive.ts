@@ -23,6 +23,7 @@ import type { StoredExtensionEntry } from "./extensions/entries.ts";
 import type { ExtensionNotifyLevel, ExtensionTone } from "./extensions/public.ts";
 import {
   createStartupExtensionRuntime,
+  type ExtensionRuntimeLoadDiagnostics,
   type HostedBuiltinExtension,
   type StartupExtensionRuntime,
 } from "./extensions/runtime.ts";
@@ -31,7 +32,12 @@ import { watchGitBranch } from "./git-branch-watcher.ts";
 import { type InstallTelemetryReporter, reportInstallTelemetry } from "./install-telemetry.ts";
 import type { InteractiveArgs } from "./interactive-args.ts";
 import { type ReadKeybindingsText, readKeybindingsFile } from "./keybindings-file.ts";
-import { createMcpExtension } from "./mcp/extension.ts";
+import {
+  createDisabledMcpDiagnosticsSnapshot,
+  createMcpExtension,
+  MCP_EXTENSION_ID,
+  type McpDiagnosticsSnapshot,
+} from "./mcp/extension.ts";
 import { createMcpGatedResource } from "./mcp/trust.ts";
 import { providerOfModelReference, resolveModelReference } from "./model-reference.ts";
 import { keptScopedModelPositions, liveModelSettings } from "./model-settings.ts";
@@ -45,6 +51,29 @@ import {
   prepareDirectoryStartup,
 } from "./provider-directory.ts";
 import { createProviderLogins, type ProviderLoginsOptions } from "./provider-logins.ts";
+import {
+  createDiagnosticStore,
+  type DiagnosticStore,
+  fromAssistantMessageDiagnostic,
+  fromDiscoveryDiagnostic,
+  fromExtensionDiagnostic,
+  fromExtensionProviderConflict,
+  fromExtensionToolDiagnostic,
+  fromFailedExtension,
+  fromKeyBindingProblem,
+  fromKeybindingsFileNotice,
+  fromMcpDiagnosticEvent,
+  fromProjectionDiagnostic,
+  fromPromptTemplateDiagnostic,
+  fromReplacedBuiltin,
+  fromSettingsError,
+  fromShortcutConflict,
+  fromSkillCatalogTruncationDiagnostic,
+  fromSkillDiagnostic,
+  fromSkippedExtension,
+  fromSkippedProjectInstructions,
+  type ResourceDiagnosticInput,
+} from "./resource-diagnostics.ts";
 import { type PickedSession, type ReadSession, resumeSession } from "./resume-session.ts";
 import { effectiveTransportRetryBound } from "./retry-settings.ts";
 import {
@@ -104,10 +133,8 @@ import { reloadSettingsNotices } from "./settings/reload.ts";
 import { createProjectSettingsTrustGate } from "./settings/trust.ts";
 import {
   discoverSkills,
-  formatSkillDiagnostic,
   mergeDiscoveredSkills,
   type Skill,
-  type SkillDiagnostic,
   type SkillDiscoveryResult,
 } from "./skills.ts";
 import {
@@ -196,6 +223,10 @@ export interface InteractiveOptions {
   readonly loginRunners?: ProviderLoginsOptions["runners"];
   // Seam for cross-platform tests of the post-composition Built-in Tool filter.
   readonly platform?: NodeJS.Platform;
+  // Optional central DiagnosticStore seam for inspection and tests (ADR 0022 §5.3).
+  readonly diagnosticStore?: DiagnosticStore;
+  // Optional callback receiving the redacted MCP diagnostics snapshot reader (ADR 0022 §7.3).
+  readonly onMcpDiagnosticsSnapshot?: (getSnapshot: () => McpDiagnosticsSnapshot) => void;
 }
 
 // Resolves the home directory for `~/.agents/skills/` (ADR 0015 §2.1), matching `os.homedir()`'s
@@ -215,13 +246,48 @@ export function resolveSkillUserHome(
 const isInteractiveReadableSkill = (skill: Skill): boolean =>
   !skill.disableModelInvocation || skill.kind === "directory";
 
-const formatSkillNotice = (
-  diag: SkillDiagnostic,
-  redact: Redact,
-): { readonly text: string; readonly tone: "warning" } => ({
-  text: redact(formatSkillDiagnostic(diag)),
-  tone: "warning",
-});
+function collectExtensionLoadDiagnostics(
+  load: ExtensionRuntimeLoadDiagnostics | undefined,
+  phase: "startup" | "reload",
+): ResourceDiagnosticInput[] {
+  if (load === undefined) return [];
+  const loadedById = new Map(load.loaded.map((entry) => [entry.id, entry]));
+  const winnerFor = (message: string) => {
+    const match = /Duplicate (?:built-in )?extension id "([^"]+)"/.exec(message);
+    const id = match?.[1];
+    if (id === undefined) return undefined;
+    const winner = loadedById.get(id);
+    if (winner === undefined) return { label: id };
+    return {
+      ...(winner.path === undefined ? { label: winner.id } : { path: winner.path }),
+      source: winner.source,
+    };
+  };
+  const items: ResourceDiagnosticInput[] = [];
+  for (const diag of load.discoveryDiagnostics) {
+    items.push(fromDiscoveryDiagnostic(diag, phase));
+  }
+  for (const entry of load.failed) {
+    items.push(fromFailedExtension(entry, phase, winnerFor(entry.message)));
+  }
+  for (const entry of load.skipped) {
+    items.push(fromSkippedExtension(entry, phase, winnerFor(entry.reason)));
+  }
+  if (load.untrustedRepoNotice !== undefined) {
+    items.push({
+      severity: "warning",
+      phase,
+      subsystem: "extension",
+      code: "untrusted_repo_extension",
+      message: load.untrustedRepoNotice,
+      source: "repo",
+    });
+  }
+  for (const builtinId of load.replacedBuiltins) {
+    items.push(fromReplacedBuiltin(builtinId, phase));
+  }
+  return items;
+}
 
 export function runInteractive(options: InteractiveOptions): Promise<ExitCode> {
   return runInteractiveWithDirectory(options);
@@ -334,10 +400,29 @@ export async function runInteractiveWithDirectory(
   process.on("exit", release);
   try {
     let settings = start.settings;
-    const startupNotices: SessionNoticeInput[] = [
-      ...effectiveStartup.notices.map(redact),
-      ...keybindingsFile.notices.map(redact),
+    const diagnosticStore = options.diagnosticStore ?? createDiagnosticStore({ redact });
+    const homeDir = resolveSkillUserHome(safeEnv, options.userHome);
+    let currentResourcePhase: "startup" | "reload" = "startup";
+    let collectingPhase: "startup" | "reload" | undefined = "startup";
+    const startupDiagnostics: ResourceDiagnosticInput[] = [
+      ...effectiveStartup.notices.map(
+        (message): ResourceDiagnosticInput => ({
+          severity: "warning",
+          phase: "startup",
+          subsystem: "models",
+          code: "startup_notice",
+          message: redact(message),
+        }),
+      ),
+      ...keybindingsFile.notices.map((notice) =>
+        fromKeybindingsFileNotice(redact(notice), keybindingsFile.path, "startup"),
+      ),
     ];
+    const silentStartupDiagnostics: ResourceDiagnosticInput[] = [];
+    let pendingReloadDiagnostics: ResourceDiagnosticInput[] = [];
+    let pendingReloadSilentDiagnostics: ResourceDiagnosticInput[] = [];
+    let pendingReloadSettingsDiagnostics: ResourceDiagnosticInput[] = [];
+    const startupNotices: SessionNoticeInput[] = [];
     let worktree: OpenedWorktree | undefined;
     // `--worktree` moves the Repository Root into a Worktree of its own (ADR 0009 §6). The first
     // Session lock is taken on that root before the Worktree is looked at, and a refusal releases
@@ -396,7 +481,15 @@ export async function runInteractiveWithDirectory(
       resources: [createMcpGatedResource({ home })],
     });
     const { projectTrust } = trust;
-    startupNotices.push(...trust.notices.map(redact));
+    for (const notice of trust.notices) {
+      startupDiagnostics.push({
+        severity: "warning",
+        phase: "startup",
+        subsystem: "settings",
+        code: "project_trust",
+        message: redact(notice),
+      });
+    }
     const settingsManager = await createSettingsManager({
       home,
       repoRoot: settings.repoRoot,
@@ -405,11 +498,11 @@ export async function runInteractiveWithDirectory(
     });
     const settingsProblems = settingsManager.drainErrors();
     // The Scoped Models problems wait for the Extensions, whose providers an entry can name.
-    startupNotices.push(
-      ...settingsProblems
-        .filter(({ key }) => key !== "scopedModels")
-        .map(({ message }) => redact(message)),
-    );
+    for (const err of settingsProblems) {
+      if (err.key !== "scopedModels") {
+        startupDiagnostics.push(fromSettingsError(err, "startup"));
+      }
+    }
     let scopedModelProblems = settingsProblems
       .filter(({ key }) => key === "scopedModels")
       .map(({ message }) => redact(message));
@@ -448,6 +541,8 @@ export async function runInteractiveWithDirectory(
       level === "error" ? "error" : level === "warning" ? "warning" : "accent";
 
     let activeController: SessionController | undefined;
+    const currentSessionId = (): string =>
+      activeController?.state().session.id ?? picked?.id ?? sessionId;
     const emitExtensionNotice = (message: string, tone?: ExtensionTone): void => {
       const redacted = redact(message);
       if (activeController !== undefined) {
@@ -457,6 +552,14 @@ export async function runInteractiveWithDirectory(
       }
     };
     stopNoticeListening = effectiveStartup.addNoticeListener((message) => {
+      diagnosticStore.recordRuntimeDiagnostic({
+        severity: "warning",
+        phase: "runtime",
+        subsystem: "models",
+        code: "provider_notice",
+        message: redact(message),
+        sessionId: currentSessionId(),
+      });
       emitExtensionNotice(message, "warning");
     });
 
@@ -466,6 +569,15 @@ export async function runInteractiveWithDirectory(
         emitExtensionNotice(`[${extensionId}] ${text}`, notifyTone(level));
       },
       onDiagnostic: (extensionId, message) => {
+        diagnosticStore.recordRuntimeDiagnostic({
+          severity: "warning",
+          phase: "runtime",
+          subsystem: "extension",
+          code: "ui_diagnostic",
+          message,
+          origin: extensionId,
+          sessionId: currentSessionId(),
+        });
         emitExtensionNotice(`[${extensionId}] ${message}`, "warning");
       },
     });
@@ -491,7 +603,33 @@ export async function runInteractiveWithDirectory(
             launcher: options.launcher,
             ...(options.openBrowser === undefined ? {} : { launchBrowser: options.openBrowser }),
             currentWorkingMessage: () => extensionUi.state().workingMessage,
+            onDiagnostic: (event) => {
+              const diag = fromMcpDiagnosticEvent(
+                event,
+                event.phase === "runtime" ? currentSessionId() : undefined,
+              );
+              if (event.phase === "runtime") {
+                diagnosticStore.recordRuntimeDiagnostic(diag);
+              } else if (collectingPhase === "startup" && event.phase === "startup") {
+                silentStartupDiagnostics.push(diag);
+              } else if (collectingPhase === "reload" && event.phase === "reload") {
+                pendingReloadSilentDiagnostics.push(diag);
+              } else {
+                diagnosticStore.recordResourceDiagnostic(diag);
+              }
+            },
           });
+    options.onMcpDiagnosticsSnapshot?.(() =>
+      mcp === undefined
+        ? createDisabledMcpDiagnosticsSnapshot()
+        : mcp.getDiagnosticsSnapshot({
+            replaced:
+              extensionRuntime
+                ?.getLoadDiagnostics?.()
+                .replacedBuiltins.includes(MCP_EXTENSION_ID) ?? false,
+            disabledByFlag: false,
+          }),
+    );
 
     // Only when nothing has been invalidated; lets callers buffer early changes until activeController is ready.
     let pendingRegistryChanges = 0;
@@ -508,7 +646,22 @@ export async function runInteractiveWithDirectory(
       builtins: [...(mcp === undefined ? [] : [mcp.descriptor]), ...(options.builtins ?? [])],
       redact,
       providerDirectory: effectiveStartup.extensionProviders,
-      onProviderConflict: (message) => emitExtensionNotice(message, "warning"),
+      onProviderConflict: (message) => {
+        if (collectingPhase === undefined) {
+          emitExtensionNotice(message, "warning");
+        }
+      },
+      onProviderConflictDetail: (conflict) => {
+        if (collectingPhase === "startup") {
+          startupDiagnostics.push(fromExtensionProviderConflict(conflict, "startup"));
+        } else if (collectingPhase === "reload") {
+          pendingReloadDiagnostics.push(fromExtensionProviderConflict(conflict, "reload"));
+        } else {
+          diagnosticStore.recordRuntimeDiagnostic(
+            fromExtensionProviderConflict(conflict, "runtime", currentSessionId()),
+          );
+        }
+      },
       commandActions: {
         waitForIdle: (signal) => commandPort().waitForIdle(signal),
         newSession: (opts) => commandPort().newSession(opts),
@@ -524,6 +677,7 @@ export async function runInteractiveWithDirectory(
         return reply.ok;
       },
       onDiagnostic: (diag) => {
+        diagnosticStore.recordRuntimeDiagnostic(fromExtensionDiagnostic(diag, currentSessionId()));
         if (diag.hook === "command_completion") return;
         const prefix = `[${diag.extensionId}] `;
         emitExtensionNotice(
@@ -531,6 +685,9 @@ export async function runInteractiveWithDirectory(
         );
       },
       onToolDiagnostic: (diag) => {
+        diagnosticStore.recordRuntimeDiagnostic(
+          fromExtensionToolDiagnostic(diag, currentSessionId()),
+        );
         emitExtensionNotice(`[${diag.extensionId}] tool "${diag.toolName}": ${diag.message}`);
       },
       getUI: (extensionId) => extensionUi.contextFor(extensionId),
@@ -567,8 +724,17 @@ export async function runInteractiveWithDirectory(
     if (fatalPromptTemplate !== undefined) {
       return refuse(`${fatalPromptTemplate.path}: ${fatalPromptTemplate.message}`);
     }
+    const promptWinnerSources = new Map<string, string>(
+      initialPromptTemplates.templates.map((template) => [template.filePath, template.source]),
+    );
     for (const diag of initialPromptTemplates.diagnostics) {
-      startupNotices.push({ text: redact(diag.message), tone: "warning" });
+      startupDiagnostics.push(
+        fromPromptTemplateDiagnostic(
+          diag,
+          "startup",
+          diag.winnerPath === undefined ? undefined : promptWinnerSources.get(diag.winnerPath),
+        ),
+      );
     }
 
     // Phase-1 static Skill discovery (`cli` -> `user` -> `repo`, ADR 0015 §§1.4, 6.4, 7.2):
@@ -606,6 +772,11 @@ export async function runInteractiveWithDirectory(
         getSettings,
         providerSessionId,
         selectedTools: initialTools.tools,
+        onAiDiagnostic: (diag, diagSessionId) => {
+          diagnosticStore.recordRuntimeDiagnostic(
+            fromAssistantMessageDiagnostic(diag, diagSessionId ?? currentSessionId()),
+          );
+        },
       },
       options.launcher,
       safeEnv,
@@ -627,9 +798,22 @@ export async function runInteractiveWithDirectory(
     if (!prepared.ok) {
       return refuse(prepared.message);
     }
-    if (extensionRuntime !== undefined) startupNotices.push(...extensionRuntime.notices);
+    if (extensionRuntime !== undefined) {
+      startupDiagnostics.push(
+        ...collectExtensionLoadDiagnostics(extensionRuntime.getLoadDiagnostics?.(), "startup"),
+      );
+    }
+    const skillWinnerSources = new Map<string, string>(
+      finalizedStartupSkills.skills.map((skill) => [skill.filePath, skill.source]),
+    );
     for (const diag of finalizedStartupSkills.diagnostics) {
-      startupNotices.push(formatSkillNotice(diag, redact));
+      startupDiagnostics.push(
+        fromSkillDiagnostic(
+          diag,
+          "startup",
+          diag.winnerPath === undefined ? undefined : skillWinnerSources.get(diag.winnerPath),
+        ),
+      );
     }
     if (signal.aborted) return 130;
 
@@ -738,6 +922,15 @@ export async function runInteractiveWithDirectory(
     let session: OpenedSession;
     let baseNotices: NonNullable<OpenedSession["notices"]>;
     if (resumed === undefined) {
+      const promptBuildDiagnostics: ResourceDiagnosticInput[] = [
+        ...prepared.skippedInstructions.map((skipped) =>
+          fromSkippedProjectInstructions(skipped, "startup"),
+        ),
+        ...(prepared.skillCatalogDiagnostic === undefined
+          ? []
+          : [fromSkillCatalogTruncationDiagnostic(prepared.skillCatalogDiagnostic, "startup")]),
+      ];
+      startupDiagnostics.unshift(...promptBuildDiagnostics);
       const file =
         taken?.lock === undefined
           ? undefined
@@ -749,7 +942,7 @@ export async function runInteractiveWithDirectory(
               repoRoot: settings.repoRoot,
               redact,
             });
-      baseNotices = [...builtNowNotices, ...(taken?.notices ?? [])];
+      baseNotices = [...(taken?.notices ?? [])];
       session = {
         id: sessionId,
         systemPrompt: prepared.systemPrompt,
@@ -758,6 +951,14 @@ export async function runInteractiveWithDirectory(
         nameSession,
       };
     } else {
+      for (const skipped of prepared.skippedInstructions) {
+        silentStartupDiagnostics.push(fromSkippedProjectInstructions(skipped, "startup"));
+      }
+      if (prepared.skillCatalogDiagnostic !== undefined) {
+        silentStartupDiagnostics.push(
+          fromSkillCatalogTruncationDiagnostic(prepared.skillCatalogDiagnostic, "startup"),
+        );
+      }
       const opened = resumed.open();
       baseNotices = [...(opened.notices ?? []), ...(taken?.notices ?? [])];
       session = opened;
@@ -811,7 +1012,16 @@ export async function runInteractiveWithDirectory(
     await extensionRuntime?.dispatchSessionStart(resumed !== undefined ? "resume" : "startup");
     // An Extension can still register a Model Provider at `session_start`, so the Scoped Models
     // resolve only now, for their notice and for the Session's level alike.
-    startupNotices.push(...scopedModelNotices());
+    for (const notice of scopedModelNotices()) {
+      startupDiagnostics.push({
+        severity: "warning",
+        phase: "startup",
+        subsystem: "models",
+        code: "scoped_models",
+        message: notice,
+      });
+    }
+    collectingPhase = undefined;
     if (chosen.value === undefined) {
       if (chosen.notice !== undefined) startupNotices.push(chosen.notice);
       if (thinking === undefined) {
@@ -890,14 +1100,29 @@ export async function runInteractiveWithDirectory(
       projectTrust,
       reloadSettings: () => {
         scopedModels.beginReload();
+        pendingReloadSettingsDiagnostics = [];
         return reloadSettingsNotices(settingsManager, redact, {
           refreshProjectTrust: () => trust.refresh(),
           onErrors: (errors) => {
+            pendingReloadSettingsDiagnostics = errors
+              .filter(({ key }) => key !== "scopedModels")
+              .map((err) => fromSettingsError(err, "reload"));
             scopedModelProblems = errors
               .filter(({ key }) => key === "scopedModels")
               .map(({ message }) => redact(message));
           },
         });
+      },
+      diagnostics: {
+        store: diagnosticStore,
+        startupDiagnostics,
+        silentStartupDiagnostics,
+        homeDir,
+        takeReloadSettingsDiagnostics: () => {
+          const takenDiagnostics = pendingReloadSettingsDiagnostics;
+          pendingReloadSettingsDiagnostics = [];
+          return takenDiagnostics;
+        },
       },
       models: {
         check,
@@ -921,6 +1146,11 @@ export async function runInteractiveWithDirectory(
           transportRetryBound: () => effectiveTransportRetryBound(getSettings().retry),
           graceMs: RUN_LIMITS_BY_PROFILE.default.cancellationGraceMs,
           now: systemClock.now,
+          onAiDiagnostic: (diag) => {
+            diagnosticStore.recordRuntimeDiagnostic(
+              fromAssistantMessageDiagnostic(diag, currentSessionId()),
+            );
+          },
         }),
         list: (current) => {
           const list = projectSessionModelList(
@@ -998,7 +1228,11 @@ export async function runInteractiveWithDirectory(
             ...(rebuilt.toolNames === undefined ? {} : { toolNames: rebuilt.toolNames }),
           };
         },
-        async reload(currentSessionId) {
+        async reload(currentSessionIdArg) {
+          currentResourcePhase = "reload";
+          collectingPhase = "reload";
+          pendingReloadDiagnostics = [];
+          pendingReloadSilentDiagnostics = [];
           try {
             const preflight = await prepared.checkProjectInstructions?.();
             if (preflight !== undefined && !preflight.ok) {
@@ -1010,8 +1244,7 @@ export async function runInteractiveWithDirectory(
             // `repo`) and conditional `read_skill` in `baseTools` before Extension `setup()` runs
             // (ADR 0015 §6.4).
             let staticReloadedSkills: SkillDiscoveryResult | undefined;
-            let reloadToolNotices: SessionNoticeInput[] = [];
-            const reloaded = await runtime.reload(currentSessionId, {
+            const reloaded = await runtime.reload(currentSessionIdArg, {
               prepareBaseTools: async () => {
                 staticReloadedSkills = await discoverSkills({
                   ...skillDiscoveryOptions,
@@ -1021,10 +1254,14 @@ export async function runInteractiveWithDirectory(
                 if (!nextTools.ok) {
                   throw new Error(nextTools.message);
                 }
-                reloadToolNotices = nextTools.notices.map((text) => ({
-                  text: redact(text),
-                  tone: "warning" as const,
-                }));
+                for (const text of nextTools.notices) {
+                  pendingReloadDiagnostics.push({
+                    severity: "warning",
+                    phase: "reload",
+                    subsystem: "settings",
+                    message: redact(text),
+                  });
+                }
                 return prepared.prepareReloadBaseTools?.(
                   staticReloadedSkills.skills,
                   nextTools.tools,
@@ -1046,18 +1283,33 @@ export async function runInteractiveWithDirectory(
             prepared.finalizeReloadSkills?.(finalReloadedSkills.skills);
             const rebuilt = await prepared.rebuildSystemPrompt("reload");
             await runtime.dispatchSessionStart("reload");
-            const skillNotices = finalReloadedSkills.diagnostics.map((diag) =>
-              formatSkillNotice(diag, redact),
+            const reloadSkillWinnerSources = new Map<string, string>(
+              finalReloadedSkills.skills.map((skill) => [skill.filePath, skill.source]),
             );
+            const reloadSkillDiagnostics = finalReloadedSkills.diagnostics.map((diag) =>
+              fromSkillDiagnostic(
+                diag,
+                "reload",
+                diag.winnerPath === undefined
+                  ? undefined
+                  : reloadSkillWinnerSources.get(diag.winnerPath),
+              ),
+            );
+            const reloadExtensionDiagnostics = [
+              ...collectExtensionLoadDiagnostics(reloaded.loadDiagnostics, "reload"),
+              ...pendingReloadDiagnostics,
+            ];
+            const reloadSilentDiagnostics = [...pendingReloadSilentDiagnostics];
             if (!rebuilt.ok) {
               return {
                 ok: false,
                 message: rebuilt.message,
                 skills: finalReloadedSkills.skills,
-                notices: [...reloadToolNotices, ...reloaded.notices, ...skillNotices],
+                diagnostics: [...reloadExtensionDiagnostics, ...reloadSkillDiagnostics],
+                silentDiagnostics: reloadSilentDiagnostics,
               };
             }
-            const { loaded, failed, skipped, notices } = reloaded;
+            const { loaded, failed, skipped } = reloaded;
             return {
               ok: true,
               loaded,
@@ -1066,15 +1318,23 @@ export async function runInteractiveWithDirectory(
               systemPrompt: rebuilt.systemPrompt,
               ...(rebuilt.toolNames === undefined ? {} : { toolNames: rebuilt.toolNames }),
               skills: finalReloadedSkills.skills,
-              notices: [
-                ...reloadToolNotices,
-                ...notices,
-                ...skippedInstructionsNotices(rebuilt.skipped),
-                ...skillNotices,
-                ...skillCatalogNotice(rebuilt.skillCatalogDiagnostic, redact),
+              diagnostics: [
+                ...reloadExtensionDiagnostics,
+                ...rebuilt.skipped.map((entry) => fromSkippedProjectInstructions(entry, "reload")),
+                ...(rebuilt.skillCatalogDiagnostic === undefined
+                  ? []
+                  : [
+                      fromSkillCatalogTruncationDiagnostic(
+                        rebuilt.skillCatalogDiagnostic,
+                        "reload",
+                      ),
+                    ]),
+                ...reloadSkillDiagnostics,
               ],
+              silentDiagnostics: reloadSilentDiagnostics,
             };
           } finally {
+            collectingPhase = undefined;
             scopedModels.endReload();
           }
         },
@@ -1125,6 +1385,21 @@ export async function runInteractiveWithDirectory(
         ...(runtime.renderersOf === undefined ? {} : { renderersOf: runtime.renderersOf }),
         redact,
         requestArgumentCompletions,
+        onProjectionDiagnostic: (diag) => {
+          diagnosticStore.recordRuntimeDiagnostic(
+            fromProjectionDiagnostic(diag, currentSessionId()),
+          );
+        },
+        onShortcutConflict: (conflict) => {
+          diagnosticStore.recordResourceDiagnostic(
+            fromShortcutConflict(conflict, currentResourcePhase),
+          );
+        },
+        onKeyBindingProblem: (problem) => {
+          diagnosticStore.recordResourceDiagnostic(
+            fromKeyBindingProblem(problem, currentResourcePhase),
+          );
+        },
       });
     } finally {
       gitBranchWatcher.dispose();

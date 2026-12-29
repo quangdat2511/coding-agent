@@ -78,16 +78,27 @@ const SURFACES = {
   virtual: { subject: "Virtual Models", idPath: "provider", other: "a Model Provider" },
 } as const satisfies Record<Kind, object>;
 
+export interface ExtensionProviderConflictDetail {
+  readonly providerId: string;
+  readonly winnerExtensionId: string;
+  readonly loserExtensionId: string;
+  readonly message: string;
+}
+
 export function beginExtensionProviderTransaction(
   id: string,
   directory: ExtensionProviderDirectory | undefined,
   onConflict: (message: string) => void,
+  onConflictDetail?: (conflict: ExtensionProviderConflictDetail) => void,
 ): ExtensionProviderTransaction {
   let phase: "setup" | "committed" | "stale" = "setup";
   let rejection: string | undefined;
   const registeredDuringSetup = new Map<string, Kind>();
   const staged = new Map<string, ExtensionModelRegistration>();
-  const stagedConflicts: string[] = [];
+  const stagedConflicts: Array<{
+    readonly providerId: string;
+    readonly winnerExtensionId: string;
+  }> = [];
 
   const assertActive = () => {
     if (phase === "stale") throw new Error(`Extension "${id}" API handle is stale`);
@@ -98,20 +109,27 @@ export function beginExtensionProviderTransaction(
     }
     return { status: "rejected", problems: [problem] } as const;
   };
-  const emitConflict = (providerId: string): void => {
+  const emitConflict = (providerId: string, winnerExtensionId: string): void => {
+    const message = `Extension "${id}" skipped provider "${providerId}": already registered by another Extension.`;
     try {
-      onConflict(
-        `Extension "${id}" skipped provider "${providerId}": already registered by another Extension.`,
-      );
+      onConflictDetail?.({
+        providerId,
+        winnerExtensionId,
+        loserExtensionId: id,
+        message,
+      });
+    } catch {}
+    try {
+      onConflict(message);
     } catch {
       // A diagnostic listener cannot veto another Extension's registration.
     }
   };
-  const conflict = (providerId: string) => {
+  const conflict = (providerId: string, winnerExtensionId: string) => {
     if (phase === "setup") {
-      stagedConflicts.push(providerId);
+      stagedConflicts.push({ providerId, winnerExtensionId });
     } else {
-      emitConflict(providerId);
+      emitConflict(providerId, winnerExtensionId);
     }
     return { status: "skipped", reason: "provider_conflict" } as const;
   };
@@ -154,7 +172,7 @@ export function beginExtensionProviderTransaction(
       registeredDuringSetup.set(providerId, kind);
     }
     const current = directory.registrationOf(providerId);
-    if (current !== undefined && current.owner !== id) return conflict(providerId);
+    if (current !== undefined && current.owner !== id) return conflict(providerId, current.owner);
     if (current !== undefined && current.kind !== kind) return wrongKind(kind);
     if (phase === "setup") {
       staged.set(providerId, value);
@@ -219,14 +237,14 @@ export function beginExtensionProviderTransaction(
         const current = directory?.registrationOf(providerId);
         if (current !== undefined && current.owner !== id) {
           staged.delete(providerId);
-          conflicts.push(providerId);
+          conflicts.push({ providerId, winnerExtensionId: current.owner });
         }
       }
       const changes = new Map(staged);
       staged.clear();
       registeredDuringSetup.clear();
       if (changes.size > 0) directory?.publish(id, changes);
-      for (const providerId of conflicts) emitConflict(providerId);
+      for (const item of conflicts) emitConflict(item.providerId, item.winnerExtensionId);
     },
     invalidate() {
       phase = "stale";

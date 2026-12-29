@@ -66,6 +66,14 @@ import {
   parseTemplateArgs,
 } from "./prompt-templates.ts";
 import type { LoginCommand, LoginDialog, ProviderLogins } from "./provider-logins.ts";
+import {
+  type DiagnosticStore,
+  formatTuiDiagnosticNotices,
+  fromKeybindingsFileNotice,
+  fromPromptTemplateDiagnostic,
+  fromSlashCommandNotice,
+  type ResourceDiagnosticInput,
+} from "./resource-diagnostics.ts";
 import type { ModelId } from "./run-config.ts";
 import { type CycleDirection, nextScopedModel, type ScopedEntry } from "./scoped-models.ts";
 import { type SessionContextTokens, sessionContextTokensOf } from "./session-context-tokens.ts";
@@ -110,6 +118,7 @@ import {
   formatHelpGroups,
   type SlashCommandEntry,
   type SlashCommandLookup,
+  type SlashCommandNotice,
   type SlashCommandRegistry,
 } from "./slash-commands.ts";
 import { redactSessionLogEntry } from "./stored-events.ts";
@@ -649,6 +658,8 @@ export type SessionExtensionsReloadResult =
         readonly toolNames?: readonly string[];
         readonly skills?: readonly Skill[];
         readonly notices?: readonly SessionNoticeInput[];
+        readonly diagnostics?: readonly ResourceDiagnosticInput[];
+        readonly silentDiagnostics?: readonly ResourceDiagnosticInput[];
       })
   | {
       readonly ok: false;
@@ -657,6 +668,8 @@ export type SessionExtensionsReloadResult =
       // so SlashCommandRegistry stays synced with `read_skill` and the live ExtensionRunner.
       readonly skills?: readonly Skill[];
       readonly notices?: readonly SessionNoticeInput[];
+      readonly diagnostics?: readonly ResourceDiagnosticInput[];
+      readonly silentDiagnostics?: readonly ResourceDiagnosticInput[];
     };
 
 export interface ExtensionCommandInvocation {
@@ -769,6 +782,14 @@ export type SessionControllerOptions = SessionSelection & {
   // Takes the choices of the Trust dialog (ADR 0020 §7.1). Left out, `trust.decide` is refused with
   // `write_failed`.
   readonly projectTrust?: Pick<ProjectTrust, "decide">;
+  // Central DiagnosticStore and startup/reload diagnostic presentation hooks (ADR 0022 §§5, 7).
+  readonly diagnostics?: {
+    readonly store: DiagnosticStore;
+    readonly startupDiagnostics?: readonly ResourceDiagnosticInput[];
+    readonly silentStartupDiagnostics?: readonly ResourceDiagnosticInput[];
+    readonly homeDir?: string;
+    readonly takeReloadSettingsDiagnostics?: () => readonly ResourceDiagnosticInput[];
+  };
 };
 
 // The message of a Session Action's `failed` refusal when the controller has no SessionSwitcher.
@@ -1159,7 +1180,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     extensionCommands: readonly ExtensionCommandRegistration[],
     activeSkills: readonly Skill[],
     templates: readonly PromptTemplate[],
-  ): readonly string[] {
+  ): readonly SlashCommandNotice[] {
     skills = activeSkills;
     // First-wins matches `buildSlashCommandRegistry` (ADR 0014 §4.5, ADR 0015 §4.3).
     skillsByName = indexFirstByName(activeSkills);
@@ -1181,7 +1202,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       })),
     });
     slashCommands = built.registry;
-    return built.notices.map((notice) => notice.message);
+    return built.notices;
   }
   // Why the Follow-ups wait, from the last run that ran a Coding Task, or "failed" after a
   // Follow-up's run was refused at open. Undefined after a success.
@@ -1472,16 +1493,42 @@ export function createSessionController(options: SessionControllerOptions): Sess
     publish({ type: "state", state: state() });
   }
 
-  for (const item of opened.notices ?? []) {
-    if (typeof item === "string") notify(item);
-    else notify(item.text, item.tone);
-  }
-  for (const text of rebuildSlashCommands(
+  const startupSlashNotices = rebuildSlashCommands(
     options.extensions?.listCommands?.() ?? [],
     skills,
     promptTemplates,
-  )) {
-    notify(text, "warning");
+  );
+  if (options.diagnostics !== undefined) {
+    const visibleDiagnostics: ResourceDiagnosticInput[] = [
+      ...(options.diagnostics.startupDiagnostics ?? []),
+      ...startupSlashNotices.map((notice) => fromSlashCommandNotice(notice, "startup")),
+    ];
+    const silentDiagnostics = options.diagnostics.silentStartupDiagnostics ?? [];
+    const stored = options.diagnostics.store.replaceResourceDiagnostics([
+      ...visibleDiagnostics,
+      ...silentDiagnostics,
+    ]);
+    const visibleStored = stored.slice(0, visibleDiagnostics.length);
+    for (const item of formatTuiDiagnosticNotices(visibleStored, {
+      ...(options.diagnostics.homeDir === undefined
+        ? {}
+        : { homeDir: options.diagnostics.homeDir }),
+    })) {
+      if (typeof item === "string") notify(item);
+      else notify(item.text, item.tone);
+    }
+    for (const item of opened.notices ?? []) {
+      if (typeof item === "string") notify(item);
+      else notify(item.text, item.tone);
+    }
+  } else {
+    for (const item of opened.notices ?? []) {
+      if (typeof item === "string") notify(item);
+      else notify(item.text, item.tone);
+    }
+    for (const notice of startupSlashNotices) {
+      notify(notice.message, "warning");
+    }
   }
 
   // A change of what Extensions show, or of the dialogs they wait on, is a new state.
@@ -2861,7 +2908,18 @@ export function createSessionController(options: SessionControllerOptions): Sess
     options.extensionUi?.closeDialogs();
     try {
       // Settings come first, so the Extensions read the new Effective Settings in `setup()`.
-      for (const text of await reloadSettings()) notify(text, "warning");
+      const settingsNotices = await reloadSettings();
+      const reloadSettingsDiagnostics: readonly ResourceDiagnosticInput[] =
+        options.diagnostics?.takeReloadSettingsDiagnostics?.() ??
+        settingsNotices.map((message) => ({
+          severity: "warning",
+          phase: "reload",
+          subsystem: "settings",
+          message,
+        }));
+      if (options.diagnostics === undefined) {
+        for (const text of settingsNotices) notify(text, "warning");
+      }
       if (stopping) return refused("stopping");
       const revisionAtReload = toolRegistryRevision;
       const result = await reload(session.id);
@@ -2874,29 +2932,72 @@ export function createSessionController(options: SessionControllerOptions): Sess
             result.skills,
             promptTemplates,
           );
-          for (const item of result.notices ?? []) {
-            if (typeof item === "string") {
-              notify(item);
-            } else {
-              notify(item.text, item.tone);
+          if (options.diagnostics !== undefined) {
+            const visibleDiagnostics: ResourceDiagnosticInput[] = [
+              ...reloadSettingsDiagnostics,
+              ...(result.diagnostics ?? []),
+              ...registryNotices.map((notice) => fromSlashCommandNotice(notice, "reload")),
+            ];
+            const silentDiagnostics = result.silentDiagnostics ?? [];
+            const stored = options.diagnostics.store.replaceResourceDiagnostics([
+              ...visibleDiagnostics,
+              ...silentDiagnostics,
+            ]);
+            const visibleStored = stored.slice(0, visibleDiagnostics.length);
+            for (const item of formatTuiDiagnosticNotices(visibleStored, {
+              ...(options.diagnostics.homeDir === undefined
+                ? {}
+                : { homeDir: options.diagnostics.homeDir }),
+            })) {
+              if (typeof item === "string") notify(item);
+              else notify(item.text, item.tone);
             }
+          } else {
+            for (const item of result.notices ?? []) {
+              if (typeof item === "string") {
+                notify(item);
+              } else {
+                notify(item.text, item.tone);
+              }
+            }
+            for (const notice of registryNotices) notify(notice.message, "warning");
           }
-          for (const text of registryNotices) notify(text, "warning");
         }
         return failed(result.message);
       }
       let nextTemplates = promptTemplates;
       const templateNotices: string[] = [];
+      const templateDiagnostics: ResourceDiagnosticInput[] = [];
       if (options.reloadPromptTemplates !== undefined) {
         try {
           const discovered = await options.reloadPromptTemplates();
           if (stopping) return refused("stopping");
           nextTemplates = discovered.templates;
+          const winnerSources = new Map<string, string>(
+            discovered.templates.map((template) => [template.filePath, template.source]),
+          );
           for (const diagnostic of discovered.diagnostics) {
             templateNotices.push(diagnostic.message);
+            templateDiagnostics.push(
+              fromPromptTemplateDiagnostic(
+                diagnostic,
+                "reload",
+                diagnostic.winnerPath === undefined
+                  ? undefined
+                  : winnerSources.get(diagnostic.winnerPath),
+              ),
+            );
           }
         } catch (error) {
-          templateNotices.push(`Failed to reload Prompt Templates: ${messageOf(error)}`);
+          const message = `Failed to reload Prompt Templates: ${messageOf(error)}`;
+          templateNotices.push(message);
+          templateDiagnostics.push({
+            severity: "error",
+            phase: "reload",
+            subsystem: "prompt",
+            code: "reload_error",
+            message,
+          });
         }
       }
       const reloadedKeys = await options.reloadKeybindings?.();
@@ -2921,19 +3022,49 @@ export function createSessionController(options: SessionControllerOptions): Sess
         result.skills ?? skills,
         nextTemplates,
       );
-      for (const item of result.notices ?? []) {
-        if (typeof item === "string") {
-          notify(item);
-        } else {
-          notify(item.text, item.tone);
-        }
-      }
-      for (const text of templateNotices) notify(text, "warning");
-      for (const text of registryNotices) notify(text, "warning");
       if (reloadedKeys !== undefined) {
         keybindings = reloadedKeys.overrides;
         keyTableRevision += 1;
-        for (const text of reloadedKeys.notices) notify(text, "warning");
+      }
+      if (options.diagnostics !== undefined) {
+        const keybindingDiagnostics =
+          reloadedKeys?.notices.map((notice) =>
+            fromKeybindingsFileNotice(notice, reloadedKeys.path, "reload"),
+          ) ?? [];
+        const visibleDiagnostics: ResourceDiagnosticInput[] = [
+          ...reloadSettingsDiagnostics,
+          ...(result.diagnostics ?? []),
+          ...templateDiagnostics,
+          ...registryNotices.map((notice) => fromSlashCommandNotice(notice, "reload")),
+          ...keybindingDiagnostics,
+        ];
+        const silentDiagnostics = result.silentDiagnostics ?? [];
+        const stored = options.diagnostics.store.replaceResourceDiagnostics([
+          ...visibleDiagnostics,
+          ...silentDiagnostics,
+        ]);
+        const visibleStored = stored.slice(0, visibleDiagnostics.length);
+        for (const item of formatTuiDiagnosticNotices(visibleStored, {
+          ...(options.diagnostics.homeDir === undefined
+            ? {}
+            : { homeDir: options.diagnostics.homeDir }),
+        })) {
+          if (typeof item === "string") notify(item);
+          else notify(item.text, item.tone);
+        }
+      } else {
+        for (const item of result.notices ?? []) {
+          if (typeof item === "string") {
+            notify(item);
+          } else {
+            notify(item.text, item.tone);
+          }
+        }
+        for (const text of templateNotices) notify(text, "warning");
+        for (const notice of registryNotices) notify(notice.message, "warning");
+        if (reloadedKeys !== undefined) {
+          for (const text of reloadedKeys.notices) notify(text, "warning");
+        }
       }
       const { loaded, failed: failedEntries, skipped } = result;
       return redactValue({ ok: true, loaded, failed: failedEntries, skipped }, redact);

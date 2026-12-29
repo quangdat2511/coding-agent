@@ -20,6 +20,7 @@ import {
   type LoadedMcpConfig,
   loadMcpConfig,
   type McpConfigDiagnostic,
+  type McpConfigScope,
   type McpServerConfig,
   setMcpServerEnabled,
 } from "./config.ts";
@@ -52,11 +53,24 @@ export interface McpExtensionOptions {
   readonly launchBrowser?: (url: string) => void;
   // The working message on screen, whichever Extension set it: `ctx.ui` can only write it.
   readonly currentWorkingMessage: () => string | undefined;
+  // Non-blocking internal diagnostic sink (ADR 0022 §7.3; never on public ExtensionAPI).
+  readonly onDiagnostic?: (event: McpDiagnosticEvent) => void;
   // Replaces parts of the client manager, for tests.
   readonly clientManager?: Pick<
     McpClientManagerOptions,
     "loadSdk" | "createConnection" | "fetchImpl" | "listChangedDebounceMs" | "reconnectBackoffMs"
   >;
+}
+
+/** Redacted, value-free diagnostic event emitted by `builtin:mcp` into `DiagnosticStore`. */
+export interface McpDiagnosticEvent {
+  readonly severity: "info" | "warning" | "error";
+  readonly phase: "startup" | "reload" | "runtime";
+  readonly code: string;
+  readonly message: string;
+  readonly scope?: McpConfigScope;
+  readonly server?: string;
+  readonly path?: string;
 }
 
 /** A value-free description for diagnostics: no environment, header, argument or token. */
@@ -73,14 +87,37 @@ export interface McpExtensionSnapshot {
   }[];
 }
 
+/** Redacted read-only diagnostics snapshot for `/debug` and Bug Reports (ADR 0022 §7.3). */
+export interface McpDiagnosticsSnapshot {
+  readonly replaced: boolean;
+  readonly disabledByFlag: boolean;
+  readonly logFilePath?: string;
+  readonly configDiagnostics: readonly McpConfigDiagnostic[];
+  readonly servers: McpExtensionSnapshot["servers"];
+}
+
+export function createDisabledMcpDiagnosticsSnapshot(): McpDiagnosticsSnapshot {
+  return {
+    replaced: false,
+    disabledByFlag: true,
+    configDiagnostics: [],
+    servers: [],
+  };
+}
+
 export interface McpExtension {
   readonly descriptor: HostedBuiltinExtension;
   // Undefined until `setup()` runs, so also when a User Extension replaces `builtin:mcp`.
   snapshot(): McpExtensionSnapshot | undefined;
+  getDiagnosticsSnapshot(state?: {
+    readonly replaced?: boolean;
+    readonly disabledByFlag?: boolean;
+  }): McpDiagnosticsSnapshot;
 }
 
 export function createMcpExtension(options: McpExtensionOptions): McpExtension {
   let snapshot: (() => McpExtensionSnapshot) | undefined;
+  const fallbackLogPath = mcpLogFilePath(options.home);
   return {
     descriptor: {
       id: MCP_EXTENSION_ID,
@@ -90,6 +127,27 @@ export function createMcpExtension(options: McpExtensionOptions): McpExtension {
       },
     },
     snapshot: () => snapshot?.(),
+    getDiagnosticsSnapshot: (state) => {
+      const current = snapshot?.();
+      const disabledByFlag = state?.disabledByFlag ?? false;
+      const replaced = state?.replaced ?? (!disabledByFlag && current === undefined);
+      if (disabledByFlag || replaced || current === undefined) {
+        return {
+          replaced,
+          disabledByFlag,
+          ...(disabledByFlag ? {} : { logFilePath: fallbackLogPath }),
+          configDiagnostics: [],
+          servers: [],
+        };
+      }
+      return {
+        replaced,
+        disabledByFlag,
+        logFilePath: current.logFilePath,
+        configDiagnostics: current.configDiagnostics,
+        servers: current.servers,
+      };
+    },
   };
 }
 
@@ -167,11 +225,27 @@ function setupMcp(
       use(ui);
     } catch {}
   };
+  const emitDiagnostic = (event: McpDiagnosticEvent): void => {
+    try {
+      options.onDiagnostic?.({
+        ...event,
+        message: redactedLine(event.message, redact),
+      });
+    } catch {
+      // Diagnostic sinks are strictly non-blocking and must never break MCP lifecycle.
+    }
+  };
   const notify = (text: string, level: ExtensionNotifyLevel): void =>
     withUi((current) => current.notify(text, level));
   const warnOnce = (text: string): void => {
     if (reportedWarnings.has(text)) return;
     reportedWarnings.add(text);
+    emitDiagnostic({
+      severity: "warning",
+      phase: "runtime",
+      code: "mcp_tool_warning",
+      message: text,
+    });
     notify(text, "warning");
   };
 
@@ -188,6 +262,13 @@ function setupMcp(
     },
     onToolsChanged: () => syncTools(),
     onNotice: (level, message, { server, event }) => {
+      emitDiagnostic({
+        severity: level === "error" ? "error" : level === "warning" ? "warning" : "info",
+        phase: "runtime",
+        code: event,
+        message,
+        server,
+      });
       const reportedByCommand = event === "connect_failed" || event === "auth_required";
       if (reportedByCommand && commanded.has(server)) return;
       notify(message, level);
@@ -238,6 +319,14 @@ function setupMcp(
     // A `/reload` looks for the file again before it stops this load.
     if (!resources.some(({ id }) => id === MCP_GATED_RESOURCE_ID)) return;
     skipReported = true;
+    emitDiagnostic({
+      severity: "warning",
+      phase: "runtime",
+      code: "mcp_repo_untrusted",
+      message: MCP_UNTRUSTED_REPO_NOTICE,
+      scope: "repo",
+      ...(config?.repoPath === undefined ? {} : { path: config.repoPath }),
+    });
     notify(MCP_UNTRUSTED_REPO_NOTICE, "warning");
   }
   const unsubscribeTrust = projectTrust.subscribe(reportSkipAfterLater);
@@ -381,16 +470,45 @@ function setupMcp(
       return;
     }
     started = true;
+    const phase = reason === "reload" ? "reload" : "startup";
     config = await loadConfig(reason === "reload");
     if (stopped) return;
-    for (const { message } of config.diagnostics) notify(message, "warning");
-    for (const notice of config.notices) notify(notice, "warning");
+    for (const diag of config.diagnostics) {
+      const path = diag.scope === "repo" ? config.repoPath : config.globalPath;
+      emitDiagnostic({
+        severity: "warning",
+        phase,
+        code: "mcp_config",
+        message: diag.message,
+        scope: diag.scope,
+        ...(diag.server === undefined ? {} : { server: diag.server }),
+        ...(path === undefined ? {} : { path }),
+      });
+      notify(diag.message, "warning");
+    }
+    for (const notice of config.notices) {
+      emitDiagnostic({
+        severity: "warning",
+        phase,
+        code: notice === MCP_UNTRUSTED_REPO_NOTICE ? "mcp_repo_untrusted" : "mcp_notice",
+        message: notice,
+      });
+      notify(notice, "warning");
+    }
     skipReported = config.notices.includes(MCP_UNTRUSTED_REPO_NOTICE);
     // The dialog can be answered while the files are read.
     reportSkipAfterLater();
     // Not awaited: a server that is slow to connect must not hold up the Session.
     void manager.start(config.servers).catch((error: unknown) => {
+      const detail = `The MCP client could not be loaded: ${messageOf(error)}`;
       logger.logEvent("*", "error", `the MCP client did not load: ${messageOf(error)}`);
+      emitDiagnostic({
+        severity: "error",
+        phase: "runtime",
+        code: "mcp_start_failed",
+        message: detail,
+        path: logger.logPath,
+      });
       notify(`The MCP client could not be loaded. See ${logger.logPath}`, "error");
     });
     showStatus();
@@ -412,7 +530,10 @@ function setupMcp(
 
   return () => ({
     logFilePath: logger.logPath,
-    configDiagnostics: config?.diagnostics ?? [],
+    configDiagnostics: (config?.diagnostics ?? []).map((diag) => ({
+      ...diag,
+      message: redactedLine(diag.message, redact),
+    })),
     servers: servers().map(({ name, transport, state, enabled, toolNames, lastError }) => ({
       name,
       transport,
