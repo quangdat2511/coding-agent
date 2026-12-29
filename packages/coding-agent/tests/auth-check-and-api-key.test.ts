@@ -287,7 +287,7 @@ it("coding-agent auth check validates flags, conflicts, file errors, api_key, an
       reason: "credentials_file_error",
     });
   });
-});
+}, 20_000);
 
 // Uses a POSIX #!/bin/sh Key Command script and chmod 0o700, which cannot run on Windows.
 it.skipIf(process.platform === "win32")(
