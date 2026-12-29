@@ -181,17 +181,21 @@ const groups: Readonly<Record<string, (agent: ClientContext) => Promise<void>>> 
     check("failed tool calls do not end the turn", fail.outcome === "end_turn", fail.outcome);
     const error = await prompt("error");
     check("a model failure is an error", error.outcome.startsWith("-32603"), error.outcome);
+    check("a failure leaves a line", spoken(error.seen).includes("Failed:"));
     await prompt("expired");
     await prompt("cutoff");
     const limit = await prompt("limit");
     check("the Run Limit has a stop reason", limit.outcome === "max_turn_requests", limit.outcome);
+    check("the Run Limit leaves a line", spoken(limit.seen).includes("Failed:"));
   },
   async cancels(agent) {
     const { prompt, cancel, sessionId } = await thread(agent, "cancels");
     const long = prompt("long");
     await Bun.sleep(1_000);
     await cancel();
-    check("cancel ends the turn", (await long).outcome === "cancelled");
+    const stopped = await long;
+    check("cancel ends the turn", stopped.outcome === "cancelled");
+    check("a stop leaves a line", spoken(stopped.seen).trimEnd().endsWith("*Stopped.*"));
     main.held.add(sessionId);
     const open = prompt("edit");
     await Bun.sleep(1_000);
@@ -215,6 +219,7 @@ const groups: Readonly<Record<string, (agent: ClientContext) => Promise<void>>> 
     const { prompt, sessionId } = await thread(agent, "saved");
     await prompt("tools");
     await prompt("edit");
+    await prompt("error");
     const list = await agent.request(methods.agent.session.list, { cwd: DEMO });
     check(
       "session/list",
@@ -227,24 +232,19 @@ const groups: Readonly<Record<string, (agent: ClientContext) => Promise<void>>> 
     const replayed = main.seen.slice(from).filter((entry) => entry.sessionId === sessionId);
     const took = Math.round(performance.now() - began);
     check("session/load", replayed.length > 0, `${took} ms, ${kinds(replayed)}`);
+    check("the line is there after a reload", spoken(replayed).includes("Failed:"));
     const missing = await agent
       .request(methods.agent.session.load, { sessionId: UNKNOWN, cwd: DEMO, mcpServers: [] })
       .then(() => "opened", messageOf);
     check("an unknown Session", missing.startsWith("-32002"), missing);
   },
   async crash(agent) {
-    const { prompt, sessionId } = await thread(agent, "crash");
+    const { prompt } = await thread(agent, "crash");
     const crash = await prompt("crash");
     check("a killed child fails the prompt", crash.outcome.startsWith("-32603"), crash.outcome);
-    const after = await prompt("tools");
-    check("the thread stays ended", after.outcome.includes("has ended"), after.outcome);
-    await agent.request(methods.agent.session.setConfigOption, {
-      sessionId,
-      configId: "look",
-      value: "b",
-    });
+    check("a crash leaves a line", spoken(crash.seen).includes("stopped unexpectedly here"));
     const again = await prompt("tools");
-    check("look B starts the child again", again.outcome === "end_turn", again.outcome);
+    check("the next prompt starts the child again", again.outcome === "end_turn", again.outcome);
   },
 };
 

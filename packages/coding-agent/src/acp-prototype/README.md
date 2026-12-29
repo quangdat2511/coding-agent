@@ -27,6 +27,11 @@ the sliders icon) switches between two ways to show the same Session:
   error responses.
 - Look B stays with plain text, snippet diffs and permission cards.
 
+The verdict is Look A. The first commit of this branch is what was looked at in Zed and VS Code.
+The second adds two things decided afterwards, which nobody has looked at in an editor yet: a line
+in the thread after a stop, a failure or a crash, and a new child process for the next message after
+a crash.
+
 For the compiled executable ("Coding Agent (compiled)"), build it first:
 
 ```bash

@@ -34,6 +34,8 @@ import {
 
 type Look = "a" | "b";
 
+const INTERRUPTED = "\n\n> Coding Agent stopped unexpectedly here. Its work may be incomplete.\n\n";
+
 const THINK_OPEN = "<<think>>";
 const THINK_CLOSE = "<</think>>";
 const NO_MODEL = "none";
@@ -269,19 +271,13 @@ export function createAcpSession(options: {
     say(`\n\n> ${text.replaceAll("\n", "\n> ")}\n\n`);
   };
 
-  const failureText = (result: AgentResult): string | undefined =>
-    result.outcome === "failed" ? result.failure.message : undefined;
-
   const finish = (turn: Turn, result: AgentResult): unknown => {
     turns.splice(turns.indexOf(turn), 1);
     turn.open.abort();
     if (result.outcome === "cancelled") return turn.settle("cancelled");
     if (result.outcome === "succeeded") return turn.settle("end_turn");
     const { failure } = result;
-    if (look === "b") {
-      say(`\n\n**The Coding Task failed.** ${failure.message}\n`);
-      return turn.settle("end_turn");
-    }
+    if (look === "b") return turn.settle("end_turn");
     if (failure.code === "LIMIT_EXCEEDED" && failure.details?.kind === "maxModelTurns") {
       return turn.settle("max_turn_requests");
     }
@@ -553,15 +549,13 @@ export function createAcpSession(options: {
       case "extension_message":
         return say(`\n\n${entry.content}\n\n`);
       case "interrupted":
-        return say("\n\n> Coding Agent stopped unexpectedly here. Its work may be incomplete.\n\n");
+        return say(INTERRUPTED);
       case "run_settled": {
         const { result } = entry.data;
         settledRuns.set(entry.runId, result);
-        if (!live) {
-          const failure = failureText(result);
-          if (failure !== undefined) say(`\n\n**The Coding Task failed.** ${failure}\n`);
-          return;
-        }
+        if (result.outcome === "cancelled") say("\n\n*Stopped.*\n");
+        if (result.outcome === "failed") say(`\n\n**Failed:** ${result.failure.message}\n`);
+        if (!live) return;
         const turn = turns.find(({ runId }) => runId === entry.runId);
         if (turn !== undefined) finish(turn, result);
         return;
@@ -738,10 +732,11 @@ export function createAcpSession(options: {
       tools.clear();
       const message =
         exit.code === 70 || exit.signal !== null
-          ? `Coding Agent stopped unexpectedly in this thread (${exit.signal ?? `exit code ${exit.code}`}). What it saved is kept.`
+          ? `Coding Agent stopped unexpectedly in this thread (${exit.signal ?? `exit code ${exit.code}`}). What it saved is kept, and your next message starts it again.`
           : `Coding Agent ended this thread's Session (exit code ${exit.code}).`;
       const waiting = turns.splice(0);
       if (waiting.length === 0) notice(message, "error");
+      else say(INTERRUPTED);
       for (const turn of waiting) turn.fail(detailed(message));
     });
   };
@@ -770,9 +765,6 @@ export function createAcpSession(options: {
 
   const submit = async (turn: Turn, prompt: string): Promise<unknown> => {
     if (ended !== undefined) {
-      if (look === "a") {
-        throw detailed("This thread's Session has ended. Open the thread again to go on.");
-      }
       child = await options.restart(receive);
       ended = undefined;
       watchChild();
