@@ -117,6 +117,10 @@ describe("signing in to a real HTTP server", () => {
           await submit(agent, "/mcp logout remote");
           await awaitNotice(agent, 'Signed out of MCP server "remote"');
           await awaitMcpStatus(agent, "MCP: 0/1");
+          expect(remote.requests.filter(({ httpMethod }) => httpMethod === "DELETE")).toEqual([
+            { httpMethod: "DELETE", status: 200 },
+          ]);
+          expect(remote.openSessions()).toBe(0);
           // It held nothing else, so no token and no registered client is left.
           expect(existsSync(fixture.authStorePath)).toBe(false);
           await quit(agent);
