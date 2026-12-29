@@ -95,7 +95,13 @@ async function main(
     stdout.write(`${formatVersion(BUILD_INFO)}\n`);
     return 0;
   }
-  const parsed = parseCommandLine(argv, cwd);
+  if (argv[0] === "acp") {
+    const { runAcpAgent } = await import("./acp-prototype/acp-agent.ts");
+    const code = await runAcpAgent(argv.slice(1), cwd, env);
+    if (code !== "tui") return code;
+  }
+  const rpc = argv[0] === "rpc";
+  const parsed = parseCommandLine(argv[0] === "acp" ? [] : rpc ? argv.slice(1) : argv, cwd);
   if (!parsed.ok) {
     const redact = redactorOfFlagDiagnostics(initialCredentials);
     stderr.write(`${diagnostic(redact(parsed.message))}\n${parsed.usage}\n`);
@@ -241,16 +247,20 @@ async function main(
       // Loaded here, not at the top, so a headless run never loads the TUI and its Yoga layout
       // engine: they are startup cost and a failure surface that `coding-agent run` does not need.
       const { runInteractiveWithDirectory } = await import("./interactive.ts");
+      const attachClient = rpc
+        ? (await import("./acp-prototype/rpc-child.ts")).attachRpcClient
+        : undefined;
       return await runInteractiveWithDirectory(
         {
+          ...(attachClient === undefined ? {} : { attachClient }),
           args: parsed.args,
           cwd,
           env,
-          stdout: stdout.write,
+          stdout: rpc ? stderr.write : stdout.write,
           stderr: stderr.write,
           launcher: children.launcher,
           signal: cancellation.signal,
-          isTerminal: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+          isTerminal: rpc || Boolean(process.stdin.isTTY && process.stdout.isTTY),
           boundary: boundary.tui,
         },
         providerDirectory,

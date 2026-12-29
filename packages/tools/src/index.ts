@@ -9,6 +9,7 @@ export type {
 } from "./child-process.ts";
 export { createChildProcessLauncher } from "./child-process.ts";
 export { EditParams, editTool } from "./edit.ts";
+export { applyEdits } from "./edit-content.ts";
 export { errnoOf } from "./errno.ts";
 export type {
   FindIncompleteDetails,

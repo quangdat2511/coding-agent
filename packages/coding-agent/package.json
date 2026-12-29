@@ -16,8 +16,9 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@coding-agent/ai": "workspace:*",
+    "@agentclientprotocol/sdk": "2.16.1",
     "@coding-agent/agent-core": "workspace:*",
+    "@coding-agent/ai": "workspace:*",
     "@coding-agent/tools": "workspace:*",
     "@coding-agent/tui": "workspace:*",
     "@modelcontextprotocol/client": "^2.6.0",

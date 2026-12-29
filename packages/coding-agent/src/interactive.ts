@@ -144,7 +144,13 @@ import {
 // model when no source gives a usable one. One Settings Manager holds the Effective Settings from
 // startup to the end of the run, and a problem in a Settings File is a startup notice.
 
+export type AttachClient = (
+  controller: SessionController,
+  options: Omit<AttachOptions, "startInPicker"> & { readonly end: (reason: string) => void },
+) => { detach(): void };
+
 export interface InteractiveOptions {
+  readonly attachClient?: AttachClient;
   readonly boundary?: AttachOptions["boundary"];
   readonly args: InteractiveArgs;
   readonly cwd: string;
@@ -1253,16 +1259,26 @@ async function runSession(
   attachOptions: Omit<AttachOptions, "startInPicker">,
 ): Promise<ExitCode> {
   const { signal } = options;
-  // `--resume` starts a new Session, as a plain start does, with the Session picker showing (§9.4).
-  const { handle, detach } = attachTui(controller, render, {
+  const { promise: exit, resolve: requestExit } = Promise.withResolvers<ExitCode>();
+  const client = options.attachClient?.(controller, {
     ...attachOptions,
-    boundary: options.boundary,
-    startInPicker: options.args.pickSession === true,
+    end: (reason) => {
+      controller.stop(reason);
+      requestExit(0);
+    },
   });
+  // `--resume` starts a new Session, as a plain start does, with the Session picker showing (§9.4).
+  const { handle, detach } =
+    client === undefined
+      ? attachTui(controller, render, {
+          ...attachOptions,
+          boundary: options.boundary,
+          startInPicker: options.args.pickSession === true,
+        })
+      : { handle: { unmount: async () => undefined }, detach: client.detach };
   // After the TUI is up, and not awaited: the Prompt takes input while rg and fd download.
   const prefetch = prefetchManagedBinaries(acquirer, controller.notice);
 
-  const { promise: exit, resolve: requestExit } = Promise.withResolvers<ExitCode>();
   void controller.quitRequested.then(() => requestExit(0));
   // A signal is not a Quit: it cancels the active Agent Run, if any, and ends the run with 130.
   const onAbort = () => {
