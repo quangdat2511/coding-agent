@@ -445,7 +445,10 @@ async function locateCredentialsFile(home: string): Promise<{ target: string; is
   return { target, isLink };
 }
 
-type ChangeLogins = (logins: Map<string, StoredCredentialEntry>) => boolean | Promise<boolean>;
+type ChangeLogins = (
+  logins: Map<string, StoredCredentialEntry>,
+  invalid: Set<string>,
+) => boolean | Promise<boolean>;
 
 interface CredentialsTransactionOptions {
   readonly signal?: AbortSignal;
@@ -493,8 +496,9 @@ async function updateLocatedFile(
       );
       const invalidIds =
         current.status === "loaded" ? new Set(current.invalidProviders.keys()) : new Set<string>();
+      const invalidCountBefore = invalidIds.size;
       const validIdsBefore = new Set(logins.keys());
-      if (!(await change(logins))) {
+      if (!(await change(logins, invalidIds))) {
         options?.observeLockedLogins?.(logins);
         return { ok: true, file: current, changed: false };
       }
@@ -522,6 +526,7 @@ async function updateLocatedFile(
       // Avoid writing if a remove did not match any valid or invalid entry.
       if (
         rawLogins !== undefined &&
+        invalidIds.size === invalidCountBefore &&
         validIdsBefore.size === logins.size &&
         [...validIdsBefore].every((id) => logins.has(id)) &&
         [...logins.keys()].every((id) => validIdsBefore.has(id)) &&
@@ -617,7 +622,11 @@ export function removeProviderLogin(
     if ((await readCredentialsFileToChange(home)).status === "missing") {
       return { ok: true, file: { status: "missing" }, changed: false };
     }
-    return updateCredentialsFile(home, (logins) => logins.delete(providerId));
+    return updateCredentialsFile(home, (logins, invalid) => {
+      const removedValid = logins.delete(providerId);
+      const removedInvalid = invalid.delete(providerId);
+      return removedValid || removedInvalid;
+    });
   });
 }
 

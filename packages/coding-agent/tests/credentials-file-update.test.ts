@@ -218,6 +218,35 @@ describe("removeProviderLogin", () => {
     });
   });
 
+  it("removes a malformed provider entry and deletes the file if it was the last entry", async () => {
+    await withTemporaryDirectory(async (home) => {
+      await writeFile(
+        join(home, NAME),
+        fileText({
+          openrouter: openrouter(),
+          anthropic: { kind: "api_key", key: "!echo nope" },
+        }),
+        { mode: 0o600 },
+      );
+      expect(await removeProviderLogin(home, "anthropic")).toMatchObject({
+        ok: true,
+        changed: true,
+      });
+      expect(await loginsIn(home)).toEqual({ openrouter: openrouter() });
+      await writeFile(
+        join(home, NAME),
+        fileText({ anthropic: { kind: "api_key", key: "!echo nope" } }),
+        { mode: 0o600 },
+      );
+      expect(await removeProviderLogin(home, "anthropic")).toEqual({
+        ok: true,
+        changed: true,
+        file: { status: "missing" },
+      });
+      expect(await readdir(home)).toEqual([]);
+    });
+  });
+
   it("changes nothing for a login that is not stored", async () => {
     await withTemporaryDirectory(async (home) => {
       await saveProviderLogin(home, "xai", xai);

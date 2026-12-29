@@ -254,7 +254,10 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
       host.notice(unreadable("logout"), "warning");
       return;
     }
-    const stored = file.status === "loaded" ? file.logins.map((entry) => entry.providerId) : [];
+    const stored =
+      file.status === "loaded"
+        ? [...file.logins.map((entry) => entry.providerId), ...file.invalidProviders.keys()]
+        : [];
     if (stored.length === 0 && given === undefined) {
       host.notice("There is no stored sign-in.", "meta");
       return;
@@ -291,7 +294,9 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
       if (running !== undefined) return { ok: false, message: "A sign-in is already open." };
       if (providerId !== undefined) {
         const flows = command === "login" ? enabledFlows() : providerLoginFlows;
-        if (!flows.some((flow) => flow.providerId === providerId)) {
+        const hasStoredLogin =
+          command === "logout" && providerOf(providerId)?.credentialStatus.source === "login";
+        if (!hasStoredLogin && !flows.some((flow) => flow.providerId === providerId)) {
           return { ok: false, message: unavailable(command, providerId) };
         }
       }

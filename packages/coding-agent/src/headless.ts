@@ -663,7 +663,7 @@ export async function runHeadlessWithDirectory(
       result.usage.outputTokens === 0 &&
       providerAfterRun?.credentialStatus.state === "failing" &&
       providerAfterRun.credentialStatus.source === "login" &&
-      providerAfterRun.credentialStatus.failure.kind !== "request_rejected";
+      providerAfterRun.credentialStatus.failure.kind === "login_invalid";
     const exitCode: ExitCode =
       logFailure !== undefined ? 70 : preRunLoginFailure ? 2 : EXIT_CODE_BY_OUTCOME[result.outcome];
     const resultFailure = await failureOf(
