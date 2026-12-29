@@ -515,7 +515,7 @@ describe("TUI and headless diagnostic presentation (ADR 0022 §7)", () => {
       },
     ]);
 
-    const notices = formatTuiDiagnosticNotices(stored, { homeDir: home });
+    const notices = formatTuiDiagnosticNotices(stored, { homeDir: home, platform: "linux" });
     // Total displayable items: 2 errors + 2 grouped collisions + 6 warnings = 10 -> capped at 8 + 1 meta overflow line = 9
     expect(notices).toHaveLength(9);
 
@@ -551,6 +551,40 @@ describe("TUI and headless diagnostic presentation (ADR 0022 §7)", () => {
       text: "... and 2 more diagnostics (run /debug to view all)",
       tone: "meta",
     });
+
+    // Windows shownPath abbreviation works case-insensitively on every host
+    const winStore = createDiagnosticStore();
+    const winStored = winStore.replaceResourceDiagnostics([
+      {
+        severity: "warning",
+        phase: "startup",
+        subsystem: "skill",
+        code: "collision",
+        message: "raw-win",
+        collision: {
+          resourceType: "skill",
+          name: "deploy",
+          winnerPath: "c:\\users\\tester\\.coding-agent\\skills\\deploy\\SKILL.md",
+          loserPath: "C:\\Users\\tester\\repo\\.coding-agent\\skills\\deploy\\SKILL.md",
+          resolution: "skipped",
+        },
+      },
+    ]);
+    expect(
+      formatTuiDiagnosticNotices(winStored, {
+        homeDir: "C:\\Users\\tester",
+        platform: "win32",
+      }),
+    ).toEqual([
+      {
+        text: [
+          'Skill "deploy" collision:',
+          "  ✓ ~\\.coding-agent\\skills\\deploy\\SKILL.md",
+          "  ✗ ~\\repo\\.coding-agent\\skills\\deploy\\SKILL.md (skipped)",
+        ].join("\n"),
+        tone: "warning",
+      },
+    ]);
   });
 
   it("formats headless stderr lines as redacted single-line output and silences info", () => {

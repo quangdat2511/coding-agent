@@ -854,8 +854,9 @@ function formatEndpoint(
   source: string | undefined,
   fallback: string,
   homeDir: string,
+  platform: NodeJS.Platform,
 ): string {
-  const base = path !== undefined ? shownPath(path, homeDir) : (label ?? fallback);
+  const base = path !== undefined ? shownPath(path, homeDir, platform) : (label ?? fallback);
   return source !== undefined && source.length > 0 ? `${base} [${source}]` : base;
 }
 
@@ -866,7 +867,11 @@ interface GroupedCollision {
   readonly entries: ResourceCollision[];
 }
 
-function formatCollisionGroup(group: GroupedCollision, homeDir: string): SessionNoticeInput {
+function formatCollisionGroup(
+  group: GroupedCollision,
+  homeDir: string,
+  platform: NodeJS.Platform,
+): SessionNoticeInput {
   const first = group.entries[0];
   const header = `${COLLISION_TYPE_LABELS[group.resourceType]} "${group.name}" collision:`;
   const lines: string[] = [header];
@@ -880,6 +885,7 @@ function formatCollisionGroup(group: GroupedCollision, homeDir: string): Session
           first.winnerSource,
           group.name,
           homeDir,
+          platform,
         );
   lines.push(`  ✓ ${winner}`);
 
@@ -891,6 +897,7 @@ function formatCollisionGroup(group: GroupedCollision, homeDir: string): Session
       entry.loserSource,
       group.name,
       homeDir,
+      platform,
     );
     const suffix =
       entry.resolution === "renamed" && entry.renamedTo !== undefined
@@ -908,6 +915,7 @@ function formatCollisionGroup(group: GroupedCollision, homeDir: string): Session
 export interface FormatTuiNoticesOptions {
   readonly homeDir?: string;
   readonly cap?: number;
+  readonly platform?: NodeJS.Platform;
 }
 
 export function formatTuiDiagnosticNotices(
@@ -916,6 +924,7 @@ export function formatTuiDiagnosticNotices(
 ): readonly SessionNoticeInput[] {
   const homeDir = options.homeDir ?? homedir();
   const cap = Math.max(0, options.cap ?? TUI_STARTUP_NOTICE_CAP);
+  const platform = options.platform ?? process.platform;
 
   const errorNotices: SessionNoticeInput[] = [];
   const warningNotices: SessionNoticeInput[] = [];
@@ -953,7 +962,7 @@ export function formatTuiDiagnosticNotices(
   const collisionNotices: SessionNoticeInput[] = [];
   for (const key of collisionOrder) {
     const group = collisionGroups.get(key);
-    if (group !== undefined) collisionNotices.push(formatCollisionGroup(group, homeDir));
+    if (group !== undefined) collisionNotices.push(formatCollisionGroup(group, homeDir, platform));
   }
 
   // Priority order (ADR 0022 §7.1): error -> collision -> warning (`info` hidden).
