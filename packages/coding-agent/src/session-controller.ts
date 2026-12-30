@@ -1232,6 +1232,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
   let toolRegistryRevision = 0;
   let systemPromptRevision = 0;
   let syncingFollowUps = false;
+  // Follow-ups out of the queue while their run is being prepared. They still wait, so `/new` and
+  // `/quit` count them before they discard anything (ADR 0009 §3.10, §7.4).
+  let openingFollowUps = 0;
+  const waitingFollowUps = (): number => queue.followUps() + openingFollowUps;
   const MAX_SYSTEM_PROMPT_SYNC_ATTEMPTS = 8;
   let keybindings = options.keybindings;
   let keyTableRevision = 0;
@@ -2290,9 +2294,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
     idle ??= Promise.withResolvers<void>();
     const expectedSession = sessionGeneration;
     const expectedReload = reloadGeneration;
+    openingFollowUps = items.length;
     void prepareRun()
       .then((synced) => {
-        if (stopping) return;
+        openingFollowUps = 0;
+        // A Quit or a switch to another Session counted these Follow-ups and discarded them.
+        if (stopping || expectedSession !== sessionGeneration) return;
         if (!synced.ok) {
           restoreFollowUps(items);
           notify(followUpRefusedNotice(synced.message, items.length));
@@ -2307,7 +2314,6 @@ export function createSessionController(options: SessionControllerOptions): Sess
           transitioning ||
           reloading ||
           signingIn() ||
-          expectedSession !== sessionGeneration ||
           expectedReload !== reloadGeneration
         ) {
           queue.putBackAll(items);
@@ -2317,6 +2323,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         openAndStartFollowUps(items);
       })
       .finally(() => {
+        openingFollowUps = 0;
         syncingFollowUps = false;
         settleIdle();
       });
@@ -2363,7 +2370,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       | Reply<object, RunActive | Compacting | FollowUpsWaiting | Failed | Stopping>
       | Promise<Reply<object, RunActive | Compacting | FollowUpsWaiting | Failed | Stopping>>,
   ): ControllerActions["session.submit"]["reply"] {
-    const count = queue.followUps();
+    const count = waitingFollowUps();
     if (count > 0) {
       return { ok: true, handled: true, clientAction: { type: confirmType, count } };
     }
@@ -2711,7 +2718,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     // To quit during a Manual Compaction, cancel it first.
     if (compaction !== undefined) return refused("compacting");
     // With no run active, the Prompt Queue holds only Follow-ups (ADR 0009 §3.4).
-    const count = queue.followUps();
+    const count = waitingFollowUps();
     if (count > 0 && discard !== count) {
       return { ok: false, reason: { code: "follow_ups_waiting", count } };
     }
@@ -2831,7 +2838,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (active !== undefined) return { code: "run_active" };
     if (compaction !== undefined) return { code: "compacting" };
     // With no run active, the Prompt Queue holds only Follow-ups (ADR 0009 §3.4).
-    const count = queue.followUps();
+    const count = waitingFollowUps();
     if (count > 0 && discard !== count) return { code: "follow_ups_waiting", count };
     return undefined;
   }
@@ -3748,7 +3755,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }): Promise<ExtensionCommandActionResult> {
     const blocked = commandIdleGuard();
     if (blocked !== undefined) return blocked;
-    const followUps = queue.followUps();
+    const followUps = waitingFollowUps();
     if (followUps > 0 && opts?.discardFollowUps !== true) {
       return pendingFollowUpsResult(followUps);
     }

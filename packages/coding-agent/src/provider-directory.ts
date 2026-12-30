@@ -549,7 +549,7 @@ export function createProviderDirectoryStartup(
     useCredentialsFile,
     useChangedCredentialsFile(file) {
       // The revision cache returns the same result while the file is unchanged. An equal result
-      // read after another write, such as a refresh this process made, needs no new binding.
+      // read after another write needs no new binding.
       if (file === usedFile || isDeepStrictEqual(file, usedFile)) return false;
       useCredentialsFile(file);
       return true;
