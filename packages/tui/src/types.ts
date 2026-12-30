@@ -539,6 +539,16 @@ type ExportRefusal =
   | { readonly code: "task_starting" }
   // `errno` is the code of the failed write, such as "EACCES".
   | { readonly code: "write_failed"; readonly errno?: string };
+type DebugDiagnosticCounts = {
+  readonly errors: number;
+  readonly collisions: number;
+  readonly warnings: number;
+};
+type DebugWriteRefusal = { readonly code: "write_failed"; readonly errno?: string };
+type BugReportRefusal =
+  | { readonly code: "invalid_path" }
+  | { readonly code: "file_exists" }
+  | { readonly code: "write_failed"; readonly errno?: string };
 
 // Another process holds a Session (ADR 0009 §5.6): its PID, absent when its lock names no owner the
 // controller can read, and its host, present only for another host.
@@ -788,6 +798,11 @@ export interface TuiActions {
             readonly handled: true;
             readonly clientAction?: TuiClientAction;
             readonly exportedPath?: string;
+            readonly debugLog?: {
+              readonly path: string;
+              readonly counts: DebugDiagnosticCounts;
+            };
+            readonly bugReportPath?: string;
           },
         | EmptyText
         | RunActive
@@ -803,6 +818,7 @@ export interface TuiActions {
         | FocusTooLong
         | NothingToCompact
         | ExportRefusal
+        | BugReportRefusal
         | Failed
         | Stopping
       >
@@ -893,6 +909,19 @@ export interface TuiActions {
   readonly "session.export": {
     readonly args: { readonly path?: string };
     readonly reply: Promise<TuiReply<{ readonly path: string }, ExportRefusal | Stopping>>;
+  };
+  readonly "debug.write": {
+    readonly args: Readonly<Record<string, never>>;
+    readonly reply: Promise<
+      TuiReply<
+        { readonly path: string; readonly counts: DebugDiagnosticCounts },
+        DebugWriteRefusal | Stopping
+      >
+    >;
+  };
+  readonly "bugReport.write": {
+    readonly args: { readonly path?: string };
+    readonly reply: Promise<TuiReply<{ readonly path: string }, BugReportRefusal | Stopping>>;
   };
   // "later" is the Esc answer: it saves nothing and stops the question for this process.
   readonly "trust.decide": {

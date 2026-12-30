@@ -24,6 +24,13 @@ import {
   sessionRunModelOf,
   virtualRunModelOf,
 } from "./agent-run-factory.ts";
+import {
+  type BugReportWriteResult,
+  type DebugWriteResult,
+  type DiagnosticCounts,
+  type SessionSummary,
+  summarizeSessionLog,
+} from "./bug-report.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import { CacheWarmer, type CacheWarmingOptions, type CacheWarmingStatus } from "./cache-warmer.ts";
 import { randomIds } from "./clock-and-ids.ts";
@@ -379,6 +386,16 @@ type ExtensionsReloadReply = Reply<
   ExtensionReloadSummary,
   RunActive | RoutingActive | Compacting | Stopping | Failed
 >;
+export type DebugWriteRefusal = { readonly code: "write_failed"; readonly errno?: string };
+export type BugReportRefusal =
+  | { readonly code: "invalid_path" }
+  | { readonly code: "file_exists" }
+  | { readonly code: "write_failed"; readonly errno?: string };
+export type WriteDebugLogHandler = (session: SessionSummary) => Promise<DebugWriteResult>;
+export type WriteBugReportHandler = (
+  session: SessionSummary,
+  path?: string,
+) => Promise<BugReportWriteResult>;
 export type ExportRefusal =
   | { readonly code: "nothing_to_export" }
   | { readonly code: "not_saved" }
@@ -512,6 +529,7 @@ export interface ControllerActions {
         | FocusTooLong
         | NothingToCompact
         | ExportRefusal
+        | BugReportRefusal
         | Failed
         | Stopping
       >
@@ -635,6 +653,19 @@ export interface ControllerActions {
     // `path` is as the person typed it, and the reply's is absolute.
     readonly args: { readonly path?: string };
     readonly reply: Promise<ActionReply<{ readonly path: string }, ExportRefusal | Stopping>>;
+  };
+  readonly "debug.write": {
+    readonly args: Readonly<Record<string, never>>;
+    readonly reply: Promise<
+      Reply<
+        { readonly path: string; readonly counts: DiagnosticCounts },
+        DebugWriteRefusal | Stopping
+      >
+    >;
+  };
+  readonly "bugReport.write": {
+    readonly args: { readonly path?: string };
+    readonly reply: Promise<Reply<{ readonly path: string }, BugReportRefusal | Stopping>>;
   };
   readonly "settings.get": {
     readonly args: Readonly<Record<string, never>>;
@@ -907,6 +938,9 @@ export type SessionControllerOptions = SessionSelection & {
   readonly switchesSessions?: boolean;
   // Left out, `session.export` has nothing to export.
   readonly exportSession?: ExportSavedSession;
+  // Left out, `debug.write` and `bugReport.write` refuse with `write_failed`.
+  readonly writeDebugLog?: WriteDebugLogHandler;
+  readonly writeBugReport?: WriteBugReportHandler;
   readonly extensions?: SessionExtensions;
   // What Extensions put on screen and the Extension Dialogs they ask. The controller publishes its
   // state, answers `dialog.resolve` through it and tells it what the Agent Run does (an Approval
@@ -1004,8 +1038,8 @@ export const MCP_WAIT_CANCELLED = "the wait for MCP servers ended before an Agen
 
 // The Built-in Slash Commands that `session.submit` takes while a Coding Task waits for the MCP
 // Servers, and while a Virtual Model picks a model.
-const DURING_MCP_WAIT: ReadonlySet<string> = new Set(["quit", "export"]);
-const DURING_ROUTING: ReadonlySet<string> = new Set(["quit", "export", "new", "resume", "reload"]);
+const DURING_MCP_WAIT: ReadonlySet<string> = new Set(["quit", "export", "debug", "bug-report"]);
+const DURING_ROUTING: ReadonlySet<string> = new Set([...DURING_MCP_WAIT, "new", "resume", "reload"]);
 
 // The most Unicode code points of trimmed focus text that `session.compact` takes.
 const FOCUS_LIMIT = 2_000;
@@ -2767,7 +2801,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return runningCommands.size > 0;
   }
 
-  // `text` is given while it can still be a Slash Command. Only `/export` runs during a compaction.
+  // `text` is given while it can still be a Slash Command. Exports and diagnostics also run during compaction.
   // While a Virtual Model picks a model, the commands of DURING_ROUTING go on to their Actions, which
   // end the routing or give their own refusal (ADR 0014 §1.2).
   function submitGuard(text?: string) {
@@ -2776,7 +2810,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (reloading) return refused("reloading");
     const found = text === undefined ? undefined : slashCommands.lookup(text);
     const command = found?.kind === "builtin" ? found.name : undefined;
-    if (compaction !== undefined && command !== "export") return refused("compacting");
+    const isDiagnosticCommand =
+      command === "export" || command === "debug" || command === "bug-report";
+    if (compaction !== undefined && !isDiagnosticCommand) return refused("compacting");
     if (signingIn()) return refused("signing_in");
     if (pendingStart !== undefined) {
       const taken = pendingStart.kind === "routing" ? DURING_ROUTING : DURING_MCP_WAIT;
@@ -2787,6 +2823,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   const isAllowedDuringRun = (command: string): boolean =>
     command === "export" ||
+    command === "debug" ||
+    command === "bug-report" ||
     command === "help" ||
     command === "hotkeys" ||
     command === "settings" ||
@@ -2875,6 +2913,22 @@ export function createSessionController(options: SessionControllerOptions): Sess
         const reply = await exportSession(path === undefined ? {} : { path });
         return reply.ok
           ? { ok: true, handled: true, exportedPath: reply.path }
+          : { ok: false, reason: reply.reason };
+      }
+      case "debug": {
+        const reply = await writeDebugLogAction({});
+        return reply.ok
+          ? {
+              ok: true,
+              handled: true,
+              debugLog: { path: reply.path, counts: reply.counts },
+            }
+          : { ok: false, reason: reply.reason };
+      }
+      case "bug-report": {
+        const reply = await writeBugReportAction(path === undefined ? {} : { path });
+        return reply.ok
+          ? { ok: true, handled: true, bugReportPath: reply.path }
           : { ok: false, reason: reply.reason };
       }
       case "reload": {
@@ -4168,6 +4222,31 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return ok;
   }
 
+  function currentSessionSummary(): SessionSummary {
+    const model =
+      session.model === undefined ? undefined : `${session.model.provider}/${session.model.id}`;
+    return summarizeSessionLog(session.id, log, model);
+  }
+
+  async function writeDebugLogAction(
+    _args: ControllerActions["debug.write"]["args"],
+  ): ControllerActions["debug.write"]["reply"] {
+    if (stopping) return refused("stopping");
+    if (options.writeDebugLog === undefined) return { ok: false, reason: { code: "write_failed" } };
+    const written = await options.writeDebugLog(currentSessionSummary());
+    return written.ok ? { ok: true, path: redact(written.path), counts: written.counts } : written;
+  }
+
+  async function writeBugReportAction({
+    path,
+  }: ControllerActions["bugReport.write"]["args"]): ControllerActions["bugReport.write"]["reply"] {
+    if (stopping) return refused("stopping");
+    if (options.writeBugReport === undefined)
+      return { ok: false, reason: { code: "write_failed" } };
+    const written = await options.writeBugReport(currentSessionSummary(), path);
+    return written.ok ? { ok: true, path: redact(written.path) } : written;
+  }
+
   async function exportSession({
     path,
   }: ControllerActions["session.export"]["args"]): HandlerReply<"session.export"> {
@@ -4243,6 +4322,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     "app.quit": quitApp,
     "session.compact": compactSession,
     "session.export": exportSession,
+    "debug.write": writeDebugLogAction,
+    "bugReport.write": writeBugReportAction,
     "compaction.cancel": cancelCompaction,
     "settings.get": readSettings,
     "settings.update": changeSetting,

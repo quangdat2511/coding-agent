@@ -2,6 +2,12 @@
 // selects the interactive path. The executable handles the standalone --version first.
 
 import { AUTH_COMMAND, AUTH_USAGE, type AuthArgs, parseAuthArgs } from "./auth-args.ts";
+import {
+  BUG_REPORT_COMMAND,
+  BUG_REPORT_USAGE,
+  type BugReportArgs,
+  parseBugReportArgs,
+} from "./bug-report-args.ts";
 import { EXPORT_COMMAND, EXPORT_USAGE, type ExportArgs, parseExportArgs } from "./export-args.ts";
 import type { UsageError } from "./flags.ts";
 import {
@@ -28,12 +34,13 @@ export type ParseCommandLineResult =
   | { readonly ok: true; readonly command: "rpc"; readonly args: RpcArgs }
   | { readonly ok: true; readonly command: "sessions"; readonly args: SessionsArgs }
   | { readonly ok: true; readonly command: "export"; readonly args: ExportArgs }
+  | { readonly ok: true; readonly command: "bug-report"; readonly args: BugReportArgs }
   | { readonly ok: true; readonly command: "models"; readonly args: ModelsArgs }
   | { readonly ok: true; readonly command: "auth"; readonly args: AuthArgs }
   | { readonly ok: true; readonly command: "help"; readonly usage: string }
   | CommandLineError;
 
-export const COMMAND_LINE_USAGE = `${INTERACTIVE_USAGE}\n\n${RPC_USAGE}\n\n${USAGE}\n\n${SESSIONS_USAGE}\n\n${EXPORT_USAGE}\n\n${MODELS_USAGE}\n\n${AUTH_USAGE}`;
+export const COMMAND_LINE_USAGE = `${INTERACTIVE_USAGE}\n\n${RPC_USAGE}\n\n${USAGE}\n\n${SESSIONS_USAGE}\n\n${EXPORT_USAGE}\n\n${BUG_REPORT_USAGE}\n\n${MODELS_USAGE}\n\n${AUTH_USAGE}`;
 
 export function parseCommandLine(
   argv: readonly string[],
@@ -70,6 +77,15 @@ export function parseCommandLine(
     return parsed.ok
       ? { ok: true, command: "export", args: parsed.args }
       : { ...parsed, usage: EXPORT_USAGE };
+  }
+  if (first === BUG_REPORT_COMMAND) {
+    if (rest.length === 1 && rest[0] === "--help") {
+      return { ok: true, command: "help", usage: BUG_REPORT_USAGE };
+    }
+    const parsed = parseBugReportArgs(rest, cwd);
+    return parsed.ok
+      ? { ok: true, command: "bug-report", args: parsed.args }
+      : { ...parsed, usage: BUG_REPORT_USAGE };
   }
   if (first === MODELS_COMMAND) {
     if (rest.length === 1 && rest[0] === "--help") {

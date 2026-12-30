@@ -1,0 +1,580 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { hostname, tmpdir, userInfo } from "node:os";
+import { join } from "node:path";
+import {
+  BUG_REPORT_MAX_BYTES,
+  BUG_REPORT_MAX_DIAGNOSTICS,
+  DEBUG_LOG_MAX_BYTES,
+  DEBUG_LOG_RETENTION,
+  runStandaloneBugReport,
+  writeBugReport,
+  writeDebugLog,
+} from "../src/bug-report.ts";
+import { parseCommandLine } from "../src/command-line.ts";
+import { createAddOnlyRedactor } from "../src/diagnostics.ts";
+import type { DiagnosticStoreSnapshot, ResourceDiagnostic } from "../src/resource-diagnostics.ts";
+import { createSessionController } from "../src/session-controller.ts";
+import { SettingsManager } from "../src/settings/manager.ts";
+import { buildSlashCommandRegistry, formatHelpGroups } from "../src/slash-commands.ts";
+import { DiskTrustStore } from "../src/trust/store.ts";
+import { noModeBits } from "./support/platform.ts";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix = "cda540-"): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function emptyDiagnostics(): DiagnosticStoreSnapshot {
+  return {
+    resourceDiagnostics: [],
+    runtimeDiagnostics: [],
+    droppedResourceCount: 0,
+    droppedRuntimeCount: 0,
+  };
+}
+
+function makeDiag(overrides: Partial<ResourceDiagnostic> & { id: string }): ResourceDiagnostic {
+  return {
+    timestamp: 1_700_000_000_000,
+    severity: "warning",
+    phase: "startup",
+    subsystem: "extension",
+    message: "sample diagnostic",
+    ...overrides,
+  };
+}
+
+describe("slash commands: /debug and /bug-report", () => {
+  it("lists both in /help and shadows extension commands and prompt templates with warnings", () => {
+    const { registry, notices } = buildSlashCommandRegistry({
+      extensionCommands: [
+        { extensionId: "ext.one", name: "debug", description: "shadowed debug" },
+        { extensionId: "ext.one", name: "bug-report", description: "shadowed bug-report" },
+      ],
+      promptTemplates: [
+        { name: "debug", description: "shadowed prompt", origin: "user" },
+        { name: "bug-report", description: "shadowed prompt", origin: "repo" },
+      ],
+    });
+
+    const help = formatHelpGroups(registry.entries).join("\n");
+    expect(help).toContain("/debug — Write a Debug Log for this computer");
+    expect(help).toContain("/bug-report [path] — Write a redacted Bug Report to share");
+
+    expect(
+      notices.some((n) => n.code === "extension_shadowed_by_builtin" && n.name === "debug"),
+    ).toBe(true);
+    expect(
+      notices.some((n) => n.code === "extension_shadowed_by_builtin" && n.name === "bug-report"),
+    ).toBe(true);
+    expect(notices.some((n) => n.code === "prompt_shadowed" && n.name === "debug")).toBe(true);
+    expect(notices.some((n) => n.code === "prompt_shadowed" && n.name === "bug-report")).toBe(true);
+  });
+
+  it("refuses any argument to /debug and accepts optional path for /bug-report", () => {
+    const { registry } = buildSlashCommandRegistry({});
+    expect(registry.lookup("/debug")).toEqual({ kind: "builtin", name: "debug" });
+    expect(registry.lookup("/debug extra")).toMatchObject({
+      kind: "invalid_args",
+      command: "debug",
+    });
+    expect(registry.lookup("/bug-report")).toEqual({ kind: "builtin", name: "bug-report" });
+    expect(registry.lookup("/bug-report reports/out.md")).toEqual({
+      kind: "builtin",
+      name: "bug-report",
+      path: "reports/out.md",
+    });
+  });
+});
+
+describe("command-line parsing: bug-report", () => {
+  it("parses flags and rejects --worktree", () => {
+    const cwd = makeTempDir();
+    expect(parseCommandLine(["bug-report", "--help"], cwd)).toMatchObject({
+      ok: true,
+      command: "help",
+    });
+    expect(
+      parseCommandLine(
+        ["bug-report", "--output", "out.md", "--session", "abc123", "--repo-root", cwd],
+        cwd,
+      ),
+    ).toEqual({
+      ok: true,
+      command: "bug-report",
+      args: { output: "out.md", session: "abc123", repoRoot: cwd },
+    });
+    expect(parseCommandLine(["bug-report", "--worktree", "wt"], cwd).ok).toBe(false);
+  });
+});
+
+describe("writeDebugLog and writeBugReport", () => {
+  it("writes Debug Log with telemetry seam, schemaVersion 1, 0o600, and keeps newest 5", async () => {
+    const home = makeTempDir();
+    const repoRoot = join(makeTempDir(), "secret-project-name");
+    mkdirSync(repoRoot, { recursive: true });
+    const logsDir = join(home, "logs");
+    mkdirSync(logsDir, { recursive: true });
+    // Keep non-debug files untouched during retention.
+    const crashPath = join(logsDir, "crash-20261201T000000000Z-1-aaaa.json");
+    writeFileSync(
+      crashPath,
+      JSON.stringify({ schemaVersion: 1, timestamp: "2026-12-01T00:00:00.000Z" }),
+    );
+
+    const redact = createAddOnlyRedactor([{ reveal: () => "sk-super-secret-token" }]).redact;
+    let lastPath = "";
+    for (let i = 0; i < DEBUG_LOG_RETENTION + 3; i++) {
+      const res = await writeDebugLog({
+        home,
+        repoRoot,
+        env: { TERM: "xterm-256color", SECRET_ENV: "should-not-appear" },
+        redact,
+        entryPoint: "tui:/debug",
+        diagnostics: {
+          resourceDiagnostics: [
+            makeDiag({ id: "d1", severity: "error", message: "boom sk-super-secret-token" }),
+            makeDiag({ id: "d2", severity: "info", message: "info kept in debug log" }),
+          ],
+          runtimeDiagnostics: [],
+          droppedResourceCount: 2,
+          droppedRuntimeCount: 1,
+        },
+        now: () => new Date(Date.UTC(2026, 11, 30, 12, 0, i)),
+      });
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        lastPath = res.path;
+        expect(res.counts).toEqual({ errors: 1, collisions: 0, warnings: 0 });
+      }
+    }
+
+    const debugFiles = readdirSync(logsDir).filter((f) => /^debug-.*\.json$/.test(f));
+    expect(debugFiles).toHaveLength(DEBUG_LOG_RETENTION);
+    expect(existsSync(crashPath)).toBe(true);
+
+    const text = readFileSync(lastPath, "utf8");
+    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(DEBUG_LOG_MAX_BYTES);
+    expect(text).not.toContain("sk-super-secret-token");
+    expect(text).not.toContain("should-not-appear");
+    const parsed = JSON.parse(text);
+    expect(parsed.schemaVersion).toBe(1);
+    expect(parsed.telemetry).toEqual({ localTraceEnabled: false });
+    expect(parsed.diagnostics.droppedResourceCount).toBe(2);
+    expect(parsed.diagnostics.droppedRuntimeCount).toBe(1);
+    expect(parsed.diagnostics.entries.some((e: ResourceDiagnostic) => e.severity === "info")).toBe(
+      true,
+    );
+    if (!noModeBits) {
+      expect(statSync(lastPath).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  it("writes Bug Report stripping repo name, user, host, AI/extension runtime error text, and omits telemetry", async () => {
+    const home = makeTempDir();
+    const cwd = makeTempDir();
+    const repoRoot = join(cwd, "my-private-repo-xyz");
+    mkdirSync(repoRoot, { recursive: true });
+    const now = new Date("2026-12-30T12:00:00.000Z");
+
+    const crashDir = join(home, "logs");
+    mkdirSync(crashDir, { recursive: true });
+    writeFileSync(
+      join(crashDir, "crash-20261229T120000000Z-9-beef.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        timestamp: "2026-12-29T12:00:00.000Z",
+        trigger: "uncaughtException",
+        exitCode: 70,
+        runtime: { repoRootBasename: "other-secret-repo", version: "0.1.0" },
+        error: { name: "Error", message: "boom ```triple``` token=abc123" },
+      }),
+    );
+
+    const outPath = join(cwd, "nested", "report.md");
+    const diagList: ResourceDiagnostic[] = [
+      makeDiag({
+        id: "ai-1",
+        severity: "error",
+        phase: "runtime",
+        subsystem: "ai",
+        code: "provider_response_failure",
+        message: "PRIVATE_AI_ERROR_TEXT",
+        ai: {
+          type: "provider_response_failure",
+          timestamp: 100,
+          error: { message: "PRIVATE_AI_ERROR_TEXT", stack: "PRIVATE_AI_STACK", code: "ERR_BAD" },
+          details: { provider: "openai", httpStatus: 429, requestId: "req-42" },
+        },
+      }),
+      makeDiag({
+        id: "ext-rt",
+        severity: "error",
+        phase: "runtime",
+        subsystem: "extension",
+        code: "tool_call",
+        origin: "ext.demo",
+        message: "PRIVATE_EXT_RUNTIME_TEXT",
+      }),
+      makeDiag({
+        id: "info-1",
+        severity: "info",
+        phase: "startup",
+        subsystem: "extension",
+        message: "INFO_EXCLUDED_FROM_BUG_REPORT",
+      }),
+    ];
+    // Add > 100 warnings to verify max-100 cap and exact omittedCount.
+    for (let i = 0; i < BUG_REPORT_MAX_DIAGNOSTICS + 5; i++) {
+      diagList.push(makeDiag({ id: `w-${i}`, timestamp: 1000 + i, message: `warn ${i}` }));
+    }
+
+    const res = await writeBugReport({
+      home,
+      repoRoot,
+      cwd,
+      outputPath: outPath,
+      env: { TERM: "xterm", OPENAI_API_KEY: "sk-env-secret" },
+      redact: createAddOnlyRedactor([{ reveal: () => "sk-env-secret" }]).redact,
+      entryPoint: "tui:/bug-report",
+      diagnostics: {
+        resourceDiagnostics: diagList,
+        runtimeDiagnostics: [],
+        droppedResourceCount: 0,
+        droppedRuntimeCount: 0,
+      },
+      now: () => now,
+    });
+
+    expect(res.ok).toBe(true);
+    const md = readFileSync(outPath, "utf8");
+    expect(Buffer.byteLength(md, "utf8")).toBeLessThanOrEqual(BUG_REPORT_MAX_BYTES);
+    expect(md).toContain("Review this file before sharing");
+    expect(md).not.toContain("my-private-repo-xyz");
+    expect(md).not.toContain("other-secret-repo");
+    expect(md).toContain("another repository");
+    expect(md).not.toContain("PRIVATE_AI_ERROR_TEXT");
+    expect(md).not.toContain("PRIVATE_AI_STACK");
+    expect(md).not.toContain("PRIVATE_EXT_RUNTIME_TEXT");
+    expect(md).not.toContain("INFO_EXCLUDED_FROM_BUG_REPORT");
+    expect(md).not.toContain("telemetry");
+    expect(md).toContain("req-42");
+    expect(md).toContain("429");
+    expect(md).toContain("token=[redacted]");
+    expect(md).toContain("````json");
+    expect(md).toContain("- omittedCount: 7");
+    if (userInfo().username.length >= 2) {
+      expect(md).not.toContain(`/home/${userInfo().username}/`);
+    }
+    if (hostname().length >= 2 && !md.toLowerCase().includes("localhost")) {
+      expect(md).not.toContain(hostname());
+    }
+
+    // Never overwrite existing file.
+    const dup = await writeBugReport({
+      home,
+      repoRoot,
+      cwd,
+      outputPath: outPath,
+      env: {},
+      redact: (t) => t,
+      entryPoint: "tui:/bug-report",
+      diagnostics: emptyDiagnostics(),
+      now: () => now,
+    });
+    expect(dup).toEqual({ ok: false, reason: { code: "file_exists" } });
+
+    // Reject non-.md path.
+    const bad = await writeBugReport({
+      home,
+      repoRoot,
+      cwd,
+      outputPath: "report.txt",
+      env: {},
+      redact: (t) => t,
+      entryPoint: "tui:/bug-report",
+      diagnostics: emptyDiagnostics(),
+      now: () => now,
+    });
+    expect(bad).toEqual({ ok: false, reason: { code: "invalid_path" } });
+  });
+
+  it("mentions Crash Log older than 7 days by timestamp only", async () => {
+    const home = makeTempDir();
+    const cwd = makeTempDir();
+    const crashDir = join(home, "logs");
+    mkdirSync(crashDir, { recursive: true });
+    writeFileSync(
+      join(crashDir, "crash-20261201T000000000Z-1-abcd.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        timestamp: "2026-12-01T00:00:00.000Z",
+        error: { name: "Error", message: "OLD_CRASH_SECRET_TEXT" },
+      }),
+    );
+    const outPath = join(cwd, "old.md");
+    const res = await writeBugReport({
+      home,
+      repoRoot: cwd,
+      cwd,
+      outputPath: outPath,
+      env: {},
+      redact: (t) => t,
+      entryPoint: "cli:bug-report",
+      diagnostics: emptyDiagnostics(),
+      now: () => new Date("2026-12-30T00:00:00.000Z"),
+    });
+    expect(res.ok).toBe(true);
+    const md = readFileSync(outPath, "utf8");
+    expect(md).toContain("older than 7 days");
+    expect(md).toContain("2026-12-01T00:00:00.000Z");
+    expect(md).not.toContain("OLD_CRASH_SECRET_TEXT");
+  });
+
+  it("returns write_failed cleanly on injected EBUSY/EPERM without throwing or blocking retries", async () => {
+    const home = makeTempDir();
+    const cwd = makeTempDir();
+    const busy = await writeDebugLog({
+      home,
+      repoRoot: cwd,
+      env: {},
+      redact: (t) => t,
+      entryPoint: "tui:/debug",
+      diagnostics: emptyDiagnostics(),
+      createFile: () => {
+        throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      },
+    });
+    expect(busy).toEqual({ ok: false, reason: { code: "write_failed", errno: "EBUSY" } });
+
+    const perm = await writeBugReport({
+      home,
+      repoRoot: cwd,
+      cwd,
+      outputPath: join(cwd, "perm.md"),
+      env: {},
+      redact: (t) => t,
+      entryPoint: "tui:/bug-report",
+      diagnostics: emptyDiagnostics(),
+      createFile: () => {
+        throw Object.assign(new Error("perm"), { code: "EPERM" });
+      },
+    });
+    expect(perm).toEqual({ ok: false, reason: { code: "write_failed", errno: "EPERM" } });
+  });
+});
+
+describe("SessionController debug.write and bugReport.write", () => {
+  it("works without a saved Session file or selected model", async () => {
+    const controller = createSessionController({
+      session: { id: "sess-1", systemPrompt: "" },
+      root: "/tmp/repo",
+      limits: {
+        maxModelTurns: 4,
+        maxToolCalls: 4,
+        maxDurationMs: 10_000,
+        maxConsecutiveRecoverableFailures: 2,
+        cancellationGraceMs: 1_000,
+      },
+      writeDebugLog: async (summary) => ({
+        ok: true,
+        path: `/tmp/${summary.sessionId}-debug.json`,
+        counts: { errors: 1, collisions: 2, warnings: 3 },
+      }),
+      writeBugReport: async (summary, path) => ({
+        ok: true,
+        path: path ?? `/tmp/${summary.sessionId}-report.md`,
+      }),
+    });
+
+    const d = await controller.act("debug.write", {});
+    expect(d).toEqual({
+      ok: true,
+      path: "/tmp/sess-1-debug.json",
+      counts: { errors: 1, collisions: 2, warnings: 3 },
+    });
+
+    const b = await controller.act("bugReport.write", { path: "custom.md" });
+    expect(b).toEqual({ ok: true, path: "custom.md" });
+
+    const s1 = await controller.act("session.submit", { text: "/debug", kind: "steer" });
+    expect(s1).toEqual({
+      ok: true,
+      handled: true,
+      debugLog: {
+        path: "/tmp/sess-1-debug.json",
+        counts: { errors: 1, collisions: 2, warnings: 3 },
+      },
+    });
+
+    const s2 = await controller.act("session.submit", {
+      text: "/bug-report out.md",
+      kind: "steer",
+    });
+    expect(s2).toEqual({ ok: true, handled: true, bugReportPath: "out.md" });
+
+    controller.stop();
+    expect(await controller.act("debug.write", {})).toEqual({
+      ok: false,
+      reason: { code: "stopping" },
+    });
+    expect(await controller.act("bugReport.write", {})).toEqual({
+      ok: false,
+      reason: { code: "stopping" },
+    });
+  });
+});
+
+describe("runStandaloneBugReport", () => {
+  it("seeds redaction read-only, respects trust store, handles unreadable files, and returns exit codes 0 | 1 | 2", async () => {
+    const home = makeTempDir();
+    const repoRoot = makeTempDir();
+    const cwd = makeTempDir();
+    const credsPath = join(home, "credentials.json");
+    writeFileSync(
+      credsPath,
+      JSON.stringify({
+        version: 1,
+        logins: { openai: { kind: "api_key", key: "sk-cred-file-secret" } },
+      }),
+      { mode: 0o600 },
+    );
+    if (!noModeBits) chmodSync(credsPath, 0o600);
+    const credsBefore = readFileSync(credsPath, "utf8");
+
+    // Put untrusted repo settings and verify they are not read.
+    mkdirSync(join(repoRoot, ".coding-agent"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".coding-agent", "settings.json"),
+      JSON.stringify({ retry: { maxRetries: 99 } }),
+    );
+    // Damaged models file should degrade gracefully.
+    writeFileSync(join(home, "models.json"), "{broken json");
+
+    // Crash log containing credential secret.
+    mkdirSync(join(home, "logs"), { recursive: true });
+    writeFileSync(
+      join(home, "logs", "crash-20261229T000000000Z-1-1234.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        timestamp: "2026-12-29T00:00:00.000Z",
+        error: { name: "Error", message: "leak sk-cred-file-secret" },
+      }),
+    );
+
+    const outPath = join(cwd, "standalone.md");
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const code = await runStandaloneBugReport({
+      args: { output: outPath, repoRoot },
+      cwd,
+      env: { CODING_AGENT_HOME: home },
+      initialCredentials: [],
+      stdout: (t) => stdout.push(t),
+      stderr: (t) => stderr.push(t),
+      now: () => new Date("2026-12-30T00:00:00.000Z"),
+    });
+
+    expect(code).toBe(0);
+    expect(stdout.join("").trim()).toBe(outPath);
+    expect(readFileSync(credsPath, "utf8")).toBe(credsBefore);
+    const md = readFileSync(outPath, "utf8");
+    expect(md).not.toContain("sk-cred-file-secret");
+    expect(md).toContain(
+      "Extension, Skill, MCP, and AI diagnostics are available only from /bug-report",
+    );
+    expect(md).toContain("not read");
+    expect(md).toContain("Omitted (pass --session <id>");
+
+    // Existing file -> exit 2.
+    const dupCode = await runStandaloneBugReport({
+      args: { output: outPath, repoRoot },
+      cwd,
+      env: { CODING_AGENT_HOME: home },
+      initialCredentials: [],
+      stdout: () => {},
+      stderr: () => {},
+    });
+    expect(dupCode).toBe(2);
+
+    // Invalid path -> exit 2.
+    const badCode = await runStandaloneBugReport({
+      args: { output: join(cwd, "report.txt"), repoRoot },
+      cwd,
+      env: { CODING_AGENT_HOME: home },
+      initialCredentials: [],
+      stdout: () => {},
+      stderr: () => {},
+    });
+    expect(badCode).toBe(2);
+
+    // Missing --session -> exit 2.
+    const missingSession = await runStandaloneBugReport({
+      args: { output: join(cwd, "s.md"), session: "00000000", repoRoot },
+      cwd,
+      env: { CODING_AGENT_HOME: home },
+      initialCredentials: [],
+      stdout: () => {},
+      stderr: () => {},
+    });
+    expect(missingSession).toBe(2);
+
+    // Write failure -> exit 1.
+    const failCode = await runStandaloneBugReport({
+      args: { output: join(cwd, "fail.md"), repoRoot },
+      cwd,
+      env: { CODING_AGENT_HOME: home },
+      initialCredentials: [],
+      stdout: () => {},
+      stderr: () => {},
+      createFile: () => {
+        throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+      },
+    });
+    expect(failCode).toBe(1);
+
+    // Trust store allows repo settings when explicitly saved as trusted.
+    const trustStore = new DiskTrustStore({ home });
+    await trustStore.save(repoRoot, "trusted");
+    const manager = await SettingsManager.create({
+      home,
+      repoRoot,
+      env: { CODING_AGENT_HOME: home },
+      trustGate: { evaluate: () => ({ allowed: true }) },
+    });
+    expect(manager.getSnapshot().repoFile.exists).toBe(true);
+    const trustedOut = join(cwd, "trusted.md");
+    const trustedCode = await runStandaloneBugReport({
+      args: { output: trustedOut, repoRoot },
+      cwd,
+      env: { CODING_AGENT_HOME: home },
+      initialCredentials: [],
+      stdout: () => {},
+      stderr: () => {},
+      now: () => new Date("2026-12-30T00:00:00.000Z"),
+    });
+    expect(trustedCode).toBe(0);
+    expect(readFileSync(trustedOut, "utf8")).toContain("Repository Settings File: ok");
+  });
+});

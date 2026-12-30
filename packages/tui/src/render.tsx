@@ -79,7 +79,9 @@ import {
   textColumn,
 } from "./queue-strip.ts";
 import {
+  bugReportWritten,
   commandStillRunning,
+  debugLogWritten,
   describeApprovalRefusal,
   describeCancelRefusal,
   describeCompactionCancelRefusal,
@@ -1583,6 +1585,14 @@ export function mountTui(
           if ("handled" in answer) {
             if (answer.exportedPath !== undefined) {
               addMetaNotice(sessionExported(answer.exportedPath));
+              draw();
+            }
+            if (answer.debugLog !== undefined) {
+              addMetaNotice(debugLogWritten(answer.debugLog.path, answer.debugLog.counts));
+              draw();
+            }
+            if (answer.bugReportPath !== undefined) {
+              addMetaNotice(bugReportWritten(answer.bugReportPath));
               draw();
             }
             if (answer.clientAction !== undefined) {

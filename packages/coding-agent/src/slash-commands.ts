@@ -32,6 +32,8 @@ export type BuiltinSlashCommandName =
   | "resume"
   | "compact"
   | "export"
+  | "debug"
+  | "bug-report"
   | "reload"
   | "model"
   | "thinking"
@@ -60,6 +62,12 @@ const BUILTINS: readonly SlashCommandEntry[] = Object.freeze(
     { name: "resume", description: "Resume a saved Session" },
     { name: "compact", description: "Compact the Session context", argumentHint: "[focus]" },
     { name: "export", description: "Export the Session as an HTML page", argumentHint: "[path]" },
+    { name: "debug", description: "Write a Debug Log for this computer" },
+    {
+      name: "bug-report",
+      description: "Write a redacted Bug Report to share",
+      argumentHint: "[path]",
+    },
     {
       name: "reload",
       description:
@@ -420,7 +428,7 @@ function lookup(targets: ReadonlyMap<string, Target>, text: string): SlashComman
   }
   if (name === "compact")
     return args === "" ? { kind: "builtin", name } : { kind: "builtin", name, focus: args };
-  if (name === "export")
+  if (name === "export" || name === "bug-report")
     return args === "" ? { kind: "builtin", name } : { kind: "builtin", name, path: args };
   if (name === "login" || name === "logout") {
     if (args === "") return { kind: "builtin", name };

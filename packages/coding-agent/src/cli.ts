@@ -6,6 +6,7 @@ import { isatty } from "node:tty";
 import { errnoOf } from "@coding-agent/tools";
 import { checkAncestorCredentials } from "./ancestor-credentials.ts";
 import { runAuthCheck } from "./auth-command.ts";
+import { runStandaloneBugReport } from "./bug-report.ts";
 import { BUILD_INFO, formatVersion } from "./build-info.ts";
 import { listenForCancellation } from "./cancellation.ts";
 import { createConfiguredChildLauncher } from "./child-launcher.ts";
@@ -159,6 +160,16 @@ async function main(
   }
   if (parsed.command === "export" && parsed.args.worktree === undefined) {
     return await runExport({ args: parsed.args, ...commandContext });
+  }
+  if (parsed.command === "bug-report") {
+    return await runStandaloneBugReport({
+      args: parsed.args,
+      cwd,
+      env,
+      initialCredentials: credentials,
+      stdout: stdout.write,
+      stderr: stderr.write,
+    });
   }
   // ADR 0001 §8 rule 2. Keep this right after argument parsing and the plain `sessions` and `export`
   // commands, so a usage error still exits 2 before any I/O, and ahead of configuration and the
