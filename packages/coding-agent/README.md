@@ -43,7 +43,10 @@ file that the model read can carry the credential, so the run replaces the crede
 
 `coding-agent` with no command opens the Full-screen TUI. The person types a Coding Task
 in the Prompt, watches the Agent Run stream, decides each Approval in the Approval overlay, and
-cancels with one key. `runInteractive` in `src/interactive.ts` implements this.
+cancels with one key. `runInteractive` in `src/interactive.ts` implements this over the Session that
+`openSession` in `src/open-session.ts` builds. `openSession` composes everything from the credentials
+to the Session Controller and never touches the terminal, so that Clients without a TUI can use it
+too ([ADR 0025 §2](../../docs/adr/0025-rpc-mode.md)). `coding-agent run` does not.
 
 ```text
 coding-agent [--model <model-reference>] [--provider <provider>] [--thinking <level>] [--repo-root <dir>] [--worktree [name]]

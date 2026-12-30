@@ -8,12 +8,9 @@ import { prepareAgentRuns as prepareRealAgentRuns } from "../src/agent-run-facto
 import { BUILD_INFO } from "../src/build-info.ts";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import type { BuiltinExtensionDescriptor } from "../src/extensions/loader.ts";
-import {
-  type InteractiveOptions,
-  resolveSkillUserHome,
-  runInteractive,
-} from "../src/interactive.ts";
+import { type InteractiveOptions, runInteractive } from "../src/interactive.ts";
 import type { InteractiveArgs } from "../src/interactive-args.ts";
+import { resolveSkillUserHome } from "../src/open-session.ts";
 import { parseSavedSession } from "../src/saved-session.ts";
 import { sessionsFolder } from "../src/sessions-folder.ts";
 import { type FakeTui, fakeTui } from "./support/fake-tui.ts";

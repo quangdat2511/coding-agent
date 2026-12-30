@@ -9,7 +9,8 @@ export function isInstallTelemetryEnabled(settings: SettingsManager): boolean {
   return settings.getSettings().enableInstallTelemetry;
 }
 
-// Only interactive startup calls this seam. Production has no reporter or endpoint.
+// Only `openSession` calls this seam, never `coding-agent run`. Production has no reporter or
+// endpoint.
 export function reportInstallTelemetry(
   args: InteractiveArgs,
   settings: SettingsManager,
